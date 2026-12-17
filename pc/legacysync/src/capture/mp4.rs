@@ -8,8 +8,13 @@
 //! Rule 0: the textbook tool is ffmpeg (a 100 MB program and its licence
 //! beside ours); Motion-JPEG (our `.avi`) needs no encoder but is about
 //! ten times the size. Ours hands the system's encoder the frames the
-//! recording's own player made, a held screen given as one sample of the
-//! held length (not repeated frames), so a still screen costs nothing.
+//! recording's own player made, every frame of the steady rate a sample:
+//! a held screen is given again (the encoder makes it a skipped frame of
+//! a few bytes), so the file is a constant 30 frames a second. One sample
+//! of the held length was tried first (to 2026-12-17): a 446 s recording
+//! was 1,394 samples, some 4 s long, with 24 keyframes, which Windows'
+//! own players (Photos' Gallery, Media Player) showed as stills that jump
+//! ("the videos ... are all broken", kit os-0041, R842).
 //! The colour is converted here (BT.601, the default every player assumes
 //! for a picture this size), so no converter of the system's is guessed.
 
@@ -50,6 +55,25 @@ pub(crate) const MF_MT_SUBTYPE: Guid = Guid(
     0x4714,
     [0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5],
 );
+/// The encoder's rate control (codecapi.h).
+const CODECAPI_AVENC_COMMON_RATE_CONTROL_MODE: Guid = Guid(
+    0x1c06_08e9,
+    0x370c,
+    0x4710,
+    [0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0x24, 0x23],
+);
+/// Its quality, 0-100, in the quality mode (codecapi.h).
+const CODECAPI_AVENC_COMMON_QUALITY: Guid = Guid(
+    0xfcbf_57a3,
+    0x7ea5,
+    0x4b0c,
+    [0x96, 0x44, 0x69, 0xb4, 0x0c, 0x39, 0xc3, 0x91],
+);
+/// `eAVEncCommonRateControlMode_Quality`: bits where the picture changes.
+const RATE_CONTROL_QUALITY: u32 = 3;
+/// The quality asked: the menus' small text sharp (measured on the
+/// owner's recordings, R842).
+const QUALITY: u32 = 70;
 pub(crate) const MF_MT_AVG_BITRATE: Guid = Guid(
     0x2033_2624,
     0xfb0d,
@@ -449,7 +473,22 @@ impl Mp4 {
             out.release();
             self.video = r?;
             let input = self.video_type(MF_VIDEO_FORMAT_NV12, None)?;
-            let r = self.set_input(self.video, input);
+            // The encoder by quality, not a constant rate: every frame of
+            // the steady rate is written (a held screen again), and at a
+            // constant rate the held ones were padded to it (9.1 MB for a
+            // 23 s recording where 2.3 MB had been); by quality they cost a
+            // few bytes. An encoder that refuses it keeps its own rate.
+            let mut enc = std::ptr::null_mut();
+            // SAFETY: the SDK's function.
+            unsafe { ok("MFCreateAttributes", (self.mf.attributes)(&mut enc, 2))? };
+            let enc = Com(enc);
+            let _ = enc.set_u32(
+                &CODECAPI_AVENC_COMMON_RATE_CONTROL_MODE,
+                RATE_CONTROL_QUALITY,
+            );
+            let _ = enc.set_u32(&CODECAPI_AVENC_COMMON_QUALITY, QUALITY);
+            let r = self.set_input_with(self.video, input, enc);
+            enc.release();
             input.release();
             r
         })();
@@ -504,6 +543,11 @@ impl Mp4 {
     }
 
     fn set_input(&self, k: u32, t: Com) -> Result<(), String> {
+        self.set_input_with(k, t, Com(std::ptr::null_mut()))
+    }
+
+    /// [`Self::set_input`] with the encoder's parameters `enc` (none: null).
+    fn set_input_with(&self, k: u32, t: Com, enc: Com) -> Result<(), String> {
         // SAFETY: IMFSinkWriter::SetInputMediaType (4).
         ok("SetInputMediaType", unsafe {
             self.writer.method::<unsafe extern "system" fn(
@@ -511,7 +555,7 @@ impl Mp4 {
                 u32,
                 *mut c_void,
                 *mut c_void,
-            ) -> Hresult>(4)(self.writer.0, k, t.0, std::ptr::null_mut())
+            ) -> Hresult>(4)(self.writer.0, k, t.0, enc.0)
         })
     }
 
@@ -661,11 +705,13 @@ impl Mp4 {
         n * UNITS / u64::from(self.fps)
     }
 
-    /// The frame held so far written, lasting until frame `upto`.
+    /// The frame held so far written once for each frame until `upto`.
     fn flush_held(&mut self, upto: u64) -> Result<(), String> {
         if let Some((px, from)) = self.held.take() {
-            let (t0, t1) = (self.at(from), self.at(upto));
-            self.write(self.video, &px, t0, t1 - t0)?;
+            for n in from..upto {
+                let (t0, t1) = (self.at(n), self.at(n + 1));
+                self.write(self.video, &px, t0, t1 - t0)?;
+            }
         }
         Ok(())
     }
@@ -790,6 +836,15 @@ mod tests {
         let top = boxes(&mp4);
         assert_eq!(top.first(), Some(b"ftyp"), "{top:?}");
         assert!(top.contains(b"moov") && top.contains(b"mdat"), "{top:?}");
+        // R842: every frame of the steady rate a sample (each track's
+        // `stsz` count), the held ones given again
+        let counts: Vec<u32> = mp4
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == b"stsz")
+            .map(|(i, _)| u32::from_be_bytes([mp4[i + 12], mp4[i + 13], mp4[i + 14], mp4[i + 15]]))
+            .collect();
+        assert!(counts.contains(&20), "samples per track: {counts:?}");
     }
 
     #[test]

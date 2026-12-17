@@ -284,6 +284,7 @@ impl frame::Desk for Desk {
             "devsite" => drop(browse("https://developer.spotify.com/dashboard")),
             "getsoloist" => drop(browse(GET_SOLOIST)),
             "soloist" => self.work.ask(Job::Soloist),
+            "render" => self.work.ask(Job::Render),
             "askid" => {
                 self.ask_id = true;
                 to.tell("{\"page\":1}");

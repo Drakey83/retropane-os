@@ -38,6 +38,8 @@ pub(super) enum Job {
     Start,
     /// Spotify's player started.
     Soloist,
+    /// Every recording here made a video again (R842).
+    Render,
 }
 
 /// What the window reads.
@@ -317,6 +319,7 @@ impl Hand {
                 Ok(())
             }
             Job::Soloist => self.start_soloist(),
+            Job::Render => self.render(card.as_ref().ok().map(PathBuf::as_path)),
         };
         self.share.wrong(&done.err().unwrap_or_default());
         self.share.lock().backs.doing = None;
@@ -655,6 +658,31 @@ impl Hand {
             }
         }
         done(&r)
+    }
+
+    /// Every recording here made a video again, said on the Recordings row.
+    fn render(&self, card: Option<&Path>) -> Result<(), String> {
+        let i = Sort::ALL.iter().position(|k| *k == Sort::Recordings);
+        let mut said = |a: usize, n: usize| {
+            let mut l = self.share.lock();
+            if let Some(i) = i {
+                l.kinds[i] = if a < n {
+                    How::Doing(a, n)
+                } else {
+                    How::Same {
+                        at: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs()),
+                        came: a,
+                        went: 0,
+                    }
+                };
+            }
+            !l.stop
+        };
+        let r = crate::recordings::render_again(&self.places.videos, card, &mut said);
+        self.videos();
+        r.map(|_| ())
     }
 
     /// The videos there are, the newest first.

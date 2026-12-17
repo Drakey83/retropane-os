@@ -108,36 +108,7 @@ pub fn receive_from(
                 copy_checked(&src, &to.join(&tape))?;
             }
         }
-        // MP4 (R557: the owner's 4-minute recording 12.0 MB, against the
-        // .avi's 50.2 MB); the .avi if Windows' encoder can't make it.
-        let mut avi = rpcap.with_extension("mp4");
-        let started = std::time::Instant::now();
-        let played = !games.is_empty() && demos > 0 && game_video(&rpcap, &avi, from);
-        if !played {
-            let pics = crate::capture::new_pics();
-            let format = crate::capture::Format::for_path(&avi, 92);
-            let video =
-                match crate::capture::video_as(&bytes, None, pics, 30, format, &mut |_| None) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        eprintln!("legacysync: the MP4 couldn't be made ({e}): an .avi instead");
-                        avi = rpcap.with_extension("avi");
-                        crate::capture::video(&bytes, None, crate::capture::new_pics(), 30, 92)?
-                    }
-                };
-            std::fs::write(&avi, &video).map_err(|e| format!("{}: {e}", avi.display()))?;
-            if !games.is_empty() {
-                eprintln!(
-                    "legacysync: {} game span(s) in it ({demos} demo file(s) received): not played in, this PC has no RetroPane emulator; each holds the screen before the game",
-                    games.len()
-                );
-            }
-        }
-        eprintln!(
-            "legacysync: made {} in {:.1} s",
-            avi.display(),
-            started.elapsed().as_secs_f32()
-        );
+        make_video(&rpcap, &bytes, &games, demos, from)?;
         received.push_str(&line);
         received.push('\n');
         std::fs::write(&book, &received).map_err(|e| format!("{}: {e}", book.display()))?;
@@ -148,6 +119,96 @@ pub fn receive_from(
         to.display()
     );
     Ok(new)
+}
+
+/// `rpcap` (its bytes `bytes`, its games `games`, `demos` of their demo
+/// files beside it or on `card`) made a video beside it: MP4 (R557: the
+/// owner's 4-minute recording 12.0 MB, against the .avi's 50.2 MB), the
+/// .avi if Windows' encoder can't make it. What was made.
+fn make_video(
+    rpcap: &std::path::Path,
+    bytes: &[u8],
+    games: &[(u64, String)],
+    demos: usize,
+    card: &std::path::Path,
+) -> Result<PathBuf, String> {
+    let mut avi = rpcap.with_extension("mp4");
+    let started = std::time::Instant::now();
+    let played = !games.is_empty() && demos > 0 && game_video(rpcap, &avi, card);
+    if !played {
+        let pics = crate::capture::new_pics();
+        let format = crate::capture::Format::for_path(&avi, 92);
+        let video = match crate::capture::video_as(bytes, None, pics, 30, format, &mut |_| None) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("legacysync: the MP4 couldn't be made ({e}): an .avi instead");
+                avi = rpcap.with_extension("avi");
+                crate::capture::video(bytes, None, crate::capture::new_pics(), 30, 92)?
+            }
+        };
+        std::fs::write(&avi, &video).map_err(|e| format!("{}: {e}", avi.display()))?;
+        if !games.is_empty() {
+            eprintln!(
+                "legacysync: {} game span(s) in it ({demos} demo file(s) received): not played in, this PC has no RetroPane emulator; each holds the screen before the game",
+                games.len()
+            );
+        }
+    }
+    eprintln!(
+        "legacysync: made {} in {:.1} s",
+        avi.display(),
+        started.elapsed().as_secs_f32()
+    );
+    Ok(avi)
+}
+
+/// R842 (the owner, kit os-0041: "the recorded videos dont have a button
+/// to force render of new videos, also the videos ... are all broken"):
+/// every recording in `to` made a video again now, the one before it
+/// replaced (those made before 2026-12-17 held a screen as one long
+/// sample, which Windows' players showed as jumping stills); a game's
+/// span played from its demos beside it, else from `card` when the X51v's
+/// is here. `said(done, of)` after each; false stops. How many were made.
+///
+/// # Errors
+/// `to` can't be read, or a recording can't be made a video.
+pub fn render_again(
+    to: &std::path::Path,
+    card: Option<&std::path::Path>,
+    said: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<usize, String> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(to)
+        .map_err(|e| format!("{}: {e}", to.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("rpcap"))
+        })
+        .collect();
+    all.sort();
+    let mut made = 0;
+    for p in &all {
+        if !said(made, all.len()) {
+            break;
+        }
+        let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let games = crate::capture::games(&bytes)?;
+        let demos = games
+            .iter()
+            .filter(|(_, g)| to.join(format!("{g}.dem")).exists())
+            .count();
+        let at = card.unwrap_or(to);
+        // the video before it gone first: a failed make leaves none
+        // rather than the broken one
+        for ext in ["mp4", "avi"] {
+            let _ = std::fs::remove_file(p.with_extension(ext));
+        }
+        make_video(p, &bytes, &games, demos, at)?;
+        made += 1;
+    }
+    said(made, all.len());
+    Ok(made)
 }
 
 /// How often the drives are looked at for the X51v's card (s).
@@ -628,4 +689,65 @@ fn game_video_emu(rpcap: &std::path::Path, avi: &std::path::Path) -> bool {
         );
     }
     ok && avi.exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use rp_capture::{Recorder, Sink, Space};
+
+    struct File(Vec<u8>);
+    impl Sink for File {
+        fn put(&mut self, b: &[u8]) {
+            self.0.extend_from_slice(b);
+        }
+    }
+
+    /// R842: Render now makes every recording here a video again, the old
+    /// one replaced, each frame of the steady 30 a second in it (a screen
+    /// held for 2 s is 60 frames, not one long one).
+    #[test]
+    fn render_now_makes_each_recording_a_video_again_at_the_steady_rate() {
+        let dir = std::env::temp_dir().join(format!("rp-render-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file = File(Vec::new());
+        let mut space = Space::new();
+        let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+        // a plain wallpaper (480 x 640, its three planes)
+        let planes = vec![90u8; 480 * 640 * 3 / 2];
+        rec.event(0, rp_capture::event::WALLPAPER, &planes, &mut file);
+        let words = |_, _: &mut dyn FnMut(&[u32])| true;
+        rec.frame(0, &rp_draw::Frame::new(), 0..0, &words, &mut file);
+        rec.end(2_000, &mut file);
+        let rpcap = dir.join("Screen Recording 1.rpcap");
+        std::fs::write(&rpcap, &file.0).unwrap();
+        std::fs::write(rpcap.with_extension("mp4"), b"the broken one").unwrap();
+        let mut seen = Vec::new();
+        let made = super::render_again(&dir, None, &mut |a, n| {
+            seen.push((a, n));
+            true
+        })
+        .unwrap();
+        assert_eq!((made, seen.last().copied()), (1, Some((1, 1))));
+        let video = ["mp4", "avi"]
+            .iter()
+            .map(|e| rpcap.with_extension(e))
+            .find(|p| p.exists())
+            .unwrap();
+        let bytes = std::fs::read(&video).unwrap();
+        assert_ne!(bytes, b"the broken one");
+        if video.extension().is_some_and(|e| e == "mp4") {
+            // each track's sample count (`stsz`): the video's 60
+            let counts: Vec<u32> = bytes
+                .windows(4)
+                .enumerate()
+                .filter(|(_, w)| *w == b"stsz")
+                .map(|(i, _)| {
+                    u32::from_be_bytes([bytes[i + 12], bytes[i + 13], bytes[i + 14], bytes[i + 15]])
+                })
+                .collect();
+            assert!(counts.contains(&60), "samples per track: {counts:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
