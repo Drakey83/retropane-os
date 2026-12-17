@@ -302,6 +302,13 @@ with the performance monitor built first to measure everything else).
   after codec power, 1 ms after I2S on, 70 ms amplifier settle, 75 ms
   before the jack is read (`rp-audio-s1` samples GPIO83 at 0/25/75/150 ms).
   Before: DMA ring for playback, refilled by polling; 48 kHz only.
+  **Recording (2026-12-17, ADR-0032 S5):** one more copied Dell value, the
+  microphone inputs' +29 dB boost (`LADCIN` 0x030 built-in, 0x070 headset,
+  `rp-drv-wm8750` `Mic::ladcin`), tagged; the codec's level control sets
+  the gain after it, and R830's recording comparison against Windows
+  Mobile measures it. Not copied: Dell's -6 dBFS aim (ours -12) and its
+  gate off (ours on), and its switch to a record mode (ours records at the
+  session rate beside playback).
 - **Better ways:** DMA completion interrupt (CPU sleeps), a mixer with
   sample-rate conversion, low-latency mode for games.
 - **Verdict:** 🔧 covered by **item 73** (interrupts) and Phase 5/8 audio

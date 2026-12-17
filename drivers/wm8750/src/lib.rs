@@ -84,7 +84,7 @@ pub enum Mic {
 impl Mic {
     /// Register 32 (`LADCIN`): `LINSEL` in bits 7-6, the microphone boost
     /// (`LMICBOOST`, 11 = +29 dB) in bits 5-4.
-    // inherited: Dell wavedev.dll A08 FUN_024656d4 (both inputs at +29 dB;
+    // inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll A08 FUN_024656d4 (both inputs at +29 dB;
     // the level control then sets the gain: measured against Windows
     // Mobile's recording on the kit, R830)
     const fn ladcin(self) -> u16 {

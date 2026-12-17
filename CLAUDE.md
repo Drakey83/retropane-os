@@ -67,4 +67,10 @@
    (that counts as the owner's reason in rule 4). Ask him only about how
    things look (visual design, mock-ups) and the game ports, in one sheet;
    never end a turn asking whether to keep going. A device run still waits
-   for his "ready".
+   for his "ready". **Since 2026-12-17 the owner starts a fresh session for
+   each piece of work, one at a time, to save credits** ("we are going to
+   start making new session to work on things one at a time"): a session
+   works only the line he gives it (or the top open line of ROADMAP "Now:
+   kit os-0041, then one session at a time"), keeps to his work order, and
+   before it ends writes where that line stands back into that section.
+   Claude still starts no session of its own.

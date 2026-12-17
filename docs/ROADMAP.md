@@ -156,6 +156,52 @@ In order (the gate's own steps; the backlog runs alongside, top first):
 
 ---
 
+## Now: kit os-0041, then one session at a time (the owner, 2026-12-17)
+
+The owner, 2026-12-17: "get to a stopping point with everything, and push
+what's done live, I want to test what we have now, and then we are going to
+start making new session to work on things one at a time and to save
+credits", and "update all documentation".
+
+**The stopping point (2026-12-17):** everything is on `switcher`, pushed to
+GitHub's `main` once `cargo xtask ci` passes on that exact commit (the
+merge record is in [reports/stop-2026-12-17.md](reports/stop-2026-12-17.md)).
+Kit os-0041 is built from it; its test card is
+`local/kits/os-0041-tests.md` (24 steps, the A50 first).
+
+**The owner's work order (2026-12-15 night, unchanged) and where each
+stands.** Each line is one session's work, taken one at a time, top first.
+A session starts by reading CLAUDE.md, this section and its line's links,
+and ends by updating this section.
+
+1. **Bluetooth and the Bluetooth app, music first: built, to be proven in
+   os-0041.** K1's fixes (1afe1ba9, 35087609), the A50's buttons (7cb23381,
+   dc40c7c5), the title bar's Bluetooth mark (9a817b33), a device renamed.
+   Next session: os-0041's card log read for the A50 steps (1-5); any fault
+   found is this line's work before anything below.
+2. **Multitasking and structure: not finished.**
+   - O5 (each app its own process): P1-P5 built (28df89dd, 51c450e4).
+     Left: P4's whole replay on the X51v, and **P6, the drivers into
+     ADR-0016's hosts** ([design/app-processes.md](design/app-processes.md)).
+   - K9, M3's background worker (the low frame rates of os-0032, R777).
+   - O12, multitasking by deadline ([design/multitasking.md](design/multitasking.md)).
+3. **Speed, smoothness and look:** the slid list built with the owner's
+   switch (R524, his pick in os-0041 step 12); K9's frame rates above; the
+   motion verdict of os-0041's card log names the rest.
+4. **Spotify (K12, R786):** built and host-tested through LegacySync on the
+   home network (299b3199, bbb44bb8); not yet run against Spotify itself.
+5. **The full Half-Life run (K13, R816):** the end reached on the PC only in
+   resumed pieces; the third whole run held at c1a1c route point 81. Next:
+   what blocks point 81, crates as floor for c2a3e, then one unbroken PC
+   run, then the X51v.
+
+**Set aside until 1-4 are done:** voice recording's rest and the Record
+button (R832; the driver layer 0422cebb and the encoder 01c5d542 are
+built); handwriting recognition, Pocket Notes' `.pwi`, the Pages mock-up
+sheet (notes-rule0.md, the scope rows `cargo xtask scope` lists).
+
+---
+
 ## Now: know the silicon first (owner, 2026-10-13)
 
 

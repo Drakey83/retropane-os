@@ -432,7 +432,15 @@ step grows it by more than 8 KiB).
 4. **S4 the CE personality's sound calls** (R7) with an old game and X50Mix,
    including the `WOM_DONE` latency comparison with Windows Mobile.
 5. **S5 recording** (A5), the microphone path measured first (read-only,
-   under Windows Mobile).
+   under Windows Mobile). *(2026-12-17: Dell's recording set-up read
+   statically from `wavedev.dll` A08 in place of the measurement (Claude's
+   call, the owner's delegation 2026-11-30; the comparison with Windows
+   Mobile's recording goes on the kit's card). Built: the driver layer
+   (0422cebb: the codec's inputs, level control and gate, I2S receive, the
+   DMA intake, `Audio::listen`) and the encoder (01c5d542: `rp-voice`, IMA
+   ADPCM WAV, the player plays it). Left (R832): A5's question and mark in
+   the shell, the file written as it records, Notes' voice notes, the
+   Record button.)*
 6. **S6 Bluetooth outputs**, with the peripherals design.
 
 ## S2 as built (2026-10-19)
