@@ -1818,7 +1818,7 @@ mod tests {
         // os-0042's page 0: (98 + 58) ms over 686 rows, ~0.23 ms a row
         let per = (98_328 + 57_952) * 13 / 4 / 686;
         let n = page_piece_rows(PAGE_BAND, per, SLICE_TICKS);
-        assert!(n >= PIECE_MIN_ROWS && n < PAGE_BAND, "{n}");
+        assert!((PIECE_MIN_ROWS..PAGE_BAND).contains(&n), "{n}");
         assert!(u32::from(n) * per <= SLICE_TICKS);
         assert_eq!(page_piece_rows(PAGE_BAND, 0, SLICE_TICKS), PAGE_BAND);
         assert_eq!(page_piece_rows(5, per, SLICE_TICKS), 5);
