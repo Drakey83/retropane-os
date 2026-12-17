@@ -111,6 +111,8 @@ pub(super) struct Loop<'a> {
     pub(super) org_load: (usize, u32),
     pub(super) org_saved: (u32, u32),
     pub(super) org_stall_logged: bool,
+    /// The card's number, by which LegacySync knows it.
+    pub(super) org_card: u32,
     pub(super) wall_id: u32,
     pub(super) swap_place: Option<(rp_today::swapfile::Place, u32)>,
     pub(super) sys: SysTodo,

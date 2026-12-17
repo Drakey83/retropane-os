@@ -76,7 +76,9 @@ min. A station that plays is never cut off for it.
   log packed: the same on both, nothing lost or doubled (`live_tests.rs`);
   the connecting rule over simulated days (`live.rs`); the card's number
   from FAT16, FAT32 and exFAT.
-- On the X51v: not yet.
+- Over LegacySync's own service at a socket, the X51v's code at the other
+  end (`over_the_service_s_own_connection`).
+- The X51v's image calls it and builds; on the X51v: not yet.
 
 ## Not here yet
 

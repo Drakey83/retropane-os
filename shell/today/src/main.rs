@@ -2924,6 +2924,10 @@ mod image {
         let org_load = (0usize, 0u32);
         let org_saved = (0u32, 0u32);
         let org_stall_logged = false;
+        let org_card = card.as_mut().map_or(0, |(c, start)| {
+            rp_hal_x51v::cardsink::settle_sd();
+            rp_fat::AnyVolume::serial(&mut *c, *start).unwrap_or(0)
+        });
         match card
             .as_mut()
             .and_then(|(c, start)| read_pack(c, *start, *b"RPSET", stream_buf))
@@ -3792,6 +3796,7 @@ mod image {
             org_load,
             org_saved,
             org_stall_logged,
+            org_card,
             wall_id,
             swap_place,
             sys,
@@ -4647,6 +4652,7 @@ mod image {
             // shown, else from the default (a pulled card: no gap, no box).
             let still = !pen_down && !shell.animating() && !shell.needs_frame() && !gfx.busy();
             organiser_pass(
+                now_ms,
                 still,
                 &ls.org,
                 &mut *card,
@@ -4655,6 +4661,7 @@ mod image {
                 &mut *ls.org_buf,
                 &mut ls.org_saved,
                 &mut ls.org_stall_logged,
+                &ls.org_card,
             );
             // The open program's card question (rp_today::cardfiles: an
             // import's list of files, a file, an export written), answered

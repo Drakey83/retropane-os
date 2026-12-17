@@ -14,6 +14,7 @@ use super::*;
 #[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn organiser_pass(
+    now_ms: u64,
     still: bool,
     org: &Option<rp_today::organiser::Files>,
     card: &mut Option<(crate::image::Card, u32)>,
@@ -22,7 +23,9 @@ pub(super) fn organiser_pass(
     org_buf: &mut [u8],
     org_saved: &mut (u32, u32),
     org_stall_logged: &mut bool,
+    org_card: &u32,
 ) {
+    let dock = shell.battery().is_some_and(|b| b.docked);
     // The organiser's store (docs/design/pim-store.md), while
     // nothing moves: its load a piece a pass (32 KiB), then each
     // change's sectors one a pass, written in place. A save isn't
@@ -69,6 +72,9 @@ pub(super) fn organiser_pass(
                     "organiser: the card refused three writes; the changes stay in RAM and are tried again each minute"
                 );
             }
+        } else if crate::osradio::organizer(now_ms, dock, s, *org_card) {
+            // (what it changed goes to the card in the next passes)
+            shell.pim_changed();
         }
     }
 }

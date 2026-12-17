@@ -3,7 +3,7 @@
 //! messages go.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rp_hublink::{Do, Kind, LINE};
 use rp_pim::store::{Kind as Rec, MEMORY, Store, tag};
@@ -41,6 +41,36 @@ impl Line for Wire {
             .push_back(String::from_utf8(b[..n - 1].to_vec()).unwrap());
         true
     }
+}
+
+/// The folders under `dir` and the X51v's organizer made the same: what is
+/// to be told it.
+fn both(pc: &mut Live, dir: &Path) -> Option<(Kind, Vec<u8>)> {
+    let east = |_| -360;
+    let (_, m) = pc
+        .sync(&dir.join("books"), &east, |o, books| {
+            for k in SORTS {
+                let one = books.join(format!("000000c4-{}", k.name()));
+                let x = o.view(k, &one.with_extension("names"));
+                let p = Only {
+                    at: folder(dir, k),
+                    end: k.ending().unwrap(),
+                };
+                let kept = dir.join("kept");
+                let r = sync(
+                    &x,
+                    &p,
+                    &one.with_extension("txt"),
+                    &kept,
+                    Both::Keep,
+                    &mut |_, _| true,
+                )?;
+                assert!(r.left.is_empty(), "{r:?}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    m
 }
 
 struct Desk {
@@ -104,31 +134,7 @@ impl Desk {
             self.wire.down.extend(m);
         }
         if self.pc.fresh() || look && self.pc.ready().is_some() {
-            let (dir, east) = (self.dir.clone(), |_| -360);
-            let (_, m) = self
-                .pc
-                .sync(&dir.join("books"), &east, |o, books| {
-                    for k in SORTS {
-                        let one = books.join(format!("000000c4-{}", k.name()));
-                        let x = o.view(k, &one.with_extension("names"));
-                        let p = Only {
-                            at: folder(&dir, k),
-                            end: k.ending().unwrap(),
-                        };
-                        let kept = dir.join("kept");
-                        let r = sync(
-                            &x,
-                            &p,
-                            &one.with_extension("txt"),
-                            &kept,
-                            Both::Keep,
-                            &mut |_, _| true,
-                        )?;
-                        assert!(r.left.is_empty(), "{r:?}");
-                    }
-                    Ok(())
-                })
-                .unwrap();
+            let m = both(&mut self.pc, &self.dir);
             self.wire.down.extend(m);
         }
     }
@@ -268,4 +274,80 @@ fn nothing_is_lost_or_doubled_whenever_it_is_cut() {
         assert_eq!(s.all(Rec::Note).count(), theirs.len(), "seed {seed}");
         assert_eq!(d.folder(Sort::Notes).list().unwrap().len(), theirs.len());
     }
+}
+
+/// The connection as it is: LegacySync's own service at a socket, the
+/// X51v's own code at the other end of it.
+#[test]
+fn over_the_service_s_own_connection() {
+    use crate::spotify::service::Service;
+    use crate::stream::serve::{serve, tests as far};
+
+    struct Link(far::Far, Option<(Kind, Vec<u8>)>);
+    impl Line for Link {
+        fn there(&self) -> u32 {
+            1
+        }
+        fn said(&mut self) -> Option<(Kind, &[u8])> {
+            self.1 = loop {
+                let (kind, _, b) = self.0.any()?;
+                if matches!(kind, Kind::Want | Kind::Log) {
+                    break Some((kind, b));
+                }
+            };
+            self.1.as_ref().map(|(k, b)| (*k, &b[..]))
+        }
+        fn ask(&mut self, ask: &Do<'_>) -> bool {
+            use std::io::Write as _;
+            let mut b = [0; LINE];
+            let n = ask.line(1, &mut b).unwrap();
+            self.0.0.write_all(&b[..n]).unwrap();
+            true
+        }
+    }
+
+    let d = Desk::new("socket");
+    let hub: &'static Service = Box::leak(Box::new(Service::new(d.dir.clone(), d.dir.clone())));
+    let (l, port) = far::listener();
+    std::thread::spawn(move || serve(&l, far::KEY, (48_000, 2, 160), hub, || Ok(far::Tone(0))));
+    let mut link = Link(far::Far::open(port, ""), None);
+    let few = std::time::Duration::from_millis(5);
+    link.0.0.set_read_timeout(Some(few)).unwrap();
+
+    let mut m = vec![0; MEMORY];
+    let mut s = Store::new(&mut m);
+    s.load_start(None);
+    let start = four(12_000 * 1440);
+    s.put(
+        Rec::Appointment,
+        None,
+        &[(tag::TITLE, b"there"), (tag::START, &start)],
+    )
+    .unwrap();
+    d.folder(Sort::Notes)
+        .write("here.md", b"here\nwords\n")
+        .unwrap();
+
+    let mut x = X51v::new();
+    let mut now = 0;
+    // (a step is a pass of the X51v's; the second change is made midway)
+    for k in 0..400 {
+        now += 50;
+        x.step(&mut link, &mut s, 0xC4, now);
+        if hub.live().live().fresh() || k == 200 {
+            let mut pc = hub.live().live();
+            if pc.ready().is_some()
+                && let Some(m) = both(&mut pc, &d.dir)
+            {
+                hub.live().tell(m);
+            }
+        }
+        if k == 199 {
+            assert_eq!(s.all(Rec::Note).count(), 1, "the PC's note came");
+            assert_eq!(d.folder(Sort::Calendar).list().unwrap().len(), 1);
+            d.folder(Sort::Notes).write("later.md", b"later\n").unwrap();
+        }
+    }
+    assert_eq!(s.all(Rec::Note).count(), 2, "one made while it is open");
+    assert!(x.settled());
 }

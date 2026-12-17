@@ -11,6 +11,7 @@ pub use rp_today::stream::{Now, Why};
 use rp_today::stream::{Station, TITLE_MAX};
 
 use rp_player::hub::Source;
+use rp_player::live::{Line as _, Live, Sight, When};
 
 use crate::ostls::Line;
 
@@ -144,6 +145,74 @@ pub fn hub_open(url: Option<&[u8]>) -> Result<(), Why> {
             r.app_close();
             Ok(())
         }
+    })
+}
+
+/// The organizer kept the same as LegacySync's while this runs
+/// (docs/design/legacysync-live.md).
+struct Organizer {
+    live: Live,
+    when: When,
+    /// LegacySync's address, as Music keeps it among the records, and the
+    /// count of changes it was read at.
+    url: [u8; 200],
+    read: Option<u32>,
+    open: bool,
+}
+
+static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
+    live: Live::new(),
+    when: When::new(),
+    url: [0; 200],
+    read: None,
+    open: false,
+});
+
+/// The organizer's pass, its records loaded: the connection opened and let
+/// go as [`When`] says, what came taken and what is asked sent. `card`: the
+/// card's number. `true`: LegacySync changed records.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn organizer(now: u64, dock: bool, store: &mut rp_pim::store::Store<'_>, card: u32) -> bool {
+    use core::fmt::Write as _;
+    ORG.with(|o| {
+        if o.read != Some(store.changes()) {
+            o.read = Some(store.changes());
+            o.url = [0; 200];
+            rp_app::menu::load_from(store, b"Music link", &mut o.url);
+        }
+        let n = o.url.iter().position(|&c| c == 0).unwrap_or(o.url.len());
+        if n == 0 {
+            return false;
+        }
+        let url = &o.url[..n];
+        R.with(|r| {
+            let open = o.when.step(Sight {
+                now,
+                net: r.station.linked(),
+                dock,
+                open: r.live(),
+                there: r.live() && r.there() != 0,
+                settled: o.live.settled(),
+                changes: store.changes(),
+            });
+            if open && !r.live() {
+                let _ = r.live_open(url);
+            } else if !open && r.live() {
+                r.live_close();
+            }
+            if r.live() != o.open {
+                o.open = r.live();
+                let _ = writeln!(
+                    rp_hal_x51v::devices::RunLog,
+                    "legacysync: the organizer's connection {} at {now} ms",
+                    if o.open { "opened" } else { "let go" }
+                );
+            }
+            // (Music's or the player's connection serves as well)
+            o.live.step(r, store, card, now);
+        });
+        o.live.changed()
     })
 }
 

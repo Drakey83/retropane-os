@@ -3,7 +3,7 @@ use rp_hublink::{Do, Kind, Parts};
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
 /// A 440 Hz stereo tone, 48 kHz, as a capture would hand it.
-struct Tone(u64);
+pub(crate) struct Tone(pub(crate) u64);
 
 impl Source for Tone {
     fn read(&mut self, out: &mut Vec<i16>, wait_ms: u32) -> Result<usize, String> {
@@ -18,7 +18,7 @@ impl Source for Tone {
     }
 }
 
-const KEY: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const KEY: &str = "0123456789abcdef0123456789abcdef";
 
 #[test]
 fn the_x51v_s_address_is_a_name_and_the_key_and_nothing_else() {
@@ -115,13 +115,13 @@ impl Hub for Echo {
 static NONE: Echo = Echo(AtomicU32::new(0), AtomicU32::new(0));
 static TURN: AtomicU32 = AtomicU32::new(0);
 
-type Message = (Kind, u8, Vec<u8>);
+pub(crate) type Message = (Kind, u8, Vec<u8>);
 
 /// The far end, as the X51v reads it.
-struct Far(TcpStream, Parts, Vec<u8>, Vec<Message>);
+pub(crate) struct Far(pub(crate) TcpStream, Parts, Vec<u8>, Vec<Message>);
 
 impl Far {
-    fn open(port: u16, first: &str) -> Self {
+    pub(crate) fn open(port: u16, first: &str) -> Self {
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         // (an ask sent with the request, before its answer)
@@ -140,6 +140,17 @@ impl Far {
     fn next(&mut self, kind: Kind) -> Option<(Message, usize)> {
         let mut heard = 0;
         loop {
+            match self.any()? {
+                m if m.0 == kind => return Some((m, heard)),
+                m if m.0 == Kind::Sound => heard += m.2.len(),
+                _ => {}
+            }
+        }
+    }
+
+    /// The next whole message (none: the read timed out, or it ended).
+    pub(crate) fn any(&mut self) -> Option<Message> {
+        loop {
             while !self.2.is_empty() {
                 let (n, p) = self.1.next(&self.2).unwrap();
                 let mut whole = None;
@@ -153,10 +164,8 @@ impl Far {
                     whole = p.end.then(|| self.3.remove(i));
                 }
                 self.2.drain(..n);
-                match whole {
-                    Some(m) if m.0 == kind => return Some((m, heard)),
-                    Some(m) if m.0 == Kind::Sound => heard += m.2.len(),
-                    _ => {}
+                if whole.is_some() {
+                    return whole;
                 }
             }
             let mut b = [0u8; 700];
@@ -253,7 +262,7 @@ fn the_link_needs_the_key() {
     }
 }
 
-fn listener() -> (TcpListener, u16) {
+pub(crate) fn listener() -> (TcpListener, u16) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     (l, port)

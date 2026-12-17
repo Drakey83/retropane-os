@@ -276,6 +276,13 @@ impl Shell {
         self.volume_loaded();
     }
 
+    /// Its records changed outside the shell while it runs (LegacySync):
+    /// reminders looked for, and what shows drawn again.
+    pub fn pim_changed(&mut self) {
+        self.pim_loaded();
+        self.restate();
+    }
+
     /// The year (the shell's [`super::Time`] has none). Without it the year
     /// is the first from 2024 on whose date falls on the clock's weekday.
     pub fn set_year(&mut self, year: u16) {

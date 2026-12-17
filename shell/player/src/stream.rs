@@ -665,6 +665,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
     }
 
+    /// Whether the network has an address.
+    #[must_use]
+    pub const fn linked(&self) -> bool {
+        self.up
+    }
+
     /// A payload from the link into the stack.
     pub fn input(&mut self, et: u16, p: &[u8], now: u64) {
         if self.up {
