@@ -258,16 +258,16 @@ be missing.
 | Notes written on an appointment | Notes tab | pending |  |
 | Attendees: required and optional, a meeting request sent to them | Attendees; Send meeting request | pending |  |
 | A meeting request answered: accept, tentative, decline, propose a new time; reply and forward | Messaging's meeting request | pending |  |
-| Delete an appointment, and only one day of a repeat or the series | Delete Appointment; All or One | pending |  |
+| Delete an appointment, and only one day of a repeat or the series (ours: Delete, then "This day" or "All of them" for a repeat, R566) | Delete Appointment; All or One | built | apps/calendar/src/lib.rs |
 | Copy an appointment (cut, copy, paste) | Edit > Cut, Copy, Paste | pending |  |
 | Beam an appointment | Beam Appointment | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
 | Out of Office (the Exchange server's) | Tools > Out of Office | blocked: owner 2026-11-15 sign off without it: Exchange and online accounts need an app registration and accounts only the owner can create, and a server to test against |  |
 | Show only some categories | Filter | pending |  |
-| Which view it opens in | Options > Start in | pending |  |
-| The week's first day chosen (ours: the region's by default) | Options > 1st day of week | pending |  |
+| Which view it opens in (Settings' Opens on: Today, Agenda, Day, Week or Month) | Options > Start in | built | apps/calendar/src/lib.rs |
+| The week's first day chosen (ours: the region's by default; Settings' Weeks start: Sunday or Monday over it, in the strip, Week and Month) | Options > 1st day of week | built | apps/calendar/src/lib.rs |
 | A week of five or seven days | Options > Week view | pending |  |
-| Half-hour slots in the day | Options > Show half hour slots | pending |  |
-| Week numbers shown | Options > Show week numbers | pending |  |
+| Half-hour slots in the day (Settings' Half hours in Day: a fainter line each) | Options > Show half hour slots | built | apps/calendar/src/lib.rs |
+| Week numbers shown (Settings' Week numbers: each Month row's ISO week, Outlook's) | Options > Show week numbers | built | apps/calendar/src/lib.rs |
 | A reminder set for every new appointment, its time chosen | Options > Set reminders for new items | built | apps/calendar/src/lib.rs |
 | Icons on an appointment for its reminder, repeat, notes, location, attendees and privacy | Options > Show icons | pending |  |
 | Appointments from the PC's Outlook kept and sent back (ours: .ics files from the PC or the card, Outlook's own lines kept whole) | ActiveSync | built | shell/pim/src/ics.rs, apps/calendar/src/files.rs |

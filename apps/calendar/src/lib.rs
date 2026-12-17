@@ -611,7 +611,7 @@ fn mix_rect(a: Rect, b: Rect, p: i32) -> Rect {
 /// The views along the foot, and their words.
 /// Calendar's settings (R412's one page; R411's ring and sound are the
 /// default for a new appointment's alert).
-const SETTINGS: [Setting; 3] = [
+const SETTINGS: [Setting; 7] = [
     Setting {
         section: b"NEW APPOINTMENTS",
         word: b"Alert",
@@ -636,9 +636,54 @@ const SETTINGS: [Setting; 3] = [
         options: &menu::TONE_NAMES,
         tone: true,
     },
+    // Windows Mobile's Options page, each a choice of its own: the view
+    // it starts in, the week's first day (ours: the region's unless one
+    // is chosen), half-hour lines in Day, and week numbers in Month.
+    Setting {
+        section: b"VIEWS",
+        word: b"Opens on",
+        options: &LABELS,
+        tone: false,
+    },
+    Setting {
+        section: b"VIEWS",
+        word: b"Weeks start",
+        options: &[b"As the region does", b"On Sunday", b"On Monday"],
+        tone: false,
+    },
+    Setting {
+        section: b"VIEWS",
+        word: b"Half hours in Day",
+        options: &[b"Not shown", b"A line each"],
+        tone: false,
+    },
+    Setting {
+        section: b"VIEWS",
+        word: b"Week numbers",
+        options: &[b"Not shown", b"In Month"],
+        tone: false,
+    },
 ];
-/// At the start (as quick add always did), one chime, the glass tone.
-const PREFS: [u8; SETTINGS.len()] = [0, 0, 0];
+/// At the start (as quick add always did), one chime, the glass tone;
+/// opens on Today, weeks as the region's, no half hours, no numbers.
+const PREFS: [u8; SETTINGS.len()] = [0, 0, 0, 0, 0, 0, 0];
+/// [`SETTINGS`]' places.
+const P_OPENS: usize = 3;
+const P_WEEK: usize = 4;
+const P_HALF: usize = 5;
+const P_NUMBERS: usize = 6;
+
+/// The ISO 8601 week number of `day`'s week (its Thursday's year counts):
+/// Outlook's, and Europe's printed calendars'.
+fn iso_week(day: i32) -> u8 {
+    let thu = day - i32::from(date::weekday(day)) + 3;
+    let jan1 = date::days_from(date::Date {
+        year: date::date_of(thu).year,
+        month: 1,
+        day: 1,
+    });
+    ((thu - jan1) / 7 + 1) as u8
+}
 /// The Alert setting's lead, minutes (its last value: none).
 const ALERT_LEADS: [u32; 4] = [0, 10, 60, 1440];
 /// The tab views' three-dot menu (R412), before Settings and About.
@@ -2384,6 +2429,16 @@ impl Calendar {
         (out, n)
     }
 
+    /// Whether weeks start on Sunday: the setting's choice, else the
+    /// region's (the US and Canada's Sunday, Monday elsewhere).
+    fn sunday(&self, cx: &Ctx) -> bool {
+        match self.prefs[P_WEEK] {
+            1 => true,
+            2 => false,
+            _ => cx.us,
+        }
+    }
+
     fn colour(&self, a: &Appt) -> u32 {
         if a.task {
             return tint::TASKS;
@@ -2439,7 +2494,7 @@ impl Calendar {
         let band = Rect::new(MARGIN, y, WIDE, 62);
         self.strip_at = Some(band);
         let off = self.strip_offset();
-        let first = self.day - in_week(self.day, cx.us);
+        let first = self.day - in_week(self.day, self.sunday(cx));
         if off == 0 {
             self.week_cells(f, cx, y, first, i32::from(MARGIN), true);
             return;
@@ -2510,7 +2565,7 @@ impl Calendar {
     /// vanishes as a week lands.
     #[inline(never)]
     fn week_cells(&mut self, f: &mut Frame, cx: &Ctx, y: u16, first: i32, x0: i32, hits: bool) {
-        let lit = in_week(self.day, cx.us);
+        let lit = in_week(self.day, self.sunday(cx));
         for i in 0..7u16 {
             let d = first + i32::from(i);
             let x = x0 + i32::from(i) * 64;
@@ -2520,7 +2575,7 @@ impl Calendar {
             if hits && let Some((l, w)) = motion::span(x, 64) {
                 self.hits.add(Rect::new(l, y, w, 62), Hit::Day(d));
             }
-            let name = column_name(i, cx.us);
+            let name = column_name(i, self.sunday(cx));
             let tx = x + i32::from(64u16.saturating_sub(cx.fonts.label.width(name)) / 2);
             if let Some((px, from)) = motion::on_screen(cx.fonts.label, tx, name) {
                 kit::text(f, px, y + 14, cx.fonts.label, DIM, &name[from..]);
@@ -2605,7 +2660,8 @@ impl Calendar {
     /// slides it in from that side (the motion's whole frame list drawn,
     /// as a drag's).
     fn step_day(&mut self, by: i32, cx: &Ctx) -> Reply {
-        let week = |d: i32| d - in_week(d, cx.us);
+        let sun = self.sunday(cx);
+        let week = |d: i32| d - in_week(d, sun);
         let before = week(self.day);
         self.day += by;
         if week(self.day) == before || !matches!(self.view, View::Day | View::Agenda) {
@@ -2649,7 +2705,7 @@ impl Calendar {
                 self.motion = Some(Motion::Zoom {
                     from,
                     to,
-                    cell: self.zoom_cell(from, to, cx.us),
+                    cell: self.zoom_cell(from, to, self.sunday(cx)),
                     k: 0,
                 });
                 Reply::Animate
@@ -3007,7 +3063,7 @@ impl Calendar {
         // The week: how full each day is; a tap shows that day's board.
         let wy = card.y + card.h + 8;
         kit::section(f, cx, wy, b"THIS WEEK", t);
-        let first = self.day - in_week(self.day, cx.us);
+        let first = self.day - in_week(self.day, self.sunday(cx));
         let cell = (WIDE - 6 * 7) / 7;
         for i in 0..7u16 {
             let day = first + i32::from(i);
@@ -3030,7 +3086,7 @@ impl Calendar {
                 } else {
                     DIM
                 },
-                column_name(i, cx.us),
+                column_name(i, self.sunday(cx)),
             );
             let mut b = Buf::<4>::new();
             b.num(u32::from(date::date_of(day).day));
@@ -3293,6 +3349,13 @@ impl Calendar {
                 r: Rect::new(MARGIN + 52, hy, WIDE - 52, 1),
                 color: kit::alpha(TEXT, 0x30),
             });
+            // Its half hour, fainter (Windows Mobile's half-hour slots).
+            if self.prefs[P_HALF] == 1 {
+                f.push(rp_app::Cmd::Tint {
+                    r: Rect::new(MARGIN + 52, hy + per / 2, WIDE - 52, 1),
+                    color: kit::alpha(TEXT, 0x18),
+                });
+            }
         }
         let end = first_h + hours;
         if last_h > end {
@@ -3378,7 +3441,7 @@ impl Calendar {
     /// one, opens its day.
     #[inline(never)]
     fn week_view(&mut self, f: &mut Frame, cx: &Ctx, top: u16) {
-        let first = self.day - in_week(self.day, cx.us);
+        let first = self.day - in_week(self.day, self.sunday(cx));
         let lens = (self.day - first) as u16;
         // Column `i`: its left edge and width.
         let col = |i: u16| week_col(lens, i);
@@ -3424,12 +3487,15 @@ impl Calendar {
 
     #[inline(never)]
     fn month_view(&mut self, f: &mut Frame, cx: &Ctx, top: u16) {
-        let (d, start, lead, rows) = self.month_shape(cx.us);
+        let (d, start, lead, rows) = self.month_shape(self.sunday(cx));
         self.unfold_hits(cx, top, false);
         let mut y = top;
         Self::month_name(f, cx, d, top, TEXT);
         y += 28;
-        for (i, w) in (0..7u16).map(|i| column_name(i, cx.us)).enumerate() {
+        for (i, w) in (0..7u16)
+            .map(|i| column_name(i, self.sunday(cx)))
+            .enumerate()
+        {
             kit::centred(
                 f,
                 Rect::new(MARGIN + i as u16 * 64, y, 64, 18),
@@ -3466,6 +3532,14 @@ impl Calendar {
                 let col = if inside { TEXT } else { kit::alpha(DIM, 0x70) };
                 kit::text(f, x + 8, cy + 19, cx.fonts.ui, col, b.get());
                 self.day_bars(f, day, x, cy, 255);
+                // The row's week number in its first cell's corner (its
+                // Monday's ISO week, whichever day the row starts on).
+                if c == 0 && self.prefs[P_NUMBERS] == 1 {
+                    let monday = day + i32::from(self.sunday(cx));
+                    let mut w = Buf::<4>::new();
+                    w.num(u32::from(iso_week(monday)));
+                    kit::right(f, x + 58, cy + 15, cx.fonts.label, tint::CALENDAR, w.get());
+                }
             }
         }
         y += rows * ch + 6;
@@ -3514,12 +3588,12 @@ impl Calendar {
     /// name's first letter).
     #[inline(never)]
     fn week_head(&self, f: &mut Frame, cx: &Ctx, (top, row_y): (u16, u16), p: i32) {
-        let lens = in_week(self.day, cx.us) as u16;
+        let lens = in_week(self.day, self.sunday(cx)) as u16;
         for i in 0..7u16 {
             let day = self.day - i32::from(lens) + i32::from(i);
             let (wx, ww) = week_col(lens, i);
             let mx = MARGIN + i * 64;
-            let name = column_name(i, cx.us);
+            let name = column_name(i, self.sunday(cx));
             let name = if i == lens || p < 128 {
                 name
             } else {
@@ -3602,7 +3676,7 @@ impl Calendar {
     #[inline(never)]
     fn unfold_hits(&mut self, cx: &Ctx, top: u16, week: bool) {
         if week {
-            let first = self.day - in_week(self.day, cx.us);
+            let first = self.day - in_week(self.day, self.sunday(cx));
             let lens = (self.day - first) as u16;
             for i in 0..7u16 {
                 let d = first + i32::from(i);
@@ -3620,7 +3694,7 @@ impl Calendar {
             }
             return;
         }
-        let (_, start, lead, rows) = self.month_shape(cx.us);
+        let (_, start, lead, rows) = self.month_shape(self.sunday(cx));
         for r in 0..rows {
             for c in 0..7u16 {
                 self.hits.add(
@@ -3696,7 +3770,7 @@ impl Calendar {
         self.unfold_hits(cx, top, week);
         let out = (256 - p).clamp(0, 255) as u8; // the month's parts' strength
         let into = p.clamp(0, 255) as u8; // the week's
-        let (d, start, lead, rows) = self.month_shape(cx.us);
+        let (d, start, lead, rows) = self.month_shape(self.sunday(cx));
         let at = (self.day - start + lead) as u16;
         let (row, lens) = (at / 7, at % 7);
         let grid = top + 48;
@@ -4069,6 +4143,12 @@ impl Program for Calendar {
         if !self.prefs_read {
             self.prefs_read = true;
             menu::load(cx, b"Calendar", &mut self.prefs);
+            // The view it opens on (a fresh opening is on Today).
+            if self.view == View::Home
+                && let Some(&v) = TABS.get(usize::from(self.prefs[P_OPENS]))
+            {
+                self.view = v;
+            }
         }
         if self.view == View::Settings {
             menu::settings_page(

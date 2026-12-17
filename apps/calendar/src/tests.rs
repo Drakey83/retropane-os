@@ -2474,3 +2474,69 @@ fn the_agenda_s_rows_keep_their_keys_as_the_list_moves() {
     );
     assert!(changed.is_empty());
 }
+
+/// Every text a draw of `c` makes.
+fn all_texts(c: &mut Calendar, cx: &Ctx) -> std::vec::Vec<std::vec::Vec<u8>> {
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut *c, &mut f, cx);
+    f.cmds()
+        .filter_map(|c| match *c {
+            rp_app::Cmd::Text { text, .. } => Some(f.text_of(text).to_vec()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn iso_week_numbers_follow_the_thursday() {
+    let d = |y, m, day| {
+        date::days_from(date::Date {
+            year: y,
+            month: m,
+            day,
+        })
+    };
+    assert_eq!(iso_week(d(2026, 1, 1)), 1, "a Thursday: week 1");
+    assert_eq!(iso_week(d(2024, 12, 30)), 1, "the Monday of 2025's week 1");
+    assert_eq!(iso_week(d(2021, 1, 3)), 53, "a Sunday in 2020's week 53");
+    assert_eq!(iso_week(d(2026, 12, 17)), 51);
+}
+
+#[test]
+fn the_views_options_are_kept_and_followed() {
+    // Opens on Week, weeks from Monday in the US region, half hours and
+    // week numbers shown.
+    let pim = store();
+    let cx = ctx(pim);
+    assert!(menu::save(&cx, b"Calendar", &[0, 0, 0, 3, 2, 1, 1]));
+    let mut c = opened(19_723);
+    draw(&mut c, &cx);
+    assert_eq!(c.view, View::Week, "opens on the view chosen");
+    assert!(!c.sunday(&cx), "Monday chosen over the region's Sunday");
+    c.show(View::Month);
+    let t = all_texts(&mut c, &cx);
+    let mon = t.iter().position(|w| w == b"MON").expect("MON drawn");
+    let sun = t.iter().position(|w| w == b"SUN").expect("SUN drawn");
+    assert!(mon < sun, "MON the first column");
+    // A number a row (January 2024: five rows, weeks 1 to 5).
+    let shown = t.len();
+    c.prefs[P_NUMBERS] = 0;
+    let without = all_texts(&mut c, &cx).len();
+    assert_eq!(shown - without, 5, "a week number a row");
+    c.prefs[P_NUMBERS] = 1;
+    // Day: a half-hour line between each hour's.
+    c.show(View::Day);
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
+    let faint = f
+        .cmds()
+        .filter(|c| matches!(c, rp_app::Cmd::Tint { r, color } if r.h == 1 && *color == kit::alpha(TEXT, 0x18)))
+        .count();
+    assert!(faint >= 4, "half-hour lines: {faint}");
+    // The region's own again: Sunday first, no half hours.
+    assert!(menu::save(&cx, b"Calendar", &[0, 0, 0, 0, 0, 0, 0]));
+    let mut c = opened(19_723);
+    draw(&mut c, &cx);
+    assert_eq!(c.view, View::Home);
+    assert!(c.sunday(&cx));
+}
