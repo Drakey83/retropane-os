@@ -2311,3 +2311,37 @@ fn now_playing_s_foot_has_lists_and_every_word_fits() {
         );
     }
 }
+
+/// Kit os-0041 (R839): "they keyboard close button isnt working"; the card
+/// log has three DONEs to Music that it said nothing to. A library search
+/// left standing (`searching`) took every DONE, though the keys up were
+/// Spotify's: typing goes only to the field the keys are for, and one DONE
+/// puts the keys away whatever was left standing.
+#[test]
+fn one_done_puts_the_keys_away_whatever_field_was_left_standing() {
+    let ms = 1000;
+    let full = |ms| ctx_full(ms, Some(pics()), None);
+    let mut p = music_program(&full(ms), 0);
+    p.view().app_tab(Tab::Lists);
+    // Spotify's search typing, a library search left standing behind it
+    p.lib.m.detail = Some(crate::music_app::Detail::Cloud);
+    p.cloud.typing = true;
+    p.lib.m.searching = true;
+    assert!(p.keyboard().is_some());
+    p.event(Event::Char(b'a'), &full(ms));
+    assert_eq!(p.lib.m.query_n, 0, "typed into the search not shown");
+    p.event(Event::Done, &full(ms));
+    assert!(p.keyboard().is_none(), "the keys still up");
+    // every field: one DONE each
+    for set in [
+        |p: &mut MusicApp| p.lib.m.naming = true,
+        |p: &mut MusicApp| p.lib.m.typing_url = true,
+        |p: &mut MusicApp| p.cloud.typing = true,
+    ] {
+        p.lib.m.detail = Some(crate::music_app::Detail::Cloud);
+        set(&mut p);
+        assert!(p.keyboard().is_some());
+        p.event(Event::Done, &full(ms));
+        assert!(p.keyboard().is_none());
+    }
+}

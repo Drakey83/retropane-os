@@ -67,6 +67,83 @@ pub struct MusicApp {
 }
 
 impl MusicApp {
+    /// An event to what it is for ([`Program::event`] without its DONE
+    /// guard).
+    fn routed(&mut self, e: Event, cx: &Ctx) -> Reply {
+        self.ms = cx.ms;
+        let mut v = self.view();
+        v.keep_stations(cx);
+        if let Some(r) = v.text_event(e) {
+            return r;
+        }
+        if let Some(r) = v.music_alone_event(e, cx) {
+            return r;
+        }
+        if let Some(r) = v.search_event(e) {
+            return r;
+        }
+        if self.lib.m.detail == Some(crate::music_app::Detail::Cloud) && self.cloud.typing {
+            match e {
+                Event::Char(c) => self.cloud.letter(Some(c), cx.ms),
+                Event::Delete => self.cloud.letter(None, cx.ms),
+                Event::Done => self.cloud.typed(),
+                _ => {}
+            }
+            // (stepped on: the search is asked for once the typing rests)
+            if matches!(e, Event::Char(_) | Event::Delete | Event::Done) {
+                self.s.list.top();
+                return Reply::Animate;
+            }
+        }
+        match e {
+            Event::Key(k) => self.view().app_key(k, cx.ms),
+            Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
+                if matches!(e, Event::Tick) {
+                    // a song may have ended since: asked again, once a
+                    // second
+                    self.lib.ticked(cx.ms);
+                    self.cloud.step(cx.ms);
+                }
+                let r = {
+                    let MusicApp {
+                        lib,
+                        cloud,
+                        s,
+                        stroke,
+                        air,
+                        ..
+                    } = self;
+                    let mut v = View {
+                        m: &mut lib.m,
+                        s,
+                        files: &mut lib.files,
+                        air: *air,
+                        icons: &lib.icons,
+                        cloud: Some(cloud),
+                    };
+                    v.app_pen(e, cx, stroke)
+                };
+                // (an answer on its way is looked for at each step)
+                let waits = self.cloud.waiting() || self.lib.waits();
+                match (e, self.lib.deck_moves(cx.ms, cx.levels) || waits) {
+                    (Event::Tick, true) => Reply::Animate,
+                    (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
+                    _ => r,
+                }
+            }
+            _ => Reply::Nothing,
+        }
+    }
+
+    /// Every field's keys put away (a DONE that found one still standing).
+    fn keys_away(&mut self) {
+        let m = &mut self.lib.m;
+        (m.naming, m.typing_url, m.searching) = (false, false, false);
+        if self.cloud.typing {
+            self.cloud.typed();
+        }
+    }
+
     /// Made in `slot` (the program's own memory, a field at a time: the
     /// library is large), on Now Playing.
     pub fn make_in(slot: &mut core::mem::MaybeUninit<Self>, _sys: System) -> &mut Self {
@@ -213,69 +290,19 @@ impl Program for MusicApp {
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
-        self.ms = cx.ms;
-        let mut v = self.view();
-        v.keep_stations(cx);
-        if let Some(r) = v.text_event(e) {
-            return r;
+        let typing = self.keyboard().is_some();
+        let r = self.routed(e, cx);
+        // DONE always puts the keys away (kit os-0041: "they keyboard close
+        // button isnt working"), whatever field was left standing
+        if e == Event::Done && typing && self.keyboard().is_some() {
+            self.keys_away();
+            return if r == Reply::Nothing {
+                Reply::Redraw
+            } else {
+                r
+            };
         }
-        if let Some(r) = v.music_alone_event(e, cx) {
-            return r;
-        }
-        if let Some(r) = v.search_event(e) {
-            return r;
-        }
-        if self.lib.m.detail == Some(crate::music_app::Detail::Cloud) && self.cloud.typing {
-            match e {
-                Event::Char(c) => self.cloud.letter(Some(c), cx.ms),
-                Event::Delete => self.cloud.letter(None, cx.ms),
-                Event::Done => self.cloud.typed(),
-                _ => {}
-            }
-            // (stepped on: the search is asked for once the typing rests)
-            if matches!(e, Event::Char(_) | Event::Delete | Event::Done) {
-                self.s.list.top();
-                return Reply::Animate;
-            }
-        }
-        match e {
-            Event::Key(k) => self.view().app_key(k, cx.ms),
-            Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
-                if matches!(e, Event::Tick) {
-                    // a song may have ended since: asked again, once a
-                    // second
-                    self.lib.ticked(cx.ms);
-                    self.cloud.step(cx.ms);
-                }
-                let r = {
-                    let MusicApp {
-                        lib,
-                        cloud,
-                        s,
-                        stroke,
-                        air,
-                        ..
-                    } = self;
-                    let mut v = View {
-                        m: &mut lib.m,
-                        s,
-                        files: &mut lib.files,
-                        air: *air,
-                        icons: &lib.icons,
-                        cloud: Some(cloud),
-                    };
-                    v.app_pen(e, cx, stroke)
-                };
-                // (an answer on its way is looked for at each step)
-                let waits = self.cloud.waiting() || self.lib.waits();
-                match (e, self.lib.deck_moves(cx.ms, cx.levels) || waits) {
-                    (Event::Tick, true) => Reply::Animate,
-                    (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
-                    _ => r,
-                }
-            }
-            _ => Reply::Nothing,
-        }
+        r
     }
 
     fn radio(&mut self, n: radio::Note, _cx: &Ctx) -> Reply {

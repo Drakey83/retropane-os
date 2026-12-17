@@ -127,7 +127,10 @@ impl<H: Host> View<'_, H> {
 
     /// The search being typed (R763); `None` leaves the event on.
     pub fn search_event(&mut self, e: Event) -> Option<Reply> {
-        if !self.m.searching {
+        // only while its keys are the ones shown (as `keyboard`): a search
+        // left standing behind Spotify's took Spotify's DONE (kit os-0041,
+        // "they keyboard close button isnt working")
+        if !self.m.searching || self.m.app() != Some(crate::Tab::Songs) || self.m.detail.is_some() {
             return None;
         }
         match e {
