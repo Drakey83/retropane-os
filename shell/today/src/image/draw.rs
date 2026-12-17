@@ -451,6 +451,9 @@ pub(super) fn frame_pass(
     }
     if (commit.is_some() || (shell.needs_frame() || ring_due || ls.frame_prepared) && !ls.revealing)
         && !gfx.busy()
+        // (a layer's change waiting for the blanking lands first: the
+        // slid list's move, R524's slide-1 on the X51v)
+        && !gfx.commit_pending()
         && !gfx.aside_held()
         && !held
     {

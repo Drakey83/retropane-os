@@ -219,6 +219,13 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         frame: &mut Frame,
         clock: &mut C,
     ) -> Option<Result<Step, Error>> {
+        // The slide's own move still waits for the blanking: this frame
+        // waits a pass (`busy` counts the engine's work only, so a caller
+        // may hand one in now; slide-1 on the X51v, 2026-12-16: every
+        // slide ended on its second frame, refused for its own layer).
+        if self.slide.live && self.commit_pending() {
+            return Some(Err(Error::Busy));
+        }
         if !self.slide.on && !self.slide.live
             || self.job != Job::None
             || self.aside_held()

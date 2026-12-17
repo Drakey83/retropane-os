@@ -4135,6 +4135,39 @@ mod moving {
         }
     }
 
+    /// R524, slide-1 on the X51v (2026-12-16): a slid frame's move waits
+    /// for the blanking, and a caller (going by `busy`, the engine's work)
+    /// may hand the next frame in meanwhile: it waits as busy, the slide
+    /// goes on, and once the move lands the next frame slides on.
+    #[test]
+    fn a_frame_handed_in_before_the_slides_move_lands_waits_and_the_slide_goes_on() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        r.g.set_slide_lists(true);
+        assert_eq!(r.frame_moving(&mut faded_list(0, 0, 32, 0)), Step::Shown);
+        // Early in the scan: the move waits for the blanking.
+        r.clock.set(at_line(&r, 100));
+        let mut f = faded_list(13, 13, 32, 0);
+        let step = r.g.frame_moving(&mut f, &mut r.clock).unwrap();
+        assert!(matches!(step, Step::Wait(_)), "{step:?}");
+        assert!(r.g.commit_pending() && !r.g.busy());
+        // The next frame, now: busy, the slide not ended.
+        let mut f = faded_list(26, 26, 32, 0);
+        assert_eq!(r.g.frame_moving(&mut f, &mut r.clock), Err(Error::Busy));
+        let st = r.g.slide_stats();
+        assert_eq!((st.begun, st.ended, st.frames), (1, 0, 2), "{st:?}");
+        // In the blanking: the move lands, and the next frame slides on.
+        r.clock
+            .set(at_line(&r, 641) - 645 * LINE_NS as u32 / 1000 - 1);
+        assert_eq!(r.g.poll(&mut r.clock), Step::Shown);
+        assert!(!r.g.commit_pending());
+        let mut f = faded_list(26, 26, 32, 0);
+        let _ = r.g.frame_moving(&mut f, &mut r.clock).unwrap();
+        let st = r.g.slide_stats();
+        assert_eq!((st.begun, st.ended, st.frames), (1, 0, 3), "{st:?}");
+        assert!(r.video().0, "the layer is on");
+    }
+
     /// The owner, 2026-12-16 ("i want this hard line to fade out in any
     /// situation that it is present"): a list's cut edges faded into the
     /// page, growing from nothing as it scrolls, are the same picture by
