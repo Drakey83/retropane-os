@@ -4200,6 +4200,70 @@ mod moving {
         }
     }
 
+    /// [`faded_list`] in a taller window (another page's list), 80 rows
+    /// more.
+    fn tall_list(offset: i32) -> Frame {
+        let win = Rect::new(0, 62, 480, 483);
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+        f.set_floor_picture(true);
+        f.damage(Rect::new(0, 0, 480, 640));
+        f.push(Cmd::Moving { r: win, offset });
+        for k in 0..40 {
+            let y = 62 + 66 * k - offset;
+            if y + 58 <= 62 || !(0..545).contains(&y) {
+                continue;
+            }
+            f.push(Cmd::Panel {
+                r: Rect::new(16, y as u16, 448, 58),
+                art: aero(),
+                cut: 0,
+                left: 0,
+            });
+        }
+        f.push(Cmd::Clip { r: NO_CLIP });
+        for up in [true, false] {
+            let y = if up { win.y } else { win.bottom() - 32 };
+            f.push(Cmd::Fade {
+                r: Rect::new(win.x, y, win.w, 32),
+                dim: 0,
+                up,
+            });
+        }
+        f
+    }
+
+    /// R524, slide-11 on the X51v (2026-12-17, today-0157): a live slide
+    /// whose list changes for a taller one (another page) with no room for
+    /// a taller picture hands the layer back with the picture it shows;
+    /// that picture freed first and the new one refused, the slide stayed
+    /// live with the layer showing freed memory for a closed client, and
+    /// every list after it went by 2D alone (both the slide and the 3D
+    /// compose refused for the layer).
+    #[test]
+    fn a_live_slide_whose_list_grows_past_the_room_hands_the_layer_back() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        r.g.set_slide_lists(true);
+        for k in 0..3 {
+            assert_eq!(
+                r.frame_moving(&mut faded_list(40 + 4 * k, 32, 32, 0)),
+                Step::Shown
+            );
+        }
+        assert!(r.video().0, "slid");
+        // (room for the picture it holds again, not for a taller one)
+        let free = r.g.pool.free_bytes();
+        let _ = r.g.pool.alloc(free - 4096, 128).unwrap();
+        for k in 0..6 {
+            let _ = r.frame_moving(&mut tall_list(4 * k));
+        }
+        let st = r.g.slide_stats();
+        assert_eq!(st.ended, 1, "handed back: {st:?}");
+        assert!(!r.video().0, "the layer is off");
+        assert_eq!(st.why, Some(crate::compose::Why::RoomRing), "{st:?}");
+    }
+
     /// R524, slide-2 on the X51v (2026-12-16): a list slides only while it
     /// moves. Standing still (a picture changing in it, as the Music card's
     /// record), its slide lasts its first frame and a pause, then is handed

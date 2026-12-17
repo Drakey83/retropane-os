@@ -327,7 +327,13 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         }
         // Handed back: the frame draws the list's middle again and the
         // layer goes, in one commit.
-        let (c, ..) = self.slide.pic?;
+        let Some((c, ..)) = self.slide.pic else {
+            // (never: a live slide keeps its picture until handed back; if
+            // it did, never stuck live)
+            debug_assert!(false, "a live slide with no picture");
+            self.slide_over();
+            return None;
+        };
         frame.damage(self.slide.mid);
         self.slide_over();
         self.slide.stats.ended += 1;
@@ -459,6 +465,12 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     fn slide_rows(&mut self, frame: &Frame, p: &Plan) -> Result<ClientId, Why> {
         let (c, h) = match self.slide.pic {
             Some((c, h, w, ring)) if w == p.area.w && ring == p.area.h => (c, h),
+            // Another list's size while the layer shows the picture: handed
+            // back with it first, the picture changed on the next frame
+            // (slide-11 on the X51v, 2026-12-17: freed under the layer and
+            // its successor refused, the slide stayed live for a closed
+            // client and every list after it went by 2D alone).
+            Some(_) if self.slide.live => return Err(Why::Layer),
             held => {
                 let c = match held {
                     Some((c, h, ..)) => {
