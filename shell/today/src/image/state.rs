@@ -86,6 +86,11 @@ pub(super) struct Loop<'a> {
     pub(super) jobs_seen_last: u8,
     /// K9: the service's copy-wait and idle sums at the last line.
     pub(super) check_seen: u32,
+    /// When the screen last moved or was touched (ms): R840's check in a
+    /// kit waits for half a second of quiet.
+    pub(super) moved_ms: u32,
+    /// Tiles found wrong and healed by a whole redraw (R840).
+    pub(super) check_healed: u32,
     pub(super) checks: u32,
     pub(super) check_tiles: u32,
     pub(super) check_wrong: u32,

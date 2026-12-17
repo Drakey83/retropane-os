@@ -223,8 +223,8 @@ pub(super) fn leave_pass(
         );
         let _ = writeln!(
             RunLog,
-            "3d check: {} checks of the 3D-composed lists, {} tiles read, {} unlike the CPU's reference (R471)",
-            ls.checks, ls.check_tiles, ls.check_wrong
+            "3d check: {} checks of the 3D-composed lists, {} tiles read, {} unlike the CPU's reference (R471), {} healed by a whole redraw (R840)",
+            ls.checks, ls.check_tiles, ls.check_wrong, ls.check_healed
         );
         // The list frames that went by the 2D path, by reason
         // (R571).

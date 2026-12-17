@@ -197,7 +197,6 @@ mod image {
     /// Touch to flush, then its parts: landing to verdict, frame + queueing,
     /// queue to flip; then the loop's period while the pen is down (the
     /// replay's: the first 256 of its ~530 count towards the median).
-    static LATENCY: rt::Slot<[Latency; 5]> = rt::Slot::new();
     /// A window's backdrop being painted ahead of its open (R547).
     static AHEAD: rt::Slot<Option<rp_app::aurora::Painter>> = rt::Slot::new();
     /// What was pressed and whether it was answered (`main`'s trail).
@@ -2275,6 +2274,11 @@ mod image {
         let (radar_view_map, rest) = rest.split_at_mut(view_px);
         let (rain_view, rest) = rest.split_at_mut(view_px);
         let (rain_words, rest) = rest.split_at_mut(RAIN_STORE / 4);
+        // Touch to flush, then its parts (5 KB): in the RAM pool, not the
+        // image's zeroed RAM (R840's check took the image past Game Mode's
+        // megabyte, 0xA8300000).
+        let (latency_words, rest) =
+            rest.split_at_mut(core::mem::size_of::<[Latency; 5]>().div_ceil(4) + 2);
         let mut rain_store = rp_today::rain::Store::new(rp_hal_mem::words_as_bytes_mut(rain_words));
         // The place's radar map as a file (R184 step 3): its header and the
         // relay's bytes, read from the card or kept from the dock to write
@@ -3538,17 +3542,29 @@ mod image {
         let clock_anchored = false;
 
         // Touch to flush, and the parts of a tap's answer, for their medians.
-        let Some([latency, settle, queueing, to_flip, period]) = LATENCY.put_with(|| {
-            [
-                Latency::new(),
-                Latency::new(),
-                Latency::new(),
-                Latency::new(),
-                Latency::new(),
-            ]
-        }) else {
-            crash(format_args!("started twice"))
+        // (one at a time, each made where it lies: the five together were
+        // 5 KB on `main`'s stack)
+        let lat_bytes = rp_hal_mem::words_as_bytes_mut(latency_words);
+        let Some((l0, lat_bytes)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
+            crash(format_args!("no room for the latencies"))
         };
+        let latency = l0.write(Latency::new());
+        let Some((l1, lat_bytes)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
+            crash(format_args!("no room for the latencies"))
+        };
+        let settle = l1.write(Latency::new());
+        let Some((l2, lat_bytes)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
+            crash(format_args!("no room for the latencies"))
+        };
+        let queueing = l2.write(Latency::new());
+        let Some((l3, lat_bytes)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
+            crash(format_args!("no room for the latencies"))
+        };
+        let to_flip = l3.write(Latency::new());
+        let Some((l4, _)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
+            crash(format_args!("no room for the latencies"))
+        };
+        let period = l4.write(Latency::new());
         let Some([burst_cpu, burst_engine, burst_period]) =
             BURST.put_with(|| [Latency::new(), Latency::new(), Latency::new()])
         else {
@@ -3771,6 +3787,8 @@ mod image {
             late_n: 0,
             jobs_seen_last: 0,
             check_seen,
+            moved_ms: 0,
+            check_healed: 0,
             checks,
             check_tiles,
             check_wrong,
@@ -5173,9 +5191,19 @@ mod image {
             // on the X51v (today-0095: the hitch as each list drag stopped,
             // in his kits too, every third frame), behind a count that
             // always said 0 (the line read a copy never counted up).
+            // In a kit too (R840, kit os-0041: "scrolling up and down
+            // sometimes leaves square holes in the glass planes", which no
+            // host replay shows): only after half a second with nothing
+            // moving and no touch, once a composed frame, so the stall the
+            // owner saw as each drag stopped (today-0095) can't come back;
+            // a tile found wrong is logged and the screen drawn whole.
+            let moving = ls.burst.is_some() || pen_down || shell.needs_frame();
+            if moving {
+                ls.moved_ms = now_ms as u32;
+            }
+            let quiet = !moving && (now_ms as u32).wrapping_sub(ls.moved_ms) > 500;
             if LIST_3D
-                && REPLAY
-                && (!REPLAY_REALTIME || ls.burst.is_none() && !pen_down && !shell.needs_frame())
+                && (if REPLAY { !REPLAY_REALTIME || !moving } else { quiet })
                 && shell.screen() == rp_shell::Screen::Program
                 && !shell.opening_app()
                 && let Some(st) = gfx.compose_stats()
@@ -5201,18 +5229,27 @@ mod image {
                     ls.checks += 1;
                     ls.check_tiles += u32::from(c.tiles);
                     ls.check_wrong += u32::from(c.wrong);
+                    // healed: the next frame drawn whole by the 2D path
+                    if c.wrong > 0 && !REPLAY {
+                        ls.check_healed += u32::from(c.wrong);
+                        shell.redraw_all();
+                    }
                     if c.wrong > 0 && ls.check_lines < 40 {
                         ls.check_lines += 1;
                         let _ = writeln!(
                             RunLog,
-                            "3d check: composed frame {}, rows {}-{} of {:?}: {} of {} tiles unlike the reference; {:?}",
+                            "3d check: composed frame {}, rows {}-{}: {} of {} tiles unlike the reference; the first at tile {},{} (kind {}, {} of 128 off, {:06x} for {:06x})",
                             st.frames,
                             c.rows.0,
                             c.rows.1,
-                            c.area,
                             c.wrong,
                             c.tiles,
-                            &c.named[..usize::from(c.wrong).min(c.named.len())]
+                            c.named[0].tx,
+                            c.named[0].ty,
+                            c.named[0].kind,
+                            c.named[0].off,
+                            c.named[0].screen,
+                            c.named[0].want,
                         );
                     }
                 }

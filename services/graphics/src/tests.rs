@@ -3856,6 +3856,117 @@ mod moving {
         );
     }
 
+    /// R840 (kit os-0041: "scrolling up and down sometimes leaves square
+    /// holes in the glass planes"): a glass list dragged both ways through
+    /// many offsets, the damage only its window's as the shell gives it
+    /// while it moves, each composed frame read back tile by tile against
+    /// the CPU's reference (the device check, R471): no tile wrong.
+    #[test]
+    fn a_glass_list_dragged_both_ways_leaves_no_tile_wrong() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        // (both ways, odd steps so rows meet tiles at every phase)
+        let mut offsets: Vec<i32> = (0..8).map(|k| k * 37).collect();
+        offsets.extend((0..8).rev().map(|k| k * 37 + 11));
+        let mut read = 0u32;
+        let bands = AREA.h / 16 / compose::CHECK_TILE_ROWS + 1;
+        let mut wrong = Vec::new();
+        for (n, &o) in offsets.iter().enumerate() {
+            for (kind, mut f) in [
+                ("glass", glass_list(o, 58, 66).0),
+                ("faded", faded_list(o, 32, 32, 0)),
+                ("black glass", faded_list(o, 32, 32, 0x5800_0000)),
+            ] {
+                if n > 0 {
+                    f.cut_damage(Rect::new(0, 0, 480, 640));
+                    f.damage(WIN);
+                }
+                assert_eq!(r.frame_moving(&mut f), Step::Shown, "{kind} {o}");
+                if r.g.compose_stats().is_none_or(|s| s.frames == 0) {
+                    continue;
+                }
+                for _ in 0..bands {
+                    if let Ok(c) = r.g.check_compose(&f) {
+                        read += u32::from(c.tiles);
+                        if c.wrong > 0 {
+                            wrong.push((kind, o, c.wrong, c.named[0]));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            r.g.compose_stats().is_some_and(|s| s.frames > 20) && read > 20_000,
+            "composed: {:?}, {read} tiles read",
+            r.g.compose_stats()
+        );
+        assert!(
+            wrong.is_empty(),
+            "{} frames with tiles wrong, first {:?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(6)]
+        );
+    }
+
+    /// R840: a composed drag handed back to the 2D path, the still frames
+    /// after it damaged only where they change (a clock in the bar), as the
+    /// shell's are: the screen is what a whole 2D redraw shows.
+    #[test]
+    fn a_composed_drag_handed_back_to_2d_leaves_nothing_stale() {
+        let back = backdrop();
+        for kind in 0..3 {
+            let make = |o: i32| match kind {
+                0 => glass_list(o, 58, 66).0,
+                1 => faded_list(o, 32, 32, 0),
+                _ => list_under(o, None, None, None),
+            };
+            let mut r = rig_moving(&back);
+            let mut two = rig_moving(&back);
+            for (n, o) in [0, 17, 41, 77, 120, 151].into_iter().enumerate() {
+                let mut f = make(o);
+                if n > 0 {
+                    f.cut_damage(Rect::new(0, 0, 480, 640));
+                    f.damage(WIN);
+                }
+                assert_eq!(r.frame_moving(&mut f), Step::Shown);
+            }
+            assert!(
+                r.g.compose_stats().is_some_and(|s| s.frames > 0),
+                "{kind}: composed"
+            );
+            for k in 0..3 {
+                let mut f = make(151);
+                f.cut_damage(Rect::new(0, 0, 480, 640));
+                f.damage(Rect::new(0, 0, 480, 40));
+                assert_eq!(r.frame(&f), Step::Shown);
+                two.frame(&make(151));
+                let (a, b) = (r.mixed_all(), two.mixed_all());
+                let (mut n, mut worst, mut bx) = (0u32, 0u32, Rect::new(0, 0, 0, 0));
+                let mut big = 0u32;
+                for i in 0..a.len() {
+                    if a[i] != b[i] {
+                        n += 1;
+                        let d = [0, 8, 16]
+                            .iter()
+                            .map(|s| ((a[i] >> s) & 0xFF).abs_diff((b[i] >> s) & 0xFF))
+                            .max()
+                            .unwrap_or(0);
+                        worst = worst.max(d);
+                        big += u32::from(d > 8);
+                        bx = bx.union(&Rect::new((i % 480) as u16, (i / 480) as u16, 1, 1));
+                    }
+                }
+                std::println!(
+                    "{kind} still {k}: {n} px differ, {big} by more than a step, worst {worst}, in {bx:?}"
+                );
+                assert!(
+                    big == 0,
+                    "{kind}: still frame {k}: {big} px off by more than a step"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_device_check_finds_a_composed_frame_right_and_names_a_tile_gone() {
         // R471: what the X51v reads back after a composed frame. Right,
