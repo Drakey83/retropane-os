@@ -3,6 +3,7 @@ use super::*;
 #[link(name = "winmm")]
 unsafe extern "system" {
     fn PlaySoundW(sound: *const u8, module: *mut c_void, flags: u32) -> i32;
+    fn waveOutSetVolume(out: *mut c_void, volume: u32) -> u32;
 }
 const SND_ASYNC: u32 = 0x1;
 const SND_MEMORY: u32 = 0x4;
@@ -60,6 +61,35 @@ fn a_programs_own_tone_comes_back_at_its_pitch() {
     let crossings = mid.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
     let hz = crossings as f64 / 2.0 / (mid.len() as f64 / 44_100.0);
     assert!((hz - 1_000.0).abs() < 10.0, "{hz:.1} Hz");
+}
+
+/// R838 (kit os-0041: Spotify "plays the song twice", on the PC aloud and
+/// on the X51v): whether Soloist could be kept quiet by its own volume. It
+/// can't: the process capture is taken after the program's own volume
+/// (measured 2026-12-17 on the owner's PC: a tone at 3,000 came back at a
+/// peak of 1 with the volume at zero), so a muted Soloist is a silent
+/// X51v. This test keeps that finding. Silent; run it by name.
+#[test]
+#[ignore = "uses the PC's audio service"]
+fn the_capture_follows_the_programs_own_volume() {
+    // SAFETY: the volume of this process's own sound (its session, Windows
+    // Vista and later), no handle.
+    assert_eq!(unsafe { waveOutSetVolume(std::ptr::null_mut(), 0) }, 0);
+    let mut cap = Loopback::start(std::process::id(), 44_100, 2).unwrap();
+    let w = wav(1_000.0, 1.5, 3_000.0);
+    // SAFETY: as the test above.
+    let started = unsafe { PlaySoundW(w.as_ptr(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC) };
+    assert_ne!(started, 0);
+    let mut got = Vec::new();
+    let t = std::time::Instant::now();
+    while t.elapsed().as_millis() < 1_800 {
+        cap.read(&mut got, 50).unwrap();
+    }
+    // SAFETY: stops any sound of ours.
+    unsafe { PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0) };
+    let peak = got.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+    println!("peak {peak} of 3000 played, {} frames", got.len() / 2);
+    assert!(peak < 30, "the capture no longer follows the program's volume: peak {peak}");
 }
 
 #[test]

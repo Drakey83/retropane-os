@@ -264,6 +264,7 @@ impl Hand {
                 Ok(())
             }
             Job::Soloist => std::process::Command::new(home::PROGRAM)
+                .args(home::soloist_args())
                 .spawn()
                 .map(drop)
                 .map_err(|e| format!("Soloist wouldn't start: {e}")),

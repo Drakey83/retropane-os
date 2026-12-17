@@ -13,6 +13,16 @@ pub const PORT: u16 = 8443;
 /// Spotify's own player for this PC.
 pub const PROGRAM: &str = "Soloist.exe";
 
+/// What Soloist is started with (R836, kit os-0041: started bare it exited,
+/// "--device-name is required"): the Connect name the hub plays on
+/// ([`DEVICE`](crate::spotify::service::DEVICE)) and its local link on a
+/// port the system picks, which Soloist leaves in its `ws.port` for the
+/// hub to read. Its API key is the one Soloist keeps itself.
+#[must_use]
+pub fn soloist_args() -> [&'static str; 4] {
+    ["-n", crate::spotify::service::DEVICE, "-w", "127.0.0.1:0"]
+}
+
 /// LegacySync's key, made the first time and kept in `dir` (never on the
 /// X51v but in its link's address).
 ///
@@ -77,4 +87,16 @@ pub fn run(hub: &Service, key: &str, port: u16, program: &str) -> Result<(), Str
             Loopback::start(pid, 48_000, 2)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// R836: Soloist started bare exits ("--device-name is required"); the
+    /// hub finds it by its Connect name and its link's port file.
+    #[test]
+    fn soloist_is_started_with_its_name_and_a_local_link() {
+        let a = super::soloist_args();
+        assert_eq!(a, ["-n", "LegacySync", "-w", "127.0.0.1:0"]);
+        assert_eq!(a[1], crate::spotify::service::DEVICE);
+    }
 }
