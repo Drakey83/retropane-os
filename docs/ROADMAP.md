@@ -169,6 +169,19 @@ merge record is in [reports/stop-2026-12-17.md](reports/stop-2026-12-17.md)).
 Kit os-0041 is built from it; its test card is
 `local/kits/os-0041-tests.md` (24 steps, the A50 first).
 
+**Kit os-0041's bugs fixed, one at a time (2026-12-17, the owner: "fix
+just these bugs one at a time", "and then we retest"):** the 20 bugs he
+reported, each its cause proven, fixed and tested in its own commit
+(6169c92e to 7ef53a95): the A50's pairing, reconnect and quality, the
+Bluetooth app, Wi-Fi kept at start, LegacySync's link held on the battery,
+the Music card's force-close, keyboard DONE, Soloist started and kept by
+LegacySync, Spotify's cover and length, the sign-in step said, presses
+read as swipes (28 px, fitted to his 256 recorded presses), the glass
+holes checked and healed on the X51v, the videos at a steady 30 fps with
+Render now, recordings sent over the link, the Wi-Fi light's log in one
+line. Kit os-0042 is their retest: `local/kits/os-0042-tests.md`.
+Waiting on him: R843's pick (A, B or C), R838's silent output for Soloist.
+
 **The owner's work order (2026-12-15 night, unchanged) and where each
 stands.** Each line is one session's work, taken one at a time, top first.
 A session starts by reading CLAUDE.md, this section and its line's links,
