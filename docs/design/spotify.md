@@ -348,7 +348,7 @@ did the X51v receive and play Spotify's frames? Then Soloist plays into an
 output nobody hears (`soloist -d`), and LegacySync captures only that.
 
 **5. Music force-closed** during the run ("The music card keeps seeming to
-crash ... its force closing"). Read os-0041's card log for the fault and
+crash ... its force closing"). He narrowed it: "the music card force closes when an album is playing" (Today's Music card, K1, with an album playing). Read os-0041's card log for the fault and
 fix it before the rest.
 
 ## Sources
