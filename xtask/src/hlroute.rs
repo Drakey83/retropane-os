@@ -1777,6 +1777,8 @@ pub struct Links {
     /// Where a scene takes him from: a teleport the map turns on itself
     /// (it has a `master`), its box and where he lands.
     pub scenes: Vec<((V3, V3), V3)>,
+    /// Where the map's trains stop (`path_corner`).
+    pub stops: Vec<V3>,
 }
 
 pub fn links(l: &Level) -> Links {
@@ -1806,6 +1808,7 @@ pub fn links(l: &Level) -> Links {
                 }
             }
             "info_player_start" => out.starts.push(e.origin()),
+            "path_corner" => out.stops.push(e.origin()),
             "trigger_teleport" if e.get("master").is_some() => {
                 let to = e.get("target").and_then(|t| {
                     let mut all = l.bsp.ents.iter();
@@ -1994,6 +1997,21 @@ fn arrival(graph: &BTreeMap<String, Links>, map: &str, from: Option<&str>) -> Op
             let m = (lo[k] + hi[k]) / 2.0;
             lo[k] = m - 32.0;
             hi[k] = m + 32.0;
+        }
+    }
+    // a trigger lying flat across a shaft is ridden through: his play starts
+    // at the stop of this map's the ride carries him to. (R816: c1a4b's
+    // route started under its trigger, the bot's put-on there sent him back
+    // to c1a4k, and he did the shaft over, 79 assists.)
+    if hi[2] - lo[2] < 32.0 && (0..2).all(|k| hi[k] - lo[k] > 128.0) {
+        let mid = centre((lo, hi));
+        let over = |p: &&V3| {
+            (0..2).all(|k| lo[k] <= p[k] && p[k] <= hi[k]) && (p[2] - mid[2]).abs() > 64.0
+        };
+        let near = |p: &&V3| (p[2] - mid[2]).abs();
+        let stop = here.stops.iter().filter(over);
+        if let Some(p) = stop.min_by(|a, b| near(a).total_cmp(&near(b))) {
+            return Some(around(*p));
         }
     }
     Some((lo, hi))
@@ -3083,6 +3101,39 @@ mod tests {
         here.scenes = vec![(([-64.0, -64.0, 0.0], [64.0, 64.0, 16.0]), far)];
         let b = entry(&graph(&here), "m", None).unwrap();
         assert!((0..3).all(|k| b.0[k] < far[k] && far[k] < b.1[k]), "{b:?}");
+    }
+
+    #[test]
+    fn a_level_change_ridden_through_starts_at_the_ride_s_stop() {
+        let at = |z: f32| ([-100.0, -100.0, z], [100.0, 100.0, z + 20.0]);
+        let side = |to: &str, z: f32, stops: Vec<V3>| Links {
+            out: vec![Link {
+                to: to.to_string(),
+                landmark: "shaft".into(),
+                ent: 0,
+                bbox: at(z),
+                use_only: false,
+            }],
+            landmarks: HashMap::from([("shaft".to_string(), [0.0, 0.0, z])]),
+            stops,
+            ..Links::default()
+        };
+        let mut g = BTreeMap::from([
+            (
+                "low".to_string(),
+                side("high", 500.0, vec![[0.0, 0.0, 0.0]]),
+            ),
+            (
+                "high".to_string(),
+                side("low", 50.0, vec![[0.0, 0.0, 400.0], [900.0, 0.0, 90.0]]),
+            ),
+        ]);
+        let b = entry(&g, "high", Some("low")).unwrap();
+        assert!(b.0[2] < 400.0 && 400.0 < b.1[2], "{b:?}");
+        // no stop over it: in the trigger, as a doorway's
+        g.get_mut("high").unwrap().stops.clear();
+        let b = entry(&g, "high", Some("low")).unwrap();
+        assert_eq!((b.0[2], b.1[2]), (50.0, 70.0));
     }
 
     #[test]
