@@ -205,6 +205,9 @@ pub enum View {
     /// A calendar file chosen to import, or where to export (".ics import
     /// and export").
     Files,
+    /// The year at a glance: twelve months, the busy days lit; a day
+    /// opens in Day, a month in Month.
+    Year,
     /// Calendar's own Settings page (the kit's layout, R412).
     Settings,
     /// About Calendar.
@@ -496,6 +499,8 @@ enum Hit {
     New,
     /// The search opened (Agenda's search field).
     Find,
+    /// The year opened (Month's name).
+    Year,
 }
 
 /// The Calendar program.
@@ -624,6 +629,48 @@ pub struct Calendar {
     /// The categories' chips on the calendars' screen, as drawn.
     cat_chips: [(Rect, rp_app::Text<24>); CAT_CHIPS],
     n_cat_chips: usize,
+    /// The filter's changes, counted (the year's busy days read again).
+    only_gen: u32,
+    /// The year's busy days, a bit a day from its January 1, and what they
+    /// were read for (the year, the store's changes, the filter's).
+    busy: [u8; 46],
+    busy_key: Option<(i32, u32, u32)>,
+}
+
+/// The year view's months: three across, four down, a gap between.
+const YEAR_GAP: u16 = 6;
+const YEAR_TILE: (u16, u16) = (
+    (WIDE - 2 * YEAR_GAP) / 3,
+    (kit::CONTENT.h - 3 * YEAR_GAP) / 4,
+);
+/// A month's days in its tile: the first row's top, a day's width, a
+/// week's height, a day's strip height.
+const YEAR_ROW0: u16 = 28;
+const YEAR_DAY: u16 = (YEAR_TILE.0 - 14) / 7;
+const YEAR_WEEK: u16 = 12;
+const YEAR_STRIP: u16 = 8;
+/// The year's busy runs drawn one by one at most (the frame's room).
+const YEAR_RUNS: u32 = 120;
+
+/// Month `m`'s tile (0 is January).
+const fn year_tile(m: u16) -> Rect {
+    Rect::new(
+        MARGIN + m % 3 * (YEAR_TILE.0 + YEAR_GAP),
+        kit::CONTENT.y + m / 3 * (YEAR_TILE.1 + YEAR_GAP),
+        YEAR_TILE.0,
+        YEAR_TILE.1,
+    )
+}
+
+/// Day `d`'s cell in its month's tile: `col` its weekday column, `row`
+/// its week.
+const fn year_cell(tile: Rect, col: u16, row: u16) -> Rect {
+    Rect::new(
+        tile.x + 7 + col * YEAR_DAY,
+        tile.y + YEAR_ROW0 + row * YEAR_WEEK,
+        YEAR_DAY,
+        YEAR_STRIP,
+    )
 }
 
 /// Whether a record with categories list `cats` shows under the filter
@@ -892,10 +939,11 @@ fn iso_week(day: i32) -> u8 {
 /// The Alert setting's lead, minutes (its last value: none).
 const ALERT_LEADS: [u32; 4] = [0, 10, 60, 1440];
 /// The tab views' three-dot menu (R412), before Settings and About.
-const ACTIONS: [menu::Action; 3] = [
+const ACTIONS: [menu::Action; 4] = [
     menu::Action::new(b"Calendars", b"show or hide; import, export, online"),
     menu::Action::new(b"Find", b"any appointment, whenever it is"),
     menu::Action::new(b"Time zone", b"where this device is"),
+    menu::Action::new(b"Year", b"the year at a glance"),
 ];
 
 const TABS: [View; 5] = [View::Home, View::Agenda, View::Day, View::Week, View::Month];
@@ -1097,6 +1145,9 @@ macro_rules! calendar_start {
             n_only: 0,
             cat_chips: [(Rect::new(0, 0, 0, 0), rp_app::Text::EMPTY); CAT_CHIPS],
             n_cat_chips: 0,
+            only_gen: 0,
+            busy: [0; 46],
+            busy_key: None,
         })
     };
 }
@@ -2616,6 +2667,7 @@ impl Calendar {
             self.n_only += 1;
         }
         self.seen = None;
+        self.only_gen = self.only_gen.wrapping_add(1);
     }
 
     /// The categories in use on appointments and tasks (by name, first
@@ -2712,6 +2764,295 @@ impl Calendar {
                 r.w - 20,
             );
         }
+    }
+
+    /// The chosen day's year's busy days read again when the store, the
+    /// filter or the year changed: every shown appointment on each day it
+    /// occurs that year (repeats and the days they leave out), and the
+    /// open tasks due.
+    fn read_busy(&mut self, cx: &Ctx) {
+        let Some(cell) = cx.pim else { return };
+        let Ok(guard) = cell.try_borrow() else { return };
+        let Some(store) = guard.as_ref() else { return };
+        let year = date::date_of(self.day).year;
+        let key = (year, store.changes(), self.only_gen);
+        if self.busy_key == Some(key) {
+            return;
+        }
+        self.busy_key = Some(key);
+        self.busy = [0; 46];
+        let y0 = date::days_from(date::Date {
+            year,
+            month: 1,
+            day: 1,
+        });
+        let y1 = date::days_from(date::Date {
+            year: year + 1,
+            month: 1,
+            day: 1,
+        });
+        let busy = &mut self.busy;
+        let mut mark = |d: i32| {
+            if (y0..y1).contains(&d) {
+                let k = (d - y0) as usize;
+                busy[k / 8] |= 1 << (k % 8);
+            }
+        };
+        for r in store.all(Kind::Appointment) {
+            let cal = r
+                .num(tag::CAL)
+                .and_then(|id| self.cals[..self.n_cals].iter().position(|c| c.id == id))
+                .unwrap_or(0);
+            if self.cals[cal].hidden || !wanted(&self.only[..self.n_only], r.text(tag::CATEGORIES))
+            {
+                continue;
+            }
+            let first = date::day_of(r.num(tag::START).unwrap_or(0));
+            match r
+                .num(tag::REPEAT)
+                .and_then(|v| rp_pim::repeat::Rule::unpack(v, first))
+            {
+                None => mark(first),
+                Some(rule) => {
+                    for d in first.max(y0)..y1 {
+                        if rule.occurs(first, d)
+                            && !rp_pim::left_out::left_out(r.text(tag::LEFT_OUT), d)
+                        {
+                            mark(d);
+                        }
+                    }
+                }
+            }
+        }
+        for r in store.all(Kind::Task) {
+            if r.num(tag::DONE).is_none()
+                && r.num(tag::PARENT).is_none()
+                && wanted(&self.only[..self.n_only], r.text(tag::CATEGORIES))
+                && let Some(due) = r.num(tag::DUE)
+            {
+                mark(due as i32);
+            }
+        }
+    }
+
+    /// Whether day `d` of the year starting `y0` is busy.
+    fn busy_on(&self, y0: i32, d: i32) -> bool {
+        let k = (d - y0) as usize;
+        d >= y0 && k < 366 && self.busy[k / 8] & (1 << (k % 8)) != 0
+    }
+
+    /// Month `m`'s first day, and its leading cells (its first day's
+    /// weekday column).
+    fn year_month(&self, year: i32, m: u16, us: bool) -> (i32, u16, u16) {
+        let first = date::days_from(date::Date {
+            year,
+            month: m as u8 + 1,
+            day: 1,
+        });
+        let days = u16::from(date::days_in_month(year, m as u8 + 1));
+        (first, in_week(first, us) as u16, days)
+    }
+
+    /// The year at a glance: the year in the band with its busy days
+    /// counted, then each month a glass tile, its name, its busy days, and
+    /// its weeks as strips with the busy days lit in the tint, today
+    /// ringed and the chosen day white. A week's runs are one fill each
+    /// (a frame holds 256 commands: 365 numbers would not fit).
+    fn year_view(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.read_busy(cx);
+        let us = self.sunday(cx);
+        let year = date::date_of(self.day).year;
+        let y0 = date::days_from(date::Date {
+            year,
+            month: 1,
+            day: 1,
+        });
+        let total: u32 = self.busy.iter().map(|b| b.count_ones()).sum();
+        let mut t = Buf::<8>::new();
+        t.num(year as u32);
+        let mut sum = Buf::<48>::new();
+        sum.num(total).s(if total == 1 {
+            b" day with something on it" as &[u8]
+        } else {
+            b" days with something on them"
+        });
+        kit::large_title(f, cx, kit::BAND_TOP, t.get(), sum.get(), tint::CALENDAR);
+        // The busy runs, counted: past what the frame has room for (the
+        // tiles, names, counts and strips take about 110 of its 256), each
+        // week's busy days are one span from its first to its last.
+        let mut runs = 0;
+        let mut was = false;
+        for d in y0..y0 + 366 {
+            let b = self.busy_on(y0, d);
+            if b && (!was || in_week(d, us) == 0 || date::date_of(d).day == 1) {
+                runs += 1;
+            }
+            was = b;
+        }
+        let fine = runs <= YEAR_RUNS;
+        for m in 0..12u16 {
+            let tile = year_tile(m);
+            kit::panel(f, cx, tile);
+            let (first, lead, days) = self.year_month(year, m, us);
+            let this = date::date_of(cx.now.day);
+            let now_month = this.year == year && u16::from(this.month) == m + 1;
+            kit::text(
+                f,
+                tile.x + 8,
+                tile.y + 18,
+                cx.fonts.label,
+                if now_month { tint::CALENDAR } else { TEXT },
+                &MONTHS[usize::from(m)][..3],
+            );
+            let n = (0..i32::from(days))
+                .filter(|&d| self.busy_on(y0, first + d))
+                .count();
+            if n > 0 {
+                let mut b = Buf::<4>::new();
+                b.num(n as u32);
+                kit::right(
+                    f,
+                    tile.right() - 8,
+                    tile.y + 18,
+                    cx.fonts.label,
+                    DIM,
+                    b.get(),
+                );
+            }
+            // Each week: its strip, then its busy runs over it.
+            let mut d = 0u16;
+            let mut row = 0u16;
+            while d < days {
+                let col0 = if d == 0 { lead } else { 0 };
+                let cols = (7 - col0).min(days - d);
+                let a = year_cell(tile, col0, row);
+                f.push(rp_app::Cmd::Tint {
+                    r: Rect::new(a.x, a.y, cols * YEAR_DAY - 1, YEAR_STRIP),
+                    color: kit::alpha(TEXT, 0x22),
+                });
+                let mut c = 0;
+                while c < cols {
+                    if !self.busy_on(y0, first + i32::from(d + c)) {
+                        c += 1;
+                        continue;
+                    }
+                    let from = c;
+                    if fine {
+                        while c < cols && self.busy_on(y0, first + i32::from(d + c)) {
+                            c += 1;
+                        }
+                    } else {
+                        c = (from..cols)
+                            .rfind(|&k| self.busy_on(y0, first + i32::from(d + k)))
+                            .unwrap_or(from)
+                            + 1;
+                    }
+                    let r = year_cell(tile, col0 + from, row);
+                    f.push(rp_app::Cmd::Fill {
+                        r: Rect::new(r.x, r.y, (c - from) * YEAR_DAY - 1, YEAR_STRIP),
+                        color: tint::CALENDAR,
+                    });
+                }
+                d += cols;
+                row += 1;
+            }
+            // Today ringed, the chosen day white.
+            for (day, chosen) in [(cx.now.day, false), (self.day, true)] {
+                let k = day - first;
+                if (0..i32::from(days)).contains(&k) {
+                    let at = k as u16 + lead;
+                    let r = year_cell(tile, at % 7, at / 7);
+                    let r = Rect::new(r.x, r.y, YEAR_DAY - 1, YEAR_STRIP);
+                    if chosen {
+                        f.push(rp_app::Cmd::Fill { r, color: TEXT });
+                    } else {
+                        f.push(rp_app::Cmd::Outline {
+                            r: Rect::new(r.x - 1, r.y - 2, r.w + 2, r.h + 4),
+                            color: tint::CALENDAR,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// The day of the year at a tap, if one: its month's tile and its cell
+    /// (a week's height, the strip's gap included).
+    fn year_day_at(&self, x: u16, y: u16, us: bool) -> Option<(u16, Option<i32>)> {
+        let year = date::date_of(self.day).year;
+        let m = (0..12u16).find(|&m| year_tile(m).contains_point(x, y))?;
+        let tile = year_tile(m);
+        let (first, lead, days) = self.year_month(year, m, us);
+        let gx = x.checked_sub(tile.x + 7)? / YEAR_DAY;
+        let gy = y.checked_sub(tile.y + YEAR_ROW0 - 2).map(|v| v / YEAR_WEEK);
+        let day = gy.and_then(|gy| {
+            let k = (gy * 7 + gx).checked_sub(lead)?;
+            (gx < 7 && k < days).then_some(first + i32::from(k))
+        });
+        Some((m, day))
+    }
+
+    /// The year's keys and taps: a day opens in Day; a month's name (or
+    /// the centre on it) opens it in Month; the arrows walk the months;
+    /// Back to Month, Today to this year with today chosen; the Calendar
+    /// button on to Today's board.
+    fn year_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let us = self.sunday(cx);
+        match e {
+            Event::Key(Key::SoftLeft) => {
+                self.view = View::Month;
+                self.focus.clear();
+                Reply::Redraw
+            }
+            Event::Key(Key::SoftRight) => {
+                self.day = cx.now.day;
+                Reply::Redraw
+            }
+            Event::Key(Key::App) => {
+                self.view = View::Home;
+                self.focus.clear();
+                Reply::Redraw
+            }
+            Event::Key(k @ (Key::Up | Key::Down | Key::Left | Key::Right)) => {
+                let mut focus = self.focus;
+                let moved = focus.step(k, self.targets());
+                self.focus = focus;
+                if moved { Reply::Redraw } else { Reply::Nothing }
+            }
+            Event::Key(Key::Enter) => match self.focus.rect() {
+                Some(r) => {
+                    let (x, y) = (r.x + 8, r.y + 8);
+                    self.open_year_month(x, y, us)
+                }
+                None => Reply::Nothing,
+            },
+            Event::PenUp { x, y } => match self.year_day_at(x, y, us) {
+                Some((_, Some(d))) => {
+                    self.day = d;
+                    self.view = View::Day;
+                    self.focus.clear();
+                    Reply::Redraw
+                }
+                Some(_) => self.open_year_month(x, y, us),
+                None => Reply::Nothing,
+            },
+            _ => Reply::Nothing,
+        }
+    }
+
+    /// The month at (`x`, `y`) opened in Month, on the chosen day's date
+    /// in it (its last day when it is shorter).
+    fn open_year_month(&mut self, x: u16, y: u16, us: bool) -> Reply {
+        let Some((m, _)) = self.year_day_at(x, y, us) else {
+            return Reply::Nothing;
+        };
+        let year = date::date_of(self.day).year;
+        let (first, _, days) = self.year_month(year, m, us);
+        let keep = u16::from(date::date_of(self.day).day) - 1;
+        self.day = first + i32::from(keep.min(days - 1));
+        self.view = View::Month;
+        self.focus.clear();
+        Reply::Redraw
     }
 
     fn toggle_hidden(&mut self, cx: &Ctx, id: u32) {
@@ -2967,6 +3308,7 @@ impl Calendar {
                 self.find_typing = true;
                 self.find_scroll = rp_app::scroll::List::new();
             }
+            Pick::Action(3) => self.view = View::Year,
             Pick::Action(_) => {
                 // As the calendars' screen's time zone row opens it.
                 let r = files::ZONE_ROW;
@@ -4177,6 +4519,7 @@ impl Calendar {
         self.unfold_hits(cx, top, false);
         let mut y = top;
         Self::month_name(f, cx, d, top, TEXT);
+        self.hits.add(Rect::new(MARGIN, top, 220, 28), Hit::Year);
         y += 28;
         for (i, w) in (0..7u16)
             .map(|i| column_name(i, self.sunday(cx)))
@@ -4780,6 +5123,7 @@ impl Program for Calendar {
             View::Zones | View::Settings | View::About => ("Back", ""),
             View::Edit if self.alert_pick => ("Back", "Done"),
             View::Find => ("Back", "Find"),
+            View::Year => ("Back", "Today"),
             View::Edit if self.edit.is_some_and(|e| e.more && e.read_only) => ("Back", ""),
             View::Edit if self.edit.is_some_and(|e| e.more) => ("Back", "Done"),
             View::Edit if self.edit.is_some_and(|e| e.read_only) => ("Back", ""),
@@ -4875,6 +5219,11 @@ impl Program for Calendar {
         }
         if self.view == View::Find {
             self.find_view(f, cx);
+            self.focus.ring(f, self.targets());
+            return;
+        }
+        if self.view == View::Year {
+            self.year_view(f, cx);
             self.focus.ring(f, self.targets());
             return;
         }
@@ -5168,6 +5517,11 @@ impl Program for Calendar {
                     self.under = self.view;
                     self.view = View::New;
                 }
+                Hit::Year => {
+                    self.view = View::Year;
+                    self.focus.clear();
+                    return Reply::Redraw;
+                }
                 Hit::Find => {
                     self.view = View::Find;
                     self.find_typing = true;
@@ -5187,8 +5541,17 @@ impl Program for Calendar {
         // and right choose the view; a tab or a day is chosen as the
         // focus lands on it; the centre taps the target (with none on the
         // board, it opens what is next).
+        if self.view == View::Year {
+            return self.year_event(e, cx);
+        }
         // The Calendar button, pressed in Calendar, steps through the
-        // views (Windows Mobile's does; ours from any of its screens).
+        // views (Windows Mobile's does; ours from any of its screens):
+        // Month to the year, as Windows Mobile's went on to Year.
+        if e == Event::Key(Key::App) && self.view == View::Month {
+            self.view = View::Year;
+            self.focus.clear();
+            return Reply::Redraw;
+        }
         if e == Event::Key(Key::App) {
             let i = TABS.iter().position(|v| *v == self.view);
             return self.go(TABS[i.map_or(0, |i| (i + 1) % TABS.len())], cx);
@@ -5653,6 +6016,9 @@ impl Calendar {
             .filter(move |_| view == View::Calendars);
         let io = self.io.targets(view);
         let new = once(Rect::new(MARGIN, 322, WIDE, 44)).filter(move |_| view == View::New);
+        let year = (0..12u16)
+            .map(year_tile)
+            .filter(move |_| view == View::Year);
         let found = once(FIND_FIELD)
             .chain(once(GO_KEY).filter(|_| self.goto_day.is_some()))
             .chain(self.find_rows[..self.n_find].iter().map(|r| r.0))
@@ -5664,6 +6030,7 @@ impl Calendar {
             .chain(key)
             .chain(cals)
             .chain(new)
+            .chain(year)
             .chain(found)
             .chain(io)
     }

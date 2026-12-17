@@ -612,6 +612,7 @@ fn the_calendar_button_steps_through_the_views() {
         (View::Day, Reply::Redraw),
         (View::Week, Reply::Animate),
         (View::Month, Reply::Animate),
+        (View::Year, Reply::Redraw),
         (View::Home, Reply::Redraw),
     ] {
         assert_eq!(c.event(Event::Key(Key::App), &cx), reply);
@@ -3034,4 +3035,155 @@ fn chosen_categories_show_only_their_appointments_and_the_band_says_so() {
             .iter()
             .any(|w| w.windows(4).any(|x| x == b"Only"))
     );
+}
+
+/// Windows Mobile's Year view: twelve months on one page, the busy days
+/// lit (repeats on each day, tasks due); a day tapped opens in Day, a
+/// month's name opens it in Month; reached from Month's name, the menu
+/// and the Calendar button; it fits the frame's commands and the page.
+#[test]
+fn the_year_shows_its_busy_days_and_opens_a_day_or_a_month() {
+    use rp_pim::repeat::{Every, Rule};
+    let pim = store();
+    // Thursday, January 25, 2024 (19_747), and every Monday from it.
+    let jan25 = 19_747;
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        let at = (date::start_of(jan25) + 9 * 60).to_le_bytes();
+        s.put(
+            Kind::Appointment,
+            None,
+            &[(tag::TITLE, b"Once"), (tag::START, &at)],
+        )
+        .unwrap();
+        let mon = 19_744; // Monday, January 22
+        let at = (date::start_of(mon) + 10 * 60).to_le_bytes();
+        let rule = Rule {
+            every: Every::Week,
+            n: 1,
+            days: 0,
+            until: None,
+            after: false,
+        }
+        .pack(mon)
+        .to_le_bytes();
+        s.put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Weekly"),
+                (tag::START, &at),
+                (tag::REPEAT, &rule),
+            ],
+        )
+        .unwrap();
+        let due = 19_801u32.to_le_bytes();
+        s.put(
+            Kind::Task,
+            None,
+            &[(tag::TITLE, b"Taxes"), (tag::DUE, &due)],
+        )
+        .unwrap();
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.show(View::Month);
+    draw(&mut c, &cx);
+    // Month's name opens the year.
+    tap(&mut c, &cx, Rect::new(MARGIN + 4, VIEW_TOP + 4, 40, 20));
+    assert_eq!(c.view, View::Year);
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
+    assert!(f.len() < 256, "{} commands", f.len());
+    let y0 = 19_723;
+    assert!(c.busy_on(y0, jan25) && c.busy_on(y0, 19_744) && c.busy_on(y0, 19_751));
+    assert!(c.busy_on(y0, 19_801), "the task's due day (a Tuesday)");
+    assert!(!c.busy_on(y0, 19_745) && !c.busy_on(y0, 19_740));
+    // Mondays from January 22 to December 30 (50), the 25th, the task.
+    let total: u32 = c.busy.iter().map(|b| b.count_ones()).sum();
+    assert_eq!(total, 52);
+    // Every tile on the page and a D-pad target.
+    for m in 0..12 {
+        let t = year_tile(m);
+        assert!(t.bottom() <= BOTTOM && t.right() <= MARGIN + WIDE, "{t:?}");
+        assert!(c.targets().any(|r| r == t));
+    }
+    // January 25 tapped: Day on it. Its cell: Monday first in the region's
+    // week? The test's region starts on Sunday: January 1 is a Monday,
+    // column 1; the 25th is cell 25 (row 3, column 4).
+    let us = c.sunday(&cx);
+    let (_, lead, _) = c.year_month(2024, 0, us);
+    let k = 24 + lead;
+    let cell = year_cell(year_tile(0), k % 7, k / 7);
+    assert_eq!(
+        c.year_day_at(cell.x + 3, cell.y + 3, us),
+        Some((0, Some(jan25)))
+    );
+    tap(&mut c, &cx, cell);
+    assert_eq!((c.view, c.day), (View::Day, jan25));
+    // From the menu; March's name opens March on the 25th.
+    c.show(View::Agenda);
+    c.picked(menu::Pick::Action(3));
+    assert_eq!(c.view, View::Year);
+    let march = year_tile(2);
+    tap(&mut c, &cx, Rect::new(march.x + 8, march.y + 4, 20, 14));
+    assert_eq!(c.view, View::Month);
+    assert_eq!(date::date_of(c.day).month, 3);
+    assert_eq!(date::date_of(c.day).day, 25);
+    // The Calendar button: Month, then Year, then Today's board; Back from
+    // the year to Month.
+    c.event(Event::Key(Key::App), &cx);
+    assert_eq!(c.view, View::Year);
+    c.event(Event::Key(Key::SoftLeft), &cx);
+    assert_eq!(c.view, View::Month);
+    c.event(Event::Key(Key::App), &cx);
+    c.event(Event::Key(Key::App), &cx);
+    assert_eq!(c.view, View::Home);
+    // The D-pad walks the months and the centre opens one.
+    c.event(Event::Key(Key::App), &cx);
+    c.event(Event::Key(Key::App), &cx);
+    c.event(Event::Key(Key::App), &cx);
+    c.event(Event::Key(Key::App), &cx);
+    c.event(Event::Key(Key::App), &cx);
+    assert_eq!(c.view, View::Year);
+    draw(&mut c, &cx);
+    c.event(Event::Key(Key::Down), &cx);
+    assert!(c.focus.rect().is_some());
+    c.event(Event::Key(Key::Enter), &cx);
+    assert_eq!(c.view, View::Month);
+}
+
+/// A year busy every other day still draws in the frame's room: its
+/// weeks' busy days become spans, none dropped.
+#[test]
+fn a_year_busy_every_other_day_fits_the_frame() {
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for d in (19_723..19_723 + 366).step_by(2) {
+            let at = (date::start_of(d) + 9 * 60).to_le_bytes();
+            s.put(
+                Kind::Appointment,
+                None,
+                &[(tag::TITLE, b"x"), (tag::START, &at)],
+            )
+            .unwrap();
+        }
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.view = View::Year;
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
+    let total: u32 = c.busy.iter().map(|b| b.count_ones()).sum();
+    assert_eq!(total, 183);
+    assert!(f.len() < 256, "{} commands", f.len());
+    // Every week with a busy day has its tint drawn.
+    let lit = f
+        .cmds()
+        .filter(|c| matches!(c, rp_app::Cmd::Fill { color, .. } if *color == tint::CALENDAR))
+        .count();
+    assert!(lit >= 52, "{lit} spans");
 }
