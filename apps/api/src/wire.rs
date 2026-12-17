@@ -301,6 +301,7 @@ cases!(radio::Ask {
     12 WifiSave { name, len, pass, plen, hidden }, 13 WifiForget { name, len }, 14 WifiJoin,
     15 WifiInfo, 16 WifiRenew, 17 WifiPing(v), 18 WifiCheck,
     19 WifiAddress { name, len, set }, 20 WifiAddressOf { name, len }, 21 FileAnswer(v),
+    22 Rename { id, name, len },
 });
 
 /// Every question an app can put to the card or the network
@@ -432,6 +433,11 @@ mod tests {
             pass: Hidden([b'p'; radio::PASS]),
             plen: 63,
             hidden: true,
+        }));
+        same(Some(radio::Ask::Rename {
+            id: 0x81,
+            name: [b'n'; 32],
+            len: 32,
         }));
         same(Some(radio::Ask::Pair {
             id: 3,

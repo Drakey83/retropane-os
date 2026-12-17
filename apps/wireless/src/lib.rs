@@ -261,6 +261,9 @@ pub enum Hit {
     DevForget(u8),
     /// The forget asked: KEEP, no.
     DevKeep(u8),
+    /// An open paired device's RENAME (its name typed in its row), then
+    /// SAVE.
+    DevRename(u8),
     /// Find new devices.
     Pair,
     /// A key on the pairing page.
@@ -659,6 +662,10 @@ pub struct Wireless {
     dev_open: Option<u8>,
     /// The open device whose FORGET was tapped: asked once more (R757).
     forget_ask: Option<u8>,
+    /// The paired device being renamed (its place) and the name typed so
+    /// far (Windows Mobile's Display Name), kept as the OS shows it once
+    /// saved.
+    renaming: Option<(u8, [u8; 32], u8)>,
     /// The device the OS was asked to forget.
     forgetting: Option<u8>,
     /// The last pairing that failed on its row, and why (R757).
@@ -910,6 +917,7 @@ impl Wireless {
             open: None,
             dev_open: None,
             forget_ask: None,
+            renaming: None,
             forgetting: None,
             failed: None,
             notice_shown: false,
@@ -2360,6 +2368,20 @@ impl Wireless {
                     self.target(Hit::DevTest(i), full, ky);
                     row += 1;
                 }
+                // RENAME: the name typed in the row itself, SAVE to keep it
+                let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
+                if let Some(r) = card.and_then(|c| c.row(row)) {
+                    match self.renaming.filter(|r| r.0 == i) {
+                        Some((_, name, len)) => {
+                            let mut s = [0u8; 34];
+                            let n = join(&mut s, &[&name[..usize::from(len).min(32)], b"_"]);
+                            sub_key(f, cx, r, &s[..n], b"SAVE");
+                        }
+                        None => sub_key(f, cx, r, b"Rename: the name shown here", b"RENAME"),
+                    }
+                }
+                self.target(Hit::DevRename(i), full, ky);
+                row += 1;
                 let asked = self.forget_ask == Some(i);
                 let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
                 if let Some(r) = card.and_then(|c| c.row(row)) {
@@ -2532,16 +2554,37 @@ impl Wireless {
     }
 
     /// The rows an open paired device's keys take under it: a headset's
-    /// CONNECT or DISCONNECT and TEST, then FORGET (and KEEP while the
-    /// forget is asked).
+    /// CONNECT or DISCONNECT and TEST, then RENAME and FORGET (and KEEP
+    /// while the forget is asked).
     fn open_rows(&self, i: u8) -> u16 {
         match self.devs[usize::from(i)] {
             Some(d) if d.paired && self.dev_open == Some(i) => {
-                1 + u16::from(linkable(&d))
+                2 + u16::from(linkable(&d))
                     + u16::from(linkable(&d) && d.kind == Kind::Headset)
                     + u16::from(self.forget_ask == Some(i))
             }
             _ => 0,
+        }
+    }
+
+    /// The name typed kept: shown at once, and the OS asked to keep it with
+    /// the device's bond (its paired row comes again with it). An empty
+    /// name keeps the old one.
+    fn rename_save(&mut self) {
+        let Some((i, name, len)) = self.renaming.take() else {
+            return;
+        };
+        if len == 0 {
+            return;
+        }
+        if let Some(d) = self.devs[usize::from(i)]
+            .as_mut()
+            .filter(|d| d.paired && d.id != NO_ID)
+        {
+            d.name = name;
+            d.len = len;
+            let id = d.id;
+            self.ask(radio::Ask::Rename { id, name, len });
         }
     }
 
@@ -2829,6 +2872,17 @@ impl Wireless {
                 }
             }
             Hit::DevKeep(_) => self.forget_ask = None,
+            Hit::DevRename(i) => {
+                if self.renaming.is_some_and(|r| r.0 == i) {
+                    self.rename_save();
+                } else if let Some(d) = self.devs[usize::from(i)].filter(|d| d.paired) {
+                    let mut name = [0u8; 32];
+                    let n = d.name().len().min(32);
+                    name[..n].copy_from_slice(&d.name()[..n]);
+                    self.forget_ask = None;
+                    self.renaming = Some((i, name, n as u8));
+                }
+            }
             Hit::DevTest(i) => match self.devs[usize::from(i)] {
                 Some(d) if d.paired && !d.connected && d.id != NO_ID => {
                     self.connecting = Some(d.id);
@@ -2911,6 +2965,10 @@ impl Wireless {
                 } else {
                     PairKey::Cancel
                 });
+                Reply::Redraw
+            }
+            Key::SoftRight if self.renaming.is_some() => {
+                self.renaming = None;
                 Reply::Redraw
             }
             Key::SoftRight if self.joining.is_some() => {
@@ -3019,7 +3077,7 @@ impl Program for Wireless {
         if self.offer.is_some() {
             return ("", if self.offer_over() { "Done" } else { "Decline" });
         }
-        if self.joining.is_some() {
+        if self.joining.is_some() || self.renaming.is_some() {
             return ("", "Cancel");
         }
         if self.pinging.is_some() || self.addressing.is_some() {
@@ -3048,7 +3106,9 @@ impl Program for Wireless {
     }
 
     fn keyboard(&self) -> Option<rp_app::Field> {
-        if let Some(j) = self.joining {
+        if self.renaming.is_some() {
+            Some(rp_app::Field::Line)
+        } else if let Some(j) = self.joining {
             Some(if j.on_name {
                 rp_app::Field::Line
             } else {
@@ -3245,6 +3305,33 @@ impl Program for Wireless {
                     } else {
                         self.addr_save();
                     }
+                    return Reply::Redraw;
+                }
+                _ => {}
+            }
+        }
+        if let Some((_, name, len)) = self.renaming.as_mut() {
+            match e {
+                Event::Char(c) => {
+                    if usize::from(*len) < name.len() && (0x20..0x7F).contains(&c) {
+                        name[usize::from(*len)] = c;
+                        *len += 1;
+                    }
+                    return Reply::Redraw;
+                }
+                // (a whole character: a name its search answered may be
+                // UTF-8)
+                Event::Delete => {
+                    while *len > 0 {
+                        *len -= 1;
+                        if name[usize::from(*len)] & 0xC0 != 0x80 {
+                            break;
+                        }
+                    }
+                    return Reply::Redraw;
+                }
+                Event::Done => {
+                    self.rename_save();
                     return Reply::Redraw;
                 }
                 _ => {}

@@ -842,6 +842,38 @@ pub(super) fn bt_ask(
             shell.radio_note(Note::Forgot);
             bt_bonds_note(b, shell);
         }
+        // a paired device's own name (Windows Mobile's Display Name): kept
+        // with its bond, the store sealed on the card again, the rows told
+        Ask::Rename { id, name, len } => {
+            let slot = usize::from(id.wrapping_sub(0x80));
+            let addr = b
+                .svc
+                .host
+                .bonds
+                .at(slot)
+                .map(|d| d.addr)
+                .filter(|_| id >= 0x80);
+            let Some(addr) = addr else {
+                let _ = writeln!(RunLog, "bluetooth: rename {id:#04x}: no such bond");
+                return;
+            };
+            let Some(mut bond) = b.svc.host.bonds.get(&addr).copied() else {
+                return;
+            };
+            bond.set_name(&name[..usize::from(len).min(name.len())]);
+            b.svc.host.bonds.add(bond);
+            let kept = bt_save(b, card);
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: a bond renamed, the store {}",
+                if kept {
+                    "sealed on the card again"
+                } else {
+                    "NOT written"
+                }
+            );
+            bt_bonds_note(b, shell);
+        }
         // the owner's answer to a file offered (R677)
         Ask::FileAnswer(yes) => {
             b.file_note = None;

@@ -1020,6 +1020,81 @@ fn test_on_a_paired_headset_connects_then_chimes() {
     assert!(asks(&mut w).is_empty(), "no chime without the connection");
 }
 
+/// Windows Mobile's Display Name: RENAME under an open paired device types
+/// its name in the row, DONE (or SAVE) shows it at once and asks the OS to
+/// keep it with the bond; Cancel keeps the old one, an empty name too; a
+/// name its search answered in UTF-8 loses a whole character to Delete.
+#[test]
+fn a_paired_device_is_renamed_through_the_os() {
+    let mut w = Wireless::new(Layout::Tabs, false, true);
+    w.show_tab(Radio::Bluetooth);
+    let note = |id: u8, n: &[u8]| {
+        let mut name = [0u8; 32];
+        name[..n.len()].copy_from_slice(n);
+        radio::Note::Found {
+            id,
+            name,
+            len: n.len() as u8,
+            kind: radio::Kind::Controller,
+            paired: true,
+            connected: false,
+        }
+    };
+    w.radio_note(note(0x81, "PS4 é".as_bytes()));
+    w.radio_note(radio::Note::SearchDone);
+    let at =
+        |w: &Wireless, n: &[u8]| (0..DEVS as u8).find(|&i| w.dev(i).is_some_and(|d| d.name() == n));
+    let ps4 = at(&w, "PS4 é".as_bytes()).unwrap();
+    draw(&mut w);
+    assert!(
+        w.hits.find(Hit::DevRename(ps4)).is_none(),
+        "only once the row is open"
+    );
+    tap_hit(&mut w, Hit::Dev(ps4));
+    assert!(
+        walk(&mut w).contains(&Hit::DevRename(ps4)),
+        "the D-pad reaches RENAME"
+    );
+    let _ = asks(&mut w);
+    // Cancel: nothing asked, the old name kept
+    tap_hit(&mut w, Hit::DevRename(ps4));
+    assert!(w.keyboard().is_some(), "the keyboard up to type");
+    let _ = w.event(Event::Char(b'x'), &ctx());
+    let _ = w.key(Key::SoftRight);
+    assert!(w.keyboard().is_none() && asks(&mut w).is_empty());
+    assert!(at(&w, "PS4 é".as_bytes()).is_some());
+    // Delete takes the whole é, then typed and DONE
+    tap_hit(&mut w, Hit::DevRename(ps4));
+    let _ = w.event(Event::Delete, &ctx());
+    let _ = w.event(Event::Delete, &ctx());
+    for &c in b"Pad" {
+        let _ = w.event(Event::Char(c), &ctx());
+    }
+    assert!(shows(&mut w, b"PS4Pad_"), "typed in its row");
+    let _ = w.event(Event::Done, &ctx());
+    let mut want = [0u8; 32];
+    want[..6].copy_from_slice(b"PS4Pad");
+    assert_eq!(
+        asks(&mut w),
+        [radio::Ask::Rename {
+            id: 0x81,
+            name: want,
+            len: 6
+        }]
+    );
+    assert!(at(&w, b"PS4Pad").is_some(), "shown at once");
+    // the OS's row with it changes nothing more
+    w.radio_note(note(0x81, b"PS4Pad"));
+    assert!(at(&w, b"PS4Pad").is_some() && at(&w, "PS4 é".as_bytes()).is_none());
+    // an empty name keeps the old one
+    tap_hit(&mut w, Hit::DevRename(ps4));
+    for _ in 0..10 {
+        let _ = w.event(Event::Delete, &ctx());
+    }
+    tap_hit(&mut w, Hit::DevRename(ps4));
+    assert!(asks(&mut w).is_empty() && at(&w, b"PS4Pad").is_some());
+}
+
 /// The owner, 2026-12-11: "there is no way to remove bt devices from being
 /// paired". FORGET under an open paired device asks the OS to forget it;
 /// the OS's word drops the paired rows, and the ones left come again.

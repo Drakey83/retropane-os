@@ -303,7 +303,7 @@ be missing.
 | Bluetooth on and off | Bluetooth > Mode | built | apps/wireless/src/lib.rs |
 | Visible to other devices (ours: only while pairing, two minutes, ADR-0033) | Bluetooth > Mode | pending | |
 | Add a device: search, pick, passcode | Devices > Add new device | built | apps/wireless/src/lib.rs |
-| A device's display name changed | the wizard's Display Name; Edit | pending | |
+| A device's display name changed (ours: RENAME under the open paired device, typed in its row; kept with its bond in the sealed store) | the wizard's Display Name; Edit | built | apps/wireless/src/lib.rs, apps/api/src/radio.rs, shell/today/src/image/radios.rs |
 | Paired devices listed | Devices tab | built | apps/wireless/src/lib.rs |
 | End a partnership (Delete) | tap-and-hold Delete | built | apps/wireless/src/lib.rs, shell/today/src/main.rs |
 | A device's services chosen (which profiles it is used for) | Edit's services list | pending | |

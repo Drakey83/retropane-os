@@ -85,6 +85,17 @@ pub enum Ask {
     /// removed from the sealed store on the card; [`Note::Forgot`] follows,
     /// then the paired devices left, numbered again.
     Forget(u8),
+    /// Paired device `id` shown by `name` (the first `len` bytes) from now
+    /// on (Windows Mobile's Display Name): kept with its bond in the sealed
+    /// store on the card; its [`Note::Found`] follows with it.
+    Rename {
+        /// The service's number for the device.
+        id: u8,
+        /// The name.
+        name: [u8; 32],
+        /// Its length.
+        len: u8,
+    },
     /// A short sound in the connected headset (the chime), to hear that
     /// the OS's sound goes there.
     TestSound,
@@ -177,6 +188,7 @@ impl core::fmt::Debug for Ask {
             Ask::Connect(i) => write!(f, "Connect({i})"),
             Ask::Disconnect(i) => write!(f, "Disconnect({i})"),
             Ask::Forget(i) => write!(f, "Forget({i})"),
+            Ask::Rename { id, name: n, len } => write!(f, "Rename({id}, \"{}\")", name(&n, len)),
             Ask::TestSound => f.write_str("TestSound"),
             Ask::Random => f.write_str("Random"),
             Ask::WifiPower(on) => write!(f, "WifiPower({on})"),
