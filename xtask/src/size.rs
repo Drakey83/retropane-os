@@ -1465,7 +1465,16 @@ pub const BUDGETS: &[Budget] = &[
         // sealed bond, Bluetooth's rune in the title bar, Wi-Fi's power
         // save (R693, put back), Wi-Fi off on a low battery and new
         // networks told once; 5.7 KB together; 2,855,986 B measured.
-        max_load: 2790 * 1024,
+        // 2806 KiB on 2026-12-17 (Claude's call, the owner's delegation
+        // 2026-11-30; his "build everything you can", then "push what's
+        // done live"): Windows Mobile's parity rows across the apps
+        // (Calendar's More page, year, five-day week, categories, lunar
+        // dates and go-to-date; Contacts' name parts and addresses; Tasks'
+        // start date, notes and copy; Notes' templates, folders, EDIT and
+        // ZOOM; Settings' Clock & alarms, Start's list, Remove programs,
+        // Region; Wi-Fi's proxy; the headset's buttons) and IMA ADPCM WAV
+        // in the player; 16.4 KB together; 2,872,446 B measured.
+        max_load: 2806 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

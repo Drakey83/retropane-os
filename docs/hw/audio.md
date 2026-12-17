@@ -89,7 +89,7 @@ playback and recording share the session's 44.1 kHz, so recording starts
 with no I2S switch (the 645 ms rule never applies) and runs beside
 playback. The I2S side (`rp-drv-pxa-i2s`): `SACR1` `DREC` cleared,
 `SACR0` `RFTH` = 8, the receive FIFO by DMA on request line 2 into a
-16 KiB ring (`dma_map::MIC`, channel 6), position from `DTADR`
+16 KiB ring (channel 6 in `dma_map` once the recorder is built, R832), position from `DTADR`
 (`rp-hal-pxa27x` `DmaIntake`). Field positions checked against Linux's
 `pxa2xx-i2s.c`: `RFTH` bits 15-12, `SASR0` `RNE` bit 1 and `ROR` bit 6,
 `SAICR` at `0x18`.

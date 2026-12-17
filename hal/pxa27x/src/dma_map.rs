@@ -62,24 +62,21 @@ pub const UPLOAD: u32 = 4;
 /// the number is ours to choose.
 pub const BTUART: u32 = 5;
 
-/// The microphone's samples coming in (`pxa-i2s`'s receive FIFO, ADR-0032
-/// S5): a 16 KiB ring in four pieces of 4 KiB (93 ms at 44.1 kHz, read by
-/// the sound thread every 46 ms).
-pub const MIC: u32 = 6;
-/// The table.
-pub const MAP: [Assignment; 7] = [
+/// The table. (The microphone's intake, ADR-0032 S5, takes channel 6 with
+/// four descriptors when the shell's recorder is built, R832: its 64 bytes
+/// of chain sit in every DMA image's zeroed RAM, so not before.)
+pub const MAP: [Assignment; 6] = [
     a(SD, "SD card (pxa-mmc)", 32),
     a(AUDIO, "audio ring (pxa-i2s)", 32),
     a(CF, "CompactFlash reads (pxa-pcmcia window)", 32),
     a(UDC, "USB controller, the drive's transfers (pxa-udc)", 8),
     a(UPLOAD, "2700G uploads staged in SRAM (rp_vram_map)", 8),
     a(BTUART, "Bluetooth's sends (rp_bt_x51v)", 2),
-    a(MIC, "the microphone's samples (pxa-i2s receive)", 4),
 ];
 
 /// Bytes all chains may take (zeroed RAM in every image using DMA; the
 /// loader's zeroed budget in `xtask/src/size.rs` has room for this much).
-pub const CHAIN_BUDGET: usize = 1888;
+pub const CHAIN_BUDGET: usize = 1824;
 
 /// Descriptors in all chains.
 pub const TOTAL: usize = total();
