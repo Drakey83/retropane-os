@@ -203,6 +203,14 @@ and ends by updating this section.
      legacysync": with Wi-Fi up, LegacySync's link never opened over it
      (legacysync-live.md: "Wi-Fi got an address" should reopen it). The
      log shows the address it used and the failure.
+   - **Top fault:** once the A50 finally connected: "the music sound VERY
+     broken and cuts out and is probably the lowest setting available".
+     The card log of this run gives the A2DP numbers to prove the cause:
+     SBC bitpool and rate negotiated, packets sent and late, underruns,
+     the radio's flow credits, and Wi-Fi sharing the 2.4 GHz air
+     (Wi-Fi was on this time, unlike the emulator runs). The emulator
+     run showed 0 bad packets, so the cause is the real radio, coexistence
+     or pacing: proven before any fix.
 2. **Multitasking and structure: not finished.**
    - O5 (each app its own process): P1-P5 built (28df89dd, 51c450e4).
      Left: P4's whole replay on the X51v, and **P6, the drivers into
