@@ -479,15 +479,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         offset: u32,
         words: &[u32],
     ) -> Result<(), Error> {
-        let p = self.pic(c.0, h)?;
-        let end = u64::from(offset) + 4 * words.len() as u64;
-        if !offset.is_multiple_of(4) || end > u64::from(p.stride()) * u64::from(p.h) {
-            return Err(Error::BadWindow);
-        }
-        let (_, mem) = self.two_d.parts();
-        mem.store((p.at + offset) as usize, words);
-        mem.sync();
-        Ok(())
+        self.write_picture_by(c, h, offset, words, usize::MAX)
     }
 
     /// [`Self::write_picture`] by the CPU's own stores, in pieces shorter
@@ -504,13 +496,25 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         offset: u32,
         words: &[u32],
     ) -> Result<(), Error> {
+        self.write_picture_by(c, h, offset, words, rp_vram_map::staged::SEND_MIN_WORDS - 1)
+    }
+
+    /// The words stored `piece` at a time (one store each), synced once.
+    #[inline(never)]
+    fn write_picture_by(
+        &mut self,
+        c: ClientId,
+        h: Handle,
+        offset: u32,
+        words: &[u32],
+        piece: usize,
+    ) -> Result<(), Error> {
         let p = self.pic(c.0, h)?;
         let end = u64::from(offset) + 4 * words.len() as u64;
         if !offset.is_multiple_of(4) || end > u64::from(p.stride()) * u64::from(p.h) {
             return Err(Error::BadWindow);
         }
         let (_, mem) = self.two_d.parts();
-        let piece = rp_vram_map::staged::SEND_MIN_WORDS - 1;
         let mut at = (p.at + offset) as usize;
         for chunk in words.chunks(piece) {
             mem.store(at, chunk);
