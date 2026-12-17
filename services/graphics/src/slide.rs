@@ -521,7 +521,10 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
                 let run = (rows - j).min(n - at);
                 let px = &w[j * sw..(j + run) * sw];
                 for a in [at, at + n] {
-                    if self.write_picture(c, h, (a * stride) as u32, px).is_err() {
+                    if self
+                        .write_picture_cpu(c, h, (a * stride) as u32, px)
+                        .is_err()
+                    {
                         out = Err(Why::RoomRingRows);
                     }
                 }

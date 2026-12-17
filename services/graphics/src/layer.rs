@@ -490,6 +490,36 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         Ok(())
     }
 
+    /// [`Self::write_picture`] by the CPU's own stores, in pieces shorter
+    /// than the staged DMA takes (`rp_vram_map::staged::SEND_MIN_WORDS`),
+    /// synced once: a slid list's rows (R524). On the X51v the staged DMA
+    /// moved a row's 480 words at about 11 MB/s, each store its own
+    /// transfer waited for (slide-8, today-0154: 134 ms for 384 rows), where
+    /// the CPU's stores, as the 3D compose's ring rows go, run at about
+    /// 109 MB/s (12.9 ms for 736 rows, today-0148).
+    pub(crate) fn write_picture_cpu(
+        &mut self,
+        c: ClientId,
+        h: Handle,
+        offset: u32,
+        words: &[u32],
+    ) -> Result<(), Error> {
+        let p = self.pic(c.0, h)?;
+        let end = u64::from(offset) + 4 * words.len() as u64;
+        if !offset.is_multiple_of(4) || end > u64::from(p.stride()) * u64::from(p.h) {
+            return Err(Error::BadWindow);
+        }
+        let (_, mem) = self.two_d.parts();
+        let piece = rp_vram_map::staged::SEND_MIN_WORDS - 1;
+        let mut at = (p.at + offset) as usize;
+        for chunk in words.chunks(piece) {
+            mem.store(at, chunk);
+            at += 4 * chunk.len();
+        }
+        mem.sync();
+        Ok(())
+    }
+
     /// Gives a page picture back; refused while the layer shows it or a
     /// commit is about to.
     pub fn free_picture(&mut self, c: ClientId, h: Handle) -> Result<(), Error> {
