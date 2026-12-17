@@ -58,6 +58,10 @@ pub(super) struct Loop<'a> {
     /// handed in, and whether it had moved since the frame before.
     pub(super) list_at: (Option<(rp_draw::Rect, i32)>, u64),
     pub(super) list_moved: bool,
+    /// R524: slides handed back at the last "slid list" line.
+    pub(super) slides_seen: u32,
+    /// R524: the last reason a slide was refused, as logged.
+    pub(super) slide_why: Option<u8>,
     /// R813: when the song's levels were last told to the shell.
     pub(super) levels_at: u32,
     /// K9: aside frames and copy waits at the last "3d list" line.

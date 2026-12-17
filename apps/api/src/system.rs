@@ -312,6 +312,11 @@ pub struct System {
     /// The program each of the Axim's program buttons opens (Settings >
     /// Buttons & input, R783).
     pub buttons: Buttons,
+    /// A moving list slid by the display, its rows drawn once into a
+    /// picture the display moves (R524, the owner's switch of 2026-12-16:
+    /// he drags the same list both ways and picks); else, as before,
+    /// composed each frame.
+    pub slide_lists: bool,
 }
 
 /// The program each of the Axim's three program buttons opens (Settings >
@@ -880,6 +885,7 @@ impl System {
         power: Power::DEFAULT,
         charge: None,
         buttons: Buttons::DEFAULT,
+        slide_lists: false,
     };
 
     /// The glass's shade in the look shown now ([`Self::lit`]).
@@ -945,6 +951,7 @@ impl System {
             Change::Power(p) => s.power = p,
             Change::Buttons(b) if Buttons::of(&b.record()).is_none() => return None,
             Change::Buttons(b) => s.buttons = b,
+            Change::SlideLists(v) => s.slide_lists = v,
         }
         Some(s)
     }
@@ -1020,6 +1027,7 @@ impl System {
             power: Power::DEFAULT,
             charge: None,
             buttons: Buttons::DEFAULT,
+            slide_lists: false,
         })
     }
 }
@@ -1080,6 +1088,8 @@ pub enum Change {
     Power(Power),
     /// The program each program button opens (R783).
     Buttons(Buttons),
+    /// Moving lists slid by the display, or composed each frame (R524).
+    SlideLists(bool),
 }
 
 #[cfg(test)]

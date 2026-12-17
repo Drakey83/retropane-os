@@ -916,7 +916,10 @@ fn the_service_stays_small() {
     // two schedules.
     // 1,704 since 2026-12-16: each time against its prediction (R479), as
     // many again; 1,744 with why frames weren't made ahead, counted (R824).
-    assert!(size <= 1744, "{size} bytes");
+    // 1,768 later the same day: a list slid on the layer (R524), its
+    // switch, picture, place and counts, 24 bytes (its glass, 1.3 KiB, in
+    // the lent 3D state).
+    assert!(size <= 1768, "{size} bytes");
 }
 
 #[test]
@@ -3916,6 +3919,13 @@ mod moving {
     /// An Aero panel's art (radius 12, its corners cut as the shell's
     /// are), made once.
     fn aero() -> &'static rp_draw::PanelArt {
+        // Made once, as a shell's art is (its address is in the rows' keys:
+        // made again each frame, every row read as changed).
+        static ART: std::sync::OnceLock<&'static rp_draw::PanelArt> = std::sync::OnceLock::new();
+        ART.get_or_init(aero_made)
+    }
+
+    fn aero_made() -> &'static rp_draw::PanelArt {
         use std::boxed::Box;
         let corner = |fx: bool, fy: bool| -> &'static rp_draw::Image {
             let mut px = std::vec![0u32; 144];
@@ -3987,6 +3997,343 @@ mod moving {
         }
         f.push(Cmd::Clip { r: NO_CLIP });
         (f, panels)
+    }
+
+    /// [`glass_list`] faded `over` rows at its top and `under` at its foot,
+    /// over the page's black glass `dim` (0: none), as Music's.
+    fn faded_list(offset: i32, over: u16, under: u16, dim: u32) -> Frame {
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+        f.set_floor_picture(true);
+        f.damage(Rect::new(0, 0, 480, 640));
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 60),
+            color: WHITE,
+        });
+        if dim != 0 {
+            f.push(Cmd::Fill {
+                r: Rect::new(0, 60, 480, 580),
+                color: dim,
+            });
+        }
+        for c in glass_list(offset, 58, 66).0.cmds() {
+            f.push(*c);
+        }
+        for (h, up) in [(over, true), (under, false)] {
+            if h > 0 {
+                let y = if up { WIN.y } else { WIN.bottom() - h };
+                f.push(Cmd::Fade {
+                    r: Rect::new(WIN.x, y, WIN.w, h),
+                    dim,
+                    up,
+                });
+            }
+        }
+        f
+    }
+
+    /// R524, the owner's switch (2026-12-16): a list slid on the page layer
+    /// shows, through the display's own mixing, what the 2D path draws
+    /// outside its rows (the fades and the rest of the screen) to the bit,
+    /// and in them the look's own reference (the CPU's 32-bit pixels, the
+    /// layer's rows being 32-bit: no dither) within a step of RGB565 (the
+    /// lit backdrop's), the streaks where they are, but a few pixels where a
+    /// corner's curve meets the lit pieces' cut (as the 3D path); a list standing still is handed back to
+    /// the 2D path, the layer off, both screens whole again.
+    #[test]
+    fn a_list_slid_on_the_layer_shows_what_the_2d_path_draws() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        for dim in [0u32, 0x5800_0000] {
+            let mut r = rig_glass(&back, true);
+            r.g.set_slide_lists(true);
+            let mut two = rig_glass(&back, true);
+            let moves = [
+                (0, 0, 32),
+                (13, 13, 32),
+                (61, 32, 32),
+                (66, 32, 32),
+                (-9, 0, 32),
+                (300, 32, 32),
+                (301, 32, 32),
+            ];
+            for (n, (offset, over, under)) in moves.into_iter().enumerate() {
+                let panels = glass_list(offset, 58, 66).1;
+                let mut f = faded_list(offset, over, under, dim);
+                assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+                let st = r.g.slide_stats();
+                assert_eq!((st.frames, st.begun), (n as u32 + 1, 1), "{n}: {st:?}");
+                assert!(r.video().0, "{n}: the layer is on");
+                two.frame(&faded_list(offset, over, under, dim));
+                let (a, b) = (r.mixed_all(), two.mixed_all());
+                let cpu = reference(&faded_list(offset, over, under, dim), &back);
+                // (the rows between the fades, an even number of them)
+                let top = AREA.y.max(WIN.y + over);
+                let bottom = AREA.bottom().min(WIN.bottom() - under);
+                let mid = Rect::new(AREA.x, top, AREA.w, (bottom - top) & !1);
+                let (mut worst, mut bad) = (0, 0);
+                let (mut out_n, mut out_box) = (0, Rect::new(0, 0, 0, 0));
+                for y in 0..640u16 {
+                    for x in 0..480u16 {
+                        let i = usize::from(y) * 480 + usize::from(x);
+                        if !mid.contains_point(x, y) {
+                            if a[i] != b[i] {
+                                out_n += 1;
+                                out_box = out_box.union(&Rect::new(x, y, 1, 1));
+                            }
+                            continue;
+                        }
+                        // (the look's reference: the CPU's 32-bit pixels)
+                        let d = [0, 8, 16]
+                            .iter()
+                            .map(|s| ((a[i] >> s) & 0xFF).abs_diff((cpu[i] >> s) & 0xFF))
+                            .max()
+                            .unwrap_or(0);
+                        if d > 8 {
+                            // (as the 3D path: only where a corner's curve
+                            // is cut by a line, in a card's corner square)
+                            let corner = panels.iter().any(|p| {
+                                p.contains_point(x, y)
+                                    && (x < p.x + 12 || x >= p.right() - 12)
+                                    && (y < p.y + 12 || y >= p.bottom() - 12)
+                            });
+                            assert!(
+                                corner,
+                                "{dim:x} {n}: ({x}, {y}) {:06x} vs {:06x}",
+                                a[i], b[i]
+                            );
+                            bad += 1;
+                            continue;
+                        }
+                        worst = worst.max(d);
+                    }
+                }
+                std::println!(
+                    "{dim:x} frame {n}: {worst} the most off in the rows, {bad} corner pixels; outside {out_n} in {out_box:?}"
+                );
+                assert_eq!(out_n, 0, "{dim:x} {n}: outside the rows");
+                // (Over the page's black glass the three paths part at the
+                // corners, each its own way: R829.)
+                assert!(
+                    dim != 0 || bad <= 2 * 4 * panels.len(),
+                    "{dim:x} {n}: {bad} corner pixels"
+                );
+            }
+            // Standing still: handed back.
+            let mut f = faded_list(301, 32, 32, dim);
+            f.cut_damage(Rect::new(0, 0, 480, 640));
+            f.damage(Rect::new(0, 0, 480, 40));
+            assert_eq!(r.frame_moving(&mut f), Step::Shown);
+            assert_eq!(r.g.slide_stats().ended, 1);
+            assert!(!r.video().0, "the layer is off");
+            for k in 0..3 {
+                let mut f = faded_list(301, 32, 32, dim);
+                if k > 0 {
+                    f.cut_damage(Rect::new(0, 0, 480, 640));
+                    f.damage(Rect::new(0, 0, 480, 40));
+                }
+                // (frame() alone: the slide's switch is the service's)
+                r.frame(&f);
+                two.frame(&faded_list(301, 32, 32, dim));
+                assert!(
+                    r.mixed_all() == two.mixed_all(),
+                    "{dim:x}: after, frame {k}"
+                );
+            }
+        }
+    }
+
+    /// R524, slide-4 on the X51v (2026-12-17): with the switch on, the 3D
+    /// compose neither warms rows nor composes, and gives its ring back at
+    /// the next moving frame, so the slide's picture has the pool's room.
+    #[test]
+    fn the_switch_on_gives_the_composes_room_to_the_slide() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        for k in 0..3 {
+            let _ = r.frame_moving(&mut faded_list(10 * k, 32, 32, 0));
+        }
+        let ring = |r: &Rig| {
+            r.g.three_d
+                .as_deref()
+                .is_some_and(|t| t.compose.ring.is_some())
+        };
+        assert!(ring(&r), "the compose built its ring");
+        r.g.set_slide_lists(true);
+        assert!(!r.g.rows_warm(&faded_list(30, 32, 32, 0)), "no rows warmed");
+        assert_eq!(r.frame_moving(&mut faded_list(40, 32, 32, 0)), Step::Shown);
+        assert!(!ring(&r), "its ring given back");
+        assert_eq!(r.g.slide_stats().begun, 1, "slid");
+        // Switched off again: handed back, the picture given back, and the
+        // compose builds its ring once more.
+        r.g.set_slide_lists(false);
+        for k in 5..9 {
+            // (its rows warmed in the idle passes, as the image does)
+            let mut n = 0;
+            while r.g.rows_warm(&faded_list(10 * k, 32, 32, 0)) && n < 64 {
+                n += 1;
+            }
+            let _ = r.frame_moving(&mut faded_list(10 * k, 32, 32, 0));
+        }
+        assert_eq!(r.g.slide_stats().ended, 1, "handed back");
+        assert!(!r.video().0, "the layer is off");
+        assert!(ring(&r), "the compose's ring again");
+    }
+
+    /// R524, slide-5 on the X51v (2026-12-17): a slide refused its picture
+    /// for room closes the client it opened, so frame after frame it is
+    /// refused for room, never for want of a client.
+    #[test]
+    fn a_slide_refused_its_picture_leaves_no_client_open() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        r.g.set_slide_lists(true);
+        // (the pool left with less than the picture: twice the area's rows)
+        let free = r.g.pool.free_bytes();
+        let need = 2 * u32::from(AREA.h) * u32::from(AREA.w) * 4;
+        assert!(free > need);
+        let _ = r.g.pool.alloc(free - need / 2, 128).unwrap();
+        for k in 0..40 {
+            let _ = r.frame_moving(&mut faded_list(4 * k, 32, 32, 0));
+            let st = r.g.slide_stats();
+            assert_eq!(st.begun, 0, "{k}");
+            assert_eq!(st.why, Some(crate::compose::Why::RoomRing), "{k}: {st:?}");
+        }
+    }
+
+    /// [`faded_list`] in a taller window (another page's list), 80 rows
+    /// more.
+    fn tall_list(offset: i32) -> Frame {
+        let win = Rect::new(0, 62, 480, 483);
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+        f.set_floor_picture(true);
+        f.damage(Rect::new(0, 0, 480, 640));
+        f.push(Cmd::Moving { r: win, offset });
+        for k in 0..40 {
+            let y = 62 + 66 * k - offset;
+            if y + 58 <= 62 || !(0..545).contains(&y) {
+                continue;
+            }
+            f.push(Cmd::Panel {
+                r: Rect::new(16, y as u16, 448, 58),
+                art: aero(),
+                cut: 0,
+                left: 0,
+            });
+        }
+        f.push(Cmd::Clip { r: NO_CLIP });
+        for up in [true, false] {
+            let y = if up { win.y } else { win.bottom() - 32 };
+            f.push(Cmd::Fade {
+                r: Rect::new(win.x, y, win.w, 32),
+                dim: 0,
+                up,
+            });
+        }
+        f
+    }
+
+    /// R524, slide-11 on the X51v (2026-12-17, today-0157): a live slide
+    /// whose list changes for a taller one (another page) with no room for
+    /// a taller picture hands the layer back with the picture it shows;
+    /// that picture freed first and the new one refused, the slide stayed
+    /// live with the layer showing freed memory for a closed client, and
+    /// every list after it went by 2D alone (both the slide and the 3D
+    /// compose refused for the layer).
+    #[test]
+    fn a_live_slide_whose_list_grows_past_the_room_hands_the_layer_back() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        r.g.set_slide_lists(true);
+        for k in 0..3 {
+            assert_eq!(
+                r.frame_moving(&mut faded_list(40 + 4 * k, 32, 32, 0)),
+                Step::Shown
+            );
+        }
+        assert!(r.video().0, "slid");
+        // (room for the picture it holds again, not for a taller one)
+        let free = r.g.pool.free_bytes();
+        let _ = r.g.pool.alloc(free - 4096, 128).unwrap();
+        for k in 0..6 {
+            let _ = r.frame_moving(&mut tall_list(4 * k));
+        }
+        let st = r.g.slide_stats();
+        assert_eq!(st.ended, 1, "handed back: {st:?}");
+        assert!(!r.video().0, "the layer is off");
+        assert_eq!(st.why, Some(crate::compose::Why::RoomRing), "{st:?}");
+    }
+
+    /// R524, slide-2 on the X51v (2026-12-16): a list slides only while it
+    /// moves. Standing still (a picture changing in it, as the Music card's
+    /// record), its slide lasts its first frame and a pause, then is handed
+    /// back and never begun again while it stands; moved, it slides; a
+    /// pause of a few frames keeps the slide; standing longer hands it back.
+    #[test]
+    fn a_list_slides_only_while_it_moves() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        r.g.set_slide_lists(true);
+        // (each frame changes the whole screen: the list's content too)
+        for _ in 0..9 {
+            assert_eq!(r.frame_moving(&mut faded_list(40, 32, 32, 0)), Step::Shown);
+        }
+        let st = r.g.slide_stats();
+        assert_eq!(
+            (st.begun, st.ended, st.frames),
+            (1, 1, 5),
+            "standing still: {st:?}"
+        );
+        assert!(!r.video().0, "the layer is off");
+        let rows = r.g.slide_stats().rows;
+        assert_eq!(r.frame_moving(&mut faded_list(52, 32, 32, 0)), Step::Shown);
+        assert_eq!(r.g.slide_stats().begun, 2, "moved: slid");
+        // (its rows kept from the slide before: only those it scrolled in
+        // drawn, slide-10 on the X51v)
+        let drawn = r.g.slide_stats().rows - rows;
+        assert!(drawn <= 12 + 2, "{drawn} rows drawn again");
+        for k in 0..4 {
+            assert_eq!(r.frame_moving(&mut faded_list(52, 32, 32, 0)), Step::Shown);
+            let st = r.g.slide_stats();
+            assert_eq!((st.frames, st.ended), (7 + k, 1), "a pause, {k}: {st:?}");
+        }
+        assert_eq!(r.frame_moving(&mut faded_list(52, 32, 32, 0)), Step::Shown);
+        let st = r.g.slide_stats();
+        assert_eq!((st.frames, st.ended), (10, 2), "stood: handed back {st:?}");
+        assert!(!r.video().0, "the layer is off");
+    }
+
+    /// R524, slide-1 on the X51v (2026-12-16): a slid frame's move waits
+    /// for the blanking, and a caller (going by `busy`, the engine's work)
+    /// may hand the next frame in meanwhile: it waits as busy, the slide
+    /// goes on, and once the move lands the next frame slides on.
+    #[test]
+    fn a_frame_handed_in_before_the_slides_move_lands_waits_and_the_slide_goes_on() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        r.g.set_slide_lists(true);
+        assert_eq!(r.frame_moving(&mut faded_list(0, 0, 32, 0)), Step::Shown);
+        // Early in the scan: the move waits for the blanking.
+        r.clock.set(at_line(&r, 100));
+        let mut f = faded_list(13, 13, 32, 0);
+        let step = r.g.frame_moving(&mut f, &mut r.clock).unwrap();
+        assert!(matches!(step, Step::Wait(_)), "{step:?}");
+        assert!(r.g.commit_pending() && !r.g.busy());
+        // The next frame, now: busy, the slide not ended.
+        let mut f = faded_list(26, 26, 32, 0);
+        assert_eq!(r.g.frame_moving(&mut f, &mut r.clock), Err(Error::Busy));
+        let st = r.g.slide_stats();
+        assert_eq!((st.begun, st.ended, st.frames), (1, 0, 2), "{st:?}");
+        // In the blanking: the move lands, and the next frame slides on.
+        r.clock
+            .set(at_line(&r, 641) - 645 * LINE_NS as u32 / 1000 - 1);
+        assert_eq!(r.g.poll(&mut r.clock), Step::Shown);
+        assert!(!r.g.commit_pending());
+        let mut f = faded_list(26, 26, 32, 0);
+        let _ = r.g.frame_moving(&mut f, &mut r.clock).unwrap();
+        let st = r.g.slide_stats();
+        assert_eq!((st.begun, st.ended, st.frames), (1, 0, 3), "{st:?}");
+        assert!(r.video().0, "the layer is on");
     }
 
     /// The owner, 2026-12-16 ("i want this hard line to fade out in any
@@ -4799,6 +5146,30 @@ impl Rig {
         );
         let p = &out[(y * 480 + x) * 3..][..3];
         u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])
+    }
+
+    /// The whole screen by the display's mixing model, 0xRRGGBB a pixel.
+    fn mixed_all(&mut self) -> Vec<u32> {
+        let mut out = std::vec![0u8; 480 * 640 * 3];
+        let mem = self.mem.clone();
+        let regs = std::cell::RefCell::new(&mut self.g.two_d().parts().0.regs);
+        rp_drv_mbx_display::scanout::compose(
+            |o| {
+                let v = regs.borrow_mut().read32(o);
+                if o == rp_drv_mbx_display::reg::DSCTRL {
+                    v | 1 << 31
+                } else {
+                    v
+                }
+            },
+            &mem.borrow(),
+            &mut out,
+        );
+        out.as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
+            .collect()
     }
 
     /// The video plane's stream bit and global alpha.

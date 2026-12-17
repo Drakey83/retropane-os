@@ -71,8 +71,8 @@ const COLS: usize = MAX_W / 8;
 /// (two words a row), and each ring row's class bits (three masks of two
 /// words: all opaque, all clear, one colour, a bit an 8-pixel column).
 const STRIP: usize = MAX_W * STRIP_ROWS;
-const KEYS: usize = STRIP;
-const NOW: usize = KEYS + 2 * RING_ROWS;
+pub(crate) const KEYS: usize = STRIP;
+pub(crate) const NOW: usize = KEYS + 2 * RING_ROWS;
 const CLASSES: usize = NOW + 2 * RING_ROWS;
 /// Rows drawn while a render samples the ring, kept in the program's RAM
 /// until it ends ([`Graphics::rows_ahead`]): their keys, class bits and
@@ -345,7 +345,7 @@ impl Stats {
 /// The compose's state, kept in the program's [`crate::ThreeD`].
 pub(crate) struct State {
     pub(crate) client: Option<ClientId>,
-    ring: Option<Handle>,
+    pub(crate) ring: Option<Handle>,
     /// The list's edges as last faded ([`Frame::fades`]).
     fades: [Option<(Rect, u32)>; 2],
     /// The backdrop's block, and the floor picture (place, generation)
@@ -716,7 +716,7 @@ pub fn dim_under(frame: &Frame, area: Rect) -> u32 {
 }
 
 /// The strip's bare pixels (clear) given `dim` (0: none).
-fn lay_dim(strip: &mut [u32], dim: u32) {
+pub(crate) fn lay_dim(strip: &mut [u32], dim: u32) {
     if dim != 0 {
         for p in strip.iter_mut().filter(|p| **p >> 24 == 0) {
             *p = dim;
@@ -724,7 +724,7 @@ fn lay_dim(strip: &mut [u32], dim: u32) {
     }
 }
 
-fn draw_strip(
+pub(crate) fn draw_strip(
     strip: &mut [u32],
     pics: Option<&'static rp_draw::pics::Pics<'static>>,
     frame: &Frame,
@@ -824,6 +824,40 @@ impl Piece {
         // Twice the edges at the row's centre (a cut's half a pixel out).
         let d = slope * (2 * (y - y0) + 1) - (slope != 0) as i32;
         2 * x + 1 >= 2 * self.left as i32 + d && 2 * x + 1 < 2 * self.right as i32 - d
+    }
+
+    /// The pixels of screen row `y` it covers: from, to (not itself).
+    #[must_use]
+    pub(crate) const fn span(&self, y: i32) -> Option<(i32, i32)> {
+        let (y0, slope) = (self.y0 as i32, self.slope as i32);
+        if y < y0 || y >= self.y1 as i32 {
+            return None;
+        }
+        let d = slope * (2 * (y - y0) + 1) - (slope != 0) as i32;
+        let (a, b) = (
+            self.left as i32 + d.div_euclid(2),
+            self.right as i32 - (d + 1).div_euclid(2),
+        );
+        if a < b { Some((a, b)) } else { None }
+    }
+
+    /// Its first row and the row after its last, and whether its sides
+    /// are straight (a body) or cut (a corner's piece).
+    #[must_use]
+    pub(crate) const fn rows(&self) -> (i32, i32, bool) {
+        (self.y0 as i32, self.y1 as i32, self.slope == 0)
+    }
+
+    /// Rows `y.0..y.1`, its edges at the top and their slope (tests).
+    #[cfg(test)]
+    pub(crate) const fn of(y: (i16, i16), x: (i16, i16), slope: i16) -> Self {
+        Self {
+            y0: y.0,
+            y1: y.1,
+            left: x.0,
+            right: x.1,
+            slope,
+        }
     }
 
     /// The whole of `area` as a piece, for [`Self::slack`]: everything
@@ -1053,17 +1087,17 @@ pub fn lit_pieces_why(
 
 /// `v` into `w[at]` (low) and `w[at + 1]` (high).
 /// A dim's part in each row's key (a new dim draws the rows again).
-fn salt_of(dim: u32) -> u64 {
+pub(crate) fn salt_of(dim: u32) -> u64 {
     u64::from(dim).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
-fn put64(w: &mut [u32], at: usize, v: u64) {
+pub(crate) fn put64(w: &mut [u32], at: usize, v: u64) {
     w[at] = v as u32;
     w[at + 1] = (v >> 32) as u32;
 }
 
 /// A ring row's key: `(low, high)` words, 0 never a real one.
-fn key_at(w: &[u32], i: usize) -> u64 {
+pub(crate) fn key_at(w: &[u32], i: usize) -> u64 {
     u64::from(w[2 * i + 1]) << 32 | u64::from(w[2 * i])
 }
 
@@ -1418,9 +1452,24 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         frame: &mut Frame,
         clock: &mut C,
     ) -> Result<crate::Step, crate::Error> {
+        // R524: the list slid on the layer, when the owner's switch says so
+        // and it can be; a slide that can't go on handed back.
+        if let Some(r) = self.slide_frame(frame, clock) {
+            return r;
+        }
+        // With the switch on the slide stands in for the compose: its
+        // scene closed and its ring and backdrops given back, so the
+        // slide's picture has the room (slide-4 on the X51v, 2026-12-17:
+        // the compose's ring, built ahead, held the pool, every slide
+        // refused for its client).
+        if self.slide.on {
+            if self.job == crate::Job::None {
+                self.quit(frame, Why::NoList);
+            }
         // The look's fade's frame is a whole 2D frame flipped under the old
         // picture: no scene opened for it.
-        if self.job == crate::Job::None && !self.aside_held() && !self.fade_wants_flip_soon() {
+        } else if self.job == crate::Job::None && !self.aside_held() && !self.fade_wants_flip_soon()
+        {
             let ticks = self.row_ticks();
             let t0 = ticks();
             let composed = match self.take_ahead(frame) {
@@ -1867,7 +1916,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// (hwui, DWM) compares its nodes' dirty bits; ours needs none from the
     /// apps, a frame's own stamp says it hasn't changed.
     #[inline(never)]
-    fn keys_of(&mut self, frame: &Frame, c0: i32, n: u16) -> Result<(), Why> {
+    pub(crate) fn keys_of(&mut self, frame: &Frame, c0: i32, n: u16) -> Result<(), Why> {
         let t = self.three_d.as_deref_mut().ok_or(Why::No3d)?;
         let want = frame.stamp().map(|s| (s, c0, n));
         if want.is_some() && t.compose.keyed == want {
@@ -1902,6 +1951,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         };
         t.compose.warms = true;
         let mine = t.compose.client;
+        // (the slide, when switched on, needs no rows ahead: R524)
+        if self.slide.on {
+            return self.warm_ended(7);
+        }
         // (why it ended, for the run's log: today-0100's first drag in
         // Music found 710 rows missing)
         // (an open scene of ours has its rows; another's keeps the core)
@@ -2110,7 +2163,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// 2D, the frame told to draw it if a held render owed it pixels), and
     /// with no list at all the ring and backdrop given back.
     #[inline(never)]
-    fn quit(&mut self, frame: &mut Frame, why: Why) {
+    pub(crate) fn quit(&mut self, frame: &mut Frame, why: Why) {
         let Some(t) = self.three_d.as_deref_mut() else {
             return;
         };
@@ -2365,7 +2418,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// What the list is composed over, as the 2D paths read it: the floor
     /// picture (place, generation) and its lit copy, or, for a frame with
     /// no floor, the wallpaper and its frost.
-    fn floor_of(&self, frame: &Frame) -> Option<((usize, u32), Option<usize>)> {
+    pub(crate) fn floor_of(&self, frame: &Frame) -> Option<((usize, u32), Option<usize>)> {
         if frame.floor_picture() {
             Some((self.two_d.floor_picture()?, self.two_d.floor_lit()))
         } else {

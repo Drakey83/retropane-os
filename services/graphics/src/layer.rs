@@ -479,13 +479,47 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         offset: u32,
         words: &[u32],
     ) -> Result<(), Error> {
+        self.write_picture_by(c, h, offset, words, usize::MAX)
+    }
+
+    /// [`Self::write_picture`] by the CPU's own stores, in pieces shorter
+    /// than the staged DMA takes (`rp_vram_map::staged::SEND_MIN_WORDS`),
+    /// synced once: a slid list's rows (R524). On the X51v the staged DMA
+    /// moved a row's 480 words at about 11 MB/s, each store its own
+    /// transfer waited for (slide-8, today-0154: 134 ms for 384 rows), where
+    /// the CPU's stores, as the 3D compose's ring rows go, run at about
+    /// 109 MB/s (12.9 ms for 736 rows, today-0148).
+    pub(crate) fn write_picture_cpu(
+        &mut self,
+        c: ClientId,
+        h: Handle,
+        offset: u32,
+        words: &[u32],
+    ) -> Result<(), Error> {
+        self.write_picture_by(c, h, offset, words, rp_vram_map::staged::SEND_MIN_WORDS - 1)
+    }
+
+    /// The words stored `piece` at a time (one store each), synced once.
+    #[inline(never)]
+    fn write_picture_by(
+        &mut self,
+        c: ClientId,
+        h: Handle,
+        offset: u32,
+        words: &[u32],
+        piece: usize,
+    ) -> Result<(), Error> {
         let p = self.pic(c.0, h)?;
         let end = u64::from(offset) + 4 * words.len() as u64;
         if !offset.is_multiple_of(4) || end > u64::from(p.stride()) * u64::from(p.h) {
             return Err(Error::BadWindow);
         }
         let (_, mem) = self.two_d.parts();
-        mem.store((p.at + offset) as usize, words);
+        let mut at = (p.at + offset) as usize;
+        for chunk in words.chunks(piece) {
+            mem.store(at, chunk);
+            at += 4 * chunk.len();
+        }
         mem.sync();
         Ok(())
     }
@@ -643,6 +677,21 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         aside: bool,
         clock: &mut C,
     ) -> Result<Step, Error> {
+        self.slide_taken(c);
+        self.commit_frame(c, frame, layer, aside, false, clock)
+    }
+
+    /// [`Self::frame_commit`]; `slide`: the backdrop behind a slid list's
+    /// rows painted into the same 2D part, after the frame ([`Self::slide_paint`]).
+    pub(crate) fn commit_frame<C: Clock>(
+        &mut self,
+        c: ClientId,
+        frame: &Frame,
+        layer: Option<LayerState>,
+        aside: bool,
+        slide: bool,
+        clock: &mut C,
+    ) -> Result<Step, Error> {
         // A start from the kept screen is this call's whether it draws or
         // not (`Graphics::seed_next_frame`).
         let seed = core::mem::take(&mut self.seed);
@@ -687,7 +736,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         // renderer told to redraw whole would redraw and flip the screen).
         // A start from the kept screen draws (its copy) even with nothing
         // changed since it was kept.
-        if frame.dirty().is_empty() && !aside && !seed {
+        if frame.dirty().is_empty() && !aside && !seed && !slide {
             return Ok(self.poll(clock));
         }
         // Unusable since it was asked for: drawn whole (the frame's damage
@@ -695,11 +744,37 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if seed && !self.two_d.seed() {
             self.two_d.invalidate_all();
         }
+        let ticks = self.row_ticks();
+        let t0 = ticks();
         self.two_d.draw(frame);
+        let t1 = ticks();
+        if slide {
+            self.slide_paint();
+        }
         if self.two_d.landed().is_some() || !self.two_d.poll() {
             self.job = Job::Commit { aside };
         }
-        Ok(self.poll(clock))
+        let t2 = ticks();
+        let step = self.poll(clock);
+        // R524: the slide's commit timed by part (the run log's line)
+        if slide && let Some(t) = self.three_d.as_deref_mut() {
+            let l = &self.two_d.last;
+            let add = [
+                l.rects,
+                l.blits,
+                l.px_copy,
+                l.px_blend,
+                l.px_text,
+                l.px_convert,
+                l.waits,
+            ];
+            for (s, a) in t.slide.two_d.iter_mut().zip(add) {
+                *s = s.wrapping_add(a);
+            }
+            t.slide.took[4] = t.slide.took[4].wrapping_add(t1.wrapping_sub(t0));
+            t.slide.took[5] = t.slide.took[5].wrapping_add(ticks().wrapping_sub(t2));
+        }
+        Ok(step)
     }
 
     /// The 2D part of a commit landed: kept aside, or flipped with the
@@ -748,6 +823,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// to `layer` (`None`: off), in one commit: the end of Reveal (the same
     /// pixels both sides).
     pub fn show_aside(&mut self, c: ClientId, layer: Option<LayerState>) -> Result<(), Error> {
+        self.slide_taken(c);
         self.rec(c)?;
         if !self.layer.aside || self.job != Job::None {
             return Err(Error::Busy);
@@ -809,6 +885,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         h: Handle,
         layer: Option<LayerState>,
     ) -> Result<(), Error> {
+        self.slide_taken(c);
         self.rec(c)?;
         let p = self.pic(c.0, h)?;
         if !p.rgb565 || self.job != Job::None || self.layer.aside {
@@ -887,6 +964,11 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     #[must_use]
     pub fn layer(&self) -> Option<LayerState> {
         self.layer.shown.map(|(st, _)| st)
+    }
+
+    /// The layer's owner, while it shows.
+    pub(crate) fn layer_owner(&self) -> Option<u8> {
+        self.layer.shown.map(|(_, o)| o)
     }
 
     /// Whether a commit waits for the blanking (the caller wakes for it:
@@ -1062,9 +1144,8 @@ pub(crate) const fn window_line(line: u32) -> bool {
     in_window(line)
 }
 
-#[cfg(test)]
 impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
-    /// A picture's place in 2700G memory (tests).
+    /// A picture's place in 2700G memory (tests, and the slid rows' twins).
     pub(crate) fn picture_at(&self, c: ClientId, h: Handle) -> Result<u32, Error> {
         self.pic(c.0, h).map(|p| p.at)
     }

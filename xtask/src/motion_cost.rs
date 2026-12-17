@@ -233,6 +233,142 @@ impl Sorter {
     }
 }
 
+/// R524, measured on the PC: the list in `frame` as the screen shows it now
+/// (its rows over the window's backdrop, the lit copy under its glass)
+/// beside the same rows as an ARGB4444 picture the display lays over the lit
+/// backdrop alone: how far apart, a pixel and a 4 x 4 block's mean.
+fn plane_diff(
+    name: &str,
+    frame: &Frame,
+    b: rp_app::aurora::Backdrop,
+    save: bool,
+    was: &mut Vec<bool>,
+) {
+    const W: usize = rp_app::aurora::W;
+    let up = |p: u16| {
+        let p = u32::from(p);
+        let (r, g, b) = (p >> 11, p >> 5 & 63, p & 31);
+        0xFF00_0000 | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | b << 3 | b >> 2
+    };
+    let mut plain = vec![0u16; W * rp_app::aurora::H];
+    rp_app::aurora::paint(&mut plain, b);
+    let mut lit: Vec<u32> = plain
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| u32::from(p[0]) | u32::from(p[1]) << 16)
+        .collect();
+    let look = rp_draw::frost::Streaks::of(b.light).at_strength(b.streaks);
+    for (y, row) in lit.chunks_mut(W / 2).enumerate() {
+        rp_draw::frost::light_packed(y, row, look);
+    }
+    let lit: Vec<u16> = lit
+        .iter()
+        .flat_map(|w| [*w as u16, (*w >> 16) as u16])
+        .collect();
+    let mut px = vec![0u32; 480 * 640];
+    let Some(layer) = rp_gfx::layer::Layer::new(&mut px, 480, 640, 480) else {
+        return;
+    };
+    let mut cpu =
+        rp_gfx::render::CpuRenderer::new(layer, &mut [], 0, rp_gfx::layer::PlaneFormat::Argb8888);
+    cpu.set_pics(crate::emu::preview_pics());
+    let Some((win, offset)) = cpu.draw_moving(frame, rp_gfx::Rect::new(0, 0, 480, 640)) else {
+        return;
+    };
+    let win = rp_gfx::render::rect(win);
+    let (mut now, mut then) = (vec![0u32; 480 * 640], vec![0u32; 480 * 640]);
+    // What lies behind the rows: the lit copy under the list's glass, the
+    // plain backdrop everywhere else (the shapes the 3D compose lights).
+    let area = rp_graphics::compose::eligible(frame).map_or(
+        rp_draw::Rect::new(win.x as u16, win.y as u16, win.w as u16, win.h as u16),
+        |e| e.2,
+    );
+    let mut pieces = [rp_graphics::compose::Piece::default(); rp_graphics::compose::LITS];
+    let n = rp_graphics::compose::lit_pieces(frame, area, &mut pieces);
+    let pieces = &pieces[..*n.as_ref().unwrap_or(&0)];
+    let mut glass = vec![false; 480 * 640];
+    for y in win.y..win.y + win.h {
+        for x in win.x..win.x + win.w {
+            glass[(y * 480 + x) as usize] = pieces.iter().any(|p| p.covers(x as i32, y as i32));
+        }
+    }
+    let turned = was.iter().zip(&glass).filter(|(a, b)| a != b).count();
+    *was = glass.clone();
+    let mut gaps = 0u32;
+    let mut hist = [[0u32; 256]; 2];
+    for y in win.y as usize..(win.y + win.h) as usize {
+        for x in win.x as usize..(win.x + win.w) as usize {
+            let (i, s) = (y * 480 + x, px[y * 480 + x]);
+            let bare = s >> 24 == 0;
+            let under = if bare { plain[i] } else { lit[i] };
+            now[i] = rp_gfx::layer::over(s, up(under));
+            // (dithered by its place in the list, so it rides with it)
+            let row = (y as i32 + offset).rem_euclid(4) as usize;
+            let q = u32::from(rp_gfx::layer::to_4444_dithered(s, x, row));
+            let c = |k: u32| (q >> k & 15) * 17;
+            let t = c(12) << 24 | c(8) << 16 | c(4) << 8 | c(0);
+            let behind = if glass[i] { lit[i] } else { plain[i] };
+            then[i] = rp_gfx::layer::over(t, up(behind));
+            let far = [16, 8, 0]
+                .map(|k| (now[i] >> k & 255).abs_diff(then[i] >> k & 255))
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            gaps += u32::from(bare);
+            hist[usize::from(bare)][far as usize] += 1;
+        }
+    }
+    let mut blocks = [0u32; 256];
+    for y in (win.y as usize..(win.y + win.h) as usize - 3).step_by(4) {
+        for x in (win.x as usize..(win.x + win.w) as usize - 3).step_by(4) {
+            let mean = |p: &[u32], k: u32| {
+                (0..16)
+                    .map(|j| p[(y + j / 4) * 480 + x + j % 4] >> k & 255)
+                    .sum::<u32>()
+                    / 16
+            };
+            let far = [16, 8, 0].map(|k| mean(&now, k).abs_diff(mean(&then, k)));
+            blocks[far.into_iter().max().unwrap_or(0) as usize] += 1;
+        }
+    }
+    let at = |h: &[u32; 256], pct: u32| {
+        let all: u32 = h.iter().sum();
+        let mut left = u64::from(all) * u64::from(pct) / 100;
+        h.iter()
+            .position(|&n| {
+                let last = left <= u64::from(n);
+                left = left.saturating_sub(u64::from(n));
+                last
+            })
+            .unwrap_or(255)
+    };
+    let most = |h: &[u32; 256]| h.iter().rposition(|&n| n > 0).unwrap_or(0);
+    println!(
+        "    R524 {name}: of 255, rows' pixels median {} 95% {} most {}; gaps ({gaps} px; {turned} px behind them turned since the last one; glass {n:?}) median {} 95% {} most {}; 4 x 4 means median {} 95% {} most {}",
+        at(&hist[0], 50),
+        at(&hist[0], 95),
+        most(&hist[0]),
+        at(&hist[1], 50),
+        at(&hist[1], 95),
+        most(&hist[1]),
+        at(&blocks, 50),
+        at(&blocks, 95),
+        most(&blocks),
+    );
+    if save {
+        let mut out = format!("P6 960 {} 255\n", win.h).into_bytes();
+        for y in win.y as usize..(win.y + win.h) as usize {
+            for p in [&now, &then] {
+                for v in &p[y * 480..(y + 1) * 480] {
+                    out.extend([(v >> 16) as u8, (v >> 8) as u8, *v as u8]);
+                }
+            }
+        }
+        let _ = std::fs::write(format!("target/r524-{}.ppm", &name[..5]), out);
+    }
+}
+
 /// Whether tile `t`'s pixels are one flat or Gouraud quad's: every row
 /// the same and each row linear across, or every column the same and
 /// linear down (within 1 a channel of the line between its ends).
@@ -798,9 +934,17 @@ Another"
     let mut frame = Frame::new();
     let mut shown = None;
     let mut sorter = Sorter::new();
+    let mut nth = 0;
+    let mut was = vec![false; 480 * 640];
     let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>| {
         crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
         shell.frame(&mut frame);
+        if let Some(b) = shell.backdrop_key()
+            && std::env::var_os("RP_PLANE_DIFF").is_some()
+        {
+            nth += 1;
+            plane_diff(name, &frame, b, nth == 10, &mut was);
+        }
         gpu.draw(&frame);
         while !gpu.poll() {}
         detail(&gpu.last, &frame);

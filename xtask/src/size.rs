@@ -1447,7 +1447,19 @@ pub const BUDGETS: &[Budget] = &[
         // the X51v runs (R826: when to connect, the log's tail both ways,
         // the battery, the address asked of the dock), its link built for
         // size first (2.5 KB less); 2,836,754 B measured.
-        max_load: 2772 * 1024,
+        // 2776 KiB the same day (Claude's call, the owner's delegation
+        // 2026-11-30; his "I'd like to at least see the 90fps look on device
+        // to choose for myself"): a moving list slid by the display's layer
+        // (R524: its rows drawn once into the picture, the backdrop behind
+        // them repainted where glass came or went, the hand-over each way)
+        // and the switch between it and the 3D compose; 11.1 KB, its control
+        // built for size; 2,841,754 B measured.
+        // 2778 KiB on 2026-12-17 (the same call): the slide's fixes from
+        // nine X51v runs (waiting on its own move, only while it moves, the
+        // compose's room, the list's own ring, the client closed) and its
+        // rows' twins copied by the 2D engine; 2,843,818 B measured.
+        // 2784 KiB, both merged on 2026-12-17: 2,850,290 B measured.
+        max_load: 2784 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1798,8 +1810,10 @@ pub const BUDGETS: &[Budget] = &[
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list
         // was last placed, so one that only slid sets four words a layer;
-        // 62,472 B, 8 over.
-        max_zero: 62 * 1024,
+        // 62,472 B, 8 over. 64 KiB later the same day (test image; the
+        // same call): the glass behind a slid list's rows in the lent 3D
+        // state (R524, three records of the lit pieces); 64,064 B.
+        max_zero: 64 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (item 69): the first GPU-drawn rectangle (MBX 2D engine),

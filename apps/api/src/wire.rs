@@ -293,7 +293,7 @@ cases!(system::Change {
     6 DimAtNight(v), 7 BackdropStyle(v), 8 BackdropPerApp(v), 9 BackdropColor(v),
     10 BackdropLightness(v), 11 LightLevel(v), 12 Tint(v), 13 Streaks(v), 14 Contrast(v),
     15 Original(v), 16 Today(v), 17 Volume(v), 18 Mute(v), 19 Sounds(v), 20 Power(v),
-    21 Buttons(v),
+    21 Buttons(v), 22 SlideLists(v),
 });
 cases!(radio::Ask {
     0 Power(v), 1 Search, 2 Pair { id, pin, len }, 3 Stop, 4 Connect(v), 5 Disconnect(v),
@@ -419,6 +419,7 @@ mod tests {
             Change::Sounds(system::Sounds::DEFAULT),
             Change::Power(system::Power::DEFAULT),
             Change::Buttons(system::Buttons::DEFAULT),
+            Change::SlideLists(true),
         ] {
             same(Some(c));
         }

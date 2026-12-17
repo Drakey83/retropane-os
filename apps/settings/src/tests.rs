@@ -195,6 +195,11 @@ fn the_desktop_switch_asks_at_once_with_its_motion() {
     assert!(changes(&mut s).is_empty(), "already Classic: nothing asked");
     tap_hit(&mut s, Hit::Motion(2));
     assert_eq!(changes(&mut s), [Change::Motion(Motion::None)]);
+    // The lists' switch (R524): slid by the display, or drawn again.
+    tap_hit(&mut s, Hit::Lists(0));
+    assert_eq!(changes(&mut s), [Change::SlideLists(true)]);
+    tap_hit(&mut s, Hit::Lists(1));
+    assert_eq!(changes(&mut s), [Change::SlideLists(false)]);
 }
 
 #[test]
@@ -351,6 +356,7 @@ fn every_target_on_every_page_is_reached_by_the_d_pad() {
                 .chain((0..3).map(Hit::Look))
                 .chain((0..3).map(Hit::Glass))
                 .chain((0..3).map(Hit::Motion))
+                .chain((0..2).map(Hit::Lists))
                 .chain([
                     Hit::LightLevel,
                     Hit::Contrast,

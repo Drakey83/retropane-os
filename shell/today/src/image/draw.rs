@@ -6,6 +6,10 @@
 use super::*;
 use rp_graphics::compose::SPENT;
 
+/// R524: every moving list slid by the display whatever the owner's switch
+/// says (`RP_TODAY_SLIDE` set at build: an unattended run of the slide).
+const SLIDE_ALWAYS: bool = option_env!("RP_TODAY_SLIDE").is_some();
+
 /// R697 (the owner's kits os-0018 and os-0022): ten times a second, the
 /// video plane checked against the shell's page and taken down where it
 /// would cover the Start bar or menu.
@@ -447,6 +451,9 @@ pub(super) fn frame_pass(
     }
     if (commit.is_some() || (shell.needs_frame() || ring_due || ls.frame_prepared) && !ls.revealing)
         && !gfx.busy()
+        // (a layer's change waiting for the blanking lands first: the
+        // slid list's move, R524's slide-1 on the X51v)
+        && !gfx.commit_pending()
         && !gfx.aside_held()
         && !held
     {
@@ -603,6 +610,9 @@ pub(super) fn frame_pass(
             None
         };
         gfx.set_opening(shell.opening_app());
+        // R524: moving lists slid by the display, by the owner's switch
+        // (Settings' motion page) or the build's for an unattended run.
+        gfx.set_slide_lists(SLIDE_ALWAYS || shell.system().slide_lists);
         if REPLAY_REALTIME && commit.is_none() {
             trace_push(ls, 9);
         }
@@ -661,6 +671,42 @@ pub(super) fn frame_pass(
             }
         });
         let served = rt::ticks();
+        // R524: a line as each slide is handed back (a drag's end).
+        let sl = gfx.slide_stats();
+        let took = gfx.slide_took();
+        let d2 = gfx.slide_two_d();
+        // (and each new reason a slide was refused, once)
+        let why = sl.why.map(|w| w as u8);
+        if why != ls.slide_why {
+            ls.slide_why = why;
+            let _ = writeln!(
+                RunLog,
+                "slid list refused: {why:?} at {now_ms} ms, {} slides so far",
+                sl.begun
+            );
+        }
+        if sl.ended != ls.slides_seen {
+            ls.slides_seen = sl.ended;
+            let _ = writeln!(
+                RunLog,
+                "slid list: {} frames slid in {} slides, {} rows drawn, {} px behind; last refused {:?}; took us: plan {}, rows {} (keys {}, drawn {}, written {}), commit {} (behind {}, 2D queued {}, last poll {}); 2D: {:?} (rects, blits, px copied, blended, text, converted, waits)",
+                sl.frames,
+                sl.begun,
+                sl.rows,
+                sl.painted,
+                sl.why.map(|w| w as u8),
+                took[0],
+                took[1],
+                took[6],
+                took[7],
+                took[8],
+                took[2],
+                took[3],
+                took[4],
+                took[5],
+                d2,
+            );
+        }
         // The 3D-composed lists (R414): a line when a list stops
         // going by the 3D core or its reason changes, at its first
         // composed frame, and every 256 frames of either kind

@@ -4,6 +4,99 @@ Status: **build steps 1-4 done; on in rp-today by default (`RP_TODAY_LIST_2D` tu
 Ruled by the starting session for the owner: build it in full, pixel-exact
 against today's 2D look; the video plane is not an option (a look change).
 
+## A list slid by the display while it moves (R524, 2026-12-16)
+
+Status: **measured on the PC only; not built, not run on the X51v.** The owner
+wants to try it there and choose ("I'd like to at least see the 90fps look on
+device to choose for myself"); the 3D compose stays the look until he does.
+The line above ("the video plane is not an option") was ruled with no
+measurement; this is the measurement.
+
+- **Why:** Music's song list renders in 17-19 ms, over a refresh by itself
+  (today-0146: 36 fps), so no saving around the render reaches 60. A page
+  moved by the display costs no render: Today's pages moved at 90 fps in the
+  same run.
+- **Rule 0.** Windows Mobile's `ScrollWindowEx` moves composed pixels and
+  drags the backdrop with them; a modern compositor blends every layer again
+  each frame, which is what the 3D core can't do here in a refresh. Ours: the
+  rows once in an ARGB4444 picture that the display itself lays over the
+  backdrop, and only the thin parts of the backdrop that changed repainted.
+- **The streaks.** They stay with the screen and show only under glass. Over
+  the lit backdrop alone they showed in every gap: up to 173 of 255 off. So
+  each frame the 2D engine puts the plain backdrop behind what is not glass,
+  and the lit one back where glass has come, in the commit that moves the
+  layer (both in one blanking, or the gaps would trail the rows).
+- **Measured** (`RP_PLANE_DIFF=1 cargo xtask motion-cost`, gap rows and side
+  margins repainted): Tasks, Notes and Calendar's agenda: a 4 x 4 block's mean
+  median 1 of 255, 95% within 2; a single pixel median 6-10, 95% within 15
+  (the 16-level picture's dither, as on Today's pages); the gaps' median and
+  95% 0. 20-32 rows of 440-448 px repainted a frame there. Music's list isn't
+  in this tool yet.
+- **What is behind the rows is told by the glass itself** (the same evening):
+  the lit copy under the pieces the 3D compose lights (`lit_pieces`), the
+  plain backdrop everywhere else. The agenda's heading and the cards' corners
+  are then right; after a list's first moving frame, 4 x 4 means are at most
+  8 off in Tasks and 47 in the agenda (95% within 2). Most moving frames turn
+  20,000-44,000 pixels behind the rows (Notes' opaque paper: none).
+- **Built, host-tested, nothing calls it yet** (`rp_graphics::slide`): which
+  parts turned between two frames' glass, exactly and each once (200-284 parts
+  in most frames of a list of 45-row cards, most of them corner rows); and
+  the rows' picture, each content row kept twice, 512 rows apart, so any
+  window is one run of rows for the display and nothing is ever moved or
+  begun again (480 x 1,024 at 2 bytes: 960 KiB of video memory).
+- **Built as a whole** (later that night, `rp_graphics::slide`): with the
+  switch on, a moving list's frame draws the rows that changed into the
+  picture (32-bit after all: the fades meet the rows at their inner edge,
+  where a 16-bit picture's step against the 2D engine's pixels could show as
+  a line; 1.75 MiB of the pool), cuts the middle from the 2D frame's damage,
+  and hands both in as one commit: the 2D engine draws the rest of the frame
+  (the fades, the window's edges, the chrome), then the backdrop behind the
+  rows where glass came or went since that screen's last (under the same
+  fence, `Mbx2dRenderer::behind`), and the layer moves with the flip. The
+  display has no free plane above the layer (two planes and the pointer),
+  so the fades can't sit over it: the layer shows only the rows between
+  them. A list that stands still, can't slide, or whose layer another client
+  takes is handed back in one commit (the middle drawn by the 2D path, the
+  layer off). The 3D compose's scene is closed where it lies first
+  (amendment P: the layer only with the core idle).
+- **The switch:** Settings' motion page, LISTS: Slid / Drawn, kept on the
+  card (a record from before it reads Drawn).
+- **Shown on the X51v (slide-1 to slide-12, 2026-12-16/17, today-0147 to
+  today-0158, unattended, switch forced on):** the estimate of ~2 ms for the
+  commit was wrong. slide-12, the first replay slid whole (22 slides, 178
+  frames), ran Settings-like lists at 30-55 fps, where Drawn runs them at
+  56-61. A slid frame's CPU is about 49 ms:
+  - the new rows 16.6 ms: drawing 7.2, writing 7.2 (the 2700G takes the
+    CPU's stores at about 12 MB/s, as its DMA);
+  - the backdrop behind them 11.8 ms;
+  - the 2D frame 16.5 ms.
+
+  By a host count of the same frame, 170 of its ~230 blits are the
+  backdrop's own pieces: one-row slivers at each card's rounded corner,
+  where the backdrop turns between plain and lit as the card moves.
+- **Fixed on the way, each from its run's log:**
+  - a frame handed in before the slide's own move landed;
+  - a still list with a changing picture held a slide;
+  - the compose's ring held the pool;
+  - a fixed 512-row ring outgrew the pool (now twice the list's area);
+  - a refused picture left its client open;
+  - the twins written twice (now copied by the 2D engine);
+  - the rows forgotten between drags;
+  - a live slide meeting a list of another size freed the picture under the
+    layer and stayed live, so every later list went by 2D alone.
+- **Why it can't match the 3D compose on a glass list:** the backdrop seen
+  through a card must change on the screen as the card moves. The 3D core
+  does that in its one pass. The slide can only do it with the 2D engine's
+  copies, exact to the corner's curve (the owner's photo of 2026-12-05
+  rejected square glass corners). On a list without glass the slide would
+  need only its new rows.
+- **Where it stands:** in the kit for the owner's pick, the switch on
+  Drawn, both looks' numbers on the test card.
+- **Not kept:** the faded edges built from the rows picture. They gave no
+  win against the code before them on the host (232 blits against 255),
+  and drifted one 565 step from the CPU's look. R524's row has the stop
+  rule.
+
 ## The problem
 
 Every app's list (`rp_app::scroll::List`) is translucent glass rows over the

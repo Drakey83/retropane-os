@@ -66,6 +66,7 @@ mod fade;
 pub mod host;
 mod layer;
 pub mod route;
+pub mod slide;
 pub use fade::{FADE_US, NoFade, alpha_at};
 
 /// The words [`Graphics::lend`] keeps the screen shown in.
@@ -480,6 +481,8 @@ pub struct ThreeD {
     blocks: [Block; BLOCKS],
     /// The 3D compose of moving lists (R414, [`compose`]).
     compose: compose::State,
+    /// The glass behind a slid list's rows (R524, [`slide`]).
+    slide: slide::Glasses,
 }
 
 impl ThreeD {
@@ -490,6 +493,7 @@ impl ThreeD {
             scene: None,
             blocks: [NO_BLOCK; BLOCKS],
             compose: compose::State::NEW,
+            slide: slide::Glasses::NEW,
         }
     }
 
@@ -501,6 +505,7 @@ impl ThreeD {
             scene: None,
             blocks: @each NO_BLOCK,
             compose: compose::State::NEW,
+            slide: slide::Glasses::NEW,
         })
     }
 }
@@ -543,6 +548,8 @@ pub struct Graphics<'a, R, M> {
     carry_due: bool,
     /// R20's fallback into screen 1 allowed (screen 1's soak passed).
     screen1_3d: bool,
+    /// R524: a moving list slid on the page layer ([`Self::set_slide_lists`]).
+    pub(crate) slide: slide::Slide,
     /// R116: the next scene's parameter memory on die (spilling to SDRAM
     /// if a frame's lists outgrow it), else in SDRAM.
     lists_on_die: bool,
@@ -602,6 +609,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             carry_due: false,
             screen1_3d: true,
             lists_on_die: true,
+            slide: slide::Slide::default(),
             sdram_cures: Cures::ByClock,
             readback: None,
             kept_owner: None,
@@ -699,6 +707,35 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             s.r.invalidate_all();
         }
         ok
+    }
+
+    /// R524, the owner's switch (2026-12-16: he drags the same list both
+    /// ways and picks): a moving list slid on the page layer, its rows drawn
+    /// once into a picture the display moves, where it can be; else (the
+    /// default) composed as before. A slide going on is handed back at its
+    /// next frame.
+    pub fn set_slide_lists(&mut self, on: bool) {
+        self.slide.on = on;
+    }
+
+    /// R524: the service's time on slid frames, us: planning, the rows,
+    /// the commit, and of that the backdrop behind.
+    #[must_use]
+    pub fn slide_took(&self) -> [u32; 9] {
+        self.three_d.as_deref().map_or([0; 9], |t| t.slide.took)
+    }
+
+    /// R524: the slid frames' 2D parts summed: rectangles, blits, pixels
+    /// copied, blended, text, converted, and waits.
+    #[must_use]
+    pub fn slide_two_d(&self) -> [u32; 7] {
+        self.three_d.as_deref().map_or([0; 7], |t| t.slide.two_d)
+    }
+
+    /// The slides so far (R524).
+    #[must_use]
+    pub const fn slide_stats(&self) -> slide::SlideStats {
+        self.slide.stats
     }
 
     /// Where the next scene keeps its 3D lists (R116, the owner's pick C
