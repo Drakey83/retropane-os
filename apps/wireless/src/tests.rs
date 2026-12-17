@@ -2483,3 +2483,44 @@ fn a_switch_on_refused_for_the_battery_goes_back_and_says_why() {
     });
     assert!(shows(&mut w, b"Off: the radio sleeps"));
 }
+
+/// Kit os-0041: after the radio went off and on, the A50's row from the
+/// last search stayed and its pairing asked a number the new search never
+/// gave ("no such device in the search", five times). A new search, or the
+/// radio off, lets the old search's rows go; paired ones stay.
+#[test]
+fn an_old_searchs_rows_go_with_a_new_search_or_the_radio_off() {
+    let found = |w: &mut Wireless, id: u8, name: &[u8], paired: bool| {
+        let mut n = [0u8; 32];
+        n[..name.len()].copy_from_slice(name);
+        w.radio_note(radio::Note::Found {
+            id,
+            name: n,
+            len: name.len() as u8,
+            kind: radio::Kind::Headset,
+            paired,
+            connected: false,
+        });
+    };
+    let mut w = Wireless::sample(Layout::Tabs);
+    w.show_tab(Radio::Bluetooth);
+    let kept = |w: &Wireless| {
+        w.devs()
+            .filter(|d| d.id != NO_ID)
+            .map(|d| d.id)
+            .collect::<Vec<_>>()
+    };
+    tap_hit(&mut w, Hit::Pair);
+    found(&mut w, 3, b"A50", false);
+    found(&mut w, 0x80, b"Headset", true);
+    w.radio_note(radio::Note::SearchDone);
+    assert!(kept(&w).contains(&3));
+    // the radio off: the search's row goes, the paired one stays
+    w.radios(w.wifi, false);
+    assert_eq!(kept(&w), [0x80]);
+    // on again and a new search: only what it finds
+    w.radios(w.wifi, true);
+    found(&mut w, 1, b"Other", false);
+    tap_hit(&mut w, Hit::Pair);
+    assert_eq!(kept(&w), [0x80]);
+}

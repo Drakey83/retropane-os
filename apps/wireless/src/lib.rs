@@ -1285,6 +1285,11 @@ impl Wireless {
         }
         if self.bt_going.is_none_or(|b| b == bt) {
             self.bt_going = None;
+            if self.bt && !bt {
+                self.search_rows_dropped();
+                self.searching = false;
+                self.auto_searched = false;
+            }
             self.bt = bt;
         }
         self.bt_auto();
@@ -3792,7 +3797,23 @@ impl Wireless {
         }
         self.searching = true;
         self.found_last = None;
+        self.search_rows_dropped();
         self.ask(radio::Ask::Search);
+    }
+
+    /// The last search's devices let go: their numbers were that search's
+    /// (the service's list starts again with each search and with the
+    /// radio), so a row kept would pair "no such device in the search"
+    /// (kit os-0041: the A50's row asked five times after the radio was
+    /// switched off and on). Paired devices stay, as Wi-Fi's saved
+    /// networks do in [`Wireless::scan_begins`].
+    fn search_rows_dropped(&mut self) {
+        for s in &mut self.devs {
+            if s.is_some_and(|d| !d.paired && d.id != NO_ID) {
+                *s = None;
+            }
+        }
+        self.pairing = None;
     }
 
     /// Paired device `i`'s keys open under its row (previews).

@@ -23,6 +23,8 @@ pub mod op {
     pub const CREATE_CONNECTION: u16 = 0x0405;
     /// HCI_Disconnect.
     pub const DISCONNECT: u16 = 0x0406;
+    /// HCI_Create_Connection_Cancel.
+    pub const CREATE_CONNECTION_CANCEL: u16 = 0x0408;
     /// HCI_Accept_Connection_Request.
     pub const ACCEPT: u16 = 0x0409;
     /// HCI_Reject_Connection_Request.
@@ -59,6 +61,10 @@ pub mod ev {
     pub const KEY_REQUEST: u8 = 0x17;
     /// Link Key Notification.
     pub const KEY_NOTIFY: u8 = 0x18;
+    /// Command Complete.
+    pub const COMMAND_COMPLETE: u8 = 0x0E;
+    /// Command Status.
+    pub const COMMAND_STATUS: u8 = 0x0F;
 }
 
 /// Reasons this host gives.
@@ -250,6 +256,21 @@ impl<const N: usize> Links<N> {
             .or_else(|| self.links.iter().position(Option::is_none))
     }
 
+    /// This host's page in place `i` over with no link (`status` why): the
+    /// place freed when no other call is under way.
+    fn page_over(&mut self, i: usize, status: u8, note: &mut dyn FnMut(Note)) {
+        let Some(l) = self.links[i].as_mut() else {
+            return;
+        };
+        l.paged = false;
+        l.calls = l.calls.saturating_sub(1);
+        if l.calls == 0 {
+            let a = l.addr;
+            self.links[i] = None;
+            note(Note::Refused(a, status));
+        }
+    }
+
     /// One more call with `a` under way, in place `i`.
     fn called(&mut self, i: usize, a: &Addr) {
         match self.links[i].as_mut() {
@@ -318,6 +339,36 @@ impl<const N: usize> Links<N> {
             return Ok(0);
         }
         match *code {
+            // A page the radio turned down at once (Command Status, not
+            // Connection Complete), or a cancel of a page already over
+            // without one: no Connection Complete ever comes, so the
+            // place is let go here. Until kit os-0041 it stayed "being
+            // paged" for good and every pairing of that device was refused
+            // ("the radio refused the page", five times) until the radio
+            // was switched off.
+            ev::COMMAND_STATUS => {
+                if let [status, _, o0, o1] = *d
+                    && status != 0
+                    && u16::from_le_bytes([o0, o1]) == op::CREATE_CONNECTION
+                    && let Some(i) = self
+                        .links
+                        .iter()
+                        .position(|l| l.is_some_and(|l| l.paged && l.handle == 0))
+                {
+                    self.page_over(i, status, note);
+                }
+            }
+            ev::COMMAND_COMPLETE => {
+                if let [_, o0, o1, status, ..] = *d
+                    && status != 0
+                    && u16::from_le_bytes([o0, o1]) == op::CREATE_CONNECTION_CANCEL
+                    && let Some(a) = addr_at(d, 4)
+                    && let Some(i) = self.by_addr(&a)
+                    && self.links[i].is_some_and(|l| l.paged && l.handle == 0)
+                {
+                    self.page_over(i, status, note);
+                }
+            }
             ev::CONN_REQUEST => {
                 let (Some(a), Some(&kind)) = (addr_at(d, 0), d.get(9)) else {
                     return Ok(0);

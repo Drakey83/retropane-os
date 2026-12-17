@@ -63,6 +63,10 @@ pub(super) struct Bt {
     pub(super) hs: Option<(rp_audio::chime::Chime<4>, u32, u32)>,
     /// When the headset's last sound ended (its stream paused 5 s on).
     pub(super) hs_idle: Option<u32>,
+    /// The bonded headset called again (kit os-0041: the A50 missed the
+    /// call at power-up and was never called again until the owner paired
+    /// it by hand): its bond's slot, when (ms) and the gap after that.
+    pub(super) recall: Option<(u8, u32, u32)>,
     /// File transfer's work area (R677), beside its session in the
     /// scratch's own end.
     pub(super) share_work: Option<&'static mut crate::btshare::Work>,
@@ -238,6 +242,7 @@ pub(super) fn bt_make_in(
         tx_kept: None,
         hs: None,
         hs_idle: None,
+        recall: None,
         share_work: share_work,
         file_note: None,
         air_logged: None,
@@ -483,6 +488,7 @@ pub(super) fn bt_power(
             let _ = writeln!(RunLog, "bluetooth: powered down");
         }
         b.svc.reset();
+        b.recall = None;
         return true;
     }
     if !matches!(rise, Rise::Came(true)) {
@@ -807,6 +813,7 @@ pub(super) fn bt_ask(
         // the connected one, its bond out of the store, the store sealed
         // on the card again, then the rows left told afresh
         Ask::Forget(id) => {
+            b.recall = None;
             let addr = b
                 .svc
                 .host
@@ -1129,6 +1136,7 @@ pub(super) fn bt_events(
                 b.svc.set_sink_quirks(&a, q);
             }
             Event::Streaming(_) | Event::SinkOver(..) | Event::Connected(..) | Event::Gone(_) => {
+                bt_recall(b, e, ms);
                 bt_bonds_note(b, shell);
             }
             Event::Refused(..) | Event::BadReport => {}
@@ -1154,6 +1162,33 @@ pub(super) fn bt_events(
         }
     }
     open
+}
+
+/// The first wait before a headset that didn't answer is called again
+/// (ms), doubled each time to [`RECALL_MOST_MS`].
+pub(super) const RECALL_FIRST_MS: u32 = 30_000;
+/// The longest wait between calls (ms): a headset switched on later joins
+/// within five minutes without a tap. Windows Mobile waited to be called
+/// (the A50 waits too) and Android calls once at power-up; ours keeps
+/// calling a headset that missed, more and more rarely, so the radio's
+/// page (about 5 s of its time, under 2% at the longest gap) costs little.
+pub(super) const RECALL_MOST_MS: u32 = 300_000;
+
+/// A headset's session over or begun at `ms`: one that didn't answer is
+/// called again later; one that plays, or one let go on purpose, isn't.
+fn bt_recall(b: &mut Bt, e: &rp_bt_x51v::service::Event, ms: u32) {
+    use rp_bt_x51v::service::Event;
+    match *e {
+        Event::Streaming(_) => b.recall = None,
+        Event::SinkOver(a, why) if why.starts_with("it didn't answer") => {
+            if let Some((i, _)) = b.svc.host.bonds.slots().find(|(_, d)| d.addr == a) {
+                let gap = b.recall.map_or(RECALL_FIRST_MS, |r| r.2);
+                b.recall = Some((i as u8, ms.wrapping_add(gap), gap));
+            }
+        }
+        Event::SinkOver(..) => b.recall = None,
+        _ => {}
+    }
 }
 
 /// What a Bluetooth pass gave the loop.
@@ -1322,6 +1357,23 @@ pub(super) fn bt_pass(
         );
     }
     bt_tell(b, shell);
+    // the headset that didn't answer, called again when its time comes
+    if let Some((slot, at, gap)) = b.recall
+        && b.port.is_some()
+        && b.deferred.is_none()
+        && ms.wrapping_sub(at) < u32::MAX / 2
+        && b.svc
+            .sink()
+            .is_none_or(|s| s.stage() == rp_bt_x51v::sink::Stage::Over)
+    {
+        b.recall = Some((slot, ms.wrapping_add(gap), (gap * 2).min(RECALL_MOST_MS)));
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: the headset called again at {ms} ms, next in {} s",
+            gap / 1000
+        );
+        b.deferred = Some(rp_app::radio::Ask::Connect(0x80 + slot));
+    }
     // the ask kept from the last pass, its answer on the screen now
     if let Some(a) = b.deferred
         && bt_risen(b, a, gpio, cpld.as_deref_mut(), card)

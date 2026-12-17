@@ -707,6 +707,65 @@ mod links {
 
     /// A plain SCO voice link to a connected headset completes with
     /// Connection Complete too (link type 0): the headset's data link keeps
+    /// Kit os-0041: a page the radio turned down by Command Status (no
+    /// Connection Complete follows) left the device's place "being paged",
+    /// and every later page of it was refused ("the radio refused the
+    /// page", five times) until the radio was switched off. The place is
+    /// let go, the refusal noted, and the next page goes out.
+    #[test]
+    fn a_page_turned_down_at_once_lets_the_device_be_paged_again() {
+        let (mut l, mut s): (Links<1>, Store) = (Links::new(), Store::default());
+        let mut out = [0u8; 64];
+        l.connect(&KB, 1, None, &mut out).expect("a page");
+        assert!(l.connect(&KB, 1, None, &mut out).is_err(), "paged twice");
+        let status = event(
+            ev::COMMAND_STATUS,
+            &[&[0x0C, 1][..], &op::CREATE_CONNECTION.to_le_bytes()].concat(),
+        );
+        let (_, notes) = run(&mut l, &mut s, &status);
+        assert_eq!(notes, [Note::Refused(KB, 0x0C)]);
+        l.connect(&KB, 1, None, &mut out)
+            .expect("paged again after the refusal");
+        // a successful Command Status is the page under way: kept
+        let ok = event(
+            ev::COMMAND_STATUS,
+            &[&[0, 1][..], &op::CREATE_CONNECTION.to_le_bytes()].concat(),
+        );
+        let (_, notes) = run(&mut l, &mut s, &ok);
+        assert!(notes.is_empty());
+        assert!(l.connect(&KB, 1, None, &mut out).is_err(), "still paged");
+    }
+
+    /// A cancel of a page that ended without a Connection Complete (the
+    /// radio answers "unknown connection") frees the place too; a cancel
+    /// that worked leaves it to the Connection Complete that follows.
+    #[test]
+    fn a_cancel_of_a_page_already_over_frees_its_place() {
+        let (mut l, mut s): (Links<1>, Store) = (Links::new(), Store::default());
+        let mut out = [0u8; 64];
+        l.connect(&KB, 1, None, &mut out).expect("a page");
+        let done = |status: u8| {
+            event(
+                ev::COMMAND_COMPLETE,
+                &[
+                    &[1][..],
+                    &op::CREATE_CONNECTION_CANCEL.to_le_bytes(),
+                    &[status],
+                    &KB,
+                ]
+                .concat(),
+            )
+        };
+        let (_, notes) = run(&mut l, &mut s, &done(0));
+        assert!(
+            notes.is_empty(),
+            "a cancel that worked waits for its completion"
+        );
+        let (_, notes) = run(&mut l, &mut s, &done(0x02));
+        assert_eq!(notes, [Note::Refused(KB, 0x02)]);
+        l.connect(&KB, 1, None, &mut out).expect("paged again");
+    }
+
     /// its handle and state, nothing is authenticated, and the voice link's
     /// end is no device gone.
     #[test]
