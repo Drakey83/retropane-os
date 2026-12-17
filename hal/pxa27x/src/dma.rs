@@ -120,10 +120,13 @@ pub struct Dma {
     /// The armed transfer was written whole, links and all, before the
     /// controller started: it can't stop short, so polls need only `DCSR`.
     whole: bool,
-    /// The running ring.
+    /// The running ring: the engine reading it out to a device, or, when
+    /// `inward`, a device looped into it (an intake). One field for both:
+    /// a channel runs one or the other, and every image holding a `Dma`
+    /// by value carries one ring, not two (the stack rule: rp-storfast).
     ring: Option<Ring>,
-    /// The running intake (a device looped into memory).
-    intake: Option<Ring>,
+    /// The running ring is an intake.
+    inward: bool,
 }
 
 fn write(addr: usize, v: u32) {
@@ -149,7 +152,7 @@ impl Dma {
             stream: None,
             whole: false,
             ring: None,
-            intake: None,
+            inward: false,
         }
     }
 
@@ -170,8 +173,18 @@ impl Dma {
     /// it read then (`DDADR`, `DSADR`, `DCSR` said stopped): for logs.
     #[must_use]
     pub fn ring_failure(&self) -> Option<(&'static str, [u32; 2], bool)> {
-        let (why, s) = self.ring?.failure()?;
+        let (why, s) = self.out()?.failure()?;
         Some((why, [s.ddadr, s.dsadr], s.stopped))
+    }
+
+    /// The running ring when the engine reads it out.
+    fn out(&self) -> Option<Ring> {
+        self.ring.filter(|_| !self.inward)
+    }
+
+    /// The running ring when a device loops into it.
+    fn inn(&self) -> Option<Ring> {
+        self.ring.filter(|_| self.inward)
     }
 
     /// Stops the channel and waits until it says it has stopped
@@ -690,7 +703,6 @@ impl rp_hal_api::DmaIntake for Dma {
         };
         if self.armed.is_some()
             || self.ring.is_some()
-            || self.intake.is_some()
             || dmaring::cut(len, dma_map::descriptors(self.ch) as u32).is_none()
             || addr & (cpu::LINE - 1) != 0
         {
@@ -713,7 +725,8 @@ impl rp_hal_api::DmaIntake for Dma {
         write(dcsr(self.ch), DCSR_RUN);
         self.request = port.request;
         self.paced = true;
-        self.intake = Some(r);
+        self.ring = Some(r);
+        self.inward = true;
         // the first piece loaded (its target inside the ring), bounded
         for _ in 0..FIRST_LOAD_POLLS {
             if r.offset(read(dtadr(self.ch))).is_some() {
@@ -726,13 +739,13 @@ impl rp_hal_api::DmaIntake for Dma {
 
     fn written_to(&mut self) -> Option<usize> {
         // DTADR: the target address the channel writes next.
-        let at = self.intake?.offset(read(dtadr(self.ch)))?;
+        let at = self.inn()?.offset(read(dtadr(self.ch)))?;
         Some(at as usize)
     }
 
     fn taking(&mut self, part: &[u8]) {
         let (at, len) = (part.as_ptr() as u32, part.len() as u32);
-        if let Some(r) = self.intake
+        if let Some(r) = self.inn()
             && r.offset(phys(at)).is_some()
             && r.offset(phys(at) + len - 1).is_some()
         {
@@ -741,7 +754,9 @@ impl rp_hal_api::DmaIntake for Dma {
     }
 
     fn stop_intake(&mut self) {
-        if self.intake.take().is_some() {
+        if self.inward {
+            self.inward = false;
+            self.ring = None;
             self.halt();
             write(drcmr(self.request), 0);
         }
@@ -773,13 +788,13 @@ impl DmaRing for Dma {
 
     fn position(&mut self) -> Option<usize> {
         // DSADR: the source address the channel reads next.
-        let at = self.ring?.offset(read(dsadr(self.ch)))?;
+        let at = self.out()?.offset(read(dsadr(self.ch)))?;
         Some(at as usize)
     }
 
     fn filled(&mut self, part: &[u8]) {
         let (at, len) = (part.as_ptr() as u32, part.len() as u32);
-        if let Some(r) = self.ring
+        if let Some(r) = self.out()
             && r.offset(phys(at)).is_some()
             && r.offset(phys(at) + len).is_some()
             && len <= r.pieces() * r.piece()
@@ -789,22 +804,22 @@ impl DmaRing for Dma {
     }
 
     fn stop(&mut self) {
-        if self.ring.take().is_some() {
+        if !self.inward && self.ring.take().is_some() {
             self.halt();
             write(drcmr(self.request), 0);
         }
     }
 
     fn piece(&self) -> usize {
-        self.ring.map_or(0, |r| r.piece() as usize)
+        self.out().map_or(0, |r| r.piece() as usize)
     }
 
     fn stopped(&mut self) -> bool {
-        self.ring.is_some_and(|r| r.stopped(self.seen()))
+        self.out().is_some_and(|r| r.stopped(self.seen()))
     }
 
     fn end_at(&mut self, at: usize) -> RingEnd {
-        let (Some(mut ring), Ok(at)) = (self.ring, u32::try_from(at)) else {
+        let (Some(mut ring), Ok(at)) = (self.out(), u32::try_from(at)) else {
             return RingEnd::Failed;
         };
         // The race's wait (four reads a poll): well over a piece (8 ms at

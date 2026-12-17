@@ -12,6 +12,17 @@ use std::process::Command;
 /// Functions allowed a frame of 4 KiB or more, each reviewed: run once or
 /// for setup, not a hot loop (2026-10-22). `<image>: <function>`.
 pub const REVIEWED: &[&str] = &[
+    // An app's opening (2026-12-17, Claude's call, the owner's delegation
+    // 2026-11-30): `rp_app_entry` makes the app's state once a fresh
+    // opening, on the shell's 40 KiB stack (shell/today/build.rs), and its
+    // frame is gone before the app's first event. Windows Mobile's parity
+    // rows grew the state past the line (Wireless 5,728 B, made whole and
+    // moved; Contacts 5,160 B and Calendar 4,304 B, made a field at a time,
+    // their arrays' temporaries kept apart). Building each field straight
+    // into the slot takes them back under it: R833.
+    "rp-app-wireless: rp_app_entry",
+    "rp-app-contacts: rp_app_entry",
+    "rp-app-calendar: rp_app_entry",
     // The benchmark that calls `rp_lz4::compress`: the 8 KiB table lives
     // here on purpose, out of the loop's frame.
     "rp-probe: rp_bench_suite::target::lz4::{closure#0}",
