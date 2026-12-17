@@ -436,7 +436,13 @@ pub fn behind() -> bool {
 /// aside for another reader any longer (it dropped 47 KB, today-0138).
 #[must_use]
 pub fn pressed() -> bool {
-    current().is_some_and(|s| len().saturating_sub(s.synced as usize) > MORE_SIZE / 4)
+    waiting() > MORE_SIZE / 4
+}
+
+/// Bytes logged that no card holds yet.
+#[must_use]
+pub fn waiting() -> usize {
+    current().map_or(0, |s| len().saturating_sub(s.synced as usize))
 }
 
 /// The sync of a program that owns the cards itself (the OS: its storage

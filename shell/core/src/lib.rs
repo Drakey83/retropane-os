@@ -6384,13 +6384,17 @@ impl Shell {
     /// stylus is down ~150 ms before it lifts. A guess: a stroke that
     /// ends elsewhere leaves a picture nobody reads, and the open paints
     /// its own as before. With nothing pressed or focused, Weather's (the
-    /// likeliest, R777). `None` when a window is up (it reads the
-    /// picture), or what is pressed or focused opens none known here (a
-    /// ring page's tint is its own: painted at its open).
+    /// likeliest, R777). With an app up, only a press on another app's row
+    /// in the Start menu names one (R823: each open from the menu over an
+    /// app waited 118 ms on the X51v, its whole painting): the host then
+    /// paints only while the app up needs no frame. With the switcher up,
+    /// the front card's. `None` when what is pressed or focused opens none
+    /// known here (a ring page's tint is its own: painted at its open).
     #[must_use]
     pub fn backdrop_ahead(&self) -> Option<rp_app::aurora::Backdrop> {
         use rp_app::kit::tint;
-        if self.screen != Screen::Today || self.has_desk() || self.stroke_moved {
+        let menu = matches!(self.pressed, Some(Target::Menu(_)));
+        if self.screen != Screen::Today && !menu || self.has_desk() || self.stroke_moved {
             return None;
         }
         // Each app's accent, in `rp_app::system::APPS`' order (Settings
@@ -6403,7 +6407,13 @@ impl Shell {
             tint::CALCULATOR,
             tint::WEATHER,
         ];
-        let app = |n: u8| APP_TINTS.get(usize::from(n)).copied();
+        let app = |n: u8| match n {
+            rp_app::system::MUSIC => Some(tint::CONTACTS),
+            n => APP_TINTS.get(usize::from(n)).copied(),
+        };
+        if let Some(n) = self.switcher().and_then(|s| s.front_app()) {
+            return app(n).map(|t| self.system.backdrop_for(t, self.light()));
+        }
         // (R777) nothing pressed or focused: Weather's, the likeliest open
         // from Today (the hero is its largest target, Weather the default
         // home): the motion replay's Weather opening painted 111 of its

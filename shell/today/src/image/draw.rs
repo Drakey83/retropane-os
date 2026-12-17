@@ -233,7 +233,7 @@ pub(super) fn window_pass(
         // (R777) never under a drag: its frames come first
         && (late || !shell.stroke_moved())
         && (late
-            || shown.is_none()
+            || (shown.is_none() || over_app(shell, shown))
                 && !shell.needs_frame()
                 // (A window still closing reads the picture.)
                 && !shell.animating()
@@ -293,6 +293,15 @@ pub(super) fn window_pass(
             }
         }
     }
+}
+
+/// Whether the Start menu's press names another backdrop than the one the
+/// app under it shows, with nothing to draw from that one (R823).
+pub(super) fn over_app(shell: &Shell, shown: Option<rp_app::aurora::Backdrop>) -> bool {
+    shown.is_some()
+        && !shell.needs_frame()
+        && !shell.animating()
+        && shell.backdrop_ahead().is_some_and(|b| Some(b) != shown)
 }
 
 /// A list refused for room ([`rp_graphics::compose::Why::room`]) has

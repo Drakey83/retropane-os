@@ -9931,6 +9931,49 @@ fn a_drag_names_no_backdrop_ahead() {
     assert_eq!(s.backdrop_ahead().map(|b| b.tint), Some(tint::WEATHER));
 }
 
+/// R823: an app pressed in the Start menu names its window's backdrop, over
+/// Today and over another app, with nothing left to draw or move under the
+/// press (so the host can paint it before the stylus lifts); let go, the app
+/// under the menu wants its own.
+#[test]
+fn a_press_in_the_start_menu_names_its_backdrop() {
+    let fresh = |over: bool| {
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.use_backdrops(true);
+        if over {
+            s.open_program(Box::leak(Box::new(Plain)));
+            s.settle();
+        }
+        drawn(&mut s);
+        s.set_menu(true);
+        drawn(&mut s);
+        s
+    };
+    for over in [false, true] {
+        let rows: std::vec::Vec<Target> = fresh(over).targets().collect();
+        let mut named = 0;
+        for t in rows {
+            let mut s = fresh(over);
+            let Target::Menu(i) = t else { continue };
+            let r = s.rect_of(t);
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            s.input(Input::PenDown { x, y });
+            let label = s.menu_label(i);
+            let app = s.press_opens().is_some_and(|n| n != rp_app::system::PAGES);
+            drawn(&mut s);
+            assert_eq!(s.backdrop_ahead().is_some(), app, "{label}, {over}");
+            if app {
+                assert!(!s.needs_frame() && !s.animating(), "{label}");
+                named += 1;
+            }
+            s.input(Input::PenMove { x, y: y + 60 });
+            assert_eq!(s.backdrop_ahead(), None, "{label}: a drag");
+        }
+        assert!(named >= 6, "{named}");
+    }
+}
+
 /// R779 M3b: for every target on Today and in the Start menu, what the
 /// press predicts is exactly what its release opens (a wrong guess only
 /// wastes a read, but a missed one loses the read-ahead, and the two lists

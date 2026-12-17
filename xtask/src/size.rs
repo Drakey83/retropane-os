@@ -1436,7 +1436,9 @@ pub const BUDGETS: &[Budget] = &[
         // backgrounds built for speed; 2,820,742 B measured.
         // 2759 KiB the same day: a fading card cut to the strip that shows,
         // the card log held off a cover's reads; 2,821,262 B measured.
-        max_load: 2759 * 1024,
+        // 2763 KiB the same day: an app's background painted during a tap in
+        // the Start menu, and the card log's turns counted.
+        max_load: 2763 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1638,7 +1640,10 @@ pub const BUDGETS: &[Budget] = &[
         // pool: with the joined code the X51v's image ended 5,288 B past it.
         // 273 -> 240 KiB the same day: the 2D engine's and the 3D core's
         // state (34 KB) to the RAM pool.
-        max_zero: 240 * 1024,
+        // 240 -> 244 KiB the same day (R801, Claude's call, the owner's
+        // delegation 2026-11-30): where 64 songs' covers lie on the card
+        // (1 KB), so a cover is one read and no search; and the log's counts.
+        max_zero: 244 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

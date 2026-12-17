@@ -5235,7 +5235,10 @@ mod image {
             // change may take 45,000). Nothing is drawn from the picture
             // while a frame is held, so its rows changing are not seen.
             let shown = shell.backdrop_key();
-            let late = shown.is_some_and(|k| Some(k) != ls.window_key);
+            // (R823: not while a press in the Start menu over it names
+            // another app's and nothing needs drawing: that one is painted,
+            // or stays, until the stylus lifts)
+            let late = shown.is_some_and(|k| Some(k) != ls.window_key) && !over_app(shell, shown);
             let mut held = false;
             trace_mark(&mut ls, 5);
             window_pass(
@@ -5490,6 +5493,26 @@ mod image {
             // (R805) the radio's set-up is between two commands: its next
             // answer is a few milliseconds away
             let wait_ms = if BT_RISING.with(|r| *r) { 1 } else { wait_ms };
+            if REPLAY && wait_ms <= 1 {
+                let k = [
+                    pen::pending() > 0,
+                    showing.is_some() || fading,
+                    net_busy,
+                    radar_job.is_some(),
+                    gfx.busy() || gfx.commit_pending(),
+                    shell.animating(),
+                    ls.rows_cold,
+                    !replay_touching && !music_on,
+                    shell
+                        .backdrop_ahead()
+                        .is_some_and(|w| Some(w) != ls.window_key),
+                    BT_RISING.with(|r| *r),
+                ]
+                .iter()
+                .position(|&on| on)
+                .unwrap_or(10);
+                NAPS.with(|n| n[k] = n[k].wrapping_add(1));
+            }
             // (a chime's codec coming up, then its notes: a look every few)
             let wait_ms = if ringing { wait_ms.min(20) } else { wait_ms };
             if ls
@@ -5594,6 +5617,15 @@ mod image {
                 && !gfx.busy()
                 && !gfx.commit_pending()
                 && rt::ticks().wrapping_sub(FROZEN_LAST.with(|l| *l)) >= FROZEN_PACE_MS * TICKS_MS;
+            player::LOG_STILL.with(|s| {
+                *s = !shell.animating()
+                    && !shell.needs_frame()
+                    && !filter.down()
+                    && !replay_touching
+                    && showing.is_none()
+                    && !gfx.busy()
+                    && !gfx.commit_pending();
+            });
             // (never while the engine waits on a line or a flip: the
             // loop now sleeps to those, and a step past it would be late)
             if (wait_ticks > 10 * TICKS_MS && !gfx.busy() && !gfx.commit_pending() || still)

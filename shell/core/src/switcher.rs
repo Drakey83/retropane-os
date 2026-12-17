@@ -243,6 +243,11 @@ impl Switcher {
         (self.spin.target.max(0.0) as usize).min(self.apps.n.saturating_sub(1))
     }
 
+    /// The app of the card in front: the one a tap opens.
+    pub(crate) fn front_app(&self) -> Option<u8> {
+        self.apps().get(self.front()).copied()
+    }
+
     /// Whether it ends by itself now: a card flying off or opening.
     fn busy(&self) -> bool {
         self.closing || self.opening

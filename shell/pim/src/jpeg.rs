@@ -294,6 +294,30 @@ fn size_of(d: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// Whether `d`, a JPEG's start, holds every header up to its first scan's
+/// data: what [`Decoder::feed`]'s first piece must (R801: a reader asks for a
+/// small piece and for more only when this says no).
+#[must_use]
+pub fn headers_whole(d: &[u8]) -> bool {
+    let mut at = 2;
+    loop {
+        while d.get(at) == Some(&0xFF) && d.get(at + 1) == Some(&0xFF) {
+            at += 1;
+        }
+        let (Some(&m), Some(len)) = (d.get(at + 1), be16(d, at + 2)) else {
+            return false;
+        };
+        at += 2 + len;
+        if at > d.len() {
+            return false;
+        }
+        // the scan's header, or nothing a JPEG has here (the decoder says)
+        if m == 0xDA || len < 2 {
+            return true;
+        }
+    }
+}
+
 impl Decoder {
     /// Ready for a file's first piece.
     #[must_use]

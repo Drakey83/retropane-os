@@ -1157,6 +1157,104 @@ fn ogg_cover(read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Option<(OggPic, u
     best
 }
 
+/// Where one song's cover lies on the card.
+#[derive(Clone, Copy)]
+struct Place {
+    /// The first sector of the file holding it, and its start in that file.
+    lba: u32,
+    at: u32,
+    /// Its bytes; none: looked for, and the song has no cover.
+    len: u32,
+    /// The song's number and one (0: nothing known).
+    song: u16,
+}
+
+/// Where the covers of the songs lately listed or shown lie (R801): the
+/// library's own read ([`library`]) passes each song's tag and says where
+/// its picture is, so a cover is then read with no mount, no folder walked
+/// and no tag read again (41 ms a cover on the X51v, 76 to 144 for a song
+/// with none, today-0139). Sixteen bytes a song where Windows Media Player
+/// and Android keep a database of pictures beside the songs.
+pub struct Places([Place; PLACES]);
+
+const PLACES: usize = 64;
+
+impl Places {
+    /// Nothing known.
+    pub const NEW: Self = Self(
+        [Place {
+            lba: 0,
+            at: 0,
+            len: 0,
+            song: 0,
+        }; PLACES],
+    );
+
+    /// The card's songs or covers changed: nothing known of them any more.
+    pub fn clear(&mut self) {
+        *self = Self::NEW;
+    }
+
+    fn put(&mut self, song: usize, place: Option<(u32, u64, u32)>) {
+        let slot = &mut self.0[song % PLACES];
+        *slot = Self::NEW.0[0];
+        if let Some((lba, at, len)) = place
+            && let (Ok(at), Ok(k)) = (u32::try_from(at), u16::try_from(song + 1))
+        {
+            *slot = Place {
+                lba,
+                at,
+                len,
+                song: k,
+            };
+        }
+    }
+
+    /// Song `n` found the long way: its cover's place kept, or that it has
+    /// none. One that can't be read straight off the card (its file in
+    /// pieces, or its bytes stuffed or coded) isn't.
+    pub fn keep(&mut self, n: usize, song: &Song) {
+        self.put(
+            n,
+            match &song.pic {
+                None => Some((0, 0, 0)),
+                Some(p) if p.file.lba != 0 && !p.unsync && p.ogg.is_none() && p.len != 0 => {
+                    Some((p.file.lba, p.at, p.len))
+                }
+                Some(_) => None,
+            },
+        );
+    }
+
+    /// [`cover_piece`] of song `n` if its cover's place is known.
+    ///
+    /// # Errors
+    /// As [`cover_piece`].
+    pub fn piece<D: BlockDevice>(
+        &self,
+        card: D,
+        n: usize,
+        offset: u32,
+        out: &mut [u8],
+    ) -> Option<Result<usize, &'static str>> {
+        let p = self.0[n % PLACES];
+        if usize::from(p.song) != n + 1 {
+            return None;
+        }
+        if p.len == 0 {
+            return Some(Err("no cover"));
+        }
+        let (size, data) = out.split_first_chunk_mut::<4>()?;
+        *size = p.len.to_le_bytes();
+        let room = (p.len.saturating_sub(offset) as usize).min(data.len());
+        if room == 0 {
+            return Some(Ok(4));
+        }
+        let at = u64::from(p.at) + u64::from(offset);
+        Some(part_direct(card, p.lba, at, &mut data[..room]).map(|n| 4 + n))
+    }
+}
+
 /// A song as its page shows it (R749): its own words, and its cover if
 /// the card has one.
 #[derive(Clone, Copy)]
@@ -1883,8 +1981,12 @@ pub fn library<D: BlockDevice>(
     start: u32,
     from: usize,
     out: &mut [u8],
+    places: &mut Places,
 ) -> Result<usize, &'static str> {
     const ONE: usize = PATH + 13;
+    if from == 0 {
+        places.clear();
+    }
     let Some(keep) = out.len().checked_sub(LIST_MAX * ONE) else {
         return Err("no room for the paths");
     };
@@ -1936,6 +2038,12 @@ pub fn library<D: BlockDevice>(
             |offset: u64, buf: &mut [u8]| part(&mut *card, start, &file, offset, buf).unwrap_or(0);
         let tags = tags_of(size, &mut read);
         let secs = secs_of(size, &mut read);
+        places.put(
+            k,
+            tags.cover
+                .filter(|c| !c.unsync && c.len != 0 && file.lba != 0)
+                .map(|c| (file.lba, c.at, c.len)),
+        );
         let name = path.rsplit('/').next().unwrap_or(path).as_bytes();
         let title = if tags.title.is_empty() {
             // the file's name without its extension
@@ -2039,11 +2147,13 @@ fn kept_cover<D: BlockDevice>(
         path[..COVERS.len()].copy_from_slice(COVERS.as_bytes());
         path[COVERS.len()] = b'/';
         path[COVERS.len() + 1..COVERS.len() + 1 + key.len()].copy_from_slice(&key);
+        let len = COVERS.len() + 1 + key.len();
+        let lba = one_run(&mut vol, &path[..len], size);
         let kept = Opened {
             path,
-            len: COVERS.len() + 1 + key.len(),
+            len,
             size,
-            lba: 0,
+            lba,
         };
         let mut magic = [0u8; 4];
         let n = part(&mut *card, start, &kept, 0, &mut magic)?;
@@ -2228,11 +2338,12 @@ fn folder_pic<D: BlockDevice>(
     path[..cut].copy_from_slice(dir);
     path[cut] = b'/';
     path[cut + 1..cut + 1 + len].copy_from_slice(&name[..len]);
+    let lba = one_run(&mut vol, &path[..cut + 1 + len], size);
     let pic = Opened {
         path,
         len: cut + 1 + len,
         size,
-        lba: 0,
+        lba,
     };
     let mut magic = [0u8; 4];
     let n = part(&mut *card, start, &pic, 0, &mut magic)?;
@@ -2496,7 +2607,7 @@ mod tests {
                 let mut raw = Raw(std::fs::File::open(&v).expect("the volume"));
                 let mut out = vec![0u8; 256 * 1024];
                 let t = std::time::Instant::now();
-                let r = library(&mut raw, 0, from, &mut out);
+                let r = library(&mut raw, 0, from, &mut out, &mut Places::NEW);
                 let text = r.map(|n| out[..n].to_vec());
                 let _ = tx.send((t.elapsed(), text));
             });
@@ -2765,7 +2876,7 @@ mod tests {
         let (mut card, start) = card_of(&files);
         let mut out = vec![0u8; LIST_MAX * (PATH + 13) + 64 * 1024];
         let mut c = Reads(&mut card, 0);
-        let n = library(&mut c, start, 0, &mut out).unwrap();
+        let n = library(&mut c, start, 0, &mut out, &mut Places::NEW).unwrap();
         assert!(out[..n].starts_with(b"0|One|Two|Three|"));
         let page = c.1;
         let file = open(&mut c, start, b"mus", 7).unwrap();
@@ -3517,11 +3628,11 @@ mod tests {
         let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"ID3"[..])).collect();
         let (mut card, start) = card_of(&files);
         let mut out = vec![0u8; 64 * 1024];
-        let n = library(&mut card, start, 0, &mut out).unwrap();
+        let n = library(&mut card, start, 0, &mut out, &mut Places::NEW).unwrap();
         let page = text(&out[..n]);
         assert_eq!(page.lines().count(), LIB_PAGE + 1, "{page}");
         assert_eq!(page.lines().last(), Some("+8"));
-        let n = library(&mut card, start, 16, &mut out).unwrap();
+        let n = library(&mut card, start, 16, &mut out, &mut Places::NEW).unwrap();
         assert_eq!(
             text(&out[..n]).lines().count(),
             4,
@@ -3576,7 +3687,7 @@ mod tests {
             .unwrap();
         }
         let mut out = vec![0u8; 256 * 1024];
-        let n = library(&mut card, start, 0, &mut out).unwrap();
+        let n = library(&mut card, start, 0, &mut out, &mut Places::NEW).unwrap();
         let lines: Vec<_> = text(&out[..n]).lines().map(str::to_owned).collect();
         assert_eq!(lines.len(), 3, "{lines:?}");
         // the genre last (R763)
@@ -3585,11 +3696,54 @@ mod tests {
         assert_eq!(lines[1], "1|Tone|||0|0|");
         assert_eq!(lines[2], "2|Wave|||0|0|");
         // too small to hold the paths: said, never a short list
-        assert!(library(&mut card, start, 0, &mut out[..1024]).is_err());
+        assert!(library(&mut card, start, 0, &mut out[..1024], &mut Places::NEW).is_err());
         // a page at a time: from song 1, and past the end nothing
-        let n = library(&mut card, start, 1, &mut out).unwrap();
+        let n = library(&mut card, start, 1, &mut out, &mut Places::NEW).unwrap();
         assert!(text(&out[..n]).starts_with("1|Tone|"));
-        assert_eq!(library(&mut card, start, 9, &mut out), Ok(0));
+        assert_eq!(
+            library(&mut card, start, 9, &mut out, &mut Places::NEW),
+            Ok(0)
+        );
+    }
+
+    /// R801: the library's read leaves each cover's place, read from then on
+    /// as the long way reads it and with nothing else of the card; a song
+    /// found to have none is said so without looking again.
+    #[test]
+    fn a_listed_song_s_cover_is_read_straight_off_the_card() {
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        jpeg.extend((0..9000u32).map(|i| (i * 7 + i / 256) as u8));
+        let words: [(&[u8; 4], &str); 1] = [(b"TIT2", "With")];
+        let mut with = tagged(&words, Some(&jpeg), false);
+        with.extend_from_slice(include_bytes!("../../../lib/mp3/data/tone-48k.mp3"));
+        let (mut card, start) = card_of(&[("A.MP3", &with), ("B.MP3", b"ID3")]);
+        let mut places = Places::NEW;
+        let mut buf = vec![0u8; 64 * 1024];
+        assert!(places.piece(&mut card, 0, 0, &mut buf).is_none(), "unknown");
+        library(&mut card, start, 0, &mut buf, &mut places).unwrap();
+        let mut long = song(&mut card, start, 0).unwrap();
+        for offset in [0, 1, 6000, 8999, 9004, 20_000] {
+            let mut want = vec![0u8; 3000];
+            let w = cover_piece(&mut card, start, &mut long, offset, &mut want).unwrap();
+            let mut got = vec![0u8; 3000];
+            let g = places
+                .piece(&mut card, 0, offset, &mut got)
+                .unwrap()
+                .unwrap();
+            assert_eq!((g, &got[..g]), (w, &want[..w]), "from {offset}");
+        }
+        // the song with none: not known from its tag (one may lie beside
+        // it), known once looked for
+        assert!(places.piece(&mut card, 1, 0, &mut buf).is_none());
+        places.keep(1, &song(&mut card, start, 1).unwrap());
+        assert_eq!(
+            places.piece(&mut card, 1, 0, &mut buf),
+            Some(Err("no cover"))
+        );
+        // another song in the same slot is never answered with this one's
+        assert!(places.piece(&mut card, PLACES, 0, &mut buf).is_none());
+        places.clear();
+        assert!(places.piece(&mut card, 0, 0, &mut buf).is_none(), "cleared");
     }
 
     /// R763: the queue kept as an M3U8 (paths from `RetroPane`, a PC
