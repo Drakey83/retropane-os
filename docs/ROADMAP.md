@@ -188,8 +188,15 @@ and ends by updating this section.
 3. **Speed, smoothness and look:** the slid list built with the owner's
    switch (R524, his pick in os-0041 step 12); K9's frame rates above; the
    motion verdict of os-0041's card log names the rest.
-4. **Spotify (K12, R786):** built and host-tested through LegacySync on the
-   home network (299b3199, bbb44bb8); not yet run against Spotify itself.
+4. **Spotify (K12, R786):** first run on the X51v on 2026-12-17 (kit
+   os-0041): Soloist → LegacySync → Wi-Fi → X51v → the A50 plays with no
+   break-ups. **The owner's asks from that run, to build next**
+   ([spotify.md "The owner's asks, 2026-12-17"](design/spotify.md)):
+   - setup made simple, one "Set up Spotify" flow in LegacySync (R836);
+   - the cover, the song's length and the route label on Now Playing, and
+     the sound's quality measured and raised (R838);
+   - Lists on Now Playing's foot: done in a402207d (on the next load); the
+     other ways to reach Spotify go to him as mock-ups (R837).
 5. **The full Half-Life run (K13, R816):** the end reached on the PC only in
    resumed pieces; the third whole run held at c1a1c route point 81. Next:
    what blocks point 81, crates as floor for c2a3e, then one unbroken PC

@@ -294,6 +294,56 @@ On the X51v (2026-12-15 night; host-tested, not yet run on it):
   song now stands on, so it is seen there. The sign-in asks for these two
   rights beside the first ones.
 
+## The owner's asks, 2026-12-17 (first run on the X51v, kit os-0041)
+
+The first run worked end to end. Spotify's app picked LegacySync, Soloist
+played on the PC, LegacySync streamed it over the home network, and the
+X51v played it through the A50 with no break-ups. The owner then asked for
+these, in his words. They are the Spotify line's work, in this order.
+
+**1. Setup made simple** (R836; "this is a VERY convuluted way that we need
+to set it up, can we simplify it at all?"). Setting it up took seven steps,
+four of them in PowerShell or on Spotify's developer site. LegacySync's
+Spotify page becomes one "Set up Spotify" flow:
+
+| Step | Today | Built |
+|---|---|---|
+| Soloist itself | downloaded and unzipped by hand | fetched from Spotify's own download page into LegacySync's folder, on his yes in the window; never redistributed by us |
+| Soloist's API key | `soloist setup-api-key` in PowerShell | pasted in the window, handed to `setup-api-key` on stdin; never written by us |
+| Starting Soloist | by hand: `soloist -n LegacySync -w 127.0.0.1:0` (LegacySync's own start ran it bare and Soloist exited: "--device-name is required") | started and kept running by LegacySync with those options, at Windows sign-in too; no console window |
+| The Client ID | a developer app made on Spotify's site | pasted in the window once; none at all once LegacySync carries its own (a registration on the owner's developer account; Spotify's development mode caps users and wider use needs its review: his call when it comes) |
+| Soloist's sign-in | a Connect pick of "LegacySync" in Spotify's desktop app (the web player can't see an unsigned device; his phone didn't, on his network) | still one pick (only Spotify's own apps sign a Connect device in), walked through in the window and seen when done (Soloist's log, or the Web API's devices list); the X51v says "Sign in Soloist on the PC" until then, not silence |
+| The address | the dock, once | unchanged (already automatic, once) |
+
+After setup, daily use asks nothing.
+
+**2. Now Playing complete for Spotify** (R838):
+
+- The album cover (none showed: the hub's 200 px JPEG once per album
+  never reached the deck).
+- The song's length at the seek bar's right (missing).
+- The route label: it said SPEAKER while the sound was on the A50.
+
+**3. The sound's quality** (R838; "not sure that the quality is as high as
+it should be"). Today the song is AAC at 96-192 kbit/s, the rate chosen
+from the link's measured rate, then SBC to the A50: two lossy steps. Read
+the chosen rate from this run's log and LegacySync's page first. Then:
+
+- raise the floor where the link allows;
+- send AAC on to a headset that takes AAC, without re-encoding, where the
+  A50 does.
+
+**4. Spotify easy to find** (R837; "list should be available in now
+playing so its easy to find"). Lists is now Now Playing's sixth foot tab
+(a402207d, on the next load). Other ways go to him as mock-ups:
+
+- a Spotify key on the hero;
+- Spotify's rows at the top of the flowing library.
+
+**5. Music force-closed** during the run ("The music card keeps seeming to
+crash ... its force closing"). Read os-0041's card log for the fault and
+fix it before the rest.
+
 ## Sources
 
 - [Web API changes, February 2026](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide), [refresh tokens' six months](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration)
