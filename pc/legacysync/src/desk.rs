@@ -19,6 +19,8 @@ pub enum Soloist {
     Missing,
     /// Not running now.
     Stopped,
+    /// Set up, but its program is nowhere it is looked for.
+    Lost,
     /// Running.
     Running,
 }
@@ -253,6 +255,11 @@ pub fn rows(s: &Seen) -> [Row; 3] {
             Some(("getsoloist", "Get it")),
         ),
         Soloist::Stopped => ("Soloist isn't running", Need, Some(("soloist", "Start"))),
+        Soloist::Lost => (
+            "soloist.exe not found: put it in Downloads",
+            Need,
+            Some(("getsoloist", "Get it")),
+        ),
         Soloist::Running => ("Running on this PC", On, None),
     };
     [
@@ -439,6 +446,25 @@ mod tests {
 
     /// A PC just set up: each part says what it needs, with its button; all
     /// set up, nothing is asked of the owner.
+    /// The owner, 2026-12-17: "pressing start doesnt start soloist" (set
+    /// up, but its program nowhere LegacySync looked): it says so and
+    /// offers the download, not a Start that does nothing.
+    #[test]
+    fn a_soloist_that_cant_be_found_says_so_instead_of_start() {
+        let s = Seen {
+            soloist: Soloist::Lost,
+            ..new_pc()
+        };
+        let player = &rows(&s)[1];
+        assert!(player.said.contains("not found"), "{}", player.said);
+        assert_eq!(player.button.unwrap().0, "getsoloist");
+        let s = Seen {
+            soloist: Soloist::Stopped,
+            ..new_pc()
+        };
+        assert_eq!(rows(&s)[1].button.unwrap().0, "soloist");
+    }
+
     #[test]
     fn each_part_says_what_it_needs() {
         let r = rows(&new_pc());

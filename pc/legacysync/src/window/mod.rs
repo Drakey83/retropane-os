@@ -169,10 +169,11 @@ impl Desk {
             heard: self.hub.heard(),
             app: kept.is_some(),
             days: kept.map(|k| k.days_left(auth::now())),
-            soloist: match (w.soloist, w.soloist_here) {
-                (true, _) => Soloist::Running,
-                (false, true) => Soloist::Stopped,
-                (false, false) => Soloist::Missing,
+            soloist: match (w.soloist, w.soloist_here, w.soloist_found) {
+                (true, ..) => Soloist::Running,
+                (false, true, true) => Soloist::Stopped,
+                (false, true, false) => Soloist::Lost,
+                (false, false, _) => Soloist::Missing,
             },
             play: Play {
                 name: p.name.into(),

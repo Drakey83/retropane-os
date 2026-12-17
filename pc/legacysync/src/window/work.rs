@@ -52,6 +52,8 @@ pub(super) struct Look {
     pub(super) wrong: String,
     pub(super) backs: Backs,
     pub(super) soloist: bool,
+    /// Its program is known on this PC.
+    pub(super) soloist_found: bool,
     pub(super) soloist_here: bool,
     pub(super) start: bool,
     said: Vec<String>,
@@ -226,6 +228,30 @@ struct Hand {
 /// PATH alone, and the owner's wasn't there).
 const SOLOIST_AT: &str = "soloist-path.txt";
 
+/// `soloist.exe` where it is put: a folder on the PATH, the Downloads
+/// folder or a folder in it (its release unpacked), or a program folder.
+fn find_soloist() -> Option<PathBuf> {
+    let exe = home::PROGRAM;
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    for (var, sub) in [("USERPROFILE", "Downloads"), ("LOCALAPPDATA", "Programs")] {
+        if let Some(base) = std::env::var_os(var) {
+            let d = PathBuf::from(base).join(sub);
+            dirs.push(d.clone());
+            dirs.extend(
+                std::fs::read_dir(&d)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir()),
+            );
+        }
+    }
+    dirs.into_iter().map(|d| d.join(exe)).find(|p| p.is_file())
+}
+
 impl Hand {
     fn card(&self) -> Option<PathBuf> {
         self.share.lock().card.clone().map(|c| c.0)
@@ -245,7 +271,9 @@ impl Hand {
         let pid = process::find(home::PROGRAM);
         let runs = pid.is_some();
         self.keep_soloist(pid, here);
+        let found = runs || self.soloist_program().is_file();
         let mut l = self.share.lock();
+        l.soloist_found = found;
         l.card = card;
         (l.soloist, l.soloist_here) = (runs, here || runs);
     }
@@ -273,13 +301,25 @@ impl Hand {
         }
     }
 
-    /// Soloist's program: where it was seen running, else its name (the
-    /// PATH's).
+    /// Soloist's program: where it was seen running, else found where its
+    /// download lands (kept then), else its name (the PATH's). The owner's,
+    /// 2026-12-17: in Downloads, never seen running by this LegacySync, and
+    /// not on the PATH, so Start did nothing ("pressing start doesnt start
+    /// soloist").
     fn soloist_program(&self) -> PathBuf {
-        std::fs::read_to_string(self.places.own.join(SOLOIST_AT)).map_or_else(
-            |_| PathBuf::from(home::PROGRAM),
-            |p| PathBuf::from(p.trim()),
-        )
+        let at = self.places.own.join(SOLOIST_AT);
+        if let Ok(p) = std::fs::read_to_string(&at)
+            && Path::new(p.trim()).is_file()
+        {
+            return PathBuf::from(p.trim());
+        }
+        match find_soloist() {
+            Some(p) => {
+                let _ = std::fs::write(&at, p.to_string_lossy().as_bytes());
+                p
+            }
+            None => PathBuf::from(home::PROGRAM),
+        }
     }
 
     fn start_soloist(&self) -> Result<(), String> {
