@@ -1442,7 +1442,12 @@ pub const BUDGETS: &[Budget] = &[
         // 2026-11-30): a list's next frame composed during the render
         // (R824: its stores kept, what it was made of checked, its rows
         // landed); 2,834,198 B measured.
-        max_load: 2769 * 1024,
+        // 2772 KiB the same day (Claude's call, the owner's delegation
+        // 2026-11-30): the organizer kept the same as LegacySync's while
+        // the X51v runs (R826: when to connect, the log's tail both ways,
+        // the battery, the address asked of the dock), its link built for
+        // size first (2.5 KB less); 2,836,754 B measured.
+        max_load: 2772 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

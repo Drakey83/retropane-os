@@ -224,6 +224,10 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.rp-weather]
 opt-level = "z"
+# LegacySync's link: short lines and piece headers, some tens a second with
+# the sound on it, a few an hour without.
+[profile.release.package.rp-hublink]
+opt-level = "z"
 # The organiser's store, parser and calculator are cold code (a key, a
 # record changed): built for size, the lean rule.
 [profile.release.package.rp-pim]
