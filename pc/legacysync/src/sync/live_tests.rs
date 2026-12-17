@@ -330,24 +330,45 @@ fn over_the_service_s_own_connection() {
 
     let mut x = X51v::new();
     let mut now = 0;
-    // (a step is a pass of the X51v's; the second change is made midway)
-    for k in 0..400 {
-        now += 50;
-        x.step(&mut link, &mut s, 0xC4, now);
-        if hub.live().live().fresh() || k == 200 {
-            let mut pc = hub.live().live();
-            if pc.ready().is_some()
-                && let Some(m) = both(&mut pc, &d.dir)
-            {
-                hub.live().tell(m);
+    // Passes of the X51v's until it is as wanted (the service answers from a
+    // thread of its own, as late as a busy PC makes it; an answer lost is
+    // one that never comes).
+    let mut until = |s: &mut Store<'_>, x: &mut X51v, what: &str, notes: usize| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            now += 50;
+            x.step(&mut link, s, 0xC4, now);
+            if hub.live().live().fresh() {
+                let mut pc = hub.live().live();
+                if pc.ready().is_some()
+                    && let Some(m) = both(&mut pc, &d.dir)
+                {
+                    hub.live().tell(m);
+                }
             }
+            if s.all(Rec::Note).count() == notes
+                && d.folder(Sort::Calendar).list().unwrap().len() == 1
+                && x.settled()
+            {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "{what}: {} notes there, {} appointments here, settled {}",
+                s.all(Rec::Note).count(),
+                d.folder(Sort::Calendar).list().unwrap().len(),
+                x.settled()
+            );
         }
-        if k == 199 {
-            assert_eq!(s.all(Rec::Note).count(), 1, "the PC's note came");
-            assert_eq!(d.folder(Sort::Calendar).list().unwrap().len(), 1);
-            d.folder(Sort::Notes).write("later.md", b"later\n").unwrap();
+    };
+    until(&mut s, &mut x, "what each had", 1);
+    d.folder(Sort::Notes).write("later.md", b"later\n").unwrap();
+    {
+        // (the window's look at the folders finds it)
+        let mut pc = hub.live().live();
+        if let Some(m) = both(&mut pc, &d.dir) {
+            hub.live().tell(m);
         }
     }
-    assert_eq!(s.all(Rec::Note).count(), 2, "one made while it is open");
-    assert!(x.settled());
+    until(&mut s, &mut x, "one made while it is open", 2);
 }
