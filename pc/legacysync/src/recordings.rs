@@ -211,6 +211,140 @@ pub fn render_again(
     Ok(made)
 }
 
+/// R842: a recording coming over the link (the X51v's `rec` and `bit`
+/// lines, `rp_player::upload`): put together in `<name>.part` in the
+/// videos' folder, which a cut link leaves to go on from; whole, it is
+/// booked as received (as from the card) and made a video on a thread of
+/// its own, so the link's music never waits on it.
+#[derive(Debug)]
+pub struct Incoming {
+    to: PathBuf,
+    /// The one offered: its name, size, and the bytes held of it.
+    now: Option<(String, u32, u32)>,
+    /// Recordings taken whole this run (the window's count).
+    took: u32,
+}
+
+impl Incoming {
+    /// Recordings to go into `to`.
+    #[must_use]
+    pub const fn new(to: PathBuf) -> Self {
+        Self {
+            to,
+            now: None,
+            took: 0,
+        }
+    }
+
+    /// Recordings taken whole since this began.
+    #[must_use]
+    pub const fn took(&self) -> u32 {
+        self.took
+    }
+
+    /// The bytes held of `name` (`size` of them: it is here whole).
+    fn held(&self, name: &str, size: u32) -> u32 {
+        let book = std::fs::read_to_string(self.to.join(RECEIVED)).unwrap_or_default();
+        if book.lines().any(|l| l == format!("{size} {name}")) {
+            return size;
+        }
+        std::fs::metadata(self.to.join(format!("{name}.part")))
+            .map_or(0, |m| u32::try_from(m.len()).unwrap_or(0).min(size))
+    }
+
+    /// The X51v offered `name` (spaces as `%20`) of `size` bytes: what is
+    /// held of it, for [`rp_hublink::Kind::Have`] (`None`: not a name of a
+    /// recording, refused).
+    pub fn offered(&mut self, name: &str, size: u32) -> Option<u32> {
+        let name = name.replace("%20", " ");
+        // a recording's name alone: nothing that climbs out of the folder
+        let ok = name.to_ascii_lowercase().ends_with(".rpcap")
+            && !name.contains(['/', '\\', ':'])
+            && !name.starts_with('.')
+            && name.len() <= 64;
+        if !ok {
+            self.now = None;
+            return None;
+        }
+        std::fs::create_dir_all(&self.to).ok()?;
+        let held = self.held(&name, size);
+        if held < size {
+            // (a part longer than the size offered: begun again)
+            let part = self.to.join(format!("{name}.part"));
+            if std::fs::metadata(&part).is_ok_and(|m| m.len() > u64::from(size)) {
+                let _ = std::fs::remove_file(&part);
+                self.now = Some((name, size, 0));
+                return Some(0);
+            }
+        }
+        self.now = Some((name, size, held));
+        Some(held)
+    }
+
+    /// Bytes `data` (as `rp_hublink::live::words` writes them) of the one
+    /// offered, from byte `from`: what to answer (`None`: nothing; the
+    /// count held when they weren't where it stands, or when it is whole).
+    pub fn bit(&mut self, from: u32, data: &str) -> Option<u32> {
+        let (name, size, held) = self.now.clone()?;
+        if from != held {
+            return Some(held);
+        }
+        let mut b = Vec::with_capacity(data.len() * 3 / 4);
+        if !rp_hublink::live::unwords(data, |x| b.push(x))
+            || held as usize + b.len() > size as usize
+        {
+            return Some(held);
+        }
+        let part = self.to.join(format!("{name}.part"));
+        let wrote = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, &b));
+        if wrote.is_err() {
+            return Some(held);
+        }
+        let held = held + b.len() as u32;
+        self.now = Some((name.clone(), size, held));
+        if held < size {
+            return None;
+        }
+        // whole: in place, booked, made a video
+        let rpcap = self.to.join(&name);
+        if std::fs::rename(&part, &rpcap).is_err() {
+            return Some(held);
+        }
+        let book = self.to.join(RECEIVED);
+        let mut text = std::fs::read_to_string(&book).unwrap_or_default();
+        text.push_str(&format!("{size} {name}\n"));
+        let _ = std::fs::write(&book, text);
+        self.took += 1;
+        eprintln!(
+            "legacysync: {name} received over the link ({} KB)",
+            size / 1024
+        );
+        std::thread::spawn(move || {
+            let made = std::fs::read(&rpcap)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| {
+                    let games = crate::capture::games(&bytes)?;
+                    let dir = rpcap
+                        .parent()
+                        .map(std::path::Path::to_path_buf)
+                        .unwrap_or_default();
+                    make_video(&rpcap, &bytes, &games, 0, &dir)
+                });
+            if let Err(e) = made {
+                eprintln!(
+                    "legacysync: {} couldn't be made a video: {e}",
+                    rpcap.display()
+                );
+            }
+        });
+        Some(size)
+    }
+}
+
 /// How often the drives are looked at for the X51v's card (s).
 const WATCH_EVERY: u64 = 5;
 /// While the card stays (docked in drive mode), how often it is looked at
@@ -747,6 +881,65 @@ mod tests {
                 })
                 .collect();
             assert!(counts.contains(&60), "samples per track: {counts:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R842: a recording sent over the link in bites, cut half way: put
+    /// together whole from where the PC said it stood, booked as received,
+    /// answered as whole when offered again; a name that climbs out of the
+    /// folder is refused.
+    #[test]
+    fn a_recording_over_the_link_is_put_together_from_where_it_stood() {
+        let dir = std::env::temp_dir().join(format!("rp-incoming-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rec: Vec<u8> = (0..1000u32).map(|i| (i * 13 % 251) as u8).collect();
+        let words = |b: &[u8]| {
+            let mut w = [0u8; 400];
+            rp_hublink::live::words(b, &mut w).unwrap().to_string()
+        };
+        let name = "Screen%20Recording%201.rpcap";
+        let mut inc = super::Incoming::new(dir.clone());
+        assert_eq!(inc.offered("../x.rpcap", 10), None);
+        assert_eq!(inc.offered("a%20b.txt", 10), None);
+        assert_eq!(inc.offered(name, 1000), Some(0));
+        assert_eq!(inc.bit(0, &words(&rec[..240])), None);
+        assert_eq!(inc.bit(240, &words(&rec[240..480])), None);
+        // the link cut; a fresh one: offered again, it goes on from 480
+        let mut inc = super::Incoming::new(dir.clone());
+        assert_eq!(inc.offered(name, 1000), Some(480));
+        assert_eq!(
+            inc.bit(0, &words(&rec[..240])),
+            Some(480),
+            "not where it stands"
+        );
+        let mut at = 480;
+        let mut last = None;
+        while at < 1000 {
+            let to = (at + 240).min(1000);
+            last = inc.bit(at as u32, &words(&rec[at..to]));
+            at = to;
+        }
+        assert_eq!(last, Some(1000));
+        assert_eq!(inc.took(), 1);
+        assert_eq!(
+            std::fs::read(dir.join("Screen Recording 1.rpcap")).unwrap(),
+            rec
+        );
+        assert!(!dir.join("Screen Recording 1.rpcap.part").exists());
+        assert_eq!(
+            super::Incoming::new(dir.clone()).offered(name, 1000),
+            Some(1000)
+        );
+        // (its video is made on a thread: let it finish before the folder goes)
+        for _ in 0..200 {
+            if dir.join("Screen Recording 1.mp4").exists()
+                || dir.join("Screen Recording 1.avi").exists()
+            {
+                break;
+            }
+            std::thread::yield_now();
+            let _ = std::fs::metadata(&dir);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -166,6 +166,71 @@ struct Organizer {
     open: bool,
     /// The battery as the connection of this number was told it.
     told: (u32, Option<(u8, bool)>),
+    /// The card's screen recordings sent to LegacySync (R842).
+    up: rp_player::upload::Upload,
+}
+
+/// The card's `Recordings` folder, as [`rp_player::upload`] reads it:
+/// the recording being made (`live`, its path) left out.
+struct Recs<'a> {
+    card: &'a mut crate::image::Card,
+    start: u32,
+    live: Option<&'a [u8]>,
+}
+
+impl rp_player::upload::Files for Recs<'_> {
+    #[inline(never)]
+    fn each(&mut self, f: &mut dyn FnMut(&[u8], u32)) {
+        let live = self.live;
+        let Ok(mut v) = rp_fat::AnyVolume::mount(&mut *self.card, self.start) else {
+            return;
+        };
+        let _ = v.list(rp_today::rec::FOLDER, &mut |name, dir, size| {
+            let is_live = live.is_some_and(|l| {
+                l.ends_with(name) && l.len() > name.len() && l[l.len() - name.len() - 1] == b'/'
+            });
+            if !dir && !is_live {
+                f(name, u32::try_from(size).unwrap_or(0));
+            }
+        });
+    }
+
+    #[inline(never)]
+    fn read(&mut self, name: &[u8], at: u32, out: &mut [u8]) -> usize {
+        let Ok(name) = core::str::from_utf8(name) else {
+            return 0;
+        };
+        let mut path = [0u8; rp_player::upload::NAME + 12];
+        let f = rp_today::rec::FOLDER.as_bytes();
+        let n = f.len() + 1 + name.len();
+        if n > path.len() {
+            return 0;
+        }
+        path[..f.len()].copy_from_slice(f);
+        path[f.len()] = b'/';
+        path[f.len() + 1..n].copy_from_slice(name.as_bytes());
+        let Ok(path) = core::str::from_utf8(&path[..n]) else {
+            return 0;
+        };
+        rp_hal_x51v::cardsink::settle_sd();
+        let Ok(mut v) = rp_fat::AnyVolume::mount(&mut *self.card, self.start) else {
+            return 0;
+        };
+        let mut scratch = [0u8; 512];
+        let mut got = 0;
+        let r = v.read_range(
+            path,
+            u64::from(at),
+            out.len() as u64,
+            &mut scratch,
+            &mut |b| {
+                let k = b.len().min(out.len() - got);
+                out[got..got + k].copy_from_slice(&b[..k]);
+                got += k;
+            },
+        );
+        if r.is_ok() { got } else { 0 }
+    }
 }
 
 static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
@@ -175,6 +240,7 @@ static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
     read: None,
     open: false,
     told: (0, None),
+    up: rp_player::upload::Upload::new(),
 });
 
 /// The organizer's pass, its records loaded: the connection opened and let
@@ -189,6 +255,7 @@ pub fn organizer(
     awake: bool,
     store: &mut rp_pim::store::Store<'_>,
     card: u32,
+    recs: Option<(&mut crate::image::Card, u32, Option<&[u8]>)>,
 ) -> bool {
     use core::fmt::Write as _;
     ORG.with(|o| {
@@ -210,7 +277,7 @@ pub fn organizer(
                 awake,
                 open: r.live(),
                 there: r.live() && r.there() != 0,
-                settled: o.live.settled(),
+                settled: o.live.settled() && o.up.sending().is_none(),
                 changes: store.changes(),
             });
             if open && !r.live() {
@@ -228,6 +295,25 @@ pub fn organizer(
             }
             // (Music's or the player's connection serves as well)
             o.live.step(r, store, card, now);
+            if let Some((c, start, live)) = recs {
+                let have = o.live.take_have();
+                o.up.step(
+                    r,
+                    have,
+                    &mut Recs {
+                        card: c,
+                        start,
+                        live,
+                    },
+                    now,
+                );
+                if o.up.taken() > 0 {
+                    let _ = writeln!(
+                        rp_hal_x51v::devices::RunLog,
+                        "legacysync: a screen recording sent whole to the PC at {now} ms (R842)"
+                    );
+                }
+            }
             let to = (r.there(), battery);
             if to.0 != 0
                 && to != o.told

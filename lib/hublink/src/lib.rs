@@ -33,6 +33,9 @@ pub enum Kind {
     Want,
     /// What the PC added to the organizer's log ([`live`]).
     Log,
+    /// What the PC holds of the recording last offered (`rec`): its
+    /// count of bytes, four, little-endian; the size offered: all of it.
+    Have,
 }
 
 impl Kind {
@@ -45,6 +48,7 @@ impl Kind {
             Self::No => b'E',
             Self::Want => b'W',
             Self::Log => b'G',
+            Self::Have => b'H',
         }
     }
 
@@ -57,6 +61,7 @@ impl Kind {
             b'E' => Self::No,
             b'W' => Self::Want,
             b'G' => Self::Log,
+            b'H' => Self::Have,
             _ => return None,
         })
     }
@@ -215,6 +220,22 @@ pub enum Do<'a> {
         /// They, as text.
         data: &'a str,
     },
+    /// A screen recording on the X51v's card offered (R842): its name
+    /// with each space as `%20`, its size. Answered by [`Kind::Have`].
+    Rec {
+        /// Its name.
+        name: &'a str,
+        /// Its size in bytes.
+        size: u32,
+    },
+    /// Its bytes from this one on ([`live::words`], [`live::BITE`] at
+    /// most), after the PC said it has up to there.
+    Bit {
+        /// Where these bytes start.
+        from: u32,
+        /// They, as text.
+        data: &'a str,
+    },
     /// The X51v's battery.
     Battery {
         /// In percent.
@@ -283,6 +304,8 @@ impl<'a> Do<'a> {
             Self::Queue(u) => (" queue", [u, ""], None),
             Self::Add { uri, to } => (" add", [uri, to], None),
             Self::Tail { from, data } => (" tail", [data, ""], Some(from)),
+            Self::Rec { name, size } => (" rec", [name, ""], Some(size)),
+            Self::Bit { from, data } => (" bit", [data, ""], Some(from)),
             Self::Battery { level, dock } => (
                 " battery",
                 [if dock { "dock" } else { "own" }, ""],
@@ -348,6 +371,14 @@ impl<'a> Do<'a> {
                 }
             }
             "tail" => Self::Tail {
+                data: word()?,
+                from: word()?.parse().ok()?,
+            },
+            "rec" => Self::Rec {
+                name: word()?,
+                size: word()?.parse().ok()?,
+            },
+            "bit" => Self::Bit {
                 data: word()?,
                 from: word()?.parse().ok()?,
             },

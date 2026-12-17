@@ -4688,6 +4688,10 @@ mod image {
                 &mut ls.org_saved,
                 &mut ls.org_stall_logged,
                 &ls.org_card,
+                ls.recording.live.as_ref().map(|l| {
+                    let n = l.name.iter().position(|&b| b == 0).unwrap_or(l.name.len());
+                    &l.name[..n]
+                }),
             );
             // The open program's card question (rp_today::cardfiles: an
             // import's list of files, a file, an export written), answered

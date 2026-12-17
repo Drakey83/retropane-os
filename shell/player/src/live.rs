@@ -43,6 +43,8 @@ pub struct Live {
     moved: u64,
     /// The records changed by the PC since [`Self::changed`] was asked.
     took: bool,
+    /// What the PC said it holds of the recording offered ([`crate::upload`]).
+    have: Option<u32>,
 }
 
 const fn stand(p: Place) -> Stand {
@@ -60,7 +62,13 @@ impl Live {
             seen: None,
             moved: 0,
             took: false,
+            have: None,
         }
+    }
+
+    /// What the PC said it holds of the recording offered, once.
+    pub const fn take_have(&mut self) -> Option<u32> {
+        self.have.take()
     }
 
     /// Whether the PC has all of it, and nothing is on its way.
@@ -90,7 +98,10 @@ impl Live {
         let Some(mut at) = self.place(store, now) else {
             return;
         };
-        if let Some((kind, b)) = line.said()
+        let said = line.said();
+        if let Some((Kind::Have, b)) = said {
+            self.have = <[u8; 4]>::try_from(b).ok().map(u32::from_le_bytes);
+        } else if let Some((kind, b)) = said
             && let Some((p, more)) = live::place(b)
         {
             let p = Place {

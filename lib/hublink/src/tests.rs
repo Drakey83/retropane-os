@@ -91,6 +91,14 @@ fn every_ask_reads_back_as_it_was_written() {
             uri: u,
             to: "liked",
         },
+        Do::Rec {
+            name: "Screen%20Recording%202026-12-17%20101500.rpcap",
+            size: 4_710_461,
+        },
+        Do::Bit {
+            from: 4_710_221,
+            data: "AAEC",
+        },
     ] {
         let mut b = [0u8; LINE];
         let n = d.line(200, &mut b).unwrap();

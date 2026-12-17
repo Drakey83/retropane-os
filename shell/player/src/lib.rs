@@ -35,3 +35,4 @@ pub mod queue;
 pub mod songcache;
 pub mod speaker;
 pub mod stream;
+pub mod upload;

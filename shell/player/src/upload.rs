@@ -1,0 +1,434 @@
+//! The X51v's screen recordings sent to LegacySync over the link it
+//! already holds (R842: the owner, kit os-0041: "the recorded videos dont
+//! have a button to force render of new videos"; until now LegacySync took
+//! them only when the card was a drive on the PC).
+//!
+//! Rule 0. ActiveSync had the PC pull files (its remote calls read the
+//! device's files one call a block) over a link it had to be told to
+//! hold; a phone's photo backup uploads in the background and starts
+//! again from nothing when it is cut. Ours offers each finished recording
+//! on the link the organizer already keeps; the PC answers with how much
+//! it holds, so a cut link (the X51v undocked, Wi-Fi gone) goes on from
+//! there, and a recording the PC has whole is never sent again. It
+//! reads the card a bite at a time where the bytes lie and keeps nothing.
+
+use rp_hublink::{Do, live};
+
+use crate::live::Line;
+
+/// The card's recordings, as this reads them.
+pub trait Files {
+    /// Each finished recording (its name, its size), the one being
+    /// recorded left out.
+    fn each(&mut self, f: &mut dyn FnMut(&[u8], u32));
+    /// `out.len()` bytes of `name` from byte `at` read into `out`: how
+    /// many (0: none, it is gone).
+    fn read(&mut self, name: &[u8], at: u32, out: &mut [u8]) -> usize;
+}
+
+/// The longest name kept (`rp_today::rec::name`'s are 40).
+pub const NAME: usize = 64;
+/// Recordings known to be whole on the PC, kept by their names' hash.
+const KNOWN: usize = 32;
+/// An offer the PC hasn't answered asked again after this long (ms).
+const ASK_AGAIN_MS: u64 = 10_000;
+/// The card looked at again for recordings after this long (ms) when it
+/// had none to send.
+const LOOK_AGAIN_MS: u64 = 30_000;
+/// Bites sent in one pass at most (each [`live::BITE`]): the link's sound
+/// and pages keep their turn.
+const BITES: usize = 8;
+
+/// FNV-1a of a name.
+fn hash(b: &[u8]) -> u32 {
+    b.iter().fold(0x811C_9DC5, |h, &c| {
+        (h ^ u32::from(c)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// What is being sent.
+#[derive(Clone, Copy, Debug)]
+pub struct Upload {
+    link: u32,
+    name: [u8; NAME],
+    n: usize,
+    size: u32,
+    /// Offered at this time (ms), the PC's answer not in yet.
+    asked: Option<u64>,
+    /// Being sent from this byte.
+    at: Option<u32>,
+    /// Whole on the PC.
+    known: [u32; KNOWN],
+    known_n: usize,
+    /// The card looked at again from this time (ms).
+    look_at: u64,
+    /// Recordings the PC took whole since this was last asked.
+    sent: u32,
+}
+
+impl Default for Upload {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Upload {
+    /// Nothing offered yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            link: 0,
+            name: [0; NAME],
+            n: 0,
+            size: 0,
+            asked: None,
+            at: None,
+            known: [0; KNOWN],
+            known_n: 0,
+            look_at: 0,
+            sent: 0,
+        }
+    }
+
+    /// The recording being sent and how far (bytes of its size), if one is.
+    #[must_use]
+    pub fn sending(&self) -> Option<(&[u8], u32, u32)> {
+        (self.n > 0).then(|| (&self.name[..self.n], self.at.unwrap_or(0), self.size))
+    }
+
+    /// Recordings the PC took whole since this was last asked.
+    pub const fn taken(&mut self) -> u32 {
+        core::mem::replace(&mut self.sent, 0)
+    }
+
+    fn known(&self, h: u32) -> bool {
+        self.known[..self.known_n].contains(&h)
+    }
+
+    fn keep(&mut self, h: u32) {
+        if !self.known(h) {
+            if self.known_n == KNOWN {
+                self.known.copy_within(1.., 0);
+                self.known_n -= 1;
+            }
+            self.known[self.known_n] = h;
+            self.known_n += 1;
+        }
+    }
+
+    /// A pass at `now` (ms): the PC's answer `have` taken (the organizer's
+    /// [`crate::live::Live::take_have`]), the next recording offered, or
+    /// bites of the one offered sent. (Its own frame: the bites' room.)
+    #[inline(never)]
+    pub fn step(
+        &mut self,
+        line: &mut impl Line,
+        have: Option<u32>,
+        files: &mut impl Files,
+        now: u64,
+    ) {
+        let link = line.there();
+        if link != self.link {
+            // (another PC, or the same one again: it says what it has)
+            *self = Self {
+                link,
+                look_at: now,
+                ..Self::new()
+            };
+        }
+        if link == 0 {
+            return;
+        }
+        if let Some(h) = have
+            && self.n > 0
+        {
+            self.asked = None;
+            if h >= self.size {
+                if self.at.is_some() {
+                    self.sent += 1;
+                }
+                self.keep(hash(&self.name[..self.n]));
+                (self.n, self.at) = (0, None);
+            } else {
+                self.at = Some(h);
+            }
+        }
+        if self.n == 0 && now >= self.look_at {
+            self.offer(line, files, now);
+        }
+        if let Some(t) = self.asked
+            && now.saturating_sub(t) >= ASK_AGAIN_MS
+        {
+            self.ask_offer(line, now);
+        }
+        // (sent whole: the PC's answer ends it)
+        if let Some(at) = self.at.filter(|&at| at < self.size) {
+            // one read of the card a pass (a file's place found once),
+            // sent a bite a line
+            let mut b = [0u8; BITES * live::BITE];
+            let want = ((self.size - at) as usize).min(b.len());
+            let got = files.read(&self.name[..self.n], at, &mut b[..want]);
+            if got == 0 {
+                // gone from the card meanwhile: the next one
+                (self.n, self.at, self.asked) = (0, None, None);
+                return;
+            }
+            let mut sent = 0;
+            while sent < got {
+                let part = &b[sent..got.min(sent + live::BITE)];
+                let mut w = [0u8; live::BITE.div_ceil(3) * 4];
+                let Some(data) = live::words(part, &mut w) else {
+                    break;
+                };
+                if !line.ask(&Do::Bit {
+                    from: at + sent as u32,
+                    data,
+                }) {
+                    break;
+                }
+                sent += part.len();
+            }
+            self.at = Some(at + sent as u32);
+        }
+    }
+
+    /// The first recording on the card the PC isn't known to have whole,
+    /// offered.
+    fn offer(&mut self, line: &mut impl Line, files: &mut impl Files, now: u64) {
+        let mut pick: Option<([u8; NAME], usize, u32)> = None;
+        files.each(&mut |name, size| {
+            let low = |b: &[u8]| b.iter().map(u8::to_ascii_lowercase).eq(*b".rpcap");
+            if pick.is_some()
+                || size == 0
+                || name.len() > NAME
+                || name.len() < 6
+                || !low(&name[name.len() - 6..])
+                || self.known(hash(name))
+            {
+                return;
+            }
+            let mut n = [0u8; NAME];
+            n[..name.len()].copy_from_slice(name);
+            pick = Some((n, name.len(), size));
+        });
+        match pick {
+            Some((name, n, size)) => {
+                (self.name, self.n, self.size, self.at) = (name, n, size, None);
+                self.ask_offer(line, now);
+            }
+            None => self.look_at = now + LOOK_AGAIN_MS,
+        }
+    }
+
+    /// The offer said (again), its spaces as `%20`.
+    fn ask_offer(&mut self, line: &mut impl Line, now: u64) {
+        let mut b = [0u8; NAME * 3];
+        let mut k = 0;
+        for &c in &self.name[..self.n] {
+            let put: &[u8] = if c == b' ' {
+                b"%20"
+            } else {
+                core::slice::from_ref(&c)
+            };
+            b[k..k + put.len()].copy_from_slice(put);
+            k += put.len();
+        }
+        let Ok(name) = core::str::from_utf8(&b[..k]) else {
+            // (not a name this can say: never offered again)
+            self.keep(hash(&self.name[..self.n]));
+            self.n = 0;
+            return;
+        };
+        if line.ask(&Do::Rec {
+            name,
+            size: self.size,
+        }) {
+            self.asked = Some(now);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rp_hublink::Kind;
+    use std::string::{String, ToString};
+    use std::vec::Vec;
+
+    /// The card: recordings by name.
+    struct Card(Vec<(String, Vec<u8>)>);
+    impl Files for Card {
+        fn each(&mut self, f: &mut dyn FnMut(&[u8], u32)) {
+            for (n, b) in &self.0 {
+                f(n.as_bytes(), b.len() as u32);
+            }
+        }
+        fn read(&mut self, name: &[u8], at: u32, out: &mut [u8]) -> usize {
+            let Some((_, b)) = self.0.iter().find(|(n, _)| n.as_bytes() == name) else {
+                return 0;
+            };
+            let from = (at as usize).min(b.len());
+            let n = out.len().min(b.len() - from);
+            out[..n].copy_from_slice(&b[from..from + n]);
+            n
+        }
+    }
+
+    /// The link: the lines asked, room for `room` a pass.
+    struct Link {
+        there: u32,
+        lines: Vec<String>,
+        room: usize,
+    }
+    impl Line for Link {
+        fn there(&self) -> u32 {
+            self.there
+        }
+        fn said(&mut self) -> Option<(Kind, &[u8])> {
+            None
+        }
+        fn ask(&mut self, ask: &Do<'_>) -> bool {
+            if self.room == 0 {
+                return false;
+            }
+            self.room -= 1;
+            let mut b = [0u8; rp_hublink::LINE];
+            let n = ask.line(1, &mut b).unwrap();
+            self.lines.push(
+                core::str::from_utf8(&b[..n])
+                    .unwrap()
+                    .trim_end()
+                    .to_string(),
+            );
+            true
+        }
+    }
+
+    /// The PC's end: what it holds of each name, the file put together
+    /// from the bits, and its answer to each line.
+    #[derive(Default)]
+    struct Pc {
+        got: Vec<(String, Vec<u8>, u32)>,
+        offered: Option<usize>,
+    }
+    impl Pc {
+        fn hear(&mut self, lines: &mut Vec<String>) -> Option<u32> {
+            let mut answer = None;
+            for l in lines.drain(..) {
+                match Do::read(&l).unwrap().1 {
+                    Do::Rec { name, size } => {
+                        let name = name.replace("%20", " ");
+                        let k = match self.got.iter().position(|g| g.0 == name) {
+                            Some(k) => k,
+                            None => {
+                                self.got.push((name, Vec::new(), size));
+                                self.got.len() - 1
+                            }
+                        };
+                        self.offered = Some(k);
+                        answer = Some(self.got[k].1.len() as u32);
+                    }
+                    Do::Bit { from, data } => {
+                        let g = &mut self.got[self.offered.unwrap()];
+                        if from as usize != g.1.len() {
+                            answer = Some(g.1.len() as u32);
+                            continue;
+                        }
+                        g.1.extend(unwords(data));
+                        if g.1.len() as u32 == g.2 {
+                            answer = Some(g.2);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            answer
+        }
+    }
+
+    fn unwords(s: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        assert!(live::unwords(s, |b| out.push(b)));
+        out
+    }
+
+    fn rec(n: usize) -> Vec<u8> {
+        (0..n).map(|i| (i * 7 + i / 251) as u8).collect()
+    }
+
+    /// Two recordings sent whole, one after the other, the link cut half
+    /// way through the first: it goes on from where the PC said it was,
+    /// and neither is offered again once the PC has it.
+    #[test]
+    fn recordings_go_over_the_link_whole_and_a_cut_goes_on_from_where_it_was() {
+        let a = rec(3000);
+        let b = rec(1000);
+        let mut card = Card(vec![
+            ("Screen Recording 1.rpcap".into(), a.clone()),
+            ("notes.txt".into(), rec(50)),
+            ("Screen Recording 2.rpcap".into(), b.clone()),
+        ]);
+        let mut link = Link {
+            there: 1,
+            lines: Vec::new(),
+            room: 4,
+        };
+        let mut up = Upload::new();
+        let mut pc = Pc::default();
+        let mut have = None;
+        for t in 0..200u64 {
+            if t == 2 {
+                // undocked: the link gone, then another
+                link.there = 0;
+            }
+            if t == 4 {
+                link.there = 2;
+            }
+            link.room = 4;
+            up.step(&mut link, have, &mut card, t * 20);
+            have = pc.hear(&mut link.lines);
+        }
+        assert_eq!(
+            pc.got.len(),
+            2,
+            "{:?}",
+            pc.got.iter().map(|g| &g.0).collect::<Vec<_>>()
+        );
+        assert_eq!(pc.got[0].0, "Screen Recording 1.rpcap");
+        assert!(pc.got[0].1 == a && pc.got[1].1 == b, "whole and the same");
+        assert_eq!(up.taken(), 2);
+        assert!(up.sending().is_none());
+        // and nothing offered again
+        for t in 200..400u64 {
+            link.room = 4;
+            up.step(&mut link, have, &mut card, t * 20);
+            assert!(link.lines.is_empty(), "{:?}", link.lines);
+            have = pc.hear(&mut link.lines);
+        }
+    }
+
+    /// A recording the PC already has whole is answered at once and never
+    /// sent; with nothing to send the card is looked at only now and then.
+    #[test]
+    fn one_the_pc_has_is_not_sent_and_the_card_is_looked_at_seldom() {
+        let mut card = Card(vec![("Screen Recording 1.rpcap".into(), rec(500))]);
+        let mut link = Link {
+            there: 1,
+            lines: Vec::new(),
+            room: 4,
+        };
+        let mut up = Upload::new();
+        up.step(&mut link, None, &mut card, 0);
+        assert_eq!(link.lines, ["1 rec Screen%20Recording%201.rpcap 500"]);
+        link.lines.clear();
+        up.step(&mut link, Some(500), &mut card, 20);
+        assert!(link.lines.is_empty(), "{:?}", link.lines);
+        assert_eq!(up.taken(), 0, "it was there already");
+        // a new one turns up: offered at the next look, not before
+        card.0.push(("Screen Recording 2.rpcap".into(), rec(10)));
+        up.step(&mut link, None, &mut card, 40);
+        assert!(link.lines.is_empty());
+        up.step(&mut link, None, &mut card, 20 + LOOK_AGAIN_MS);
+        assert_eq!(link.lines, ["1 rec Screen%20Recording%202.rpcap 10"]);
+    }
+}

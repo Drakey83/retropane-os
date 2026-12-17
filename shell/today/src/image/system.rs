@@ -24,6 +24,7 @@ pub(super) fn organiser_pass(
     org_saved: &mut (u32, u32),
     org_stall_logged: &mut bool,
     org_card: &u32,
+    rec_live: Option<&[u8]>,
 ) {
     let battery = shell.battery().map(|b| (b.level, b.docked));
     let awake = !shell.on_standby();
@@ -33,7 +34,7 @@ pub(super) fn organiser_pass(
     // logged (a line mid-run is a card write in the loop, C59): the
     // totals are in the run's last lines.
     if still
-        && let (Some(files), Some((c, _))) = (org.as_ref(), card.as_mut())
+        && let (Some(files), Some((c, start))) = (org.as_ref(), card.as_mut())
         && let Some(s) = shell.pim()
     {
         if s.doubtful() {
@@ -73,7 +74,14 @@ pub(super) fn organiser_pass(
                     "organiser: the card refused three writes; the changes stay in RAM and are tried again each minute"
                 );
             }
-        } else if crate::osradio::organizer(now_ms, battery, awake, s, *org_card) {
+        } else if crate::osradio::organizer(
+            now_ms,
+            battery,
+            awake,
+            s,
+            *org_card,
+            Some((&mut *c, *start, rec_live)),
+        ) {
             // (what it changed goes to the card in the next passes)
             shell.pim_changed();
         }

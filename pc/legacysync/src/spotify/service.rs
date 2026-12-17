@@ -46,6 +46,8 @@ pub struct Service {
     live: Arc<Shared>,
     /// The X51v's battery as it said it last, and on the dock's power.
     battery: Mutex<Option<(u8, bool)>>,
+    /// The X51v's screen recordings coming over the link (R842).
+    incoming: Mutex<crate::recordings::Incoming>,
 }
 
 /// Pages remembered.
@@ -76,6 +78,9 @@ impl Service {
     /// The service over LegacySync's folder and Soloist's.
     #[must_use]
     pub fn new(dir: PathBuf, soloist: PathBuf) -> Self {
+        let videos = crate::recordings::videos()
+            .map(|v| v.join("RetroPane"))
+            .unwrap_or_else(|_| dir.join("videos"));
         Self {
             dir,
             soloist,
@@ -89,6 +94,7 @@ impl Service {
             kbps: AtomicU32::new(160),
             live: Arc::default(),
             battery: Mutex::new(None),
+            incoming: Mutex::new(crate::recordings::Incoming::new(videos)),
         }
     }
 
@@ -258,6 +264,16 @@ impl Service {
                 return None;
             }
             Do::Stand { .. } | Do::Tail { .. } => return self.live.live().said(ask),
+            // R842: a recording offered, and its bytes: what is held of it
+            // (refused: all of it, so it isn't offered again)
+            Do::Rec { name, size } => {
+                let held = lock(&self.incoming).offered(name, size).unwrap_or(u32::MAX);
+                return Some((Kind::Have, held.to_le_bytes().to_vec()));
+            }
+            Do::Bit { from, data } => {
+                let held = lock(&self.incoming).bit(from, data)?;
+                return Some((Kind::Have, held.to_le_bytes().to_vec()));
+            }
             _ => {
                 lock(&self.to).extend(commands(ask));
                 Ok(None)

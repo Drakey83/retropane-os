@@ -290,7 +290,7 @@ impl Hub {
                         }
                     }
                     Kind::Page | Kind::Cover | Kind::No => self.part(&p, body),
-                    Kind::Want | Kind::Log => {
+                    Kind::Want | Kind::Log | Kind::Have => {
                         let to = self.sync_n.saturating_add(p.data.len());
                         if let Some(s) = self.sync.get_mut(self.sync_n..to) {
                             s.copy_from_slice(p.data);

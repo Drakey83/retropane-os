@@ -1481,7 +1481,10 @@ pub const BUDGETS: &[Budget] = &[
         // measured. 2816 KiB the same day: R840's check of the composed
         // lists in a kit when nothing moves (it was in replay builds only),
         // which heals a wrong tile by a whole redraw; 2,882,182 B measured.
-        max_load: 2816 * 1024,
+        // 2824 KiB the same day: R842's recordings sent to LegacySync over
+        // the organizer's link (read from the card a bite at a time);
+        // 2,886,858 B measured.
+        max_load: 2824 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
