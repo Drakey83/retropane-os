@@ -30,7 +30,7 @@ verify-yourself rule), a row each.
 |---|---|---|---|
 | The Today screen's look and items | Personal > Today | built | apps/settings/src/lib.rs |
 | Hardware buttons' programs | Personal > Buttons | built | apps/settings/src/lib.rs |
-| Input: keyboard, letter recognizer, word completion | Personal > Input | pending | apps/settings/src/lib.rs |
+| Input: keyboard, letter recognizer, word completion | Personal > Input | blocked: owner 2026-12-17 set aside at the stopping point ("get to a stopping point with everything ... I want to test what we have now"): taken up one session at a time from docs/ROADMAP.md "Now: kit os-0041" | apps/settings/src/lib.rs |
 | Device lock and password (Owner & lock: a PIN set, changed or off, lock after, lock now) | Personal > Lock, Password | built | apps/settings/src/lib.rs |
 | Start menu's programs (ours: Buttons & input lists every Start entry but Settings, a tap leaves one out or brings it back; kept with the system's settings on the card, so the shell's Start skips it at once and after a restart; Settings is never hidden, so the way back is always there) | Personal > Menus | built | apps/settings/src/lib.rs, apps/api/src/system.rs, shell/core/src/lib.rs, shell/today/src/syscard.rs |
 | The owner's name and details (Owner & lock's OWNER INFORMATION, kept in the organizer's store) | Personal > Owner Information | built | apps/settings/src/lib.rs |

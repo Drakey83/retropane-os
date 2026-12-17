@@ -33,15 +33,15 @@ called matched, the verify-yourself rule), a row each.
 | WM feature or information | WM's | Status | Code |
 |---|---|---|---|
 | Every installed program reachable | Start > Programs, a folder window of icons | built | apps/home/src/lib.rs |
-| Programs in folders, sorted by name | Programs' subfolders (Games, Accessories) | pending | apps/home/src/lib.rs |
+| Programs in folders, sorted by name | Programs' subfolders (Games, Accessories) | blocked: owner 2026-12-17 set aside at the stopping point ("get to a stopping point with everything ... I want to test what we have now"): taken up one session at a time from docs/ROADMAP.md "Now: kit os-0041" | apps/home/src/lib.rs |
 | The games installed | Programs > Games (Solitaire, Bubble Breaker) | built | apps/home/src/lib.rs |
-| Pictures as thumbnails by folder | Pictures & Videos' thumbnail view, its folder list | pending | apps/home/src/lib.rs |
-| A picture full screen, the next and previous by the D-pad | Pictures & Videos' view | pending | apps/home/src/lib.rs |
-| A slide show | Pictures & Videos > Play Slide Show | pending | apps/home/src/lib.rs |
+| Pictures as thumbnails by folder | Pictures & Videos' thumbnail view, its folder list | blocked: owner 2026-12-17 set aside at the stopping point ("get to a stopping point with everything ... I want to test what we have now"): taken up one session at a time from docs/ROADMAP.md "Now: kit os-0041" | apps/home/src/lib.rs |
+| A picture full screen, the next and previous by the D-pad | Pictures & Videos' view | blocked: owner 2026-12-17 set aside at the stopping point ("get to a stopping point with everything ... I want to test what we have now"): taken up one session at a time from docs/ROADMAP.md "Now: kit os-0041" | apps/home/src/lib.rs |
+| A slide show | Pictures & Videos > Play Slide Show | blocked: owner 2026-12-17 set aside at the stopping point ("get to a stopping point with everything ... I want to test what we have now"): taken up one session at a time from docs/ROADMAP.md "Now: kit os-0041" | apps/home/src/lib.rs |
 | A picture as the Today background | Pictures & Videos > Set as Today Background | built | apps/home/src/lib.rs |
-| Rotate, crop, autocorrect a picture | Pictures & Videos > Edit | pending | apps/home/src/lib.rs |
-| A picture's details (size, date, file) | Pictures & Videos > Properties | pending | apps/home/src/lib.rs |
-| Videos played | Pictures & Videos and Windows Media Player | pending | apps/home/src/lib.rs |
+| Rotate, crop, autocorrect a picture | Pictures & Videos > Edit | blocked: owner 2026-12-17 set aside at the stopping point ("get to a stopping point with everything ... I want to test what we have now"): taken up one session at a time from docs/ROADMAP.md "Now: kit os-0041" | apps/home/src/lib.rs |
+| A picture's details (size, date, file) | Pictures & Videos > Properties | blocked: owner 2026-12-17 set aside at the stopping point ("get to a stopping point with everything ... I want to test what we have now"): taken up one session at a time from docs/ROADMAP.md "Now: kit os-0041" | apps/home/src/lib.rs |
+| Videos played | Pictures & Videos and Windows Media Player | blocked: owner 2026-12-17 set aside at the stopping point ("get to a stopping point with everything ... I want to test what we have now"): taken up one session at a time from docs/ROADMAP.md "Now: kit os-0041" | apps/home/src/lib.rs |
 | Music by artist, album, genre, all music (the Music page's LIBRARY and its record open the Music app on them) | Windows Media Player 10's library | built | apps/home/src/lib.rs, apps/music/src/music_app.rs |
 | Now playing, a queue, playlists (the page's deck and Up Next; the Music app's queue and playlists one tap away) | Windows Media Player's Now Playing and playlists | built | apps/home/src/lib.rs, apps/music/src/music_app.rs |
 | Play, pause, next, previous, seek, volume, shuffle, repeat (the page's own keys, seek bar and volume slider; shuffle and repeat in the Music app) | Windows Media Player's controls | built | apps/home/src/lib.rs, apps/music/src/music_app.rs |
