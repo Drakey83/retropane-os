@@ -40,9 +40,6 @@ pub(super) enum Job {
     Soloist,
     /// Every recording here made a video again (R842).
     Render,
-    /// These videos moved to the Recycle Bin (by name, as the page has
-    /// them).
-    DropVideos(Vec<String>),
 }
 
 /// What the window reads.
@@ -363,7 +360,6 @@ impl Hand {
             }
             Job::Soloist => self.start_soloist(),
             Job::Render => self.render(card.as_ref().ok().map(PathBuf::as_path)),
-            Job::DropVideos(names) => self.drop_videos(&names),
         };
         self.share.wrong(&done.err().unwrap_or_default());
         self.share.lock().backs.doing = None;
@@ -729,21 +725,6 @@ impl Hand {
         r.map(|_| ())
     }
 
-    /// The videos named moved to the Recycle Bin (from where the owner can
-    /// put them back): only names the page was shown ([`Self::videos`]),
-    /// so nothing outside the videos' folder is touched.
-    fn drop_videos(&self, names: &[String]) -> Result<(), String> {
-        let shown = self.share.lock().videos.clone();
-        let files = shown_files(&self.places.videos, &shown, names);
-        let r = if files.is_empty() {
-            Ok(())
-        } else {
-            super::shell::recycle(&files)
-        };
-        self.videos();
-        r
-    }
-
     /// The videos there are, the newest first.
     fn videos(&self) {
         let mut v: Vec<Video> = Vec::new();
@@ -838,14 +819,68 @@ fn hidden(m: &std::fs::Metadata) -> bool {
     m.file_attributes() & (2 | 4) != 0
 }
 
-/// The files of `names` that are videos the page was shown, in `dir`: a
-/// name it wasn't shown (another folder's, `..`) is left alone.
-fn shown_files(dir: &Path, shown: &[Video], names: &[String]) -> Vec<PathBuf> {
-    names
-        .iter()
-        .filter(|n| shown.iter().any(|v| &v.file == *n))
-        .map(|n| dir.join(n))
+/// What deleting the videos `names` takes from `dir`: each one the page
+/// was shown (a name it wasn't shown, another folder's or `..`, is left
+/// alone), with the recording it was made from (`<name>.rpcap`, and a
+/// half-received `.rpcap.part`) and that recording's game files
+/// (`rec-<date>-<time>.dem`, `.rpin`) when no video kept is made from it,
+/// so Render now can't bring it back. `files` lists what is in `dir`.
+fn drop_list(dir: &Path, shown: &[Video], names: &[String], files: &[String]) -> Vec<PathBuf> {
+    let gone: Vec<&Video> = shown.iter().filter(|v| names.contains(&v.file)).collect();
+    let kept: Vec<&Video> = shown.iter().filter(|v| !names.contains(&v.file)).collect();
+    let mut out: Vec<String> = Vec::new();
+    for v in &gone {
+        out.push(v.file.clone());
+        let stem = v.file.rsplit_once('.').map_or(v.file.as_str(), |s| s.0);
+        // a kept video made from the same recording ("<stem> with game.avi")
+        if kept.iter().any(|k| k.file.starts_with(stem)) {
+            continue;
+        }
+        out.push(format!("{stem}.rpcap"));
+        out.push(format!("{stem}.rpcap.part"));
+        // "Screen Recording 2026-12-12 145008" -> "rec-20261212-145008"
+        if let Some((day, time)) = stem
+            .strip_prefix("Screen Recording ")
+            .and_then(|s| s.split_once(' '))
+        {
+            let id = format!("rec-{}-{time}", day.replace('-', ""));
+            out.push(format!("{id}.dem"));
+            out.push(format!("{id}.rpin"));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out.into_iter()
+        .filter(|f| files.contains(f))
+        .map(|f| dir.join(f))
         .collect()
+}
+
+impl Share {
+    /// The videos `names` moved to the Recycle Bin at once (not queued
+    /// behind a sync), with their recordings ([`drop_list`]), and the
+    /// page's list without them; what went wrong said on the page.
+    pub(super) fn drop_videos(&self, dir: &Path, names: &[String]) {
+        let shown = self.lock().videos.clone();
+        let files: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let list = drop_list(dir, &shown, names, &files);
+        if list.is_empty() {
+            return;
+        }
+        match shell::recycle(&list) {
+            Ok(()) => {
+                let mut l = self.lock();
+                l.videos.retain(|v| !names.contains(&v.file));
+                l.wrong.clear();
+            }
+            Err(e) => self.wrong(&e),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -862,22 +897,54 @@ mod tests {
         }
     }
 
-    /// Only videos the page shows are deleted: a name it wasn't shown, or
-    /// one reaching out of the folder, is left alone.
+    /// Only videos the page shows are deleted, with the recording each
+    /// was made from unless a kept video is made from it too; a name it
+    /// wasn't shown, or one reaching out of the folder, is left alone.
     #[test]
-    fn only_shown_videos_are_deleted() {
+    fn a_deleted_video_takes_its_recording_and_nothing_else() {
         let v = |f: &str| Video {
             file: f.into(),
             at: 0,
             size: 0,
         };
-        let shown = [v("a.mp4"), v("b.mp4")];
+        let s = "Screen Recording 2026-12-12 145008";
+        let t = "Screen Recording 2026-12-08 155835";
+        let shown = [
+            v(&format!("{s}.mp4")),
+            v(&format!("{t}.mp4")),
+            v(&format!("{t} with game.avi")),
+        ];
+        let files: Vec<String> = [
+            format!("{s}.mp4"),
+            format!("{s}.rpcap"),
+            "rec-20261212-145008.dem".into(),
+            "rec-20261212-145008.rpin".into(),
+            format!("{t}.mp4"),
+            format!("{t}.rpcap"),
+            format!("{t} with game.avi"),
+            "rec-20261208-155835.dem".into(),
+            "other.mp4".into(),
+        ]
+        .into();
         let dir = Path::new("videos");
-        let names = ["b.mp4", "..\\x.mp4", "c.mp4", "a.mp4"].map(String::from);
-        assert_eq!(
-            shown_files(dir, &shown, &names),
-            [dir.join("b.mp4"), dir.join("a.mp4")]
-        );
-        assert!(shown_files(dir, &shown, &[]).is_empty());
+        let names = [
+            format!("{s}.mp4"),
+            format!("{t}.mp4"),
+            "..\\x.mp4".into(),
+            "other.mp4".into(),
+        ];
+        let mut want: Vec<PathBuf> = [
+            format!("{s}.mp4"),
+            format!("{s}.rpcap"),
+            "rec-20261212-145008.dem".into(),
+            "rec-20261212-145008.rpin".into(),
+            format!("{t}.mp4"),
+        ]
+        .iter()
+        .map(|f| dir.join(f))
+        .collect();
+        want.sort();
+        assert_eq!(drop_list(dir, &shown, &names, &files), want);
+        assert!(drop_list(dir, &shown, &[], &files).is_empty());
     }
 }

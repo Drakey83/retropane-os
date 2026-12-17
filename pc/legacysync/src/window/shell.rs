@@ -315,4 +315,16 @@ mod tests {
             assert!((-720..=840).contains(&e) && e % 15 == 0, "{h}: {e}");
         }
     }
+
+    /// A file sent to the Recycle Bin leaves its folder (run by hand: it
+    /// puts a scratch file in this PC's Recycle Bin).
+    #[test]
+    #[ignore = "uses this PC's Recycle Bin"]
+    fn a_file_goes_to_the_recycle_bin() {
+        let f = std::env::temp_dir().join("legacysync-recycle-check.txt");
+        std::fs::write(&f, b"x").unwrap();
+        let r = recycle(std::slice::from_ref(&f));
+        assert_eq!(r, Ok(()));
+        assert!(!f.exists());
+    }
 }

@@ -294,7 +294,7 @@ impl frame::Desk for Desk {
                     .map(Into::into)
                     .collect();
                 if !names.is_empty() {
-                    self.work.ask(Job::DropVideos(names));
+                    self.work.share().drop_videos(&self.places.videos, &names);
                 }
             }
             "askid" => {
