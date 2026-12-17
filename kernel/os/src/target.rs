@@ -126,12 +126,11 @@ impl PhysMem for Mem<'_> {
         cpu::clean_invalidate_range(phys, 4096);
     }
     fn copy(&mut self, dst: u32, src: u32) {
-        let (d, s) = (((dst - BASE) / 4096) as usize, ((src - BASE) / 4096) as usize);
-        let copied = self
-            .k
-            .ram
-            .as_mut()
-            .is_some_and(|r| r.copy_page(d, s));
+        let (d, s) = (
+            ((dst - BASE) / 4096) as usize,
+            ((src - BASE) / 4096) as usize,
+        );
+        let copied = self.k.ram.as_mut().is_some_and(|r| r.copy_page(d, s));
         if !copied {
             panic!("kernel: page {src:#010x} not copied onto {dst:#010x}");
         }

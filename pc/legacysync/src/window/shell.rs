@@ -96,7 +96,9 @@ pub(super) fn recycle(files: &[PathBuf]) -> Result<(), String> {
     // SAFETY: `op` filled as the call wants it, `from` alive across it.
     let r = unsafe { SHFileOperationW(&raw mut op) };
     if r != 0 || op.aborted != 0 {
-        return Err(format!("Some videos couldn't go to the Recycle Bin ({r:#x})"));
+        return Err(format!(
+            "Some videos couldn't go to the Recycle Bin ({r:#x})"
+        ));
     }
     Ok(())
 }

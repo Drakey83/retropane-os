@@ -1438,7 +1438,11 @@ pub const fn page_piece_rows(left: u16, per_row: u32, budget: u32) -> u16 {
     }
     let fit = budget / per_row;
     let fit = if fit > left as u32 { left as u32 } else { fit };
-    let min = if PIECE_MIN_ROWS < left { PIECE_MIN_ROWS } else { left };
+    let min = if PIECE_MIN_ROWS < left {
+        PIECE_MIN_ROWS
+    } else {
+        left
+    };
     if (fit as u16) < min { min } else { fit as u16 }
 }
 
@@ -1451,7 +1455,11 @@ pub const fn row_cost(kept: u32, ticks: u32, rows: u16) -> u32 {
         return kept;
     }
     let per = ticks / rows as u32;
-    if per >= kept { per } else { kept - (kept - per) / 8 }
+    if per >= kept {
+        per
+    } else {
+        kept - (kept - per) / 8
+    }
 }
 
 /// A draw list's key, folded into `h` (FNV-1a over every command and its
@@ -1814,7 +1822,10 @@ mod tests {
         assert!(u32::from(n) * per <= SLICE_TICKS);
         assert_eq!(page_piece_rows(PAGE_BAND, 0, SLICE_TICKS), PAGE_BAND);
         assert_eq!(page_piece_rows(5, per, SLICE_TICKS), 5);
-        assert_eq!(page_piece_rows(PAGE_BAND, SLICE_TICKS * 2, SLICE_TICKS), PIECE_MIN_ROWS);
+        assert_eq!(
+            page_piece_rows(PAGE_BAND, SLICE_TICKS * 2, SLICE_TICKS),
+            PIECE_MIN_ROWS
+        );
         assert_eq!(page_piece_rows(PAGE_BAND, 1, SLICE_TICKS), PAGE_BAND);
         // the cost: up at once, down an eighth of the way
         assert_eq!(row_cost(100, 3_000, 10), 300);
@@ -1855,7 +1866,11 @@ mod tests {
                             let mut k = 0u16;
                             while at < top + band {
                                 let n = (PIECE_MIN_ROWS + 5 * (k % 4)).min(top + band - at);
-                                shell.page_patch(tab, &mut f, rp_draw::Rect::new(0, at, W as u16, n));
+                                shell.page_patch(
+                                    tab,
+                                    &mut f,
+                                    rp_draw::Rect::new(0, at, W as u16, n),
+                                );
                                 let _ = cpu.draw(&f);
                                 at += n;
                                 k += 1;
@@ -1870,7 +1885,11 @@ mod tests {
                 plane
             };
             let (whole, pieces) = (draw(false), draw(true));
-            let wrong = whole.chunks(4).zip(pieces.chunks(4)).filter(|(a, b)| a != b).count();
+            let wrong = whole
+                .chunks(4)
+                .zip(pieces.chunks(4))
+                .filter(|(a, b)| a != b)
+                .count();
             assert_eq!(wrong, 0, "page {tab}: {wrong} pixels differ");
         }
     }

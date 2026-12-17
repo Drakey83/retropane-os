@@ -504,9 +504,11 @@ mod tests {
         // every host's devices are in the map
         assert_eq!(seen, 21);
         for h in ALL {
-            assert!(KERNEL_WINDOWS.iter().any(|w| {
-                (0..w.len >> 20).any(|m| of_phys(w.phys + (m << 20)) == Some(h))
-            }));
+            assert!(
+                KERNEL_WINDOWS
+                    .iter()
+                    .any(|w| { (0..w.len >> 20).any(|m| of_phys(w.phys + (m << 20)) == Some(h)) })
+            );
             assert_eq!(h.bits() & HOST_MASK, h.bits());
             assert!(h.domain() > 9 && h.domain() < 15);
             assert_eq!(of_domain(h.domain()), Some(h));
