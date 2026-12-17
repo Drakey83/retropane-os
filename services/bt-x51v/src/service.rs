@@ -589,6 +589,12 @@ impl Service {
         self.sink.as_ref().and_then(crate::sink::Sink::delay_ms)
     }
 
+    /// Why the headset's stream is at its level ("" with none).
+    #[must_use]
+    pub fn level_why(&self) -> &'static str {
+        self.sink.as_ref().map_or("", crate::sink::Sink::steer_why)
+    }
+
     /// The level the headset's stream plays at (0 with none).
     #[must_use]
     pub fn level_at(&self) -> u8 {

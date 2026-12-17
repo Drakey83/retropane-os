@@ -203,6 +203,12 @@ impl Sink {
         self.pressed.take()
     }
 
+    /// Why the steering chose the level in use (the run's log).
+    #[must_use]
+    pub const fn steer_why(&self) -> &'static str {
+        self.steer.why()
+    }
+
     /// The level this play is at (0 before the stream).
     #[must_use]
     pub const fn level_at(&self) -> u8 {

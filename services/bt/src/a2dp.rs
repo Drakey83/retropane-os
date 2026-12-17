@@ -166,7 +166,17 @@ pub struct Rate {
     good: u8,
     /// Why the last window chose its bitpool (for the run's log).
     pub why: &'static str,
+    /// A dive under the floor on trial: the lag when it began and since
+    /// when (ms). Judged after [`DIVE_JUDGE_MS`]: a lag not cut by a
+    /// quarter means the radio is stalled, not short of bandwidth, and the
+    /// dive is undone.
+    dive: Option<(u32, u32)>,
+    /// Dives refused until then (ms): one failed for this link.
+    no_dive_until: u32,
 }
+
+/// How long a dive under the floor is tried before it's judged (ms).
+pub const DIVE_JUDGE_MS: u32 = 1_500;
 
 /// How long a failed probe's level is remembered (ms).
 pub const FAILED_MS: u32 = 8_000;
@@ -229,6 +239,8 @@ impl Rate {
             settle: false,
             good: 0,
             why: "",
+            dive: None,
+            no_dive_until: 0,
         }
     }
 
@@ -262,10 +274,41 @@ impl Rate {
         // made `now` the floor, and the music stayed at 2, garbled, for a
         // whole song 0 ms behind)
         let floor = FLOOR_BITPOOL.clamp(min, max);
-        if b < floor && behind_ms < DANGER_MS {
+        if b >= floor {
+            self.dive = None;
+            return b;
+        }
+        if behind_ms < DANGER_MS {
             return floor;
         }
-        b
+        // Under the floor only while it helps (kit os-0041: with Wi-Fi on,
+        // the A50's stream fell from 28 to 2 and stayed 300-700 ms behind,
+        // the radio passing as few blocks a second at 2 as at 28: a stalled
+        // radio, which no bitpool cures, and the music garbled for it).
+        // Android's and WM's sources step down blind; ours tries the dive,
+        // reads whether the lag fell, and undoes one that didn't.
+        if ms.wrapping_sub(self.no_dive_until) > u32::MAX / 2 {
+            self.why = "stalled: the floor held";
+            return floor;
+        }
+        match self.dive {
+            None => {
+                self.dive = Some((behind_ms, ms));
+                b
+            }
+            Some((at, since)) if ms.wrapping_sub(since) >= DIVE_JUDGE_MS => {
+                if u64::from(behind_ms) * 4 > u64::from(at) * 3 {
+                    self.dive = None;
+                    self.no_dive_until = ms.wrapping_add(CEILING_MS);
+                    self.why = "stalled: the dive didn't help";
+                    floor
+                } else {
+                    self.dive = Some((behind_ms, ms));
+                    b
+                }
+            }
+            Some(_) => b,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -453,6 +496,12 @@ pub struct Window {
 }
 
 impl Window {
+    /// Why the last window chose its bitpool (for the run's log).
+    #[must_use]
+    pub const fn why(&self) -> &'static str {
+        self.rate.why
+    }
+
     /// No measure yet.
     #[must_use]
     pub const fn new() -> Self {

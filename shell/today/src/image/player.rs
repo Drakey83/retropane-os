@@ -2283,7 +2283,7 @@ pub(super) fn music_pass_in(
         m.logged = now;
         let _ = writeln!(
             RunLog,
-            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {}; the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links",
+            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link)",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2295,12 +2295,16 @@ pub(super) fn music_pass_in(
             b.svc.host.unsent.wrapping_sub(m.unsent0),
             lead * 1000 / HS_RATE,
             b.svc.level_at(),
+            b.svc.level_why(),
             // os-0038: the radio full 2,300 times in 10 s at bitpool 2,
             // after the volume flood: whether buffers were lost
             b.svc.host.room.free(),
             b.svc.host.reserve,
             b.svc.host.freed,
-            b.svc.host.room.rescued
+            b.svc.host.room.rescued,
+            b.svc.host.mode,
+            b.svc.host.modes,
+            b.svc.host.unsniffed
         );
     }
     if m.player.ended() && m.fill == 0 {
