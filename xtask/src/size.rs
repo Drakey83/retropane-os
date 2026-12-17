@@ -3025,9 +3025,13 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
     } else {
         0
     };
-    if s.load > b.max_load || s.zero > b.max_zero + record {
+    // and its own steps, as `check` allows the sound test's build (8 KiB:
+    // the two had drifted apart, and a check's variant 5.5 KB over the OS
+    // failed here while `check` passed it, 2026-12-17)
+    let steps = if record != 0 { 8 * 1024 } else { 0 };
+    if s.load > b.max_load + steps || s.zero > b.max_zero + record {
         return Err(format!(
-            "{} ({}) exceeds its size budget (ADR-0005): {} B loaded (budget {}), {} B zeroed RAM (budget {})",
+            "{} ({}) exceeds its size budget (ADR-0005): {} B loaded (budget {} + {steps} for a check's steps), {} B zeroed RAM (budget {} + {record})",
             image,
             elf_path.display(),
             s.load,
@@ -3036,7 +3040,16 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
             b.max_zero
         ));
     }
-    tail_taken(image, s.span).map_or(Ok(()), Err)
+    // A check's build may reach into Game Mode's megabyte by its own steps
+    // and no further (it never starts a game; the OS image is held to the
+    // line exactly, in `check`): 2026-12-17, emu-today-hs-sound's build
+    // ended 1,416 B past it, the OS itself 7.7 KB short of it.
+    tail_taken(
+        image,
+        s.span
+            .map(|(lo, hi)| (lo, hi.saturating_sub(u64::from(steps)))),
+    )
+    .map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

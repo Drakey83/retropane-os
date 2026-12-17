@@ -529,10 +529,12 @@ pub fn apps(root: &Path) -> Result<(), String> {
     // (rp_today::cardfiles, CARDPUT); the files are read off the card after the run.
     // (The note's actions are the kit's three-dot menu since R412: Export
     // there opens the strip's formats.)
+    // The strip's five formats (TEXT, MARKDOWN, SVG, PNG, RTF since RTF
+    // joined them; tapped as four, "SVG" landed on PNG, 2026-12-17).
     for format in [1, 2] {
         steps.extend(tap(rp_app::menu::MORE));
         steps.extend(tap(rp_app::menu::Menu::row(6, 3)));
-        steps.extend(tap(rp_app_notes::menu_key(format, 4)));
+        steps.extend(tap(rp_app_notes::menu_key(format, 5)));
     }
     // Back to Notes' home before leaving it (R779 M5b: a program left is
     // kept warm and a plain opening carries on where it was, here the
