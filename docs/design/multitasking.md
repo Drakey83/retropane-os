@@ -373,6 +373,32 @@ model predicts; ours reads on the one moment the next app is certain, in
 time that was idle, into the slot the opening uses anyway (no second
 buffer, no guess).
 
+**M3c, as built (2026-12-17): background drawing cut to a slice (O12c).**
+Kit os-0042's card log (`local/cardlog/os-0042-0001.txt`): a Weather page
+made ahead while still drew a 96-row band a pass, 14 ms of CPU and 8 ms
+written (page 0: 98 ms drawn and 58 ms written over 7 passes), so a touch
+landing in a pass waited up to 22 ms for its frame. Each pass now draws only
+as many rows as fit a 4 ms slice (`rp_today::SLICE_TICKS`, a quarter of a
+refresh) at the rows' measured cost (`row_cost`: up at once, down an eighth
+a piece, per page), at least 8 rows; a page's first band, nothing measured
+yet, is drawn whole and measured. The page's key still folds whole bands, so
+the check that compares it is unchanged; each piece is the page's own patch
+(`page_patch`), proven pixel for pixel the same as whole bands on all three
+pages (`a_page_made_in_pieces_is_the_page_made_in_bands`). The recorder
+takes each piece as it is drawn, as LegacySync replays it.
+*Why a slice in the loop and not a thread:* the CPU's drawing reads the
+picture store, which the loop changes (pictures freed, frozen, put back);
+a worker thread drawing beside it would need that store locked across a
+band, so the loop would wait on the lock instead of the band. The slice
+bounds a touch's wait the same (4 ms), with nothing shared and no lock, and
+the compiler still proves it. Rule 0: Windows Mobile and Android's idle
+handlers run a background item whole whatever it costs; ours sizes each
+piece to the time measured for it.
+*Card reads by class (O12b, 2026-12-17):* storage's worker now counts its
+turns by class (a program's file, a song, the card log: how many, the time
+in all, the longest), said at each program's start (`storage: the worker's
+turns since the last program, by class`), M2's "card reads logged by class".
+
 ## M4a: the pen's thread, as built (2026-12-14)
 
 emu-happy found a tap lost: Settings' Done, pressed and lifted inside the

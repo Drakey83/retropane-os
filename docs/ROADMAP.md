@@ -226,10 +226,21 @@ and ends by updating this section.
      or pacing: proven before any fix.
 2. **Multitasking and structure: not finished.**
    - O5 (each app its own process): P1-P5 built (28df89dd, 51c450e4).
-     Left: P4's whole replay on the X51v, and **P6, the drivers into
-     ADR-0016's hosts** ([design/app-processes.md](design/app-processes.md)).
+     **P6, the drivers into ADR-0016's hosts: designed and P6a built
+     2026-12-17** ([design/app-processes.md "P6: a host is a domain"](design/app-processes.md)):
+     each driver class's devices in an ARM domain of its own, closed to
+     every thread and opened by its first touch in a unit of work (the
+     domain fault), each thread's openings named in the log (permissive).
+     Left: P4's whole replay and P6a's openings on the X51v (the next kit),
+     then P6b, enforcing each thread's grants (R847).
    - K9, M3's background worker (the low frame rates of os-0032, R777).
-   - O12, multitasking by deadline ([design/multitasking.md](design/multitasking.md)).
+     os-0042's verdict (`cargo xtask motion`): FAIL, animations median
+     19.9 fps, under the finger 40.2, openings 39.0. Under the finger the
+     CPU is ~0.3 ms a frame: the wait is the 2700G's pacing (item 3's work),
+     not background work; the page bands that held touches are cut (O12c).
+   - O12, multitasking by deadline ([design/multitasking.md](design/multitasking.md)):
+     M1 and M2 built and proven on the X51v for the speaker and the card;
+     M3's slice built 2026-12-17 (O12c below); the kit proves the rest.
 3. **Speed, smoothness and look:** the slid list built with the owner's
    switch (R524, his pick in os-0041 step 12); K9's frame rates above; the
    motion verdict of os-0041's card log names the rest.
@@ -475,7 +486,7 @@ kit.
 - [ ] O4a. The kernel under the shell: `rp-kernel-os` (frames over the RAM the image doesn't hold, the kernel's map, the abort path, the scheduler for Game Mode); `rp-today` starts on it (revised 2026-12-04: the shell inside the kernel's image, as CE 6.0 put GWES; os-build.md)
 - [ ] O4b. Game Mode from the shell: `run_game` (the shell's devices suspended, its memory frozen, the game run as G7's checked user process, every grant taken back, the memory thawed, the screen redrawn), the watchdog and Power held 3 s, the Half-Life icon wired, `rp-game-probe` as the first game *(built 2026-12-04: `cargo xtask emu-game` passes: Classic's Half-Life icon runs the probe, every check clean; the shell's 5,564 pages frozen in 207 ms, thawed in 26 ms, 13,919 frames free at the game's start; the screen back pixel for pixel; proven by O7)*
 - [ ] O4c. The runner's user build and its load from the card (G7b, G7c; its memory measured); `emu-xash` under the OS *(2026-12-04: O4c-1 to O4c-7 built; O4c-8: the OS card holds the runner as Half-Life's file and its OS-linked folder, `emu-game --xash` built; its run waits for the game's files, R488)*
-- [ ] O5. **Each app its own process**, then the drivers into ADR-0016's hosts: **moved up by the owner 2026-12-16** ("I asked for all the apps to structurally be separate full individual apps for a while now"), part of multitasking and structure, before speed and look, Spotify and Half-Life. Design and steps P1-P6: [design/app-processes.md](design/app-processes.md) (one address, two rights: no cache flush, no copied frame). *(2026-12-16: P1-P4 built, 28df89dd (every app and Classic in user mode behind the MMU, emulator-proven; the wall's break-outs stopped on the X51v); P5 built, 51c450e4 (memory by need, put away when left; the wall's cost measured on the X51v and kept by the owner). Left: P4's whole-replay proof on the X51v, and P6, the drivers into their hosts.)*
+- [ ] O5. **Each app its own process**, then the drivers into ADR-0016's hosts: **moved up by the owner 2026-12-16** ("I asked for all the apps to structurally be separate full individual apps for a while now"), part of multitasking and structure, before speed and look, Spotify and Half-Life. Design and steps P1-P6: [design/app-processes.md](design/app-processes.md) (one address, two rights: no cache flush, no copied frame). *(2026-12-16: P1-P4 built, 28df89dd (every app and Classic in user mode behind the MMU, emulator-proven; the wall's break-outs stopped on the X51v); P5 built, 51c450e4 (memory by need, put away when left; the wall's cost measured on the X51v and kept by the owner). Left: P4's whole-replay proof on the X51v, and P6, the drivers into their hosts: **P6a built 2026-12-17** (each class's devices an ARM domain opened by a thread's first touch, permissive; design/app-processes.md "P6: a host is a domain"), P6b enforcing after the kit's strays (R847).)*
 - [ ] O6. The mode manager's switch on the shell's real suspend and resume (G6's hosts, G9's fast tier): built with O4b *(2026-12-04: `run_game` drives `rp_mode::Manager`; proven by O7)*
 - [ ] O7. The happy path in the emulator, then the owner's kit *(2026-12-04: `cargo xtask emu-happy` passes with the probe as Half-Life; with the runner it waits for the game's files, R488; found and fixed: Settings' Done never changed the wallpaper)* *(2026-12-04: the runner passes too (R488 closed); the X51v's first run started the OS from the card, but the game showed only the runner's step text and the OS ended about 30 s in: the play line lacked `+rp_emit 2`, and the shell's watcher ranked below the game, so the loader's run limit fired; both fixed, the kit again next)* *(2026-12-04 evening, the owner's "test whatever on your own, the loader is up": an unattended game test (the OS image with `RP_TODAY_AUTO_GAME`, sent over USB; os-build refuses to package it) on the X51v: Half-Life started under the OS, its menu drawn by the 2700G at 40.0 fps for 90 s with no run-limit fault and no TA hang, ended by the Power hold, Game Mode out, the 2700G's display put back, the desktop back, the loader again: run os-0002. Left for the owner's kit: the stylus's taps on the apps, Settings and the icon, and play)*
 - [ ] O8. **Modern's SPB 3D carousel** (the owner, 2026-12-04: "remember we are working on a SPB 3d carousel view when swiping left and right to switch views in modern theme"; designed in ui.md "The home carousel" and its SPB study, 2026-10-19, never built): swiping left and right between Modern's views turns them on a 3D ring (each view a textured quad on the 3D core, the pull-back and turn, the glossy floor reflection), following the finger and the D-pad. First: buildable mock-ups of its look and motion for the owner's pick (ui-preview stills of the turn's frames), with the rule 0 sheet; then built straight after O7's kit (R491).
@@ -511,9 +522,9 @@ kit.
   cleverly done, smart rule 0 multitasking"; [design/multitasking.md](design/multitasking.md),
   R779): the shell on ADR-0010's threads as Game Mode uses them, each thread's priority from
   its deadline.
-  - [ ] O12a (M1). The sound thread, woken by the audio DMA, decoding from a RAM prefetch (R776).
-  - [ ] O12b (M2). The storage server (the SD card, CF or flash, whichever the OS is installed on: storage follows the install): one owner, a deadline queue, the prefetch in it.
-  - [ ] O12c (M3). The background worker, cut off before each frame's deadline (R777).
+  - [ ] O12a (M1). The sound thread, woken by the audio DMA, decoding from a RAM prefetch (R776). *Built; the speaker's half proven on the X51v 2026-12-16 (today-0104: a 2 s held loop under a song, 0 laps, 0 frames skipped); the headset's half waits for a clean A50 run (R845).*
+  - [ ] O12b (M2). The storage server (the SD card, CF or flash, whichever the OS is installed on: storage follows the install): one owner, a deadline queue, the prefetch in it. *Built as the loop owning the card and lending it to a worker at each sleep, the pieces ordered by deadline (a pressed program's file, the song unless it would run dry, the card log) and sized to the time left; proven on the X51v 2026-12-16 (today-0104: Music's file read during play). 2026-12-17: the worker's turns logged by class at each program's start; the kit's lines are the last proof.*
+  - [ ] O12c (M3). The background worker, cut off before each frame's deadline (R777). *2026-12-17: Weather's pages made ahead draw only what fits a 4 ms slice at the rows' measured cost (os-0042: 22 ms a band), pixel-exact against whole bands (design/multitasking.md "M3c"); proof on the X51v R848, and the motion verdict (K9).*
   - [ ] O12d (M4). The radios' threads (R765).
   - [ ] O12e (M5). Services behind any app; a second live app priced in RAM. **Warm switches proven on the X51v 2026-12-15** (local/runs/os-0036-m5-replay.txt, the motion replay opening every Start program twice, baa58b81): all seven came back warm in 968-1,056 us each (six kept), no crash, the card log whole (234 sectors, 0 dropped). Left: K10's card tier on the device (`RP_TODAY_PAGING_TEST`, a0eafd38: the run without it froze nothing, RAM held them all), the music through every app (M4's run).
 
