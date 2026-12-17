@@ -2318,6 +2318,8 @@ impl Renderer {
     /// The parameter memory moved to `to`: its slots' and background's
     /// words copied (the lists, relative to its start, are written again
     /// as needed), the core to be set up again over it.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     fn move_params<M: LocalMem>(&mut self, mem: &mut M, to: Region) {
         for w in 0..ARENA_AT / 4 {
             let v = mem.load((self.params.at + 4 * w) as usize).unwrap_or(0);
@@ -2814,6 +2816,8 @@ impl Renderer {
 
     /// Resets the core and sets its parameter memory manager up (Dell's
     /// sequence, `rp-mbx3d` versions 3-23), render done enabled.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     fn bring_up<B: RegisterBus, M: LocalMem, C: Clock>(
         &mut self,
         bus: &mut B,
@@ -2868,6 +2872,8 @@ impl Renderer {
         self.irq_stale = false;
     }
 
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     fn write_background<M: LocalMem>(&mut self, mem: &mut M) {
         if let Some(c) = self.background {
             // One triangle reaching twice the target's size covers it.
