@@ -215,6 +215,13 @@ pub enum Do<'a> {
         /// They, as text.
         data: &'a str,
     },
+    /// The X51v's battery.
+    Battery {
+        /// In percent.
+        level: u8,
+        /// On the dock's power.
+        dock: bool,
+    },
 }
 
 /// The longest line [`Do::line`] writes.
@@ -276,6 +283,11 @@ impl<'a> Do<'a> {
             Self::Queue(u) => (" queue", [u, ""], None),
             Self::Add { uri, to } => (" add", [uri, to], None),
             Self::Tail { from, data } => (" tail", [data, ""], Some(from)),
+            Self::Battery { level, dock } => (
+                " battery",
+                [if dock { "dock" } else { "own" }, ""],
+                Some(level.into()),
+            ),
             Self::Stand { .. } => return None,
         };
         p.text(verb)?;
@@ -338,6 +350,14 @@ impl<'a> Do<'a> {
             "tail" => Self::Tail {
                 data: word()?,
                 from: word()?.parse().ok()?,
+            },
+            "battery" => Self::Battery {
+                dock: match word()? {
+                    "dock" => true,
+                    "own" => false,
+                    _ => return None,
+                },
+                level: word()?.parse().ok().filter(|&l: &u8| l <= 100)?,
             },
             _ => return None,
         };

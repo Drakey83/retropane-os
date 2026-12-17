@@ -181,6 +181,15 @@ fn the_organizers_lines_come_back() {
             assert_eq!(Do::read(line), Some((255, d)));
         }
     }
+    for (level, dock) in [(0, false), (100, true)] {
+        let d = Do::Battery { level, dock };
+        let k = d.line(3, &mut b).unwrap();
+        assert_eq!(
+            Do::read(core::str::from_utf8(&b[..k - 1]).unwrap()),
+            Some((3, d))
+        );
+    }
+    assert_eq!(Do::read("3 battery own 101"), None);
     assert!(!unwords("AAAAA", |_| {}) && !unwords("A B", |_| {}));
     let at = [1, u32::MAX, 7];
     let d = Do::Stand {

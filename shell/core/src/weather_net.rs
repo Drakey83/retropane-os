@@ -53,6 +53,10 @@ pub enum Ask {
     /// The open program's map (prog_map.rs): the radar's `LAYERS` for its
     /// place, after the program's own questions' turn.
     ProgMap,
+    /// LegacySync's address, once each time the dock's PC is there: the
+    /// organizer is kept the same by air from then on with no app ever
+    /// opened (R826).
+    Hub,
 }
 
 /// The device's copy of the place's radar map (R184 step 3, sheet
@@ -71,7 +75,7 @@ pub(crate) enum CardMap {
     Absent,
 }
 
-const ORDER: [Ask; 13] = [
+const ORDER: [Ask; 14] = [
     Ask::Load,
     Ask::Save,
     Ask::Find,
@@ -85,6 +89,7 @@ const ORDER: [Ask; 13] = [
     Ask::Frames,
     Ask::Tile,
     Ask::ProgMap,
+    Ask::Hub,
 ];
 
 const fn bit(a: Ask) -> u16 {
@@ -282,6 +287,7 @@ impl Shell {
                 }
             }
             Ask::Here => q.push(b"HERE"),
+            Ask::Hub => q.push(b"HUB "),
             Ask::Clip => q.push(b"CLIP"),
             // The program's map: the radar's layers for its place (the
             // device takes the answer as it takes the radar's map).
@@ -482,8 +488,12 @@ impl Shell {
     pub fn net_link(&mut self, up: bool) {
         if up {
             self.offline_told = false;
+            if !core::mem::replace(&mut self.hub_asked, true) {
+                self.want(Ask::Hub);
+            }
             return;
         }
+        self.hub_asked = false;
         if self.offline_told || self.asking.is_some() {
             return;
         }
@@ -588,7 +598,7 @@ impl Shell {
                 Ask::Tile => self.tile_failed(),
                 Ask::ProgMap => self.prog_map_failed(),
                 // A program's answer never reaches here (`program_net`).
-                Ask::Pack | Ask::History | Ask::Program => {}
+                Ask::Pack | Ask::History | Ask::Program | Ask::Hub => {}
             }
             return;
         }
@@ -603,6 +613,7 @@ impl Shell {
             // The device unpacked the program's map and gave it to
             // `prog_map_layers` before it answered.
             Ask::Save | Ask::Pack | Ask::Program | Ask::ProgMap => {}
+            Ask::Hub => self.hub_answer(body),
             Ask::Find | Ask::Here => {
                 // Straight into the list kept (a copy on the stack was most
                 // of a 4.5 KB frame, the P6 stack rule).
@@ -651,6 +662,27 @@ impl Shell {
             Ask::Tile => self.tile_done(),
             Ask::Tempest => self.tempest_answer(body),
             Ask::History => self.history_answer(body),
+        }
+    }
+
+    /// LegacySync's address kept where Music keeps it, if it is another:
+    /// an address and nothing else (the PC's answer is not trusted more than
+    /// any other).
+    fn hub_answer(&mut self, body: &[u8]) {
+        const NAME: &[u8] = b"Music link";
+        let mut was = [0u8; 200];
+        let http = body.starts_with(b"http://") || body.starts_with(b"https://");
+        if !http || body.len() >= was.len() || body.iter().any(|b| !b.is_ascii_graphic()) {
+            return;
+        }
+        let Some(store) = self.pim().filter(|s| s.loaded()) else {
+            // (the organizer not read yet: asked again)
+            self.hub_asked = false;
+            return;
+        };
+        let kept = rp_app::menu::load_from(store, NAME, &mut was);
+        if !kept || was[..body.len()] != *body || was[body.len()] != 0 {
+            let _ = rp_app::menu::save_to(store, NAME, body);
         }
     }
 

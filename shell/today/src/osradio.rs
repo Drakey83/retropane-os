@@ -11,7 +11,7 @@ pub use rp_today::stream::{Now, Why};
 use rp_today::stream::{Station, TITLE_MAX};
 
 use rp_player::hub::Source;
-use rp_player::live::{Line as _, Live, Sight, When};
+use rp_player::live::{Do, Line as Hub, Live, Sight, When};
 
 use crate::ostls::Line;
 
@@ -158,6 +158,8 @@ struct Organizer {
     url: [u8; 200],
     read: Option<u32>,
     open: bool,
+    /// The battery as the connection of this number was told it.
+    told: (u32, Option<(u8, bool)>),
 }
 
 static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
@@ -166,14 +168,21 @@ static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
     url: [0; 200],
     read: None,
     open: false,
+    told: (0, None),
 });
 
 /// The organizer's pass, its records loaded: the connection opened and let
 /// go as [`When`] says, what came taken and what is asked sent. `card`: the
-/// card's number. `true`: LegacySync changed records.
+/// card's number; `battery`: its level, and whether on the dock's power.
+/// `true`: LegacySync changed records.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-pub fn organizer(now: u64, dock: bool, store: &mut rp_pim::store::Store<'_>, card: u32) -> bool {
+pub fn organizer(
+    now: u64,
+    battery: Option<(u8, bool)>,
+    store: &mut rp_pim::store::Store<'_>,
+    card: u32,
+) -> bool {
     use core::fmt::Write as _;
     ORG.with(|o| {
         if o.read != Some(store.changes()) {
@@ -190,7 +199,7 @@ pub fn organizer(now: u64, dock: bool, store: &mut rp_pim::store::Store<'_>, car
             let open = o.when.step(Sight {
                 now,
                 net: r.station.linked(),
-                dock,
+                dock: battery.is_some_and(|b| b.1),
                 open: r.live(),
                 there: r.live() && r.there() != 0,
                 settled: o.live.settled(),
@@ -211,6 +220,14 @@ pub fn organizer(now: u64, dock: bool, store: &mut rp_pim::store::Store<'_>, car
             }
             // (Music's or the player's connection serves as well)
             o.live.step(r, store, card, now);
+            let to = (r.there(), battery);
+            if to.0 != 0
+                && to != o.told
+                && let Some((level, dock)) = battery
+                && Hub::ask(r, &Do::Battery { level, dock })
+            {
+                o.told = to;
+            }
         });
         o.live.changed()
     })

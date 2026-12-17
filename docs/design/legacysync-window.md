@@ -60,12 +60,12 @@ us, with what takes its place.
 | Before the first sync | Nothing: a first sync could empty a side | Nothing | What LegacySync may write to backed up by itself before it first does; not backed up, not written to | built |
 | Programs | A list, and each installer run on the PC | App stores | **Not even that:** a folder opened. A program dropped on the page, checked on the PC first (built for the X51v? does it fit? does it need a file that is missing?), then put on the card, with what it added known so it can go cleanly | waits for the X51v running Windows Mobile programs: until then it would check programs nothing runs |
 | Explore | An Explorer folder | The same | The card's folders in the window and Explorer; a file saved or dropped in this PC's X51v folder goes over by itself | built |
-| Where it works | The cradle; Wi-Fi taken out in 4.x for security | Anywhere, through a company's server | Dock, home Wi-Fi and away over one sealed link to the owner's own PC | Spotify only today; **sync needs the card or drive mode** |
+| Where it works | The cradle; Wi-Fi taken out in 4.x for security | Anywhere, through a company's server | Dock, home Wi-Fi and away over one sealed link to the owner's own PC | Spotify, and calendar, contacts, tasks and notes as the X51v runs ([legacysync-live.md](legacysync-live.md)); **files, pictures and music need the card or drive mode** |
 | The data on the PC | Outlook only | A company's account | Standard files any program opens | built |
 | The window | Words and a list | Web pages in a shell (~150 MB each) | A drawing of one tested text in the engine Windows has; under 2 MB | built |
 
-Next, in the order that helps the owner most: sync by itself over the link
-with the X51v running, then Programs.
+Next, in the order that helps the owner most: the X51v's screen on the
+first page, files and pictures over the link, then Programs.
 
 ## Where it stands (2026-12-16)
 
@@ -73,5 +73,8 @@ Built and tested on this PC with a made-up card: the window, the card in
 drive mode or in a reader, files, pictures, calendar, contacts, tasks and
 notes both ways, recordings, and backups. Not yet on the owner's X51v.
 
-Still to build: the table's "to build" rows, the X51v's battery and screen on
-the first page, a file of many appointments taken apart, Outlook itself.
+The same night the organizer over the link with the X51v running, and its
+battery on the first page (host-tested; not on the X51v yet).
+
+Still to build: files and pictures over the link, the X51v's screen on the
+first page (R827), a file of many appointments taken apart, Outlook itself.

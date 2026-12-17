@@ -10164,3 +10164,41 @@ fn reveal_restarted_at_its_first_frame_glides_from_the_card() {
     assert!(steps > 20, "a whole glide after the restart: {steps}");
     assert_eq!(s.reveal_window(), None);
 }
+
+/// LegacySync's address is asked for once each time the dock's PC is
+/// there, kept where Music keeps it, and nothing but an address is (R826).
+#[test]
+fn the_dock_is_asked_for_legacysync_s_address_once_a_docking() {
+    const LINK: &[u8] = b"http://pc:8443/link?k=00112233445566778899aabbccddeeff";
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.pim().expect("lent").load_start(None);
+    let kept = |s: &mut Shell| {
+        let mut b = [0u8; 200];
+        rp_app::menu::load_from(s.pim().unwrap(), b"Music link", &mut b).then(|| b.to_vec())
+    };
+    let docked = |s: &mut Shell, body: &[u8]| {
+        let mut n = 0;
+        for _ in 0..4 {
+            s.net_link(true);
+            while let Some(q) = s.next_ask() {
+                let hub = q.ask == Ask::Hub;
+                assert!(!hub || q.line() == b"RPNET HUB \n");
+                n += u32::from(hub);
+                s.net_answer(hub, if hub { body } else { b"" });
+            }
+        }
+        s.net_link(false);
+        n
+    };
+    for bad in [&b"ftp://x/link"[..], b"http://pc /link", b"", &[b'h'; 300]] {
+        assert_eq!(docked(&mut s, bad), 1);
+        assert_eq!(kept(&mut s), None, "{bad:?}");
+    }
+    assert_eq!(docked(&mut s, LINK), 1);
+    assert!(kept(&mut s).unwrap().starts_with(LINK));
+    // the same again writes nothing
+    let was = s.pim().unwrap().changes();
+    assert_eq!(docked(&mut s, LINK), 1);
+    assert_eq!(s.pim().unwrap().changes(), was);
+}

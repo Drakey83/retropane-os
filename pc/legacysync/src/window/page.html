@@ -171,7 +171,7 @@ return `${wm}${em('e1'+(b?' turn':''),S.here||b?1:0)}<div class=t>${b?'Synchroni
 `<div class="seek g"><b style="width:${Math.round(100*(b.k-1)/Math.max(1,b.n))}%"></b></div><small>${b.name}, ${b.k} of ${b.n}</small>`:
 (t?`<span class=st ${bad?'style="color:var(--dim)"':''}>${bad?'Not everything synchronized':'Synchronized'}</span><small>${time(t)}</small>`:`<span class=st style="color:var(--dim)">${esc(S.said)}</span>`))};
 const home=()=>{const b=busy(),p=S.play;return `<div class=pg><div class="gl tb">${x(b?'stop':'sync',em(b?'turn':''),b?'Stop':'Sync',b?'on':'')}${x('page 4',ICO.clk(),'Schedule')}${x('page 3',ICO.fol(),'Explore')}${x('programs',ICO.prg(),'Programs')}${x('page 5',ICO.bak(),'Back up')}</div>
-<div class="home scroll"><div class=side>${pda(S.screen,'')}<div class=t>Axim X51v</div><small>${S.battery==null?'&nbsp;':`Battery ${S.battery}%`}</small></div><div class=stack><div class="gl sum">${sum()}</div>
+<div class="home scroll"><div class=side>${pda(S.screen,'')}<div class=t>Axim X51v</div><small>${S.battery==null?'&nbsp;':`Battery ${S.battery[0]}%${S.battery[1]?', on the dock':''}`}</small></div><div class=stack><div class="gl sum">${sum()}</div>
 <div class="gl ls"><div class=hd><span>Information type</span><span>Status</span></div>${S.kinds.map(k=>{const [t,l]=how(k);return `<div class="li ${k.how=='doing'?'hi':''}">${ICO[ICON[k.name]]()}<span>${k.name}</span><span class=s title="${esc(t)}">${esc(t)}</span><i class="${l}"></i></div>`}).join('')}</div>
 ${p.name?`<div class="gl strip1">${art(p)}<div><b>${esc(p.name)}</b><br><small>${esc(p.by)}</small></div>${keys(p)}</div>`:''}</div></div></div>`};
 const spot=()=>{const p=S.play,need=S.rows.some(r=>r.lamp=='need');

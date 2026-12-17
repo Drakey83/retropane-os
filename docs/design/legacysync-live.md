@@ -34,6 +34,7 @@ From the X51v, as words on the connection's lines:
 | Line | Meaning |
 |---|---|
 | `stand <generation> <used> <checksum> <card>` | where its store stands; the card's number names the books |
+| `battery dock/own <percent>` | the battery, as the connection opens and as it changes |
 | `tail <bytes> <from>` | the log from byte `from` (base64url), 0 being all of it |
 
 From the PC, in the stream:
@@ -55,6 +56,9 @@ Before the PC first writes to an X51v's organizer it keeps it as a backup
 (Backups, "Kept before the first sync").
 
 ## When the X51v connects
+
+The OS asks the dock's PC for LegacySync's address once each time it is
+docked and keeps it where Music does, so it works with no app ever opened.
 
 On the dock's power the connection is held. On the battery it is opened
 for what there is to say and then let go (`rp_player::live::When`):
@@ -83,4 +87,4 @@ min. A station that plays is never cut off for it.
 ## Not here yet
 
 Pictures, documents and music while it runs (the card in the PC carries
-them); the battery and the live screen on LegacySync's X51v; programs.
+them); the live screen on LegacySync's X51v (R827); programs.

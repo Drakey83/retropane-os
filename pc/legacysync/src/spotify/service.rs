@@ -44,6 +44,8 @@ pub struct Service {
     kbps: AtomicU32,
     /// The organizer, kept the same as the X51v runs.
     live: Arc<Shared>,
+    /// The X51v's battery as it said it last, and on the dock's power.
+    battery: Mutex<Option<(u8, bool)>>,
 }
 
 /// Pages remembered.
@@ -86,6 +88,7 @@ impl Service {
             left: AtomicU64::new(0),
             kbps: AtomicU32::new(160),
             live: Arc::default(),
+            battery: Mutex::new(None),
         }
     }
 
@@ -107,6 +110,13 @@ impl Service {
     #[must_use]
     pub const fn live(&self) -> &Arc<Shared> {
         &self.live
+    }
+
+    /// The battery of the X51v that is here, in percent, and whether it is on
+    /// the dock's power.
+    #[must_use]
+    pub fn battery(&self) -> Option<(u8, bool)> {
+        (self.heard() == Some(0)).then(|| *lock(&self.battery))?
     }
 
     /// Seconds since an X51v was here (0: it is now; `None`: not yet).
@@ -243,6 +253,10 @@ impl Service {
                 .add(uri, to)
                 .map(|t| Some((Kind::Page, t.into_bytes()))),
             // (a damaged line is asked for again by what is known here)
+            Do::Battery { level, dock } => {
+                *lock(&self.battery) = Some((level, dock));
+                return None;
+            }
             Do::Stand { .. } | Do::Tail { .. } => return self.live.live().said(ask),
             _ => {
                 lock(&self.to).extend(commands(ask));

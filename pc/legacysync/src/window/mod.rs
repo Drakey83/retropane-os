@@ -193,7 +193,7 @@ impl Desk {
             ask_id: self.ask_id,
             wrong: w.wrong,
             backs: w.backs,
-            battery: None,
+            battery: self.hub.battery(),
             screen: None,
         }
     }

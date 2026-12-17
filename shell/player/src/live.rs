@@ -8,8 +8,9 @@
 //! changed, in order, so this says where it ends, sends what is asked of
 //! its end, and takes what the PC adds only where it still ends there.
 
+pub use rp_hublink::Do;
 use rp_hublink::{
-    Do, Kind,
+    Kind,
     live::{self, Stand},
 };
 use rp_pim::store::{Place, Store};

@@ -1459,6 +1459,8 @@ pub struct Shell {
     /// The program was told this link outage that there is no link (once
     /// an outage: its later questions are held for the link).
     offline_told: bool,
+    /// The dock's PC was asked for LegacySync's address.
+    hub_asked: bool,
     /// The hour Hourly's card shows.
     hour_pick: u8,
     /// The press under way went down on Hourly's graph (R698): when (ms)
@@ -1841,6 +1843,7 @@ macro_rules! shell_start {
             prog_held: None,
             prog_turn: false,
             offline_told: false,
+            hub_asked: false,
             hour_pick: 0,
             graph_press: false,
             graph_press_at: 0,

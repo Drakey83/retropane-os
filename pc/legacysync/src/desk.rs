@@ -171,8 +171,8 @@ pub struct Seen {
     pub wrong: String,
     /// The backups.
     pub backs: Backs,
-    /// The X51v's battery, in percent, if it said.
-    pub battery: Option<u8>,
+    /// The X51v's battery, in percent, and whether it charges, if it said.
+    pub battery: Option<(u8, bool)>,
     /// Its screen, as a picture's address, if it sent it.
     pub screen: Option<String>,
 }
@@ -402,7 +402,7 @@ pub fn page(s: &Seen) -> String {
     format!(
         "{{\"here\":{here},\"said\":{},\"battery\":{},\"screen\":{},\"card\":{},\"kinds\":{kinds},\"rows\":{rows},\"videos\":{videos},\"play\":{play},\"set\":{set},\"askid\":{},\"redirect\":{},\"wrong\":{},\"backs\":{backs}}}",
         text(how_to(s)),
-        or_null(s.battery.map(|b| b.to_string())),
+        or_null(s.battery.map(|(b, dock)| format!("[{b},{dock}]"))),
         or_null(s.screen.as_deref().map(text)),
         or_null(card),
         s.ask_id,
@@ -484,7 +484,7 @@ mod tests {
         let odd = "a \"b\" \\ </script> \u{1}\n\u{2028} \u{e9}";
         let mut s = Seen {
             heard: Some(0),
-            battery: Some(82),
+            battery: Some((82, true)),
             card: Some((5, 9)),
             wrong: odd.into(),
             ..new_pc()
@@ -507,7 +507,7 @@ mod tests {
         let j = Json::parse(&t).expect("the page's own reading of it");
         assert_eq!(j.get("play").unwrap().text("name"), odd);
         assert_eq!(j.text("wrong"), odd);
-        assert_eq!(j.count("battery"), 82);
+        assert!(page(&s).contains("\"battery\":[82,true]"));
         let k = j.list("kinds");
         assert_eq!(k.len(), 8);
         assert_eq!((k[3].text("why"), k[4].count("n")), (odd, 7));
