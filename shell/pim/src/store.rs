@@ -234,6 +234,10 @@ pub mod tag {
     /// `CONFIDENTIAL`, Windows Mobile's Sensitivity): its title shown in
     /// its own app only ([`super::Rec::title_shown`]); present means yes.
     pub const PRIVATE: u8 = 27;
+    /// Appointment: how its time shows to others (Outlook's busy status,
+    /// iCalendar's `X-MICROSOFT-CDO-BUSYSTATUS` and `TRANSP`): 0 free, 1
+    /// tentative, 2 busy, 3 away (out of office); absent: busy.
+    pub const BUSY: u8 = 28;
     /// Contact: the name's title before it ("Dr.").
     pub const PREFIX: u8 = 55;
     /// Contact: middle name.

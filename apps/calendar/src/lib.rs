@@ -146,7 +146,36 @@ pub enum View {
 enum EditText {
     Title,
     Place,
+    /// The More page's note and categories.
+    Note,
+    Cats,
 }
+
+/// A note's most bytes in the editor (the organizer's own reading of a
+/// note; a longer one from the PC is written back only when changed).
+const NOTE_MAX: usize = 256;
+/// The categories line's most bytes ("Business, Red Category").
+const CATS_MAX: usize = 128;
+/// The More page's rows for the D-pad (the copy key only where there is
+/// something of this device's to copy).
+fn more_rows(e: &Edit) -> &'static [Rect] {
+    const ALL: [Rect; 5] = [M_NOTE, M_CATS, M_STATUS, M_PRIVATE, M_COPY];
+    if e.id.is_some() && !e.read_only {
+        &ALL
+    } else {
+        &ALL[..4]
+    }
+}
+
+/// The More page's rows: the note's box, the categories line, the status
+/// chips, the private switch and the copy key.
+const M_NOTE: Rect = Rect::new(MARGIN, 118, WIDE, 120);
+const M_CATS: Rect = Rect::new(MARGIN, 248, WIDE, 40);
+const M_STATUS: Rect = Rect::new(MARGIN, 316, WIDE, 30);
+const M_PRIVATE: Rect = Rect::new(MARGIN, 360, (WIDE - 8) / 2, 36);
+const M_COPY: Rect = Rect::new(MARGIN + (WIDE - 8) / 2 + 8, 360, (WIDE - 8) / 2, 36);
+/// The status chips, the store's order (`tag::BUSY`).
+const STATUS_NAMES: [&[u8]; 4] = [b"FREE", b"TENTATIVE", b"BUSY", b"AWAY"];
 
 /// An appointment being edited (a new one has no record yet).
 #[derive(Clone, Copy, Debug)]
@@ -205,6 +234,20 @@ struct Edit {
     /// The zone its time is kept in (empty: the device's own); the editor
     /// shows and sets the time in the device's zone.
     zone: rp_pim::net::Short<40>,
+    /// The More page shown (Windows Mobile's Notes tab and the fields its
+    /// form had past the first screen).
+    more: bool,
+    /// Its note and categories (typed as "a, b"), each written back only
+    /// when changed (a longer note from the PC stays whole).
+    note: [u8; NOTE_MAX],
+    note_n: usize,
+    note_changed: bool,
+    cats: [u8; CATS_MAX],
+    cats_n: usize,
+    cats_changed: bool,
+    /// Private; its busy status (`STATUS_NAMES`' index).
+    private: bool,
+    busy: u8,
 }
 
 const ALERTS: [Option<u32>; 5] = [None, Some(0), Some(15), Some(60), Some(1440)];
@@ -314,14 +357,29 @@ const EDIT_ROWS: [(u16, u16); 9] = [
 /// device, Delete beside it (a calendar link's is read only: Make a task
 /// alone, the width of the row).
 const fn edit_keys(read_only: bool) -> (Rect, Option<Rect>) {
+    // Make a task at the left, More... in the middle ([`more_key`]) and,
+    // for this device's, Delete at the right: the D-pad's left, centre
+    // and right on the row.
+    let third = (WIDE - 16) / 3;
     if read_only {
-        (Rect::new(MARGIN, E_DELETE, WIDE, 40), None)
+        (Rect::new(MARGIN, E_DELETE, 2 * third + 8, 40), None)
     } else {
-        let half = (WIDE - 8) / 2;
         (
-            Rect::new(MARGIN, E_DELETE, half, 40),
-            Some(Rect::new(MARGIN + half + 8, E_DELETE, half, 40)),
+            Rect::new(MARGIN, E_DELETE, third, 40),
+            Some(Rect::new(MARGIN + 2 * (third + 8), E_DELETE, third, 40)),
         )
+    }
+}
+
+/// The editor's More... key: the middle third of its last row (the last
+/// third of a read-only one's), or the whole row for a new appointment
+/// (nothing to make a task of or delete yet).
+const fn more_key(kept: bool, read_only: bool) -> Rect {
+    let third = (WIDE - 16) / 3;
+    match (kept, read_only) {
+        (false, _) => Rect::new(MARGIN, E_DELETE, WIDE, 40),
+        (true, false) => Rect::new(MARGIN + third + 8, E_DELETE, third, 40),
+        (true, true) => Rect::new(MARGIN + 2 * (third + 8), E_DELETE, third, 40),
     }
 }
 
@@ -378,6 +436,11 @@ pub struct Calendar {
     /// asked about.
     places: [(Text, Text); 3],
     n_places: usize,
+    /// The categories line's suggestions: names already given to an
+    /// appointment that start with the part being typed (Windows Mobile's
+    /// list to pick from, in the keyboard's strip).
+    cat_sugg: [Text; 3],
+    n_cat_sugg: usize,
     place_asked: Text,
     rows_at: [(Rect, u32, bool, i32); 12],
     n_rows: usize,
@@ -485,6 +548,7 @@ struct EventFields<'a> {
     one: [u8; 4],
     rule: Option<[u8; 4]>,
     alarm: Option<[u8; 4]>,
+    busy: Option<[u8; 4]>,
 }
 
 impl<'a> EventFields<'a> {
@@ -498,10 +562,11 @@ impl<'a> EventFields<'a> {
             one: le(1),
             rule: e.rule.map(|r| le(r.pack(date::day_of(e.start)))),
             alarm: e.alarm.map(le),
+            busy: e.busy.map(|b| le(u32::from(b))),
         }
     }
 
-    fn list(&self) -> [(u8, &[u8]); 14] {
+    fn list(&self) -> [(u8, &[u8]); 16] {
         let e = self.e;
         [
             (tag::TITLE, e.title.get()),
@@ -518,6 +583,8 @@ impl<'a> EventFields<'a> {
             // yet: written back on export (wm-compat.md rule 1).
             (tag::UID, e.uid.get()),
             (tag::CATEGORIES, e.categories.get()),
+            (tag::PRIVATE, if e.private { &self.one } else { &[] }),
+            (tag::BUSY, self.busy.as_ref().map_or(&[][..], |b| &b[..])),
             (tag::KEEP, e.keep.get()),
             (tag::LEFT_OUT, e.left_out.bytes()),
         ]
@@ -824,6 +891,8 @@ macro_rules! calendar_start {
             edit: None,
             places: [(Text::EMPTY, Text::EMPTY); 3],
             n_places: 0,
+            cat_sugg: [Text::EMPTY; 3],
+            n_cat_sugg: 0,
             place_asked: Text::EMPTY,
             rows_at: [(Rect::new(0, 0, 0, 0), 0, false, 0); 12],
             n_rows: 0,
@@ -1248,6 +1317,15 @@ impl Calendar {
             task_made: false,
             row: None,
             zone: rp_pim::net::Short::new(),
+            more: false,
+            note: [0; NOTE_MAX],
+            note_n: 0,
+            note_changed: false,
+            cats: [0; CATS_MAX],
+            cats_n: 0,
+            cats_changed: false,
+            private: false,
+            busy: 2,
         };
         match id {
             Some(id) => {
@@ -1300,6 +1378,22 @@ impl Calendar {
                 e.read_only = cal
                     .and_then(|c| store.get(c))
                     .is_some_and(|c| c.text(tag::SOURCE).starts_with(b"ical:"));
+                let n = r.text(tag::NOTE);
+                e.note_n = n.len().min(NOTE_MAX);
+                e.note[..e.note_n].copy_from_slice(&n[..e.note_n]);
+                // One name a line, typed as "a, b".
+                let mut k = 0;
+                for (i, c) in r.text(tag::CATEGORIES).split(|&b| b == b'\n').enumerate() {
+                    for &b in if i > 0 { &b", "[..] } else { b"" }.iter().chain(c) {
+                        if k < CATS_MAX {
+                            e.cats[k] = b;
+                            k += 1;
+                        }
+                    }
+                }
+                e.cats_n = k;
+                e.private = r.num(tag::PRIVATE).is_some();
+                e.busy = r.num(tag::BUSY).map_or(2, |v| v.min(3) as u8);
             }
             None => {
                 // A new one is kept in the device's zone: it stays at its
@@ -1375,7 +1469,42 @@ impl Calendar {
             n
         };
         let (ring, tone) = ([e.ring], [e.tone]);
-        let mut fields: [(u8, &[u8]); 11] = [
+        // The categories line back to one name a line.
+        let mut cats = [0u8; CATS_MAX];
+        let mut cn = 0;
+        for c in e.cats[..e.cats_n]
+            .split(|&b| b == b',')
+            .map(<[u8]>::trim_ascii)
+            .filter(|c| !c.is_empty())
+        {
+            for &b in if cn > 0 { &b"\n"[..] } else { b"" }.iter().chain(c) {
+                if cn < CATS_MAX {
+                    cats[cn] = b;
+                    cn += 1;
+                }
+            }
+        }
+        let busy = le(u32::from(e.busy));
+        let mut more: [(u8, &[u8]); 4] = [
+            (tag::PRIVATE, if e.private { &one } else { &[] }),
+            // Busy is the store's absent value: only the others kept.
+            (tag::BUSY, if e.busy == 2 { &[] } else { &busy }),
+            (0, &[]),
+            (0, &[]),
+        ];
+        let mut nm = 2;
+        if e.note_changed || e.id.is_none() {
+            more[nm] = (tag::NOTE, &e.note[..e.note_n]);
+            nm += 1;
+        }
+        if e.cats_changed || e.id.is_none() {
+            more[nm] = (tag::CATEGORIES, &cats[..cn]);
+            nm += 1;
+        }
+        let mut fields: [(u8, &[u8]); 15] = [(0, &[]); 15];
+        fields[11..11 + nm].copy_from_slice(&more[..nm]);
+        let n_fields = 11 + nm;
+        let base: [(u8, &[u8]); 11] = [
             (tag::RING, &ring),
             (tag::TONE, &tone),
             (tag::TITLE, &e.title[..e.title_n]),
@@ -1388,6 +1517,7 @@ impl Calendar {
             (tag::REMIND, &[]),
             (tag::ZONE, if e.all_day { &[] } else { e.zone.get() }),
         ];
+        fields[..11].copy_from_slice(&base);
         if self.cals[e.cal.min(self.n_cals - 1)].id != 0 {
             fields[6].1 = &cal;
         }
@@ -1409,9 +1539,10 @@ impl Calendar {
         };
         // An edit changes the editor's fields only (an empty one removed):
         // the store keeps the rest (its calendar, a synced id, later tags).
+        let fields = &fields[..n_fields];
         let ok = match e.id {
-            Some(id) => store.change(id, &fields).is_ok(),
-            None => store.put(Kind::Appointment, None, &fields).is_ok(),
+            Some(id) => store.change(id, fields).is_ok(),
+            None => store.put(Kind::Appointment, None, fields).is_ok(),
         };
         if ok {
             self.seen = None;
@@ -1496,6 +1627,13 @@ impl Calendar {
     #[inline(never)]
     fn edit_view(&self, f: &mut Frame, cx: &Ctx) {
         let Some(e) = &self.edit else { return };
+        if e.more {
+            return Self::more_view(f, cx, e);
+        }
+        // More... (the note, categories, status, private, a copy).
+        let mk = more_key(e.id.is_some(), e.read_only);
+        kit::key(f, cx, mk, kit::KeyState::Rest);
+        kit::centred(f, mk, mk.y + 27, cx.fonts.ui, TEXT, b"More...");
         let field = |f: &mut Frame, y: u16, label: &[u8], value: &[u8], on: bool| {
             let r = Rect::new(MARGIN, y, WIDE, 40);
             kit::panel(f, cx, r);
@@ -1739,6 +1877,209 @@ impl Calendar {
         }
     }
 
+    /// The editor's More page: the note (wrapped, typed in sentences), the
+    /// categories as one typed line, the status chips, private, and a copy
+    /// (Windows Mobile's Notes tab and the rows past its form's first
+    /// screen; ours one page, every row a tap).
+    fn more_view(f: &mut Frame, cx: &Ctx, e: &Edit) {
+        let typing = |t: EditText| e.typing == Some(t);
+        kit::panel(f, cx, M_NOTE);
+        kit::text(
+            f,
+            M_NOTE.x + 12,
+            M_NOTE.y + 22,
+            cx.fonts.label,
+            DIM,
+            b"NOTE",
+        );
+        let (mut y, mut end) = (M_NOTE.y + 46, M_NOTE.x + 12);
+        let mut rows = 0u16;
+        let note = &e.note[..e.note_n];
+        if note.is_empty() && !typing(EditText::Note) {
+            kit::text(f, M_NOTE.x + 12, y, cx.fonts.ui, DIM, b"None");
+        }
+        for line in note.split(|&b| b == b'\n') {
+            kit::wrap(cx.fonts.ui, line, M_NOTE.w - 24, &mut |piece| {
+                if rows < 4 {
+                    kit::text(f, M_NOTE.x + 12, y, cx.fonts.ui, TEXT, piece);
+                    end = M_NOTE.x + 12 + cx.fonts.ui.width(piece);
+                    y += 22;
+                }
+                rows += 1;
+            });
+        }
+        if typing(EditText::Note) {
+            kit::focus_ring(f, M_NOTE);
+            f.push(rp_app::Cmd::Fill {
+                r: Rect::new(end + 1, y.saturating_sub(22 + 17), 2, 20),
+                color: kit::FOCUS,
+            });
+        }
+        kit::panel(f, cx, M_CATS);
+        if typing(EditText::Cats) {
+            kit::focus_ring(f, M_CATS);
+        }
+        kit::text(
+            f,
+            M_CATS.x + 12,
+            M_CATS.y + 26,
+            cx.fonts.label,
+            DIM,
+            b"CATEGORIES",
+        );
+        let (cats, col): (&[u8], _) = if e.cats_n > 0 {
+            (&e.cats[..e.cats_n], TEXT)
+        } else {
+            (b"None", DIM)
+        };
+        kit::fitted(
+            f,
+            M_CATS.x + 120,
+            M_CATS.y + 27,
+            cx.fonts.ui,
+            col,
+            cats,
+            M_CATS.w - 132,
+        );
+        kit::text(
+            f,
+            MARGIN + 4,
+            M_STATUS.y - 4,
+            cx.fonts.label,
+            DIM,
+            b"STATUS",
+        );
+        kit::chips(
+            f,
+            cx,
+            M_STATUS,
+            &STATUS_NAMES,
+            usize::from(e.busy),
+            tint::CALENDAR,
+        );
+        kit::gel(f, cx, M_PRIVATE, b"PRIVATE", e.private);
+        if e.id.is_some() && !e.read_only {
+            kit::key(f, cx, M_COPY, kit::KeyState::Rest);
+            kit::centred(f, M_COPY, M_COPY.y + 24, cx.fonts.ui, TEXT, b"Copy");
+        }
+        if let Some(r) = e
+            .row
+            .and_then(|r| more_rows(e).get(usize::from(r)).copied())
+        {
+            kit::focus_ring(f, r);
+        }
+    }
+
+    /// The categories' suggestions for the part of the line being typed:
+    /// every name given to an appointment, once, that starts with it (any
+    /// case) and isn't on the line already.
+    fn suggest_cats(&mut self, cx: &Ctx) {
+        self.n_cat_sugg = 0;
+        let Some(e) = self.edit.filter(|e| e.typing == Some(EditText::Cats)) else {
+            return;
+        };
+        let line = &e.cats[..e.cats_n];
+        let part = line
+            .rsplit(|&b| b == b',')
+            .next()
+            .unwrap_or(line)
+            .trim_ascii_start();
+        let Some(guard) = cx.pim.and_then(|c| c.try_borrow().ok()) else {
+            return;
+        };
+        let Some(store) = guard.as_ref() else { return };
+        for r in store.all(Kind::Appointment) {
+            for name in r.text(tag::CATEGORIES).split(|&b| b == b'\n') {
+                let fits = !name.is_empty()
+                    && name.len() >= part.len()
+                    && name[..part.len()].eq_ignore_ascii_case(part)
+                    && !line
+                        .split(|&b| b == b',')
+                        .any(|c| c.trim_ascii().eq_ignore_ascii_case(name));
+                let seen = self.cat_sugg[..self.n_cat_sugg]
+                    .iter()
+                    .any(|t| t.get().eq_ignore_ascii_case(name));
+                if fits && !seen && self.n_cat_sugg < 3 {
+                    self.cat_sugg[self.n_cat_sugg] = Text::of(name);
+                    self.n_cat_sugg += 1;
+                }
+            }
+        }
+    }
+
+    /// A tap on the More page (a read-only appointment's only shows).
+    fn more_tap(&mut self, x: u16, y: u16) -> Reply {
+        let Some(e) = self.edit.as_mut() else {
+            return Reply::Nothing;
+        };
+        if e.read_only {
+            return Reply::Nothing;
+        }
+        if M_NOTE.contains_point(x, y) {
+            e.typing = Some(EditText::Note);
+        } else if M_CATS.contains_point(x, y) {
+            e.typing = Some(EditText::Cats);
+        } else if M_STATUS.contains_point(x, y) {
+            e.busy = (0..STATUS_NAMES.len())
+                .find(|&k| kit::chip(M_STATUS, STATUS_NAMES.len(), k).contains_point(x, y))
+                .unwrap_or(2) as u8;
+        } else if M_PRIVATE.contains_point(x, y) {
+            e.private = !e.private;
+        } else if e.id.is_some() && M_COPY.contains_point(x, y) {
+            // Windows Mobile's Copy and Paste in one: the editor becomes a
+            // new appointment with everything this one has (its note and
+            // categories too), on the first page to step its day; Done
+            // adds it, the original left as it was.
+            e.id = None;
+            e.more = false;
+            e.note_changed = true;
+            e.cats_changed = true;
+            e.task_made = false;
+            e.confirm_delete = false;
+            e.shown = None;
+            e.row = None;
+            e.typing = None;
+        } else {
+            e.typing = None;
+        }
+        Reply::Redraw
+    }
+
+    /// The D-pad on the More page: up and down from row to row, left and
+    /// right along the status chips, the centre the row's tap.
+    fn more_key(&mut self, k: Key) -> Reply {
+        let Some(e) = self.edit.as_mut() else {
+            return Reply::Nothing;
+        };
+        let rows = more_rows(e);
+        let last = (rows.len() - 1) as u8;
+        match (k, e.row) {
+            (Key::Down, None) => e.row = Some(0),
+            (Key::Up, None) => e.row = Some(last),
+            (Key::Down, Some(r)) => e.row = Some((r + 1).min(last)),
+            (Key::Up, Some(r)) => e.row = Some(r.saturating_sub(1)),
+            (Key::Left | Key::Right, Some(2)) if !e.read_only => {
+                e.busy = if k == Key::Right {
+                    (e.busy + 1).min(3)
+                } else {
+                    e.busy.saturating_sub(1)
+                };
+            }
+            (Key::Enter, Some(r)) => {
+                let t = rows[usize::from(r)];
+                let x = if r == 2 {
+                    kit::chip(M_STATUS, STATUS_NAMES.len(), usize::from(e.busy)).x + 4
+                } else {
+                    t.x + t.w / 2
+                };
+                return self.more_tap(x, t.y + t.h / 2);
+            }
+            _ => return Reply::Nothing,
+        }
+        e.typing = None;
+        Reply::Redraw
+    }
+
     /// The D-pad in the editor (R203): up and down move from row to row;
     /// left and right change the row's value (the day, the start, the
     /// length a step; a row of chips to the one beside the chosen); the
@@ -1747,11 +2088,14 @@ impl Calendar {
     /// Mobile's editor walks its fields in tab order and opens a picker
     /// for each.
     fn edit_key(&mut self, cx: &Ctx, k: Key) -> Reply {
+        if self.edit.is_some_and(|e| e.more) {
+            return self.more_key(k);
+        }
         let (ix, n_cals) = self.chip_cals();
         let Some(e) = self.edit.as_mut() else {
             return Reply::Nothing;
         };
-        let last = if e.id.is_some() { 8 } else { 7 };
+        let last = 8;
         let to = match (k, e.row) {
             (Key::Down, None) => 0,
             (Key::Up, None) => last,
@@ -1777,14 +2121,16 @@ impl Calendar {
                 let x = match r {
                     // (The centre on the start: its time pad.)
                     0 | 1 | 3 if k == Key::Enter => W / 2,
-                    // The last row: Make a task (the centre and left), and
-                    // Delete on the right.
+                    // The last row: Make a task on the left, More... at the
+                    // centre, Delete on the right (a new one's: More...).
                     8 => {
                         let (made, delete) = edit_keys(e.read_only);
+                        let mk = more_key(e.id.is_some(), e.read_only);
                         match (k, delete) {
+                            _ if e.id.is_none() => mk.x + mk.w / 2,
                             (Key::Right, Some(d)) => d.x + d.w / 2,
-                            (Key::Right, None) => return Reply::Nothing,
-                            _ => made.x + made.w / 2,
+                            (Key::Left, _) => made.x + made.w / 2,
+                            _ => mk.x + mk.w / 2,
                         }
                     }
                     2..=4 if k != Key::Enter => {
@@ -1836,10 +2182,20 @@ impl Calendar {
 
     /// A tap in the editor.
     fn edit_tap(&mut self, cx: &Ctx, x: u16, y: u16) -> Reply {
+        if self.edit.is_some_and(|e| e.more) {
+            return self.more_tap(x, y);
+        }
         let (ix, n_cals) = self.chip_cals();
         let Some(e) = self.edit.as_mut() else {
             return Reply::Nothing;
         };
+        if more_key(e.id.is_some(), e.read_only).contains_point(x, y) {
+            e.more = true;
+            e.typing = None;
+            e.row = None;
+            e.confirm_delete = false;
+            return Reply::Redraw;
+        }
         let hit = |top: u16, h: u16| y >= top && y < top + h;
         let chip = |n: usize| usize::from((x.saturating_sub(MARGIN)) * n as u16 / WIDE).min(n - 1);
         let (made, delete) = edit_keys(e.read_only);
@@ -4087,6 +4443,8 @@ impl Program for Calendar {
             View::Zones | View::Settings | View::About => ("Back", ""),
             View::Edit if self.alert_pick => ("Back", "Done"),
             View::Find => ("Back", "Find"),
+            View::Edit if self.edit.is_some_and(|e| e.more && e.read_only) => ("Back", ""),
+            View::Edit if self.edit.is_some_and(|e| e.more) => ("Back", "Done"),
             View::Edit if self.edit.is_some_and(|e| e.read_only) => ("Back", ""),
             View::Edit => ("Cancel", "Done"),
             _ => ("Today", "New"),
@@ -4120,6 +4478,7 @@ impl Program for Calendar {
             return;
         }
         if self.view == View::Edit {
+            self.suggest_cats(cx);
             self.title(f, cx);
             self.edit_view(f, cx);
             return;
@@ -4335,6 +4694,13 @@ impl Program for Calendar {
                     return self.edit_key(cx, k);
                 }
                 Event::Key(Key::SoftLeft) => {
+                    // Back from More to the first page; else cancel.
+                    if let Some(ed) = self.edit.as_mut().filter(|e| e.more) {
+                        ed.more = false;
+                        ed.typing = None;
+                        ed.row = None;
+                        return Reply::Redraw;
+                    }
                     self.edit = None;
                     self.view = View::Agenda;
                     return Reply::Redraw;
@@ -4348,10 +4714,61 @@ impl Program for Calendar {
                 }
                 Event::Char(_) | Event::Delete | Event::Done | Event::Suggestion(_) => {
                     if let Some(ed) = self.edit.as_mut() {
+                        // The More page's note and categories.
+                        if matches!(ed.typing, Some(EditText::Note | EditText::Cats)) {
+                            let note = ed.typing == Some(EditText::Note);
+                            let (buf, n): (&mut [u8], &mut usize) = if note {
+                                ed.note_changed = true;
+                                (&mut ed.note, &mut ed.note_n)
+                            } else {
+                                ed.cats_changed = true;
+                                (&mut ed.cats, &mut ed.cats_n)
+                            };
+                            match e {
+                                Event::Char(c) if *n < buf.len() => {
+                                    buf[*n] = if c == b'\r' { b'\n' } else { c };
+                                    *n += 1;
+                                }
+                                // A suggested category in place of the part
+                                // being typed, the line ready for the next.
+                                Event::Suggestion(k)
+                                    if !note && usize::from(k) < self.n_cat_sugg =>
+                                {
+                                    let name = self.cat_sugg[usize::from(k)];
+                                    let cut = buf[..*n]
+                                        .iter()
+                                        .rposition(|&b| b == b',')
+                                        .map_or(0, |p| p + 1);
+                                    *n = cut;
+                                    for &b in if cut > 0 { &b" "[..] } else { b"" }
+                                        .iter()
+                                        .chain(name.get())
+                                        .chain(b", ")
+                                    {
+                                        if *n < buf.len() {
+                                            buf[*n] = b;
+                                            *n += 1;
+                                        }
+                                    }
+                                }
+                                // A whole UTF-8 letter.
+                                Event::Delete => {
+                                    while *n > 0 {
+                                        *n -= 1;
+                                        if buf[*n] & 0xC0 != 0x80 {
+                                            break;
+                                        }
+                                    }
+                                }
+                                Event::Done => ed.typing = None,
+                                _ => {}
+                            }
+                            return Reply::Redraw;
+                        }
                         let (buf, n): (&mut [u8; 64], &mut usize) = match ed.typing {
                             Some(EditText::Title) => (&mut ed.title, &mut ed.title_n),
                             Some(EditText::Place) => (&mut ed.place, &mut ed.place_n),
-                            None => return Reply::Nothing,
+                            _ => return Reply::Nothing,
                         };
                         match e {
                             Event::Char(c) if *n < buf.len() => {
@@ -4741,6 +5158,8 @@ impl Program for Calendar {
             (View::Zones, _) if self.io.typing => Some(Field::Line),
             (View::Edit, Some(EditText::Title)) => Some(Field::Name),
             (View::Edit, Some(EditText::Place)) => Some(Field::Address),
+            (View::Edit, Some(EditText::Note)) => Some(Field::Sentence),
+            (View::Edit, Some(EditText::Cats)) => Some(Field::Name),
             _ => None,
         }
     }
@@ -4753,8 +5172,16 @@ impl Program for Calendar {
                 &b""[..]
             }
         };
+        let ca = |k: usize| {
+            if k < self.n_cat_sugg {
+                self.cat_sugg[k].get()
+            } else {
+                &b""[..]
+            }
+        };
         match self.edit.and_then(|e| e.typing) {
             Some(EditText::Place) => [st(0), st(1), st(2)],
+            Some(EditText::Cats) => [ca(0), ca(1), ca(2)],
             _ => [&[], &[], &[]],
         }
     }

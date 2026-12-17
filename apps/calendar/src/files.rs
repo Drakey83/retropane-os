@@ -830,6 +830,8 @@ fn emit_from(
             alarm: r.num(tag::REMIND),
             uid: r.text(tag::UID),
             categories: r.text(tag::CATEGORIES),
+            private: r.num(tag::PRIVATE).is_some(),
+            busy: r.num(tag::BUSY).map(|v| v.min(3) as u8),
             keep: r.text(tag::KEEP),
             left_out: r.text(tag::LEFT_OUT),
         };

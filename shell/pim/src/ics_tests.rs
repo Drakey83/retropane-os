@@ -97,6 +97,8 @@ fn out<'a>(e: &'a Event, id: u32) -> Out<'a> {
         alarm: e.alarm,
         uid: e.uid.get(),
         categories: e.categories.get(),
+        private: e.private,
+        busy: e.busy,
         keep: e.keep.get(),
         left_out: e.left_out.bytes(),
     }
@@ -255,13 +257,17 @@ fn an_outlook_meeting_keeps_every_line_through_a_written_file() {
     assert_eq!(e.rule, None, "BYSETPOS isn't the store's");
     // Its instance taken out: a day of its own (R525), not a kept line.
     assert_eq!(e.left_out.days().collect::<Vec<_>>(), [day(2027, 1, 4)]);
+    // Private and out of office: fields of their own now (Calendar shows
+    // and changes them), not kept lines; OOF wins over TRANSP.
+    assert!(e.private);
+    assert_eq!(e.busy, Some(3));
     let mut kept = Vec::new();
     crate::keep::each_line(e.keep.get(), |l| kept.push(l.to_vec()));
+    assert!(!kept.iter().any(|k| k.starts_with(b"CLASS")
+        || k.starts_with(b"TRANSP")
+        || k.starts_with(b"X-MICROSOFT-CDO-BUSYSTATUS")));
     for want in [
-        &b"CLASS:PRIVATE"[..],
-        b"X-MICROSOFT-CDO-BUSYSTATUS:OOF",
-        b"TRANSP:OPAQUE",
-        b"ORGANIZER;CN=Pat Lee:mailto:pat@contoso.example",
+        &b"ORGANIZER;CN=Pat Lee:mailto:pat@contoso.example"[..],
         b"ATTENDEE;CN=Ada Lovelace;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE:mai\r\n lto:ada@contoso.example",
         b"RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1",
         b"SEQUENCE:3",
@@ -281,6 +287,32 @@ fn an_outlook_meeting_keeps_every_line_through_a_written_file() {
     assert!(text.contains("EXDATE:20270104T170000Z\r\n"), "{text}");
     assert!(
         text.contains("CATEGORIES:Business,Red Category\r\n"),
+        "{text}"
+    );
+    for l in [
+        "CLASS:PRIVATE\r\n",
+        "X-MICROSOFT-CDO-BUSYSTATUS:OOF\r\n",
+        "TRANSP:OPAQUE\r\n",
+    ] {
+        assert_eq!(text.matches(l).count(), 1, "{l} once: {text}");
+    }
+}
+
+#[test]
+fn a_free_event_by_transp_alone_and_an_unknown_status_kept() {
+    let ev = all(b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20261207T170000Z\r\nSUMMARY:Lunch\r\nTRANSP:TRANSPARENT\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20261207T170000Z\r\nSUMMARY:Odd\r\nX-MICROSOFT-CDO-BUSYSTATUS:WORKINGELSEWHERE\r\nCLASS:PUBLIC\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+    assert_eq!(ev[0].busy, Some(0), "transparent is free");
+    assert_eq!(ev[1].busy, None);
+    assert!(!ev[1].private);
+    let mut kept = Vec::new();
+    crate::keep::each_line(ev[1].keep.get(), |l| kept.push(l.to_vec()));
+    assert_eq!(
+        kept,
+        [b"X-MICROSOFT-CDO-BUSYSTATUS:WORKINGELSEWHERE".to_vec()]
+    );
+    let text = std::string::String::from_utf8_lossy(&write_all(&ev)).into_owned();
+    assert!(
+        text.contains("X-MICROSOFT-CDO-BUSYSTATUS:FREE\r\nTRANSP:TRANSPARENT\r\n"),
         "{text}"
     );
 }

@@ -270,6 +270,8 @@ impl View<'_, '_> {
                     alarm: r.num(tag::REMIND),
                     uid: r.text(tag::UID),
                     categories: r.text(tag::CATEGORIES),
+                    private: r.num(tag::PRIVATE).is_some(),
+                    busy: r.num(tag::BUSY).map(|v| v.min(3) as u8),
                     keep: r.text(tag::KEEP),
                     left_out: r.text(tag::LEFT_OUT),
                 };
@@ -675,6 +677,8 @@ fn event_fields(e: &ics::Event) -> Vec<(u8, Vec<u8>)> {
         (tag::REMIND, e.alarm.map_or(vec![], le)),
         (tag::UID, e.uid.get().into()),
         (tag::CATEGORIES, e.categories.get().into()),
+        (tag::PRIVATE, if e.private { le(1) } else { vec![] }),
+        (tag::BUSY, e.busy.map_or(vec![], |b| le(u32::from(b)))),
         (tag::KEEP, e.keep.get().into()),
         (tag::LEFT_OUT, e.left_out.bytes().into()),
     ]

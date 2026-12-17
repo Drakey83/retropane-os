@@ -553,14 +553,24 @@ fn the_dpad_works_the_editor_the_calendars_and_the_quick_add_sheet() {
         c.event(Event::Key(Key::Down), &cx);
     }
     assert_eq!(c.edit.unwrap().row, Some(8));
-    // Right is Delete (the centre is Make a task, beside it).
+    // Right is Delete, left Make a task, the centre More... between.
     c.event(Event::Key(Key::Right), &cx);
     assert!(c.edit.unwrap().confirm_delete);
     c.event(Event::Key(Key::Up), &cx);
     c.event(Event::Key(Key::Down), &cx);
     assert!(!c.edit.unwrap().confirm_delete);
-    c.event(Event::Key(Key::Enter), &cx);
+    c.event(Event::Key(Key::Left), &cx);
     assert!(c.edit.unwrap().task_made && !c.edit.unwrap().confirm_delete);
+    c.event(Event::Key(Key::Enter), &cx);
+    assert!(c.edit.unwrap().more, "the centre opens More");
+    c.event(Event::Key(Key::SoftLeft), &cx);
+    assert!(
+        !c.edit.unwrap().more && c.view == View::Edit,
+        "Back to the first page"
+    );
+    for _ in 0..9 {
+        c.event(Event::Key(Key::Down), &cx);
+    }
     c.event(Event::Key(Key::Right), &cx);
     c.event(Event::Key(Key::Right), &cx);
     assert!(pim.borrow().as_ref().unwrap().get(id).is_none());
@@ -2539,4 +2549,212 @@ fn the_views_options_are_kept_and_followed() {
     draw(&mut c, &cx);
     assert_eq!(c.view, View::Home);
     assert!(c.sunday(&cx));
+}
+
+/// An appointment kept today at 3 PM with `more` fields, the editor open
+/// on it: its id.
+fn editing(
+    c: &mut Calendar,
+    cx: &Ctx,
+    pim: &'static core::cell::RefCell<Option<Store<'static>>>,
+    more: &[(u8, &[u8])],
+) -> u32 {
+    let st = (date::start_of(19_723) + 15 * 60).to_le_bytes();
+    let ln = 60u32.to_le_bytes();
+    let mut f = vec![
+        (tag::TITLE, &b"Design review"[..]),
+        (tag::START, &st[..]),
+        (tag::MINUTES, &ln[..]),
+    ];
+    f.extend_from_slice(more);
+    let id = pim
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(Kind::Appointment, None, &f)
+        .unwrap();
+    draw(c, cx);
+    c.open_edit(cx, Some(id));
+    draw(c, cx);
+    id
+}
+
+fn pen(c: &mut Calendar, cx: &Ctx, r: Rect) {
+    c.event(
+        Event::PenUp {
+            x: r.x + 4,
+            y: r.y + r.h / 2,
+        },
+        cx,
+    );
+    draw(c, cx);
+}
+
+#[test]
+fn the_more_page_keeps_a_note_categories_status_and_private() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    let id = editing(
+        &mut c,
+        &cx,
+        pim,
+        &[(tag::CATEGORIES, b"Business\nRed Category")],
+    );
+    pen(&mut c, &cx, more_key(true, false));
+    assert!(c.edit.unwrap().more);
+    assert_eq!(c.softkeys(), ("Back", "Done"));
+    assert_eq!(
+        &c.edit.unwrap().cats[..c.edit.unwrap().cats_n],
+        b"Business, Red Category",
+        "one name a line, shown as a typed line"
+    );
+    // The note, typed in sentences.
+    pen(&mut c, &cx, M_NOTE);
+    assert_eq!(c.keyboard(), Some(Field::Sentence));
+    for &ch in b"Bring the slides" {
+        c.event(Event::Char(ch), &cx);
+    }
+    c.event(Event::Done, &cx);
+    // A category added.
+    pen(&mut c, &cx, M_CATS);
+    for &ch in b", Q4 " {
+        c.event(Event::Char(ch), &cx);
+    }
+    c.event(Event::Done, &cx);
+    // Tentative, private.
+    pen(&mut c, &cx, kit::chip(M_STATUS, 4, 1));
+    pen(&mut c, &cx, M_PRIVATE);
+    c.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!(c.view, View::Agenda, "Done kept it");
+    let g = pim.borrow();
+    let r = g.as_ref().unwrap().get(id).unwrap();
+    assert_eq!(r.text(tag::NOTE), b"Bring the slides");
+    assert_eq!(r.text(tag::CATEGORIES), b"Business\nRed Category\nQ4");
+    assert_eq!(r.num(tag::BUSY), Some(1));
+    assert!(r.num(tag::PRIVATE).is_some());
+    assert_eq!(r.title_shown(), b"Private appointment");
+}
+
+#[test]
+fn a_long_note_from_the_pc_is_never_cut_by_an_edit() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    let long = [b'n'; 600];
+    let id = editing(&mut c, &cx, pim, &[(tag::NOTE, &long)]);
+    // The title changed on the first page, the note untouched: kept whole.
+    pen(&mut c, &cx, Rect::new(MARGIN, E_TITLE, WIDE, 40));
+    c.event(Event::Char(b'!'), &cx);
+    c.event(Event::Key(Key::SoftRight), &cx);
+    let g = pim.borrow();
+    let r = g.as_ref().unwrap().get(id).unwrap();
+    assert_eq!(r.text(tag::TITLE), b"Design review!");
+    assert_eq!(r.text(tag::NOTE).len(), 600, "the note whole");
+    assert_eq!(r.num(tag::BUSY), None, "busy: the store's absent value");
+}
+
+#[test]
+fn copy_makes_a_new_appointment_with_everything_and_leaves_the_original() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    let id = editing(
+        &mut c,
+        &cx,
+        pim,
+        &[
+            (tag::NOTE, b"Room 4"),
+            (tag::PRIVATE, &1u32.to_le_bytes()),
+            (tag::BUSY, &3u32.to_le_bytes()),
+        ],
+    );
+    pen(&mut c, &cx, more_key(true, false));
+    pen(&mut c, &cx, M_COPY);
+    let e = c.edit.unwrap();
+    assert!(e.id.is_none() && !e.more, "a new one, on the first page");
+    // A day later, then Done.
+    pen(&mut c, &cx, Rect::new(W - MARGIN - 40, E_DAY, 30, 40));
+    c.event(Event::Key(Key::SoftRight), &cx);
+    let g = pim.borrow();
+    let s = g.as_ref().unwrap();
+    assert_eq!(s.all(Kind::Appointment).count(), 2);
+    let copy = s.all(Kind::Appointment).find(|r| r.id != id).unwrap();
+    let orig = s.get(id).unwrap();
+    assert_eq!(copy.text(tag::TITLE), b"Design review");
+    assert_eq!(copy.text(tag::NOTE), b"Room 4");
+    assert!(copy.num(tag::PRIVATE).is_some());
+    assert_eq!(copy.num(tag::BUSY), Some(3));
+    assert_eq!(copy.num(tag::START), Some(date::start_of(19_724) + 15 * 60));
+    assert_eq!(
+        orig.num(tag::START),
+        Some(date::start_of(19_723) + 15 * 60),
+        "the original stays"
+    );
+}
+
+#[test]
+fn the_more_page_by_the_dpad() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    editing(&mut c, &cx, pim, &[]);
+    for _ in 0..9 {
+        c.event(Event::Key(Key::Down), &cx);
+    }
+    c.event(Event::Key(Key::Enter), &cx);
+    assert!(c.edit.unwrap().more);
+    // Down to the status, right to Away, down to Private and on.
+    for _ in 0..3 {
+        c.event(Event::Key(Key::Down), &cx);
+    }
+    c.event(Event::Key(Key::Right), &cx);
+    assert_eq!(c.edit.unwrap().busy, 3);
+    c.event(Event::Key(Key::Down), &cx);
+    c.event(Event::Key(Key::Enter), &cx);
+    assert!(c.edit.unwrap().private);
+    c.event(Event::Key(Key::Down), &cx);
+    assert_eq!(c.edit.unwrap().row, Some(4), "Copy reached");
+}
+
+#[test]
+fn categories_in_use_are_offered_as_the_line_is_typed() {
+    let pim = store();
+    let cx = ctx(pim);
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for c in [&b"Business\nRed Category"[..], b"birthday", b"Business"] {
+            s.put(
+                Kind::Appointment,
+                None,
+                &[(tag::TITLE, b"x"), (tag::CATEGORIES, c)],
+            )
+            .unwrap();
+        }
+    }
+    let mut c = opened(19_723);
+    editing(&mut c, &cx, pim, &[]);
+    pen(&mut c, &cx, more_key(true, false));
+    pen(&mut c, &cx, M_CATS);
+    c.event(Event::Char(b'B'), &cx);
+    draw(&mut c, &cx);
+    assert_eq!(
+        c.suggestions(),
+        [&b"Business"[..], b"birthday", b""],
+        "once each, any case"
+    );
+    c.event(Event::Suggestion(0), &cx);
+    c.event(Event::Char(b'r'), &cx);
+    draw(&mut c, &cx);
+    let e = c.edit.unwrap();
+    assert_eq!(&e.cats[..e.cats_n], b"Business, r");
+    assert_eq!(
+        c.suggestions(),
+        [&b"Red Category"[..], b"", b""],
+        "not Business again"
+    );
+    c.event(Event::Suggestion(0), &cx);
+    let e = c.edit.unwrap();
+    assert_eq!(&e.cats[..e.cats_n], b"Business, Red Category, ");
 }

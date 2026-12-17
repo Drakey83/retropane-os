@@ -52,9 +52,13 @@ pub struct Event {
     pub uid: Short<96>,
     /// Its categories, one name a line ([`keep::categories_read`]).
     pub categories: Short<128>,
-    /// The lines the store doesn't map (Outlook's busy status, private,
-    /// attendees and organizer, the instances moved or taken out, a repeat
-    /// rule the store can't hold), kept whole ([`crate::keep`]).
+    /// Private (`CLASS` PRIVATE or CONFIDENTIAL).
+    pub private: bool,
+    /// Outlook's busy status ([`BUSY_WORDS`]' index), if it said one.
+    pub busy: Option<u8>,
+    /// The lines the store doesn't map (attendees and organizer, the
+    /// instances moved or taken out, a repeat rule the store can't hold),
+    /// kept whole ([`crate::keep`]).
     pub keep: Kept,
     /// The days its repeat leaves out, as its own wall days (R525).
     pub left_out: LeftOut,
@@ -74,6 +78,8 @@ impl Event {
             alarm: None,
             uid: Short::new(),
             categories: Short::new(),
+            private: false,
+            busy: None,
             keep: Kept::new(),
             left_out: LeftOut::new(),
         }
@@ -717,6 +723,30 @@ fn each_dyn(text: &[u8], ev: &mut Event, take: &mut dyn FnMut(&Event) -> bool) {
                     keep::categories_read(value, &mut e.categories);
                 }
             }
+            b"CLASS" => {
+                if let Some(e) = inside.then_some(&mut *ev) {
+                    e.private = matches!(value, b"PRIVATE" | b"CONFIDENTIAL");
+                }
+            }
+            // Outlook's status wins over TRANSP, whichever comes first;
+            // one it names that isn't ours is kept as it came.
+            b"X-MICROSOFT-CDO-BUSYSTATUS" => {
+                if let Some(e) = inside.then_some(&mut *ev) {
+                    match BUSY_WORDS.iter().position(|w| *w == value) {
+                        Some(k) => e.busy = Some(k as u8),
+                        None => {
+                            let _ = keep::carry(&mut e.keep, lines.raw());
+                        }
+                    }
+                }
+            }
+            b"TRANSP" => {
+                if let Some(e) = inside.then_some(&mut *ev)
+                    && e.busy.is_none()
+                {
+                    e.busy = Some(if value == b"TRANSPARENT" { 0 } else { 2 });
+                }
+            }
             // The days left out (R525), each as the event's own wall day (a
             // UTC one or one in another zone moved into the start's: its
             // day there can be the one before or after); a value that
@@ -743,6 +773,10 @@ fn each_dyn(text: &[u8], ev: &mut Event, take: &mut dyn FnMut(&Event) -> bool) {
         }
     }
 }
+
+/// Outlook's busy statuses as `X-MICROSOFT-CDO-BUSYSTATUS` writes them, in
+/// the store's order ([`crate::store::tag::BUSY`]).
+pub const BUSY_WORDS: [&[u8]; 4] = [b"FREE", b"TENTATIVE", b"BUSY", b"OOF"];
 
 // ---- Writing ------------------------------------------------------------
 
@@ -774,6 +808,10 @@ pub struct Out<'a> {
     pub uid: &'a [u8],
     /// Its categories, one name a line.
     pub categories: &'a [u8],
+    /// Private.
+    pub private: bool,
+    /// Its busy status ([`BUSY_WORDS`]' index), if one is kept.
+    pub busy: Option<u8>,
     /// The lines it came with that the store doesn't map, written back
     /// as they came ([`crate::keep::each_line`]).
     pub keep: &'a [u8],
@@ -1082,6 +1120,23 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
         f.end();
     }
     crate::vcard::categories(&mut f, e.categories);
+    if e.private {
+        f.put(b"CLASS:PRIVATE");
+        f.end();
+    }
+    // Both Outlook's status and the standard's TRANSP (free shows
+    // through; anything else holds the time).
+    if let Some(b) = e.busy {
+        f.put(b"X-MICROSOFT-CDO-BUSYSTATUS:");
+        f.put(BUSY_WORDS[usize::from(b.min(3))]);
+        f.end();
+        f.put(if b == 0 {
+            b"TRANSP:TRANSPARENT"
+        } else {
+            b"TRANSP:OPAQUE"
+        });
+        f.end();
+    }
     crate::vcard::kept(&mut f, e.keep);
     f.put(b"END:VEVENT");
     f.end();

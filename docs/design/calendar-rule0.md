@@ -252,14 +252,14 @@ be missing.
 | A new appointment: subject, location, start and end, all day | New Appointment | built | apps/calendar/src/lib.rs |
 | Repeating appointments, the pattern shown in words | Occurs; Edit Pattern | built | shell/pim/src/repeat.rs, apps/calendar/src/lib.rs |
 | A reminder before it, with a sound and snooze | Reminder | built | shell/pim/src/remind.rs, services/audio/src/chime.rs, apps/calendar/src/lib.rs |
-| Categories given to an appointment, chosen from a list or new | Categories | pending |  |
-| Busy, free, tentative or out of office shown and chosen | Status | pending |  |
-| Private appointments (sensitivity) | Sensitivity | pending |  |
-| Notes written on an appointment | Notes tab | pending |  |
-| Attendees: required and optional, a meeting request sent to them | Attendees; Send meeting request | pending |  |
-| A meeting request answered: accept, tentative, decline, propose a new time; reply and forward | Messaging's meeting request | pending |  |
+| Categories given to an appointment, chosen from a list or new (ours: the editor's More page, a typed line with the names already in use offered in the keyboard's strip as it is typed; one name a line in the store, CATEGORIES in files) | Categories | built | apps/calendar/src/lib.rs, shell/pim/src/ics.rs |
+| Busy, free, tentative or out of office shown and chosen (ours: More's STATUS chips; Outlook's X-MICROSOFT-CDO-BUSYSTATUS and TRANSP read and written) | Status | built | apps/calendar/src/lib.rs, shell/pim/src/ics.rs |
+| Private appointments (sensitivity; ours: More's PRIVATE, CLASS:PRIVATE in and out; outside Calendar, on Today, a reminder, the alarm and Classic's gadget, it says "Private appointment") | Sensitivity | built | apps/calendar/src/lib.rs, shell/pim/src/ics.rs, shell/pim/src/store.rs |
+| Notes written on an appointment (ours: More's NOTE, typed in sentences; a longer note from the PC is written back only when changed, never cut) | Notes tab | built | apps/calendar/src/lib.rs |
+| Attendees: required and optional, a meeting request sent to them | Attendees; Send meeting request | blocked: owner 2026-12-11 mail waits on the turnkey sign-in work (R642's TLS needs his yes): a meeting request travels by e-mail; a file's attendees and organizer are kept whole meanwhile |  |
+| A meeting request answered: accept, tentative, decline, propose a new time; reply and forward | Messaging's meeting request | blocked: owner 2026-12-11 mail waits on the turnkey sign-in work (R642's TLS needs his yes): the request and its answer are e-mail |  |
 | Delete an appointment, and only one day of a repeat or the series (ours: Delete, then "This day" or "All of them" for a repeat, R566) | Delete Appointment; All or One | built | apps/calendar/src/lib.rs |
-| Copy an appointment (cut, copy, paste) | Edit > Cut, Copy, Paste | pending |  |
+| Copy an appointment (cut, copy, paste; ours: More's Copy makes the editor a new appointment with everything this one has, its day stepped on the first page, Done adds it) | Edit > Cut, Copy, Paste | built | apps/calendar/src/lib.rs |
 | Beam an appointment | Beam Appointment | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
 | Out of Office (the Exchange server's) | Tools > Out of Office | blocked: owner 2026-11-15 sign off without it: Exchange and online accounts need an app registration and accounts only the owner can create, and a server to test against |  |
 | Show only some categories | Filter | pending |  |
