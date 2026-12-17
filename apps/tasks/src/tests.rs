@@ -494,8 +494,8 @@ fn a_long_list_goes_on_over_the_page_and_a_done_task_can_be_unticked() {
     assert_eq!(t.revealed, Some(gone));
     assert_eq!(
         t.list_targets().1,
-        7,
-        "the actions, the REPEAT row and the three-dot key"
+        14,
+        "the actions, the REPEAT row, the start chips, NOTE, PRIVATE, COPY and the three-dot key"
     );
     // (The line that adds a step first, then down to the actions.)
     t.event(Event::Key(Key::Down), &cx);
@@ -1320,6 +1320,12 @@ fn tasks_are_imported_from_the_cards_list_and_exported_whole_in_pieces() {
         true
     });
     assert_eq!(back.len(), 3, "{text}");
+    // Each task's list goes out as a category (Outlook files by them).
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("CATEGORIES:") && l.contains("Work")),
+        "the list as a category: {text}"
+    );
     assert!(back.contains(&(
         b"Call the bank".to_vec(),
         b"step-1@x".to_vec(),
@@ -1347,4 +1353,330 @@ fn settings_your_apps_opens_tasks_on_its_settings_page() {
     draw(&mut t, &cx);
     t.event(Event::Key(Key::SoftLeft), &cx);
     assert_eq!(t.page, None);
+}
+
+/// A task typed, opened: its id.
+fn one_open(t: &mut Tasks, cx: &Ctx, line: &[u8]) -> u32 {
+    typed(t, cx, line);
+    draw(t, cx);
+    let id = t.rows_at[0].1;
+    t.revealed = Some(id);
+    draw(t, cx);
+    id
+}
+
+#[test]
+fn an_open_tasks_rows_push_the_next_task_below_them() {
+    // The task under an opened one was drawn over its rows (its place in
+    // the list never moved past them): found writing the start rows.
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(None));
+    draw(&mut t, &cx);
+    typed(&mut t, &cx, b"Second today");
+    typed(&mut t, &cx, b"First today");
+    draw(&mut t, &cx);
+    let first = t.rows_at[0].1;
+    t.revealed = Some(first);
+    draw(&mut t, &cx);
+    assert_eq!(t.n_rows, 2, "both tasks on screen");
+    let below = t.rows_at[1].0;
+    for r in [t.repeat_key, t.start_row, t.note_key, t.copy_key] {
+        assert!(below.y >= r.y + r.h, "{below:?} under {r:?}");
+    }
+}
+
+#[test]
+fn a_task_starts_on_a_chip_and_the_list_says_so() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(Some(0)));
+    draw(&mut t, &cx);
+    let id = one_open(&mut t, &cx, b"Plan the trip");
+    let start = |pim: &core::cell::RefCell<Option<Store<'static>>>| {
+        pim.borrow()
+            .as_ref()
+            .unwrap()
+            .get(id)
+            .unwrap()
+            .num(tag::START_DAY)
+    };
+    // In a week.
+    tap_chip(&mut t, &cx, 3);
+    assert_eq!(start(pim), Some(19_723 + 7));
+    assert_eq!(t.revealed, Some(id), "the task stays open");
+    // None takes it away.
+    draw(&mut t, &cx);
+    tap_chip(&mut t, &cx, 0);
+    assert_eq!(start(pim), None);
+    // Tomorrow, and closed: the row says when it starts.
+    draw(&mut t, &cx);
+    tap_chip(&mut t, &cx, 2);
+    t.revealed = None;
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut t, &mut f, &cx);
+    let d = rp_pim::date::date_of(19_724);
+    let want = std::format!(
+        "starts {} {}",
+        rp_pim::date::MONTHS[usize::from(d.month - 1)],
+        d.day
+    );
+    assert!(
+        f.cmds().any(|c| matches!(c, rp_app::Cmd::Text { text, .. }
+            if std::string::String::from_utf8_lossy(f.text_of(*text)).contains(&want))),
+        "{want} in the row"
+    );
+}
+
+#[test]
+fn a_private_task_keeps_its_title_to_tasks() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(Some(0)));
+    draw(&mut t, &cx);
+    let id = one_open(&mut t, &cx, b"Doctor about the knee");
+    let k = t.private_key;
+    tap(&mut t, &cx, k);
+    {
+        let g = pim.borrow();
+        let r = g.as_ref().unwrap().get(id).unwrap();
+        assert!(r.num(tag::PRIVATE).is_some());
+        assert_eq!(
+            r.title_shown(),
+            b"Private task",
+            "what Today and a reminder show"
+        );
+        assert_eq!(
+            r.text(tag::TITLE),
+            b"Doctor about the knee",
+            "Tasks keeps it"
+        );
+    }
+    draw(&mut t, &cx);
+    let k = t.private_key;
+    tap(&mut t, &cx, k);
+    let g = pim.borrow();
+    let r = g.as_ref().unwrap().get(id).unwrap();
+    assert!(r.num(tag::PRIVATE).is_none());
+    assert_eq!(r.title_shown(), b"Doctor about the knee");
+}
+
+#[test]
+fn a_copy_is_a_task_of_its_own_with_its_steps_open() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(Some(0)));
+    draw(&mut t, &cx);
+    let id = one_open(&mut t, &cx, b"Pack tomorrow !1");
+    // Two steps, one ticked; a note.
+    typed(&mut t, &cx, b"Charger");
+    typed(&mut t, &cx, b"Tickets");
+    draw(&mut t, &cx);
+    let s0 = t.steps_at[0];
+    tap(&mut t, &cx, s0.0);
+    draw(&mut t, &cx);
+    let k = t.note_key;
+    tap(&mut t, &cx, k);
+    assert_eq!(t.keyboard(), Some(Field::Sentence));
+    for &c in b"Gate 12" {
+        t.event(Event::Char(c), &cx);
+    }
+    t.event(Event::Done, &cx);
+    draw(&mut t, &cx);
+    let k = t.copy_key;
+    tap(&mut t, &cx, k);
+    let copy = t.revealed.expect("the copy opened");
+    assert_ne!(copy, id);
+    let g = pim.borrow();
+    let s = g.as_ref().unwrap();
+    let (a, b) = (s.get(id).unwrap(), s.get(copy).unwrap());
+    for tg in [tag::TITLE, tag::DUE, tag::PRIORITY, tag::LIST, tag::NOTE] {
+        assert_eq!(a.text(tg), b.text(tg), "field {tg} copied");
+    }
+    assert_eq!(b.text(tag::NOTE), b"Gate 12");
+    let steps: std::vec::Vec<_> = s
+        .all(Kind::Task)
+        .filter(|c| c.num(tag::PARENT) == Some(copy))
+        .collect();
+    assert_eq!(steps.len(), 2, "its steps copied");
+    assert!(steps.iter().all(|c| c.num(tag::DONE).is_none()), "open");
+}
+
+#[test]
+fn a_note_is_written_kept_and_left_as_it_was_on_cancel() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(Some(0)));
+    draw(&mut t, &cx);
+    let id = one_open(&mut t, &cx, b"Call the plumber");
+    let k = t.note_key;
+    tap(&mut t, &cx, k);
+    for &c in "Ask about the café's pipes".as_bytes() {
+        t.event(Event::Char(c), &cx);
+    }
+    // Delete takes back the "s".
+    t.event(Event::Delete, &cx);
+    draw(&mut t, &cx);
+    assert_eq!(t.softkeys(), ("Cancel", "Done"));
+    t.event(Event::Key(Key::SoftRight), &cx);
+    let note = |pim: &core::cell::RefCell<Option<Store<'static>>>| {
+        pim.borrow()
+            .as_ref()
+            .unwrap()
+            .get(id)
+            .unwrap()
+            .text(tag::NOTE)
+            .to_vec()
+    };
+    assert_eq!(note(pim), "Ask about the café's pipe".as_bytes());
+    // A whole two-byte letter goes with one Delete.
+    draw(&mut t, &cx);
+    let k = t.note_key;
+    tap(&mut t, &cx, k);
+    assert_eq!(t.note_n, note(pim).len(), "opens on the note");
+    for _ in 0..12 {
+        t.event(Event::Delete, &cx);
+    }
+    assert_eq!(&t.note[..t.note_n], b"Ask about the");
+    // Cancel: the note as it was.
+    t.event(Event::Key(Key::SoftLeft), &cx);
+    assert_eq!(t.note_for, None);
+    assert_eq!(note(pim), "Ask about the café's pipe".as_bytes());
+    // The row shows it.
+    draw(&mut t, &cx);
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut t, &mut f, &cx);
+    assert!(f.cmds().any(|c| matches!(c, rp_app::Cmd::Text { text, .. }
+        if f.text_of(*text).starts_with(b"Ask about"))));
+}
+
+#[test]
+fn new_tasks_get_the_chosen_reminder_unless_it_is_past() {
+    let pim = store();
+    let cx = ctx(pim); // noon
+    let mut t = opened(19_723);
+    t.show(View::List(Some(0)));
+    draw(&mut t, &cx);
+    t.prefs[2] = 2; // 9 in the morning
+    typed(&mut t, &cx, b"Water the plants tomorrow");
+    typed(&mut t, &cx, b"Post the letter today");
+    t.prefs[2] = 4; // 5 in the evening
+    typed(&mut t, &cx, b"Run today");
+    t.prefs[2] = 0;
+    typed(&mut t, &cx, b"Read tomorrow");
+    let g = pim.borrow();
+    let s = g.as_ref().unwrap();
+    let at = |title: &[u8]| {
+        s.all(Kind::Task)
+            .find(|r| r.text(tag::TITLE) == title)
+            .unwrap()
+            .num(tag::REMIND_AT)
+    };
+    let day = rp_pim::date::start_of;
+    assert_eq!(at(b"Water the plants"), Some(day(19_724) + 9 * 60));
+    assert_eq!(at(b"Post the letter"), None, "9 AM today is past at noon");
+    assert_eq!(at(b"Run"), Some(day(19_723) + 17 * 60));
+    assert_eq!(at(b"Read"), None, "Never");
+}
+
+#[test]
+fn the_sort_setting_orders_a_list() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(Some(0)));
+    draw(&mut t, &cx);
+    typed(&mut t, &cx, b"banana tomorrow !1");
+    typed(&mut t, &cx, b"apple tomorrow !3");
+    typed(&mut t, &cx, b"cherry today");
+    let titles = |t: &mut Tasks, cx: &Ctx| {
+        draw(t, cx);
+        t.rows_at[..t.n_rows]
+            .iter()
+            .map(|r| {
+                t.tasks
+                    .iter()
+                    .flatten()
+                    .find(|x| x.id == r.1)
+                    .unwrap()
+                    .title
+                    .get()
+                    .to_vec()
+            })
+            .collect::<std::vec::Vec<_>>()
+    };
+    let v = |a: &[&[u8]]| a.iter().map(|x| x.to_vec()).collect::<std::vec::Vec<_>>();
+    let low = |t: &mut Tasks, cx: &Ctx| {
+        titles(t, cx)
+            .into_iter()
+            .map(|x| x.to_ascii_lowercase())
+            .collect::<std::vec::Vec<_>>()
+    };
+    assert_eq!(
+        low(&mut t, &cx),
+        v(&[b"cherry", b"banana", b"apple"]),
+        "due first"
+    );
+    t.prefs[3] = 1;
+    assert_eq!(
+        low(&mut t, &cx),
+        v(&[b"banana", b"apple", b"cherry"]),
+        "priority first"
+    );
+    t.prefs[3] = 2;
+    assert_eq!(
+        low(&mut t, &cx),
+        v(&[b"apple", b"banana", b"cherry"]),
+        "by name"
+    );
+}
+
+#[test]
+fn a_category_naming_a_list_files_an_imported_task_there() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = Tasks::new(&FIRST_LISTS);
+    draw(&mut t, &cx);
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(Kind::List, None, &[(tag::NAME, b"Inbox")])
+        .unwrap();
+    let home = pim
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(
+            Kind::List,
+            None,
+            &[(tag::NAME, b"Home"), (tag::COLOUR, &2u32.to_le_bytes())],
+        )
+        .unwrap();
+    t.import(
+        b"BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:a@x\r\nSUMMARY:Fix the gate\r\nCATEGORIES:Errands,home\r\nCLASS:PRIVATE\r\nEND:VTODO\r\nBEGIN:VTODO\r\nUID:b@x\r\nSUMMARY:Other\r\nCATEGORIES:Nothing here\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+        &cx,
+    );
+    let g = pim.borrow();
+    let s = g.as_ref().unwrap();
+    let r = s
+        .all(Kind::Task)
+        .find(|r| r.text(tag::UID) == b"a@x")
+        .unwrap();
+    assert_eq!(r.num(tag::LIST), Some(home), "home, any case");
+    assert!(r.num(tag::PRIVATE).is_some(), "private came in");
+    let o = s
+        .all(Kind::Task)
+        .find(|r| r.text(tag::UID) == b"b@x")
+        .unwrap();
+    assert_ne!(o.num(tag::LIST), Some(home));
+}
+
+fn tap_chip(t: &mut Tasks, cx: &Ctx, k: usize) {
+    let r = kit::chip(t.start_row, STARTS.len(), k);
+    tap(t, cx, r);
 }

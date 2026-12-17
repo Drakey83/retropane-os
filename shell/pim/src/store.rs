@@ -230,6 +230,10 @@ pub mod tag {
     pub const ADDRESS_KIND: u8 = 44;
     /// Task: the day it starts (days from 1970, as [`DUE`]).
     pub const START_DAY: u8 = 26;
+    /// Task or appointment: private (iCalendar's `CLASS:PRIVATE` or
+    /// `CONFIDENTIAL`, Windows Mobile's Sensitivity): its title shown in
+    /// its own app only ([`super::Rec::title_shown`]); present means yes.
+    pub const PRIVATE: u8 = 27;
     /// Contact: the name's title before it ("Dr.").
     pub const PREFIX: u8 = 55;
     /// Contact: middle name.
@@ -280,6 +284,20 @@ impl<'a> Rec<'a> {
     pub fn num(&self, tag: u8) -> Option<u32> {
         let d: [u8; 4] = self.field(tag)?.try_into().ok()?;
         Some(u32::from_le_bytes(d))
+    }
+
+    /// Its title as shown outside its own app (Today, a reminder, the
+    /// alarm's card, the lock screen): a private one's kind in its place,
+    /// so a glance at the X51v gives nothing away (Windows Mobile's
+    /// Sensitivity only told Outlook; iOS hides a locked screen's
+    /// previews the same way).
+    #[must_use]
+    pub fn title_shown(&self) -> &'a [u8] {
+        match (self.num(tag::PRIVATE).is_some(), self.kind) {
+            (false, _) => self.text(tag::TITLE),
+            (true, Kind::Task) => b"Private task",
+            (true, _) => b"Private appointment",
+        }
     }
 }
 

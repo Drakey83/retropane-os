@@ -758,7 +758,7 @@ impl Shell {
         let mut who = [0u8; 64];
         let title = match r.kind {
             Kind::Contact => person_name(&r, &mut who),
-            _ => r.text(tag::TITLE),
+            _ => r.title_shown(),
         };
         let title = if title.is_empty() {
             &b"Reminder"[..]
@@ -869,7 +869,7 @@ impl Shell {
         let title = if person {
             person_name(&r, &mut who)
         } else {
-            r.text(tag::TITLE)
+            r.title_shown()
         };
         let title = if title.is_empty() && task {
             &b"Task"[..]
@@ -1018,7 +1018,7 @@ impl Shell {
         let title = if person {
             person_name(r, &mut who)
         } else {
-            r.text(tag::TITLE)
+            r.title_shown()
         };
         let title: &[u8] = if title.is_empty() { b"Alarm" } else { title };
         let title = fit(self.fonts.title, title, card.w - 40);

@@ -48,13 +48,14 @@ fn a_windows_mobile_task_reads_into_the_stores_fields_and_keeps_the_rest() {
     assert!(r.after && r.every == Every::Week && r.n == 2, "{r:?}");
     // The alarm at 17:00 UTC is 9:00 on the device.
     assert_eq!(a.at, Some(date::start_of(day(2026, 12, 9)) + 9 * 60));
+    // Sensitivity private: a field of its own now, not a kept line.
+    assert!(a.private && !t[1].private);
     let mut kept = Vec::new();
     keep::each_line(a.keep.get(), |l| kept.push(l.to_vec()));
     assert_eq!(
         kept,
         [
-            &b"CLASS:PRIVATE"[..],
-            b"PERCENT-COMPLETE:40",
+            &b"PERCENT-COMPLETE:40"[..],
             b"STATUS:IN-PROCESS",
             b"X-MS-OLK-MILEAGE:12 miles"
         ]

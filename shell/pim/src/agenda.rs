@@ -104,7 +104,7 @@ pub fn each(
                 off,
                 at: (!all_day).then_some(at),
                 len: if all_day { 24 * 60 } else { len },
-                title: r.text(tag::TITLE),
+                title: r.title_shown(),
                 cal,
                 birthday: false,
             });
@@ -141,7 +141,7 @@ pub fn due(s: &Store<'_>, today: i32, mut out: impl FnMut(u32, &[u8], bool)) {
             continue;
         };
         if d <= today {
-            out(r.id, r.text(tag::TITLE), d < today);
+            out(r.id, r.title_shown(), d < today);
         }
     }
 }

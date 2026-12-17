@@ -100,6 +100,22 @@ fn emit_from(
             return;
         }
         todo::read_into(&r, work);
+        // Its list goes out as a category too (Outlook's way of filing
+        // it), unless one of its categories names it already.
+        if let Some(l) = r.num(tag::LIST).and_then(|l| store.get(l)) {
+            let name = l.text(tag::NAME);
+            let has = work
+                .categories
+                .get()
+                .split(|&b| b == b'\n')
+                .any(|c| c.eq_ignore_ascii_case(name));
+            if !name.is_empty() && !has {
+                if !work.categories.is_empty() {
+                    work.categories.push(b"\n");
+                }
+                work.categories.push(name);
+            }
+        }
         // A step's task, by the task's UID (or the one its id gives it).
         if let Some(p) = r.num(tag::PARENT).and_then(|p| store.get(p)) {
             let u = p.text(tag::UID);
@@ -268,10 +284,24 @@ impl Tasks {
             }
             let f = Fields::of(t);
             let l = f.list(t);
-            let mut all: [(u8, &[u8]); 12] = [(tag::LIST, &[]); 12];
-            all[..11].copy_from_slice(&l);
-            if let Some(li) = &li {
-                all[11] = (tag::LIST, li);
+            // A category naming one of the lists files it there (Outlook
+            // and Windows Mobile's categories are our coloured lists);
+            // else the list the file was read into.
+            let by_cat = t
+                .categories
+                .get()
+                .split(|&b| b == b'\n')
+                .filter(|c| !c.is_empty())
+                .find_map(|c| {
+                    store
+                        .all(Kind::List)
+                        .find(|r| r.text(tag::NAME).eq_ignore_ascii_case(c))
+                        .map(|r| r.id.to_le_bytes())
+                });
+            let mut all: [(u8, &[u8]); 13] = [(tag::LIST, &[]); 13];
+            all[..12].copy_from_slice(&l);
+            if let Some(li) = by_cat.as_ref().or(li.as_ref()) {
+                all[12] = (tag::LIST, li);
             }
             match store.put(Kind::Task, None, &all) {
                 Ok(_) => added += 1,

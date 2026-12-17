@@ -53,8 +53,11 @@ pub struct Todo {
     pub parent: Short<96>,
     /// Categories, one name a line.
     pub categories: Short<128>,
-    /// The lines the store doesn't map (private, percent done, a rule it
-    /// can't hold), kept whole.
+    /// Private (CLASS PRIVATE or CONFIDENTIAL; written back as PRIVATE,
+    /// the one private Windows Mobile and Outlook's tasks know).
+    pub private: bool,
+    /// The lines the store doesn't map (percent done, a rule it can't
+    /// hold), kept whole.
     pub keep: Kept,
 }
 
@@ -80,6 +83,7 @@ impl Todo {
             uid: Short::new(),
             parent: Short::new(),
             categories: Short::new(),
+            private: false,
             keep: Kept::new(),
         }
     }
@@ -241,7 +245,8 @@ fn each_dyn(text: &[u8], utc_offset: i32, take: &mut dyn FnMut(&Todo) -> bool) {
                 unescape(value, b' ', &mut t.parent);
             }
             b"CATEGORIES" => keep::categories_read(value, &mut t.categories),
-            // Everything else (private, percent done, Outlook's own
+            b"CLASS" => t.private = matches!(value, b"PRIVATE" | b"CONFIDENTIAL"),
+            // Everything else (percent done, Outlook's own
             // lines) kept as it came (wm-compat.md rule 1).
             _ => {
                 let _ = keep::carry(&mut t.keep, lines.raw());
@@ -340,6 +345,10 @@ fn write_dyn(t: &Todo, id: u32, stamp: i64, utc_offset: i32, out: &mut dyn FnMut
         f.end();
     }
     crate::vcard::categories(&mut f, t.categories.get());
+    if t.private {
+        f.put(b"CLASS:PRIVATE");
+        f.end();
+    }
     // A kept status or percent left as it came only while the task is
     // open: done says so itself above.
     keep::each_line(t.keep.get(), |line| {
@@ -378,6 +387,9 @@ fn write_dyn(t: &Todo, id: u32, stamp: i64, utc_offset: i32, out: &mut dyn FnMut
 
 // ---- The store -----------------------------------------------------------
 
+/// A yes field's bytes (a flag present means yes: `tag::PRIVATE`).
+const YES: [u8; 4] = 1u32.to_le_bytes();
+
 /// A to-do's numbers made ready for the store's fields.
 pub struct Fields {
     due: [u8; 4],
@@ -386,7 +398,7 @@ pub struct Fields {
     flag: [u8; 4],
     done: [u8; 4],
     rule: [u8; 4],
-    has: [bool; 6],
+    has: [bool; 7],
 }
 
 impl Fields {
@@ -409,6 +421,7 @@ impl Fields {
                 t.priority > 0,
                 t.done.is_some(),
                 t.rule.is_some(),
+                t.private,
             ],
         }
     }
@@ -417,7 +430,7 @@ impl Fields {
     /// same to-do), empty where it has none. Its step-of (`PARENT`) is
     /// the caller's: a UID found among the store's tasks.
     #[must_use]
-    pub fn list<'a>(&'a self, t: &'a Todo) -> [(u8, &'a [u8]); 11] {
+    pub fn list<'a>(&'a self, t: &'a Todo) -> [(u8, &'a [u8]); 12] {
         use crate::store::tag;
         let n = |k: usize, b: &'a [u8; 4]| if self.has[k] { &b[..] } else { &[][..] };
         [
@@ -431,6 +444,7 @@ impl Fields {
             (tag::REPEAT, n(5, &self.rule)),
             (tag::UID, t.uid.get()),
             (tag::CATEGORIES, t.categories.get()),
+            (tag::PRIVATE, n(6, &YES)),
             (tag::KEEP, t.keep.get()),
         ]
     }
@@ -452,6 +466,7 @@ pub fn read_into(r: &crate::store::Rec<'_>, t: &mut Todo) {
     t.rule = r.num(tag::REPEAT).and_then(|v| Rule::unpack(v, from));
     t.uid.push(r.text(tag::UID));
     t.categories.push(r.text(tag::CATEGORIES));
+    t.private = r.num(tag::PRIVATE).is_some();
     keep::each_line(r.text(tag::KEEP), |l| {
         let _ = keep::carry(&mut t.keep, l);
     });

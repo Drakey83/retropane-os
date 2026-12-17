@@ -72,6 +72,10 @@ pub struct Task {
     /// A repeating task's past completions (it moves on to its next day
     /// when ticked, so these count its done days).
     pub log: Log,
+    /// The day it starts (days from 1970), if any: shown while ahead.
+    pub start: Option<i32>,
+    /// Private: its title kept to this app (`tag::PRIVATE`).
+    pub private: bool,
 }
 
 /// The days a repeating task was done (`tag::DONE_LOG`), newest last.
@@ -130,7 +134,7 @@ pub enum View {
 
 /// Tasks' settings (R412's one page; R411's ring and sound for a task's
 /// time).
-const SETTINGS: [Setting; 2] = [
+const SETTINGS: [Setting; 4] = [
     Setting {
         section: b"A TASK'S TIME",
         word: b"Rings",
@@ -143,7 +147,47 @@ const SETTINGS: [Setting; 2] = [
         options: &menu::TONE_NAMES,
         tone: true,
     },
+    // Windows Mobile's "Set reminders for new items" rang every new task
+    // at one fixed hour, a reminder already past included; ours picks the
+    // hour and skips one that would ring at once (a task added at 3 PM
+    // for today keeps no 9 AM reminder). Words, not "9:00 AM", so it reads
+    // the same in a 12- or 24-hour country.
+    Setting {
+        section: b"NEW TASKS",
+        word: b"Remind",
+        options: &REMIND_NEW,
+        tone: false,
+    },
+    // Windows Mobile sorted by status, priority, subject, start or due;
+    // status is ours already (done ones after the open, folded away).
+    Setting {
+        section: b"THE LISTS",
+        word: b"Sort",
+        options: &SORTS,
+        tone: false,
+    },
 ];
+/// A new task's reminder on its day ([`SETTINGS`]' third), and its
+/// minute from midnight.
+const REMIND_NEW: [&[u8]; 5] = [
+    b"Never",
+    b"At 8 in the morning",
+    b"At 9 in the morning",
+    b"At noon",
+    b"At 5 in the evening",
+];
+const REMIND_MINUTE: [u16; 5] = [0, 8 * 60, 9 * 60, 12 * 60, 17 * 60];
+/// The lists' orders ([`SETTINGS`]' fourth).
+const SORTS: [&[u8]; 4] = [
+    b"Due, then priority",
+    b"Priority, then due",
+    b"Name",
+    b"Start date",
+];
+/// The opened task's start chips: none, today, tomorrow, a week on.
+const STARTS: [&[u8]; 4] = [b"None", b"Today", b"Tomorrow", b"In a week"];
+/// A note's most bytes (the organizer's `Todo::note`).
+pub const NOTE_MAX: usize = 256;
 /// The three-dot menu's actions (R412), before Settings and About.
 const ACTIONS: [menu::Action; 4] = [
     menu::Action::new(b"Lists", b"make, rename, recolor"),
@@ -191,6 +235,16 @@ pub struct Tasks {
     /// task (and the D-pad's row in it), its rows as drawn, and the task a
     /// typed "every ..." line sets the repeat of (the sheet's Typed...).
     repeat_key: Rect,
+    /// The open task's start chips, its note row, its private switch and
+    /// its copy key.
+    start_row: Rect,
+    note_key: Rect,
+    private_key: Rect,
+    copy_key: Rect,
+    /// The note being written (the task's, its bytes, how many).
+    note_for: Option<u32>,
+    note: [u8; NOTE_MAX],
+    note_n: usize,
     repeat_pick: Option<(u32, u8)>,
     repeat_rows: [Rect; REPEAT_CHOICES],
     repeat_for: Option<u32>,
@@ -457,6 +511,13 @@ macro_rules! tasks_start {
             },
             pad: None,
             repeat_key: Rect::new(0, 0, 0, 0),
+            start_row: Rect::new(0, 0, 0, 0),
+            note_key: Rect::new(0, 0, 0, 0),
+            private_key: Rect::new(0, 0, 0, 0),
+            copy_key: Rect::new(0, 0, 0, 0),
+            note_for: None,
+            note: [0; NOTE_MAX],
+            note_n: 0,
             repeat_pick: None,
             repeat_rows: [Rect::new(0, 0, 0, 0); REPEAT_CHOICES],
             repeat_for: None,
@@ -571,6 +632,8 @@ impl Tasks {
                 steps: (done, of),
                 repeats: r.num(tag::REPEAT).is_some(),
                 log: Log::of(r.text(tag::DONE_LOG)),
+                start: r.num(tag::START_DAY).map(|d| d as i32),
+                private: r.num(tag::PRIVATE).is_some(),
             });
         }
     }
@@ -650,8 +713,12 @@ impl Tasks {
         let rep = repeat.map(|r| r.pack(due_day).to_le_bytes());
         // A time typed ("3pm", "15:30"): the task's time that day, and
         // when the shell's banner reminds of it.
+        let remind = REMIND_MINUTE[usize::from(self.prefs[2]).min(REMIND_MINUTE.len() - 1)];
         let at = q
             .time
+            .or_else(|| {
+                (remind > 0 && (due_day > cx.now.day || remind > cx.now.minute)).then_some(remind)
+            })
             .map(|t| (date::start_of(due_day) + u32::from(t)).to_le_bytes());
         let mut fields: [(u8, &[u8]); 6] = [
             (tag::TITLE, &clean[..cn]),
@@ -1546,6 +1613,269 @@ impl Tasks {
         (w.len(), false)
     }
 
+    /// The order of two tasks in a list by the Sort setting: due then
+    /// priority (urgency), priority then due, name, or start day; a task
+    /// with none of the thing sorted by goes after those with one.
+    fn order(sort: u8, a: &Task, b: &Task) -> core::cmp::Ordering {
+        let due = |t: &Task| t.due.unwrap_or(i32::MAX);
+        let pri = |t: &Task| 3 - i32::from(t.flag);
+        match sort {
+            1 => (pri(a), due(a)).cmp(&(pri(b), due(b))),
+            2 => {
+                let (x, y) = (a.title.get().iter(), b.title.get().iter());
+                x.map(u8::to_ascii_lowercase)
+                    .cmp(y.map(u8::to_ascii_lowercase))
+                    .then(due(a).cmp(&due(b)))
+            }
+            3 => (a.start.unwrap_or(i32::MAX), due(a)).cmp(&(b.start.unwrap_or(i32::MAX), due(b))),
+            _ => (due(a), pri(a)).cmp(&(due(b), pri(b))),
+        }
+    }
+
+    /// The open task's start, note, and private and copy rows from `y`
+    /// (Windows Mobile's Starts field, Notes tab, Sensitivity and Create
+    /// Copy, which took an edit page and a menu each; here one tap each,
+    /// in the task itself): where the next row goes.
+    fn detail_rows(&mut self, f: &mut Frame, cx: &Ctx, t: &Task, mut y: u16) -> u16 {
+        let today = cx.now.day;
+        // STARTS: the chips pick today, tomorrow or a week on; a start
+        // from a file on any other day lights none and the list says it.
+        let sr = Rect::new(MARGIN + 30, y, WIDE - 30, 40);
+        kit::panel(f, cx, sr);
+        kit::text(f, sr.x + 12, sr.y + 26, cx.fonts.label, DIM, b"STARTS");
+        let chips = Rect::new(sr.x + 80, sr.y + 4, sr.w - 80 - kit::CORNER, 32);
+        let lit = match t.start.map(|s| s - today) {
+            None => 0,
+            Some(0) => 1,
+            Some(1) => 2,
+            Some(7) => 3,
+            Some(_) => usize::MAX,
+        };
+        kit::chips(f, cx, chips, &STARTS, lit, tint::TASKS);
+        self.start_row = chips;
+        y += 44;
+        // NOTE: its first words; a touch writes it.
+        let nr = Rect::new(MARGIN + 30, y, WIDE - 30, 40);
+        kit::panel(f, cx, nr);
+        kit::text(f, nr.x + 12, nr.y + 26, cx.fonts.label, DIM, b"NOTE");
+        let mut nb = [0u8; 64];
+        let note = cx
+            .pim
+            .and_then(|c| c.try_borrow().ok())
+            .and_then(|g| {
+                g.as_ref().and_then(|s| s.get(t.id)).map(|r| {
+                    let n = r.text(tag::NOTE);
+                    // The first line, as the row has room for.
+                    let n = n.split(|&b| b == b'\n').next().unwrap_or(n);
+                    let k = n.len().min(nb.len());
+                    nb[..k].copy_from_slice(&n[..k]);
+                    k
+                })
+            })
+            .unwrap_or(0);
+        let (shown, col): (&[u8], _) = if note > 0 {
+            (&nb[..note], TEXT)
+        } else {
+            (b"None", DIM)
+        };
+        let a = Rect::new(nr.right() - kit::CORNER - 108, nr.y + 4, 108, 32);
+        kit::fitted(
+            f,
+            nr.x + 70,
+            nr.y + 27,
+            cx.fonts.ui,
+            col,
+            shown,
+            a.x - nr.x - 78,
+        );
+        kit::key(f, cx, a, kit::KeyState::Rest);
+        kit::centred(f, a, a.y + 21, cx.fonts.label, TEXT, b"WRITE...");
+        self.note_key = nr;
+        y += 44;
+        // PRIVATE (its title kept to Tasks: Today, the reminder and the
+        // lock screen say "Private task") and COPY (opened at once, its
+        // steps with it, all open).
+        let pr = Rect::new(MARGIN + 30, y, WIDE - 30, 40);
+        kit::panel(f, cx, pr);
+        let g = Rect::new(pr.x + 4, pr.y + 4, 150, 32);
+        kit::gel(f, cx, g, b"PRIVATE", t.private);
+        self.private_key = g;
+        let c = Rect::new(pr.right() - kit::CORNER - 108, pr.y + 4, 108, 32);
+        kit::key(f, cx, c, kit::KeyState::Rest);
+        kit::centred(f, c, c.y + 21, cx.fonts.label, TEXT, b"COPY");
+        self.copy_key = c;
+        y + 44
+    }
+
+    /// Task `id` copied (Windows Mobile's Create Copy): every field but
+    /// its done day, done log and UID (the copy is a task of its own), its
+    /// steps copied open under it; the copy opened. Whether it was made.
+    fn copy(&mut self, cx: &Ctx, id: u32) -> bool {
+        let Some(cell) = cx.pim else { return false };
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let Some(store) = guard.as_mut() else {
+            return false;
+        };
+        const KEPT: [u8; 13] = [
+            tag::TITLE,
+            tag::NOTE,
+            tag::DUE,
+            tag::REMIND_AT,
+            tag::START_DAY,
+            tag::PRIORITY,
+            tag::REPEAT,
+            tag::LIST,
+            tag::CATEGORIES,
+            tag::PRIVATE,
+            tag::RING,
+            tag::TONE,
+            tag::KEEP,
+        ];
+        // Its fields copied out first: the store moves as it is written.
+        let mut buf = [0u8; 1024];
+        let mut spans = [(0u8, 0usize, 0usize); KEPT.len()];
+        let mut used = 0;
+        {
+            let Some(r) = store.get(id) else { return false };
+            for (k, &tg) in KEPT.iter().enumerate() {
+                let v = r.text(tg);
+                let end = (used + v.len()).min(buf.len());
+                let take = end - used;
+                buf[used..end].copy_from_slice(&v[..take]);
+                spans[k] = (tg, used, end);
+                used = end;
+            }
+        }
+        let mut fields: [(u8, &[u8]); KEPT.len()] = [(0, &[]); KEPT.len()];
+        for (k, &(tg, a, b)) in spans.iter().enumerate() {
+            fields[k] = (tg, &buf[a..b]);
+        }
+        let Ok(new) = store.put(Kind::Task, None, &fields) else {
+            return false;
+        };
+        // Its steps, open, under the copy.
+        let mut steps = [0u32; 16];
+        let mut ns = 0;
+        for c in store
+            .all(Kind::Task)
+            .filter(|c| c.num(tag::PARENT) == Some(id))
+        {
+            if ns < steps.len() {
+                steps[ns] = c.id;
+                ns += 1;
+            }
+        }
+        let p = new.to_le_bytes();
+        for &s in &steps[..ns] {
+            let mut title = [0u8; 64];
+            let n = store.get(s).map_or(0, |r| {
+                let t = r.text(tag::TITLE);
+                let k = t.len().min(title.len());
+                title[..k].copy_from_slice(&t[..k]);
+                k
+            });
+            let _ = store.put(
+                Kind::Task,
+                None,
+                &[(tag::TITLE, &title[..n]), (tag::PARENT, &p)],
+            );
+        }
+        self.seen = None;
+        self.revealed = Some(new);
+        self.said = "copied";
+        true
+    }
+
+    /// The note page: the task's note as written, wrapped, its caret at
+    /// the end, over the keyboard.
+    fn note_page(&mut self, f: &mut Frame, cx: &Ctx, id: u32) {
+        let title = self
+            .tasks
+            .iter()
+            .flatten()
+            .find(|t| t.id == id)
+            .map(|t| t.title)
+            .unwrap_or(Text::EMPTY);
+        let top = kit::CONTENT.y;
+        kit::section(f, cx, top, b"NOTE", tint::TASKS);
+        kit::fitted(f, MARGIN, top + 44, cx.fonts.ui, TEXT, title.get(), WIDE);
+        let box_ = Rect::new(MARGIN, top + 56, WIDE, 236);
+        kit::panel(f, cx, box_);
+        let font = cx.fonts.ui;
+        let (mut y, mut last_end) = (box_.y + 28, box_.x + 12);
+        let mut rows = 0u16;
+        for line in self.note[..self.note_n].split(|&b| b == b'\n') {
+            kit::wrap(font, line, box_.w - 24, &mut |piece| {
+                if rows < 9 {
+                    kit::text(f, box_.x + 12, y, font, TEXT, piece);
+                    last_end = box_.x + 12 + font.width(piece);
+                    y += 24;
+                }
+                rows += 1;
+            });
+        }
+        // The caret after the last letter.
+        let cy = y.saturating_sub(24 + 17);
+        f.push(rp_app::Cmd::Fill {
+            r: Rect::new(last_end + 1, cy, 2, 22),
+            color: kit::FOCUS,
+        });
+    }
+
+    /// The note page's keys: letters and Return write, Delete takes one
+    /// whole letter back, Done or the right soft key keeps it, the left
+    /// one leaves it as it was.
+    fn note_event(&mut self, e: Event, cx: &Ctx, id: u32) -> Reply {
+        match e {
+            Event::Char(c) if self.note_n < NOTE_MAX => {
+                self.note[self.note_n] = if c == b'\r' { b'\n' } else { c };
+                self.note_n += 1;
+                Reply::Redraw
+            }
+            Event::Delete => {
+                // A whole UTF-8 letter: its lead byte and what follows it.
+                while self.note_n > 0 {
+                    self.note_n -= 1;
+                    if self.note[self.note_n] & 0xC0 != 0x80 {
+                        break;
+                    }
+                }
+                Reply::Redraw
+            }
+            Event::Done | Event::Key(Key::SoftRight) => {
+                let n = self.note_n;
+                let note = self.note;
+                self.set_field(cx, id, tag::NOTE, Some(&note[..n]));
+                self.note_for = None;
+                Reply::Redraw
+            }
+            Event::Key(Key::SoftLeft | Key::App) => {
+                self.note_for = None;
+                Reply::Redraw
+            }
+            _ => Reply::Nothing,
+        }
+    }
+
+    /// The note page opened on task `id`'s note.
+    fn write_note(&mut self, cx: &Ctx, id: u32) {
+        self.note_n = cx
+            .pim
+            .and_then(|c| c.try_borrow().ok())
+            .and_then(|g| {
+                g.as_ref().and_then(|s| s.get(id)).map(|r| {
+                    let n = r.text(tag::NOTE);
+                    let k = n.len().min(NOTE_MAX);
+                    self.note[..k].copy_from_slice(&n[..k]);
+                    k
+                })
+            })
+            .unwrap_or(0);
+        self.note_for = Some(id);
+    }
+
     fn list(&mut self, f: &mut Frame, cx: &Ctx, which: Option<u8>) {
         let today = cx.now.day;
         self.n_boxes = 0;
@@ -1650,12 +1980,14 @@ impl Tasks {
                 n += 1;
             }
         }
-        let key = |k: &u8| {
-            self.tasks[usize::from(*k)].map_or((i32::MAX, 0), |t| {
-                (t.due.unwrap_or(i32::MAX), 3 - i32::from(t.flag))
-            })
-        };
-        open[..n].sort_unstable_by_key(key);
+        let sort = self.prefs[3];
+        open[..n].sort_unstable_by(|a, b| {
+            let (Some(a), Some(b)) = (self.tasks[usize::from(*a)], self.tasks[usize::from(*b)])
+            else {
+                return core::cmp::Ordering::Equal;
+            };
+            Self::order(sort, &a, &b)
+        });
         // The done ones after them, once asked for (a task ticked by
         // mistake could not be seen again, so never unticked).
         if self.show_done || find {
@@ -1692,7 +2024,11 @@ impl Tasks {
             let t = &t;
             let head = (!late_said && !t.done && t.due.is_some_and(|d| d < today))
                 || (!done_said && t.done);
-            let extra = if self.revealed == Some(t.id) { 94 } else { 0 };
+            let extra = if self.revealed == Some(t.id) {
+                5 * 44 + 38 * i32::from(t.steps.1)
+            } else {
+                0
+            };
             let h = 50 + if head { 22 } else { 0 } + extra;
             if !self.rows_scroll.shows(view, at, h) || !(0..556).contains(&at) {
                 if !late_said && !t.done && t.due.is_some_and(|d| d < today) {
@@ -1883,6 +2219,7 @@ impl Tasks {
                 kit::centred(f, a, a.y + 21, cx.fonts.label, TEXT, b"REPEAT...");
                 self.repeat_key = rr;
                 y += 44;
+                y = self.detail_rows(f, cx, t, y);
                 // Its steps, each with its own circle (the row said "2 of
                 // 5" and there was no way to make or tick one); the line
                 // above adds one.
@@ -1922,6 +2259,9 @@ impl Tasks {
                         y += 38;
                     }
                 }
+                // The next task under the open one's rows (it was drawn
+                // over them: the list's place never moved past them).
+                at = i32::from(y);
                 continue;
             }
             let mut w = [0u8; 16];
@@ -1958,6 +2298,48 @@ impl Tasks {
                 for &c in b" \x80 repeats" {
                     sub[sn] = c;
                     sn += 1;
+                }
+            }
+            // A start still ahead ("starts Dec 21"; Windows Mobile's
+            // "Show start and due dates"), and private.
+            let mut extra = [0u8; 24];
+            let mut en = 0;
+            if let Some(s) = t.start.filter(|&s| s > today) {
+                let d = date::date_of(s);
+                let mut db = [0u8; 3];
+                let dn = num(&mut db, u32::from(d.day));
+                let mon = date::MONTHS[usize::from(d.month - 1)].as_bytes();
+                let (a, b): (&[u8], &[u8]) = if cx.us {
+                    (mon, &db[..dn])
+                } else {
+                    (&db[..dn], mon)
+                };
+                for &c in b"starts ".iter().chain(a).chain(b" ").chain(b) {
+                    extra[en] = c;
+                    en += 1;
+                }
+            }
+            if t.private {
+                for &c in if en > 0 {
+                    &b" \x80 private"[..]
+                } else {
+                    b"private"
+                } {
+                    if en < extra.len() {
+                        extra[en] = c;
+                        en += 1;
+                    }
+                }
+            }
+            if en > 0 {
+                for &c in b" \x80 "[..if sn > 0 { 3 } else { 0 }]
+                    .iter()
+                    .chain(&extra[..en])
+                {
+                    if sn < sub.len() {
+                        sub[sn] = c;
+                        sn += 1;
+                    }
                 }
             }
             kit::text(
@@ -2128,6 +2510,7 @@ impl Program for Tasks {
             _ if self.pad.is_some() => ("Cancel", "Set"),
             _ if self.page.is_some() => ("Back", ""),
             _ if self.alert_pick.is_some() => ("Back", "Done"),
+            _ if self.note_for.is_some() => ("Cancel", "Done"),
             _ if self.repeat_pick.is_some() => ("Back", ""),
             View::Home => ("Back", "New"),
             View::List(_) if self.find => ("Back", "Find"),
@@ -2142,6 +2525,9 @@ impl Program for Tasks {
         if let Some((_, pad)) = &self.pad {
             pad.draw(f, cx, b"TIME");
             return;
+        }
+        if let Some(id) = self.note_for {
+            return self.note_page(f, cx, id);
         }
         if let Some(id) = self.alert_pick {
             let (title, ring, tone) = {
@@ -2270,6 +2656,9 @@ impl Program for Tasks {
         }
         if let Some((id, at)) = self.repeat_pick {
             return self.repeat_event(e, cx, id, at);
+        }
+        if let Some(id) = self.note_for {
+            return self.note_event(e, cx, id);
         }
         if let Some(id) = self.alert_pick {
             return match e {
@@ -2420,6 +2809,32 @@ impl Program for Tasks {
                     }
                     if self.repeat_key.contains_point(x, y) {
                         self.repeat_pick = Some((id, 0));
+                        return Reply::Redraw;
+                    }
+                    if self.start_row.contains_point(x, y) {
+                        if let Some(k) = (0..STARTS.len()).find(|&k| {
+                            kit::chip(self.start_row, STARTS.len(), k).contains_point(x, y)
+                        }) {
+                            let day = [None, Some(0), Some(1), Some(7)][k]
+                                .map(|d| ((cx.now.day + d) as u32).to_le_bytes());
+                            self.set_field(cx, id, tag::START_DAY, day.as_ref().map(|d| &d[..]));
+                        }
+                        return Reply::Redraw;
+                    }
+                    if self.note_key.contains_point(x, y) {
+                        self.write_note(cx, id);
+                        return Reply::Redraw;
+                    }
+                    if self.private_key.contains_point(x, y) {
+                        let on = self.tasks.iter().flatten().any(|t| t.id == id && t.private);
+                        let yes = 1u32.to_le_bytes();
+                        self.set_field(cx, id, tag::PRIVATE, (!on).then_some(&yes[..]));
+                        return Reply::Redraw;
+                    }
+                    if self.copy_key.contains_point(x, y) {
+                        if !self.copy(cx, id) {
+                            self.said = "not copied: the store refused it";
+                        }
                         return Reply::Redraw;
                     }
                     if self.time_keys[1].contains_point(x, y) {
@@ -2583,6 +2998,9 @@ impl Program for Tasks {
     }
 
     fn keyboard(&self) -> Option<Field> {
+        if self.note_for.is_some() {
+            return Some(Field::Sentence);
+        }
         match self.view {
             View::Lists => self.typing,
             View::List(_) => self.typing || (self.line_n > 0 && !self.find),
@@ -2596,8 +3014,8 @@ impl Tasks {
     /// What a stylus can tap in a list, for the D-pad: a row's actions
     /// while they show; else the add line, the rows, their tick boxes and
     /// the done row.
-    fn list_targets(&self) -> ([Rect; 28], usize) {
-        let mut t = [Rect::new(0, 0, 0, 0); 28];
+    fn list_targets(&self) -> ([Rect; 36], usize) {
+        let mut t = [Rect::new(0, 0, 0, 0); 36];
         let mut n = 0;
         let mut add = |r: Rect| {
             if n < t.len() {
@@ -2616,6 +3034,10 @@ impl Tasks {
                 .filter(|r| r.w > 0)
                 .for_each(|&r| add(r));
             add(self.repeat_key);
+            (0..STARTS.len()).for_each(|k| add(kit::chip(self.start_row, STARTS.len(), k)));
+            add(self.note_key);
+            add(self.private_key);
+            add(self.copy_key);
             self.steps_at[..self.n_steps].iter().for_each(|r| add(r.0));
         } else {
             add(ADD_LINE);

@@ -134,17 +134,17 @@ be missing.
 | A new task by its subject, typed in a bar above the list (ours: quick add, its date, priority, list and repeat understood) | New Task; Tasks entry bar | built | apps/tasks/src/lib.rs |
 | Priority high, normal or low, shown on the task | Priority | built | apps/tasks/src/lib.rs |
 | A due date, shown in the list | Due; Show start and due dates | built | apps/tasks/src/lib.rs |
-| A start date, shown in the list | Starts; Show start and due dates | pending |  |
+| A start date, shown in the list (ours: the open task's chips, none, today, tomorrow or a week on; "starts Dec 21" under it while ahead) | Starts; Show start and due dates | built | apps/tasks/src/lib.rs, shell/pim/src/todo.rs |
 | Repeating tasks, fixed or after done | Occurs; Edit Pattern | built | shell/pim/src/repeat.rs, apps/tasks/src/lib.rs |
 | A reminder, with a sound | Reminder | built | shell/pim/src/remind.rs, apps/tasks/src/lib.rs |
-| A reminder set for every new task | Options > Set reminders for new items | pending |  |
+| A reminder set for every new task (ours: Settings, the hour picked; one already past is not set, so nothing rings the moment a task is added) | Options > Set reminders for new items | built | apps/tasks/src/lib.rs |
 | Marked complete by its box, and back to not done | Complete; Change a completed task to incomplete | built | apps/tasks/src/lib.rs |
 | Only the active or the completed tasks shown (ours: the smart tiles and the done list) | Filter > Active Tasks, Completed Tasks | built | apps/tasks/src/lib.rs |
-| Categories given to a task; the list shown by category (ours: lists with colours; categories kept from WM files) | Categories; Filter | pending |  |
-| Sorted by status, priority, subject, start or due date (ours: by urgency) | Sort By | pending |  |
-| Private tasks (sensitivity) | Sensitivity | pending |  |
-| Notes written on a task | Notes tab | pending |  |
-| A copy of a task made | Create Copy | pending |  |
+| Categories given to a task; the list shown by category (ours: lists with colours; a file's category naming a list files the task there, every task's list goes out as a category, its other categories kept) | Categories; Filter | built | apps/tasks/src/files.rs, shell/pim/src/todo.rs |
+| Sorted by status, priority, subject, start or due date (ours: Settings, due then priority, priority then due, name, or start; status is the done ones after the open) | Sort By | built | apps/tasks/src/lib.rs |
+| Private tasks (sensitivity; ours: the open task's PRIVATE, read and written as CLASS:PRIVATE; outside Tasks, on Today, a reminder, the alarm and the lock screen, it says "Private task") | Sensitivity | built | shell/pim/src/store.rs, shell/pim/src/todo.rs, shell/core/src/apps/mod.rs, apps/tasks/src/lib.rs |
+| Notes written on a task (ours: the open task's NOTE row shows its first line; WRITE... opens it full, typed in sentences) | Notes tab | built | apps/tasks/src/lib.rs |
+| A copy of a task made (ours: COPY in the open task; every field but its done day and UID, its steps copied open, the copy opened) | Create Copy | built | apps/tasks/src/lib.rs |
 | Delete a task | Delete Task | built | apps/tasks/src/lib.rs |
 | Beam a task | Beam Task | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
 | Find a task by its words | Locate a task (Search) | built | apps/tasks/src/lib.rs |
