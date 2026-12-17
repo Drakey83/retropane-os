@@ -164,6 +164,13 @@ impl Playing {
         self.cover = keep(cover, &self.cover);
     }
 
+    /// Whether Soloist said it is signed in (its `auth_state`, or any
+    /// playback state, which it sends only signed in).
+    #[must_use]
+    pub const fn signed_in(&self) -> bool {
+        self.there
+    }
+
     /// The song playing's address.
     #[must_use]
     pub fn uri(&self) -> &str {

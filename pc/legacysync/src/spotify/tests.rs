@@ -499,3 +499,17 @@ mod service {
         assert_eq!(j.get("offset").unwrap().text("uri"), "spotify:track:2");
     }
 }
+
+/// Kit os-0041: play did nothing while Soloist waited for its sign-in; the
+/// X51v is told the one step that signs it in.
+#[test]
+fn an_unsigned_soloist_is_named_as_the_step_to_take() {
+    use super::player::Playing;
+    use super::service::not_a_device;
+    let mut p = Playing::default();
+    assert!(!p.signed_in());
+    assert!(not_a_device(p.signed_in()).starts_with("Sign Soloist in"));
+    p.take(&Json::parse(r#"{"type":"auth_state","logged_in":true}"#).unwrap());
+    assert!(p.signed_in());
+    assert!(not_a_device(true).contains("isn't among"));
+}

@@ -290,7 +290,7 @@ impl Service {
             match self.with(|a| {
                 let path = match soloist_id(&a.get("/v1/me/player/devices")?) {
                     Some(id) => format!("/v1/me/player/play?device_id={id}"),
-                    None => return Err("Soloist isn't among your Spotify devices".into()),
+                    None => return Err(not_a_device(lock(&self.playing).0.signed_in()).into()),
                 };
                 a.put(&path, &body)
             }) {
@@ -368,6 +368,18 @@ impl Service {
                 }
             }
         }
+    }
+}
+
+/// What the X51v shows when Spotify doesn't list Soloist (kit os-0041:
+/// play did nothing while Soloist waited for its sign-in, which is one
+/// pick of "LegacySync" in Spotify's own app).
+#[must_use]
+pub fn not_a_device(signed_in: bool) -> &'static str {
+    if signed_in {
+        "Soloist isn't among your Spotify devices"
+    } else {
+        "Sign Soloist in: pick LegacySync in Spotify on the PC"
     }
 }
 
