@@ -945,9 +945,18 @@ fn a_paired_headset_connects_tests_and_lets_go_through_the_os() {
     let i = (0..DEVS as u8)
         .find(|&i| w.dev(i).is_some_and(|d| d.name() == b"A50"))
         .unwrap();
-    // a tap opens the device's keys (2026-12-11), CONNECT among them
+    // a tap connects a paired headset, its keys opening under it (kit
+    // os-0041: "no clear cut way to connect my headset"); CONNECT and
+    // FORGET among them
     tap_hit(&mut w, Hit::Dev(i));
-    assert!(asks(&mut w).is_empty(), "a tap on the row only opens it");
+    assert_eq!(
+        asks(&mut w),
+        [radio::Ask::Connect(0x80)],
+        "one tap connects it"
+    );
+    assert_eq!(w.dev_open, Some(i));
+    // the connection didn't come: the row's word back, CONNECT again
+    w.radio_note(found(false));
     let reach = walk(&mut w);
     assert!(
         reach.contains(&Hit::DevLink(i)),

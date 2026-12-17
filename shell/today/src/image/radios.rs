@@ -67,6 +67,11 @@ pub(super) struct Bt {
     /// call at power-up and was never called again until the owner paired
     /// it by hand): its bond's slot, when (ms) and the gap after that.
     pub(super) recall: Option<(u8, u32, u32)>,
+    /// The bond store to seal on the card, owed since then (ms): written
+    /// after the tap's answer is on the screen, not inside it (kit
+    /// os-0041: each save held a Bluetooth pass 110-150 ms, the Wireless
+    /// app frozen at every pair and forget).
+    pub(super) save_owed: Option<u32>,
     /// File transfer's work area (R677), beside its session in the
     /// scratch's own end.
     pub(super) share_work: Option<&'static mut crate::btshare::Work>,
@@ -243,6 +248,7 @@ pub(super) fn bt_make_in(
         hs: None,
         hs_idle: None,
         recall: None,
+        save_owed: None,
         share_work: share_work,
         file_note: None,
         air_logged: None,
@@ -604,6 +610,19 @@ pub(super) fn bt_map(b: &mut Bt, card: &mut Option<(Card, u32)>, a: rp_bt::Addr)
     b.svc.set_map(&a, map);
 }
 
+/// How long after the change the bond store is sealed (ms): past the
+/// tap's answer (a frame or two) and its opening animation.
+pub(super) const SAVE_AFTER_MS: u32 = 400;
+
+/// The bond store owed to the card from `now` ([`Bt::save_owed`]); `true`
+/// (it will be kept), for the callers' logs.
+fn bt_save_soon(b: &mut Bt, now: u32) -> bool {
+    if b.save_owed.is_none() {
+        b.save_owed = Some(now);
+    }
+    true
+}
+
 /// The bond store written to the card, sealed under the device key
 /// (made now at the first pairing) with a fresh nonce.
 #[inline(never)]
@@ -831,7 +850,7 @@ pub(super) fn bt_ask(
                 None => false,
             };
             let gone = b.svc.host.bonds.remove(&addr);
-            let kept = gone && bt_save(b, card);
+            let kept = gone && bt_save_soon(b, now);
             let _ = writeln!(
                 RunLog,
                 "bluetooth: a bond forgotten ({}), the store {}",
@@ -841,7 +860,7 @@ pub(super) fn bt_ask(
                     "not connected"
                 },
                 if kept {
-                    "sealed on the card again"
+                    "to be sealed on the card again"
                 } else {
                     "NOT written"
                 }
@@ -869,12 +888,12 @@ pub(super) fn bt_ask(
             };
             bond.set_name(&name[..usize::from(len).min(name.len())]);
             b.svc.host.bonds.add(bond);
-            let kept = bt_save(b, card);
+            let kept = bt_save_soon(b, now);
             let _ = writeln!(
                 RunLog,
                 "bluetooth: a bond renamed, the store {}",
                 if kept {
-                    "sealed on the card again"
+                    "to be sealed on the card again"
                 } else {
                     "NOT written"
                 }
@@ -892,13 +911,13 @@ pub(super) fn bt_ask(
             };
             bond.off = off & rp_bt::bonds::BUTTONS_OFF;
             b.svc.host.bonds.add(bond);
-            let kept = bt_save(b, card);
+            let kept = bt_save_soon(b, now);
             let _ = writeln!(
                 RunLog,
                 "bluetooth: a bond's services off {:#04x}, the store {}",
                 bond.off,
                 if kept {
-                    "sealed on the card again"
+                    "to be sealed on the card again"
                 } else {
                     "NOT written"
                 }
@@ -1108,7 +1127,7 @@ pub(super) fn bt_events(
             }
             Event::SearchDone | Event::SearchFailed(_) => shell.radio_note(Note::SearchDone),
             Event::Paired(_) => {
-                bt_save(b, card);
+                bt_save_soon(b, ms);
                 shell.radio_note(Note::Paired);
                 // its bond's number told at once, so the row connects
                 // it with no second tap (R725)
@@ -1120,7 +1139,7 @@ pub(super) fn bt_events(
             // again, so it reconnects with its layout and no SDP; its
             // map found in the controller list
             Event::Described(a) => {
-                bt_save(b, card);
+                bt_save_soon(b, ms);
                 bt_map(b, card, a);
             }
             Event::Connected(a, rp_bt::bonds::Kind::Controller) => {
@@ -1239,6 +1258,13 @@ pub(super) fn bt_pass(
     ms: u32,
 ) -> BtPass {
     let mut out = BtPass::default();
+    // the bond store sealed once the tap that changed it has its answer
+    if let Some(t) = b.save_owed
+        && ms.wrapping_sub(t) >= SAVE_AFTER_MS
+    {
+        b.save_owed = None;
+        bt_save(b, card);
+    }
     let mut evs = [None; 6];
     let mut k = 0;
     // R779 M1b-3: what the sound thread read from the radio while the

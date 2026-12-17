@@ -2971,6 +2971,24 @@ impl Wireless {
                 // one pairing at a time: a second row waits for it
                 Some(d) if !d.paired && self.pairing.is_none() => self.start_pairing(i),
                 Some(d) if !d.paired => {}
+                // a paired headset not connected: the tap connects it, its
+                // keys opening under it to show it on its way (kit os-0041:
+                // "no clear cut way to connect my headset": CONNECT was a
+                // key seen only once the row was opened, two taps away);
+                // Windows Mobile's Bluetooth manager connects on the
+                // device's own tap the same way
+                Some(d)
+                    if linkable(&d)
+                        && !d.connected
+                        && d.id != NO_ID
+                        && self.connecting != Some(d.id)
+                        && self.dev_open != Some(i) =>
+                {
+                    self.forget_ask = None;
+                    self.dev_open = Some(i);
+                    self.connecting = Some(d.id);
+                    self.ask(radio::Ask::Connect(d.id));
+                }
                 // a paired device: its keys open under it, or close
                 Some(_) => {
                     self.forget_ask = None;
