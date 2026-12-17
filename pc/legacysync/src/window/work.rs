@@ -11,7 +11,8 @@ use super::{Places, explorer, shell};
 use crate::desk::{Backs, Settings, Video, folder};
 use crate::spotify::{auth::now, player};
 use crate::stream::{home, process};
-use crate::sync::{self, Folder, How, Only, Side, Sort, backup};
+use crate::sync::live::{SORTS, Shared};
+use crate::sync::{self, Folder, How, Only, Organizer, Side, Sort, backup};
 
 /// Something to do.
 pub(super) enum Job {
@@ -88,7 +89,7 @@ pub(super) struct Work {
 const EVERY: Duration = Duration::from_secs(2);
 
 impl Work {
-    pub(super) fn start(places: Places, set: &Settings) -> Self {
+    pub(super) fn start(places: Places, set: &Settings, live: Arc<Shared>) -> Self {
         let share = Share::default();
         {
             let mut l = share.lock();
@@ -100,6 +101,7 @@ impl Work {
         let hand = Hand {
             places,
             share: share.clone(),
+            live,
         };
         std::thread::spawn(move || {
             // how this PC's folders were as they were last made the same
@@ -117,7 +119,18 @@ impl Work {
                 let by_itself = hand.share.lock().set.auto;
                 match job {
                     Some(j) => hand.job(j),
-                    None if hand.card().is_none() => last = None,
+                    None if hand.card().is_none() => {
+                        let ready = hand.live.live().ready().is_some();
+                        let now = if ready && by_itself { hand.here() } else { 0 };
+                        let theirs = hand.live.live().fresh();
+                        if !(ready && by_itself) {
+                            last = None;
+                        } else if theirs || last != Some(now) && (last.is_none() || seen == now) {
+                            hand.sync_live();
+                            last = Some(hand.here());
+                        }
+                        seen = now;
+                    }
                     // as it comes, and as anything here changes: once it
                     // is the same twice, so no file is taken half saved
                     None if by_itself => {
@@ -200,6 +213,8 @@ fn started(on: Option<bool>) -> bool {
 struct Hand {
     places: Places,
     share: Share,
+    /// The organizer of the X51v that runs, over its connection.
+    live: Arc<Shared>,
 }
 
 impl Hand {
@@ -227,6 +242,10 @@ impl Hand {
     fn job(&self, j: Job) {
         let card = self.card().ok_or("The X51v's card isn't here".to_string());
         let done = match j {
+            Job::Sync if card.is_err() && self.live.live().ready().is_some() => {
+                self.sync_live();
+                Ok(())
+            }
             Job::Sync => card.map(|_| self.sync()),
             Job::List(at) => card.and_then(|c| self.list(&c, &at)),
             Job::Get(at) => card.and_then(|c| self.get(&c, &at)),
@@ -384,6 +403,75 @@ impl Hand {
         Ok(())
     }
 
+    /// The organizer's kinds with the X51v that runs, over its connection
+    /// (its other folders are its card's: [`Self::sync`]).
+    fn sync_live(&self) {
+        let set = self.share.lock().set.clone();
+        let on: Vec<(usize, Sort)> = Sort::ALL.into_iter().enumerate().collect();
+        let on = on
+            .into_iter()
+            .filter(|(_, k)| SORTS.contains(k) && !set.off.contains(k));
+        let on: Vec<(usize, Sort)> = on.collect();
+        let mut live = self.live.live();
+        let Some(card) = live.ready() else { return };
+        live.looked();
+        self.share.lock().stop = false;
+        let books = self.places.own.join("books");
+        let mut how = vec![(0, 0); on.len()];
+        let done = self.live_first(&live, &books, card).and_then(|()| {
+            live.sync(&books, &shell::east, |o, books| {
+                for ((i, k), how) in on.iter().zip(&mut how) {
+                    let one = books.join(format!("{card:08x}-{}", k.name()));
+                    *how = self.records(o, *k, &one, &set, *i)?;
+                }
+                Ok(())
+            })
+        });
+        let why = match done {
+            Ok(((), m)) => {
+                if let Some(m) = m {
+                    self.live.tell(m);
+                }
+                None
+            }
+            Err(why) => Some(why),
+        };
+        drop(live);
+        let mut l = self.share.lock();
+        l.backs.doing = None;
+        for ((i, _), (came, went)) in on.iter().zip(how) {
+            l.kinds[*i] = match &why {
+                None => How::Same {
+                    at: now(),
+                    came,
+                    went,
+                },
+                Some(why) => How::No(why.clone()),
+            };
+        }
+        drop(l);
+        self.keep_times();
+    }
+
+    /// [`Self::before_first`] for the organizer of an X51v that runs.
+    fn live_first(&self, live: &sync::live::Live, books: &Path, card: u32) -> Result<(), String> {
+        let e = |e: std::io::Error| format!("{}: {e}", books.display());
+        // (its own mark: the card in this PC is kept with its pictures and
+        // documents too, before those are first written)
+        let mark = books.join(format!("{card:08x}-kept-live"));
+        if mark.is_file() {
+            return Ok(());
+        }
+        let made = books.join("before");
+        std::fs::create_dir_all(books).map_err(e)?;
+        live.card_files(&made.join("RPPIM"))?;
+        let done = self.kept_of(&made, &|_| true);
+        let _ = std::fs::remove_dir_all(&made);
+        done.map_err(|why| format!("Not backed up first: {why}"))?;
+        self.backs("Kept before the first sync");
+        std::fs::write(&mark, b"").map_err(e)
+    }
+
     /// Each wanted kind, in turn.
     fn sync(&self) {
         let Some(card) = self.card() else { return };
@@ -431,6 +519,11 @@ impl Hand {
             };
             self.share.lock().kinds[i] = how;
         }
+        self.keep_times();
+    }
+
+    /// When each kind was last made the same, for the next start.
+    fn keep_times(&self) {
         let mut t = String::new();
         for (k, h) in Sort::ALL.iter().zip(&self.share.lock().kinds) {
             if let How::Same { at, .. } = h {
@@ -475,30 +568,43 @@ impl Hand {
                 let there = Folder(card.join(there));
                 sync::sync(&there, &here, &book, &kept, set.both, &mut said)?
             }
-            (None, Some(end)) => {
-                let here = Only { at: here, end };
-                sync::organizer(card, &shell::east, |o| {
-                    let there = o.view(k, &one.with_extension("names"));
-                    let r = sync::sync(&there, &here, &book, &kept, set.both, &mut said)?;
-                    for (name, b) in there.ink() {
-                        if here.at.read(&name).ok().as_ref() != Some(&b) {
-                            here.at.write(&name, &b)?;
-                        }
-                    }
-                    Ok::<_, String>(r)
-                })??
+            (None, Some(_)) => {
+                return sync::organizer(card, &shell::east, |o| self.records(o, k, &one, set, i))?;
             }
             (None, None) => return Err("not files".into()),
         };
-        if let Some(why) = r.left.first() {
-            let more = match r.left.len() {
-                1 => String::new(),
-                n => format!(" (and {} more)", n - 1),
-            };
-            return Err(format!("{why}{more}"));
+        done(&r)
+    }
+
+    /// One kind of the organizer's in `o`, its book `one`: what came and
+    /// what went.
+    fn records(
+        &self,
+        o: &Organizer<'_>,
+        k: Sort,
+        one: &Path,
+        set: &Settings,
+        i: usize,
+    ) -> Result<(usize, usize), String> {
+        let mut said = |a: usize, n: usize| {
+            let mut l = self.share.lock();
+            l.kinds[i] = How::Doing(a, n);
+            !l.stop
+        };
+        let here = Only {
+            at: Folder(self.places.docs.join(k.name())),
+            end: k.ending().ok_or("not files")?,
+        };
+        let kept = self.places.own.join("taken away").join(k.name());
+        let there = o.view(k, &one.with_extension("names"));
+        let book = one.with_extension("txt");
+        let r = sync::sync(&there, &here, &book, &kept, set.both, &mut said)?;
+        for (name, b) in there.ink() {
+            if here.at.read(&name).ok().as_ref() != Some(&b) {
+                here.at.write(&name, &b)?;
+            }
         }
-        let both = r.twice + r.merged;
-        Ok((r.came + both, r.went + both))
+        done(&r)
     }
 
     /// The videos there are, the newest first.
@@ -563,6 +669,19 @@ impl Hand {
         self.list(card, at)?;
         done
     }
+}
+
+/// What a sync did, as came and went; what was left is said.
+fn done(r: &sync::Report) -> Result<(usize, usize), String> {
+    if let Some(why) = r.left.first() {
+        let more = match r.left.len() {
+            1 => String::new(),
+            n => format!(" (and {} more)", n - 1),
+        };
+        return Err(format!("{why}{more}"));
+    }
+    let both = r.twice + r.merged;
+    Ok((r.came + both, r.went + both))
 }
 
 /// `at` in the card, never out of it.

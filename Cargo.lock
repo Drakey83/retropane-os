@@ -1345,6 +1345,7 @@ dependencies = [
  "rp-mp3",
  "rp-net",
  "rp-opus",
+ "rp-pim",
  "rp-vorbis",
 ]
 

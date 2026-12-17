@@ -117,7 +117,7 @@ const _: () = assert!({
 
 pub mod askcache;
 // The music player, its own crate (R787a): its modules by their old names.
-pub use rp_player::{cardfiles, cardread, music, queue, songcache, stream};
+pub use rp_player::{cardfiles, cardread, live, music, queue, songcache, stream};
 pub mod clock;
 pub mod fonts;
 

@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 #![no_std]
 
+pub mod live;
 pub mod near;
 
 /// What a piece carries.
@@ -28,6 +29,10 @@ pub enum Kind {
     Cover,
     /// An ask refused: why, in words for the screen.
     No,
+    /// The organizer's log wanted from this place ([`live`]).
+    Want,
+    /// What the PC added to the organizer's log ([`live`]).
+    Log,
 }
 
 impl Kind {
@@ -38,6 +43,8 @@ impl Kind {
             Self::State => b'S',
             Self::Cover => b'C',
             Self::No => b'E',
+            Self::Want => b'W',
+            Self::Log => b'G',
         }
     }
 
@@ -48,6 +55,8 @@ impl Kind {
             b'S' => Self::State,
             b'C' => Self::Cover,
             b'E' => Self::No,
+            b'W' => Self::Want,
+            b'G' => Self::Log,
             _ => return None,
         })
     }
@@ -191,6 +200,21 @@ pub enum Do<'a> {
         /// The playlist's URI, or `liked`.
         to: &'a str,
     },
+    /// The X51v's organizer stands here, on the card of this number
+    /// ([`live`]).
+    Stand {
+        /// Its place.
+        at: live::Stand,
+        /// The card's serial number.
+        card: u32,
+    },
+    /// Its log from this byte on ([`live::words`]).
+    Tail {
+        /// Where these bytes start.
+        from: u32,
+        /// They, as text.
+        data: &'a str,
+    },
 }
 
 /// The longest line [`Do::line`] writes.
@@ -228,6 +252,15 @@ impl<'a> Do<'a> {
     pub fn line(&self, n: u8, out: &mut [u8]) -> Option<usize> {
         let mut p = Put(out, 0);
         p.num(n.into())?;
+        if let Self::Stand { at, card } = *self {
+            p.text(" stand")?;
+            for v in [at[0], at[1], at[2], card] {
+                p.text(" ")?;
+                p.num(v)?;
+            }
+            p.text("\n")?;
+            return Some(p.1);
+        }
         let (verb, words, num) = match *self {
             Self::Sound(on) => (" sound", [""; 2], Some(on.into())),
             Self::Page(q) => (" page", [q, ""], None),
@@ -242,6 +275,8 @@ impl<'a> Do<'a> {
             Self::Repeat(how) => (" repeat", [""; 2], Some(how.into())),
             Self::Queue(u) => (" queue", [u, ""], None),
             Self::Add { uri, to } => (" add", [uri, to], None),
+            Self::Tail { from, data } => (" tail", [data, ""], Some(from)),
+            Self::Stand { .. } => return None,
         };
         p.text(verb)?;
         for w in words {
@@ -292,6 +327,17 @@ impl<'a> Do<'a> {
             "add" => Self::Add {
                 uri: word()?,
                 to: word()?,
+            },
+            "stand" => {
+                let mut num = || word()?.parse().ok();
+                Self::Stand {
+                    at: [num()?, num()?, num()?],
+                    card: num()?,
+                }
+            }
+            "tail" => Self::Tail {
+                data: word()?,
+                from: word()?.parse().ok()?,
             },
             _ => return None,
         };

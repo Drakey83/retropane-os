@@ -824,3 +824,30 @@ fn free_space_is_counted_a_piece_at_a_time_on_every_format() {
         }
     }
 }
+
+/// The card's number reads the same from each kind of volume: LegacySync
+/// knows a card by it, in the PC or over the air.
+#[test]
+fn a_card_s_number_is_read_from_every_kind() {
+    for (fs, total, cluster) in [
+        (Fs::Fat16, 200_000, 4096),
+        (Fs::Fat32, 600_000, 4096),
+        (Fs::ExFat, 600_000, 32_768),
+    ] {
+        let o = Options {
+            fs: Some(fs),
+            cluster_bytes: Some(cluster),
+            align_sectors: None,
+            label: "X51V",
+            serial: 0xC0DE_1234,
+        };
+        let l = plan(total, &o).unwrap();
+        let mut dev = Sparse::new(total);
+        write(&mut dev, &l, &mut [0u8; 8192]).unwrap();
+        assert_eq!(
+            AnyVolume::serial(&mut &mut dev, l.part_start),
+            Ok(0xC0DE_1234),
+            "{fs:?}"
+        );
+    }
+}

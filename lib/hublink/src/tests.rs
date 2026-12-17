@@ -157,3 +157,45 @@ fn the_state_reads_back_as_it_was_written() {
     assert_eq!(State::read(&l), None);
     assert_eq!(State::read("1\t1"), None);
 }
+
+/// The organizer's messages come back as they went, and a line damaged is
+/// refused or says something else, never read past its end.
+#[test]
+fn the_organizers_lines_come_back() {
+    use live::{BITE, bytes, place, unwords, words};
+    let data: Vec<u8> = (0..BITE as u32 + 3).map(|i| (i * 151) as u8).collect();
+    let mut b = [0u8; LINE];
+    for n in (0..8).chain([BITE - 1, BITE]) {
+        let mut w = [0u8; LINE];
+        let t = words(&data[..n], &mut w).unwrap();
+        let mut back = Vec::new();
+        assert!(unwords(t, |b| back.push(b)));
+        assert_eq!(back, data[..n]);
+        if n > 0 {
+            let d = Do::Tail {
+                from: u32::MAX,
+                data: t,
+            };
+            let k = d.line(255, &mut b).expect("the longest fits a line");
+            let line = core::str::from_utf8(&b[..k - 1]).unwrap();
+            assert_eq!(Do::read(line), Some((255, d)));
+        }
+    }
+    assert!(!unwords("AAAAA", |_| {}) && !unwords("A B", |_| {}));
+    let at = [1, u32::MAX, 7];
+    let d = Do::Stand {
+        at,
+        card: 0xFFFF_FFFF,
+    };
+    let k = d.line(3, &mut b).unwrap();
+    let line = core::str::from_utf8(&b[..k - 1]).unwrap();
+    assert_eq!(Do::read(line), Some((3, d)));
+    for cut in 0..line.len() {
+        if let Some((_, Do::Stand { at: a, .. })) = Do::read(&line[..cut]) {
+            assert_eq!(a, at, "only the card's number can be cut short");
+        }
+    }
+    let m = [&bytes(at)[..], b"rest"].concat();
+    assert_eq!(place(&m), Some((at, &b"rest"[..])));
+    assert_eq!(place(&m[..11]), None);
+}

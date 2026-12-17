@@ -349,6 +349,20 @@ pub struct Store<'a> {
     doubtful: bool,
 }
 
+/// A place in a store's log: the log only ever grows at its end until it
+/// is packed, so this names every record it held then (docs/design/
+/// legacysync-live.md).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Place {
+    /// Which packing of it.
+    pub generation: u32,
+    /// Its bytes.
+    pub used: u32,
+    /// Their last sector's CRC-32: another card's log of the same length
+    /// isn't taken for this one.
+    pub crc: u32,
+}
+
 /// What a lent store ([`Store::lend`]) says it became, as plain numbers:
 /// the arena's bytes used, the records, the next id, the changes, and
 /// whether it was packed (not 0).
@@ -989,6 +1003,100 @@ impl<'a> Store<'a> {
     pub fn move_over(&mut self) {
         if self.loaded && self.switching.is_none() {
             self.pack();
+        }
+    }
+
+    // ---- Over a link --------------------------------------------------
+
+    /// Where the log stands ([`Place`]); `None` while it is being read.
+    #[must_use]
+    pub fn place(&self) -> Option<Place> {
+        (self.loaded && !self.doubtful).then(|| self.place_at(self.used))
+    }
+
+    fn place_at(&self, used: usize) -> Place {
+        Place {
+            generation: self.switching.map_or(self.generation, |s| s.1),
+            used: used as u32,
+            crc: crc32(&self.buf[used.saturating_sub(SECTOR)..used]),
+        }
+    }
+
+    /// What was added to the log since `at`: all another copy of it that
+    /// stands there lacks. `None`: that copy is of another log (this one
+    /// was packed since, or is another card's), and takes all of it
+    /// ([`Self::log`]).
+    #[must_use]
+    pub fn since(&self, at: Place) -> Option<&[u8]> {
+        let from = at.used as usize;
+        let ours = self.place()?;
+        (at.generation == ours.generation && from <= self.used && self.place_at(from) == at)
+            .then(|| &self.buf[from..self.used])
+    }
+
+    /// The whole log.
+    #[must_use]
+    pub fn log(&self) -> &[u8] {
+        &self.buf[..self.used]
+    }
+
+    /// `more`, what another copy of this log added to it from `at` on,
+    /// taken whole or not at all: every record of it is checked first, as
+    /// the card's are.
+    ///
+    /// # Errors
+    /// [`Error::Loading`]; [`Error::NotFound`]: the log has moved on since
+    /// `at`, so the other copy takes that first; [`Error::TooLong`]: it
+    /// isn't whole records; [`Error::Full`]: no room even packed (and it
+    /// may have been packed: the other copy then takes all of it).
+    pub fn take(&mut self, at: Place, more: &[u8]) -> Result<(), Error> {
+        if self.place().ok_or(Error::Loading)? != at {
+            return Err(Error::NotFound);
+        }
+        let (mut p, mut fresh) = (0, 0);
+        while p < more.len() {
+            let (_, flags, id, len) = rec_at(more, p).ok_or(Error::TooLong)?;
+            if len > GROUP_MAX || id == 0 || id == u32::MAX {
+                return Err(Error::TooLong);
+            }
+            fresh += usize::from(flags & DELETED == 0 && self.find(id).is_none());
+            p += len;
+        }
+        if self.n + fresh > INDEX_MAX {
+            return Err(Error::Full);
+        }
+        if self.used + more.len() > self.arena {
+            self.pack();
+            self.changes = self.changes.wrapping_add(1);
+            return Err(Error::Full);
+        }
+        let from = self.used;
+        self.buf[from..from + more.len()].copy_from_slice(more);
+        let mut p = 0;
+        while let Some((_, flags, id, len)) = rec_at(more, p) {
+            self.index(from + p, flags, id)?;
+            p += len;
+        }
+        self.used += more.len();
+        self.changes = self.changes.wrapping_add(1);
+        Ok(())
+    }
+
+    /// This store made a copy of the log `log`, which stands at `at`: the
+    /// PC's end of a link.
+    ///
+    /// # Errors
+    /// [`Error::TooLong`]: it isn't what stands there; [`Error::Full`].
+    pub fn copy_of(&mut self, at: Place, log: &[u8]) -> Result<(), Error> {
+        self.load_start(None);
+        (self.generation, self.switching) = (at.generation, None);
+        let none = self.place_at(0);
+        self.take(none, log)?;
+        self.flushed = self.used;
+        if self.place() == Some(at) {
+            Ok(())
+        } else {
+            Err(Error::TooLong)
         }
     }
 

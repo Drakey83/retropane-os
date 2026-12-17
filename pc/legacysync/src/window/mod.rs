@@ -81,7 +81,7 @@ pub fn run(hidden: bool) -> Result<(), String> {
     let data = places.own.join("page");
     let tried = places.tried.is_some();
     let desk = Desk {
-        work: Work::start(places.clone(), &set),
+        work: Work::start(places.clone(), &set, hub.live().clone()),
         hub,
         places,
         set,

@@ -27,7 +27,8 @@ pub type East<'a> = &'a dyn Fn(u32) -> i32;
 
 /// The store on the card, open.
 pub struct Organizer<'a> {
-    dir: PathBuf,
+    /// Where it is on a card (`None`: a copy of a running X51v's).
+    dir: Option<PathBuf>,
     store: RefCell<Store<'a>>,
     east: East<'a>,
     changed: Cell<bool>,
@@ -93,7 +94,7 @@ pub fn organizer<R>(
         s.load_sector(run[k..k + SECTOR].try_into().ok());
     }
     Ok(f(&Organizer {
-        dir,
+        dir: Some(dir),
         store: RefCell::new(s),
         east,
         changed: Cell::new(false),
@@ -101,6 +102,23 @@ pub fn organizer<R>(
 }
 
 impl<'a> Organizer<'a> {
+    /// The organizer in `store`, kept by its owner.
+    #[must_use]
+    pub fn of(store: Store<'a>, east: East<'a>) -> Self {
+        Self {
+            dir: None,
+            store: RefCell::new(store),
+            east,
+            changed: Cell::new(false),
+        }
+    }
+
+    /// Its store, as it was left.
+    #[must_use]
+    pub fn into_store(self) -> Store<'a> {
+        self.store.into_inner()
+    }
+
     /// One kind of it as files, each under the name kept in `names` (a file
     /// of LegacySync's own).
     #[must_use]
@@ -123,9 +141,9 @@ impl<'a> Organizer<'a> {
     /// Everything changed put on the card: the whole store into its other
     /// slot, whose header, last, makes it the truth.
     fn keep(&self) -> Result<(), String> {
-        if !self.changed.get() {
+        let Some(dir) = self.dir.as_ref().filter(|_| self.changed.get()) else {
             return Ok(());
-        }
+        };
         let mut s = self.store.borrow_mut();
         s.move_over();
         let mut open: [Option<File>; 2] = [None, None];
@@ -135,7 +153,7 @@ impl<'a> Organizer<'a> {
             let f = &mut open[usize::from(slot)];
             if f.is_none() {
                 let name = ["A.RPP", "B.RPP"][usize::from(slot)];
-                let w = File::options().write(true).open(self.dir.join(name));
+                let w = File::options().write(true).open(dir.join(name));
                 *f = Some(w.map_err(e)?);
             }
             let Some(f) = f else { continue };

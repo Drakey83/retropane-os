@@ -26,6 +26,10 @@ pub trait Hub: Sync {
     fn state(&self) -> (String, u32);
     /// An X51v's connection opened, or ended.
     fn here(&self, _on: bool) {}
+    /// What is to be told unasked (the organizer's changes).
+    fn more(&self) -> Option<(Kind, Vec<u8>)> {
+        None
+    }
     /// The sound's kbit/s, if it is chosen here.
     fn kbps(&self) -> Option<u32> {
         None
@@ -44,6 +48,9 @@ impl Hub for crate::spotify::service::Service {
     }
     fn kbps(&self) -> Option<u32> {
         Self::kbps(self)
+    }
+    fn more(&self) -> Option<(Kind, Vec<u8>)> {
+        self.live().more()
     }
 }
 
@@ -189,6 +196,9 @@ pub fn run<S: Source>(
                 if said != Some(n) || when.elapsed() > AGAIN {
                     (said, when) = (Some(n), Instant::now());
                     out.put(Kind::State, 0, line.into_bytes());
+                }
+                while let Some((kind, b)) = hub.more() {
+                    out.put(kind, 0, b);
                 }
                 for _ in 0..between {
                     let Some(p) = out.piece() else { break };

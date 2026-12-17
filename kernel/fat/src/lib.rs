@@ -2588,6 +2588,33 @@ impl<D: BlockDevice> AnyVolume<D> {
         Ok(&boot[3..11] == b"EXFAT   ")
     }
 
+    /// The volume's serial number, as a PC reads it (which card this is),
+    /// of the volume whose boot sector is at `base`; 0: it has none.
+    ///
+    /// # Errors
+    /// The device's.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn serial(dev: &mut D, base: u32) -> Result<u32, Error> {
+        let mut boot = [0u8; SECTOR];
+        dev.read_blocks(base, &mut boot)?;
+        // (FAT32 has no 16-bit count of a FAT's sectors, and its longer
+        // table of facts before it)
+        let at = if &boot[3..11] == b"EXFAT   " {
+            return Ok(le32(&boot, 100));
+        } else if le16(&boot, 22) == 0 {
+            66
+        } else {
+            38
+        };
+        // (0x28, 0x29: the number is there)
+        Ok(if matches!(boot[at], 0x28 | 0x29) {
+            le32(&boot, at + 1)
+        } else {
+            0
+        })
+    }
+
     /// Replaces or creates the file, its missing folders made (crash-safe
     /// on either).
     #[optimize(size)]

@@ -6,7 +6,7 @@
 //! Nothing is held twice: a part is handed on from the bytes it came in,
 //! the sound to the player and an answer straight to its place.
 
-use rp_hublink::{Do, Kind, LINE, Parts, State};
+use rp_hublink::{Do, Kind, LINE, Parts, State, live};
 
 use crate::stream::{Now, Station, Tunnel, Why};
 
@@ -82,6 +82,11 @@ pub struct Hub {
     /// song's place moves on between two of the PC's lines.
     now: u64,
     said: u64,
+    /// A message for the organizer ([`crate::live`]): its bytes, how many
+    /// are in, and what it is once it is whole.
+    sync: [u8; live::PLACE + live::MOST],
+    sync_n: usize,
+    sync_in: Option<Kind>,
 }
 
 impl Default for Hub {
@@ -113,6 +118,9 @@ impl Hub {
             news: false,
             now: 0,
             said: 0,
+            sync: [0; live::PLACE + live::MOST],
+            sync_n: 0,
+            sync_in: None,
         }
     }
 
@@ -241,6 +249,7 @@ impl Hub {
             self.parts = Parts::new();
             self.sound.1 = None;
             (self.want_told, self.got, self.state_in) = (false, 0, 0);
+            (self.sync_n, self.sync_in) = (0, None);
         }
         self.tell(st);
         let (mut n, mut b) = (0, [0u8; 512]);
@@ -281,6 +290,19 @@ impl Hub {
                         }
                     }
                     Kind::Page | Kind::Cover | Kind::No => self.part(&p, body),
+                    Kind::Want | Kind::Log => {
+                        let to = self.sync_n.saturating_add(p.data.len());
+                        if let Some(s) = self.sync.get_mut(self.sync_n..to) {
+                            s.copy_from_slice(p.data);
+                        }
+                        // (one too long is not taken cut)
+                        self.sync_n = to;
+                        let fits = to <= self.sync.len();
+                        self.sync_in = (p.end && fits).then_some(p.kind);
+                        if p.end && !fits {
+                            self.sync_n = 0;
+                        }
+                    }
                 }
             }
         }
@@ -327,6 +349,8 @@ pub struct Source<const RX: usize, T: Tunnel> {
     /// Music has it open; the player plays from it.
     app: bool,
     play: bool,
+    /// The organizer has it open ([`crate::live`]).
+    live: bool,
     /// Nobody wants it any more: closed once the PC was told to pause.
     leaving: bool,
     /// When Music last asked something of it.
@@ -342,6 +366,7 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
             on: false,
             app: false,
             play: false,
+            live: false,
             leaving: false,
             asked: 0,
         }
@@ -375,6 +400,7 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
         self.connect(url)?;
         self.play = true;
         self.app &= self.on;
+        self.live &= self.on;
         self.sound(true);
         Ok(())
     }
@@ -405,6 +431,34 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
         Ok(())
     }
 
+    /// The organizer opens LegacySync at `url` to be kept the same, in
+    /// place of no station that plays and nothing else connected.
+    ///
+    /// # Errors
+    /// It can't be reached so, or a station plays.
+    pub fn live_open(&mut self, url: &[u8]) -> Result<(), Why> {
+        if !is_hub(url) || self.play && !self.on {
+            return Err(Why::BadUrl);
+        }
+        self.connect(url)?;
+        self.live = true;
+        self.sound(self.play && self.hub.sound.0);
+        Ok(())
+    }
+
+    /// The organizer is done with it, for now.
+    pub fn live_close(&mut self) {
+        if core::mem::take(&mut self.live) {
+            self.settle();
+        }
+    }
+
+    /// Whether the organizer has it open.
+    #[must_use]
+    pub const fn live(&self) -> bool {
+        self.live
+    }
+
     /// Music is done with it.
     pub fn app_close(&mut self) {
         self.app = false;
@@ -412,7 +466,7 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     }
 
     fn settle(&mut self) {
-        if self.on && (self.app || self.play) {
+        if self.on && (self.app || self.play || self.live) {
             self.sound(self.play);
         } else if self.on && self.hub.out_n > 0 && self.station.now() == Now::Playing {
             // (what it still has to be told goes first: [`Self::step`])
@@ -515,5 +569,25 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     /// [`Hub::state`].
     pub fn state(&mut self) -> Option<&str> {
         self.hub.state()
+    }
+}
+
+impl<const RX: usize, T: Tunnel> crate::live::Line for Source<RX, T> {
+    fn there(&self) -> u32 {
+        if self.on && self.hub.up {
+            self.hub.link.max(1)
+        } else {
+            0
+        }
+    }
+
+    fn said(&mut self) -> Option<(Kind, &[u8])> {
+        let kind = self.hub.sync_in.take()?;
+        let n = core::mem::take(&mut self.hub.sync_n);
+        Some((kind, &self.hub.sync[..n]))
+    }
+
+    fn ask(&mut self, ask: &Do<'_>) -> bool {
+        self.hub.ask(ask)
     }
 }

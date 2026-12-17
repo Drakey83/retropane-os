@@ -10,6 +10,7 @@
 //! - [`cardfiles`], [`cardread`]: the card's music, its tags, covers and
 //!   lists, and the card's one scratch;
 //! - [`stream`]: the internet radio's station (R763);
+//! - [`live`]: the organizer kept the same as the PC's (R826);
 //! - [`engine`]: the player's state and its commands, the OS behind
 //!   [`engine::Os`].
 //!
@@ -27,6 +28,7 @@ pub mod cardfiles;
 pub mod cardread;
 pub mod engine;
 pub mod hub;
+pub mod live;
 pub mod music;
 pub mod near;
 pub mod queue;

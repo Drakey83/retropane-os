@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rp_hublink::{Do, Kind};
@@ -12,6 +12,8 @@ use rp_hublink::{Do, Kind};
 use super::auth::{self, Account};
 use super::http;
 use super::library::{self, Find, List, Row};
+use crate::sync::live::Shared;
+
 use super::player::{Playing, Socket, commands, now_ms, safe_uri};
 
 /// An answer for the X51v: its kind and its bytes.
@@ -40,6 +42,8 @@ pub struct Service {
     left: AtomicU64,
     /// The sound's kbit/s.
     kbps: AtomicU32,
+    /// The organizer, kept the same as the X51v runs.
+    live: Arc<Shared>,
 }
 
 /// Pages remembered.
@@ -81,6 +85,7 @@ impl Service {
             links: AtomicU32::new(0),
             left: AtomicU64::new(0),
             kbps: AtomicU32::new(160),
+            live: Arc::default(),
         }
     }
 
@@ -88,10 +93,20 @@ impl Service {
     pub fn here(&self, on: bool) {
         if on {
             self.links.fetch_add(1, Ordering::SeqCst);
+            // (it says where its organizer stands at each connection)
+            self.live.afresh();
         } else {
             self.left.store(auth::now(), Ordering::SeqCst);
-            self.links.fetch_sub(1, Ordering::SeqCst);
+            if self.links.fetch_sub(1, Ordering::SeqCst) == 1 {
+                self.live.afresh();
+            }
         }
+    }
+
+    /// The organizer's side of the connection.
+    #[must_use]
+    pub const fn live(&self) -> &Arc<Shared> {
+        &self.live
     }
 
     /// Seconds since an X51v was here (0: it is now; `None`: not yet).
@@ -227,6 +242,8 @@ impl Service {
             Do::Add { uri, to } => self
                 .add(uri, to)
                 .map(|t| Some((Kind::Page, t.into_bytes()))),
+            // (a damaged line is asked for again by what is known here)
+            Do::Stand { .. } | Do::Tail { .. } => return self.live.live().said(ask),
             _ => {
                 lock(&self.to).extend(commands(ask));
                 Ok(None)

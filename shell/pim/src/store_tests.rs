@@ -614,3 +614,110 @@ fn a_failed_app_s_half_change_never_reaches_the_card() {
     assert_eq!(titles(&s, Kind::Task), ["mine"]);
     assert_eq!(s.get(id).expect("there").text(tag::TITLE), b"mine");
 }
+
+/// Two copies of one log kept the same by what each adds, with the X51v's
+/// packing, a race and damage in between.
+#[test]
+fn a_log_is_kept_the_same_over_a_link_by_its_tail() {
+    let (mut a, mut b) = (vec![0; INDEX_BYTES + 4096], vec![0; INDEX_BYTES + 65536]);
+    let (mut x, mut pc) = (Store::new(&mut a), Store::new(&mut b));
+    assert_eq!(x.place(), None, "not read yet");
+    x.load_start(None);
+    let same = |x: &Store<'_>, pc: &Store<'_>| {
+        let all = |s: &Store<'_>| {
+            let mut v: Vec<_> = [Kind::Note, Kind::Task]
+                .into_iter()
+                .flat_map(|k| s.all(k))
+                .map(|r| (r.id, r.body.to_vec()))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(all(x), all(pc));
+    };
+    let id = x.put(Kind::Note, None, &[(tag::TEXT, b"one")]).unwrap();
+    let at = x.place().unwrap();
+    pc.copy_of(at, x.log()).unwrap();
+    same(&x, &pc);
+    let mut seen = at;
+    let mut packed = 0;
+    for round in 0..400u32 {
+        // the X51v's own change, then what it added
+        let t = vec![b'a' + (round % 26) as u8; (round % 90) as usize + 1];
+        x.change(id, &[(tag::TEXT, &t)]).unwrap();
+        if let Some(more) = x.since(seen) {
+            assert!(more.len() < 400, "only the tail goes");
+            pc.take(seen, more).unwrap();
+        } else {
+            packed += 1;
+            pc.copy_of(x.place().unwrap(), x.log()).unwrap();
+        }
+        same(&x, &pc);
+        // the PC's, sent back from where both stood
+        seen = pc.place().unwrap();
+        assert_eq!(Some(seen), x.place());
+        if round % 3 == 0 {
+            let new = pc.put(Kind::Task, None, &[(tag::TITLE, &t)]).unwrap();
+            if round % 2 == 0 {
+                pc.remove(new).unwrap();
+            }
+        }
+        let old = pc.all(Kind::Task).next().map(|r| r.id);
+        if let Some(r) = old.filter(|_| round > 30 && round % 3 == 0) {
+            pc.remove(r).unwrap();
+        }
+        let more = pc.since(seen).unwrap().to_vec();
+        if round % 7 == 0 && !more.is_empty() {
+            // something was written on the X51v meanwhile: refused whole
+            let before = x.log().to_vec();
+            x.change(id, &[(tag::TITLE, b"mine")]).unwrap();
+            let moved = x.place() != Some(seen) && x.log() != before;
+            assert!(moved);
+            assert_eq!(x.take(seen, &more), Err(Error::NotFound));
+            pc.copy_of(x.place().unwrap(), x.log()).unwrap();
+        } else {
+            match x.take(seen, &more) {
+                Ok(()) => {}
+                Err(Error::Full) => {
+                    packed += 1;
+                    assert!(x.since(seen).is_none());
+                    pc.copy_of(x.place().unwrap(), x.log()).unwrap();
+                }
+                e => panic!("{e:?}"),
+            }
+        }
+        same(&x, &pc);
+        seen = x.place().unwrap();
+    }
+    assert!(packed > 2, "the small arena was packed {packed} times");
+    // damage: every cut and every flipped byte is taken whole or not at all
+    let at = x.place().unwrap();
+    pc.put(
+        Kind::Note,
+        None,
+        &[(tag::TEXT, b"words"), (tag::PAPER, b"1")],
+    )
+    .unwrap();
+    pc.put(Kind::Task, None, &[(tag::TITLE, b"more")]).unwrap();
+    let more = pc.since(at).unwrap().to_vec();
+    let held = x.log().to_vec();
+    for k in 0..more.len() {
+        let mut bad = more.clone();
+        bad[k] ^= 0x80;
+        for b in [&more[..k], &bad[..]] {
+            let mut room = vec![0; INDEX_BYTES + 4096];
+            let mut y = Store::new(&mut room);
+            y.copy_of(at, &held).unwrap();
+            if y.take(at, b).is_err() {
+                assert_eq!(y.place(), Some(at));
+                assert_eq!(y.log(), held);
+            }
+        }
+    }
+    // another card's log of the same length isn't this one
+    let mut room = vec![0; INDEX_BYTES + 4096];
+    let mut y = Store::new(&mut room);
+    let mut other = held.clone();
+    *other.last_mut().unwrap() ^= 1;
+    assert!(y.copy_of(at, &other).is_err());
+}

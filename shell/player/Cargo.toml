@@ -18,6 +18,7 @@ rp-audio = { path = "../../services/audio" }
 rp-hal-mem = { path = "../../hal/mem" }
 rp-hal-api = { path = "../../hal/api" }
 rp-fat = { path = "../../kernel/fat" }
+rp-pim = { path = "../pim" }
 # our own decoders (R758)
 rp-mp3 = { path = "../../lib/mp3" }
 rp-alac = { path = "../../lib/alac" }

@@ -12,6 +12,9 @@
 
 pub mod backup;
 mod files;
+pub mod live;
+#[cfg(test)]
+mod live_tests;
 mod organizer;
 #[cfg(test)]
 mod organizer_tests;
