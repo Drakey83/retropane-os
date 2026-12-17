@@ -1438,7 +1438,11 @@ pub const BUDGETS: &[Budget] = &[
         // the card log held off a cover's reads; 2,821,262 B measured.
         // 2763 KiB the same day: an app's background painted during a tap in
         // the Start menu, and the card log's turns counted.
-        max_load: 2763 * 1024,
+        // 2769 KiB the same day (Claude's call, the owner's delegation
+        // 2026-11-30): a list's next frame composed during the render
+        // (R824: its stores kept, what it was made of checked, its rows
+        // landed); 2,834,198 B measured.
+        max_load: 2769 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1777,7 +1781,9 @@ pub const BUDGETS: &[Budget] = &[
         // paths; 235,872 B measured.
         // 233 KiB the same day (test image): R817's and R822's together;
         // 237,668 B measured.
-        max_load: 233 * 1024,
+        // 235 KiB the same day (test image): R824's frame made ahead, in the
+        // service and the 3D renderer; 240,356 B measured.
+        max_load: 235 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list
