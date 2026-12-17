@@ -1786,7 +1786,9 @@ pub const BUDGETS: &[Budget] = &[
         // 237 KiB the same day (test image): R479's start planned from each
         // frame's own prediction, and why a frame wasn't made ahead counted;
         // 242,652 B measured.
-        max_load: 237 * 1024,
+        // 239 KiB the same day (test image): R824's frame made
+        // beside a render to its end (measured again at the next size run).
+        max_load: 239 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list

@@ -2603,6 +2603,37 @@ fn two_renderers_on_one_core() {
     assert!(r2.release(&mut g.pool));
 }
 
+/// A render looked at by work that runs past its end, then polled 5 ms
+/// late: its time is when it was seen done, not when the poll came, and a
+/// glance before its first look reads nothing.
+#[test]
+fn a_glance_keeps_when_a_render_ended_for_a_late_poll() {
+    let mut g = rig(480, 640);
+    g.r.set_background(Some(GREY)).unwrap();
+    g.set(0, Some(square(0, 0, 480, Paint::Flat(BLUE))));
+    let s = g.frame();
+    g.r.invalidate_all();
+    let due =
+        g.r.render(&mut g.gpu, &mut g.mem, &mut g.clock, FULL)
+            .unwrap()
+            .unwrap();
+    g.r.glance(&mut g.gpu, &mut g.clock);
+    assert_eq!(g.r.pending.unwrap().seen, None);
+    let began = g.r.pending.unwrap().start;
+    let end = due.wrapping_add(s.predicted_us);
+    g.clock.set(end);
+    g.r.glance(&mut g.gpu, &mut g.clock);
+    g.clock.set(end.wrapping_add(5_000));
+    let Poll::Done(st) = g.r.poll(&mut g.gpu, &mut g.mem, &mut g.clock) else {
+        panic!("not done");
+    };
+    let seen = end.wrapping_sub(began);
+    assert!(
+        st.done_us >= seen && st.done_us < seen + 1_000,
+        "{st:?}, {seen}"
+    );
+}
+
 /// The pace learned (GC2CP: at divide 1 every frame waited to a
 /// prediction fitted at Windows Mobile's clock): with the core twice as
 /// fast as predicted, a few frames in the end is seen within a few percent

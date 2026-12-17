@@ -895,6 +895,8 @@ struct Pending {
     step: u32,
     deadline: u32,
     stats: FrameStats,
+    /// When a glance saw it done ([`Renderer::glance`]), us after its start.
+    seen: Option<u32>,
 }
 
 /// FNV-1a, 64 bits: whether a slot's words changed.
@@ -2710,6 +2712,7 @@ impl Renderer {
             // Generous: lists with many quads take longer a tile than
             // version 19's one object (to measure).
             deadline: predicted.saturating_mul(4).saturating_add(20_000),
+            seen: None,
             stats: FrameStats {
                 tiles: s.tiles,
                 quads: s.quads,
@@ -2751,6 +2754,8 @@ impl Renderer {
             bus.write32(MBX + reg::CLEAR, m3::RENDER_DONE);
             self.pending = None;
             self.land(mem);
+            // (when it was seen done, not when this look came)
+            let gone = p.seen.unwrap_or(gone);
             p.stats.done_us = gone;
             self.learn_pace(&p, gone);
             return Poll::Done(p.stats);
@@ -2779,6 +2784,26 @@ impl Renderer {
             q.stats.running_us = gone;
         }
         Poll::Wait(now.wrapping_add(p.step))
+    }
+
+    /// A look at the render in flight by a caller at work past the time
+    /// [`Self::poll`] asked for (R824: the next frame made meanwhile): one
+    /// status read once it is due, what it saw kept for the poll, which
+    /// alone ends it. Without it a render's end was as late as the work,
+    /// and the plan of the next starts with it.
+    pub fn glance<B: RegisterBus, C: Clock>(&mut self, bus: &mut B, clock: &mut C) {
+        let Some(p) = self.pending.as_mut().filter(|p| p.seen.is_none()) else {
+            return;
+        };
+        let gone = clock.now_us().wrapping_sub(p.start);
+        if gone < p.wait {
+            return;
+        }
+        if bus.read32(MBX + reg::STATUS) & m3::RENDER_DONE != 0 {
+            p.seen = Some(gone);
+        } else {
+            p.stats.running_us = gone;
+        }
     }
 
     /// The pace learned from a render seen done `gone` us after its start:

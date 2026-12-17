@@ -3262,7 +3262,7 @@ mod moving {
     /// frame's own compose draws only what was left.
     #[test]
     fn a_drag_s_rows_drawn_ahead_while_the_last_frame_renders_are_the_frames_composed_in_turn() {
-        assert_eq!(drag_ahead(false, false), [0, 0]);
+        assert_eq!(drag_ahead(false, false, false), [0, 0]);
     }
 
     /// R824: a render that hangs with the next frame made beside it: the
@@ -3270,7 +3270,7 @@ mod moving {
     /// again, and the next frame is whole.
     #[test]
     fn a_hang_with_the_next_frame_made_beside_it_costs_only_that_render() {
-        let made = drag_ahead(true, true);
+        let made = drag_ahead(true, true, false);
         assert!(made[1] > 4, "{made:?}");
     }
 
@@ -3279,10 +3279,14 @@ mod moving {
     #[test]
     fn a_frame_made_beside_a_render_past_its_room_is_made_again() {
         HELD.set(64);
-        let made = drag_ahead(true, false);
+        let made = drag_ahead(true, false, false);
         assert!(made[0] > 5 && made[1] == 0, "{made:?}");
         HELD.set(0);
-        assert_eq!(drag_ahead(true, false), [0, 0], "no room lent: never");
+        assert_eq!(
+            drag_ahead(true, false, false),
+            [0, 0],
+            "no room lent: never"
+        );
         HELD.set(rp_vram_map::HELD_WORDS);
     }
 
@@ -3429,13 +3433,23 @@ mod moving {
     fn a_drag_s_rows_drawn_beside_a_render_chasing_the_scan_wait_for_its_end() {
         // R824: and nearly every whole frame is made beside the last one's
         // render, only its start left to do
-        let made = drag_ahead(true, false);
+        let made = drag_ahead(true, false, false);
+        assert!(made[1] > 5 && made[0] == made[1], "{made:?}");
+    }
+
+    /// today-0144 on the X51v: Music's song list moved at 33 fps, its
+    /// renders longer than a refresh and each frame wanted near the end of
+    /// the last one's: it was then made after that, not beside it.
+    #[test]
+    fn a_frame_wanted_as_the_last_render_ends_is_made_beside_it_all_the_same() {
+        let made = drag_ahead(true, false, true);
         assert!(made[1] > 5 && made[0] == made[1], "{made:?}");
     }
 
     /// The frames made beside a render, and those handed in so. `hang`: the
-    /// fourth's render never ends.
-    fn drag_ahead(chase: bool, hang: bool) -> [u32; 2] {
+    /// fourth's render never ends. `late`: each frame wanted only as the
+    /// last one's render is about to be looked at (a slow render's).
+    fn drag_ahead(chase: bool, hang: bool, late: bool) -> [u32; 2] {
         let back = backdrop();
         let mut ahead = rig_moving(&back);
         let mut turn = rig_moving(&back);
@@ -3485,6 +3499,9 @@ mod moving {
                 build(&mut f, o2);
             }
             for _ in 0..10_000 {
+                if late && let Step::Wait(t) = step {
+                    ahead.clock.set(t);
+                }
                 if next.is_some() {
                     let nf = &f;
                     let chasing = ahead.g.job_kind() == 4;

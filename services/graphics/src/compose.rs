@@ -384,11 +384,8 @@ pub(crate) struct State {
     covered: bool,
     /// The frame composed while the last one rendered (R824).
     ahead: Option<Ahead>,
-    /// How long that took lately, us.
-    ahead_us: u32,
     /// When the service next wants polling (the last `Step::Wait`): rows
-    /// drawn ahead stop short of it, so the render's end is seen and the
-    /// copy starts on time.
+    /// drawn ahead of a copy stop short of it, so it starts on time.
     pub(crate) wake: Option<u32>,
     /// One strip's time drawn ahead, us (the next strip's estimate).
     strip_us: u32,
@@ -404,6 +401,18 @@ pub(crate) struct State {
     pub(crate) stats: Stats,
     /// The free-running counter [`Stats::spent`] is in (none: 0).
     pub(crate) ticks: fn() -> u32,
+}
+
+/// The render in flight looked at by work that runs past its end
+/// ([`r3d::Renderer::glance`]).
+fn glance<B: RegisterBus, C: r3d::Clock>(
+    scene: &mut Option<crate::Scene>,
+    regs: &mut B,
+    clock: &mut C,
+) {
+    if let Some(s) = scene.as_mut().filter(|s| s.live) {
+        s.r.glance(regs, clock);
+    }
 }
 
 impl State {
@@ -424,7 +433,6 @@ impl State {
         landing: None,
         covered: false,
         ahead: None,
-        ahead_us: 3_000,
         wake: None,
         strip_us: 0,
         warms: false,
@@ -1453,9 +1461,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// render is reading, isn't touched (os-0037-paging-41: rows stored in
     /// it meanwhile slowed one render from 19.5 ms to 41, and the frames
     /// after it went aside). They go into the ring once it has ended, a
-    /// copy alone. Each strip (16 rows) is drawn only if it ends before the
-    /// service next wants polling, so the render's end is seen and the copy
-    /// starts as before. The rows' keys mark them drawn: the frame's own
+    /// copy alone. Where a copy follows the render, each strip (16 rows) is
+    /// drawn only if it ends before the service next wants polling, so the
+    /// copy starts as before. A render on the shown screen has nothing
+    /// waiting for its end but this frame, so the work goes on past it
+    /// (today-0144: Music's song list, its renders 17 ms: 11 of 32 looks
+    /// gave up for too little time left, and the frame was made after the
+    /// render instead, 33 fps); the core is glanced at between the strips,
+    /// so the plan still learns when it ended. The rows' keys mark them drawn: the frame's own
     /// compose draws only what is left. Only for the compose's scene open
     /// over the same area. Rows drawn.
     #[cfg_attr(target_os = "none", optimize(size))]
@@ -1506,7 +1519,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         let ticks = self.row_ticks();
         let pics = self.two_d.pics();
-        let (_, mem) = self.two_d.parts();
+        let (e, mem) = self.two_d.parts();
+        let regs = &mut e.regs;
         let Some(w) = self.rows.as_deref_mut() else {
             return 0;
         };
@@ -1542,8 +1556,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             }
             // the strip ends before the service's next poll, or waits
             let now = clock.now_us();
-            if wake.wrapping_sub(now) > (1 << 31) || wake.wrapping_sub(now) < last_us + 300 {
+            if !chasing
+                && (wake.wrapping_sub(now) > (1 << 31) || wake.wrapping_sub(now) < last_us + 300)
+            {
                 break;
+            }
+            if chasing && let Some(t) = self.three_d.as_deref_mut() {
+                glance(&mut t.scene, regs, clock);
             }
             let start = i;
             while i < n
@@ -1610,8 +1629,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         // R824: every row drawn or kept, the rest of the frame too
         if chasing && i >= n {
-            let left = wake.wrapping_sub(clock.now_us());
-            let why = self.compose_ahead(frame, (win, offset, area), c, left, clock);
+            let why = self.compose_ahead(frame, (win, offset, area), c, clock);
             if let Some(t) = self.three_d.as_deref_mut() {
                 t.compose.stats.ahead_whys[usize::from(why).min(10)] += 1;
                 t.compose.stats.aheads[0] += u32::from(why == 0);
@@ -1630,8 +1648,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     ///
     /// Only a list that just moves: the scene, layout, backdrop and overlay
     /// as the last frame's; any other frame is composed when handed in.
-    /// `left` us are free until the render's end is looked for. 0, or why
-    /// not.
+    /// The render may end meanwhile: nothing else waits for it. 0, or why
+    /// not (1 nothing of the list to draw, 2 something else on its way).
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn compose_ahead<C: r3d::Clock>(
@@ -1639,18 +1657,19 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         frame: &Frame,
         (win, offset, area): (Rect, i32, Rect),
         c: ClientId,
-        left: u32,
         clock: &mut C,
     ) -> u8 {
         let Some(stamp) = frame.stamp() else {
             return 1;
         };
+        if !frame.dirty().iter().any(|d| !d.intersect(&area).is_empty()) {
+            return 1;
+        }
         if self.layer().is_some()
             || self.layer_due()
             || self.two_d.depth_busy()
             || self.opening
             || self.fade_wants_flip_soon()
-            || !frame.dirty().iter().any(|d| !d.intersect(&area).is_empty())
         {
             return 2;
         }
@@ -1673,12 +1692,6 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return 5;
         };
         let st = &mut t.compose;
-        // (it must end before the render's end is looked for; a guess too
-        // long is forgotten in a few frames)
-        if left > 1 << 31 || left < st.ahead_us + 300 {
-            st.ahead_us -= st.ahead_us / 16;
-            return 6;
-        }
         let has = |b: Option<(Handle, (usize, u32), Rect)>, f| {
             b.is_some_and(|(_, g, a)| {
                 g == f && back_lacks(Some(a), area).0.iter().all(|(y0, y1)| y0 >= y1)
@@ -1698,7 +1711,6 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         {
             return 8;
         }
-        let t0 = clock.now_us();
         let (_, mem) = self.two_d.parts();
         if !mem.hold() {
             return 9;
@@ -1715,12 +1727,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             mem.unhold();
             return 5;
         };
+        glance(&mut t.scene, &mut e.regs, clock);
         if placed.is_ok()
             && let Some(s) = t.scene.as_mut().filter(|s| s.live)
         {
             let target = Self::target(s, safe);
             // (not made: the lists are, as it is handed in)
             let _ = s.r.prepare(&mut e.regs, mem, clock, target);
+            s.r.glance(&mut e.regs, clock);
         }
         mem.unhold();
         if placed.is_err() {
@@ -1733,7 +1747,6 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             floor: under,
             area,
         });
-        st.ahead_us = st.ahead_us.max(clock.now_us().wrapping_sub(t0));
         0
     }
 

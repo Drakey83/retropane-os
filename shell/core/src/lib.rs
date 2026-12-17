@@ -3507,6 +3507,7 @@ impl Shell {
         }
     }
 
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn activate(&mut self, t: Target) -> Action {
         // The chart's softkeys: Close, and the other span.
         if let Some(c) = self.chart {
@@ -5784,6 +5785,7 @@ impl Shell {
     }
 
     /// The nearest target from `from` in the direction of `k`.
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn neighbour(&self, from: Target, k: Key) -> Option<Target> {
         // The tasks line lies on the calendar panel: up and down reach the
         // panel, right from it the line, left from the line the panel back;
