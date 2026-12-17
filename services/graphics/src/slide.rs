@@ -203,6 +203,9 @@ pub(crate) struct Glasses {
     /// (from, to, rows), and how many.
     twins: [(u16, u16, u16); 8],
     tn: u8,
+    /// The slid frames' 2D parts, summed (R524's run log): rectangles,
+    /// blits, pixels copied, blended, text, converted, and waits.
+    pub(crate) two_d: [u32; 7],
 }
 
 impl Glasses {
@@ -214,6 +217,7 @@ impl Glasses {
         took: [0; 9],
         twins: [(0, 0, 0); 8],
         tn: 0,
+        two_d: [0; 7],
     };
 }
 
@@ -257,6 +261,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             && let Some((c, h, ..)) = self.slide.pic.take()
         {
             let _ = self.free_picture(c, h);
+            self.forget_rows();
         }
         if !self.slide.on && !self.slide.live
             || self.job != Job::None
@@ -329,11 +334,21 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         Some(self.commit_frame(c, frame, None, false, false, clock))
     }
 
-    /// The slide over: nothing behind the rows known, and the rows' keys
-    /// forgotten (the 3D compose shares them).
+    /// The slide over: nothing behind the rows known. The rows' keys stay
+    /// while the switch is on: the picture keeps its rows for the list's
+    /// next drag (slide-10 on the X51v, 2026-12-17: every slide began by
+    /// drawing its whole middle again, ~300 ms); the 3D compose, which
+    /// shares them, is off then.
     fn slide_over(&mut self) {
         self.slide.live = false;
         self.forget_glass();
+        if !self.slide.on {
+            self.forget_rows();
+        }
+    }
+
+    /// The rows' keys forgotten: every row drawn again.
+    fn forget_rows(&mut self) {
         if let Some(w) = self.rows.as_deref_mut() {
             w[KEYS..NOW].fill(0);
         }
@@ -461,6 +476,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
                 };
                 self.slide.pic = Some((c, h, p.area.w, p.area.h));
                 self.slide_over();
+                self.forget_rows();
                 (c, h)
             }
         };

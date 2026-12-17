@@ -725,6 +725,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.three_d.as_deref().map_or([0; 9], |t| t.slide.took)
     }
 
+    /// R524: the slid frames' 2D parts summed: rectangles, blits, pixels
+    /// copied, blended, text, converted, and waits.
+    #[must_use]
+    pub fn slide_two_d(&self) -> [u32; 7] {
+        self.three_d.as_deref().map_or([0; 7], |t| t.slide.two_d)
+    }
+
     /// The slides so far (R524).
     #[must_use]
     pub const fn slide_stats(&self) -> slide::SlideStats {

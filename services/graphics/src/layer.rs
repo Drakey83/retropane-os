@@ -758,6 +758,19 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let step = self.poll(clock);
         // R524: the slide's commit timed by part (the run log's line)
         if slide && let Some(t) = self.three_d.as_deref_mut() {
+            let l = &self.two_d.last;
+            let add = [
+                l.rects,
+                l.blits,
+                l.px_copy,
+                l.px_blend,
+                l.px_text,
+                l.px_convert,
+                l.waits,
+            ];
+            for (s, a) in t.slide.two_d.iter_mut().zip(add) {
+                *s = s.wrapping_add(a);
+            }
             t.slide.took[4] = t.slide.took[4].wrapping_add(t1.wrapping_sub(t0));
             t.slide.took[5] = t.slide.took[5].wrapping_add(ticks().wrapping_sub(t2));
         }

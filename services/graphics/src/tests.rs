@@ -3919,6 +3919,13 @@ mod moving {
     /// An Aero panel's art (radius 12, its corners cut as the shell's
     /// are), made once.
     fn aero() -> &'static rp_draw::PanelArt {
+        // Made once, as a shell's art is (its address is in the rows' keys:
+        // made again each frame, every row read as changed).
+        static ART: std::sync::OnceLock<&'static rp_draw::PanelArt> = std::sync::OnceLock::new();
+        ART.get_or_init(aero_made)
+    }
+
+    fn aero_made() -> &'static rp_draw::PanelArt {
         use std::boxed::Box;
         let corner = |fx: bool, fy: bool| -> &'static rp_draw::Image {
             let mut px = std::vec![0u32; 144];
@@ -4214,8 +4221,13 @@ mod moving {
             "standing still: {st:?}"
         );
         assert!(!r.video().0, "the layer is off");
+        let rows = r.g.slide_stats().rows;
         assert_eq!(r.frame_moving(&mut faded_list(52, 32, 32, 0)), Step::Shown);
         assert_eq!(r.g.slide_stats().begun, 2, "moved: slid");
+        // (its rows kept from the slide before: only those it scrolled in
+        // drawn, slide-10 on the X51v)
+        let drawn = r.g.slide_stats().rows - rows;
+        assert!(drawn <= 12 + 2, "{drawn} rows drawn again");
         for k in 0..4 {
             assert_eq!(r.frame_moving(&mut faded_list(52, 32, 32, 0)), Step::Shown);
             let st = r.g.slide_stats();

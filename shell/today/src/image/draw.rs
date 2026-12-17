@@ -674,6 +674,7 @@ pub(super) fn frame_pass(
         // R524: a line as each slide is handed back (a drag's end).
         let sl = gfx.slide_stats();
         let took = gfx.slide_took();
+        let d2 = gfx.slide_two_d();
         // (and each new reason a slide was refused, once)
         let why = sl.why.map(|w| w as u8);
         if why != ls.slide_why {
@@ -688,7 +689,7 @@ pub(super) fn frame_pass(
             ls.slides_seen = sl.ended;
             let _ = writeln!(
                 RunLog,
-                "slid list: {} frames slid in {} slides, {} rows drawn, {} px behind; last refused {:?}; took us: plan {}, rows {} (keys {}, drawn {}, written {}), commit {} (behind {}, 2D queued {}, last poll {})",
+                "slid list: {} frames slid in {} slides, {} rows drawn, {} px behind; last refused {:?}; took us: plan {}, rows {} (keys {}, drawn {}, written {}), commit {} (behind {}, 2D queued {}, last poll {}); 2D: {:?} (rects, blits, px copied, blended, text, converted, waits)",
                 sl.frames,
                 sl.begun,
                 sl.rows,
@@ -703,6 +704,7 @@ pub(super) fn frame_pass(
                 took[3],
                 took[4],
                 took[5],
+                d2,
             );
         }
         // The 3D-composed lists (R414): a line when a list stops
