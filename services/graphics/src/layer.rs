@@ -710,14 +710,24 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if seed && !self.two_d.seed() {
             self.two_d.invalidate_all();
         }
+        let ticks = self.row_ticks();
+        let t0 = ticks();
         self.two_d.draw(frame);
+        let t1 = ticks();
         if slide {
             self.slide_paint();
         }
         if self.two_d.landed().is_some() || !self.two_d.poll() {
             self.job = Job::Commit { aside };
         }
-        Ok(self.poll(clock))
+        let t2 = ticks();
+        let step = self.poll(clock);
+        // R524: the slide's commit timed by part (the run log's line)
+        if slide && let Some(t) = self.three_d.as_deref_mut() {
+            t.slide.took[4] = t.slide.took[4].wrapping_add(t1.wrapping_sub(t0));
+            t.slide.took[5] = t.slide.took[5].wrapping_add(ticks().wrapping_sub(t2));
+        }
+        Ok(step)
     }
 
     /// The 2D part of a commit landed: kept aside, or flipped with the

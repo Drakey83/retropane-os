@@ -688,7 +688,7 @@ pub(super) fn frame_pass(
             ls.slides_seen = sl.ended;
             let _ = writeln!(
                 RunLog,
-                "slid list: {} frames slid in {} slides, {} rows drawn, {} px behind; last refused {:?}; took us: plan {}, rows {}, commit {} (behind {})",
+                "slid list: {} frames slid in {} slides, {} rows drawn, {} px behind; last refused {:?}; took us: plan {}, rows {}, commit {} (behind {}, 2D queued {}, last poll {})",
                 sl.frames,
                 sl.begun,
                 sl.rows,
@@ -698,6 +698,8 @@ pub(super) fn frame_pass(
                 took[1],
                 took[2],
                 took[3],
+                took[4],
+                took[5],
             );
         }
         // The 3D-composed lists (R414): a line when a list stops

@@ -195,8 +195,9 @@ pub(crate) struct Glasses {
     still: u8,
     /// The service's time on slid frames, us (its clock's): planning,
     /// the rows into the picture, the commit (its 2D frame and the
-    /// backdrop behind), and of that the backdrop's copies queued.
-    pub(crate) took: [u32; 4],
+    /// backdrop behind), and of that the backdrop's copies queued, the 2D
+    /// frame's commands queued, and the commit's last poll.
+    pub(crate) took: [u32; 6],
 }
 
 impl Glasses {
@@ -205,7 +206,7 @@ impl Glasses {
         now: None,
         last: None,
         still: 0,
-        took: [0; 4],
+        took: [0; 6],
     };
 }
 
@@ -493,13 +494,33 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
                 break;
             }
             lay_dim(&mut w[..MAX_W * rows], dim);
+            // The strip laid out as the picture's rows (its stride), then
+            // written in one run per copy, cut only where the ring comes
+            // round: each write of a row's 480 words is a DMA the CPU waits
+            // for (`rp_vram_map::staged`), and row by row slide-6 on the
+            // X51v spent 0.5 ms a row (2026-12-17).
+            let sw = stride / 4;
+            if sw > MAX_W || sw < aw {
+                out = Err(Why::RoomRingRows);
+                break;
+            }
             for j in 0..rows {
-                let px = &w[j * MAX_W + ax..j * MAX_W + ax + aw];
-                for at in places(p.c0 + (start + j) as i32, p.area.h) {
-                    if self.write_picture(c, h, (at * stride) as u32, px).is_err() {
+                w.copy_within(j * MAX_W + ax..j * MAX_W + ax + aw, j * sw);
+            }
+            let n = usize::from(p.area.h);
+            let mut j = 0;
+            while j < rows {
+                let at = places(p.c0 + (start + j) as i32, p.area.h)[0];
+                let run = (rows - j).min(n - at);
+                let px = &w[j * sw..(j + run) * sw];
+                for a in [at, at + n] {
+                    if self.write_picture(c, h, (a * stride) as u32, px).is_err() {
                         out = Err(Why::RoomRingRows);
                     }
                 }
+                j += run;
+            }
+            for j in 0..rows {
                 let k = fresh(w, start + j);
                 put64(w, KEYS + 2 * ring(start + j), k);
             }
