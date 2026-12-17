@@ -1347,6 +1347,7 @@ dependencies = [
  "rp-net",
  "rp-opus",
  "rp-pim",
+ "rp-voice",
  "rp-vorbis",
 ]
 
@@ -1751,6 +1752,10 @@ dependencies = [
  "rp-fat",
  "rp-hal-api",
 ]
+
+[[package]]
+name = "rp-voice"
+version = "0.0.0"
 
 [[package]]
 name = "rp-vorbis"

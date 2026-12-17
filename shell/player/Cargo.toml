@@ -26,6 +26,8 @@ rp-flac = { path = "../../lib/flac" }
 rp-aac = { path = "../../lib/aac" }
 rp-vorbis = { path = "../../lib/vorbis" }
 rp-opus = { path = "../../lib/opus" }
+# IMA ADPCM WAV (voice notes, Windows Mobile's and a PC's recordings)
+rp-voice = { path = "../../lib/voice" }
 
 [dev-dependencies]
 rp-fat = { path = "../../kernel/fat", features = ["std"] }

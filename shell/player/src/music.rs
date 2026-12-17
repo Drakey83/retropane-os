@@ -42,7 +42,8 @@ pub enum Kind {
     Mp3,
     /// FLAC (`fLaC`).
     Flac,
-    /// WAV (`RIFF` `WAVE`): PCM, 8, 16, 24 or 32 bits.
+    /// WAV (`RIFF` `WAVE`): PCM, 8, 16, 24 or 32 bits, or IMA ADPCM
+    /// (voice notes; Windows Mobile's and a PC's recorders).
     Wav,
     /// MP4 audio (`ftyp`): AAC-LC by `rp-aac`, or Apple Lossless by
     /// `rp-alac`, from the track's sample table.
@@ -218,6 +219,12 @@ struct Wav {
     rate: u32,
     /// The file's place past the last sample (0: not found yet).
     end: u64,
+    /// IMA ADPCM: samples a channel in each block of `align` bytes (0:
+    /// PCM).
+    per_block: u32,
+    /// IMA ADPCM: the block at the window's place is part read.
+    mid: bool,
+    ima: rp_voice::ima::Reader,
 }
 
 /// The longest frame and the next one's header (MPEG-1 at 320 kbit/s and
@@ -493,6 +500,9 @@ impl Player {
                 align: 0,
                 rate: 0,
                 end: 0,
+                per_block: 0,
+                mid: false,
+                ima: rp_voice::ima::Reader::new(),
             },
             fpos: 0,
             flen: 0,
@@ -590,6 +600,9 @@ impl Player {
                 align: 0,
                 rate: 0,
                 end: 0,
+                per_block: 0,
+                mid: false,
+                ima: rp_voice::ima::Reader::new(),
             },
             fpos: 0,
             flen: 0,
@@ -656,7 +669,12 @@ impl Player {
         match self.kind {
             Kind::Flac if self.flac.info().total > 0 => self.flac.info().total,
             Kind::Wav if self.wav.align > 0 => {
-                self.wav.end.saturating_sub(self.body) / u64::from(self.wav.align)
+                let blocks = self.wav.end.saturating_sub(self.body) / u64::from(self.wav.align);
+                if self.wav.per_block > 0 {
+                    blocks * u64::from(self.wav.per_block)
+                } else {
+                    blocks
+                }
             }
             Kind::M4a => self.m4a.end.saturating_sub(self.m4a.skip),
             Kind::Ogg if self.ogg.total > 0 => self.ogg.total.saturating_sub(self.ogg.start),
@@ -715,8 +733,10 @@ impl Player {
         let span = end.saturating_sub(self.body);
         let mut to = self.body + span * part / 1000;
         if self.kind == Kind::Wav && self.wav.align > 0 {
+            // a frame's edge, or an ADPCM block's (each starts afresh)
             let a = u64::from(self.wav.align);
             to = self.body + (to - self.body) / a * a;
+            self.wav.mid = false;
         }
         self.skip_to(to);
         self.dec.reset();
@@ -1222,20 +1242,32 @@ impl Player {
                     let f = &self.win[i..i + 16];
                     let le16 = |k: usize| u16::from_le_bytes([f[k], f[k + 1]]);
                     let tag = le16(0);
-                    let wav = Wav {
+                    let mut wav = Wav {
                         channels: le16(2) as u8,
                         rate: u32::from_le_bytes([f[4], f[5], f[6], f[7]]),
                         align: le16(12),
                         bits: le16(14) as u8,
-                        end: 0,
+                        ..Wav::default()
                     };
+                    let per = rp_voice::ima::samples_per_block(
+                        usize::from(wav.align),
+                        usize::from(wav.channels),
+                    );
                     // integer PCM (1, or the extensible format's), mono or
-                    // stereo, 8 to 32 bits; anything else isn't played
-                    let ok = (tag == 1 || tag == 0xFFFE)
-                        && (1..=2).contains(&wav.channels)
+                    // stereo, 8 to 32 bits; or IMA ADPCM, 4 bits, in blocks
+                    // the window holds; anything else isn't played
+                    let pcm = (tag == 1 || tag == 0xFFFE)
                         && matches!(wav.bits, 8 | 16 | 24 | 32)
                         && usize::from(wav.align)
                             == usize::from(wav.channels) * usize::from(wav.bits) / 8;
+                    let ima = tag == rp_voice::FORMAT
+                        && wav.bits == 4
+                        && per > 0
+                        && usize::from(wav.align) <= WINDOW / 2;
+                    if ima {
+                        wav.per_block = per as u32;
+                    }
+                    let ok = (pcm || ima) && (1..=2).contains(&wav.channels);
                     if !ok {
                         self.ended = true;
                         return false;
@@ -1273,6 +1305,9 @@ impl Player {
         let align = usize::from(w.align);
         let left = usize::try_from(w.end.saturating_sub(self.win_start() + self.at as u64))
             .unwrap_or(usize::MAX);
+        if w.per_block > 0 {
+            return self.ima_frame(left);
+        }
         let n = ((self.have - self.at).min(left) / align).min(1152);
         if n == 0 {
             if left < align || self.next >= self.size {
@@ -1302,6 +1337,46 @@ impl Player {
         (self.made, self.given) = (n, 0);
         self.took(usize::from(w.channels), w.rate);
         true
+    }
+
+    /// The next piece of an IMA ADPCM WAV: up to 1,152 samples a channel
+    /// of the block at the window's place (a block holding more is read
+    /// over several calls), the place moved past it once it is all given;
+    /// `left` the data's bytes from the place.
+    #[inline(never)]
+    fn ima_frame(&mut self, left: usize) -> bool {
+        let align = usize::from(self.wav.align);
+        let channels = usize::from(self.wav.channels);
+        if left < align || self.have - self.at < align {
+            // a part block at the data's end isn't played
+            if left < align || self.next >= self.size {
+                self.ended = true;
+            }
+            return false;
+        }
+        if !self.wav.mid {
+            self.wav.ima.start();
+            self.wav.mid = true;
+        }
+        let block = &self.win[self.at..self.at + align];
+        let [l, r] = &mut self.pcm;
+        let n = if channels == 1 {
+            self.wav.ima.piece(block, 1, &mut [&mut l[..]], 1152)
+        } else {
+            self.wav
+                .ima
+                .piece(block, 2, &mut [&mut l[..], &mut r[..]], 1152)
+        };
+        if n > 0 {
+            (self.made, self.given) = (n, 0);
+            self.took(channels, self.wav.rate);
+            return true;
+        }
+        // the block given whole: on to the next (a fresh block always
+        // gives its first piece, so this goes one deep)
+        self.at += align;
+        self.wav.mid = false;
+        self.wav_frame()
     }
 
     /// An MP4's boxes walked to the sound track's tables: `moov`, `trak`,
@@ -3005,6 +3080,69 @@ mod tests {
                 "{name}: {crossings} in 0.1 s"
             );
         }
+    }
+
+    #[test]
+    fn voice_notes_and_other_ima_adpcm_wavs_play_whole_at_their_pitch() {
+        // a voice note as the recorder writes it: a 1 kHz tone, a second
+        let mut rec = rp_voice::Recorder::new();
+        let mut file = rp_voice::header(0, 0).to_vec();
+        let frames: Vec<u32> = (0..44_100)
+            .map(|k| {
+                let t = f64::from(k) / 44_100.0;
+                u32::from(
+                    ((2.0 * core::f64::consts::PI * 1000.0 * t).sin() * 12_000.0) as i16 as u16,
+                )
+            })
+            .collect();
+        rec.push(&frames, &mut |b| file.extend_from_slice(b));
+        let h = rec.finish(&mut |b| file.extend_from_slice(b));
+        file[..rp_voice::HEADER].copy_from_slice(&h);
+        for (piece, ask) in [(777, 300), (CHUNK, 1152)] {
+            let (got, p) = played(&file, piece, ask);
+            assert_eq!((p.kind(), p.source_rate()), (Kind::Wav, 22_050));
+            assert_eq!(p.secs(), 1);
+            // whole blocks: 22 of 1,017 samples, at 44.1 kHz
+            let n = got.len() / 2;
+            assert!(n.abs_diff(22 * 1017 * 2) <= 64, "{piece}: {n}");
+            let left: Vec<i16> = got[2 * 4410..2 * (4410 + 11_025)]
+                .iter()
+                .step_by(2)
+                .copied()
+                .collect();
+            let crossings = left.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+            assert!(
+                crossings.abs_diff(500) <= 2,
+                "{crossings} crossings in 0.25 s"
+            );
+        }
+        // a while-recording file (data length 0) plays to its end too
+        let mut open = file.clone();
+        open[56..60].fill(0);
+        let (got, _) = played(&open, 4096, 1152);
+        assert!((got.len() / 2).abs_diff(22 * 1017 * 2) <= 64);
+        // a PC's mono blocks of 2,048 bytes (4,089 samples, read in pieces)
+        // at 44.1 kHz: two blocks, every sample
+        let mut pc = rp_voice::header(0, 0).to_vec();
+        pc[32..34].copy_from_slice(&2048u16.to_le_bytes());
+        pc[24..28].copy_from_slice(&44_100u32.to_le_bytes());
+        for _ in 0..2 {
+            let mut b = std::vec![0x11u8; 2048];
+            b[..4].copy_from_slice(&[0, 0, 0, 0]);
+            pc.extend_from_slice(&b);
+        }
+        let (got, p) = played(&pc, 1000, 1152);
+        assert_eq!(p.source_rate(), 44_100);
+        assert_eq!(got.len() / 2, 2 * 4089);
+        // a part block at the end isn't played, and a block too big for
+        // the window, or 3 bits, isn't taken
+        pc.truncate(pc.len() - 100);
+        let (got, _) = played(&pc, 1000, 1152);
+        assert_eq!(got.len() / 2, 4089);
+        let mut bad = file.clone();
+        bad[34] = 3;
+        let (got, p) = played(&bad, 4096, 1152);
+        assert!(got.is_empty() && p.ended());
     }
 
     #[test]

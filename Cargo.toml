@@ -61,6 +61,7 @@ members = [
     "lib/aac",
     "lib/mdct",
     "lib/vorbis",
+    "lib/voice",
     "lib/opus",
     "kernel/ipc",
     "kernel/trace",
