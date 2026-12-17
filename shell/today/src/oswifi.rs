@@ -41,7 +41,9 @@ const UP_MS: u64 = 20_000;
 /// and the most lines the watch writes: 30 s holds a scan and a join,
 /// so both an idle chip and one with traffic are seen.
 const LIGHT_WATCH_MS: u64 = 30_000;
-const LIGHT_LINES: u8 = 24;
+/// The watch's switches counted at most (kit os-0041's log: a line each,
+/// 90 lines of 94 Wi-Fi ones; now one line at the watch's end).
+const LIGHT_LINES: u8 = 250;
 /// Wi-Fi on and the saved network not heard: listen again after this
 /// (Windows Mobile's preferred-network rescan is 60 s).
 const RESCAN_MS: u64 = 60_000;
@@ -120,6 +122,8 @@ pub struct Wifi {
     /// last seen and the lines left, so one run's log says whether the
     /// firmware blinks its pin.
     light: (u64, u32, u8),
+    /// The watch's first and last switch (ms).
+    light_at: (u64, u64),
     xid: u32,
     /// The join's seed for the rate chooser.
     seed: u32,
@@ -287,6 +291,7 @@ impl Wifi {
             addr: [0; 4],
             bt_air: None,
             light: (0, 0, 0),
+            light_at: (0, 0),
             lease: None,
             check: None,
             ping: None,
@@ -828,17 +833,21 @@ impl Wifi {
             return;
         };
         let out = r.chip().read(reg::GPIO_OUT);
-        if (out ^ was) & reg::LIGHT != 0 {
-            let _ = writeln!(
-                RunLog,
-                "wi-fi: the light's pin went {} at {now} ms (out {out:04X})",
-                if out & reg::LIGHT != 0 { "high" } else { "low" }
-            );
+        if (out ^ was) & reg::LIGHT != 0 && left > 1 {
+            if left == LIGHT_LINES {
+                self.light_at.0 = now;
+            }
+            self.light_at.1 = now;
             self.light = (until, out, left - 1);
-        } else if now >= until {
+        } else if now >= until || left == 1 {
+            // one line: how often the firmware switched it, and how fast
+            let n = u64::from(LIGHT_LINES - left);
+            let (first, last) = self.light_at;
+            let every = if n > 1 { (last - first) / (n - 1) } else { 0 };
             let _ = writeln!(
                 RunLog,
-                "wi-fi: the light's watch ended at {now} ms with {left} of {LIGHT_LINES} lines unused (out {out:04X})"
+                "wi-fi: the light's pin switched {n} times in its watch (first at {first} ms, last at {last} ms, every {every} ms), {} at its end at {now} ms (out {out:04X})",
+                if out & reg::LIGHT != 0 { "high" } else { "low" }
             );
             self.light.2 = 0;
         }
