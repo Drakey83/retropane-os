@@ -688,7 +688,7 @@ pub(super) fn frame_pass(
             ls.slides_seen = sl.ended;
             let _ = writeln!(
                 RunLog,
-                "slid list: {} frames slid in {} slides, {} rows drawn, {} px behind; last refused {:?}; took us: plan {}, rows {}, commit {} (behind {}, 2D queued {}, last poll {})",
+                "slid list: {} frames slid in {} slides, {} rows drawn, {} px behind; last refused {:?}; took us: plan {}, rows {} (keys {}, drawn {}, written {}), commit {} (behind {}, 2D queued {}, last poll {})",
                 sl.frames,
                 sl.begun,
                 sl.rows,
@@ -696,6 +696,9 @@ pub(super) fn frame_pass(
                 sl.why.map(|w| w as u8),
                 took[0],
                 took[1],
+                took[6],
+                took[7],
+                took[8],
                 took[2],
                 took[3],
                 took[4],

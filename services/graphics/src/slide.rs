@@ -196,8 +196,9 @@ pub(crate) struct Glasses {
     /// The service's time on slid frames, us (its clock's): planning,
     /// the rows into the picture, the commit (its 2D frame and the
     /// backdrop behind), and of that the backdrop's copies queued, the 2D
-    /// frame's commands queued, and the commit's last poll.
-    pub(crate) took: [u32; 6],
+    /// frame's commands queued, and the commit's last poll; of the rows,
+    /// their keys, their drawing (and dim), and their writes.
+    pub(crate) took: [u32; 9],
 }
 
 impl Glasses {
@@ -206,7 +207,7 @@ impl Glasses {
         now: None,
         last: None,
         still: 0,
-        took: [0; 6],
+        took: [0; 9],
     };
 }
 
@@ -461,7 +462,10 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             self.slide_over();
         }
         let stride = self.picture_size(c, h).map_err(|_| Why::RoomRing)?.2 as usize;
+        let ticks = self.row_ticks();
+        let tk = ticks();
         self.keys_of(frame, p.c0, p.area.h)?;
+        let mut spent = [ticks().wrapping_sub(tk), 0, 0];
         let pics = self.two_d.pics();
         let w = self.rows.take().ok_or(Why::No3d)?;
         let dim = compose::dim_under(frame, p.area);
@@ -483,6 +487,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
                 i += 1;
             }
             let rows = i - start;
+            let td = ticks();
             if let Err(why) = draw_strip(
                 &mut w[..MAX_W * rows],
                 pics,
@@ -494,6 +499,8 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
                 break;
             }
             lay_dim(&mut w[..MAX_W * rows], dim);
+            let tw = ticks();
+            spent[1] = spent[1].wrapping_add(tw.wrapping_sub(td));
             // The strip laid out as the picture's rows (its stride), then
             // written in one run per copy, cut only where the ring comes
             // round: each write of a row's 480 words is a DMA the CPU waits
@@ -524,9 +531,15 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
                 let k = fresh(w, start + j);
                 put64(w, KEYS + 2 * ring(start + j), k);
             }
+            spent[2] = spent[2].wrapping_add(ticks().wrapping_sub(tw));
             self.slide.stats.rows += rows as u32;
         }
         self.rows = Some(w);
+        if let Some(t) = self.three_d.as_deref_mut() {
+            for (k, s) in spent.into_iter().enumerate() {
+                t.slide.took[6 + k] = t.slide.took[6 + k].wrapping_add(s);
+            }
+        }
         out
     }
 
