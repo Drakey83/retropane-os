@@ -248,7 +248,7 @@ be missing.
 | A year at a glance, a day opened from it | Year view | pending |  |
 | Lunar dates beside the days (the Chinese, Korean and Vietnamese calendars: the international rule) | Lunar view | pending |  |
 | Back to today in one tap (ours: the Today softkey) | Go to Today | built | apps/calendar/src/lib.rs |
-| Go to any date, picked | Go to Date | pending |  |
+| Go to any date, picked (ours: typed in the search's line the quick-add's way, "dec 25", "next fri", "3/15"; a Go key naming the day appears, Done or a tap opens it in Day) | Go to Date | built | apps/calendar/src/lib.rs |
 | A new appointment: subject, location, start and end, all day | New Appointment | built | apps/calendar/src/lib.rs |
 | Repeating appointments, the pattern shown in words | Occurs; Edit Pattern | built | shell/pim/src/repeat.rs, apps/calendar/src/lib.rs |
 | A reminder before it, with a sound and snooze | Reminder | built | shell/pim/src/remind.rs, services/audio/src/chime.rs, apps/calendar/src/lib.rs |

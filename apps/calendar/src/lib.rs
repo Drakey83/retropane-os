@@ -385,6 +385,15 @@ const fn more_key(kept: bool, read_only: bool) -> Rect {
 
 /// The search's field.
 const FIND_FIELD: Rect = Rect::new(MARGIN, 36 + kit::TITLE_BAND + 4, WIDE, 38);
+/// The search field's Go key, while what is typed is a date (Windows
+/// Mobile's Go to Date, here in the search's own line: "dec 25", "next
+/// fri", "3/15").
+const GO_KEY: Rect = Rect::new(
+    FIND_FIELD.x + FIND_FIELD.w - kit::CORNER - 150,
+    FIND_FIELD.y + 4,
+    150,
+    30,
+);
 /// The calendars screen's "Get calendars" key.
 const GET_KEY: Rect = Rect::new(MARGIN, 540, WIDE, 44);
 /// Events read from one calendar link at a time.
@@ -479,6 +488,8 @@ pub struct Calendar {
     find: [u8; 32],
     find_n: usize,
     find_typing: bool,
+    /// The day the search's line names, when all of it is a date.
+    goto_day: Option<i32>,
     find_rows: [(Rect, u32); 9],
     /// Each shown row's place among the matches.
     find_k: [u16; 9],
@@ -923,6 +934,7 @@ macro_rules! calendar_start {
             find: [0; 32],
             find_n: 0,
             find_typing: false,
+            goto_day: None,
             find_rows: [(Rect::new(0, 0, 0, 0), 0); 9],
             find_k: [0; 9],
             n_find: 0,
@@ -4881,6 +4893,9 @@ impl Program for Calendar {
                 }
                 Event::Done => {
                     self.find_typing = false;
+                    if let Some(d) = self.goto_day {
+                        return self.go_to_day(d);
+                    }
                     return Reply::Redraw;
                 }
                 Event::Key(Key::SoftRight) => {
@@ -4894,6 +4909,11 @@ impl Program for Calendar {
                     return Reply::Redraw;
                 }
                 Event::PenUp { x, y } => {
+                    if let Some(d) = self.goto_day
+                        && GO_KEY.contains_point(x, y)
+                    {
+                        return self.go_to_day(d);
+                    }
                     if FIND_FIELD.contains_point(x, y) {
                         self.find_typing = true;
                         return Reply::Redraw;
@@ -5298,6 +5318,7 @@ impl Calendar {
         let io = self.io.targets(view);
         let new = once(Rect::new(MARGIN, 322, WIDE, 44)).filter(move |_| view == View::New);
         let found = once(FIND_FIELD)
+            .chain(once(GO_KEY).filter(|_| self.goto_day.is_some()))
             .chain(self.find_rows[..self.n_find].iter().map(|r| r.0))
             .filter(move |_| view == View::Find);
         self.hits
@@ -5317,6 +5338,18 @@ impl Calendar {
     /// from the window of days the views hold), the match in the system
     /// accent; a row opens its appointment.
     #[inline(never)]
+    /// The search's Go key: that day in Day, the line cleared.
+    fn go_to_day(&mut self, d: i32) -> Reply {
+        self.day = d;
+        self.view = View::Day;
+        self.find_typing = false;
+        self.find_n = 0;
+        self.goto_day = None;
+        self.focus.clear();
+        self.seen = None;
+        Reply::Redraw
+    }
+
     fn find_view(&mut self, f: &mut Frame, cx: &Ctx) {
         self.n_find = 0;
         kit::large_title(
@@ -5324,7 +5357,7 @@ impl Calendar {
             cx,
             36,
             b"Search",
-            kit::tagline(b"Every appointment kept"),
+            kit::tagline(b"Every appointment kept, or a date to go to"),
             tint::CALENDAR,
         );
         kit::panel(f, cx, FIND_FIELD);
@@ -5335,6 +5368,20 @@ impl Calendar {
             });
         }
         let q = &self.find[..self.find_n];
+        // A line that is all date words ("dec 25", "tomorrow"): a key to
+        // go there, beside the matches of the words as a title.
+        let mut title = [0u8; rp_pim::quick::TITLE_MAX];
+        let (said, tn) = rp_pim::quick::parse(q, cx.now.day, cx.us, &mut title);
+        self.goto_day = said.day.filter(|_| tn == 0 && !q.is_empty());
+        if let Some(d) = self.goto_day {
+            kit::key(f, cx, GO_KEY, kit::KeyState::Rest);
+            let mut w = Buf::<32>::new();
+            w.s(b"Go to ")
+                .s(date::WEEKDAYS[usize::from(date::weekday(d))].as_bytes())
+                .s(b" ")
+                .date(d, cx.us);
+            kit::centred(f, GO_KEY, GO_KEY.y + 21, cx.fonts.label, TEXT, w.get());
+        }
         let (ui, label) = (cx.fonts.ui, cx.fonts.label);
         if q.is_empty() {
             kit::text(

@@ -2758,3 +2758,46 @@ fn categories_in_use_are_offered_as_the_line_is_typed() {
     let e = c.edit.unwrap();
     assert_eq!(&e.cats[..e.cats_n], b"Business, Red Category, ");
 }
+
+#[test]
+fn a_date_typed_in_the_search_goes_there() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.picked(menu::Pick::Action(1));
+    for &ch in b"jan 25" {
+        c.event(Event::Char(ch), &cx);
+    }
+    draw(&mut c, &cx);
+    assert_eq!(c.goto_day, Some(19_747));
+    assert!(
+        all_texts(&mut c, &cx)
+            .iter()
+            .any(|t| t.starts_with(b"Go to Thu ")),
+        "the key names the day"
+    );
+    // A word too: a search, no key.
+    c.event(Event::Char(b'x'), &cx);
+    draw(&mut c, &cx);
+    assert_eq!(c.goto_day, None);
+    c.event(Event::Delete, &cx);
+    draw(&mut c, &cx);
+    // The key by the D-pad, under the field.
+    c.event(Event::Done, &cx);
+    assert_eq!((c.view, c.day), (View::Day, 19_747));
+    assert_eq!(c.find_n, 0, "the line cleared");
+    // And by its tap.
+    c.picked(menu::Pick::Action(1));
+    for &ch in b"tomorrow" {
+        c.event(Event::Char(ch), &cx);
+    }
+    draw(&mut c, &cx);
+    c.event(
+        Event::PenUp {
+            x: GO_KEY.x + 10,
+            y: GO_KEY.y + 10,
+        },
+        &cx,
+    );
+    assert_eq!((c.view, c.day), (View::Day, 19_724));
+}
