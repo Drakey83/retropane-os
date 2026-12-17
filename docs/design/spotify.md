@@ -340,6 +340,13 @@ playing so its easy to find"). Lists is now Now Playing's sixth foot tab
 - a Spotify key on the hero;
 - Spotify's rows at the top of the flowing library.
 
+**4b. The PC silent while the X51v plays** (the same run: "i dont think the
+music is playing through the X51v ... i hear it through my headest because my
+headset is also connected through my pc"). Soloist played aloud on the PC,
+where the A50's base station is plugged in. Read this run's log first:
+did the X51v receive and play Spotify's frames? Then Soloist plays into an
+output nobody hears (`soloist -d`), and LegacySync captures only that.
+
 **5. Music force-closed** during the run ("The music card keeps seeming to
 crash ... its force closing"). Read os-0041's card log for the fault and
 fix it before the rest.
