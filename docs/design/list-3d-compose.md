@@ -61,10 +61,41 @@ measurement; this is the measurement.
   (amendment P: the layer only with the core idle).
 - **The switch:** Settings' motion page, LISTS: Slid / Drawn, kept on the
   card (a record from before it reads Drawn).
-- **To be shown on the X51v:** the commit's time with its repainting
-  (estimated ~2 ms from the engine's copy rate, not timed), the new rows drawn
-  into the picture at a fling's speed, the hand-over both ways with no visible
-  step, and the switch between both looks.
+- **Shown on the X51v (slide-1 to slide-12, 2026-12-16/17, today-0147 to
+  today-0158, unattended, switch forced on):** the estimate of ~2 ms for the
+  commit was wrong. slide-12, the first replay slid whole (22 slides, 178
+  frames), ran Settings-like lists at 30-55 fps, where Drawn runs them at
+  56-61. A slid frame's CPU is about 49 ms:
+  - the new rows 16.6 ms: drawing 7.2, writing 7.2 (the 2700G takes the
+    CPU's stores at about 12 MB/s, as its DMA);
+  - the backdrop behind them 11.8 ms;
+  - the 2D frame 16.5 ms.
+
+  By a host count of the same frame, 170 of its ~230 blits are the
+  backdrop's own pieces: one-row slivers at each card's rounded corner,
+  where the backdrop turns between plain and lit as the card moves.
+- **Fixed on the way, each from its run's log:**
+  - a frame handed in before the slide's own move landed;
+  - a still list with a changing picture held a slide;
+  - the compose's ring held the pool;
+  - a fixed 512-row ring outgrew the pool (now twice the list's area);
+  - a refused picture left its client open;
+  - the twins written twice (now copied by the 2D engine);
+  - the rows forgotten between drags;
+  - a live slide meeting a list of another size freed the picture under the
+    layer and stayed live, so every later list went by 2D alone.
+- **Why it can't match the 3D compose on a glass list:** the backdrop seen
+  through a card must change on the screen as the card moves. The 3D core
+  does that in its one pass. The slide can only do it with the 2D engine's
+  copies, exact to the corner's curve (the owner's photo of 2026-12-05
+  rejected square glass corners). On a list without glass the slide would
+  need only its new rows.
+- **Where it stands:** in the kit for the owner's pick, the switch on
+  Drawn, both looks' numbers on the test card.
+- **Not kept:** the faded edges built from the rows picture. They gave no
+  win against the code before them on the host (232 blits against 255),
+  and drifted one 565 step from the CPU's look. R524's row has the stop
+  rule.
 
 ## The problem
 
