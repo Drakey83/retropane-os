@@ -2345,3 +2345,38 @@ fn one_done_puts_the_keys_away_whatever_field_was_left_standing() {
         assert!(p.keyboard().is_none());
     }
 }
+
+/// Kit os-0041 (R838): Spotify's song showed no length beside the seek bar,
+/// and nothing in the card log said what came with it. Its length is the
+/// hub's, read as the card's songs' are, and a line says what it brought.
+#[test]
+fn spotify_s_song_has_its_length_and_says_what_came_with_it() {
+    use crate::shared::RADIO_SONG;
+    let ms = 1000;
+    let cx = ctx_full(ms, Some(pics()), None);
+    let mut p = music_program(&cx, 0);
+    let s = rp_hublink::State {
+        there: true,
+        playing: true,
+        at: 30_000,
+        long: 185_000,
+        shuffle: false,
+        repeat: 0,
+        uri: "spotify:track:2Ab",
+        name: "Song",
+        by: "Band",
+        album: "Album",
+        cover: "https://i.scdn.co/image/ab67",
+    };
+    let mut l = [0u8; 512];
+    let n = s.line(&mut l).unwrap();
+    let mut body = std::vec::Vec::from(&b"P 255 30 162\nL "[..]);
+    body.extend_from_slice(&l[..n]);
+    p.lib.hub_plays(&body, &cx);
+    assert_eq!(p.lib.m.song.n, Some(RADIO_SONG));
+    assert_eq!(p.view().song_total(RADIO_SONG), 185);
+    let mut said = [0u8; 96];
+    let k = rp_app::Program::log(&mut *p, &mut said);
+    assert_eq!(&said[..k], b"Spotify's song, 185 s long, its cover named");
+    assert_eq!(rp_app::Program::log(&mut *p, &mut said), 0, "said once");
+}

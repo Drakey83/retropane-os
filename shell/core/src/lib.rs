@@ -4772,7 +4772,33 @@ impl Shell {
 
     /// The open program's answer to `body`, nothing marked to redraw (the
     /// page behind Today: R504).
+    /// What the program says it did, when it says, as a run-log line.
+    fn program_said(&mut self) {
+        let mut said = [0u8; 96];
+        let (title, n) = match self.program.borrow_mut().as_mut() {
+            Some(p) => (p.title(), p.log(&mut said)),
+            None => ("", 0),
+        };
+        if n > 0 {
+            let mut buf = [0u8; 160];
+            let mut line = rp_app::Bytes::new(&mut buf[..159]);
+            let _ = core::fmt::Write::write_fmt(&mut line, format_args!("program: {title}: "));
+            line.push(&said[..n.min(said.len())]);
+            let k = line.len();
+            buf[k] = b'\n';
+            self.push_log(&buf[..=k]);
+        }
+    }
+
     pub(crate) fn program_net_reply(&mut self, ok: bool, body: &[u8]) -> rp_app::Reply {
+        let r = self.program_net_answered(ok, body);
+        // what an answer brought, said (kit os-0041: Spotify's songs left
+        // no line in the card log)
+        self.program_said();
+        r
+    }
+
+    fn program_net_answered(&mut self, ok: bool, body: &[u8]) -> rp_app::Reply {
         let (fonts, look) = (self.program_fonts(), self.program_look());
         {
             let cx = rp_app::Ctx {
@@ -4985,20 +5011,7 @@ impl Shell {
         // page turned to), as a run-log line: the keyboard's DONE has its
         // own (`log_done`), and the clock's ticks say nothing.
         if !matches!(e, rp_app::Event::Done | rp_app::Event::Tick) {
-            let mut said = [0u8; 96];
-            let (title, n) = match self.program.borrow_mut().as_mut() {
-                Some(p) => (p.title(), p.log(&mut said)),
-                None => ("", 0),
-            };
-            if n > 0 {
-                let mut buf = [0u8; 160];
-                let mut line = rp_app::Bytes::new(&mut buf[..159]);
-                let _ = core::fmt::Write::write_fmt(&mut line, format_args!("program: {title}: "));
-                line.push(&said[..n.min(said.len())]);
-                let k = line.len();
-                buf[k] = b'\n';
-                self.push_log(&buf[..=k]);
-            }
+            self.program_said();
         }
         // A Settings page's Sound row tapped: its tone (R411).
         let tone = self.program.borrow_mut().as_mut().and_then(|p| p.sound());

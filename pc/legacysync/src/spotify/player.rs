@@ -31,6 +31,9 @@ pub struct Playing {
     by: String,
     album: String,
     cover: String,
+    /// The song whose missing details were asked of the Web API (once a
+    /// song).
+    looked: String,
 }
 
 /// Field `path` of `j`, object by object.
@@ -124,11 +127,25 @@ impl Playing {
 
     fn item(&mut self, i: &Json) {
         let d = |k: &str| deep(i, &["decorations", k]);
-        self.uri = clean(i.text("uri"));
-        self.name = clean(&name(i));
-        self.long = d("playback").map_or(0, |p| p.count("duration_ms"));
-        self.album =
-            clean(&deep(i, &["decorations", "parent", "entity"]).map_or(String::new(), name));
+        let uri = clean(i.text("uri"));
+        // the same song said again with less (Soloist's details are "when
+        // known"): what was known stays (kit os-0041: no cover, no length)
+        let same = uri == self.uri;
+        let keep = |new: String, old: &str| {
+            if new.is_empty() && same {
+                old.to_string()
+            } else {
+                new
+            }
+        };
+        self.uri = uri;
+        self.name = keep(clean(&name(i)), &self.name);
+        let long = d("playback").map_or(0, |p| p.count("duration_ms"));
+        self.long = if long == 0 && same { self.long } else { long };
+        self.album = keep(
+            clean(&deep(i, &["decorations", "parent", "entity"]).map_or(String::new(), name)),
+            &self.album,
+        );
         let by: Vec<String> = i
             .get("decorations")
             .map_or(&[][..], |d| d.list("creators"))
@@ -136,14 +153,63 @@ impl Playing {
             .filter_map(|c| c.get("entity"))
             .map(name)
             .collect();
-        self.by = clean(&by.join(", "));
+        self.by = keep(clean(&by.join(", ")), &self.by);
         // (sizes: small, default, large, xlarge; "large" is 300 px)
         let covers = d("visual_identity").map_or(&[][..], |v| v.list("cover"));
-        self.cover = ["large", "default", "xlarge", "small"]
+        let cover = ["large", "default", "xlarge", "small"]
             .iter()
             .find_map(|s| covers.iter().find(|c| c.text("size") == *s))
             .map_or("", |c| c.text("url"))
             .to_string();
+        self.cover = keep(cover, &self.cover);
+    }
+
+    /// The song playing's address.
+    #[must_use]
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// The Web API's path for the song playing, when Soloist left its
+    /// length, cover or album out and it wasn't asked yet; marked asked.
+    pub fn to_look_up(&mut self) -> Option<String> {
+        let id = self.uri.strip_prefix("spotify:track:")?;
+        let short = self.long == 0 || self.cover.is_empty() || self.album.is_empty();
+        if !short || self.looked == self.uri || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        self.looked.clone_from(&self.uri);
+        Some(format!("/v1/tracks/{id}"))
+    }
+
+    /// The Web API's track `j` (for song `uri`) fills what Soloist left
+    /// out; whether anything changed.
+    pub fn looked_up(&mut self, uri: &str, j: &Json) -> bool {
+        if uri != self.uri {
+            return false;
+        }
+        let was = self.clone();
+        if self.long == 0 {
+            self.long = j.count("duration_ms");
+        }
+        let album = j.get("album");
+        if self.album.is_empty() {
+            self.album = clean(album.map_or("", |a| a.text("name")));
+        }
+        if self.cover.is_empty() {
+            // the one nearest 300 px (as Soloist's "large"), over TLS only
+            self.cover = album
+                .map_or(&[][..], |a| a.list("images"))
+                .iter()
+                .filter(|i| i.text("url").starts_with("https://"))
+                .min_by_key(|i| i.count("width").abs_diff(300))
+                .map_or(String::new(), |i| i.text("url").to_string());
+        }
+        if self.by.is_empty() {
+            let by: Vec<&str> = j.list("artists").iter().map(|a| a.text("name")).collect();
+            self.by = clean(&by.join(", "));
+        }
+        *self != was
     }
 
     /// The X51v's line at `now` (ms since 1970).

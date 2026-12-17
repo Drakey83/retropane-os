@@ -227,6 +227,13 @@ impl Program for MusicApp {
         "Music"
     }
 
+    fn log(&mut self, out: &mut [u8]) -> usize {
+        let said = core::mem::replace(&mut self.lib.m.said, Text::EMPTY);
+        let n = said.get().len().min(out.len());
+        out[..n].copy_from_slice(&said.get()[..n]);
+        n
+    }
+
     fn keyboard(&self) -> Option<rp_app::Field> {
         let m = &self.lib.m;
         if m.naming {

@@ -227,7 +227,7 @@ impl Media {
     /// The player's answer about LegacySync's song (its `L` line, K12): on
     /// the deck as a song of the card's is, its cover asked for when it is
     /// another.
-    fn hub_plays(&mut self, body: &[u8], cx: &Ctx) {
+    pub(crate) fn hub_plays(&mut self, body: &[u8], cx: &Ctx) {
         let line = body
             .split(|&c| c == b'\n')
             .find_map(|l| l.strip_prefix(b"L "));
@@ -245,6 +245,7 @@ impl Media {
             ..p
         });
         self.m.station = None;
+        self.m.hub_secs = s.long / 1000;
         self.m.modes = (s.shuffle, s.repeat);
         // (what comes next is the PC's player's to know)
         (self.m.qlen, self.m.qat) = (0, 0);
@@ -256,6 +257,26 @@ impl Media {
         let cover = s.cover.as_bytes();
         let whole = !cover.is_empty() && cover.len() <= 160;
         self.cover_at = Text::of(if whole { cover } else { b"" });
+        // in the card log: what came with it (kit os-0041: no cover and no
+        // length, and nothing said where they were lost)
+        let mut said = [0u8; 96];
+        let mut line = rp_app::Bytes::new(&mut said);
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "Spotify's song, {} s long, {}",
+                s.long / 1000,
+                if whole {
+                    "its cover named"
+                } else if cover.is_empty() {
+                    "no cover named"
+                } else {
+                    "its cover's address too long"
+                }
+            ),
+        );
+        let n = line.len();
+        self.m.said = Text::of(&said[..n]);
         self.m.song = Song {
             n: Some(RADIO_SONG),
             title: Text::of(s.name.as_bytes()),

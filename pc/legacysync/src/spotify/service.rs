@@ -320,6 +320,21 @@ impl Service {
         }
     }
 
+    /// What Soloist left out of the song playing (its length, cover or
+    /// album), asked of the Web API once a song (kit os-0041: no cover and
+    /// no length on the X51v).
+    fn fill_in(&self) {
+        let (asked, uri) = {
+            let mut p = lock(&self.playing);
+            (p.0.to_look_up(), p.0.uri().to_string())
+        };
+        if let Some(path) = asked
+            && let Ok(j) = self.with(|a| a.get(&path))
+        {
+            self.set(|p| p.looked_up(&uri, &j));
+        }
+    }
+
     /// Soloist's connection kept while `on` says so: its events taken in,
     /// the commands sent, opened again after it goes (a new port each
     /// start).
@@ -335,6 +350,7 @@ impl Service {
                         Ok(Some(m)) => {
                             if let Some(j) = super::json::Json::parse(&m) {
                                 self.set(|p| p.take(&j));
+                                self.fill_in();
                             }
                         }
                         Ok(None) => {}

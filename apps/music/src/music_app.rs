@@ -736,6 +736,21 @@ impl<H: Host> View<'_, H> {
         self.s.fsel = None;
     }
 
+    /// Song `n`'s length in seconds (0: not known): the card's from its
+    /// library, Spotify's from the hub's state.
+    #[must_use]
+    pub fn song_total(&self, n: u8) -> u32 {
+        if n == crate::shared::RADIO_SONG && !self.m.hub_song.is_empty() {
+            return self.m.hub_secs;
+        }
+        self.m
+            .lib
+            .songs
+            .get(usize::from(n))
+            .filter(|_| n < self.m.lib.n)
+            .map_or(0, |s| u32::from(s.secs))
+    }
+
     pub fn app_tab(&mut self, t: Tab) {
         if self.m.app() != Some(t) || self.m.detail.is_some() {
             self.find_end();
@@ -1550,21 +1565,18 @@ impl<H: Host> View<'_, H> {
     /// One step of a held Back or Next: the needle moved by the step's
     /// seconds, told to the player, shown at once.
     pub fn scrub_step(&mut self, ahead: bool, steps: u16) {
+        let Some(n) = self.m.playing.map(|p| p.n) else {
+            return;
+        };
+        let known = self.song_total(n);
         let Some(p) = self.m.playing.as_mut() else {
             return;
         };
-        let total = self
-            .m
-            .lib
-            .songs
-            .get(usize::from(p.n))
-            .filter(|_| p.n < self.m.lib.n)
-            .map_or(0, |s| u32::from(s.secs))
-            .max(if p.part > 0 {
-                p.secs * 1000 / u32::from(p.part)
-            } else {
-                0
-            });
+        let total = known.max(if p.part > 0 {
+            p.secs * 1000 / u32::from(p.part)
+        } else {
+            0
+        });
         if total == 0 {
             return;
         }
@@ -3251,6 +3263,11 @@ pub struct Music {
     pub playing: Option<Playing>,
     /// Spotify's address of what plays, while that is LegacySync's (K12).
     pub hub_song: Text<80>,
+    /// That song's length in seconds, from the hub's state (kit os-0041:
+    /// no length showed beside the seek bar for Spotify's songs).
+    pub hub_secs: u32,
+    /// A run-log line owed ([`rp_app::Program::log`]), taken once.
+    pub said: Text<96>,
     pub asked_player: bool,
     /// When a tick last let the player's state be asked again (ms).
     pub state_at: u32,
@@ -3424,6 +3441,8 @@ impl Music {
             want: None,
             playing: None,
             hub_song: Text::EMPTY,
+            hub_secs: 0,
+            said: Text::EMPTY,
             asked_player: false,
             state_at: 0,
             moved_at: None,
@@ -3764,13 +3783,7 @@ impl<H: Host> View<'_, H> {
         if let Some(p) = playing {
             let mut t = [0u8; 12];
             // played, or what is left (the Music app's Settings, R763)
-            let total = self
-                .m
-                .lib
-                .songs
-                .get(usize::from(p.n))
-                .filter(|_| p.n < self.m.lib.n)
-                .map_or(0, |s| u32::from(s.secs));
+            let total = self.song_total(p.n);
             let k = if self.time_left() && total > 0 {
                 let mut left = [0u8; 12];
                 let n = clock_of(total.saturating_sub(p.secs), &mut left).min(11);

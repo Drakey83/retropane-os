@@ -294,6 +294,41 @@ mod player {
 
     const SONG: &str = r#"{"uri":"spotify:track:1","entity_type":"track","decorations":{"identity":{"name":"My\tSong"},"visual_identity":{"cover":[{"url":"https://i/s","size":"small"},{"url":"https://i/l","size":"large"}]},"parent":{"entity":{"decorations":{"identity":{"name":"Album"}}}},"creators":[{"entity":{"decorations":{"identity":{"name":"A"}}}},{"entity":{"decorations":{"identity":{"name":"B"}}}}],"playback":{"duration_ms":210000}}}"#;
 
+    /// Kit os-0041: no cover and no length on the X51v for Spotify's songs.
+    /// Soloist's details are "when known" (its docs' own playback_state
+    /// has neither cover nor album): a later event saying less keeps what
+    /// was known, and what is still missing is asked of the Web API once.
+    #[test]
+    fn what_soloist_leaves_out_is_kept_or_looked_up_once() {
+        let mut p = Playing::default();
+        let full = format!(r#"{{"type":"track_changed","item":{SONG}}}"#);
+        p.take(&Json::parse(&full).unwrap());
+        // the same song again, bare (as the docs' example)
+        let bare = r#"{"type":"playback_state","status":"playing","item":{"uri":"spotify:track:1","entity_type":"track","decorations":{"identity":{"name":"My Song"}}}}"#;
+        p.take(&Json::parse(bare).unwrap());
+        let line = p.line(0.0);
+        assert!(
+            line.contains("https://i/l") && line.contains("Album"),
+            "{line}"
+        );
+        assert_eq!(p.to_look_up(), None, "nothing missing");
+        // another song, bare: its length, album and cover asked once
+        let other = bare.replace("track:1", "track:2Ab");
+        p.take(&Json::parse(&other).unwrap());
+        assert_eq!(p.to_look_up().as_deref(), Some("/v1/tracks/2Ab"));
+        assert_eq!(p.to_look_up(), None, "asked once");
+        let track = Json::parse(r#"{"duration_ms":185000,"album":{"name":"Their Album","images":[{"url":"https://i/640","width":640},{"url":"https://i/300","width":300},{"url":"http://i/64","width":64}]},"artists":[{"name":"C"}]}"#).unwrap();
+        assert!(
+            !p.looked_up("spotify:track:9", &track),
+            "another song's answer"
+        );
+        assert!(p.looked_up("spotify:track:2Ab", &track));
+        let line = p.line(0.0);
+        for w in ["185000", "Their Album", "https://i/300"] {
+            assert!(line.contains(w), "{w}: {line}");
+        }
+    }
+
     #[test]
     fn what_plays_is_kept_from_its_events() {
         let mut p = Playing::default();
