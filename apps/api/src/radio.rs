@@ -170,6 +170,50 @@ pub enum Ask {
     /// The owner's answer to [`Note::FileOffered`]: keep the file, or not
     /// (R677).
     FileAnswer(bool),
+    /// Wi-Fi's power save set to this and kept (`None`: only told), then
+    /// told by [`Note::WifiDoze`] (Dell's Power, wireless.md "Power save").
+    WifiDoze(Option<Doze>),
+}
+
+/// Wi-Fi's power save (Dell's Power tab: Auto, On, Off).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Doze {
+    /// Dozing after 2 s with nothing sent; awake while the OS's own
+    /// exchanges run.
+    #[default]
+    Auto,
+    /// Dozing whenever joined.
+    On,
+    /// Never dozing.
+    Off,
+}
+
+impl Doze {
+    /// The byte kept on the card.
+    #[must_use]
+    pub const fn byte(self) -> u8 {
+        self as u8
+    }
+
+    /// The setting a kept byte names (anything else: the default).
+    #[must_use]
+    pub const fn of(b: u8) -> Self {
+        match b {
+            1 => Doze::On,
+            2 => Doze::Off,
+            _ => Doze::Auto,
+        }
+    }
+
+    /// The next a tap steps to.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Doze::Auto => Doze::On,
+            Doze::On => Doze::Off,
+            Doze::Off => Doze::Auto,
+        }
+    }
 }
 
 /// An ask as the run log writes it: a network's name as text, never its
@@ -226,6 +270,7 @@ impl core::fmt::Debug for Ask {
                 write!(f, "WifiAddressOf(\"{}\")", name(&n, len))
             }
             Ask::FileAnswer(yes) => write!(f, "FileAnswer({yes})"),
+            Ask::WifiDoze(d) => write!(f, "WifiDoze({d:?})"),
         }
     }
 }
@@ -304,6 +349,9 @@ pub enum WifiWhy {
     NoKey,
     /// The address set by hand is another device's: not taken.
     Clash,
+    /// The battery is low off the dock: Wi-Fi stays off until it is docked
+    /// or charged (`rp_wifi::low`).
+    LowBattery,
 }
 
 /// One echo of a ping.
@@ -433,6 +481,8 @@ pub enum Note {
     WifiInfo(WifiInfo),
     /// A network's address and name servers ([`Ask::WifiAddressOf`]).
     WifiAddress(WifiAddress),
+    /// Wi-Fi's power save as kept ([`Ask::WifiDoze`]).
+    WifiDoze(Doze),
     /// A ping's answers so far ([`Ask::WifiPing`]); `done` once all four
     /// are in.
     WifiPinged {

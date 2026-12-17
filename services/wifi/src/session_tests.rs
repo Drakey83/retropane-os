@@ -780,3 +780,51 @@ fn name_servers_set_by_hand_replace_the_servers_on_a_dhcp_network() {
         "the server's first, ours second"
     );
 }
+
+#[test]
+fn the_access_point_is_told_of_a_doze_by_a_null_frame_only_once_up() {
+    let b = bss(Protection::Open);
+    let mut out = [0u8; 1600];
+    let mut s = join(&b, Secret::Open, &mut out);
+    // joined but not addressed: the join's own frames go awake
+    assert_eq!(s.doze_frame(true, &mut out), None);
+    address_and_arp(&mut s, None, None, &mut out);
+    let before = s.link().unwrap().seq();
+    // dozing: null data (type 2, subtype 4), to the DS, the PM bit set,
+    // the next sequence number, no body
+    assert_eq!(s.doze_frame(true, &mut out), Some(24));
+    let f = &out[..24];
+    assert_eq!((f[0], f[1]), (0x48, 0x11));
+    assert_eq!(&f[4..10], &b.bssid);
+    assert_eq!(&f[10..16], &STA);
+    assert_eq!(&f[16..22], &b.bssid);
+    let seq = u16::from_le_bytes([f[22], f[23]]) >> 4;
+    assert_eq!(seq, (before + 1) & 0x0FFF);
+    // awake: the bit clear, the sequence on, and the link's next frame
+    // after it
+    assert_eq!(s.doze_frame(false, &mut out), Some(24));
+    assert_eq!(out[1], 0x01);
+    assert_eq!(
+        u16::from_le_bytes([out[22], out[23]]) >> 4,
+        (seq + 1) & 0x0FFF
+    );
+    assert_eq!(s.link().unwrap().seq(), (seq + 1) & 0x0FFF);
+    // too small a buffer: nothing written
+    assert_eq!(s.doze_frame(true, &mut out[..20]), None);
+}
+
+#[test]
+fn power_save_keeps_bluetooths_coexistence_bit() {
+    use crate::radio::{option_word, power_block};
+    let base = rp_drv_acx100::coexist::options(false);
+    let bt = rp_drv_acx100::coexist::options(true);
+    assert_eq!(option_word(false, false), base);
+    assert_eq!(option_word(false, true), base | 7);
+    assert_eq!(option_word(true, true), bt | 7);
+    assert_eq!(option_word(true, false), bt);
+    // the doze bits are never Bluetooth's
+    assert_eq!(base & 7, 0);
+    assert_eq!(bt & 7, 0);
+    assert_eq!(power_block(true), [0x80, 0, 1, 0x1E, 0, 0]);
+    assert_eq!(power_block(false), [0, 0, 1, 0x1E, 0, 0]);
+}

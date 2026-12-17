@@ -157,6 +157,47 @@ impl Shell {
                 self.radio_net = None;
                 self.radio_say(&[b"Wi-Fi: disconnected"], DONE_MS);
             }
+            // a network new to this power-on, while none is joined: noted
+            // for the scan's end (Windows Mobile's "new network detected")
+            Note::Net {
+                name,
+                len,
+                b_joins: true,
+                saved: false,
+                ..
+            } if self.radio_net.is_none() && len > 0 => {
+                let n = usize::from(len).min(name.len());
+                let h = net_hash(&name[..n]);
+                if !self.nets_told.contains(&h) {
+                    let at = usize::from(self.nets_new.0) % self.nets_told.len();
+                    self.nets_told[at] = h;
+                    self.nets_new.0 = self.nets_new.0.wrapping_add(1);
+                    self.nets_new.1 = self.nets_new.1.saturating_add(1);
+                    if self.nets_new.1 == 1 {
+                        self.nets_name = (name, len);
+                    }
+                }
+            }
+            Note::ScanDone => {
+                let new = core::mem::take(&mut self.nets_new.1);
+                if new > 0 && self.radio_net.is_none() {
+                    let (name, len) = self.nets_name;
+                    if new == 1 {
+                        let n = usize::from(len).min(name.len());
+                        self.radio_say(&[b"Wi-Fi: ", &name[..n], b" is nearby"], DONE_MS);
+                    } else {
+                        let d = [b'0' + new.min(9), 0];
+                        let more: &[u8] = if new > 9 { b"+" } else { b"" };
+                        self.radio_say(
+                            &[b"Wi-Fi: ", &d[..1], more, b" new networks nearby"],
+                            DONE_MS,
+                        );
+                    }
+                }
+            }
+            Note::WifiRefused(rp_app::radio::WifiWhy::LowBattery) => {
+                self.radio_say(&[b"Wi-Fi off: the battery is low"], DONE_MS);
+            }
             Note::WifiRefused(_) => self.radio_say(&[b"Wi-Fi: couldn't join"], DONE_MS),
             _ => {}
         }

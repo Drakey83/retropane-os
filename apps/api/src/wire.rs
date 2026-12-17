@@ -301,8 +301,9 @@ cases!(radio::Ask {
     12 WifiSave { name, len, pass, plen, hidden }, 13 WifiForget { name, len }, 14 WifiJoin,
     15 WifiInfo, 16 WifiRenew, 17 WifiPing(v), 18 WifiCheck,
     19 WifiAddress { name, len, set }, 20 WifiAddressOf { name, len }, 21 FileAnswer(v),
-    22 Rename { id, name, len },
+    22 Rename { id, name, len }, 23 WifiDoze(v),
 });
+cases!(radio::Doze { 0 Auto, 1 On, 2 Off });
 
 /// Every question an app can put to the card or the network
 /// ([`NetAsk::what`]): one that isn't here is never asked. A new one is
@@ -439,6 +440,14 @@ mod tests {
             name: [b'n'; 32],
             len: 32,
         }));
+        for d in [
+            None,
+            Some(radio::Doze::Auto),
+            Some(radio::Doze::On),
+            Some(radio::Doze::Off),
+        ] {
+            same(Some(radio::Ask::WifiDoze(d)));
+        }
         same(Some(radio::Ask::Pair {
             id: 3,
             pin: Hidden([b'1'; radio::PIN]),

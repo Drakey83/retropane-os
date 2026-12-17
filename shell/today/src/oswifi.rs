@@ -22,7 +22,7 @@
 
 use core::fmt::Write;
 
-use rp_app::radio::{Ask, Hop, Lock, Note};
+use rp_app::radio::{Ask, Doze, Hop, Lock, Note};
 use rp_drv_acx100::frame::{Bss, Protection};
 use rp_drv_acx100::{Image, MAX_FRAME, Window, reg};
 use rp_hal_pxa27x::{Mmio, rt};
@@ -57,6 +57,13 @@ const MAC_ROOM: usize = 64 * 1024;
 const RADIO_ROOM: usize = 8 * 1024;
 const BACK_WORDS: usize = 1024;
 const NET_ROOM: usize = 256;
+/// Wi-Fi's power save kept on the card: one byte ([`Doze::byte`]).
+const DOZE_PATH: &str = "RetroPane/wifi/power.bin";
+/// *Auto* dozes this long after the OS's last exchange (a check, a ping)
+/// or the address coming (wireless.md "Power save": each change is three
+/// firmware commands and a frame, so a weather fetch's whole exchange
+/// stays awake while every idle second dozes).
+const DOZE_AFTER_MS: u64 = 2_000;
 
 /// Where the service is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,6 +144,13 @@ pub struct Wifi {
     level: u8,
     /// When the address was granted or last renewed (ms).
     up_at: u64,
+    /// Power save as kept (read at power-up and on [`Ask::WifiDoze`]).
+    doze: Doze,
+    /// The association ID (power save gives it to the firmware).
+    aid: u16,
+    /// When the OS's own exchange last ran or the address came (ms):
+    /// *Auto* dozes [`DOZE_AFTER_MS`] after.
+    busy_at: u64,
 }
 
 impl Wifi {
@@ -273,6 +287,18 @@ impl Wifi {
             ping: None,
             level: 0,
             up_at: 0,
+            doze: Doze::Auto,
+            aid: 0,
+            busy_at: 0,
+        }
+    }
+
+    /// Power save as kept on the card (none or damaged: *Auto*).
+    fn doze_kept(files: &mut dyn Files) -> Doze {
+        let mut b = [0u8; 2];
+        match files.read(DOZE_PATH, &mut b) {
+            Some(1) => Doze::of(b[0]),
+            _ => Doze::Auto,
         }
     }
 
@@ -491,6 +517,18 @@ impl Wifi {
                     }
                 }
             }
+            Ask::WifiDoze(d) => {
+                if let Some(d) = d {
+                    self.doze = d;
+                    if !files.write(DOZE_PATH, &[d.byte()]) {
+                        let _ = writeln!(RunLog, "wi-fi: power save NOT kept: the card refused");
+                        note(Note::WifiRefused(rp_app::radio::WifiWhy::NotKept));
+                    }
+                } else {
+                    self.doze = Self::doze_kept(files);
+                }
+                note(Note::WifiDoze(self.doze));
+            }
             Ask::WifiRenew => {
                 if let (Some(r), Some(s)) = (self.radio.as_mut(), self.session.as_mut()) {
                     let at = self.room.len() - MAX_FRAME;
@@ -536,6 +574,7 @@ impl Wifi {
         now: u64,
     ) {
         let t0 = rt::ticks();
+        self.doze = Self::doze_kept(files);
         let was = board::running(|r| cpld.shadow(r), gpio.read(board::WIFI_RESET));
         if !was && !board::power_up(gpio, cpld) {
             let _ = writeln!(RunLog, "wi-fi: our power-up left the chip NOT running");
@@ -1138,6 +1177,31 @@ impl Wifi {
         };
         let at = self.room.len() - 2 * MAX_FRAME;
         let (rx, out) = self.room[at..].split_at_mut(MAX_FRAME);
+        // power save (wireless.md "Power save"): awake before the OS's own
+        // exchange sends, dozing as the setting says once up; a stream
+        // playing holds the radio awake in Auto and On alike (Android's
+        // Wi-Fi lock for a streaming app: dozing, each frame would wait a
+        // beacon, about 100 ms, and the music would starve)
+        let streaming = crate::osradio::active();
+        if self.check.is_some() || self.ping.is_some() || streaming {
+            self.busy_at = now;
+        }
+        let doze = s.up()
+            && !streaming
+            && match self.doze {
+                Doze::Auto => now.saturating_sub(self.busy_at) >= DOZE_AFTER_MS,
+                Doze::On => true,
+                Doze::Off => false,
+            };
+        if doze != r.dozing() {
+            let told = r.power_save(self.aid, doze);
+            if told.is_ok()
+                && let Some(n) = s.doze_frame(doze, out)
+            {
+                let _ = rp_wifi::radio::Air::send(r, &out[..n]);
+            }
+            let _ = writeln!(RunLog, "wi-fi: power save {doze}: {told:?}");
+        }
         let mut ev = [None; 4];
         let mut k = 0;
         let check = &mut self.check;
@@ -1222,13 +1286,15 @@ impl Wifi {
         }
         for e in ev.into_iter().flatten() {
             match e {
-                Event::Joined(_) => {
+                Event::Joined(aid) => {
+                    self.aid = aid;
                     if let (Some(r), Some(b)) = (self.radio.as_mut(), self.bss.as_ref()) {
                         r.joined(b, self.seed);
                     }
                     self.joined_at = Some(now);
                 }
                 Event::Up(lease) => {
+                    self.busy_at = now;
                     let Some(b) = self.bss.as_ref() else { continue };
                     let mut name = [0u8; 32];
                     let n = b.name().len().min(32);
@@ -1327,6 +1393,46 @@ fn us_since(t0: u32) -> u64 {
 static ASKS: rt::Global<[Option<Ask>; 4]> = rt::Global::new([None; 4]);
 /// Whether Wi-Fi is on, for the radios' note Bluetooth sends.
 static ON: rt::Global<bool> = rt::Global::new(false);
+/// The low battery's hold on the radio (`rp_wifi::low`).
+static LOW: rt::Global<rp_wifi::low::Guard> = rt::Global::new(rp_wifi::low::Guard::NEW);
+
+/// A battery reading for the low battery's hold: Wi-Fi turned off at 5%
+/// off the dock, back on by itself when docked or at 10% if it was on.
+#[optimize(size)]
+pub fn battery(level: u8, docked: bool) {
+    use rp_wifi::low::Do;
+    match LOW.with(|g| g.battery(level, docked, is_on())) {
+        Do::Off => {
+            let _ = writeln!(RunLog, "wi-fi: off, the battery at {level}%");
+            queue(Ask::WifiPower(false));
+        }
+        Do::On => {
+            let _ = writeln!(
+                RunLog,
+                "wi-fi: back on, the battery at {level}% (docked {docked})"
+            );
+            queue(Ask::WifiPower(true));
+        }
+        Do::Nothing => {}
+    }
+}
+
+/// Whether ask `a` goes ahead: a switch-on is refused while the battery
+/// holds the radio off (its reason told); a switch-off then means it
+/// stays off.
+#[optimize(size)]
+pub fn low_allows(a: Ask) -> bool {
+    LOW.with(|g| match a {
+        Ask::WifiPower(true) => g.allows_on(),
+        Ask::WifiPower(false) => {
+            if !g.allows_on() {
+                g.forget();
+            }
+            true
+        }
+        _ => true,
+    })
+}
 
 /// Whether `a` is Wi-Fi's.
 #[optimize(size)]
@@ -1345,6 +1451,7 @@ pub fn is_wifi(a: Ask) -> bool {
             | Ask::WifiPing(_)
             | Ask::WifiAddress { .. }
             | Ask::WifiAddressOf { .. }
+            | Ask::WifiDoze(_)
     )
 }
 

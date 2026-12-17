@@ -10272,3 +10272,55 @@ fn the_title_bar_shows_bluetooth_on_and_still_fits_every_title() {
     drawn(&mut s);
     assert_eq!(s.status_left.get(), off);
 }
+
+/// Windows Mobile's "new network detected", ours: while Wi-Fi isn't
+/// joined, a scan that heard joinable networks this power-on hasn't told
+/// of says so at its end (by name when one, a count when more), each
+/// network only once; a saved one, a hidden one or one 802.11b can't join
+/// says nothing, and nothing is said while joined.
+#[test]
+fn new_networks_nearby_are_told_once_and_only_while_not_joined() {
+    use rp_app::radio::{Lock, Note};
+    let mut s = shell(true);
+    let net = |n: &[u8], saved: bool, b_joins: bool| {
+        let mut name = [0u8; 32];
+        name[..n.len()].copy_from_slice(n);
+        Note::Net {
+            name,
+            len: n.len() as u8,
+            dbm: -60,
+            lock: Lock::Wpa2,
+            b_joins,
+            saved,
+        }
+    };
+    s.radio_note(net(b"Cafe", false, true));
+    s.radio_note(net(b"Home", true, true));
+    s.radio_note(net(b"", false, true));
+    s.radio_note(net(b"Fast-5G", false, false));
+    s.radio_note(Note::ScanDone);
+    assert_eq!(s.radio_words(), Some(&b"Wi-Fi: Cafe is nearby"[..]));
+    s.notice = None;
+    // heard again: nothing new
+    s.radio_note(net(b"Cafe", false, true));
+    s.radio_note(Note::ScanDone);
+    assert_eq!(s.radio_words(), None);
+    // two new: a count
+    s.radio_note(net(b"Library", false, true));
+    s.radio_note(net(b"Office", false, true));
+    s.radio_note(Note::ScanDone);
+    assert_eq!(s.radio_words(), Some(&b"Wi-Fi: 2 new networks nearby"[..]));
+    s.notice = None;
+    // joined: quiet
+    let mut name = [0u8; 32];
+    name[..4].copy_from_slice(b"Home");
+    s.radio_note(Note::WifiJoined {
+        name,
+        len: 4,
+        addr: [10, 0, 0, 2],
+    });
+    s.notice = None;
+    s.radio_note(net(b"Airport", false, true));
+    s.radio_note(Note::ScanDone);
+    assert_eq!(s.radio_words(), None);
+}

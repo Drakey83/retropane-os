@@ -892,7 +892,8 @@ pub(super) fn bt_ask(
         | Ask::WifiRenew
         | Ask::WifiPing(_)
         | Ask::WifiAddress { .. }
-        | Ask::WifiAddressOf { .. } => {}
+        | Ask::WifiAddressOf { .. }
+        | Ask::WifiDoze(_) => {}
     }
 }
 
@@ -1363,6 +1364,20 @@ pub(super) fn wifi_pass(
     let mut told = false;
     if let Some(c) = cpld {
         while let Some(a) = crate::oswifi::take() {
+            // the battery holding the radio off refuses a switch-on, and
+            // says why
+            if !crate::oswifi::low_allows(a) {
+                let _ = writeln!(RunLog, "wi-fi: {a:?} refused: the battery is low");
+                shell.radio_note(rp_app::radio::Note::WifiRefused(
+                    rp_app::radio::WifiWhy::LowBattery,
+                ));
+                shell.radio_note(rp_app::radio::Note::Radios {
+                    wifi: w.on(),
+                    bt: bt.as_ref().is_some_and(|b| b.port.is_some()),
+                });
+                told = true;
+                continue;
+            }
             // fresh bytes for our address: the generator's when it is
             // seeded, else the clock's (the address is private either
             // way: locally administered, new each power-up)

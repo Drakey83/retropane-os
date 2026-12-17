@@ -304,6 +304,8 @@ pub enum Hit {
     AddrField(u8),
     /// The address page's SAVE.
     AddrSave,
+    /// Wi-Fi's power save row: the next setting.
+    Doze,
 }
 
 /// The address page's fields, in order (Windows Mobile's IP Address and
@@ -654,6 +656,8 @@ pub struct Wireless {
     bt_going: Option<bool>,
     /// The dock's relay is carrying the internet now.
     dock: bool,
+    /// Wi-Fi's power save as the OS keeps it (Dell's Power tab).
+    doze: radio::Doze,
     nets: [Option<Net>; NETS],
     devs: [Option<Dev>; DEVS],
     /// The network whose details are open under its row.
@@ -912,6 +916,7 @@ impl Wireless {
             wifi_going: None,
             bt_going: None,
             dock: false,
+            doze: radio::Doze::Auto,
             nets: [None; NETS],
             devs: [None; DEVS],
             open: None,
@@ -1188,6 +1193,10 @@ impl Wireless {
             self.wifi_going = None;
             self.wifi = wifi;
         }
+        // on again: the battery no longer holds it
+        if wifi && self.refused == Some(radio::WifiWhy::LowBattery) {
+            self.refused = None;
+        }
         if self.bt_going.is_none_or(|b| b == bt) {
             self.bt_going = None;
             self.bt = bt;
@@ -1276,7 +1285,7 @@ impl Wireless {
             Radio::WiFi => self.wifi,
             Radio::Bluetooth => self.bt,
         };
-        let rows = if r == Radio::WiFi { 2 } else { 1 };
+        let rows = if r == Radio::WiFi { 3 } else { 1 };
         let card = self.card(f, cx, y, rows);
         let mut s = [0u8; 64];
         let (title, note): (&[u8], &[u8]) = match r {
@@ -1291,6 +1300,8 @@ impl Wireless {
                         }
                         None => b"Looking for your networks",
                     }
+                } else if self.refused == Some(radio::WifiWhy::LowBattery) {
+                    b"Off: the battery is low, dock it to turn it on"
                 } else {
                     b"Off: the radio sleeps"
                 },
@@ -1335,6 +1346,20 @@ impl Wireless {
                 Hit::Dock,
                 Rect::new(MARGIN, 0, WIDE, kit::ROW),
                 y + 4 + i32::from(kit::ROW),
+            );
+            // Dell's Power tab (wireless.md "Power save"): a tap steps it
+            if let Some(row) = card.and_then(|c| c.row(2)) {
+                let (note, value): (&[u8], &[u8]) = match self.doze {
+                    radio::Doze::Auto => (b"Dozes when idle, to save battery", b"AUTO"),
+                    radio::Doze::On => (b"Always dozes: replies a beat later", b"ON"),
+                    radio::Doze::Off => (b"Never dozes: the quickest replies", b"OFF"),
+                };
+                kit::row_words(f, cx, row, 0, b"Power save", note, value, DIM);
+            }
+            self.target(
+                Hit::Doze,
+                Rect::new(MARGIN, 0, WIDE, kit::ROW),
+                y + 4 + 2 * i32::from(kit::ROW),
             );
         }
         y += i32::from(rows * kit::ROW + 8) + 10;
@@ -1819,6 +1844,7 @@ impl Wireless {
                 Some(radio::WifiWhy::NotKept) => b"Not joined: the card couldn't keep it",
                 Some(radio::WifiWhy::NoKey) => b"Not joined: no key to seal it with yet",
                 Some(radio::WifiWhy::Clash) => b"Not joined: another device has the address set",
+                Some(radio::WifiWhy::LowBattery) => b"Not joined: the battery is low, dock it",
                 None => b"Joining: listening for it, then the password",
             },
             (None, _) if self.scanning => b"Connecting...",
@@ -2900,6 +2926,10 @@ impl Wireless {
             }
             Hit::Pair => self.search(),
             Hit::Dock => {}
+            Hit::Doze => {
+                self.doze = self.doze.next();
+                self.ask(radio::Ask::WifiDoze(Some(self.doze)));
+            }
         }
         Reply::Redraw
     }
@@ -3683,6 +3713,12 @@ impl Wireless {
         }
     }
 
+    /// Opened by the OS: what it keeps for the app's rows asked for (power
+    /// save; the radios' state comes with [`Wireless::new`]).
+    pub fn opened(&mut self) {
+        self.ask(radio::Ask::WifiDoze(None));
+    }
+
     /// Whether a search is under way.
     #[must_use]
     pub fn searching(&self) -> bool {
@@ -3832,6 +3868,12 @@ impl Wireless {
             radio::Note::WifiRefused(why) => {
                 self.refused = Some(why);
                 self.scanning = false;
+                // the battery holds the radio off: the switch goes back
+                if why == radio::WifiWhy::LowBattery {
+                    self.wifi = false;
+                    self.wifi_going = None;
+                    self.trying = None;
+                }
                 // the network the password was for: not saved after all
                 if let Some(t) = self.trying.or(self.left)
                     && why == radio::WifiWhy::WrongPassword
@@ -3848,6 +3890,7 @@ impl Wireless {
                 self.details = false;
             }
             radio::Note::WifiInfo(i) => self.info = Some(i),
+            radio::Note::WifiDoze(d) => self.doze = d,
             radio::Note::WifiAddress(set) => {
                 if let Some(a) = self.addressing.as_mut() {
                     a.fill(set);

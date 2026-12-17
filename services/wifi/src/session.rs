@@ -723,6 +723,31 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// The access point told this station dozes (`doze`) or is awake: a
+    /// null-data frame to it with the power-management bit as the mode
+    /// (802.11-2020 11.2.3: a station's mode changes only by a frame it
+    /// sends; the firmware sends none, wifistart-96) into `out`. Its
+    /// length, or `None` before the address is ours (the join's own frames
+    /// go awake).
+    pub fn doze_frame(&mut self, doze: bool, out: &mut [u8]) -> Option<usize> {
+        let (sta, bssid) = (self.sta, self.bss.bssid);
+        if !self.up() || out.len() < 24 {
+            return None;
+        }
+        let l = self.link_mut()?;
+        let seq = (l.seq() + 1) & 0x0FFF;
+        l.set_seq(seq);
+        let f = &mut out[..24];
+        f.fill(0);
+        f[0] = 0x48;
+        f[1] = 0x01 | if doze { 0x10 } else { 0 };
+        f[4..10].copy_from_slice(&bssid);
+        f[10..16].copy_from_slice(&sta);
+        f[16..22].copy_from_slice(&bssid);
+        f[22..24].copy_from_slice(&(seq << 4).to_le_bytes());
+        Some(24)
+    }
+
     /// Leaves the network: a deauthentication (reason 3, leaving) to the
     /// access point into `out`, sealed by the pairwise key under WPA3's
     /// protected management frames (an unsealed one is ignored there, and

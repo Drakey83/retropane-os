@@ -2291,3 +2291,76 @@ fn a_found_device_s_row_takes_its_name_when_it_comes() {
     assert!(names.contains(&b"Pixoo-Max".to_vec()), "{names:?}");
     assert!(shows(&mut w, b"A50"));
 }
+
+#[test]
+fn power_save_is_asked_on_opening_and_stepped_by_stylus_and_dpad() {
+    use radio::{Ask, Doze, Note};
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    // the program's opening asks the OS for the kept setting
+    w.opened();
+    assert_eq!(asks(&mut w), [Ask::WifiDoze(None)]);
+    // the OS answers what it keeps
+    w.radio_note(Note::WifiDoze(Doze::Off));
+    assert_eq!(w.doze, Doze::Off);
+    // a tap on the row steps Off -> Auto and keeps it
+    tap_hit(&mut w, Hit::Doze);
+    assert_eq!(asks(&mut w), [Ask::WifiDoze(Some(Doze::Auto))]);
+    // the D-pad reaches the same row, and Action steps Auto -> On
+    assert!(
+        walk(&mut w).contains(&Hit::Doze),
+        "the D-pad never reached Power save"
+    );
+    let mut steps = 0;
+    while !w
+        .focus
+        .point()
+        .is_some_and(|p| w.nav.at(p.0, p.1) == Some(Hit::Doze))
+    {
+        w.event(Event::Key(Key::Up), &ctx());
+        draw(&mut w);
+        steps += 1;
+        assert!(steps < 60, "Power save not focused walking up");
+    }
+    w.event(Event::Key(Key::Enter), &ctx());
+    assert_eq!(asks(&mut w), [Ask::WifiDoze(Some(Doze::On))]);
+    // and round to Off
+    tap_hit(&mut w, Hit::Doze);
+    assert_eq!(asks(&mut w), [Ask::WifiDoze(Some(Doze::Off))]);
+}
+
+/// Wi-Fi off on a low battery (rp_wifi::low): a switch-on the OS refuses
+/// for the battery puts the switch back to OFF and says why on its row,
+/// with nothing left trying.
+#[test]
+fn a_switch_on_refused_for_the_battery_goes_back_and_says_why() {
+    let mut w = Wireless::new(Layout::Tabs, false, false);
+    w.show_tab(Radio::WiFi);
+    draw(&mut w);
+    tap_hit(&mut w, Hit::Switch(Radio::WiFi));
+    assert_eq!(asks(&mut w), [radio::Ask::WifiPower(true)]);
+    w.radio_note(radio::Note::WifiRefused(radio::WifiWhy::LowBattery));
+    w.radio_note(radio::Note::Radios {
+        wifi: false,
+        bt: false,
+    });
+    assert!(shows(
+        &mut w,
+        b"Off: the battery is low, dock it to turn it on"
+    ));
+    assert!(shows(&mut w, b"OFF"));
+    // docked, the OS turns it back on: the reason goes
+    w.radio_note(radio::Note::Radios {
+        wifi: true,
+        bt: false,
+    });
+    assert!(!shows(
+        &mut w,
+        b"Off: the battery is low, dock it to turn it on"
+    ));
+    // turned off by hand later: the plain words, not the battery's
+    w.radio_note(radio::Note::Radios {
+        wifi: false,
+        bt: false,
+    });
+    assert!(shows(&mut w, b"Off: the radio sleeps"));
+}

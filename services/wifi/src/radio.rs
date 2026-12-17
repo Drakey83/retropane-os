@@ -68,6 +68,19 @@ pub struct Counts {
 /// being served (the next call, at once, takes the rest).
 pub const MAX_TAKEN: u32 = 32;
 
+/// The option word for Bluetooth on the air (`bt_on`) and power save
+/// (`doze`).
+#[must_use]
+pub const fn option_word(bt_on: bool, doze: bool) -> u32 {
+    coexist::options(bt_on) | if doze { DOZE_BITS } else { 0 }
+}
+
+/// The power block's six bytes, power save `on` or off.
+#[must_use]
+pub const fn power_block(on: bool) -> [u8; 6] {
+    [if on { 0x80 } else { 0 }, 0, 1, 0x1E, 0, 0]
+}
+
 /// Carries out the act [`Session::start`] answered (`out` as it wrote
 /// it): the first frame of the join onto the air.
 pub fn first<A: Air>(
@@ -191,7 +204,20 @@ pub struct Radio<B> {
     /// The chip's pin direction word as the firmware left it, before
     /// [`setup`] made the light's pin an output (for the log).
     pub oe_was: u32,
+    /// Bluetooth on the air (R673's coexistence bit in the option word).
+    bt_on: bool,
+    /// The firmware's power save on (the option word's bits 0-2).
+    dozing: bool,
 }
+
+/// The firmware's power block (setting `0x0002`, Windows Mobile's
+/// `FUN_024ef398`): power save's flag (`0x80`), listen interval 0, options
+/// 1, hangover 30 (acx100.md, wifistart-96..100).
+const POWER_BLOCK: u16 = 0x0002;
+/// The association ID's setting (Windows Mobile's `FUN_024f2354`).
+const AID: u16 = 0x000A;
+/// The option word's power save bits (the firmware's doze mode).
+const DOZE_BITS: u32 = 7;
 
 impl<B: RegisterBus> Radio<B> {
     /// Brings the chip up as `rp-wifistart` proved it (steps 3-7): the ID,
@@ -240,6 +266,8 @@ impl<B: RegisterBus> Radio<B> {
             rate: None,
             pause,
             errors: 0,
+            bt_on: false,
+            dozing: false,
             oe_was,
         })
     }
@@ -279,14 +307,52 @@ impl<B: RegisterBus> Radio<B> {
     ///
     /// The chip's, the word unchanged.
     pub fn share_air(&mut self, bt_on: bool) -> Result<(), Error> {
+        self.bt_on = bt_on;
+        self.options()
+    }
+
+    /// The option word as the radio holds it: Bluetooth's coexistence bit
+    /// and the doze bits together, so neither drops the other.
+    fn options(&mut self) -> Result<(), Error> {
+        let word = option_word(self.bt_on, self.dozing);
+        self.setting(ie::FEATURE_CONFIG, &word.to_le_bytes())
+    }
+
+    /// Firmware setting `ie` to `body` (12 bytes at most).
+    fn setting(&mut self, ie: u16, body: &[u8]) -> Result<(), Error> {
         let mut p = self.pause;
-        let mut q = [0u8; 8];
-        q[..2].copy_from_slice(&ie::FEATURE_CONFIG.to_le_bytes());
-        q[2..4].copy_from_slice(&4u16.to_le_bytes());
-        q[4..8].copy_from_slice(&coexist::options(bt_on).to_le_bytes());
+        let mut q = [0u8; 16];
+        let n = body.len().min(12);
+        q[..2].copy_from_slice(&ie.to_le_bytes());
+        q[2..4].copy_from_slice(&(n as u16).to_le_bytes());
+        q[4..4 + n].copy_from_slice(&body[..n]);
         self.chip
-            .command(cmd::CONFIGURE, &q, &mut [], 100, &mut p)
+            .command(cmd::CONFIGURE, &q[..4 + n], &mut [], 100, &mut p)
             .map(|_| ())
+    }
+
+    /// The firmware's power save on or off for association `aid`
+    /// (wireless.md "Power save"; wifistart-96..106 proved the three
+    /// settings: the option bits alone dozed but lost frames). The access
+    /// point is told by the caller's null-data frame
+    /// ([`crate::session::Session::doze_frame`]) after this.
+    ///
+    /// # Errors
+    ///
+    /// The chip's: the mode is recorded as asked all the same, so a
+    /// refusal is said once and not asked again every tick (a doze that
+    /// failed to end still passes frames, its replies a beacon late).
+    pub fn power_save(&mut self, aid: u16, on: bool) -> Result<(), Error> {
+        self.dozing = on;
+        self.setting(AID, &aid.to_le_bytes())?;
+        self.setting(POWER_BLOCK, &power_block(on))?;
+        self.options()
+    }
+
+    /// Whether the firmware's power save is on.
+    #[must_use]
+    pub fn dozing(&self) -> bool {
+        self.dozing
     }
 
     /// The receiver on `channel`, listening (the start of a scan's dwell:

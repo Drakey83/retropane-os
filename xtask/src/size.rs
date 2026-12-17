@@ -1459,7 +1459,13 @@ pub const BUDGETS: &[Budget] = &[
         // compose's room, the list's own ring, the client closed) and its
         // rows' twins copied by the 2D engine; 2,843,818 B measured.
         // 2784 KiB, both merged on 2026-12-17: 2,850,290 B measured.
-        max_load: 2784 * 1024,
+        // 2790 KiB the same day (Claude's call, the owner's delegation
+        // 2026-11-30; his "build everything you can"): Windows Mobile's
+        // parity rows for the radios: a paired device renamed into its
+        // sealed bond, Bluetooth's rune in the title bar, Wi-Fi's power
+        // save (R693, put back), Wi-Fi off on a low battery and new
+        // networks told once; 5.7 KB together; 2,855,986 B measured.
+        max_load: 2790 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

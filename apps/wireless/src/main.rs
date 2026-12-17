@@ -27,6 +27,7 @@ mod program {
                 if intent == rp_app::INTENT_BLUETOOTH {
                     w.show_tab(rp_app_wireless::Radio::Bluetooth);
                 }
+                w.opened();
                 w
             })
             .map(|p| p as &mut dyn rp_app::Program);

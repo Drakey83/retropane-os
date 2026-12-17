@@ -1257,6 +1257,15 @@ pub struct Shell {
     /// Where the title bar's status began as last drawn (its leftmost
     /// mark, the recording's pill aside): the title's room ends there.
     status_left: core::cell::Cell<u16>,
+    /// The networks already told nearby this power-on (their names' FNV
+    /// hashes, the oldest written over): each said once.
+    nets_told: [u32; 8],
+    /// Networks told so far (where the next hash goes) and those new in
+    /// the scan under way.
+    nets_new: (u8, u8),
+    /// The first new network of the scan under way (said by name when it
+    /// is the only one).
+    nets_name: ([u8; 32], u8),
     /// The notice up is a named "Not yet" ([`Self::not_yet_name`]).
     notice_not_yet: bool,
     /// The card's answer in flight is the desktop's, not the app's.
@@ -1769,6 +1778,9 @@ macro_rules! shell_start {
             desk_wx: core::cell::Cell::new(None),
             desk_bars_drawn: core::cell::Cell::new(false),
             status_left: core::cell::Cell::new(W),
+            nets_told: [0; 8],
+            nets_new: (0, 0),
+            nets_name: ([0; 32], 0),
             notice_not_yet: false,
             desk_asking: false,
             desk_pen: false,

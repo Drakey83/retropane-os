@@ -67,6 +67,8 @@ pub(super) fn battery_pass(
                 docked: r.docked(),
                 level,
             });
+            // Wi-Fi off on a low battery (rp_wifi::low)
+            crate::oswifi::battery(level, r.docked());
         }
     }
 }

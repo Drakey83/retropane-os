@@ -194,9 +194,21 @@ default), *On*, *Off*.
   option word: the radio keeps both, so turning Bluetooth on never wakes
   the Wi-Fi and dozing never drops the coexistence.
 
-**Wi-Fi off on a low battery** waits on the OS reading the battery (the
-roadmap's battery gauge, Phase 3 "RE: power/battery IC ... battery
-gauge"); until then the row stays pending, apart from power save.
+- A stream playing (internet radio, the PC's stream) holds the radio
+  awake in *Auto* and *On* alike, as Android's Wi-Fi lock for a
+  streaming app: dozing, each frame would wait a beacon and the music
+  would starve.
+
+**Wi-Fi off on a low battery** (`rp_wifi::low`). Dell's driver refuses
+to power the radio on a low battery and nothing more: a radio already on
+runs until the battery dies, and nobody is told. Ours turns a running
+radio off at 5% off the dock (the battery warning comes at 10%, so there
+was a chance to dock first), says why ("Wi-Fi off: the battery is low",
+and on the Wi-Fi row "Off: the battery is low, dock it to turn it on"),
+refuses a switch-on with that reason, and gives the radio back by itself
+once docked or charged to 10%, only if it was on when it was cut (turned
+off by hand meanwhile, it stays off). The gap between 5% and 10% keeps a
+reading that wobbles from switching the radio on and off.
 
 **Why ours wins.** Windows Mobile's thresholds are fixed numbers from
 2005; ours dozes on idleness and the screen, wakes before the app's own
@@ -287,7 +299,7 @@ be missing.
 | Add a network by hand: its name, hidden or not, its key (ours: the list's last row, ADD: the name, a hidden switch, the password; the security found from its answer) | Add New; Network Key tab | built | apps/wireless/src/lib.rs, services/wifi-x51v/src/saved.rs, shell/today/src/oswifi.rs |
 | Authentication and encryption shown (ours: each network's lock read from its beacon and shown; chosen by hand only for a hidden network, its own row) | Network Key tab | built | apps/wireless/src/lib.rs |
 | 802.1x network access with an EAP type | 802.1x tab | blocked: owner 2026-10-30 R132's choice of rustls for TLS (R642): EAP-PEAP and EAP-TLS run inside TLS, which waits on the owner's yes to download rustls | |
-| Which networks to reach (access points only, all, computer-to-computer) and a notice when new networks are heard | Advanced | pending | |
+| Which networks to reach (access points only, all, computer-to-computer) and a notice when new networks are heard (ours: access points only, since today's phones and PCs make access points, hotspots and Wi-Fi Direct, never computer-to-computer networks; the notice only while none is joined, for joinable networks not saved, each once a power-on, by name or a count, so it needs no switch) | Advanced | built | shell/core/src/radio_notice.rs, shell/core/src/lib.rs, shell/core/src/tests.rs |
 | The address by DHCP or set by hand: IP, subnet mask, gateway | Network Adapters > IP Address | built | apps/wireless/src/lib.rs, services/wifi/src/session.rs, services/wifi/src/manual.rs, services/net/src/dhcp.rs, shell/today/src/oswifi.rs |
 | Name servers set by hand (DNS, alternate DNS) | Network Adapters > Name Servers | built | apps/wireless/src/lib.rs, services/wifi/src/session.rs, services/wifi/src/manual.rs |
 | The address, mask, gateway, name servers, the radio's MAC and the access point's shown (ours: DETAILS) | Dell's Network Info | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
@@ -297,17 +309,17 @@ be missing.
 | Packets received and sent, errors (ours: DETAILS' traffic: sent, received, lost) | Dell's Receive and Transmit | built | apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Renew the address (ours: DETAILS' RENEW) | Dell's Renew IP | built | services/net/src/dhcp.rs, services/wifi/src/session.rs, apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
 | Ping an address, each reply's time shown (ours: DETAILS' PING, the router filled in) | Dell's Ping | built | services/net/src/ping.rs, apps/wireless/src/lib.rs, shell/today/src/oswifi.rs |
-| Power save (on, off, auto) | Dell's Power | pending | |
-| Wi-Fi off on a low battery | Dell's driver | pending | |
+| Power save (on, off, auto) | Dell's Power | built | services/wifi/src/radio.rs, services/wifi/src/session.rs, shell/today/src/oswifi.rs, apps/wireless/src/lib.rs, apps/api/src/radio.rs |
+| Wi-Fi off on a low battery (ours: off at 5% off the dock, refused with its reason, back by itself when docked or at 10% if it was on) | Dell's driver | built | services/wifi/src/low.rs, shell/today/src/oswifi.rs, shell/today/src/image/power.rs, apps/wireless/src/lib.rs |
 | Driver, firmware and EEPROM versions (ours: DETAILS' Wi-Fi chip row: the chip and the firmware's revision, read from the image the OS uploads, so it is what the chip runs; the driver is the OS's own, its version the OS build's; the EEPROM's version waits on which byte Dell reads for it) | Dell's About | built | shell/today/src/oswifi.rs, apps/wireless/src/lib.rs |
 | Bluetooth on and off | Bluetooth > Mode | built | apps/wireless/src/lib.rs |
-| Visible to other devices (ours: only while pairing, two minutes, ADR-0033) | Bluetooth > Mode | pending | |
+| Visible to other devices (ours: only while pairing, two minutes, ADR-0033) | Bluetooth > Mode | blocked: owner 2026-10-18 ADR-0033 P3 A: only a phone or PC starts a pairing from its side, and their PIN pairing on the built-in radio is refused (keyboards, mice and headsets only, which this X51v finds itself); the secure dongle's, later | |
 | Add a device: search, pick, passcode | Devices > Add new device | built | apps/wireless/src/lib.rs |
 | A device's display name changed (ours: RENAME under the open paired device, typed in its row; kept with its bond in the sealed store) | the wizard's Display Name; Edit | built | apps/wireless/src/lib.rs, apps/api/src/radio.rs, shell/today/src/image/radios.rs |
 | Paired devices listed | Devices tab | built | apps/wireless/src/lib.rs |
 | End a partnership (Delete) | tap-and-hold Delete | built | apps/wireless/src/lib.rs, shell/today/src/main.rs |
 | A device's services chosen (which profiles it is used for) | Edit's services list | pending | |
-| Accept a partnership another device asks for, its passcode | Accept a Bluetooth partnership | pending | |
+| Accept a partnership another device asks for, its passcode | Accept a Bluetooth partnership | blocked: owner 2026-10-18 ADR-0033 P3 A: the devices that ask are phones and PCs, whose PIN pairing on the built-in radio is refused (files and networking wait for the secure dongle); the stack's pairing already takes a caller's PIN when allowed | |
 | A headset set up for the OS's sound | Set up a Bluetooth-enabled headset | built | apps/wireless/src/lib.rs, services/bt-x51v/src/lib.rs |
 | A hands-free device for calls (HFP, the microphone) | the same, hands-free | pending | |
 | Receive beamed files (accept or decline) | Beam | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: the built-in radio's PIN pairing carries only HID, A2DP, AVRCP, HFP and HSP; files wait for the secure dongle | |
