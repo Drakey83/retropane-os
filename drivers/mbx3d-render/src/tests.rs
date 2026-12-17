@@ -3437,6 +3437,132 @@ fn a_selection_lists_each_tile_only_the_objects_its_kind_allows() {
     assert_eq!(g.px(3, 5), RED);
 }
 
+/// What tile `k`'s entry in the region array says: its first word, and the
+/// words of the list it names.
+fn listed(g: &Rig, k: u32) -> (u32, Vec<u32>) {
+    let at = g.r.regions + 8 * k;
+    let e = [
+        g.mem.load(at as usize).unwrap(),
+        g.mem.load(at as usize + 4).unwrap(),
+    ];
+    let base = m3::region_entry(0, 0, 0, false)[1];
+    let mut list = (e[1] - base) as usize;
+    let mut words = Vec::new();
+    loop {
+        let w = g.mem.load(list).unwrap();
+        words.push(w);
+        if w == m3::END {
+            return (e[0], words);
+        }
+        list += 4;
+    }
+}
+
+/// R817: a moving list's frames write only the region entries that name
+/// another list, and the array, its lists, the sums and the pixels are those
+/// of a renderer that writes it whole every frame, through kinds, quads that
+/// move, change kind or cost, and a cache that overflows.
+#[test]
+fn a_moving_list_s_regions_are_the_whole_array_s_at_a_fraction_of_the_words() {
+    let (mut g, mut whole) = (rig(480, 496), rig(480, 496));
+    let mut seed = 0x9E37_79B9u32;
+    let mut rnd = move |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % n
+    };
+    let allow = [0x3F, 0b1_0011, 0b10_0101, u64::MAX];
+    let (mut few, mut all) = (0u64, 0u64);
+    for step in 0..120u32 {
+        let mut ops: Vec<(usize, Option<Draw>)> = Vec::new();
+        if step == 0 {
+            for s in 0..4 {
+                ops.push((
+                    s,
+                    Some(Draw::rect(0, 0, 480, 496, Paint::Flat(RED + s as u32))),
+                ));
+            }
+        }
+        // every frame: a layer's words alone change
+        ops.push((
+            1,
+            Some(Draw::rect(0, 0, 480, 496, Paint::Flat(BLUE ^ step))),
+        ));
+        if step % 7 == 3 {
+            let (x, y) = (rnd(400) as i32, rnd(400) as i32);
+            let d = Draw::rect(
+                x,
+                y,
+                1 + rnd(79) as i32,
+                1 + rnd(90) as i32,
+                Paint::Flat(RED),
+            );
+            ops.push((
+                4 + rnd(20) as usize,
+                (rnd(4) != 0).then_some(if rnd(2) == 0 { d } else { d.over() }),
+            ));
+        }
+        let (row, a, b) = (rnd(31), u64::from(rnd(u32::MAX)), u64::from(rnd(u32::MAX)));
+        for r in [&mut g, &mut whole] {
+            if step == 0 || step == 60 {
+                r.r.set_select(Some(allow));
+            }
+            if step == 50 {
+                r.r.set_select(None);
+            }
+            for (s, d) in &ops {
+                r.set(*s, *d);
+            }
+            r.r.set_kind_row(row, [a << 20 | b, b << 9 ^ a]);
+            r.r.set_kind(row, 30 - row, (a & 3) as u8);
+            r.r.invalidate_all();
+        }
+        whole.r.regions_full = None;
+        let (s, w) = (g.frame_into(FULL), whole.frame_into(FULL));
+        assert_eq!(
+            (s.tiles, s.quads, s.predicted_us),
+            (w.tiles, w.quads, w.predicted_us),
+            "step {step}"
+        );
+        for k in 0..60 * 31 {
+            assert_eq!(listed(&g, k), listed(&whole, k), "step {step} tile {k}");
+        }
+        assert!(g.r.cache_ok());
+        if step > 0 {
+            few += u64::from(s.mem_words);
+            all += u64::from(w.mem_words);
+        }
+    }
+    assert!(few * 4 < all, "{few} words of {all}");
+}
+
+#[test]
+fn a_row_of_tiles_reads_and_flips_as_its_tiles_do() {
+    for cols in [1u32, 8, 31, 33, 60, 64] {
+        let mut t = Tiles::new();
+        let mut v = 0x9E37_79B9_7F4A_7C15u64;
+        for y in 0..20 {
+            v = v.rotate_left(7) ^ u64::from(y);
+            let keep = u64::MAX >> (64 - cols);
+            t.flip_row(y, cols, v);
+            assert_eq!(t.row(y, cols), v & keep, "{cols} {y}");
+            for x in 0..cols {
+                assert_eq!(
+                    t.has((y * cols + x) as usize),
+                    v >> x & 1 != 0,
+                    "{cols} {x} {y}"
+                );
+            }
+            t.add_row(y, cols, 0b101);
+            assert_eq!(t.row(y, cols), (v | 0b101) & keep);
+            if y > 0 {
+                let _ = t.row(y - 1, cols);
+            }
+        }
+    }
+}
+
 #[test]
 fn rows_stored_from_a_column_land_there_and_nowhere_else() {
     // R420's overlay: a box's columns only, from an odd column (a 2 x 2
@@ -3650,4 +3776,46 @@ fn a_texture_made_by_a_formula_draws_as_the_same_picture_held_whole() {
     }
     // A code past the largest, or a 32-bit format: refused as `upload`.
     assert!(upload_from(&mut g.pool, &mut g.mem, 8, format::RGB565, &f).is_none());
+}
+
+/// A list's layers slid to another row are, to the word, the layers set
+/// there; a set after it writes its slot whole; and what isn't a textured
+/// quad is never slid.
+#[test]
+fn layers_slid_are_the_layers_set_to_the_word() {
+    let (mut a, mut b) = (rig(480, 496), rig(480, 496));
+    let (ta, tb) = (checker(&mut a), checker(&mut b));
+    let layer = |tex, x: i32, v0: i32| {
+        let v1 = v0 + 496 * (UV_ONE / 512);
+        let uv = [(x, v0), (x, v0), (x, v1), (x, v1)];
+        let tint = 0xFFFF_FFFF;
+        Some(Draw::rect(16 * x, 0, 16, 496, Paint::Texture { tex, uv, tint }).over())
+    };
+    for x in 0..30 {
+        a.set(4 + x as usize, layer(ta, x, 0));
+        b.set(4 + x as usize, layer(tb, x, 0));
+    }
+    let words = |g: &Rig| {
+        let at = g.r.slot_words_at(4).unwrap() as usize;
+        (0..30 * SLOT_BYTES as usize / 4)
+            .map(|k| g.mem.load(at + 4 * k))
+            .collect::<Vec<_>>()
+    };
+    for (n, row) in [13, 0, 511, 77, -5].into_iter().enumerate() {
+        let v0 = row * (UV_ONE / 512);
+        assert!(a.r.slide(&mut a.mem, 4..34, (v0, v0 + 496 * (UV_ONE / 512))));
+        for x in 0..30 {
+            b.set(4 + x as usize, layer(tb, x, v0));
+        }
+        assert!(words(&a) == words(&b), "step {n}");
+    }
+    a.set(9, layer(ta, 5, 0));
+    b.set(9, layer(tb, 5, 0));
+    assert!(words(&a) == words(&b), "set after");
+    let was = words(&a);
+    assert!(!a.r.slide(&mut a.mem, 3..34, (0, 1)), "an empty slot");
+    a.set(3, Some(Draw::rect(0, 0, 480, 496, Paint::Flat(RED))));
+    assert!(!a.r.slide(&mut a.mem, 3..34, (0, 1)), "a plain color");
+    assert!(!a.r.slide(&mut a.mem, 60..65, (0, 1)), "no such slots");
+    assert!(words(&a) == was);
 }

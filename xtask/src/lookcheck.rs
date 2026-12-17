@@ -114,6 +114,11 @@ impl Script {
     /// A drag (or with `n` 0 a tap) written into the recording only, for a
     /// screen the model can't show (a program the device hosts).
     fn record_drag(&mut self, a: (u16, u16), b: (u16, u16), n: u32, wait_ms: u32) {
+        self.record_drag_on(a, b, n, wait_ms, "Program");
+    }
+
+    /// [`Self::record_drag`] on a screen that isn't a program's.
+    fn record_drag_on(&mut self, a: (u16, u16), b: (u16, u16), n: u32, wait_ms: u32, screen: &str) {
         let lerp = |i: u32| {
             let t = f64::from(i) / f64::from(n.max(1));
             let at =
@@ -126,7 +131,7 @@ impl Script {
             let _ = writeln!(self.text, "R {} {rx} {ry} {Z1}", self.at_ms);
             self.at_ms += SAMPLE_MS;
         }
-        self.ends_on(a, n + 5, "Program");
+        self.ends_on(a, n + 5, screen);
         let _ = writeln!(self.text, "R {} - - - - U", self.at_ms);
         self.taps += 1;
     }
@@ -534,7 +539,8 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
         ((140, 330), (340, 330), 12, "a flick through"),
         ((240, 420), (240, 180), 16, "one flicked up and closed"),
     ] {
-        s.record_drag(a, b, n, 2_000);
+        // (the switcher is over Today)
+        s.record_drag_on(a, b, n, 2_000, "Today");
         said.push(format!("The task switcher: {how}"));
     }
     s.record_drag((240, 330), (240, 330), 0, 2_000);

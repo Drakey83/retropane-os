@@ -372,10 +372,25 @@ const PARTS: usize = core::mem::size_of::<Frame>()
     + core::mem::size_of::<Call<'static, 'static, 'static, 'static>>()
     + 7 * 8;
 
+/// What an app left that the shell can't take, so it is closed with no
+/// fault of the CPU's: for the run log, where it was "a DataAbort at 0"
+/// (the X51v's Music, 2026-12-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// Its organizer's records don't add up.
+    Records,
+    /// Its drawing: what isn't a command, where (bytes in) and its number.
+    Drawing(usize, u8),
+    /// Words that aren't its own constants.
+    Words,
+}
+
 /// All an app sees of the OS during a call but the OS's own code and
 /// constants: what it is given, copied here, and what it leaves, made here
 /// and checked out. The shell reads back numbers and bytes alone.
 pub struct Room {
+    /// What the last call left that can't be taken.
+    pub left: Option<Left>,
     out: Answer,
     back: Back,
     bytes: [u8; HANDED],
@@ -389,6 +404,7 @@ impl Room {
     /// Made where it lies (about 24 KB).
     pub fn new_in(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(slot, Room {
+            left: None,
             out: Answer::new(),
             back: @with Back::new_in,
             bytes: [0; HANDED],
@@ -491,12 +507,14 @@ impl Call<'_, '_, '_, '_> {
     fn made(&mut self, room: &mut Room, own: Own, run: &mut Run<'_>) -> Option<bool> {
         use rp_hal_mem::uninit_in;
         let Room {
+            left,
             out,
             back,
             bytes,
             pics,
             parts,
         } = room;
+        *left = None;
         *out = Answer::new();
         back.sheet.clear();
         back.marks = [0; 5];
@@ -644,6 +662,7 @@ impl Call<'_, '_, '_, '_> {
                 && !s.adopt(back.marks)
             {
                 s.doubt();
+                *left = Some(Left::Records);
                 return None;
             }
             let w = With {
@@ -653,6 +672,8 @@ impl Call<'_, '_, '_, '_> {
             if let Op::Draw(f, _) | Op::StartDraw(f, _) | Op::Bars(f, ..) = &mut *self.op
                 && !back.sheet.draw_on(f, &w)
             {
+                let (at, kind) = back.sheet.stopped();
+                *left = Some(Left::Drawing(at, kind));
                 return None;
             }
         }

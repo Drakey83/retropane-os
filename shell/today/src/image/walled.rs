@@ -14,7 +14,7 @@ use super::*;
 use core::cell::RefCell;
 use core::ops::Range;
 use rp_app::Shapes;
-use rp_app::call::{Call, From, Own, Room};
+use rp_app::call::{Call, From, Left, Own, Room};
 use rp_draw::pics::{Pic, Pics};
 use rp_hal_user::app as ask;
 use rp_kernel_os::Right;
@@ -435,6 +435,10 @@ fn call_in(a: &mut Apps, c: &mut Call<'_, '_, '_, '_>) -> bool {
         .position(|s| s.serve != 0 && state.wrapping_sub(s.at) < s.len);
     // (in no program's memory: not an app)
     let Some((n, p)) = n.and_then(|n| Some((n, a.turn(n)?))) else {
+        let _ = writeln!(
+            RunLog,
+            "app wall: {state:#010x} is no program's, or its memory couldn't be given it: not called"
+        );
         return false;
     };
     let Apps {
@@ -484,11 +488,27 @@ fn call_in(a: &mut Apps, c: &mut Call<'_, '_, '_, '_>) -> bool {
     });
     // its words are read by the shell later: in its own constants, which no
     // one changes, or none
-    ok && c.out.words.iter().all(|w| {
+    let sound = c.out.words.iter().all(|w| {
         let from = w.as_ptr().addr().wrapping_sub(p.at);
         w.is_empty()
             || (from < p.own
                 && w.len() <= p.own - from
                 && core::str::from_utf8(w.as_bytes()).is_ok())
-    })
+    });
+    let left = match calls.room.left.take() {
+        None if ok && !sound => Some(Left::Words),
+        l => l,
+    };
+    if let Some(l) = left {
+        let (what, at, kind) = match l {
+            Left::Records => ("its records don't add up", 0, 0),
+            Left::Drawing(at, kind) => ("no command in its drawing", at, kind),
+            Left::Words => ("words not its own", 0, 0),
+        };
+        let _ = writeln!(
+            RunLog,
+            "app wall: program {n} left what can't be taken: {what} (byte {at}, {kind}); no fault of the CPU's follows"
+        );
+    }
+    ok && sound
 }

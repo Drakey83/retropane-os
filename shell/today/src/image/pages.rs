@@ -34,6 +34,8 @@ pub(super) const BAND_ROWS: u16 = 288;
 /// focus glow, eight plain cards.
 pub(super) const RING_QUOTA: u32 = (8 + rp_shell::switcher::APPS as u32) * 512 * FACE_ROWS as u32
     + 1024 * BAND_ROWS as u32
+    // (the app just left, whole, until it is halved: R479)
+    + 1024 * 2 * BAND_ROWS as u32
     + 2 * 64 * 64 * 2
     + 8 * 128
     + 4096;
@@ -2253,7 +2255,12 @@ pub(super) fn plane_pass(
                         frame.clear();
                         let done = done
                             && ls.ring3d.as_mut().is_some_and(|r| {
-                                r.card_taken(gfx, n, rp_graphics::Shot::Kept, &mut ls.gclock)
+                                r.card_taken(
+                                    gfx,
+                                    n,
+                                    cards::From::Screen(rp_graphics::Shot::Kept),
+                                    &mut ls.gclock,
+                                )
                             });
                         if !done && let Some(r) = ls.ring3d.as_mut() {
                             r.card_failed(n);

@@ -461,6 +461,12 @@ pub mod tex {
     /// TSP`, then 28 (Dell's object spans `0x21` words).
     pub const QUAD_WORDS: usize = 33;
 
+    /// Where corner `k`'s V is in [`quad`]'s words.
+    #[must_use]
+    pub const fn quad_v(k: usize) -> usize {
+        23 + 3 * k
+    }
+
     /// A textured four-corner object: the header as [`triangle`]'s, the
     /// four x/y pairs, z, 1/w, then per corner its colour, u and v (Dell's
     /// `0x02118414`: x/y from `+0x14`, colour and texture coordinates

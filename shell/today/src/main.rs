@@ -109,7 +109,8 @@ mod image {
     /// 2700G local memory as the renderer stores into it: a picture's long
     /// stores staged in the SRAM and sent by DMA, the rest by the CPU
     /// (R465; `rp_vram_map::StagingMem` has the rule 0 and run E's times).
-    type Vram = rp_vram_map::StagingMem<'static, VramCpu, Upload>;
+    /// Its stores can be kept back while the 3D core reads it (R824).
+    type Vram = rp_vram_map::Held<'static, rp_vram_map::StagingMem<'static, VramCpu, Upload>>;
 
     /// The uploads' DMA channel ([`dma_map::UPLOAD`]) and the physical
     /// address of 2700G local memory.
@@ -183,12 +184,7 @@ mod image {
     // The image's long-lived objects, in `.bss` (counted by the build's
     // budget) instead of `main`'s frame: as locals they made it 22 KiB deep
     // and an older build overflowed its stack (2026-10-17).
-    static TWO_D: rt::Slot<Mbx2dRenderer<Mmio, Vram>> = rt::Slot::new();
     static GFX: rt::Slot<Graphics<'static, Mmio, Vram>> = rt::Slot::new();
-    /// The service's 3D state (~6 KiB): lent for the apps' moving lists,
-    /// composed by the 3D core (R414, `docs/design/list-3d-compose.md`).
-    static THREE_D: rt::Slot<ThreeD> = rt::Slot::new();
-    static SHELL: rt::Slot<Shell> = rt::Slot::new();
     /// The icon maker (its contrast map, R629, kept out of `main`'s frame:
     /// the stack rule).
     static MAKER: rt::Slot<rp_today::Maker<'static>> = rt::Slot::new();
@@ -211,8 +207,6 @@ mod image {
     /// between frames, summed up in one run-log line when it ends (the
     /// first device run's per-frame lines filled the 64 KiB log).
     static BURST: rt::Slot<[Latency; 3]> = rt::Slot::new();
-    /// The wallpaper's conversion rows (the 16-bit comparison's dither).
-    static WALL: rt::Slot<WallScratch> = rt::Slot::new();
     /// R115's windowless frames kept for the summary (704 B: out of
     /// `main`'s frame, the stack rule).
     type Windowless = [(u32, [(u16, u16, u32); 3], usize, Option<(u32, u32)>); 16];
@@ -2112,28 +2106,6 @@ mod image {
             );
         }
 
-        // ADR-0023: the 2D engine draws; no CPU layer in SDRAM.
-        let Some(two_d) = TWO_D.put_in(|m| {
-            Mbx2dRenderer::new_in(
-                m,
-                d.into_inner(),
-                {
-                    let stage = upload_stage(vram);
-                    Vram::new(VramCpu(vram), stage)
-                },
-                Layout::X51V,
-                rt::ticks,
-                TICKS_MS,
-            )
-        }) else {
-            crash(format_args!("started twice"))
-        };
-        let Some(wall) = WALL.put_with(WallScratch::new) else {
-            crash(format_args!("started twice"))
-        };
-        // The wallpaper's load split by part (backlog rank 1): the OS
-        // timer's ticks, 3.25 MHz.
-        wall.set_clock(rt::ticks);
         // The RAM pool (SDRAM outside the image area, unused by this image
         // otherwise): the weather pictures, then the wallpaper's planes.
         let booted = match booted {
@@ -2151,6 +2123,39 @@ mod image {
             rp_draw::pics::Pics::words_paged(&PIC_CLASSES, rp_today::SHELL_PIC_CLASSES),
         ) else {
             crash(format_args!("no room for the pictures"))
+        };
+        // R824: the next frame's lists, kept while the 3D core draws from the
+        // last one's, 48 KB.
+        let (held_words, rest) = rest.split_at_mut(rp_vram_map::HELD_WORDS);
+        // ADR-0023: the 2D engine draws; no CPU layer in SDRAM.
+        // Its state (22 KB) in the RAM pool, as the 3D core's (12 KB): the
+        // image must end a megabyte before the loader (`xtask/src/size.rs`
+        // TAIL), and was 5 KB from it on 2026-12-16.
+        let Some((two_d_words, rest)) = rp_hal_mem::take_lines(
+            rest,
+            core::mem::size_of::<Mbx2dRenderer<Mmio, Vram>>().div_ceil(4) + 2,
+        ) else {
+            crash(format_args!("no room for the 2D engine's state"))
+        };
+        let two_d =
+            rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(two_d_words)).map(|(m, _)| {
+                Mbx2dRenderer::new_in(
+                    m,
+                    d.into_inner(),
+                    {
+                        let stage = upload_stage(vram);
+                        Vram::new(
+                            rp_vram_map::StagingMem::new(VramCpu(vram), stage),
+                            held_words,
+                        )
+                    },
+                    Layout::X51V,
+                    rt::ticks,
+                    TICKS_MS,
+                )
+            });
+        let Some(two_d) = two_d else {
+            crash(format_args!("no room for the 2D engine's state"))
         };
         // What an app's call is made in, on pages of its own; the shell's
         // own frame, picture store and what it answers an app from; the
@@ -2170,6 +2175,14 @@ mod image {
         let glass_at = pages_at(glass_words);
         let (desk_parts, rest) =
             rest.split_at_mut(core::mem::size_of::<walled::Desk>().div_ceil(4) + 2);
+        // The wallpaper's conversion rows (the 16-bit comparison's dither).
+        let (scratch_words, rest) = rest.split_at_mut(WallScratch::PLACE_WORDS);
+        let Some(wall) = WallScratch::place(scratch_words) else {
+            crash(format_args!("no room for the wallpaper's rows"))
+        };
+        // The wallpaper's load split by part (backlog rank 1): the OS
+        // timer's ticks, 3.25 MHz.
+        wall.set_clock(rt::ticks);
         let (wall_words, rest) = rest.split_at_mut(rp_today::WALLPAPER_BYTES.div_ceil(4));
         let (radar_px, rest) = rest.split_at_mut(rp_today::RADAR_WORDS);
         let (dial_px, rest) = rest.split_at_mut(rp_shell::station::DIAL_WORDS);
@@ -2228,6 +2241,10 @@ mod image {
         // The shell's last two draw lists' keys (R191: a picture or an
         // answer draws only where the list changed), 8 KB.
         let (shown_words, rest) = rest.split_at_mut(rp_shell::SHOWN_WORDS);
+        // The shell's state, 15 KB, here as the 2D engine's is: with the
+        // replay's code the image ended 2.9 KB past Game Mode's megabyte
+        // (R824, 2026-12-16).
+        let (shell_words, rest) = rest.split_at_mut(core::mem::size_of::<Shell>().div_ceil(4) + 2);
         // Today's list as it is left (the owner's ruling of 2026-11-12 on
         // R191: the return starts from Today's kept picture), 4 KB.
         let (today_words, rest) = rest.split_at_mut(rp_shell::LIST_WORDS);
@@ -2355,6 +2372,25 @@ mod image {
             let sectors = rp_today::sectors::Sectors::make(at);
             KEPT_SECTORS.with(|k| *k = Some(sectors));
         }
+        // The service's 3D state: lent for the apps' moving lists, composed
+        // by the 3D core (R414, `docs/design/list-3d-compose.md`).
+        let Some((three_d_words, rest)) =
+            rp_hal_mem::take_lines(rest, core::mem::size_of::<ThreeD>().div_ceil(4) + 2)
+        else {
+            crash(format_args!("no room for the 3D core's state"))
+        };
+        // Bluetooth's room and Wi-Fi's (R681): the shell's own RAM, as all
+        // above. They were the bare-metal images' scratch region, which
+        // lies inside the OS's RAM, 2 MiB into the pictures: each wrote
+        // over the other (found 2026-12-16).
+        let Some((bt_words, rest)) = rp_hal_mem::take_lines(rest, BT_WORDS) else {
+            crash(format_args!("no room for Bluetooth"))
+        };
+        let Some((wifi_words, rest)) =
+            rp_hal_mem::take_lines(rest, crate::oswifi::ROOM.div_ceil(4))
+        else {
+            crash(format_args!("no room for Wi-Fi"))
+        };
         // The screen recorder (R554): its working room and its ring (~290
         // KB), made once; untouched while nothing is recorded.
         let (rec_words, rest) = rest.split_at_mut(rp_today::rec::WORDS);
@@ -2510,8 +2546,9 @@ mod image {
         // 3D state is lent for the apps' moving lists (R414: the 3D core
         // composes a list's window from its rows ring and the backdrop).
         let three_d = if LIST_3D {
-            let Some(t) = THREE_D.put_in(ThreeD::new_in) else {
-                crash(format_args!("started twice"))
+            let room = rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(three_d_words));
+            let Some(t) = room.map(|(m, _)| ThreeD::new_in(m)) else {
+                crash(format_args!("no room for the 3D core's state"))
             };
             Some(t)
         } else {
@@ -2657,9 +2694,10 @@ mod image {
         let Some(cf) = CF.put_with(|| None) else {
             crash(format_args!("started twice"))
         };
-        let Some(shell) = SHELL.put_in(|m| Shell::new_in(m, rp_today::shell_fonts(), icons, true))
-        else {
-            crash(format_args!("started twice"))
+        let shell = rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(shell_words))
+            .map(|(m, _)| Shell::new_in(m, rp_today::shell_fonts(), icons, true));
+        let Some(shell) = shell else {
+            crash(format_args!("no room for the shell's state"))
         };
         shell.set_dials(dials);
         shell.keep_lists(shown_words);
@@ -3256,17 +3294,6 @@ mod image {
                 (None, None)
             }
         };
-        // The scratch shared: Wi-Fi's room at its end (R681), the rest
-        // Bluetooth's (its script and store at the start, a controller's
-        // record in its last 8 KB).
-        let (bt_room, wifi_room) = match rp_hal_x51v::devices::take_scratch() {
-            Some(s) => {
-                let at = s.len() - crate::oswifi::ROOM;
-                let (b, w) = s.split_at_mut(at);
-                (Some(b), Some(w))
-            }
-            None => (None, None),
-        };
         // The music player (R708), made in its room of the pool.
         // Its state (a song's words, cover and samples, ~1.7 KB) in a slot
         // of its own, not on main's frame (R761: os-0027's two watchdog
@@ -3303,19 +3330,20 @@ mod image {
                 Some(a) => a.board_mut().cpld.as_mut(),
                 None => spare_cpld.as_mut(),
             },
-            bt_room,
+            Some(rp_hal_mem::words_as_bytes_mut(bt_words)),
         );
         if let Some(b) = bt {
             sound::put_bt(b);
         }
         // Wi-Fi (R681): the chip left as found until the Wireless app's
         // switch; its window and room kept for then.
-        let wifi = match (wifi_room, rp_hal_x51v::devices::take_wifi()) {
-            (Some(room), Some((_attr, common, _timings))) => {
+        let wifi = match rp_hal_x51v::devices::take_wifi() {
+            Some((_attr, common, _timings)) => {
+                let room = rp_hal_mem::words_as_bytes_mut(wifi_words);
                 WIFI.put_with(|| crate::oswifi::Wifi::new(room, common))
             }
             _ => {
-                let _ = writeln!(RunLog, "wi-fi: no window or room: no Wi-Fi");
+                let _ = writeln!(RunLog, "wi-fi: no window: no Wi-Fi");
                 None
             }
         };
@@ -3563,8 +3591,9 @@ mod image {
         // radar map (Some(ink)).
         let backdrop_shown: Option<rp_weather::maplayers::Look> = None;
         let (burst_bg_px, burst_rows, burst_reused) = (0u64, 0u32, 0u32);
+        let burst_parts = [0u32; 5];
         let burst_list = [0u32; 2];
-        let burst_spent = [0u32; 7];
+        let burst_spent = [0u32; rp_graphics::compose::SPENT];
         let frames = 0u32;
         // Pictures the renderers drew nothing for (R181): all so far, the
         // CPU renderer's count when last read, the last one said and how
@@ -3869,6 +3898,7 @@ mod image {
             burst_bg_px,
             burst_rows,
             burst_reused,
+            burst_parts,
             burst_list,
             burst_spent,
             frames,
@@ -4241,6 +4271,10 @@ mod image {
             // (M4a) whether a sample came this pass, and how old it is
             let (mut pen_fed, mut pen_age_ms) = (true, 0u64);
             let (traced, raw) = if REPLAY {
+                // (the real pen's samples go, as a pass outside a replay takes
+                // them: left in the queue they kept every nap at 1 ms,
+                // 44,659 of 44,725 in today-0141)
+                while pen::next().is_some() {}
                 // A touch's samples one a pass, as the pen gives them; a
                 // pause before the next touch, the pen up.
                 let step = match replay.peek() {
@@ -5201,7 +5235,7 @@ mod image {
                 r.watch(gfx, shell.ring_page_shown(), &mut ls.gclock);
                 r.cards_watch(gfx, shell, &mut ls.gclock);
                 ring_due = r.step(gfx, shell.carousel_view(), &mut ls.gclock);
-                ring_due |= r.cards_step(gfx, shell.switcher());
+                ring_due |= r.cards_step(gfx, shell.switcher(), &mut ls.gclock);
             }
             // The backdrop a press or the focus would open a window on,
             // painted ahead a few bands a pass (R547): only while no
@@ -5216,7 +5250,10 @@ mod image {
             // change may take 45,000). Nothing is drawn from the picture
             // while a frame is held, so its rows changing are not seen.
             let shown = shell.backdrop_key();
-            let late = shown.is_some_and(|k| Some(k) != ls.window_key);
+            // (R823: not while a press in the Start menu over it names
+            // another app's and nothing needs drawing: that one is painted,
+            // or stays, until the stylus lifts)
+            let late = shown.is_some_and(|k| Some(k) != ls.window_key) && !over_app(shell, shown);
             let mut held = false;
             trace_mark(&mut ls, 5);
             window_pass(
@@ -5471,6 +5508,26 @@ mod image {
             // (R805) the radio's set-up is between two commands: its next
             // answer is a few milliseconds away
             let wait_ms = if BT_RISING.with(|r| *r) { 1 } else { wait_ms };
+            if REPLAY && wait_ms <= 1 {
+                let k = [
+                    pen::pending() > 0,
+                    showing.is_some() || fading,
+                    net_busy,
+                    radar_job.is_some(),
+                    gfx.busy() || gfx.commit_pending(),
+                    shell.animating(),
+                    ls.rows_cold,
+                    !replay_touching && !music_on,
+                    shell
+                        .backdrop_ahead()
+                        .is_some_and(|w| Some(w) != ls.window_key),
+                    BT_RISING.with(|r| *r),
+                ]
+                .iter()
+                .position(|&on| on)
+                .unwrap_or(10);
+                NAPS.with(|n| n[k] = n[k].wrapping_add(1));
+            }
             // (a chime's codec coming up, then its notes: a look every few)
             let wait_ms = if ringing { wait_ms.min(20) } else { wait_ms };
             if ls
@@ -5575,6 +5632,15 @@ mod image {
                 && !gfx.busy()
                 && !gfx.commit_pending()
                 && rt::ticks().wrapping_sub(FROZEN_LAST.with(|l| *l)) >= FROZEN_PACE_MS * TICKS_MS;
+            player::LOG_STILL.with(|s| {
+                *s = !shell.animating()
+                    && !shell.needs_frame()
+                    && !filter.down()
+                    && !replay_touching
+                    && showing.is_none()
+                    && !gfx.busy()
+                    && !gfx.commit_pending();
+            });
             // (never while the engine waits on a line or a flip: the
             // loop now sleeps to those, and a step past it would be late)
             if (wait_ticks > 10 * TICKS_MS && !gfx.busy() && !gfx.commit_pending() || still)

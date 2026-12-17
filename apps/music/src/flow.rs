@@ -221,12 +221,19 @@ fn stand(d: i32) -> (u16, u16, u8) {
 /// Two RGB565 pixels mixed, `k` of 32 of the second.
 #[inline]
 fn mix(a: u32, b: u32, k: u32) -> u32 {
-    // red and blue, then green, each in a half of its own
-    const RB: u32 = 0xF81F;
-    const G: u32 = 0x07E0;
-    let rb = ((a & RB) * (32 - k) + (b & RB) * k) >> 5 & RB;
-    let g = ((a & G) * (32 - k) + (b & G) * k) >> 5 & G;
-    rb | g
+    pack((wide(a) * (32 - k) + wide(b) * k) >> 5 & WIDE)
+}
+
+/// A pixel with five clear bits over each channel (green in the upper
+/// half), so one multiply scales all three.
+const WIDE: u32 = 0x07E0_F81F;
+#[inline]
+const fn wide(c: u32) -> u32 {
+    (c | c << 16) & WIDE
+}
+#[inline]
+const fn pack(c: u32) -> u32 {
+    (c | c >> 16) & 0xFFFF
 }
 
 const fn to16(c: Argb) -> u32 {
@@ -238,13 +245,24 @@ const fn to16(c: Argb) -> u32 {
 /// turned by `turn` of 64 about its upright middle, its near edge away from
 /// the row's middle, darker as it turns, its reflection fading into the
 /// floor under it.
+///
+/// Rule 0: the textbook reads four texels and mixes three times for every
+/// pixel, then shades it; that was 15 ms a sleeve on the X51v (today-0142),
+/// two of them every frame of a turning row, 10 frames a second. A column's
+/// shade, its angle and its place between two texel columns are the same
+/// all the way down, so here each texel row is mixed across once and kept
+/// for the next, glass, shade and floor are one multiply, all three
+/// channels go in one word, and the reflection is the column above it.
 fn paint(out: &mut [u32], w: u16, turn: u8, left: bool, n: u32, read: impl Fn(u32, u32) -> u32) {
     let floor = to16(FLOOR);
+    let deep = wide(floor);
     let (w, t) = (u32::from(w), u32::from(turn));
-    let (side, tall) = (u32::from(SIDE), u32::from(TALL));
+    let (side, tall) = (u32::from(SIDE), usize::from(TALL));
     let words = (w / 2) as usize;
     // the far edge's height, of 256
     let far = 256 - (256 - FAR) * t / 64;
+    // a pair's columns, the first in each word's lower half
+    let mut pair = [floor | floor << 16; TALL as usize];
     for x in 0..w {
         // how far along from the near edge, of 256
         let along = if left { x } else { w - 1 - x } * 256 / w;
@@ -257,41 +275,60 @@ fn paint(out: &mut [u32], w: u16, turn: u8, left: bool, n: u32, read: impl Fn(u3
         let u1 = (u0 + 1).min(n - 1);
         // rows: its top and foot about its middle
         let high = side * s / 256;
-        let top = (side - high) / 2;
-        let foot = top + high;
+        let top = ((side - high) / 2) as usize;
+        let foot = top + high as usize;
         let step = ((n - 1) << 16) / high.max(1);
         // shade: 32 full, less as it turns and toward the far edge
         let dark = (7 * t + 10 * t * along / 256) / 64;
+        // glass over it, lit above a slant, as the deck's sleeve: a share
+        // of the picture's light and what is added to it, for each
+        let own = (29 * (32 - dark) + 16) / 32;
+        let lit = (own, wide(0xFFFF) * (32 - dark - own) + deep * dark);
+        let plain = (32 - dark, deep * dark);
+        let slant = n.saturating_sub(u0);
         let half = 16 * (x & 1);
-        let mut at = (x / 2) as usize;
-        let mut v = 0u32;
-        for y in 0..tall {
-            let c = if y < top {
+        let keep = !(0xFFFF << half);
+        let across = |v: u32| {
+            let (a, b) = (read(u0, v), read(u1, v));
+            (wide(a) * (32 - fu) + wide(b) * fu) >> 5 & WIDE
+        };
+        for c in &mut pair[..top] {
+            *c = *c & keep | floor << half;
+        }
+        let (mut v, mut at) = (0u32, 0);
+        let (mut a, mut b) = (across(0), across(1.min(n - 1)));
+        for c in &mut pair[top..foot] {
+            let (v0, fv) = (v >> 16, v >> 11 & 31);
+            if v0 != at {
+                a = if v0 == at + 1 { b } else { across(v0) };
+                b = across((v0 + 1).min(n - 1));
+                at = v0;
+            }
+            let p = (a * (32 - fv) + b * fv) >> 5 & WIDE;
+            let (k, add) = if v0 * 5 / 4 < slant { lit } else { plain };
+            *c = *c & keep | pack((p * k + add) >> 5 & WIDE) << half;
+            v = (v + step).min((n - 1) << 16);
+        }
+        // the floor's reflection: the column above, its foot first; under
+        // the foot 45%, gone by the floor's end
+        for y in foot..tall {
+            let d = y - foot;
+            let k = 14u32.saturating_sub(d as u32 * 15 / u32::from(MIRROR));
+            let c = if k == 0 {
                 floor
             } else {
-                let mirrored = y >= foot;
-                let (v0, fv) = (v >> 16, v >> 11 & 31);
-                let v1 = (v0 + 1).min(n - 1);
-                let a = mix(read(u0, v0), read(u1, v0), fu);
-                let b = mix(read(u0, v1), read(u1, v1), fu);
-                // glass over it: lit above a slant, as the deck's sleeve
-                let lit = 3 * u32::from((u0 + v0 * 5 / 4) < n);
-                let c = mix(mix(a, b, fv), 0xFFFF, lit);
-                let c = mix(c, floor, dark);
-                if mirrored {
-                    let d = y - foot;
-                    v = v.saturating_sub(step);
-                    // under its foot 45%, gone by the floor's end
-                    let a = 14u32.saturating_sub(d * 15 / u32::from(MIRROR));
-                    mix(floor, c, a)
-                } else {
-                    v = (v + step).min((n - 1) << 16);
-                    // glass's rim along its top edge
-                    if y == top { mix(c, 0xFFFF, 13) } else { c }
-                }
+                mix(floor, pair[foot - 1 - d] >> half & 0xFFFF, k)
             };
-            out[at] = out[at] & !(0xFFFF << half) | c << half;
-            at += words;
+            pair[y] = pair[y] & keep | c << half;
+        }
+        // glass's rim along its top edge
+        let c = mix(pair[top] >> half & 0xFFFF, 0xFFFF, 13);
+        pair[top] = pair[top] & keep | c << half;
+        if half != 0 {
+            let at = (x / 2) as usize;
+            for (o, c) in out[at..].iter_mut().step_by(words).zip(&pair) {
+                *o = *c;
+            }
         }
     }
 }
@@ -593,6 +630,116 @@ mod tests {
             assert_ne!(px(&out, TURNED, far, 24), floor, "{left}");
             let (a, b) = (px(&out, TURNED, near, 90), px(&out, TURNED, far, 90));
             assert!(a & 31 > b & 31, "darker away: {a:04x} {b:04x}");
+        }
+    }
+
+    /// The textbook's sleeve, as [`paint`] was until 2026-12-16.
+    fn textbook(
+        out: &mut [u32],
+        w: u16,
+        turn: u8,
+        left: bool,
+        n: u32,
+        read: impl Fn(u32, u32) -> u32,
+    ) {
+        let floor = to16(FLOOR);
+        let (w, t) = (u32::from(w), u32::from(turn));
+        let (side, tall) = (u32::from(SIDE), u32::from(TALL));
+        let words = (w / 2) as usize;
+        // the far edge's height, of 256
+        let far = 256 - (256 - FAR) * t / 64;
+        for x in 0..w {
+            // how far along from the near edge, of 256
+            let along = if left { x } else { w - 1 - x } * 256 / w;
+            // (u in perspective: texels crowd toward the far edge)
+            let s = 256 - along * (256 - far) / 256;
+            let u = along * far / s;
+            let u = if left { u } else { 255 - u };
+            let u = u * (n - 1) * 32 / 255;
+            let (u0, fu) = (u >> 5, u & 31);
+            let u1 = (u0 + 1).min(n - 1);
+            // rows: its top and foot about its middle
+            let high = side * s / 256;
+            let top = (side - high) / 2;
+            let foot = top + high;
+            let step = ((n - 1) << 16) / high.max(1);
+            // shade: 32 full, less as it turns and toward the far edge
+            let dark = (7 * t + 10 * t * along / 256) / 64;
+            let half = 16 * (x & 1);
+            let mut at = (x / 2) as usize;
+            let mut v = 0u32;
+            for y in 0..tall {
+                let c = if y < top {
+                    floor
+                } else {
+                    let mirrored = y >= foot;
+                    let (v0, fv) = (v >> 16, v >> 11 & 31);
+                    let v1 = (v0 + 1).min(n - 1);
+                    let a = mix(read(u0, v0), read(u1, v0), fu);
+                    let b = mix(read(u0, v1), read(u1, v1), fu);
+                    // glass over it: lit above a slant, as the deck's sleeve
+                    let lit = 3 * u32::from((u0 + v0 * 5 / 4) < n);
+                    let c = mix(mix(a, b, fv), 0xFFFF, lit);
+                    let c = mix(c, floor, dark);
+                    if mirrored {
+                        let d = y - foot;
+                        v = v.saturating_sub(step);
+                        // under its foot 45%, gone by the floor's end
+                        let a = 14u32.saturating_sub(d * 15 / u32::from(MIRROR));
+                        mix(floor, c, a)
+                    } else {
+                        v = (v + step).min((n - 1) << 16);
+                        // glass's rim along its top edge
+                        if y == top { mix(c, 0xFFFF, 13) } else { c }
+                    }
+                };
+                out[at] = out[at] & !(0xFFFF << half) | c << half;
+                at += words;
+            }
+        }
+    }
+
+    /// [`paint`]'s pixels are the textbook's, each channel within rounding.
+    #[test]
+    fn a_sleeve_painted_the_fast_way_is_the_textbook_s() {
+        for n in [64u32, 128, 176] {
+            let cover = |u: u32, v: u32| {
+                let (r, g, b) = (u * 31 / n, v * 63 / n, (u ^ v) & 31);
+                // (a hard edge too)
+                if (u / 16 + v / 16) % 5 == 0 {
+                    0xFFFF
+                } else {
+                    r << 11 | g << 5 | b
+                }
+            };
+            for turn in [0u8, 1, 17, 40, 63, 64] {
+                let w = (u32::from(SIDE) - u32::from(SIDE - TURNED) * u32::from(turn) / 64) & !1;
+                for left in [true, false] {
+                    let size = w as usize / 2 * usize::from(TALL);
+                    let (mut a, mut b) = (std::vec![0u32; size], std::vec![0u32; size]);
+                    paint(&mut a, w as u16, turn, left, n, cover);
+                    textbook(&mut b, w as u16, turn, left, n, cover);
+                    let mut sum = 0u64;
+                    for (k, (&a, &b)) in a.iter().zip(&b).enumerate() {
+                        for half in [0, 16] {
+                            let (p, q) = (a >> half & 0xFFFF, b >> half & 0xFFFF);
+                            for (at, bits) in [(11, 31u32), (5, 63), (0, 31)] {
+                                let d = (p >> at & bits).abs_diff(q >> at & bits);
+                                let most = if bits == 63 { 5 } else { 3 };
+                                // (in the reflection a hard edge may lie a
+                                // row off: its sum is looked at)
+                                let above = k / (w as usize / 2) < 155;
+                                assert!(
+                                    !above || d <= most,
+                                    "{n} {turn} {left} {k}: {p:04x} {q:04x}"
+                                );
+                                sum += u64::from(d);
+                            }
+                        }
+                    }
+                    assert!(sum < size as u64 * 4, "{n} {turn} {left}: {sum} of {size}");
+                }
+            }
         }
     }
 

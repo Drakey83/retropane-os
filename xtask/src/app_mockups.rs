@@ -732,7 +732,12 @@ fn offer(look: rp_app_wireless::OfferLook, done: Option<bool>) -> rp_app_wireles
     w
 }
 
-pub(crate) fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
+pub(crate) fn open<P: rp_app::Program + 'static>(shell: &mut rp_shell::Shell, c: P) {
+    // A page drawn here for a sheet is no app: no wall before it. Every
+    // shipped app's screens go through the wall.
+    if core::any::type_name::<P>().starts_with("xtask::") {
+        shell.set_guard(rp_app::guard::mocked);
+    }
     shell.give_pics(crate::emu::preview_pics());
     forecast(shell);
     // The radios as on the owner's X51v: an app opening hears them from the
@@ -3524,6 +3529,8 @@ mod title_lines {
         // (decoded once: for each screen, the two checks took 32 minutes)
         let icons = crate::emu::today_icons();
         for m in super::mocks() {
+            // (shown only when the test fails: which screen it was at)
+            println!("{}", m.name);
             let mut s = Box::new(rp_shell::Shell::new(rp_today::shell_fonts(), icons, true));
             (m.prepare)(&mut s);
             rp_app::kit::set_plain(true);

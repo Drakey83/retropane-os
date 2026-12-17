@@ -14,12 +14,25 @@ use rp_shell::switcher::{APPS as WARM, Card, Switcher};
 /// The quads a frame sets at most: every app's card and the glow.
 const SLOTS: usize = WARM + 1;
 
+/// What an app's picture is halved from.
+#[derive(Clone, Copy)]
+pub(super) enum From {
+    /// A screen, the app's on it now.
+    Screen(rp_graphics::Shot),
+    /// The screen kept whole as the app was left ([`Cards::left`]).
+    Whole(Handle),
+}
+
 /// The pictures and the scene.
 #[derive(Default)]
 pub(super) struct Cards {
     pics: [Option<Handle>; WARM],
     /// The app on the screen with nothing over it, as last seen.
     shown: Option<u8>,
+    /// The app just left and its screen, whole, kept to be halved once
+    /// nothing moves.
+    /// (`true`: in the look still shown).
+    left: Option<(u8, Handle, bool)>,
     open: bool,
     /// Refused this opening: said once, not tried every pass.
     refused: bool,
@@ -114,6 +127,9 @@ impl Cards {
     /// The look or the glass changed: every picture is of the old one.
     pub(super) fn look_changed(&mut self) {
         (self.stale, self.failed) = (u32::MAX, 0);
+        if let Some((.., now)) = &mut self.left {
+            *now = false;
+        }
     }
 }
 
@@ -129,6 +145,17 @@ impl Ring {
         clock: &mut TickClock,
     ) {
         let now = shell.app_shown();
+        // the app left last, halved while nothing moves
+        if self.apps.left.is_some()
+            && now == self.apps.shown
+            && !shell.animating()
+            && !shell.needs_frame()
+            && !gfx.busy()
+            && !gfx.commit_pending()
+            && gfx.layer().is_none()
+        {
+            self.cards_halve(gfx, clock);
+        }
         let Some(was) = self.apps.shown.filter(|_| now != self.apps.shown) else {
             self.apps.shown = now;
             return;
@@ -150,13 +177,35 @@ impl Ring {
                 }
             }
         }
+        if let Some((n, h, _)) = self.apps.left.take_if(|(n, ..)| !open.apps().contains(n)) {
+            self.apps.notes.changed(usize::from(n), |m| &mut m.gone);
+            let _ = gfx.free(self.c, h);
+        }
         let k = usize::from(was);
         if self.open || self.apps.open || !open.apps().contains(&was) || k >= WARM {
             return;
         }
+        // (left again before the last one's was halved: that one first)
+        self.cards_halve(gfx, clock);
         // the app's last frame lands first
         while matches!(gfx.poll(clock), Step::Wait(_)) {}
-        let _ = self.card_taken(gfx, was, rp_graphics::Shot::Shown, clock);
+        // The whole screen copied by the engine before it draws the next
+        // frame, nothing waited for; halved by the 3D core later. Rule 0:
+        // Android reads the window back as it is left, on the GPU but in
+        // the animation's first frames; ours costs that frame a command.
+        if let Ok(h) = gfx.picture_texture(self.c, rp_ring::CODE, rp_ring::TALLER, 2 * BAND_ROWS) {
+            match gfx.keep_rows(self.c, h, rp_ring::TOP as u16, 2 * BAND_ROWS) {
+                Ok(()) => {
+                    self.apps.left = Some((was, h, true));
+                    self.apps.notes.changed(k, |m| &mut m.shown);
+                    return;
+                }
+                Err(_) => {
+                    let _ = gfx.free(self.c, h);
+                }
+            }
+        }
+        let _ = self.card_taken(gfx, was, From::Screen(rp_graphics::Shot::Shown), clock);
     }
 
     /// The next open app with no picture, or one in the look before.
@@ -164,7 +213,11 @@ impl Ring {
         let a = &self.apps;
         shell.open_apps().apps().iter().copied().find(|&n| {
             let (k, bit) = (usize::from(n), 1u32 << (n & 31));
-            k < WARM && a.failed & bit == 0 && (a.pics[k].is_none() || a.stale & bit != 0)
+            let pending = a.left.is_some_and(|(app, ..)| app == n);
+            k < WARM
+                && !pending
+                && a.failed & bit == 0
+                && (a.pics[k].is_none() || a.stale & bit != 0)
         })
     }
 
@@ -180,7 +233,7 @@ impl Ring {
         &mut self,
         gfx: &mut Graphics<'static, Mmio, Vram>,
         was: u8,
-        from: rp_graphics::Shot,
+        from: From,
         clock: &mut TickClock,
     ) -> bool {
         let t0 = rt::ticks();
@@ -193,21 +246,21 @@ impl Ring {
             gfx.picture_texture(self.c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS)
                 .ok()
         });
-        let (Some(pic), Some(band)) = (pic, self.band) else {
+        let Some(pic) = pic else {
             let _ = writeln!(RunLog, "switcher: no room for app {was}'s picture");
             return false;
         };
         self.apps.pics[k] = Some(pic);
-        let mut r = Ok(());
-        for half in 0..2u16 {
-            let top = rp_ring::TOP as u16 + half * BAND_ROWS;
-            r = r
-                .and_then(|()| gfx.copy_rows_into(self.c, band, from, top, BAND_ROWS))
-                .and_then(|()| {
-                    let to = half * BAND_ROWS / 2;
-                    gfx.halve_into(self.c, band, pic, (480, BAND_ROWS), to, clock)
-                });
-        }
+        let r = match (from, self.band) {
+            (From::Whole(h), _) => gfx.halve_into(self.c, h, pic, (480, 2 * BAND_ROWS), 0, clock),
+            (From::Screen(shot), Some(band)) => (0..2u16).try_for_each(|half| {
+                let top = rp_ring::TOP as u16 + half * BAND_ROWS;
+                gfx.copy_rows_into(self.c, band, shot, top, BAND_ROWS)?;
+                let to = half * BAND_ROWS / 2;
+                gfx.halve_into(self.c, band, pic, (480, BAND_ROWS), to, clock)
+            }),
+            (From::Screen(_), None) => Err(rp_graphics::Error::NoMemory),
+        };
         let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
         match r {
             Ok(()) => {
@@ -215,14 +268,14 @@ impl Ring {
                 let bit = 1 << (was & 31);
                 self.apps.stale &= !bit;
                 self.apps.failed &= !bit;
-                self.apps.notes.changed(
-                    k,
-                    if matches!(from, rp_graphics::Shot::Shown) {
-                        |m| &mut m.shown
-                    } else {
-                        |m| &mut m.kept
-                    },
-                );
+                match from {
+                    From::Screen(rp_graphics::Shot::Shown) => {
+                        self.apps.notes.changed(k, |m| &mut m.shown);
+                    }
+                    From::Screen(_) => self.apps.notes.changed(k, |m| &mut m.kept),
+                    // (told as it was left)
+                    From::Whole(_) => {}
+                }
                 true
             }
             Err(e) => {
@@ -236,6 +289,22 @@ impl Ring {
         }
     }
 
+    /// The app just left's screen halved into its picture (one render, ~15
+    /// ms), and let go.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn cards_halve(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>, clock: &mut TickClock) {
+        let Some((app, whole, now)) = self.apps.left.take() else {
+            return;
+        };
+        while matches!(gfx.poll(clock), Step::Wait(_)) {}
+        let _ = self.card_taken(gfx, app, From::Whole(whole), clock);
+        if !now {
+            self.apps.stale |= 1 << (app & 31);
+        }
+        let _ = gfx.free(self.c, whole);
+    }
+
     /// The switcher's scene for this pass; whether a frame is to be drawn.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
@@ -243,6 +312,7 @@ impl Ring {
         &mut self,
         gfx: &mut Graphics<'static, Mmio, Vram>,
         up: Option<&Switcher>,
+        clock: &mut TickClock,
     ) -> bool {
         let Some(up) = up else {
             self.apps.refused = false;
@@ -280,6 +350,7 @@ impl Ring {
             return false;
         }
         if !self.apps.open {
+            self.cards_halve(gfx, clock);
             let (x, y, w, h) = RING_AREA;
             if let Err(e) = gfx.open_scene(self.c, x, y, w, h) {
                 let _ = writeln!(RunLog, "switcher: the scene refused ({e:?})");
@@ -299,7 +370,8 @@ impl Ring {
         let mut told = CardNotes::default();
         told.frame[0] = u8::from(self.light);
         told.n = 1;
-        for c in cards.iter().flatten() {
+        for (i, c) in cards.iter().enumerate() {
+            let Some(c) = c else { continue };
             // the glow under the card it is round
             if c.focus
                 && glow
@@ -318,8 +390,20 @@ impl Ring {
                 None => (self.plain[n % rp_ring::PAGES], (1.0, 1.0)),
             };
             if let Some(h) = pic {
-                let q = quad(c, 1.0, h, part, c.tint());
+                let mut q = quad(c, 1.0, h, part, c.tint());
                 told.tell(Some(c.app), &q, c.tint());
+                // a fading card only where it shows
+                if q.blend.is_some() {
+                    let k = c.shows(cards[i + 1..].iter().flatten().copied());
+                    if k < 1.0 {
+                        let (x, y, w, h_px) = c.rect;
+                        let cut = Card {
+                            rect: (x, y, w, h_px * k),
+                            ..*c
+                        };
+                        q = quad(&cut, 1.0, h, (part.0, part.1 * k), c.tint());
+                    }
+                }
                 let _ = gfx.set(self.c, slot, Some(&q));
                 slot += 1;
             }

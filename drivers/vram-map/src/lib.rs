@@ -297,6 +297,23 @@ pub trait LocalMem {
     /// Makes every store so far visible to the engine (drains the CPU's
     /// write buffer on the device).
     fn sync(&mut self);
+    /// From here to [`Self::unhold`] stores are kept in the CPU's RAM and
+    /// this memory isn't touched, while the engine reads it ([`Held`]).
+    /// `false`, nothing changed, where it can't.
+    fn hold(&mut self) -> bool {
+        false
+    }
+    /// Stores go straight in again; those kept wait for [`Self::release`].
+    fn unhold(&mut self) {}
+    /// Whether stores are being kept ([`Self::hold`]).
+    fn holding(&self) -> bool {
+        false
+    }
+    /// What was kept stored, in order. `false` if some of it was lost (more
+    /// than the room): what it belonged to is to be written whole again.
+    fn release(&mut self) -> bool {
+        true
+    }
 }
 
 // The map is checked when anything using it builds.
@@ -415,7 +432,9 @@ impl Pool {
     }
 }
 
+pub mod held;
 pub mod staged;
+pub use held::{HELD_WORDS, Held};
 pub use staged::{Sender, Staged, StagedStats, StagingMem};
 
 #[cfg(test)]

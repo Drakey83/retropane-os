@@ -966,6 +966,8 @@ pub const SCRATCH_SIZE: usize = 4 * 1024 * 1024;
 /// Hands out 4 MiB of otherwise unused SDRAM once (enough for a full-screen
 /// ARGB8888 interface layer), for buffers in bare-metal
 /// images (benchmarks, bring-up) that shouldn't grow the image itself.
+/// Never beside the OS's RAM ([`take_os_ram`]), which it lies inside: the
+/// two refuse each other.
 pub fn take_scratch() -> Option<&'static mut [u8]> {
     // SAFETY: single core, IRQs masked by `_start` and not re-enabled yet.
     let taken = unsafe { core::ptr::addr_of_mut!(SCRATCH_TAKEN).replace(true) };
@@ -1088,8 +1090,15 @@ impl Block {
     }
 }
 
-/// The OS's RAM, once (the RAM pool's flag: the two are never both out).
+/// The OS's RAM, once (the RAM pool's flag: the two are never both out, nor
+/// is the scratch region, which lies inside it: from 2026-12-10 to 12-16 the
+/// OS's Bluetooth and Wi-Fi took the scratch, 2 MiB into the picture store,
+/// and each wrote over the other).
 pub fn take_os_ram() -> Option<OsRam> {
+    // SAFETY: as below.
+    if unsafe { core::ptr::addr_of_mut!(SCRATCH_TAKEN).replace(true) } {
+        return None;
+    }
     // SAFETY: single core; called from main code before any interrupt
     // handler touches the flag.
     let taken = unsafe { core::ptr::addr_of_mut!(POOL_TAKEN).replace(true) };

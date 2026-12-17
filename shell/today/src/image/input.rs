@@ -245,6 +245,7 @@ pub(super) fn act_pass(
                                 w & 0xFFFF,
                                 w >> 16
                             );
+                            super::player::log_why_say();
                             *serve_now = true;
                         }
                         None => {

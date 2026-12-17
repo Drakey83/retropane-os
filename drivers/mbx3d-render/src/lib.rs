@@ -59,6 +59,7 @@
 //! under them first.
 
 #![cfg_attr(not(any(test, feature = "model")), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 pub mod binner;
@@ -901,10 +902,9 @@ fn hash(words: &[u32], tiles: TileRect) -> u64 {
     let mut h = 0xCBF2_9CE4_8422_2325u64;
     let t = u32::from_le_bytes([tiles.x0, tiles.y0, tiles.x1, tiles.y1]);
     for w in words.iter().chain(core::iter::once(&t)) {
-        for b in w.to_le_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01B3);
-        }
+        // (a word a step, not a byte: every layer of a moving list is
+        // hashed every frame, and the multiply is three of the X51v's)
+        h = (h ^ u64::from(*w)).wrapping_mul(0x0000_0100_0000_01B3);
     }
     h
 }
@@ -1538,10 +1538,20 @@ pub struct Renderer {
     buckets: [u8; BUCKETS],
     /// The cache's next list to give up when it's full.
     hand: u8,
-    /// Tiles whose quads changed since the region array was last written
-    /// (a set's tiles before and after; not [`Self::invalidate`]'s, whose
-    /// quads are the same): only they can need another list.
+    /// Tiles whose list may be another since the region array was last
+    /// written: the tiles before and after of a quad that moved to others or
+    /// became another kind of object (not one whose words alone changed: a
+    /// list names its quads, it holds none of their words), and the tiles
+    /// whose own kind changed ([`Self::set_kind`]).
     lists_changed: Tiles,
+    /// Each tile's list in [`Self::lists`], as the last region array that
+    /// listed every tile named it, while [`Self::sums`] holds.
+    tile_list: [u8; MAX_TILES],
+    /// That array's quads and cost, or `None` once [`Self::tile_list`]'s
+    /// places no longer hold: the array is then walked whole.
+    sums: Option<(u32, u32)>,
+    /// A list was put in another's place in the cache since this was cleared.
+    evicted: bool,
     /// The order of the last region array that listed every tile, while
     /// its entries still hold (no list forgotten since): a whole frame
     /// again in that order writes only the entries of [`Self::lists_changed`]
@@ -1558,6 +1568,10 @@ pub struct Renderer {
     pending: Option<Pending>,
     /// What [`Self::prepare`] wrote, waiting for [`Self::start_prepared`].
     staged: Option<Staged>,
+    /// Something a frame is made of changed since [`Self::prepare`].
+    touched: bool,
+    /// Words kept during a render were lost ([`Self::take_lost`]).
+    lost: bool,
     mem_words: u32,
     resets: u32,
     /// A render's time against [`predict_us`]'s, x 256, learned from the
@@ -1595,9 +1609,33 @@ pub struct Renderer {
     /// The objects each tile kind may list ([`Self::set_select`]), or
     /// every one that touches it.
     select: Option<[u64; KINDS]>,
-    /// Each tile's kind, two bits a tile in row order
-    /// ([`Self::set_kind`]).
-    kinds: [u8; MAX_TILES / 4],
+    /// Each tile's kind ([`Self::set_kind`]): its bit 0's tiles, its bit 1's.
+    kinds: [Tiles; 2],
+}
+
+/// Tiles side by side that the same quads touch ([`Renderer::list_of`]).
+struct Run {
+    /// Their row, and the quads on it.
+    row: u32,
+    row_mask: u64,
+    /// Their columns, `from..to`.
+    from: u32,
+    to: u32,
+    /// The quads touching each.
+    mask: u64,
+    /// Each tile kind's list in the cache, once looked up.
+    lists: [u8; KINDS],
+}
+
+impl Run {
+    const NONE: Self = Self {
+        row: u32::MAX,
+        row_mask: 0,
+        from: 0,
+        to: 0,
+        mask: 0,
+        lists: [NO_LIST; KINDS],
+    };
 }
 
 /// The order the tiles are listed for the core in (the picture is the same
@@ -1726,12 +1764,17 @@ impl Renderer {
             buckets: [NO_LIST; BUCKETS],
             hand: 0,
             lists_changed: Tiles::new(),
+            tile_list: [0; MAX_TILES],
+            sums: None,
+            evicted: false,
             regions_full: None,
             spill: None,
             spills: 0,
             arena: ARENA_AT,
             pending: None,
             staged: None,
+            touched: false,
+            lost: false,
             mem_words: 0,
             resets: 0,
             pace: PACE_START,
@@ -1746,7 +1789,7 @@ impl Renderer {
             flat_xor: (0, 0),
             objects: Objects::Quads,
             select: None,
-            kinds: [0; MAX_TILES / 4],
+            kinds: [const { Tiles::new() }; 2],
         })
     }
 
@@ -1802,9 +1845,11 @@ impl Renderer {
         (self.nlists, self.last, self.hand) = (0, 0, 0);
         self.buckets.fill(NO_LIST);
         self.lists_changed.clear();
+        self.sums = None;
         (self.regions_full, self.spill, self.spills) = (None, None, 0);
         self.arena = ARENA_AT;
         (self.pending, self.staged) = (None, None);
+        (self.touched, self.lost) = (false, false);
         (self.mem_words, self.resets) = (0, 0);
         // (the pace learned is the core's, not the scene's: kept. Forgotten
         // here, each drag's first renders were seen done at 33, 26, 23, 20,
@@ -1817,7 +1862,7 @@ impl Renderer {
         (self.diagonal_flip, self.vertex_rotate) = (false, 0);
         self.objects = Objects::Quads;
         self.select = None;
-        self.kinds.fill(0);
+        self.kinds.iter_mut().for_each(Tiles::clear);
         true
     }
 
@@ -2060,6 +2105,46 @@ impl Renderer {
         self.put(mem, slot, draw, false)
     }
 
+    /// The textured quads in `slots`, as last set, read their textures
+    /// from V `v.0` (their tops) to `v.1`: a moving list's layers, the same
+    /// but for the rows they start at, so four words each are written and
+    /// the rest (33 made, hashed and compared a layer) left as they are.
+    /// Marks no tile, as [`Self::set_quiet`]. `false`, nothing changed, if
+    /// any isn't such a quad: the caller sets them whole.
+    pub fn slide<M: LocalMem>(
+        &mut self,
+        mem: &mut M,
+        slots: core::ops::Range<usize>,
+        v: (i32, i32),
+    ) -> bool {
+        if self.in_flight(mem) || self.diagonal_flip || self.objects != Objects::Quads {
+            return false;
+        }
+        let first = slots.start;
+        let Some(held) = self.slots.get_mut(slots) else {
+            return false;
+        };
+        if held
+            .iter()
+            .any(|s| s.kind != Kind::TexturedQuad || s.tiles.is_empty())
+        {
+            return false;
+        }
+        self.touched = true;
+        let (top, foot) = (fixed::f32_bits(v.0, 16), fixed::f32_bits(v.1, 16));
+        for (k, s) in held.iter_mut().enumerate() {
+            let at = self.params.at + SLOTS_AT + (first + k) as u32 * SLOT_BYTES;
+            // (the strip's order: top left, top right, bottom left, right)
+            for (c, w) in [top, top, foot, foot].into_iter().enumerate() {
+                mem.store(at as usize + 4 * tex::quad_v(c), &[w]);
+            }
+            // (no set's: the next one writes the slot whole)
+            s.hash = 0;
+        }
+        self.mem_words += 4 * held.len() as u32;
+        true
+    }
+
     #[inline(never)]
     fn put<M: LocalMem>(
         &mut self,
@@ -2068,7 +2153,7 @@ impl Renderer {
         draw: Option<&Draw>,
         mark: bool,
     ) -> Result<(), Error> {
-        if self.pending.is_some() {
+        if self.in_flight(mem) {
             return Err(Error::Busy);
         }
         let old = *self.slots.get(slot).ok_or(Error::BadSlot)?;
@@ -2106,6 +2191,7 @@ impl Renderer {
         if new.kind == Kind::Empty && old.kind == Kind::Empty {
             return Ok(());
         }
+        self.touched = true;
         if new.kind != old.kind {
             // Lists naming this slot have the wrong strip pointers now.
             self.forget_lists_with(1 << slot);
@@ -2116,13 +2202,16 @@ impl Renderer {
                     l.cost = l.cost - u16::from(old.cost) + u16::from(new.cost);
                 }
             }
+            self.sums = None;
         }
         if mark {
             self.dirty.add_rect(old.tiles, self.cols);
             self.dirty.add_rect(new.tiles, self.cols);
         }
-        self.lists_changed.add_rect(old.tiles, self.cols);
-        self.lists_changed.add_rect(new.tiles, self.cols);
+        if old.tiles != new.tiles || old.kind != new.kind {
+            self.lists_changed.add_rect(old.tiles, self.cols);
+            self.lists_changed.add_rect(new.tiles, self.cols);
+        }
         self.slots[slot] = new;
         Ok(())
     }
@@ -2141,12 +2230,14 @@ impl Renderer {
     pub fn invalidate(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let r = TileRect::of_pixels(x, y, x + w, y + h, self.cols, self.rows);
         self.dirty.add_rect(r, self.cols);
+        self.touched = true;
     }
 
     /// Marks `tiles` (numbered in this target's own grid) to be rendered
     /// again.
     pub fn invalidate_tiles(&mut self, tiles: &Tiles) {
         self.dirty.add_all(tiles);
+        self.touched = true;
     }
 
     /// Tile selection (R414, `docs/design/list-3d-compose.md`): with
@@ -2157,6 +2248,11 @@ impl Renderer {
     /// lists every quad that touches a tile (the default). Marks nothing:
     /// the caller invalidates the tiles whose lists change.
     pub fn set_select(&mut self, allow: Option<[u64; KINDS]>) {
+        if self.select != allow {
+            // Any tile may list other quads now.
+            (self.regions_full, self.sums) = (None, None);
+            self.touched = true;
+        }
         self.select = allow;
     }
 
@@ -2165,20 +2261,44 @@ impl Renderer {
     pub fn set_kind(&mut self, x: u32, y: u32, kind: u8) {
         if x < self.cols && y < self.rows {
             let k = (y * self.cols + x) as usize;
-            let sh = 2 * (k % 4);
-            let b = &mut self.kinds[k / 4];
-            *b = (*b & !(3 << sh)) | (kind & 3) << sh;
+            let was = self.kind_of(k) as u8;
+            for (b, plane) in self.kinds.iter_mut().enumerate() {
+                if (was ^ kind) >> b & 1 != 0 {
+                    plane.flip(k);
+                    self.lists_changed.add(k);
+                    self.touched = true;
+                }
+            }
+        }
+    }
+
+    /// Row `y`'s kinds at once, a bit a tile from the left: bit 0 of each
+    /// tile's kind, then bit 1 ([`Self::set_kind`] of every tile of a row 64
+    /// wide at most; a wider grid's others keep theirs).
+    pub fn set_kind_row(&mut self, y: u32, kinds: [u64; 2]) {
+        if y >= self.rows {
+            return;
+        }
+        for (plane, v) in self.kinds.iter_mut().zip(kinds) {
+            let had = plane.row(y, self.cols);
+            let v = v & (u64::MAX >> (64 - self.cols.min(64)));
+            if had != v {
+                plane.flip_row(y, self.cols, had ^ v);
+                self.lists_changed.add_row(y, self.cols, had ^ v);
+                self.touched = true;
+            }
         }
     }
 
     /// Tile `k`'s kind (row order).
     fn kind_of(&self, k: usize) -> usize {
-        usize::from(self.kinds[k / 4] >> (2 * (k % 4)) & 3)
+        usize::from(self.kinds[0].has(k)) | usize::from(self.kinds[1].has(k)) << 1
     }
 
     /// Marks every tile to be rendered again.
     pub fn invalidate_all(&mut self) {
         self.dirty.add_first((self.cols * self.rows) as usize);
+        self.touched = true;
     }
 
     /// The next render starts clean: the core reset, its parameter memory
@@ -2230,7 +2350,7 @@ impl Renderer {
         }
         if on != self.underlay {
             self.underlay = on;
-            self.bg_stale = true;
+            (self.bg_stale, self.touched) = (true, true);
             self.forget_lists();
         }
         Ok(())
@@ -2263,7 +2383,7 @@ impl Renderer {
         }
         if on != self.overlay {
             self.overlay = on;
-            self.bg_stale = true;
+            (self.bg_stale, self.touched) = (true, true);
             self.forget_lists();
         }
         Ok(())
@@ -2308,7 +2428,7 @@ impl Renderer {
         self.buckets = [NO_LIST; BUCKETS];
         self.hand = 0;
         // Lists come back at other places: every region entry with them.
-        self.regions_full = None;
+        (self.regions_full, self.sums) = (None, None);
     }
 
     fn forget_lists_with(&mut self, bit: u64) {
@@ -2321,6 +2441,7 @@ impl Renderer {
         }
         self.nlists = k;
         self.last = 0;
+        self.sums = None;
         // The lists kept stay where they are (their tiles' entries hold);
         // the chains are rebuilt for their new places in the cache.
         self.buckets = [NO_LIST; BUCKETS];
@@ -2366,9 +2487,11 @@ impl Renderer {
     /// (`rp-gpubench` run GC2CP: frame N's conversion overlapped with frame
     /// N + 1's lists); [`Self::start_prepared`] starts it. Nothing may be
     /// [`Self::set`] between the two. True if there is something to render.
-    /// Refused (`Busy`) while this renderer has a render in flight or the
-    /// core needs setting up (a reset, which would end the frame another
-    /// renderer has in flight).
+    /// Refused (`Busy`) while this renderer has a render in flight, unless
+    /// `mem` keeps its stores back until that ends ([`LocalMem::hold`],
+    /// R824: the next frame's lists made beside the render, its memory not
+    /// touched), or the core needs setting up (a reset, which would end the
+    /// frame in flight).
     pub fn prepare<B: RegisterBus, M: LocalMem, C: Clock>(
         &mut self,
         bus: &mut B,
@@ -2376,11 +2499,55 @@ impl Renderer {
         clock: &mut C,
         target: Target,
     ) -> Result<bool, Error> {
-        if self.pending.is_some() || !self.ready {
+        if self.in_flight(mem) || !self.ready || self.pending.is_some() && self.irq_stale {
             return Err(Error::Busy);
         }
         self.staged = self.stage(bus, mem, clock, target)?;
+        self.touched = false;
         Ok(self.staged.is_some())
+    }
+
+    /// Whether [`Self::prepare`] made a frame for `target` and nothing it
+    /// is made of has changed since: [`Self::start_prepared`] starts it.
+    #[must_use]
+    pub fn still_prepared(&self, target: &Target) -> bool {
+        self.ready
+            && !self.touched
+            && self
+                .staged
+                .as_ref()
+                .is_some_and(|s| s.addr == target.addr())
+    }
+
+    /// The predicted time of what [`Self::prepare`] made, us.
+    #[must_use]
+    pub fn prepared_us(&self) -> Option<u32> {
+        self.staged.as_ref().map(|s| predict_us(s.tiles, s.cost))
+    }
+
+    /// Whether words kept while a render ran were lost since the last call
+    /// (more than their room): every object has been forgotten and is to be
+    /// set again.
+    pub fn take_lost(&mut self) -> bool {
+        core::mem::take(&mut self.lost)
+    }
+
+    /// A render is in flight and its memory would be written.
+    fn in_flight<M: LocalMem>(&self, mem: &M) -> bool {
+        self.pending.is_some() && !mem.holding()
+    }
+
+    /// The render over: the words kept back meanwhile stored.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn land<M: LocalMem>(&mut self, mem: &mut M) {
+        if !mem.release() {
+            self.slots = [Slot::default(); MAX_SLOTS];
+            self.forget_lists();
+            self.invalidate_all();
+            self.staged = None;
+            (self.bg_stale, self.lost) = (true, true);
+        }
     }
 
     /// Starts what [`Self::prepare`] wrote: the start table's registers and
@@ -2447,7 +2614,8 @@ impl Renderer {
         }
 
         let now = clock.now_us();
-        if self.gate.work(bus, now) {
+        // (a render in flight: the clock is on, the core set up)
+        if self.pending.is_none() && self.gate.work(bus, now) {
             clock.delay_us(1_000);
             match self.clock_policy {
                 ClockPolicy::SetUpAgain => self.ready = false,
@@ -2480,6 +2648,10 @@ impl Renderer {
                         // reclaimed: moved to the spill region once (the
                         // core set up again there), and the frame tried
                         // again whole.
+                        // (never beside a render: it resets the core)
+                        if self.pending.is_some() {
+                            return Err(Error::Busy);
+                        }
                         let to = self.spill.take().ok_or(Error::TooComplex)?;
                         self.move_params(mem, to);
                         self.bring_up(bus, mem, clock)?;
@@ -2576,6 +2748,7 @@ impl Renderer {
         if bus.read32(MBX + reg::STATUS) & m3::RENDER_DONE != 0 {
             bus.write32(MBX + reg::CLEAR, m3::RENDER_DONE);
             self.pending = None;
+            self.land(mem);
             p.stats.done_us = gone;
             self.learn_pace(&p, gone);
             return Poll::Done(p.stats);
@@ -2590,6 +2763,10 @@ impl Renderer {
             // alone left a TA hang hung: audit C53, rp-glesfeat M2); a
             // failure here is retried by the next render's set-up.
             rp_drv_mbx_display::clock::cycle_3d(bus, |us| clock.delay_us(us));
+            // (the objects kept back meanwhile are this renderer's still;
+            // a frame made ready isn't: the array is written again)
+            self.land(mem);
+            self.staged = None;
             let _ = self.bring_up(bus, mem, clock);
             return Poll::Recovered;
         }
@@ -2755,45 +2932,25 @@ impl Renderer {
         // `buf` holds entries from `run` on; `n` tiles listed so far.
         let (mut nb, mut run, mut n, mut lists, mut stored) = (0usize, 0u32, 0u32, 0u32, 0u32);
         let (mut quads, mut cost) = (0, 0);
-        let (mut row, mut row_mask) = (u32::MAX, 0u64);
+        let mut run_of = Run::NONE;
         let (cols, rows) = (self.cols, self.rows);
         let order = self.tile_order;
         let full = todo.count() == cols * rows;
-        // A selection changes lists without changing quads: no reuse.
-        let reuse = full && self.regions_full == Some(order) && self.select.is_none();
+        let reuse = full && self.regions_full == Some(order);
         // The last tile's entry is in `buf` (it carries the end bit).
         let mut last_in_buf = false;
         let changed = core::mem::take(&mut self.lists_changed);
         self.regions_full = None;
+        if reuse
+            && order == TileOrder::Rows
+            && let Some(sums) = self.sums.take()
+        {
+            return self.relist(mem, &changed, sums);
+        }
+        (self.sums, self.evicted) = (None, false);
         tiles::walk(order, todo, (cols, rows), |k, x, y| {
-            if y != row {
-                row = y;
-                row_mask = 0;
-                for (s, slot) in self.slots.iter().enumerate() {
-                    let t = slot.tiles;
-                    if slot.kind != Kind::Empty
-                        && !t.is_empty()
-                        && y >= u32::from(t.y0)
-                        && y < u32::from(t.y1)
-                    {
-                        row_mask |= 1 << s;
-                    }
-                }
-            }
-            let mut mask = 0u64;
-            let mut m = row_mask;
-            while m != 0 {
-                let s = m.trailing_zeros() as usize;
-                m &= m - 1;
-                let t = self.slots[s].tiles;
-                if x >= u32::from(t.x0) && x < u32::from(t.x1) {
-                    mask |= 1 << s;
-                }
-            }
-            if let Some(allow) = self.select {
-                mask &= allow[self.kind_of(k)];
-            }
-            let (at, new, q, c) = self.list_for(mem, mask)?;
+            let (at, new, q, c) = self.list_of(mem, &mut run_of, (k, x, y))?;
+            self.tile_list[k] = self.last as u8;
             quads += q;
             cost += c;
             lists += u32::from(new);
@@ -2834,7 +2991,164 @@ impl Renderer {
         self.mem_words += stored;
         if full {
             self.regions_full = Some(order);
+            self.sums = (!self.evicted).then_some((quads, cost));
         }
+        Some((n, quads, cost, lists))
+    }
+
+    /// The quads on tile row `y`, a bit a slot.
+    fn row_mask(&self, y: u32) -> u64 {
+        let mut mask = 0;
+        for (s, slot) in self.slots.iter().enumerate() {
+            let t = slot.tiles;
+            if slot.kind != Kind::Empty
+                && !t.is_empty()
+                && y >= u32::from(t.y0)
+                && y < u32::from(t.y1)
+            {
+                mask |= 1 << s;
+            }
+        }
+        mask
+    }
+
+    /// Those of `row` (its [`Self::row_mask`]) tile `k` at column `x` lists:
+    /// the plain sum [`Self::list_of`] is held to, every tile of every test.
+    #[cfg(any(test, feature = "model"))]
+    fn tile_mask(&self, row: u64, x: u32, k: usize) -> u64 {
+        let (mut mask, mut m) = (0u64, row);
+        while m != 0 {
+            let s = m.trailing_zeros() as usize;
+            m &= m - 1;
+            let t = self.slots[s].tiles;
+            if x >= u32::from(t.x0) && x < u32::from(t.x1) {
+                mask |= 1 << s;
+            }
+        }
+        match self.select {
+            Some(allow) => mask & allow[self.kind_of(k)],
+            None => mask,
+        }
+    }
+
+    /// Tile `k`'s list, at column `x` of row `y`, as [`Self::list_for`]
+    /// gives it. `run` is the tile's neighbors' answer: which quads touch a
+    /// tile changes along a row only at a quad's edge, so the quads are gone
+    /// through once a run of tiles and a list is looked up once a kind in
+    /// it. A textbook tiler bins each tile by itself; a moving list's few
+    /// hundred changed tiles a frame cost the X51v 4.3 ms so (today-0135),
+    /// the core waiting for them.
+    #[inline]
+    fn list_of<M: LocalMem>(
+        &mut self,
+        mem: &mut M,
+        run: &mut Run,
+        (k, x, y): (usize, u32, u32),
+    ) -> Option<(u32, bool, u32, u32)> {
+        if y != run.row || x < run.from || x >= run.to {
+            self.run_at(run, x, y);
+        }
+        let kind = if self.select.is_some() {
+            self.kind_of(k)
+        } else {
+            0
+        };
+        let known = run.lists[kind];
+        if known != NO_LIST {
+            self.last = usize::from(known);
+            #[cfg(any(test, feature = "model"))]
+            assert_eq!(
+                self.lists[self.last].mask,
+                self.tile_mask(self.row_mask(y), x, k)
+            );
+            let l = &self.lists[self.last];
+            return Some((l.at, false, u32::from(l.quads), u32::from(l.cost)));
+        }
+        let mask = self.select.map_or(run.mask, |a| run.mask & a[kind]);
+        #[cfg(any(test, feature = "model"))]
+        assert_eq!(mask, self.tile_mask(self.row_mask(y), x, k));
+        let found = self.list_for(mem, mask)?;
+        if found.1 {
+            // (a list written now may have taken a known one's place)
+            run.lists = [NO_LIST; KINDS];
+        }
+        run.lists[kind] = self.last as u8;
+        Some(found)
+    }
+
+    /// The run of tiles round column `x` of row `y` the same quads touch.
+    #[inline(never)]
+    fn run_at(&self, run: &mut Run, x: u32, y: u32) {
+        if y != run.row {
+            (run.row, run.row_mask) = (y, self.row_mask(y));
+        }
+        (run.from, run.to, run.mask) = (0, self.cols, 0);
+        run.lists = [NO_LIST; KINDS];
+        let mut m = run.row_mask;
+        while m != 0 {
+            let s = m.trailing_zeros() as usize;
+            m &= m - 1;
+            let t = self.slots[s].tiles;
+            let (x0, x1) = (u32::from(t.x0), u32::from(t.x1));
+            if x < x0 {
+                run.to = run.to.min(x0);
+            } else if x >= x1 {
+                run.from = run.from.max(x1);
+            } else {
+                run.mask |= 1 << s;
+                (run.from, run.to) = (run.from.max(x0), run.to.min(x1));
+            }
+        }
+    }
+
+    /// [`Self::write_regions`] of every tile again in row order, where the
+    /// last array listed every tile too and summed to `sums`: the entries of
+    /// the `changed` tiles alone, and only those now naming another list. A
+    /// moving list's frame is this one (R817: its 1,860 tiles were each
+    /// listed again and written to the 2700G's memory every frame, ~3.5 ms
+    /// of the 9 the core waited for, and nearly all of them said the same
+    /// again: the rows move in the texture, not in the lists).
+    fn relist<M: LocalMem>(
+        &mut self,
+        mem: &mut M,
+        changed: &Tiles,
+        sums: (u32, u32),
+    ) -> Option<(u32, u32, u32, u32)> {
+        let (cols, rows) = (self.cols, self.rows);
+        let n = cols * rows;
+        let (mut quads, mut cost) = sums;
+        let mut lists = 0;
+        let mut run = Run::NONE;
+        self.evicted = false;
+        tiles::walk(TileOrder::Rows, changed, (cols, rows), |k, x, y| {
+            let was = usize::from(self.tile_list[k]);
+            let old = {
+                let l = &self.lists[was];
+                (u32::from(l.quads), u32::from(l.cost))
+            };
+            let (at, new, q, c) = self.list_of(mem, &mut run, (k, x, y))?;
+            if self.evicted {
+                // A place in the cache is another list's now: the tiles'
+                // places may not hold, so the array is written whole.
+                return None;
+            }
+            lists += u32::from(new);
+            if self.last == was {
+                return Some(());
+            }
+            quads = quads + q - old.0;
+            cost = cost + c - old.1;
+            self.tile_list[k] = self.last as u8;
+            let mut e = m3::region_entry(x, y, self.params.at + at, false);
+            if k as u32 == n - 1 {
+                e[0] |= m3::LAST_REGION;
+            }
+            mem.store((self.regions + 8 * k as u32) as usize, &e);
+            self.mem_words += 2;
+            Some(())
+        })?;
+        self.regions_full = Some(TileOrder::Rows);
+        self.sums = Some((quads, cost));
         Some((n, quads, cost, lists))
     }
 
@@ -2943,6 +3257,7 @@ impl Renderer {
                 v = (v + 1) % LISTS;
             }
             self.hand = ((v + 1) % LISTS) as u8;
+            self.evicted = true;
             let old = bucket(self.lists[v].mask);
             if usize::from(self.buckets[old]) == v {
                 self.buckets[old] = self.lists[v].next;

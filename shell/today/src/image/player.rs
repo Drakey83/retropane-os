@@ -413,6 +413,9 @@ pub(super) fn song_of<'m>(
 /// loop's alone (R779 M1b-2: os-0030's 748 ms details read held the
 /// player; now it holds nothing the sound thread needs).
 pub(super) type SongInfo = Option<(u8, rp_today::cardfiles::Song)>;
+/// R801: where the listed songs' covers lie on the card.
+static COVERS_AT: rt::Global<rp_today::cardfiles::Places> =
+    rt::Global::new(rp_today::cardfiles::Places::NEW);
 pub(super) static SONG_INFO: rt::Slot<SongInfo> = rt::Slot::new();
 
 /// A page's question of the card answered into `out`: how long the
@@ -599,6 +602,7 @@ pub(super) fn card_asked_in(
                 return Err("it is playing: stop it first");
             }
             rp_hal_x51v::cardsink::settle_sd();
+            COVERS_AT.with(rp_today::cardfiles::Places::clear);
             rp_today::cardfiles::song_drop(&mut *c, start, k)?;
             sound::with(|p| {
                 if let Some(m) = p.music.as_mut() {
@@ -620,7 +624,8 @@ pub(super) fn card_asked_in(
         // The Music app's library (R756): "from", a page of songs' words.
         (b"CARDLIB", _) => {
             rp_hal_x51v::cardsink::settle_sd();
-            rp_today::cardfiles::library(&mut *c, start, number.unwrap_or(0), out)
+            COVERS_AT
+                .with(|p| rp_today::cardfiles::library(&mut *c, start, number.unwrap_or(0), out, p))
         }
         (b"CARDFILE", Some(k)) => {
             // "n kind [offset]".
@@ -631,8 +636,12 @@ pub(super) fn card_asked_in(
                 .and_then(|o| core::str::from_utf8(o).ok()?.parse::<u64>().ok())
                 .unwrap_or(0);
             rp_hal_x51v::cardsink::settle_sd();
-            let out = picture_part(kind == b"pic" && offset > 0, out);
-            rp_today::cardfiles::read(&mut *c, start, kind, k, offset, out)
+            if kind != b"pic" {
+                return rp_today::cardfiles::read(&mut *c, start, kind, k, offset, out);
+            }
+            picture_piece(offset > 0, out, &mut |out| {
+                rp_today::cardfiles::read(&mut *c, start, kind, k, offset, out)
+            })
         }
         // The Music app's queue (R756): "start length" and, as the body
         // (`length` bytes), each song's number and its artist's, in the
@@ -702,6 +711,7 @@ pub(super) fn card_asked_in(
             // (cardfiles::put_from): no file need fit the pool.
             let (scratch, piece) = out.split_at_mut(rp_today::cardfiles::SCRATCH);
             rp_hal_x51v::cardsink::settle_sd();
+            COVERS_AT.with(rp_today::cardfiles::Places::clear);
             rp_today::cardfiles::put_from(&mut *c, start, rest, len, scratch, piece, body)
                 .map(|()| 0)
         }
@@ -734,10 +744,15 @@ pub(super) fn song_ask(
         b"CARDSONG" => song_of(info, card, at, k).map(|s| s.lines(out)),
         b"CARDCOVER" => {
             rp_hal_x51v::cardsink::settle_sd();
-            let s = song_of(info, card, at, k)?;
             let offset = second.unwrap_or(0);
-            let out = picture_part(offset > 0, out);
-            rp_today::cardfiles::cover_piece(&mut *card, at, s, offset, out)
+            picture_piece(offset > 0, out, &mut |out| {
+                if let Some(said) = COVERS_AT.with(|p| p.piece(&mut *card, k, offset, out)) {
+                    return said;
+                }
+                let s = song_of(info, card, at, k)?;
+                COVERS_AT.with(|p| p.keep(k, s));
+                rp_today::cardfiles::cover_piece(&mut *card, at, s, offset, out)
+            })
         }
         _ => {
             let n = second.ok_or("no such song")? as usize;
@@ -747,6 +762,7 @@ pub(super) fn song_ask(
             // The album has a cover now (or the try failed): the song
             // is found again when next asked about.
             *info = None;
+            COVERS_AT.with(rp_today::cardfiles::Places::clear);
             if what == b"CARDPICK" {
                 return rp_today::cardfiles::keep_cover_from(
                     &mut *card, at, &song, k, scratch, piece,
@@ -859,6 +875,7 @@ pub(super) fn storage_job(
     if let Some((c, _)) = slot.as_mut()
         && !c.log_ready()
     {
+        log_why(1);
         if wanted {
             AHEAD_SEEN.with(|s| s[1] = s[1].wrapping_add(1));
         }
@@ -872,6 +889,21 @@ pub(super) fn storage_job(
         AHEAD_SEEN.with(|s| s[2] = s[2].wrapping_add(1));
     }
     let pressed = wanted;
+    // a quarter of the log's ring waiting: its sector goes before the
+    // song's next piece, unless the song would run dry
+    if !pressed
+        && rp_hal_x51v::cardsink::pressed()
+        && !sound::with(|p| {
+            p.music
+                .as_ref()
+                .is_some_and(|m| m.song.is_some() && m.cache.urgent(m.cache.capacity() / 2))
+        })
+    {
+        crate::storage::PIECE.with(|p| p.0 = 3);
+        if cardlog_job(slot, left) {
+            return true;
+        }
+    }
     // a piece that doesn't fit the time left waits for a longer sleep;
     // the song's smaller pieces may fit it meanwhile
     if let Some(a) = ahead.as_mut()
@@ -951,7 +983,18 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
     if !rp_hal_x51v::cardsink::behind() {
         return false;
     }
+    log_why(0);
+    // An app is reading a cover: a sector sent in each sleep kept the card
+    // programming into the next piece's read (5 ms a piece without, 20 to
+    // 35 with, today-0137), and each piece said made the next sector.
+    if COVER_AT.with(|t| t.is_some_and(|t| rt::ticks().wrapping_sub(t) < 60 * 3250))
+        && !rp_hal_x51v::cardsink::pressed()
+    {
+        log_why(2);
+        return false;
+    }
     let Some((c, _)) = slot.as_mut() else {
+        log_why(3);
         return false;
     };
     struct Owner<'a>(&'a mut Card);
@@ -969,9 +1012,8 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
         Card::Sd(_) => rp_hal_x51v::cardlog::SD,
         Card::Cf(_) => rp_hal_x51v::cardlog::CF,
     };
-    // sized by what a sector took lately (`log_sectors`: half the time
-    // left; none without the time for one; os-0035: at a fixed 4 ms, 49
-    // writes ran 14 ms past the loop's wake on average)
+    // only where what a sector took lately fits (`log_fits`; os-0035: at a
+    // fixed 4 ms, 49 writes ran 14 ms past the loop's wake on average)
     // R795 (M2): the card still programming the last sector: the sleep
     // given back, never waited in (os-0035's fifth motion run: every one
     // of the loop's storage waits was this wait); one sector a piece, each
@@ -979,17 +1021,70 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
     if !c.log_ready() {
         return false;
     }
-    let sectors = rp_today::program::log_sectors(left, LOG_COST.with(|c| *c)).min(1);
-    if sectors == 0 {
+    // a quarter of the log waits and nothing moves: in any sleep (the loop
+    // napped a millisecond at a time for minutes on end, 47 KB lost,
+    // today-0139; a sector's 4 ms past its wake show on no still screen)
+    let now_or_lost = LOG_STILL.with(|s| *s) && rp_hal_x51v::cardsink::pressed();
+    if !now_or_lost && !rp_today::program::log_fits(left, LOG_COST.with(|c| *c)) {
+        log_why(4);
+        LOG_COST.with(|c| *c = rp_today::program::log_cost_waited(*c));
         return false;
     }
     rp_hal_x51v::cardsink::settle_sd();
     let t0 = rt::ticks();
-    rp_hal_x51v::cardsink::sync_owned(&mut Owner(c), 1 << unit, sectors);
-    let per = rt::ticks().wrapping_sub(t0) / sectors as u32;
+    rp_hal_x51v::cardsink::sync_owned(&mut Owner(c), 1 << unit, 1);
+    let per = rt::ticks().wrapping_sub(t0);
+    log_why(5);
     LOG_COST.with(|c| *c = rp_today::program::log_cost(*c, per));
     rp_hal_x51v::cardsink::behind()
 }
+
+/// What became of the card log's turns since the last said (today-0139: it
+/// stood still from 64 KB on): a turn taken, the card still programming, a
+/// cover being read, no card, a sleep too short, a sector sent.
+static LOG_WHY: rt::Global<[u32; 6]> = rt::Global::new([0; 6]);
+
+/// Nothing on the screen moves and no finger is down, as the loop lends the
+/// card: the card log may then run past its wake.
+pub(super) static LOG_STILL: rt::Global<bool> = rt::Global::new(false);
+
+/// The loop's naps of a millisecond or less, by what asked for them (replays
+/// only): a sample waiting, a frame shown or a fade, the network, the radar,
+/// the engine, an animation, a list's cold rows, the replay's own pause, a
+/// backdrop owed, the radio's set-up, anything else.
+pub(super) static NAPS: rt::Global<[u32; 11]> = rt::Global::new([0; 11]);
+
+fn log_why(k: usize) {
+    LOG_WHY.with(|w| w[k] = w[k].wrapping_add(1));
+}
+
+/// [`LOG_WHY`] said (an app's start, replays only), and the cost kept.
+pub(super) fn log_why_say() {
+    if !REPLAY {
+        return;
+    }
+    let w = LOG_WHY.with(core::mem::take);
+    let _ = writeln!(
+        RunLog,
+        "card log: {} turns, {} the card programming, {} a cover read, {} no card, {} too short, {} sent; a sector costs {} us; {} bytes wait",
+        w[0],
+        w[1],
+        w[2],
+        w[3],
+        w[4],
+        w[5],
+        LOG_COST.with(|c| *c) / 13 * 4,
+        rp_hal_x51v::cardsink::waiting()
+    );
+    let _ = writeln!(
+        RunLog,
+        "naps of 1 ms, by what asked (a sample, a frame shown, the network, the radar, the engine, an animation, cold rows, the replay's pause, a backdrop, the radio, else): {:?}",
+        NAPS.with(core::mem::take)
+    );
+}
+
+/// When an app's cover was last read from (ticks), for the card log.
+pub(super) static COVER_AT: rt::Global<Option<u32>> = rt::Global::new(None);
 
 /// What one card log sector's write took lately (ticks): 4 ms to start
 /// (`log_cost`: up at once, down slowly).
@@ -2455,15 +2550,38 @@ pub(super) fn chime_pass(
     ringing
 }
 
-/// The room for a picture's piece: after its first (the headers' whole reach)
-/// only what the app decodes of it at a go, so nothing is read off the card to
-/// be read again.
-fn picture_part(later: bool, out: &mut [u8]) -> &mut [u8] {
+/// Something moves on screen as a question is answered.
+pub(super) static BRISK: rt::Global<bool> = rt::Global::new(false);
+
+/// A piece of a picture while something moves: about 8 ms of decoding, and
+/// more than the longest block group a JPEG can hold (six blocks of 64
+/// values of 26 bits, 1.2 KB), so each moves the picture on.
+const SMALL: usize = 4 + 2048;
+
+/// A piece of a picture read into `out` by `read`: only what the app decodes
+/// of it at a go, so nothing is read off the card to be read again. The first
+/// must hold every header: a small piece does (a 158 KB cover was read whole,
+/// 125 ms, for its first 7 KB, today-0138), and all `out` holds is read when
+/// the picture's headers are longer. While something moves on screen
+/// ([`BRISK`]) a later piece is [`SMALL`]: 7 KB held the loop 28-38 ms of
+/// decoding, two frames missed (today-0142).
+#[inline(never)]
+#[optimize(size)]
+fn picture_piece(
+    later: bool,
+    out: &mut [u8],
+    read: &mut dyn FnMut(&mut [u8]) -> Result<usize, &'static str>,
+) -> Result<usize, &'static str> {
     const ROOM: usize = 4 + rp_pim::jpeg::PACE + 1024;
-    let n = if later {
-        out.len().min(ROOM)
-    } else {
-        out.len()
-    };
-    &mut out[..n]
+    let brisk = later && BRISK.with(|b| *b);
+    let room = out.len().min(if brisk { SMALL } else { ROOM });
+    let n = read(&mut out[..room])?;
+    if later
+        || n < room
+        || !out[4..n].starts_with(&[0xFF, 0xD8])
+        || rp_pim::jpeg::headers_whole(&out[4..n])
+    {
+        return Ok(n);
+    }
+    read(out)
 }

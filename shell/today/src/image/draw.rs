@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use rp_graphics::compose::SPENT;
 
 /// R697 (the owner's kits os-0018 and os-0022): ten times a second, the
 /// video plane checked against the shell's page and taken down where it
@@ -232,7 +233,7 @@ pub(super) fn window_pass(
         // (R777) never under a drag: its frames come first
         && (late || !shell.stroke_moved())
         && (late
-            || shown.is_none()
+            || (shown.is_none() || over_app(shell, shown))
                 && !shell.needs_frame()
                 // (A window still closing reads the picture.)
                 && !shell.animating()
@@ -292,6 +293,15 @@ pub(super) fn window_pass(
             }
         }
     }
+}
+
+/// Whether the Start menu's press names another backdrop than the one the
+/// app under it shows, with nothing to draw from that one (R823).
+pub(super) fn over_app(shell: &Shell, shown: Option<rp_app::aurora::Backdrop>) -> bool {
+    shown.is_some()
+        && !shell.needs_frame()
+        && !shell.animating()
+        && shell.backdrop_ahead().is_some_and(|b| Some(b) != shown)
 }
 
 /// A list refused for room ([`rp_graphics::compose::Why::room`]) has
@@ -596,6 +606,7 @@ pub(super) fn frame_pass(
         if REPLAY_REALTIME && commit.is_none() {
             trace_push(ls, 9);
         }
+        let parts0 = gfx.compose_stats().map_or([0; SPENT], |t| t.spent);
         let ready = rt::ticks();
         let drew = ls.z_compositor.run(|| match (*commit, pc) {
             (Some((layer, aside, _)), Some(pc)) => {
@@ -969,8 +980,9 @@ pub(super) fn frame_pass(
                 ls.burst_idle = 0;
                 ls.burst_cost = cost::now();
                 (ls.burst_bg_px, ls.burst_rows, ls.burst_reused) = (0, 0, 0);
+                ls.burst_parts = [0; 5];
                 // (after this first frame's own rows)
-                ls.burst_spent = gfx.compose_stats().map_or([0; 7], |t| t.spent);
+                ls.burst_spent = gfx.compose_stats().map_or([0; SPENT], |t| t.spent);
                 ls.burst_list = gfx.compose_stats().map_or([0; 2], |t| [t.rows, t.frames]);
                 Some((now_ms, now_ms))
             }
@@ -999,6 +1011,11 @@ pub(super) fn frame_pass(
             ls.burst_bg_px += u64::from(s.background_px);
             ls.burst_rows += s.rows_written;
             ls.burst_reused += s.rows_reused;
+            let ends = [t0, built, ready, served, t1];
+            for (p, e) in ls.burst_parts.iter_mut().zip(ends.windows(2)) {
+                *p = p.wrapping_add(e[1].wrapping_sub(e[0]) / 13 * 4);
+            }
+            ls.burst_parts[4] += 1;
         }
         let moving = shell.animating() || burst_cpu.summary().0 > 1;
         if us > SLOW_FRAME_US
@@ -1054,6 +1071,23 @@ pub(super) fn frame_pass(
                 s.forward,
                 s.cache_hits,
                 s.hidden
+            );
+            // Where the service's time went (R817: 150-205 ms of a pressed
+            // icon's frame had no name, today-0135).
+            let parts = gfx.compose_stats().map_or([0; SPENT], |t| t.spent);
+            let _ = write!(
+                RunLog,
+                "slow frame {}'s service, us (keys, rows drawn, classes, into the ring, backdrop, the whole compose, objects placed, the 2D engine, the scene's lists):",
+                ls.frames + 1
+            );
+            for (a, b) in parts0.iter().zip(parts) {
+                let _ = write!(RunLog, " {}", b.wrapping_sub(*a) / 13 * 4);
+            }
+            let _ = writeln!(
+                RunLog,
+                "; the core set up {} times so far, the list {:?}",
+                gfx.core_set_ups(),
+                frame.moving()
             );
         }
         // Pictures drawn as nothing, by either renderer (R181).
@@ -1248,8 +1282,31 @@ pub(super) fn burst_log(
                 }
                 let _ = writeln!(
                     RunLog,
-                    "movement at {first} ms: its list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, the backdrop {} us ({} rows since start), the whole compose {} us (its objects placed {} us); the last moving frame with rows missing {:?} (how many, of, from, the first), the warm-up's end {}",
-                    us[0], us[1], us[2], us[3], us[4], t.backs, us[5], us[6], t.cold, t.warm_end
+                    "movement at {first} ms: its list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, the backdrop {} us ({} rows since start), the whole compose {} us (its objects placed {} us); the last moving frame with rows missing {:?} (how many, of, from, the first), the warm-up's end {}; frames made beside a render, and handed in so, since start {:?} (R824), the looks for one by how they ended {:?}",
+                    us[0],
+                    us[1],
+                    us[2],
+                    us[3],
+                    us[4],
+                    t.backs,
+                    us[5],
+                    us[6],
+                    t.cold,
+                    t.warm_end,
+                    t.aheads,
+                    t.ahead_whys
+                );
+                let [a, b, c, d, n] = ls.burst_parts;
+                let n1 = n.max(1);
+                let _ = writeln!(
+                    RunLog,
+                    "movement at {first} ms: handing a frame in took, on average over {n}: its list {} us, its backdrop and fade {} us, the service {} us (the 2D engine's part {} us, the scene's lists {} us), the lines after {} us (R817)",
+                    a / n1,
+                    b / n1,
+                    c / n1,
+                    us[7] / n1,
+                    us[8] / n1,
+                    d / n1
                 );
             }
             if (kind == "finger" || long_repaint) && REPLAY_REALTIME {

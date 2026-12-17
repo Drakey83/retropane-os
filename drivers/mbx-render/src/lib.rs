@@ -1360,6 +1360,27 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         y0: u16,
         rows: u16,
     ) -> bool {
+        let ok = self.send_rows_out(dst, stride, src, y0, rows);
+        let mem = &self.mem;
+        let done = self.e.finish_with(200_000, |at| mem.load(at)).is_ok();
+        if ok && !done {
+            self.stalls += 1;
+            self.fresh = 2;
+        }
+        ok && done
+    }
+
+    /// [`Self::copy_rows_out`] handed to the engine and not waited for: it
+    /// runs before whatever is drawn next, so it reads the screen as it is
+    /// now ([`Self::finish`] before the picture is read).
+    pub fn send_rows_out(
+        &mut self,
+        dst: usize,
+        stride: u32,
+        src: usize,
+        y0: u16,
+        rows: u16,
+    ) -> bool {
         self.last.px_copy += u32::from(W) * u32::from(rows);
         self.last.blits += 1;
         let ok = match cmd::blit(
@@ -1377,8 +1398,17 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 return false;
             }
         };
+        if !ok {
+            self.stalls += 1;
+            self.fresh = 2;
+        }
+        ok
+    }
+
+    /// Everything handed to the engine done (`false`: it stalled).
+    pub fn finish(&mut self) -> bool {
         let mem = &self.mem;
-        let ok = ok && self.e.finish_with(200_000, |at| mem.load(at)).is_ok();
+        let ok = self.e.finish_with(200_000, |at| mem.load(at)).is_ok();
         if !ok {
             self.stalls += 1;
             self.fresh = 2;
@@ -3521,6 +3551,23 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             _ => None,
         };
         let capture = part.is_some();
+        // Nothing of this frame is the 2D engine's and nothing is owed from
+        // the last: done before any command is looked at (R817: a dragged
+        // list's frame, the 3D core's whole, still had its every command's
+        // glass compared with every other's here, on the X51v's CPU with
+        // the core waiting for it).
+        if op.is_none()
+            && frame.dirty().is_empty()
+            && self.prev_n == 0
+            && self.fresh == 0
+            && self.bg_hash.is_some()
+            && self.wall_box.1 == 0
+            && self.floor_box.is_none()
+            && !self.seed_next
+        {
+            self.drawn_n = 0;
+            return drawn;
+        }
         // Which commands go in the background, and has it changed?
         // The previous frame has landed: no row of the ring is read now.
         self.epoch = self.epoch.wrapping_add(1);

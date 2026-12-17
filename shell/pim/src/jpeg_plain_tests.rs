@@ -278,3 +278,39 @@ fn a_paced_picture_is_the_same_picture() {
     }
     assert!(paced > 0, "no fixture was long enough to be paced");
 }
+
+/// A start said to hold every header is one the decoder takes, and one said
+/// not to is one it refuses: cut at every place of every fixture's start.
+#[test]
+fn a_start_is_whole_exactly_when_the_decoder_takes_it() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/jpeg_fixtures");
+    let (mut short, mut whole) = (0, 0);
+    for f in std::fs::read_dir(dir).expect("the fixtures") {
+        let path = f.expect("a file").path();
+        if path.extension().is_none_or(|e| e != "jpg") {
+            continue;
+        }
+        let file = std::fs::read(&path).expect("a picture");
+        // only files it reads at all (a refused kind is refused either way)
+        let mut d = Decoder::sized(176, 176);
+        let mut acc = std::vec![0u32; d.words()];
+        if d.feed(&file, true, &mut acc).is_err()
+            || matches!(
+                Decoder::sized(176, 176).headers(&file, false),
+                Ok((_, Some(_)))
+            )
+        {
+            continue;
+        }
+        for cut in 2..file.len().min(3000) {
+            let mut d = Decoder::sized(176, 176);
+            let said = d.headers(&file[..cut], false);
+            // (its own thumbnail is taken before the last header is there)
+            let took = !matches!(said, Err(Error::Headers) | Ok((_, Some(_))));
+            assert_eq!(headers_whole(&file[..cut]), took, "{path:?} cut at {cut}");
+            short += u32::from(!took);
+            whole += u32::from(took);
+        }
+    }
+    assert!(short > 0 && whole > 0, "{short} short, {whole} whole");
+}

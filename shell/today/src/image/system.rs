@@ -204,11 +204,11 @@ pub(super) fn leave_pass(
             ls.draw_worst_at.2,
             if ls.draw_worst_at.3 { ", moving" } else { "" }
         );
-        let up = gfx.two_d().mem().stats();
+        let up = gfx.two_d().mem().inner().stats();
         let _ = writeln!(
             RunLog,
             "uploads (R465): staged in SRAM {}; {} halves by DMA ({} words), {} words by the CPU, {} sends failed",
-            gfx.two_d().mem().staged(),
+            gfx.two_d().mem().inner().staged(),
             up.sent,
             up.sent_words,
             up.cpu_words,
@@ -431,15 +431,21 @@ pub(super) fn card_asks_pass(
             // at the last question answered): each question said as
             // it starts, a whole line (the card log takes a line once
             // it ends), so a hang inside one names it.
-            let _ = writeln!(
-                RunLog,
-                "card files: {} {} asked",
-                core::str::from_utf8(what).unwrap_or("?"),
-                core::str::from_utf8(words).unwrap_or("?")
-            );
+            // (a cover's later pieces not: twenty-five of them filled the
+            // log, its first names the song)
+            let piece = what == b"CARDCOVER" && !words.ends_with(b" 0");
+            if !piece {
+                let _ = writeln!(
+                    RunLog,
+                    "card files: {} {} asked",
+                    core::str::from_utf8(what).unwrap_or("?"),
+                    core::str::from_utf8(words).unwrap_or("?")
+                );
+            }
             // Answered outside this function (R749: the loop's own
             // body had grown past what its code can reach).
             let t0 = rt::ticks();
+            super::player::BRISK.with(|b| *b = ls.burst.is_some());
             let answer = card_asked(
                 card,
                 ls.song_info,
@@ -454,7 +460,10 @@ pub(super) fn card_asks_pass(
             // replay's 64 KiB log, os-0037-paging-26; a refusal still said,
             // and its "asked" line names a hang)
             let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-            if answer.is_err() || what != b"CARDPLAY" || read_us > 20_000 {
+            if what == b"CARDCOVER" {
+                COVER_AT.with(|t| *t = Some(rt::ticks()));
+            }
+            if answer.is_err() || !(piece || what == b"CARDPLAY") || read_us > 20_000 {
                 let _ = writeln!(
                     RunLog,
                     "card files: {} {} -> {} in {read_us} us",

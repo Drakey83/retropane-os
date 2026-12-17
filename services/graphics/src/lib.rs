@@ -920,7 +920,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// time, at most about that long); else a wait until then. A caller
     /// waking a millisecond or two late still meets a narrow window
     /// (emu-today, 2026-10-30: copies waiting on a wake for a few lines'
-    /// window missed refresh after refresh).
+    /// window missed refresh after refresh). The 3D core's start and an
+    /// aside frame's copy too since today-0138: a start whose window had
+    /// narrowed was missed ten refreshes running, 168 ms. A `to` past the
+    /// refresh's last line is in the next one.
     fn reach_line<C: Clock>(&mut self, from: u32, to: u32, clock: &mut C) -> Option<Step> {
         let total = scan::X51V_60HZ.total;
         let ns = self.scan().unwrap_or(scan::X51V_60HZ).line_ns;
@@ -928,7 +931,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let t0 = clock.now_us();
         loop {
             let line = self.scan_line();
-            if (from..=to).contains(&line) {
+            if (from..=to).contains(&line) || (to >= total && line <= to - total) {
                 return None;
             }
             let until = (from % total + total - line % total) % total;
@@ -986,8 +989,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// in screen 1) has a window; else held.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
-    fn plan_3d(&mut self, aside_ok: bool, held: &[Rect]) -> Option<Start> {
+    fn plan_3d<C: Clock>(&mut self, aside_ok: bool, held: &[Rect], clock: &mut C) -> Option<Start> {
         let scan = self.scan();
+        let own = if self.steady {
+            self.own_band(clock)
+        } else {
+            None
+        };
         let s = self.open()?;
         let band = (u32::from(s.y), u32::from(s.h));
         let area = Rect::new(s.x, s.y, s.w, s.h);
@@ -995,7 +1003,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let opaque = s.r.background().is_some() || self.compose_scene();
         self.planned_slow = 0;
         if self.steady && opaque && self.spike_guard == 0 && top_down {
-            if let Some(times) = self.sched.band_steady()
+            if let Some(times) = own.or_else(|| self.sched.band_steady())
                 && let Some((from, to)) = scan.and_then(|sc| scan::window_for(&sc, times, band))
             {
                 self.planned_slow = times.1;
@@ -1013,6 +1021,28 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             }
         }
         Some(Start::Hold)
+    }
+
+    /// The next frame's own band (R479, [`Schedule::band_of`]): its lists
+    /// made for the screen shown, where it goes if a window fits (made
+    /// again for the other, if none does), and their cost known from them.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn own_band<C: Clock>(&mut self, clock: &mut C) -> Option<(u32, u32)> {
+        let safe = self.two_d.screens()[0];
+        let s = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))?;
+        Self::cures(s, false);
+        let target = Self::target(s, safe);
+        if !s.r.still_prepared(&target) {
+            let (e, mem) = self.two_d.parts();
+            if !s.r.prepare(&mut e.regs, mem, clock, target).ok()? {
+                return None;
+            }
+        }
+        self.sched.band_of(s.r.prepared_us()?)
     }
 
     /// K9: the open scene is the moving list's compose (R414), whose every
@@ -1144,6 +1174,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         {
             self.two_d.store_shown(w);
         }
+        let _ = self.two_d.parts().1.release();
         let n = lent.display.restore(&mut self.two_d.parts().0.regs);
         self.two_d.memory_lost();
         self.layer.memory_lost();
@@ -1468,6 +1499,29 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
     }
 
+    /// [`Self::copy_rows_into`] from the shown screen, handed to the engine
+    /// and not waited for: the screen as it is now, kept for later
+    /// ([`Self::halve_into`] waits for it). An app's picture was copied and
+    /// halved as it was left, 27 ms of waiting in the first frame of every
+    /// opening and closing (today-0136).
+    pub fn keep_rows(&mut self, c: ClientId, h: Handle, y0: u16, rows: u16) -> Result<(), Error> {
+        let t = self.texture(c, h)?;
+        if self.job != Job::None {
+            return Err(Error::Busy);
+        }
+        let src = self.two_d.front();
+        let stride = t.side() * 2;
+        let rows = rows.min((self.held(h) / stride) as u16);
+        if self
+            .two_d
+            .send_rows_out(t.at as usize, stride, src, y0, rows)
+        {
+            Ok(())
+        } else {
+            Err(Error::Busy)
+        }
+    }
+
     /// Client `c`'s texture `h` ([`Self::picture_texture`], a carousel
     /// face) read into `out` from byte `offset` on (`Words::Read`), or
     /// written from it (`Words::Write`): the face kept on the card and
@@ -1549,6 +1603,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         if self.layer().is_some() || self.layer_due() {
             return Err(Error::LayerAnd3d);
+        }
+        // (`from` may be a copy only handed in: [`Self::keep_rows`])
+        if !self.two_d.finish() {
+            return Err(Error::Busy);
         }
         let params = if self.lists_on_die {
             rp_vram_map::LISTS_ON_DIE
@@ -1864,6 +1922,16 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         Ok(())
     }
 
+    /// How often the open scene's renderer has set the 3D core up (each
+    /// stops everything for milliseconds).
+    #[must_use]
+    pub fn core_set_ups(&self) -> u32 {
+        self.three_d
+            .as_deref()
+            .and_then(|t| t.scene.as_ref())
+            .map_or(0, |s| s.r.core_resets())
+    }
+
     /// Starts a frame: the 2D `frame`, then the 3D area over it in the
     /// same picture, then the flip ([`Self::poll`] drives it). A frame with
     /// no 2D change still shows the scene's changes.
@@ -1896,7 +1964,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // land at once).
         let free = self.layer().is_none() && self.open().is_none() && self.fade.is_none();
         self.two_d.allow_depth(free);
+        let t0 = self.row_ticks()();
         self.two_d.draw(frame);
+        self.part_took(7, t0);
         // A commit held by a drop (E6): this frame is its 2D part, its
         // layer flipped with it (no scene: one waits for the layer).
         let held = self.open().is_none() && self.take_held();
@@ -1937,7 +2007,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // Screen 1 holds the same frame as screen 0 (the fallback may draw
         // it).
         let same = self.two_d.back() == Some(other);
-        let step = match self.plan_3d(same, &[]) {
+        let step = match self.plan_3d(same, &[], clock) {
             Some(Start::Screen1 { from, to }) => self.aside(other, false, (from, to), clock),
             Some(Start::Hold) => {
                 // The scene stays dirty: a later frame renders it.
@@ -1961,6 +2031,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Step::Idle;
         };
         let safe = self.two_d.screens()[0];
+        let t0 = self.row_ticks()();
         let Some(s) = self
             .three_d
             .as_deref_mut()
@@ -1971,7 +2042,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         Self::cures(s, false);
         let target = Self::target(s, safe);
         let (e, mem) = self.two_d.parts();
-        let prepared = match s.r.prepare(&mut e.regs, mem, clock, target) {
+        // (R824: made while the last frame rendered)
+        let made = if s.r.still_prepared(&target) {
+            Ok(true)
+        } else {
+            s.r.prepare(&mut e.regs, mem, clock, target)
+        };
+        let prepared = match made {
             Ok(true) => true,
             Ok(false) => return Step::Idle,
             // The core needs setting up: written at the start instead.
@@ -1979,6 +2056,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             Err(_) => return Step::Idle,
         };
         self.job = Job::Armed { from, to, prepared };
+        self.part_took(8, t0);
         self.poll_job(clock)
     }
 
@@ -2058,7 +2136,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Step::Shown;
         }
         let other = self.two_d.screens()[1];
-        match self.plan_3d(true, &[]) {
+        match self.plan_3d(true, &[], clock) {
             Some(Start::Screen1 { from, to }) => {
                 match self.aside(other, false, (from, to), clock) {
                     Step::Idle => Step::Shown,
@@ -2104,7 +2182,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 *t = (t.0.saturating_add(st.done_us), t.1 + 1);
                 // Bounded both ways: the band's fast side from the last look
                 // that saw the core running (C92).
-                self.sched.record_bounds(st.running_us, st.done_us);
+                self.sched
+                    .record_predicted(st.running_us, st.done_us, st.predicted_us);
                 self.starts.last_render_us = Some(st.done_us);
                 // K9: a list render's time beside its tiles by kind
                 if let Some(t) = self.three_d.as_deref()
@@ -2118,6 +2197,22 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     self.starts.costs_seen = now;
                     let i = self.starts.costs_n as usize % 32;
                     self.starts.costs[i] = (st.done_us, d);
+                    self.starts.costs_n = self.starts.costs_n.wrapping_add(1);
+                } else {
+                    // (R479: a client's scene, the switcher's cards: 8 to 22
+                    // ms one frame to the next, today-0141, so no plan held:
+                    // what was predicted for it, halved, and of what)
+                    let i = self.starts.costs_n as usize % 32;
+                    let half = |v: u32| (v / 2).min(0xFFFF) as u16;
+                    self.starts.costs[i] = (
+                        st.done_us,
+                        [
+                            half(st.predicted_us),
+                            st.tiles as u16,
+                            st.quads.min(0xFFFF) as u16,
+                            target as u16,
+                        ],
+                    );
                     self.starts.costs_n = self.starts.costs_n.wrapping_add(1);
                 }
                 self.spike_guard = self.spike_guard.saturating_sub(1);
@@ -2219,7 +2314,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     if !dirty {
                         return Step::Shown;
                     }
-                    return match self.plan_3d(true, &[]) {
+                    return match self.plan_3d(true, &[], clock) {
                         Some(Start::Screen1 { from, to }) => {
                             // 2D's changes into screen 1 for the scene.
                             if !self.copy_screens(other, safe, &drawn[..n], clock) {
@@ -2333,16 +2428,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 self.after_2d(dirty, clock)
             }
             Job::Armed { from, to, prepared } => {
-                let total = scan::X51V_60HZ.total;
-                let line = self.scan_line();
-                let inside = if to < total {
-                    (from..=to).contains(&line)
-                } else {
-                    line >= from || line <= to - total
-                };
-                if !inside {
-                    return Step::Wait(self.when_line(from, clock));
+                if let Some(wait) = self.reach_line(from, to, clock) {
+                    return wait;
                 }
+                let line = self.scan_line();
                 let safe = self.two_d.screens()[0];
                 let Some(s) = self
                     .three_d
@@ -2412,12 +2501,12 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 self.poll_job(clock)
             }
             Job::Copy { held, from, to } => {
-                let line = self.scan_line();
-                if !(from..=to).contains(&line) {
+                if let Some(wait) = self.reach_line(from, to, clock) {
                     self.starts.copy_waits += 1;
                     self.starts.copy_window = (from as u16, to as u16);
-                    return Step::Wait(self.when_line(from, clock));
+                    return wait;
                 }
+                let line = self.scan_line();
                 let Some(area) = self.open().map(|s| Rect::new(s.x, s.y, s.w, s.h)) else {
                     self.job = Job::None;
                     return Step::Shown;
@@ -2467,6 +2556,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 };
                 self.after_3d();
                 self.learn(p, 0);
+                if !matches!(p, Poll::Wait(_)) {
+                    self.land_rows();
+                }
                 let mut shown = match p {
                     Poll::Wait(t) => return Step::Wait(t),
                     Poll::Recovered => Step::Recovered,

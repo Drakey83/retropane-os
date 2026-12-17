@@ -2770,7 +2770,7 @@ impl Shell {
     /// start-up and Settings for each forecast and radar answer, though
     /// nothing on it changed, run today-0115). Never for a change under
     /// the list (the wallpaper, the radar map): those mark their area.
-    fn restate(&mut self) {
+    pub(crate) fn restate(&mut self) {
         self.restated = true;
     }
 
@@ -4691,7 +4691,10 @@ impl Shell {
             self.prog_anim = Some(self.now.wrapping_add(self.program_step()));
         }
         if reply != rp_app::Reply::Nothing {
-            self.dirty(Rect::new(0, 0, W, H));
+            // (as an event's: only where its list changed. Marked whole,
+            // each answer about the song playing drew all of Music again,
+            // 38 ms, and its hero skipped two frames a second: today-0141)
+            self.restate();
         }
     }
 
@@ -4777,7 +4780,7 @@ impl Shell {
         };
         self.program_radio_asks();
         if reply != rp_app::Reply::Nothing {
-            self.dirty(Rect::new(0, 0, W, H));
+            self.restate();
         }
     }
 
@@ -6384,13 +6387,17 @@ impl Shell {
     /// stylus is down ~150 ms before it lifts. A guess: a stroke that
     /// ends elsewhere leaves a picture nobody reads, and the open paints
     /// its own as before. With nothing pressed or focused, Weather's (the
-    /// likeliest, R777). `None` when a window is up (it reads the
-    /// picture), or what is pressed or focused opens none known here (a
-    /// ring page's tint is its own: painted at its open).
+    /// likeliest, R777). With an app up, only a press on another app's row
+    /// in the Start menu names one (R823: each open from the menu over an
+    /// app waited 118 ms on the X51v, its whole painting): the host then
+    /// paints only while the app up needs no frame. With the switcher up,
+    /// the front card's. `None` when what is pressed or focused opens none
+    /// known here (a ring page's tint is its own: painted at its open).
     #[must_use]
     pub fn backdrop_ahead(&self) -> Option<rp_app::aurora::Backdrop> {
         use rp_app::kit::tint;
-        if self.screen != Screen::Today || self.has_desk() || self.stroke_moved {
+        let menu = matches!(self.pressed, Some(Target::Menu(_)));
+        if self.screen != Screen::Today && !menu || self.has_desk() || self.stroke_moved {
             return None;
         }
         // Each app's accent, in `rp_app::system::APPS`' order (Settings
@@ -6403,7 +6410,13 @@ impl Shell {
             tint::CALCULATOR,
             tint::WEATHER,
         ];
-        let app = |n: u8| APP_TINTS.get(usize::from(n)).copied();
+        let app = |n: u8| match n {
+            rp_app::system::MUSIC => Some(tint::CONTACTS),
+            n => APP_TINTS.get(usize::from(n)).copied(),
+        };
+        if let Some(n) = self.switcher().and_then(|s| s.front_app()) {
+            return app(n).map(|t| self.system.backdrop_for(t, self.light()));
+        }
         // (R777) nothing pressed or focused: Weather's, the likeliest open
         // from Today (the hero is its largest target, Weather the default
         // home): the motion replay's Weather opening painted 111 of its

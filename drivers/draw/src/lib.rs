@@ -1165,6 +1165,11 @@ pub const MAX_DIRTY: usize = 8;
 #[cfg(feature = "audit")]
 std::thread_local! {
     static AUDIT_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Who pushed each command of a frame carried over the apps' wall, for
+    /// the frame they are put on next ([`Frame::audit_lend`]).
+    static AUDIT_LENT: core::cell::RefCell<
+        std::collections::VecDeque<&'static core::panic::Location<'static>>,
+    > = const { core::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
 /// Lets this thread's frames hold translucent fills over drawn things: for
@@ -1204,7 +1209,8 @@ impl Drop for Frame {
             // RP_FILL_AUDIT_LIST lists every one a run meets (a sweep
             // fixing the class at once) where a test stops at the first
             if std::thread::panicking() || std::env::var_os("RP_FILL_AUDIT_LIST").is_some() {
-                std::eprintln!("FILL-AUDIT {by} {r:?} over {under:?}");
+                let c = self.cmds[i];
+                std::eprintln!("FILL-AUDIT {by} {r:?} over {under:?}: {c:?}");
             } else {
                 panic!(
                     "FILL-AUDIT {by}: a translucent fill {r:?} over {under:?} shows the wallpaper through it: lay it over with Cmd::Tint (R755)"
@@ -1508,13 +1514,29 @@ impl Frame {
         None
     }
 
+    /// This frame's commands from the `from`th on are put on another one
+    /// next, in order (an app's, carried over its wall): who pushed each
+    /// goes with them, so the audit names the line that drew it and not the
+    /// wall's. Nothing without the `audit` feature.
+    pub fn audit_lend(&self, from: usize) {
+        #[cfg(not(feature = "audit"))]
+        let _ = from;
+        #[cfg(feature = "audit")]
+        AUDIT_LENT.with(|l| {
+            let mut l = l.borrow_mut();
+            l.clear();
+            l.extend(self.by.iter().take(self.n).skip(from));
+        });
+    }
+
     /// Adds a command (ignored once the frame is full: [`Self::overflowed`]).
     #[cfg_attr(feature = "audit", track_caller)]
     pub fn push(&mut self, c: Cmd) {
         #[cfg(feature = "audit")]
         if self.n < MAX_CMDS {
+            let by = AUDIT_LENT.with(|l| l.borrow_mut().pop_front());
             self.by.truncate(self.n);
-            self.by.push(core::panic::Location::caller());
+            self.by.push(by.unwrap_or(core::panic::Location::caller()));
         }
         match self.cmds.get_mut(self.n) {
             Some(slot) => {

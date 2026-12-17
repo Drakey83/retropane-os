@@ -5283,6 +5283,65 @@ impl rp_app::Program for Roller {
     }
 }
 
+/// A program whose answers move one small clock on a page of its own.
+struct Clocked(u16);
+
+impl Clocked {
+    const CLOCK: Rect = Rect {
+        x: 40,
+        y: 300,
+        w: 60,
+        h: 20,
+    };
+}
+
+impl rp_app::Program for Clocked {
+    fn title(&self) -> &'static str {
+        "Clocked"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 100, 440, 160),
+            color: 0x8040_4040,
+        });
+        f.push(Cmd::Fill {
+            r: Self::CLOCK,
+            color: 0xFF00_0000 | u32::from(self.0),
+        });
+    }
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn net_answer(&mut self, _ok: bool, body: &[u8], _cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.0 += body.len() as u16;
+        rp_app::Reply::Redraw
+    }
+}
+
+/// The X51v, today-0141: each answer about the song playing drew Music's
+/// whole page again (38 ms; its hero skipped two frames a second). An
+/// answer draws where the page changed, as an event does.
+#[test]
+fn an_answer_draws_only_what_it_changed() {
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Clocked(1))));
+    let _ = drawn(&mut s);
+    let _ = drawn(&mut s);
+    s.program_net(true, b"1");
+    assert!(s.needs_frame());
+    let f = drawn(&mut s);
+    assert!(!f.dirty().is_empty(), "the clock moved");
+    for r in f.dirty() {
+        assert_eq!(Clocked::CLOCK.intersect(r), *r, "{r:?} is past the clock");
+    }
+    s.program_net(true, b"");
+    let f = drawn(&mut s);
+    assert!(f.dirty().is_empty(), "nothing changed: {:?}", f.dirty());
+}
+
 /// R801: what moves by the clock is stepped every 16 ms (a flick and the
 /// hero ran at 33 fps at best); what counts its ticks keeps its 30.
 #[test]
@@ -9929,6 +9988,49 @@ fn a_drag_names_no_backdrop_ahead() {
     s.input(Input::PenUp { x: 240, y: 360 });
     assert!(!s.stroke_moved());
     assert_eq!(s.backdrop_ahead().map(|b| b.tint), Some(tint::WEATHER));
+}
+
+/// R823: an app pressed in the Start menu names its window's backdrop, over
+/// Today and over another app, with nothing left to draw or move under the
+/// press (so the host can paint it before the stylus lifts); let go, the app
+/// under the menu wants its own.
+#[test]
+fn a_press_in_the_start_menu_names_its_backdrop() {
+    let fresh = |over: bool| {
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.use_backdrops(true);
+        if over {
+            s.open_program(Box::leak(Box::new(Plain)));
+            s.settle();
+        }
+        drawn(&mut s);
+        s.set_menu(true);
+        drawn(&mut s);
+        s
+    };
+    for over in [false, true] {
+        let rows: std::vec::Vec<Target> = fresh(over).targets().collect();
+        let mut named = 0;
+        for t in rows {
+            let mut s = fresh(over);
+            let Target::Menu(i) = t else { continue };
+            let r = s.rect_of(t);
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            s.input(Input::PenDown { x, y });
+            let label = s.menu_label(i);
+            let app = s.press_opens().is_some_and(|n| n != rp_app::system::PAGES);
+            drawn(&mut s);
+            assert_eq!(s.backdrop_ahead().is_some(), app, "{label}, {over}");
+            if app {
+                assert!(!s.needs_frame() && !s.animating(), "{label}");
+                named += 1;
+            }
+            s.input(Input::PenMove { x, y: y + 60 });
+            assert_eq!(s.backdrop_ahead(), None, "{label}: a drag");
+        }
+        assert!(named >= 6, "{named}");
+    }
 }
 
 /// R779 M3b: for every target on Today and in the Start menu, what the
