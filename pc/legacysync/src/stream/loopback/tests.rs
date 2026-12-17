@@ -89,7 +89,10 @@ fn the_capture_follows_the_programs_own_volume() {
     unsafe { PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0) };
     let peak = got.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
     println!("peak {peak} of 3000 played, {} frames", got.len() / 2);
-    assert!(peak < 30, "the capture no longer follows the program's volume: peak {peak}");
+    assert!(
+        peak < 30,
+        "the capture no longer follows the program's volume: peak {peak}"
+    );
 }
 
 #[test]
