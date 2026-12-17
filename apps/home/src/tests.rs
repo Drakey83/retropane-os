@@ -918,10 +918,7 @@ fn system_keeps_its_status_keys_and_one_key_into_settings() {
     // motion, glass and desktop live in Settings' home; System keeps its
     // status keys and All settings.
     let mut p = on(SYSTEM);
-    assert!(matches!(
-        tap_on(&mut p, Hit::Status(0)),
-        Reply::Open(Place::NotYet(_))
-    ));
+    assert_eq!(tap_on(&mut p, Hit::Status(0)), Reply::Open(Place::App(5)));
     let mut p = on(SYSTEM);
     assert_eq!(tap_on(&mut p, Hit::Settings), Reply::Open(Place::App(5)));
     // Wi-Fi and Bluetooth open Wireless (its Bluetooth page for the
@@ -1357,4 +1354,23 @@ fn system_s_sound_row_shows_and_sets_the_volume() {
     p.net_answer(true, b"S 0 0\nV 0\n", &cx);
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"MUTED".to_vec()), "{t:?}");
+}
+
+/// The battery's key on System (R707's reading, Windows Mobile's Power
+/// page as one word): "..." unread, its level off the dock, CHARGING on
+/// the dock until full, then FULL.
+#[test]
+fn system_shows_the_batterys_charge() {
+    let mut p = on(SYSTEM);
+    assert!(texts(&draw(&mut p)).contains(&b"...".to_vec()));
+    for (charge, word) in [
+        ((84, false), &b"84%"[..]),
+        ((40, true), b"CHARGING"),
+        ((100, true), b"FULL"),
+    ] {
+        let mut sys = p.sys;
+        sys.charge = Some(charge);
+        let _ = rp_app::Program::system(&mut *p, &sys);
+        assert!(texts(&draw(&mut p)).contains(&word.to_vec()), "{charge:?}");
+    }
 }

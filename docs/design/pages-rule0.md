@@ -18,7 +18,7 @@ offered in the places these pages replace.
 | Applications: every program as a grid of the Classic desktop's own icons | spb-pages.md SPB-7f | built | apps/home/src/lib.rs |
 | Pictures: the card's pictures as 96 px thumbnails, read a piece at a time; one tap sets the wallpaper | spb-pages.md SPB-7f | built | apps/home/src/lib.rs |
 | Music and Videos: the card's files listed | spb-pages.md SPB-7f | built | apps/home/src/lib.rs |
-| A music player that plays them, Bluetooth headsets included (the owner, 2026-12-11, R708) | the owner 2026-12-11 | pending | apps/home/src/lib.rs |
+| A music player that plays them, Bluetooth headsets included (the owner, 2026-12-11, R708) | the owner 2026-12-11 | built | apps/home/src/lib.rs, apps/music/src/music_app.rs, services/bt-x51v/src/sink.rs |
 | Agenda: the clock, today's appointments and tasks, a late one marked | spb-pages.md SPB-7f | built | apps/home/src/lib.rs |
 | System: the status keys (Wi-Fi and Bluetooth live) and the key into Settings | R586, R682 | built | apps/home/src/lib.rs |
 | Lists scroll by the 3D core with their glass, row highlights inset clear of the cards' corners (R702, R705) | the owner 2026-12-11 | built | apps/home/src/lib.rs, services/graphics/src/compose.rs |
@@ -42,12 +42,12 @@ called matched, the verify-yourself rule), a row each.
 | Rotate, crop, autocorrect a picture | Pictures & Videos > Edit | pending | apps/home/src/lib.rs |
 | A picture's details (size, date, file) | Pictures & Videos > Properties | pending | apps/home/src/lib.rs |
 | Videos played | Pictures & Videos and Windows Media Player | pending | apps/home/src/lib.rs |
-| Music by artist, album, genre, all music | Windows Media Player 10's library | pending | apps/home/src/lib.rs |
-| Now playing, a queue, playlists | Windows Media Player's Now Playing and playlists | pending | apps/home/src/lib.rs |
-| Play, pause, next, previous, seek, volume, shuffle, repeat | Windows Media Player's controls | pending | apps/home/src/lib.rs |
-| A song's title, artist, album, time | Windows Media Player's playback screen | pending | apps/home/src/lib.rs |
+| Music by artist, album, genre, all music (the Music page's LIBRARY and its record open the Music app on them) | Windows Media Player 10's library | built | apps/home/src/lib.rs, apps/music/src/music_app.rs |
+| Now playing, a queue, playlists (the page's deck and Up Next; the Music app's queue and playlists one tap away) | Windows Media Player's Now Playing and playlists | built | apps/home/src/lib.rs, apps/music/src/music_app.rs |
+| Play, pause, next, previous, seek, volume, shuffle, repeat (the page's own keys, seek bar and volume slider; shuffle and repeat in the Music app) | Windows Media Player's controls | built | apps/home/src/lib.rs, apps/music/src/music_app.rs |
+| A song's title, artist, album, time | Windows Media Player's playback screen | built | apps/home/src/lib.rs, apps/music/src/music_app.rs |
 | The date, today's appointments, tasks due | Today screen's Calendar and Tasks items | built | apps/home/src/lib.rs |
 | Unread messages | Today screen's Messaging item | blocked: owner 2026-12-11 mail waits on the turnkey sign-in work (R642's TLS needs his yes) | apps/home/src/lib.rs |
-| Battery level, charging | Settings > System > Power | pending | apps/home/src/lib.rs, shell/today/src/osbatt.rs |
+| Battery level, charging (System's Battery key: its level off the dock, CHARGING or FULL on it; a tap opens Settings) | Settings > System > Power | built | apps/home/src/lib.rs, shell/today/src/osbatt.rs |
 | Wi-Fi and Bluetooth on or off | Wireless Manager | built | apps/home/src/lib.rs |
 | Backlight, memory, clock and the rest of Settings | Settings' Personal, System and Connections tabs | built | apps/home/src/lib.rs |

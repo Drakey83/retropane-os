@@ -29,22 +29,22 @@ verify-yourself rule), a row each.
 | WM feature or information | WM's | Status | Code |
 |---|---|---|---|
 | The Today screen's look and items | Personal > Today | built | apps/settings/src/lib.rs |
-| Hardware buttons' programs | Personal > Buttons | pending | apps/settings/src/lib.rs |
+| Hardware buttons' programs | Personal > Buttons | built | apps/settings/src/lib.rs |
 | Input: keyboard, letter recognizer, word completion | Personal > Input | pending | apps/settings/src/lib.rs |
-| Device lock and password | Personal > Lock, Password | pending | apps/settings/src/lib.rs |
+| Device lock and password (Owner & lock: a PIN set, changed or off, lock after, lock now) | Personal > Lock, Password | built | apps/settings/src/lib.rs |
 | Start menu's programs | Personal > Menus | pending | apps/settings/src/lib.rs |
-| The owner's name and details | Personal > Owner Information | pending | apps/settings/src/lib.rs |
-| Sounds and notifications, volume | Personal > Sounds & Notifications | pending | apps/settings/src/lib.rs |
+| The owner's name and details (Owner & lock's OWNER INFORMATION, kept in the organizer's store) | Personal > Owner Information | built | apps/settings/src/lib.rs |
+| Sounds and notifications, volume | Personal > Sounds & Notifications | built | apps/settings/src/lib.rs |
 | The version, the device's details | System > About | built | apps/settings/src/lib.rs |
-| Backlight brightness and timeouts | System > Backlight | pending | apps/settings/src/lib.rs |
-| Certificates | System > Certificates | pending | apps/settings/src/lib.rs |
+| Backlight brightness and timeouts (Brightness & power: the light, the clock face after a time on battery and on the dock) | System > Backlight | built | apps/settings/src/lib.rs |
+| Certificates | System > Certificates | blocked: owner 2026-12-11 certificates are TLS's, which waits on the turnkey sign-in work (R642's TLS needs his yes) | apps/settings/src/lib.rs |
 | Clock, time zone, alarms | System > Clock & Alarms | pending | apps/settings/src/lib.rs |
-| Memory: storage and program memory, running programs | System > Memory | pending | apps/settings/src/lib.rs |
-| Battery level, charging, power timeouts | System > Power | pending | apps/settings/src/lib.rs, shell/today/src/osbatt.rs |
+| Memory: storage and program memory, running programs (Memory & programs: RAM and the card; the running programs are the switcher's, which shows and closes them) | System > Memory | built | apps/settings/src/lib.rs, shell/core/src/switcher.rs |
+| Battery level, charging, power timeouts | System > Power | built | apps/settings/src/lib.rs, shell/today/src/osbatt.rs |
 | Regional settings: language, units, date and time formats | System > Regional Settings | pending | apps/settings/src/lib.rs |
 | Remove programs | System > Remove Programs | pending | apps/settings/src/lib.rs |
 | Screen alignment, orientation, text size | System > Screen | built | apps/settings/src/lib.rs |
-| Beaming | Connections > Beam | pending | apps/settings/src/lib.rs |
+| Beaming | Connections > Beam | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses; the secure dongle's, later | apps/settings/src/lib.rs |
 | Bluetooth | Connections > Bluetooth | built | apps/wireless/src/lib.rs |
 | Wi-Fi networks and network cards | Connections > Network Cards, Wireless Manager | built | apps/wireless/src/lib.rs |
 | Connections (internet, work, proxies) | Connections > Connections | pending | apps/settings/src/lib.rs |

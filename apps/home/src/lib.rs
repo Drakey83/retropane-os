@@ -154,10 +154,10 @@ pub enum Hit {
 
 /// System's status keys, and each one's state word: Wi-Fi and Bluetooth
 /// open Wireless (its own program, docs/design/wireless.md); Sound says
-/// the music's volume, its slider under the keys (R764); the battery has
-/// no driver yet and says so.
+/// the music's volume, its slider under the keys (R764); the battery its
+/// charge as the OS reads it (R707), "..." until the first reading.
 const STATUS: [(&[u8], &[u8]); 4] = [
-    (b"Battery", b"NOT YET"),
+    (b"Battery", b"..."),
     (b"Wi-Fi", b"WIRELESS"),
     (b"Bluetooth", b"WIRELESS"),
     (b"Sound", b"VOLUME"),
@@ -372,10 +372,8 @@ impl Pages {
                 self.s.fsel = Some(Hit::Music(music_app::Target::Volume));
                 Reply::Redraw
             }
-            Hit::Status(n) => open(Place::NotYet(Name::of(
-                STATUS.get(usize::from(n)).map_or(b"That", |s| s.0),
-            ))),
-            Hit::Screen(_) => open(Place::App(5)),
+            // the battery: Settings, where its power choices are
+            Hit::Status(_) | Hit::Screen(_) => open(Place::App(5)),
             Hit::Settings => open(Place::App(5)),
             Hit::Dot(0) => Reply::Close,
             Hit::Dot(n) => {
@@ -1322,9 +1320,20 @@ impl Pages {
         let mut b = [0u8; 16];
         let air = self.air;
         for (k, (name, state)) in STATUS.iter().enumerate() {
-            // Wi-Fi and Bluetooth as they are now (R682); the others say
-            // plainly they have no driver yet.
+            // Wi-Fi and Bluetooth as they are now (R682), the battery's
+            // charge (R707): its level off the dock, on it CHARGING until
+            // full (Windows Mobile's Power page, as one word).
             let state: &[u8] = match k {
+                0 => match self.sys.charge {
+                    Some((100.., true)) => b"FULL",
+                    Some((_, true)) => b"CHARGING",
+                    Some((lv, false)) => {
+                        let mut d = [0u8; 4];
+                        let k = join(&mut b, &[num(usize::from(lv), &mut d), b"%"]);
+                        &b[..k]
+                    }
+                    None => b"...",
+                },
                 1 if !air.wifi => b"OFF",
                 1 => match &air.net {
                     Some((n, l)) => &n[..usize::from(*l)],
