@@ -718,6 +718,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.slide.on = on;
     }
 
+    /// R524: the service's time on slid frames, us: planning, the rows,
+    /// the commit, and of that the backdrop behind.
+    #[must_use]
+    pub fn slide_took(&self) -> [u32; 4] {
+        self.three_d.as_deref().map_or([0; 4], |t| t.slide.took)
+    }
+
     /// The slides so far (R524).
     #[must_use]
     pub const fn slide_stats(&self) -> slide::SlideStats {

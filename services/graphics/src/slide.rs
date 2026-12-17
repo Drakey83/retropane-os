@@ -191,14 +191,31 @@ pub(crate) struct Glasses {
     screens: [Option<Glass>; 2],
     /// This frame's, for [`Graphics::slide_paint`].
     now: Option<Glass>,
+    /// The list's window and offset at the last frame that had one, and
+    /// frames since it last moved: a slide only while it moves.
+    last: Option<(Rect, i32)>,
+    still: u8,
+    /// The service's time on slid frames, us (its clock's): planning,
+    /// the rows into the picture, the commit (its 2D frame and the
+    /// backdrop behind), and of that the backdrop's copies queued.
+    pub(crate) took: [u32; 4],
 }
 
 impl Glasses {
     pub(crate) const NEW: Self = Self {
         screens: [None, None],
         now: None,
+        last: None,
+        still: 0,
+        took: [0; 4],
     };
 }
+
+/// Frames a slid list may stand still before it is handed back (a finger
+/// pausing mid-drag keeps its slide; a picture moving in a still list, the
+/// Music card's record, never holds one: slide-2 on the X51v, 2026-12-16,
+/// the record's rows drawn into the picture every frame, Music at 20 fps).
+const STILL_FRAMES: u8 = 4;
 
 /// A frame slid: where, and what lies behind.
 struct Plan {
@@ -233,16 +250,38 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         {
             return None;
         }
+        let ticks = self.row_ticks();
+        let t0 = ticks();
         let plan = if self.slide.on {
             self.slide_plan(frame)
         } else {
             Err(Why::NoList)
         };
         match plan {
-            Ok(p) => match self.slide_rows(frame, &p) {
-                Ok(c) => Some(self.slide_commit(frame, c, p, clock)),
-                Err(why) => self.slide_refused(frame, why, clock),
-            },
+            Ok(p) => {
+                let t1 = ticks();
+                let rows = self.slide_rows(frame, &p);
+                let t2 = ticks();
+                let r = match rows {
+                    Ok(c) => Some(self.slide_commit(frame, c, p, clock)),
+                    Err(why) => self.slide_refused(frame, why, clock),
+                };
+                let t3 = ticks();
+                if let Some(t) = self.three_d.as_deref_mut() {
+                    let took = &mut t.slide.took;
+                    for (k, d) in [
+                        t1.wrapping_sub(t0),
+                        t2.wrapping_sub(t1),
+                        t3.wrapping_sub(t2),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        took[k] = took[k].wrapping_add(d);
+                    }
+                }
+                r
+            }
             Err(why) => self.slide_refused(frame, why, clock),
         }
     }
@@ -304,6 +343,19 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let (win, offset, area) = compose::eligible(frame)?;
         if self.three_d.is_none() || self.rows.is_none() {
             return Err(Why::No3d);
+        }
+        // Only while it moves (a few frames' pause kept).
+        let live = self.slide.live;
+        if let Some(t) = self.three_d.as_deref_mut() {
+            let g = &mut t.slide;
+            // (a list first seen hasn't moved: its first frame drawn as
+            // ever, the slide from the frame that moves it)
+            let moved = g.last.is_some_and(|l| l != (win, offset));
+            g.last = Some((win, offset));
+            g.still = if moved { 0 } else { g.still.saturating_add(1) };
+            if !moved && (!live || g.still > STILL_FRAMES) {
+                return Err(Why::Still);
+            }
         }
         if self.two_d.depth_busy() || self.opening {
             return Err(Why::Depth);
@@ -516,6 +568,8 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         }
         let was = self.three_d.as_deref().and_then(|t| t.slide.screens[back]);
         let mut px = 0u32;
+        let ticks = self.row_ticks();
+        let t0 = ticks();
         let painted = self.two_d.behind(mid, self.slide.floor, &mut |put| {
             let mut put = |r: Rect, lit: bool| {
                 px += u32::from(r.w) * u32::from(r.h);
@@ -531,6 +585,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         });
         self.slide.stats.painted = self.slide.stats.painted.wrapping_add(px);
         if let Some(t) = self.three_d.as_deref_mut() {
+            t.slide.took[3] = t.slide.took[3].wrapping_add(ticks().wrapping_sub(t0));
             t.slide.screens[back] = painted.then_some(now);
         }
     }
