@@ -1020,6 +1020,74 @@ fn test_on_a_paired_headset_connects_then_chimes() {
     assert!(asks(&mut w).is_empty(), "no chime without the connection");
 }
 
+/// A headset's services (Windows Mobile's Services tab): its buttons'
+/// switch under it, by stylus and D-pad, asks the OS to keep it with the
+/// bond; the OS's word on it shows, a later Found note leaving it as it is;
+/// a controller has no such row.
+#[test]
+fn a_headset_s_buttons_are_switched_off_and_on_through_the_os() {
+    let says = |w: &mut Wireless, words: &[u8]| {
+        let mut f = Box::new(Frame::new());
+        rp_app::guard::draw_through(&mut *w, &mut f, &ctx());
+        f.cmds()
+            .any(|c| matches!(*c, Cmd::Text { text, .. } if f.text_of(text) == words))
+    };
+    let mut w = Wireless::new(Layout::Tabs, false, true);
+    w.show_tab(Radio::Bluetooth);
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    let found = radio::Note::Found {
+        id: 0x80,
+        name,
+        len: 3,
+        kind: radio::Kind::Headset,
+        paired: true,
+        connected: true,
+    };
+    w.radio_note(found);
+    w.radio_note(radio::Note::Services { id: 0x80, off: 0 });
+    let i = (0..DEVS as u8).find(|&i| w.dev(i).is_some()).unwrap();
+    tap_hit(&mut w, Hit::Dev(i));
+    assert!(
+        walk(&mut w).contains(&Hit::DevButtons(i)),
+        "the switch out of the D-pad's reach"
+    );
+    assert!(says(&mut w, b"Its buttons play, pause and skip"));
+    let _ = asks(&mut w);
+    tap_hit(&mut w, Hit::DevButtons(i));
+    assert_eq!(
+        asks(&mut w),
+        [radio::Ask::Services {
+            id: 0x80,
+            off: radio::BUTTONS_OFF
+        }]
+    );
+    assert!(says(&mut w, b"Its buttons do nothing here"));
+    // the OS's word, then a connection's Found: still off
+    w.radio_note(radio::Note::Services {
+        id: 0x80,
+        off: radio::BUTTONS_OFF,
+    });
+    w.radio_note(found);
+    assert_eq!(w.dev(i).unwrap().off, radio::BUTTONS_OFF);
+    tap_hit(&mut w, Hit::DevButtons(i));
+    assert_eq!(asks(&mut w), [radio::Ask::Services { id: 0x80, off: 0 }]);
+    // a controller: no buttons switch
+    let mut c = Wireless::new(Layout::Tabs, false, true);
+    c.show_tab(Radio::Bluetooth);
+    c.radio_note(radio::Note::Found {
+        id: 0x80,
+        name,
+        len: 3,
+        kind: radio::Kind::Controller,
+        paired: true,
+        connected: true,
+    });
+    let k = (0..DEVS as u8).find(|&k| c.dev(k).is_some()).unwrap();
+    tap_hit(&mut c, Hit::Dev(k));
+    assert!(!walk(&mut c).contains(&Hit::DevButtons(k)));
+}
+
 /// Windows Mobile's Display Name: RENAME under an open paired device types
 /// its name in the row, DONE (or SAVE) shows it at once and asks the OS to
 /// keep it with the bond; Cancel keeps the old one, an empty name too; a

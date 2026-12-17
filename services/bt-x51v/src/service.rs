@@ -556,6 +556,12 @@ impl Service {
         self.sink.as_mut().and_then(crate::sink::Sink::take_turned)
     }
 
+    /// The headset playing the OS's sound, if one is.
+    #[must_use]
+    pub fn headset_addr(&self) -> Option<rp_bt::Addr> {
+        self.sink.as_ref().map(|s| s.addr)
+    }
+
     /// A button pressed on the headset since the last call (play, pause,
     /// next, previous, its volume keys).
     pub fn headset_key(&mut self) -> Option<rp_bt::avrcp::Key> {

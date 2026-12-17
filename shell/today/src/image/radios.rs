@@ -874,6 +874,30 @@ pub(super) fn bt_ask(
             );
             bt_bonds_note(b, shell);
         }
+        // a paired device's services (Windows Mobile's Services tab): kept
+        // with its bond at once, no reconnect, the store sealed again
+        Ask::Services { id, off } => {
+            let slot = usize::from(id.wrapping_sub(0x80));
+            let bond = b.svc.host.bonds.at(slot).copied().filter(|_| id >= 0x80);
+            let Some(mut bond) = bond else {
+                let _ = writeln!(RunLog, "bluetooth: services {id:#04x}: no such bond");
+                return;
+            };
+            bond.off = off & rp_bt::bonds::BUTTONS_OFF;
+            b.svc.host.bonds.add(bond);
+            let kept = bt_save(b, card);
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: a bond's services off {:#04x}, the store {}",
+                bond.off,
+                if kept {
+                    "sealed on the card again"
+                } else {
+                    "NOT written"
+                }
+            );
+            bt_bonds_note(b, shell);
+        }
         // the owner's answer to a file offered (R677)
         Ask::FileAnswer(yes) => {
             b.file_note = None;
@@ -1029,6 +1053,12 @@ pub(super) fn bt_bonds_note(b: &Bt, shell: &mut Shell) {
             paired: true,
             connected: bt_linked(b, &bond.addr),
         });
+        if bond.kind == rp_bt::bonds::Kind::Audio {
+            shell.radio_note(Note::Services {
+                id: 0x80 + i as u8,
+                off: bond.off,
+            });
+        }
     }
 }
 

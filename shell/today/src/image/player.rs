@@ -853,7 +853,21 @@ pub(super) fn headset_word(
     now: u32,
 ) -> Option<&'static [u8]> {
     use rp_bt::avrcp::Act;
-    let key = bt?.svc.headset_key()?;
+    let bt = bt?;
+    let key = bt.svc.headset_key()?;
+    // its buttons turned off under it in Wireless: left alone
+    let off = bt
+        .svc
+        .headset_addr()
+        .and_then(|a| bt.svc.host.bonds.get(&a))
+        .map_or(0, |b| b.off);
+    if off & rp_bt::bonds::BUTTONS_OFF != 0 {
+        let _ = writeln!(
+            RunLog,
+            "music: the headset's {key:?} left alone: its buttons are off"
+        );
+        return None;
+    }
     let m = music.as_mut()?;
     let w: Option<&'static [u8]> = match rp_bt::avrcp::act(key, m.song.is_some(), m.paused) {
         Act::Toggle => Some(b"pause"),

@@ -96,6 +96,14 @@ pub enum Ask {
         /// Its length.
         len: u8,
     },
+    /// Paired device `id`'s services turned off ([`BUTTONS_OFF`]; 0: all
+    /// on), kept with its bond; its [`Note::Services`] follows.
+    Services {
+        /// The service's number for the device.
+        id: u8,
+        /// The services turned off.
+        off: u8,
+    },
     /// A short sound in the connected headset (the chime), to hear that
     /// the OS's sound goes there.
     TestSound,
@@ -233,6 +241,7 @@ impl core::fmt::Debug for Ask {
             Ask::Disconnect(i) => write!(f, "Disconnect({i})"),
             Ask::Forget(i) => write!(f, "Forget({i})"),
             Ask::Rename { id, name: n, len } => write!(f, "Rename({id}, \"{}\")", name(&n, len)),
+            Ask::Services { id, off } => write!(f, "Services({id}, off {off:#04x})"),
             Ask::TestSound => f.write_str("TestSound"),
             Ask::Random => f.write_str("Random"),
             Ask::WifiPower(on) => write!(f, "WifiPower({on})"),
@@ -278,6 +287,9 @@ impl core::fmt::Debug for Ask {
 /// The longest file name a [`Note::FileOffered`] carries (a longer one is
 /// cut, its end kept: the extension says what it is).
 pub const FILE_NAME: usize = 48;
+
+/// A headset's buttons left alone by the player ([`Ask::Services`]).
+pub const BUTTONS_OFF: u8 = 1;
 
 /// A proxy's longest host name.
 pub const PROXY_HOST: usize = 63;
@@ -448,6 +460,14 @@ pub enum Kind {
 /// What the radios tell an app.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Note {
+    /// Paired device `id`'s services turned off ([`BUTTONS_OFF`]), as its
+    /// bond keeps them.
+    Services {
+        /// The service's number for the device.
+        id: u8,
+        /// The services turned off.
+        off: u8,
+    },
     /// The radios as they are now.
     Radios {
         /// Wi-Fi on.

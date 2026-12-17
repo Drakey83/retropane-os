@@ -37,7 +37,13 @@ pub const DESC_MAX: usize = 256;
 /// it played steadily and its run of clean plays, so the next song starts
 /// at that headset's own best (a version 2 or 3 file opens with none
 /// learned, and is written as version 4 at the next save).
-pub const MAGIC: &[u8; 8] = b"RPBOND4\0";
+///
+/// Version 5 keeps the services turned off on each device ([`BUTTONS_OFF`]:
+/// a headset's buttons left alone by the player); a version 2, 3 or 4 file
+/// opens with every service on, and is written as version 5.
+pub const MAGIC: &[u8; 8] = b"RPBOND5\0";
+/// Version 4's first bytes.
+const MAGIC_V4: &[u8; 8] = b"RPBOND4\0";
 /// Version 3's first bytes.
 const MAGIC_V3: &[u8; 8] = b"RPBOND3\0";
 /// Version 2's first bytes.
@@ -54,7 +60,8 @@ pub const TAG: usize = 16;
 /// One record's length in the sealed body: address, link key, kind,
 /// descriptor length, descriptor, name length, name, then (version 3)
 /// vendor and product IDs.
-const RECORD: usize = RECORD_V3 + 2;
+const RECORD: usize = RECORD_V4 + 1;
+const RECORD_V4: usize = RECORD_V3 + 2;
 const RECORD_V3: usize = RECORD_V2 + 4;
 const RECORD_V2: usize = 6 + 16 + 1 + 2 + DESC_MAX + 1 + NAME;
 /// Where a record's name starts.
@@ -63,12 +70,22 @@ const NAME_AT: usize = 25 + DESC_MAX;
 const BODY: usize = 1 + MAX * RECORD;
 const BODY_V2: usize = 1 + MAX * RECORD_V2;
 const BODY_V3: usize = 1 + MAX * RECORD_V3;
+const BODY_V4: usize = 1 + MAX * RECORD_V4;
 /// The whole file's length.
 pub const FILE: usize = MAGIC.len() + NONCE + BODY + TAG;
 /// A version 2 file's length.
 const FILE_V2: usize = MAGIC.len() + NONCE + BODY_V2 + TAG;
 /// A version 3 file's length.
 const FILE_V3: usize = MAGIC.len() + NONCE + BODY_V3 + TAG;
+/// A version 4 file's length.
+const FILE_V4: usize = MAGIC.len() + NONCE + BODY_V4 + TAG;
+
+/// A service turned off on a device (Wireless's switch under it): a
+/// headset's buttons (play, pause, next, previous) left alone by the
+/// player.
+pub const BUTTONS_OFF: u8 = 1;
+/// Every service bit known: another set is a file this code didn't write.
+const OFF_KNOWN: u8 = BUTTONS_OFF;
 
 /// What a bond is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,6 +166,8 @@ pub struct Bond {
     /// the bitpool it played steadily (0: none learned yet) and how many
     /// plays in a row ran clean at it.
     pub level: (u8, u8),
+    /// Its services turned off ([`BUTTONS_OFF`]; 0: all on).
+    pub off: u8,
 }
 
 impl Bond {
@@ -165,6 +184,7 @@ impl Bond {
             name: [0; NAME],
             ids: None,
             level: (0, 0),
+            off: 0,
         }
     }
 
@@ -339,6 +359,7 @@ impl Store {
             r[RECORD_V2 + 2..RECORD_V3].copy_from_slice(&p.to_le_bytes());
             r[RECORD_V3] = b.level.0;
             r[RECORD_V3 + 1] = b.level.1;
+            r[RECORD_V4] = b.off;
         }
         let t = rp_crypto::aead::seal(key, nonce, head, body);
         tag.copy_from_slice(&t);
@@ -366,6 +387,7 @@ impl Store {
         // the version by its first bytes, and its length must agree
         let record = match (file.get(..MAGIC.len()), file.len()) {
             (Some(m), FILE) if m == MAGIC => RECORD,
+            (Some(m), FILE_V4) if m == MAGIC_V4 => RECORD_V4,
             (Some(m), FILE_V3) if m == MAGIC_V3 => RECORD_V3,
             (Some(m), FILE_V2) if m == MAGIC_V2 => RECORD_V2,
             _ => return Err(Refused::NotOurs),
@@ -414,8 +436,14 @@ impl Store {
                 let (v, p) = (u16::from_le_bytes([v0, v1]), u16::from_le_bytes([p0, p1]));
                 b.ids = (v != 0).then_some((v, p));
             }
-            if let [l, c] = r[record.min(RECORD_V3)..] {
-                b.level = (l, c);
+            if record >= RECORD_V4 {
+                b.level = (r[RECORD_V3], r[RECORD_V3 + 1]);
+            }
+            if record >= RECORD {
+                if r[RECORD_V4] & !OFF_KNOWN != 0 {
+                    return Err(Refused::Malformed);
+                }
+                b.off = r[RECORD_V4];
             }
             s.bonds[i] = Some(b);
         }
@@ -522,8 +550,9 @@ pub fn load_in(keep: &mut dyn Keep, key: &[u8; KEY], room: &mut [u8]) -> Result<
     };
     let s = match keep.read(PATH, f) {
         None => Ok(Store::new()),
-        // this version, or version 3 or 2 (opened, written as 4 at the next save)
-        Some(n @ (FILE | FILE_V3 | FILE_V2)) => Store::open_in(key, &mut f[..n]),
+        // this version, or version 4, 3 or 2 (opened, written as 5 at the
+        // next save: no device paired again)
+        Some(n @ (FILE | FILE_V4 | FILE_V3 | FILE_V2)) => Store::open_in(key, &mut f[..n]),
         Some(_) => Err(Refused::NotOurs),
     };
     f.fill(0);
@@ -644,6 +673,67 @@ mod tests {
         // version 3's magic on version 4's length isn't ours
         let mut wrong = f;
         wrong[..8].copy_from_slice(MAGIC_V3);
+        assert_eq!(Store::open(&K, &wrong), Err(Refused::NotOurs));
+    }
+
+    /// A headset's services kept through a seal and an open; a version 4
+    /// store (before them) opens with every service on and its level
+    /// whole; a service bit this code doesn't know is refused.
+    #[test]
+    fn services_are_kept_and_a_version_4_store_opens_with_all_on() {
+        let mut s = Store::new();
+        let mut h = Bond::new([4; 6], [0x33; 16], Kind::Audio);
+        h.level = (35, 3);
+        h.off = BUTTONS_OFF;
+        s.add(h);
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        let b = *Store::open(&K, &f).unwrap().get(&[4; 6]).unwrap();
+        assert_eq!((b.off, b.level), (BUTTONS_OFF, (35, 3)));
+        // the body opened, cut to version 4's records, or a bit set
+        let reseal = |magic: &[u8; 8], record: usize, bad: bool| {
+            let mut plain = f;
+            let tag: [u8; TAG] = f[FILE - TAG..].try_into().unwrap();
+            let (head, rest) = plain.split_at_mut(MAGIC.len() + NONCE);
+            let (b5, _) = rest.split_at_mut(BODY);
+            assert!(rp_crypto::aead::open(&K, &N, head, b5, &tag));
+            let body_len = 1 + MAX * record;
+            let mut out = std::vec![0u8; MAGIC.len() + NONCE + body_len + TAG];
+            out[..8].copy_from_slice(magic);
+            out[8..8 + NONCE].copy_from_slice(&N);
+            let (h2, rest2) = out.split_at_mut(MAGIC.len() + NONCE);
+            let (body, t2) = rest2.split_at_mut(body_len);
+            body[0] = b5[0];
+            for i in 0..MAX {
+                body[1 + i * record..1 + (i + 1) * record]
+                    .copy_from_slice(&b5[1 + i * RECORD..1 + i * RECORD + record]);
+            }
+            if bad {
+                body[1 + RECORD_V4] |= 0x80;
+            }
+            t2.copy_from_slice(&rp_crypto::aead::seal(&K, &N, h2, body));
+            out
+        };
+        let v4 = reseal(MAGIC_V4, RECORD_V4, false);
+        let b = *Store::open(&K, &v4).unwrap().get(&[4; 6]).unwrap();
+        assert_eq!((b.off, b.level), (0, (35, 3)), "every service on");
+        // read from the card as the OS does: the owner's version 4 file
+        // opens, no headset paired again, and is written back as version 5
+        let mut m = Mem::default();
+        assert!(m.write(PATH, &v4));
+        let back = load(&mut m, &K).unwrap();
+        assert_eq!(back.get(&[4; 6]).unwrap().level, (35, 3));
+        assert!(save(&mut m, &back, &K, &N));
+        let mut again = [0u8; FILE + 8];
+        assert_eq!(m.read(PATH, &mut again), Some(FILE));
+        assert_eq!(&again[..8], MAGIC);
+        assert_eq!(
+            Store::open(&K, &reseal(MAGIC, RECORD, true)),
+            Err(Refused::Malformed)
+        );
+        // version 4's magic on version 5's length isn't ours
+        let mut wrong = f;
+        wrong[..8].copy_from_slice(MAGIC_V4);
         assert_eq!(Store::open(&K, &wrong), Err(Refused::NotOurs));
     }
 

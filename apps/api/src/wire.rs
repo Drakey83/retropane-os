@@ -303,7 +303,7 @@ cases!(radio::Ask {
     12 WifiSave { name, len, pass, plen, hidden }, 13 WifiForget { name, len }, 14 WifiJoin,
     15 WifiInfo, 16 WifiRenew, 17 WifiPing(v), 18 WifiCheck,
     19 WifiAddress { name, len, set }, 20 WifiAddressOf { name, len }, 21 FileAnswer(v),
-    22 Rename { id, name, len }, 23 WifiDoze(v),
+    22 Rename { id, name, len }, 23 WifiDoze(v), 24 Services { id, off },
 });
 cases!(radio::Doze { 0 Auto, 1 On, 2 Off });
 
@@ -441,6 +441,7 @@ mod tests {
             plen: 63,
             hidden: true,
         }));
+        same(Some(radio::Ask::Services { id: 0x81, off: 1 }));
         same(Some(radio::Ask::Rename {
             id: 0x81,
             name: [b'n'; 32],

@@ -196,6 +196,8 @@ pub struct Dev {
     /// The radio service's number for it ([`rp_app::radio::Note::Found`]);
     /// [`NO_ID`] for a device the service never named (the samples).
     pub id: u8,
+    /// Its services turned off ([`radio::BUTTONS_OFF`]).
+    pub off: u8,
 }
 
 /// A device the radio service hasn't named.
@@ -255,6 +257,8 @@ pub enum Hit {
     Dev(u8),
     /// A connected headset's TEST: the chime in it.
     DevTest(u8),
+    /// A paired headset's buttons switch: whether they run the music.
+    DevButtons(u8),
     /// An open paired device's CONNECT or DISCONNECT (a headset's).
     DevLink(u8),
     /// An open paired device's FORGET (asked once more, then done).
@@ -878,6 +882,7 @@ impl Dev {
             connected,
             battery,
             id: NO_ID,
+            off: 0,
         }
     }
 
@@ -2477,6 +2482,20 @@ impl Wireless {
                     self.target(Hit::DevTest(i), full, ky);
                     row += 1;
                 }
+                // its services: a headset's buttons run the music, or not
+                if d.kind == Kind::Headset && d.id != NO_ID {
+                    let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
+                    if let Some(r) = card.and_then(|c| c.row(row)) {
+                        let (note, word): (&[u8], &[u8]) = if d.off & radio::BUTTONS_OFF == 0 {
+                            (b"Its buttons play, pause and skip", b"ON")
+                        } else {
+                            (b"Its buttons do nothing here", b"OFF")
+                        };
+                        sub_key(f, cx, r, note, word);
+                    }
+                    self.target(Hit::DevButtons(i), full, ky);
+                    row += 1;
+                }
                 // RENAME: the name typed in the row itself, SAVE to keep it
                 let ky = y + 4 + i32::from(row) * i32::from(kit::ROW);
                 if let Some(r) = card.and_then(|c| c.row(row)) {
@@ -2670,6 +2689,7 @@ impl Wireless {
             Some(d) if d.paired && self.dev_open == Some(i) => {
                 2 + u16::from(linkable(&d))
                     + u16::from(linkable(&d) && d.kind == Kind::Headset)
+                    + u16::from(d.kind == Kind::Headset && d.id != NO_ID)
                     + u16::from(self.forget_ask == Some(i))
             }
             _ => 0,
@@ -2994,6 +3014,16 @@ impl Wireless {
                     name[..n].copy_from_slice(&d.name()[..n]);
                     self.forget_ask = None;
                     self.renaming = Some((i, name, n as u8));
+                }
+            }
+            Hit::DevButtons(i) => {
+                if let Some(d) = self.devs[usize::from(i)]
+                    .as_mut()
+                    .filter(|d| d.paired && d.id != NO_ID)
+                {
+                    d.off ^= radio::BUTTONS_OFF;
+                    let (id, off) = (d.id, d.off);
+                    self.ask(radio::Ask::Services { id, off });
                 }
             }
             Hit::DevTest(i) => match self.devs[usize::from(i)] {
@@ -3875,6 +3905,16 @@ impl Wireless {
                 }
                 self.found(d);
                 self.connect_paired(id);
+            }
+            radio::Note::Services { id, off } => {
+                if let Some(d) = self
+                    .devs
+                    .iter_mut()
+                    .flatten()
+                    .find(|d| d.paired && d.id == id)
+                {
+                    d.off = off;
+                }
             }
             radio::Note::SearchDone => {
                 if self.searching {
