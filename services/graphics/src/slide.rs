@@ -243,6 +243,15 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if self.slide.live && self.commit_pending() {
             return Some(Err(Error::Busy));
         }
+        // Switched off, and handed back: the picture given back, so the
+        // compose has the room again.
+        if !self.slide.on
+            && !self.slide.live
+            && self.job == Job::None
+            && let Some((c, h, _)) = self.slide.pic.take()
+        {
+            let _ = self.free_picture(c, h);
+        }
         if !self.slide.on && !self.slide.live
             || self.job != Job::None
             || self.aside_held()
@@ -259,6 +268,11 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         };
         match plan {
             Ok(p) => {
+                // The compose's scene closed and its ring and backdrops
+                // given back before the picture is asked for: the slide
+                // stands in for it (slide-4, 2026-12-17: the ring held the
+                // pool).
+                self.quit(frame, Why::NoList);
                 let t1 = ticks();
                 let rows = self.slide_rows(frame, &p);
                 let t2 = ticks();

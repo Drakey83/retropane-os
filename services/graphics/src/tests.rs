@@ -4135,6 +4135,43 @@ mod moving {
         }
     }
 
+    /// R524, slide-4 on the X51v (2026-12-17): with the switch on, the 3D
+    /// compose neither warms rows nor composes, and gives its ring back at
+    /// the next moving frame, so the slide's picture has the pool's room.
+    #[test]
+    fn the_switch_on_gives_the_composes_room_to_the_slide() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        for k in 0..3 {
+            let _ = r.frame_moving(&mut faded_list(10 * k, 32, 32, 0));
+        }
+        let ring = |r: &Rig| {
+            r.g.three_d
+                .as_deref()
+                .is_some_and(|t| t.compose.ring.is_some())
+        };
+        assert!(ring(&r), "the compose built its ring");
+        r.g.set_slide_lists(true);
+        assert!(!r.g.rows_warm(&faded_list(30, 32, 32, 0)), "no rows warmed");
+        assert_eq!(r.frame_moving(&mut faded_list(40, 32, 32, 0)), Step::Shown);
+        assert!(!ring(&r), "its ring given back");
+        assert_eq!(r.g.slide_stats().begun, 1, "slid");
+        // Switched off again: handed back, the picture given back, and the
+        // compose builds its ring once more.
+        r.g.set_slide_lists(false);
+        for k in 5..9 {
+            // (its rows warmed in the idle passes, as the image does)
+            let mut n = 0;
+            while r.g.rows_warm(&faded_list(10 * k, 32, 32, 0)) && n < 64 {
+                n += 1;
+            }
+            let _ = r.frame_moving(&mut faded_list(10 * k, 32, 32, 0));
+        }
+        assert_eq!(r.g.slide_stats().ended, 1, "handed back");
+        assert!(!r.video().0, "the layer is off");
+        assert!(ring(&r), "the compose's ring again");
+    }
+
     /// R524, slide-2 on the X51v (2026-12-16): a list slides only while it
     /// moves. Standing still (a picture changing in it, as the Music card's
     /// record), its slide lasts its first frame and a pause, then is handed

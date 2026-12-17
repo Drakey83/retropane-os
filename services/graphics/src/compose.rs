@@ -345,7 +345,7 @@ impl Stats {
 /// The compose's state, kept in the program's [`crate::ThreeD`].
 pub(crate) struct State {
     pub(crate) client: Option<ClientId>,
-    ring: Option<Handle>,
+    pub(crate) ring: Option<Handle>,
     /// The list's edges as last faded ([`Frame::fades`]).
     fades: [Option<(Rect, u32)>; 2],
     /// The backdrop's block, and the floor picture (place, generation)
@@ -1457,9 +1457,19 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if let Some(r) = self.slide_frame(frame, clock) {
             return r;
         }
+        // With the switch on the slide stands in for the compose: its
+        // scene closed and its ring and backdrops given back, so the
+        // slide's picture has the room (slide-4 on the X51v, 2026-12-17:
+        // the compose's ring, built ahead, held the pool, every slide
+        // refused for its client).
+        if self.slide.on {
+            if self.job == crate::Job::None {
+                self.quit(frame, Why::NoList);
+            }
         // The look's fade's frame is a whole 2D frame flipped under the old
         // picture: no scene opened for it.
-        if self.job == crate::Job::None && !self.aside_held() && !self.fade_wants_flip_soon() {
+        } else if self.job == crate::Job::None && !self.aside_held() && !self.fade_wants_flip_soon()
+        {
             let ticks = self.row_ticks();
             let t0 = ticks();
             let composed = match self.take_ahead(frame) {
@@ -1941,6 +1951,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         };
         t.compose.warms = true;
         let mine = t.compose.client;
+        // (the slide, when switched on, needs no rows ahead: R524)
+        if self.slide.on {
+            return self.warm_ended(7);
+        }
         // (why it ended, for the run's log: today-0100's first drag in
         // Music found 710 rows missing)
         // (an open scene of ours has its rows; another's keeps the core)
