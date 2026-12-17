@@ -68,8 +68,12 @@ pub const TABS: [Tab; 6] = [
     Tab::Genres,
     Tab::Lists,
 ];
-/// Now Playing's foot: the first five of them.
-const TAB_WORDS: [&[u8]; 5] = [b"Playing", b"Albums", b"Songs", b"Artists", b"Genres"];
+/// Now Playing's foot: all six, Lists (and Spotify's rows in it) one tap
+/// from the song (the owner, kit os-0041, 2026-12-17: "list should be
+/// available in now playing so its easy to find").
+pub(crate) const TAB_WORDS: [&[u8]; 6] = [
+    b"Playing", b"Albums", b"Songs", b"Artists", b"Genres", b"Lists",
+];
 /// Settings' "Opens on": its choices' order as first kept.
 const OPENS: [Tab; 6] = [
     Tab::Now,

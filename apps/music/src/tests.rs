@@ -2291,3 +2291,23 @@ fn a_spotify_page_that_fails_says_so_and_is_tried_again() {
     tap(&mut p, r.x + 20, r.y + 10);
     assert_eq!(p.cloud.load, Load::Due);
 }
+
+/// Now Playing's foot carries every tab, Lists included, and each word
+/// fits its tab (the owner, kit os-0041: Lists was two taps away).
+#[test]
+fn now_playing_s_foot_has_lists_and_every_word_fits() {
+    use crate::music_app::{TAB_WORDS, TABS};
+    assert_eq!(TAB_WORDS.len(), TABS.len());
+    assert_eq!(TAB_WORDS[5], b"Lists");
+    let cx = ctx(0);
+    for (k, w) in TAB_WORDS.iter().enumerate() {
+        let r = rp_app::kit::foot_tab(TAB_WORDS.len(), k);
+        assert!(
+            cx.fonts.ui.width(w) + 6 <= r.w,
+            "{:?}: {} px in a {} px tab",
+            core::str::from_utf8(w),
+            cx.fonts.ui.width(w),
+            r.w
+        );
+    }
+}
