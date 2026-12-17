@@ -4172,6 +4172,27 @@ mod moving {
         assert!(ring(&r), "the compose's ring again");
     }
 
+    /// R524, slide-5 on the X51v (2026-12-17): a slide refused its picture
+    /// for room closes the client it opened, so frame after frame it is
+    /// refused for room, never for want of a client.
+    #[test]
+    fn a_slide_refused_its_picture_leaves_no_client_open() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        r.g.set_slide_lists(true);
+        // (the pool left with less than the picture: twice the area's rows)
+        let free = r.g.pool.free_bytes();
+        let need = 2 * u32::from(AREA.h) * u32::from(AREA.w) * 4;
+        assert!(free > need);
+        let _ = r.g.pool.alloc(free - need / 2, 128).unwrap();
+        for k in 0..40 {
+            let _ = r.frame_moving(&mut faded_list(4 * k, 32, 32, 0));
+            let st = r.g.slide_stats();
+            assert_eq!(st.begun, 0, "{k}");
+            assert_eq!(st.why, Some(crate::compose::Why::RoomRing), "{k}: {st:?}");
+        }
+    }
+
     /// R524, slide-2 on the X51v (2026-12-16): a list slides only while it
     /// moves. Standing still (a picture changing in it, as the Music card's
     /// record), its slide lasts its first frame and a pause, then is handed

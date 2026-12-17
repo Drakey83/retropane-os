@@ -5,9 +5,12 @@
 //! Rule 0. A scrolled layer is kept in tiles made again as they leave the
 //! window (Core Animation's, Android's), each joined to the next by the GPU
 //! that blends them. The display here reads one straight run of rows and
-//! joins nothing, so ours keeps every row twice, [`RING`] apart: whatever
+//! joins nothing, so ours keeps every row twice, a ring apart: whatever
 //! the offset, the window's rows lie in one run, and a list of any length
-//! slides with nothing ever moved or started over.
+//! slides with nothing ever moved or started over. The ring is the list's
+//! own area (the most its window shows), so the picture is twice the area
+//! and no more (slide-5 on the X51v, 2026-12-17: a fixed 512-row ring made
+//! 1.97 MB, past the 1.79 MB the pool has with an app open).
 
 use rp_draw::{Cmd, Frame, Rect};
 use rp_hal_api::RegisterBus;
@@ -20,24 +23,19 @@ use crate::compose::{
 };
 use crate::{ClientId, Error, Graphics, Handle, Job, LayerState, Source, Step, Window};
 
-/// Rows the picture holds before they come round again (a window is at most
-/// this tall).
-pub const RING: usize = 512;
-/// The picture's rows: each content row twice.
-pub const ROWS: usize = 2 * RING;
-
-/// The picture's two rows for content row `row`.
+/// The picture's two rows for content row `row`, its ring `ring` rows (the
+/// picture `2 * ring` rows: each content row twice).
 #[must_use]
-pub const fn places(row: i32) -> [usize; 2] {
-    let at = row.rem_euclid(RING as i32) as usize;
-    [at, at + RING]
+pub const fn places(row: i32, ring: u16) -> [usize; 2] {
+    let at = row.rem_euclid(ring as i32) as usize;
+    [at, at + ring as usize]
 }
 
 /// The picture's row a window from content row `first` starts at: it and
-/// the [`RING`] after it are the rows from `first` on.
+/// the `ring` after it are the rows from `first` on.
 #[must_use]
-pub const fn start(first: i32) -> u16 {
-    first.rem_euclid(RING as i32) as u16
+pub const fn start(first: i32, ring: u16) -> u16 {
+    first.rem_euclid(ring as i32) as u16
 }
 
 /// Content row `row`'s pixels as a 16-bit picture would have them, two to a
@@ -170,8 +168,8 @@ pub struct SlideStats {
 pub(crate) struct Slide {
     /// The owner's switch.
     pub(crate) on: bool,
-    /// Its client and rows picture, and that picture's width.
-    pic: Option<(ClientId, Handle, u16)>,
+    /// Its client and rows picture, and that picture's width and ring.
+    pic: Option<(ClientId, Handle, u16, u16)>,
     /// The layer shows the rows over [`Self::mid`], the screens the
     /// backdrop there.
     live: bool,
@@ -248,7 +246,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if !self.slide.on
             && !self.slide.live
             && self.job == Job::None
-            && let Some((c, h, _)) = self.slide.pic.take()
+            && let Some((c, h, ..)) = self.slide.pic.take()
         {
             let _ = self.free_picture(c, h);
         }
@@ -316,7 +314,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         }
         // Handed back: the frame draws the list's middle again and the
         // layer goes, in one commit.
-        let (c, _, _) = self.slide.pic?;
+        let (c, ..) = self.slide.pic?;
         frame.damage(self.slide.mid);
         self.slide_over();
         self.slide.stats.ended += 1;
@@ -437,20 +435,23 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     #[inline(never)]
     fn slide_rows(&mut self, frame: &Frame, p: &Plan) -> Result<ClientId, Why> {
         let (c, h) = match self.slide.pic {
-            Some((c, h, w)) if w == p.area.w => (c, h),
+            Some((c, h, w, ring)) if w == p.area.w && ring == p.area.h => (c, h),
             held => {
                 let c = match held {
-                    Some((c, h, _)) => {
+                    Some((c, h, ..)) => {
                         let _ = self.free_picture(c, h);
                         c
                     }
                     None => self.client(QUOTA).ok_or(Why::RoomClient)?,
                 };
                 self.slide.pic = None;
-                let h = self
-                    .picture_argb8888(c, p.area.w, ROWS as u16)
-                    .map_err(|_| Why::RoomRing)?;
-                self.slide.pic = Some((c, h, p.area.w));
+                let Ok(h) = self.picture_argb8888(c, p.area.w, 2 * p.area.h) else {
+                    // (the client closed again: slide-5's refused pictures
+                    // each left one open, until none was left)
+                    let _ = self.close(c);
+                    return Err(Why::RoomRing);
+                };
+                self.slide.pic = Some((c, h, p.area.w, p.area.h));
                 self.slide_over();
                 (c, h)
             }
@@ -465,7 +466,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let dim = compose::dim_under(frame, p.area);
         let salt = salt_of(dim);
         let fresh = |w: &[u32], i: usize| (key_at(&w[NOW..], i) ^ salt) | 1;
-        let ring = |i: usize| (p.c0 + i as i32).rem_euclid(RING as i32) as usize;
+        let ring = |i: usize| (p.c0 + i as i32).rem_euclid(i32::from(p.area.h)) as usize;
         let (ax, aw) = (usize::from(p.area.x), usize::from(p.area.w));
         let first = usize::from(p.mid.y - p.area.y);
         let end = first + usize::from(p.mid.h);
@@ -494,7 +495,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             lay_dim(&mut w[..MAX_W * rows], dim);
             for j in 0..rows {
                 let px = &w[j * MAX_W + ax..j * MAX_W + ax + aw];
-                for at in places(p.c0 + (start + j) as i32) {
+                for at in places(p.c0 + (start + j) as i32, p.area.h) {
                     if self.write_picture(c, h, (at * stride) as u32, px).is_err() {
                         out = Err(Why::RoomRingRows);
                     }
@@ -520,7 +521,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         p: Plan,
         clock: &mut C,
     ) -> Result<Step, Error> {
-        let (_, h, _) = self.slide.pic.ok_or(Error::BadHandle)?;
+        let (_, h, ..) = self.slide.pic.ok_or(Error::BadHandle)?;
         if !self.slide.live || self.slide.mid != p.mid {
             self.forget_glass();
         }
@@ -533,7 +534,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if let Some(t) = self.three_d.as_deref_mut() {
             t.slide.now = Some(p.glass);
         }
-        let row = start(p.c0 + i32::from(p.mid.y - p.area.y));
+        let row = start(p.c0 + i32::from(p.mid.y - p.area.y), p.area.h);
         let layer = LayerState {
             src: Source::Picture(h),
             win: Window {
@@ -731,16 +732,19 @@ mod tests {
     /// its row's pixels with its own dither.
     #[test]
     fn a_window_is_one_run_of_the_picture() {
-        let mut pic = vec![0u32; ROWS];
-        for first in [-700, -513, -1, 0, 1, 300, 511, 512, 5000] {
-            for row in first..first + RING as i32 {
-                for p in places(row) {
-                    pic[p] = row as u32;
+        for ring in [448u16, 512] {
+            let n = usize::from(ring);
+            let mut pic = vec![0u32; 2 * n];
+            for first in [-700, -513, -1, 0, 1, 300, 447, 511, 512, 5000] {
+                for row in first..first + n as i32 {
+                    for p in places(row, ring) {
+                        pic[p] = row as u32;
+                    }
                 }
-            }
-            let at = usize::from(start(first));
-            for k in 0..RING {
-                assert_eq!(pic[at + k], (first + k as i32) as u32, "{first} {k}");
+                let at = usize::from(start(first, ring));
+                for k in 0..n {
+                    assert_eq!(pic[at + k], (first + k as i32) as u32, "{ring} {first} {k}");
+                }
             }
         }
         let px = [0xFF80_4020, 0x8012_3456, 0x0000_0000, 0x33FF_FFFF];
