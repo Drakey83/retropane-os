@@ -1474,7 +1474,12 @@ pub const BUDGETS: &[Budget] = &[
         // ZOOM; Settings' Clock & alarms, Start's list, Remove programs,
         // Region; Wi-Fi's proxy; the headset's buttons) and IMA ADPCM WAV
         // in the player; 16.4 KB together; 2,872,446 B measured.
-        max_load: 2806 * 1024,
+        // 2808 KiB later on 2026-12-17 (Claude's call, the owner's
+        // delegation 2026-11-30; his "fix just these bugs"): kit os-0041's
+        // fixes: the music's dive judged, the headset called again, the
+        // bond store sealed after the tap, Wi-Fi's switch kept; 2,873,810 B
+        // measured.
+        max_load: 2808 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

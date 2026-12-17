@@ -1450,6 +1450,36 @@ static ASKS: rt::Global<[Option<Ask>; 4]> = rt::Global::new([None; 4]);
 static ON: rt::Global<bool> = rt::Global::new(false);
 /// The low battery's hold on the radio (`rp_wifi::low`).
 static LOW: rt::Global<rp_wifi::low::Guard> = rt::Global::new(rp_wifi::low::Guard::NEW);
+/// The owner's last switch of Wi-Fi, to be kept on the card.
+static WANTED: rt::Global<Option<bool>> = rt::Global::new(None);
+/// The kept switch read back (once, after start).
+static RESTORED: rt::Global<bool> = rt::Global::new(false);
+
+/// Where the owner's Wi-Fi switch is kept: one byte, 1 on, 0 off (kit
+/// os-0041: Wi-Fi started off every time, "it either doesnt reconnect
+/// automatically or something broke"; once on, it rejoined by itself).
+/// Windows Mobile keeps the radio's state in its registry across resets;
+/// ours keeps the owner's own switch only, never the battery's turning it
+/// off for him.
+pub const ON_PATH: &str = "RetroPane/wifi/on.bin";
+
+/// The open program's ask, noted when it is the owner's Wi-Fi switch.
+pub fn remember(a: Ask) {
+    if let Ask::WifiPower(on) = a {
+        WANTED.with(|w| *w = Some(on));
+    }
+}
+
+/// The owner's switch to keep on the card, if one came since.
+pub fn take_wanted() -> Option<bool> {
+    WANTED.with(Option::take)
+}
+
+/// Whether the kept switch is due to be read back (3 s after start, past
+/// the first screen; once).
+pub fn restore_due(now_ms: u64) -> bool {
+    now_ms > 3_000 && RESTORED.with(|r| !core::mem::replace(r, true))
+}
 
 /// A battery reading for the low battery's hold: Wi-Fi turned off at 5%
 /// off the dock, back on by itself when docked or at 10% if it was on.

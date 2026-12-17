@@ -60,7 +60,9 @@ Before the PC first writes to an X51v's organizer it keeps it as a backup
 The OS asks the dock's PC for LegacySync's address once each time it is
 docked and keeps it where Music does, so it works with no app ever opened.
 
-On the dock's power the connection is held. On the battery it is opened
+On the dock's power the connection is held, and on the battery while the
+screen is on (kit os-0041, 2026-12-17: the owner saw "Not connected" 12 s
+after each sync while he used the X51v on Wi-Fi). With the screen off it is opened
 for what there is to say and then let go (`rp_player::live::When`):
 
 | Moment | Why |

@@ -26,6 +26,7 @@ pub(super) fn organiser_pass(
     org_card: &u32,
 ) {
     let battery = shell.battery().map(|b| (b.level, b.docked));
+    let awake = !shell.on_standby();
     // The organiser's store (docs/design/pim-store.md), while
     // nothing moves: its load a piece a pass (32 KiB), then each
     // change's sectors one a pass, written in place. A save isn't
@@ -72,7 +73,7 @@ pub(super) fn organiser_pass(
                     "organiser: the card refused three writes; the changes stay in RAM and are tried again each minute"
                 );
             }
-        } else if crate::osradio::organizer(now_ms, battery, s, *org_card) {
+        } else if crate::osradio::organizer(now_ms, battery, awake, s, *org_card) {
             // (what it changed goes to the card in the next passes)
             shell.pim_changed();
         }

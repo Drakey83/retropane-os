@@ -671,6 +671,7 @@ pub(super) fn bt_ask(
 ) {
     use rp_app::radio::{Ask, Note};
     if crate::oswifi::is_wifi(a) {
+        crate::oswifi::remember(a);
         crate::oswifi::queue(a);
         return;
     }
@@ -1462,8 +1463,27 @@ pub(super) fn wifi_pass(
     if bt.is_none() {
         while let Some(a) = shell.take_radio_ask() {
             if crate::oswifi::is_wifi(a) {
+                crate::oswifi::remember(a);
                 crate::oswifi::queue(a);
             }
+        }
+    }
+    // the owner's switch: kept on the card when he moves it, read back
+    // once after start (on: Wi-Fi up, the saved network joined by itself)
+    if let Some(on) = crate::oswifi::take_wanted() {
+        let ok =
+            rp_bt::bonds::Keep::write(&mut OsFiles(card), crate::oswifi::ON_PATH, &[u8::from(on)]);
+        let _ = writeln!(
+            RunLog,
+            "wi-fi: switched {} by the owner, kept {ok}",
+            if on { "on" } else { "off" }
+        );
+    } else if crate::oswifi::restore_due(now_ms) {
+        let mut b = [0u8; 2];
+        let kept = rp_bt::bonds::Keep::read(&mut OsFiles(card), crate::oswifi::ON_PATH, &mut b);
+        if kept == Some(1) && b[0] == 1 && !crate::oswifi::is_on() {
+            let _ = writeln!(RunLog, "wi-fi: on at start, as the owner left it");
+            crate::oswifi::queue(Ask::WifiPower(true));
         }
     }
     if crate::osradio::check_wants_wifi(now_ms) {

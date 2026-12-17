@@ -186,6 +186,7 @@ static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
 pub fn organizer(
     now: u64,
     battery: Option<(u8, bool)>,
+    awake: bool,
     store: &mut rp_pim::store::Store<'_>,
     card: u32,
 ) -> bool {
@@ -206,6 +207,7 @@ pub fn organizer(
                 now,
                 net: r.station.linked(),
                 dock: battery.is_some_and(|b| b.1),
+                awake,
                 open: r.live(),
                 there: r.live() && r.there() != 0,
                 settled: o.live.settled(),

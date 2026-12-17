@@ -172,6 +172,9 @@ pub struct Sight {
     pub net: bool,
     /// On the dock's power.
     pub dock: bool,
+    /// The screen on (not the standby face, not asleep): someone is using
+    /// the X51v.
+    pub awake: bool,
     /// The connection is the organizer's ([`When::step`]'s last answer,
     /// unless a station took it).
     pub open: bool,
@@ -183,8 +186,12 @@ pub struct Sight {
     pub changes: u32,
 }
 
-/// When the organizer wants the connection. On the dock's power it is held.
-/// On the battery the radio is asked for only what there is to say: as
+/// When the organizer wants the connection. On the dock's power it is held,
+/// and on the battery while the screen is on (kit os-0041: the owner, on
+/// Wi-Fi, saw LegacySync say "Not connected" 12 s after each sync: "it
+/// wasnt connected over legacysync"; an idle link under Wi-Fi's power save
+/// costs little beside the lit screen). With the screen off the radio is
+/// asked for only what there is to say: as
 /// Wi-Fi comes up, once the records changed and were left alone, and each
 /// half hour the network is up anyway; then it is let go. A PC that isn't
 /// there is asked again later and later.
@@ -249,7 +256,7 @@ impl When {
         } else {
             let rested = s.now.saturating_sub(self.seen.1) >= SETTLE_MS;
             let news = self.has != Some(s.changes) && (rested || self.has.is_none());
-            let due = s.dock || news || s.now >= self.opened + Self::EVERY_MS;
+            let due = s.dock || s.awake || news || s.now >= self.opened + Self::EVERY_MS;
             if due && s.now >= self.next {
                 (self.opened, self.quiet) = (s.now, None);
                 true
@@ -278,7 +285,7 @@ impl When {
         self.has = Some(s.changes);
         let quiet = *self.quiet.get_or_insert(s.now);
         self.opened = s.now;
-        s.dock || s.now.saturating_sub(quiet) < Self::LINGER_MS
+        s.dock || s.awake || s.now.saturating_sub(quiet) < Self::LINGER_MS
     }
 
     fn later(&mut self, now: u64) {
@@ -305,6 +312,7 @@ mod tests {
                 now: 0,
                 net: true,
                 dock,
+                awake: false,
                 open: false,
                 there: false,
                 settled: false,
@@ -356,6 +364,20 @@ mod tests {
         assert_eq!(d.opens, 3);
         // the radio held for it seconds an hour, not minutes
         assert!(d.open_ms < 45_000, "{}", d.open_ms);
+    }
+
+    #[test]
+    fn on_the_battery_with_the_screen_on_it_is_held() {
+        // kit os-0041: "Not connected" 12 s after each sync while he used
+        // the X51v on Wi-Fi; held while the screen is on, let go once off
+        let mut d = Day::new(false);
+        d.s.awake = true;
+        d.run(10 * 60_000, true);
+        assert_eq!(d.opens, 1);
+        assert!(d.s.open);
+        d.s.awake = false;
+        d.run(60_000, true);
+        assert!(!d.s.open, "kept with the screen off");
     }
 
     #[test]
