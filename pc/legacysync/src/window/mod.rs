@@ -192,6 +192,7 @@ impl Desk {
             set: self.set.clone(),
             ask_id: self.ask_id,
             wrong: w.wrong,
+            backs: w.backs,
             battery: None,
             screen: None,
         }
@@ -248,6 +249,17 @@ impl frame::Desk for Desk {
             "sync" => self.work.ask(Job::Sync),
             "stop" => self.work.share().stop(),
             "backup" => self.work.ask(Job::BackUp),
+            "putback" | "dropday" => {
+                if let Ok(when) = rest.parse() {
+                    self.work.ask(match verb {
+                        "putback" => Job::PutBack(when),
+                        _ => Job::Drop(when),
+                    });
+                }
+            }
+            "lock" => self.work.ask(Job::Lock(rest.into())),
+            "unlock" => self.work.ask(Job::Unlock(rest.into())),
+            "backups" => explorer(&self.places.docs.join("Backups"), false),
             "dir" => self.work.ask(Job::List(rest.into())),
             "get" => self.work.ask(Job::Get(rest.into())),
             "put" => {

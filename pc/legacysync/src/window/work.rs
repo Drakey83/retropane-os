@@ -8,17 +8,25 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{Places, explorer, shell};
-use crate::desk::{Settings, Video, folder};
+use crate::desk::{Backs, Settings, Video, folder};
 use crate::spotify::{auth::now, player};
 use crate::stream::{home, process};
-use crate::sync::{self, Folder, How, Only, Side, Sort};
+use crate::sync::{self, Folder, How, Only, Side, Sort, backup};
 
 /// Something to do.
 pub(super) enum Job {
     /// Every kind, now.
     Sync,
-    /// The X51v's own files kept here as they are.
+    /// The X51v's card kept here as it is.
     BackUp,
+    /// The card put back as it was then (backed up first).
+    PutBack(u64),
+    /// That day's backup dropped.
+    Drop(u64),
+    /// The backups' password set (empty: none).
+    Lock(String),
+    /// Their password, given to this PC.
+    Unlock(String),
     /// A folder of the card's listed.
     List(String),
     /// A file of the card's copied here.
@@ -39,6 +47,7 @@ pub(super) struct Look {
     pub(super) card: Option<(PathBuf, (u64, u64))>,
     pub(super) videos: Vec<Video>,
     pub(super) wrong: String,
+    pub(super) backs: Backs,
     pub(super) soloist: bool,
     pub(super) soloist_here: bool,
     pub(super) start: bool,
@@ -97,6 +106,7 @@ impl Work {
         std::thread::spawn(move || {
             let mut last: Option<Instant> = None;
             hand.videos();
+            hand.backs("");
             loop {
                 hand.look();
                 let job = match todo.recv_timeout(EVERY) {
@@ -132,6 +142,9 @@ impl Work {
         let _ = self.jobs.send(j);
     }
 }
+
+/// The backups' key, on this PC.
+const KEY: &str = "backups-key";
 
 /// When each kind was last synced, kept between runs.
 const TIMES: &str = "synced.txt";
@@ -212,7 +225,13 @@ impl Hand {
             Job::List(at) => card.and_then(|c| self.list(&c, &at)),
             Job::Get(at) => card.and_then(|c| self.get(&c, &at)),
             Job::Put(at, files) => card.and_then(|c| self.put(&c, &at, &files)),
-            Job::BackUp => Err("Back up isn't built yet".into()),
+            Job::BackUp => card.and_then(|c| self.back_up(&c).map(|()| self.backs("Backed up"))),
+            Job::PutBack(when) => card.and_then(|c| self.put_back(&c, when)),
+            Job::Drop(when) => self.store().drop_day(when).map(|()| self.backs("")),
+            Job::Lock(word) => self.lock(&word),
+            Job::Unlock(word) => backup::unlock(&self.kept(), &word)
+                .and_then(|k| self.keep_key(Some(k)))
+                .map(|()| self.backs("")),
             Job::Start => {
                 let on = !self.share.lock().start;
                 let is = started(Some(on));
@@ -225,6 +244,102 @@ impl Hand {
                 .map_err(|e| format!("Soloist wouldn't start: {e}")),
         };
         self.share.wrong(&done.err().unwrap_or_default());
+        self.share.lock().backs.doing = None;
+    }
+
+    /// Where the backups lie: beside what is kept the same, the owner's to
+    /// copy anywhere.
+    fn kept(&self) -> PathBuf {
+        self.places.docs.join("Backups")
+    }
+
+    fn store(&self) -> backup::Store {
+        let key = std::fs::read(self.places.own.join(KEY)).ok();
+        backup::Store::new(&self.kept(), key.and_then(|k| k.try_into().ok()))
+    }
+
+    /// The backups' key kept on this PC, so they need no password typed
+    /// here: it guards the folder where it is copied to.
+    fn keep_key(&self, k: Option<backup::Key>) -> Result<(), String> {
+        let f = self.places.own.join(KEY);
+        match k {
+            Some(k) => std::fs::write(&f, k).map_err(|e| format!("{}: {e}", f.display())),
+            None => {
+                let _ = std::fs::remove_file(&f);
+                Ok(())
+            }
+        }
+    }
+
+    /// The backups looked at again, `said` of the last thing done.
+    fn backs(&self, said: &str) {
+        let days = self.store().days();
+        let locked = backup::locked(&self.kept());
+        let shut = locked && !self.places.own.join(KEY).is_file();
+        self.share.lock().backs = Backs {
+            days,
+            locked,
+            shut,
+            doing: None,
+            said: said.into(),
+        };
+    }
+
+    fn going(&self, what: &'static str) -> impl FnMut(usize, usize) -> bool + '_ {
+        self.share.lock().stop = false;
+        move |k, n| {
+            let mut l = self.share.lock();
+            l.backs.doing = Some((what, k, n));
+            !l.stop
+        }
+    }
+
+    fn back_up(&self, card: &Path) -> Result<(), String> {
+        if self.share.lock().backs.shut {
+            return Err("Type the backups' password first".into());
+        }
+        let set = self.share.lock().set.clone();
+        // songs and recordings this PC has already aren't kept twice
+        let not: Vec<&str> = [Sort::Music, Sort::Recordings]
+            .into_iter()
+            .filter(|k| !set.off.contains(k))
+            .map(Sort::name)
+            .collect();
+        let mut said = self.going("Backing up");
+        self.store()
+            .take(&Folder(card.into()), &not, now(), &mut said)
+            .map(drop)
+    }
+
+    fn put_back(&self, card: &Path, when: u64) -> Result<(), String> {
+        self.back_up(card)?;
+        let mut said = self.going("Restoring");
+        let n = self
+            .store()
+            .put_back(when, &Folder(card.into()), &mut said)?;
+        self.backs(&match n {
+            0 => "Nothing was different".into(),
+            1 => "Restored, 1 file changed".into(),
+            n => format!("Restored, {n} files changed"),
+        });
+        Ok(())
+    }
+
+    fn lock(&self, word: &str) -> Result<(), String> {
+        if self.share.lock().backs.shut {
+            return Err("Type the backups' password first".into());
+        }
+        self.share.lock().backs.doing = Some(("Changing the password", 0, 1));
+        let mut salt = [0; 16];
+        crate::stream::random::fill(&mut salt)?;
+        let key = self.store().lock(word, salt, backup::ROUNDS)?;
+        self.keep_key(key)?;
+        self.backs(if word.is_empty() {
+            "The password is off"
+        } else {
+            "The password is on"
+        });
+        Ok(())
     }
 
     /// Each wanted kind, in turn.

@@ -45,12 +45,34 @@ take things away; and "Not connected" never said what to do.
   header goes last: cut off, the sync never happened.
 - Closed, it goes on as a ball by the clock: green while the X51v is here.
 
+## Rule 0, part by part
+
+The owner, 2026-12-16: "make sure to rule 0 legacysync". Each part against
+what ActiveSync did and what today's best do. "Copied" is a finding against
+us, with what takes its place.
+
+| Part | ActiveSync | Today's best | Ours | Stands |
+|---|---|---|---|---|
+| What changed | Clocks compared | Dropbox, Syncthing: each side remembered | Each side remembered as it was left; no clock compared across sides; an empty side deletes nothing | built |
+| Changed on both sides | A question for every item | A second "conflicted copy" | Kept twice today: **copied** from the file-sync tools. An appointment or a person is fields, not one lump: a new phone number here and a new note there are both right. Merged field by field against the last text both had; kept twice only where the same field was changed two ways | to build |
+| When | A schedule: a list of minutes | Phones: pushed as it changes | **Copied:** "Every hour" and "By hand". A change is the only good reason to sync: the PC's folders watched, the X51v saying when its own changed, so one switch does (by itself, or by hand) | to build |
+| Back up | One file, written over each time; restore wipes first | Time Machine, restic: each file once, any day | Each file once by its content; every day whole; all proved before the card is touched; the card backed up before a restore; a password if wanted | built, the PC only |
+| Before the first sync | Nothing: a first sync could empty a side | Nothing | The card backed up by itself before LegacySync first writes to it | to build |
+| Programs | A list, and each installer run on the PC | App stores | **Not even that:** a folder opened. A program dropped on the page, checked on the PC first (built for the X51v? does it fit? does it need a file that is missing?), then put on the card, with what it added known so it can go cleanly | to build |
+| Explore | An Explorer folder | The same | The card's folders in the window and Explorer; files dropped in from anywhere | dropping to build |
+| Where it works | The cradle; Wi-Fi taken out in 4.x for security | Anywhere, through a company's server | Dock, home Wi-Fi and away over one sealed link to the owner's own PC | Spotify only today; **sync needs the card or drive mode** |
+| The data on the PC | Outlook only | A company's account | Standard files any program opens | built |
+| The window | Words and a list | Web pages in a shell (~150 MB each) | A drawing of one tested text in the engine Windows has; under 2 MB | built |
+
+In the order that helps the owner most: the backup before a first sync and
+the merge (they guard his data), sync by itself over the link with the
+X51v running, then Programs.
+
 ## Where it stands (2026-12-16)
 
 Built and tested on this PC with a made-up card: the window, the card in
 drive mode or in a reader, files, pictures, calendar, contacts, tasks and
-notes both ways, recordings. Not yet on the owner's X51v.
+notes both ways, recordings, and backups. Not yet on the owner's X51v.
 
-Still to build: the same over Wi-Fi and the dock with the X51v running (its
-battery and screen on the first page with it), Back up and restore, a file
-of many appointments taken apart, Outlook itself.
+Still to build: the table's "to build" rows, the X51v's battery and screen on
+the first page, a file of many appointments taken apart, Outlook itself.

@@ -10,6 +10,7 @@
 //! card that comes back empty deletes nothing; and whatever a sync takes
 //! away is kept on the PC first.
 
+pub mod backup;
 mod files;
 mod organizer;
 #[cfg(test)]

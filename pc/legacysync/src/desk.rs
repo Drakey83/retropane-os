@@ -9,6 +9,7 @@
 //! with the one button that does it; and every case is tested with no
 //! window.
 
+use crate::sync::backup::Day;
 use crate::sync::{Both, How, Sort};
 
 /// Soloist, Spotify's own player for this PC.
@@ -173,10 +174,27 @@ pub struct Seen {
     pub ask_id: bool,
     /// What went wrong last.
     pub wrong: String,
+    /// The backups.
+    pub backs: Backs,
     /// The X51v's battery, in percent, if it said.
     pub battery: Option<u8>,
     /// Its screen, as a picture's address, if it sent it.
     pub screen: Option<String>,
+}
+
+/// The backups, as the page shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Backs {
+    /// Each day kept, the newest first.
+    pub days: Vec<Day>,
+    /// They have a password.
+    pub locked: bool,
+    /// And this PC doesn't have it.
+    pub shut: bool,
+    /// What is being done, and how far it is.
+    pub doing: Option<(&'static str, usize, usize)>,
+    /// What was done last.
+    pub said: String,
 }
 
 /// A row's lamp.
@@ -372,8 +390,23 @@ pub fn page(s: &Seen) -> String {
     let card = s
         .card
         .map(|(free, all)| format!("{{\"free\":{free},\"all\":{all}}}"));
+    let b = &s.backs;
+    let days = list(
+        b.days
+            .iter()
+            .map(|d| format!("[{},{},{}]", d.when, d.files, d.size)),
+    );
+    let doing = b.doing.map_or(String::new(), |(w, k, n)| {
+        format!(",\"doing\":\"{w}\",\"k\":{k},\"n\":{n}")
+    });
+    let backs = format!(
+        "{{\"days\":{days},\"locked\":{},\"shut\":{},\"said\":{}{doing}}}",
+        b.locked,
+        b.shut,
+        text(&b.said)
+    );
     format!(
-        "{{\"here\":{here},\"said\":{},\"battery\":{},\"screen\":{},\"card\":{},\"kinds\":{kinds},\"rows\":{rows},\"videos\":{videos},\"play\":{play},\"set\":{set},\"askid\":{},\"redirect\":{},\"wrong\":{}}}",
+        "{{\"here\":{here},\"said\":{},\"battery\":{},\"screen\":{},\"card\":{},\"kinds\":{kinds},\"rows\":{rows},\"videos\":{videos},\"play\":{play},\"set\":{set},\"askid\":{},\"redirect\":{},\"wrong\":{},\"backs\":{backs}}}",
         text(how_to(s)),
         or_null(s.battery.map(|b| b.to_string())),
         or_null(s.screen.as_deref().map(text)),
@@ -398,6 +431,7 @@ mod tests {
             play: Play::default(),
             away: false,
             card: None,
+            backs: Backs::default(),
             kinds: vec![(How::Never, String::new()); 8],
             videos: vec![],
             start: false,
