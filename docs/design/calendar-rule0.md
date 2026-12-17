@@ -265,7 +265,7 @@ be missing.
 | Show only some categories | Filter | pending |  |
 | Which view it opens in (Settings' Opens on: Today, Agenda, Day, Week or Month) | Options > Start in | built | apps/calendar/src/lib.rs |
 | The week's first day chosen (ours: the region's by default; Settings' Weeks start: Sunday or Monday over it, in the strip, Week and Month) | Options > 1st day of week | built | apps/calendar/src/lib.rs |
-| A week of five or seven days | Options > Week view | pending |  |
+| A week of five or seven days (ours: Settings > Week view, Five days folds Saturday and Sunday to strips wherever the week starts, their appointments still seen as slivers, their room given to the weekdays; a weekend day chosen opens wide as any other) | Options > Week view | built | apps/calendar/src/lib.rs |
 | Half-hour slots in the day (Settings' Half hours in Day: a fainter line each) | Options > Show half hour slots | built | apps/calendar/src/lib.rs |
 | Week numbers shown (Settings' Week numbers: each Month row's ISO week, Outlook's) | Options > Show week numbers | built | apps/calendar/src/lib.rs |
 | A reminder set for every new appointment, its time chosen | Options > Set reminders for new items | built | apps/calendar/src/lib.rs |

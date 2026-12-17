@@ -704,15 +704,38 @@ const MONTH_CH: u16 = 46;
 /// The week view: the hours' column's right edge, a slim day's width.
 const WEEK_X0: u16 = MARGIN + 36;
 const WEEK_SLIM: u16 = 40;
+/// A folded weekend day's width (the five-day week): a strip its
+/// appointments still show in as slivers of their colour.
+const WEEK_FOLD: u16 = 10;
 /// The week view's hours: the first shown and the one after the last.
 const WEEK_HOURS: (u16, u16) = (8, 21);
 
 /// The week view's column `i` with the wide one on `lens`: its left edge
-/// and width.
-const fn week_col(lens: u16, i: u16) -> (u16, u16) {
-    let wide = WIDE - 36 - 6 * WEEK_SLIM;
-    let x = WEEK_X0 + i * WEEK_SLIM + if i > lens { wide - WEEK_SLIM } else { 0 };
-    (x, if i == lens { wide } else { WEEK_SLIM })
+/// and width. `fold` is the columns folded to a strip (the five-day
+/// week's weekend, bit `i` for column `i`): their room goes to the other
+/// slim days, the wide one keeps its width, and the lens's own day is
+/// never folded (a weekend day chosen opens as any other).
+fn week_col(lens: u16, i: u16, fold: u8) -> (u16, u16) {
+    let fold = fold & !(1 << lens) & 0x7F;
+    let nf = fold.count_ones() as u16;
+    let slim = (6 * WEEK_SLIM - nf * WEEK_FOLD) / (6 - nf);
+    let wide = WIDE - 36 - nf * WEEK_FOLD - (6 - nf) * slim;
+    let width = |j: u16| {
+        if j == lens {
+            wide
+        } else if fold & (1 << j) != 0 {
+            WEEK_FOLD
+        } else {
+            slim
+        }
+    };
+    let mut x = WEEK_X0;
+    let mut j = 0;
+    while j < i {
+        x += width(j);
+        j += 1;
+    }
+    (x, width(i))
 }
 
 /// The week view's rows under `top`: where the hours start, and an hour's
@@ -724,22 +747,27 @@ const fn week_rows(top: u16) -> (u16, u16) {
 
 /// Where the week view draws appointment `k` of a day's `timed` list in
 /// column `i`; `None` when it shows none (no length, or outside its hours).
-fn week_block(timed: &[Appt], k: usize, lens: u16, i: u16, top: u16) -> Option<Rect> {
+fn week_block(timed: &[Appt], k: usize, (lens, i, fold): (u16, u16, u8), top: u16) -> Option<Rect> {
     let a = &timed[k];
     let (h0, h1) = WEEK_HOURS;
     if a.len == 0 || a.start < h0 * 60 || a.start >= h1 * 60 {
         return None;
     }
-    let (cx0, cw) = week_col(lens, i);
+    let (cx0, cw) = week_col(lens, i, fold);
     let (y0, per) = week_rows(top);
     let over = |b: &Appt| b.len != 0 && b.start < a.start + a.len && a.start < b.start + b.len;
     let lanes = timed.iter().filter(|b| over(b)).count().max(1) as u16;
     let lane = timed[..k].iter().filter(|b| over(b)).count() as u16;
-    let lw = (cw - 4) / lanes;
+    let lw = (cw.saturating_sub(4) / lanes).max(2);
     let by = y0 + (a.start - h0 * 60) * per / 60;
     // (The glass needs its two corners' height: 24.)
     let bh = (a.len * per / 60).max(if i == lens { 30 } else { 8 });
-    Some(Rect::new(cx0 + 2 + lane * lw, by + 1, lw - 2, bh - 2))
+    Some(Rect::new(
+        cx0 + 2 + lane * lw,
+        by + 1,
+        (lw - 2).max(1),
+        bh - 2,
+    ))
 }
 
 /// `a` to `b`, `p` 256ths of the way.
@@ -759,7 +787,7 @@ fn mix_rect(a: Rect, b: Rect, p: i32) -> Rect {
 /// The views along the foot, and their words.
 /// Calendar's settings (R412's one page; R411's ring and sound are the
 /// default for a new appointment's alert).
-const SETTINGS: [Setting; 7] = [
+const SETTINGS: [Setting; 8] = [
     Setting {
         section: b"NEW APPOINTMENTS",
         word: b"Alert",
@@ -811,15 +839,24 @@ const SETTINGS: [Setting; 7] = [
         options: &[b"Not shown", b"In Month"],
         tone: false,
     },
+    // Windows Mobile's 5-day week: ours folds the weekend to strips (its
+    // appointments still seen) and gives the weekdays its room.
+    Setting {
+        section: b"VIEWS",
+        word: b"Week view",
+        options: &[b"Seven days", b"Five days"],
+        tone: false,
+    },
 ];
 /// At the start (as quick add always did), one chime, the glass tone;
 /// opens on Today, weeks as the region's, no half hours, no numbers.
-const PREFS: [u8; SETTINGS.len()] = [0, 0, 0, 0, 0, 0, 0];
+const PREFS: [u8; SETTINGS.len()] = [0, 0, 0, 0, 0, 0, 0, 0];
 /// [`SETTINGS`]' places.
 const P_OPENS: usize = 3;
 const P_WEEK: usize = 4;
 const P_HALF: usize = 5;
 const P_NUMBERS: usize = 6;
+const P_FIVE: usize = 7;
 
 /// The ISO 8601 week number of `day`'s week (its Thursday's year counts):
 /// Outlook's, and Europe's printed calendars'.
@@ -2895,6 +2932,20 @@ impl Calendar {
 
     /// Whether weeks start on Sunday: the setting's choice, else the
     /// region's (the US and Canada's Sunday, Monday elsewhere).
+    fn fold(&self, cx: &Ctx) -> u8 {
+        self.fold_for(self.sunday(cx))
+    }
+
+    /// The week's columns folded (the five-day week): Saturday and
+    /// Sunday, wherever the week's start puts them.
+    fn fold_for(&self, us: bool) -> u8 {
+        match (self.prefs[P_FIVE], us) {
+            (0, _) => 0,
+            (_, true) => 0b100_0001,
+            (_, false) => 0b110_0000,
+        }
+    }
+
     fn sunday(&self, cx: &Ctx) -> bool {
         match self.prefs[P_WEEK] {
             1 => true,
@@ -3107,7 +3158,7 @@ impl Calendar {
     fn zoom_cell(&self, a: View, b: View, us: bool) -> Rect {
         if a != View::Month && b != View::Month {
             let lens = in_week(self.day, us) as u16;
-            let (x, w) = week_col(lens, lens);
+            let (x, w) = week_col(lens, lens, self.fold_for(us));
             return Rect::new(x, VIEW_TOP, w, BOTTOM - VIEW_TOP);
         }
         let (_, start, lead, _) = self.month_shape(us);
@@ -3918,7 +3969,8 @@ impl Calendar {
         let first = self.day - in_week(self.day, self.sunday(cx));
         let lens = (self.day - first) as u16;
         // Column `i`: its left edge and width.
-        let col = |i: u16| week_col(lens, i);
+        let fold = self.fold(cx);
+        let col = |i: u16| week_col(lens, i, fold);
         let (h0, h1) = WEEK_HOURS;
         let (y0, per) = week_rows(top);
         self.unfold_hits(cx, top, true);
@@ -4063,9 +4115,15 @@ impl Calendar {
     #[inline(never)]
     fn week_head(&self, f: &mut Frame, cx: &Ctx, (top, row_y): (u16, u16), p: i32) {
         let lens = in_week(self.day, self.sunday(cx)) as u16;
+        let fold = self.fold(cx);
         for i in 0..7u16 {
             let day = self.day - i32::from(lens) + i32::from(i);
-            let (wx, ww) = week_col(lens, i);
+            let (wx, ww) = week_col(lens, i, fold);
+            // A folded day's strip holds no words (they go as the week
+            // lands from the month).
+            if ww < 20 && p > 192 {
+                continue;
+            }
             let mx = MARGIN + i * 64;
             let name = column_name(i, self.sunday(cx));
             let name = if i == lens || p < 128 {
@@ -4152,9 +4210,10 @@ impl Calendar {
         if week {
             let first = self.day - in_week(self.day, self.sunday(cx));
             let lens = (self.day - first) as u16;
+            let fold = self.fold(cx);
             for i in 0..7u16 {
                 let d = first + i32::from(i);
-                let (x, w) = week_col(lens, i);
+                let (x, w) = week_col(lens, i, fold);
                 // A slim column moves the lens to its day; the wide one
                 // opens its day (its blocks, added later, open themselves).
                 self.hits.add(
@@ -4253,7 +4312,7 @@ impl Calendar {
         let (y0, per) = week_rows(top);
         let (h0, h1) = WEEK_HOURS;
         // The chosen day's glass grows into the week's wide column.
-        let (lx, lw) = week_col(lens, lens);
+        let (lx, lw) = week_col(lens, lens, self.fold(cx));
         kit::panel(
             f,
             cx,
@@ -4345,7 +4404,7 @@ impl Calendar {
             } else {
                 Rect::new(mx + 8, row_y + MONTH_CH - 3, 46, 1)
             };
-            let Some(block) = week_block(timed, k, lens, i, top) else {
+            let Some(block) = week_block(timed, k, (lens, i, self.fold(cx)), top) else {
                 if k < 3 && p < 192 {
                     f.push(rp_app::Cmd::Tint {
                         r: bar,

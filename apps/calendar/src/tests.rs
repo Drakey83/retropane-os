@@ -2872,3 +2872,75 @@ fn an_appointment_s_row_shows_its_alert_repeat_note_people_and_privacy() {
     // The next day's occurrence carries them too.
     assert_eq!(c.on(19_724).0[0].marks, all.marks);
 }
+
+/// Windows Mobile's 5-day week: Saturday and Sunday folded to strips
+/// wherever the week's start puts them, their room given to the weekdays,
+/// the wide column the same width; a weekend day chosen opens wide.
+#[test]
+fn the_five_day_week_folds_the_weekend_and_keeps_the_lens() {
+    for (lens, fold) in [(2u16, 0b110_0000u8), (3, 0b100_0001), (5, 0b110_0000)] {
+        let plain = week_col(lens, lens, 0).1;
+        assert_eq!(
+            week_col(lens, lens, fold).1,
+            plain,
+            "the lens keeps its width"
+        );
+        let mut x = WEEK_X0;
+        for i in 0..7 {
+            let (cx0, w) = week_col(lens, i, fold);
+            assert_eq!(cx0, x, "columns meet");
+            x += w;
+            let folded = fold & (1 << i) != 0 && i != lens;
+            assert_eq!(w == WEEK_FOLD, folded, "column {i}");
+            if !folded && i != lens {
+                assert!(w > WEEK_SLIM, "a weekday wider than seven days' {w}");
+            }
+        }
+        assert_eq!(
+            x,
+            WEEK_X0 + WIDE - 36 - (WIDE - 36 - 6 * WEEK_SLIM) + plain,
+            "the week fills its width"
+        );
+    }
+    // A meeting of many lanes in a strip stays a sliver, never a wrap.
+    let a = Appt {
+        day: 19_723,
+        start: 9 * 60,
+        len: 60,
+        title: Text::EMPTY,
+        place: Text::EMPTY,
+        cal: 0,
+        repeats: false,
+        marks: 0,
+        task: false,
+        id: 1,
+    };
+    let many = [a; 8];
+    for k in 0..8 {
+        let r = week_block(&many, k, (0, 6, 0b110_0000), VIEW_TOP).unwrap();
+        assert!(r.w >= 1 && r.w < 20, "{r:?}");
+    }
+    // The setting: Saturday and Sunday by the week's start.
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    draw(&mut c, &cx);
+    assert_eq!(c.fold_for(true), 0);
+    c.prefs[P_FIVE] = 1;
+    assert_eq!(
+        c.fold_for(true),
+        0b100_0001,
+        "Sunday first: columns 0 and 6"
+    );
+    assert_eq!(
+        c.fold_for(false),
+        0b110_0000,
+        "Monday first: columns 5 and 6"
+    );
+    c.show(View::Week);
+    let t = all_texts(&mut c, &cx);
+    assert!(
+        !t.iter().any(|w| w == b"S"),
+        "no folded day's letter: {t:?}"
+    );
+}
