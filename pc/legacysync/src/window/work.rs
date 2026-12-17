@@ -102,6 +102,7 @@ impl Work {
             places,
             share: share.clone(),
             live,
+            started: std::cell::Cell::new(None),
         };
         std::thread::spawn(move || {
             // how this PC's folders were as they were last made the same
@@ -215,7 +216,13 @@ struct Hand {
     share: Share,
     /// The organizer of the X51v that runs, over its connection.
     live: Arc<Shared>,
+    /// When Soloist was last started by us (once a minute at most).
+    started: std::cell::Cell<Option<std::time::Instant>>,
 }
+
+/// The file that keeps where Soloist runs from (R836: it was found on the
+/// PATH alone, and the owner's wasn't there).
+const SOLOIST_AT: &str = "soloist-path.txt";
 
 impl Hand {
     fn card(&self) -> Option<PathBuf> {
@@ -233,10 +240,56 @@ impl Hand {
         };
         let card = card.and_then(|c| shell::room(&c).map(|r| (c, r)));
         let here = player::soloist_folder().is_some_and(|p| p.parent().is_some_and(Path::is_dir));
-        let runs = process::find(home::PROGRAM).is_some();
+        let pid = process::find(home::PROGRAM);
+        let runs = pid.is_some();
+        self.keep_soloist(pid, here);
         let mut l = self.share.lock();
         l.card = card;
         (l.soloist, l.soloist_here) = (runs, here || runs);
+    }
+
+    /// Soloist kept running (R836, the owner: "a VERY convuluted way"):
+    /// where it runs from is kept the first time it is seen, and once it
+    /// has been set up (its data folder) it is started again with the
+    /// hub's options whenever it isn't running, once a minute at most.
+    fn keep_soloist(&self, pid: Option<u32>, set_up: bool) {
+        let at = self.places.own.join(SOLOIST_AT);
+        if let Some(path) = pid.and_then(process::path_of) {
+            let path = path.to_string_lossy().into_owned();
+            if std::fs::read_to_string(&at).ok().as_deref() != Some(path.as_str()) {
+                let _ = std::fs::write(&at, path);
+            }
+            return;
+        }
+        let recent = self
+            .started
+            .get()
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+        if pid.is_none() && set_up && !recent && self.soloist_program().is_file() {
+            self.started.set(Some(std::time::Instant::now()));
+            let _ = self.start_soloist();
+        }
+    }
+
+    /// Soloist's program: where it was seen running, else its name (the
+    /// PATH's).
+    fn soloist_program(&self) -> PathBuf {
+        std::fs::read_to_string(self.places.own.join(SOLOIST_AT)).map_or_else(
+            |_| PathBuf::from(home::PROGRAM),
+            |p| PathBuf::from(p.trim()),
+        )
+    }
+
+    fn start_soloist(&self) -> Result<(), String> {
+        use std::os::windows::process::CommandExt as _;
+        // (a console program: no window of its own on the owner's desktop)
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new(self.soloist_program())
+            .args(home::soloist_args())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("Soloist wouldn't start: {e}"))
     }
 
     fn job(&self, j: Job) {
@@ -263,11 +316,7 @@ impl Hand {
                 self.share.lock().start = is;
                 Ok(())
             }
-            Job::Soloist => std::process::Command::new(home::PROGRAM)
-                .args(home::soloist_args())
-                .spawn()
-                .map(drop)
-                .map_err(|e| format!("Soloist wouldn't start: {e}")),
+            Job::Soloist => self.start_soloist(),
         };
         self.share.wrong(&done.err().unwrap_or_default());
         self.share.lock().backs.doing = None;

@@ -24,6 +24,9 @@ unsafe extern "system" {
     fn Process32FirstW(snap: *mut c_void, e: *mut Entry) -> i32;
     fn Process32NextW(snap: *mut c_void, e: *mut Entry) -> i32;
     fn CloseHandle(h: *mut c_void) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    fn QueryFullProcessImageNameW(p: *mut c_void, flags: u32, name: *mut u16, len: *mut u32)
+    -> i32;
 }
 
 const TH32CS_SNAPPROCESS: u32 = 2;
@@ -56,6 +59,26 @@ pub fn find(exe: &str) -> Option<u32> {
     }
 }
 
+/// Process `pid`'s program file, if it may be asked (the least right that
+/// reads it).
+#[must_use]
+pub fn path_of(pid: u32) -> Option<std::path::PathBuf> {
+    const QUERY_LIMITED: u32 = 0x1000;
+    // SAFETY: a handle opened for the name alone, read into a buffer whose
+    // length is passed, and closed once.
+    unsafe {
+        let p = OpenProcess(QUERY_LIMITED, 0, pid);
+        if p.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut n) != 0;
+        CloseHandle(p);
+        ok.then(|| String::from_utf16_lossy(&buf[..n as usize]).into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -64,5 +87,15 @@ mod tests {
         let name = me.file_name().unwrap().to_string_lossy().into_owned();
         assert!(super::find(&name).is_some(), "{name} not found");
         assert_eq!(super::find("no-such-program-rp.exe"), None);
+    }
+
+    /// R836: where a running Soloist lives is read from its process, so
+    /// LegacySync can start it again without the PATH.
+    #[test]
+    fn a_process_s_program_file_is_read_from_it() {
+        let me = std::env::current_exe().unwrap();
+        let got = super::path_of(std::process::id()).unwrap();
+        assert_eq!(got.canonicalize().unwrap(), me.canonicalize().unwrap());
+        assert_eq!(super::path_of(u32::MAX - 3), None);
     }
 }
