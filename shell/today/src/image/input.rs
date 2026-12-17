@@ -360,7 +360,9 @@ pub(super) fn act_pass(
                 | Change::Buttons(_)
                 // How moving lists move (R524): the frame loop
                 // reads it each frame; only kept.
-                | Change::SlideLists(_) => {}
+                | Change::SlideLists(_)
+                // What Start lists: the shell's menu reads it; only kept.
+                | Change::StartHidden(_) => {}
                 // The sound's level and mute (R781): the shell
                 // asked them as the title bar does (taken below
                 // with its asks); the image keeps its own level.

@@ -397,6 +397,8 @@ pub enum Hit {
     StandbyDock,
     /// Buttons & input: program button `n`'s program (R783).
     Button(u8),
+    /// Buttons & input: Start menu entry `n` shown or left out.
+    StartEntry(u8),
     /// Owner: field `n` ([`OWNER_FIELDS`]) typed into.
     OwnerField(u8),
     /// Owner & lock: the PIN set or changed (the shell's pad, R784).
@@ -1731,6 +1733,45 @@ impl Settings {
             );
         }
         y += 3 * i32::from(kit::ROW) + 8 + 10;
+        // What Start lists (Windows Mobile's Settings > Menus): a row each
+        // but Settings, a tap shows or leaves it out.
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y, 22)
+        {
+            kit::section(f, cx, sy, b"THE START MENU LISTS", DIM);
+        }
+        y += 24;
+        let n = rp_app::system::START_MENU.len() - 1;
+        let hidden = self.sys.start_hidden;
+        if let Some(c) = self.card_at(f, cx, y, n as u16) {
+            for (k, name) in rp_app::system::START_MENU[..n].iter().enumerate() {
+                if let Some(r) = c.row(k as u16) {
+                    let out = hidden & (1 << k) != 0;
+                    kit::row_words(
+                        f,
+                        cx,
+                        r,
+                        0,
+                        name.as_bytes(),
+                        if out {
+                            b"Left out of Start"
+                        } else {
+                            b"In Start"
+                        },
+                        if out { b"HIDDEN" } else { b"SHOWN" },
+                        if out { DIM } else { kit::DONE },
+                    );
+                }
+            }
+        }
+        for k in 0..n as u8 {
+            self.target(
+                Hit::StartEntry(k),
+                row,
+                y + 4 + i32::from(k) * i32::from(kit::ROW),
+            );
+        }
+        y += n as i32 * i32::from(kit::ROW) + 8 + 10;
         self.list.fit((y - top) as u16, view.h);
         self.list.close(f, cx, view, outer);
     }
@@ -2499,6 +2540,10 @@ impl Settings {
             Hit::LockAfter => self.step_lock_after(cx, 1),
             Hit::Button(k) => {
                 self.queue(Change::Buttons(self.sys.buttons.stepped(usize::from(k), 1)));
+                Reply::Redraw
+            }
+            Hit::StartEntry(k) => {
+                self.queue(Change::StartHidden(self.sys.start_hidden ^ (1 << k)));
                 Reply::Redraw
             }
             Hit::Picture(i) => {

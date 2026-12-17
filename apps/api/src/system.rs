@@ -133,6 +133,30 @@ impl Name {
     }
 }
 
+/// The Start menu's entries, in order (docs/design/ui.md): each one can be
+/// left out in Settings' Buttons & input but Settings itself.
+pub const START_MENU: [&str; 13] = [
+    "Today",
+    "Calendar",
+    "Contacts",
+    "Tasks",
+    "Notes",
+    // The full-screen Music app (R763), a row like the other apps' (the
+    // owner, kit os-0031: "start menu has no music app, like the rest of
+    // the other apps have").
+    "Music",
+    "Calculator",
+    "Documents",
+    "File Explorer",
+    "Inbox",
+    "Browser",
+    "Programs",
+    "Settings",
+];
+/// The entries that can be left out: all but Settings (the way back to
+/// this choice is never hidden).
+pub const START_HIDEABLE: u16 = (1 << (START_MENU.len() - 1)) - 1;
+
 /// The app programs a [`Place::App`] names, in the Start menu's order:
 /// the shell's table of card files keeps this order
 /// (`rp_today::program::PROGRAMS`, checked by a test there).
@@ -317,6 +341,9 @@ pub struct System {
     /// he drags the same list both ways and picks); else, as before,
     /// composed each frame.
     pub slide_lists: bool,
+    /// The Start menu's entries left out (bit `i` for
+    /// [`START_MENU`]`[i]`; Settings never: [`START_HIDEABLE`]).
+    pub start_hidden: u16,
 }
 
 /// The program each of the Axim's three program buttons opens (Settings >
@@ -886,6 +913,7 @@ impl System {
         charge: None,
         buttons: Buttons::DEFAULT,
         slide_lists: false,
+        start_hidden: 0,
     };
 
     /// The glass's shade in the look shown now ([`Self::lit`]).
@@ -952,6 +980,7 @@ impl System {
             Change::Buttons(b) if Buttons::of(&b.record()).is_none() => return None,
             Change::Buttons(b) => s.buttons = b,
             Change::SlideLists(v) => s.slide_lists = v,
+            Change::StartHidden(v) => s.start_hidden = v & START_HIDEABLE,
         }
         Some(s)
     }
@@ -1028,6 +1057,7 @@ impl System {
             charge: None,
             buttons: Buttons::DEFAULT,
             slide_lists: false,
+            start_hidden: 0,
         })
     }
 }
@@ -1090,6 +1120,9 @@ pub enum Change {
     Buttons(Buttons),
     /// Moving lists slid by the display, or composed each frame (R524).
     SlideLists(bool),
+    /// The Start menu's entries left out ([`System::start_hidden`];
+    /// Windows Mobile's Settings > Menus).
+    StartHidden(u16),
 }
 
 #[cfg(test)]

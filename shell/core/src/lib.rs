@@ -958,25 +958,10 @@ fn quick_rect(i: u8) -> Rect {
 /// at DEL's slot, [`rp_weather::DEG`]).
 const DEG_BIG: u8 = 0xB0;
 
-/// The Start menu (docs/design/ui.md), "Back to loader" only in test images.
-const MENU: [&str; 13] = [
-    "Today",
-    "Calendar",
-    "Contacts",
-    "Tasks",
-    "Notes",
-    // The full-screen Music app (R763), a row like the other apps' (the
-    // owner, kit os-0031: "start menu has no music app, like the rest of
-    // the other apps have").
-    "Music",
-    "Calculator",
-    "Documents",
-    "File Explorer",
-    "Inbox",
-    "Browser",
-    "Programs",
-    "Settings",
-];
+/// The Start menu (docs/design/ui.md), "Back to loader" only in test
+/// images; those Settings leaves out are skipped
+/// ([`rp_app::system::System::start_hidden`]).
+const MENU: [&str; 13] = rp_app::system::START_MENU;
 const BACK_TO_LOADER: &str = "Back to loader";
 /// The notice naming the wallpaper after a switch (it goes after
 /// NOTICE_MS).
@@ -2921,7 +2906,25 @@ impl Shell {
     }
 
     fn menu_len(&self) -> u8 {
-        Self::menu_entries(self.dev_exit, self.start_tools)
+        let hidden = (self.system.start_hidden & rp_app::system::START_HIDEABLE).count_ones();
+        Self::menu_entries(self.dev_exit, self.start_tools) - hidden as u8
+    }
+
+    /// Start's row `i` as an index in [`MENU`] (its left-out entries
+    /// skipped), or past it into the test image's own.
+    fn menu_index(&self, i: u8) -> usize {
+        let hidden = self.system.start_hidden & rp_app::system::START_HIDEABLE;
+        let mut row = 0;
+        for k in 0..MENU.len() {
+            if hidden & (1 << k) != 0 {
+                continue;
+            }
+            if row == usize::from(i) {
+                return k;
+            }
+            row += 1;
+        }
+        MENU.len() + usize::from(i) - row
     }
 
     /// How many entries the Start menu has (`dev`: a test image's; `tools`:
@@ -2985,7 +2988,7 @@ impl Shell {
     /// Start's row `i`'s label.
     #[must_use]
     pub fn menu_label(&self, i: u8) -> &'static str {
-        let i = usize::from(i);
+        let i = self.menu_index(i);
         MENU.get(i)
             .or_else(|| DEV_MENU.get(i - MENU.len()).filter(|_| self.start_tools))
             .copied()

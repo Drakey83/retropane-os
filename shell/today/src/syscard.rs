@@ -105,6 +105,9 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     b[POWER..SOUNDS].copy_from_slice(&s.power.record());
     b[BUTTONS..POWER].copy_from_slice(&s.buttons.record());
     b[LISTS] = u8::from(s.slide_lists);
+    // What Start leaves out, in the lists' spare bytes (zeros before it
+    // was kept: nothing left out).
+    b[LISTS + 1..LISTS + 3].copy_from_slice(&s.start_hidden.to_le_bytes());
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
     b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
     b
@@ -124,6 +127,7 @@ type Sector<'a> = (
         rp_app::system::Power,
         rp_app::system::Buttons,
         bool,
+        u16,
     ),
 );
 
@@ -158,6 +162,7 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
             rp_app::system::Buttons::of(&b[BUTTONS..POWER])
                 .unwrap_or(rp_app::system::Buttons::DEFAULT),
             b[LISTS] == 1,
+            u16::from_le_bytes([b[LISTS + 1], b[LISTS + 2]]) & rp_app::system::START_HIDEABLE,
         ),
     ))
 }
@@ -203,7 +208,7 @@ pub fn open<D: BlockDevice>(
             rec,
             desk,
             (backdrop, light_level, (tints, streaks), (contrast, original)),
-            (today, sounds, power, buttons, slide_lists),
+            (today, sounds, power, buttons, slide_lists, start_hidden),
         )) = read_sector(&b)
             && let Some(s) = System::decode(rec, wallpapers).map(|s| System {
                 backdrop,
@@ -217,6 +222,7 @@ pub fn open<D: BlockDevice>(
                 power,
                 buttons,
                 slide_lists,
+                start_hidden,
                 ..s
             })
             && best.is_none_or(|(q, ..)| seq.wrapping_sub(q) as i32 > 0)
@@ -336,6 +342,8 @@ mod tests {
             s.buttons = rp_app::system::Buttons::DEFAULT.stepped(usize::from(n % 3), 1);
             // How moving lists move beside them (R524).
             s.slide_lists = n % 2 == 1;
+            // What Start leaves out beside them (Settings > Menus).
+            s.start_hidden = u16::from(n) * 3;
             let mut desk = Desk::NONE;
             desk.b[..3].copy_from_slice(&[n, 7, 9]);
             desk.n = 3 + u16::from(n) * 60;

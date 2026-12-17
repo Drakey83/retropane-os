@@ -10324,3 +10324,23 @@ fn new_networks_nearby_are_told_once_and_only_while_not_joined() {
     s.radio_note(Note::ScanDone);
     assert_eq!(s.radio_words(), None);
 }
+
+/// Settings > Menus' choice: Start skips the entries left out (the rows
+/// below move up, a row's label and target the entry shown), never
+/// Settings; nothing left out by default.
+#[test]
+fn start_skips_the_entries_left_out() {
+    let mut s = shell(false);
+    tap(&mut s, START);
+    assert_eq!(s.menu_len() as usize, MENU.len());
+    s.system.start_hidden = (1 << 1) | (1 << 3); // Calendar, Tasks
+    assert_eq!(s.menu_len() as usize, MENU.len() - 2);
+    let rows: std::vec::Vec<_> = (0..s.menu_len()).map(|i| s.menu_label(i)).collect();
+    assert_eq!(&rows[..4], ["Today", "Contacts", "Notes", "Music"]);
+    assert_eq!(*rows.last().unwrap(), "Settings");
+    // A test image's Back to loader stays its last.
+    let mut t = shell(true);
+    t.system.start_hidden = 1;
+    let last = t.menu_len() - 1;
+    assert_eq!(t.menu_label(last), BACK_TO_LOADER);
+}

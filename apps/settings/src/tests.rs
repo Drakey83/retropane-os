@@ -1482,3 +1482,38 @@ fn a_page_at_rest_ends_on_whole_rows_and_its_key_moves_on() {
     }
     assert!(far - s.list.offset() <= 8, "at the page's end");
 }
+
+/// Windows Mobile's Settings > Menus: Buttons & input lists every Start
+/// entry but Settings, a tap leaves one out or brings it back, and each
+/// row is in the D-pad's reach.
+#[test]
+fn buttons_and_input_chooses_what_start_lists() {
+    let mut home = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Buttons & input")
+        .unwrap() as u8;
+    tap_hit(&mut home, Hit::Applet(at));
+    let s = &mut home;
+    draw(s);
+    let n = rp_app::system::START_MENU.len() - 1;
+    for k in 0..n as u8 {
+        assert!(s.nav.find(Hit::StartEntry(k)).is_some(), "row {k}");
+    }
+    assert!(
+        s.nav.find(Hit::StartEntry(n as u8)).is_none(),
+        "Settings has no row"
+    );
+    tap_hit(s, Hit::StartEntry(1));
+    assert_eq!(settle(s), [Change::StartHidden(0b10)]);
+    assert_eq!(s.sys.start_hidden, 0b10);
+    tap_hit(s, Hit::StartEntry(1));
+    assert_eq!(settle(s), [Change::StartHidden(0)]);
+    // Settings' own bit is never kept.
+    assert_eq!(
+        s.sys
+            .with(Change::StartHidden(0xFFFF))
+            .map(|x| x.start_hidden),
+        Some(rp_app::system::START_HIDEABLE)
+    );
+}
