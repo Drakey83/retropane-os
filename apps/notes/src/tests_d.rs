@@ -1748,3 +1748,104 @@ fn more_than_the_clipboard_holds_is_refused_and_nothing_is_cut() {
     assert_eq!(n.said, b"TOO MUCH AT ONCE: SELECT FEWER LINES");
     draw(&mut n, &cx);
 }
+
+// ---- Zoomed in and out ------------------------------------------------
+
+#[test]
+fn zoomed_the_rows_double_the_writing_is_kept_at_its_size_and_slides() {
+    let pim = store();
+    let id = new_note(pim, b"\x01\nWords under it");
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    n.show(View::Note(0));
+    n.opened();
+    draw(&mut n, &cx);
+    let rows = n.view_rows();
+    // ZOOM: rows twice as tall, fewer of them, the band under them.
+    key(&mut n, &cx, ZOOM_KEY);
+    draw(&mut n, &cx);
+    assert!(n.zoom);
+    assert_eq!(n.row(), 56);
+    assert!(n.view_rows() < rows && n.view_rows() >= rows / 2 - 1);
+    let band = n.pan_band();
+    assert!(band.y >= TOP + n.view_rows() * 56 && band.bottom() <= TRAY.y);
+    let (t, k) = n.note_targets();
+    assert!(t[..k].contains(&ZOOM_KEY));
+    assert!(t[..k].contains(&n.pan_key(0)) && t[..k].contains(&n.pan_key(1)));
+    // A stroke 120 px long on the screen is kept 60 long, where the
+    // sheet is.
+    let (ix, iy) = INK_AT;
+    stroke(&mut n, &cx, ix + 40, iy + 40, 21, |_| 0);
+    let xs = |pim: &Pim| {
+        let g = pim.borrow();
+        let mut xs = Vec::new();
+        each_stroke(g.as_ref().unwrap(), id, &mut |s| {
+            let mut pts = [(0i16, 0i16); 255];
+            let mut ws = [0u8; 255];
+            let u = unpack_all(s, &mut pts, &mut ws);
+            xs.push((pts[0], pts[u.n - 1]));
+        });
+        xs
+    };
+    let got = xs(pim);
+    assert_eq!(got.len(), 1);
+    let ((x0, y0), (x1, _)) = got[0];
+    assert!((19..=21).contains(&x0), "{x0}");
+    assert!((19..=21).contains(&y0), "{y0}");
+    assert!((75..=85).contains(&x1), "{x1}");
+    // The band slides the sheet a quarter at a time, to half its width.
+    draw(&mut n, &cx);
+    let r = n.pan_key(1);
+    key(&mut n, &cx, r);
+    assert_eq!(n.pan, INK_W / 4);
+    let r = n.pan_key(1);
+    key(&mut n, &cx, r);
+    let r = n.pan_key(1);
+    key(&mut n, &cx, r);
+    assert_eq!(n.pan, INK_W / 2);
+    // Slid, the same tap writes that far to the right.
+    draw(&mut n, &cx);
+    stroke(&mut n, &cx, ix + 40, iy + 80, 3, |_| 0);
+    let got = xs(pim);
+    assert_eq!(got.len(), 2);
+    let x = got[1].0.0;
+    assert!(
+        (i32::from(INK_W / 2) + 19..=i32::from(INK_W / 2) + 21).contains(&i32::from(x)),
+        "{x}"
+    );
+    let r = n.pan_key(0);
+    key(&mut n, &cx, r);
+    assert_eq!(n.pan, INK_W / 4);
+    // ZOOM again: back to 100%, the sheet where it was.
+    draw(&mut n, &cx);
+    key(&mut n, &cx, ZOOM_KEY);
+    assert!(!n.zoom);
+    assert_eq!((n.row(), n.pan), (ROW, 0));
+    assert_eq!(n.view_rows(), rows);
+}
+
+#[test]
+fn zoomed_ink_is_painted_twice_as_big_and_slid() {
+    let line: &[(i16, i16)] = &[(20, 10), (40, 10)];
+    let mut one = std::vec![0u32; usize::from(INK_W / 8) * usize::from(INK_H)];
+    let mut two = one.clone();
+    paint_cover_zoom(&mut one, &[line], &[0], &[&[]], (0, 0), 256, PEN[0]);
+    paint_cover_zoom(&mut two, &[line], &[0], &[&[]], (-10, 0), 512, PEN[0]);
+    let at = |w: &[u32], x: usize, y: usize| {
+        let i = y * usize::from(INK_W) + x;
+        let shift = 8 * ((i / 2) % 4) as u32 + if i.is_multiple_of(2) { 4 } else { 0 };
+        (w[i / 8] >> shift) & 15
+    };
+    // 100%: x 20 to 40 on row 10; 200% slid 10: x 20 to 60 on row 20.
+    assert!(at(&one, 30, 10) > 8 && at(&one, 50, 10) == 0);
+    assert!(at(&two, 25, 20) > 8 && at(&two, 55, 20) > 8);
+    assert_eq!(at(&two, 30, 10), 0);
+    assert_eq!(at(&two, 70, 20), 0);
+    // the brush twice as wide
+    let thick = |w: &[u32], x: usize, y0: usize| {
+        (y0.saturating_sub(15)..y0 + 15)
+            .filter(|&y| at(w, x, y) > 0)
+            .count()
+    };
+    assert!(thick(&two, 40, 20) >= 2 * thick(&one, 30, 10) - 1);
+}

@@ -796,7 +796,15 @@ const FILTERS: [&[u8]; 4] = [b"All", b"Pinned", b"Lists", b"Ink"];
 /// A note's folder key over its paper, left of the three-dot key, and its
 /// title's line (a tap names either: Windows Mobile's Rename/Move).
 const FOLDER_KEY: Rect = Rect::new(menu::MORE.x - 156, PAPER.y + 14, 148, 34);
-const TITLE_LINE: Rect = Rect::new(PAPER.x + 16, PAPER.y + 6, FOLDER_KEY.x - PAPER.x - 24, 48);
+const TITLE_LINE: Rect = Rect::new(PAPER.x + 16, PAPER.y + 6, ZOOM_KEY.x - PAPER.x - 24, 48);
+/// The ZOOM key (Windows Mobile's Zoom 200%), in the title row before the
+/// folder key.
+const ZOOM_KEY: Rect = Rect::new(FOLDER_KEY.x - 66, FOLDER_KEY.y, 62, FOLDER_KEY.h);
+/// Zoomed, the band under the rows that slides the writing sideways (the
+/// sheet is twice the paper's width there): its left half and its right.
+const PAN_H: u16 = 30;
+/// How far a tap on the band slides the sheet (sheet pixels).
+const PAN_STEP: u16 = INK_W / 4;
 /// Folders at most (one page of them, each with its keys).
 const FOLDERS: usize = 8;
 /// The folders page's rows: All notes, then each folder.
@@ -866,6 +874,8 @@ const fn tool_key(k: usize) -> Rect {
     }
     Rect::new(x, STRIP.y + 6, W[if k < 8 { k } else { 7 }], 36)
 }
+/// Words on the paper (dark on the warm sheet).
+const TEXT_ON_PAPER: Argb = kit::keep(0xFF20_2A38);
 /// The SELECT tool's keys in the tray, in place of the colours.
 const EDIT_KEYS: [&[u8]; 4] = [b"ALL", b"CUT", b"COPY", b"PASTE"];
 /// Edit key `k` (select all, cut, copy, paste).
@@ -1189,6 +1199,11 @@ pub struct Notes {
     /// A cut's or a paste's UNDO, and that UNDO's REDO.
     sel_undo: Option<Step>,
     sel_redo: Option<Step>,
+    /// Zoomed to 200%: rows twice as tall, words in the title's size,
+    /// the writing twice as big; and how far the sheet is slid (sheet
+    /// pixels, 0 to half its width).
+    zoom: bool,
+    pan: u16,
 }
 
 /// What a line of an open note is.
@@ -1432,24 +1447,25 @@ pub fn paint_cover(words: &mut [u32], strokes: &[&[(i16, i16)]], styles: &[u8], 
     paint_cover_at(words, strokes, styles, &[], 0, want);
 }
 
-/// [`paint_cover`] with each stroke's widths, its ink block `dy` pixels
-/// below the layer's top (above it where negative: scrolled).
-pub fn paint_cover_at(
+/// [`paint_cover_at`] moved by `off` (sheet pixels) and drawn `s` / 256
+/// times its size (512: zoomed to 200%, the brush twice as wide too).
+pub fn paint_cover_zoom(
     words: &mut [u32],
     strokes: &[&[(i16, i16)]],
     styles: &[u8],
     widths: &[&[u8]],
-    dy: i32,
+    off: (i32, i32),
+    s: i32,
     want: Argb,
 ) {
     brush_at(
         INK_W,
         INK_H,
-        256,
+        s,
         strokes,
         styles,
         widths,
-        (0, dy),
+        off,
         None,
         &mut |i, a, c| {
             if c != want {
@@ -1464,6 +1480,19 @@ pub fn paint_cover_at(
             }
         },
     );
+}
+
+/// [`paint_cover`] with each stroke's widths, its ink block `dy` pixels
+/// below the layer's top (above it where negative: scrolled).
+pub fn paint_cover_at(
+    words: &mut [u32],
+    strokes: &[&[(i16, i16)]],
+    styles: &[u8],
+    widths: &[&[u8]],
+    dy: i32,
+    want: Argb,
+) {
+    paint_cover_zoom(words, strokes, styles, widths, (0, dy), 256, want);
 }
 
 /// Every packed stroke of note `id` in the order written (the note's own
@@ -1705,6 +1734,8 @@ macro_rules! notes_start {
             line_hold: None,
             sel_undo: None,
             sel_redo: None,
+            zoom: false,
+            pan: 0,
         })
     };
 }
@@ -1812,7 +1843,7 @@ impl Notes {
         for v in &self.vis[..self.n_vis] {
             if let Item::Ink(b) = v.item {
                 dy[usize::from(b)] =
-                    Some(i32::from(ROW) * (i32::from(v.row) - i32::from(self.scroll)));
+                    Some(i32::from(self.row()) * (i32::from(v.row) - i32::from(self.scroll)));
             }
         }
         let mut pts = [(0i16, 0i16); 255];
@@ -1827,8 +1858,9 @@ impl Notes {
             if let Some(l) = self.layer_for(pics, colour)
                 && let Some((_, p)) = self.ink[l]
             {
+                let (off, s) = self.sheet_off(d);
                 pics.write(p, |w| {
-                    paint_cover_at(w, &[&pts[..u.n]], &[u.style], &[widths], d, colour)
+                    paint_cover_zoom(w, &[&pts[..u.n]], &[u.style], &[widths], off, s, colour)
                 });
             }
         });
@@ -1854,7 +1886,13 @@ impl Notes {
 
     fn paint(&mut self, cx: &Ctx) {
         let rows = self.view_rows();
-        let key = (self.view, self.seen.unwrap_or(0), self.scroll, rows);
+        let key = (
+            self.view,
+            self.seen.unwrap_or(0),
+            self.scroll,
+            // (the rows fit 6 bits, the slide 8)
+            rows | self.pan << 6 | u16::from(self.zoom) << 15,
+        );
         if self.painted == Some(key) {
             return;
         }
@@ -1883,7 +1921,54 @@ impl Notes {
     /// The rows the open note shows (fewer while the keyboard is up).
     fn view_rows(&self) -> u16 {
         let bottom = if self.typing { 392 } else { TRAY.y };
-        (bottom - TOP) / ROW
+        let bottom = if self.zoom { bottom - PAN_H } else { bottom };
+        (bottom - TOP) / self.row()
+    }
+
+    /// A row's height: 28 px, or 56 zoomed.
+    const fn row(&self) -> u16 {
+        if self.zoom { ROW * 2 } else { ROW }
+    }
+
+    /// The words' font: the body's, or the title's zoomed.
+    fn font(&self, cx: &Ctx) -> &'static rp_app::Font {
+        if self.zoom {
+            cx.fonts.title
+        } else {
+            cx.fonts.ui
+        }
+    }
+
+    /// An ink block `dy` screen pixels below the sheet's top: the brush's
+    /// offset (sheet pixels: the slide, and the block's place) and scale.
+    fn sheet_off(&self, dy: i32) -> ((i32, i32), i32) {
+        if self.zoom {
+            ((-i32::from(self.pan), dy / 2), 512)
+        } else {
+            ((0, dy), 256)
+        }
+    }
+
+    /// The pan band (zoomed): under the rows.
+    fn pan_band(&self) -> Rect {
+        let y = TOP + self.view_rows() * self.row();
+        Rect::new(PAPER.x + 12, y, PAPER.w - 24, PAN_H)
+    }
+
+    /// Half `k` of the pan band (0 slides left, 1 right).
+    fn pan_key(&self, k: u16) -> Rect {
+        let b = self.pan_band();
+        let w = b.w / 2;
+        Rect::new(b.x + k * w, b.y, w, b.h)
+    }
+
+    /// A point of the stroke being written on screen.
+    fn on_screen(&self, p: (i16, i16)) -> (i32, i32) {
+        let z = 1 + i32::from(self.zoom);
+        (
+            i32::from(INK_AT.0) + (i32::from(p.0) - i32::from(self.pan)) * z,
+            i32::from(INK_AT.1) + self.live_dy + i32::from(p.1) * z,
+        )
     }
 
     /// The open note laid out: its lines walked, each item's rows (a
@@ -1898,7 +1983,7 @@ impl Notes {
         self.rows_of = block_rows(store, id);
         for _pass in 0..2 {
             let view = self.view_rows();
-            let (top, rows_of, font) = (self.scroll, self.rows_of, cx.fonts.ui);
+            let (top, rows_of, font) = (self.scroll, self.rows_of, self.font(cx));
             let (mut vis, mut nv) = (self.vis, 0usize);
             let (mut row, mut last, mut next_block) = (0u16, None, 1u8);
             let mut cursor_at = None;
@@ -1954,7 +2039,7 @@ impl Notes {
 
     /// The item at screen row `y` (none: blank paper below the last).
     fn item_at(&self, y: u16) -> Option<Vis> {
-        let r = self.scroll + (y.saturating_sub(TOP)) / ROW;
+        let r = self.scroll + (y.saturating_sub(TOP)) / self.row();
         self.vis[..self.n_vis]
             .iter()
             .copied()
@@ -1965,8 +2050,8 @@ impl Notes {
     /// none of it shows).
     fn line_rect(&self, v: &Vis) -> Option<Rect> {
         let top = self.screen_y(v.row).max(i32::from(TOP));
-        let bottom =
-            (self.screen_y(v.row + v.rows)).min(i32::from(TOP) + i32::from(self.view_rows() * ROW));
+        let bottom = (self.screen_y(v.row + v.rows))
+            .min(i32::from(TOP) + i32::from(self.view_rows() * self.row()));
         (bottom > top).then(|| {
             Rect::new(
                 PAPER.x + 6,
@@ -1975,6 +2060,37 @@ impl Notes {
                 (bottom - top) as u16,
             )
         })
+    }
+
+    /// The pan band (zoomed): a track, the part of the sheet in view lit
+    /// on it, an arrow at each end where the sheet can slide that way.
+    fn draw_pan(&self, f: &mut Frame, cx: &Ctx) {
+        let b = self.pan_band();
+        let track = Rect::new(b.x + 28, b.y + b.h / 2 - 3, b.w - 56, 6);
+        kit::round_rect(f, cx, track, kit::keep(0x4070_7890));
+        let w = track.w / 2;
+        let x =
+            track.x + (u32::from(track.w - w) * u32::from(self.pan) / u32::from(INK_W / 2)) as u16;
+        kit::round_rect(
+            f,
+            cx,
+            Rect::new(x, track.y - 2, w, track.h + 4),
+            kit::keep(0xC070_7890),
+        );
+        let (lc, rc) = (
+            if self.pan > 0 {
+                TEXT_ON_PAPER
+            } else {
+                kit::keep(0x4020_2A38)
+            },
+            if self.pan < INK_W / 2 {
+                TEXT_ON_PAPER
+            } else {
+                kit::keep(0x4020_2A38)
+            },
+        );
+        kit::text(f, b.x + 6, b.y + 21, cx.fonts.label, lc, b"<");
+        kit::text(f, b.right() - 16, b.y + 21, cx.fonts.label, rc, b">");
     }
 
     /// The line at screen row `y` selected (the SELECT tool): the first,
@@ -2224,7 +2340,7 @@ impl Notes {
     /// A note's item's top on screen (above the paper's top where it is
     /// scrolled part away).
     fn screen_y(&self, row: u16) -> i32 {
-        i32::from(TOP) + i32::from(ROW) * (i32::from(row) - i32::from(self.scroll))
+        i32::from(TOP) + i32::from(self.row()) * (i32::from(row) - i32::from(self.scroll))
     }
 
     /// Whether the home shows `r`: the search typed and the filter tab.
@@ -2808,18 +2924,19 @@ impl Notes {
             color: note.colour,
         });
         // Ruled, plain or grid paper (the note's choice, Menu).
+        let rh = self.row();
         if note.paper != 1 {
-            for k in 0..17 {
+            for k in 0..(paper.h - 60) / rh {
                 f.push(rp_app::Cmd::Tint {
-                    r: Rect::new(paper.x + 20, paper.y + 60 + k * 28, paper.w - 30, 1),
+                    r: Rect::new(paper.x + 20, paper.y + 60 + k * rh, paper.w - 30, 1),
                     color: kit::keep(0x5070_90B0),
                 });
             }
         }
         if note.paper == 2 {
-            for k in 0..16 {
+            for k in 0..(paper.w - 30) / rh + 1 {
                 f.push(rp_app::Cmd::Tint {
-                    r: Rect::new(paper.x + 20 + k * 28, paper.y + 60, 1, paper.h - 70),
+                    r: Rect::new(paper.x + 20 + k * rh, paper.y + 60, 1, paper.h - 70),
                     color: kit::keep(0x5070_90B0),
                 });
             }
@@ -2850,6 +2967,18 @@ impl Notes {
                 color: kit::FOCUS,
             });
         }
+        // ZOOM: lit at 200%.
+        kit::key(
+            f,
+            cx,
+            ZOOM_KEY,
+            if self.zoom {
+                kit::KeyState::On
+            } else {
+                kit::KeyState::Rest
+            },
+        );
+        kit::centred(f, ZOOM_KEY, ZOOM_KEY.y + 23, cx.fonts.label, TEXT, b"ZOOM");
         // Its folder: a key over the paper (a tap names it, or moves the
         // note to another).
         kit::key(f, cx, FOLDER_KEY, kit::KeyState::Rest);
@@ -2896,24 +3025,26 @@ impl Notes {
         // The eraser's path: a ring where it is, its trail as dots.
         if self.tool == Tool::Erase && self.live_n > 0 {
             let c = kit::keep(0x80FF_FFFF);
-            for &(x, yy) in &self.live[..self.live_n] {
-                let sy = i32::from(yy) + self.live_dy + i32::from(iy);
-                if (i32::from(TOP)..i32::from(TRAY.y)).contains(&sy) {
+            for &p in &self.live[..self.live_n] {
+                let (sx, sy) = self.on_screen(p);
+                if (i32::from(TOP)..i32::from(TRAY.y)).contains(&sy)
+                    && (i32::from(ix)..i32::from(ix + INK_W)).contains(&sx)
+                {
                     // a tint: the trail lightens the ink it crosses (a
                     // translucent fill showed the wallpaper through it, R755)
                     f.push(rp_app::Cmd::Tint {
-                        r: Rect::new(ix + x as u16, sy as u16, 3, 3),
+                        r: Rect::new(sx as u16, sy as u16, 3, 3),
                         color: c,
                     });
                 }
             }
-            let (x, yy) = self.live[self.live_n - 1];
-            let sy = i32::from(yy) + self.live_dy + i32::from(iy);
+            let (sx, sy) = self.on_screen(self.live[self.live_n - 1]);
             if sy >= i32::from(TOP) + 12
+                && sx >= 12
                 && let Some(ring) = self.ring
             {
                 f.push(rp_app::Cmd::Pic {
-                    x: (ix + x as u16).saturating_sub(12),
+                    x: (sx - 12) as u16,
                     y: (sy - 12) as i16,
                     pic: ring,
                 });
@@ -2921,12 +3052,15 @@ impl Notes {
         }
         // Under the last whole row the paper again: a row cut by the tray
         // shows neither its writing nor its ink.
-        let bottom = TOP + self.view_rows() * ROW;
+        let bottom = TOP + self.view_rows() * self.row();
         if bottom + 2 < TRAY.y {
             f.push(rp_app::Cmd::Fill {
                 r: Rect::new(paper.x + 6, bottom + 2, paper.w - 6, TRAY.y - bottom - 2),
                 color: kit::keep(0xFFCE_C8B6),
             });
+        }
+        if self.zoom && !self.typing {
+            self.draw_pan(f, cx);
         }
         if self.menu {
             self.draw_menu(f, cx, &note);
@@ -2942,8 +3076,10 @@ impl Notes {
     fn body(&mut self, f: &mut Frame, cx: &Ctx, id: u32, colour: Argb) {
         let ink: Argb = kit::keep(0xFF20_2A38);
         let view = self.view_rows();
-        let bottom = TOP + view * ROW;
-        let font = cx.fonts.ui;
+        let rh = self.row();
+        let caret_h = if self.zoom { 34 } else { 22 };
+        let bottom = TOP + view * rh;
+        let font = self.font(cx);
         let x0 = PAPER.x + 24;
         let max = PAPER.w - 48;
         // The ink blocks' look under their strokes (the design).
@@ -2992,14 +3128,14 @@ impl Notes {
                     return true;
                 };
                 let row_y =
-                    |r: u16| i32::from(TOP) + i32::from(ROW) * (i32::from(r) - i32::from(scroll));
+                    |r: u16| i32::from(TOP) + i32::from(rh) * (i32::from(r) - i32::from(scroll));
                 match v.item {
                     Item::Text => {
                         let t = l.strip_prefix(&[doc::CONT]).unwrap_or(l);
                         let mut r = v.row;
                         let mut end_x = x0;
                         kit::wrap(font, t, max, &mut |part| {
-                            let y = row_y(r) + i32::from(ROW);
+                            let y = row_y(r) + i32::from(rh);
                             if y > i32::from(TOP) && y <= i32::from(bottom) {
                                 kit::text(f, x0, y as u16, font, ink, part);
                             }
@@ -3012,7 +3148,7 @@ impl Notes {
                     }
                     Item::Check(done) => {
                         let t = &l[4..];
-                        let y = row_y(v.row) + i32::from(ROW);
+                        let y = row_y(v.row) + i32::from(rh);
                         if y > i32::from(TOP) && y <= i32::from(bottom) {
                             let y = y as u16;
                             if checks.1 < checks.0.len() {
@@ -3064,17 +3200,18 @@ impl Notes {
                 .or_else(|| (self.cursor.is_none()).then(|| (x0, self.screen_y(self.total_rows))));
             if let Some((x, y)) = at
                 && y >= i32::from(TOP)
-                && y + i32::from(ROW) <= i32::from(bottom)
+                && y + i32::from(rh) <= i32::from(bottom)
             {
                 f.push(rp_app::Cmd::Fill {
-                    r: Rect::new(x + 1, y as u16 + 6, 2, 22),
+                    // as tall as the words: 22 px, or 34 zoomed
+                    r: Rect::new(x + 1, y as u16 + rh - caret_h, 2, caret_h),
                     color: tint::NOTES,
                 });
             }
         }
         // Where the view is in a note longer than the screen.
         if self.total_rows > view {
-            let track = view * ROW;
+            let track = view * rh;
             let h =
                 (u32::from(track) * u32::from(view) / u32::from(self.total_rows)).max(24) as u16;
             let room = track - h;
@@ -3397,9 +3534,9 @@ impl Notes {
         let pts = &self.live[from..n];
         let marker = style & MARKER != 0;
         let ws: &[u8] = if marker { &[] } else { &self.live_w[from..n] };
-        let dy = self.live_dy;
+        let (off, s) = self.sheet_off(self.live_dy);
         pics.write(p, |w| {
-            paint_cover_at(w, &[pts], &[style], &[ws], dy, colour)
+            paint_cover_zoom(w, &[pts], &[style], &[ws], off, s, colour)
         });
     }
 
@@ -3760,6 +3897,7 @@ impl Notes {
         self.scroll = 0;
         self.cursor = None;
         (self.lines_on, self.line_hold) = (None, None);
+        self.pan = 0;
         (self.sel_undo, self.sel_redo) = (None, None);
         self.typing = false;
         self.menu = false;
@@ -3938,7 +4076,7 @@ impl Notes {
         match target {
             Some((b, row)) => {
                 self.live_block = b;
-                self.live_dy = i32::from(ROW) * (i32::from(row) - i32::from(self.scroll));
+                self.live_dy = i32::from(self.row()) * (i32::from(row) - i32::from(self.scroll));
                 self.inking = true;
                 self.typing = false;
                 self.tap = None;
@@ -3969,8 +4107,10 @@ impl Notes {
     /// A screen point in the stroke's block's own coordinates (inside it
     /// across, never above its top).
     fn local(&self, x: u16, y: u16) -> (i16, i16) {
-        let lx = (i32::from(x) - i32::from(INK_AT.0)).clamp(0, i32::from(INK_W) - 1);
-        let ly = (i32::from(y) - i32::from(INK_AT.1) - self.live_dy).clamp(0, 32_000);
+        let z = 1 + i32::from(self.zoom);
+        let lx = ((i32::from(x) - i32::from(INK_AT.0)) / z + i32::from(self.pan))
+            .clamp(0, i32::from(INK_W) - 1);
+        let ly = ((i32::from(y) - i32::from(INK_AT.1) - self.live_dy) / z).clamp(0, 32_000);
         (lx as i16, ly as i16)
     }
 
@@ -3996,15 +4136,15 @@ impl Notes {
         if d.abs() >= 8 || (i32::from(x) - i32::from(x0)).abs() >= 8 {
             self.line_hold = None;
         }
-        if d.abs() < i32::from(ROW) {
+        if d.abs() < i32::from(self.row()) {
             return Reply::Nothing;
         }
-        let steps = (d / i32::from(ROW)) as i16;
+        let steps = (d / i32::from(self.row())) as i16;
         let max = self.total_rows.saturating_sub(self.view_rows()) as i32;
         let s = (i32::from(self.scroll) - i32::from(steps)).clamp(0, max.max(0)) as u16;
         self.tap = Some((
             x0,
-            (i32::from(y0) + i32::from(steps) * i32::from(ROW)) as u16,
+            (i32::from(y0) + i32::from(steps) * i32::from(self.row())) as u16,
             true,
         ));
         if s == self.scroll {
@@ -4509,9 +4649,37 @@ impl Program for Notes {
         if let (View::Note(_), false) = (self.view, self.menu) {
             match e {
                 Event::PenDown { x, y } | Event::PenMove { x, y }
-                    if TITLE_LINE.contains_point(x, y) || FOLDER_KEY.contains_point(x, y) =>
+                    if TITLE_LINE.contains_point(x, y)
+                        || FOLDER_KEY.contains_point(x, y)
+                        || ZOOM_KEY.contains_point(x, y) =>
                 {
                     return Reply::Nothing;
+                }
+                Event::PenUp { x, y } if ZOOM_KEY.contains_point(x, y) => {
+                    self.zoom = !self.zoom;
+                    self.pan = 0;
+                    self.follow = self.typing;
+                    return Reply::Redraw;
+                }
+                // Zoomed, the band under the rows slides the sheet.
+                Event::PenDown { x, y } | Event::PenMove { x, y }
+                    if self.zoom && !self.typing && self.pan_band().contains_point(x, y) =>
+                {
+                    return Reply::Nothing;
+                }
+                Event::PenUp { x, y }
+                    if self.zoom
+                        && !self.typing
+                        && !self.inking
+                        && self.pan_band().contains_point(x, y) =>
+                {
+                    self.tap = None;
+                    self.pan = if self.pan_key(0).contains_point(x, y) {
+                        self.pan.saturating_sub(PAN_STEP)
+                    } else {
+                        (self.pan + PAN_STEP).min(INK_W / 2)
+                    };
+                    return Reply::Redraw;
                 }
                 Event::PenUp { x, y } if TITLE_LINE.contains_point(x, y) => {
                     return self.start_naming(Naming::Title);
@@ -4566,10 +4734,9 @@ impl Program for Notes {
             // The first arrow lands on the writing tools, not the
             // three-dot key above the paper (up from them reaches it).
             let first = self.focus.rect().is_none();
-            let walk = t[..n]
-                .iter()
-                .copied()
-                .filter(|&r| !(first && (r == menu::MORE || r == TITLE_LINE || r == FOLDER_KEY)));
+            let walk = t[..n].iter().copied().filter(|&r| {
+                !(first && (r == menu::MORE || r == TITLE_LINE || r == FOLDER_KEY || r == ZOOM_KEY))
+            });
             if self.focus.step(k, walk) {
                 return Reply::Redraw;
             }
@@ -5165,7 +5332,7 @@ impl Notes {
                     && !self.menu
                     && PAPER.contains_point(x, y)
                     && x < PAPER.right() - RAIL
-                    && (TOP..TOP + self.view_rows() * ROW).contains(&y) =>
+                    && (TOP..TOP + self.view_rows() * self.row()).contains(&y) =>
             {
                 self.select_at(y);
                 Reply::Redraw
@@ -5267,7 +5434,7 @@ impl Notes {
             // The paper: writing, ticking, placing the caret, scrolling.
             (Event::PenDown { x, y }, View::Note(_))
                 if !self.menu
-                    && (TOP..TOP + self.view_rows() * ROW).contains(&y)
+                    && (TOP..TOP + self.view_rows() * self.row()).contains(&y)
                     && PAPER.contains_point(x, y) =>
             {
                 match id {
@@ -5347,7 +5514,12 @@ impl Notes {
         }
         if !self.menu {
             add(TITLE_LINE);
+            add(ZOOM_KEY);
             add(FOLDER_KEY);
+            if self.zoom && !self.typing {
+                add(self.pan_key(0));
+                add(self.pan_key(1));
+            }
         }
         if self.menu {
             let k = match self.menu_row {

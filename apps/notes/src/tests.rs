@@ -710,9 +710,9 @@ fn the_dpad_reaches_an_open_note_s_tools_colours_sizes_and_menu() {
         (seen.len(), k)
     };
     let (seen, all) = reach(&n);
-    // The tools (EDIT too), wells and sizes, the three-dot key (R412), the title
+    // The tools (EDIT too), wells and sizes, the three-dot key (R412), ZOOM, the title
     // and the folder key.
-    assert_eq!((seen, all), (20, 20));
+    assert_eq!((seen, all), (21, 21));
     // The first arrow lands on the first colour well; right, and the
     // centre: the pen takes the second colour.
     n.event(Event::Key(Key::Down), &cx);
