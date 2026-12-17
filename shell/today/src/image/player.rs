@@ -2563,8 +2563,10 @@ const SMALL: usize = 4 + 2048;
 /// must hold every header: a small piece does (a 158 KB cover was read whole,
 /// 125 ms, for its first 7 KB, today-0138), and all `out` holds is read when
 /// the picture's headers are longer. While something moves on screen
-/// ([`BRISK`]) a later piece is [`SMALL`]: 7 KB held the loop 28-38 ms of
-/// decoding, two frames missed (today-0142).
+/// ([`BRISK`]) a piece is [`SMALL`]: 7 KB held the loop 28-38 ms of
+/// decoding, two frames missed (today-0142), and an album's cover is 6 KB
+/// whole, so its first piece is small too where that holds its headers
+/// (22-45 ms of one amid a drag, today-0144).
 #[inline(never)]
 #[optimize(size)]
 fn picture_piece(
@@ -2573,15 +2575,17 @@ fn picture_piece(
     read: &mut dyn FnMut(&mut [u8]) -> Result<usize, &'static str>,
 ) -> Result<usize, &'static str> {
     const ROOM: usize = 4 + rp_pim::jpeg::PACE + 1024;
-    let brisk = later && BRISK.with(|b| *b);
-    let room = out.len().min(if brisk { SMALL } else { ROOM });
-    let n = read(&mut out[..room])?;
-    if later
-        || n < room
-        || !out[4..n].starts_with(&[0xFF, 0xD8])
-        || rp_pim::jpeg::headers_whole(&out[4..n])
-    {
-        return Ok(n);
+    let first = if BRISK.with(|b| *b) { SMALL } else { ROOM };
+    for room in [first, ROOM] {
+        let room = out.len().min(room);
+        let n = read(&mut out[..room])?;
+        if later
+            || n < room
+            || !out[4..n].starts_with(&[0xFF, 0xD8])
+            || rp_pim::jpeg::headers_whole(&out[4..n])
+        {
+            return Ok(n);
+        }
     }
     read(out)
 }

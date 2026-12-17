@@ -1783,7 +1783,12 @@ pub const BUDGETS: &[Budget] = &[
         // 237,668 B measured.
         // 235 KiB the same day (test image): R824's frame made ahead, in the
         // service and the 3D renderer; 240,356 B measured.
-        max_load: 235 * 1024,
+        // 237 KiB the same day (test image): R479's start planned from each
+        // frame's own prediction, and why a frame wasn't made ahead counted;
+        // 242,652 B measured.
+        // 239 KiB the same day (test image): R824's frame made
+        // beside a render to its end (measured again at the next size run).
+        max_load: 239 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list
@@ -2900,9 +2905,10 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
         // a replay's own build carries the recorded strokes it plays
         // (19,760 B for the motion replay of 2026-12-15) and its checks'
         // timers; the OS without them is held to its own budget, which the
-        // strokes had been eating
+        // strokes had been eating; 34 KiB since 2026-12-16 (33,612 B over the
+        // OS's own image, today's strokes and checks)
         let strokes = if b.image == "rp-today" && std::env::var_os("RP_TODAY_REPLAY").is_some() {
-            32 * 1024
+            34 * 1024
         } else {
             0
         };

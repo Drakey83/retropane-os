@@ -207,6 +207,7 @@ pub fn read(out: &mut [u8]) -> usize {
 }
 
 /// The station moved on (the Wi-Fi's pass, each time round).
+#[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
 pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     crate::ostls::tick(now);

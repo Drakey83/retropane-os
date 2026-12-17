@@ -135,6 +135,8 @@ impl Schedule {
 
     /// [`Self::record_bounds`] for a frame predicted to take `predicted` us
     /// ([`crate::FrameStats::predicted_us`]).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     pub fn record_predicted(&mut self, lo: u32, hi: u32, predicted: u32) {
         let last = self.rate[(self.next + KEEP - 1) % KEEP];
         let at = self.next;
@@ -143,8 +145,8 @@ impl Schedule {
             return;
         }
         let of = |us: u32| {
-            let r = u64::from(us) * 1024 / u64::from(predicted);
-            u16::try_from(r).unwrap_or(u16::MAX)
+            // (4 s of a render is a hang long before)
+            (us.min(1 << 21) * 1024 / predicted).min(0xFFFF) as u16
         };
         let (a, b) = (of(lo.min(hi)), of(hi));
         // (a late look says little: the last frame's, moved as far as it
@@ -242,6 +244,8 @@ impl Schedule {
     /// of 103 frames went into the other screen and were copied, two
     /// refreshes a frame; their predicted times were right within 6% all
     /// along (what a frame lists is known before it starts).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     #[must_use]
     pub fn band_of(&self, predicted: u32) -> Option<(u32, u32)> {
         if self.n < 4 || predicted == 0 {
@@ -255,7 +259,8 @@ impl Schedule {
             }
             (lo, hi) = (lo.min(a), hi.max(b));
         }
-        let us = |r: u16| (u64::from(predicted) * u64::from(r) / 1024) as u32;
+        // (both under 2^16: the product in one word)
+        let us = |r: u16| predicted.min(0xFFFF) * u32::from(r) / 1024;
         let (fast, slow) = (us(lo), us(hi));
         let band = (fast - fast / 10, slow + slow / 10);
         let wide = |b: (u32, u32)| b.1.saturating_sub(b.0);

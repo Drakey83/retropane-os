@@ -232,6 +232,7 @@ fn rest() {
 
 /// The client's settings and buffers, made once; out of [`worker`], so their
 /// making's frame is gone before a connection runs.
+#[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
 fn make() -> Option<(Arc<rp_tls::client::ClientConfig>, Bufs)> {
     config(&Sys, Arc::new(Sys), &ROOTS).map(|c| (c, Bufs::new()))
