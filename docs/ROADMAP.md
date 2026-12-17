@@ -191,6 +191,11 @@ and ends by updating this section.
      suddenly was just synced": each refusal's reason and timing to be read
      from the card log (the HCI status, the page or the pairing step that
      failed), then fixed as a class, so a first pairing works first time.
+   - "so i dont think my headset ever connected over bt": Now Playing said
+     SPEAKER while he heard Spotify, which came from the PC (the A50's base
+     is on it). The card log shows whether A2DP ever opened to the A50
+     (pairing, then the AVDTP stream) and why not. A paired but silent
+     headset must never look connected.
 2. **Multitasking and structure: not finished.**
    - O5 (each app its own process): P1-P5 built (28df89dd, 51c450e4).
      Left: P4's whole replay on the X51v, and **P6, the drivers into
