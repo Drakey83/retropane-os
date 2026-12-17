@@ -22,9 +22,13 @@ pub mod capture;
 pub mod desk;
 pub mod game;
 pub mod ini;
+pub mod recordings;
 pub mod registration;
 pub mod select;
 pub mod spotify;
 pub mod stage;
 #[cfg(windows)]
 pub mod stream;
+pub mod sync;
+#[cfg(windows)]
+pub mod window;

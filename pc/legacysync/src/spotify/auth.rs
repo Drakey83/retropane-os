@@ -152,6 +152,12 @@ impl Kept {
         std::fs::write(&f, dpapi(t.as_bytes(), true)?).map_err(|e| format!("{}: {e}", f.display()))
     }
 
+    /// The owner's Spotify app's id.
+    #[must_use]
+    pub fn client(&self) -> &str {
+        &self.client
+    }
+
     /// Days until Spotify ends the sign-in.
     #[must_use]
     pub fn days_left(&self, now: u64) -> u64 {

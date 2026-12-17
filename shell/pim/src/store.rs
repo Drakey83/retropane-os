@@ -982,6 +982,16 @@ impl<'a> Store<'a> {
         self.changes = self.changes.wrapping_add(1);
     }
 
+    /// The next write puts every live record in the other slot and leaves
+    /// this one whole: a program on the PC changes the store this way, so
+    /// an X51v that still holds the card's records as they were can't write
+    /// over part of what it did.
+    pub fn move_over(&mut self) {
+        if self.loaded && self.switching.is_none() {
+            self.pack();
+        }
+    }
+
     /// Whether changes wait to reach the card.
     #[must_use]
     #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]

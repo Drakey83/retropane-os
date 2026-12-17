@@ -1056,6 +1056,7 @@ version = "0.0.0"
 dependencies = [
  "rp-aac",
  "rp-app",
+ "rp-app-notes",
  "rp-audio",
  "rp-cab",
  "rp-capture",
@@ -1074,6 +1075,7 @@ dependencies = [
  "rp-lz4",
  "rp-mbx-render",
  "rp-mbx3d-render",
+ "rp-pim",
  "rp-port",
  "rp-ring",
  "rp-shell",

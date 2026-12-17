@@ -1,0 +1,351 @@
+//! LegacySync's window (R786, ADR-0028): the picked look, B opening on the
+//! drawn X51v, its function and design after ActiveSync's.
+//!
+//! The page is one text in this program, drawn by Windows' own web engine;
+//! it holds no state but which page is open. Everything it shows comes from
+//! `desk::page`, and everything pressed comes back as one line.
+
+mod ball;
+mod frame;
+mod shell;
+mod webview;
+mod work;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::desk::{self, Play, Seen, Settings, Soloist};
+use crate::spotify::auth::{self, Kept};
+use crate::spotify::player;
+use crate::spotify::service::Service;
+use crate::stream::home;
+use crate::sync::{How, Sort};
+use frame::Window;
+use rp_hublink::{Do, State};
+pub use shell::tell_owner;
+use work::{Job, Work};
+
+/// The page.
+const PAGE: &str = include_str!("page.html");
+const SETTINGS: &str = "settings.txt";
+
+/// Where everything of LegacySync's is.
+#[derive(Clone)]
+struct Places {
+    /// Its own files (the settings, the sign-in, how each side was left).
+    own: PathBuf,
+    /// The folders kept the same as the X51v's.
+    docs: PathBuf,
+    /// The videos.
+    videos: PathBuf,
+    /// A try-out in a folder of its own: no network, no real card.
+    tried: Option<PathBuf>,
+}
+
+impl Places {
+    fn find() -> Result<Self, String> {
+        let made = |p: PathBuf| {
+            std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            Ok::<_, String>(p)
+        };
+        if let Some(t) = std::env::var_os("LEGACYSYNC_TRY").map(PathBuf::from) {
+            return Ok(Self {
+                own: made(t.join("own"))?,
+                docs: made(t.join("docs"))?,
+                videos: made(t.join("videos"))?,
+                tried: Some(t),
+            });
+        }
+        let own = std::env::var_os("LOCALAPPDATA").ok_or("no LOCALAPPDATA")?;
+        Ok(Self {
+            own: made(PathBuf::from(own).join("LegacySync"))?,
+            docs: made(shell::documents()?.join("X51v"))?,
+            videos: made(crate::recordings::videos()?.join("RetroPane"))?,
+            tried: None,
+        })
+    }
+}
+
+/// The window, shown (`hidden`: its ball by the clock alone, as Windows
+/// starts it) until it is told to end.
+///
+/// # Errors
+/// This PC can't show it: why.
+pub fn run(hidden: bool) -> Result<(), String> {
+    let places = Places::find()?;
+    let text = std::fs::read_to_string(places.own.join(SETTINGS)).unwrap_or_default();
+    let set = Settings::read(&text);
+    let soloist = player::soloist_folder().ok_or("no LOCALAPPDATA")?;
+    let hub = Arc::new(Service::new(places.own.clone(), soloist));
+    hub.set_kbps(set.kbps);
+    let data = places.own.join("page");
+    let tried = places.tried.is_some();
+    let desk = Desk {
+        work: Work::start(places.clone(), &set),
+        hub,
+        places,
+        set,
+        told: String::new(),
+        ball: None,
+        here: false,
+        ask_id: false,
+        serving: false,
+    };
+    frame::run(PAGE.to_string(), &data, Box::new(desk), hidden, tried)
+}
+
+/// The window's side of everything.
+struct Desk {
+    places: Places,
+    set: Settings,
+    hub: Arc<Service>,
+    work: Work,
+    /// What the page was told last.
+    told: String,
+    ball: Option<(bool, &'static str)>,
+    here: bool,
+    ask_id: bool,
+    serving: bool,
+}
+
+/// A page of the web's, or a file, shown by what the owner opens it with.
+fn browse(url: &str) -> Result<(), String> {
+    std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// A folder (or a file in it, picked) shown in Explorer.
+fn explorer(at: &std::path::Path, picked: bool) {
+    let mut c = std::process::Command::new("explorer.exe");
+    if picked {
+        c.arg(format!("/select,{}", at.display()));
+    } else {
+        c.arg(at);
+    }
+    let _ = c.spawn();
+}
+
+impl Desk {
+    /// Spotify served to the X51v, its word of failure kept for the page.
+    fn serve(&mut self) {
+        if self.serving || self.places.tried.is_some() {
+            return;
+        }
+        self.serving = true;
+        let (hub, own) = (self.hub.clone(), self.places.own.clone());
+        let share = self.work.share();
+        std::thread::spawn(move || {
+            let served = home::key(&own).and_then(|key| {
+                home::address(&own, &key, None)?;
+                home::run(&hub, &key, home::PORT, home::PROGRAM)
+            });
+            if let Err(why) = served {
+                share.wrong(&format!("The X51v can't be served: {why}"));
+            }
+        });
+    }
+
+    fn seen(&self) -> Seen {
+        let w = self.work.look();
+        let kept = Kept::read(&self.places.own).ok();
+        let (line, _) = self.hub.state();
+        let p = State::read(&line).unwrap_or_default();
+        let kinds = Sort::ALL.iter().zip(&w.kinds).map(|(&k, how)| {
+            let how = if self.set.off.contains(&k) {
+                How::Off
+            } else {
+                how.clone()
+            };
+            let at = match k {
+                Sort::Recordings => self.places.videos.clone(),
+                k => self.places.docs.join(k.name()),
+            };
+            (how, at.display().to_string())
+        });
+        Seen {
+            heard: self.hub.heard(),
+            app: kept.is_some(),
+            days: kept.map(|k| k.days_left(auth::now())),
+            soloist: match (w.soloist, w.soloist_here) {
+                (true, _) => Soloist::Running,
+                (false, true) => Soloist::Stopped,
+                (false, false) => Soloist::Missing,
+            },
+            play: Play {
+                name: p.name.into(),
+                by: p.by.into(),
+                album: p.album.into(),
+                cover: p.cover.into(),
+                at: p.at,
+                when: player::now_ms() as u64,
+                long: p.long,
+                playing: p.playing,
+            },
+            away: home::away(&self.places.own),
+            card: w.card.map(|c| c.1),
+            kinds: kinds.collect(),
+            videos: w.videos,
+            start: w.start,
+            set: self.set.clone(),
+            ask_id: self.ask_id,
+            wrong: w.wrong,
+            battery: None,
+            screen: None,
+        }
+    }
+
+    /// The settings used from now on, and kept.
+    fn chosen(&self) {
+        self.hub.set_kbps(self.set.kbps);
+        self.work.set(&self.set);
+        let f = self.places.own.join(SETTINGS);
+        if let Err(e) = std::fs::write(&f, self.set.text()) {
+            self.work.share().wrong(&format!("{}: {e}", f.display()));
+        }
+    }
+
+    /// The owner signs in, in his browser; `id` is his Spotify app's.
+    fn sign_in(&mut self, id: String) {
+        let share = self.work.share();
+        self.ask_id = id.len() != 32 || !id.bytes().all(|b| b.is_ascii_alphanumeric());
+        if self.ask_id {
+            share.wrong("A client ID is 32 letters and digits, on your app's page");
+            return;
+        }
+        let (own, hub) = (self.places.own.clone(), self.hub.clone());
+        share.wrong("Sign in on the page that opened in your browser");
+        std::thread::spawn(move || match auth::sign_in(&own, &id, browse) {
+            Ok(()) => {
+                hub.signed_in();
+                share.wrong("");
+            }
+            Err(e) => share.wrong(&format!("Not signed in: {e}")),
+        });
+    }
+
+    fn play(&self, d: &Do<'_>) {
+        // (said back in the state, which the page shows)
+        drop(self.hub.answer(d));
+    }
+}
+
+impl frame::Desk for Desk {
+    fn heard(&mut self, line: &str, to: &Window) {
+        let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match verb {
+            "min" | "max" | "close" | "drag" | "top" => to.bar(verb),
+            "ready" => {
+                self.told.clear();
+                self.serve();
+            }
+            "play" => self.play(&Do::Resume),
+            "pause" => self.play(&Do::Pause),
+            "next" => self.play(&Do::Next),
+            "prev" => self.play(&Do::Prev),
+            "sync" => self.work.ask(Job::Sync),
+            "stop" => self.work.share().stop(),
+            "backup" => self.work.ask(Job::BackUp),
+            "dir" => self.work.ask(Job::List(rest.into())),
+            "get" => self.work.ask(Job::Get(rest.into())),
+            "put" => {
+                let files = shell::pick(to);
+                if !files.is_empty() {
+                    self.work.ask(Job::Put(rest.into(), files));
+                }
+            }
+            "explorer" => {
+                if let Some((card, _)) = self.work.look().card {
+                    explorer(&card, false);
+                }
+            }
+            "videos" => explorer(&self.places.videos, false),
+            "place" => explorer(&self.places.docs, false),
+            "video" => {
+                let v = self.work.look().videos;
+                if let Some(v) = rest.parse::<usize>().ok().and_then(|i| v.get(i)) {
+                    let _ = browse(&self.places.videos.join(&v.file).display().to_string());
+                }
+            }
+            "devsite" => drop(browse("https://developer.spotify.com/dashboard")),
+            "getsoloist" => drop(browse(GET_SOLOIST)),
+            "soloist" => self.work.ask(Job::Soloist),
+            "askid" => {
+                self.ask_id = true;
+                to.tell("{\"page\":1}");
+            }
+            "signid" => self.sign_in(rest.into()),
+            "signin" => match Kept::read(&self.places.own) {
+                Ok(k) => self.sign_in(k.client().into()),
+                Err(_) => self.ask_id = true,
+            },
+            "set" => {
+                if let Some((k, v)) = rest.split_once(' ')
+                    && self.set.set(k, v)
+                {
+                    self.chosen();
+                }
+            }
+            "want" => {
+                if let Some(&k) = Sort::ALL.iter().find(|k| k.name() == rest) {
+                    self.set.turn(k);
+                    self.chosen();
+                }
+            }
+            "toggle" if rest == "open" => {
+                self.set.open = !self.set.open;
+                self.chosen();
+            }
+            "toggle" if rest == "start" => self.work.ask(Job::Start),
+            _ => {}
+        }
+    }
+
+    fn tick(&mut self, to: &Window) {
+        for said in self.work.share().said() {
+            to.tell(&said);
+        }
+        let s = self.seen();
+        let here = s.heard == Some(0) || s.card.is_some();
+        if here && !self.here && self.set.open && self.places.tried.is_none() {
+            to.show();
+        }
+        self.here = here;
+        let doing = s.kinds.iter().any(|k| matches!(k.0, How::Doing(..)));
+        let tip = match (here, doing) {
+            (_, true) => "LegacySync: synchronizing",
+            (true, _) => "LegacySync: your X51v is connected",
+            _ => "LegacySync: not connected",
+        };
+        if self.ball != Some((here, tip)) {
+            to.ball(here, tip);
+            self.ball = Some((here, tip));
+        }
+        if !to.seen() {
+            return;
+        }
+        // (a song going on changes nothing but the clock, which the page
+        // keeps by itself: told again when anything else does, or it jumps)
+        let mut still = s.clone();
+        let p = &mut still.play;
+        (p.at, p.when) = if p.playing {
+            (0, p.when.saturating_sub(p.at.into()) / 1500)
+        } else {
+            (p.at, 0)
+        };
+        let key = desk::page(&still);
+        if key != self.told {
+            to.tell(&desk::page(&s));
+            self.told = key;
+        }
+    }
+
+    fn folders(&self) -> Vec<(&'static str, PathBuf)> {
+        vec![("videos.legacysync", self.places.videos.clone())]
+    }
+}
+
+/// Where Spotify gives its player out.
+const GET_SOLOIST: &str = "https://developer.spotify.com/documentation";

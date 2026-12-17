@@ -3,12 +3,13 @@
 //! Web API or Soloist on this PC).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rp_hublink::{Do, Kind};
 
-use super::auth::Account;
+use super::auth::{self, Account};
 use super::http;
 use super::library::{self, Find, List, Row};
 use super::player::{Playing, Socket, commands, now_ms, safe_uri};
@@ -33,6 +34,12 @@ pub struct Service {
     /// Commands for Soloist's thread.
     to: Mutex<Vec<String>>,
     playing: Mutex<(Playing, u32)>,
+    /// The X51v's connections open now, and when the last one ended (s
+    /// since 1970; 0: none yet).
+    links: AtomicU32,
+    left: AtomicU64,
+    /// The sound's kbit/s.
+    kbps: AtomicU32,
 }
 
 /// Pages remembered.
@@ -71,7 +78,48 @@ impl Service {
             own: Mutex::new(None),
             to: Mutex::new(Vec::new()),
             playing: Mutex::new((Playing::default(), 0)),
+            links: AtomicU32::new(0),
+            left: AtomicU64::new(0),
+            kbps: AtomicU32::new(160),
         }
+    }
+
+    /// An X51v's connection opened, or ended.
+    pub fn here(&self, on: bool) {
+        if on {
+            self.links.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.left.store(auth::now(), Ordering::SeqCst);
+            self.links.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Seconds since an X51v was here (0: it is now; `None`: not yet).
+    #[must_use]
+    pub fn heard(&self) -> Option<u64> {
+        if self.links.load(Ordering::SeqCst) > 0 {
+            return Some(0);
+        }
+        match self.left.load(Ordering::SeqCst) {
+            0 => None,
+            t => Some(auth::now().saturating_sub(t)),
+        }
+    }
+
+    /// The sound's kbit/s.
+    #[must_use]
+    pub fn kbps(&self) -> Option<u32> {
+        Some(self.kbps.load(Ordering::SeqCst))
+    }
+
+    /// The sound from now on at `kbps`.
+    pub fn set_kbps(&self, kbps: u32) {
+        self.kbps.store(kbps, Ordering::SeqCst);
+    }
+
+    /// The sign-in read again at the next ask (a new one was made).
+    pub fn signed_in(&self) {
+        *lock(&self.account) = None;
     }
 
     /// `f` with the signed-in account.

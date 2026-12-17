@@ -3,6 +3,7 @@
 //! receive path (`rp-bt`'s `sink::Receiver`).
 
 pub mod aac;
+pub mod home;
 pub mod link;
 pub mod loopback;
 pub mod near;

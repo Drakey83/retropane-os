@@ -24,6 +24,12 @@ pub trait Hub: Sync {
     /// What plays (`rp_hublink::State`'s line) and a count that moves as it
     /// changes.
     fn state(&self) -> (String, u32);
+    /// An X51v's connection opened, or ended.
+    fn here(&self, _on: bool) {}
+    /// The sound's kbit/s, if it is chosen here.
+    fn kbps(&self) -> Option<u32> {
+        None
+    }
 }
 
 impl Hub for crate::spotify::service::Service {
@@ -32,6 +38,12 @@ impl Hub for crate::spotify::service::Service {
     }
     fn state(&self) -> (String, u32) {
         Self::state(self)
+    }
+    fn here(&self, on: bool) {
+        Self::here(self, on);
+    }
+    fn kbps(&self) -> Option<u32> {
+        Self::kbps(self)
     }
 }
 
@@ -120,6 +132,7 @@ pub fn run<S: Source>(
         Out::default(),
     );
     let busy = AtomicUsize::new(0);
+    hub.here(true);
     // the turn it had the sound with, if it had it to the end
     let mut had = None;
     std::thread::scope(|all| {
@@ -130,12 +143,17 @@ pub fn run<S: Source>(
         let mut playing: Option<(S, AacStream, u32)> = None;
         let (mut said, mut when) = (None, Instant::now());
         let (mut pcm, mut frames) = (Vec::new(), Vec::new());
+        let mut at = 0;
         let mut down = || -> Result<(), String> {
             while on.load(Ordering::SeqCst) {
+                let want = hub.kbps().unwrap_or(kbps);
                 if !sound.load(Ordering::SeqCst) {
                     playing = None;
-                } else if playing.is_none() {
-                    match open().and_then(|s| Ok((s, AacStream::new(rate, channels, kbps)?))) {
+                } else if playing.is_none() || at != want {
+                    // (another quality chosen: the sound goes on in it)
+                    playing = None;
+                    at = want;
+                    match open().and_then(|s| Ok((s, AacStream::new(rate, channels, at)?))) {
                         Ok((s, a)) => {
                             let mine = turn.fetch_add(1, Ordering::SeqCst) + 1;
                             playing = Some((s, a, mine));
@@ -185,6 +203,7 @@ pub fn run<S: Source>(
         // (the reader's wait ends at once)
         let _ = conn.shutdown(std::net::Shutdown::Both);
     });
+    hub.here(false);
     if let Some(mine) = had {
         std::thread::sleep(AWAY);
         if turn.load(Ordering::SeqCst) == mine {

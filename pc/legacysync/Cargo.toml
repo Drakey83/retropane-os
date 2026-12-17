@@ -18,10 +18,9 @@ name = "legacysync"
 path = "src/bin/legacysync.rs"
 
 [[bin]]
-# The watcher with no window (R735): started at sign-in, it runs
-# `legacysync watch`, its words in a log beside the videos.
-name = "legacysync-watch"
-path = "src/bin/legacysync-watch.rs"
+# LegacySync's window and its ball by the clock (R786).
+name = "legacysync-window"
+path = "src/bin/legacysync-window.rs"
 
 [dependencies]
 rp-cab = { path = "../../personality/ce/cab" }
@@ -54,6 +53,10 @@ rp-lz4 = { path = "../../lib/lz4" }
 rp-audio = { path = "../../services/audio" }
 # Spotify's sign-in (PKCE's SHA-256, K12c).
 rp-crypto = { path = "../../lib/crypto" }
+# The organizer kept the same on both (R786): the X51v's own store and
+# its notes.
+rp-pim = { path = "../../shell/pim" }
+rp-app-notes = { path = "../../apps/notes" }
 # The one connection to the X51v (K12).
 rp-hublink = { path = "../../lib/hublink" }
 
