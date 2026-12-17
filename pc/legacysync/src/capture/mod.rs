@@ -56,14 +56,44 @@ pub const WINDOW_BACKDROP_AT: usize = 0xE6_0000;
 /// within the store's 256 slots on the PC (~52 MB, the PC's memory no
 /// limit). os-0012's recording (One Settings) defined 90: 29 up to 64
 /// px, 58 up to 128 (the old 32 such slots: "no room for a 38 x 100
-/// picture"), 2 up to 256, 1 up to 512.
+/// picture"), 2 up to 256, 1 up to 512. os-0041's (2026-12-17, the
+/// switcher's cards) defined 54 up to 256 and ran the old 40 out: no
+/// video at all; 106 now (the store's 318 slots: 314), and when one class
+/// is full anyway the picture drawn longest ago gives way.
 pub const PIC_CLASSES: &[(u16, u16, u8)] = &[
     (64, 64, 96),
     (128, 128, 96),
-    (256, 256, 40),
+    (256, 256, 106),
     (512, 512, 16),
     (1024, 1024, 4),
 ];
+
+/// Room for a `w` x `h` picture in a full store: the pictures drawn
+/// longest ago (never drawn first) give way, one at a time, until it fits.
+/// Lossy only for a picture the recording draws again after so long, and
+/// the old way was no video at all.
+fn make_room(
+    pics: &Pics<'_>,
+    map: &mut BTreeMap<u32, Pic>,
+    last: &BTreeMap<u32, u64>,
+    w: u16,
+    h: u16,
+) -> Option<Pic> {
+    let mut order: Vec<(u64, u32)> = map
+        .keys()
+        .map(|k| (last.get(k).copied().unwrap_or(0), *k))
+        .collect();
+    order.sort_unstable();
+    for (_, k) in order {
+        if let Some(old) = map.remove(&k) {
+            pics.free(old);
+        }
+        if let Some(h) = pics.alloc(w, h) {
+            return Some(h);
+        }
+    }
+    None
+}
 
 /// A picture store of [`PIC_CLASSES`], made for good (a renderer holds its
 /// store for its life).
@@ -696,6 +726,8 @@ pub fn play(
     pics.clear();
     let mut screen = Replay::new(wall, pics);
     let mut map: BTreeMap<u32, Pic> = BTreeMap::new();
+    // The frame each picture was last drawn in (a full store's way out).
+    let last: std::cell::RefCell<BTreeMap<u32, u64>> = std::cell::RefCell::default();
     let mut p = Player::new(file).map_err(bad)?;
     let mut frame = Frame::new();
     let mut end = 0;
@@ -750,9 +782,11 @@ pub fn play(
                 if let Some(old) = map.remove(&key) {
                     pics.free(old);
                 }
-                let h = pics
-                    .alloc(d.w, d.h)
-                    .ok_or_else(|| format!("no room for a {} x {} picture", d.w, d.h))?;
+                let h = match pics.alloc(d.w, d.h) {
+                    Some(h) => h,
+                    None => make_room(pics, &mut map, &last.borrow(), d.w, d.h)
+                        .ok_or_else(|| format!("no room for a {} x {} picture", d.w, d.h))?,
+                };
                 let words = &d.words;
                 pics.write(h, |w| {
                     let n = w.len().min(words.len());
@@ -817,7 +851,10 @@ pub fn play(
                 _ => {}
             },
             Item::Frame { t } => {
-                match p.frame(&mut frame, &|k| map.get(&k).copied()) {
+                match p.frame(&mut frame, &|k| {
+                    last.borrow_mut().insert(k, frames as u64);
+                    map.get(&k).copied()
+                }) {
                     Ok(()) => {}
                     // The run's old bytes past a cut-short recording.
                     Err(e) if frames > 1 => {
@@ -1301,6 +1338,24 @@ mod tests {
     use rp_capture::{Recorder, Sink, Space, event};
 
     use super::*;
+
+    /// os-0041's recording ran a class out ("no room for a 88 x 220
+    /// picture": no video at all): a full class gives up the picture drawn
+    /// longest ago, never one drawn since.
+    #[test]
+    fn a_full_picture_class_gives_up_the_one_drawn_longest_ago() {
+        let classes = &[(64u16, 64u16, 2u8)];
+        let block = Box::leak(vec![0u32; Pics::words(classes)].into_boxed_slice());
+        let pics = Pics::new(block, classes);
+        let mut map = BTreeMap::new();
+        map.insert(1, pics.alloc(10, 10).unwrap());
+        map.insert(2, pics.alloc(10, 10).unwrap());
+        assert!(pics.alloc(10, 10).is_none());
+        let last = BTreeMap::from([(1u32, 9u64), (2, 3)]);
+        let h = make_room(&pics, &mut map, &last, 10, 10);
+        assert!(h.is_some());
+        assert!(map.contains_key(&1) && !map.contains_key(&2));
+    }
 
     struct File(Vec<u8>);
     impl Sink for File {

@@ -30,6 +30,23 @@ pub trait Files {
 pub const NAME: usize = 64;
 /// Recordings known to be whole on the PC, kept by their names' hash.
 const KNOWN: usize = 32;
+
+/// A file sent: a recording (`.rpcap`), or a game's demo or input tape
+/// (`rec-*.dem`, `rec-*.rpin`: the owner, 2026-12-17, "its not recording
+/// game play anymore": the PC plays a recording's game from them, and
+/// only the recording came over the link).
+#[must_use]
+pub fn sent_kind(name: &[u8]) -> bool {
+    let ends = |x: &[u8]| {
+        name.len() >= x.len()
+            && name[name.len() - x.len()..]
+                .iter()
+                .map(u8::to_ascii_lowercase)
+                .eq(x.iter().copied())
+    };
+    let game = name.len() > 4 && name[..4].eq_ignore_ascii_case(b"rec-");
+    ends(b".rpcap") || (game && (ends(b".dem") || ends(b".rpin")))
+}
 /// An offer the PC hasn't answered asked again after this long (ms).
 const ASK_AGAIN_MS: u64 = 10_000;
 /// The card looked at again for recordings after this long (ms) when it
@@ -197,12 +214,10 @@ impl Upload {
     fn offer(&mut self, line: &mut impl Line, files: &mut impl Files, now: u64) {
         let mut pick: Option<([u8; NAME], usize, u32)> = None;
         files.each(&mut |name, size| {
-            let low = |b: &[u8]| b.iter().map(u8::to_ascii_lowercase).eq(*b".rpcap");
             if pick.is_some()
                 || size == 0
                 || name.len() > NAME
-                || name.len() < 6
-                || !low(&name[name.len() - 6..])
+                || !sent_kind(name)
                 || self.known(hash(name))
             {
                 return;
@@ -254,6 +269,25 @@ mod tests {
     use rp_hublink::Kind;
     use std::string::{String, ToString};
     use std::vec::Vec;
+
+    /// The owner, 2026-12-17: "its not recording game play anymore": a
+    /// recording's game demo and input tape go too, nothing else does.
+    #[test]
+    fn a_recordings_game_files_are_sent_and_nothing_else() {
+        for n in [
+            "Screen Recording 1.rpcap",
+            "rec-20261217-112230.dem",
+            "REC-1-1.DEM",
+            "rec-1.rpin",
+        ] {
+            assert!(sent_kind(n.as_bytes()), "{n}");
+        }
+        for n in [
+            "args.txt", "c1a0.dem", "rec-.wav", "x.rpin", "rpcap", ".dem",
+        ] {
+            assert!(!sent_kind(n.as_bytes()), "{n}");
+        }
+    }
 
     /// The card: recordings by name.
     struct Card(Vec<(String, Vec<u8>)>);

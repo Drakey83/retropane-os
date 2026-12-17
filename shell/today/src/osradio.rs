@@ -172,6 +172,11 @@ struct Organizer {
 
 /// The card's `Recordings` folder, as [`rp_player::upload`] reads it:
 /// the recording being made (`live`, its path) left out.
+/// Where a game's demos lie on the card (the port's write folder's game).
+const GAME_DEMOS: &str = "rp-xash/game/valve";
+/// Where a game's input tapes lie (R624: beside the runner).
+const GAME_TAPES: &str = "rp-xash";
+
 struct Recs<'a> {
     card: &'a mut crate::image::Card,
     start: u32,
@@ -185,14 +190,22 @@ impl rp_player::upload::Files for Recs<'_> {
         let Ok(mut v) = rp_fat::AnyVolume::mount(&mut *self.card, self.start) else {
             return;
         };
-        let _ = v.list(rp_today::rec::FOLDER, &mut |name, dir, size| {
-            let is_live = live.is_some_and(|l| {
-                l.ends_with(name) && l.len() > name.len() && l[l.len() - name.len() - 1] == b'/'
+        // a game's demo and tape first: they are on the PC before the
+        // recording that names them, which is made a video as it lands
+        // (one listing for all three: one copy of its code in the image)
+        for (k, folder) in [GAME_DEMOS, GAME_TAPES, rp_today::rec::FOLDER]
+            .into_iter()
+            .enumerate()
+        {
+            let _ = v.list(folder, &mut |name, dir, size| {
+                let is_live = live.is_some_and(|l| {
+                    l.ends_with(name) && l.len() > name.len() && l[l.len() - name.len() - 1] == b'/'
+                });
+                if !dir && !is_live && (k == 2 || rp_player::upload::sent_kind(name)) {
+                    f(name, u32::try_from(size).unwrap_or(0));
+                }
             });
-            if !dir && !is_live {
-                f(name, u32::try_from(size).unwrap_or(0));
-            }
-        });
+        }
     }
 
     #[inline(never)]
@@ -200,8 +213,18 @@ impl rp_player::upload::Files for Recs<'_> {
         let Ok(name) = core::str::from_utf8(name) else {
             return 0;
         };
-        let mut path = [0u8; rp_player::upload::NAME + 12];
-        let f = rp_today::rec::FOLDER.as_bytes();
+        let mut path = [0u8; rp_player::upload::NAME + 24];
+        let low = |x: &[u8]| {
+            name.len() >= x.len() && name.as_bytes()[name.len() - x.len()..].eq_ignore_ascii_case(x)
+        };
+        let f = if low(b".dem") {
+            GAME_DEMOS
+        } else if low(b".rpin") {
+            GAME_TAPES
+        } else {
+            rp_today::rec::FOLDER
+        }
+        .as_bytes();
         let n = f.len() + 1 + name.len();
         if n > path.len() {
             return 0;

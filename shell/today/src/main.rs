@@ -197,15 +197,12 @@ mod image {
     /// Touch to flush, then its parts: landing to verdict, frame + queueing,
     /// queue to flip; then the loop's period while the pen is down (the
     /// replay's: the first 256 of its ~530 count towards the median).
-    /// A window's backdrop being painted ahead of its open (R547).
-    static AHEAD: rt::Slot<Option<rp_app::aurora::Painter>> = rt::Slot::new();
     /// What was pressed and whether it was answered (`main`'s trail).
     static TRAIL: rt::Slot<rp_today::trail::Trail> = rt::Slot::new();
     /// One movement's frames (an entrance, a drag, a fling: frames less
     /// than [`BURST_GAP_MS`] apart): CPU, queue to flip, and the period
     /// between frames, summed up in one run-log line when it ends (the
     /// first device run's per-frame lines filled the 64 KiB log).
-    static BURST: rt::Slot<[Latency; 3]> = rt::Slot::new();
     /// R115's windowless frames kept for the summary (704 B: out of
     /// `main`'s frame, the stack rule).
     type Windowless = [(u32, [(u16, u16, u32); 3], usize, Option<(u32, u32)>); 16];
@@ -2277,8 +2274,12 @@ mod image {
         // Touch to flush, then its parts (5 KB): in the RAM pool, not the
         // image's zeroed RAM (R840's check took the image past Game Mode's
         // megabyte, 0xA8300000).
+        // (the movement's three too, and the backdrop painted ahead: kit
+        // os-0042's recording files over the link took it past again)
         let (latency_words, rest) =
-            rest.split_at_mut(core::mem::size_of::<[Latency; 5]>().div_ceil(4) + 2);
+            rest.split_at_mut(core::mem::size_of::<[Latency; 8]>().div_ceil(4) + 2);
+        let (ahead_words, rest) = rest
+            .split_at_mut(core::mem::size_of::<Option<rp_app::aurora::Painter>>().div_ceil(4) + 2);
         let mut rain_store = rp_today::rain::Store::new(rp_hal_mem::words_as_bytes_mut(rain_words));
         // The place's radar map as a file (R184 step 3): its header and the
         // relay's bytes, read from the card or kept from the dock to write
@@ -3561,15 +3562,22 @@ mod image {
             crash(format_args!("no room for the latencies"))
         };
         let to_flip = l3.write(Latency::new());
-        let Some((l4, _)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
+        let Some((l4, lat_bytes)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
             crash(format_args!("no room for the latencies"))
         };
         let period = l4.write(Latency::new());
-        let Some([burst_cpu, burst_engine, burst_period]) =
-            BURST.put_with(|| [Latency::new(), Latency::new(), Latency::new()])
-        else {
-            crash(format_args!("started twice"))
+        let Some((l5, lat_bytes)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
+            crash(format_args!("no room for the latencies"))
         };
+        let burst_cpu = l5.write(Latency::new());
+        let Some((l6, lat_bytes)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
+            crash(format_args!("no room for the latencies"))
+        };
+        let burst_engine = l6.write(Latency::new());
+        let Some((l7, _)) = rp_hal_mem::uninit_in::<Latency>(lat_bytes) else {
+            crash(format_args!("no room for the latencies"))
+        };
+        let burst_period = l7.write(Latency::new());
         // The movement in progress: when its first and last frames were
         // queued (ms), and its background pixels and rows written.
         let burst: Option<(u64, u64)> = None;
@@ -3686,9 +3694,12 @@ mod image {
         // that frame it was 37,236 us of the frame's 37,432 (emu-today,
         // 2026-12-05; a frame may take 33,000). While it is half painted
         // `window_key` is `None`: the picture is nobody's.
-        let Some(ahead) = AHEAD.put_with(|| None) else {
-            crash(format_args!("started twice"))
+        let Some((a0, _)) = rp_hal_mem::uninit_in::<Option<rp_app::aurora::Painter>>(
+            rp_hal_mem::words_as_bytes_mut(ahead_words),
+        ) else {
+            crash(format_args!("no room for the backdrop painted ahead"))
         };
+        let ahead = a0.write(None);
         let (ahead_us, ahead_passes, ahead_ok) = (0u32, 0u32, true);
         // A backdrop whose painting ahead was refused: not tried ahead
         // again (it is painted at the open), so the loop never wakes for it.

@@ -56,6 +56,11 @@ pub fn receive_from(
         from.display(),
         to.display()
     );
+    match keep_game_files(from) {
+        Ok(0) => {}
+        Ok(n) => eprintln!("legacysync: the game's files kept on this PC ({n} changed)"),
+        Err(e) => eprintln!("legacysync: the game's files couldn't be kept on this PC: {e}"),
+    }
     let book = to.join(RECEIVED);
     let mut received = std::fs::read_to_string(&book).unwrap_or_default();
     let mut found: Vec<(String, u64)> = Vec::new();
@@ -108,7 +113,13 @@ pub fn receive_from(
                 copy_checked(&src, &to.join(&tape))?;
             }
         }
-        make_video(&rpcap, &bytes, &games, demos, from)?;
+        // (one that won't make a video is still received, and booked)
+        if let Err(e) = make_video(&rpcap, &bytes, &games, demos, from) {
+            eprintln!(
+                "legacysync: {} couldn't be made a video: {e}",
+                rpcap.display()
+            );
+        }
         received.push_str(&line);
         received.push('\n');
         std::fs::write(&book, &received).map_err(|e| format!("{}: {e}", book.display()))?;
@@ -204,7 +215,9 @@ pub fn render_again(
         for ext in ["mp4", "avi"] {
             let _ = std::fs::remove_file(p.with_extension(ext));
         }
-        make_video(p, &bytes, &games, demos, at)?;
+        if let Err(e) = make_video(p, &bytes, &games, demos, at) {
+            eprintln!("legacysync: {} couldn't be made a video: {e}", p.display());
+        }
         made += 1;
     }
     said(made, all.len());
@@ -258,7 +271,9 @@ impl Incoming {
     pub fn offered(&mut self, name: &str, size: u32) -> Option<u32> {
         let name = name.replace("%20", " ");
         // a recording's name alone: nothing that climbs out of the folder
-        let ok = name.to_ascii_lowercase().ends_with(".rpcap")
+        let low = name.to_ascii_lowercase();
+        let ok = (low.ends_with(".rpcap")
+            || (low.starts_with("rec-") && (low.ends_with(".dem") || low.ends_with(".rpin"))))
             && !name.contains(['/', '\\', ':'])
             && !name.starts_with('.')
             && name.len() <= 64;
@@ -323,6 +338,10 @@ impl Incoming {
             "legacysync: {name} received over the link ({} KB)",
             size / 1024
         );
+        // (a game's demo and tape come before their recording: kept)
+        if !name.to_ascii_lowercase().ends_with(".rpcap") {
+            return Some(size);
+        }
         std::thread::spawn(move || {
             let made = std::fs::read(&rpcap)
                 .map_err(|e| e.to_string())
@@ -332,7 +351,11 @@ impl Incoming {
                         .parent()
                         .map(std::path::Path::to_path_buf)
                         .unwrap_or_default();
-                    make_video(&rpcap, &bytes, &games, 0, &dir)
+                    let demos = games
+                        .iter()
+                        .filter(|(_, g)| dir.join(format!("{g}.dem")).exists())
+                        .count();
+                    make_video(&rpcap, &bytes, &games, demos, &dir)
                 });
             if let Err(e) = made {
                 eprintln!(
@@ -587,6 +610,8 @@ pub fn game_video_pc(
     use crate::game;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dlls = game::dll_dir(&exe).ok_or("no game DLLs (cargo xtask xash-pc)")?;
+    let source = game_source(card);
+    let card = source.as_path();
     let xash = card.join("rp-xash");
     let args = std::fs::read_to_string(xash.join("args.txt"))
         .map_err(|e| format!("{}: {e}", xash.join("args.txt").display()))?;
@@ -769,6 +794,93 @@ fn demo_args(card: &str, name: &str) -> String {
     out.join(" ")
 }
 
+/// The PC's own copy of what a game's render needs from the card (its
+/// `rp-xash` folder, demos and tapes aside, and the owner's
+/// `Ports/valve`), laid out as on the card. The owner, 2026-12-17: "its
+/// not recording game play anymore": since R842 the recordings come over
+/// the link, and the game's files lay only on the card, which then isn't
+/// on the PC.
+#[must_use]
+pub fn game_files() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("LegacySync")
+            .join("game-files"),
+    )
+}
+
+/// Where a game is played from: `card` when the game's files are on it,
+/// else the PC's copy of them when it has them, else `card` (said then).
+fn game_source(card: &std::path::Path) -> PathBuf {
+    let whole = |c: &std::path::Path| {
+        c.join("rp-xash").join("args.txt").is_file() && c.join("Ports").join("valve").is_dir()
+    };
+    if whole(card) {
+        return card.to_path_buf();
+    }
+    game_files()
+        .filter(|g| whole(g))
+        .unwrap_or_else(|| card.to_path_buf())
+}
+
+/// The card's game files copied to [`game_files`] where they changed
+/// (missing, another length, or newer on the card): how many were.
+///
+/// # Errors
+/// A file couldn't be copied.
+pub fn keep_game_files(card: &std::path::Path) -> Result<usize, String> {
+    let Some(to) = game_files() else {
+        return Ok(0);
+    };
+    if !card.join("rp-xash").join("args.txt").is_file() {
+        return Ok(0);
+    }
+    let mut n = mirror_tree(&card.join("rp-xash"), &to.join("rp-xash"))?;
+    let valve = card.join("Ports").join("valve");
+    if valve.is_dir() {
+        n += mirror_tree(&valve, &to.join("Ports").join("valve"))?;
+    }
+    Ok(n)
+}
+
+/// `from` copied into `to` where a file changed; a game's demos and tapes
+/// aside (they are the recordings', received beside them).
+fn mirror_tree(from: &std::path::Path, to: &std::path::Path) -> Result<usize, String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let Ok(rd) = std::fs::read_dir(from) else {
+        return Ok(0);
+    };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            n += mirror_tree(&src, &dst)?;
+            continue;
+        }
+        if src
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("dem") || x.eq_ignore_ascii_case("rpin"))
+        {
+            continue;
+        }
+        let (Ok(a), b) = (src.metadata(), dst.metadata()) else {
+            continue;
+        };
+        let same = b.is_ok_and(|b| {
+            b.len() == a.len()
+                && match (a.modified(), b.modified()) {
+                    (Ok(x), Ok(y)) => x <= y,
+                    _ => true,
+                }
+        });
+        if !same {
+            std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let Ok(rd) = std::fs::read_dir(from) else {
@@ -828,6 +940,37 @@ fn game_video_emu(rpcap: &std::path::Path, avi: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use rp_capture::{Recorder, Sink, Space};
+
+    /// The owner, 2026-12-17: "its not recording game play anymore": with
+    /// no card on the PC the game is played from LegacySync's own copy of
+    /// its files; demos and tapes are never copied with them, and a second
+    /// look copies nothing unchanged.
+    #[test]
+    fn the_cards_game_files_are_kept_and_used_when_the_card_is_gone() {
+        let root = std::env::temp_dir().join(format!("ls-gamefiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let card = root.join("card");
+        let mine = root.join("mine");
+        std::fs::create_dir_all(card.join("rp-xash").join("game").join("valve")).unwrap();
+        std::fs::create_dir_all(card.join("Ports").join("valve").join("maps")).unwrap();
+        std::fs::write(card.join("rp-xash").join("args.txt"), "-game valve").unwrap();
+        std::fs::write(card.join("rp-xash").join("rec-1.rpin"), "tape").unwrap();
+        std::fs::write(card.join("rp-xash/game/valve/rec-1.dem"), "demo").unwrap();
+        std::fs::write(card.join("rp-xash/game/valve/config.cfg"), "cfg").unwrap();
+        std::fs::write(card.join("Ports/valve/maps/c1a0.bsp"), "map").unwrap();
+        let n = super::mirror_tree(&card.join("rp-xash"), &mine.join("rp-xash")).unwrap()
+            + super::mirror_tree(&card.join("Ports/valve"), &mine.join("Ports/valve")).unwrap();
+        assert_eq!(n, 3);
+        assert!(mine.join("rp-xash/args.txt").is_file());
+        assert!(mine.join("Ports/valve/maps/c1a0.bsp").is_file());
+        assert!(!mine.join("rp-xash/rec-1.rpin").exists());
+        assert!(!mine.join("rp-xash/game/valve/rec-1.dem").exists());
+        assert_eq!(
+            super::mirror_tree(&card.join("rp-xash"), &mine.join("rp-xash")).unwrap(),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     struct File(Vec<u8>);
     impl Sink for File {
