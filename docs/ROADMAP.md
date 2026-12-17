@@ -179,6 +179,18 @@ and ends by updating this section.
    dc40c7c5), the title bar's Bluetooth mark (9a817b33), a device renamed.
    Next session: os-0041's card log read for the A50 steps (1-5); any fault
    found is this line's work before anything below.
+   **The owner's findings from os-0041 (2026-12-17), this line's work
+   first:**
+   - "still no clear cut way to connect my headset": a paired headset needs
+     one obvious connect, where he looks first (the title bar's mark and
+     Wireless), and connecting by itself when it is on.
+   - "bt app is still very unresponsive": the app's slow answers to be
+     timed from the card log (each tap to its screen), and the cause proven
+     before any change.
+   - "rejected my attempt to add the headset a couple of times before it
+     suddenly was just synced": each refusal's reason and timing to be read
+     from the card log (the HCI status, the page or the pairing step that
+     failed), then fixed as a class, so a first pairing works first time.
 2. **Multitasking and structure: not finished.**
    - O5 (each app its own process): P1-P5 built (28df89dd, 51c450e4).
      Left: P4's whole replay on the X51v, and **P6, the drivers into
