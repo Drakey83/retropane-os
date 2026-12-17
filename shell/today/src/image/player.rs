@@ -920,8 +920,40 @@ pub(super) fn sleep_lent(
     &'static mut crate::storage::Slot,
     Option<crate::storage::Ahead>,
 ) {
-    crate::storage::lent(card, ahead, until, || cost::sleep_until(until))
+    let back = crate::storage::lent(card, ahead, until, || cost::sleep_until(until));
+    // O5 P6: the loop's unit of work ends at its sleep: its hosts closed
+    rp_hal_pxa27x::hosts::close();
+    hosts_said();
+    back
 }
+
+/// O5 P6a: each thread's first opening of each driver host, named once
+/// (the thread, the place in the code, what it touched): the table of
+/// grants the next step enforces (R847).
+#[inline(never)]
+fn hosts_said() {
+    let more = rp_hal_pxa27x::hosts::new_strays(&mut |r| {
+        let name = rp_hal_pxa27x::hosts::ALL
+            .get(usize::from(r.host))
+            .map_or("?", |h| h.name());
+        // (thread 255: an interrupt handler)
+        let _ = writeln!(
+            RunLog,
+            "hosts: thread {} opened the {name} host, first at pc {:#010x}, address {:#010x}",
+            r.who, r.pc, r.addr
+        );
+    });
+    if more > 0 {
+        HOSTS_MORE.with(|m| {
+            if *m != more {
+                *m = more;
+                let _ = writeln!(RunLog, "hosts: {more} openings past the table");
+            }
+        });
+    }
+}
+
+static HOSTS_MORE: rt::Global<u32> = rt::Global::new(0);
 
 /// R779 M2: storage's job in the loop's sleeps: a program's file pressed
 /// (M3b) first, a piece sized to the time left, then the song read ahead
@@ -1407,6 +1439,8 @@ pub(super) mod sound {
                 }
                 spk.min(hs.unwrap_or(spk))
             });
+            // O5 P6: a wake's work done: its hosts closed
+            rp_hal_pxa27x::hosts::close();
             if wake.wait(Some(rt::ticks().wrapping_add(next))) {
                 count(2);
             } else {

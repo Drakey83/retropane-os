@@ -14,6 +14,10 @@ pub const BASE: u32 = OS_RAM_BASE as u32;
 /// The kernel's own ARM domain.
 pub const KERNEL_DOMAIN: u32 = 0;
 
+/// Every driver host's domain open (O5 P6): the DACR's host bits before
+/// `hosts::start` closes them to every thread until it touches them.
+pub const HOSTS_OPEN: u32 = rp_hal_pxa27x::hosts::HOST_MASK & 0x5555_5555;
+
 /// The first-level table's 16 KiB while the map is built: the OS RAM's top
 /// four pages (16 KiB aligned), until it moves into on-chip SRAM.
 const L1_BUILD_PAGE: usize = OS_RAM_PAGES - 4;
@@ -37,8 +41,7 @@ enum L1 {
     Sram(&'static mut [u32; 4096]),
 }
 
-/// The kernel's memory: the OS's RAM, the first-level table, a page's
-/// worth of scratch for copies.
+/// The kernel's memory: the OS's RAM and the first-level table.
 pub struct Kernel {
     ram: Option<OsRam>,
     l1: L1,
@@ -58,9 +61,6 @@ static KERNEL: Global<Kernel> = Global::new(Kernel {
 /// own statics so they cost the image nothing but `.bss`.
 static FRAMES: Global<Frames<OS_RAM_PAGES>> = Global::new(Frames::new());
 static TABLES: Global<PageTables> = Global::new(PageTables::new());
-/// A page being copied (`PhysMem::copy` holds one page of the token at a
-/// time); its own static so the kernel's record stays small (`.data`).
-static BOUNCE: Global<[u32; 1024]> = Global::new([0; 1024]);
 
 /// The OS's RAM seen as physical memory by the page tables.
 pub struct Mem<'a> {
@@ -126,10 +126,15 @@ impl PhysMem for Mem<'_> {
         cpu::clean_invalidate_range(phys, 4096);
     }
     fn copy(&mut self, dst: u32, src: u32) {
-        BOUNCE.with(|b| {
-            b.copy_from_slice(self.page(src));
-            self.page(dst).copy_from_slice(b);
-        });
+        let (d, s) = (((dst - BASE) / 4096) as usize, ((src - BASE) / 4096) as usize);
+        let copied = self
+            .k
+            .ram
+            .as_mut()
+            .is_some_and(|r| r.copy_page(d, s));
+        if !copied {
+            panic!("kernel: page {src:#010x} not copied onto {dst:#010x}");
+        }
         cpu::clean_invalidate_range(dst, 4096);
     }
     fn with_page<R>(&mut self, phys: u32, f: impl FnOnce(&mut [u8; 4096]) -> R) -> R {
@@ -218,15 +223,24 @@ pub fn boot() -> Result<Booted, &'static str> {
             };
             let mut off = 0;
             while off < len {
+                // O5 P6: a driver class's device in its host's domain
+                // (open to all until `hosts::start`, after the abort
+                // handler is in)
+                let domain = if memory == Memory::Normal {
+                    KERNEL_DOMAIN
+                } else {
+                    rp_hal_pxa27x::hosts::of_phys(phys + off)
+                        .map_or(KERNEL_DOMAIN, rp_hal_pxa27x::hosts::Host::domain)
+                };
                 TABLES
-                    .with(|t| t.map_section(&mut mem, virt + off, phys + off, KERNEL_DOMAIN, attrs))
+                    .with(|t| t.map_section(&mut mem, virt + off, phys + off, domain, attrs))
                     .map_err(|e| e.name())?;
                 off += 1 << 20;
             }
         }
         Ok(phys)
     })?;
-    cpu::set_dacr(arm::dacr(1 << KERNEL_DOMAIN));
+    cpu::set_dacr(arm::dacr(1 << KERNEL_DOMAIN) | HOSTS_OPEN);
     cpu::switch_table(l1);
     devmap::use_kernel_map();
     // ADR-0006 rule 1: the table into on-chip SRAM, so TLB refills read

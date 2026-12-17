@@ -286,6 +286,16 @@ pub fn switch_table(table: u32) {
     cpwait();
 }
 
+/// The Domain Access Control Register.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+#[must_use]
+pub fn dacr() -> u32 {
+    let v: u32;
+    // SAFETY: reads a CP15 register; no state changes.
+    unsafe { core::arch::asm!("mrc p15, 0, {}, c3, c0, 0", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
 /// Sets the Domain Access Control Register.
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 pub fn set_dacr(dacr: u32) {

@@ -371,6 +371,9 @@ struct Run {
     /// The thread running now, and each thread's slot (0: the kernel's).
     current: Tid,
     slots: [u8; thread::MAX_THREADS + 1],
+    /// O5 P6: each thread's open driver hosts while it isn't running
+    /// ([`rp_hal_pxa27x::hosts::switch`]; a byte, [`rp_hal_pxa27x::hosts::pack`]).
+    open: [u8; thread::MAX_THREADS + 1],
     shell: Option<Tid>,
     idle: Option<Tid>,
     done: Option<Eid>,
@@ -416,9 +419,11 @@ static RUN: Global<Run> = Global::new(Run {
     space: AddressSpace::process(0, domains::PARKED),
     large: AddressSpace::large(domains::PARKED),
     large_len: 0,
-    domains: Domains::new(),
+    // (O5 P6: 10-14 are the driver hosts')
+    domains: Domains::up_to(rp_hal_pxa27x::hosts::FIRST_DOMAIN - 1),
     current: Tid(0),
     slots: [0; thread::MAX_THREADS + 1],
+    open: [0; thread::MAX_THREADS + 1],
     shell: None,
     idle: None,
     done: None,
@@ -1961,6 +1966,22 @@ pub fn shell_threads_start() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// O5 P6 (docs/design/app-processes.md "P6: a host is a domain"): the
+/// driver hosts' domains closed to every thread until it touches them;
+/// `permissive` (P6a): any thread may open any host, each first opening
+/// recorded. After
+/// [`shell_threads_start`] (its abort handler asks the hosts first).
+///
+/// # Errors
+/// The shell's threads aren't on.
+pub fn hosts_start(permissive: bool) -> Result<(), &'static str> {
+    if !shell_threads_on() {
+        return Err("the shell's threads aren't on");
+    }
+    rp_hal_pxa27x::hosts::start(permissive);
+    Ok(())
+}
+
 /// The running thread, when it is the shell's loop and no game runs.
 pub(super) fn shell_running() -> Option<usize> {
     if IN_GAME.with(|g| *g) {
@@ -2257,6 +2278,19 @@ fn reschedule() {
         if slot != was || slot != 0 {
             switch_to(u32::from(slot));
         }
+        // O5 P6: the leaving thread's open hosts kept, the next one's set
+        let irq = rt::irqs_enabled_now();
+        rt::irq_disable();
+        let next_open = rp_hal_pxa27x::hosts::unpack(RUN.with(|r| r.open[next.index()]));
+        let now = cpu::dacr();
+        let (mine, dacr) = rp_hal_pxa27x::hosts::switch(next.0, next_open, now);
+        RUN.with(|r| r.open[cur.index()] = rp_hal_pxa27x::hosts::pack(mine));
+        if dacr != now {
+            cpu::set_dacr(dacr);
+        }
+        if irq {
+            rt::irq_enable();
+        }
         thread::switch(cur.index(), next.index());
     }
 }
@@ -2270,7 +2304,8 @@ fn switch_to(slot: u32) {
             r.domains.activate(slot).dacr
         }
     });
-    cpu::set_dacr(dacr);
+    // (O5 P6: with the running thread's open hosts)
+    cpu::set_dacr(rp_hal_pxa27x::hosts::dacr_for(dacr));
     cpu::set_pid(slot);
 }
 
@@ -2351,6 +2386,14 @@ fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32) {
 
 /// The kernel's touches of the game's memory in a call (a chain read).
 fn on_abort(a: rt::Abort) -> bool {
+    // O5 P6: a thread's first touch of a driver host in its unit of work:
+    // the host opened for it (P6a: any thread, recorded)
+    if a.data
+        && arm::classify(a.fsr) == arm::FaultKind::Domain
+        && rp_hal_pxa27x::hosts::fault(a.fsr, a.pc, a.addr)
+    {
+        return true;
+    }
     // Inside the VM (a chain read under `with_vm`): not resolvable here,
     // so the touch fails and the call refuses.
     if VM_HELD.with(|h| *h) {

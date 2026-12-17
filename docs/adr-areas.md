@@ -41,6 +41,7 @@ row with every new ADR that decides an area of code.
 | services/wifi/ | 0041 |
 | lib/crypto/ | 0029 |
 | hal/pxa27x/src/clocks.rs | 0031 |
+| hal/pxa27x/src/hosts.rs | 0016 |
 | boot/loader/ | 0012, 0013, 0014, 0017, 0036, 0037 |
 | boot/usb/ | 0012, 0014 |
 | boot/kernel/ | 0003, 0008, 0010 |

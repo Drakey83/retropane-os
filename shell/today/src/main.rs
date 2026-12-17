@@ -3399,6 +3399,15 @@ mod image {
                     "storage: no worker ({e}): the loop reads for itself"
                 ),
             };
+            // O5 P6a: the driver hosts' domains closed to every thread
+            // until it touches them (each first opening logged)
+            let _ = match rp_kernel_os::hosts_start(true) {
+                Ok(()) => writeln!(
+                    RunLog,
+                    "hosts: on, permissive (each class's devices closed until a thread touches them; each thread's first opening of each named)"
+                ),
+                Err(e) => writeln!(RunLog, "hosts: not on ({e})"),
+            };
         }
         // Windows Mobile leaves GPIO24 as SSP1's frame signal (function 2,
         // docs/hw/touch.md): then our chip-select writes do nothing and the

@@ -57,6 +57,8 @@ pub struct Domains {
     /// Per domain: when it was last activated.
     used: [u32; 16],
     clock: u32,
+    /// The last domain handed out ([`LAST`], or fewer: [`Domains::up_to`]).
+    last: u32,
 }
 
 impl Default for Domains {
@@ -74,7 +76,21 @@ impl Domains {
             owner: [0; 16],
             used: [0; 16],
             clock: 0,
+            last: LAST,
         }
+    }
+
+    /// No process has a domain, and processes get only [`FIRST`] to `last`
+    /// (the OS keeps the domains above for its driver hosts, O5 P6).
+    ///
+    /// # Panics
+    /// If `last` isn't from [`FIRST`] to [`LAST`].
+    #[must_use]
+    pub const fn up_to(last: u32) -> Self {
+        assert!(last >= FIRST && last <= LAST, "not a process domain");
+        let mut d = Self::new();
+        d.last = last;
+        d
     }
 
     /// The domain `slot` currently has.
@@ -101,7 +117,7 @@ impl Domains {
         // measured against the clock so wrap-around is harmless).
         let mut d = FIRST;
         let mut oldest = 0;
-        for c in FIRST..=LAST {
+        for c in FIRST..=self.last {
             if self.owner[c as usize] == 0 {
                 d = c;
                 break;
@@ -146,6 +162,18 @@ impl Domains {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The OS keeps domains 10-14 for its driver hosts (O5 P6): its
+    /// processes never get one, however many run.
+    #[test]
+    fn processes_stay_below_the_hosts_domains() {
+        use crate::layout::{FIRST_PROCESS_SLOT, LAST_PROCESS_SLOT};
+        let mut d = Domains::up_to(9);
+        for slot in FIRST_PROCESS_SLOT..=LAST_PROCESS_SLOT {
+            let a = d.activate(slot);
+            assert!((FIRST..=9).contains(&a.domain), "{}", a.domain);
+        }
+    }
     use crate::layout::{FIRST_NATIVE_SLOT, FIRST_PROCESS_SLOT, LAST_PROCESS_SLOT};
 
     #[test]

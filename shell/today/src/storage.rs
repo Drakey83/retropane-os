@@ -219,6 +219,8 @@ extern "C" fn worker(_: usize) -> ! {
             STATE.with(|s| s.2 = false);
             continue;
         }
+        // O5 P6: the last pieces done: the card's host closed
+        rp_hal_pxa27x::hosts::close();
         let woke = wake.wait(Some(rt::ticks().wrapping_add(200 * 3250)));
         STATS.with(|s| s[5] = s[5].wrapping_add(u32::from(woke)));
         let Some(job) = STATE.with(|s| s.0) else {

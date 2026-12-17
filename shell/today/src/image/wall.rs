@@ -141,5 +141,40 @@ fn tries() -> Result<(), &'static str> {
         took * 4 / 13,
         up * 4 / 13,
     );
+    hosts()
+}
+
+/// O5 P6a: a closed host's device touched opens it for the thread (one
+/// domain fault, naming the host and the address); touched again in the
+/// same unit, no fault; closed, the next touch opens it again.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn hosts() -> Result<(), &'static str> {
+    use rp_hal_pxa27x::hosts::{self, Host};
+    // the card controller's status register (a read changes nothing)
+    const STAT: u32 = 0x4110_0004;
+    let stat = rp_hal_pxa27x::devmap::va(STAT as usize) as u32;
+    hosts::close();
+    let (f0, _) = hosts::faults();
+    let raw = hosts::touch(STAT);
+    let (f1, last) = hosts::faults();
+    let right = matches!(last, Some((_, a, Host::Storage)) if a == stat);
+    let _ = hosts::touch(STAT);
+    let (f2, _) = hosts::faults();
+    hosts::close();
+    let _ = hosts::touch(STAT);
+    let (f3, _) = hosts::faults();
+    hosts::close();
+    let _ = writeln!(
+        RunLog,
+        "APPWALL hosts: the card's controller touched closed: {} opening(s), {} (it read {raw:#x}); again in the unit: {}; closed and touched: {}",
+        f1.wrapping_sub(f0),
+        if right { "named storage" } else { "NOT NAMED" },
+        f2.wrapping_sub(f1),
+        f3.wrapping_sub(f2)
+    );
+    if !right || f1.wrapping_sub(f0) != 1 || f2 != f1 || f3.wrapping_sub(f2) != 1 {
+        return Err("a closed host's touch not opened once a unit");
+    }
     Ok(())
 }

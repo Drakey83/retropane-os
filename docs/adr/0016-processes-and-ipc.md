@@ -214,3 +214,28 @@ How decisions 2, 5 and 6 are carried out, within the decision above:
   its own: the level is the PWM's duty register, read back. A restarted
   host carries on with no flicker and nothing to save. Prefer this for
   any device whose registers read back.
+
+## Implementation notes (decision 5 in the OS: a host is a domain, 2026-12-17)
+
+O5 P6 (docs/design/app-processes.md "P6: a host is a domain"). In the OS
+(`rp-today`) the drivers are libraries of the shell, so decision 5 is
+carried out by the MMU's domains rather than a slot each, Claude's call
+(the owner's delegation 2026-11-30), within the decision's words: each
+class's devices (storage, display and input, audio, connectivity, power)
+are tagged with a domain of their own (10-14), closed to every thread;
+a thread's first touch of a class in a unit of work takes a domain fault,
+and the abort handler opens that domain for the thread until the unit ends
+(`hal/pxa27x/src/hosts.rs`), so each thread's hosts are known and, from
+P6b, held to its grants: a fault of one class can't reach another's
+devices. The units every class shares (DMA, interrupts, the
+OS timer, GPIO, clocks, the power manager, the memory controller, the
+CPLD) stay the kernel's alone, as the clock unit always was. Game Mode's
+processes keep domains 2-9 (`Domains::up_to`). Why not a slot each: a
+call into another slot on this CPU is a migrating call per request where
+the drivers today are called hundreds of times a frame, and each host's
+memory would need the transfers' buffers moved by page (decision 3); the
+domain gives the device isolation for nothing a register touch (a check in
+every touch was built first and cost the OS 44 KB of code) and one abort an
+opening. Steps: P6a permissive (any thread opens any host, each thread's
+first opening of each named in the log, built 2026-12-17), P6b enforcing with a failed call's
+host set up again (R847), P6c each host's memory its own (priced first).

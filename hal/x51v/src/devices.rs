@@ -1256,6 +1256,29 @@ impl OsRam {
             .and_then(|w| <&mut [u32; 1024]>::try_from(w).ok())
     }
 
+    /// Page `src` copied onto page `dst`, each as [`Self::page`] allows:
+    /// straight, with no page between (a bounce page cost the image 4 KB
+    /// of RAM and the copy twice the bytes moved). False if either is
+    /// refused or they are the same page.
+    pub fn copy_page(&mut self, dst: usize, src: usize) -> bool {
+        if dst == src {
+            return false;
+        }
+        let Some(from) = self.page(src).map(|s| s.as_ptr()) else {
+            return false;
+        };
+        let Some(to) = self.page(dst) else {
+            return false;
+        };
+        // SAFETY: both pages passed `run`'s checks (the OS's RAM, not lent
+        // unless frozen, not the kernel's own nor the block), and they are
+        // different pages, so the read and the write don't overlap; `from`
+        // points at RAM that stays mapped, and nothing else holds it while
+        // the token is borrowed here.
+        unsafe { core::ptr::copy_nonoverlapping(from, to.as_mut_ptr(), 1024) };
+        true
+    }
+
     /// Pages `p..p + n` as words, as [`Self::page`] (a first-level table's
     /// four pages).
     pub fn run(&mut self, p: usize, n: usize) -> Option<&mut [u32]> {

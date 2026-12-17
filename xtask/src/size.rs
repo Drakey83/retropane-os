@@ -1484,7 +1484,13 @@ pub const BUDGETS: &[Budget] = &[
         // 2824 KiB the same day: R842's recordings sent to LegacySync over
         // the organizer's link (read from the card a bite at a time);
         // 2,886,858 B measured.
-        max_load: 2824 * 1024,
+        // 2828 KiB on 2026-12-17 (Claude's call, the owner's delegation
+        // 2026-11-30; the owner's work order, multitasking and structure):
+        // O5 P6a, the driver hosts as domains opened by the fault (the
+        // kernel's map, the switch, the abort's opening, the log) with
+        // O12c's page slices and O12b's counts; the kernel's 4 KB bounce
+        // page dropped to fit the image's line; 2,894,306 B measured.
+        max_load: 2828 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

@@ -97,7 +97,8 @@ images must be ones it may name.
     a fault a page in its first frames would be paid by every opening.
   - **Game Mode:** the open app and the desktop are put away before a game
     and brought back after it; the warm ones are let go, as before.
-- **P6. Drivers into their hosts** (ADR-0016 decision 5).
+- **P6. Drivers into their hosts** (ADR-0016 decision 5). Designed
+  2026-12-17, below ("P6: a host is a domain").
 
 ### Closing what is shared, and reading (the owner, 2026-12-16: "close those 2 up")
 
@@ -263,3 +264,86 @@ it".
 Proof for P4 on the X51v: every app opened, used and left by the replay; a
 faulty test app and one that writes outside itself both closed with the OS
 running on; a call's cost in microseconds; memory free with all open.
+
+## P6: a host is a domain (designed and P6a built 2026-12-17)
+
+ADR-0016 decision 5: a driver host per class (storage, display and input,
+audio, connectivity, power), a fault in one unable to reach another's
+devices, each driver granted only its own windows, restarted when it fails.
+
+**What others do (findings, to beat):**
+
+- Windows Mobile 5: every stream driver in one process, `device.exe`, which
+  could reach every device and every process; one bad driver took them all.
+- Linux: drivers in the kernel, any of them able to write any register; an
+  IOMMU guards only devices' own transfers, and only on large machines.
+- MINIX 3, QNX, Fuchsia, seL4: each driver a user process, a message a
+  request (MINIX 3 measured 5-10% of throughput for it), restarted by a
+  supervisor. On this CPU each crossing would also be a cache flush or two
+  addresses for one buffer (see "Ours: one address, two rights").
+
+**What the X51v gives:** one MMU with 16 ARM domains, a domain a tag on each
+megabyte, and a register (DACR) that opens or closes a domain in one write,
+with no TLB or cache work. The PXA270 puts each peripheral in a megabyte of
+its own (the card controller at `0x411`, the Bluetooth UART at `0x402`,
+AC97 at `0x405`, the keypad at `0x415`, the PWMs at `0x40B`/`0x40C`), and
+the 2700G's registers and the two PC Card sockets have theirs.
+
+**Ours: a host is a domain, opened by its first touch.** Each class's
+device megabytes are tagged with its domain (10-14) when the kernel maps
+them, and every thread starts with them closed. A thread's first touch of a
+class in a unit of work takes a domain fault; the abort handler reads the
+domain from the fault's status register (no lookup of the address), opens
+that one domain for that thread, and the touch runs again; the unit's end
+closes it (the loop's pass, storage's piece, the sound thread's wake, the pen
+thread's sample). Each thread's open hosts go with it through every switch
+(a byte a thread). So every thread's use of every class is known, and from
+P6b held to its grants: a wild pointer into another class's devices faults
+instead of writing a register. A register touch costs nothing; an opening
+costs one abort (a few us), a handful a frame.
+
+*Tried first and measured:* the register handle (`Mmio`) opening its host on
+its first touch, a check in every register access. It cost the OS image
+44 KB of code (every access in every driver grew), past the megabyte Game
+Mode needs, and a load and a branch on the 2D engine's hottest path; the
+fault does the same job with no code in the access. The
+2700G's memory (pictures, 63 MB) stays the shell's like RAM: its registers
+are the host. Units every class shares stay the kernel's alone, as
+ADR-0016 says of the clock unit: DMA, interrupts, the OS timer, GPIO, the
+clocks, the power manager, the memory controller and the board's CPLD.
+
+| Host | Domain | Devices (physical megabytes) |
+|---|---|---|
+| Storage | 10 | the SD/MMC controller (`0x411`); CF, socket 1 (`0x380`, `0x3C0`) |
+| Display and input | 11 | the 2700G's registers (`0x0FF`), the LCD controller (`0x440`), the keypad (`0x415`), the SSPs (`0x410`, `0x417`, `0x419`: the touch screen's) |
+| Audio | 12 | I2S (`0x404`), AC97 (`0x405`) |
+| Connectivity | 13 | the UARTs (`0x401`, `0x402`, `0x407`), USB client and host (`0x406`, `0x4C0`), Wi-Fi, socket 0 (`0x280`, `0x2C0`) |
+| Power | 14 | the PWMs (`0x40B`, `0x40C`: the backlight), I2C (`0x403`) |
+
+Game Mode's processes keep domains 2-9 (a game is one process; the test
+kernel keeps 2-14). A game's own grants are mapped in its own space, not
+through these windows, so nothing of a game changes.
+
+**Steps:**
+
+- **P6a, permissive (built 2026-12-17):** the map, the fault opening a
+  host for the thread, each thread's hosts kept through switches, closed at
+  each unit's end. Any thread may open any host; each thread's first
+  opening of each host is logged once (`hosts: thread <n> opened the
+  <host> host, first at pc ..., address ...`; thread 255 an interrupt
+  handler), so the kit's log is the table of grants P6b enforces. Proof:
+  host tests (every megabyte of the map in one host at most, the shared
+  units in none, each host's domain named back); the emulator's wall check
+  touches the card controller's status register closed (one opening, named
+  storage), again in the unit (none), and closed again (one); the kit's
+  card log lists the openings. To fit, the kernel's page copy lost its 4 KB
+  bounce page (the copy is straight, half the bytes moved).
+- **P6b, enforcing and restarted:** each thread granted the hosts the
+  kit's log shows it needs; a touch outside its grants ends the driver's
+  call instead of being let through; a
+  host's call that faults fails, and its devices are set up again from
+  their registers (as ADR-0016's backlight host showed), the OS running
+  on. Waits on P6a's kit log (R847).
+- **P6c, each host's memory its own:** the drivers' state on pages of
+  their own, run in user mode as the apps are, their transfers' cache work
+  asked of the kernel. Priced first: every DMA transfer then crosses once.

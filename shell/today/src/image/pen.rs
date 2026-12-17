@@ -356,7 +356,9 @@ extern "C" fn thread(_: usize) -> ! {
             if track.step(s.is_some()).queue {
                 push((s, at));
             }
-            // the next at the proven rate after this one
+            // the next at the proven rate after this one (O5 P6: a sample's
+            // work done, its host closed)
+            rp_hal_pxa27x::hosts::close();
             let _ = wake.wait(Some(at.wrapping_add(every)));
             continue;
         }
@@ -366,6 +368,7 @@ extern "C" fn thread(_: usize) -> ! {
             s.1 = s.0;
             s.0
         });
+        rp_hal_pxa27x::hosts::close();
         let _ = wake.wait((!asleep).then(|| at.wrapping_add(every)));
         STATE.with(|s| s.1 = false);
     }
