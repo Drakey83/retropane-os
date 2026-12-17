@@ -196,6 +196,13 @@ and ends by updating this section.
      is on it). The card log shows whether A2DP ever opened to the A50
      (pairing, then the AVDTP stream) and why not. A paired but silent
      headset must never look connected.
+   - Wi-Fi in the same run: "it either doesnt reconnect automatically or
+     something broke". The home network wasn't joined by itself; he had to
+     join it by hand. The card log shows whether the known network was
+     tried at start and why it failed. And "it wasnt connected over
+     legacysync": with Wi-Fi up, LegacySync's link never opened over it
+     (legacysync-live.md: "Wi-Fi got an address" should reopen it). The
+     log shows the address it used and the failure.
 2. **Multitasking and structure: not finished.**
    - O5 (each app its own process): P1-P5 built (28df89dd, 51c450e4).
      Left: P4's whole replay on the X51v, and **P6, the drivers into
