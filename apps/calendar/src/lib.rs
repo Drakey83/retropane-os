@@ -135,7 +135,9 @@ const MARK_LOCK: [u16; 11] = [
     0x0F8, 0x18C, 0x104, 0x104, 0x3FE, 0x3FE, 0x3DE, 0x3DE, 0x3FE, 0x3FE, 0x000,
 ];
 
-/// One mark drawn at (`x`, `y`), its top left, in `c`: each row's runs.
+/// One mark drawn at (`x`, `y`), its top left, in `c`: each row's runs,
+/// laid over what is drawn (`Cmd::Tint`, R755: a translucent mark set as a
+/// fill showed the wallpaper through the row under it).
 fn mark(f: &mut Frame, x: u16, y: u16, rows: &[u16; 11], c: Argb) {
     for (k, &bits) in rows.iter().enumerate() {
         let mut col = 0u16;
@@ -148,7 +150,7 @@ fn mark(f: &mut Frame, x: u16, y: u16, rows: &[u16; 11], c: Argb) {
             while col < 11 && bits & (1 << (10 - col)) != 0 {
                 col += 1;
             }
-            f.push(rp_app::Cmd::Fill {
+            f.push(rp_app::Cmd::Tint {
                 r: Rect::new(x + from, y + k as u16, col - from, 1),
                 color: c,
             });
@@ -556,6 +558,9 @@ pub struct Calendar {
     prefs_read: bool,
     set_rows: [Rect; SETTINGS.len()],
     set_focus: Option<usize>,
+    /// The Settings page's scroll (its rows outgrew the screen: R763's
+    /// rule, every row reachable by drag and D-pad).
+    set_scroll: rp_app::scroll::List,
     sound: Option<u8>,
     /// The search: what is typed, whether the keyboard is up, the rows
     /// on screen with their appointments, the first match shown and how
@@ -1117,6 +1122,7 @@ macro_rules! calendar_start {
             prefs_read: false,
             set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
             set_focus: None,
+            set_scroll: rp_app::scroll::List::new(),
             sound: None,
             find: [0; 32],
             find_n: 0,
@@ -3363,6 +3369,7 @@ impl Calendar {
             }
             Pick::Settings => {
                 self.set_focus = None;
+                self.set_scroll = rp_app::scroll::List::new();
                 self.view = View::Settings;
             }
             Pick::About => self.view = View::About,
@@ -3379,7 +3386,20 @@ impl Calendar {
                 self.view = View::Agenda;
                 return Reply::Redraw;
             }
-            Event::PenUp { x, y } if self.view == View::Settings => Some((x, y)),
+            Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick
+                if self.view == View::Settings =>
+            {
+                // the stylus takes over from the D-pad's focus
+                if matches!(e, Event::PenDown { .. }) {
+                    self.set_focus = None;
+                }
+                match menu::settings_scroll(&mut self.set_scroll, e, cx.ms) {
+                    Some(Some(p)) => Some(p),
+                    Some(None) if self.set_scroll.moving() => return Reply::Animate,
+                    Some(None) => return Reply::Redraw,
+                    None => return Reply::Nothing,
+                }
+            }
             Event::Key(Key::Enter) => self
                 .set_focus
                 .map(|k| (self.set_rows[k].x + 4, self.set_rows[k].y + 4)),
@@ -5254,7 +5274,7 @@ impl Program for Calendar {
             }
         }
         if self.view == View::Settings {
-            menu::settings_page(
+            menu::settings_page_in(
                 f,
                 cx,
                 b"Calendar",
@@ -5263,6 +5283,7 @@ impl Program for Calendar {
                 &self.prefs,
                 self.set_focus,
                 &mut self.set_rows,
+                &mut self.set_scroll,
             );
             return;
         }

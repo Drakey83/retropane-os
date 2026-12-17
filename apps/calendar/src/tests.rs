@@ -2862,11 +2862,11 @@ fn an_appointment_s_row_shows_its_alert_repeat_note_people_and_privacy() {
     let mut f = Box::new(Frame::new());
     assert_eq!(marks_draw(&mut f, &all, 400, 10, DIM), 5 * 14);
     assert_eq!(marks_draw(&mut f, &find(b"Plain"), 400, 10, DIM), 0);
-    // Drawn as runs only, inside each mark's 11 x 11.
+    // Drawn as runs only, inside each mark's 11 x 11, laid over (tints).
     let mut g = Box::new(Frame::new());
     mark(&mut g, 100, 50, &MARK_BELL, DIM);
     assert!(g.cmds().all(|cmd| match cmd {
-        rp_app::Cmd::Fill { r, .. } =>
+        rp_app::Cmd::Tint { r, .. } =>
             r.x >= 100 && !r.is_empty() && r.right() <= 111 && r.y >= 50 && r.y < 61,
         _ => false,
     }));

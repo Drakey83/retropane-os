@@ -1730,10 +1730,10 @@ pub const MUTANTS: &[Mutant] = &[
         from: "        self.amp_off();
         let (r, bus) = codec.power_down();
         self.codec = Codec::Down(bus);
-        self.back_down();",
+        if self.listening",
         to: "        let (r, bus) = codec.power_down();
         self.codec = Codec::Down(bus);
-        self.back_down();",
+        if self.listening",
         check: Check::Host(&[
             "-p",
             "rp-audio",
@@ -1743,8 +1743,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "audio: to headphones, the amplifier off before the speaker pair is muted",
         file: "services/audio/src/lib.rs",
-        from: "        if to == Output::Speaker {\n            self.amp_on();\n        }\n        let r",
-        to: "        if to == Output::Speaker {\n            self.amp_on();\n        } else {\n            self.amp_off();\n        }\n        let r",
+        from: "        if to == Output::Speaker {\n            self.amp_on();\n        }\n        // a headset",
+        to: "        if to == Output::Speaker {\n            self.amp_on();\n        } else {\n            self.amp_off();\n        }\n        // a headset",
         check: Check::Host(&[
             "-p",
             "rp-audio",

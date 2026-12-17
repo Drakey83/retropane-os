@@ -1697,7 +1697,9 @@ impl Tasks {
         // steps with it, all open).
         let pr = Rect::new(MARGIN + 30, y, WIDE - 30, 40);
         kit::panel(f, cx, pr);
-        let g = Rect::new(pr.x + 4, pr.y + 4, 150, 32);
+        // inset by the corner as COPY is: a key in the glass's rounded cut
+        // isn't on the glass, and its list drags by the 2D path
+        let g = Rect::new(pr.x + kit::CORNER, pr.y + 4, 150, 32);
         kit::gel(f, cx, g, b"PRIVATE", t.private);
         self.private_key = g;
         let c = Rect::new(pr.right() - kit::CORNER - 108, pr.y + 4, 108, 32);
