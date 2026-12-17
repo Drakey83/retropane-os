@@ -674,6 +674,16 @@ pub(super) fn frame_pass(
         // R524: a line as each slide is handed back (a drag's end).
         let sl = gfx.slide_stats();
         let took = gfx.slide_took();
+        // (and each new reason a slide was refused, once)
+        let why = sl.why.map(|w| w as u8);
+        if why != ls.slide_why {
+            ls.slide_why = why;
+            let _ = writeln!(
+                RunLog,
+                "slid list refused: {why:?} at {now_ms} ms, {} slides so far",
+                sl.begun
+            );
+        }
         if sl.ended != ls.slides_seen {
             ls.slides_seen = sl.ended;
             let _ = writeln!(

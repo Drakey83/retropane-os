@@ -348,9 +348,11 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let live = self.slide.live;
         if let Some(t) = self.three_d.as_deref_mut() {
             let g = &mut t.slide;
-            // (a list first seen hasn't moved: its first frame drawn as
-            // ever, the slide from the frame that moves it)
-            let moved = g.last.is_some_and(|l| l != (win, offset));
+            // (a list first seen counts as moved: a drag's first frame
+            // is the one the 3D compose's scene isn't yet busy on;
+            // slide-3, 2026-12-17: with it left to the compose, no slide
+            // began at all)
+            let moved = g.last != Some((win, offset));
             g.last = Some((win, offset));
             g.still = if moved { 0 } else { g.still.saturating_add(1) };
             if !moved && (!live || g.still > STILL_FRAMES) {

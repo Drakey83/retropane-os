@@ -4040,12 +4040,6 @@ mod moving {
             let mut r = rig_glass(&back, true);
             r.g.set_slide_lists(true);
             let mut two = rig_glass(&back, true);
-            // (a list first seen isn't slid: it hasn't moved)
-            assert_eq!(
-                r.frame_moving(&mut faded_list(-20, 0, 32, dim)),
-                Step::Shown
-            );
-            assert_eq!(r.g.slide_stats().begun, 0);
             let moves = [
                 (0, 0, 32),
                 (13, 13, 32),
@@ -4142,30 +4136,36 @@ mod moving {
     }
 
     /// R524, slide-2 on the X51v (2026-12-16): a list slides only while it
-    /// moves. Drawn in, standing still (a picture changing in it, as the
-    /// Music card's record), it is never slid; moved, it slides; a pause
-    /// of a few frames keeps the slide; standing longer hands it back.
+    /// moves. Standing still (a picture changing in it, as the Music card's
+    /// record), its slide lasts its first frame and a pause, then is handed
+    /// back and never begun again while it stands; moved, it slides; a
+    /// pause of a few frames keeps the slide; standing longer hands it back.
     #[test]
     fn a_list_slides_only_while_it_moves() {
         let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
         let mut r = rig_glass(&back, true);
         r.g.set_slide_lists(true);
         // (each frame changes the whole screen: the list's content too)
-        for _ in 0..3 {
+        for _ in 0..9 {
             assert_eq!(r.frame_moving(&mut faded_list(40, 32, 32, 0)), Step::Shown);
         }
         let st = r.g.slide_stats();
-        assert_eq!((st.begun, st.frames), (0, 0), "standing still: {st:?}");
+        assert_eq!(
+            (st.begun, st.ended, st.frames),
+            (1, 1, 5),
+            "standing still: {st:?}"
+        );
+        assert!(!r.video().0, "the layer is off");
         assert_eq!(r.frame_moving(&mut faded_list(52, 32, 32, 0)), Step::Shown);
-        assert_eq!(r.g.slide_stats().begun, 1, "moved: slid");
+        assert_eq!(r.g.slide_stats().begun, 2, "moved: slid");
         for k in 0..4 {
             assert_eq!(r.frame_moving(&mut faded_list(52, 32, 32, 0)), Step::Shown);
             let st = r.g.slide_stats();
-            assert_eq!((st.frames, st.ended), (2 + k, 0), "a pause, {k}: {st:?}");
+            assert_eq!((st.frames, st.ended), (7 + k, 1), "a pause, {k}: {st:?}");
         }
         assert_eq!(r.frame_moving(&mut faded_list(52, 32, 32, 0)), Step::Shown);
         let st = r.g.slide_stats();
-        assert_eq!((st.frames, st.ended), (5, 1), "stood: handed back {st:?}");
+        assert_eq!((st.frames, st.ended), (10, 2), "stood: handed back {st:?}");
         assert!(!r.video().0, "the layer is off");
     }
 
@@ -4178,7 +4178,6 @@ mod moving {
         let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
         let mut r = rig_glass(&back, true);
         r.g.set_slide_lists(true);
-        assert_eq!(r.frame_moving(&mut faded_list(-20, 0, 32, 0)), Step::Shown);
         assert_eq!(r.frame_moving(&mut faded_list(0, 0, 32, 0)), Step::Shown);
         // Early in the scan: the move waits for the blanking.
         r.clock.set(at_line(&r, 100));
