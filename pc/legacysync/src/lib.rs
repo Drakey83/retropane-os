@@ -19,6 +19,7 @@
 #![deny(unsafe_code)]
 
 pub mod capture;
+pub mod desk;
 pub mod game;
 pub mod ini;
 pub mod registration;

@@ -706,7 +706,7 @@ mod tests {
             let cover = |u: u32, v: u32| {
                 let (r, g, b) = (u * 31 / n, v * 63 / n, (u ^ v) & 31);
                 // (a hard edge too)
-                if (u / 16 + v / 16) % 5 == 0 {
+                if (u / 16 + v / 16).is_multiple_of(5) {
                     0xFFFF
                 } else {
                     r << 11 | g << 5 | b

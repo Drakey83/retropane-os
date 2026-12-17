@@ -2607,7 +2607,7 @@ mod tests {
                 let mut raw = Raw(std::fs::File::open(&v).expect("the volume"));
                 let mut out = vec![0u8; 256 * 1024];
                 let t = std::time::Instant::now();
-                let r = library(&mut raw, 0, from, &mut out, &mut Places::NEW);
+                let r = library(&mut raw, 0, from, &mut out, &mut { Places::NEW });
                 let text = r.map(|n| out[..n].to_vec());
                 let _ = tx.send((t.elapsed(), text));
             });
@@ -2876,7 +2876,7 @@ mod tests {
         let (mut card, start) = card_of(&files);
         let mut out = vec![0u8; LIST_MAX * (PATH + 13) + 64 * 1024];
         let mut c = Reads(&mut card, 0);
-        let n = library(&mut c, start, 0, &mut out, &mut Places::NEW).unwrap();
+        let n = library(&mut c, start, 0, &mut out, &mut { Places::NEW }).unwrap();
         assert!(out[..n].starts_with(b"0|One|Two|Three|"));
         let page = c.1;
         let file = open(&mut c, start, b"mus", 7).unwrap();
@@ -3628,11 +3628,11 @@ mod tests {
         let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"ID3"[..])).collect();
         let (mut card, start) = card_of(&files);
         let mut out = vec![0u8; 64 * 1024];
-        let n = library(&mut card, start, 0, &mut out, &mut Places::NEW).unwrap();
+        let n = library(&mut card, start, 0, &mut out, &mut { Places::NEW }).unwrap();
         let page = text(&out[..n]);
         assert_eq!(page.lines().count(), LIB_PAGE + 1, "{page}");
         assert_eq!(page.lines().last(), Some("+8"));
-        let n = library(&mut card, start, 16, &mut out, &mut Places::NEW).unwrap();
+        let n = library(&mut card, start, 16, &mut out, &mut { Places::NEW }).unwrap();
         assert_eq!(
             text(&out[..n]).lines().count(),
             4,
@@ -3687,7 +3687,7 @@ mod tests {
             .unwrap();
         }
         let mut out = vec![0u8; 256 * 1024];
-        let n = library(&mut card, start, 0, &mut out, &mut Places::NEW).unwrap();
+        let n = library(&mut card, start, 0, &mut out, &mut { Places::NEW }).unwrap();
         let lines: Vec<_> = text(&out[..n]).lines().map(str::to_owned).collect();
         assert_eq!(lines.len(), 3, "{lines:?}");
         // the genre last (R763)
@@ -3696,12 +3696,12 @@ mod tests {
         assert_eq!(lines[1], "1|Tone|||0|0|");
         assert_eq!(lines[2], "2|Wave|||0|0|");
         // too small to hold the paths: said, never a short list
-        assert!(library(&mut card, start, 0, &mut out[..1024], &mut Places::NEW).is_err());
+        assert!(library(&mut card, start, 0, &mut out[..1024], &mut { Places::NEW }).is_err());
         // a page at a time: from song 1, and past the end nothing
-        let n = library(&mut card, start, 1, &mut out, &mut Places::NEW).unwrap();
+        let n = library(&mut card, start, 1, &mut out, &mut { Places::NEW }).unwrap();
         assert!(text(&out[..n]).starts_with("1|Tone|"));
         assert_eq!(
-            library(&mut card, start, 9, &mut out, &mut Places::NEW),
+            library(&mut card, start, 9, &mut out, &mut { Places::NEW }),
             Ok(0)
         );
     }
