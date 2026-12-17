@@ -67,6 +67,16 @@ impl Shell {
         if self.radios == now {
             return false;
         }
+        // the title bar's Bluetooth rune: off, on, or a device connected
+        let rune = |b: rp_app::radio::BtNow| match b {
+            rp_app::radio::BtNow::Off => 0,
+            rp_app::radio::BtNow::On => 1,
+            rp_app::radio::BtNow::Connected { .. } => 2,
+        };
+        let titled = rune(self.radios.bt) != rune(now.bt);
+        if titled {
+            self.dirty(super::TITLE_CLOCK);
+        }
         self.radios = now;
         // the network the OS is on is known, not news: a join is said by
         // its note, as it happens (R724), never again by a state told
@@ -79,7 +89,7 @@ impl Shell {
             self.dirty(CALENDAR_PANEL);
         }
         self.wl_radios_changed();
-        shown || self.wl_card_up()
+        titled || shown || self.wl_card_up()
     }
 
     /// The slot: the card shown, and the dots when there are more.

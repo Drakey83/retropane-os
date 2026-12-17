@@ -897,6 +897,49 @@ const KEYS: Rect = Rect::new(W / 2 - 36, H - 40, 72, 40);
 /// The run-log lines kept between two looks by the loop (a few DONEs).
 const LOG_BYTES: usize = 384;
 
+/// The Bluetooth rune's width in the title bar, its dots' room included.
+const RUNE_W: u16 = 16;
+
+/// The Bluetooth rune at `x` (its room's left) in the title bar, 19 px
+/// tall: the upright and its two crossed arrowheads, stepped in 2 px ink
+/// (tints, as the speaker and the battery: a fill would show the wallpaper
+/// through it in the light look), and a dot at each side while `linked`.
+/// Where it starts.
+fn bt_rune(f: &mut Frame, at: u16, color: Argb, linked: bool) -> u16 {
+    if linked {
+        for dx in [0, RUNE_W - 2] {
+            f.push(Cmd::Tint {
+                r: Rect::new(at + dx, 17, 2, 2),
+                color,
+            });
+        }
+    }
+    let (x, y) = (at + 3, 9u16);
+    f.push(Cmd::Tint {
+        r: Rect::new(x + 4, y, 2, 19),
+        color,
+    });
+    // top to upper right to lower left; bottom to lower right to upper left
+    let lines: [((i16, i16), (i16, i16)); 4] = [
+        ((5, 0), (9, 4)),
+        ((9, 4), (1, 13)),
+        ((5, 18), (9, 14)),
+        ((9, 14), (1, 5)),
+    ];
+    for ((x0, y0), (x1, y1)) in lines {
+        let n = (x1 - x0).abs().max((y1 - y0).abs());
+        for k in 0..=n {
+            let px = x0 + (x1 - x0) * k / n;
+            let py = y0 + (y1 - y0) * k / n;
+            f.push(Cmd::Tint {
+                r: Rect::new(x + px.min(8) as u16, y + py as u16, 2, 2),
+                color,
+            });
+        }
+    }
+    at
+}
+
 /// The title bar's clock and status (depends on the time): the speaker
 /// (R778) and the battery are placed from the clock's width, so they move
 /// with it (the online ring and the speaker beside the battery reach 240).
@@ -1211,6 +1254,9 @@ pub struct Shell {
     /// The desktop drew the bars' glass this frame (the softkey bar's
     /// gradient left out under it).
     desk_bars_drawn: core::cell::Cell<bool>,
+    /// Where the title bar's status began as last drawn (its leftmost
+    /// mark, the recording's pill aside): the title's room ends there.
+    status_left: core::cell::Cell<u16>,
     /// The notice up is a named "Not yet" ([`Self::not_yet_name`]).
     notice_not_yet: bool,
     /// The card's answer in flight is the desktop's, not the app's.
@@ -1722,6 +1768,7 @@ macro_rules! shell_start {
             start_tools: true,
             desk_wx: core::cell::Cell::new(None),
             desk_bars_drawn: core::cell::Cell::new(false),
+            status_left: core::cell::Cell::new(W),
             notice_not_yet: false,
             desk_asking: false,
             desk_pen: false,
@@ -6803,8 +6850,18 @@ impl Shell {
                 color: TEXT,
             });
         }
+        // Bluetooth on (Windows Mobile's BTTray): its rune, dim while on
+        // with nothing connected; with a device, in full ink and a dot at
+        // each side (a shape, as Android's: the light look inks both the
+        // same).
+        let lx = match self.radios.bt {
+            rp_app::radio::BtNow::Off => lx,
+            rp_app::radio::BtNow::On => bt_rune(f, lx - 8 - RUNE_W, DIM, false),
+            rp_app::radio::BtNow::Connected { .. } => bt_rune(f, lx - 8 - RUNE_W, TEXT, true),
+        };
         // The speaker (R778), then a recording running (R554's previews).
         let lx = self.volume_icon(f, lx - 8) + 8;
+        self.status_left.set(lx - 4);
         self.rec_bar(f, lx - 10);
         // The D-pad's focus on the bar (R555: Enter opens the shade) and
         // on its speaker (R778).

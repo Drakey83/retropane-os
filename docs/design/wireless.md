@@ -314,4 +314,4 @@ be missing.
 | Connect to a PC over Bluetooth (sync) | Connect to a PC via Bluetooth | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: no serial ports or networking on the built-in radio's PIN pairing; the dongle's, later | |
 | A phone used as a modem | Bluetooth phone as modem | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: dial-up networking is RFCOMM serial, refused on the built-in radio; the dongle's, later | |
 | Serial ports over Bluetooth | COM Ports tab | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: RFCOMM serial ports are refused on the built-in radio by the allowlist | |
-| Bluetooth's state in the title bar | BTTray | pending | |
+| Bluetooth's state in the title bar (ours: the rune beside the speaker only while on, dim with nothing connected, in full ink with a dot each side once a device is; a guard test keeps every title its room) | BTTray | built | shell/core/src/lib.rs, shell/core/src/cards.rs, shell/core/src/tests.rs |

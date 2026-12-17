@@ -10202,3 +10202,73 @@ fn the_dock_is_asked_for_legacysync_s_address_once_a_docking() {
     assert_eq!(docked(&mut s, LINK), 1);
     assert_eq!(s.pim().unwrap().changes(), was);
 }
+
+/// Windows Mobile's BTTray, ours in the title bar: Bluetooth's rune shows
+/// only while it is on (dim with nothing connected; in full ink with a dot
+/// at each side with a device), a change redraws the bar's status, and
+/// the status at its widest (docked, a device connected, 12:59 PM) still
+/// leaves every title its room, inside the box the clock's redraw covers.
+#[test]
+fn the_title_bar_shows_bluetooth_on_and_still_fits_every_title() {
+    use rp_app::radio::{BtNow, Now, WifiNow};
+    let mut s = shell(true);
+    s.set_time(Time {
+        hour: 12,
+        minute: 59,
+        weekday: 1,
+        day: 13,
+        month: 10,
+    });
+    s.dock = true;
+    s.screen = Screen::WeatherSettings;
+    drawn(&mut s);
+    let off = s.status_left.get();
+    let mut dev = [0u8; 32];
+    dev[..3].copy_from_slice(b"A50");
+    let on = |bt| Now {
+        wifi: WifiNow::Off,
+        bt,
+    };
+    assert!(s.set_radios(on(BtNow::On)), "the rune owes a frame");
+    let f = drawn(&mut s);
+    assert!(
+        f.dirty()
+            .iter()
+            .any(|d| d.intersect(&TITLE_CLOCK) == TITLE_CLOCK),
+        "the bar's status redrawn"
+    );
+    assert!(s.status_left.get() < off, "the rune takes its room");
+    let ink = |f: &Frame| {
+        f.cmds()
+            .filter(|k| matches!(k, Cmd::Tint { r, .. } if r.y >= 9 && r.y < 28))
+            .count()
+    };
+    let rune = ink(&f);
+    assert!(s.set_radios(on(BtNow::Connected { name: dev, len: 3 })));
+    let f = drawn(&mut s);
+    assert_eq!(ink(&f), rune + 2, "a device connected: a dot at each side");
+    let left = s.status_left.get();
+    assert!(left >= TITLE_CLOCK.x, "inside the clock's redraw: {left}");
+    let ui = s.fonts.ui;
+    let titles = MENU.iter().chain(&[
+        "Weather settings",
+        "About Weather",
+        "Weather alert",
+        "Weather from",
+        "Your station",
+        "Station key",
+        "Add a place",
+        "Wireless",
+    ]);
+    for t in titles {
+        let end = START_BOX.x + START_BOX.w + 16 + ui.width(t.as_bytes());
+        assert!(
+            end + 8 <= left,
+            "{t} ends at {end}, the status starts at {left}"
+        );
+    }
+    // off: gone, its room given back
+    assert!(s.set_radios(on(BtNow::Off)));
+    drawn(&mut s);
+    assert_eq!(s.status_left.get(), off);
+}
