@@ -15,7 +15,7 @@
 
 use rp_app::kit::{self, DIM, TEXT, tint};
 use rp_app::menu::{self, Menu, Setting};
-use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, W, WIDE};
+use rp_app::{Argb, Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, W, WIDE};
 use rp_pim::date;
 use rp_pim::store::{Kind, tag};
 
@@ -99,10 +99,80 @@ pub struct Appt {
     pub cal: u8,
     /// It repeats.
     pub repeats: bool,
+    /// What else it holds, for its row's marks ([`MARK_ALERT`] and on).
+    pub marks: u8,
     /// A task due that day (Tasks' record), not an appointment.
     pub task: bool,
     /// Its record.
     pub id: u32,
+}
+
+/// An appointment's marks (Windows Mobile's icons on a row): an alert, a
+/// note, attendees, private ([`Appt::marks`]; a repeat is
+/// [`Appt::repeats`]).
+pub const MARK_ALERT: u8 = 1;
+/// It holds a note.
+pub const MARK_NOTE: u8 = 2;
+/// It has attendees (a meeting's, kept from its file).
+pub const MARK_PEOPLE: u8 = 4;
+/// It is private.
+pub const MARK_PRIVATE: u8 = 8;
+/// The marks' pictures, 11 x 11, a row's bits from the left (drawn as
+/// runs of one colour: crisp at any look, no picture to keep).
+const MARK_BELL: [u16; 11] = [
+    0x020, 0x070, 0x0F8, 0x0F8, 0x0F8, 0x1FC, 0x1FC, 0x3FE, 0x000, 0x070, 0x020,
+];
+const MARK_LOOP: [u16; 11] = [
+    0x0F8, 0x104, 0x202, 0x207, 0x202, 0x000, 0x200, 0x702, 0x202, 0x104, 0x0F8,
+];
+const MARK_PAGE: [u16; 11] = [
+    0x3F0, 0x218, 0x214, 0x21E, 0x202, 0x2FA, 0x202, 0x2FA, 0x202, 0x202, 0x3FE,
+];
+const MARK_PERSON: [u16; 11] = [
+    0x070, 0x0F8, 0x0F8, 0x0F8, 0x070, 0x000, 0x1FC, 0x3FE, 0x3FE, 0x3FE, 0x000,
+];
+const MARK_LOCK: [u16; 11] = [
+    0x0F8, 0x18C, 0x104, 0x104, 0x3FE, 0x3FE, 0x3DE, 0x3DE, 0x3FE, 0x3FE, 0x000,
+];
+
+/// One mark drawn at (`x`, `y`), its top left, in `c`: each row's runs.
+fn mark(f: &mut Frame, x: u16, y: u16, rows: &[u16; 11], c: Argb) {
+    for (k, &bits) in rows.iter().enumerate() {
+        let mut col = 0u16;
+        while col < 11 {
+            if bits & (1 << (10 - col)) == 0 {
+                col += 1;
+                continue;
+            }
+            let from = col;
+            while col < 11 && bits & (1 << (10 - col)) != 0 {
+                col += 1;
+            }
+            f.push(rp_app::Cmd::Fill {
+                r: Rect::new(x + from, y + k as u16, col - from, 1),
+                color: c,
+            });
+        }
+    }
+}
+
+/// An appointment's marks drawn right to left from `right` (the alert,
+/// the repeat, a note, people, private): the width they took.
+fn marks_draw(f: &mut Frame, a: &Appt, right: u16, y: u16, c: Argb) -> u16 {
+    let mut x = right;
+    for (on, rows) in [
+        (a.marks & MARK_PRIVATE != 0, &MARK_LOCK),
+        (a.marks & MARK_PEOPLE != 0, &MARK_PERSON),
+        (a.marks & MARK_NOTE != 0, &MARK_PAGE),
+        (a.repeats && !a.task, &MARK_LOOP),
+        (a.marks & MARK_ALERT != 0, &MARK_BELL),
+    ] {
+        if on {
+            x -= 14;
+            mark(f, x, y, rows, c);
+        }
+    }
+    right - x
 }
 
 /// The views.
@@ -1086,6 +1156,28 @@ impl Calendar {
                     (date::day_of(s), (s % date::DAY_MIN) as u16)
                 }
             };
+            // Its marks: an alert, a note, people (a file's attendees kept
+            // whole), private.
+            let marks = (if r.text(tag::REMIND).is_empty() {
+                0
+            } else {
+                MARK_ALERT
+            }) | (if r.text(tag::NOTE).is_empty() {
+                0
+            } else {
+                MARK_NOTE
+            }) | (if r.text(tag::KEEP).windows(9).any(|w| {
+                w.eq_ignore_ascii_case(b"\nATTENDEE") || w.eq_ignore_ascii_case(b"ATTENDEE;")
+            }) || r.text(tag::KEEP).starts_with(b"ATTENDEE")
+            {
+                MARK_PEOPLE
+            } else {
+                0
+            }) | (if r.num(tag::PRIVATE).is_some() {
+                MARK_PRIVATE
+            } else {
+                0
+            });
             let make = |day: i32| Appt {
                 day: at(day).0,
                 start: at(day).1,
@@ -1094,6 +1186,7 @@ impl Calendar {
                 place: Text::of(r.text(tag::PLACE)),
                 cal,
                 repeats: rule.is_some(),
+                marks,
                 task: false,
                 id: r.id,
             };
@@ -1148,6 +1241,7 @@ impl Calendar {
                     place: Text::EMPTY,
                     cal: b as u8,
                     repeats: true,
+                    marks: 0,
                     task: false,
                     id: e.id,
                 });
@@ -1188,6 +1282,7 @@ impl Calendar {
                     place: Text::EMPTY,
                     cal: 0,
                     repeats: rule.is_some(),
+                    marks: 0,
                     task: true,
                     id: r.id,
                 });
@@ -2783,6 +2878,7 @@ impl Calendar {
             place: Text::EMPTY,
             cal: 0,
             repeats: false,
+            marks: 0,
             task: false,
             id: 0,
         }; 16];
@@ -3637,6 +3733,9 @@ impl Calendar {
                             clock(a.start + a.len, cx.clock12).get(),
                         );
                     }
+                    // Its marks at the right of the title's line, the
+                    // title cut short of them.
+                    let mw = marks_draw(f, a, MARGIN + WIDE - 10, y + 12, DIM);
                     kit::fitted(
                         f,
                         MARGIN + 122,
@@ -3644,7 +3743,7 @@ impl Calendar {
                         cx.fonts.ui,
                         TEXT,
                         a.title.get(),
-                        WIDE - 130,
+                        WIDE - 130 - mw,
                     );
                     if !a.place.get().is_empty() {
                         kit::fitted(
@@ -3764,6 +3863,13 @@ impl Calendar {
             }
             kit::tinted(f, cx, r, self.colour(a), 0x80);
             kit::colour_bar(f, r, self.colour(a));
+            // Its marks at the block's top right, when the block is wide
+            // enough to keep its title readable beside them.
+            let mw = if r.w >= 150 {
+                marks_draw(f, a, r.right() - 6, r.y + 10, DIM)
+            } else {
+                0
+            };
             kit::fitted(
                 f,
                 r.x + 16,
@@ -3771,7 +3877,7 @@ impl Calendar {
                 cx.fonts.ui,
                 TEXT,
                 a.title.get(),
-                r.w - 22,
+                r.w - 22 - mw,
             );
             if bh > 48 {
                 let mut t = Buf::<24>::new();

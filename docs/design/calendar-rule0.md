@@ -269,7 +269,7 @@ be missing.
 | Half-hour slots in the day (Settings' Half hours in Day: a fainter line each) | Options > Show half hour slots | built | apps/calendar/src/lib.rs |
 | Week numbers shown (Settings' Week numbers: each Month row's ISO week, Outlook's) | Options > Show week numbers | built | apps/calendar/src/lib.rs |
 | A reminder set for every new appointment, its time chosen | Options > Set reminders for new items | built | apps/calendar/src/lib.rs |
-| Icons on an appointment for its reminder, repeat, notes, location, attendees and privacy | Options > Show icons | pending |  |
+| Icons on an appointment for its reminder, repeat, notes, location, attendees and privacy (ours: always on, no option to find: a bell, a repeat loop, a page, people and a lock drawn crisp at the right of the row in the agenda and of a wide enough block in the day, the title cut short of them; the location is the row's second line already) | Options > Show icons | built | apps/calendar/src/lib.rs |
 | Appointments from the PC's Outlook kept and sent back (ours: .ics files from the PC or the card, Outlook's own lines kept whole) | ActiveSync | built | shell/pim/src/ics.rs, apps/calendar/src/files.rs |
 | Birthdays from Contacts on their days | Contacts' Birthday | built | shell/pim/src/birthdays.rs, apps/calendar/src/lib.rs |
 | Tasks' due dates on the days (WM listed tasks apart) | Tasks | built | apps/calendar/src/lib.rs |

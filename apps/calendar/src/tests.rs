@@ -2801,3 +2801,74 @@ fn a_date_typed_in_the_search_goes_there() {
     );
     assert_eq!((c.view, c.day), (View::Day, 19_724));
 }
+
+/// Windows Mobile's icons on an appointment: an alert, a repeat, a note,
+/// attendees and private each marked on its row, and a plain one none;
+/// the title is cut short of the marks.
+#[test]
+fn an_appointment_s_row_shows_its_alert_repeat_note_people_and_privacy() {
+    use rp_pim::repeat::{Every, Rule};
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        let at = (date::start_of(19_723) + 9 * 60).to_le_bytes();
+        let rule = Rule {
+            every: Every::Day,
+            n: 1,
+            days: 0,
+            until: None,
+            after: false,
+        }
+        .pack(19_723)
+        .to_le_bytes();
+        let one = 1u32.to_le_bytes();
+        s.put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Everything"),
+                (tag::START, &at),
+                (tag::REPEAT, &rule),
+                (tag::REMIND, &15u32.to_le_bytes()),
+                (tag::NOTE, b"bring the plan"),
+                (tag::KEEP, b"ATTENDEE;CN=Pat:mailto:pat@example.com"),
+                (tag::PRIVATE, &one),
+            ],
+        )
+        .unwrap();
+        let at2 = (date::start_of(19_723) + 11 * 60).to_le_bytes();
+        s.put(
+            Kind::Appointment,
+            None,
+            &[(tag::TITLE, b"Plain"), (tag::START, &at2)],
+        )
+        .unwrap();
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.show(View::Agenda);
+    draw(&mut c, &cx);
+    let (list, n) = c.on(19_723);
+    let find = |t: &[u8]| *list[..n].iter().find(|a| a.title.get() == t).unwrap();
+    let all = find(b"Everything");
+    assert_eq!(
+        all.marks,
+        MARK_ALERT | MARK_NOTE | MARK_PEOPLE | MARK_PRIVATE
+    );
+    assert!(all.repeats);
+    assert_eq!(find(b"Plain").marks, 0);
+    let mut f = Box::new(Frame::new());
+    assert_eq!(marks_draw(&mut f, &all, 400, 10, DIM), 5 * 14);
+    assert_eq!(marks_draw(&mut f, &find(b"Plain"), 400, 10, DIM), 0);
+    // Drawn as runs only, inside each mark's 11 x 11.
+    let mut g = Box::new(Frame::new());
+    mark(&mut g, 100, 50, &MARK_BELL, DIM);
+    assert!(g.cmds().all(|cmd| match cmd {
+        rp_app::Cmd::Fill { r, .. } =>
+            r.x >= 100 && !r.is_empty() && r.right() <= 111 && r.y >= 50 && r.y < 61,
+        _ => false,
+    }));
+    // The next day's occurrence carries them too.
+    assert_eq!(c.on(19_724).0[0].marks, all.marks);
+}
