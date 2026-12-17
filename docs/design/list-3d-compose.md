@@ -32,11 +32,21 @@ measurement; this is the measurement.
   (the 16-level picture's dither, as on Today's pages); the gaps' median and
   95% 0. 20-32 rows of 440-448 px repainted a frame there. Music's list isn't
   in this tool yet.
-- **Still wrong in the picture:** a heading with no glass behind it (the
-  agenda's TOMORROW) has streaks beside it, and the cards' corners show lit
-  squares. Both go when what is repainted is taken from the frame's glass
-  panels (everything outside them, and each one's corner squares) and not from
-  empty rows.
+- **What is behind the rows is told by the glass itself** (the same evening):
+  the lit copy under the pieces the 3D compose lights (`lit_pieces`), the
+  plain backdrop everywhere else. The agenda's heading and the cards' corners
+  are then right; after a list's first moving frame, 4 x 4 means are at most
+  8 off in Tasks and 47 in the agenda (95% within 2). Most moving frames turn
+  20,000-44,000 pixels behind the rows (Notes' opaque paper: none).
+- **Built, host-tested, nothing calls it yet** (`rp_graphics::slide`): which
+  parts turned between two frames' glass, exactly and each once (200-284 parts
+  in most frames of a list of 45-row cards, most of them corner rows); and
+  the rows' picture, each content row kept twice, 512 rows apart, so any
+  window is one run of rows for the display and nothing is ever moved or
+  begun again (480 x 1,024 at 2 bytes: 960 KiB of video memory).
+- **Next:** the 2D engine's repaint of those parts in the commit that moves
+  the layer, the rows drawn into the picture, the hand-over at a drag's start
+  and end, the switch.
 - **To be shown on the X51v:** the commit's time with its repainting
   (estimated ~2 ms from the engine's copy rate, not timed), the new rows drawn
   into the picture at a fling's speed, the hand-over both ways with no visible

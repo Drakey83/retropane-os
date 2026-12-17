@@ -237,7 +237,13 @@ impl Sorter {
 /// (its rows over the window's backdrop, the lit copy under its glass)
 /// beside the same rows as an ARGB4444 picture the display lays over the lit
 /// backdrop alone: how far apart, a pixel and a 4 x 4 block's mean.
-fn plane_diff(name: &str, frame: &Frame, b: rp_app::aurora::Backdrop, save: bool) {
+fn plane_diff(
+    name: &str,
+    frame: &Frame,
+    b: rp_app::aurora::Backdrop,
+    save: bool,
+    was: &mut Vec<bool>,
+) {
     const W: usize = rp_app::aurora::W;
     let up = |p: u16| {
         let p = u32::from(p);
@@ -272,21 +278,23 @@ fn plane_diff(name: &str, frame: &Frame, b: rp_app::aurora::Backdrop, save: bool
     };
     let win = rp_gfx::render::rect(win);
     let (mut now, mut then) = (vec![0u32; 480 * 640], vec![0u32; 480 * 640]);
-    // The strips behind the rows' gaps, plain again each frame: a row of the
-    // screen with no glass on it, and each side's columns with none at all.
-    let bare = |x: usize, y: usize| px[y * 480 + x] >> 24 == 0;
-    let (xs, ys) = (
-        win.x as usize..(win.x + win.w) as usize,
-        win.y as usize..(win.y + win.h) as usize,
+    // What lies behind the rows: the lit copy under the list's glass, the
+    // plain backdrop everywhere else (the shapes the 3D compose lights).
+    let area = rp_graphics::compose::eligible(frame).map_or(
+        rp_draw::Rect::new(win.x as u16, win.y as u16, win.w as u16, win.h as u16),
+        |e| e.2,
     );
-    let side: Vec<bool> = (0..480)
-        .map(|x| xs.contains(&x) && ys.clone().all(|y| bare(x, y)))
-        .collect();
-    let gap: Vec<bool> = (0..640)
-        .map(|y| ys.contains(&y) && xs.clone().all(|x| bare(x, y)))
-        .collect();
-    let inner = xs.clone().filter(|&x| !side[x]).count();
-    let strips = gap.iter().filter(|&&g| g).count();
+    let mut pieces = [rp_graphics::compose::Piece::default(); rp_graphics::compose::LITS];
+    let n = rp_graphics::compose::lit_pieces(frame, area, &mut pieces);
+    let pieces = &pieces[..*n.as_ref().unwrap_or(&0)];
+    let mut glass = vec![false; 480 * 640];
+    for y in win.y..win.y + win.h {
+        for x in win.x..win.x + win.w {
+            glass[(y * 480 + x) as usize] = pieces.iter().any(|p| p.covers(x as i32, y as i32));
+        }
+    }
+    let turned = was.iter().zip(&glass).filter(|(a, b)| a != b).count();
+    *was = glass.clone();
     let mut gaps = 0u32;
     let mut hist = [[0u32; 256]; 2];
     for y in win.y as usize..(win.y + win.h) as usize {
@@ -300,7 +308,7 @@ fn plane_diff(name: &str, frame: &Frame, b: rp_app::aurora::Backdrop, save: bool
             let q = u32::from(rp_gfx::layer::to_4444_dithered(s, x, row));
             let c = |k: u32| (q >> k & 15) * 17;
             let t = c(12) << 24 | c(8) << 16 | c(4) << 8 | c(0);
-            let behind = if side[x] || gap[y] { plain[i] } else { lit[i] };
+            let behind = if glass[i] { lit[i] } else { plain[i] };
             then[i] = rp_gfx::layer::over(t, up(behind));
             let far = [16, 8, 0]
                 .map(|k| (now[i] >> k & 255).abs_diff(then[i] >> k & 255))
@@ -337,7 +345,7 @@ fn plane_diff(name: &str, frame: &Frame, b: rp_app::aurora::Backdrop, save: bool
     };
     let most = |h: &[u32; 256]| h.iter().rposition(|&n| n > 0).unwrap_or(0);
     println!(
-        "    R524 {name}: of 255, rows' pixels median {} 95% {} most {}; gaps ({gaps} px, {strips} rows of {inner} px repainted a frame) median {} 95% {} most {}; 4 x 4 means median {} 95% {} most {}",
+        "    R524 {name}: of 255, rows' pixels median {} 95% {} most {}; gaps ({gaps} px; {turned} px behind them turned since the last one; glass {n:?}) median {} 95% {} most {}; 4 x 4 means median {} 95% {} most {}",
         at(&hist[0], 50),
         at(&hist[0], 95),
         most(&hist[0]),
@@ -927,6 +935,7 @@ Another"
     let mut shown = None;
     let mut sorter = Sorter::new();
     let mut nth = 0;
+    let mut was = vec![false; 480 * 640];
     let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>| {
         crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
         shell.frame(&mut frame);
@@ -934,9 +943,7 @@ Another"
             && std::env::var_os("RP_PLANE_DIFF").is_some()
         {
             nth += 1;
-            if nth % 5 == 0 {
-                plane_diff(name, &frame, b, nth == 10);
-            }
+            plane_diff(name, &frame, b, nth == 10, &mut was);
         }
         gpu.draw(&frame);
         while !gpu.poll() {}

@@ -66,6 +66,7 @@ mod fade;
 pub mod host;
 mod layer;
 pub mod route;
+pub mod slide;
 pub use fade::{FADE_US, NoFade, alpha_at};
 
 /// The words [`Graphics::lend`] keeps the screen shown in.

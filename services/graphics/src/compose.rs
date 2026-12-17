@@ -826,6 +826,33 @@ impl Piece {
         2 * x + 1 >= 2 * self.left as i32 + d && 2 * x + 1 < 2 * self.right as i32 - d
     }
 
+    /// The pixels of screen row `y` it covers: from, to (not itself).
+    #[must_use]
+    pub(crate) const fn span(&self, y: i32) -> Option<(i32, i32)> {
+        let (y0, slope) = (self.y0 as i32, self.slope as i32);
+        if y < y0 || y >= self.y1 as i32 {
+            return None;
+        }
+        let d = slope * (2 * (y - y0) + 1) - (slope != 0) as i32;
+        let (a, b) = (
+            self.left as i32 + d.div_euclid(2),
+            self.right as i32 - (d + 1).div_euclid(2),
+        );
+        if a < b { Some((a, b)) } else { None }
+    }
+
+    /// Rows `y.0..y.1`, its edges at the top and their slope (tests).
+    #[cfg(test)]
+    pub(crate) const fn of(y: (i16, i16), x: (i16, i16), slope: i16) -> Self {
+        Self {
+            y0: y.0,
+            y1: y.1,
+            left: x.0,
+            right: x.1,
+            slope,
+        }
+    }
+
     /// The whole of `area` as a piece, for [`Self::slack`]: everything
     /// in a composed list's area is blended by the 3D core, so what is
     /// see-through over the plain backdrop too (a heading's letters
