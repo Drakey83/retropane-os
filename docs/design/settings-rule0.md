@@ -41,7 +41,7 @@ verify-yourself rule), a row each.
 | Clock, time zone, alarms | System > Clock & Alarms | pending | apps/settings/src/lib.rs |
 | Memory: storage and program memory, running programs (Memory & programs: RAM and the card; the running programs are the switcher's, which shows and closes them) | System > Memory | built | apps/settings/src/lib.rs, shell/core/src/switcher.rs |
 | Battery level, charging, power timeouts | System > Power | built | apps/settings/src/lib.rs, shell/today/src/osbatt.rs |
-| Regional settings: language, units, date and time formats | System > Regional Settings | pending | apps/settings/src/lib.rs |
+| Regional settings: language, units, date and time formats (ours: Screen & region's REGION row opens the region kept with the weather's place: the country sets units, date order and clock at once, each changeable; English is the one language, as the owner's X51v ROM) | System > Regional Settings | built | apps/settings/src/lib.rs, shell/core/src/weather_settings.rs |
 | Remove programs | System > Remove Programs | pending | apps/settings/src/lib.rs |
 | Screen alignment, orientation, text size | System > Screen | built | apps/settings/src/lib.rs |
 | Beaming | Connections > Beam | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses; the secure dongle's, later | apps/settings/src/lib.rs |

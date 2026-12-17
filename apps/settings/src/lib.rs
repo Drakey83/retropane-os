@@ -334,6 +334,8 @@ pub enum Hit {
     Applet(u8),
     /// Screen & region's tool `n` ([`rp_app::system::TOOL_ALIGN`] ...).
     Tool(u8),
+    /// Screen & region's REGION row: the shell's region, units and clock.
+    Region,
     /// The find line.
     Find,
     /// A desktop's key (0 Modern, 1 Classic).
@@ -1980,7 +1982,7 @@ impl Settings {
             cx,
             36,
             b"Screen & region",
-            kit::tagline(b"The pen lined up, the test tools"),
+            kit::tagline(b"Region, the pen lined up, the test tools"),
             tint::WEATHER,
         );
         let view = self.view;
@@ -1988,6 +1990,34 @@ impl Settings {
         let top = i32::from(view.y) - self.list.offset();
         self.top = top;
         let mut y = top + 4;
+        // REGION (Windows Mobile's Regional Settings: a locale's list of
+        // formats to pick one by one): ours follows the weather place's
+        // country, units, date order and clock at once, each one
+        // changeable; kept where the weather's place is chosen, so this
+        // row opens it there rather than keeping a second copy.
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y, 22)
+        {
+            kit::section(f, cx, sy, b"REGION", DIM);
+        }
+        y += 24;
+        let h = i32::from(kit::ROW) + 8;
+        if self.list.shows(view, y, h)
+            && let Some(r) = kit::group_at(f, cx, MARGIN, y, WIDE, 1, 0).and_then(|c| c.row(0))
+        {
+            kit::row_words(
+                f,
+                cx,
+                r,
+                0,
+                b"Region, units and clock",
+                b"Country, F or C, date order, 12 or 24 hours",
+                b">",
+                DIM,
+            );
+        }
+        self.target(Hit::Region, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+        y += h + 10;
         for (head, tools) in [
             (
                 &b"SCREEN"[..],
@@ -2344,6 +2374,7 @@ impl Settings {
                 Reply::Redraw
             }
             Hit::Tool(n) => Reply::Open(Place::Tool(n)),
+            Hit::Region => Reply::Open(Place::WeatherSettings),
             Hit::Applet(k) => {
                 let a = &APPLETS[usize::from(k)];
                 match (a.page, a.opens) {

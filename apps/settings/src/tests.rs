@@ -920,6 +920,12 @@ fn screen_and_region_holds_start_s_three_tools() {
     ] {
         assert_eq!(tap_hit(&mut s, Hit::Tool(t)), Reply::Open(Place::Tool(t)));
     }
+    // Windows Mobile's Regional Settings: the region, units and clock,
+    // kept with the weather's place.
+    assert_eq!(
+        tap_hit(&mut s, Hit::Region),
+        Reply::Open(Place::WeatherSettings)
+    );
     assert_eq!(s.event(Event::Key(Key::SoftLeft), &ctx()), Reply::Redraw);
     assert_eq!(s.page(), Page::Home, "Back");
 }
