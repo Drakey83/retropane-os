@@ -170,6 +170,26 @@ pub(super) fn bt_start(
         let _ = writeln!(RunLog, "bluetooth: no bonds: the radio left off");
         return Some(b);
     }
+    // the channels the A50's link played clean on (bta2dp-0047 to -0049),
+    // kept on the card: the radio hops on the good ones only
+    {
+        use rp_bt::a2dp::channels;
+        let mut sc = [0u8; channels::N];
+        if bonds::Keep::read(&mut files, rp_bt::coex::SCORES_PATH, &mut sc) == Some(channels::N) {
+            b.svc.channel_scores(sc);
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the kept channel scores read: {} of 79 channels given (Wi-Fi off)",
+                channels::count(&b.svc.channel_map())
+            );
+        } else {
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: no kept channel scores ({}): every channel given",
+                rp_bt::coex::SCORES_PATH
+            );
+        }
+    }
     // raised from the loop, Today already on the screen
     let _ = (gpio, cpld);
     b.deferred = Some(rp_app::radio::Ask::Power(true));

@@ -361,6 +361,18 @@ impl Service {
         self.coex.set(air);
     }
 
+    /// The channel scores kept on the card (`rp_bt::coex::SCORES_PATH`):
+    /// the radio's map starts from the channels they call good.
+    pub fn channel_scores(&mut self, scores: [u8; rp_bt::a2dp::channels::N]) {
+        self.coex.set_scores(scores);
+    }
+
+    /// The channel map the radio is given now (the run's log).
+    #[must_use]
+    pub fn channel_map(&self) -> [u8; 10] {
+        self.coex.map()
+    }
+
     /// The air ordered between the two radios (R815): while Wi-Fi is
     /// `joining`, a headset being called waits, its page stopped
     /// (`rp_bt::airtime`). Called every pass; what it did, for the log.

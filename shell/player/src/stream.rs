@@ -2112,6 +2112,8 @@ mod tests {
         );
         assert!(!s.ask("page l=songs"), "not connected");
         s.app_open(url).unwrap();
+        // open in silence: Wi-Fi may doze (today-0162)
+        assert!(s.station.active() && !s.playing());
         assert!(s.ask("page l=songs") && !s.ask("sound 1") && !s.ask("dance"));
         assert_eq!(go(&mut net, &mut s, &mut body), 0);
         let said = |n: &Net| String::from_utf8(n.asked.clone()).unwrap();
@@ -2126,6 +2128,7 @@ mod tests {
         assert_eq!((s.answer(), &body[..3]), (Some(Ok(3)), &b"T\t0"[..]));
         // played from: the same connection, and its sound
         s.open(url).unwrap();
+        assert!(s.playing());
         net.reply.extend(head(Kind::Sound, 0, true, 500));
         net.reply.extend([7; 500]);
         assert_eq!(go(&mut net, &mut s, &mut body), 500);

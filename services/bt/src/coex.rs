@@ -20,6 +20,31 @@ use crate::command;
 pub const SOFT_GEMINI: u16 = 0xFE15;
 /// HCI_Set_AFH_Host_Channel_Classification.
 pub const SET_AFH_HOST_CLASS: u16 = 0x0C3F;
+/// HCI_Write_AFH_Channel_Assessment_Mode: the radio's own channel checks.
+pub const WRITE_AFH_ASSESSMENT: u16 = 0x0C49;
+/// The channel scores kept across connections (`a2dp::channels`), as the
+/// test image kept them (bta2dp-0045 to -0049).
+pub const SCORES_PATH: &str = "RetroPane/bt/afh-scores.bin";
+
+/// The host's channel map from the kept scores and Wi-Fi's channel: the
+/// channels scored good, Wi-Fi's band left out, at least the
+/// specification's 20 (the best of the rest, Wi-Fi's band last). Without
+/// scores, [`host_map`]. bta2dp-0047 to -0049 (the owner's A50): started
+/// on its good channels only, the link waited 0-12% where every channel
+/// had it waiting half the time; os-0044 ran on all 79 bar Wi-Fi's, the
+/// radio full half the music's passes.
+#[must_use]
+pub fn map_for(scores: Option<&[u8; crate::a2dp::channels::N]>, air: Option<u8>) -> [u8; 10] {
+    let wifi = host_map(air);
+    let Some(sc) = scores else { return wifi };
+    let mut sc = *sc;
+    for (c, s) in sc.iter_mut().enumerate() {
+        if wifi[c / 8] >> (c % 8) & 1 == 0 {
+            *s = 0;
+        }
+    }
+    crate::a2dp::channels::seed(&sc)
+}
 /// A command unanswered this long: the next one goes anyway.
 pub const WAIT_MS: u32 = 1000;
 /// Bluetooth's channels left out on each side of a Wi-Fi channel's
@@ -71,6 +96,11 @@ enum Step {
         at: u32,
         air: Option<u8>,
     },
+    /// The radio's channel checks turned on at `at`.
+    Assess {
+        at: u32,
+        air: Option<u8>,
+    },
     /// The map sent at `at`.
     Map {
         at: u32,
@@ -87,6 +117,8 @@ pub struct Coex {
     /// What the radio last took in full (`None`: nothing since power-up).
     told: Option<Option<u8>>,
     step: Step,
+    /// The kept channel scores, if the card had them.
+    scores: Option<[u8; crate::a2dp::channels::N]>,
 }
 
 impl Default for Coex {
@@ -103,7 +135,21 @@ impl Coex {
             want: None,
             told: None,
             step: Step::Idle,
+            scores: None,
         }
+    }
+
+    /// The kept channel scores ([`SCORES_PATH`]): the map given from now
+    /// on starts from them (told afresh).
+    pub fn set_scores(&mut self, scores: [u8; crate::a2dp::channels::N]) {
+        self.scores = Some(scores);
+        self.told = None;
+    }
+
+    /// The map the radio is given now.
+    #[must_use]
+    pub fn map(&self) -> [u8; 10] {
+        map_for(self.scores.as_ref(), self.want)
     }
 
     /// The radio powered up (again): it knows nothing; told afresh.
@@ -130,8 +176,17 @@ impl Coex {
             Step::Gemini { at, air }
                 if completed == Some(SOFT_GEMINI) || now.wrapping_sub(at) > WAIT_MS =>
             {
+                self.step = Step::Assess { at: now, air };
+                // the radio's own checks on, as the test image turned them
+                // on (bta2dp-0031 found them off): it drops the channels it
+                // hears busy from the map given
+                return command(WRITE_AFH_ASSESSMENT, &[1], out);
+            }
+            Step::Assess { at, air }
+                if completed == Some(WRITE_AFH_ASSESSMENT) || now.wrapping_sub(at) > WAIT_MS =>
+            {
                 self.step = Step::Map { at: now, air };
-                return command(SET_AFH_HOST_CLASS, &host_map(air), out);
+                return command(SET_AFH_HOST_CLASS, &map_for(self.scores.as_ref(), air), out);
             }
             Step::Map { at, air }
                 if completed == Some(SET_AFH_HOST_CLASS) || now.wrapping_sub(at) > WAIT_MS =>
@@ -139,7 +194,7 @@ impl Coex {
                 self.step = Step::Idle;
                 self.told = Some(air);
             }
-            Step::Gemini { .. } | Step::Map { .. } => return None,
+            Step::Gemini { .. } | Step::Assess { .. } | Step::Map { .. } => return None,
             Step::Idle => {}
         }
         if self.told == Some(self.want) {
@@ -213,7 +268,9 @@ mod tests {
         assert_eq!(out[4], 0);
         // nothing more until the answer
         assert!(c.next(10, None, &mut out).is_none());
-        let n = c.next(20, Some(SOFT_GEMINI), &mut out).unwrap();
+        let n = c.next(15, Some(SOFT_GEMINI), &mut out).unwrap();
+        assert_eq!((op(&out[..n]), out[4]), (WRITE_AFH_ASSESSMENT, 1));
+        let n = c.next(20, Some(WRITE_AFH_ASSESSMENT), &mut out).unwrap();
         assert_eq!(op(&out[..n]), SET_AFH_HOST_CLASS);
         assert_eq!(&out[4..14], &host_map(None));
         assert!(c.next(30, Some(SET_AFH_HOST_CLASS), &mut out).is_none());
@@ -223,7 +280,8 @@ mod tests {
         assert!(!c.settled());
         let n = c.next(40, None, &mut out).unwrap();
         assert_eq!((op(&out[..n]), out[4]), (SOFT_GEMINI, 1));
-        let n = c.next(50, Some(SOFT_GEMINI), &mut out).unwrap();
+        c.next(45, Some(SOFT_GEMINI), &mut out).unwrap();
+        let n = c.next(50, Some(WRITE_AFH_ASSESSMENT), &mut out).unwrap();
         assert_eq!(&out[4..n], &host_map(Some(11)));
         assert!(c.next(60, Some(SET_AFH_HOST_CLASS), &mut out).is_none());
         assert!(c.settled());
@@ -241,19 +299,59 @@ mod tests {
         c.set(Some(1));
         // no answer: the map goes after the wait (for the state sent)
         assert!(c.next(WAIT_MS, None, &mut out).is_none());
-        let n = c.next(WAIT_MS + 1, None, &mut out).unwrap();
+        c.next(WAIT_MS + 1, None, &mut out).unwrap();
+        let n = c.next(2 * WAIT_MS + 2, None, &mut out).unwrap();
         assert_eq!(&out[4..n], &host_map(Some(0)));
         // no answer again: then the new state from the start
-        let n = c.next(2 * WAIT_MS + 2, None, &mut out).unwrap();
+        let n = c.next(3 * WAIT_MS + 3, None, &mut out).unwrap();
         assert_eq!((op(&out[..n]), out[4]), (SOFT_GEMINI, 1));
-        c.next(2 * WAIT_MS + 3, Some(SOFT_GEMINI), &mut out)
+        c.next(3 * WAIT_MS + 4, Some(SOFT_GEMINI), &mut out)
+            .unwrap();
+        c.next(3 * WAIT_MS + 5, Some(WRITE_AFH_ASSESSMENT), &mut out)
             .unwrap();
         assert_eq!(&out[4..14], &host_map(Some(1)));
-        c.next(2 * WAIT_MS + 4, Some(SET_AFH_HOST_CLASS), &mut out);
+        c.next(3 * WAIT_MS + 6, Some(SET_AFH_HOST_CLASS), &mut out);
         assert!(c.settled());
         // a power-up tells it all again
         c.reset();
         assert!(!c.settled());
         assert!(c.next(0, None, &mut out).is_some());
+    }
+
+    /// bta2dp-0047 to -0049: the A50's link clean once started on its good
+    /// channels only. The kept scores give the map, Wi-Fi's band always
+    /// left out, never fewer than 20 channels.
+    #[test]
+    fn the_map_is_the_good_channels_without_wi_fis_band() {
+        use crate::a2dp::channels::{N, SEED_MIN, count};
+        let bit = |m: &[u8; 10], c: usize| m[c / 8] >> (c % 8) & 1 == 1;
+        // good everywhere but 0-29
+        let sc: [u8; N] = core::array::from_fn(|c| if c < 30 { 40 } else { 200 });
+        let m = map_for(Some(&sc), None);
+        assert_eq!(count(&m), 49);
+        assert!(!bit(&m, 10) && bit(&m, 30) && !bit(&m, 79));
+        // Wi-Fi on 11 (2462 MHz): 2451-2473 out, channels 49-71
+        let m = map_for(Some(&sc), Some(11));
+        assert!((49..=71).all(|c| !bit(&m, c)));
+        assert!(bit(&m, 48) && bit(&m, 72));
+        assert!(count(&m) >= SEED_MIN);
+        // few good channels: padded to 20, Wi-Fi's band last
+        let few: [u8; N] = core::array::from_fn(|c| if c < 5 { 200 } else if c >= 49 { 120 } else { 100 });
+        let m = map_for(Some(&few), Some(11));
+        assert_eq!(count(&m), SEED_MIN);
+        assert!((49..=71).all(|c| !bit(&m, c)));
+        // no scores: as before
+        assert_eq!(map_for(None, Some(6)), host_map(Some(6)));
+        // the scores set: told again, with them
+        let mut c = Coex::new();
+        let mut out = [0u8; 32];
+        c.next(0, None, &mut out);
+        c.next(1, Some(SOFT_GEMINI), &mut out);
+        c.next(2, Some(WRITE_AFH_ASSESSMENT), &mut out);
+        c.next(3, Some(SET_AFH_HOST_CLASS), &mut out);
+        assert!(c.settled());
+        c.set_scores(sc);
+        assert!(!c.settled());
+        assert_eq!(c.map(), map_for(Some(&sc), None));
     }
 }

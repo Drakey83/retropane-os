@@ -459,6 +459,16 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
         self.live
     }
 
+    /// Whether the player plays from it: sound coming in, which needs the
+    /// Wi-Fi radio awake. Music's library and the organizer keep the
+    /// connection open in silence: they don't (today-0162: the
+    /// organizer's connection held Wi-Fi out of power save for good, and
+    /// the A50's music fell a second behind as it did).
+    #[must_use]
+    pub fn playing(&self) -> bool {
+        self.play && self.station.active()
+    }
+
     /// Music is done with it.
     pub fn app_close(&mut self) {
         self.app = false;

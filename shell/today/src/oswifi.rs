@@ -1245,7 +1245,10 @@ impl Wifi {
         // playing holds the radio awake in Auto and On alike (Android's
         // Wi-Fi lock for a streaming app: dozing, each frame would wait a
         // beacon, about 100 ms, and the music would starve)
-        let streaming = crate::osradio::active();
+        // (sound coming in, not a connection open in silence: today-0162's
+        // organizer connection held the radio awake for good, taking the
+        // shared air from the headset's music)
+        let streaming = crate::osradio::playing();
         if self.check.is_some() || self.ping.is_some() || streaming {
             self.busy_at = now;
         }

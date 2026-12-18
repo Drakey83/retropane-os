@@ -99,6 +99,13 @@ pub fn active() -> bool {
     R.with(|r| r.station.active())
 }
 
+/// Whether a station's sound plays (the Wi-Fi radio kept awake for it;
+/// a connection open in silence, LegacySync's library or organizer, isn't).
+#[must_use]
+pub fn playing() -> bool {
+    R.with(|r| r.playing())
+}
+
 /// Station `url` asked for, in place of any before.
 ///
 /// # Errors
