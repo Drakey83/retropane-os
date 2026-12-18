@@ -778,7 +778,11 @@ impl Contacts {
     /// The right soft key's word in the chooser.
     #[must_use]
     pub(crate) fn pick_soft(&self) -> &'static str {
-        if self.pick.tried.is_some() { "Done" } else { "" }
+        if self.pick.tried.is_some() {
+            "Done"
+        } else {
+            ""
+        }
     }
 
     /// The right soft key: USE PICTURE.

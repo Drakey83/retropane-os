@@ -2377,5 +2377,3 @@ fn spotify_s_song_has_its_length_and_says_what_came_with_it() {
     assert_eq!(&said[..k], b"Spotify's song, 185 s long, its cover named");
     assert_eq!(rp_app::Program::log(&mut *p, &mut said), 0, "said once");
 }
-
-

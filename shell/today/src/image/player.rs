@@ -758,7 +758,9 @@ pub(super) fn card_asked_in(
         (b"CARDLIB", _) => {
             rp_hal_x51v::cardsink::settle_sd();
             COVERS_AT.with(|p| match p {
-                Some(p) => rp_today::cardfiles::library(&mut *c, start, number.unwrap_or(0), out, p),
+                Some(p) => {
+                    rp_today::cardfiles::library(&mut *c, start, number.unwrap_or(0), out, p)
+                }
                 None => Err("no room for the covers' places"),
             })
         }
@@ -881,7 +883,10 @@ pub(super) fn song_ask(
             rp_hal_x51v::cardsink::settle_sd();
             let offset = second.unwrap_or(0);
             picture_piece(offset > 0, out, &mut |out| {
-                if let Some(said) = COVERS_AT.with(|p| p.as_deref().and_then(|p| p.piece(&mut *card, k, offset, out))) {
+                if let Some(said) = COVERS_AT.with(|p| {
+                    p.as_deref()
+                        .and_then(|p| p.piece(&mut *card, k, offset, out))
+                }) {
                     return said;
                 }
                 let s = song_of(info, card, at, k)?;

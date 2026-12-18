@@ -74,7 +74,14 @@ pub fn all() -> Vec<Output> {
     // SAFETY: keys opened for reading and closed once; every buffer's
     // length passed with it.
     unsafe {
-        if RegOpenKeyExW(LOCAL_MACHINE as Key, wide(RENDER).as_ptr(), 0, READ, &mut root) != 0 {
+        if RegOpenKeyExW(
+            LOCAL_MACHINE as Key,
+            wide(RENDER).as_ptr(),
+            0,
+            READ,
+            &mut root,
+        ) != 0
+        {
             return found;
         }
         let text = |at: &str, name: &str| -> Option<String> {
@@ -162,12 +169,18 @@ mod tests {
     /// monitor never.
     #[test]
     fn only_an_output_with_no_speaker_is_taken() {
-        let heard = [o("Headphones (3- A50 Game)"), o("XZ342CK (NVIDIA High Definition Audio)")];
+        let heard = [
+            o("Headphones (3- A50 Game)"),
+            o("XZ342CK (NVIDIA High Definition Audio)"),
+        ];
         assert_eq!(unheard(&heard), None);
         let mut all = heard.to_vec();
         all.push(o("CABLE Input (VB-Audio Virtual Cable)"));
         all.push(o("Speakers (Steam Streaming Speakers)"));
-        assert_eq!(unheard(&all).map(|o| o.name.as_str()), Some("Speakers (Steam Streaming Speakers)"));
+        assert_eq!(
+            unheard(&all).map(|o| o.name.as_str()),
+            Some("Speakers (Steam Streaming Speakers)")
+        );
     }
 
     /// By hand: this PC's outputs as Windows lists them.

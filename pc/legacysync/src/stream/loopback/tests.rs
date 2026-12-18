@@ -128,7 +128,9 @@ fn a_quiet_program_gives_only_silence_and_no_error() {
 #[test]
 #[ignore = "uses the PC's audio service"]
 fn probe_which_program_sounds() {
-    let Ok(pids) = std::env::var("RP_PROBE_PIDS") else { return };
+    let Ok(pids) = std::env::var("RP_PROBE_PIDS") else {
+        return;
+    };
     for pid in pids.split(',').filter_map(|p| p.trim().parse::<u32>().ok()) {
         let mut got = Vec::new();
         let r = Loopback::start(pid, 48_000, 2).map(|mut cap| {

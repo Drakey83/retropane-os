@@ -2949,7 +2949,12 @@ impl Shell {
                 // one glass group, the X's half red (Vista's caption keys)
                 const CLOSE_RED: Argb = rp_draw::look::theme(0xFFC4_3B2C);
                 const CLOSE_RED_DARK: Argb = rp_draw::look::theme(0xFF8E_2216);
-                let all = Rect::new(CAPTION_MIN.x, 4, CAPTION_X.x + CAPTION_X.w - CAPTION_MIN.x, 28);
+                let all = Rect::new(
+                    CAPTION_MIN.x,
+                    4,
+                    CAPTION_X.x + CAPTION_X.w - CAPTION_MIN.x,
+                    28,
+                );
                 f.push(Cmd::HGradient {
                     r: CAPTION_X,
                     left: CLOSE_RED,
@@ -3233,7 +3238,11 @@ impl Shell {
             Target::Volume,
         ];
         const HEAD_BARE: [Target; 3] = [Target::Start, Target::Bar, Target::Volume];
-        let head: &'static [Target] = if self.shows_caption() { &HEAD } else { &HEAD_BARE };
+        let head: &'static [Target] = if self.shows_caption() {
+            &HEAD
+        } else {
+            &HEAD_BARE
+        };
         let today = head
             .iter()
             .copied()

@@ -2766,15 +2766,19 @@ mod image {
         let pack_shown = 0u8;
 
         let cards_bytes = rp_hal_mem::words_as_bytes_mut(cards_words);
-        let Some((cf, cards_bytes)) = rp_hal_mem::uninit_in::<Option<(Card, u32)>>(cards_bytes) else {
+        let Some((cf, cards_bytes)) = rp_hal_mem::uninit_in::<Option<(Card, u32)>>(cards_bytes)
+        else {
             crash(format_args!("no room for the cards"))
         };
         let cf = cf.write(None);
-        let Some((card_at, cards_bytes)) = rp_hal_mem::uninit_in::<Option<(Card, u32)>>(cards_bytes) else {
+        let Some((card_at, cards_bytes)) =
+            rp_hal_mem::uninit_in::<Option<(Card, u32)>>(cards_bytes)
+        else {
             crash(format_args!("no room for the cards"))
         };
         let card_at = card_at.write(None);
-        let Some((covers, _)) = rp_hal_mem::uninit_in::<rp_today::cardfiles::Places>(cards_bytes) else {
+        let Some((covers, _)) = rp_hal_mem::uninit_in::<rp_today::cardfiles::Places>(cards_bytes)
+        else {
             crash(format_args!("no room for the covers' places"))
         };
         covers_in(covers.write(rp_today::cardfiles::Places::NEW));

@@ -580,7 +580,13 @@ mod tests {
         let mut s = Settings::default();
         s.turn(Sort::Music);
         s.turn(Sort::Tasks);
-        for (k, v) in [("kbps", "96"), ("auto", "0"), ("both", "1"), ("open", "0"), ("plays", "2")] {
+        for (k, v) in [
+            ("kbps", "96"),
+            ("auto", "0"),
+            ("both", "1"),
+            ("open", "0"),
+            ("plays", "2"),
+        ] {
             assert!(s.set(k, v), "{k}");
         }
         assert_eq!(Settings::read(&s.text()), s);

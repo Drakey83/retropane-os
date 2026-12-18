@@ -320,7 +320,10 @@ impl frame::Desk for Desk {
                         Ok(t) => format!("\"text\":{}", desk::json_text(&t)),
                         Err(e) => format!("\"wrong\":{}", desk::json_text(&e)),
                     };
-                    share.say(format!("{{\"spot\":{{\"q\":{},{said}}}}}", desk::json_text(&q)));
+                    share.say(format!(
+                        "{{\"spot\":{{\"q\":{},{said}}}}}",
+                        desk::json_text(&q)
+                    ));
                 });
             }
             "spotplay" => {

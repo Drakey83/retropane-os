@@ -384,7 +384,11 @@ impl<H: Host> View<'_, H> {
 
     /// The focus to the frame's head: the facing sleeve, else the tabs.
     pub fn focus_head(&mut self) -> bool {
-        let on_sleeve = self.s.fsel.and_then(H::music).is_some_and(|t| matches!(t, Target::Album(_)));
+        let on_sleeve = self
+            .s
+            .fsel
+            .and_then(H::music)
+            .is_some_and(|t| matches!(t, Target::Album(_)));
         (!on_sleeve && self.focus_sleeve()) || self.focus_tabs() || self.focus_menu()
     }
 
