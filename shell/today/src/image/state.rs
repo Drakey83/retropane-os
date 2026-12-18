@@ -269,6 +269,9 @@ pub(super) struct Loop<'a> {
     pub(super) windowless_n: usize,
     pub(super) no_window_seen: u32,
     pub(super) radio_us: (u32, u32, u32, u32),
+    /// R848: the pages made ahead since the last answer: their passes' us
+    /// and the longest pass (O12c's slice, to name it in a slow answer).
+    pub(super) page_ahead_us: (u32, u32),
     pub(super) look_seen: [[u32; 4]; 2],
     pub(super) look_wrong: u32,
     pub(super) look_unknown: u32,

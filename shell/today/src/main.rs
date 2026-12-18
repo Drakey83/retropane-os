@@ -211,8 +211,6 @@ mod image {
     /// The SD card and the CF card: in `.bss`, not `main`'s frame.
     static CF: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
     static CARD: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
-    /// The screen recorder (R554).
-    static RECORDING: rt::Slot<Recording> = rt::Slot::new();
     // The radar's rain cells' descriptions (their pixels are in the RAM pool).
     static RADAR_IMGS: rt::Slot<[rp_draw::Image; 3]> = rt::Slot::new();
     /// The wallpaper this image was built with (`RP_TODAY_WALLPAPER`).
@@ -1374,7 +1372,6 @@ mod image {
     use player::*;
 
     /// Wi-Fi's slot.
-    static WIFI: rt::Slot<crate::oswifi::Wifi> = rt::Slot::new();
 
     /// A fault's address said as an offset into the program it is in (its
     /// own layout: its file laid out from its memory's start; R714: "a
@@ -2396,6 +2393,20 @@ mod image {
         else {
             crash(format_args!("no room for Wi-Fi"))
         };
+        // Wi-Fi's and the recorder's state (3.5 KB and 1.6 KB) in the pool
+        // too, not the image's zeroed RAM (2026-12-17: the image 4 KB past
+        // its line, Game Mode's megabyte; `xtask/src/size.rs` TAIL)
+        let Some((wifi_state, rest)) = rp_hal_mem::take_lines(
+            rest,
+            core::mem::size_of::<crate::oswifi::Wifi>().div_ceil(4) + 2,
+        ) else {
+            crash(format_args!("no room for Wi-Fi"))
+        };
+        let Some((rec_state, rest)) =
+            rp_hal_mem::take_lines(rest, core::mem::size_of::<Recording>().div_ceil(4) + 2)
+        else {
+            crash(format_args!("the recorder's room"))
+        };
         // The screen recorder (R554): its working room and its ring (~290
         // KB), made once; untouched while nothing is recorded.
         let (rec_words, rest) = rest.split_at_mut(rp_today::rec::WORDS);
@@ -2417,12 +2428,17 @@ mod image {
             crash(format_args!("the recorder's room"))
         };
         // In its slot, not main's frame (the stack rule: ~1 KB).
-        let Some(recording) = RECORDING.put_with(|| Recording {
-            rec,
-            ring: rp_today::rec::Ring::new(rec_ring, 0),
-            live: None,
-            saved: None,
-            ahead: rp_today::rec::Ahead::new(),
+        let Some(recording) = rp_hal_mem::uninit_in::<Recording>(rp_hal_mem::words_as_bytes_mut(
+            rec_state,
+        ))
+        .map(|(at, _)| {
+            at.write(Recording {
+                rec,
+                ring: rp_today::rec::Ring::new(rec_ring, 0),
+                live: None,
+                saved: None,
+                ahead: rp_today::rec::Ahead::new(),
+            })
         }) else {
             crash(format_args!("the recorder's slot"))
         };
@@ -3349,7 +3365,10 @@ mod image {
         let wifi = match rp_hal_x51v::devices::take_wifi() {
             Some((_attr, common, _timings)) => {
                 let room = rp_hal_mem::words_as_bytes_mut(wifi_words);
-                WIFI.put_with(|| crate::oswifi::Wifi::new(room, common))
+                rp_hal_mem::uninit_in::<crate::oswifi::Wifi>(rp_hal_mem::words_as_bytes_mut(
+                    wifi_state,
+                ))
+                .map(|(at, _)| at.write(crate::oswifi::Wifi::new(room, common)))
             }
             _ => {
                 let _ = writeln!(RunLog, "wi-fi: no window: no Wi-Fi");
@@ -3400,11 +3419,21 @@ mod image {
                 ),
             };
             // O5 P6a: the driver hosts' domains closed to every thread
-            // until it touches them (each first opening logged)
+            // until it touches them (each first opening logged); P6b: each
+            // helper thread held to its grants (given as it was spawned), a
+            // touch outside them refused in the wall check, counted and
+            // logged on the X51v (a missed grant never stops the device)
+            let strict = option_env!("RP_TODAY_WALL_TEST").is_some();
+            rp_kernel_os::hosts_strict(strict);
             let _ = match rp_kernel_os::hosts_start(true) {
                 Ok(()) => writeln!(
                     RunLog,
-                    "hosts: on, permissive (each class's devices closed until a thread touches them; each thread's first opening of each named)"
+                    "hosts: on, each helper thread held to its grants ({}); each thread's first opening of each named",
+                    if strict {
+                        "strict: a touch outside them refused"
+                    } else {
+                        "a touch outside them counted"
+                    }
                 ),
                 Err(e) => writeln!(RunLog, "hosts: not on ({e})"),
             };
@@ -3733,6 +3762,7 @@ mod image {
         // kit os-0023: the Bluetooth app slow to answer): Bluetooth's and
         // Wi-Fi's passes, each summed and its longest (us).
         let radio_us = (0u32, 0u32, 0u32, 0u32);
+        let page_ahead_us = (0u32, 0u32);
         // R185's look check: passes judged right per look (dark, light) and
         // page, wrong, unknown; the look last seen chosen.
         let look_seen = [[0u32; 4]; 2];
@@ -3974,6 +4004,7 @@ mod image {
             windowless_n,
             no_window_seen,
             radio_us,
+            page_ahead_us,
             look_seen,
             look_wrong,
             look_unknown,
@@ -4076,7 +4107,7 @@ mod image {
                 if total > SLOW_ANSWER_US && (!REPLAY || LOOK_CHECK) {
                     let _ = writeln!(
                         RunLog,
-                        "slow answer at {} ms: {total} us; its frame's CPU {} us, wait {} us, engine {} us; {} glyph atlases begun, {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits; since the last answer the loop gave Bluetooth {} us (one pass at most {}) and Wi-Fi {} us (at most {})",
+                        "slow answer at {} ms: {total} us; its frame's CPU {} us, wait {} us, engine {} us; {} glyph atlases begun, {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits; since the last answer the loop gave Bluetooth {} us (one pass at most {}) and Wi-Fi {} us (at most {}), and the pages made ahead {} us (one pass at most {})",
                         now_ms,
                         ls.last_frame_us,
                         s.wait_us,
@@ -4092,10 +4123,13 @@ mod image {
                         ls.radio_us.0,
                         ls.radio_us.2,
                         ls.radio_us.1,
-                        ls.radio_us.3
+                        ls.radio_us.3,
+                        ls.page_ahead_us.0,
+                        ls.page_ahead_us.1
                     );
                 }
                 ls.radio_us = (0, 0, 0, 0);
+                ls.page_ahead_us = (0, 0);
                 ls.engine_worst = ls.engine_worst.max(s.engine_us);
                 ls.to_flip.add(s.engine_us);
                 if ls.burst.is_some() {

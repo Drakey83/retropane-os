@@ -1339,7 +1339,18 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
     if !log.contains("APPWALL PASS") {
         return Err(format!("today wall: not passed ({})", keep.display()));
     }
-    eprintln!("    today wall OK: every write outside was stopped, the OS up after");
+    // O5 P6b: the helper threads held to their grants, strictly, and none
+    // touched a host outside them (a refused touch would also have crashed
+    // the run above)
+    if !log.contains("held to its grants (strict") {
+        return Err(format!("today wall: the hosts not strict ({})", keep.display()));
+    }
+    if let Some(l) = log.lines().find(|l| l.starts_with("hosts: OUTSIDE")) {
+        return Err(format!("today wall: {l} ({})", keep.display()));
+    }
+    eprintln!(
+        "    today wall OK: every write outside was stopped, the OS up after; every helper thread within its hosts"
+    );
     Ok(())
 }
 

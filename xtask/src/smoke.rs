@@ -169,6 +169,9 @@ pub fn grade(log: &str) -> Vec<Check> {
             // four runs graded "nothing crashed" over it)
             || l.starts_with("app fault:")
             || l.starts_with("app wall:")
+            // a driver thread touching a host outside its grants (O5 P6b,
+            // let through on the X51v so the owner's device runs on)
+            || l.starts_with("hosts: OUTSIDE")
     });
     out.push(check(
         "nothing crashed",

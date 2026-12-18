@@ -179,9 +179,16 @@ pub(super) fn start(t: Touch, stack: &'static mut [u32]) -> Result<(), &'static 
     };
     TOUCH.attach(m);
     EVENTS.with(|e| *e = Some((w, r)));
-    rp_kernel_os::shell_spawn(PRIORITY, thread, 0, stack)
-        .map(|_| ())
-        .ok_or("no thread for the pen")
+    rp_kernel_os::shell_spawn(
+        PRIORITY,
+        thread,
+        0,
+        stack,
+        // its hosts (O5 P6b): the touch screen's alone
+        1 << rp_hal_pxa27x::hosts::Host::Input as u8,
+    )
+    .map(|_| ())
+    .ok_or("no thread for the pen")
 }
 
 /// Whether the thread samples (else the loop does).

@@ -167,7 +167,11 @@ pub fn start(stack: &'static mut [u32], heap: &'static mut [u32]) -> Result<(), 
         return Err("no events for it");
     };
     EVENTS.with(|e| *e = Some((w, r, p)));
-    let Some(slot) = rp_kernel_os::shell_spawn(PRIORITY, worker, 0, stack) else {
+    let Some(slot) = rp_kernel_os::shell_spawn(
+        PRIORITY, worker, 0, stack,
+        // no hosts (O5 P6b): keys and records only, the station moves bytes
+        0,
+    ) else {
         EVENTS.with(|e| *e = None);
         return Err("no thread for it");
     };

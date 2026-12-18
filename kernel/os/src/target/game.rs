@@ -1966,10 +1966,23 @@ pub fn shell_threads_start() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A touch outside its thread's grants refused from now (`true`: the
+/// emulator's wall check) or let through and counted (the X51v).
+pub fn hosts_strict(on: bool) {
+    rp_hal_pxa27x::hosts::strict(on);
+}
+
+/// Touches outside their thread's grants so far, and the last (thread,
+/// pc, address, host).
+#[must_use]
+pub fn hosts_outside() -> (u32, Option<(u8, u32, u32, rp_hal_pxa27x::hosts::Host)>) {
+    rp_hal_pxa27x::hosts::outsides()
+}
+
 /// O5 P6 (docs/design/app-processes.md "P6: a host is a domain"): the
 /// driver hosts' domains closed to every thread until it touches them;
-/// `permissive` (P6a): any thread may open any host, each first opening
-/// recorded. After
+/// `permissive` (P6a): a thread may open a host it touches, each first
+/// opening recorded, held to its grants as [`hosts_strict`] says (P6b). After
 /// [`shell_threads_start`] (its abort handler asks the hosts first).
 ///
 /// # Errors
@@ -2028,12 +2041,15 @@ pub fn shell_spawn(
     entry: extern "C" fn(usize) -> !,
     arg: usize,
     stack: &'static mut [u32],
+    grants: u8,
 ) -> Option<usize> {
     if !shell_threads_on() || !(shell_priority_ok(priority) || shell_background_ok(priority)) {
         return None;
     }
     let t = SCHED.with(|s| s.create(HELPERS, priority).ok())?;
     RUN.with(|r| r.slots[t.index()] = 0);
+    // its driver hosts (O5 P6b): only these open for it
+    rp_hal_pxa27x::hosts::grant(t.index(), grants);
     thread::prepare(t.index(), stack, entry, arg);
     Some(t.index())
 }

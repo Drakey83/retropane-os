@@ -1955,6 +1955,7 @@ pub(super) fn plane_pass(
             // here if the shown path made the page meanwhile).
             let stepped = ls.page_job.is_some();
             if let Some((mut job, i, t0, light)) = ls.page_job.take() {
+                let pass0 = rt::ticks();
                 if pages[i].is_some() {
                     let _ = gfx.free_picture(pc, job.h);
                 } else {
@@ -1992,6 +1993,11 @@ pub(super) fn plane_pass(
                         }
                     }
                 }
+                let us = rt::ticks().wrapping_sub(pass0) / 13 * 4;
+                ls.page_ahead_us = (
+                    ls.page_ahead_us.0.saturating_add(us),
+                    ls.page_ahead_us.1.max(us),
+                );
             }
             let layer_on = shell.page_layer().is_some();
             let radar_open =

@@ -1490,7 +1490,14 @@ pub const BUDGETS: &[Budget] = &[
         // kernel's map, the switch, the abort's opening, the log) with
         // O12c's page slices and O12b's counts; the kernel's 4 KB bounce
         // page dropped to fit the image's line; 2,894,306 B measured.
-        max_load: 2828 * 1024,
+        // 2832 KiB the same day (Claude's call, the same delegation): the
+        // game delete made crash-safe (R851: Ports' folder renamed out
+        // first, rp-fat's rename linked in, each delete logged), O5 P6b's
+        // grants (each helper thread's hosts, a touch outside them counted
+        // and logged) and the recorder banner's grace (R852); Wi-Fi's and
+        // the recorder's state moved to the RAM pool to keep the line;
+        // 2,899,350 B measured.
+        max_load: 2832 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

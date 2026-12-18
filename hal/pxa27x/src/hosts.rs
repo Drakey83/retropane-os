@@ -179,6 +179,22 @@ pub const fn of_domain(domain: u32) -> Option<Host> {
 /// [`Stray::who`] for an opening from an interrupt handler.
 pub const IN_IRQ: u8 = 0xFF;
 
+/// A thread's grant that holds every host (the shell's loop, and any
+/// thread not given one: P6b grants only the helpers it spawns).
+pub const ALL_HOSTS: u8 = 0xFF;
+
+/// Threads a grant is kept for (the kernel's slots; any past them hold
+/// every host).
+pub const GRANTED_THREADS: usize = 16;
+
+/// Whether `host` lies outside `grants` (bit `i` [`ALL`]`[i]`): a touch
+/// P6b refuses, or (on the X51v) lets through and counts. An interrupt
+/// handler's ([`IN_IRQ`]) never is: it runs under whichever thread it cut.
+#[must_use]
+pub const fn outside(who: u8, grants: u8, host: Host) -> bool {
+    who != IN_IRQ && grants & (1 << host as u8) == 0
+}
+
 /// A thread's openings of a host: the first's place in the code and
 /// address, and how many times.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -274,7 +290,7 @@ impl Strays {
 
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod target {
-    use super::{HOST_MASK, Host, IN_IRQ, Stray, Strays};
+    use super::{ALL_HOSTS, GRANTED_THREADS, HOST_MASK, Host, IN_IRQ, Stray, Strays};
 
     /// 1 once the hosts are on (the kernel's map tags their devices and the
     /// abort handler asks [`fault`]).
@@ -292,6 +308,39 @@ mod target {
     static mut LAST: Option<(u32, u32, Host)> = None;
     /// Each thread's first opening of each host.
     static mut STRAYS: Strays = Strays::new();
+    /// Each thread's hosts (P6b, R847): bit `i` the host [`super::ALL`]`[i]`.
+    static mut GRANTS: [u8; GRANTED_THREADS] = [ALL_HOSTS; GRANTED_THREADS];
+    /// A touch outside its thread's grants refused (the emulator's wall
+    /// check), not let through and counted (the X51v: a missed grant never
+    /// stops the owner's device; the log grader fails the run instead).
+    static mut STRICT: bool = false;
+    /// Touches outside their thread's grants, and the last (who, pc,
+    /// address, host).
+    static mut OUTSIDE: (u32, Option<(u8, u32, u32, Host)>) = (0, None);
+
+    /// Thread `who`'s hosts from now (P6b): `grants`, bit `i` the host
+    /// [`super::ALL`]`[i]`. The kernel's spawn gives each helper its own.
+    pub fn grant(who: usize, grants: u8) {
+        if who < GRANTED_THREADS {
+            // SAFETY: a byte written before the thread first runs.
+            unsafe { core::ptr::addr_of_mut!(GRANTS[who]).write_volatile(grants) };
+        }
+    }
+
+    /// Touches outside the grants refused from now (`true`) or counted.
+    pub fn strict(on: bool) {
+        // SAFETY: a byte the abort handler reads.
+        unsafe { core::ptr::addr_of_mut!(STRICT).write_volatile(on) };
+    }
+
+    /// Touches outside their grants so far, and the last (who, pc,
+    /// address, host).
+    #[must_use]
+    pub fn outsides() -> (u32, Option<(u8, u32, u32, Host)>) {
+        // SAFETY: read under masked interrupts by the caller's log pass;
+        // a torn read only mis-says one line.
+        unsafe { core::ptr::addr_of!(OUTSIDE).read_volatile() }
+    }
 
     fn open_now() -> u32 {
         // SAFETY: a word read; written by this CPU only, with the thread's
@@ -408,6 +457,19 @@ mod target {
                 core::ptr::addr_of!(WHO).read_volatile()
             };
             (*core::ptr::addr_of_mut!(STRAYS)).note(who, pc, addr, h);
+            let grants = if usize::from(who) < GRANTED_THREADS {
+                core::ptr::addr_of!(GRANTS[usize::from(who)]).read_volatile()
+            } else {
+                ALL_HOSTS
+            };
+            if super::outside(who, grants, h) {
+                let (n, _) = core::ptr::addr_of!(OUTSIDE).read_volatile();
+                core::ptr::addr_of_mut!(OUTSIDE)
+                    .write_volatile((n.saturating_add(1), Some((who, pc, addr, h))));
+                if core::ptr::addr_of!(STRICT).read_volatile() {
+                    return false;
+                }
+            }
             core::ptr::addr_of_mut!(LAST).write_volatile(Some((pc, addr, h)));
             let n = core::ptr::addr_of!(FAULTS).read_volatile();
             core::ptr::addr_of_mut!(FAULTS).write_volatile(n.wrapping_add(1));
@@ -531,6 +593,23 @@ mod tests {
     /// A thread's openings of a host are one row, counted, keeping the
     /// first's place; another thread's or host's another row; past the
     /// table's room only counted; each row said once.
+    #[test]
+    fn a_thread_s_grants_hold_its_hosts_and_no_other() {
+        // the pen's thread: the display and input host alone
+        let pen = 1 << Host::Input as u8;
+        assert!(!outside(6, pen, Host::Input));
+        for h in [Host::Storage, Host::Audio, Host::Radios, Host::Power] {
+            assert!(outside(6, pen, h), "{h:?}");
+        }
+        // no grant: nothing; every host: everything; an interrupt handler
+        // never (it runs under whichever thread it cut)
+        for h in ALL {
+            assert!(outside(3, 0, h));
+            assert!(!outside(3, ALL_HOSTS, h));
+            assert!(!outside(IN_IRQ, 0, h));
+        }
+    }
+
     #[test]
     fn openings_are_kept_once_a_thread_and_host() {
         let mut s = Strays::new();

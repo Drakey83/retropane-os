@@ -107,9 +107,16 @@ pub fn start(stack: &'static mut [u32], job: Job) -> Result<(), &'static str> {
     LENT.attach(m);
     STATE.with(|s| s.0 = Some(job));
     EVENTS.with(|e| *e = Some((w, r, p)));
-    rp_kernel_os::shell_spawn(PRIORITY, worker, 0, stack)
-        .map(|_| ())
-        .ok_or("no thread for storage")
+    rp_kernel_os::shell_spawn(
+        PRIORITY,
+        worker,
+        0,
+        stack,
+        // its hosts (O5 P6b): the card's alone
+        1 << rp_hal_pxa27x::hosts::Host::Storage as u8,
+    )
+    .map(|_| ())
+    .ok_or("no thread for storage")
 }
 
 /// Whether the worker runs (else the loop reads for itself).

@@ -338,8 +338,24 @@ through these windows, so nothing of a game changes.
   storage), again in the unit (none), and closed again (one); the kit's
   card log lists the openings. To fit, the kernel's page copy lost its 4 KB
   bounce page (the copy is straight, half the bytes moved).
-- **P6b, enforcing and restarted:** each thread granted the hosts the
-  kit's log shows it needs; a touch outside its grants ends the driver's
+- **P6b, grants (built 2026-12-17):** os-0043's log is the table (the
+  kernel numbers the loop 1 and idle 2, helpers from 3 as spawned; 0 is the
+  start before the threads): the start and the loop opened every host they
+  drive (the loop's late refills and chime: audio and power); the sound
+  thread (3) the connectivity host alone (the headset's radio, its UART's
+  status at `0x40200014`); the storage worker (5) storage; the pen thread
+  (6) display and input; the TLS worker none. Each helper is now granted as
+  it is spawned (`shell_spawn`'s `grants`: sound audio and connectivity;
+  storage storage; pen input; TLS nothing), the loop keeps every host, and
+  an interrupt handler runs under the thread it cut. The emulator's wall
+  check runs strict (a touch outside its grants refused, which would crash
+  the run) and must log none; the X51v lets such a touch through, counts it
+  and logs `hosts: OUTSIDE its grants: ...`, which the log grader fails, so
+  a missed grant never stops the owner's device and never goes unseen.
+  Proof: host test (each grant holds its hosts and no other; none for no
+  grant; an interrupt handler never outside), the emulator's wall check,
+  the next kit's log.
+- **P6b, restarted:** a touch outside its grants ends the driver's
   call instead of being let through; a
   host's call that faults fails, and its devices are set up again from
   their registers (as ADR-0016's backlight host showed), the OS running

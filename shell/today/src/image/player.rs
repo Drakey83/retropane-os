@@ -951,6 +951,16 @@ fn hosts_said() {
             r.who, r.pc, r.addr
         );
     });
+    // P6b: a touch outside its thread's grants (R847), said once a new one
+    if let (n, Some((who, pc, addr, h))) = rp_kernel_os::hosts_outside()
+        && HOSTS_OUTSIDE.with(|s| core::mem::replace(s, n)) != n
+    {
+        let _ = writeln!(
+            RunLog,
+            "hosts: OUTSIDE its grants: thread {who} touched the {} host at pc {pc:#010x}, address {addr:#010x} ({n} so far)",
+            h.name()
+        );
+    }
     if more > 0 {
         HOSTS_MORE.with(|m| {
             if *m != more {
@@ -962,6 +972,7 @@ fn hosts_said() {
 }
 
 static HOSTS_MORE: rt::Global<u32> = rt::Global::new(0);
+static HOSTS_OUTSIDE: rt::Global<u32> = rt::Global::new(0);
 
 /// R779 M2: storage's job in the loop's sleeps: a program's file pressed
 /// (M3b) first, a piece sized to the time left, then the song read ahead
@@ -1397,9 +1408,17 @@ pub(super) mod sound {
         SHARED.attach(m);
         BT.attach(bm);
         EVENTS.with(|e| *e = Some((w, r)));
-        rp_kernel_os::shell_spawn(PRIORITY, thread, 0, stack)
-            .map(|_| ())
-            .ok_or("no thread for the sound")
+        rp_kernel_os::shell_spawn(
+            PRIORITY,
+            thread,
+            0,
+            stack,
+            // its hosts (O5 P6b): the speaker's and the headset's radio
+            1 << rp_hal_pxa27x::hosts::Host::Audio as u8
+                | 1 << rp_hal_pxa27x::hosts::Host::Radios as u8,
+        )
+        .map(|_| ())
+        .ok_or("no thread for the sound")
     }
 
     /// The thread parked (a game is next: the shell's RAM, its stack
