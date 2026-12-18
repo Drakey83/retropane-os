@@ -166,17 +166,7 @@ pub struct Rate {
     good: u8,
     /// Why the last window chose its bitpool (for the run's log).
     pub why: &'static str,
-    /// A dive under the floor on trial: the lag when it began and since
-    /// when (ms). Judged after [`DIVE_JUDGE_MS`]: a lag not cut by a
-    /// quarter means the radio is stalled, not short of bandwidth, and the
-    /// dive is undone.
-    dive: Option<(u32, u32)>,
-    /// Dives refused until then (ms): one failed for this link.
-    no_dive_until: u32,
 }
-
-/// How long a dive under the floor is tried before it's judged (ms).
-pub const DIVE_JUDGE_MS: u32 = 1_500;
 
 /// How long a failed probe's level is remembered (ms).
 pub const FAILED_MS: u32 = 8_000;
@@ -202,12 +192,14 @@ pub const START_BITPOOL: u8 = 26;
 /// The least the music falls to for a lag the link can still repay: the
 /// A2DP specification's low-quality level for 44.1 kHz joint stereo (19;
 /// middle 35, high 53), under every rate the A50's link has carried.
-/// Under it only when the headset is about to run dry ([`DANGER_MS`]).
+/// Never under it (os-0044, the owner's A50: a dive to 4 garbled the
+/// song and left it 1006 ms behind all the same).
 /// bta2dp-0026 fell to 5-9 for a stall of this side's: muffled, worse
 /// than a fixed level.
 pub const FLOOR_BITPOOL: u8 = 19;
-/// A lag this deep (ms) may take the music under [`FLOOR_BITPOOL`]: the
-/// head start (100 ms) and most of the headset's 200 ms spent.
+/// A lag this deep (ms): the head start (100 ms) and most of the
+/// headset's 200 ms spent (the game's headset caps its own measure under
+/// it).
 pub const DANGER_MS: u32 = 200;
 /// A window in which the sender itself stalled this long (ms) measures
 /// the sender, not the link: no decision is taken on it.
@@ -239,8 +231,6 @@ impl Rate {
             settle: false,
             good: 0,
             why: "",
-            dive: None,
-            no_dive_until: 0,
         }
     }
 
@@ -269,46 +259,21 @@ impl Rate {
             ms,
             bps_of,
         );
-        // never under the floor for a lag the link can still repay; the
-        // floor itself, not the level in use (os-0038: a stall's dive to 2
-        // made `now` the floor, and the music stayed at 2, garbled, for a
-        // whole song 0 ms behind)
+        // the floor itself, not the level in use (os-0038: a stall's dive
+        // to 2 made `now` the floor, and the music stayed at 2, garbled,
+        // for a whole song 0 ms behind)
         let floor = FLOOR_BITPOOL.clamp(min, max);
         if b >= floor {
-            self.dive = None;
             return b;
         }
-        if behind_ms < DANGER_MS {
-            return floor;
-        }
-        // Under the floor only while it helps (kit os-0041: with Wi-Fi on,
-        // the A50's stream fell from 28 to 2 and stayed 300-700 ms behind,
-        // the radio passing as few blocks a second at 2 as at 28: a stalled
-        // radio, which no bitpool cures, and the music garbled for it).
-        // Android's and WM's sources step down blind; ours tries the dive,
-        // reads whether the lag fell, and undoes one that didn't.
-        if ms.wrapping_sub(self.no_dive_until) > u32::MAX / 2 {
-            self.why = "stalled: the floor held";
-            return floor;
-        }
-        match self.dive {
-            None => {
-                self.dive = Some((behind_ms, ms));
-                b
-            }
-            Some((at, since)) if ms.wrapping_sub(since) >= DIVE_JUDGE_MS => {
-                if u64::from(behind_ms) * 4 > u64::from(at) * 3 {
-                    self.dive = None;
-                    self.no_dive_until = ms.wrapping_add(CEILING_MS);
-                    self.why = "stalled: the dive didn't help";
-                    floor
-                } else {
-                    self.dive = Some((behind_ms, ms));
-                    b
-                }
-            }
-            Some(_) => b,
-        }
+        // Never under the floor (os-0038, os-0041, os-0044 on the owner's
+        // A50: each dive under it, to 2 or 4, garbled the music while the
+        // lag stayed, the radio passing as few blocks a second at 2 as at
+        // 28: a stalled radio, which no bitpool cures). Android's and WM's
+        // sources step down blind; ours keeps the level a listener can
+        // bear and lets the lag be the radio's.
+        self.why = "stalled: the floor held";
+        floor
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -3690,12 +3690,13 @@ fn a_dive_under_the_floor_comes_back_once_the_lag_is_repaid() {
     );
 }
 
-/// os-0041 (the owner's A50, Wi-Fi on): the radio stalled, the stream
-/// stayed 300-700 ms behind whatever the bitpool, and the dive under the
-/// floor went all the way to 2: "VERY broken ... the lowest setting". A
-/// dive that doesn't cut the lag is undone: the music holds the floor.
+/// os-0041 and os-0044 (the owner's A50, Wi-Fi on): the radio stalled,
+/// the stream stayed 300-1000 ms behind whatever the bitpool, and dives
+/// under the floor went to 2 and 4: "VERY broken ... the lowest setting",
+/// "still sounds awful". The music never goes under the floor, not even
+/// for a moment.
 #[test]
-fn a_dive_that_doesnt_cut_the_lag_is_undone_to_the_floor() {
+fn a_stalled_radio_never_takes_the_music_under_the_floor() {
     use crate::a2dp::{FLOOR_BITPOOL, Stream, Window};
     let joint = crate::avdtp::Sbc {
         freq_mode: 0x21,
@@ -3718,14 +3719,9 @@ fn a_dive_that_doesnt_cut_the_lag_is_undone_to_the_floor() {
         if let Some(b) = w.pass(ms, true, behind, now, range, &|b| s2.bps_of(b)) {
             st.set_bitpool(b);
         }
-        if k > 100 {
-            lowest = lowest.min(st.bitpool());
-        }
+        lowest = lowest.min(st.bitpool());
     }
-    assert!(
-        lowest >= FLOOR_BITPOOL,
-        "dived to {lowest} though it never cut the lag"
-    );
+    assert!(lowest >= FLOOR_BITPOOL, "dived to {lowest}");
 }
 
 /// A clear radio (never full, all taken) never steps the music down.

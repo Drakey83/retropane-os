@@ -582,14 +582,21 @@ pub mod link {
     pub const SNIFF_PARAMS: [u16; 4] = [800, 400, 4, 1];
     /// HCI_Write_Link_Policy_Settings.
     pub const WRITE_LINK_POLICY: u16 = 0x080D;
+    /// HCI_Flush: the link's pieces waiting in the radio thrown away now
+    /// (reported sent by Number Of Completed Packets).
+    pub const HCI_FLUSH: u16 = 0x0C08;
     /// HCI_Write_Automatic_Flush_Timeout.
     pub const WRITE_FLUSH_TIMEOUT: u16 = 0x0C28;
     /// The link policy: master-slave switch allowed; hold, sniff and park not.
     pub const POLICY_ROLE_SWITCH: u16 = 0x0001;
-    /// A piece undelivered this long is flushed (0.625 ms slots: 200 ms, more
-    /// than the headset's own buffer needs to ride out a retry, far less than
-    /// the stall it ends).
-    pub const FLUSH_SLOTS: u16 = 320;
+    /// The link's automatic flush timeout: 0, never (HCI 7.3.30). A flushed
+    /// piece is a hole the listener hears: bta2dp-0021 "much better quality,
+    /// but cutting in and out" until R670 stopped flushing, and R743's
+    /// 200 ms flush brought the cut-outs back to every OS kit after it
+    /// (os-0044, the owner's A50, Wi-Fi off: never 40 ms behind and still
+    /// "cutting in and out"). A piece stuck for good is the host's stall
+    /// reclaim's (`STALL_US`, R850), not the radio's to throw away.
+    pub const FLUSH_SLOTS: u16 = 0;
 
     /// A Mode Change event's link, mode and interval (slots), if `p` is one
     /// that succeeded.
@@ -634,13 +641,12 @@ pub mod link {
         }
 
         #[test]
-        fn the_links_policy_refuses_sniff_and_its_flush_is_short() {
+        fn the_links_policy_refuses_sniff_and_never_flushes_music() {
             // role switch only: bit 0; hold (1), sniff (2), park (3) off
             assert_eq!(POLICY_ROLE_SWITCH & 0b1110, 0);
             assert_eq!(POLICY_ROLE_SWITCH & 1, 1);
-            // 200 ms, inside the spec's 1..=0x07FF slots
-            assert_eq!(u32::from(FLUSH_SLOTS) * 625 / 1000, 200);
-            assert!((1..=0x07FF).contains(&FLUSH_SLOTS));
+            // 0: the radio never gives up on a piece of music
+            assert_eq!(FLUSH_SLOTS, 0);
         }
     }
 }

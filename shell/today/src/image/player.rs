@@ -2388,7 +2388,7 @@ pub(super) fn music_pass_in(
         m.logged = now;
         let _ = writeln!(
             RunLog,
-            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link); STARTs asked again {:?} (again, refused), {} radio buffers reclaimed, {} sends dropped not overrun (R850)",
+            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link); STARTs asked again {:?} (again, refused), {} radio buffers reclaimed, {} stuck links flushed (os-0044: music is never flushed otherwise), {} sends dropped not overrun (R850)",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2412,6 +2412,7 @@ pub(super) fn music_pass_in(
             b.svc.host.unsniffed,
             b.svc.starts(),
             b.svc.host.reclaimed,
+            b.svc.host.flushes,
             b.svc.host.overran
         );
     }

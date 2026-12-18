@@ -165,8 +165,9 @@ pub struct Polled {
 const LINES: usize = 2;
 
 /// Pieces out this long with no report of any sent (µs) are counted free
-/// again ([`Host::check_stall`]): ten times the link's flush timeout, and
-/// past four of a dozing link's sniff wakes (500 ms apart).
+/// again ([`Host::check_stall`]), the radio first told to flush them: past
+/// four of a dozing link's sniff wakes (500 ms apart), and long enough
+/// that only a link truly stuck loses music.
 pub const STALL_US: u64 = 2_000_000;
 
 /// One link: its handle and device, its channels (numbered apart from the
@@ -286,6 +287,10 @@ pub struct Host {
     /// Pieces counted free again by [`Host::check_stall`] (the radio held
     /// them past [`STALL_US`] and reported none).
     pub reclaimed: u32,
+    /// Times a stuck link was told to flush (HCI_Flush, [`Host::check_stall`]).
+    pub flushes: u32,
+    /// HCI_Flush sent for this stall, waiting its reports.
+    flush_asked: bool,
     /// Sends dropped rather than overrun the radio's buffers
     /// ([`Host::send`]).
     pub overran: u32,
@@ -351,6 +356,8 @@ impl Host {
             busy_from: 0,
             landed_at: 0,
             reclaimed: 0,
+            flushes: 0,
+            flush_asked: false,
             overran: 0,
         })
     }
@@ -417,6 +424,8 @@ impl Host {
             busy_from: 0,
             landed_at: 0,
             reclaimed: 0,
+            flushes: 0,
+            flush_asked: false,
             overran: 0,
         }
     }
@@ -844,9 +853,9 @@ impl Host {
     /// link goes quiet: in sniff the link wakes for a few slots each
     /// interval, too few for a stream, and the radio's buffers fill. Our
     /// side's policy allows a role switch only, so the radio refuses sniff,
-    /// hold and park on the link; and a piece the air can't deliver in
-    /// [`FLUSH_SLOTS`] is flushed, so a stuck piece frees its buffer
-    /// rather than holding it for ever.
+    /// hold and park on the link; and its flush timeout is set to never
+    /// ([`FLUSH_SLOTS`]: a flushed piece is a cut-out, os-0044), a piece
+    /// stuck for good freed by [`Host::check_stall`] instead.
     fn stay_active(&mut self, port: &mut Uart, h: u16) {
         let mut p = [0u8; 4];
         p[..2].copy_from_slice(&h.to_le_bytes());
@@ -1063,7 +1072,7 @@ impl Host {
     /// came.
     #[inline(never)]
     pub fn poll(&mut self, port: &mut Uart, ms: u32, frame: &mut [u8; FRAME]) -> Option<Polled> {
-        self.check_stall();
+        self.check_stall(port);
         let n = match self.unhold() {
             Some(n) => n,
             None => match port.framed(&mut self.pkt, ms) {
@@ -1199,18 +1208,30 @@ impl Host {
             }
     }
 
-    /// Pieces out with no report for [`STALL_US`] counted free again. The
-    /// link's flush timeout ([`FLUSH_SLOTS`], 200 ms) has the radio give
-    /// up on a piece long before, and a flushed piece is reported sent as
-    /// a delivered one is (Core 7.7.19), so a report this late is one that
-    /// was lost: os-0043 held 5 of the radio's 6 buffers for over 200 s
-    /// with the link up, the music's sends refused the whole time. Linux
-    /// ends the link after 45 s of this (`hci_link_tx_to`); ours keeps the
-    /// link and the music, the count put right and logged.
-    pub fn check_stall(&mut self) {
+    /// A link with pieces out and no report for [`STALL_US`]: first told to
+    /// flush them (HCI_Flush, Core 7.3.4: the radio really frees its
+    /// buffers and reports them sent); if [`STALL_US`] more pass with still
+    /// no report, the count is put right by hand. The link never flushes
+    /// music by itself ([`FLUSH_SLOTS`]), so this is the one net for a
+    /// piece stuck for good or a report that was lost: os-0043 held 5 of
+    /// the radio's 6 buffers for over 200 s with the link up, the music's
+    /// sends refused the whole time. Linux ends the link after 45 s of
+    /// this (`hci_link_tx_to`); ours keeps the link and the music, logged.
+    pub fn check_stall(&mut self, port: &mut Uart) {
         if self.room.idle() || us_since(self.landed_at) < STALL_US {
+            self.flush_asked &= !self.room.idle();
             return;
         }
+        if !self.flush_asked
+            && let Some(h) = self.sound
+        {
+            self.flush_asked = true;
+            self.flushes = self.flushes.saturating_add(1);
+            self.command(port, rp_bt::conn::link::HCI_FLUSH, &h.to_le_bytes());
+            self.landed_at = rt::ticks();
+            return;
+        }
+        self.flush_asked = false;
         let back = self.room.reclaim();
         if !self.room.idle() || back == 0 {
             return;
@@ -1231,6 +1252,7 @@ impl Host {
         }
         if n > 0 {
             self.landed_at = rt::ticks();
+            self.flush_asked = false;
             self.reports = self.reports.saturating_add(1);
             self.freed = self.freed.saturating_add(u32::from(n));
             if !was && self.room.idle() {
