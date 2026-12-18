@@ -195,12 +195,6 @@ pub struct Sight {
     pub settled: bool,
     /// The store's count of changes.
     pub changes: u32,
-    /// Music plays to a Bluetooth headset: the shared 2.4 GHz air is the
-    /// headset's (R850, today-0163: the organizer's connection held open
-    /// 145 s and a recording sent to the PC while the A50's song fell a
-    /// second behind). Nothing new is opened; one open is let go once
-    /// what it was sending is done.
-    pub music: bool,
 }
 
 /// When the organizer wants the connection. On the dock's power it is held,
@@ -260,11 +254,6 @@ impl When {
         if !s.net {
             *self = Self::new();
             return false;
-        }
-        if s.music {
-            // the headset's air: only what is under way finishes
-            self.was = s.open && !s.settled;
-            return self.was;
         }
         if s.changes != self.seen.0 {
             self.seen = (s.changes, s.now);
@@ -339,7 +328,6 @@ mod tests {
                 there: false,
                 settled: false,
                 changes: 1,
-                music: false,
             };
             Self {
                 w: When::new(),
@@ -359,36 +347,6 @@ mod tests {
                 self.s.settled = self.s.there;
             }
         }
-    }
-
-    /// R850 (today-0163): while music plays to a headset nothing is
-    /// opened, an open one is let go once settled, and it opens again
-    /// after.
-    #[test]
-    fn music_to_a_headset_keeps_the_air_clear() {
-        let mut d = Day::new(true);
-        d.s.music = true;
-        d.run(60_000, true);
-        assert_eq!(d.opens, 0, "opened under the music");
-        d.s.music = false;
-        d.run(60_000, true);
-        assert_eq!(d.opens, 1);
-        assert!(d.s.open);
-        // open and settled when a song starts: let go
-        d.s.music = true;
-        d.run(1_000, true);
-        assert!(!d.s.open, "held open under the music");
-        // open and still sending: kept until it is done
-        let mut w = When::new();
-        let s = Sight {
-            open: true,
-            there: true,
-            settled: false,
-            music: true,
-            ..d.s
-        };
-        assert!(w.step(s));
-        assert!(!w.step(Sight { settled: true, ..s }));
     }
 
     #[test]

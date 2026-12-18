@@ -119,6 +119,9 @@ pub struct Coex {
     step: Step,
     /// The kept channel scores, if the card had them.
     scores: Option<[u8; crate::a2dp::channels::N]>,
+    /// R850's trial: Soft Gemini told "Wi-Fi off" though it is on, to
+    /// measure what the chips' handshake costs the music.
+    gemini_off: bool,
 }
 
 impl Default for Coex {
@@ -136,6 +139,17 @@ impl Coex {
             told: None,
             step: Step::Idle,
             scores: None,
+            gemini_off: false,
+        }
+    }
+
+    /// R850's trial: Soft Gemini on as Wi-Fi's state says (`true`, the
+    /// normal), or told Wi-Fi is off whatever it is (`false`); told afresh
+    /// on a change.
+    pub fn trial_gemini(&mut self, on: bool) {
+        if self.gemini_off == on {
+            self.gemini_off = !on;
+            self.told = None;
         }
     }
 
@@ -202,7 +216,11 @@ impl Coex {
         }
         let air = self.want;
         self.step = Step::Gemini { at: now, air };
-        command(SOFT_GEMINI, &soft_gemini(air.is_some()), out)
+        command(
+            SOFT_GEMINI,
+            &soft_gemini(air.is_some() && !self.gemini_off),
+            out,
+        )
     }
 }
 
@@ -321,6 +339,33 @@ mod tests {
     /// bta2dp-0047 to -0049: the A50's link clean once started on its good
     /// channels only. The kept scores give the map, Wi-Fi's band always
     /// left out, never fewer than 20 channels.
+    /// R850's trial: Soft Gemini told Wi-Fi is off while it is on, then
+    /// back, each a fresh telling; the map unchanged.
+    #[test]
+    fn the_trial_turns_soft_gemini_off_and_back() {
+        let mut c = Coex::new();
+        let mut out = [0u8; 32];
+        c.set(Some(11));
+        let mut tell = |c: &mut Coex| {
+            let n = c.next(0, None, &mut out).unwrap();
+            let first = out[4];
+            assert_eq!(op(&out[..n]), SOFT_GEMINI);
+            c.next(1, Some(SOFT_GEMINI), &mut out).unwrap();
+            c.next(2, Some(WRITE_AFH_ASSESSMENT), &mut out).unwrap();
+            assert_eq!(&out[4..14], &host_map(Some(11)));
+            assert!(c.next(3, Some(SET_AFH_HOST_CLASS), &mut out).is_none());
+            first
+        };
+        assert_eq!(tell(&mut c), 1);
+        c.trial_gemini(false);
+        assert!(!c.settled());
+        assert_eq!(tell(&mut c), 0);
+        c.trial_gemini(false);
+        assert!(c.settled());
+        c.trial_gemini(true);
+        assert_eq!(tell(&mut c), 1);
+    }
+
     #[test]
     fn the_map_is_the_good_channels_without_wi_fis_band() {
         use crate::a2dp::channels::{N, SEED_MIN, count};

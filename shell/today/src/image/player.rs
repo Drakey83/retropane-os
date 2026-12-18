@@ -312,7 +312,7 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
         let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
         let _ = writeln!(
             RunLog,
-            "bluetooth: the chime sent to the headset, {sent} frames (sends by DMA: {dma} packets, {faults} faults; {} sends stuck with the radio ready and given up, {} ms waited on its CTS; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff, {} times let doze between sounds; a queued send waited {} us at most between looks at the queue, {} pieces freed)",
+            "bluetooth: chime sent, {sent} frames (DMA: {dma} packets, {faults} faults; {} stuck, {} ms on CTS; mode {} changes, last {:?}, {} out of sniff, {} dozes; queue wait {} us most, {} freed)",
             port.stuck,
             port.held_ms,
             b.svc.host.modes,
@@ -1883,12 +1883,34 @@ fn fed_at(next: usize, cur: usize, part_ticks: u32) -> u32 {
 /// the timer's 22 minutes).
 pub(super) static MUSIC_CLOCK: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 
+/// R850's trial (this kit only): while music plays to the headset with
+/// Wi-Fi on, every 10 s the chips' handshake steps through its four
+/// settings (Wi-Fi's combo mode on/off x Soft Gemini on/off), each 10 s
+/// line saying which held, so the X51v measures what each costs the
+/// music on the same song, air and headset. 0 is the normal.
+static COEX_STAGE: rt::Global<u8> = rt::Global::new(0);
+
+/// The trial's settings now: (Wi-Fi's combo mode, Soft Gemini); both on
+/// whenever no music goes to a headset.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(crate) fn coex_trial() -> (bool, bool) {
+    let s = if hs_music() {
+        COEX_STAGE.with(|s| *s)
+    } else {
+        0
+    };
+    (s & 1 == 0, s & 2 == 0)
+}
+
 /// When the OS's music last went to a headset ([`MUSIC_CLOCK`]'s ms).
 static HS_MUSIC_AT: rt::Global<Option<u32>> = rt::Global::new(None);
 
 /// Whether music plays to a Bluetooth headset now (sent within the last
 /// second): the shared 2.4 GHz air is the headset's, and background
 /// Wi-Fi traffic waits (R850, `rp_player::live::Sight::music`).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
 pub(crate) fn hs_music() -> bool {
     HS_MUSIC_AT.with(|t| t.is_some_and(|t| music_ms().wrapping_sub(t) < 1_000))
 }
@@ -2405,9 +2427,17 @@ pub(super) fn music_pass_in(
     if now.wrapping_sub(m.logged) >= 10_000 {
         m.logged = now;
         let air = crate::oswifi::air();
+        // (the trial's stage the last 10 s ran: bit 0 combo mode off,
+        // bit 1 Soft Gemini off; 0 the normal)
+        let stage = if hs_music() {
+            COEX_STAGE.with(|s| *s)
+        } else {
+            0
+        };
+        COEX_STAGE.with(|s| *s = (*s + 1) & 3);
         let _ = writeln!(
             RunLog,
-            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} lowest, {} now, {} changes ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link); STARTs asked again {:?} (again, refused), {} radio buffers reclaimed, {} stuck links flushed (os-0044: music is never flushed otherwise), {} sends dropped not overrun (R850); Wi-Fi since the last line: {} frames sent, {} taken in, dozing {}",
+            "music: at {} s: {} blocks sent, {} reads ({} us most), {} card waits, {} radio full, {} ms behind ({} most), {} packets dropped, lead {} ms, bitpool {} lowest, {} now, {} changes ({}); buffers {} free ({} kept), {} freed, {} from ended links; mode {:?}, {} changes, {} out of sniff; STARTs again {:?}, {} reclaimed, {} flushed, {} sends dropped; Wi-Fi {} sent, {} in, dozing {}; coex trial {}",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2438,6 +2468,7 @@ pub(super) fn music_pass_in(
             air.0.wrapping_sub(m.air0.0),
             air.1.wrapping_sub(m.air0.1),
             air.2,
+            stage,
         );
         m.air0 = (air.0, air.1);
     }

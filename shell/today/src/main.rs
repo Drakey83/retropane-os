@@ -1369,9 +1369,9 @@ mod image {
     #[allow(clippy::wildcard_imports)]
     use radios::*;
     mod player;
-    pub(crate) use player::hs_music;
     #[allow(clippy::wildcard_imports)]
     use player::*;
+    pub(crate) use player::{coex_trial, hs_music};
 
     /// Wi-Fi's slot.
 

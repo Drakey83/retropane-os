@@ -1018,6 +1018,59 @@ specification asks 20). One command at a time, the next on the first's
 Command Complete or after 1 s; told again at each power-up. The ACX100's
 side is in [acx100.md](acx100.md) "Sharing the air".
 
+**Wi-Fi on costs the music: researched (2026-12-17 night, R850; the
+owner: "you didn't even research it").** What the sources say:
+- **Dell (ROM a08, read 2026-12-09, acx100.md "Sharing the air"):** with
+  Bluetooth's stack open, Wi-Fi's combo mode on, the firmware's rate
+  fallback off, both contention windows at 15; the BRF6150 told by
+  `0xFE15`. Ours (`rp_wifi::radio::share_air`) sets the combo bit only:
+  rate fallback and the windows are left as the chip has them (the
+  driver's own `Window::share_air` does the fallback, the OS's path
+  doesn't use it).
+- **TI** built this pairing (BRF6150 with the TNETW1100B, the ACX100) for
+  2004's needs: a coexistence bus between the two chips, 802.15.2's
+  packet arbitration, so a **voice** channel survives Wi-Fi
+  ([TI's coexistence brief](https://www.ti.com/lit/po/splt145a/splt145a.pdf),
+  [BRF6150 bulletin](https://www.ti.com/pdfs/vf/wireless/brf6150bulletin.pdf)).
+  Its later Soft Gemini has a protective mode (Bluetooth's critical
+  traffic first) and an opportunistic one (a fair share)
+  ([TI E2E](https://e2e.ti.com/support/wireless-connectivity/wi-fi-group/wifi/f/wi-fi-forum/646890/linux-wl12xx-soft-gemini-protective-vs-opportunistic));
+  Linux's wl1251 (the ACX's successor) turns it on and configures it
+  (`ACX_SG_ENABLE` 0x32, `ACX_SG_CFG` 0x33,
+  [acx.h](https://elixir.bootlin.com/linux/v4.2/source/drivers/net/wireless/ti/wl1251/acx.h)).
+  The BRF6150's `0xFE15` parameters are documented nowhere found.
+- **The industry:** a packet arbiter ranks traffic; where stereo music
+  (A2DP, ordinary ACL data) ranks below Wi-Fi's own traffic, it drops out
+  ([US8873418](https://patents.google.com/patent/US8873418); NXP's
+  [AN13382](https://www.nxp.com/docs/en/application-note/AN13382.pdf)
+  gives A2DP its own priority level). Mitigations named: the arbiter's
+  parameters, and fewer Wi-Fi scans while audio plays.
+- **Windows Mobile on the X51v itself:** users kept A2DP from skipping
+  only by lowering the Microsoft stack's bitpool to 24
+  ([XDA](https://xdaforums.com/t/you-have-skipping-or-other-problems-with-your-stereo-bluetooth-headphones-read-this.280454/)):
+  Dell's own stack never carried more on this radio.
+
+**What today-0163 measures (the same song, headset and level 19):** the
+link freed **80-87 packets/s with Wi-Fi off, 60-65/s with it on**; level
+19 needs about 57. **The host channel map was the same 32 channels in
+both** (the kept scores already leave out channel 11's band), so
+Bluetooth never hopped into Wi-Fi's band: the loss is not collisions on
+the air but time the radio was not allowed to send, which is what the
+chips' handshake decides. The link sat in sniff (800 slots) as each song
+began and was taken out once; mode never changed again mid-song. No
+Wi-Fi traffic was logged during the Wi-Fi-on song: **1405ea3b's reason
+(the organizer's connection and a recording sent during the song) was
+wrong**, those were 30-50 s before it; the change is kept (it keeps the
+air clear if they do overlap) but proves nothing.
+
+**The trial (R850, this kit):** while music plays to the headset with
+Wi-Fi on, every 10 s the handshake steps through Wi-Fi's combo mode on/off
+x Soft Gemini on/off (`image::coex_trial`), each 10 s line naming the
+setting it measured: packets freed per second and time behind per
+setting, the same song and air. If one wins, it becomes the setting; if
+none differs, the cost is elsewhere (Wi-Fi's receive time, a shared
+antenna) and the next step is measured, not guessed.
+
 ### Modern devices with old PDAs: the community's findings (R680, read 2026-12-11)
 
 A community member's thread (Mastodon, March 2025, the owner's link) tried
