@@ -18,12 +18,15 @@ use super::{SLEEVE, clock_of, join, num};
 use crate::{Argb, Cmd, Ctx, FILES, Frame, Got, Key, KeyState, Rect, TEXT, Thumb, W, kit};
 use rp_app::kit::DIM;
 
-/// The tabs' bar, and the search key at its right end: at the foot, just
-/// over the dock (the owner 2026-12-18, marking the sheet: "id rather this
-/// be on the bottom rather then the top so it doenst look weird next to 3
-/// dot setting button"); the top is the band every app has, the tab's
-/// name and the ⋯ (R864).
-pub(crate) const BAR: Rect = Rect::new(8, DOCK.y - 4 - 42, W - 16, 42);
+/// The tabs' bar, and the search key at its right end: at the very foot,
+/// over the softkeys, the dock above it (the owner 2026-12-18, marking the
+/// sheet: "id rather this be on the bottom rather then the top so it doenst
+/// look weird next to 3 dot setting button", then "move this to the very
+/// bottom right above the bottom buttons"); the top is the band every app
+/// has, the tab's name and the ⋯ (R864).
+pub(crate) const BAR: Rect = Rect::new(8, DOCK.y + DOCK.h - 42, W - 16, 42);
+/// The dock over the tabs, on the library's tabs.
+pub const DOCK_OVER_TABS: Rect = Rect::new(DOCK.x, BAR.y - 4 - DOCK.h, DOCK.w, DOCK.h);
 /// The band's foot: the list starts under it.
 pub(crate) const BAND_FOOT: u16 = kit::BAND_TOP + kit::TITLE_BAND;
 const TAB_W: u16 = (BAR.w - 48) / 5;
@@ -32,7 +35,7 @@ const FIND: Rect = Rect::new(BAR.right() - 46, BAR.y, 44, BAR.h);
 pub const DOCK: Rect = Rect::new(8, 526, W - 16, 70);
 /// The list's window between them, and an opened list's (an album's, an
 /// artist's), under its title band.
-pub const LIST_VIEW: Rect = Rect::new(0, BAND_FOOT, W, BAR.y - 4 - BAND_FOOT);
+pub const LIST_VIEW: Rect = Rect::new(0, BAND_FOOT, W, DOCK_OVER_TABS.y - 4 - BAND_FOOT);
 pub const OPEN_VIEW: Rect = Rect::new(0, super::VIEW.y, W, DOCK.y - 4 - super::VIEW.y);
 /// The lists' left edge and width.
 pub const LX: u16 = 8;
@@ -194,8 +197,18 @@ impl<H: Host> View<'_, H> {
     /// The player that never leaves: the song's cover with its record
     /// behind, its names, play and next, its place along the top edge. A
     /// tap on the rest of it opens Now Playing.
+    /// Where the dock is: over the tabs on the library's tabs, else at the
+    /// foot.
+    pub fn dock_rect(&self) -> Rect {
+        if self.m.detail.is_none() {
+            DOCK_OVER_TABS
+        } else {
+            DOCK
+        }
+    }
+
     pub fn dock(&mut self, f: &mut Frame, cx: &Ctx) {
-        let r = DOCK;
+        let r = self.dock_rect();
         black_glass(f, cx, r);
         let body = H::of(Target::Tab(0));
         self.s.dots.add(Rect::new(r.x, r.y, r.w - 122, r.h), body);
@@ -352,18 +365,14 @@ impl<H: Host> View<'_, H> {
                 self.s.fsel = None;
                 self.s.step_focus(k) || self.focus_foot()
             }
-            // the tabs: the dock under them
-            Key::Down if from.y == BAR.y => {
+            // the tabs, the last row: the dock over them
+            Key::Down if from.y == BAR.y => false,
+            Key::Up if from.y == BAR.y => {
                 let to = [Target::Player(1), Target::Radio(0), Target::Tab(0)];
                 self.focus_frame(&to.map(H::of), false)
             }
-            // the dock: the tabs over it first
-            Key::Up if from.y > BAR.y && self.focus_tabs() => true,
-            // the tabs: up into the list's end
-            Key::Up if from.y == BAR.y => {
-                let y = self.s.list.offset().max(0) as u16 + view.h;
-                self.s.step_from(k, Rect::new(from.x, y, from.w, 1)) || self.focus_head()
-            }
+            // the dock: the tabs under it
+            Key::Down if from.y > view.y && self.focus_tabs() => true,
             Key::Up if from.y > view.y => {
                 // the list's target nearest above the foot
                 let y = self.s.list.offset().max(0) as u16 + view.h;
@@ -389,7 +398,7 @@ impl<H: Host> View<'_, H> {
     /// own tab.
     pub fn focus_foot(&mut self) -> bool {
         let to = [Target::Player(1), Target::Radio(0), Target::Tab(0)];
-        self.focus_tabs() || self.focus_frame(&to.map(H::of), false)
+        self.focus_frame(&to.map(H::of), false) || self.focus_tabs()
     }
 
     /// The focus to the facing sleeve, in Albums.

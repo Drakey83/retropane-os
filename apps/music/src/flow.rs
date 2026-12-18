@@ -23,7 +23,7 @@ pub const SONGS_VIEW: Rect = Rect::new(
     0,
     STAGE.y + STAGE.h + 6,
     W,
-    super::library::BAR.y - 4 - (STAGE.y + STAGE.h + 6),
+    super::library::DOCK_OVER_TABS.y - 4 - (STAGE.y + STAGE.h + 6),
 );
 /// The black glass floor: one color, so a sleeve's picture is opaque, its
 /// corners and its reflection already laid on it.

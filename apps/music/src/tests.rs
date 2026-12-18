@@ -354,10 +354,11 @@ fn the_app_s_tabs_by_softkey_swipe_foot_and_d_pad() {
     assert_eq!(p.tab(), Some(Tab::Songs));
     for t in [Tab::Artists, Tab::Genres, Tab::Lists, Tab::Albums] {
         let r = p.spot(key_of(t)).expect("the tab");
-        // at the foot, over the dock (the owner 2026-12-18)
+        // at the very foot, under the dock, over the softkeys (the owner
+        // 2026-12-18)
         assert!(
-            r.y >= p.s.view.bottom() && r.bottom() <= super::library::DOCK.y,
-            "under the list: {r:?}"
+            r.y >= p.view().dock_rect().bottom() && r.bottom() <= 600,
+            "under the dock: {r:?}"
         );
         tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
         assert_eq!(p.tab(), Some(t));
@@ -399,7 +400,7 @@ fn the_dock_plays_from_every_list() {
                 p.lib.m.detail = Some(music_app::Detail::Album(0));
             }
             draw(&mut p);
-            let d = super::library::DOCK;
+            let d = p.view().dock_rect();
             assert!(p.s.view.bottom() <= d.y, "{t:?}");
             let h = Spot::Music(Target::Player(2));
             let r = p.spot(h).expect("next");
