@@ -305,14 +305,14 @@ fn a_station_not_yet_heard_lets_the_volume_tick() {
     m.os.radio_playing = true;
     assert!(m.sounding());
     m.turn(60);
-    assert!(!m.take_tick(), "its sound is the level heard");
+    assert!(m.take_tick(), "R850: heard over its sound too");
 }
 
 /// R806 (the owner, os-0038: "adjusing the volume slider doesnt give you
 /// an audible beep or chime"): a tick at each step of the slider's travel,
-/// from any slider; none at 0 or while the song itself is heard.
+/// from any slider; none at 0; over a song too (R850).
 #[test]
-fn the_volume_ticks_at_each_step_but_not_over_a_song() {
+fn the_volume_ticks_at_each_step_over_a_song_too() {
     let mut c = card(1, 5000);
     let mut m = player(Pc::default());
     // a drag a point at a time, 22 to 62: eight steps
@@ -334,12 +334,14 @@ fn the_volume_ticks_at_each_step_but_not_over_a_song() {
     assert!(!m.take_tick());
     m.turn(40);
     assert!(m.take_tick(), "unmuted");
-    // a song sounding is the level heard; paused, the tick is back
+    // R850 (os-0043, the owner: "still no beep on sound up and down",
+    // a song playing): the tick sounds over a song too, mixed into it
     m.turn(50);
     say(&mut m, &mut c, "0", 0);
-    assert!(!m.take_tick(), "one owed is dropped as a song starts");
+    assert!(m.sounding());
+    assert!(m.take_tick(), "owed before the song, still heard");
     m.turn(70);
-    assert!(!m.take_tick());
+    assert!(m.take_tick(), "over the song");
     m.paused = true;
     m.turn(75);
     assert!(m.take_tick());

@@ -110,6 +110,16 @@ pub struct Sink {
     /// A button pressed on the headset (AVRCP's pass-through: play,
     /// pause, next, previous), for the OS's player to take.
     pressed: Option<rp_bt::avrcp::Key>,
+    /// A sound waits to play (from [`Sink::resume`] to [`Sink::pause`]):
+    /// the stream is started, and kept started, and the link kept awake,
+    /// until it plays.
+    want: bool,
+    /// When the last START went (ms), until the stream runs.
+    start_at: Option<u32>,
+    /// The clock at the last [`Sink::tick`] (ms).
+    clock: u32,
+    /// STARTs sent again ([`rp_bt::avdtp::START_RETRY_MS`]), for the run's log.
+    pub restarts: u16,
 }
 
 impl Sink {
@@ -151,6 +161,10 @@ impl Sink {
             volume: 50,
             turned: None,
             pressed: None,
+            want: false,
+            start_at: None,
+            clock: now,
+            restarts: 0,
         }
     }
 
@@ -497,11 +511,15 @@ impl Sink {
                 Err(_) => self.end("the media channel refused"),
             },
             Av::Streaming => {
+                self.start_at = None;
                 self.stage = Stage::Streaming;
                 self.since = now;
                 self.remote.playing(true);
             }
             Av::Suspended => {
+                // (the headset's own SUSPEND while a sound waits: started
+                // again by the next tick)
+                self.start_at = None;
                 self.stage = Stage::Paused;
                 self.since = now;
                 self.remote.playing(false);
@@ -605,6 +623,10 @@ impl Sink {
     /// The set-up's clock, each pass: a headset that opened the channel and
     /// said nothing begun for, one that refused this side's asked once more.
     pub fn tick(&mut self, host: &mut Host, port: &mut Uart, now: u32) {
+        self.clock = now;
+        if self.want && matches!(self.stage, Stage::Paused | Stage::Streaming) {
+            self.keep_started(host, port, now);
+        }
         if self.stage != Stage::Agreeing {
             return;
         }
@@ -660,22 +682,56 @@ impl Sink {
         }
     }
 
-    /// The stream started again after a pause (a sound to play).
+    /// The stream started again after a pause (a sound to play): from
+    /// here until [`Sink::pause`] the stream is kept started and the link
+    /// awake ([`Sink::tick`]), whatever the headset answered.
     pub fn resume(&mut self, host: &mut Host, port: &mut Uart) {
-        if self.stage == Stage::Paused
-            && let Some(c) = self.sig
-        {
-            // the link awake again for the sound (R745)
-            host.wake(port);
+        if !matches!(self.stage, Stage::Paused | Stage::Streaming) {
+            return;
+        }
+        if !self.want && self.stage == Stage::Paused {
             // the level learned from the last plays, between sounds
             self.hold_level();
-            self.source.start(&mut |b| host.send_on(port, c, b));
         }
+        self.want = true;
+        let now = self.clock;
+        self.keep_started(host, port, now);
+    }
+
+    /// A sound waits: the link awake (R745; also when the stream already
+    /// runs, as one the headset started itself while the link dozed: the
+    /// sends had waited for an awake link for ever), and a paused stream's
+    /// START sent, again each [`rp_bt::avdtp::START_RETRY_MS`] it stays unanswered.
+    fn keep_started(&mut self, host: &mut Host, port: &mut Uart, now: u32) {
+        host.wake(port);
+        if self.stage != Stage::Paused || self.source.is_streaming() {
+            return;
+        }
+        let Some(c) = self.sig else { return };
+        let Some(again) = rp_bt::avdtp::start_due(self.start_at, now) else {
+            return;
+        };
+        self.restarts = self.restarts.saturating_add(u16::from(again));
+        self.start_at = Some(now);
+        self.source.start(&mut |b| host.send_on(port, c, b));
+    }
+
+    /// Whether a sound waits for the stream (for tests and the log).
+    #[must_use]
+    pub const fn wants(&self) -> bool {
+        self.want
+    }
+
+    /// The headset's refusals of START and SUSPEND (for the run's log).
+    #[must_use]
+    pub const fn refusals(&self) -> u16 {
+        self.source.refusals
     }
 
     /// The stream paused (nothing to play for a while: the headset's own
     /// power saving), what is left in the packer sent first.
     pub fn pause(&mut self, host: &mut Host, port: &mut Uart) {
+        (self.want, self.start_at) = (false, None);
         if self.stage != Stage::Streaming {
             return;
         }

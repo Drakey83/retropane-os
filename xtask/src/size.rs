@@ -1500,8 +1500,14 @@ pub const BUDGETS: &[Budget] = &[
         // thread's grants said once at start and the outside touches capped
         // in the log (the replay's grants kept one number off, found by it);
         // the engines', music app's and press trail's state moved to the
-        // RAM pool for the line; 2,901,210 B measured.
-        max_load: 2836 * 1024,
+        // RAM pool for the line; 2,901,210 B measured. 2840 KiB the same
+        // night (the same call): R850's Bluetooth sound (the stream's START
+        // asked again until it plays, the radio's lost reports reclaimed,
+        // the volume's tick mixed over a song, a headset that ended its
+        // own session called back); the song queue's, the song's words',
+        // the windowless frames' and the pen queue's state moved to the
+        // RAM pool for the line.
+        max_load: 2840 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

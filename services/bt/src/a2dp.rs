@@ -1512,3 +1512,33 @@ pub mod channels {
         }
     }
 }
+
+/// Whether a headset whose session ended for `why` (the OS's words) is
+/// called again later, as one that didn't answer always was. Kit os-0043:
+/// the A50 closed its stream 1 s after Wi-Fi joined and nothing called it
+/// back; the song went to the speaker and the owner forgot and paired it
+/// again three minutes later ("music wont play with A50"). Android's
+/// PhonePolicy calls a headset back only as Bluetooth turns on; ours also
+/// after the headset's own ending, never after the user's ("closed by
+/// the OS": Disconnect or Forget) or a stream it can't play.
+#[must_use]
+pub fn call_again(why: &str) -> bool {
+    why.starts_with("it didn't answer")
+        || why == "the headset closed the stream"
+        || why == "its link went"
+}
+
+#[cfg(test)]
+mod call_again_tests {
+    use super::call_again;
+
+    #[test]
+    fn a_headset_that_ended_its_own_session_is_called_again_but_not_one_let_go() {
+        assert!(call_again("it didn't answer (off, or out of range)"));
+        assert!(call_again("the headset closed the stream"));
+        assert!(call_again("its link went"));
+        assert!(!call_again("closed by the OS"));
+        assert!(!call_again("the stream wasn't agreed"));
+        assert!(!call_again("let go"));
+    }
+}

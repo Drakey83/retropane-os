@@ -211,7 +211,6 @@ mod image {
     /// R115's windowless frames kept for the summary (704 B: out of
     /// `main`'s frame, the stack rule).
     type Windowless = [(u32, [(u16, u16, u32); 3], usize, Option<(u32, u32)>); 16];
-    static WINDOWLESS: rt::Slot<Windowless> = rt::Slot::new();
     static DIAL_IMGS: rt::Slot<[rp_draw::Image; rp_shell::station::DIALS.len()]> = rt::Slot::new();
     /// The SD card and the CF card: in `.bss`, not `main`'s frame.
     static CF: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
@@ -2233,6 +2232,11 @@ mod image {
             crash(format_args!("no room for the stations"))
         }
         let (pen_stack, rest) = rest.split_at_mut(pen::STACK_WORDS);
+        let Some((pen_queue, rest)) =
+            rp_hal_mem::take_lines(rest, core::mem::size_of::<pen::Queue>().div_ceil(4) + 2)
+        else {
+            crash(format_args!("the pen's queue's room"))
+        };
         // The shell's last two draw lists' keys (R191: a picture or an
         // answer draws only where the list changed), 8 KB.
         let (shown_words, rest) = rest.split_at_mut(rp_shell::SHOWN_WORDS);
@@ -2441,6 +2445,26 @@ mod image {
             core::mem::size_of::<rp_today::music::Player>().div_ceil(4) + 2,
         ) else {
             crash(format_args!("no room for the music player"))
+        };
+        // the song queue, the song's words and R115's windowless frames
+        // (0.8, 0.8 and 0.7 KB; the same line, 2026-12-17: the Bluetooth
+        // fixes' room)
+        let Some((queue_words, rest)) = rp_hal_mem::take_lines(
+            rest,
+            core::mem::size_of::<rp_today::queue::Queue>().div_ceil(4) + 2,
+        ) else {
+            crash(format_args!("the song queue's room"))
+        };
+        let Some((info_words, rest)) = rp_hal_mem::take_lines(
+            rest,
+            core::mem::size_of::<Option<(u8, rp_today::cardfiles::Song)>>().div_ceil(4) + 2,
+        ) else {
+            crash(format_args!("the song's words' room"))
+        };
+        let Some((windowless_words, rest)) =
+            rp_hal_mem::take_lines(rest, core::mem::size_of::<Windowless>().div_ceil(4) + 2)
+        else {
+            crash(format_args!("the windowless frames' room"))
         };
         let Some((rec_room, rec_ring)) = rp_today::rec::carve(rec_words) else {
             crash(format_args!("the recorder's room"))
@@ -3346,26 +3370,24 @@ mod image {
         // of its own, not on main's frame (R761: os-0027's two watchdog
         // resets were the song path overflowing the stack, main's frame
         // under it).
-        let made = QUEUE
-            .put_in(|m| m.write(rp_today::queue::Queue::new()))
-            .and_then(|q| {
-                let (at, _) = rp_hal_mem::uninit_in::<rp_today::music::Player>(
-                    rp_hal_mem::words_as_bytes_mut(player_words),
-                )?;
-                Some(rp_today::music::Player::make(at)).map(|p| {
-                    Music::new(
-                        ImageOs,
-                        CHIME_LEVEL,
-                        p,
-                        q,
-                        rp_hal_mem::words_as_bytes_mut(song_words),
-                    )
-                })
-            });
+        let made = in_pool(queue_words, rp_today::queue::Queue::new).and_then(|q| {
+            let (at, _) = rp_hal_mem::uninit_in::<rp_today::music::Player>(
+                rp_hal_mem::words_as_bytes_mut(player_words),
+            )?;
+            Some(rp_today::music::Player::make(at)).map(|p| {
+                Music::new(
+                    ImageOs,
+                    CHIME_LEVEL,
+                    p,
+                    q,
+                    rp_hal_mem::words_as_bytes_mut(song_words),
+                )
+            })
+        });
         let Some(music) = in_pool(music_state, || made) else {
             crash(format_args!("started twice"))
         };
-        let Some(song_info) = SONG_INFO.put_with(|| None) else {
+        let Some(song_info) = in_pool(info_words, || None) else {
             crash(format_args!("started twice"))
         };
         // Bluetooth input (R667): up only when a device is bonded.
@@ -3484,7 +3506,10 @@ mod image {
             OwnPin::new(cs_pin, TS_CS),
             OwnPin::new(pen_pin, TS_PENIRQ),
         );
-        let _ = match pen::start(touch, pen_stack) {
+        let Some(pen_queue) = in_pool(pen_queue, pen::Queue::new) else {
+            crash(format_args!("started twice"))
+        };
+        let _ = match pen::start(touch, pen_stack, pen_queue) {
             Ok(()) => writeln!(
                 RunLog,
                 "pen: its thread samples every {PEN_DOWN_SLEEP_MS} ms while the pen is down (priority 85), the loop drains them"
@@ -3775,7 +3800,9 @@ mod image {
         // 7"): each 2D frame flipped for want of a copy window, kept for
         // the summary (no card write mid-run, C59): the scan line, its
         // rectangles (top, rows, pixels), the copies' band.
-        let Some(windowless) = WINDOWLESS.put_with(|| [(0, [(0, 0, 0); 3], 0, None); 16]) else {
+        let Some(windowless) = in_pool(windowless_words, || -> Windowless {
+            [(0, [(0, 0, 0); 3], 0, None); 16]
+        }) else {
             crash(format_args!("started twice"))
         };
         let windowless_n = 0usize;

@@ -110,6 +110,15 @@ impl Room {
         back
     }
 
+    /// Every piece out counted free again (the radio's reports of them
+    /// lost: `rp_bt_x51v`'s stall check); how many.
+    pub fn reclaim(&mut self) -> u16 {
+        let back = self.n as u16;
+        self.n = 0;
+        self.free = self.total;
+        back
+    }
+
     /// The stream on `handle` back from a game with `free` buffers free: the
     /// rest are its.
     pub fn back_from_game(&mut self, free: u16, handle: u16) {
@@ -177,5 +186,24 @@ mod tests {
         assert_eq!(got, [(1, 3), (0x2A, 1)]);
         assert_eq!(completed(&ev[..6]).count(), 0, "cut short");
         assert_eq!(completed(&[0x04, 0x0F, 4, 1, 1, 0, 3, 0]).count(), 0);
+    }
+
+    /// os-0043: five of six pieces never reported, the room stuck at one
+    /// free; a reclaim puts it whole, and later reports of them can't
+    /// push it past the radio's.
+    #[test]
+    fn a_reclaim_makes_the_room_whole_and_late_reports_stay_inside_it() {
+        let mut r = Room::new();
+        r.set(6);
+        for _ in 0..5 {
+            r.sent(3, 339);
+        }
+        assert_eq!(r.free(), 1);
+        assert_eq!(r.reclaim(), 5);
+        assert_eq!(r.free(), 6);
+        assert!(r.idle());
+        assert_eq!(r.done(3, 5), 0, "nothing of theirs left to count");
+        assert_eq!(r.free(), 6);
+        assert_eq!(r.reclaim(), 0);
     }
 }

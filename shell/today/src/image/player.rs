@@ -177,6 +177,31 @@ fn speaker_tick(
     }
 }
 
+/// A volume's tick over the song on the speaker (R850): mixed into the
+/// parts made and not yet played, from the one after the engine's (about
+/// 6 ms on), so it is heard within a few ms of the step; the rest goes
+/// into each part as it is made ([`rp_player::engine::music_fill`]).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn tick_over_song(m: &mut Music, dma: &mut dyn rp_hal_api::DmaRing, ring: &mut [u8]) {
+    let mut tick = Some(rp_audio::chime::Chime::new(
+        &rp_audio::chime::TICK,
+        rp_audio::LINK_RATE.hz(),
+        CHIME_AMPLITUDE,
+    ));
+    let part = ring.len() / SPK_PARTS;
+    if let (Some(next), Some(pos)) = (m.spk, dma.position()) {
+        let mut k = (pos / part + 1) % SPK_PARTS;
+        while k != next && tick.is_some() {
+            let p = &mut ring[k * part..(k + 1) * part];
+            rp_player::speaker::mix_tick(&mut tick, p.as_chunks_mut::<4>().0);
+            dma.filled(p);
+            k = (k + 1) % SPK_PARTS;
+        }
+    }
+    m.mix = tick;
+}
+
 /// Before the music's pass: audio a game had taken down; a tick that has
 /// sounded (or that a song or the headset wants out of the way) ended; and
 /// the codec woken once the volume sheet is down and drawn, so its 146 ms
@@ -247,6 +272,11 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
         }
         return;
     };
+    // (the chime's clock starts at its first send: a stream still
+    // starting would owe its wait as a burst, heard broken up)
+    if *sent == 0 && !b.svc.can_play() {
+        *start = now;
+    }
     let due = now.wrapping_sub(*start).saturating_mul(HS_RATE / 1000) + HS_LEAD;
     let mut pcm = [0i16; 2 * 128];
     let mut ended = false;
@@ -366,8 +396,6 @@ pub(super) const MUSIC_READ_WAKE_MS: u32 = 12;
 /// stroke starting to move is seen within half a refresh.
 pub(super) const PRESS_READ_WAKE_MS: u32 = 8;
 
-pub(super) static QUEUE: rt::Slot<rp_today::queue::Queue> = rt::Slot::new();
-
 /// Song `n` of the card's list as its page asks of it (R749): found
 /// when first asked (its tag walked, its cover placed) and kept while
 /// the page reads the cover's pieces.
@@ -416,7 +444,6 @@ pub(super) type SongInfo = Option<(u8, rp_today::cardfiles::Song)>;
 /// R801: where the listed songs' covers lie on the card.
 static COVERS_AT: rt::Global<rp_today::cardfiles::Places> =
     rt::Global::new(rp_today::cardfiles::Places::NEW);
-pub(super) static SONG_INFO: rt::Slot<SongInfo> = rt::Slot::new();
 
 /// A page's question of the card answered into `out`: how long the
 /// answer is, or why not. `ask` is the question, its words and its
@@ -2314,6 +2341,9 @@ pub(super) fn music_pass_in(
     } else {
         i32::from(rp_audio::level_gain_q15(out_level(m.volume)))
     };
+    if !b.svc.can_play() {
+        pace.wait(now);
+    }
     let mut owed = pace.owed(now);
     while owed >= 128 && b.svc.can_play() {
         m.fill += m.player.take(&mut m.pcm[2 * m.fill..]);
@@ -2329,6 +2359,7 @@ pub(super) fn music_pass_in(
             }
             m.pcm[2 * m.fill..].fill(0);
         }
+        rp_player::speaker::mix_tick_pcm(&mut m.mix, &mut m.pcm);
         for v in &mut m.pcm {
             *v = ((i32::from(*v) * g) >> 15) as i16;
         }
@@ -2357,7 +2388,7 @@ pub(super) fn music_pass_in(
         m.logged = now;
         let _ = writeln!(
             RunLog,
-            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link)",
+            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link); STARTs asked again {:?} (again, refused), {} radio buffers reclaimed, {} sends dropped not overrun (R850)",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2378,7 +2409,10 @@ pub(super) fn music_pass_in(
             b.svc.host.room.rescued,
             b.svc.host.mode,
             b.svc.host.modes,
-            b.svc.host.unsniffed
+            b.svc.host.unsniffed,
+            b.svc.starts(),
+            b.svc.host.reclaimed,
+            b.svc.host.overran
         );
     }
     if m.player.ended() && m.fill == 0 {
@@ -2495,16 +2529,31 @@ pub(super) fn music_loop_pass(
                         {
                             rp_hal_api::DmaRing::stop(dma);
                         }
-                        music_pass(m, b, card, card_tried, now_ms as u32);
-                        // the volume's tick to the headset (R806)
+                        // the volume's tick to the headset (R806); over the
+                        // song, into its samples (R850)
                         if b.hs.is_none() && m.take_tick() {
-                            hs_tick(b, out_level(level.into()), now_ms as u32);
+                            if m.pace.is_some() {
+                                m.mix = Some(rp_audio::chime::Chime::new(
+                                    &rp_audio::chime::TICK,
+                                    HS_RATE,
+                                    CHIME_AMPLITUDE,
+                                ));
+                            } else {
+                                hs_tick(b, out_level(level.into()), now_ms as u32);
+                            }
                         }
+                        music_pass(m, b, card, card_tried, now_ms as u32);
                     }
                     (_, Some(_)) if ringing => {}
                     (_, Some((a, dma))) => {
                         music_speaker(m, a, dma, ring, card, card_tried);
-                        if m.tick_on.is_none() && m.take_tick() {
+                        if m.spk.is_some() {
+                            // R850: over the song, into the parts still to
+                            // play (the next ones' as they are made)
+                            if m.take_tick() {
+                                tick_over_song(m, dma, ring);
+                            }
+                        } else if m.tick_on.is_none() && m.take_tick() {
                             speaker_tick(m, a, dma, ring, now_ms as u32);
                         }
                     }

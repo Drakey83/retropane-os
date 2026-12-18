@@ -1194,13 +1194,14 @@ pub(super) const RECALL_FIRST_MS: u32 = 30_000;
 /// page (about 5 s of its time, under 2% at the longest gap) costs little.
 pub(super) const RECALL_MOST_MS: u32 = 300_000;
 
-/// A headset's session over or begun at `ms`: one that didn't answer is
-/// called again later; one that plays, or one let go on purpose, isn't.
+/// A headset's session over or begun at `ms`: one that didn't answer, or
+/// that ended its stream or link itself, is called again later; one that
+/// plays, or one let go on purpose, isn't.
 fn bt_recall(b: &mut Bt, e: &rp_bt_x51v::service::Event, ms: u32) {
     use rp_bt_x51v::service::Event;
     match *e {
         Event::Streaming(_) => b.recall = None,
-        Event::SinkOver(a, why) if why.starts_with("it didn't answer") => {
+        Event::SinkOver(a, why) if rp_bt::a2dp::call_again(why) => {
             if let Some((i, _)) = b.svc.host.bonds.slots().find(|(_, d)| d.addr == a) {
                 let gap = b.recall.map_or(RECALL_FIRST_MS, |r| r.2);
                 b.recall = Some((i as u8, ms.wrapping_add(gap), gap));

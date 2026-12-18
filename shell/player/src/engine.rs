@@ -166,8 +166,11 @@ pub struct Music<O: Os> {
     pub volume: u32,
     /// A volume's tick owed ([`Music::turn`], R806).
     tick: bool,
-    /// The level last ticked at (or set while music played).
+    /// The level last ticked at.
     ticked: u32,
+    /// A volume's tick mixed over the song on its way to the headset
+    /// ([`crate::speaker::mix_tick`]), until it ends.
+    pub mix: Option<rp_audio::chime::Chime<4>>,
     /// The speaker's tick sounding now: when it started (ms) and the
     /// codec's level before it (given back after).
     pub tick_on: Option<(u32, u32)>,
@@ -248,6 +251,7 @@ impl<O: Os> Music<O> {
             volume,
             tick: false,
             ticked: volume,
+            mix: None,
             tick_on: None,
             sheet: None,
             audio_lost: false,
@@ -341,17 +345,17 @@ impl<O: Os> Music<O> {
 
     /// The volume turned to `v` by hand (any slider; a sleep timer's fade
     /// keeps it for the end). A tick is owed at each [`TICK_STEP`] of
-    /// travel, so the level is heard as it is set (R806); none at 0, and
-    /// none while a song sounds: the song is the level heard.
+    /// travel, so the level is heard as it is set (R806); none at 0. Over a
+    /// song too (R850, the owner twice, os-0042 and os-0043: "still no
+    /// beep on sound up and down", the song playing): mixed into it, as
+    /// Windows Mobile's click sounds over its media player.
     pub fn turn(&mut self, v: u32) {
         let v = v.min(100);
         let held = match self.sleep_volume.as_mut() {
             Some(s) => core::mem::replace(s, v),
             None => core::mem::replace(&mut self.volume, v),
         };
-        if self.sounding() {
-            (self.tick, self.ticked) = (false, v);
-        } else if v.abs_diff(self.ticked) >= TICK_STEP || v.abs_diff(held) >= TICK_STEP {
+        if v.abs_diff(self.ticked) >= TICK_STEP || v.abs_diff(held) >= TICK_STEP {
             (self.tick, self.ticked) = (v > 0, v);
         }
     }
@@ -363,10 +367,10 @@ impl<O: Os> Music<O> {
         (self.volume, self.ticked, self.tick) = (v, v, false);
     }
 
-    /// Whether a tick is owed, taken (dropped if a song has started): one
-    /// at most waits, so a fast drag never queues a tail of them.
+    /// Whether a tick is owed, taken: one at most waits, so a fast drag
+    /// never queues a tail of them.
     pub fn take_tick(&mut self) -> bool {
-        core::mem::take(&mut self.tick) && !self.sounding()
+        core::mem::take(&mut self.tick)
     }
 
     /// The song over or stopped: what its play was, in the run's log.
@@ -841,6 +845,7 @@ pub fn music_fill<O: Os>(
     for f in &mut frames[i..] {
         *f = [0; 4];
     }
+    crate::speaker::mix_tick(&mut m.mix, frames);
     m.blocks += (i / 128) as u32;
 }
 
@@ -902,6 +907,7 @@ pub fn rescue_fill<O: Os>(m: &mut Music<O>, out: &mut [u8], speaker: bool) -> bo
     for f in &mut frames[i..] {
         *f = [0; 4];
     }
+    crate::speaker::mix_tick(&mut m.mix, frames);
     m.blocks += (i / 128) as u32;
     true
 }

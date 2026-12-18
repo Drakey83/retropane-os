@@ -64,18 +64,26 @@ const QUEUE: usize = 64;
 
 static TOUCH: ShellShared<Touch> = ShellShared::new();
 
-/// The samples waiting for the loop, oldest first.
-struct Queue {
+/// The samples waiting for the loop, oldest first (3.8 KB, in the RAM
+/// pool: the image must end a megabyte before the loader, Game Mode's).
+pub(super) struct Queue {
     items: [Sample; QUEUE],
     head: usize,
     len: usize,
 }
 
-static Q: rt::Global<Queue> = rt::Global::new(Queue {
-    items: [(None, 0); QUEUE],
-    head: 0,
-    len: 0,
-});
+impl Queue {
+    /// Empty.
+    pub(super) const fn new() -> Self {
+        Self {
+            items: [(None, 0); QUEUE],
+            head: 0,
+            len: 0,
+        }
+    }
+}
+
+static Q: rt::Global<Option<&'static mut Queue>> = rt::Global::new(None);
 
 /// The thread's wake and its resume after a park (`None`: no thread, the
 /// loop samples for itself).
@@ -166,7 +174,12 @@ pub(super) fn raw(cmd: u8) -> u16 {
 /// call, so the put can't follow the lock the start attaches, which
 /// refuses it: emu-happy-m6's boot crash); the shell's threads must be
 /// on. Why not: the loop then samples for itself with `t`, as before.
-pub(super) fn start(t: Touch, stack: &'static mut [u32]) -> Result<(), &'static str> {
+pub(super) fn start(
+    t: Touch,
+    stack: &'static mut [u32],
+    queue: &'static mut Queue,
+) -> Result<(), &'static str> {
+    Q.with(|q| *q = Some(queue));
     if TOUCH.put(t).is_err() {
         crash(format_args!("the touch controller put in twice"));
     }
@@ -200,6 +213,7 @@ pub(super) fn on() -> bool {
 /// The oldest sample waiting, if any.
 pub(super) fn next() -> Option<Sample> {
     Q.with(|q| {
+        let q = q.as_deref_mut()?;
         if q.len == 0 {
             return None;
         }
@@ -213,7 +227,7 @@ pub(super) fn next() -> Option<Sample> {
 /// Samples waiting.
 #[must_use]
 pub(super) fn pending() -> usize {
-    Q.with(|q| q.len)
+    Q.with(|q| q.as_ref().map_or(0, |q| q.len))
 }
 
 /// The loop going to sleep (`true`) or awake again; awake, a thread
@@ -262,6 +276,7 @@ pub(super) fn counts() -> [u32; 3] {
 /// before it, near enough) but always takes a press or a lift over it.
 fn push(s: Sample) {
     Q.with(|q| {
+        let Some(q) = q.as_deref_mut() else { return };
         if q.len == QUEUE {
             let last = (q.head + QUEUE - 1) % QUEUE;
             let lift_or_press = s.0.is_none() || q.items[last].0.is_none();

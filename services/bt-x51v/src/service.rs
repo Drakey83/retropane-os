@@ -589,6 +589,15 @@ impl Service {
         self.sink.as_ref().and_then(crate::sink::Sink::delay_ms)
     }
 
+    /// The headset's STARTs sent again and its refusals of START or
+    /// SUSPEND (the run's log, R850).
+    #[must_use]
+    pub fn starts(&self) -> (u16, u16) {
+        self.sink
+            .as_ref()
+            .map_or((0, 0), |s| (s.restarts, s.refusals()))
+    }
+
     /// Why the headset's stream is at its level ("" with none).
     #[must_use]
     pub fn level_why(&self) -> &'static str {

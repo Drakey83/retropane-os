@@ -90,3 +90,76 @@ mod tests {
         assert_eq!(ahead(5, 6), PARTS - 1);
     }
 }
+
+/// A volume's tick mixed over the song (R850): its next frames added to
+/// `frames` (the I2S ring's, left then right, little-endian), clipped at
+/// full scale; let go once it has ended. The speaker's codec level makes
+/// the song and the tick the same loudness, so the tick is the level set.
+pub fn mix_tick(tick: &mut Option<rp_audio::chime::Chime<4>>, frames: &mut [[u8; 4]]) {
+    let Some(c) = tick.as_mut() else { return };
+    for f in frames {
+        let Some(v) = c.next() else {
+            *tick = None;
+            return;
+        };
+        let l = i16::from_le_bytes([f[0], f[1]]).saturating_add(v as i16);
+        let r = i16::from_le_bytes([f[2], f[3]]).saturating_add((v >> 16) as i16);
+        f[..2].copy_from_slice(&l.to_le_bytes());
+        f[2..].copy_from_slice(&r.to_le_bytes());
+    }
+}
+
+/// [`mix_tick`] into interleaved stereo samples (a headset's block).
+pub fn mix_tick_pcm(tick: &mut Option<rp_audio::chime::Chime<4>>, pcm: &mut [i16]) {
+    let Some(c) = tick.as_mut() else { return };
+    for lr in pcm.as_chunks_mut::<2>().0 {
+        let Some(v) = c.next() else {
+            *tick = None;
+            return;
+        };
+        lr[0] = lr[0].saturating_add(v as i16);
+        lr[1] = lr[1].saturating_add((v >> 16) as i16);
+    }
+}
+
+#[cfg(test)]
+mod tick_tests {
+    use super::*;
+    use rp_audio::chime::{Chime, TICK};
+
+    /// R850: over silence the tick is the tick; over a loud song it clips,
+    /// never wraps; it ends and is let go, the song left as it was.
+    #[test]
+    fn a_tick_mixes_over_the_song_and_is_let_go_at_its_end() {
+        let alone: std::vec::Vec<u32> = Chime::new(&TICK, 44_100, 12_000).collect();
+        let n = alone.len();
+        assert_eq!(n, 1_764);
+        let mut t = Some(Chime::new(&TICK, 44_100, 12_000));
+        let mut ring = std::vec![[0u8; 4]; 1_024];
+        mix_tick(&mut t, &mut ring);
+        for (f, v) in ring.iter().zip(&alone) {
+            assert_eq!(u32::from_le_bytes(*f), *v);
+        }
+        let mut loud = std::vec![[0xFF, 0x7F, 0x00, 0x80]; 1_024];
+        mix_tick(&mut t, &mut loud);
+        assert!(t.is_none(), "740 frames left: ended and let go");
+        for f in &loud[..n - 1_024] {
+            let l = i16::from_le_bytes([f[0], f[1]]);
+            let r = i16::from_le_bytes([f[2], f[3]]);
+            assert!(
+                l >= 32_767 - 12_000 && r <= -32_768 + 12_000,
+                "clipped, never wrapped"
+            );
+        }
+        assert!(
+            loud[n - 1_024..]
+                .iter()
+                .all(|f| *f == [0xFF, 0x7F, 0x00, 0x80])
+        );
+        let mut pcm = [100i16; 8];
+        let mut u = Some(Chime::new(&TICK, 44_100, 12_000));
+        mix_tick_pcm(&mut u, &mut pcm);
+        assert_eq!(pcm[0], 100 + alone[0] as i16);
+        mix_tick_pcm(&mut None, &mut pcm);
+    }
+}

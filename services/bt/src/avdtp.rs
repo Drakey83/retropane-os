@@ -416,6 +416,9 @@ pub struct Source {
     n_sinks: usize,
     /// The sink's last delay report, in tenths of a millisecond.
     delay: Option<u16>,
+    /// STARTs and SUSPENDs the headset refused (each one tried again by
+    /// the caller's clock, never left as a stream that never starts).
+    pub refusals: u16,
 }
 
 impl Default for Source {
@@ -448,6 +451,7 @@ impl Source {
             delay: None,
             remote: None,
             config: None,
+            refusals: 0,
             waiting: None,
             label: 0,
             sinks: [0; 4],
@@ -560,6 +564,13 @@ impl Source {
         if let (State::Open, Some(r)) = (self.state, self.remote) {
             self.command(sig::START, &[r << 2], send);
         }
+    }
+
+    /// Whether the stream runs (the headset accepted a START, or asked
+    /// for one itself).
+    #[must_use]
+    pub fn is_streaming(&self) -> bool {
+        self.state == State::Streaming
     }
 
     /// Pauses streaming.
@@ -714,7 +725,10 @@ impl Source {
             sig::GET_CAPABILITIES | sig::SET_CONFIGURATION if self.state == State::Idle => {
                 self.next_sink(send)
             }
-            sig::START | sig::SUSPEND => Note::Nothing,
+            sig::START | sig::SUSPEND => {
+                self.refusals = self.refusals.saturating_add(1);
+                Note::Nothing
+            }
             _ => {
                 self.reset();
                 Note::Failed
@@ -954,4 +968,46 @@ fn caps(mut b: &[u8]) -> Option<(bool, Option<Sbc>)> {
         b = &rest[len..];
     }
     Some((transport, sbc))
+}
+
+/// A START the headset hasn't answered (or refused) in this long (ms) is
+/// sent again while a sound waits. The owner's A50, kit os-0043 and the
+/// replay today-0161: the music sent 0 blocks for whole songs, the radio
+/// idle (6 buffers free, the link active), because its one START per
+/// song was never answered as streaming and nothing asked again. Bluedroid
+/// and BlueZ give a command 2-3 s and then drop the stream; ours asks
+/// again, as a headset that missed one answers the next.
+pub const START_RETRY_MS: u32 = 500;
+
+/// Whether a paused stream's START goes now, the last having gone at
+/// `start_at` (ms): `None` not yet, `Some(true)` sent again.
+#[must_use]
+pub const fn start_due(start_at: Option<u32>, now: u32) -> Option<bool> {
+    match start_at {
+        None => Some(false),
+        Some(t) if now.wrapping_sub(t) < START_RETRY_MS => None,
+        Some(_) => Some(true),
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    /// today-0161 and os-0043: one START a song, never answered, and the
+    /// song sent nothing. Asked at once, then again each 500 ms until the
+    /// stream runs, across the clock's wrap; a refused one counted.
+    #[test]
+    fn an_unanswered_start_is_asked_again_until_the_stream_runs() {
+        assert_eq!(start_due(None, 107_241), Some(false));
+        assert_eq!(start_due(Some(107_241), 107_500), None);
+        assert_eq!(start_due(Some(107_241), 107_741), Some(true));
+        assert_eq!(start_due(Some(u32::MAX - 100), 50), None);
+        assert_eq!(start_due(Some(u32::MAX - 100), 400), Some(true));
+        let mut s = Source::new();
+        assert_eq!(s.refusals, 0);
+        assert_eq!(s.refused(sig::START, &mut |_| {}), Note::Nothing);
+        assert_eq!(s.refusals, 1);
+        assert!(!s.is_streaming());
+    }
 }

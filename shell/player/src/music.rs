@@ -2528,6 +2528,16 @@ impl Pace {
         owed as u32
     }
 
+    /// The stream can't take samples yet (its START unanswered): until
+    /// the first is sent the count starts from now, so a slow start is not
+    /// owed as a burst the headset drops (today-0161: a song waiting on
+    /// its stream read 984 ms behind before a sample went).
+    pub fn wait(&mut self, now: u32) {
+        if self.sent == 0 {
+            self.start = now;
+        }
+    }
+
     /// `n` samples were sent.
     pub fn sent(&mut self, n: u32) {
         self.sent += u64::from(n);
@@ -2575,6 +2585,13 @@ mod tests {
         q.sent(n);
         assert_eq!(q.behind_ms(2_001), 0);
         assert_eq!(q.take_stall_ms(), 1_904);
+        // a stream waiting to start owes nothing for the wait
+        let mut w = Pace::new(44_100, 4_410, 0);
+        w.wait(900);
+        assert_eq!(w.owed(900), 4_410, "the lead alone");
+        w.sent(4_410);
+        w.wait(1_900);
+        assert_eq!(w.behind_ms(1_900), 902, "once sending, a wait is lag");
         // a clock that went backwards is no stall
         let mut r = Pace::new(44_100, 4_410, 5_000);
         assert_eq!(r.owed(4_000), 0, "a late pass's old time: nothing yet");

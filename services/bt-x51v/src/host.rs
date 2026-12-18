@@ -164,6 +164,11 @@ pub struct Polled {
 /// Links at once (`rp_bt::conn::Links`' room).
 const LINES: usize = 2;
 
+/// Pieces out this long with no report of any sent (µs) are counted free
+/// again ([`Host::check_stall`]): ten times the link's flush timeout, and
+/// past four of a dozing link's sniff wakes (500 ms apart).
+pub const STALL_US: u64 = 2_000_000;
+
 /// One link: its handle and device, its channels (numbered apart from the
 /// other's, so a channel's number says its link) and its frames' pieces.
 struct Line {
@@ -275,6 +280,15 @@ pub struct Host {
     /// (bta2dp-0024). See [`Host::busy_us`].
     busy_us: u64,
     busy_from: u32,
+    /// The last report of pieces sent, or the first piece out after an
+    /// idle radio (ticks): [`Host::check_stall`]'s clock.
+    landed_at: u32,
+    /// Pieces counted free again by [`Host::check_stall`] (the radio held
+    /// them past [`STALL_US`] and reported none).
+    pub reclaimed: u32,
+    /// Sends dropped rather than overrun the radio's buffers
+    /// ([`Host::send`]).
+    pub overran: u32,
 }
 
 /// HCI Read and Write Class of Device.
@@ -335,6 +349,9 @@ impl Host {
             delivered: 0,
             busy_us: 0,
             busy_from: 0,
+            landed_at: 0,
+            reclaimed: 0,
+            overran: 0,
         })
     }
 
@@ -398,6 +415,9 @@ impl Host {
             delivered: 0,
             busy_us: 0,
             busy_from: 0,
+            landed_at: 0,
+            reclaimed: 0,
+            overran: 0,
         }
     }
 
@@ -1019,6 +1039,16 @@ impl Host {
             let waited = us_since(t0);
             self.wait_us += waited;
             self.wait_max_us = self.wait_max_us.max(waited as u32);
+            if self.room.free() == 0 {
+                // a second and still no buffer: dropped, never sent past
+                // the radio's room (HCI's flow control, Core 4.1.1): an
+                // overrun piece is lost in the radio and its buffer was
+                // counted out for good (os-0043: 1 of 6 free for minutes,
+                // the music at bitpool 2, the game handed 0)
+                self.overran = self.overran.saturating_add(1);
+                self.unsent = self.unsent.saturating_add(1);
+                return;
+            }
             let t1 = rt::ticks();
             let _ = port.send(&self.acl[..n]);
             self.line_us += us_since(t1);
@@ -1033,6 +1063,7 @@ impl Host {
     /// came.
     #[inline(never)]
     pub fn poll(&mut self, port: &mut Uart, ms: u32, frame: &mut [u8; FRAME]) -> Option<Polled> {
+        self.check_stall();
         let n = match self.unhold() {
             Some(n) => n,
             None => match port.framed(&mut self.pkt, ms) {
@@ -1152,6 +1183,7 @@ impl Host {
     fn flew(&mut self, handle: u16, bytes: usize) {
         if self.room.idle() {
             self.busy_from = rt::ticks();
+            self.landed_at = self.busy_from;
         }
         self.room.sent(handle, bytes);
     }
@@ -1167,6 +1199,27 @@ impl Host {
             }
     }
 
+    /// Pieces out with no report for [`STALL_US`] counted free again. The
+    /// link's flush timeout ([`FLUSH_SLOTS`], 200 ms) has the radio give
+    /// up on a piece long before, and a flushed piece is reported sent as
+    /// a delivered one is (Core 7.7.19), so a report this late is one that
+    /// was lost: os-0043 held 5 of the radio's 6 buffers for over 200 s
+    /// with the link up, the music's sends refused the whole time. Linux
+    /// ends the link after 45 s of this (`hci_link_tx_to`); ours keeps the
+    /// link and the music, the count put right and logged.
+    pub fn check_stall(&mut self) {
+        if self.room.idle() || us_since(self.landed_at) < STALL_US {
+            return;
+        }
+        let back = self.room.reclaim();
+        if !self.room.idle() || back == 0 {
+            return;
+        }
+        self.busy_us += us_since(self.busy_from);
+        self.reclaimed = self.reclaimed.saturating_add(u32::from(back));
+        self.landed_at = rt::ticks();
+    }
+
     /// The first `m` bytes of `pkt`, if they report pieces sent: their
     /// buffers free and their bytes delivered; how many pieces.
     fn landed(&mut self, m: usize) -> u16 {
@@ -1177,6 +1230,7 @@ impl Host {
             n = n.saturating_add(count);
         }
         if n > 0 {
+            self.landed_at = rt::ticks();
             self.reports = self.reports.saturating_add(1);
             self.freed = self.freed.saturating_add(u32::from(n));
             if !was && self.room.idle() {
