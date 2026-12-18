@@ -8826,13 +8826,25 @@ fn the_keyboard_button_puts_the_keyboard_away_and_brings_it_back() {
     ada_to_her_number(&mut s);
     assert!(s.targets().any(|t| t == Target::Keys));
     assert!(s.prog_field.is_some());
+    let _ = log_of(&mut s);
     tap_t(&mut s, Target::Keys);
     drawn(&mut s);
     assert_eq!(s.prog_field, None, "the keyboard away");
+    // R868: each tap in the run log with what it did
+    let log = log_of(&mut s);
+    assert!(
+        log.contains("keyboard: its button tapped, the keys away"),
+        "{log}"
+    );
     assert!(s.targets().any(|t| t == Target::Keys), "its button stays");
     tap_t(&mut s, Target::Keys);
     drawn(&mut s);
     assert!(s.prog_field.is_some(), "the keyboard back");
+    let log = log_of(&mut s);
+    assert!(
+        log.contains("keyboard: its button tapped, the keys up"),
+        "{log}"
+    );
 }
 
 /// R707 (kit os-0018: the X51v's battery died with no warning and nothing

@@ -186,6 +186,16 @@ mod image {
     // and an older build overflowed its stack (2026-10-17).
     /// The icon maker (its contrast map, R629, kept out of `main`'s frame:
     /// the stack rule).
+    /// A card's handle made empty in its place in the RAM pool, in a frame
+    /// of its own: written in `main` its 320-byte temporary stayed in
+    /// `main`'s frame and took rp-today past its stack's 75% line.
+    #[inline(never)]
+    fn no_card_in(
+        slot: &'static mut core::mem::MaybeUninit<Option<(Card, u32)>>,
+    ) -> &'static mut Option<(Card, u32)> {
+        slot.write(None)
+    }
+
     static MAKER: rt::Slot<rp_today::Maker<'static>> = rt::Slot::new();
 
     /// `make()` placed in `words` of the RAM pool, for the rest of the
@@ -2770,18 +2780,16 @@ mod image {
         else {
             crash(format_args!("no room for the cards"))
         };
-        let cf = cf.write(None);
+        let cf = no_card_in(cf);
         let Some((card_at, cards_bytes)) =
             rp_hal_mem::uninit_in::<Option<(Card, u32)>>(cards_bytes)
         else {
             crash(format_args!("no room for the cards"))
         };
-        let card_at = card_at.write(None);
-        let Some((covers, _)) = rp_hal_mem::uninit_in::<rp_today::cardfiles::Places>(cards_bytes)
-        else {
+        let card_at = no_card_in(card_at);
+        if !covers_in_pool(cards_bytes) {
             crash(format_args!("no room for the covers' places"))
-        };
-        covers_in(covers.write(rp_today::cardfiles::Places::NEW));
+        }
         let shell = rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(shell_words))
             .map(|(m, _)| Shell::new_in(m, rp_today::shell_fonts(), icons, true));
         let Some(shell) = shell else {

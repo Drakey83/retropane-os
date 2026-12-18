@@ -506,9 +506,35 @@ pub(super) type SongInfo = Option<(u8, rp_today::cardfiles::Song)>;
 static COVERS_AT: rt::Global<Option<&'static mut rp_today::cardfiles::Places>> =
     rt::Global::new(None);
 
-/// The covers' places laid in the RAM pool, once at the start.
-pub(super) fn covers_in(at: &'static mut rp_today::cardfiles::Places) {
+/// The covers' places laid in `bytes` of the RAM pool, once at the start;
+/// false if they don't fit. A frame of its own: made in `main` (even
+/// through `Places::make`) the kilobyte stayed in `main`'s frame and took
+/// rp-today's stack past its 75% line (measured: 32,000 B to 33,024 B).
+#[inline(never)]
+pub(super) fn covers_in_pool(bytes: &'static mut [u8]) -> bool {
+    let Some((slot, _)) = rp_hal_mem::uninit_in::<rp_today::cardfiles::Places>(bytes) else {
+        return false;
+    };
+    let at = rp_today::cardfiles::Places::make(slot);
     COVERS_AT.with(|p| *p = Some(at));
+    true
+}
+
+/// A page of the library's songs from `from` (`CARDLIB`), the covers'
+/// places noted as it reads. Its own frame, kept off the card questions'
+/// deepest path (a cover's read through the folder's pictures): inlined
+/// there it took rp-today's stack past its 75% line.
+#[inline(never)]
+fn library_page(
+    c: &mut Card,
+    start: u32,
+    from: usize,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    COVERS_AT.with(|p| match p {
+        Some(p) => rp_today::cardfiles::library(c, start, from, out, p),
+        None => Err("no room for the covers' places"),
+    })
 }
 
 /// The covers' places forgotten (the card changed under them).
@@ -757,12 +783,7 @@ pub(super) fn card_asked_in(
         // The Music app's library (R756): "from", a page of songs' words.
         (b"CARDLIB", _) => {
             rp_hal_x51v::cardsink::settle_sd();
-            COVERS_AT.with(|p| match p {
-                Some(p) => {
-                    rp_today::cardfiles::library(&mut *c, start, number.unwrap_or(0), out, p)
-                }
-                None => Err("no room for the covers' places"),
-            })
+            library_page(&mut *c, start, number.unwrap_or(0), out)
         }
         (b"CARDFILE", Some(k)) => {
             // "n kind [offset]".

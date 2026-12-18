@@ -1346,35 +1346,48 @@ struct Place {
     song: u16,
 }
 
+impl Place {
+    const NONE: Self = Self {
+        lba: 0,
+        at: 0,
+        len: 0,
+        song: 0,
+    };
+}
+
 /// Where the covers of the songs lately listed or shown lie (R801): the
 /// library's own read ([`library`]) passes each song's tag and says where
 /// its picture is, so a cover is then read with no mount, no folder walked
 /// and no tag read again (41 ms a cover on the X51v, 76 to 144 for a song
 /// with none, today-0139). Sixteen bytes a song where Windows Media Player
 /// and Android keep a database of pictures beside the songs.
-pub struct Places([Place; PLACES]);
+pub struct Places {
+    at: [Place; PLACES],
+}
 
 const PLACES: usize = 64;
 
 impl Places {
     /// Nothing known.
-    pub const NEW: Self = Self(
-        [Place {
-            lba: 0,
-            at: 0,
-            len: 0,
-            song: 0,
-        }; PLACES],
-    );
+    pub const NEW: Self = Self {
+        at: [Place::NONE; PLACES],
+    };
+
+    /// [`Self::NEW`] made in `slot`, a place at a time (its kilobyte never
+    /// on the maker's stack: rp-today's `main` makes it in the RAM pool).
+    #[inline(never)]
+    pub fn make(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(slot, Places { at: @each Place::NONE })
+    }
 
     /// The card's songs or covers changed: nothing known of them any more.
     pub fn clear(&mut self) {
-        *self = Self::NEW;
+        self.at.fill(Place::NONE);
     }
 
     fn put(&mut self, song: usize, place: Option<(u32, u64, u32)>) {
-        let slot = &mut self.0[song % PLACES];
-        *slot = Self::NEW.0[0];
+        let slot = &mut self.at[song % PLACES];
+        *slot = Place::NONE;
         if let Some((lba, at, len)) = place
             && let (Ok(at), Ok(k)) = (u32::try_from(at), u16::try_from(song + 1))
         {
@@ -1414,7 +1427,7 @@ impl Places {
         offset: u32,
         out: &mut [u8],
     ) -> Option<Result<usize, &'static str>> {
-        let p = self.0[n % PLACES];
+        let p = self.at[n % PLACES];
         if usize::from(p.song) != n + 1 {
             return None;
         }

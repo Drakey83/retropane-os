@@ -3702,6 +3702,10 @@ impl Shell {
             Target::Keys => {
                 self.kb_away = !self.kb_away;
                 self.program_keyboard();
+                // R868: every tap on the bar's keyboard button in the run
+                // log, with what the shell did, so the X51v says which
+                // road the owner's "does nothing" took
+                self.log_keys_button();
             }
             Target::Bar => {
                 self.set_shade(true);
@@ -5501,10 +5505,28 @@ impl Shell {
         } else {
             &said[..n.min(said.len())]
         });
+        // R868: whether the keys went away after it
+        line.push(if self.prog_field.is_some() {
+            b"; the keys still up"
+        } else {
+            b"; the keys away"
+        });
         // The newline always fits: the line was cut one byte short.
         let n = line.len();
         buf[n] = b'\n';
         self.push_log(&buf[..=n]);
+    }
+
+    /// R868's line: the bar's keyboard button tapped, the field the
+    /// program asks for, and whether the keys are now up or away.
+    fn log_keys_button(&mut self) {
+        let asked = self.kb_asked;
+        let line: &[u8] = match (asked.is_some(), self.prog_field.is_some()) {
+            (false, _) => b"keyboard: its button tapped, no field asked\n",
+            (true, true) => b"keyboard: its button tapped, the keys up\n",
+            (true, false) => b"keyboard: its button tapped, the keys away\n",
+        };
+        self.push_log(line);
     }
 
     fn push_log(&mut self, l: &[u8]) {
