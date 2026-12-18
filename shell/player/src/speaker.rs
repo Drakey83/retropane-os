@@ -133,7 +133,8 @@ mod tick_tests {
     fn a_tick_mixes_over_the_song_and_is_let_go_at_its_end() {
         let alone: std::vec::Vec<u32> = Chime::new(&TICK, 44_100, 12_000).collect();
         let n = alone.len();
-        assert_eq!(n, 1_764);
+        assert_eq!(n, 44_100 * rp_audio::chime::TICK_MS as usize / 1000);
+        assert!(n > 1_024, "the tick outlasts the first ring");
         let mut t = Some(Chime::new(&TICK, 44_100, 12_000));
         let mut ring = std::vec![[0u8; 4]; 1_024];
         mix_tick(&mut t, &mut ring);
@@ -142,7 +143,7 @@ mod tick_tests {
         }
         let mut loud = std::vec![[0xFF, 0x7F, 0x00, 0x80]; 1_024];
         mix_tick(&mut t, &mut loud);
-        assert!(t.is_none(), "740 frames left: ended and let go");
+        assert!(t.is_none(), "the rest of it: ended and let go");
         for f in &loud[..n - 1_024] {
             let l = i16::from_le_bytes([f[0], f[1]]);
             let r = i16::from_le_bytes([f[2], f[3]]);

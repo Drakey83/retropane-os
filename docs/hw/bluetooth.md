@@ -1115,6 +1115,15 @@ kit after c109b76a never has both on under the headset's music and
 alternates combo-off-Gemini-on with both off every 10 s to pick one;
 reading the chip less often (unproven) is set aside until that is in.
 
+**Measured and kept (today-0167, kit 39a76bd8, 2026-12-18):** with Wi-Fi
+on, combo off with Soft Gemini on freed 586 buffers per 10 s, both off
+572-575; both played 10 s in 10, 0-67 ms behind, the same as Wi-Fi off
+(the owner: "the music sounded good with bt and wifi"). Kept: combo mode
+off and Soft Gemini on while music goes to the headset, both on
+otherwise (`image::coex_trial`). The same run's Half-Life went to the
+speaker: the headset's stream, rested 20 s since the song's pause, didn't
+start in the game's 400 ms; now up to 1.5 s, under the game's load.
+
 **Two Windows Mobile-era articles (the owner sent them, 2026-12-18):**
 - Werner Ruotsalainen, "You have skipping or other problems with your
   stereo Bluetooth headphones? Read this!", Pocket PC Magazine blog,

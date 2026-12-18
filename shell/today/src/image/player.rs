@@ -67,12 +67,15 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
     let at = b.scratch.len().saturating_sub(8192);
     // (today-0164: waiting for the headset to go quiet first lost the
     // stream before the game had it, and the A50 refused every START
-    // after: handed the moment it streams, as before)
+    // after: handed the moment it streams, as before; today-0167: 400 ms
+    // was too short for a headset whose link had rested 20 s since the
+    // song's pause, where a playing one starts in 92 ms (today-0165), and
+    // the game went to the speaker: up to 1.5 s, under the game's load)
     while !b
         .svc
         .sink()
         .is_some_and(|s| s.stage() == rp_bt_x51v::sink::Stage::Streaming)
-        && rt::ticks().wrapping_sub(t0) < 400 * 3250
+        && rt::ticks().wrapping_sub(t0) < 1_500 * 3250
     {
         // (the loop's clock, as every other call the service sees: K1)
         let ms = music_ms();
@@ -87,9 +90,10 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
     }
     port.finish_sends();
     let Some(r) = b.svc.hand_out() else {
+        let (again, refused, why) = b.svc.starts();
         let _ = writeln!(
             RunLog,
-            "game: the headset's stream didn't start: the speaker plays"
+            "game: the headset's stream didn't start in 1.5 s ({again} STARTs again, {refused} refused, code {why}): the speaker plays"
         );
         return 0;
     };
@@ -1895,20 +1899,17 @@ pub(super) static MUSIC_CLOCK: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 /// with combo mode or Soft Gemini off, or both, the headset freed 506-572
 /// radio buffers per 10 s and the song played in real time; today-0166
 /// (c109b76a) had both on throughout and freed 302-377, playing 6 s in
-/// 10. So both are never on together under the headset's music: every 10
-/// s this kit alternates the two best, combo mode off with Soft Gemini on
-/// (0) and both off (1), each line saying which held, to pick one.
-static COEX_STAGE: rt::Global<u8> = rt::Global::new(0);
-
-/// The handshake now: (Wi-Fi's combo mode, Soft Gemini); both on while no
-/// music goes to a headset.
+/// 10. today-0167 (39a76bd8) alternated the two best: combo off with Soft
+/// Gemini on freed 586, both off 572-575, both in real time, 0-67 ms
+/// behind. Kept: combo off, Soft Gemini on (the Bluetooth side's
+/// protection stays), only while the headset plays; both on otherwise.
+///
+/// The handshake now: (Wi-Fi's combo mode, Soft Gemini): combo mode off
+/// while music goes to a headset.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 pub(crate) fn coex_trial() -> (bool, bool) {
-    if !hs_music() {
-        return (true, true);
-    }
-    (false, COEX_STAGE.with(|s| *s) == 0)
+    (!hs_music(), true)
 }
 
 /// When the OS's music last went to a headset ([`MUSIC_CLOCK`]'s ms).
@@ -2435,13 +2436,8 @@ pub(super) fn music_pass_in(
     if now.wrapping_sub(m.logged) >= 10_000 {
         m.logged = now;
         let air = crate::oswifi::air();
-        // (the stage the last 10 s ran: 0 combo off, 1 both off; 2 none:
-        // no music to a headset)
-        let stage = match coex_trial() {
-            (true, _) => 2u8,
-            (false, g) => u8::from(!g),
-        };
-        COEX_STAGE.with(|s| *s ^= 1);
+        // (combo mode off for the headset's music: 0; on: 1)
+        let stage = u8::from(coex_trial().0);
         let _ = writeln!(
             RunLog,
             "music: {} s: blocks {}, reads {} ({} us), card waits {}, full {}, behind {} ms ({}), dropped {}, lead {}, bitpool {} low {} now {} chg ({}); bufs {} ({} kept) freed {} ended {}; mode {:?} chg {} unsniff {}; restart {:?} reclaimed {} flushed {} sends-lost {}; wifi out {} in {} doze {} coex {}",
