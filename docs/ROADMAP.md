@@ -235,9 +235,12 @@ and ends by updating this section.
      the OS running on). **P6b's grants built 2026-12-17** (95d4b9f0):
      each helper thread held to the hosts os-0043 showed it touch, strict
      in the emulator's wall check (passed), counted and graded on the
-     X51v. Left: the next kit's log with no outside touch, then the
-     restart of a host whose call faults (R847); P4's whole replay
-     (running unattended 2026-12-17).
+     X51v; **proven on the X51v the same evening** by the unattended
+     whole-app replay (today-0161: no outside touch, every smoke check
+     PASS, the grants' numbering bug it found fixed first, 6167b17c).
+     Motion in that replay: animations median 57.8 fps, openings 44.2
+     (none under 30), under the finger 42.7 (9 of 11 under 60: item 3).
+     Left: the restart of a host whose call faults (R847).
    - K9, M3's background worker (the low frame rates of os-0032, R777).
      os-0042's verdict (`cargo xtask motion`): FAIL, animations median
      19.9 fps, under the finger 40.2, openings 39.0. Under the finger the
