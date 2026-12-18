@@ -3003,8 +3003,7 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
         // short of it)
         if let Some(why) = tail_taken(
             b.image,
-            s.span
-                .map(|(lo, hi)| (lo, hi.saturating_sub(u64::from(strokes)))),
+            s.span.map(|(lo, hi)| (lo, hi.saturating_sub(strokes))),
         ) {
             return Err(why);
         }
