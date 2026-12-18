@@ -120,3 +120,24 @@ fn a_quiet_program_gives_only_silence_and_no_error() {
     let most = got.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
     assert!(most <= 1, "a quiet program gave samples up to {most}");
 }
+
+/// Which program on this PC is making the sound (kit today-0172: Spotify
+/// heard on the PC, nothing on the X51v): each process id in
+/// `RP_PROBE_PIDS` (comma-separated) captured 3 s, its frames and peak
+/// printed. Silent; run it by name (`-- --ignored probe --nocapture`).
+#[test]
+#[ignore = "uses the PC's audio service"]
+fn probe_which_program_sounds() {
+    let Ok(pids) = std::env::var("RP_PROBE_PIDS") else { return };
+    for pid in pids.split(',').filter_map(|p| p.trim().parse::<u32>().ok()) {
+        let mut got = Vec::new();
+        let r = Loopback::start(pid, 48_000, 2).map(|mut cap| {
+            let t = std::time::Instant::now();
+            while t.elapsed().as_millis() < 3_000 {
+                let _ = cap.read(&mut got, 50);
+            }
+        });
+        let peak = got.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        println!("pid {pid}: {r:?}, {} frames, peak {peak}", got.len() / 2);
+    }
+}
