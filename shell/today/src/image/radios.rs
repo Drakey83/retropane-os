@@ -1924,6 +1924,7 @@ pub(super) fn wifi_loop_pass(
         if let Some(b) = bt.as_deref_mut() {
             let air = wifi.as_deref().and_then(crate::oswifi::Wifi::air);
             b.svc.wifi_air(air);
+            b.svc.trial_gemini(coex_trial().1);
             let joining = wifi.as_deref().is_some_and(crate::oswifi::Wifi::joining);
             if let Some(port) = b.port.as_mut() {
                 let did = b.svc.give_air(port, joining, now_ms as u32);
@@ -1948,8 +1949,8 @@ pub(super) fn wifi_loop_pass(
             }
         }
         if let Some(w) = wifi.as_mut() {
-            w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()));
-            w.trial_rx(coex_trial());
+            w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()) && coex_trial().0);
+            w.trial_rx(super::hs_music());
         }
         // The headset's sound (M6b): the chime's frames due, sent.
         if let Some(b) = bt.as_deref_mut() {

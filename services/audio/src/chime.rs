@@ -90,11 +90,17 @@ pub const TONES: [[Note; 4]; 6] = [
     [n(2093, 0, 120), n(2093, 220, 120), n(2093, 440, 160), REST],
 ];
 
-/// The volume's tick (R806): one short pip at the speaker's loudest pitch,
-/// heard at the level just set. Windows Mobile plays a wave file for it.
-pub const TICK: [Note; 4] = [n(2093, 0, TICK_MS), REST, REST, REST];
+/// The volume's tick (R806, R857): a short wooden "tock", heard at the
+/// level just set. The first one was a 40 ms pip at C7, a thin beep the
+/// owner found "not nostalgic enough" (2026-12-18); the click a 2000s
+/// handheld's volume made was short and dull, not a tone. Ours: F6 (in the
+/// speaker's loud band, docs/hw/audio.md) for 26 ms, its octave for the
+/// first 8 ms only, which the 4 ms rise and 6 ms fade leave as a knock of
+/// a transient on the note's front. Windows Mobile plays a wave file for
+/// it; this is made as it plays, 0 bytes kept.
+pub const TICK: [Note; 4] = [n(1397, 0, TICK_MS), n(2794, 0, 8), REST, REST];
 /// How long [`TICK`] lasts, ms.
-pub const TICK_MS: u32 = 40;
+pub const TICK_MS: u32 = 26;
 
 /// The rise, ms.
 const ATTACK_MS: u32 = 4;

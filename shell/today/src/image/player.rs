@@ -1890,20 +1890,25 @@ fn fed_at(next: usize, cur: usize, part_ticks: u32) -> u32 {
 /// the timer's 22 minutes).
 pub(super) static MUSIC_CLOCK: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 
-/// R850's trial (this kit only): while music plays to the headset with
-/// Wi-Fi on, every 10 s Wi-Fi's receive filter alternates between the
-/// firmware's (every network's beacons and broadcasts pass: today-0165
-/// took 100-260 frames/s while dozing, about 20/s under a game, which
-/// played clean to the headset) and our network only, each 10 s line
-/// saying which held and what was taken, by kind. 0 is the normal.
+/// R850: the chips' handshake while music plays to the headset with
+/// Wi-Fi on. today-0165 (kit 70069d4f) stepped through all four settings:
+/// with combo mode or Soft Gemini off, or both, the headset freed 506-572
+/// radio buffers per 10 s and the song played in real time; today-0166
+/// (c109b76a) had both on throughout and freed 302-377, playing 6 s in
+/// 10. So both are never on together under the headset's music: every 10
+/// s this kit alternates the two best, combo mode off with Soft Gemini on
+/// (0) and both off (1), each line saying which held, to pick one.
 static COEX_STAGE: rt::Global<u8> = rt::Global::new(0);
 
-/// Whether the trial has Wi-Fi taking our network's frames only now
-/// (never while no music goes to a headset).
+/// The handshake now: (Wi-Fi's combo mode, Soft Gemini); both on while no
+/// music goes to a headset.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-pub(crate) fn coex_trial() -> bool {
-    hs_music() && COEX_STAGE.with(|s| *s) == 1
+pub(crate) fn coex_trial() -> (bool, bool) {
+    if !hs_music() {
+        return (true, true);
+    }
+    (false, COEX_STAGE.with(|s| *s) == 0)
 }
 
 /// When the OS's music last went to a headset ([`MUSIC_CLOCK`]'s ms).
@@ -2430,12 +2435,16 @@ pub(super) fn music_pass_in(
     if now.wrapping_sub(m.logged) >= 10_000 {
         m.logged = now;
         let air = crate::oswifi::air();
-        // (the trial's stage the last 10 s ran: 1 our network only)
-        let stage = u8::from(coex_trial());
+        // (the stage the last 10 s ran: 0 combo off, 1 both off; 2 none:
+        // no music to a headset)
+        let stage = match coex_trial() {
+            (true, _) => 2u8,
+            (false, g) => u8::from(!g),
+        };
         COEX_STAGE.with(|s| *s ^= 1);
         let _ = writeln!(
             RunLog,
-            "music: {} s: blocks {}, reads {} ({} us), card waits {}, full {}, behind {} ms ({}), dropped {}, lead {}, bitpool {} low {} now {} chg ({}); bufs {} ({} kept) freed {} ended {}; mode {:?} chg {} unsniff {}; restart {:?} reclaimed {} flushed {} sends-lost {}; wifi out {} in {} doze {} ours-only {}",
+            "music: {} s: blocks {}, reads {} ({} us), card waits {}, full {}, behind {} ms ({}), dropped {}, lead {}, bitpool {} low {} now {} chg ({}); bufs {} ({} kept) freed {} ended {}; mode {:?} chg {} unsniff {}; restart {:?} reclaimed {} flushed {} sends-lost {}; wifi out {} in {} doze {} coex {}",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,

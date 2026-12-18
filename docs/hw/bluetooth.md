@@ -1071,7 +1071,7 @@ setting, the same song and air. If one wins, it becomes the setting; if
 none differs, the cost is elsewhere (Wi-Fi's receive time, a shared
 antenna) and the next step is measured, not guessed.
 
-**What the trial measured (today-0165, kit 70069d4f, 2026-12-17):** all
+**What the trial measured (today-0165, kit 70069d4f, 2026-12-18 morning):** all
 four settings 55-62 packets/s, against 80-87 with Wi-Fi off; one 10 s
 sample each, so none wins and the handshake isn't the lever. The songs
 were already at bitpool 19 (about 150 kbps) the whole time and still fell
@@ -1089,6 +1089,31 @@ to our network in wifistart-124, `Radio::rx_ours_only`), each line saying
 turned off for the music: the owner, "it needs to work with or without
 the wifi reguardless"). If our-network-only frees the air, Bluetooth's
 packets/s climb toward the Wi-Fi-off 80-87 in those lines.
+
+**What it measured (today-0166, kit c109b76a, 2026-12-18):** the same song,
+radio buffers the headset freed per 10 s: 576-580 before Wi-Fi joined
+(played in real time), 302-328 with the firmware's filter, 323-377 with
+our network only (Wi-Fi's frames taken 265-558 against 1,208-1,285): the
+filter works, and buys about 10%. The music needs about 576 and got about
+330, so it played 5-7 s of every 10 (the owner: "cuts out every second").
+**The frames are not the cost.** The game in today-0165, same headset,
+bitpool 19 and air, Wi-Fi connected, got 48 buffers a second (2,873 in 60
+s) and played in real time; Game Mode never reads the Wi-Fi chip, the OS
+reads it every pass. Hypothesis (unproven): the host's reads keep the
+dozing chip awake, and an awake chip holds the shared air.
+
+**Corrected the same day, against today-0165's lines (the owner: "look
+into the direction you were going when it was 85% better"):** that run's
+Wi-Fi-on lines freed 506-572 buffers per 10 s and played 9-10 s in 10;
+every one of them had combo mode or Soft Gemini off (combo off: 553-572;
+Soft Gemini off: 506; both off: 551-556), and none had both on. Today's
+302-377 is both on. The first reading of today-0165 ("all four settings
+55-62 packets/s, the handshake isn't the lever") compared them with a
+wrong Wi-Fi-off figure; Wi-Fi off in that run freed 586-655, the same as
+the good settings. **Both on together is what starves the headset.** The
+kit after c109b76a never has both on under the headset's music and
+alternates combo-off-Gemini-on with both off every 10 s to pick one;
+reading the chip less often (unproven) is set aside until that is in.
 
 **Two Windows Mobile-era articles (the owner sent them, 2026-12-18):**
 - Werner Ruotsalainen, "You have skipping or other problems with your
