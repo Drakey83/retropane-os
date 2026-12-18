@@ -1541,31 +1541,22 @@ fn r809_mocks() -> Vec<Mock> {
     all
 }
 
-/// R865 and R864's sheet: a full-screen app's title-bar minimize and X in
-/// the three looks built (`Shell::set_caption_look`), on Music's Songs with
-/// its ⋯ beside the tabs and R867's softkeys (Back, Pause); `mocks` draws
-/// each light and dark.
+/// R865 and R864 as built: a full-screen app's title-bar minimize and X
+/// (the owner's pick C), on Music's Songs: the band and its ⋯ on top, the
+/// tabs at the foot, R867's softkeys (Back, Pause); `mocks` draws it light
+/// and dark.
 fn r865_mocks() -> Vec<Mock> {
     const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n1|Coastline|Northwind|Harbor Lights|2|188\n2|Driftwood|Juniper Lane|Open Roads|1|240\n3|Evening Train|Juniper Lane|Open Roads|2|201\n4|First Light|Northwind|Harbor Lights|3|176\n5|Golden Fields|The Tidelines|Summer Static|1|233\n6|Highway Song|The Tidelines|Summer Static|2|219\n7|Lanterns|Juniper Lane|Open Roads|3|205\n";
     const PLAYER: &[u8] = b"P 0 61 214 1 1 1 220\nQ 0 0001020304050607\n";
-    let looks = [
-        (0u8, "r865-a", "R865 A: minimize and X as two glass keys"),
-        (1, "r865-b", "R865 B: one Vista-style group, the X red"),
-        (2, "r865-c", "R865 C: the marks alone, no keys"),
-    ];
-    looks
-        .into_iter()
-        .map(|(k, name, what)| Mock {
-            name,
-            what,
-            prepare: Box::new(move |s| {
-                s.set_caption_look(k);
-                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
-                p.show_music_app(rp_app_music::Tab::Songs, LIB, PLAYER);
-                open(s, p);
-            }),
-        })
-        .collect()
+    vec![Mock {
+        name: "r865",
+        what: "R865 as built: minimize and X as marks on the bar (the owner's pick C), Music's tabs at the foot",
+        prepare: Box::new(|s| {
+            let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+            p.show_music_app(rp_app_music::Tab::Songs, LIB, PLAYER);
+            open(s, p);
+        }),
+    }]
 }
 
 /// What the card and the player say in R809's mock-ups: a few songs, one

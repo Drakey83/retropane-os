@@ -1439,11 +1439,6 @@ pub struct Shell {
     left_today: bool,
     /// The X closed Music: its music stops too (R865), told to the image.
     stop_music: bool,
-    /// The minimize and X's look while the owner picks (R865's sheet):
-    /// 0 two boxes as Start's, 1 one joined group (Vista's), 2 the marks
-    /// alone.
-    #[cfg_attr(target_os = "none", allow(dead_code))]
-    caption_look: u8,
     from_kept: bool,
     /// The align screen, while it runs (over everything).
     align: Option<align::Align>,
@@ -1861,7 +1856,6 @@ macro_rules! shell_start {
             drawn_screen: None,
             left_today: false,
             stop_music: false,
-            caption_look: 0,
             from_kept: false,
             align: None,
             standby: None,
@@ -2927,62 +2921,14 @@ impl Shell {
         self.screen == Screen::Program && !self.has_desk() && self.lock.is_none()
     }
 
-    /// The minimize and X drawn in look `caption_look` (the owner's sheet
-    /// shows each), stylus-pressed and D-pad-focused as every title-bar
-    /// key.
+    /// The minimize and X, the marks alone on the bar (the owner's pick
+    /// C from R865's sheet, 2026-12-18), stylus-pressed and D-pad-focused
+    /// as every title-bar key.
     #[inline(never)]
     fn draw_caption(&self, f: &mut Frame) {
         let mark = TEXT;
         for t in [Target::Minimize, Target::CloseApp] {
             self.press_under(f, t);
-        }
-        // Looks 1 and 2 drawn for the owner's sheet only (the PC's
-        // previews): the image carries the one he picks, A until then
-        // (the image has no byte to spare under Game Mode's line)
-        #[cfg(not(target_os = "none"))]
-        let look = self.caption_look;
-        #[cfg(target_os = "none")]
-        let look = 0;
-        match look {
-            #[cfg(not(target_os = "none"))]
-            1 => {
-                // one glass group, the X's half red (Vista's caption keys)
-                const CLOSE_RED: Argb = rp_draw::look::theme(0xFFC4_3B2C);
-                const CLOSE_RED_DARK: Argb = rp_draw::look::theme(0xFF8E_2216);
-                let all = Rect::new(
-                    CAPTION_MIN.x,
-                    4,
-                    CAPTION_X.x + CAPTION_X.w - CAPTION_MIN.x,
-                    28,
-                );
-                f.push(Cmd::HGradient {
-                    r: CAPTION_X,
-                    left: CLOSE_RED,
-                    right: CLOSE_RED_DARK,
-                });
-                f.push(Cmd::Outline {
-                    r: all,
-                    color: EDGE_LIGHT,
-                });
-                f.push(Cmd::Tint {
-                    r: Rect::new(CAPTION_X.x - 2, 5, 1, 26),
-                    color: EDGE_LIGHT,
-                });
-            }
-            #[cfg(not(target_os = "none"))]
-            2 => {}
-            _ => {
-                for r in [CAPTION_MIN, CAPTION_X] {
-                    f.push(Cmd::Outline {
-                        r,
-                        color: EDGE_LIGHT,
-                    });
-                }
-                f.push(Cmd::Tint {
-                    r: Rect::new(CAPTION_X.x + 1, 5, CAPTION_X.w - 2, 26),
-                    color: rp_draw::look::theme(0x60C4_3B2C),
-                });
-            }
         }
         // minimize: a bar low in its box
         f.push(Cmd::Tint {
@@ -3001,11 +2947,6 @@ impl Shell {
         }
         self.decorate(f, Target::Minimize);
         self.decorate(f, Target::CloseApp);
-    }
-
-    /// The minimize and X's look for the owner's sheet (R865).
-    pub fn set_caption_look(&mut self, look: u8) {
-        self.caption_look = look;
     }
 
     /// Whether `x, y` is on a full-screen app's minimize or X (the bar's
