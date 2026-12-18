@@ -500,9 +500,25 @@ pub(super) fn song_of<'m>(
 /// loop's alone (R779 M1b-2: os-0030's 748 ms details read held the
 /// player; now it holds nothing the sound thread needs).
 pub(super) type SongInfo = Option<(u8, rp_today::cardfiles::Song)>;
-/// R801: where the listed songs' covers lie on the card.
-static COVERS_AT: rt::Global<rp_today::cardfiles::Places> =
-    rt::Global::new(rp_today::cardfiles::Places::NEW);
+/// R801: where the listed songs' covers lie on the card, in the RAM pool
+/// (1 KB out of the image's zeroed RAM: R865's title-bar keys took the
+/// image past Game Mode's megabyte), given at the start by `covers_in`.
+static COVERS_AT: rt::Global<Option<&'static mut rp_today::cardfiles::Places>> =
+    rt::Global::new(None);
+
+/// The covers' places laid in the RAM pool, once at the start.
+pub(super) fn covers_in(at: &'static mut rp_today::cardfiles::Places) {
+    COVERS_AT.with(|p| *p = Some(at));
+}
+
+/// The covers' places forgotten (the card changed under them).
+fn covers_clear() {
+    COVERS_AT.with(|p| {
+        if let Some(p) = p {
+            p.clear();
+        }
+    });
+}
 
 /// A page's question of the card answered into `out`: how long the
 /// answer is, or why not. `ask` is the question, its words and its
@@ -688,7 +704,7 @@ pub(super) fn card_asked_in(
                 return Err("it is playing: stop it first");
             }
             rp_hal_x51v::cardsink::settle_sd();
-            COVERS_AT.with(rp_today::cardfiles::Places::clear);
+            covers_clear();
             rp_today::cardfiles::song_drop(&mut *c, start, k)?;
             sound::with(|p| {
                 if let Some(m) = p.music.as_mut() {
@@ -741,8 +757,10 @@ pub(super) fn card_asked_in(
         // The Music app's library (R756): "from", a page of songs' words.
         (b"CARDLIB", _) => {
             rp_hal_x51v::cardsink::settle_sd();
-            COVERS_AT
-                .with(|p| rp_today::cardfiles::library(&mut *c, start, number.unwrap_or(0), out, p))
+            COVERS_AT.with(|p| match p {
+                Some(p) => rp_today::cardfiles::library(&mut *c, start, number.unwrap_or(0), out, p),
+                None => Err("no room for the covers' places"),
+            })
         }
         (b"CARDFILE", Some(k)) => {
             // "n kind [offset]".
@@ -828,7 +846,7 @@ pub(super) fn card_asked_in(
             // (cardfiles::put_from): no file need fit the pool.
             let (scratch, piece) = out.split_at_mut(rp_today::cardfiles::SCRATCH);
             rp_hal_x51v::cardsink::settle_sd();
-            COVERS_AT.with(rp_today::cardfiles::Places::clear);
+            covers_clear();
             rp_today::cardfiles::put_from(&mut *c, start, rest, len, scratch, piece, body)
                 .map(|()| 0)
         }
@@ -863,11 +881,11 @@ pub(super) fn song_ask(
             rp_hal_x51v::cardsink::settle_sd();
             let offset = second.unwrap_or(0);
             picture_piece(offset > 0, out, &mut |out| {
-                if let Some(said) = COVERS_AT.with(|p| p.piece(&mut *card, k, offset, out)) {
+                if let Some(said) = COVERS_AT.with(|p| p.as_deref().and_then(|p| p.piece(&mut *card, k, offset, out))) {
                     return said;
                 }
                 let s = song_of(info, card, at, k)?;
-                COVERS_AT.with(|p| p.keep(k, s));
+                COVERS_AT.with(|p| p.as_deref_mut().map(|p| p.keep(k, s)));
                 rp_today::cardfiles::cover_piece(&mut *card, at, s, offset, out)
             })
         }
@@ -879,7 +897,7 @@ pub(super) fn song_ask(
             // The album has a cover now (or the try failed): the song
             // is found again when next asked about.
             *info = None;
-            COVERS_AT.with(rp_today::cardfiles::Places::clear);
+            covers_clear();
             if what == b"CARDPICK" {
                 return rp_today::cardfiles::keep_cover_from(
                     &mut *card, at, &song, k, scratch, piece,

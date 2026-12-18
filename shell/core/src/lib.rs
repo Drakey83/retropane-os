@@ -1442,6 +1442,7 @@ pub struct Shell {
     /// The minimize and X's look while the owner picks (R865's sheet):
     /// 0 two boxes as Start's, 1 one joined group (Vista's), 2 the marks
     /// alone.
+    #[cfg_attr(target_os = "none", allow(dead_code))]
     caption_look: u8,
     from_kept: bool,
     /// The align screen, while it runs (over everything).
@@ -2929,16 +2930,25 @@ impl Shell {
     /// The minimize and X drawn in look `caption_look` (the owner's sheet
     /// shows each), stylus-pressed and D-pad-focused as every title-bar
     /// key.
+    #[inline(never)]
     fn draw_caption(&self, f: &mut Frame) {
-        const CLOSE_RED: Argb = rp_draw::look::theme(0xFFC4_3B2C);
-        const CLOSE_RED_DARK: Argb = rp_draw::look::theme(0xFF8E_2216);
         let mark = TEXT;
         for t in [Target::Minimize, Target::CloseApp] {
             self.press_under(f, t);
         }
-        match self.caption_look {
+        // Looks 1 and 2 drawn for the owner's sheet only (the PC's
+        // previews): the image carries the one he picks, A until then
+        // (the image has no byte to spare under Game Mode's line)
+        #[cfg(not(target_os = "none"))]
+        let look = self.caption_look;
+        #[cfg(target_os = "none")]
+        let look = 0;
+        match look {
+            #[cfg(not(target_os = "none"))]
             1 => {
                 // one glass group, the X's half red (Vista's caption keys)
+                const CLOSE_RED: Argb = rp_draw::look::theme(0xFFC4_3B2C);
+                const CLOSE_RED_DARK: Argb = rp_draw::look::theme(0xFF8E_2216);
                 let all = Rect::new(CAPTION_MIN.x, 4, CAPTION_X.x + CAPTION_X.w - CAPTION_MIN.x, 28);
                 f.push(Cmd::HGradient {
                     r: CAPTION_X,
@@ -2954,6 +2964,7 @@ impl Shell {
                     color: EDGE_LIGHT,
                 });
             }
+            #[cfg(not(target_os = "none"))]
             2 => {}
             _ => {
                 for r in [CAPTION_MIN, CAPTION_X] {
@@ -3213,11 +3224,19 @@ impl Shell {
         // The organiser apps' controls and the reminder banner's buttons
         // before what they may lie over (the banner over Today's hero).
         // (minimize and X before the bar they lie on)
-        let today = [Target::Start]
-            .into_iter()
-            .chain(self.shows_caption().then_some(Target::Minimize))
-            .chain(self.shows_caption().then_some(Target::CloseApp))
-            .chain([Target::Bar, Target::Volume])
+        // (one list either way: a chain per key grew every caller, R865)
+        const HEAD: [Target; 5] = [
+            Target::Start,
+            Target::Minimize,
+            Target::CloseApp,
+            Target::Bar,
+            Target::Volume,
+        ];
+        const HEAD_BARE: [Target; 3] = [Target::Start, Target::Bar, Target::Volume];
+        let head: &'static [Target] = if self.shows_caption() { &HEAD } else { &HEAD_BARE };
+        let today = head
+            .iter()
+            .copied()
             .chain(self.shows_ok().then_some(Target::Ok))
             .chain((0..back).map(|_| Target::Back))
             .chain((0..hero).map(|_| Target::Hero))

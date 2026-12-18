@@ -213,8 +213,6 @@ mod image {
     type Windowless = [(u32, [(u16, u16, u32); 3], usize, Option<(u32, u32)>); 16];
     static DIAL_IMGS: rt::Slot<[rp_draw::Image; rp_shell::station::DIALS.len()]> = rt::Slot::new();
     /// The SD card and the CF card: in `.bss`, not `main`'s frame.
-    static CF: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
-    static CARD: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
     // The radar's rain cells' descriptions (their pixels are in the RAM pool).
     static RADAR_IMGS: rt::Slot<[rp_draw::Image; 3]> = rt::Slot::new();
     /// The wallpaper this image was built with (`RP_TODAY_WALLPAPER`).
@@ -2282,6 +2280,14 @@ mod image {
         // os-0042's recording files over the link took it past again)
         let (latency_words, rest) =
             rest.split_at_mut(core::mem::size_of::<[Latency; 8]>().div_ceil(4) + 2);
+        // The two cards' handles and where the songs' covers lie (2 KB),
+        // in the pool too (R865's title-bar keys took the image past again)
+        let (cards_words, rest) = rest.split_at_mut(
+            (2 * core::mem::size_of::<Option<(Card, u32)>>()
+                + core::mem::size_of::<rp_today::cardfiles::Places>())
+            .div_ceil(4)
+                + 6,
+        );
         let (ahead_words, rest) = rest
             .split_at_mut(core::mem::size_of::<Option<rp_app::aurora::Painter>>().div_ceil(4) + 2);
         let mut rain_store = rp_today::rain::Store::new(rp_hal_mem::words_as_bytes_mut(rain_words));
@@ -2759,9 +2765,19 @@ mod image {
         );
         let pack_shown = 0u8;
 
-        let Some(cf) = CF.put_with(|| None) else {
-            crash(format_args!("started twice"))
+        let cards_bytes = rp_hal_mem::words_as_bytes_mut(cards_words);
+        let Some((cf, cards_bytes)) = rp_hal_mem::uninit_in::<Option<(Card, u32)>>(cards_bytes) else {
+            crash(format_args!("no room for the cards"))
         };
+        let cf = cf.write(None);
+        let Some((card_at, cards_bytes)) = rp_hal_mem::uninit_in::<Option<(Card, u32)>>(cards_bytes) else {
+            crash(format_args!("no room for the cards"))
+        };
+        let card_at = card_at.write(None);
+        let Some((covers, _)) = rp_hal_mem::uninit_in::<rp_today::cardfiles::Places>(cards_bytes) else {
+            crash(format_args!("no room for the covers' places"))
+        };
+        covers_in(covers.write(rp_today::cardfiles::Places::NEW));
         let shell = rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(shell_words))
             .map(|(m, _)| Shell::new_in(m, rp_today::shell_fonts(), icons, true));
         let Some(shell) = shell else {
@@ -2809,9 +2825,7 @@ mod image {
         // first picture is made (the relay answers ~15 s in).
         // The PC's time at the load, from the card (R182).
         let card_min: Option<i64>;
-        let Some(mut card) = CARD.put_with(|| None) else {
-            crash(format_args!("started twice"))
-        };
+        let mut card = card_at;
         let card_tried = true;
         // R779 M1b-2's emulator check: its step and when the song began
         let sound_step = (0u8, 0u32);

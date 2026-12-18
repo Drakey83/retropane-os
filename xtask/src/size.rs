@@ -1506,8 +1506,11 @@ pub const BUDGETS: &[Budget] = &[
         // the volume's tick mixed over a song, a headset that ended its
         // own session called back); the song queue's, the song's words',
         // the windowless frames' and the pen queue's state moved to the
-        // RAM pool for the line.
-        max_load: 2840 * 1024,
+        // RAM pool for the line. 2844 KiB on 2026-12-18 (the same call):
+        // R865's minimize and X on a full-screen app's title bar and R867's
+        // softkeys; the two cards' handles and the covers' places (2 KB)
+        // moved to the RAM pool for the line; 2,909,766 B measured.
+        max_load: 2844 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
