@@ -1277,7 +1277,12 @@ impl Wifi {
             && match self.doze {
                 Doze::Auto => now.saturating_sub(self.busy_at) >= DOZE_AFTER_MS,
                 Doze::On => true,
-                Doze::Off => false,
+                // R866: the setting's "never doze" yields to music on a
+                // headset (`rx_ours`, told each pass: the headset's music
+                // playing): today-0171, power save set Off mid-run, the
+                // awake chip took the shared air and the A50 fell 159-196
+                // ms behind four times, its radio full, the CPU on time
+                Doze::Off => self.rx_ours,
             };
         if doze != r.dozing() {
             let told = r.power_save(self.aid, doze);

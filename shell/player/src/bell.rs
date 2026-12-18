@@ -27,7 +27,7 @@ const PRE: usize = 12;
 
 /// A chime on its way through the speaker's ring.
 pub struct Bell {
-    chime: Chime<4>,
+    chime: rp_audio::chime::Sound,
     /// Its frames not yet mixed.
     left: u32,
     /// The part it is mixed into next.
@@ -181,7 +181,7 @@ mod tests {
     }
 
     fn wanted(tone: usize) -> Vec<i16> {
-        Chime::new(&TONES[tone], 44_100, 9_000)
+        rp_audio::chime::Sound::new(&TONES[tone], 44_100, 9_000)
             .map(|v| v as i16)
             .collect()
     }

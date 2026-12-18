@@ -95,7 +95,7 @@ mod tests {
 /// `frames` (the I2S ring's, left then right, little-endian), clipped at
 /// full scale; let go once it has ended. The speaker's codec level makes
 /// the song and the tick the same loudness, so the tick is the level set.
-pub fn mix_tick(tick: &mut Option<rp_audio::chime::Chime<4>>, frames: &mut [[u8; 4]]) {
+pub fn mix_tick(tick: &mut Option<rp_audio::chime::Sound>, frames: &mut [[u8; 4]]) {
     let Some(c) = tick.as_mut() else { return };
     for f in frames {
         let Some(v) = c.next() else {
@@ -110,7 +110,7 @@ pub fn mix_tick(tick: &mut Option<rp_audio::chime::Chime<4>>, frames: &mut [[u8;
 }
 
 /// [`mix_tick`] into interleaved stereo samples (a headset's block).
-pub fn mix_tick_pcm(tick: &mut Option<rp_audio::chime::Chime<4>>, pcm: &mut [i16]) {
+pub fn mix_tick_pcm(tick: &mut Option<rp_audio::chime::Sound>, pcm: &mut [i16]) {
     let Some(c) = tick.as_mut() else { return };
     for lr in pcm.as_chunks_mut::<2>().0 {
         let Some(v) = c.next() else {
@@ -131,8 +131,15 @@ mod tick_tests {
     /// never wraps; it ends and is let go, the song left as it was.
     #[test]
     fn a_tick_mixes_over_the_song_and_is_let_go_at_its_end() {
-        let alone: std::vec::Vec<u32> = Chime::new(&TICK, 44_100, 12_000).collect();
+        let alone: std::vec::Vec<u32> =
+            rp_audio::chime::Sound::new(&TICK, 44_100, 12_000).collect();
         let n = alone.len();
+        // the tick's loudest sample, its notes added
+        let peak = alone
+            .iter()
+            .map(|v| i32::from((*v as u16 as i16).unsigned_abs()))
+            .max()
+            .unwrap_or(0);
         assert_eq!(n, 44_100 * rp_audio::chime::TICK_MS as usize / 1000);
         assert!(n > 1_024, "the tick outlasts the first ring");
         let mut t = Some(Chime::new(&TICK, 44_100, 12_000));
@@ -141,14 +148,14 @@ mod tick_tests {
         for (f, v) in ring.iter().zip(&alone) {
             assert_eq!(u32::from_le_bytes(*f), *v);
         }
-        let mut loud = std::vec![[0xFF, 0x7F, 0x00, 0x80]; 1_024];
+        let mut loud = std::vec![[0xFF, 0x7F, 0x00, 0x80]; n];
         mix_tick(&mut t, &mut loud);
         assert!(t.is_none(), "the rest of it: ended and let go");
         for f in &loud[..n - 1_024] {
             let l = i16::from_le_bytes([f[0], f[1]]);
             let r = i16::from_le_bytes([f[2], f[3]]);
             assert!(
-                l >= 32_767 - 12_000 && r <= -32_768 + 12_000,
+                i32::from(l) >= 32_767 - peak && i32::from(r) <= -32_768 + peak,
                 "clipped, never wrapped"
             );
         }

@@ -173,10 +173,15 @@ pub struct Music<O: Os> {
     ticked: u32,
     /// A volume's tick mixed over the song on its way to the headset
     /// ([`crate::speaker::mix_tick`]), until it ends.
-    pub mix: Option<rp_audio::chime::Chime<4>>,
+    pub mix: Option<rp_audio::chime::Sound>,
     /// The speaker's tick sounding now: when it started (ms) and the
     /// codec's level before it (given back after).
     pub tick_on: Option<(u32, u32)>,
+    /// R857: the Ding left in the speaker's ring by its last tick, eight
+    /// of its words as a mark: still there, it plays again unmade (12
+    /// partials for 600 ms cost the loop ~25 ms; the slider's frames
+    /// don't wait for it).
+    pub tick_mark: [u32; 8],
     /// The title bar's volume sheet: when it was first seen down (ms), and
     /// whether the codec has been woken for its ticks.
     pub sheet: Option<(u32, bool)>,
@@ -257,6 +262,7 @@ impl<O: Os> Music<O> {
             ticked: volume,
             mix: None,
             tick_on: None,
+            tick_mark: [0; 8],
             sheet: None,
             audio_lost: false,
             absolute: false,

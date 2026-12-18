@@ -144,7 +144,7 @@ fn hs_tick(b: &mut Bt, level: u32, now: u32) {
     } else {
         rp_audio::level_gain_q15(level) as u32
     };
-    let loud = (u32::from(CHIME_AMPLITUDE) * gain) >> 15;
+    let loud = (u32::from(TICK_AMPLITUDE) * gain) >> 15;
     hs_notes(b, &rp_audio::chime::TICK, loud as u16, now);
 }
 
@@ -159,9 +159,25 @@ fn tick_log(road: u8, ready: bool, now: u32) {
     let _ = writeln!(RunLog, "sound: vol tick {road} ready {ready} at {now}");
 }
 
-/// The part of the speaker's ring a tick takes: 372 ms, the tick and then
-/// silence, so a loop held up never hears it twice.
-const TICK_RING: usize = 65_536;
+/// The tick's level: its twelve partials add to about 25,400 at their
+/// peak (0.77 of this times 32,767), under full scale.
+const TICK_AMPLITUDE: u16 = 10_000;
+
+/// The silence that holds a headset unmuted under the volume sheet
+/// (R857): a second at a time, 100 ms of it sent ahead (`HS_LEAD`), so a
+/// tick waits at most that.
+const HOLD: [rp_audio::chime::Note; 4] = {
+    let n = rp_audio::chime::n(1000, 0, 1000);
+    [n, n, n, n]
+};
+
+/// The part of the speaker's ring a tick takes: all of it, 743 ms, the
+/// 600 ms Ding and then silence, so a loop held up 123 ms never hears it
+/// twice.
+const TICK_RING: usize = 131_072;
+/// Where the Ding's mark is read in the ring (words, inside its first
+/// 600 ms).
+const MARKS: [usize; 8] = [101, 997, 2_503, 4_099, 7_001, 11_003, 17_011, 23_003];
 
 /// The volume's tick on the speaker at the level just set (R806), played by
 /// the DMA alone: a reminder's chime holds the loop till it ends, which
@@ -177,16 +193,31 @@ fn speaker_tick(
 ) {
     let was = a.level();
     let _ = a.set_level(out_level(m.volume));
-    let ring = &mut ring[..TICK_RING];
-    let mut tick = rp_audio::chime::Chime::new(
-        &rp_audio::chime::TICK,
-        rp_audio::LINK_RATE.hz(),
-        CHIME_AMPLITUDE,
-    );
-    for f in ring.chunks_exact_mut(4) {
-        f.copy_from_slice(&tick.next().unwrap_or(0).to_le_bytes());
+    let len = ring.len().min(TICK_RING);
+    let ring = &mut ring[..len];
+    let word = |r: &[u8], i: usize| {
+        r.get(4 * i..4 * i + 4)
+            .map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+    };
+    let kept = m.tick_mark[0] != 0
+        && MARKS
+            .iter()
+            .zip(&m.tick_mark)
+            .all(|(&i, &v)| word(ring, i) == v);
+    if !kept {
+        let mut tick = rp_audio::chime::Sound::new(
+            &rp_audio::chime::TICK,
+            rp_audio::LINK_RATE.hz(),
+            TICK_AMPLITUDE,
+        );
+        for f in ring.chunks_exact_mut(4) {
+            f.copy_from_slice(&tick.next().unwrap_or(0).to_le_bytes());
+        }
+        dma.filled(ring);
+        for (k, &i) in m.tick_mark.iter_mut().zip(&MARKS) {
+            *k = word(ring, i);
+        }
     }
-    dma.filled(ring);
     if a.up().is_ok() && dma.start(rp_drv_pxa_i2s::TX_PORT, ring) {
         m.tick_on = Some((now, was));
     } else {
@@ -202,10 +233,10 @@ fn speaker_tick(
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 fn tick_over_song(m: &mut Music, dma: &mut dyn rp_hal_api::DmaRing, ring: &mut [u8]) {
-    let mut tick = Some(rp_audio::chime::Chime::new(
+    let mut tick = Some(rp_audio::chime::Sound::new(
         &rp_audio::chime::TICK,
         rp_audio::LINK_RATE.hz(),
-        CHIME_AMPLITUDE,
+        TICK_AMPLITUDE,
     ));
     let part = ring.len() / SPK_PARTS;
     if let (Some(next), Some(pos)) = (m.spk, dma.position()) {
@@ -267,9 +298,10 @@ fn tick_before(
 }
 
 /// `tone` to the headset at amplitude `level` ([`hs_chime`]).
-fn hs_notes(b: &mut Bt, tone: &[rp_audio::chime::Note; 4], level: u16, now: u32) {
+fn hs_notes(b: &mut Bt, tone: &[rp_audio::chime::Note], level: u16, now: u32) {
     b.hs = Some((rp_audio::chime::Chime::new(tone, HS_RATE, level), now, 0));
     b.hs_idle = None;
+    b.hs_fill = level == 0;
     if let Some(port) = b.port.as_mut() {
         b.svc.resume_sound(port);
     }
@@ -280,6 +312,12 @@ fn hs_notes(b: &mut Bt, tone: &[rp_audio::chime::Note; 4], level: u16, now: u32)
 /// stream paused once quiet for [`HS_PAUSE_MS`].
 #[inline(never)]
 pub(super) fn hs_pass(b: &mut Bt, now: u32) {
+    // (a song's lead, not a game's: today-0171's Ding cut out over the
+    // headset while the slider's drag held the loop, 100 ms ahead)
+    let lead = music_lead(b);
+    // (one clock with the sound thread's: a pass's older `now` after the
+    // thread sent would owe a wrapped wait)
+    let now = now.max(music_ms());
     let Some(port) = b.port.as_mut() else { return };
     let Some((chime, start, sent)) = b.hs.as_mut() else {
         if let Some(t) = b.hs_idle
@@ -295,7 +333,7 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
     if *sent == 0 && !b.svc.can_play() {
         *start = now;
     }
-    let due = now.wrapping_sub(*start).saturating_mul(HS_RATE / 1000) + HS_LEAD;
+    let due = now.wrapping_sub(*start).saturating_mul(HS_RATE / 1000) + lead;
     let mut pcm = [0i16; 2 * 128];
     let mut ended = false;
     while *sent < due && b.svc.can_play() {
@@ -315,10 +353,13 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
     }
     // the play judged for the headset's learned level (M6c): the radio
     // full while music was due, how far the music is behind
-    let behind = due.saturating_sub(HS_LEAD + *sent) / (HS_RATE / 1000);
+    let behind = due.saturating_sub(lead + *sent) / (HS_RATE / 1000);
     let full = *sent < due && !ended && !b.svc.can_play();
     b.svc.music_pass(now, full, behind);
-    if ended {
+    if ended && core::mem::take(&mut b.hs_fill) {
+        b.hs = None;
+        b.hs_idle = Some(now);
+    } else if ended {
         b.svc.music_rest();
         let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
         let _ = writeln!(
@@ -1409,6 +1450,10 @@ pub(super) mod sound {
     pub static LOOKS: rt::Global<([[u16; 7]; KEPT], usize)> = rt::Global::new(([[0; 7]; KEPT], 0));
     /// Looks kept: the test's alone.
     const KEPT: usize = if super::SOUND_TEST { 64 } else { 0 };
+    /// R863b: the thread's worst moments since the music's last line:
+    /// woken late past its own deadline, waiting for the parts' lock
+    /// (ticks); read and cleared by the music's 10 s line.
+    pub static WORST: rt::Global<[u32; 2]> = rt::Global::new([0; 2]);
     pub fn count(k: usize) {
         STATS.with(|s| s[k] = s[k].wrapping_add(1));
     }
@@ -1514,7 +1559,10 @@ pub(super) mod sound {
                 continue;
             }
             count(0);
+            let asked = rt::ticks();
             let next = with(|p| {
+                let w = rt::ticks().wrapping_sub(asked);
+                WORST.with(|x| x[1] = x[1].max(w));
                 let spk = super::speaker_rescue(p);
                 // the headset (M1b-3): only if the loop isn't in
                 // Bluetooth's work now (it then feeds it itself)
@@ -1526,10 +1574,13 @@ pub(super) mod sound {
             });
             // O5 P6: a wake's work done: its hosts closed
             rp_hal_pxa27x::hosts::close();
-            if wake.wait(Some(rt::ticks().wrapping_add(next))) {
+            let due = rt::ticks().wrapping_add(next);
+            if wake.wait(Some(due)) {
                 count(2);
             } else {
                 count(1);
+                let late = rt::ticks().wrapping_sub(due);
+                WORST.with(|x| x[0] = x[0].max(late));
             }
         }
     }
@@ -1912,6 +1963,10 @@ pub(crate) fn coex_trial() -> (bool, bool) {
     (!hs_music(), true)
 }
 
+/// R866: when the music's falling behind was last said, and when the
+/// loop's music pass last ran (ms).
+static LATE_AT: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
+
 /// When the OS's music last went to a headset ([`MUSIC_CLOCK`]'s ms).
 static HS_MUSIC_AT: rt::Global<Option<u32>> = rt::Global::new(None);
 
@@ -1945,6 +2000,12 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
     // quarters, K1). Nothing on the wire and no buffer free: the radio is
     // on the air, a packet of 3-4 ms.
     const AIR: u32 = 3 * TICKS_MS;
+    // R857: a chime or the volume's Ding with no song, fed here too (the
+    // loop alone left it starving while the slider was dragged)
+    if b.hs.is_some() && p.music.as_ref().is_none_or(|m| m.pace.is_none()) {
+        hs_pass(b, music_ms());
+        return LOOK;
+    }
     let Some(m) = p.music.as_mut() else {
         return IDLE;
     };
@@ -2431,6 +2492,33 @@ pub(super) fn music_pass_in(
     // (a stall past a second counted too: the pace starts again after
     // one and reads on time, which had hidden the headset check's hold)
     m.behind_max = m.behind_max.max(behind).max(stall);
+    // R866: the moment the music falls behind by most of its lead (the
+    // A50 holds 200 ms), what held the sound thread then, once a second
+    // at most: the loop's gap since its last pass here, the thread's
+    // worst lateness and lock wait so far, its counts (passes, Bluetooth
+    // busy, nothing to feed, not due, radio full awake, no samples,
+    // radio full dozing).
+    let (said, last) = LATE_AT.with(|t| core::mem::replace(t, (t.0, now)));
+    if behind.max(stall) * 4 > lead * 3000 / HS_RATE && now.wrapping_sub(said) > 1_000 {
+        LATE_AT.with(|t| t.0 = now);
+        let w = sound::WORST.with(core::mem::take);
+        let c = sound::STATS.with(|s| *s);
+        let _ = writeln!(
+            RunLog,
+            "music: {} ms behind at {now}: pass gap {}, thread late {} lock {}; {} {} {} {} {} {} {}",
+            behind.max(stall),
+            now.wrapping_sub(last),
+            w[0] / TICKS_MS,
+            w[1] / TICKS_MS,
+            c[0],
+            c[6],
+            c[7],
+            c[8],
+            c[10],
+            c[11],
+            c[12]
+        );
+    }
     // Every 10 s: the song's counts so far (R753: a run that ends
     // mid-song still says how it played).
     if now.wrapping_sub(m.logged) >= 10_000 {
@@ -2440,7 +2528,7 @@ pub(super) fn music_pass_in(
         let stage = u8::from(coex_trial().0);
         let _ = writeln!(
             RunLog,
-            "music: {} s: blocks {}, reads {} ({} us), card waits {}, full {}, behind {} ms ({}), dropped {}, lead {}, bitpool {} low {} now {} chg ({}); bufs {} ({} kept) freed {} ended {}; mode {:?} chg {} unsniff {}; restart {:?} reclaimed {} flushed {} sends-lost {}; wifi out {} in {} doze {} coex {}",
+            "music: {} s: blocks {}, reads {} ({} us), card waits {}, full {}, behind {} ms ({}), dropped {}, lead {}, bitpool {} low {} now {} chg ({}); bufs {} ({} kept) freed {} ended {}; chg {} unsniff {}; reclaimed {} flushed {} sends-lost {}; wifi out {} in {} doze {} coex {}",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2461,10 +2549,8 @@ pub(super) fn music_pass_in(
             b.svc.host.reserve,
             b.svc.host.freed,
             b.svc.host.room.rescued,
-            b.svc.host.mode,
             b.svc.host.modes,
             b.svc.host.unsniffed,
-            b.svc.starts(),
             b.svc.host.reclaimed,
             b.svc.host.flushes,
             b.svc.host.overran,
@@ -2591,7 +2677,15 @@ pub(super) fn music_loop_pass(
                         }
                         // the volume's tick to the headset (R806); over the
                         // song, into its samples (R850)
-                        if b.hs.is_none() && m.take_tick() {
+                        // R857: while the volume sheet is open with no song,
+                        // the headset is held unmuted by silence (the A50
+                        // mutes within moments of quiet, and a 26 ms tick
+                        // was lost in its fade back in: "cutting in and out
+                        // alot"); a tick replaces the silence at once
+                        if m.pace.is_none() && shell.volume_open() && b.hs.is_none() {
+                            hs_notes(b, &HOLD, 0, now_ms as u32);
+                        }
+                        if (b.hs.is_none() || b.hs_fill) && m.take_tick() {
                             let run = b
                                 .svc
                                 .sink()
@@ -2601,7 +2695,7 @@ pub(super) fn music_loop_pass(
                                 m.mix = Some(rp_audio::chime::Chime::new(
                                     &rp_audio::chime::TICK,
                                     HS_RATE,
-                                    CHIME_AMPLITUDE,
+                                    TICK_AMPLITUDE,
                                 ));
                             } else {
                                 hs_tick(b, out_level(level.into()), now_ms as u32);

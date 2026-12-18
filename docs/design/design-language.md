@@ -23,7 +23,7 @@ argued: [principles.md](principles.md), modelled in
 | App band (R469) | y 36-112 (`kit::BAND_TOP`, `kit::TITLE_BAND`) | The app's or screen's name in 30 px beside its tint mark, one live line under it, the three dots at the right (`menu::MORE`) |
 | Content (R469) | y 120-550 (`kit::CONTENT`) | Panels on the wallpaper, 16 px side margins (448 px wide); nothing drawn past it |
 | Foot tabs (R469) | y 558-596 (`kit::FOOT`) | The app's views, when it has more than one (`kit::foot_tabs`) |
-| Softkey bar | y 600-640 | Two softkeys, 160 px each: left is the way back or the quiet action, right is the screen's main action (Menu opens the band's menu where an app has no other) |
+| Softkey bar | y 600-640 | Two softkeys, 160 px each: left is always Back, right is the screen's one main action ("Back and the main action" below) |
 
 (A settings, editor or picker screen below an app's home keeps its own
 header row, a back chevron and the screen's name, as R412's Settings page.)
@@ -470,6 +470,37 @@ the foot tabs. The fix makes the frame the kit's, so an app can't drift:
 
 **Every new app follows this frame**: its home opens with the band, its
 menu is the band's, its views are foot tabs, its lists grouped cards.
+
+## Back and the main action, the same in every app (R867, R865; the owner's yes 2026-12-18)
+
+The owner, with a picture of Calendar's softkeys ("Today" left, "New"
+right): "the left one could be the back button and the right one could
+change per app but it should be consistent and make sense"; on the rule
+below: "sounds like a good consistent design, we need all of our apps to
+follow the same theme universally".
+
+Found first: iOS puts Back top-left with the last screen's name, Android
+has one system Back (and since Android 12 Back on an app's first screen
+sends it to the background instead of closing it), Windows 10 a title-bar
+arrow, Windows Phone a Back key, Windows Mobile an "ok" top-right. Ours
+keeps Windows Mobile's two softkeys and gives each one job for good:
+
+- **Left softkey: Back, on every screen of every app.** One step up;
+  on an app's main screen it minimizes the app (kept alive, as the
+  minimize button). Nothing else ever goes there.
+- **Right softkey: the screen's one main action**, by a fixed list of
+  words: **New** (a list you add to), **Edit** (a thing you view),
+  **Save** (an editor; Back leaves it, asking first if anything changed),
+  **Send** (a message), **Play / Pause** (Music), **Done** (settings and
+  pickers). A screen with none leaves it empty. A new word joins the list
+  here before any app uses it.
+- **Everything else is in the three-dot menu** (top right, R412); a
+  softkey never repeats a tab or a button already on the screen.
+- **The title bar's right end:** minimize and X (R865: X ends the app,
+  Music's music with it; minimize keeps it, its music playing). Their
+  look is the owner's pick from mock-ups.
+
+Every app is audited against this, D-pad and stylus both.
 
 ## What an app must not do
 

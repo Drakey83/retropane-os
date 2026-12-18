@@ -317,6 +317,7 @@ fn sine(phase: u32) -> i32 {
 }
 
 /// A sine tone as stereo frames.
+#[derive(Clone, Copy)]
 pub struct Tone {
     phase: u32,
     step: u32,

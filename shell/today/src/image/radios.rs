@@ -60,9 +60,13 @@ pub(super) struct Bt {
     pub(super) tx_kept: Option<rp_bt_x51v::Tx>,
     /// A chime going to the headset (M6): its samples made as they
     /// go, when it began (ms) and the frames sent.
-    pub(super) hs: Option<(rp_audio::chime::Chime<4>, u32, u32)>,
+    pub(super) hs: Option<(rp_audio::chime::Sound, u32, u32)>,
     /// When the headset's last sound ended (its stream paused 5 s on).
     pub(super) hs_idle: Option<u32>,
+    /// `hs` is silence held while the volume sheet is open (R857): the
+    /// headset kept unmuted, so a tick replaces it at once and is heard
+    /// whole.
+    pub(super) hs_fill: bool,
     /// The bonded headset called again (kit os-0041: the A50 missed the
     /// call at power-up and was never called again until the owner paired
     /// it by hand): its bond's slot, when (ms) and the gap after that.
@@ -267,6 +271,7 @@ pub(super) fn bt_make_in(
         tx_kept: None,
         hs: None,
         hs_idle: None,
+        hs_fill: false,
         recall: None,
         save_owed: None,
         share_work: share_work,
