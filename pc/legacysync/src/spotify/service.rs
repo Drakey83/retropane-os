@@ -41,6 +41,10 @@ pub struct Service {
     links: AtomicU32,
     left: AtomicU64,
     /// The sound's kbit/s.
+    /// Where Spotify is heard (R861).
+    plays: std::sync::atomic::AtomicU8,
+    /// The switch moved while it played: 1 asked, 2 the old Soloist gone.
+    again: std::sync::atomic::AtomicU8,
     kbps: AtomicU32,
     /// The organizer, kept the same as the X51v runs.
     live: Arc<Shared>,
@@ -92,6 +96,8 @@ impl Service {
             links: AtomicU32::new(0),
             left: AtomicU64::new(0),
             kbps: AtomicU32::new(160),
+            plays: std::sync::atomic::AtomicU8::new(0),
+            again: std::sync::atomic::AtomicU8::new(0),
             live: Arc::default(),
             battery: Mutex::new(None),
             incoming: Mutex::new(crate::recordings::Incoming::new(videos)),
@@ -146,6 +152,24 @@ impl Service {
     /// The sound from now on at `kbps`.
     pub fn set_kbps(&self, kbps: u32) {
         self.kbps.store(kbps, Ordering::SeqCst);
+    }
+
+    /// Where Spotify is heard ([`Plays`](crate::desk::Plays) as a number).
+    #[must_use]
+    pub fn plays(&self) -> u8 {
+        self.plays.load(Ordering::SeqCst)
+    }
+
+    /// Spotify heard from now on where `plays` says (R861).
+    pub fn set_plays(&self, plays: u8) {
+        self.plays.store(plays, Ordering::SeqCst);
+    }
+
+    /// Soloist is about to be started again with other options while it
+    /// plays (the switch moved): the song goes on from the new one, which
+    /// would otherwise come up silent and not Spotify's active device.
+    pub fn resume_after_restart(&self) {
+        self.again.store(1, Ordering::SeqCst);
     }
 
     /// The sign-in read again at the next ask (a new one was made).
@@ -357,6 +381,15 @@ impl Service {
     pub fn run(&self, on: impl Fn() -> bool) {
         while on() {
             if let Ok(mut s) = Socket::soloist(&self.soloist) {
+                // the Soloist started again for the switch: on with the song
+                // (1: asked, the old one still here; 2: the old one gone)
+                if self
+                    .again
+                    .compare_exchange(2, 0, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    lock(&self.to).extend(commands(&Do::Resume));
+                }
                 while on() {
                     let cmds = std::mem::take(&mut *lock(&self.to));
                     if cmds.iter().any(|c| s.send(c).is_err()) {
@@ -374,6 +407,9 @@ impl Service {
                     }
                 }
                 self.set(|p| std::mem::take(p) != Playing::default());
+                let _ = self
+                    .again
+                    .compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst);
             }
             // (nothing said to a Soloist that isn't there is kept for the
             // next one: a pause minutes late would surprise)

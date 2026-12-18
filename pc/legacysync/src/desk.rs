@@ -70,6 +70,21 @@ pub struct Settings {
     pub open: bool,
     /// The kinds not wanted.
     pub off: Vec<Sort>,
+    /// Where Spotify is heard (R861, R870).
+    pub plays: Plays,
+}
+
+/// Where Spotify is heard (R861, the owner 2026-12-18: "there should be a
+/// toggle on legacysync to play the music on the heaset or on pc").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Plays {
+    /// The X51v alone: Soloist plays into an output nobody hears.
+    #[default]
+    X51v = 0,
+    /// This PC alone: the X51v gets no sound.
+    Pc = 1,
+    /// Both.
+    Both = 2,
 }
 
 impl Default for Settings {
@@ -81,6 +96,7 @@ impl Default for Settings {
             open: true,
             // (a card of songs is gigabytes: copied here once he says so)
             off: vec![Sort::Music],
+            plays: Plays::X51v,
         }
     }
 }
@@ -102,12 +118,13 @@ impl Settings {
     pub fn text(&self) -> String {
         let off: Vec<_> = self.off.iter().map(|s| s.name()).collect();
         format!(
-            "kbps={}\nauto={}\nboth={}\nopen={}\noff={}\n",
+            "kbps={}\nauto={}\nboth={}\nopen={}\noff={}\nplays={}\n",
             self.kbps,
             u8::from(self.auto),
             self.both as u8,
             u8::from(self.open),
-            off.join(",")
+            off.join(","),
+            self.plays as u8
         )
     }
 
@@ -122,6 +139,9 @@ impl Settings {
                 self.both = [Both::Keep, Both::X51v, Both::Pc][n as usize];
             }
             ("open", Some(n @ 0..=1)) => self.open = n == 1,
+            ("plays", Some(n @ 0..=2)) => {
+                self.plays = [Plays::X51v, Plays::Pc, Plays::Both][n as usize];
+            }
             ("off", _) => {
                 self.off = Sort::ALL
                     .into_iter()
@@ -167,6 +187,8 @@ pub struct Seen {
     pub start: bool,
     /// The settings.
     pub set: Settings,
+    /// The output Soloist plays into unheard (R861), by its name.
+    pub quiet: Option<String>,
     /// The id is being asked for.
     pub ask_id: bool,
     /// What went wrong last.
@@ -381,12 +403,14 @@ pub fn page(s: &Seen) -> String {
     );
     let o = &s.set;
     let set = format!(
-        "{{\"kbps\":{},\"auto\":{},\"both\":{},\"open\":{},\"start\":{}}}",
+        "{{\"kbps\":{},\"auto\":{},\"both\":{},\"open\":{},\"start\":{},\"plays\":{},\"quiet\":{}}}",
         o.kbps,
         u8::from(o.auto),
         o.both as u8,
         o.open,
-        s.start
+        s.start,
+        o.plays as u8,
+        s.quiet.as_deref().map_or_else(|| "null".to_string(), text)
     );
     let card = s
         .card
@@ -437,6 +461,7 @@ mod tests {
             videos: vec![],
             start: false,
             set: Settings::default(),
+            quiet: None,
             ask_id: false,
             wrong: String::new(),
             battery: None,
@@ -549,7 +574,7 @@ mod tests {
         let mut s = Settings::default();
         s.turn(Sort::Music);
         s.turn(Sort::Tasks);
-        for (k, v) in [("kbps", "96"), ("auto", "0"), ("both", "1"), ("open", "0")] {
+        for (k, v) in [("kbps", "96"), ("auto", "0"), ("both", "1"), ("open", "0"), ("plays", "2")] {
             assert!(s.set(k, v), "{k}");
         }
         assert_eq!(Settings::read(&s.text()), s);
@@ -560,6 +585,7 @@ mod tests {
             ("both", "-1"),
             ("what", "1"),
             ("open", "yes"),
+            ("plays", "3"),
         ] {
             assert!(!s.set(k, v), "{k}={v}");
         }

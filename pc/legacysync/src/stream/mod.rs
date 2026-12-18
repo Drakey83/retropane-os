@@ -7,6 +7,7 @@ pub mod home;
 pub mod link;
 pub mod loopback;
 pub mod near;
+pub mod outputs;
 pub mod process;
 pub mod random;
 pub mod serve;

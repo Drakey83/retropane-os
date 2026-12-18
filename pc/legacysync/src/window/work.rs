@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{Places, explorer, shell};
-use crate::desk::{Backs, Settings, Video, folder};
+use crate::desk::{Backs, Plays, Settings, Video, folder};
 use crate::spotify::{auth::now, player};
-use crate::stream::{home, process};
+use crate::stream::{home, outputs, process};
 use crate::sync::live::{SORTS, Shared};
 use crate::sync::{self, Folder, How, Only, Organizer, Side, Sort, backup};
 
@@ -55,6 +55,10 @@ pub(super) struct Look {
     /// Its program is known on this PC.
     pub(super) soloist_found: bool,
     pub(super) soloist_here: bool,
+    /// The output Soloist plays into unheard, when the X51v alone plays
+    /// (R861); `None` with X51v chosen: this PC has none, so it is heard
+    /// here too.
+    pub(super) quiet: Option<String>,
     pub(super) start: bool,
     said: Vec<String>,
     stop: bool,
@@ -227,6 +231,15 @@ struct Hand {
 /// The file that keeps where Soloist runs from (R836: it was found on the
 /// PATH alone, and the owner's wasn't there).
 const SOLOIST_AT: &str = "soloist-path.txt";
+/// The Soloist this LegacySync started: its process and its options, so
+/// one started by hand, by another LegacySync or before the switch moved is
+/// started again with the options wanted now (R861).
+const SOLOIST_RUN: &str = "soloist-run.txt";
+
+/// The kept line for a Soloist started as `pid` with `args`.
+fn run_line(pid: u32, args: &[String]) -> String {
+    format!("{pid} {}", args.join(" "))
+}
 
 /// `soloist.exe` where it is put: a folder on the PATH, the Downloads
 /// folder or a folder in it (its release unpacked), or a program folder.
@@ -284,17 +297,28 @@ impl Hand {
     /// hub's options whenever it isn't running, once a minute at most.
     fn keep_soloist(&self, pid: Option<u32>, set_up: bool) {
         let at = self.places.own.join(SOLOIST_AT);
-        if let Some(path) = pid.and_then(process::path_of) {
-            let path = path.to_string_lossy().into_owned();
-            if std::fs::read_to_string(&at).ok().as_deref() != Some(path.as_str()) {
-                let _ = std::fs::write(&at, path);
-            }
-            return;
-        }
         let recent = self
             .started
             .get()
             .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+        if let Some(pid) = pid {
+            if let Some(path) = process::path_of(pid) {
+                let path = path.to_string_lossy().into_owned();
+                if std::fs::read_to_string(&at).ok().as_deref() != Some(path.as_str()) {
+                    let _ = std::fs::write(&at, path);
+                }
+            }
+            // started with other options than the switch wants: again
+            let kept = std::fs::read_to_string(self.places.own.join(SOLOIST_RUN));
+            if kept.ok() != Some(run_line(pid, &self.soloist_args())) && !recent {
+                self.started.set(Some(std::time::Instant::now()));
+                if process::stop(pid) {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let _ = self.start_soloist();
+                }
+            }
+            return;
+        }
         if pid.is_none() && set_up && !recent && self.soloist_program().is_file() {
             self.started.set(Some(std::time::Instant::now()));
             let _ = self.start_soloist();
@@ -322,16 +346,36 @@ impl Hand {
         }
     }
 
+    /// Soloist's options as the switch wants them now (R861): the X51v
+    /// alone, into the output nobody hears where this PC has one.
+    fn soloist_args(&self) -> Vec<String> {
+        let plays = self.share.lock().set.plays;
+        let quiet = if plays == Plays::X51v {
+            let all = outputs::all();
+            outputs::unheard(&all).cloned()
+        } else {
+            None
+        };
+        let args = home::soloist_args(quiet.as_ref().map(|o| o.id.as_str()));
+        self.share.lock().quiet = quiet.map(|o| o.name);
+        args
+    }
+
     fn start_soloist(&self) -> Result<(), String> {
         use std::os::windows::process::CommandExt as _;
         // (a console program: no window of its own on the owner's desktop)
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new(self.soloist_program())
-            .args(home::soloist_args())
+        let args = self.soloist_args();
+        let child = std::process::Command::new(self.soloist_program())
+            .args(&args)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .map(drop)
-            .map_err(|e| format!("Soloist wouldn't start: {e}"))
+            .map_err(|e| format!("Soloist wouldn't start: {e}"))?;
+        let _ = std::fs::write(
+            self.places.own.join(SOLOIST_RUN),
+            run_line(child.id(), &args),
+        );
+        Ok(())
     }
 
     fn job(&self, j: Job) {

@@ -27,6 +27,7 @@ unsafe extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
     fn QueryFullProcessImageNameW(p: *mut c_void, flags: u32, name: *mut u16, len: *mut u32)
     -> i32;
+    fn TerminateProcess(p: *mut c_void, code: u32) -> i32;
 }
 
 const TH32CS_SNAPPROCESS: u32 = 2;
@@ -90,6 +91,22 @@ pub fn path_of(pid: u32) -> Option<std::path::PathBuf> {
         let ok = QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut n) != 0;
         CloseHandle(p);
         ok.then(|| String::from_utf16_lossy(&buf[..n as usize]).into())
+    }
+}
+
+/// Process `pid` ended (Soloist's, to start it again with other options);
+/// whether it was.
+pub fn stop(pid: u32) -> bool {
+    const TERMINATE: u32 = 0x0001;
+    // SAFETY: a handle opened for ending the process alone, closed once.
+    unsafe {
+        let p = OpenProcess(TERMINATE, 0, pid);
+        if p.is_null() {
+            return false;
+        }
+        let ok = TerminateProcess(p, 0) != 0;
+        CloseHandle(p);
+        ok
     }
 }
 

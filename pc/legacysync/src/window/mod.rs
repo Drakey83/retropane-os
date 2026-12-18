@@ -78,6 +78,7 @@ pub fn run(hidden: bool) -> Result<(), String> {
     let soloist = player::soloist_folder().ok_or("no LOCALAPPDATA")?;
     let hub = Arc::new(Service::new(places.own.clone(), soloist));
     hub.set_kbps(set.kbps);
+    hub.set_plays(set.plays as u8);
     let data = places.own.join("page");
     let tried = places.tried.is_some();
     let desk = Desk {
@@ -191,6 +192,7 @@ impl Desk {
             videos: w.videos,
             start: w.start,
             set: self.set.clone(),
+            quiet: w.quiet,
             ask_id: self.ask_id,
             wrong: w.wrong,
             backs: w.backs,
@@ -202,6 +204,15 @@ impl Desk {
     /// The settings used from now on, and kept.
     fn chosen(&self) {
         self.hub.set_kbps(self.set.kbps);
+        // the switch moved: Soloist is started again on the other output
+        // by the worker, and the song goes on from it
+        let plays = self.set.plays as u8;
+        if self.hub.plays() != plays {
+            self.hub.set_plays(plays);
+            if State::read(&self.hub.state().0).is_some_and(|p| p.playing) {
+                self.hub.resume_after_restart();
+            }
+        }
         self.work.set(&self.set);
         let f = self.places.own.join(SETTINGS);
         if let Err(e) = std::fs::write(&f, self.set.text()) {

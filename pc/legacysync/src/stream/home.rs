@@ -18,9 +18,23 @@ pub const PROGRAM: &str = "Soloist.exe";
 /// ([`DEVICE`](crate::spotify::service::DEVICE)) and its local link on a
 /// port the system picks, which Soloist leaves in its `ws.port` for the
 /// hub to read. Its API key is the one Soloist keeps itself.
+///
+/// `quiet`, an output nobody hears (R861, the owner 2026-12-18: the X51v's
+/// Spotify also played aloud on the PC, into his headset's base station):
+/// Soloist plays there, and the X51v still gets every sound, because
+/// Windows' process capture takes a program's sound whatever output it
+/// goes to (measured on his PC: peak 550 from Steam's virtual speakers,
+/// 583 from the default). Muting it in Windows' mixer instead silences the
+/// capture too (measured: peak 1), so that way is no way.
 #[must_use]
-pub fn soloist_args() -> [&'static str; 4] {
-    ["-n", crate::spotify::service::DEVICE, "-w", "127.0.0.1:0"]
+pub fn soloist_args(quiet: Option<&str>) -> Vec<String> {
+    let mut a: Vec<String> = ["-n", crate::spotify::service::DEVICE, "-w", "127.0.0.1:0"]
+        .map(String::from)
+        .into();
+    if let Some(id) = quiet {
+        a.extend(["-d".to_string(), id.to_string()]);
+    }
+    a
 }
 
 /// LegacySync's key, made the first time and kept in `dir` (never on the
@@ -83,6 +97,10 @@ pub fn run(hub: &Service, key: &str, port: u16, program: &str) -> Result<(), Str
     std::thread::scope(|all| {
         all.spawn(|| hub.run(|| true));
         serve::serve(&listener, key, (48_000, 2, kbps), hub, || {
+            // R861: "This PC" alone chosen in LegacySync
+            if hub.plays() == crate::desk::Plays::Pc as u8 {
+                return Err("Spotify plays on the PC: LegacySync's Plays on".into());
+            }
             let pid = process::find(program).ok_or(format!("{program} isn't running"))?;
             Loopback::start(pid, 48_000, 2)
         })
@@ -95,8 +113,10 @@ mod tests {
     /// hub finds it by its Connect name and its link's port file.
     #[test]
     fn soloist_is_started_with_its_name_and_a_local_link() {
-        let a = super::soloist_args();
+        let a = super::soloist_args(None);
         assert_eq!(a, ["-n", "LegacySync", "-w", "127.0.0.1:0"]);
+        let q = super::soloist_args(Some("{0.0.0.00000000}.{x}"));
+        assert_eq!(q[4..], ["-d", "{0.0.0.00000000}.{x}"]);
         assert_eq!(a[1], crate::spotify::service::DEVICE);
     }
 }

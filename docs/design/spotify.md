@@ -351,6 +351,35 @@ output nobody hears (`soloist -d`), and LegacySync captures only that.
 crash ... its force closing"). He narrowed it: "the music card force closes when an album is playing" (Today's Music card, K1, with an album playing). Read os-0041's card log for the fault and
 fix it before the rest.
 
+## The owner's asks, 2026-12-18 (kits edd2b8e6 to 2e6aa28a)
+
+His words, each with its row in [reminders.md](../reminders.md), where
+its state is kept:
+
+- **R861, where it plays is a switch:** "the spotify worked but
+  unfortunatly is also sending me audio from the legacysync audio player on
+  the PC, thay should be an option that can be turned on and off in case
+  someone wants to stream spotify from legacysync and use it as a player on
+  their pc". Measured the same day: the X51v's sound is Soloist's (the
+  capture is right); muting Soloist in Windows' mixer silences the capture
+  too; Soloist on an output nobody hears (`--audio-device`) keeps the
+  capture whole (peak 550 against 583) and the PC quiet. That is 4b above,
+  now a switch on LegacySync's Spotify page: **Plays on: X51v / This PC /
+  Both**.
+- **R862, search and playlists on the X51v:** "there is no way to search
+  for spotify music or select music from the spotify play list". Built
+  2026-12-16 (Lists, Search Spotify) and in his kit, but he didn't find
+  it: too hidden, so it goes into the Music redesign (R864) where it can't
+  be missed.
+- **R870, LegacySync a player of its own, in step with the X51v:** "there
+  should be a toggle on legacysync to play the music on the heaset or on
+  pc, and there should also be a way to navigate spotify searches and
+  featurs on legacysync so it can be used as a stand alone music app. this
+  also needs to sync with the AXIM". The toggle is R861's. Search, the
+  library and the queue on the PC's page use the hub's own calls, and what
+  plays is Soloist's one state, so both screens show the same song, place
+  and queue.
+
 ## Sources
 
 - [Web API changes, February 2026](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide), [refresh tokens' six months](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration)
