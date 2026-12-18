@@ -39,6 +39,13 @@ pub const ROW_H: u16 = 72;
 /// The record key's place in the shade (under the switch and Auto's line).
 pub const KEY: Rect = Rect::new(20, super::shade::SHEET.y + 224, W - 40, 52);
 
+/// How long the banner takes no press after it is first up: the touches
+/// made while the recording was written (6-7 s on the card, kit os-0043)
+/// wait in the pen's queue and arrive in the first milliseconds; two of
+/// them deleted both of that kit's recordings a second after they were
+/// saved (R852). A press read off the banner takes a person well over this.
+pub const BANNER_GRACE_MS: u32 = 500;
+
 /// The banner's card.
 pub const CARD: Rect = Rect::new(8, 40, W - 16, 124);
 
@@ -86,6 +93,11 @@ pub(crate) struct Rec {
     banner_focus: u8,
     /// A touch went down on the banner's key (`Some(k)`) or card.
     press: Option<Option<u8>>,
+    /// The shell's time at the first tick after the banner went up
+    /// (`None` until then): touches and keys before it and for
+    /// [`BANNER_GRACE_MS`] after are the ones queued while the recording
+    /// was written, never a press of DELETE (kit os-0043, R852).
+    since: Option<u32>,
     /// The last frame's bar mark: its commands' range.
     hide: core::cell::Cell<(u16, u16)>,
 }
@@ -99,6 +111,7 @@ impl Rec {
             key_focus: false,
             banner_focus: 2,
             press: None,
+            since: None,
             hide: core::cell::Cell::new((0, 0)),
         }
     }
@@ -188,6 +201,7 @@ impl Shell {
         self.rec.saved = run;
         self.rec.banner_focus = 2;
         self.rec.press = None;
+        self.rec.since = None;
         self.dirty(CARD);
     }
 
@@ -197,6 +211,14 @@ impl Shell {
     pub fn rec_hidden(&self) -> core::ops::Range<usize> {
         let (a, b) = self.rec.hide.get();
         a as usize..b as usize
+    }
+
+    /// Each tick: the banner's first time on screen, once (its grace
+    /// counts from it, [`BANNER_GRACE_MS`]).
+    pub(crate) fn rec_tick(&mut self, now_ms: u32) {
+        if self.rec.saved.is_some() && self.rec.since.is_none() {
+            self.rec.since = Some(now_ms);
+        }
     }
 
     /// Whether the shade shows the recorder's row.
@@ -239,6 +261,21 @@ impl Shell {
     /// `None`: not the banner's.
     pub(crate) fn rec_banner_input(&mut self, e: Input) -> Option<Action> {
         self.rec.saved?;
+        // what was queued while it saved: taken by the banner, pressing
+        // nothing (on the card or not: it was meant for an older screen)
+        let fresh = self
+            .rec
+            .since
+            .is_some_and(|t| self.now.wrapping_sub(t) >= BANNER_GRACE_MS);
+        if !fresh
+            && matches!(
+                e,
+                Input::PenDown { .. } | Input::PenMove { .. } | Input::PenUp { .. } | Input::Key(_)
+            )
+        {
+            self.rec.press = None;
+            return Some(Action::Nothing);
+        }
         let key = |x, y| (0..2).find(|&i| banner_key(i).contains_point(x, y));
         let press = |s: &mut Self, k: u8| {
             s.rec.saved = None;

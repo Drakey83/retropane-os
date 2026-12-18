@@ -8315,16 +8315,40 @@ fn the_screen_recorder_starts_stops_and_is_left_out_of_its_recording() {
             .iter()
             .any(|t| t == b"1 min 24 s, 2.1 MB on the card")
     );
+    // R852 (kit os-0043: both recordings deleted a second after they were
+    // saved): the taps made while it was written, queued, arrive as the
+    // banner goes up and press nothing, DELETE included
+    let mut now = 50_000;
+    s.tick(now);
+    assert_eq!(tap(&mut s, recorder::banner_key(0)), Action::Nothing);
+    now += recorder::BANNER_GRACE_MS - 1;
+    s.tick(now);
+    assert_eq!(tap(&mut s, recorder::banner_key(0)), Action::Nothing);
+    assert_eq!(s.input(Input::Key(Key::Enter)), Action::Nothing);
+    assert!(
+        texts(&drawn(&mut s))
+            .iter()
+            .any(|t| t == b"SCREEN RECORDING SAVED")
+    );
+    // read and pressed: DELETE goes
+    now += 1;
+    s.tick(now);
     assert_eq!(
         tap(&mut s, recorder::banner_key(0)),
         Action::Recorder(recorder::RecAct::Delete)
     );
     // OK by the D-pad (Enter alone is OK; Left then Enter is DELETE).
     s.rec_saved(Some(recorder::Run::default()));
+    s.tick(now);
+    now += recorder::BANNER_GRACE_MS;
+    s.tick(now);
     assert_eq!(s.input(Input::Key(Key::Enter)), Action::Redraw);
     let f = drawn(&mut s);
     assert!(!texts(&f).iter().any(|t| t == b"SCREEN RECORDING SAVED"));
     s.rec_saved(Some(recorder::Run::default()));
+    s.tick(now);
+    now += recorder::BANNER_GRACE_MS;
+    s.tick(now);
     s.input(Input::Key(Key::Left));
     assert_eq!(
         s.input(Input::Key(Key::Enter)),

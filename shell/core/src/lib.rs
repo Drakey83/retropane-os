@@ -3195,6 +3195,7 @@ impl Shell {
 
     fn tick_inner(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
+        self.rec_tick(now_ms);
         self.volume_keep();
         if self.lock_due(now_ms) {
             self.lock_up(lock::Mode::Unlock);
