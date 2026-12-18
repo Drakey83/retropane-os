@@ -2101,6 +2101,10 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
             rescue_feed(m);
             continue;
         }
+        // the volume's Ding over the song (R857): mixed into the blocks
+        // the thread sends as well as the loop's (today-0172: the thread
+        // sent most of them bare, and the Ding came out in scraps)
+        rp_player::speaker::mix_tick_pcm(&mut m.mix, &mut m.pcm);
         for v in &mut m.pcm {
             *v = ((i32::from(*v) * g) >> 15) as i16;
         }
