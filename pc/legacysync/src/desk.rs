@@ -309,6 +309,12 @@ pub fn rows(s: &Seen) -> [Row; 3] {
 }
 
 /// `s` as a text of JSON's, its quotes with it.
+/// `s` as a JSON string, for the window's messages.
+#[must_use]
+pub fn json_text(s: &str) -> String {
+    text(s)
+}
+
 fn text(s: &str) -> String {
     let mut o = String::from("\"");
     for c in s.chars() {

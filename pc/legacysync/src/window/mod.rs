@@ -312,6 +312,21 @@ impl frame::Desk for Desk {
                 self.ask_id = true;
                 to.tell("{\"page\":1}");
             }
+            // R870: Spotify browsed on this PC, the same pages the X51v asks
+            "spot" => {
+                let (hub, share, q) = (self.hub.clone(), self.work.share(), rest.to_string());
+                std::thread::spawn(move || {
+                    let said = match hub.page(&q) {
+                        Ok(t) => format!("\"text\":{}", desk::json_text(&t)),
+                        Err(e) => format!("\"wrong\":{}", desk::json_text(&e)),
+                    };
+                    share.say(format!("{{\"spot\":{{\"q\":{},{said}}}}}", desk::json_text(&q)));
+                });
+            }
+            "spotplay" => {
+                let (uri, of) = rest.split_once(' ').unwrap_or((rest, ""));
+                self.play(&Do::Play { uri, of });
+            }
             "signid" => self.sign_in(rest.into()),
             "signin" => match Kept::read(&self.places.own) {
                 Ok(k) => self.sign_in(k.client().into()),

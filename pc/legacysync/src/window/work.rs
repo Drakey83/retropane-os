@@ -81,6 +81,10 @@ impl Share {
     pub(super) fn stop(&self) {
         self.lock().stop = true;
     }
+    /// A message for the page (JSON), sent at the next tick.
+    pub(super) fn say(&self, json: String) {
+        self.lock().said.push(json);
+    }
     /// What was said for the page since the last time.
     pub(super) fn said(&self) -> Vec<String> {
         std::mem::take(&mut self.lock().said)
