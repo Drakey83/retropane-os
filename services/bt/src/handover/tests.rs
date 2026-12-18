@@ -197,3 +197,19 @@ fn the_headset_s_signal_or_the_link_s_end_stops_the_music() {
         Media::new(h).heard(&p);
     }
 }
+
+/// today-0163: the stream handed 0 ms after the A50 started it again,
+/// its next word stopped the game's music for the whole game. Handed only
+/// once the headset has been quiet, or the wait is spent.
+#[test]
+fn a_game_is_handed_the_stream_once_the_headset_is_quiet() {
+    use super::{QUIET_MOST_MS, QUIET_MS, may_hand};
+    assert!(!may_hand(false, 10_000, None, 0));
+    assert!(may_hand(true, 10_000, None, 0));
+    assert!(!may_hand(true, 10_000, Some(9_900), 100));
+    assert!(may_hand(true, 10_000, Some(10_000 - QUIET_MS), 100));
+    // a headset that never goes quiet doesn't hold the game for ever
+    assert!(may_hand(true, 10_000, Some(9_999), QUIET_MOST_MS));
+    // across the clock's wrap
+    assert!(!may_hand(true, 5, Some(u32::MAX - 10), 0));
+}

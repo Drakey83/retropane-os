@@ -616,6 +616,15 @@ impl Service {
         self.sink.as_ref().map_or("", crate::sink::Sink::steer_why)
     }
 
+    /// The headset's stream's level now and its changes this play (the
+    /// run's log; the log's other level is the play's lowest).
+    #[must_use]
+    pub fn level_now(&self) -> (u8, u16) {
+        self.sink
+            .as_ref()
+            .map_or((0, 0), |s| (s.bitpool_now(), s.changes))
+    }
+
     /// The level the headset's stream plays at (0 with none).
     #[must_use]
     pub fn level_at(&self) -> u8 {

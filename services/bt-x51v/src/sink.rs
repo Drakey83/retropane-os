@@ -102,6 +102,13 @@ pub struct Sink {
     steer: rp_bt::a2dp::Window,
     /// The lowest level this play reached (what [`Sink::learned`] judges).
     low: u8,
+    /// When the headset last spoke on the signalling channel (ms): a game
+    /// is handed the stream only once it has gone quiet (today-0163).
+    pub sig_at: Option<u32>,
+    /// Changes of level mid-play (the run's log: each one the A50 hears).
+    pub changes: u16,
+    /// Why the play is at its level (the run's log).
+    why_level: &'static str,
     /// R764: the OS's volume (0-100) for the headset, and a change made
     /// on the headset itself (its wheel, under absolute volume) for the
     /// OS to follow.
@@ -158,6 +165,9 @@ impl Sink {
             rescued: None,
             steer: rp_bt::a2dp::Window::new(),
             low: 0,
+            changes: 0,
+            why_level: "",
+            sig_at: None,
             volume: 50,
             turned: None,
             pressed: None,
@@ -176,6 +186,8 @@ impl Sink {
             st.hold_bitpool(rp_bt::a2dp::level::start(self.kept, lo, hi));
             self.level_at = st.bitpool();
             self.low = self.level_at;
+            self.why_level = "held for the play";
+            self.changes = 0;
         }
         // each play measured afresh from the learned level
         self.steer = rp_bt::a2dp::Window::new();
@@ -220,7 +232,13 @@ impl Sink {
     /// Why the steering chose the level in use (the run's log).
     #[must_use]
     pub const fn steer_why(&self) -> &'static str {
-        self.steer.why()
+        self.why_level
+    }
+
+    /// The stream's level now (0 before the stream).
+    #[must_use]
+    pub fn bitpool_now(&self) -> u8 {
+        self.stream.as_ref().map_or(0, Stream::bitpool)
     }
 
     /// The level this play is at (0 before the stream).
@@ -242,7 +260,7 @@ impl Sink {
     /// while the game's steering played clean on the same headset and air.
     /// So the music now steers as the game does ([`Sink::steer`]).
     pub fn music_pass(&mut self, ms: u32, full: bool, behind: u32) {
-        self.judge.pass(ms, full);
+        self.judge.pass(ms, rp_bt::a2dp::level::tight(full, behind));
         let holds = u32::from(self.delay_ms().map_or(300, |d| d.clamp(60, 300)));
         let over = behind.saturating_sub(holds);
         if over > self.over {
@@ -252,27 +270,25 @@ impl Sink {
         self.steer(ms, full, behind);
     }
 
-    /// The window's bitpool set ([`rp_bt::a2dp::Window`], the game's
-    /// steering), the play's lowest kept for what it teaches.
-    fn steer(&mut self, ms: u32, full: bool, behind: u32) {
+    /// The level held for the play, dropped once to the floor if the
+    /// music falls behind (`rp_bt::a2dp::level::hold_or_drop`); never a
+    /// climb mid-play: the A50 glitches at each change (bta2dp-0039), and
+    /// today-0163's game-style steering climbed to 43 mid-song.
+    fn steer(&mut self, ms: u32, _full: bool, behind: u32) {
         let Some(st) = self.stream.as_mut() else {
             return;
         };
-        let (now_b, range) = (st.bitpool(), st.range());
-        let b = {
-            let st = &*st;
-            self.steer
-                .pass(ms, full, behind, now_b, range, &|b| st.bps_of(b))
-        };
-        if let Some(b) = b {
-            st.set_bitpool(b);
-            let b = st.bitpool();
-            if b < now_b {
-                self.rescued = Some(ms);
-            }
-            self.low = if self.low == 0 { b } else { self.low.min(b) };
-            self.level_at = self.low;
+        let (now_b, (lo, hi)) = (st.bitpool(), st.range());
+        let b = rp_bt::a2dp::level::hold_or_drop(now_b, lo, hi, behind);
+        if b != now_b {
+            st.hold_bitpool(b);
+            self.changes = self.changes.saturating_add(1);
+            self.rescued = Some(ms);
+            self.why_level = "behind: dropped to the floor";
         }
+        let b = st.bitpool();
+        self.low = if self.low == 0 { b } else { self.low.min(b) };
+        self.level_at = self.low;
     }
 
     /// The music stopped (the sound ended).
@@ -465,6 +481,7 @@ impl Sink {
             return true;
         }
         if Some(cid) == self.sig {
+            self.sig_at = Some(now);
             let c = cid;
             // a command (message type 0): the headset's own move
             let its = frame.first().is_some_and(|b| b & 3 == 0);

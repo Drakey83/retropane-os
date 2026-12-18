@@ -1182,6 +1182,39 @@ pub mod level {
         }
     }
 
+    /// Behind real time this far (ms) mid-play, the music drops once to
+    /// [`FLOOR`]: the A50 holds about 200 ms (its delay report), so past
+    /// 150 the next stall is a cut-out either way.
+    pub const DROP_MS: u32 = 150;
+
+    /// The OS's music's level for the rest of a play: held where it
+    /// started, never climbing mid-play, dropped once to the floor only
+    /// when it falls [`DROP_MS`] behind (ADR-0033 M2: the A50 glitches at
+    /// every change of level, bta2dp-0039; today-0163's steering climbed
+    /// to 43 mid-song with Wi-Fi on, a second behind, and its probes up
+    /// and back were the small cut-outs heard with Wi-Fi off). Climbing
+    /// is [`learn`]'s, between plays.
+    #[must_use]
+    pub fn hold_or_drop(now: u8, lo: u8, hi: u8, behind_ms: u32) -> u8 {
+        let floor = lo.max(FLOOR.min(hi));
+        if behind_ms > DROP_MS && now > floor {
+            floor
+        } else {
+            now
+        }
+    }
+
+    /// Whether a pass counts against the play (its judge's `full`): the
+    /// radio full while the music is behind real time. A full radio with
+    /// the music ahead (its lead, up to 200 ms, sent early) is the radio
+    /// holding what plays next, not a link short of room (today-0163: 0 ms
+    /// behind the whole song, yet "full" 60% of passes, so no play was
+    /// ever clean and the level never climbed).
+    #[must_use]
+    pub const fn tight(full: bool, behind_ms: u32) -> bool {
+        full && behind_ms > 0
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -1244,6 +1277,20 @@ pub mod level {
             // and clamps into the range
             st.hold(80);
             assert_eq!(st.bitpool(), 53);
+        }
+
+        #[test]
+        fn the_music_holds_its_level_and_drops_once_to_the_floor() {
+            // ahead or a little behind: held, never climbing
+            assert_eq!(hold_or_drop(28, 2, 53, 0), 28);
+            assert_eq!(hold_or_drop(28, 2, 53, DROP_MS), 28);
+            // falling behind: once to the floor, and held there
+            assert_eq!(hold_or_drop(28, 2, 53, DROP_MS + 1), FLOOR);
+            assert_eq!(hold_or_drop(FLOOR, 2, 53, 900), FLOOR);
+            // a headset whose range tops out under the floor
+            assert_eq!(hold_or_drop(15, 2, 15, 900), 15);
+            // a full radio counts only when the music is behind
+            assert!(!tight(true, 0) && tight(true, 1) && !tight(false, 500));
         }
 
         #[test]

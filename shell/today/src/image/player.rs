@@ -65,12 +65,19 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
     b.svc.resume_sound(port);
     let t0 = rt::ticks();
     let at = b.scratch.len().saturating_sub(8192);
-    while !b
-        .svc
-        .sink()
-        .is_some_and(|s| s.stage() == rp_bt_x51v::sink::Stage::Streaming)
-        && rt::ticks().wrapping_sub(t0) < 400 * 3250
-    {
+    // streaming, and the headset quiet (rp_bt::handover::may_hand: its
+    // first word under the game stops the game's music, today-0163); a
+    // stream not started in 400 ms isn't waited for
+    loop {
+        let waited = rt::ticks().wrapping_sub(t0) / 3250;
+        let (streaming, heard) = b.svc.sink().map_or((false, None), |s| {
+            (s.stage() == rp_bt_x51v::sink::Stage::Streaming, s.sig_at)
+        });
+        if rp_bt::handover::may_hand(streaming, music_ms(), heard, waited)
+            || (!streaming && waited >= 400)
+        {
+            break;
+        }
         // (the loop's clock, as every other call the service sees: K1)
         let ms = music_ms();
         b.svc.poll(
@@ -2388,7 +2395,7 @@ pub(super) fn music_pass_in(
         m.logged = now;
         let _ = writeln!(
             RunLog,
-            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link); STARTs asked again {:?} (again, refused), {} radio buffers reclaimed, {} stuck links flushed (os-0044: music is never flushed otherwise), {} sends dropped not overrun (R850)",
+            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} lowest, {} now, {} changes ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link); STARTs asked again {:?} (again, refused), {} radio buffers reclaimed, {} stuck links flushed (os-0044: music is never flushed otherwise), {} sends dropped not overrun (R850)",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2400,6 +2407,8 @@ pub(super) fn music_pass_in(
             b.svc.host.unsent.wrapping_sub(m.unsent0),
             lead * 1000 / HS_RATE,
             b.svc.level_at(),
+            b.svc.level_now().0,
+            b.svc.level_now().1,
             b.svc.level_why(),
             // os-0038: the radio full 2,300 times in 10 s at bitpool 2,
             // after the volume flood: whether buffers were lost
