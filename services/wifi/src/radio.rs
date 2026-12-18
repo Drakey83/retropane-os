@@ -319,6 +319,7 @@ impl<B: RegisterBus> Radio<B> {
     }
 
     /// Firmware setting `ie` to `body` (12 bytes at most).
+    #[inline(never)]
     fn setting(&mut self, ie: u16, body: &[u8]) -> Result<(), Error> {
         let mut p = self.pause;
         let mut q = [0u8; 16];
@@ -347,6 +348,24 @@ impl<B: RegisterBus> Radio<B> {
         self.setting(AID, &aid.to_le_bytes())?;
         self.setting(POWER_BLOCK, &power_block(on))?;
         self.options()
+    }
+
+    /// R850's trial: the receive filter to our network only (the first
+    /// word's `0x0020`, kept to our network in wifistart-124) or the
+    /// firmware's own (`rp_drv_acx100::scan::RX_FILTER`).
+    ///
+    /// # Errors
+    ///
+    /// The chip's.
+    #[inline(never)]
+    pub fn rx_ours_only(&mut self, on: bool) -> Result<(), Error> {
+        const fn le(on: bool) -> [u8; 4] {
+            let [w1, w2] = rp_drv_acx100::scan::RX_FILTER;
+            let w1 = if on { w1 | 0x0020 } else { w1 };
+            [w1 as u8, (w1 >> 8) as u8, w2 as u8, (w2 >> 8) as u8]
+        }
+        const FILTERS: [[u8; 4]; 2] = [le(false), le(true)];
+        self.setting(rp_drv_acx100::ie::RX_CONFIG, &FILTERS[usize::from(on)])
     }
 
     /// Whether the firmware's power save is on.

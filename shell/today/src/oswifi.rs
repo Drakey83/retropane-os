@@ -138,6 +138,8 @@ pub struct Wifi {
     /// What the chip was told of Bluetooth on the air (R673; `None`
     /// since its bring-up).
     bt_air: Option<bool>,
+    /// R850's trial: the receive filter set to our network only.
+    rx_ours: bool,
     /// The lease while [`Phase::Up`] (the connection check's router and
     /// name server).
     lease: Option<rp_net::dhcp::Lease>,
@@ -290,6 +292,7 @@ impl Wifi {
             join_at: 0,
             addr: [0; 4],
             bt_air: None,
+            rx_ours: false,
             light: (0, 0, 0),
             light_at: (0, 0),
             lease: None,
@@ -337,6 +340,22 @@ impl Wifi {
                 Phase::Rest { .. } => self.best.is_some(),
                 Phase::Off | Phase::Up => false,
             }
+    }
+
+    /// R850's trial: the receive filter to our network only, or the
+    /// firmware's own; set once per change.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn trial_rx(&mut self, ours: bool) {
+        if self.rx_ours == ours {
+            return;
+        }
+        let Some(r) = self.radio.as_mut() else {
+            return;
+        };
+        self.rx_ours = ours;
+        let got = r.rx_ours_only(ours);
+        let _ = writeln!(RunLog, "wi-fi: ours-only {ours}: {}", got.is_ok());
     }
 
     /// Bluetooth's radio powered or not (R673): the chip's combo mode

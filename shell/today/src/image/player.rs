@@ -144,6 +144,17 @@ fn hs_tick(b: &mut Bt, level: u32, now: u32) {
     hs_notes(b, &rp_audio::chime::TICK, loud as u16, now);
 }
 
+/// R857: each volume tick's road in the run's log (the owner: the tick
+/// "keep not working ... it needs to work in both BT and speaker"): 0 into
+/// a song on the headset, 1 the headset with no song (its stream running
+/// or not), 2 into a song on the speaker, 3 the speaker alone (its codec
+/// up already or not).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn tick_log(road: u8, ready: bool, now: u32) {
+    let _ = writeln!(RunLog, "sound: vol tick {road} ready {ready} at {now}");
+}
+
 /// The part of the speaker's ring a tick takes: 372 ms, the tick and then
 /// silence, so a loop held up never hears it twice.
 const TICK_RING: usize = 65_536;
@@ -1880,23 +1891,19 @@ fn fed_at(next: usize, cur: usize, part_ticks: u32) -> u32 {
 pub(super) static MUSIC_CLOCK: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 
 /// R850's trial (this kit only): while music plays to the headset with
-/// Wi-Fi on, every 10 s the chips' handshake steps through its four
-/// settings (Wi-Fi's combo mode on/off x Soft Gemini on/off), each 10 s
-/// line saying which held, so the X51v measures what each costs the
-/// music on the same song, air and headset. 0 is the normal.
+/// Wi-Fi on, every 10 s Wi-Fi's receive filter alternates between the
+/// firmware's (every network's beacons and broadcasts pass: today-0165
+/// took 100-260 frames/s while dozing, about 20/s under a game, which
+/// played clean to the headset) and our network only, each 10 s line
+/// saying which held and what was taken, by kind. 0 is the normal.
 static COEX_STAGE: rt::Global<u8> = rt::Global::new(0);
 
-/// The trial's settings now: (Wi-Fi's combo mode, Soft Gemini); both on
-/// whenever no music goes to a headset.
+/// Whether the trial has Wi-Fi taking our network's frames only now
+/// (never while no music goes to a headset).
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-pub(crate) fn coex_trial() -> (bool, bool) {
-    let s = if hs_music() {
-        COEX_STAGE.with(|s| *s)
-    } else {
-        0
-    };
-    (s & 1 == 0, s & 2 == 0)
+pub(crate) fn coex_trial() -> bool {
+    hs_music() && COEX_STAGE.with(|s| *s) == 1
 }
 
 /// When the OS's music last went to a headset ([`MUSIC_CLOCK`]'s ms).
@@ -2423,17 +2430,12 @@ pub(super) fn music_pass_in(
     if now.wrapping_sub(m.logged) >= 10_000 {
         m.logged = now;
         let air = crate::oswifi::air();
-        // (the trial's stage the last 10 s ran: bit 0 combo mode off,
-        // bit 1 Soft Gemini off; 0 the normal)
-        let stage = if hs_music() {
-            COEX_STAGE.with(|s| *s)
-        } else {
-            0
-        };
-        COEX_STAGE.with(|s| *s = (*s + 1) & 3);
+        // (the trial's stage the last 10 s ran: 1 our network only)
+        let stage = u8::from(coex_trial());
+        COEX_STAGE.with(|s| *s ^= 1);
         let _ = writeln!(
             RunLog,
-            "music: at {} s: {} blocks sent, {} reads ({} us most), {} card waits, {} radio full, {} ms behind ({} most), {} packets dropped, lead {} ms, bitpool {} lowest, {} now, {} changes ({}); buffers {} free ({} kept), {} freed, {} from ended links; mode {:?}, {} changes, {} out of sniff; STARTs again {:?}, {} reclaimed, {} flushed, {} sends dropped; Wi-Fi {} sent, {} in, dozing {}; coex trial {}",
+            "music: {} s: blocks {}, reads {} ({} us), card waits {}, full {}, behind {} ms ({}), dropped {}, lead {}, bitpool {} low {} now {} chg ({}); bufs {} ({} kept) freed {} ended {}; mode {:?} chg {} unsniff {}; restart {:?} reclaimed {} flushed {} sends-lost {}; wifi out {} in {} doze {} ours-only {}",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2585,6 +2587,11 @@ pub(super) fn music_loop_pass(
                         // the volume's tick to the headset (R806); over the
                         // song, into its samples (R850)
                         if b.hs.is_none() && m.take_tick() {
+                            let run = b
+                                .svc
+                                .sink()
+                                .is_some_and(|s| s.stage() == rp_bt_x51v::sink::Stage::Streaming);
+                            tick_log(u8::from(m.pace.is_none()), run, now_ms as u32);
                             if m.pace.is_some() {
                                 m.mix = Some(rp_audio::chime::Chime::new(
                                     &rp_audio::chime::TICK,
@@ -2604,9 +2611,11 @@ pub(super) fn music_loop_pass(
                             // R850: over the song, into the parts still to
                             // play (the next ones' as they are made)
                             if m.take_tick() {
+                                tick_log(2, true, now_ms as u32);
                                 tick_over_song(m, dma, ring);
                             }
                         } else if m.tick_on.is_none() && m.take_tick() {
+                            tick_log(3, a.is_up(), now_ms as u32);
                             speaker_tick(m, a, dma, ring, now_ms as u32);
                         }
                     }

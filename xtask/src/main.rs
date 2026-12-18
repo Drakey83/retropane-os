@@ -7,6 +7,7 @@ mod adrs;
 mod app_frame_mockups;
 mod app_mockups;
 mod appskit;
+mod builds;
 mod calib;
 mod campaign;
 mod capture;
@@ -554,6 +555,9 @@ commands:
   mutants   the deliberate bugs each test suite must catch (docs/testing.md);
             --emu adds the slow emulator ones; RETROPANE_MUTANT=<text> only those
             whose name holds it
+  size-diff what grew and shrank, by function, between two kept OS builds
+            (local/builds, one per build): `size-diff [<old> [<new>]]`,
+            a commit or a path; the two newest when left out
   bench     deterministic emulator benchmarks vs bench/baseline-emulator.json
             (--update records a new baseline)";
 
@@ -1165,6 +1169,11 @@ fn main() -> ExitCode {
                 }
             })
         }
+        "size-diff" => builds::diff(
+            &workspace_root(),
+            args().nth(2).as_deref(),
+            args().nth(3).as_deref(),
+        ),
         "bench" => {
             eprintln!("==> bench");
             cross().and_then(|()| emu::bench(&workspace_root(), flag == "--update"))

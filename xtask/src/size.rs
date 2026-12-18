@@ -2954,6 +2954,9 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
         let path = release_dir.join(b.image);
         let elf = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let s = measure(&elf)?;
+        if b.image == "rp-today" {
+            crate::builds::keep(&crate::workspace_root(), &path);
+        }
         eprintln!(
             "    {}: {} B loaded (budget {}), {} B zeroed RAM (budget {})",
             b.image, s.load, b.max_load, s.zero, b.max_zero

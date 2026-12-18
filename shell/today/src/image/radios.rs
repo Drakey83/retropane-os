@@ -816,7 +816,7 @@ pub(super) fn bt_ask(
             if let (Some((_, _, sent)), Some(port)) = (b.hs.as_ref(), b.port.as_ref()) {
                 let _ = writeln!(
                     RunLog,
-                    "bluetooth: a chime asked over one not finished ({sent} frames sent; {} sends stuck and given up, {} ms waited on the radio's CTS, can play {}; {} pieces freed; the link's mode changed {} times, last {:?} (mode, slots), {} times taken out of sniff; {} sends started by DMA, a queued one waited {} us at most between looks, {} radio buffers free)",
+                    "bluetooth: chime over an unfinished one (sent {sent}; stuck {}, CTS {} ms, can play {}; freed {}; mode chg {} last {:?}, unsniff {}; DMA sends {}, queue wait {} us, bufs {})",
                     port.stuck,
                     port.held_ms,
                     b.svc.can_play(),
@@ -1924,7 +1924,6 @@ pub(super) fn wifi_loop_pass(
         if let Some(b) = bt.as_deref_mut() {
             let air = wifi.as_deref().and_then(crate::oswifi::Wifi::air);
             b.svc.wifi_air(air);
-            b.svc.trial_gemini(coex_trial().1);
             let joining = wifi.as_deref().is_some_and(crate::oswifi::Wifi::joining);
             if let Some(port) = b.port.as_mut() {
                 let did = b.svc.give_air(port, joining, now_ms as u32);
@@ -1949,7 +1948,8 @@ pub(super) fn wifi_loop_pass(
             }
         }
         if let Some(w) = wifi.as_mut() {
-            w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()) && coex_trial().0);
+            w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()));
+            w.trial_rx(coex_trial());
         }
         // The headset's sound (M6b): the chime's frames due, sent.
         if let Some(b) = bt.as_deref_mut() {

@@ -1071,6 +1071,57 @@ setting, the same song and air. If one wins, it becomes the setting; if
 none differs, the cost is elsewhere (Wi-Fi's receive time, a shared
 antenna) and the next step is measured, not guessed.
 
+**What the trial measured (today-0165, kit 70069d4f, 2026-12-17):** all
+four settings 55-62 packets/s, against 80-87 with Wi-Fi off; one 10 s
+sample each, so none wins and the handshake isn't the lever. The songs
+were already at bitpool 19 (about 150 kbps) the whole time and still fell
+214-1,036 ms behind. What differs from a game, which played clean to the
+headset with Wi-Fi on: Wi-Fi took in 100-260 frames/s during the music
+while "dozing", about 20/s under the game. The firmware's receive filter
+(`2810`/`0F58`, wifistart-111) passes every network's beacons and
+broadcasts; on the owner's channel 237 frames in 2 s (wifistart-124).
+
+**The next trial (R850, kit after 70069d4f):** while music plays to the
+headset with Wi-Fi on, every 10 s the receive filter alternates between
+the firmware's and our network only (the first word's `0x0020`, which kept
+to our network in wifistart-124, `Radio::rx_ours_only`), each line saying
+`ours-only` and the frames taken. Wi-Fi stays connected (it is never
+turned off for the music: the owner, "it needs to work with or without
+the wifi reguardless"). If our-network-only frees the air, Bluetooth's
+packets/s climb toward the Wi-Fi-off 80-87 in those lines.
+
+**Two Windows Mobile-era articles (the owner sent them, 2026-12-18):**
+- Werner Ruotsalainen, "You have skipping or other problems with your
+  stereo Bluetooth headphones? Read this!", Pocket PC Magazine blog,
+  2006-10-20 (web.archive.org/web/20070513172233/http://www.pocketpcmag.com/blogs/index.php?blog=3&title=you_have_skipping_or_other_problems_with).
+  On the X51v's own Microsoft stack (AKU2+), a Plantronics Pulsar 590A
+  went quiet 200-400 ms after a song started and came back 5-10 s later,
+  while system sounds (clicks) played; with the Widcomm stack, or a lower
+  `HKLM\SOFTWARE\Microsoft\Bluetooth\A2DP\Settings\BitPool`, it played:
+  on the X51v only bitpool 24 or lower played clean, 25 skipped (his
+  rule: kbps is about 6.5 x the bitpool). Widcomm's `LineSpeed`: 192
+  kbps acceptable, 256 hard to tell from higher, 400-600 paused or went
+  quiet. Fewer SBC subbands (8, then 4) cost less quality than fewer
+  blocks. A Widcomm "FlowControl" hack was needed against playing that
+  stops after tens of minutes. Claim (one writer, his headsets), and it
+  agrees with ours: the X51v's radio has room for well under Windows
+  Mobile's 39 (bta2dp-0037: 39 skipped "like every 2 seconds"); we start
+  at 28 and fall to 19. **What it changes for us:** nothing in the
+  bitpool (ours is already below his 24 when Wi-Fi is on, and still
+  behind), which points the Wi-Fi-on loss at the air, not the bit rate;
+  his "quiet after 200-400 ms, back in 5-10 s" is the shape of a stream
+  the headset stops taking, the class R850's resync (SUSPEND, then START)
+  answers in 70069d4f. Fewer subbands is kept as a lever if a headset
+  ever needs a rate under bitpool 19 (Claim, untested here).
+- Menneisyys (the same writer), "New power consumption tests (Dell x51v,
+  HP hx4700, PLoox720, HTC Universal and Wizard)", AximSite, 2006-09-08:
+  Bluetooth on and in use costs 1-2 mA on the X51v; Wi-Fi's power-save
+  modes saved nothing while the card searched for networks; the 624 MHz
+  devices' draw rose most under steady CPU load. Claim (acbPowerMeter,
+  the device's own gauge). For us: a Wi-Fi radio that scans or listens
+  to every network keeps the air and the battery busy alike, the same
+  finding as today-0165's frames; R850's filter is aimed at both.
+
 ### Modern devices with old PDAs: the community's findings (R680, read 2026-12-11)
 
 A community member's thread (Mastodon, March 2025, the owner's link) tried
