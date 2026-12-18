@@ -184,10 +184,17 @@ mod image {
     // The image's long-lived objects, in `.bss` (counted by the build's
     // budget) instead of `main`'s frame: as locals they made it 22 KiB deep
     // and an older build overflowed its stack (2026-10-17).
-    static GFX: rt::Slot<Graphics<'static, Mmio, Vram>> = rt::Slot::new();
     /// The icon maker (its contrast map, R629, kept out of `main`'s frame:
     /// the stack rule).
     static MAKER: rt::Slot<rp_today::Maker<'static>> = rt::Slot::new();
+
+    /// `make()` placed in `words` of the RAM pool, for the rest of the
+    /// image's life (state kept out of `.bss`: the image must end a megabyte
+    /// before the loader, Game Mode's). `None`: the words are too few.
+    fn in_pool<T>(words: &'static mut [u32], make: impl FnOnce() -> T) -> Option<&'static mut T> {
+        rp_hal_mem::uninit_in::<T>(rp_hal_mem::words_as_bytes_mut(words))
+            .map(|(at, _)| at.write(make()))
+    }
 
     /// The pages a [`rp_hal_mem::take_pages`] carve is on.
     fn pages_at(words: &[u32]) -> core::ops::Range<usize> {
@@ -197,8 +204,6 @@ mod image {
     /// Touch to flush, then its parts: landing to verdict, frame + queueing,
     /// queue to flip; then the loop's period while the pen is down (the
     /// replay's: the first 256 of its ~530 count towards the median).
-    /// What was pressed and whether it was answered (`main`'s trail).
-    static TRAIL: rt::Slot<rp_today::trail::Trail> = rt::Slot::new();
     /// One movement's frames (an entrance, a drag, a fling: frames less
     /// than [`BURST_GAP_MS`] apart): CPU, queue to flip, and the period
     /// between frames, summed up in one run-log line when it ends (the
@@ -1326,9 +1331,6 @@ mod image {
         Some((Card::Sd(card), start))
     }
 
-    /// The music player's state (R761: off main's frame).
-    static MUSIC_STATE: rt::Slot<Option<Music>> = rt::Slot::new();
-
     mod recorder;
     #[allow(clippy::wildcard_imports)]
     use recorder::*;
@@ -2402,6 +2404,25 @@ mod image {
         ) else {
             crash(format_args!("no room for Wi-Fi"))
         };
+        // and the 2D/3D engines', the music app's and the press trail's
+        // (1.6, 1.0 and 1.2 KB; the same line, 2026-12-17)
+        let Some((gfx_state, rest)) = rp_hal_mem::take_lines(
+            rest,
+            core::mem::size_of::<Graphics<'static, Mmio, Vram>>().div_ceil(4) + 2,
+        ) else {
+            crash(format_args!("the engines' room"))
+        };
+        let Some((music_state, rest)) =
+            rp_hal_mem::take_lines(rest, core::mem::size_of::<Option<Music>>().div_ceil(4) + 2)
+        else {
+            crash(format_args!("the music app's room"))
+        };
+        let Some((trail_state, rest)) = rp_hal_mem::take_lines(
+            rest,
+            core::mem::size_of::<rp_today::trail::Trail>().div_ceil(4) + 2,
+        ) else {
+            crash(format_args!("the press trail's room"))
+        };
         let Some((rec_state, rest)) =
             rp_hal_mem::take_lines(rest, core::mem::size_of::<Recording>().div_ceil(4) + 2)
         else {
@@ -2575,7 +2596,8 @@ mod image {
         } else {
             None
         };
-        let Some(gfx) = GFX.put_with(|| Graphics::new(two_d, Pool::new(POOL), three_d)) else {
+        let Some(gfx) = in_pool(gfx_state, || Graphics::new(two_d, Pool::new(POOL), three_d))
+        else {
             crash(format_args!("started twice"))
         };
         if LIST_3D && !gfx.lend_rows(compose_words) {
@@ -3340,7 +3362,7 @@ mod image {
                     )
                 })
             });
-        let Some(music) = MUSIC_STATE.put_with(|| made) else {
+        let Some(music) = in_pool(music_state, || made) else {
             crash(format_args!("started twice"))
         };
         let Some(song_info) = SONG_INFO.put_with(|| None) else {
@@ -3700,7 +3722,7 @@ mod image {
         // What was pressed and whether it was answered (the owner,
         // 2026-11-14: a press with no answer left no line).
         // In its slot (1,808 bytes: out of `main`'s frame, the stack rule).
-        let Some(trail) = TRAIL.put_with(rp_today::trail::Trail::new) else {
+        let Some(trail) = in_pool(trail_state, rp_today::trail::Trail::new) else {
             crash(format_args!("started twice"))
         };
         // The window's backdrop (design-language.md version 3): a screen of

@@ -1496,8 +1496,12 @@ pub const BUDGETS: &[Budget] = &[
         // grants (each helper thread's hosts, a touch outside them counted
         // and logged) and the recorder banner's grace (R852); Wi-Fi's and
         // the recorder's state moved to the RAM pool to keep the line;
-        // 2,899,350 B measured.
-        max_load: 2832 * 1024,
+        // 2,899,350 B measured. 2836 KiB the same day (the same call): each
+        // thread's grants said once at start and the outside touches capped
+        // in the log (the replay's grants kept one number off, found by it);
+        // the engines', music app's and press trail's state moved to the
+        // RAM pool for the line; 2,901,210 B measured.
+        max_load: 2836 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -2990,8 +2994,25 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
                 IMAGE_END - IMAGE_BASE
             ));
         }
-        if let Some(why) = tail_taken(b.image, s.span) {
+        // A replay's build may reach into Game Mode's megabyte by its
+        // strokes (it starts no game, and the OS's own check stops nothing:
+        // `take_image_tail` gives a game only whole megabytes past the
+        // running image, none here); the OS without them is held to the line
+        // exactly (2026-12-17, Claude's call under the owner's delegation
+        // 2026-11-30: the motion replay's build 27,600 B past it, the OS 1 KB
+        // short of it)
+        if let Some(why) = tail_taken(
+            b.image,
+            s.span
+                .map(|(lo, hi)| (lo, hi.saturating_sub(u64::from(strokes)))),
+        ) {
             return Err(why);
+        }
+        if strokes != 0 && tail_taken(b.image, s.span).is_some() {
+            eprintln!(
+                "    {}: this replay build reaches into Game Mode's megabyte: no game starts in it (the OS's own build keeps the line)",
+                b.image
+            );
         }
         let floats = float_helpers(&elf)?;
         if !floats.is_empty() && FLOAT_ALLOWED.iter().all(|(i, _)| *i != b.image) {

@@ -327,6 +327,17 @@ mod target {
         }
     }
 
+    /// Thread `who`'s grants (every host past the table).
+    #[must_use]
+    pub fn grants_of(who: usize) -> u8 {
+        if who < GRANTED_THREADS {
+            // SAFETY: a byte read.
+            unsafe { core::ptr::addr_of!(GRANTS[who]).read_volatile() }
+        } else {
+            ALL_HOSTS
+        }
+    }
+
     /// Touches outside the grants refused from now (`true`) or counted.
     pub fn strict(on: bool) {
         // SAFETY: a byte the abort handler reads.

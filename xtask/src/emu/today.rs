@@ -1343,10 +1343,32 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
     // touched a host outside them (a refused touch would also have crashed
     // the run above)
     if !log.contains("held to its grants (strict") {
-        return Err(format!("today wall: the hosts not strict ({})", keep.display()));
+        return Err(format!(
+            "today wall: the hosts not strict ({})",
+            keep.display()
+        ));
     }
     if let Some(l) = log.lines().find(|l| l.starts_with("hosts: OUTSIDE")) {
         return Err(format!("today wall: {l} ({})", keep.display()));
+    }
+    // and the grants are kept under the number each thread runs by (the
+    // scheduler's: the loop 1, idle 2, helpers from 3): none on the loop or
+    // idle, four helpers granted (2026-12-17: grants kept one number off,
+    // the sound thread's on idle's 2, passed this check with nothing touching
+    // outside here, and failed on the X51v)
+    let granted: Vec<&str> = log
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("hosts: thread ")?
+                .split_once(" granted ")
+                .map(|(n, _)| n)
+        })
+        .collect();
+    if granted.len() != 4 || granted.iter().any(|n| *n == "0" || *n == "1" || *n == "2") {
+        return Err(format!(
+            "today wall: the helpers' grants kept under {granted:?}, not their running numbers (3 on) ({})",
+            keep.display()
+        ));
     }
     eprintln!(
         "    today wall OK: every write outside was stopped, the OS up after; every helper thread within its hosts"

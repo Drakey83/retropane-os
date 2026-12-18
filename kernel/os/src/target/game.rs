@@ -2049,7 +2049,7 @@ pub fn shell_spawn(
     let t = SCHED.with(|s| s.create(HELPERS, priority).ok())?;
     RUN.with(|r| r.slots[t.index()] = 0);
     // its driver hosts (O5 P6b): only these open for it
-    rp_hal_pxa27x::hosts::grant(t.index(), grants);
+    rp_hal_pxa27x::hosts::grant(usize::from(host_who(t)), grants);
     thread::prepare(t.index(), stack, entry, arg);
     Some(t.index())
 }
@@ -2274,6 +2274,15 @@ impl ShellMutex {
     }
 }
 
+/// A thread's number for the driver hosts (O5 P6): the one its grants are
+/// kept under and the switch names it by, so the two can't differ (the
+/// replay of 2026-12-17: grants kept by `Tid::index`, 0-based, the switch
+/// naming `Tid.0`, 1-based; every helper was checked against the next
+/// one's grants). The scheduler's own number, as the log says it.
+const fn host_who(t: Tid) -> u8 {
+    t.0
+}
+
 /// Runs the most urgent ready thread, in its slot.
 fn reschedule() {
     let (next, deadline) = SCHED.with(|s| (s.schedule(rt::ticks()), s.next_deadline()));
@@ -2299,7 +2308,7 @@ fn reschedule() {
         rt::irq_disable();
         let next_open = rp_hal_pxa27x::hosts::unpack(RUN.with(|r| r.open[next.index()]));
         let now = cpu::dacr();
-        let (mine, dacr) = rp_hal_pxa27x::hosts::switch(next.0, next_open, now);
+        let (mine, dacr) = rp_hal_pxa27x::hosts::switch(host_who(next), next_open, now);
         RUN.with(|r| r.open[cur.index()] = rp_hal_pxa27x::hosts::pack(mine));
         if dacr != now {
             cpu::set_dacr(dacr);

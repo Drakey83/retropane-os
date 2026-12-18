@@ -951,13 +951,25 @@ fn hosts_said() {
             r.who, r.pc, r.addr
         );
     });
-    // P6b: a touch outside its thread's grants (R847), said once a new one
+    // P6b: each thread's grants, once (R847: which thread is which)
+    if !HOSTS_GRANTS_SAID.with(|s| core::mem::replace(s, true)) {
+        for who in 0..rp_hal_pxa27x::hosts::GRANTED_THREADS {
+            let g = rp_hal_pxa27x::hosts::grants_of(who);
+            if g != rp_hal_pxa27x::hosts::ALL_HOSTS {
+                let _ = writeln!(RunLog, "hosts: thread {who} granted {g:#04x}");
+            }
+        }
+    }
+    // a touch outside its thread's grants, said at the 1st, 2nd, 4th, 8th
+    // ... (os-0044's replay: one said a touch filled the run log)
     if let (n, Some((who, pc, addr, h))) = rp_kernel_os::hosts_outside()
         && HOSTS_OUTSIDE.with(|s| core::mem::replace(s, n)) != n
+        && n.is_power_of_two()
     {
         let _ = writeln!(
             RunLog,
-            "hosts: OUTSIDE its grants: thread {who} touched the {} host at pc {pc:#010x}, address {addr:#010x} ({n} so far)",
+            "hosts: OUTSIDE its grants: thread {who} (granted {:#04x}) touched the {} host at pc {pc:#010x}, address {addr:#010x} ({n} so far)",
+            rp_hal_pxa27x::hosts::grants_of(usize::from(who)),
             h.name()
         );
     }
@@ -973,6 +985,7 @@ fn hosts_said() {
 
 static HOSTS_MORE: rt::Global<u32> = rt::Global::new(0);
 static HOSTS_OUTSIDE: rt::Global<u32> = rt::Global::new(0);
+static HOSTS_GRANTS_SAID: rt::Global<bool> = rt::Global::new(false);
 
 /// R779 M2: storage's job in the loop's sleeps: a program's file pressed
 /// (M3b) first, a piece sized to the time left, then the song read ahead
