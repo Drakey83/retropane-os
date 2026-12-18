@@ -633,6 +633,14 @@ pub(super) fn card_asked_in(
                 rest,
                 rp_today::cardfiles::PORT_DROP_STEP,
             )?;
+            // every delete in the card log (R853: a game half deleted
+            // once, found only from the card's raw entries)
+            let _ = writeln!(
+                RunLog,
+                "settings: game {:?} deleting: {went} entries went{}",
+                core::str::from_utf8(rest).unwrap_or("?"),
+                if gone { ", the whole of it gone" } else { "" }
+            );
             // "1" or "0", then how many entries went (one byte: a step is
             // at most PORT_DROP_STEP)
             let o = out.get_mut(..2).ok_or("no room")?;

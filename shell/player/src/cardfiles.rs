@@ -817,6 +817,9 @@ pub fn gain_of<D: BlockDevice>(card: &mut D, start: u32, file: &Opened) -> rp_mp
 /// The folder the card's games are in (the owner's ports folder,
 /// 2026-11-15: `Ports\<game>` at the card's root).
 const PORTS: &str = "Ports";
+/// Where a game being deleted lies, at the card's root, its name after
+/// ([`port_drop`]): out of `Ports` whole before any of it is deleted.
+pub const GOING: &str = "Deleting ";
 /// A game's folder name read or deleted at most (Settings' question's
 /// room: "0 " and the name in 64 bytes).
 pub const PORT_NAME_MAX: usize = 60;
@@ -845,34 +848,53 @@ fn port_name_ok(name: &[u8]) -> bool {
 pub fn ports<D: BlockDevice>(card: D, start: u32, out: &mut [u8]) -> Result<usize, &'static str> {
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut n = 0;
-    let r = vol.list(PORTS, &mut |name, dir, _| {
-        if dir && port_name_ok(name) && n + name.len() < out.len() {
+    let mut add = |name: &[u8]| {
+        if port_name_ok(name) && n + name.len() < out.len() {
             out[n..n + name.len()].copy_from_slice(name);
             out[n + name.len()] = b'\n';
             n += name.len() + 1;
         }
+    };
+    let r = vol.list(PORTS, &mut |name, dir, _| {
+        if dir {
+            add(name);
+        }
     });
-    match r {
-        Ok(()) => Ok(n),
-        Err(Error::NotFound) => Ok(0),
-        Err(_) => Err("the card not readable"),
+    if !matches!(r, Ok(()) | Err(Error::NotFound)) {
+        return Err("the card not readable");
     }
+    // a delete cut short: listed again, so its DELETE finishes it
+    vol.list("", &mut |name, dir, _| {
+        if let Some(g) = name.strip_prefix(GOING.as_bytes()).filter(|_| dir) {
+            add(g);
+        }
+    })
+    .map_err(|_| "the card not readable")?;
+    Ok(n)
 }
 
-/// Game `name`'s folder in `Ports` taken away, deepest first, at most
-/// `step` entries this call: whether the folder itself is gone (asked
-/// again until then), and how many entries went. Only ever inside
-/// `Ports/<name>`.
+/// Game `name`'s folder taken away: first moved out of `Ports` whole (one
+/// rename, to [`GOING`]`<name>` at the card's root), then emptied deepest
+/// first, at most `step` entries this call: whether it is gone (asked
+/// again until then), and how many entries went. Only ever
+/// `Ports/<name>` or its moved folder.
 ///
 /// Windows Mobile's Remove Programs ran the CAB's uninstall list; a port
 /// here is its folder (nothing of it lives anywhere else), so its folder
-/// is the whole of it. rp-fat removes a file or an empty folder, each
-/// crash-safe; a cut between questions leaves fewer files, never a broken
-/// card, and the next question carries on.
+/// is the whole of it. The first version deleted inside `Ports` a piece a
+/// question, and a question never asked again (the page closed) left half
+/// a game there: Half-Life with its maps and none of its loose files
+/// (kit os-0043, R851, R853). Ours moves the folder first: rp-fat's
+/// rename leaves the old name or the new, never neither, so a game is in
+/// `Ports` whole or not at all; what is left of a cut delete lies in
+/// [`GOING`]`<name>`, listed by [`ports`] so the next DELETE finishes it.
+/// A cut inside the rename itself (both names on one folder) is refused,
+/// never deleted through.
 ///
 /// # Errors
-/// A name that can't be a game's folder, the card not readable, or an
-/// entry that won't go.
+/// A name that can't be a game's folder, the card not readable, both
+/// names there (a cut rename: the card wants checking), or an entry that
+/// won't go.
 #[optimize(size)]
 pub fn port_drop<D: BlockDevice>(
     card: D,
@@ -885,10 +907,36 @@ pub fn port_drop<D: BlockDevice>(
     }
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut path = [0u8; 256];
-    let base = PORTS.len() + 1 + name.len();
-    path[..PORTS.len()].copy_from_slice(PORTS.as_bytes());
-    path[PORTS.len()] = b'/';
-    path[PORTS.len() + 1..base].copy_from_slice(name);
+    // Ports/<name>, and where it goes: GOING<name> at the root
+    let mut from = [0u8; PORTS.len() + 1 + PORT_NAME_MAX];
+    let from_n = PORTS.len() + 1 + name.len();
+    from[..PORTS.len()].copy_from_slice(PORTS.as_bytes());
+    from[PORTS.len()] = b'/';
+    from[PORTS.len() + 1..from_n].copy_from_slice(name);
+    let base = GOING.len() + name.len();
+    path[..GOING.len()].copy_from_slice(GOING.as_bytes());
+    path[GOING.len()..base].copy_from_slice(name);
+    let bad = |_| "a name that isn't text";
+    let from_s = core::str::from_utf8(&from[..from_n]).map_err(bad)?;
+    let going = core::str::from_utf8(&path[..base]).map_err(bad)?;
+    let here = {
+        let mut is_dir = |p: &str| match vol.list(p, &mut |_, _, _| {}) {
+            Ok(()) => Ok(true),
+            Err(Error::NotFound) => Ok(false),
+            Err(_) => Err("the card not readable"),
+        };
+        (is_dir(from_s)?, is_dir(going)?)
+    };
+    match here {
+        (true, true) => return Err("cut while it moved: the card wants checking"),
+        (true, false) => {
+            let mut scratch = [0u8; 512];
+            vol.rename(from_s, going, &mut scratch)
+                .map_err(|_| "not moved out of Ports")?;
+        }
+        (false, false) => return Ok((true, 0)),
+        (false, true) => {}
+    }
     let mut len = base;
     let mut done = 0;
     while done < step {
@@ -2932,6 +2980,58 @@ mod tests {
         }
         // Asked again once gone: done, nothing else touched.
         assert_eq!(port_drop(&mut card, start, b"Half-Life", 4), Ok((true, 0)));
+    }
+
+    /// R851/R853 (kit os-0043: Half-Life half deleted when the page closed
+    /// midway): a delete cut after its first question has taken the game
+    /// out of Ports whole, lists it again, and the next DELETE finishes it;
+    /// the other game and the owner's file never touched.
+    #[test]
+    fn a_game_cut_short_mid_delete_is_out_of_ports_whole_and_finished_later() {
+        let (mut card, start) = ports_card();
+        let mut out = [0u8; 256];
+        let (gone, went) = port_drop(&mut card, start, b"Half-Life", 4).unwrap();
+        assert_eq!((gone, went), (false, 4));
+        // nothing of it in Ports: not a piece left behind there
+        {
+            let mut vol = AnyVolume::mount(&mut card, start).unwrap();
+            assert_eq!(
+                vol.list("Ports/Half-Life", &mut |_, _, _| {}),
+                Err(Error::NotFound)
+            );
+            let mut rest = 0;
+            vol.list("Deleting Half-Life/valve/maps", &mut |e, _, _| {
+                rest += usize::from(e != b"." && e != b"..");
+            })
+            .unwrap();
+            assert_eq!(rest, 16, "the rest of it lies whole where it went");
+        }
+        // listed again (the page closed and opened): its DELETE finishes it
+        let n = ports(&mut card, start, &mut out).unwrap();
+        assert_eq!(text(&out[..n]), "Doom\nHalf-Life\n");
+        let mut asks = 0;
+        while !port_drop(&mut card, start, b"Half-Life", PORT_DROP_STEP)
+            .unwrap()
+            .0
+        {
+            asks += 1;
+            assert!(asks < 10, "it ends");
+        }
+        let n = ports(&mut card, start, &mut out).unwrap();
+        assert_eq!(text(&out[..n]), "Doom\n");
+        let mut vol = AnyVolume::mount(&mut card, start).unwrap();
+        let mut doom = 0u64;
+        vol.list("Ports/Doom", &mut |e, _, size| {
+            if e == b"DOOM1.WAD" {
+                doom = size;
+            }
+        })
+        .unwrap();
+        assert_eq!(doom, SONG.len() as u64);
+        let mut seen = vec![0u8; 16 * 1024 * 1024 / 512 / 8 + 64];
+        let mut scratch = vec![0u8; 4096];
+        let h = vol.check(&mut seen, &mut scratch).unwrap();
+        assert_eq!((h.cross_linked, h.bad_chains, h.lost), (0, 0, 0), "{h:?}");
     }
 
     #[test]
