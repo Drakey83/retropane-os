@@ -2509,14 +2509,14 @@ impl Program for Tasks {
     fn softkeys(&self) -> (&'static str, &'static str) {
         match self.view {
             _ if self.files_screen.is_some() => ("Back", ""),
-            _ if self.pad.is_some() => ("Cancel", "Set"),
+            _ if self.pad.is_some() => ("Back", "Done"),
             _ if self.page.is_some() => ("Back", ""),
             _ if self.alert_pick.is_some() => ("Back", "Done"),
-            _ if self.note_for.is_some() => ("Cancel", "Done"),
+            _ if self.note_for.is_some() => ("Back", "Save"),
             _ if self.repeat_pick.is_some() => ("Back", ""),
             View::Home => ("Back", "New"),
             View::List(_) if self.find => ("Back", "Find"),
-            View::List(_) => ("Back", "Add"),
+            View::List(_) => ("Back", "New"),
             View::Lists => ("Back", "New"),
         }
     }

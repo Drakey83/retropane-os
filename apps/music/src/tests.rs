@@ -341,16 +341,13 @@ fn a_touch_or_an_arrow_while_an_address_is_typed_puts_the_keyboard_away_and_acts
 fn the_app_s_tabs_by_softkey_swipe_foot_and_d_pad() {
     let cx = ctx(0);
     let mut p = music_app(&cx);
-    // Now Playing's right softkey is the menu (R805)
-    assert_eq!(p.softkeys(), ("Back", "Menu"));
-    key(&mut p, Key::SoftRight);
-    assert!(p.lib.m.menu.is_open());
-    key(&mut p, Key::SoftLeft);
-    assert!(!p.lib.m.menu.is_open());
+    // R867: Back left, play or pause right (a song plays); the menu is
+    // the ⋯
+    assert_eq!(p.softkeys(), ("Back", "Pause"));
     tap_on(&mut p, key_of(Tab::Songs));
     assert_eq!(p.tab(), Some(Tab::Songs));
     // the menu's softkey everywhere, the tabs along the top
-    assert_eq!(p.softkeys(), ("Now Playing", "Menu"));
+    assert_eq!(p.softkeys(), ("Back", "Pause"));
     swipe(&mut p, 400, 100);
     assert_eq!(p.tab(), Some(Tab::Artists));
     swipe(&mut p, 100, 400);
@@ -554,7 +551,7 @@ fn an_album_plays_by_track_and_its_shuffle_turns_shuffle_on() {
     assert_eq!(p.lib.m.lib.na, 4);
     let al = p.lib.m.lib.album_order[0];
     tap_on(&mut p, Spot::Music(Target::Album(al)));
-    assert_eq!(p.softkeys().0, "Albums");
+    assert_eq!(p.softkeys().0, "Back");
     tap_on(&mut p, Spot::Music(Target::ShuffleAll));
     let a = p.card_ask().unwrap();
     assert_eq!(a.what, b"CARDQUEUE");
@@ -1318,7 +1315,7 @@ fn playlists_listed_opened_saved_and_deleted() {
     let r = rp_app::menu::Menu::row(7, 4);
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Name));
-    assert_eq!(p.softkeys(), ("Cancel", ""));
+    assert_eq!(p.softkeys(), ("Back", ""));
     for _ in 0..12 {
         p.event(Event::Delete, &cx);
     }
@@ -1428,7 +1425,7 @@ fn a_song_is_deleted_from_the_card_only_when_confirmed() {
         tap(p, row.x + 20, row.y + 20);
     };
     held(&mut p);
-    assert_eq!(p.softkeys(), ("Cancel", "Delete"));
+    assert_eq!(p.softkeys(), ("Back", "Delete"));
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"DELETE FROM THE SD CARD".to_vec()), "{t:?}");
     // Cancel: nothing asked
@@ -2380,3 +2377,5 @@ fn spotify_s_song_has_its_length_and_says_what_came_with_it() {
     assert_eq!(&said[..k], b"Spotify's song, 185 s long, its cover named");
     assert_eq!(rp_app::Program::log(&mut *p, &mut said), 0, "said once");
 }
+
+

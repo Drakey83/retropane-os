@@ -863,7 +863,7 @@ fn a_task_s_time_is_set_by_keys_and_a_list_s_color_shows() {
     let row = t.time_keys[0];
     tap(&mut t, &cx, row);
     assert!(t.pad.is_some());
-    assert_eq!(t.softkeys(), ("Cancel", "Set"));
+    assert_eq!(t.softkeys(), ("Back", "Done"));
     for c in *b"307" {
         t.event(Event::Char(c), &cx);
     }
@@ -1522,7 +1522,7 @@ fn a_note_is_written_kept_and_left_as_it_was_on_cancel() {
     // Delete takes back the "s".
     t.event(Event::Delete, &cx);
     draw(&mut t, &cx);
-    assert_eq!(t.softkeys(), ("Cancel", "Done"));
+    assert_eq!(t.softkeys(), ("Back", "Save"));
     t.event(Event::Key(Key::SoftRight), &cx);
     let note = |pim: &core::cell::RefCell<Option<Store<'static>>>| {
         pim.borrow()

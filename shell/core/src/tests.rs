@@ -1194,6 +1194,11 @@ fn back_goes_up_a_screen_by_header_softkey_or_home() {
 }
 
 /// Taps target `t`.
+/// A tap on `t`, for other modules' tests.
+pub(crate) fn tap_target(s: &mut Shell, t: Target) -> Action {
+    tap_t(s, t)
+}
+
 fn tap_t(s: &mut Shell, t: Target) -> Action {
     let r = s.rect_of(t);
     tap(s, r)

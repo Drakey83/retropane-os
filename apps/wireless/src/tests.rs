@@ -207,7 +207,7 @@ fn every_row_is_reached_by_the_stylus_and_the_switches_work() {
     let mut b = Wireless::sample(Layout::Tabs);
     tap_hit(&mut b, Hit::Chip(Radio::Bluetooth));
     assert_eq!(b.tab, Radio::Bluetooth);
-    assert_eq!(b.softkeys(), ("Find", "Done"));
+    assert_eq!(b.softkeys(), ("Back", "Scan"));
 }
 
 #[test]
@@ -236,9 +236,9 @@ fn the_joined_and_saved_networks_come_first_then_by_signal() {
 }
 
 #[test]
-fn the_right_softkey_closes() {
+fn the_back_softkey_closes() {
     let mut w = Wireless::sample(Layout::OnePage);
-    assert_eq!(w.event(Event::Key(Key::SoftRight), &ctx()), Reply::Close);
+    assert_eq!(w.event(Event::Key(Key::SoftLeft), &ctx()), Reply::Close);
 }
 
 #[test]
@@ -452,7 +452,7 @@ fn a_keyboard_pairs_through_the_notice_and_a_fresh_pin_each_try() {
     let mut w = bt_page();
     tap_hit(&mut w, Hit::Dev(4));
     assert_eq!(stage(&w), pair::Stage::Notice);
-    assert_eq!(w.softkeys(), ("", "Cancel"));
+    assert_eq!(w.softkeys(), ("Back", ""));
     // the D-pad and the stylus both reach both keys
     let seen = walk_all(&mut w);
     for k in [PairKey::Cancel, PairKey::Continue] {
@@ -478,10 +478,10 @@ fn a_keyboard_pairs_through_the_notice_and_a_fresh_pin_each_try() {
     w.pair_result(PairResult::Paired);
     assert_eq!(stage(&w), pair::Stage::Paired);
     assert!(w.devs[4].unwrap().paired);
-    assert_eq!(w.softkeys(), ("", "Done"));
+    assert_eq!(w.softkeys(), ("Back", "Done"));
     tap_hit(&mut w, Hit::PairKey(PairKey::Done));
     assert!(w.pairing().is_none());
-    assert_eq!(w.softkeys(), ("Find", "Done"));
+    assert_eq!(w.softkeys(), ("Back", "Scan"));
 }
 
 #[test]
@@ -540,14 +540,14 @@ fn the_softkey_cancels_then_goes_back_and_other_devices_are_refused() {
     let mut w = bt_page();
     // a keyboard's pairing (its page): Cancel, then Done
     tap_hit(&mut w, Hit::Dev(4));
-    w.event(Event::Key(Key::SoftRight), &ctx());
+    w.event(Event::Key(Key::SoftLeft), &ctx());
     assert_eq!(stage(&w), pair::Stage::Failed(pair::Why::Cancelled));
     w.event(Event::Key(Key::SoftRight), &ctx());
     assert!(w.pairing().is_none());
     // a mouse's, on its row: Cancel and it is over, the row as it was
     tap_hit(&mut w, Hit::Dev(2));
-    assert_eq!(w.softkeys(), ("", "Cancel"));
-    w.event(Event::Key(Key::SoftRight), &ctx());
+    assert_eq!(w.softkeys(), ("Back", ""));
+    w.event(Event::Key(Key::SoftLeft), &ctx());
     assert!(w.pairing().is_none() && w.failed.is_none());
     assert!(shows(&mut w, b"Mouse: tap PAIR to use it"));
     // a device with no profile here: refused on its own row, the list
@@ -710,7 +710,7 @@ fn asks(w: &mut Wireless) -> Vec<radio::Ask> {
 fn find_switches_bluetooth_on_then_searches() {
     let mut w = Wireless::new(Layout::Tabs, false, false);
     w.show_tab(Radio::Bluetooth);
-    w.key(Key::SoftLeft);
+    w.key(Key::SoftRight);
     assert_eq!(asks(&mut w), [radio::Ask::Power(true), radio::Ask::Search]);
     assert!(w.searching());
     w.radio_note(radio::Note::SearchDone);
@@ -1137,7 +1137,7 @@ fn a_paired_device_is_renamed_through_the_os() {
     tap_hit(&mut w, Hit::DevRename(ps4));
     assert!(w.keyboard().is_some(), "the keyboard up to type");
     let _ = w.event(Event::Char(b'x'), &ctx());
-    let _ = w.key(Key::SoftRight);
+    let _ = w.key(Key::SoftLeft);
     assert!(w.keyboard().is_none() && asks(&mut w).is_empty());
     assert!(at(&w, "PS4 é".as_bytes()).is_some());
     // Delete takes the whole é, then typed and DONE
@@ -1284,7 +1284,7 @@ fn a_file_offered_is_asked_once_and_kept_only_on_keep_by_stylus_and_dpad() {
             assert_eq!(w.radio(offer_note(b"a.jpg"), &ctx()), Reply::Redraw);
             assert_eq!(w.radio(offer_note(b"a.jpg"), &ctx()), Reply::Nothing);
             assert_eq!(w.tab, Radio::Bluetooth);
-            assert_eq!(w.softkeys(), ("", "Decline"));
+            assert_eq!(w.softkeys(), ("Back", ""));
             if dpad {
                 let seen = walk_all(&mut w);
                 assert!(seen.contains(&Hit::File(FileKey::Keep)), "{seen:?}");
@@ -1318,14 +1318,14 @@ fn a_file_declined_asks_no_and_closes() {
     draw(&mut w);
     assert!(w.hits.find(Hit::File(FileKey::Keep)).is_none());
     assert!(w.nav.find(Hit::File(FileKey::Done)).is_some());
-    assert_eq!(w.softkeys(), ("", "Done"));
+    assert_eq!(w.softkeys(), ("Back", "Done"));
     // the right soft key closes it, nothing asked
     w.key(Key::SoftRight);
     assert!(w.offer.is_none());
     assert!(asks(&mut w).is_empty());
     // and Decline by the soft key while asked
     w.radio(offer_note(b"d.txt"), &ctx());
-    w.key(Key::SoftRight);
+    w.key(Key::SoftLeft);
     assert_eq!(asks(&mut w), [radio::Ask::FileAnswer(false)]);
 }
 
@@ -1480,7 +1480,7 @@ fn join_types_a_password_shows_it_on_ask_and_never_logs_it() {
     tap_hit(&mut w, Hit::Net(home));
     tap_hit(&mut w, Hit::NetKey(home));
     assert_eq!(w.keyboard(), Some(rp_app::Field::Password));
-    assert_eq!(w.softkeys(), ("", "Cancel"));
+    assert_eq!(w.softkeys(), ("Back", ""));
     // the D-pad and the stylus reach the field, SHOW and JOIN
     let seen = walk(&mut w);
     for h in [Hit::JoinField, Hit::JoinShow, Hit::JoinGo] {
@@ -1548,7 +1548,7 @@ fn a_wrong_password_is_said_and_try_again_asks_it_once_more() {
     assert_eq!(j.plen, 0);
     assert_eq!(j.net.name(), b"Home");
     // Cancel closes it, nothing asked
-    w.event(Event::Key(Key::SoftRight), &ctx());
+    w.event(Event::Key(Key::SoftLeft), &ctx());
     assert!(w.joining.is_none());
     assert!(asks(&mut w).is_empty());
 }
@@ -1588,20 +1588,20 @@ fn forget_on_a_saved_network_asks_the_os_and_drops_its_mark() {
 #[test]
 fn scan_rescans_networks_and_find_searches_devices() {
     let mut w = hearing();
-    assert_eq!(w.softkeys().0, "Scan");
-    w.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(w.softkeys().1, "Scan");
+    w.event(Event::Key(Key::SoftRight), &ctx());
     assert_eq!(asks(&mut w), [radio::Ask::WifiScan]);
     assert!(w.scanning);
     // Wi-Fi off: Scan switches it on
     let mut w = Wireless::new(Layout::Tabs, false, false);
-    assert_eq!(w.softkeys().0, "Scan");
-    w.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(w.softkeys().1, "Scan");
+    w.event(Event::Key(Key::SoftRight), &ctx());
     assert_eq!(asks(&mut w), [radio::Ask::WifiPower(true)]);
     // layout B's Bluetooth page: Find
     w.tap(Hit::Chip(Radio::Bluetooth));
     asks(&mut w);
-    assert_eq!(w.softkeys().0, "Find");
-    w.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(w.softkeys().1, "Scan");
+    w.event(Event::Key(Key::SoftRight), &ctx());
     assert!(asks(&mut w).contains(&radio::Ask::Search));
 }
 
@@ -1711,7 +1711,7 @@ fn ping_starts_at_the_router_reads_the_address_and_shows_each_echo() {
     let p = w.pinging.unwrap();
     assert_eq!(&p.addr[..usize::from(p.alen)], b"192.168.1.1");
     assert_eq!(w.keyboard(), Some(rp_app::Field::Number));
-    assert_eq!(w.softkeys(), ("", "Done"));
+    assert_eq!(w.softkeys(), ("Back", ""));
     let seen = walk(&mut w);
     assert!(
         seen.contains(&Hit::PingGo) && seen.contains(&Hit::PingField),
@@ -1745,7 +1745,7 @@ fn ping_starts_at_the_router_reads_the_address_and_shows_each_echo() {
     assert!(w.pinging.unwrap().done);
     tap_hit(&mut w, Hit::PingGo);
     assert_eq!(asks(&mut w).len(), 1, "PING again once done");
-    w.event(Event::Key(Key::SoftRight), &ctx());
+    w.event(Event::Key(Key::SoftLeft), &ctx());
     assert!(w.pinging.is_none());
 }
 
@@ -1859,7 +1859,7 @@ fn ip_settings_open_from_a_network_fill_from_the_os_check_and_save() {
         panic!("the settings asked of the OS")
     };
     assert_eq!(&name[..usize::from(len)], b"Home");
-    assert_eq!(w.softkeys(), ("", "Done"));
+    assert_eq!(w.softkeys(), ("Back", ""));
     // by DHCP with a name server by hand: only the name servers typed
     w.radio_note(radio::Note::WifiAddress(radio::WifiAddress {
         dns: [[9, 9, 9, 9], [0; 4]],
@@ -1951,7 +1951,7 @@ fn ip_settings_open_from_a_network_fill_from_the_os_check_and_save() {
         (&b"proxy.example.org"[..], &b"3128"[..])
     );
     draw(&mut w);
-    w.event(Event::Key(Key::SoftRight), &ctx());
+    w.event(Event::Key(Key::SoftLeft), &ctx());
     assert!(w.addressing.is_none());
 }
 
@@ -2300,7 +2300,7 @@ fn a_found_headset_pairs_on_its_row_with_cancel_and_lands_in_my_devices() {
     assert!(shows(&mut w, b"MY DEVICES"));
     assert!(shows(&mut w, b"Audio: Connecting..."));
     // no page left to dismiss: the right soft key is Done again
-    assert_eq!(w.softkeys(), ("Find", "Done"));
+    assert_eq!(w.softkeys(), ("Back", "Scan"));
 }
 
 /// R757: kit os-0026 found the A50, but its row lay under the screen's foot

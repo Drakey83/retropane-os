@@ -194,7 +194,7 @@ impl Shell {
     pub(crate) fn shade_input(&mut self, e: Input) -> Option<Action> {
         if !self.shade {
             return match e {
-                Input::PenDown { x, y } if BAR.contains_point(x, y) => {
+                Input::PenDown { x, y } if BAR.contains_point(x, y) && !self.on_caption(x, y) => {
                     self.shade_down = Some(Part::Close);
                     Some(Action::Nothing)
                 }

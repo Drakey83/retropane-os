@@ -3119,9 +3119,10 @@ impl Wireless {
                     None => Reply::Nothing,
                 }
             }
-            // a file offered: the right soft key is the safe answer
-            // (Decline while asked, Done once over), as pairing's Cancel
-            Key::SoftRight if self.offer.is_some() => {
+            // R867: Back declines a file, cancels a pairing (Done once it
+            // is over), and closes what is up; on the main screen the app
+            // is minimized
+            Key::SoftLeft if self.offer.is_some() => {
                 self.file_key(if self.offer_over() {
                     FileKey::Done
                 } else {
@@ -3129,7 +3130,11 @@ impl Wireless {
                 });
                 Reply::Redraw
             }
-            Key::SoftRight if self.pairing.is_some() => {
+            Key::SoftRight if self.offer.is_some() && self.offer_over() => {
+                self.file_key(FileKey::Done);
+                Reply::Redraw
+            }
+            Key::SoftLeft if self.pairing.is_some() => {
                 self.pair_key(if self.pairing_over() {
                     PairKey::Done
                 } else {
@@ -3137,45 +3142,45 @@ impl Wireless {
                 });
                 Reply::Redraw
             }
-            Key::SoftRight if self.renaming.is_some() => {
+            Key::SoftRight if self.pairing.is_some() && self.pairing_over() => {
+                self.pair_key(PairKey::Done);
+                Reply::Redraw
+            }
+            Key::SoftLeft if self.renaming.is_some() => {
                 self.renaming = None;
                 Reply::Redraw
             }
-            Key::SoftRight if self.joining.is_some() => {
+            Key::SoftLeft if self.joining.is_some() => {
                 self.join_cancel();
                 Reply::Redraw
             }
-            Key::SoftRight if self.pinging.is_some() => {
+            Key::SoftLeft if self.pinging.is_some() => {
                 self.pinging = None;
                 Reply::Redraw
             }
-            Key::SoftRight if self.addressing.is_some() => {
+            Key::SoftLeft if self.addressing.is_some() => {
                 self.addressing = None;
                 Reply::Redraw
             }
-            Key::SoftRight => Reply::Close,
-            // Find on layout B's Bluetooth page
-            Key::SoftLeft
-                if self.pairing.is_none()
-                    && self.offer.is_none()
-                    && self.layout == Layout::Tabs
-                    && self.tab == Radio::Bluetooth =>
-            {
-                self.search();
-                Reply::Redraw
-            }
-            // Scan: the networks heard again (Wi-Fi switched on first)
-            Key::SoftLeft
-                if self.pairing.is_none()
-                    && self.offer.is_none()
+            Key::SoftLeft => Reply::Close,
+            // Scan: Bluetooth's devices looked for on its page, else the
+            // networks heard again (Wi-Fi switched on first)
+            Key::SoftRight
+                if self.offer.is_none()
+                    && self.pairing.is_none()
                     && self.joining.is_none()
+                    && self.renaming.is_none()
                     && self.pinging.is_none()
                     && self.addressing.is_none() =>
             {
-                self.rescan();
+                if self.layout == Layout::Tabs && self.tab == Radio::Bluetooth {
+                    self.search();
+                } else {
+                    self.rescan();
+                }
                 Reply::Redraw
             }
-            Key::SoftLeft | Key::App => Reply::Nothing,
+            Key::SoftRight | Key::App => Reply::Nothing,
         }
     }
 
@@ -3244,31 +3249,23 @@ impl Program for Wireless {
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
+        // R867: Back left on every screen (it declines, cancels or
+        // closes what is up, and on the main screen minimizes); the main
+        // action right
         if self.offer.is_some() {
-            return ("", if self.offer_over() { "Done" } else { "Decline" });
+            return ("Back", if self.offer_over() { "Done" } else { "" });
         }
-        if self.joining.is_some() || self.renaming.is_some() {
-            return ("", "Cancel");
-        }
-        if self.pinging.is_some() || self.addressing.is_some() {
-            return ("", "Done");
+        if self.joining.is_some()
+            || self.renaming.is_some()
+            || self.pinging.is_some()
+            || self.addressing.is_some()
+        {
+            return ("Back", "");
         }
         if self.pairing.is_some() {
-            return (
-                "",
-                if self.pairing_over() {
-                    "Done"
-                } else {
-                    "Cancel"
-                },
-            );
+            return ("Back", if self.pairing_over() { "Done" } else { "" });
         }
-        match (self.layout, self.tab) {
-            (Layout::Tabs, Radio::Bluetooth) => ("Find", "Done"),
-            // Scan rescans the networks (Dell's Rescan); Bluetooth's FIND
-            // is its own row on the one page
-            _ => ("Scan", "Done"),
-        }
+        ("Back", "Scan")
     }
 
     fn accent(&self) -> Option<Argb> {

@@ -4312,6 +4312,10 @@ mod image {
             if key_event {
                 ls.keys_irq.done();
             }
+            // R865: Music closed by its X ends its music too
+            if shell.take_stop_music() {
+                media = Some(b"stop");
+            }
             if let Some(w) = media {
                 sound::with(|p| sound::bt(|bt| music_button(w, p.music, card, bt, now_ms as u32)));
             }

@@ -2848,7 +2848,7 @@ impl Program for Contacts {
         match self.view {
             View::List => ("Back", "New"),
             View::Card(_) => ("Back", "Edit"),
-            View::Edit(_) => ("Cancel", "Done"),
+            View::Edit(_) => ("Back", "Save"),
             View::Photo(_) => ("Back", self.pick_soft()),
             View::Map(_) => ("Back", ""),
             View::Tools | View::Files | View::Merge | View::Settings | View::About => ("Back", ""),

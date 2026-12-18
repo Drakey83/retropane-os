@@ -613,7 +613,7 @@ impl Shell {
     }
 
     /// The desktop told what is open, for its Running Programs.
-    fn tell_running(&mut self) {
+    pub(crate) fn tell_running(&mut self) {
         use rp_app::desktop::Home as _;
         use rp_app::system::Name;
         let open = self.open_apps();

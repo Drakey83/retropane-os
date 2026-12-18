@@ -2089,9 +2089,17 @@ impl<H: Host> View<'_, H> {
         self.m.app = self.m.app().or(Some(Tab::Now));
         self.s.tall = self.app_draw(f, cx);
         self.s.list.fit(self.s.tall, self.s.view.h);
-        let keyed = self.s.view == OPEN_VIEW;
-        self.m.menu.keyed(keyed);
-        if keyed {
+        // the ⋯ on every page where nothing of the page lies under it
+        // (R864); where something does, the page's own place for it is the
+        // owner's pick from R864's sheet
+        let free = self.s.view == OPEN_VIEW
+            || self
+                .s
+                .dots
+                .each()
+                .all(|(r, h)| h == H::MENU || r.intersect(&menu::MORE).w == 0);
+        self.m.menu.keyed(free);
+        if free && self.s.dots.find(H::MENU).is_none() {
             self.s.dots.add(menu::MORE, H::MENU);
         }
         self.s.focus_ring(f);
@@ -4148,19 +4156,12 @@ impl Music {
     /// The softkeys while the app is open: Back (named for where it goes)
     /// and the other half of the app.
     pub fn app_softkeys(&self) -> (&'static str, &'static str) {
-        let left = match (self.detail, self.app()) {
-            (Some(Detail::Album(_)), _) => "Albums",
-            (Some(Detail::Artist(_)), _) => "Artists",
-            (Some(Detail::Genre(_)), _) => "Genres",
-            (Some(Detail::Playlist(_)), _) => "Lists",
-            (Some(Detail::Radio | Detail::Queue), _) => "Now Playing",
-            (Some(Detail::Cloud), _) => "Back",
-            (None, Some(Tab::Now)) => "Back",
-            _ => "Now Playing",
-        };
-        // the menu everywhere, as Windows Mobile's right softkey: the tabs
-        // are a tap or an arrow away (R805, R813)
-        (left, "Menu")
+        // R867 (the owner 2026-12-18): Back left on every screen, one step
+        // up (from Now Playing the app goes, kept); the main action right,
+        // Play or Pause; the menu is the ⋯ at the top right, as every
+        // full-screen app's (R864: "there isnt even a 3 dot setting menu")
+        let playing = self.playing.is_some_and(|p| !p.held);
+        ("Back", if playing { "Pause" } else { "Play" })
     }
     /// The Music app's tab up, if it is open (never, in the ring's own
     /// program: the record opens the Music program, R763).

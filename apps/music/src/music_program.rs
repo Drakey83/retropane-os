@@ -251,11 +251,12 @@ impl Program for MusicApp {
 
     fn softkeys(&self) -> (&'static str, &'static str) {
         let m = &self.lib.m;
+        // R867: Back left on every screen; the main action right
         if m.naming || m.typing_url {
-            return ("Cancel", "");
+            return ("Back", "");
         }
         if m.confirm_del.is_some() {
-            return ("Cancel", "Delete");
+            return ("Back", "Delete");
         }
         if m.mpage.is_some() {
             return ("Back", "");

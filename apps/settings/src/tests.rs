@@ -121,7 +121,7 @@ fn every_built_page_is_reached_by_the_stylus_and_back() {
     s.net_answer(true, b"0|beach.jpg\n3|IMG_0042.JPG\n", &ctx());
     tap_hit(&mut s, Hit::OwnFile(1));
     assert_eq!(s.page(), Page::Wallpaper);
-    s.event(Event::Key(Key::SoftLeft), &ctx());
+    s.event(Event::Key(Key::SoftRight), &ctx());
     assert_eq!(changes(&mut s), [Change::OwnWallpaper(3)]);
 }
 
@@ -225,7 +225,7 @@ fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
         [Change::DimAtNight(true)],
         "the dim at once"
     );
-    s.event(Event::Key(Key::SoftRight), &ctx());
+    s.event(Event::Key(Key::SoftLeft), &ctx());
     assert_eq!(s.page(), Page::Home);
     assert!(!s.over_wallpaper(), "the other pages keep their window");
     assert_eq!(
@@ -246,7 +246,7 @@ fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
             Change::DimAtNight(true)
         ],
     );
-    s.event(Event::Key(Key::SoftLeft), &ctx());
+    s.event(Event::Key(Key::SoftRight), &ctx());
     assert!(changes(&mut s).is_empty(), "Done: all asked already");
 }
 
@@ -469,7 +469,7 @@ fn app_background_is_reached_and_each_choice_is_asked_at_once() {
     assert_eq!(APPLETS[1].name, b"App background");
     tap_hit(&mut s, Hit::Applet(1));
     assert_eq!(s.page(), Page::Background);
-    assert_eq!(s.softkeys(), ("Done", "Cancel"));
+    assert_eq!(s.softkeys(), ("Back", "Done"));
     // Each app has its own color: no color choices on the page.
     draw(&mut s);
     assert!(s.nav.find(Hit::Match).is_none() && s.nav.find(Hit::Hue).is_none());
@@ -483,7 +483,7 @@ fn app_background_is_reached_and_each_choice_is_asked_at_once() {
     tap_hit(&mut s, Hit::Match);
     assert_eq!(settle(&mut s), [Change::BackdropColor(Color::Wallpaper)]);
     // Done keeps them.
-    s.event(Event::Key(Key::SoftLeft), &ctx());
+    s.event(Event::Key(Key::SoftRight), &ctx());
     assert_eq!(s.page(), Page::Home);
     assert_eq!(changes(&mut s), []);
     assert_eq!(
@@ -507,7 +507,7 @@ fn cancel_on_app_background_puts_back_what_it_opened_with() {
     settle(&mut s);
     tap_hit(&mut s, Hit::Swatch(5));
     settle(&mut s);
-    s.event(Event::Key(Key::SoftRight), &ctx());
+    s.event(Event::Key(Key::SoftLeft), &ctx());
     assert_eq!(s.page(), Page::Home);
     settle(&mut s);
     assert_eq!(s.sys.backdrop, AppBackground::DEFAULT);
@@ -562,7 +562,7 @@ fn the_lightness_slider_follows_the_pen_and_the_d_pad_and_cancel_puts_it_back() 
     s.event(Event::Key(Key::Left), &cx);
     assert_eq!(settle(&mut s), [Change::BackdropLightness(90)]);
     // Cancel: as the page opened.
-    s.event(Event::Key(Key::SoftRight), &cx);
+    s.event(Event::Key(Key::SoftLeft), &cx);
     assert_eq!(settle(&mut s), [Change::BackdropLightness(50)]);
 }
 

@@ -210,8 +210,8 @@ impl<H: Host> View<'_, H> {
                 self.app_back();
                 Reply::Redraw
             }
-            // the menu everywhere (R805, R813)
-            Key::SoftRight => self.act(H::MENU),
+            // R867: the main action, play or pause (the menu is the ⋯)
+            Key::SoftRight => self.act(H::of(super::Target::Player(1))),
             Key::Enter => {
                 let facing = self.facing().filter(|_| self.flowing());
                 let h = facing.map(|al| H::of(Target::Album(al)));

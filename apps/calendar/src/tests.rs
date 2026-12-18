@@ -755,7 +755,7 @@ fn a_start_and_an_alert_are_set_to_the_minute() {
         &cx,
     );
     assert!(c.pad.is_some(), "the start's pad");
-    assert_eq!(c.softkeys(), ("Cancel", "Set"));
+    assert_eq!(c.softkeys(), ("Back", "Done"));
     for ch in *b"307" {
         c.event(Event::Char(ch), &cx);
     }
@@ -2765,7 +2765,7 @@ fn a_date_typed_in_the_search_goes_there() {
     let pim = store();
     let cx = ctx(pim);
     let mut c = opened(19_723);
-    c.picked(menu::Pick::Action(1));
+    c.picked(menu::Pick::Action(2), &cx);
     for &ch in b"jan 25" {
         c.event(Event::Char(ch), &cx);
     }
@@ -2788,7 +2788,7 @@ fn a_date_typed_in_the_search_goes_there() {
     assert_eq!((c.view, c.day), (View::Day, 19_747));
     assert_eq!(c.find_n, 0, "the line cleared");
     // And by its tap.
-    c.picked(menu::Pick::Action(1));
+    c.picked(menu::Pick::Action(2), &cx);
     for &ch in b"tomorrow" {
         c.event(Event::Char(ch), &cx);
     }
@@ -3124,7 +3124,7 @@ fn the_year_shows_its_busy_days_and_opens_a_day_or_a_month() {
     assert_eq!((c.view, c.day), (View::Day, jan25));
     // From the menu; March's name opens March on the 25th.
     c.show(View::Agenda);
-    c.picked(menu::Pick::Action(3));
+    c.picked(menu::Pick::Action(4), &cx);
     assert_eq!(c.view, View::Year);
     let march = year_tile(2);
     tap(&mut c, &cx, Rect::new(march.x + 8, march.y + 4, 20, 14));

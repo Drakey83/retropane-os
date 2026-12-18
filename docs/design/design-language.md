@@ -493,7 +493,22 @@ keeps Windows Mobile's two softkeys and gives each one job for good:
   **Save** (an editor; Back leaves it, asking first if anything changed),
   **Send** (a message), **Play / Pause** (Music), **Done** (settings and
   pickers). A screen with none leaves it empty. A new word joins the list
-  here before any app uses it.
+  here before any app uses it. Added in the audit (Claude's call, the
+  owner's delegation 2026-11-30: each is its screen's one job and no word
+  above says it): **Copy** (Calculator's result), **Find** (a search
+  screen), **Scan** (Wireless: networks or devices looked for again),
+  **Delete** (a confirmation that deletes; Back is its no).
+
+Built 2026-12-18 in every app (Calendar, Contacts, Tasks, Settings,
+Wireless, Music, Calculator, Notes): Cancel became Back, Add and Set
+became New and Done, Calendar's Today went to its ⋯ menu as "Go to today",
+Wireless's Scan moved right, Settings' wallpaper pages put Back (drop the
+draft) left and Done right, Music's destination-named Back ("Albums", "Now
+Playing") became Back and its right softkey Play or Pause, its menu the ⋯
+on every page. The title bar's minimize and X are built (the shell's
+`Target::Minimize`, `Target::CloseApp`), three looks drawn for the owner's
+pick. Still to build: an editor's Back asks first when something changed
+(today it drops the changes as Cancel did).
 - **Everything else is in the three-dot menu** (top right, R412); a
   softkey never repeats a tab or a button already on the screen.
 - **The title bar's right end:** minimize and X (R865: X ends the app,

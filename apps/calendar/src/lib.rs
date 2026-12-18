@@ -956,7 +956,9 @@ fn iso_week(day: i32) -> u8 {
 /// The Alert setting's lead, minutes (its last value: none).
 const ALERT_LEADS: [u32; 4] = [0, 10, 60, 1440];
 /// The tab views' three-dot menu (R412), before Settings and About.
-const ACTIONS: [menu::Action; 4] = [
+const ACTIONS: [menu::Action; 5] = [
+    // R867: the left softkey is Back in every app; going to today moved here
+    menu::Action::new(b"Go to today", b"today chosen in the view shown"),
     menu::Action::new(b"Calendars", b"show or hide; import, export, online"),
     menu::Action::new(b"Find", b"any appointment, whenever it is"),
     menu::Action::new(b"Time zone", b"where this device is"),
@@ -3023,10 +3025,6 @@ impl Calendar {
                 self.focus.clear();
                 Reply::Redraw
             }
-            Event::Key(Key::SoftRight) => {
-                self.day = cx.now.day;
-                Reply::Redraw
-            }
             Event::Key(Key::App) => {
                 self.view = View::Home;
                 self.focus.clear();
@@ -3351,17 +3349,18 @@ impl Calendar {
     }
 
     /// A pick in the three-dot menu (R412).
-    fn picked(&mut self, p: menu::Pick) -> Reply {
+    fn picked(&mut self, p: menu::Pick, cx: &Ctx) -> Reply {
         use menu::Pick;
         self.focus.clear();
         match p {
-            Pick::Action(0) => self.view = View::Calendars,
-            Pick::Action(1) => {
+            Pick::Action(0) => self.day = cx.now.day,
+            Pick::Action(1) => self.view = View::Calendars,
+            Pick::Action(2) => {
                 self.view = View::Find;
                 self.find_typing = true;
                 self.find_scroll = rp_app::scroll::List::new();
             }
-            Pick::Action(3) => self.view = View::Year,
+            Pick::Action(4) => self.view = View::Year,
             Pick::Action(_) => {
                 // As the calendars' screen's time zone row opens it.
                 let r = files::ZONE_ROW;
@@ -5200,18 +5199,19 @@ impl Program for Calendar {
 
     fn softkeys(&self) -> (&'static str, &'static str) {
         match self.view {
-            _ if self.pad.is_some() => ("Cancel", "Set"),
-            View::New => ("Cancel", "Add"),
+            // R867: Back left in every screen, the main action right
+            _ if self.pad.is_some() => ("Back", "Done"),
+            View::New => ("Back", "Save"),
             View::Calendars | View::Files => ("Back", ""),
             View::Zones | View::Settings | View::About => ("Back", ""),
             View::Edit if self.alert_pick => ("Back", "Done"),
             View::Find => ("Back", "Find"),
-            View::Year => ("Back", "Today"),
+            View::Year => ("Back", ""),
             View::Edit if self.edit.is_some_and(|e| e.more && e.read_only) => ("Back", ""),
             View::Edit if self.edit.is_some_and(|e| e.more) => ("Back", "Done"),
             View::Edit if self.edit.is_some_and(|e| e.read_only) => ("Back", ""),
-            View::Edit => ("Cancel", "Done"),
-            _ => ("Today", "New"),
+            View::Edit => ("Back", "Save"),
+            _ => ("Back", "New"),
         }
     }
 
@@ -5347,7 +5347,7 @@ impl Program for Calendar {
                 menu::Answer::Not => {}
                 menu::Answer::Nothing => return Reply::Nothing,
                 menu::Answer::Redraw => return Reply::Redraw,
-                menu::Answer::Picked(p) => return self.picked(p),
+                menu::Answer::Picked(p) => return self.picked(p, cx),
             }
         }
         if matches!(self.view, View::Settings | View::About) {
@@ -5922,10 +5922,11 @@ impl Program for Calendar {
             Event::Key(Key::SoftLeft) => {
                 if self.view == View::New {
                     self.view = self.under;
+                    Reply::Redraw
                 } else {
-                    self.day = cx.now.day;
+                    // Back on the app's main screen: minimized (R867)
+                    Reply::Close
                 }
-                Reply::Redraw
             }
             Event::Key(Key::SoftRight) | Event::Done if self.view == View::New => {
                 if self.add_typed(cx) {

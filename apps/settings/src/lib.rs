@@ -3191,7 +3191,7 @@ impl Settings {
 
     fn key(&mut self, k: Key, cx: &Ctx) -> Reply {
         match k {
-            Key::SoftLeft => {
+            Key::SoftRight => {
                 if self.page == Page::Wallpaper {
                     self.done();
                     self.go(Page::Home);
@@ -3202,11 +3202,11 @@ impl Settings {
                     self.go(Page::Home);
                     return Reply::Redraw;
                 }
-                self.back()
+                Reply::Nothing
             }
-            Key::SoftRight => {
+            Key::SoftLeft => {
                 if self.page == Page::Wallpaper {
-                    // Cancel: the draft dropped, the wallpaper put back.
+                    // Back: the draft dropped, the wallpaper put back.
                     self.cancel_wallpaper();
                     self.go(Page::Home);
                     return Reply::Redraw;
@@ -3216,7 +3216,7 @@ impl Settings {
                     self.go(Page::Home);
                     return Reply::Redraw;
                 }
-                Reply::Nothing
+                self.back()
             }
             Key::Left | Key::Right
                 if let Some(b) = (0..3u8).find(|&b| {
@@ -4006,8 +4006,9 @@ impl Program for Settings {
 
     fn softkeys(&self) -> (&'static str, &'static str) {
         match self.page {
-            Page::Wallpaper | Page::Background => ("Done", "Cancel"),
-            Page::Home => ("Close", ""),
+            // R867: Back drops the draft, Done keeps it
+            Page::Wallpaper | Page::Background => ("Back", "Done"),
+            Page::Home => ("Back", ""),
             _ => ("Back", ""),
         }
     }

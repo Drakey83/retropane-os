@@ -724,6 +724,13 @@ pub type WeatherRow = (WeatherAct, &'static [u8], &'static [u8]);
 pub enum Target {
     /// Start, top left.
     Start,
+    /// A full-screen app's minimize, at the title bar's right end (R865,
+    /// the owner 2026-12-18): the app off the screen and kept alive, its
+    /// music playing.
+    Minimize,
+    /// A full-screen app's X (R865): the app's process ended, and Music's
+    /// music with it ("X kills the app and the music").
+    CloseApp,
     /// The status bar right of Start: the shade (R448), the D-pad's way in
     /// (R555: Enter opens it, as a tap on the bar does).
     Bar,
@@ -812,6 +819,9 @@ pub const START: Rect = Rect::new(0, 0, 104, 36);
 /// The Start button's box and the ok box (the mix mock-up's title bar).
 const START_BOX: Rect = Rect::new(6, 4, 92, 28);
 const OK_BOX: Rect = Rect::new(W - 46, 4, 40, 28);
+/// A full-screen app's X and minimize (R865), the title bar's right end.
+const CAPTION_X: Rect = Rect::new(W - 40, 4, 34, 28);
+const CAPTION_MIN: Rect = Rect::new(W - 78, 4, 34, 28);
 /// The title bar's box lines.
 const EDGE_LIGHT: Argb = rp_draw::look::theme(0x70FF_FFFF);
 /// The weather hero panel: the place, the temperature, the condition, today's
@@ -1427,6 +1437,12 @@ pub struct Shell {
     /// returned to it marking only what differs from the kept list (the
     /// caller starts it from that picture or marks the whole screen).
     left_today: bool,
+    /// The X closed Music: its music stops too (R865), told to the image.
+    stop_music: bool,
+    /// The minimize and X's look while the owner picks (R865's sheet):
+    /// 0 two boxes as Start's, 1 one joined group (Vista's), 2 the marks
+    /// alone.
+    caption_look: u8,
     from_kept: bool,
     /// The align screen, while it runs (over everything).
     align: Option<align::Align>,
@@ -1843,6 +1859,8 @@ macro_rules! shell_start {
             today_kept_n: None,
             drawn_screen: None,
             left_today: false,
+            stop_music: false,
+            caption_look: 0,
             from_kept: false,
             align: None,
             standby: None,
@@ -2897,6 +2915,114 @@ impl Shell {
         core::mem::take(&mut self.left_today)
     }
 
+    /// Whether the music is to stop (Music closed by its X, R865), once.
+    pub fn take_stop_music(&mut self) -> bool {
+        core::mem::take(&mut self.stop_music)
+    }
+
+    /// Whether a full-screen app's minimize and X show: an app open in its
+    /// window, not a desktop's, not under the lock.
+    fn shows_caption(&self) -> bool {
+        self.screen == Screen::Program && !self.has_desk() && self.lock.is_none()
+    }
+
+    /// The minimize and X drawn in look `caption_look` (the owner's sheet
+    /// shows each), stylus-pressed and D-pad-focused as every title-bar
+    /// key.
+    fn draw_caption(&self, f: &mut Frame) {
+        const CLOSE_RED: Argb = rp_draw::look::theme(0xFFC4_3B2C);
+        const CLOSE_RED_DARK: Argb = rp_draw::look::theme(0xFF8E_2216);
+        let mark = TEXT;
+        for t in [Target::Minimize, Target::CloseApp] {
+            self.press_under(f, t);
+        }
+        match self.caption_look {
+            1 => {
+                // one glass group, the X's half red (Vista's caption keys)
+                let all = Rect::new(CAPTION_MIN.x, 4, CAPTION_X.x + CAPTION_X.w - CAPTION_MIN.x, 28);
+                f.push(Cmd::HGradient {
+                    r: CAPTION_X,
+                    left: CLOSE_RED,
+                    right: CLOSE_RED_DARK,
+                });
+                f.push(Cmd::Outline {
+                    r: all,
+                    color: EDGE_LIGHT,
+                });
+                f.push(Cmd::Tint {
+                    r: Rect::new(CAPTION_X.x - 2, 5, 1, 26),
+                    color: EDGE_LIGHT,
+                });
+            }
+            2 => {}
+            _ => {
+                for r in [CAPTION_MIN, CAPTION_X] {
+                    f.push(Cmd::Outline {
+                        r,
+                        color: EDGE_LIGHT,
+                    });
+                }
+                f.push(Cmd::Tint {
+                    r: Rect::new(CAPTION_X.x + 1, 5, CAPTION_X.w - 2, 26),
+                    color: rp_draw::look::theme(0x60C4_3B2C),
+                });
+            }
+        }
+        // minimize: a bar low in its box
+        f.push(Cmd::Tint {
+            r: Rect::new(CAPTION_MIN.x + 10, 22, 14, 3),
+            color: mark,
+        });
+        // X: two diagonals of 2 px squares
+        let (x0, y0) = (CAPTION_X.x + 11, 11);
+        for i in 0..12 {
+            for (x, y) in [(x0 + i, y0 + i), (x0 + 11 - i, y0 + i)] {
+                f.push(Cmd::Tint {
+                    r: Rect::new(x, y, 2, 2),
+                    color: mark,
+                });
+            }
+        }
+        self.decorate(f, Target::Minimize);
+        self.decorate(f, Target::CloseApp);
+    }
+
+    /// The minimize and X's look for the owner's sheet (R865).
+    pub fn set_caption_look(&mut self, look: u8) {
+        self.caption_look = look;
+    }
+
+    /// Whether `x, y` is on a full-screen app's minimize or X (the bar's
+    /// shade leaves them their taps).
+    pub(crate) fn on_caption(&self, x: u16, y: u16) -> bool {
+        self.shows_caption() && (CAPTION_MIN.contains_point(x, y) || CAPTION_X.contains_point(x, y))
+    }
+
+    /// The open app minimized (R865): off the screen, kept alive and warm,
+    /// back at once from the switcher; its music plays on.
+    fn minimize_app(&mut self) -> Action {
+        self.go_today();
+        Action::Redraw
+    }
+
+    /// The open app closed by its X (R865): its process ended as a swipe
+    /// in the switcher ends it, and Music's music with it (the owner
+    /// 2026-12-18: "X kills the app and the music, minimise closes the app
+    /// and keeps the music until the app is reopened").
+    fn close_app(&mut self) -> Action {
+        let n = self.open_n.map(|(n, _)| n);
+        self.go_today();
+        if let Some(n) = n {
+            self.drop_warm(n);
+            self.recent.forget(n);
+            if rp_app::system::APPS.get(usize::from(n)) == Some(&"Music") {
+                self.stop_music = true;
+            }
+            self.tell_running();
+        }
+        Action::Redraw
+    }
+
     /// Whether the last frame returned to Today marking only where its list
     /// differs from the one kept as it was left (once): the caller starts
     /// that frame from the picture kept then, or, if it can't, marks the
@@ -3049,6 +3175,8 @@ impl Shell {
             Target::More => rp_app::menu::MORE,
             Target::MoreItem(k) => rp_app::menu::Menu::row(self.weather_actions().1, k),
             Target::Ok => OK_BOX,
+            Target::Minimize => CAPTION_MIN,
+            Target::CloseApp => CAPTION_X,
             Target::PlaceMenu => self.place_rect(),
             Target::StationKey => self.station_key().unwrap_or(Rect::new(0, 0, 0, 0)),
             Target::PlaceItem(i) => Self::place_item(i),
@@ -3084,8 +3212,12 @@ impl Shell {
         };
         // The organiser apps' controls and the reminder banner's buttons
         // before what they may lie over (the banner over Today's hero).
-        let today = [Target::Start, Target::Bar, Target::Volume]
+        // (minimize and X before the bar they lie on)
+        let today = [Target::Start]
             .into_iter()
+            .chain(self.shows_caption().then_some(Target::Minimize))
+            .chain(self.shows_caption().then_some(Target::CloseApp))
+            .chain([Target::Bar, Target::Volume])
             .chain(self.shows_ok().then_some(Target::Ok))
             .chain((0..back).map(|_| Target::Back))
             .chain((0..hero).map(|_| Target::Hero))
@@ -3713,6 +3845,8 @@ impl Shell {
                 }
             }
             Target::Ok => self.go_back(),
+            Target::Minimize => return self.minimize_app(),
+            Target::CloseApp => return self.close_app(),
             Target::StationKey => self.open(Screen::Station),
             Target::PlaceMenu => {
                 self.place_menu = !self.place_menu;
@@ -6848,8 +6982,13 @@ impl Shell {
                 self.decorate(f, Target::Ok);
             }
         }
+        if self.shows_caption() {
+            self.draw_caption(f);
+        }
         let right = if self.shows_ok() {
             OK_BOX.x - 10
+        } else if self.shows_caption() {
+            CAPTION_MIN.x - 10
         } else {
             W - 10
         };

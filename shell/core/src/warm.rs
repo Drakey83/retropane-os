@@ -253,6 +253,43 @@ mod tests {
         );
     }
 
+    /// R865 (the owner 2026-12-18): a full-screen app's title bar has
+    /// minimize and X, by stylus and D-pad; minimize keeps the app warm and
+    /// its music on, X lets it go and, for Music, stops the music.
+    #[test]
+    fn minimize_keeps_an_app_and_x_ends_it_and_musics_music() {
+        use crate::Target;
+        let mut s = shell(true);
+        s.use_programs(true);
+        drawn(&mut s);
+        let music = rp_app::system::app(b"Music").unwrap();
+        s.open_program_n(music, Box::leak(Box::new(Titled("Music"))));
+        s.end_opening();
+        drawn(&mut s);
+        assert!(s.targets().any(|t| t == Target::Minimize));
+        assert!(s.targets().any(|t| t == Target::CloseApp));
+        crate::tests::tap_target(&mut s, Target::Minimize);
+        assert!(!s.program_open());
+        assert!(s.is_warm(music), "minimized: kept alive");
+        assert!(!s.take_stop_music(), "its music plays on");
+        assert!(!s.targets().any(|t| t == Target::CloseApp), "none on Today");
+        let g = s.take_warm(music, 0).expect("kept");
+        s.resume_program(music, g);
+        s.end_opening();
+        drawn(&mut s);
+        crate::tests::tap_target(&mut s, Target::CloseApp);
+        assert!(!s.program_open());
+        assert!(!s.is_warm(music), "closed: let go");
+        assert!(s.take_stop_music(), "and its music stopped");
+        // another app's X stops no music
+        s.open_program_n(3, counter(0));
+        s.end_opening();
+        drawn(&mut s);
+        crate::tests::tap_target(&mut s, Target::CloseApp);
+        assert!(!s.is_warm(3));
+        assert!(!s.take_stop_music());
+    }
+
     /// Draws a marker colour over its whole area.
     struct Painter;
 

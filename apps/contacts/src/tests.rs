@@ -766,7 +766,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     c.net_answer(true, &raw, &cx);
     assert_eq!(c.pick.thumbs[5], chooser::Thumb::Shown);
     assert_eq!(c.pick.tried, Some((Src::Pc, 5)), "tried as it came");
-    assert_eq!(c.softkeys().1, "Use");
+    assert_eq!(c.softkeys().1, "Done");
     // The header's disc as the card will show it: red left, blue right,
     // clear at the corner.
     let head = c.pick.head.expect("the header's disc");

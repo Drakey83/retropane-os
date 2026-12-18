@@ -18,8 +18,10 @@ use super::{SLEEVE, clock_of, join, num};
 use crate::{Argb, Cmd, Ctx, FILES, Frame, Got, Key, KeyState, Rect, TEXT, Thumb, W, kit};
 use rp_app::kit::DIM;
 
-/// The tabs' bar, and the search key at its right end.
-const BAR: Rect = Rect::new(8, 40, W - 16, 42);
+/// The tabs' bar, and the search key at its right end; the app's ⋯ beside
+/// it, where every full-screen app has its menu (R864, the owner
+/// 2026-12-18: "there isnt even a 3 dot setting menu").
+const BAR: Rect = Rect::new(8, 40, rp_app::menu::MORE.x - 8 - 4, 42);
 const TAB_W: u16 = (BAR.w - 48) / 5;
 const FIND: Rect = Rect::new(BAR.right() - 46, BAR.y, 44, BAR.h);
 /// The player's dock.
@@ -382,7 +384,18 @@ impl<H: Host> View<'_, H> {
 
     /// The focus to the frame's head: the facing sleeve, else the tabs.
     pub fn focus_head(&mut self) -> bool {
-        self.focus_sleeve() || self.focus_tabs()
+        let on_sleeve = self.s.fsel.and_then(H::music).is_some_and(|t| matches!(t, Target::Album(_)));
+        (!on_sleeve && self.focus_sleeve()) || self.focus_tabs() || self.focus_menu()
+    }
+
+    /// The focus to the ⋯ (R864: on every page, Now Playing's too, where
+    /// it lies over the page's top rather than above it).
+    fn focus_menu(&mut self) -> bool {
+        let there = self.s.fsel != Some(H::MENU) && self.s.dots.find(H::MENU).is_some();
+        if there {
+            self.s.fsel = Some(H::MENU);
+        }
+        there
     }
 
     /// The focus to the tab shown, the search's field, or the band's
