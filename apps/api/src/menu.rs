@@ -166,9 +166,15 @@ impl Menu {
         if self.keyless {
             return;
         }
-        if self.open || self.down {
-            kit::key(f, cx, MORE, KeyState::On);
-        }
+        // a glass key at all times, lit while its sheet is open (the owner
+        // 2026-12-18, his picture of Music's Up Next: "the header in which
+        // the 3 dot stting app lives in should look like this")
+        let state = if self.open || self.down {
+            KeyState::On
+        } else {
+            KeyState::Rest
+        };
+        kit::key(f, cx, MORE, state);
         let x0 = MORE.x + MORE.w / 2 - 12;
         let y0 = MORE.y + MORE.h / 2 - 2;
         for k in 0..3u16 {

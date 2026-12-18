@@ -62,6 +62,12 @@ fn ctx(light: bool) -> Ctx<'static, 'static> {
     }
 }
 
+/// The right softkey's words (design-language.md, R867): one main action
+/// a screen, or none. A new word joins the page's list first, then here.
+const RIGHT_WORDS: [&str; 12] = [
+    "", "New", "Edit", "Save", "Send", "Play", "Pause", "Done", "Copy", "Find", "Scan", "Delete",
+];
+
 /// The full-screen apps by their names in `rp_app::system::APPS`.
 const NAMES: [&str; 8] = [
     "Calendar",
@@ -232,7 +238,8 @@ fn tap(p: &mut dyn Program, cx: &Ctx, r: rp_draw::Rect) {
 /// URL.
 fn music_band(p: &mut dyn Program, cx: &Ctx) {
     frame(p, cx);
-    p.event(Event::Key(Key::SoftRight), cx);
+    // (the ⋯: R867 made the right softkey Play or Pause)
+    tap(p, cx, rp_app::menu::MORE);
     let (texts, _) = frame(p, cx);
     let row = texts.iter().find(|t| t.0 == "Open URL");
     let (_, x, y) = row.expect("Music's menu has Open URL");
@@ -268,20 +275,20 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
                     "{name} ({look}): no tint for the shared background (F3)"
                 ));
             }
-            // Music's Now Playing and library tabs have no band (the
-            // owner's picks N1, R805, and B, R813): there the right softkey
-            // must bring the menu up, and the band's rules are read on a
-            // page opened from it
+            // Music's Now Playing has no band (the owner's pick N1, R805):
+            // there, as on the library's tabs, the ⋯ brings the menu up
+            // (R864, R867: the right softkey is Play or Pause), and the
+            // band's rules are read on a page opened from it
             if name == "Music" {
                 for page in ["Now Playing", "Songs"] {
                     if page == "Songs" {
                         tap(p, &cx, rp_app_music::library::tab_rect(1));
                     }
                     let (texts, _) = frame(p, &cx);
-                    p.event(Event::Key(Key::SoftRight), &cx);
+                    tap(p, &cx, rp_app::menu::MORE);
                     if menu_up(&texts) || !menu_up(&frame(p, &cx).0) {
                         problems.push(format!(
-                            "{name} ({look}): its right softkey opens no menu on {page} (F5)"
+                            "{name} ({look}): its ⋯ opens no menu on {page} (F5)"
                         ));
                     }
                     p.event(Event::Key(Key::SoftLeft), &cx);
@@ -313,6 +320,14 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
                 },
             }
             let _ = texts;
+            // R867 (design-language.md, the softkeys): Back left on every
+            // screen, the right one a word from the fixed list or none
+            let (left, right) = p.softkeys();
+            if left != "Back" || !RIGHT_WORDS.contains(&right) {
+                problems.push(format!(
+                    "{name} ({look}): softkeys ({left:?}, {right:?}): Back left, the right from the fixed list (R867)"
+                ));
+            }
             if SETTINGS_OWN.contains(&name) {
                 continue;
             }

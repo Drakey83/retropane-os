@@ -18,17 +18,21 @@ use super::{SLEEVE, clock_of, join, num};
 use crate::{Argb, Cmd, Ctx, FILES, Frame, Got, Key, KeyState, Rect, TEXT, Thumb, W, kit};
 use rp_app::kit::DIM;
 
-/// The tabs' bar, and the search key at its right end; the app's ⋯ beside
-/// it, where every full-screen app has its menu (R864, the owner
-/// 2026-12-18: "there isnt even a 3 dot setting menu").
-const BAR: Rect = Rect::new(8, 40, rp_app::menu::MORE.x - 8 - 4, 42);
+/// The tabs' bar, and the search key at its right end: at the foot, just
+/// over the dock (the owner 2026-12-18, marking the sheet: "id rather this
+/// be on the bottom rather then the top so it doenst look weird next to 3
+/// dot setting button"); the top is the band every app has, the tab's
+/// name and the ⋯ (R864).
+pub(crate) const BAR: Rect = Rect::new(8, DOCK.y - 4 - 42, W - 16, 42);
+/// The band's foot: the list starts under it.
+pub(crate) const BAND_FOOT: u16 = kit::BAND_TOP + kit::TITLE_BAND;
 const TAB_W: u16 = (BAR.w - 48) / 5;
 const FIND: Rect = Rect::new(BAR.right() - 46, BAR.y, 44, BAR.h);
 /// The player's dock.
 pub const DOCK: Rect = Rect::new(8, 526, W - 16, 70);
 /// The list's window between them, and an opened list's (an album's, an
 /// artist's), under its title band.
-pub const LIST_VIEW: Rect = Rect::new(0, 88, W, DOCK.y - 4 - 88);
+pub const LIST_VIEW: Rect = Rect::new(0, BAND_FOOT, W, BAR.y - 4 - BAND_FOOT);
 pub const OPEN_VIEW: Rect = Rect::new(0, super::VIEW.y, W, DOCK.y - 4 - super::VIEW.y);
 /// The lists' left edge and width.
 pub const LX: u16 = 8;
@@ -319,7 +323,7 @@ impl<H: Host> View<'_, H> {
             // the facing sleeve: the tabs over it, its songs under it, and
             // left and right turn the row
             return match k {
-                Key::Up => Some(self.focus_tabs()),
+                Key::Up => Some(self.focus_menu()),
                 Key::Down => {
                     self.s.fsel = None;
                     Some(self.s.step_focus(k) || self.focus_foot())
@@ -348,6 +352,18 @@ impl<H: Host> View<'_, H> {
                 self.s.fsel = None;
                 self.s.step_focus(k) || self.focus_foot()
             }
+            // the tabs: the dock under them
+            Key::Down if from.y == BAR.y => {
+                let to = [Target::Player(1), Target::Radio(0), Target::Tab(0)];
+                self.focus_frame(&to.map(H::of), false)
+            }
+            // the dock: the tabs over it first
+            Key::Up if from.y > BAR.y && self.focus_tabs() => true,
+            // the tabs: up into the list's end
+            Key::Up if from.y == BAR.y => {
+                let y = self.s.list.offset().max(0) as u16 + view.h;
+                self.s.step_from(k, Rect::new(from.x, y, from.w, 1)) || self.focus_head()
+            }
             Key::Up if from.y > view.y => {
                 // the list's target nearest above the foot
                 let y = self.s.list.offset().max(0) as u16 + view.h;
@@ -373,7 +389,7 @@ impl<H: Host> View<'_, H> {
     /// own tab.
     pub fn focus_foot(&mut self) -> bool {
         let to = [Target::Player(1), Target::Radio(0), Target::Tab(0)];
-        self.focus_frame(&to.map(H::of), false)
+        self.focus_tabs() || self.focus_frame(&to.map(H::of), false)
     }
 
     /// The focus to the facing sleeve, in Albums.
@@ -389,7 +405,7 @@ impl<H: Host> View<'_, H> {
             .fsel
             .and_then(H::music)
             .is_some_and(|t| matches!(t, Target::Album(_)));
-        (!on_sleeve && self.focus_sleeve()) || self.focus_tabs() || self.focus_menu()
+        (!on_sleeve && self.focus_sleeve()) || self.focus_menu()
     }
 
     /// The focus to the ⋯ (R864: on every page, Now Playing's too, where
@@ -402,12 +418,17 @@ impl<H: Host> View<'_, H> {
         there
     }
 
-    /// The focus to the tab shown, the search's field, or the band's
-    /// three-dot key.
+    /// The focus to the tab shown or the search's field, at the foot (once
+    /// there it stays: the dock is next).
     fn focus_tabs(&mut self) -> bool {
         let tab = TABS.iter().position(|&t| Some(t) == self.m.app());
         let tab = H::of(Target::Tab(tab.unwrap_or(0) as u8));
-        self.focus_frame(&[tab, H::of(Target::Search), H::MENU], true)
+        let on = self
+            .s
+            .fsel
+            .and_then(|h| self.s.dots.find(h))
+            .is_some_and(|r| r.y == BAR.y);
+        !on && self.focus_frame(&[tab, H::of(Target::Search)], false)
     }
 
     /// Lists: the card's playlists (Windows Media Player's My Playlists).

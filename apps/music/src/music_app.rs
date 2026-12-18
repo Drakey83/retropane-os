@@ -897,10 +897,13 @@ impl<H: Host> View<'_, H> {
         };
         let view = self.s.view;
         self.s.dots.clear();
-        if self.m.detail.is_some() {
+        if !now {
+            // every page's band (the tab's name and the ⋯), the tabs at
+            // the foot over the dock (the owner 2026-12-18)
             self.app_band(f, cx);
-        } else if !now {
-            self.tab_bar(f, cx);
+            if self.m.detail.is_none() {
+                self.tab_bar(f, cx);
+            }
         }
         self.sleeves_begin();
         self.s.spots.clear();
@@ -953,7 +956,10 @@ impl<H: Host> View<'_, H> {
             Some(Detail::Radio) => b"Open URL",
             Some(Detail::Queue) => b"Up Next",
             Some(Detail::Cloud) => self.cloud.as_ref().map_or(b"Spotify", |c| c.title()),
-            None => b"Music",
+            None => {
+                let tab = self.m.app().unwrap_or(Tab::Now);
+                TAB_WORDS[TABS.iter().position(|&t| t == tab).unwrap_or(0)]
+            }
         };
         let mut t = [0u8; 40];
         let tn = title.len().min(40);

@@ -12,15 +12,19 @@
 //! the only ones worked out again, at the true angle of that frame. One
 //! copy a sleeve on the 2D engine, no blending, no 3D scene.
 
-use super::library::DOCK;
 use super::music_app::{Host, Library, Tab, Target, View, plural};
 use super::{clock_of, join, num};
 use crate::{Argb, Cmd, Ctx, FILES, Frame, KeyState, Pic, Rect, TEXT, W, kit};
 use rp_app::kit::DIM;
 
 /// The stage, and the facing album's songs under it (the moving list).
-pub const STAGE: Rect = Rect::new(8, 88, W - 16, 264);
-pub const SONGS_VIEW: Rect = Rect::new(0, 358, W, DOCK.y - 4 - 358);
+pub const STAGE: Rect = Rect::new(8, super::library::BAND_FOOT, W - 16, 240);
+pub const SONGS_VIEW: Rect = Rect::new(
+    0,
+    STAGE.y + STAGE.h + 6,
+    W,
+    super::library::BAR.y - 4 - (STAGE.y + STAGE.h + 6),
+);
 /// The black glass floor: one color, so a sleeve's picture is opaque, its
 /// corners and its reflection already laid on it.
 const FLOOR: Argb = 0xFF0A_0C10;
@@ -31,7 +35,7 @@ const TURNED: u16 = 74;
 const FAR: u32 = 195; // of 256: 0.76
 const MIRROR: u16 = 44;
 const TALL: u16 = SIDE + MIRROR;
-const TOP: u16 = 100;
+const TOP: u16 = STAGE.y + 12;
 /// The first turned sleeve's middle from the facing one's, the next ones'
 /// steps, and how many stand each side (more lie under the last).
 const ASIDE: i32 = 105;
