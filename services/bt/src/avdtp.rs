@@ -419,6 +419,8 @@ pub struct Source {
     /// STARTs and SUSPENDs the headset refused (each one tried again by
     /// the caller's clock, never left as a stream that never starts).
     pub refusals: u16,
+    /// The headset's error code on its last refused START or SUSPEND.
+    pub refused_why: u8,
 }
 
 impl Default for Source {
@@ -452,6 +454,7 @@ impl Source {
             remote: None,
             config: None,
             refusals: 0,
+            refused_why: 0,
             waiting: None,
             label: 0,
             sinks: [0; 4],
@@ -580,6 +583,16 @@ impl Source {
         }
     }
 
+    /// A SUSPEND sent whatever this side thinks, the stream open (R850,
+    /// today-0164: the A50 refused 629 STARTs in a row after a game's
+    /// handover; a headset that thinks its stream still runs refuses a
+    /// START, so SUSPEND first brings both ends back to open).
+    pub fn resync(&mut self, send: &mut dyn FnMut(&[u8])) {
+        if let (State::Open | State::Streaming, Some(r)) = (self.state, self.remote) {
+            self.command(sig::SUSPEND, &[r << 2], send);
+        }
+    }
+
     /// Ends the stream.
     pub fn close(&mut self, send: &mut dyn FnMut(&[u8])) {
         if let (State::Open | State::Streaming, Some(r)) = (self.state, self.remote) {
@@ -611,6 +624,7 @@ impl Source {
         }
         self.waiting = None;
         if kind != msg::ACCEPT {
+            self.refused_why = body.last().copied().unwrap_or(0);
             return self.refused(signal, send);
         }
         match signal {
@@ -1009,5 +1023,34 @@ mod start_tests {
         assert_eq!(s.refused(sig::START, &mut |_| {}), Note::Nothing);
         assert_eq!(s.refusals, 1);
         assert!(!s.is_streaming());
+    }
+
+    /// today-0164: after a game's handover the A50 refused every START
+    /// (629). Every fourth try is a SUSPEND (resync), so a headset that
+    /// thinks the stream runs comes back to open; its error code kept.
+    #[test]
+    fn a_stream_the_headset_refuses_to_start_is_suspended_then_started() {
+        let mut s = Source::new();
+        (s.state, s.remote) = (State::Open, Some(1));
+        let mut sent = [0u8; 8];
+        let mut n = 0;
+        s.resync(&mut |b| {
+            n = b.len();
+            sent[..n].copy_from_slice(&b[..n]);
+        });
+        assert_eq!(sent[1] & 0x3F, sig::SUSPEND, "{:02X?}", &sent[..n]);
+        // the headset refuses a START with BAD_STATE (0x31): kept
+        let label = sent[0] >> 4;
+        let reject = [label << 4 | msg::REJECT, sig::SUSPEND, 0x04, 0x31];
+        let _ = s.input(&reject, &mut |_| {});
+        assert_eq!(s.refused_why, 0x31);
+        // or accepts the SUSPEND: open, and the next START goes out
+        s.resync(&mut |b| sent[..b.len()].copy_from_slice(b));
+        let label = sent[0] >> 4;
+        let _ = s.input(&[label << 4 | msg::ACCEPT, sig::SUSPEND], &mut |_| {});
+        assert_eq!(s.state, State::Open);
+        let mut started = false;
+        s.start(&mut |b| started = b[1] & 0x3F == sig::START);
+        assert!(started);
     }
 }

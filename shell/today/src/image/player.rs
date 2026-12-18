@@ -65,19 +65,15 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
     b.svc.resume_sound(port);
     let t0 = rt::ticks();
     let at = b.scratch.len().saturating_sub(8192);
-    // streaming, and the headset quiet (rp_bt::handover::may_hand: its
-    // first word under the game stops the game's music, today-0163); a
-    // stream not started in 400 ms isn't waited for
-    loop {
-        let waited = rt::ticks().wrapping_sub(t0) / 3250;
-        let (streaming, heard) = b.svc.sink().map_or((false, None), |s| {
-            (s.stage() == rp_bt_x51v::sink::Stage::Streaming, s.sig_at)
-        });
-        if rp_bt::handover::may_hand(streaming, music_ms(), heard, waited)
-            || (!streaming && waited >= 400)
-        {
-            break;
-        }
+    // (today-0164: waiting for the headset to go quiet first lost the
+    // stream before the game had it, and the A50 refused every START
+    // after: handed the moment it streams, as before)
+    while !b
+        .svc
+        .sink()
+        .is_some_and(|s| s.stage() == rp_bt_x51v::sink::Stage::Streaming)
+        && rt::ticks().wrapping_sub(t0) < 400 * 3250
+    {
         // (the loop's clock, as every other call the service sees: K1)
         let ms = music_ms();
         b.svc.poll(

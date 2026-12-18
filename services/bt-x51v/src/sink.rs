@@ -102,9 +102,6 @@ pub struct Sink {
     steer: rp_bt::a2dp::Window,
     /// The lowest level this play reached (what [`Sink::learned`] judges).
     low: u8,
-    /// When the headset last spoke on the signalling channel (ms): a game
-    /// is handed the stream only once it has gone quiet (today-0163).
-    pub sig_at: Option<u32>,
     /// Changes of level mid-play (the run's log: each one the A50 hears).
     pub changes: u16,
     /// Why the play is at its level (the run's log).
@@ -167,7 +164,6 @@ impl Sink {
             low: 0,
             changes: 0,
             why_level: "",
-            sig_at: None,
             volume: 50,
             turned: None,
             pressed: None,
@@ -481,7 +477,6 @@ impl Sink {
             return true;
         }
         if Some(cid) == self.sig {
-            self.sig_at = Some(now);
             let c = cid;
             // a command (message type 0): the headset's own move
             let its = frame.first().is_some_and(|b| b & 3 == 0);
@@ -730,7 +725,14 @@ impl Sink {
         };
         self.restarts = self.restarts.saturating_add(u16::from(again));
         self.start_at = Some(now);
-        self.source.start(&mut |b| host.send_on(port, c, b));
+        // every fourth try after three refused: SUSPEND first, so a
+        // headset that thinks the stream still runs comes back to open
+        // (R850, today-0164: 629 STARTs refused after a game)
+        if again && self.restarts % 4 == 3 {
+            self.source.resync(&mut |b| host.send_on(port, c, b));
+        } else {
+            self.source.start(&mut |b| host.send_on(port, c, b));
+        }
     }
 
     /// Whether a sound waits for the stream (for tests and the log).
@@ -743,6 +745,12 @@ impl Sink {
     #[must_use]
     pub const fn refusals(&self) -> u16 {
         self.source.refusals
+    }
+
+    /// The headset's error code on its last refused START or SUSPEND.
+    #[must_use]
+    pub const fn refused_why(&self) -> u8 {
+        self.source.refused_why
     }
 
     /// The stream paused (nothing to play for a while: the headset's own

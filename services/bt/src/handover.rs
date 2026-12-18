@@ -33,31 +33,6 @@ const H4_ACL: u8 = 0x02;
 const EV_DISCONNECTION: u8 = 0x05;
 const EV_COMPLETED: u8 = 0x13;
 
-/// The headset quiet on its signalling channel this long (ms) before a
-/// game is handed its stream: the game stops the music at the first word
-/// the headset says there ([`Stop::Asked`]), so a stream handed while the
-/// headset still settles its start (today-0163: handed 0 ms after the A50
-/// started it again, 0 packets sent for the whole game) plays nothing.
-pub const QUIET_MS: u32 = 500;
-/// The most a game's start waits for that quiet (ms).
-pub const QUIET_MOST_MS: u32 = 1_500;
-
-/// Whether a stream may be handed now: streaming, and the headset quiet
-/// for [`QUIET_MS`] (or never heard), or the wait's [`QUIET_MOST_MS`] spent.
-#[must_use]
-pub const fn may_hand(streaming: bool, now: u32, heard_at: Option<u32>, waited_ms: u32) -> bool {
-    if !streaming {
-        return false;
-    }
-    if waited_ms >= QUIET_MOST_MS {
-        return true;
-    }
-    match heard_at {
-        None => true,
-        Some(t) => now.wrapping_sub(t) >= QUIET_MS,
-    }
-}
-
 /// Why the game's pump stopped the music.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
