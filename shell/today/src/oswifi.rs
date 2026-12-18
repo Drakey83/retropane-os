@@ -1252,6 +1252,7 @@ impl Wifi {
         if self.check.is_some() || self.ping.is_some() || streaming {
             self.busy_at = now;
         }
+        AIR.with(|a| *a = (self.counts.sent, self.counts.taken, r.dozing()));
         let doze = s.up()
             && !streaming
             && match self.doze {
@@ -1458,6 +1459,15 @@ fn us_since(t0: u32) -> u64 {
 /// The Wireless app's Wi-Fi asks, taken from the shell's one queue by
 /// whichever service reads it and kept here for [`Wifi::ask`].
 static ASKS: rt::Global<[Option<Ask>; 4]> = rt::Global::new([None; 4]);
+
+/// Wi-Fi's frames sent and taken in so far, and whether it dozes (the
+/// music's log, R850: what Wi-Fi did on the air while a headset played).
+static AIR: rt::Global<(u32, u32, bool)> = rt::Global::new((0, 0, false));
+
+/// Wi-Fi's frames sent and taken in so far, and whether it dozes now.
+pub(crate) fn air() -> (u32, u32, bool) {
+    AIR.with(|a| *a)
+}
 /// Whether Wi-Fi is on, for the radios' note Bluetooth sends.
 static ON: rt::Global<bool> = rt::Global::new(false);
 /// The low battery's hold on the radio (`rp_wifi::low`).

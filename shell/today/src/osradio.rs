@@ -309,6 +309,9 @@ pub fn organizer(
                 there: r.live() && r.there() != 0,
                 settled: o.live.settled() && o.up.sending().is_none(),
                 changes: store.changes(),
+                // (a station's sound plays over the same connection: then
+                // it is the music, not background)
+                music: crate::image::hs_music() && !r.playing(),
             });
             if open && !r.live() {
                 let _ = r.live_open(url);

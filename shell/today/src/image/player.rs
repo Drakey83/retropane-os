@@ -1883,6 +1883,16 @@ fn fed_at(next: usize, cur: usize, part_ticks: u32) -> u32 {
 /// the timer's 22 minutes).
 pub(super) static MUSIC_CLOCK: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 
+/// When the OS's music last went to a headset ([`MUSIC_CLOCK`]'s ms).
+static HS_MUSIC_AT: rt::Global<Option<u32>> = rt::Global::new(None);
+
+/// Whether music plays to a Bluetooth headset now (sent within the last
+/// second): the shared 2.4 GHz air is the headset's, and background
+/// Wi-Fi traffic waits (R850, `rp_player::live::Sight::music`).
+pub(crate) fn hs_music() -> bool {
+    HS_MUSIC_AT.with(|t| t.is_some_and(|t| music_ms().wrapping_sub(t) < 1_000))
+}
+
 /// Now on [`MUSIC_CLOCK`] (ms).
 pub(super) fn music_ms() -> u32 {
     let (ms, t) = MUSIC_CLOCK.with(|c| *c);
@@ -2309,6 +2319,7 @@ pub(super) fn music_pass_in(
         m.pace = None;
         return;
     }
+    HS_MUSIC_AT.with(|t| *t = Some(now));
     music_read(m, card, card_tried);
     let lead = music_lead(b);
     let Some(port) = b.port.as_mut() else { return };
@@ -2393,9 +2404,10 @@ pub(super) fn music_pass_in(
     // mid-song still says how it played).
     if now.wrapping_sub(m.logged) >= 10_000 {
         m.logged = now;
+        let air = crate::oswifi::air();
         let _ = writeln!(
             RunLog,
-            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} lowest, {} now, {} changes ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link); STARTs asked again {:?} (again, refused), {} radio buffers reclaimed, {} stuck links flushed (os-0044: music is never flushed otherwise), {} sends dropped not overrun (R850)",
+            "music: at {} s: {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind now ({} at most), {} packets dropped, lead {} ms, bitpool {} lowest, {} now, {} changes ({}); the radio's buffers {} free ({} kept back), {} freed so far, {} taken back from ended links; the link's mode {:?} (mode, slots), changed {} times, {} times taken out of sniff (os-0041: whether a stalled radio was a sniffing link); STARTs asked again {:?} (again, refused), {} radio buffers reclaimed, {} stuck links flushed (os-0044: music is never flushed otherwise), {} sends dropped not overrun (R850); Wi-Fi since the last line: {} frames sent, {} taken in, dozing {}",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2422,8 +2434,12 @@ pub(super) fn music_pass_in(
             b.svc.starts(),
             b.svc.host.reclaimed,
             b.svc.host.flushes,
-            b.svc.host.overran
+            b.svc.host.overran,
+            air.0.wrapping_sub(m.air0.0),
+            air.1.wrapping_sub(m.air0.1),
+            air.2,
         );
+        m.air0 = (air.0, air.1);
     }
     if m.player.ended() && m.fill == 0 {
         b.svc.music_rest();

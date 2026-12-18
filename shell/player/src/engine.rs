@@ -109,6 +109,9 @@ pub struct Music<O: Os> {
     pub full: u32,
     /// The most behind real time (ms).
     pub behind_max: u32,
+    /// Wi-Fi's frames sent and taken in at the last log line (R850: what
+    /// Wi-Fi did on the air while the headset played).
+    pub air0: (u32, u32),
     /// The radio's count of dropped packets as the song began.
     pub unsent0: u32,
     /// When the song's counts were last written (ms).
@@ -229,6 +232,7 @@ impl<O: Os> Music<O> {
             blocks: 0,
             full: 0,
             behind_max: 0,
+            air0: (0, 0),
             unsent0: 0,
             logged: 0,
             spk: None,
