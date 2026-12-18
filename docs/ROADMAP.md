@@ -231,8 +231,13 @@ and ends by updating this section.
      each driver class's devices in an ARM domain of its own, closed to
      every thread and opened by its first touch in a unit of work (the
      domain fault), each thread's openings named in the log (permissive).
-     Left: P4's whole replay and P6a's openings on the X51v (the next kit),
-     then P6b, enforcing each thread's grants (R847).
+     P6a proven on the X51v in os-0043 (every thread's openings logged,
+     the OS running on). **P6b's grants built 2026-12-17** (95d4b9f0):
+     each helper thread held to the hosts os-0043 showed it touch, strict
+     in the emulator's wall check (passed), counted and graded on the
+     X51v. Left: the next kit's log with no outside touch, then the
+     restart of a host whose call faults (R847); P4's whole replay
+     (running unattended 2026-12-17).
    - K9, M3's background worker (the low frame rates of os-0032, R777).
      os-0042's verdict (`cargo xtask motion`): FAIL, animations median
      19.9 fps, under the finger 40.2, openings 39.0. Under the finger the
@@ -240,7 +245,11 @@ and ends by updating this section.
      not background work; the page bands that held touches are cut (O12c).
    - O12, multitasking by deadline ([design/multitasking.md](design/multitasking.md)):
      M1 and M2 built and proven on the X51v for the speaker and the card;
-     M3's slice built 2026-12-17 (O12c below); the kit proves the rest.
+     M3's slice built 2026-12-17 (O12c below) and ran on the X51v in
+     os-0043 (8 pages made ahead, each cut to the slice); its slow-answer
+     lines now name page work, so the next kit proves no touch waits on
+     it (R848). os-0043's motion verdict: FAIL (18 movements under
+     target; openings median 33.4 fps), item 3's work.
 3. **Speed, smoothness and look:** the slid list built with the owner's
    switch (R524, his pick in os-0041 step 12); K9's frame rates above; the
    motion verdict of os-0041's card log names the rest.
