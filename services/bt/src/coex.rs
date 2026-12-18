@@ -336,7 +336,15 @@ mod tests {
         assert!(bit(&m, 48) && bit(&m, 72));
         assert!(count(&m) >= SEED_MIN);
         // few good channels: padded to 20, Wi-Fi's band last
-        let few: [u8; N] = core::array::from_fn(|c| if c < 5 { 200 } else if c >= 49 { 120 } else { 100 });
+        let few: [u8; N] = core::array::from_fn(|c| {
+            if c < 5 {
+                200
+            } else if c >= 49 {
+                120
+            } else {
+                100
+            }
+        });
         let m = map_for(Some(&few), Some(11));
         assert_eq!(count(&m), SEED_MIN);
         assert!((49..=71).all(|c| !bit(&m, c)));
