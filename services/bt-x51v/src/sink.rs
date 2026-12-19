@@ -89,6 +89,13 @@ pub struct Sink {
     /// The headset's learned level and clean run (its bond's, M6c): the
     /// stream plays at `rp_bt::a2dp::level::start` of it, held.
     pub kept: (u8, u8),
+    /// The same for music played while Wi-Fi is on the air (R866: its own
+    /// level, so the busy air's falls never pull the quiet air's down).
+    pub kept_busy: (u8, u8),
+    /// Wi-Fi on the air now (joined to a network), as the service is told;
+    /// and whether this play started so (the level it learns into).
+    pub busy: bool,
+    play_busy: bool,
     /// The level this play is at.
     level_at: u8,
     /// This play judged as it goes.
@@ -156,6 +163,9 @@ impl Sink {
             air: rp_bt::airtime::Airtime::new(),
             since: now,
             kept: (0, 0),
+            kept_busy: (0, 0),
+            busy: false,
+            play_busy: false,
             level_at: 0,
             judge: rp_bt::a2dp::level::Judge::DEFAULT,
             over: 0,
@@ -179,10 +189,16 @@ impl Sink {
     fn hold_level(&mut self) {
         if let Some(st) = self.stream.as_mut() {
             let (lo, hi) = st.range();
-            st.hold_bitpool(rp_bt::a2dp::level::start(self.kept, lo, hi));
+            self.play_busy = self.busy;
+            let kept = if self.busy { self.kept_busy } else { self.kept };
+            st.hold_bitpool(rp_bt::a2dp::level::start(kept, lo, hi));
             self.level_at = st.bitpool();
             self.low = self.level_at;
-            self.why_level = "held for the play";
+            self.why_level = if self.busy {
+                "held for the play, Wi-Fi on the air"
+            } else {
+                "held for the play"
+            };
             self.changes = 0;
         }
         // each play measured afresh from the learned level
@@ -223,6 +239,12 @@ impl Sink {
     /// A button pressed on the headset since the last call.
     pub fn take_pressed(&mut self) -> Option<rp_bt::avrcp::Key> {
         self.pressed.take()
+    }
+
+    /// Whether this play started with Wi-Fi on the air.
+    #[must_use]
+    pub const fn play_busy(&self) -> bool {
+        self.play_busy
     }
 
     /// Why the steering chose the level in use (the run's log).
@@ -297,13 +319,20 @@ impl Sink {
     /// The level and run learned from the plays since the last call
     /// (and the game's `game`, if it played), if any taught anything:
     /// kept here for the next play, for the caller to keep in the bond.
-    pub fn learned(&mut self, game: Option<rp_bt::a2dp::level::Play>) -> Option<(u8, u8)> {
+    /// Which of the two it learned into: `true` the busy air's.
+    pub fn learned(&mut self, game: Option<rp_bt::a2dp::level::Play>) -> Option<((u8, u8), bool)> {
         let (lo, hi) = self.stream.as_ref()?.range();
+        let busy = self.play_busy;
         let mut next = None;
         for play in [self.judge.play(), game].into_iter().flatten() {
-            let n = rp_bt::a2dp::level::learn(self.kept, self.level_at, play, lo, hi);
-            self.kept = n;
-            next = Some(n);
+            let kept = if busy {
+                &mut self.kept_busy
+            } else {
+                &mut self.kept
+            };
+            let n = rp_bt::a2dp::level::learn(*kept, self.level_at, play, lo, hi);
+            *kept = n;
+            next = Some((n, busy));
         }
         self.judge = rp_bt::a2dp::level::Judge::DEFAULT;
         self.over = 0;

@@ -412,6 +412,13 @@ impl<O: Os> Music<O> {
                 self.idle_reads
             );
         }
+        if self.radio {
+            let (ms, n) = self.player.cushion();
+            let _ = writeln!(
+                self.os,
+                "music: the stream's cushion {ms} ms at the end, it ran dry {n} times (R873)"
+            );
+        }
         (
             self.paused,
             self.pace,

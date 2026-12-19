@@ -199,3 +199,15 @@ fn an_unacknowledged_frame_goes_again_and_a_refused_one_is_counted() {
     assert_eq!(c.refused, 1);
     assert_eq!(air.sent.len(), 2);
 }
+
+/// R866: Dell's block for "every beacon" as it was, and ours waking every
+/// fifth beacon under a headset's music: the wake mode in the flag byte's
+/// low bits, the interval next; off is off whatever the interval.
+#[test]
+fn the_power_block_wakes_every_beacon_or_every_nth() {
+    assert_eq!(power_block(true), [0x80, 0, 1, 0x1E, 0, 0], "Dell's");
+    assert_eq!(power_block(false), [0, 0, 1, 0x1E, 0, 0]);
+    assert_eq!(power_block_every(true, 5), [0x82, 5, 1, 0x1E, 0, 0]);
+    assert_eq!(power_block_every(false, 5), power_block(false));
+    assert_eq!(power_block_every(true, 0), power_block(true));
+}

@@ -62,3 +62,57 @@ fn settings_the_encoder_lacks_are_refused_plainly() {
     assert!(AacStream::new(44_100, 2, 256).is_err());
     assert!(AacStream::new(44_100, 6, 128).is_err());
 }
+
+/// A song's stretch through the stream's chain, measured (R873, the owner
+/// 2026-12-18: Spotify "sounds bad" on the speaker too): `AAC_SRC` raw
+/// 48 kHz stereo s16le in, Windows' encoder at `AAC_KBPS`, our decoder
+/// out to `AAC_SRC.ours.raw` and the ADTS to `AAC_SRC.aac` (for FFmpeg's
+/// decode beside it). Run by hand: `cargo test -p rp-legacysync
+/// song_through_the_chain -- --ignored --nocapture`.
+#[test]
+#[ignore = "a song by hand"]
+fn song_through_the_chain() {
+    let Ok(path) = std::env::var("AAC_SRC") else {
+        return;
+    };
+    let kbps: u32 = std::env::var("AAC_KBPS")
+        .ok()
+        .and_then(|k| k.parse().ok())
+        .unwrap_or(160);
+    let raw = std::fs::read(&path).unwrap();
+    let pcm: Vec<i16> = raw
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    let mut enc = AacStream::new(48_000, 2, kbps).unwrap();
+    let mut frames = Vec::new();
+    for chunk in pcm.chunks(2 * 480) {
+        enc.push(chunk, &mut frames).unwrap();
+    }
+    enc.finish(&mut frames).unwrap();
+    let mut d = Box::new(rp_aac::Decoder::new());
+    let mut arena = vec![0i32; rp_aac::ARENA];
+    let (mut out, mut adts) = (Vec::new(), Vec::new());
+    for (k, f) in frames.iter().enumerate() {
+        adts.extend_from_slice(f);
+        let (c, head, _) = rp_aac::adts(f).unwrap();
+        if k == 0 {
+            d.start(c);
+        }
+        d.frame(&mut arena, &f[head..]).unwrap();
+        let (l, r) = (d.samples(0), d.samples(1));
+        for i in 0..1024 {
+            out.extend_from_slice(&l[i].to_le_bytes());
+            out.extend_from_slice(&r[i].to_le_bytes());
+        }
+    }
+    std::fs::write(format!("{path}.aac"), &adts).unwrap();
+    std::fs::write(format!("{path}.ours.raw"), &out).unwrap();
+    println!(
+        "{} frames, {kbps} kbit/s asked, {:.0} sent",
+        frames.len(),
+        adts.len() as f64 * 8.0 / (frames.len() as f64 * 1024.0 / 48_000.0) / 1000.0
+    );
+}

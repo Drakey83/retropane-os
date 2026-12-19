@@ -68,6 +68,12 @@ const DOZE_PATH: &str = "RetroPane/wifi/power.bin";
 /// firmware commands and a frame, so a weather fetch's whole exchange
 /// stays awake while every idle second dozes).
 const DOZE_AFTER_MS: u64 = 2_000;
+/// R866: the beacons each wake while a headset plays music Wi-Fi isn't
+/// carrying (half a second; the access point keeps our frames for the 10
+/// agreed at the join).
+const DEEP_EVERY: u8 = 5;
+// never past the listen interval the access point agreed to keep for
+const _: () = assert!(DEEP_EVERY as u16 <= rp_drv_acx100::join::LISTEN);
 
 /// Where the service is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1284,14 +1290,23 @@ impl Wifi {
                 // ms behind four times, its radio full, the CPU on time
                 Doze::Off => self.rx_ours,
             };
-        if doze != r.dozing() {
-            let told = r.power_save(self.aid, doze);
+        // R866: under a headset's music Wi-Fi isn't carrying, the chip
+        // wakes every fifth beacon, not each one (`power_block_every`)
+        let every = if doze && self.rx_ours { DEEP_EVERY } else { 0 };
+        if doze != r.dozing() || every != r.every() {
+            let was = r.dozing();
+            let told = r.power_save_every(self.aid, doze, every);
             if told.is_ok()
+                && doze != was
                 && let Some(n) = s.doze_frame(doze, out)
             {
                 let _ = rp_wifi::radio::Air::send(r, &out[..n]);
             }
-            let _ = writeln!(RunLog, "wi-fi: power save {doze}: {told:?}");
+            let _ = writeln!(
+                RunLog,
+                "wi-fi: power save {doze}, waking every {} beacons: {told:?}",
+                every.max(1)
+            );
         }
         let mut ev = [None; 4];
         let mut k = 0;

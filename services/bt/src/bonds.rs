@@ -41,7 +41,16 @@ pub const DESC_MAX: usize = 256;
 /// Version 5 keeps the services turned off on each device ([`BUTTONS_OFF`]:
 /// a headset's buttons left alone by the player); a version 2, 3 or 4 file
 /// opens with every service on, and is written as version 5.
-pub const MAGIC: &[u8; 8] = b"RPBOND5\0";
+///
+/// Version 6 (R866, the owner 2026-12-18: the headset's music "a little
+/// rough and still cuts out") keeps a second level for music played while
+/// Wi-Fi is on the air: one level for both had the busy air's failures
+/// pull the quiet air's level to the floor for good (today-0174/0175:
+/// bitpool 19 every play). A version 2-5 file opens with none learned for
+/// the busy air, and is written as version 6.
+pub const MAGIC: &[u8; 8] = b"RPBOND6\0";
+/// Version 5's first bytes.
+const MAGIC_V5: &[u8; 8] = b"RPBOND5\0";
 /// Version 4's first bytes.
 const MAGIC_V4: &[u8; 8] = b"RPBOND4\0";
 /// Version 3's first bytes.
@@ -60,7 +69,8 @@ pub const TAG: usize = 16;
 /// One record's length in the sealed body: address, link key, kind,
 /// descriptor length, descriptor, name length, name, then (version 3)
 /// vendor and product IDs.
-const RECORD: usize = RECORD_V4 + 1;
+const RECORD: usize = RECORD_V5 + 2;
+const RECORD_V5: usize = RECORD_V4 + 1;
 const RECORD_V4: usize = RECORD_V3 + 2;
 const RECORD_V3: usize = RECORD_V2 + 4;
 const RECORD_V2: usize = 6 + 16 + 1 + 2 + DESC_MAX + 1 + NAME;
@@ -71,6 +81,7 @@ const BODY: usize = 1 + MAX * RECORD;
 const BODY_V2: usize = 1 + MAX * RECORD_V2;
 const BODY_V3: usize = 1 + MAX * RECORD_V3;
 const BODY_V4: usize = 1 + MAX * RECORD_V4;
+const BODY_V5: usize = 1 + MAX * RECORD_V5;
 /// The whole file's length.
 pub const FILE: usize = MAGIC.len() + NONCE + BODY + TAG;
 /// A version 2 file's length.
@@ -79,6 +90,8 @@ const FILE_V2: usize = MAGIC.len() + NONCE + BODY_V2 + TAG;
 const FILE_V3: usize = MAGIC.len() + NONCE + BODY_V3 + TAG;
 /// A version 4 file's length.
 const FILE_V4: usize = MAGIC.len() + NONCE + BODY_V4 + TAG;
+/// A version 5 file's length.
+const FILE_V5: usize = MAGIC.len() + NONCE + BODY_V5 + TAG;
 
 /// A service turned off on a device (Wireless's switch under it): a
 /// headset's buttons (play, pause, next, previous) left alone by the
@@ -166,6 +179,8 @@ pub struct Bond {
     /// the bitpool it played steadily (0: none learned yet) and how many
     /// plays in a row ran clean at it.
     pub level: (u8, u8),
+    /// The same, for music played while Wi-Fi is on the air (version 6).
+    pub level_busy: (u8, u8),
     /// Its services turned off ([`BUTTONS_OFF`]; 0: all on).
     pub off: u8,
 }
@@ -184,6 +199,7 @@ impl Bond {
             name: [0; NAME],
             ids: None,
             level: (0, 0),
+            level_busy: (0, 0),
             off: 0,
         }
     }
@@ -360,6 +376,8 @@ impl Store {
             r[RECORD_V3] = b.level.0;
             r[RECORD_V3 + 1] = b.level.1;
             r[RECORD_V4] = b.off;
+            r[RECORD_V5] = b.level_busy.0;
+            r[RECORD_V5 + 1] = b.level_busy.1;
         }
         let t = rp_crypto::aead::seal(key, nonce, head, body);
         tag.copy_from_slice(&t);
@@ -387,6 +405,7 @@ impl Store {
         // the version by its first bytes, and its length must agree
         let record = match (file.get(..MAGIC.len()), file.len()) {
             (Some(m), FILE) if m == MAGIC => RECORD,
+            (Some(m), FILE_V5) if m == MAGIC_V5 => RECORD_V5,
             (Some(m), FILE_V4) if m == MAGIC_V4 => RECORD_V4,
             (Some(m), FILE_V3) if m == MAGIC_V3 => RECORD_V3,
             (Some(m), FILE_V2) if m == MAGIC_V2 => RECORD_V2,
@@ -439,11 +458,22 @@ impl Store {
             if record >= RECORD_V4 {
                 b.level = (r[RECORD_V3], r[RECORD_V3 + 1]);
             }
-            if record >= RECORD {
+            if record >= RECORD_V5 {
                 if r[RECORD_V4] & !OFF_KNOWN != 0 {
                     return Err(Refused::Malformed);
                 }
                 b.off = r[RECORD_V4];
+            }
+            if record >= RECORD {
+                b.level_busy = (r[RECORD_V5], r[RECORD_V5 + 1]);
+            } else {
+                // one level for both airs before version 6, learned
+                // mostly with Wi-Fi on (today-0174/0175: 19 every play):
+                // the busy air's from here; the quiet air's learned afresh
+                // from the start (Claude's call, the owner's delegation
+                // 2026-11-30: kept as the quiet one it held the music at
+                // its floor for 18 clean plays)
+                (b.level_busy, b.level) = (b.level, (0, 0));
             }
             s.bonds[i] = Some(b);
         }
@@ -552,7 +582,9 @@ pub fn load_in(keep: &mut dyn Keep, key: &[u8; KEY], room: &mut [u8]) -> Result<
         None => Ok(Store::new()),
         // this version, or version 4, 3 or 2 (opened, written as 5 at the
         // next save: no device paired again)
-        Some(n @ (FILE | FILE_V4 | FILE_V3 | FILE_V2)) => Store::open_in(key, &mut f[..n]),
+        Some(n @ (FILE | FILE_V5 | FILE_V4 | FILE_V3 | FILE_V2)) => {
+            Store::open_in(key, &mut f[..n])
+        }
         Some(_) => Err(Refused::NotOurs),
     };
     f.fill(0);
@@ -716,13 +748,14 @@ mod tests {
         };
         let v4 = reseal(MAGIC_V4, RECORD_V4, false);
         let b = *Store::open(&K, &v4).unwrap().get(&[4; 6]).unwrap();
-        assert_eq!((b.off, b.level), (0, (35, 3)), "every service on");
+        // (its one level the busy air's from version 6)
+        assert_eq!((b.off, b.level_busy), (0, (35, 3)), "every service on");
         // read from the card as the OS does: the owner's version 4 file
         // opens, no headset paired again, and is written back as version 5
         let mut m = Mem::default();
         assert!(m.write(PATH, &v4));
         let back = load(&mut m, &K).unwrap();
-        assert_eq!(back.get(&[4; 6]).unwrap().level, (35, 3));
+        assert_eq!(back.get(&[4; 6]).unwrap().level_busy, (35, 3));
         assert!(save(&mut m, &back, &K, &N));
         let mut again = [0u8; FILE + 8];
         assert_eq!(m.read(PATH, &mut again), Some(FILE));
@@ -735,6 +768,54 @@ mod tests {
         let mut wrong = f;
         wrong[..8].copy_from_slice(MAGIC_V4);
         assert_eq!(Store::open(&K, &wrong), Err(Refused::NotOurs));
+    }
+
+    /// R866: the busy air's level kept beside the quiet air's through a
+    /// seal and an open; the owner's version 5 file opens with its level
+    /// and services whole and none learned for the busy air, and is
+    /// written back as version 6.
+    #[test]
+    fn the_busy_airs_level_is_kept_and_a_version_5_store_opens_without_it() {
+        let mut s = Store::new();
+        let mut h = Bond::new([4; 6], [0x33; 16], Kind::Audio);
+        (h.level, h.level_busy, h.off) = ((35, 3), (24, 1), BUTTONS_OFF);
+        s.add(h);
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        let b = *Store::open(&K, &f).unwrap().get(&[4; 6]).unwrap();
+        assert_eq!(
+            (b.level, b.level_busy, b.off),
+            ((35, 3), (24, 1), BUTTONS_OFF)
+        );
+        // the same body cut to version 5's records, sealed as version 5
+        let mut plain = f;
+        let tag: [u8; TAG] = f[FILE - TAG..].try_into().unwrap();
+        let (head, rest) = plain.split_at_mut(MAGIC.len() + NONCE);
+        let (b6, _) = rest.split_at_mut(BODY);
+        assert!(rp_crypto::aead::open(&K, &N, head, b6, &tag));
+        let mut v5 = [0u8; FILE_V5];
+        v5[..8].copy_from_slice(MAGIC_V5);
+        v5[8..8 + NONCE].copy_from_slice(&N);
+        let (h2, rest2) = v5.split_at_mut(MAGIC.len() + NONCE);
+        let (body, t2) = rest2.split_at_mut(BODY_V5);
+        body[0] = b6[0];
+        for i in 0..MAX {
+            body[1 + i * RECORD_V5..1 + (i + 1) * RECORD_V5]
+                .copy_from_slice(&b6[1 + i * RECORD..1 + i * RECORD + RECORD_V5]);
+        }
+        t2.copy_from_slice(&rp_crypto::aead::seal(&K, &N, h2, body));
+        let mut m = Mem::default();
+        assert!(m.write(PATH, &v5));
+        let back = load(&mut m, &K).unwrap();
+        let b = *back.get(&[4; 6]).unwrap();
+        assert_eq!(
+            (b.level, b.level_busy, b.off),
+            ((0, 0), (35, 3), BUTTONS_OFF)
+        );
+        assert!(save(&mut m, &back, &K, &N));
+        let mut again = [0u8; FILE + 8];
+        assert_eq!(m.read(PATH, &mut again), Some(FILE));
+        assert_eq!(&again[..8], MAGIC);
     }
 
     #[test]

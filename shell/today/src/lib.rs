@@ -3143,8 +3143,9 @@ mod tests {
         // the menu too, was drawn in its look before.
         for round in 0..4 {
             let mut seen = 0;
-            // Menu, then the band menu's Settings (R469).
-            tap(&mut shell, Target::SoftRight);
+            // The band's dots, then its menu's Settings (R469; R867: the
+            // right softkey is Refresh).
+            tap(&mut shell, Target::More);
             seen += uploads(&step(&mut shell, &mut r));
             let n = shell.weather_actions().1;
             tap(&mut shell, Target::MoreItem(n));
@@ -3341,7 +3342,7 @@ mod look_hourly {
         tap(&mut shell, rp_shell::Target::Hero);
         let mut n = 0;
         while shell.light() != want && n < 4 {
-            tap(&mut shell, rp_shell::Target::SoftRight);
+            tap(&mut shell, rp_shell::Target::More);
             let acts = shell.weather_actions().1;
             tap(&mut shell, rp_shell::Target::MoreItem(acts));
             let row = shell.appearance_row().unwrap();

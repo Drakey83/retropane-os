@@ -284,6 +284,8 @@ pub struct Service {
     /// A headset's learned level changed in its bond (M6c): the caller
     /// saves the bonds.
     levels_changed: bool,
+    /// Wi-Fi joined on a channel (R866: the headset's busy-air level).
+    busy_air: bool,
     /// The file-sharing session (R677), made by the caller in Bluetooth's
     /// scratch ([`give_share`](Self::give_share)): only a pointer here.
     share: Option<&'static mut rp_bt::share::Share>,
@@ -321,6 +323,7 @@ impl Service {
             sink: None,
             told_streaming: false,
             levels_changed: false,
+            busy_air: false,
             share: None,
             peer: None,
             offer_at: None,
@@ -346,6 +349,7 @@ impl Service {
             sink: None,
             told_streaming: false,
             levels_changed: false,
+            busy_air: false,
             share: None,
             peer: None,
             offer_at: None,
@@ -364,6 +368,10 @@ impl Service {
 
     pub fn wifi_air(&mut self, air: Option<u8>) {
         self.coex.set(air);
+        self.busy_air = matches!(air, Some(c) if c > 0);
+        if let Some(s) = self.sink.as_mut() {
+            s.busy = self.busy_air;
+        }
     }
 
     /// The channel scores kept on the card (`rp_bt::coex::SCORES_PATH`):
@@ -533,11 +541,17 @@ impl Service {
     /// handed back: at a pause, the session's end, the game's return.
     fn learn_level(&mut self, game: Option<rp_bt::a2dp::level::Play>) {
         let Some(s) = self.sink.as_mut() else { return };
-        let Some(next) = s.learned(game) else { return };
+        let Some((next, busy)) = s.learned(game) else {
+            return;
+        };
         if let Some(mut b) = self.host.bonds.get(&s.addr).copied()
-            && b.level != next
+            && (if busy { b.level_busy } else { b.level }) != next
         {
-            b.level = next;
+            if busy {
+                b.level_busy = next;
+            } else {
+                b.level = next;
+            }
             self.host.bonds.add(b);
             self.levels_changed = true;
         }
@@ -596,7 +610,9 @@ impl Service {
     /// connected.
     #[must_use]
     pub fn learned_level(&self) -> Option<(u8, u8)> {
-        self.sink.as_ref().map(|s| s.kept)
+        self.sink
+            .as_ref()
+            .map(|s| if s.play_busy() { s.kept_busy } else { s.kept })
     }
 
     /// The headset's own store of sound, as its AVDTP delay report says
@@ -680,7 +696,12 @@ impl Service {
         // which owns the card)
         let mut s = crate::sink::Sink::new(*addr, ssrc, now);
         s.quirks = quirks;
-        s.kept = self.host.bonds.get(addr).map_or((0, 0), |d| d.level);
+        (s.kept, s.kept_busy) = self
+            .host
+            .bonds
+            .get(addr)
+            .map_or(((0, 0), (0, 0)), |d| (d.level, d.level_busy));
+        s.busy = self.busy_air;
         self.sink = Some(s);
         self.told_streaming = false;
         true
@@ -1289,7 +1310,12 @@ impl Service {
                 self.host.end_link(port, old);
             }
             let mut s = crate::sink::Sink::new(a, now ^ 0x5249_5450, now);
-            s.kept = self.host.bonds.get(&a).map_or((0, 0), |d| d.level);
+            (s.kept, s.kept_busy) = self
+                .host
+                .bonds
+                .get(&a)
+                .map_or(((0, 0), (0, 0)), |d| (d.level, d.level_busy));
+            s.busy = self.busy_air;
             self.sink = Some(s);
             self.told_streaming = false;
         }

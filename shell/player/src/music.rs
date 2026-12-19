@@ -33,6 +33,28 @@ pub const WINDOW: usize = 65_536;
 /// on a long read; the window is kept topped up by these).
 pub const CHUNK: usize = 8192;
 
+/// A live stream's cushion (R873, the owner 2026-12-18: Spotify "sounds
+/// bad" on the speaker too; today-0174: the stream ran dry 1,685 times in
+/// 133 s, each a stretch of silence, the speaker's ring never short): the
+/// sound held back at the start, and again after the stream ran dry, until
+/// this much is in hand (ms).
+///
+/// Rule 0. Radio players and casting receivers keep a fixed buffer
+/// (AirPlay 2 s, Chromecast and most players several seconds, set once);
+/// one that plays each byte as it lands, as ours did, stutters at every
+/// late packet. Ours starts small, so the first note and a skip come soon,
+/// and learns the network: each time the stream runs dry the cushion grows
+/// by [`LIVE_STEP_MS`], so a jittery Wi-Fi gets one short pause and then
+/// plays clean, where a fixed buffer is either too short for it or too long
+/// for a good one. The rate the PC's capture runs at against the X51v's
+/// clock differs by parts per million: a cushion drains by it a second in
+/// hours, so no rate nudging is needed.
+pub const LIVE_START_MS: u32 = 500;
+/// The cushion's growth at each time the stream ran dry (ms).
+pub const LIVE_STEP_MS: u32 = 300;
+/// The cushion's most (ms), and never past what the window holds.
+pub const LIVE_MAX_MS: u32 = 2_400;
+
 /// What a song's file is (R758), from its first bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -399,6 +421,12 @@ pub struct Player {
     played: u64,
     /// Frames the decoder could not make (the stream's first, bad data).
     skipped: u32,
+    /// A live stream (its size unknown, [`Self::open`] with `u64::MAX`):
+    /// held silent until the cushion is in hand ([`LIVE_START_MS`]).
+    hold: bool,
+    /// The cushion now (ms), and the times the stream ran dry mid-play.
+    cushion: u32,
+    rebuffers: u32,
     ended: bool,
     /// Any rate but 44.1 kHz: its conversion (R758; the mixer's measured
     /// windowed sinc, `rp_audio::resample`, so a song sounds the same on
@@ -524,6 +552,9 @@ impl Player {
             gap_skip: 0,
             gap_left: None,
             skipped: 0,
+            hold: false,
+            cushion: LIVE_START_MS,
+            rebuffers: 0,
             ended: true,
             conv: None,
             hist: [[0; 2]; HIST],
@@ -624,6 +655,9 @@ impl Player {
             gap_skip: 0,
             gap_left: None,
             skipped: 0,
+            hold: false,
+            cushion: LIVE_START_MS,
+            rebuffers: 0,
             ended: true,
             conv: None,
             hist: [[0; 2]; HIST],
@@ -653,6 +687,7 @@ impl Player {
         (self.src_end, self.drained) = (None, false);
         (self.kind, self.walk, self.fpos, self.flen) = (Kind::Unknown, None, 0, 0);
         (self.body, self.bitrate) = (0, 0);
+        (self.hold, self.cushion, self.rebuffers) = (size == u64::MAX, LIVE_START_MS, 0);
         self.m4a = M4a::default();
         (self.sizes_n, self.chunks_n, self.runs_n) = ((0, 0), (0, 0), (0, 0));
         (self.side, self.reading) = (None, None);
@@ -933,6 +968,13 @@ impl Player {
     /// not [ended](Self::ended): the window needs the file's next bytes
     /// ([`Self::wants`]).
     pub fn take(&mut self, out: &mut [i16]) -> usize {
+        let live = self.size == u64::MAX;
+        if live && self.hold {
+            if self.ahead_ms() < self.cushion {
+                return 0;
+            }
+            self.hold = false;
+        }
         let mut n = 0;
         let g = self.gain;
         for pair in out.as_chunks_mut::<2>().0 {
@@ -949,7 +991,42 @@ impl Player {
         }
         self.eq.run(&mut out[..2 * n]);
         self.played += n as u64;
+        // a live stream run dry mid-play: held until a larger cushion is in
+        if live && n < out.len() / 2 && !self.ended {
+            self.hold = true;
+            self.rebuffers += 1;
+            self.cushion = (self.cushion + LIVE_STEP_MS).min(self.cushion_most());
+        }
         n
+    }
+
+    /// A live stream's sound in hand, not yet played (ms): its bytes at
+    /// its bit rate (128 kbit/s until the first frame says).
+    fn ahead_ms(&self) -> u32 {
+        let bytes = (self.have - self.at) as u64;
+        let bps = if self.bitrate > 0 {
+            u64::from(self.bitrate)
+        } else {
+            128_000
+        };
+        u32::try_from(bytes * 8_000 / bps).unwrap_or(u32::MAX)
+    }
+
+    /// The most cushion the window holds at this stream's rate (ms).
+    fn cushion_most(&self) -> u32 {
+        let bps = if self.bitrate > 0 {
+            u64::from(self.bitrate)
+        } else {
+            128_000
+        };
+        let fits = ((WINDOW - 2 * CHUNK) as u64 * 8_000 / bps) as u32;
+        LIVE_MAX_MS.min(fits)
+    }
+
+    /// A live stream's cushion now (ms) and the times it ran dry mid-play.
+    #[must_use]
+    pub const fn cushion(&self) -> (u32, u32) {
+        (self.cushion, self.rebuffers)
     }
 
     /// The equalizer's curve (R763): 0 off, 1 bass, 2 treble, 3 vocal.
@@ -2674,6 +2751,61 @@ mod tests {
     }
 
     const SONG: &[u8] = include_bytes!("../../../lib/mp3/data/bench-128k.mp3");
+
+    /// R873: a live stream over a jittery network (its bytes on time on
+    /// average, but in bursts, now and then 400 ms late) plays with at most
+    /// a short pause or two while the cushion learns the network, where
+    /// playing each byte as it lands broke into silence at every late
+    /// burst; and the sound is the song's, whole and in order.
+    #[test]
+    fn a_live_stream_on_a_jittery_network_plays_through_its_cushion() {
+        let mut m = core::mem::MaybeUninit::uninit();
+        let p = Player::make(&mut m);
+        p.open(u64::MAX);
+        // 128 kbit/s: 160 bytes each 10 ms, sent in bursts every 150 ms,
+        // a 400 ms hold every 2 s (the bytes held then come together)
+        let (mut sent, mut owed, mut gaps, mut sounding, mut out) =
+            (0usize, 0usize, 0, false, 0usize);
+        let mut buf = [0i16; 2 * 441];
+        for tick in 0..2_000usize {
+            owed += 160;
+            let held = (tick % 200) >= 160;
+            if !held && tick % 15 == 0 {
+                // the song over and over: a stream that goes on
+                while owed > 0 {
+                    let Some((_, room)) = p.wants() else { break };
+                    let n = room.len().min(owed);
+                    for (k, b) in room[..n].iter_mut().enumerate() {
+                        *b = SONG[(sent + k) % SONG.len()];
+                    }
+                    p.got(n);
+                    (sent, owed) = (sent + n, owed - n);
+                }
+            }
+            let n = p.take(&mut buf);
+            out += n;
+            let now = n == 441;
+            if sounding && !now {
+                gaps += 1;
+            }
+            sounding = now;
+        }
+        let (cushion, dry) = p.cushion();
+        assert!(out > 44_100 * 10, "it played: {out}");
+        assert!(gaps <= 2, "{gaps} gaps (cushion {cushion} ms, dry {dry})");
+        assert!(
+            cushion > LIVE_START_MS && cushion <= LIVE_MAX_MS,
+            "{cushion}"
+        );
+        // a file of known length is never held
+        p.open(SONG.len() as u64);
+        if let Some((_, room)) = p.wants() {
+            let n = room.len();
+            room.copy_from_slice(&SONG[..n]);
+            p.got(n);
+        }
+        assert!(p.take(&mut buf) > 0, "a song plays at once");
+    }
 
     /// R763's equalizer: each curve's level at a frequency, measured on
     /// a sine through the fixed-point filter, is the offline design's

@@ -78,7 +78,36 @@ pub const fn option_word(bt_on: bool, doze: bool) -> u32 {
 /// The power block's six bytes, power save `on` or off.
 #[must_use]
 pub const fn power_block(on: bool) -> [u8; 6] {
-    [if on { 0x80 } else { 0 }, 0, 1, 0x1E, 0, 0]
+    power_block_every(on, 0)
+}
+
+/// The power block waking for every `beacons`th beacon (0: each one, as
+/// Windows Mobile's).
+///
+/// R866 (the owner 2026-12-18: the headset's music "still cuts out";
+/// today-0174/0175: with Wi-Fi joined the A50 fell 343-1,006 ms behind,
+/// with Wi-Fi idle 19-94 ms). Dell's driver wakes the chip for every
+/// beacon, ten times a second, each wake taking the shared 2.4 GHz air
+/// from the headset. The block's first byte is power save's flag (`0x80`)
+/// and the wake mode in its low bits, its second byte the interval in
+/// beacons (finding: Linux's acx driver, `PS_CFG_WAKEUP_EACH_ITVL` 2 and
+/// `acx1xx_ie_powersave_t`; Dell's bytes `80 00 01 1E` agree with it as
+/// "every beacon, interval 0"). Ours wakes every `beacons`th while the
+/// headset plays music Wi-Fi isn't carrying: the access point keeps our
+/// frames for the listen interval agreed at the join
+/// (`rp_drv_acx100::join::LISTEN`, 10), so nothing is lost, and the air is
+/// the headset's nine wakes in ten more often.
+#[must_use]
+pub const fn power_block_every(on: bool, beacons: u8) -> [u8; 6] {
+    let mode = if beacons > 0 { 0x82 } else { 0x80 };
+    [
+        if on { mode } else { 0 },
+        if on { beacons } else { 0 },
+        1,
+        0x1E,
+        0,
+        0,
+    ]
 }
 
 /// Carries out the act [`Session::start`] answered (`out` as it wrote
@@ -208,6 +237,8 @@ pub struct Radio<B> {
     bt_on: bool,
     /// The firmware's power save on (the option word's bits 0-2).
     dozing: bool,
+    /// The beacons each wake while dozing (0: every one).
+    every: u8,
 }
 
 /// The firmware's power block (setting `0x0002`, Windows Mobile's
@@ -268,6 +299,7 @@ impl<B: RegisterBus> Radio<B> {
             errors: 0,
             bt_on: false,
             dozing: false,
+            every: 0,
             oe_was,
         })
     }
@@ -344,10 +376,27 @@ impl<B: RegisterBus> Radio<B> {
     /// refusal is said once and not asked again every tick (a doze that
     /// failed to end still passes frames, its replies a beacon late).
     pub fn power_save(&mut self, aid: u16, on: bool) -> Result<(), Error> {
+        self.power_save_every(aid, on, 0)
+    }
+
+    /// [`Radio::power_save`] waking every `beacons`th beacon while on
+    /// ([`power_block_every`]).
+    ///
+    /// # Errors
+    ///
+    /// The chip's.
+    pub fn power_save_every(&mut self, aid: u16, on: bool, beacons: u8) -> Result<(), Error> {
         self.dozing = on;
+        self.every = if on { beacons } else { 0 };
         self.setting(AID, &aid.to_le_bytes())?;
-        self.setting(POWER_BLOCK, &power_block(on))?;
+        self.setting(POWER_BLOCK, &power_block_every(on, beacons))?;
         self.options()
+    }
+
+    /// The beacons each wake while dozing (0: every one).
+    #[must_use]
+    pub fn every(&self) -> u8 {
+        self.every
     }
 
     /// R850's trial: the receive filter to our network only (the first
