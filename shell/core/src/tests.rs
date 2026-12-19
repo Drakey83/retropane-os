@@ -2577,7 +2577,7 @@ fn a_kept_station_forecast_brings_back_the_station_key_and_asks_the_station() {
     // The next start, ten minutes on: the kept forecast read back, at the
     // station's place, before any answer.
     let mut t = station(SLOT + 720);
-    t.wset = s.wset.clone();
+    t.wset = s.wset;
     assert!(t.station_key().is_none(), "no instruments yet");
     t.forecast_from_card(&file).expect("used");
     assert!(t.station_key().is_some(), "the Station key back with it");
