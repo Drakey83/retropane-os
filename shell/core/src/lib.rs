@@ -820,8 +820,10 @@ pub const START: Rect = Rect::new(0, 0, 104, 36);
 const START_BOX: Rect = Rect::new(6, 4, 92, 28);
 const OK_BOX: Rect = Rect::new(W - 46, 4, 40, 28);
 /// A full-screen app's X and minimize (R865), the title bar's right end.
-const CAPTION_X: Rect = Rect::new(W - 40, 4, 34, 28);
-const CAPTION_MIN: Rect = Rect::new(W - 78, 4, 34, 28);
+const CAPTION_X: Rect = Rect::new(W - 38, 4, 34, 28);
+// (32 wide and 6 px right of R865's first place: every app's and
+// Weather's title still fits beside a Bluetooth device's status)
+const CAPTION_MIN: Rect = Rect::new(W - 72, 4, 32, 28);
 /// The title bar's box lines.
 const EDGE_LIGHT: Argb = rp_draw::look::theme(0x70FF_FFFF);
 /// The weather hero panel: the place, the temperature, the condition, today's
@@ -914,6 +916,26 @@ const LOG_BYTES: usize = 384;
 /// The Bluetooth rune's width in the title bar, its dots' room included.
 const RUNE_W: u16 = 16;
 
+/// `t` at `x` in the title bar, whole if it fits in `room` px, else cut
+/// at a letter with "..." after it inside `room`.
+#[inline(never)]
+fn title_fitted(f: &mut Frame, x: u16, ui: &'static rp_draw::Font, t: &[u8], room: u16) {
+    if ui.width(t) <= room {
+        f.text(x, 25, ui, TEXT, t);
+        return;
+    }
+    let dots = ui.width(b"...");
+    let mut n = t.len();
+    while n > 0 && ui.width(&t[..n]) + dots > room {
+        n -= 1;
+    }
+    let mut b = [0u8; 48];
+    let n = n.min(b.len() - 3);
+    b[..n].copy_from_slice(&t[..n]);
+    b[n..n + 3].copy_from_slice(b"...");
+    f.text(x, 25, ui, TEXT, &b[..n + 3]);
+}
+
 /// The Bluetooth rune at `x` (its room's left) in the title bar, 19 px
 /// tall: the upright and its two crossed arrowheads, stepped in 2 px ink
 /// (tints, as the speaker and the battery: a fill would show the wallpaper
@@ -957,7 +979,10 @@ fn bt_rune(f: &mut Frame, at: u16, color: Argb, linked: bool) -> u16 {
 /// The title bar's clock and status (depends on the time): the speaker
 /// (R778) and the battery are placed from the clock's width, so they move
 /// with it (the online ring and the speaker beside the battery reach 240).
-pub const TITLE_CLOCK: Rect = Rect::new(W - 240, 0, 240, 36);
+// (W - 300: with the minimize and X on the bar, R865, the status sits 88
+// px further left; at 240 a long status with a Bluetooth device named
+// reached past what its redraw covered, and was left stale in every app)
+pub const TITLE_CLOCK: Rect = Rect::new(W - 300, 0, 300, 36);
 /// The quick buttons (docs/design/ui.md "A PDA, proudly").
 const QUICK: [&str; 5] = ["Note", "Record", "Reader", "Media", "Games"];
 const QUICK_Y: u16 = 532;
@@ -1343,6 +1368,10 @@ pub struct Shell {
     /// for brings it back.
     kb_asked: Option<rp_app::Field>,
     kb_away: bool,
+    /// Weather minimized (the title bar's minimize, R865 for every
+    /// full-screen app): the screen and view it was on, opened there
+    /// again; its X lets it go.
+    weather_kept: Option<(Screen, u8)>,
     prog_last: u8,
     /// A touch that went down on the program's keyboard, and where (its
     /// key is typed on the lift: R416).
@@ -1814,6 +1843,7 @@ macro_rules! shell_start {
             prog_field: None,
             kb_asked: None,
             kb_away: false,
+            weather_kept: None,
             prog_last: b' ',
             kb_touch: None,
             log: [0; LOG_BYTES],
@@ -2918,7 +2948,14 @@ impl Shell {
     /// Whether a full-screen app's minimize and X show: an app open in its
     /// window, not a desktop's, not under the lock.
     fn shows_caption(&self) -> bool {
-        self.screen == Screen::Program && !self.has_desk() && self.lock.is_none()
+        // every full-screen app, Weather's screens too (the owner
+        // 2026-12-18: "Full screen weather IS a full screen app and it was
+        // never given the close and minimise buttons")
+        !matches!(self.screen, Screen::Today)
+            && !self.has_desk()
+            && self.lock.is_none()
+            && self.align.is_none()
+            && self.standby.is_none()
     }
 
     /// The minimize and X, the marks alone on the bar (the owner's pick
@@ -2935,12 +2972,14 @@ impl Shell {
             r: Rect::new(CAPTION_MIN.x + 10, 22, 14, 3),
             color: mark,
         });
-        // X: two diagonals of 2 px squares
+        // X: two diagonals of 3 px squares a step of 2 apart, overlapping
+        // (the 2 px-step line of 24 squares took Weather's busiest frame
+        // past its quarter spare)
         let (x0, y0) = (CAPTION_X.x + 11, 11);
-        for i in 0..12 {
-            for (x, y) in [(x0 + i, y0 + i), (x0 + 11 - i, y0 + i)] {
+        for i in 0..6 {
+            for (x, y) in [(x0 + 2 * i, y0 + 2 * i), (x0 + 10 - 2 * i, y0 + 2 * i)] {
                 f.push(Cmd::Tint {
-                    r: Rect::new(x, y, 2, 2),
+                    r: Rect::new(x, y, 3, 3),
                     color: mark,
                 });
             }
@@ -2958,6 +2997,9 @@ impl Shell {
     /// The open app minimized (R865): off the screen, kept alive and warm,
     /// back at once from the switcher; its music plays on.
     fn minimize_app(&mut self) -> Action {
+        if self.screen != Screen::Program {
+            self.weather_kept = Some((self.screen, self.tab));
+        }
         self.go_today();
         Action::Redraw
     }
@@ -2967,7 +3009,11 @@ impl Shell {
     /// 2026-12-18: "X kills the app and the music, minimise closes the app
     /// and keeps the music until the app is reopened").
     fn close_app(&mut self) -> Action {
-        let n = self.open_n.map(|(n, _)| n);
+        let n = self
+            .open_n
+            .map(|(n, _)| n)
+            .filter(|_| self.screen == Screen::Program);
+        self.weather_kept = None;
         self.go_today();
         if let Some(n) = n {
             self.drop_warm(n);
@@ -3751,17 +3797,14 @@ impl Shell {
                 Screen::Program => {
                     return self.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft));
                 }
-                // Refresh (T4); the header's control goes back.
-                Screen::Weather => self.refresh(),
                 // Back (Cancel on the keyboard), I7: the left softkey and
                 // the header's control do the same.
                 _ => self.go_back(),
             },
             Target::SoftRight => match self.screen {
                 Screen::Today => self.show_notice(not_yet(self.softkeys().1)),
-                // Menu: the band's menu, as its dots (R469; Windows
-                // Mobile's right softkey job).
-                Screen::Weather => return self.activate(Target::More),
+                // Refresh (R867: the menu is the band's dots alone)
+                Screen::Weather => self.refresh(),
                 Screen::KeyEntry | Screen::AddPlace => self.field_done(),
                 Screen::WeatherPlaces => {
                     self.removing = !self.removing;
@@ -3776,7 +3819,16 @@ impl Shell {
                     return self.program_event(rp_app::Event::Key(rp_app::Key::SoftRight));
                 }
             },
-            Target::Hero => self.open_weather(),
+            Target::Hero => {
+                self.open_weather();
+                // minimized: back where it was left
+                if let Some((screen, tab)) = self.weather_kept.take() {
+                    self.tab = tab;
+                    if screen != Screen::Weather {
+                        self.open(screen);
+                    }
+                }
+            }
             Target::Day(_) => self.open_weather_days(),
             // The calendar panel opens Calendar and its tasks line Tasks
             // (ui.md: each one tap from Today).
@@ -4041,14 +4093,15 @@ impl Shell {
             Screen::Today if self.carousel_staged => ("Today", "Open"),
             Screen::Today if self.switch.is_some() => ("Back", "Close"),
             Screen::Today => ("Calendar", "Edit"),
-            // T4: Refresh, and Menu (the settings list); the header's
-            // control goes back.
-            Screen::Weather => ("Refresh", "Menu"),
+            // R867 (Back left in every full-screen app, the owner
+            // 2026-12-18 "ALL full screen apps"): Back, and Refresh; the
+            // menu is the band's three dots alone
+            Screen::Weather => ("Back", "Refresh"),
             Screen::WeatherSettings | Screen::WeatherFrom => ("Back", ""),
             Screen::WeatherPlaces if self.removing => ("Back", "Done"),
-            Screen::WeatherPlaces => ("Back", "Remove"),
-            Screen::AddPlace => ("Cancel", "Add"),
-            Screen::KeyEntry => ("Cancel", "Done"),
+            Screen::WeatherPlaces => ("Back", "Edit"),
+            Screen::AddPlace => ("Back", "Save"),
+            Screen::KeyEntry => ("Back", "Done"),
             Screen::Station => ("Back", "Refresh"),
             Screen::Alert | Screen::WeatherAbout => ("Back", ""),
             Screen::Program => self
@@ -6864,11 +6917,11 @@ impl Shell {
         match a.stage() {
             align::Stage::Target(_) => {
                 // A crosshair: the centre is the point.
-                f.push(Cmd::Fill {
+                f.push(Cmd::Tint {
                     r: Rect::new(x - 14, y - 1, 29, 3),
                     color,
                 });
-                f.push(Cmd::Fill {
+                f.push(Cmd::Tint {
                     r: Rect::new(x - 1, y - 14, 3, 29),
                     color,
                 });
@@ -6961,13 +7014,6 @@ impl Shell {
         f.text(START_BOX.x + 30, 25, ui, TEXT, b"Start");
         self.decorate(f, Target::Start);
         if app {
-            f.text(
-                START_BOX.x + START_BOX.w + 16,
-                25,
-                ui,
-                TEXT,
-                self.title().as_bytes(),
-            );
             if self.shows_ok() {
                 self.press_under(f, Target::Ok);
                 f.push(Cmd::Outline {
@@ -6984,7 +7030,8 @@ impl Shell {
         let right = if self.shows_ok() {
             OK_BOX.x - 10
         } else if self.shows_caption() {
-            CAPTION_MIN.x - 10
+            // (6: a long title beside a Bluetooth device's status fits)
+            CAPTION_MIN.x - 6
         } else {
             W - 10
         };
@@ -7041,6 +7088,14 @@ impl Shell {
         // The speaker (R778), then a recording running (R554's previews).
         let lx = self.volume_icon(f, lx - 8) + 8;
         self.status_left.set(lx - 4);
+        if app {
+            // the title after the status, in the room it leaves: a long one
+            // beside the minimize, X and a Bluetooth device's status ends in
+            // dots rather than under the icons
+            let x = START_BOX.x + START_BOX.w + 16;
+            let room = (lx - 4).saturating_sub(x + 8);
+            title_fitted(f, x, ui, self.title().as_bytes(), room);
+        }
         self.rec_bar(f, lx - 10);
         // The D-pad's focus on the bar (R555: Enter opens the shade) and
         // on its speaker (R778).

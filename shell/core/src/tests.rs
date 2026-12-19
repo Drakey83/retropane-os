@@ -105,8 +105,20 @@ pub(crate) fn shell(dev: bool) -> Shell {
 /// The right softkey: on Weather its Menu, then the menu's Settings row
 /// (R469: the band's menu, Settings after its actions, as every app's);
 /// elsewhere the softkey alone.
+/// A tap on the status bar's open part, beside the title (its middle lies
+/// on the speaker in a full-screen app, the status left of the minimize and
+/// X): it drops the shade.
+pub(crate) const SHADE_TAP: Rect = Rect::new(shade::BAR.x + 4, 8, 4, 4);
+
 pub(crate) fn soft_right(s: &mut Shell) -> Action {
-    let a = tap(s, SOFT_RIGHT);
+    // On Weather its settings, by the band's three dots (R867: the right
+    // softkey is Refresh there, the menu the dots alone)
+    let a = if s.screen() == Screen::Weather && s.chart.is_none() {
+        let r = s.rect_of(Target::More);
+        tap(s, r)
+    } else {
+        tap(s, SOFT_RIGHT)
+    };
     if s.screen() == Screen::Weather && s.weather_menu {
         let n = s.weather_actions().1;
         return tap(s, rp_app::menu::Menu::row(n, n));
@@ -1164,13 +1176,17 @@ fn a_swipe_moves_the_underline_as_it_goes_and_turns_the_page_on_lift() {
 
 #[test]
 fn back_goes_up_a_screen_by_header_softkey_or_home() {
-    // The Weather app: the header's control goes back; the left softkey
-    // refreshes (T4).
+    // The Weather app: the header's control goes back, and the left
+    // softkey (R867: Back left in every full-screen app); the right one
+    // refreshes.
     let mut s = weather(1);
     tap(&mut s, weather_settings::BACK);
     assert_eq!(s.screen(), Screen::Today);
     let mut s = weather(1);
     tap(&mut s, SOFT_LEFT);
+    assert_eq!(s.screen(), Screen::Today);
+    let mut s = weather(1);
+    tap(&mut s, SOFT_RIGHT);
     assert_eq!(s.screen(), Screen::Weather);
     assert!(s.wants(Ask::Forecast));
     // Menu, then Add a place, then back up one at a time.
@@ -3097,9 +3113,11 @@ fn weathers_band_menu_is_every_apps_with_its_own_rows_and_closes_as_theirs() {
     assert!(!s.weather_menu);
     assert_eq!(s.screen(), Screen::Weather);
     assert!(s.chart.is_none());
-    // The right softkey is Menu: the same sheet (Windows Mobile's job).
-    tap(&mut s, SOFT_RIGHT);
-    assert!(s.weather_menu, "Menu opens it");
+    // The three dots open it again (R867: the right softkey is Refresh,
+    // the menu the dots alone).
+    let r = s.rect_of(Target::More);
+    tap(&mut s, r);
+    assert!(s.weather_menu, "the dots open it");
     let n = s.weather_actions().1;
     assert_eq!(n, 2, "no station: Refresh and Places");
     tap(&mut s, Menu::row(n, 1));
@@ -3369,7 +3387,11 @@ fn the_weather_app_has_no_ok_in_its_title_bar() {
             !texts(&f).iter().any(|t| t.as_slice() == b"ok"),
             "{screen:?}"
         );
-        assert_eq!(s.hit(OK_BOX.x + 20, OK_BOX.y + 14), None, "{screen:?}");
+        assert_ne!(
+            s.hit(OK_BOX.x + 20, OK_BOX.y + 14),
+            Some(Target::Ok),
+            "{screen:?}"
+        );
     }
 }
 
@@ -7438,7 +7460,7 @@ fn the_title_bar_speaker_drops_the_volume_sheet_and_sets_the_level() {
     s.set_volume_state(40, false, false);
     assert!(!s.volume_muted());
     // a tap outside only closes it: nothing under it pressed
-    soft_right(&mut s);
+    tap(&mut s, SOFT_RIGHT);
     assert!(!s.volume_open());
     assert_eq!(s.screen(), screen);
     // the bar beside the speaker is still the shade's
@@ -7526,7 +7548,7 @@ fn the_shade_opens_from_the_status_bar_and_its_switch_sets_the_look() {
     let words = |s: &mut Shell| texts(&drawn(s)).concat();
     let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
     assert!(!s.shade_open());
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     assert!(s.shade_open(), "a tap on the status bar opens it");
     assert_eq!(s.layer_tab(), None, "the page layer steps aside under it");
     let w = words(&mut s);
@@ -7547,24 +7569,24 @@ fn the_shade_opens_from_the_status_bar_and_its_switch_sets_the_look() {
     assert!(s.shade_open());
     assert!(has(&words(&mut s), b"AUTO IS OFF"));
     // A tap outside only closes it: nothing under it is tapped.
-    soft_right(&mut s);
+    tap(&mut s, SOFT_RIGHT);
     assert!(!s.shade_open());
     assert_eq!(s.screen(), screen, "the softkey under the tap not pressed");
     // The D-pad: Left gives light, Enter closes.
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     s.input(Input::Key(Key::Left));
     assert_eq!(s.wset.appearance, Appearance::Light);
     assert!(s.light());
     s.input(Input::Key(Key::Enter));
     assert!(!s.shade_open());
     // The grip closes it; the sheet elsewhere doesn't.
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     tap(&mut s, Rect::new(200, 60, 10, 10));
     assert!(s.shade_open());
     tap(&mut s, shade::GRIP);
     assert!(!s.shade_open());
     // Home closes it and goes on to Today.
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     s.input(Input::Key(Key::Home));
     assert!(!s.shade_open());
     assert_eq!(s.screen(), Screen::Today);
@@ -8240,7 +8262,7 @@ fn the_screen_recorder_starts_stops_and_is_left_out_of_its_recording() {
     // banner's DELETE and OK by both too.
     let mut s = shell(true);
     drawn(&mut s);
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     assert!(s.shade_open());
     assert_eq!(
         tap(&mut s, recorder::KEY),
@@ -8251,7 +8273,7 @@ fn the_screen_recorder_starts_stops_and_is_left_out_of_its_recording() {
     assert!(!s.shade_open());
     s.use_recorder(true);
     // The stylus.
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     assert_eq!(
         tap(&mut s, recorder::KEY),
         Action::Recorder(recorder::RecAct::Start)
@@ -8400,7 +8422,7 @@ fn the_shade_s_all_settings_key_opens_settings_by_the_pen_and_the_d_pad() {
     // One Settings (the owner's pick A for R586, 2026-12-07): the shade's
     // shortcut to Settings' home, only where programs are opened.
     let mut s = weather(0);
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
     assert!(
         !has(&texts(&drawn(&mut s)).concat(), b"ALL SETTINGS"),
@@ -8409,7 +8431,7 @@ fn the_shade_s_all_settings_key_opens_settings_by_the_pen_and_the_d_pad() {
     s.input(Input::Key(Key::Up));
     assert!(!s.shade_open(), "no key: Up closes as before");
     s.use_programs(true);
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     assert!(has(&texts(&drawn(&mut s)).concat(), b"ALL SETTINGS"));
     assert_eq!(
         tap(&mut s, shade::SETTINGS_KEY),
@@ -8422,7 +8444,7 @@ fn the_shade_s_all_settings_key_opens_settings_by_the_pen_and_the_d_pad() {
     );
     // The D-pad: Up from the switch to the key, Down back (Left and Right
     // there pick no look), Up and Enter open it.
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     let look = s.wset.appearance;
     s.input(Input::Key(Key::Up));
     assert!(s.shade_open());
@@ -8435,7 +8457,7 @@ fn the_shade_s_all_settings_key_opens_settings_by_the_pen_and_the_d_pad() {
         Action::OpenProgram(shade::SETTINGS_APP)
     );
     // Up twice: the key, then closed.
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     s.input(Input::Key(Key::Up));
     s.input(Input::Key(Key::Up));
     assert!(!s.shade_open());
@@ -8449,7 +8471,7 @@ fn the_look_is_one_setting_wherever_it_is_set() {
     // system's file keeps it), and a later change elsewhere doesn't put
     // the old look back.
     let mut s = weather(0);
-    tap(&mut s, shade::BAR);
+    tap(&mut s, SHADE_TAP);
     tap(&mut s, shade::segment(1));
     assert_eq!(s.system().light, Light::Dark);
     assert!(s.system_owed(), "kept with the system's settings");
@@ -10303,12 +10325,20 @@ fn the_title_bar_shows_bluetooth_on_and_still_fits_every_title() {
         "Add a place",
         "Wireless",
     ]);
+    // each title whole, or cut with "..." in the room the status leaves
+    // (the minimize and X beside a device's status leave less, R865):
+    // never under the icons
+    let x = START_BOX.x + START_BOX.w + 16;
     for t in titles {
-        let end = START_BOX.x + START_BOX.w + 16 + ui.width(t.as_bytes());
+        let mut f = Frame::new();
+        super::title_fitted(&mut f, x, ui, t.as_bytes(), left.saturating_sub(x + 8));
+        let said = texts(&f).concat();
+        let end = x + ui.width(&said);
         assert!(
             end + 8 <= left,
             "{t} ends at {end}, the status starts at {left}"
         );
+        assert!(said == t.as_bytes() || said.ends_with(b"..."), "{t}");
     }
     // off: gone, its room given back
     assert!(s.set_radios(on(BtNow::Off)));
@@ -10440,4 +10470,33 @@ fn the_keyboard_button_puts_musics_search_keys_away_and_they_stay_away() {
     tap_t(&mut s, Target::Keys);
     drawn(&mut s);
     assert_eq!(s.prog_field, Some(rp_app::Field::Line), "the keys back");
+}
+
+/// The owner 2026-12-18: "Full screen weather IS a full screen app and it
+/// was never given the close and minimise buttons". Weather has both, on
+/// every one of its screens: minimize leaves it where it was, opened there
+/// again; X closes it, opened fresh at its first view; Back is the left
+/// softkey (R867).
+#[test]
+fn weather_has_the_minimize_and_x_every_full_screen_app_has() {
+    let mut s = weather(0);
+    assert!(s.targets().any(|t| t == Target::Minimize));
+    assert!(s.targets().any(|t| t == Target::CloseApp));
+    assert_eq!(s.softkeys(), ("Back", "Refresh"));
+    soft_right(&mut s);
+    assert_eq!(s.screen(), Screen::WeatherSettings);
+    assert!(
+        s.targets().any(|t| t == Target::CloseApp),
+        "on its settings too"
+    );
+    assert_eq!(s.softkeys().0, "Back");
+    tap_t(&mut s, Target::Minimize);
+    assert_eq!(s.screen(), Screen::Today);
+    tap_t(&mut s, Target::Hero);
+    assert_eq!(s.screen(), Screen::WeatherSettings, "back where it was");
+    tap_t(&mut s, Target::CloseApp);
+    assert_eq!(s.screen(), Screen::Today);
+    tap_t(&mut s, Target::Hero);
+    assert_eq!(s.screen(), Screen::Weather, "opened fresh");
+    assert!(!s.targets().any(|t| t == Target::Minimize) || s.screen() != Screen::Today);
 }

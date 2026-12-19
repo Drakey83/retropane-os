@@ -64,8 +64,9 @@ fn ctx(light: bool) -> Ctx<'static, 'static> {
 
 /// The right softkey's words (design-language.md, R867): one main action
 /// a screen, or none. A new word joins the page's list first, then here.
-const RIGHT_WORDS: [&str; 12] = [
+const RIGHT_WORDS: [&str; 13] = [
     "", "New", "Edit", "Save", "Send", "Play", "Pause", "Done", "Copy", "Find", "Scan", "Delete",
+    "Refresh",
 ];
 
 /// The full-screen apps by their names in `rp_app::system::APPS`.
