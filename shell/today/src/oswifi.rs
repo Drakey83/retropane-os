@@ -818,7 +818,7 @@ impl Wifi {
                 let out = c.read(reg::GPIO_OUT);
                 let _ = writeln!(
                     RunLog,
-                    "wi-fi: the green light's pin (bit 5): the chip left its direction word {oe_was:04X}, now {:04X}; pins in {:04X}, out {out:04X}, 0x2A0 {:04X}, 0x288 {:08X}",
+                    "wi-fi: light pin (bit 5): dir {oe_was:04X} -> {:04X}; in {:04X}, out {out:04X}, 0x2A0 {:04X}, 0x288 {:08X}",
                     c.read(reg::GPIO_OE),
                     c.read(reg::GPIO_IN),
                     c.read(reg::GPIO_2A0),
@@ -950,7 +950,7 @@ impl Wifi {
             let every = if n > 1 { (last - first) / (n - 1) } else { 0 };
             let _ = writeln!(
                 RunLog,
-                "wi-fi: the light's pin switched {n} times in its watch (first at {first} ms, last at {last} ms, every {every} ms), {} at its end at {now} ms (out {out:04X})",
+                "wi-fi: light pin switched {n}x (first {first}, last {last}, every {every} ms), {} at {now} ms (out {out:04X})",
                 if out & reg::LIGHT != 0 { "high" } else { "low" }
             );
             self.light.2 = 0;
@@ -1013,7 +1013,10 @@ impl Wifi {
                     self.join(bss, now, files, d);
                 }
                 // the generator still seeding: the join next pass
-                None => self.best = Some((bss, level)),
+                None => {
+                    self.best = Some((bss, level));
+                    SEED_WANTED.store(true, core::sync::atomic::Ordering::Relaxed);
+                }
             }
         }
     }
@@ -1588,6 +1591,15 @@ pub(crate) fn air() -> (u32, u32, bool) {
 }
 /// Whether Wi-Fi is on, for the radios' note Bluetooth sends.
 static ON: rt::Global<bool> = rt::Global::new(false);
+/// R888: a join held for the generator's seeding (today-0179: the saved
+/// network heard at 4.5 s, joined at 19 s, the seeding a quarter-slice a
+/// pass under the start's frames): its slices taken bigger meanwhile.
+static SEED_WANTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether a join waits on the generator's seeding (R888).
+pub fn seed_wanted() -> bool {
+    SEED_WANTED.load(core::sync::atomic::Ordering::Relaxed)
+}
 /// The low battery's hold on the radio (`rp_wifi::low`).
 static LOW: rt::Global<rp_wifi::low::Guard> = rt::Global::new(rp_wifi::low::Guard::NEW);
 /// The owner's last switch of Wi-Fi, to be kept on the card.

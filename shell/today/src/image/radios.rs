@@ -1394,7 +1394,14 @@ pub(super) fn bt_pass(
     // of that while a frame is due (kit os-0025's log: 6 ms a pass,
     // its samples two ticks apart, through every frame of a drag in
     // the Wireless app for 4 s), the rest taken in the idle passes
-    let ticks = if shell.needs_frame() { 24 } else { 96 };
+    // (R888: 10 ms a pass while a join waits on it, done in seconds)
+    let ticks = if crate::oswifi::seed_wanted() {
+        320
+    } else if shell.needs_frame() {
+        24
+    } else {
+        96
+    };
     if let Some(s) = b.seeding.as_mut()
         && s.run(ticks, &mut RunLog)
         && let Some(s) = b.seeding.take()
