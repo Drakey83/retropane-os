@@ -1231,19 +1231,27 @@ pub fn rec_video(
     }
     let pics = rp_legacysync::capture::new_pics();
     let format = rp_legacysync::capture::Format::for_path(out, 92);
-    let video = rp_legacysync::capture::video_as(&file, None, pics, fps, format, &mut |name| {
-        let (_, dir, n) = spans.iter().find(|s| s.0 == name)?;
-        let dir = dir.clone();
-        Some(rp_legacysync::capture::GameSpan {
-            frames: *n,
-            frame: Box::new(move |k| {
-                let f = dir.join(format!("{:05}.f", k + 1));
-                unpack_frame(&std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?)
-            }),
-            // the emulator plays the game without its sound
-            sound: None,
-        })
-    })?;
+    let video = rp_legacysync::capture::video_as(
+        &file,
+        None,
+        pics,
+        fps,
+        format,
+        &mut |name| {
+            let (_, dir, n) = spans.iter().find(|s| s.0 == name)?;
+            let dir = dir.clone();
+            Some(rp_legacysync::capture::GameSpan {
+                frames: *n,
+                frame: Box::new(move |k| {
+                    let f = dir.join(format!("{:05}.f", k + 1));
+                    unpack_frame(&std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?)
+                }),
+                // the emulator plays the game without its sound
+                sound: None,
+            })
+        },
+        &|p| rp_legacysync::recordings::song_file(None, p),
+    )?;
     std::fs::write(out, &video).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!(
         "    rec-video: {} ({} KB), {} game span(s) played in",
