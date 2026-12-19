@@ -4718,6 +4718,11 @@ impl Screen for Chip {
         }
         clock::restore(regs, o.clk0);
         if let Some(p) = o.moved {
+            // R891: the game's last frame under the plane first (handback::
+            // last_frame_to: that memory was the game's, the OS's screen
+            // written there only ~1.1 s on).
+            let _ =
+                rp_drv_mbx_display::handback::last_frame_to(o.vram, p.offset, H as usize * STRIDE);
             graphics_set(regs, &p, Layer::SOLO, false);
         }
         regs.write32(SYSCFG, o.syscfg0);

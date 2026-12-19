@@ -41,6 +41,22 @@ pub const OTHERS: [usize; 12] = [
     reg::DINTRE,
 ];
 
+/// R891: the game's last frame (`screen` bytes at 0, where a game's
+/// plane is) copied to `to`, where the panel's plane goes back to as the
+/// game ends, before it moves there. That memory was the game's (its
+/// tables, its textures) and the OS writes its own screen back only once
+/// it is thawed and takes the chip back ([`Kept::restore`], ~1.1 s on):
+/// shown meanwhile, it looked corrupt (the owner, 2026-12-19). The open's
+/// copy the other way (the shell's screen to 0) is the same rule. `false`
+/// when `to` overlaps the frame or runs past the memory (nothing copied).
+pub fn last_frame_to(vram: &mut [u8], to: usize, screen: usize) -> bool {
+    if to < screen || to.checked_add(screen).is_none_or(|e| e > vram.len()) {
+        return false;
+    }
+    vram.copy_within(0..screen, to);
+    true
+}
+
 /// Gamma table entries (`GFXGAM0` on, a word each).
 pub const GAMMA: usize = 17;
 
@@ -95,6 +111,23 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R891: the plane goes back onto the game's last frame, never onto
+    /// what the game left there; a place overlapping it or past the end is
+    /// refused, nothing copied.
+    #[test]
+    fn the_plane_goes_back_onto_the_game_s_last_frame() {
+        let mut vram = std::vec![0xEEu8; 64];
+        for (i, b) in vram[..16].iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        assert!(last_frame_to(&mut vram, 32, 16));
+        assert_eq!(vram[32..48], vram[..16].to_vec()[..], "the frame there");
+        assert!(vram[16..32].iter().all(|&b| b == 0xEE), "nothing else");
+        assert!(!last_frame_to(&mut vram, 8, 16), "overlapping");
+        assert!(!last_frame_to(&mut vram, 56, 16), "past the end");
+        assert!(!last_frame_to(&mut vram, usize::MAX - 4, 16), "overflow");
+    }
     use crate::layers::{TOUCHED, reg as lreg};
 
     /// A register file that records every write.
