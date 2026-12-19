@@ -1564,6 +1564,7 @@ dependencies = [
  "rp-app",
  "rp-app-classic",
  "rp-app-contacts",
+ "rp-app-music",
  "rp-crypto",
  "rp-draw",
  "rp-gfx",

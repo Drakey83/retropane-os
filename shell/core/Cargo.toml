@@ -31,6 +31,9 @@ rp-app-contacts = { path = "../../apps/contacts" }
 # Test-only: the real Classic desktop behind the shell (O3: the
 # desktop host walked by the D-pad and the stylus with its program).
 rp-app-classic = { path = "../../apps/classic" }
+# Test-only: the real Music behind the shell's keyboard button (R868:
+# the owner's "the keyboard button does nothing", over and over).
+rp-app-music = { path = "../../apps/music" }
 
 [lints]
 workspace = true

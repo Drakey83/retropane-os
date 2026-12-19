@@ -4722,7 +4722,12 @@ impl Shell {
             (p.keyboard(), p.keyboard_next())
         };
         let (typing, next) = typing;
-        if typing.is_some() {
+        // R868 (the owner, kit after kit: the keyboard's button "does
+        // nothing"): the keys drawn only while they are up. The program
+        // still asks for its field once they are put away, and the shell
+        // drew them from that ask: put away, they were drawn again in the
+        // same frame, so the button looked dead.
+        if typing.is_some() && self.prog_field.is_some() {
             let pressed = match self.pressed {
                 Some(Target::Cap(i)) => Some(i),
                 _ => None,
@@ -4823,8 +4828,8 @@ impl Shell {
         };
         let mut p = self.program.borrow_mut();
         let Some(p) = p.as_mut() else { return };
-        // Under the keyboard when one is up.
-        let area = if p.keyboard().is_some() {
+        // Under the keyboard when one is up (up: not put away, R868).
+        let area = if p.keyboard().is_some() && self.prog_field.is_some() {
             Rect::new(
                 0,
                 rp_app::CONTENT.y,

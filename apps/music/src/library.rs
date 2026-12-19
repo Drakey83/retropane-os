@@ -30,7 +30,7 @@ pub const DOCK_OVER_TABS: Rect = Rect::new(DOCK.x, BAR.y - 4 - DOCK.h, DOCK.w, D
 /// The band's foot: the list starts under it.
 pub(crate) const BAND_FOOT: u16 = kit::BAND_TOP + kit::TITLE_BAND;
 const TAB_W: u16 = (BAR.w - 48) / 5;
-const FIND: Rect = Rect::new(BAR.right() - 46, BAR.y, 44, BAR.h);
+pub const FIND: Rect = Rect::new(BAR.right() - 46, BAR.y, 44, BAR.h);
 /// The player's dock.
 pub const DOCK: Rect = Rect::new(8, 526, W - 16, 70);
 /// The list's window between them, and an opened list's (an album's, an

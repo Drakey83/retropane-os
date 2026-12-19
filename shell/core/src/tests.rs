@@ -10387,3 +10387,57 @@ fn start_skips_the_entries_left_out() {
     let last = t.menu_len() - 1;
     assert_eq!(t.menu_label(last), BACK_TO_LOADER);
 }
+
+/// R868 (the owner, over and over: "the keyboard button ... that is
+/// supposed to minimise it" does nothing): Music's search through the
+/// shell as on the X51v, the bar's keyboard button tapped, frames and
+/// ticks after it: the keys stay away until it is tapped again.
+#[test]
+fn the_keyboard_button_puts_musics_search_keys_away_and_they_stay_away() {
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.use_programs(true);
+    let m = Box::leak(Box::new(rp_app_music::MusicApp::new(
+        rp_app::system::System::DEFAULT,
+    )));
+    m.view().app_tab(rp_app_music::Tab::Songs);
+    let n = rp_app::system::app(b"Music").expect("Music's number");
+    s.open_program_n(n, m);
+    drawn(&mut s);
+    let f = rp_app_music::library::FIND;
+    tap(
+        &mut s,
+        Rect::new(f.x + f.w / 2 - 1, f.y + f.h / 2 - 1, 2, 2),
+    );
+    drawn(&mut s);
+    assert_eq!(
+        s.prog_field,
+        Some(rp_app::Field::Line),
+        "the search's keys up"
+    );
+    assert!(s.targets().any(|t| t == Target::Keys));
+    tap_t(&mut s, Target::Keys);
+    // the panel's place redrawn in the frame after: drawn over by nothing,
+    // the keys would stay on the X51v's screen though put away
+    let f = drawn(&mut s);
+    assert!(
+        f.dirty()
+            .iter()
+            .any(|d| d.intersect(&keyboard::PANEL) == keyboard::PANEL),
+        "the keyboard's place redrawn: {:?}",
+        f.dirty()
+    );
+    assert!(
+        !f.cmds()
+            .any(|c| matches!(c, Cmd::Text { text, .. } if f.text_of(*text) == b"DONE")),
+        "no DONE drawn once away"
+    );
+    for i in 0..30u32 {
+        drawn(&mut s);
+        let _ = s.tick(1000 + i * 16);
+    }
+    assert_eq!(s.prog_field, None, "the keys away, and they stay away");
+    tap_t(&mut s, Target::Keys);
+    drawn(&mut s);
+    assert_eq!(s.prog_field, Some(rp_app::Field::Line), "the keys back");
+}
