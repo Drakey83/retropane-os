@@ -1854,7 +1854,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub fn depth_steps(&self, seen: &mut u32) -> u32 {
-        self.depth_ticks.wrapping_sub(core::mem::replace(seen, self.depth_ticks)) + 1
+        self.depth_ticks
+            .wrapping_sub(core::mem::replace(seen, self.depth_ticks))
+            + 1
     }
 
     /// Whether an opening in depth is on the planes.

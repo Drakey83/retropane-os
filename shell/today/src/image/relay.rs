@@ -338,8 +338,7 @@ pub(super) fn relay_pass(
                 // The forecast kept on the card (R155): its header
                 // in front of the same bytes.
                 if let Some(h) = shell.take_forecast_to_keep() {
-                    ls.forecast_owed =
-                        fold_forecast(ls.net_buf, l, &h).map(|n| (n, now_ms));
+                    ls.forecast_owed = fold_forecast(ls.net_buf, l, &h).map(|n| (n, now_ms));
                 }
             }
             let after = shell.forecast();

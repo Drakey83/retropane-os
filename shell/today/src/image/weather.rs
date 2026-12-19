@@ -1066,7 +1066,11 @@ pub(super) fn look_fade(
 /// pass nothing moves).
 #[inline(never)]
 #[optimize(size)]
-pub(super) fn fold_forecast(buf: &mut [u8], l: usize, h: &[u8; rp_weather::fcard::HEAD]) -> Option<usize> {
+pub(super) fn fold_forecast(
+    buf: &mut [u8],
+    l: usize,
+    h: &[u8; rp_weather::fcard::HEAD],
+) -> Option<usize> {
     let n = h.len() + l;
     if buf.len() < n {
         let _ = writeln!(RunLog, "forecast: not kept ({l} bytes, no room)");
