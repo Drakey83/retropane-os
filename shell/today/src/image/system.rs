@@ -5,6 +5,10 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// The last ask a program made of the card's files (a hash of its name and
+/// words) and how many times since it came again unsaid.
+static ASKED: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
+
 /// The organiser's store (docs/design/pim-store.md), while nothing moves:
 /// its load a piece a pass (32 KiB), then each change's sectors one a
 /// pass, written in place.
@@ -449,6 +453,26 @@ pub(super) fn card_asks_pass(
             // (a cover's later pieces not: twenty-five of them filled the
             // log, its first names the song)
             let piece = what == b"CARDCOVER" && !words.ends_with(b" 0");
+            // the same ask again (Music's polls of LegacySync, every few
+            // ms: today-0177's 1,950 of 3,915 lines, the loader's copy cut
+            // by them) counted, not said; said again once it changes, with
+            // its count
+            let key = what.iter().chain(words).fold(0x811c_9dc5u32, |h, &b| {
+                (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+            });
+            let again = ASKED.with(|(k, n)| {
+                if *k == key {
+                    *n += 1;
+                    true
+                } else {
+                    if *n > 0 {
+                        let _ = writeln!(RunLog, "card files: the ask before {} more times", *n);
+                    }
+                    (*k, *n) = (key, 0);
+                    false
+                }
+            });
+            let piece = piece || again;
             if !piece {
                 let _ = writeln!(
                     RunLog,
@@ -477,6 +501,10 @@ pub(super) fn card_asks_pass(
             let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
             if what == b"CARDCOVER" {
                 COVER_AT.with(|t| *t = Some(rt::ticks()));
+            }
+            // (a refusal or a slow answer said again the next time too)
+            if answer.is_err() || read_us > 20_000 {
+                ASKED.with(|(k, _)| *k = 0);
             }
             if answer.is_err() || !(piece || what == b"CARDPLAY") || read_us > 20_000 {
                 let _ = writeln!(
