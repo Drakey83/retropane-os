@@ -226,7 +226,10 @@ fn server(dir: &Path, kind: &str) -> (Server, u16) {
         .spawn()
         .unwrap();
     let s = Server(child);
-    for _ in 0..100 {
+    // Up to 30 s: CI runs on the owner's PC at low priority, where
+    // openssl took more than 5 s to listen beside the workspace's other
+    // tests (2026-12-19); it costs only the time openssl actually takes.
+    for _ in 0..600 {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
             return (s, port);
         }
