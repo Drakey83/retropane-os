@@ -678,7 +678,7 @@ impl Media {
             &mut line,
             format_args!(
                 "a cover of {from} bytes kept small for its album: {}",
-                len.map_or(0, |n| n)
+                len.unwrap_or(0)
             ),
         );
         let k = line.len();

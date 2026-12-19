@@ -682,7 +682,7 @@ fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
     draw_in(&mut p, &cx);
     // a camera-sized cover: 512 pixels of fine detail, well past 32 KB
     let noise = |x: usize, y: usize| {
-        let h = (x * 73_856_093 ^ y * 19_349_663) as u32;
+        let h = ((x * 73_856_093) ^ (y * 19_349_663)) as u32;
         (h as u8, (h >> 8) as u8, (x + y) as u8)
     };
     let mut big = vec![0u8; 512 * 1024];
