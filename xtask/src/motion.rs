@@ -64,6 +64,18 @@ pub fn movements(log: &str) -> Vec<Movement> {
 
 /// The verdict as printed, and how many movements missed their target.
 #[must_use]
+/// The bytes the card log says it dropped (its closing line's count; 0
+/// when it says none, or has no closing line).
+fn dropped(log: &str) -> u64 {
+    log.lines()
+        .filter(|l| l.starts_with("[card log closed"))
+        .filter_map(|l| {
+            let (head, _) = l.split_once(" bytes dropped")?;
+            head.rsplit(' ').next()?.parse::<u64>().ok()
+        })
+        .sum()
+}
+
 pub fn verdict(log: &str) -> (String, usize) {
     let all = movements(log);
     let mut out =
@@ -96,7 +108,12 @@ pub fn verdict(log: &str) -> (String, usize) {
     if all.is_empty() {
         out.push_str("  no movement under its target was logged\n");
     }
-    let full = log.len() >= 262_000;
+    // full: the log says it dropped bytes, or it reached a run file's
+    // whole size (2026-12-19, today-0180: "the log is full" said of a
+    // 597 KB log in a 4 MiB file, 0 bytes dropped, by a 262,000-byte
+    // test left from the 256 KiB log; the owner took it for the log
+    // running out again)
+    let full = dropped(log) > 0 || log.len() >= rp_hal_x51v::cardlog::RUN_BYTES - 4096;
     let quiet = log
         .lines()
         .any(|l| l.starts_with("movement: ") && l.contains("more at"));
@@ -207,6 +224,17 @@ mod tests {
             !text.contains("repaints"),
             "an older log has no count: {text}"
         );
+    }
+
+    /// 2026-12-19 (today-0180): a long log that dropped nothing isn't
+    /// called full; one whose closing line says it dropped bytes is.
+    #[test]
+    fn a_long_log_is_full_only_when_it_dropped_bytes() {
+        let mut log = "x".repeat(600_000);
+        log.push_str("\nmovement: 0 more at 30 fps\n[card log closed: the run returned; 1827 sector writes before this line, 0 refused, slowest 47519 us, 0 bytes dropped]\n");
+        assert!(!verdict(&log).0.contains("the log is full"), "{}", verdict(&log).0);
+        let log = log.replace(" 0 bytes dropped", " 512 bytes dropped");
+        assert!(verdict(&log).0.contains("the log is full"), "{}", verdict(&log).0);
     }
 
     /// R580: the image's closing line counts repaints apart; the verdict
