@@ -232,9 +232,17 @@ mod tests {
     fn a_long_log_is_full_only_when_it_dropped_bytes() {
         let mut log = "x".repeat(600_000);
         log.push_str("\nmovement: 0 more at 30 fps\n[card log closed: the run returned; 1827 sector writes before this line, 0 refused, slowest 47519 us, 0 bytes dropped]\n");
-        assert!(!verdict(&log).0.contains("the log is full"), "{}", verdict(&log).0);
+        assert!(
+            !verdict(&log).0.contains("the log is full"),
+            "{}",
+            verdict(&log).0
+        );
         let log = log.replace(" 0 bytes dropped", " 512 bytes dropped");
-        assert!(verdict(&log).0.contains("the log is full"), "{}", verdict(&log).0);
+        assert!(
+            verdict(&log).0.contains("the log is full"),
+            "{}",
+            verdict(&log).0
+        );
     }
 
     /// R580: the image's closing line counts repaints apart; the verdict

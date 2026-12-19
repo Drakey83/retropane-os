@@ -342,8 +342,13 @@ pub fn organizer(
             // R895 (kit 61ca29de: Spotify cutting out on the speaker and the
             // headset while a recording came over the same connection, its
             // bites beside the stream's): a recording waits while a stream
-            // plays, music first; it goes on from where it stood after
-            if let Some((c, start, live)) = recs.filter(|_| !r.playing()) {
+            // plays, music first; it goes on from where it stood after.
+            // And while music goes to a headset (today-0180: a card song on
+            // the A50 at level 17, 0.5-0.7 s behind again and again, while
+            // 155919 came over Wi-Fi in the same minutes)
+            if let Some((c, start, live)) =
+                recs.filter(|_| !r.playing() && !crate::image::hs_music())
+            {
                 let have = o.live.take_have();
                 o.up.step(
                     r,
