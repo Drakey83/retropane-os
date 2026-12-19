@@ -125,11 +125,10 @@ impl MusicApp {
                 };
                 // (an answer on its way is looked for at each step)
                 let waits = self.cloud.waiting() || self.lib.waits();
-                match (e, self.lib.deck_moves(cx.ms, cx.levels) || waits) {
-                    (Event::Tick, true) => Reply::Animate,
-                    (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
-                    _ => r,
-                }
+                // R883: waiting with nothing moving draws nothing, only
+                // the next tick (its whole page every 30 ms, today-0179)
+                let moves = self.lib.deck_moves(cx.ms, cx.levels);
+                Reply::moving(matches!(e, Event::Tick), r, moves, waits)
             }
             _ => Reply::Nothing,
         }

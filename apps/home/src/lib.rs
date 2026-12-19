@@ -1604,11 +1604,9 @@ impl Program for Pages {
                 }
                 let r = self.pen(e, cx);
                 let waits = self.lib.waits();
-                match (e, self.lib.deck_moves(cx.ms, cx.levels) || waits) {
-                    (Event::Tick, true) => Reply::Animate,
-                    (_, true) if matches!(r, Reply::Redraw | Reply::Nothing) => Reply::Animate,
-                    _ => r,
-                }
+                // R883: waiting with nothing moving draws nothing (as Music)
+                let moves = self.lib.deck_moves(cx.ms, cx.levels);
+                Reply::moving(matches!(e, Event::Tick), r, moves, waits)
             }
             _ => Reply::Nothing,
         }

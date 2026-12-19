@@ -409,10 +409,14 @@ impl Shell {
         }
         match r {
             rp_app::Reply::Nothing => Action::Nothing,
-            rp_app::Reply::Redraw | rp_app::Reply::Animate => {
-                if r == rp_app::Reply::Animate {
+            rp_app::Reply::Redraw | rp_app::Reply::Animate | rp_app::Reply::Wait => {
+                if r != rp_app::Reply::Redraw {
                     let quick = self.desk.borrow().as_ref().is_some_and(|d| d.quick());
                     self.prog_anim = Some(self.now.wrapping_add(if quick { 16 } else { 30 }));
+                }
+                // R883: waiting, nothing drawn: only the next tick
+                if r == rp_app::Reply::Wait {
+                    return Action::Nothing;
                 }
                 self.restate();
                 Action::Redraw

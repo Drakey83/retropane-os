@@ -7331,6 +7331,48 @@ fn a_volume_drag_redraws_only_the_level_s_band() {
     assert!(area > 0, "a drag step redrew nothing");
 }
 
+/// R884 (today-0179: the volume sheet over an open app, each step's
+/// answer 100-250 ms, the screen's whole width and height converted): the
+/// same drag over a program redraws only the level's band too.
+#[test]
+fn a_volume_drag_over_an_app_redraws_only_the_level_s_band() {
+    use crate::volume::{CARD, LEVEL_AREA};
+    let mut s = contacts_shell();
+    s.set_volume_state(60, false, false);
+    drawn(&mut s);
+    let key = s.volume_key();
+    tap(&mut s, key);
+    drawn(&mut s);
+    s.input(Input::PenDown {
+        x: CARD.x + CARD.w / 2,
+        y: CARD.y + 70,
+    });
+    drawn(&mut s);
+    for step in 1..4u16 {
+        s.input(Input::PenMove {
+            x: CARD.x + CARD.w / 2 + 30 * step,
+            y: CARD.y + 70,
+        });
+        s.set_volume_state(s.volume_level_now(), false, false);
+        let f = drawn(&mut s);
+        let area: u32 = f
+            .dirty()
+            .iter()
+            .map(|r| u32::from(r.w) * u32::from(r.h))
+            .sum();
+        let band =
+            u32::from(LEVEL_AREA.w) * u32::from(LEVEL_AREA.h) + u32::from(key.w) * u32::from(key.h);
+        std::println!(
+            "step {step}: {area} px, the band {band}, rects {:?}",
+            f.dirty()
+        );
+        assert!(
+            area <= band,
+            "a drag step over an app redrew {area} px, the band is {band}"
+        );
+    }
+}
+
 /// R807: the OS keeps the level, whoever set it: once it has stayed put a
 /// second, one write a drag; asked of the image again at the next start; a
 /// test's build neither reads nor writes it.

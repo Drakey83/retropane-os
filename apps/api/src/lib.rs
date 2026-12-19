@@ -273,6 +273,11 @@ pub enum Reply {
     Redraw,
     /// Draw a frame, and send a Tick about 30 ms later (motion).
     Animate,
+    /// Draw nothing, and send a Tick about 30 ms later: an app waiting on
+    /// an answer with nothing on its screen moving (R883; today-0179:
+    /// Music's whole page drawn again every 30 ms while it waited, 90 ms a
+    /// frame, and the volume sheet's steps queued behind them).
+    Wait,
     /// The app is done: back to where it was opened from.
     Close,
     /// Send the user to another place (another app, the home, a game in
@@ -282,6 +287,47 @@ pub enum Reply {
     /// [`desktop::STOP_ALL`]): a desktop's Running Programs alone; from an
     /// app it does nothing.
     Stop(u8),
+}
+
+impl Reply {
+    /// An app's answer `r` to an event (`tick`: the shell's Tick) where
+    /// something `moves` by the clock or an answer `waits` (R883): moving,
+    /// a frame and the next tick; waiting with nothing changed, the next
+    /// tick alone (today-0179: Music's whole page drawn every 30 ms while
+    /// it waited on the PC); a change it drew, a frame.
+    #[must_use]
+    pub const fn moving(tick: bool, r: Self, moves: bool, waits: bool) -> Self {
+        let drew = matches!(r, Self::Redraw | Self::Animate);
+        let idle = tick || matches!(r, Self::Nothing);
+        if (drew && (moves || waits)) || (idle && moves) {
+            Self::Animate
+        } else if idle && waits {
+            Self::Wait
+        } else {
+            r
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn an_app_waiting_with_nothing_moving_asks_only_for_the_next_tick() {
+    use Reply::{Animate, Close, Nothing, Redraw, Wait};
+    // waiting: a tick or a still event draws nothing
+    assert_eq!(Reply::moving(true, Nothing, false, true), Wait);
+    assert_eq!(
+        Reply::moving(true, Redraw, false, true),
+        Animate,
+        "a change drawn"
+    );
+    assert_eq!(Reply::moving(false, Nothing, false, true), Wait);
+    // moving: a frame every tick
+    assert_eq!(Reply::moving(true, Nothing, true, false), Animate);
+    assert_eq!(Reply::moving(true, Nothing, true, true), Animate);
+    // neither: as answered
+    assert_eq!(Reply::moving(true, Nothing, false, false), Nothing);
+    assert_eq!(Reply::moving(false, Redraw, false, false), Redraw);
+    assert_eq!(Reply::moving(false, Close, true, true), Close);
 }
 
 /// The corner pictures of rounded shapes (`kit::round_rect`): a 24 px

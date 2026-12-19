@@ -349,7 +349,7 @@ impl Sink {
             st.hold_bitpool(b);
             self.changes = self.changes.saturating_add(1);
             self.rescued = Some(ms);
-            self.why_level = "behind: dropped to the floor";
+            self.why_level = "behind: dropped";
         }
         let b = st.bitpool();
         self.low = if self.low == 0 { b } else { self.low.min(b) };
@@ -810,7 +810,7 @@ impl Sink {
                     &mut self.kept
                 };
                 kept.0 = b;
-                self.why_level = "measured in silence at the start";
+                self.why_level = "probed at the start";
             }
             return false;
         }

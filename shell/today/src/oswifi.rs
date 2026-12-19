@@ -830,13 +830,9 @@ impl Wifi {
                 self.bt_air = Some(false);
                 let _ = writeln!(
                     RunLog,
-                    "wi-fi: powered in {} us ({}, the loop held {} us of it), its files read in {files_us} us, the chip up in {} us",
+                    "wi-fi: powered in {} us ({}, loop held {} us), files {files_us} us, chip up {} us",
                     powered.0,
-                    if was {
-                        "found running"
-                    } else {
-                        "our sequence a step a pass"
-                    },
+                    if was { "found on" } else { "stepped" },
                     powered.1,
                     us_since(t1)
                 );

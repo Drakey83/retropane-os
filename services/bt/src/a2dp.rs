@@ -36,6 +36,38 @@ pub struct Packer {
     piece: usize,
 }
 
+/// Frames of `len` bytes a packet takes, and the radio's pieces of
+/// `piece` bytes it fills, where it wastes least of them: `cap` the
+/// frames' room in a packet, `over` its headers with L2CAP's. One rule for
+/// the packer ([`Packer::room`]) and the level's cost
+/// ([`level::pieces_x10`]), so the level is chosen by what goes on the air.
+#[must_use]
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub const fn packing(len: usize, cap: usize, over: usize, piece: usize) -> (usize, usize) {
+    let len = if len == 0 { 1 } else { len };
+    let most = cap / len;
+    let most = if most < 1 {
+        1
+    } else if most > 15 {
+        15
+    } else {
+        most
+    };
+    let (mut best, mut best_p, mut best_fill) = (most, 1, 0);
+    let mut n = 1;
+    while n <= most {
+        let pieces = (over + n * len).div_ceil(piece);
+        // music bytes per piece's room, in thousandths
+        let fill = n * len * 1000 / (pieces * piece);
+        if fill >= best_fill {
+            (best, best_p, best_fill) = (n, pieces, fill);
+        }
+        n += 1;
+    }
+    (best, best_p)
+}
+
 impl Packer {
     /// For a media channel of `mtu` bytes; `ssrc` the stream's random
     /// identifier.
@@ -60,22 +92,10 @@ impl Packer {
     #[must_use]
     pub fn room(&self, len: usize) -> usize {
         let cap = self.mtu.min(MAX_PACKET).saturating_sub(self.header());
-        let most = (cap / len.max(1)).clamp(1, 15);
         if self.piece == 0 {
             return cap;
         }
-        let over = 4 + self.header();
-        let (mut best, mut best_fill) = (most, 0u64);
-        for n in 1..=most {
-            let total = over + n * len;
-            let pieces = total.div_ceil(self.piece);
-            // music bytes per piece's room, in thousandths
-            let fill = (n * len) as u64 * 1000 / (pieces * self.piece) as u64;
-            if fill >= best_fill {
-                (best, best_fill) = (n, fill);
-            }
-        }
-        best * len
+        packing(len, cap, 4 + self.header(), self.piece).0 * len
     }
 
     /// The radio's ACL piece size: packets fill whole pieces.
@@ -1027,9 +1047,12 @@ pub mod level {
     /// Mobile's 39 skipped "like every 2 seconds" (the owner, 2026-12-10).
     /// A headset whose link carries more climbs from here.
     pub const START_BITPOOL: u8 = 28;
-    /// The lowest a headset is taken to (19, about 150 kbps: still
-    /// clearly better than a phone call).
-    pub const FLOOR: u8 = 19;
+    /// The lowest a headset is taken to (17, about 135 kbps: still
+    /// clearly better than a phone call). A step under 19-20's cost
+    /// ([`pieces_x10`]: 49.2 pieces a second against 57.4): today-0179's
+    /// drop to 19 when the music fell behind cost the radio what 20 did,
+    /// so it never caught up and cut out every few seconds.
+    pub const FLOOR: u8 = 17;
     /// A piece with sends waiting this share of its time or more had no
     /// room to spare.
     pub const ROOM_PCT: u32 = 30;
@@ -1190,13 +1213,21 @@ pub mod level {
 
     /// The radio's pieces a second a level needs (tenths): SBC at 44.1
     /// kHz, joint stereo, 8 subbands and 16 blocks makes `13 + 2 * level`
-    /// bytes a frame, 344.5 frames a second, packed into the BRF6150's
-    /// 339-byte pieces about 90% full ([`super::Packer::room`]).
+    /// bytes a frame, 344.5 frames a second, packed in whole frames into
+    /// the BRF6150's 339-byte pieces as the packer packs them
+    /// ([`super::packing`], L2CAP's least MTU, 672). A staircase, not a
+    /// slope (today-0179: 19, 20 and 21 all take 57.4 pieces a second, 18
+    /// takes 53.0): the level chosen is the top of the step the room pays
+    /// for, and a drop goes down a whole step.
     #[must_use]
     pub const fn pieces_x10(level: u8) -> u32 {
-        let bytes = 13 + 2 * level as u32;
-        // 344.53 frames/s * bytes / (339 * 0.9) bytes a piece, in tenths
-        bytes * 34_453 / 3_051
+        let (n, p) = super::packing(
+            13 + 2 * level as usize,
+            672 - super::HEADER,
+            4 + super::HEADER,
+            339,
+        );
+        (p as u32 * 34_453) / (n as u32 * 10)
     }
 
     /// The highest level the link's measured room carries (`room_x10`,
@@ -1213,6 +1244,7 @@ pub mod level {
     /// it frees a second are what the link carries. Measured each play,
     /// the next play starts at the level that fits it.
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[must_use]
     pub fn fits(room_x10: u32, lo: u8, hi: u8) -> u8 {
         let floor = lo.max(FLOOR.min(hi));
@@ -1364,9 +1396,16 @@ pub mod level {
         /// bta2dp-0035 played clean at 28.
         #[test]
         fn the_level_fits_the_link_s_room() {
-            assert_eq!(pieces_x10(19), 575, "19 needs 57.6 pieces/s");
-            assert_eq!(fits(870, 2, 53), 28);
-            assert_eq!(fits(800, 2, 53), 25);
+            // the staircase: 6 frames a piece from 19 to 20
+            assert_eq!(pieces_x10(19), 574, "19 needs 57.4 pieces/s");
+            assert_eq!(pieces_x10(20), 574, "20 costs what 19 does");
+            assert_eq!(pieces_x10(18), 530);
+            assert_eq!(pieces_x10(17), 492);
+            // the top of the step the room pays for (today-0179's probe:
+            // about 64 a second, 19 chosen where 20 cost the same)
+            assert_eq!(fits(640, 2, 53), 20);
+            assert_eq!(fits(870, 2, 53), 30);
+            assert_eq!(fits(800, 2, 53), 26);
             // a link with no room to spare stays at the floor
             assert_eq!(fits(580, 2, 53), FLOOR);
             assert_eq!(fits(0, 2, 53), FLOOR);
@@ -1507,7 +1546,8 @@ pub mod level {
             // a failed step up: back to the clean level, 20 plays owed
             let k = learn((34, TRIAL as u8), 34, BEHIND, 2, 53);
             assert_eq!((k.0, k.1 as i8), (33, 1 - AFTER_FAILED_STEP));
-            assert_eq!(learn((20, 0), 20, BEHIND, 2, 53), (FLOOR, 0));
+            assert_eq!(learn((20, 0), 20, BEHIND, 2, 53), (18, 0));
+            assert_eq!(learn((18, 0), 18, BEHIND, 2, 53), (FLOOR, 0));
         }
 
         #[test]

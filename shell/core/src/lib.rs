@@ -4929,13 +4929,13 @@ impl Shell {
     /// The answer to the open program's network question.
     pub(crate) fn program_net(&mut self, ok: bool, body: &[u8]) {
         let reply = self.program_net_reply(ok, body);
-        if reply == rp_app::Reply::Animate {
+        if matches!(reply, rp_app::Reply::Animate | rp_app::Reply::Wait) {
             // Motion an answer started (the Music deck's record out of its
             // sleeve as a song begins): its next step a frame later, as
             // for an event's (`program_event`).
             self.prog_anim = Some(self.now.wrapping_add(self.program_step()));
         }
-        if reply != rp_app::Reply::Nothing {
+        if !matches!(reply, rp_app::Reply::Nothing | rp_app::Reply::Wait) {
             // (as an event's: only where its list changed. Marked whole,
             // each answer about the song playing drew all of Music again,
             // 38 ms, and its hero skipped two frames a second: today-0141)
@@ -5214,9 +5214,13 @@ impl Shell {
                 self.restate();
                 Action::Redraw
             }
-            rp_app::Reply::Animate => {
+            rp_app::Reply::Animate | rp_app::Reply::Wait => {
                 // The next step about a frame later.
                 self.prog_anim = Some(self.now.wrapping_add(self.program_step()));
+                // R883: waiting, nothing drawn: only the next tick
+                if reply == rp_app::Reply::Wait {
+                    return Action::Nothing;
+                }
                 self.restate();
                 Action::Redraw
             }

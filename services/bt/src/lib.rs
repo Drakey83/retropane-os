@@ -56,6 +56,7 @@
 //!   (the radio's bytes are input like any other: security first).
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 pub mod a2dp;
