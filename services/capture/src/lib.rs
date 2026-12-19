@@ -25,6 +25,7 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 #[cfg(any(feature = "alloc", test))]
 extern crate alloc;
@@ -213,8 +214,8 @@ pub mod cards {
 pub const BODY: usize = 8192;
 /// A picture's words squeezed a part at a time.
 pub const PIC_PART: usize = 4096;
-/// Fonts, images and panel arts a recording tells apart (each a slot of
-/// [`Recorder`]'s tables).
+/// Fonts, images and panel arts a recording tells apart at once (each a
+/// slot of [`Recorder`]'s tables; full, they start over: R890).
 pub const FONTS: usize = 8;
 /// See [`FONTS`].
 pub const IMAGES: usize = 64;
@@ -304,6 +305,11 @@ impl<const N: usize> Seen<N> {
         *slot = addr;
         self.n += 1;
         Some(((self.n - 1) as u16, true))
+    }
+
+    /// Every id given back (R890): the next ones defined afresh.
+    fn clear(&mut self) {
+        self.n = 0;
     }
 
     fn find(&self, addr: usize) -> Option<u16> {
@@ -397,13 +403,22 @@ pub struct Recorder<'a> {
     pub frames: u32,
     /// See [`Self::frames`].
     pub same: u32,
+    /// R890: times the font, image and art tables were full and started
+    /// over (an app's fonts are its own process's, at its own addresses).
+    pub cleared: u32,
     /// Bytes of frame records (the rest is definitions and events).
     pub frame_bytes: u64,
     /// Bytes of definitions (fonts, images, arts, pictures).
     pub def_bytes: u64,
-    /// Screen frames not recorded while what they use was still being
-    /// defined ([`PIC_WORDS_A_FRAME`]).
+    /// Screen frames not recorded while a font, image or art they use was
+    /// still being defined ([`PIC_WORDS_A_FRAME`]).
     pub waited: u32,
+    /// R890: frames recorded before a picture they use was whole (the
+    /// owner's recordings dropped up to 269 of 598 frames waiting for
+    /// them: a choppy video); the player takes them from further on.
+    pub early: u32,
+    /// This frame uses a picture still being defined.
+    ahead: bool,
     /// The picture partly defined (its key, the words sent so far).
     part: Option<(u32, usize)>,
     /// Picture words this frame may still define (`usize::MAX`: no limit).
@@ -448,9 +463,12 @@ impl<'a> Recorder<'a> {
             stopped: None,
             frames: 0,
             same: 0,
+            cleared: 0,
             frame_bytes: 0,
             def_bytes: 0,
             waited: 0,
+            early: 0,
+            ahead: false,
             part: None,
             budget: usize::MAX,
             armed: false,
@@ -530,6 +548,7 @@ impl<'a> Recorder<'a> {
         self.put_frame(t, f, 0..0, pics, sink, false);
     }
 
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn put_frame(
         &mut self,
         t: u64,
@@ -558,7 +577,21 @@ impl<'a> Recorder<'a> {
         } else {
             usize::MAX
         };
-        match self.define(f, &hide, pics, sink) {
+        self.ahead = false;
+        let mut got = self.define(f, &hide, pics, sink);
+        // R890: a table full (the owner's recording of 2026-12-17 stopped
+        // after a game, apps reopened with their fonts at new addresses):
+        // every id given back and this frame defined afresh; the player
+        // takes an id defined again as the new one. Only a frame using
+        // more than a table holds at once stops the recording.
+        if matches!(got, Err(Stop::TooManyStatics)) {
+            self.fonts.clear();
+            self.images.clear();
+            self.arts.clear();
+            self.cleared += 1;
+            got = self.define(f, &hide, pics, sink);
+        }
+        match got {
             Err(s) => {
                 self.stopped = Some(s);
                 return;
@@ -592,6 +625,7 @@ impl<'a> Recorder<'a> {
             self.same += 1;
             return;
         }
+        self.early += u32::from(self.ahead);
         // The body after the last's, squeezed against it.
         self.buf.copy_within(BODY..BODY + n, self.last);
         let all = &self.buf[..self.last + n];
@@ -661,6 +695,8 @@ impl<'a> Recorder<'a> {
     /// Every font, image, art and picture `f` uses that the recording
     /// hasn't defined yet, defined; `Ok(false)` when this frame's share of
     /// picture words ran out first (the rest next frame).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn define(
         &mut self,
         f: &Frame,
@@ -700,7 +736,15 @@ impl<'a> Recorder<'a> {
                 }
                 Cmd::Panel { art, .. } => self.art(art, sink)?,
                 Cmd::Pic { pic, .. } | Cmd::Cover { pic, .. } | Cmd::Pic16 { pic, .. } => {
-                    whole &= self.pic(pic, pics, sink);
+                    // R890: once recording, a frame never waits for its
+                    // pictures: the player reads the file ahead for one
+                    // still on its way (a key is one picture's words)
+                    let got = self.pic(pic, pics, sink);
+                    if self.armed {
+                        self.ahead |= !got;
+                    } else {
+                        whole &= got;
+                    }
                 }
                 _ => {}
             }

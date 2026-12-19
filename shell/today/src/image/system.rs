@@ -265,7 +265,7 @@ pub(super) fn leave_pass(
         );
         let _ = writeln!(
             RunLog,
-            "gpu frames: worst CPU queueing {queue_worst} us, worst wait for the previous frame and scan-out {wait_worst} us, worst queue-to-flip {engine_worst} us, background rebuilt {rebuilds} times, pictures not drawn {pics_missed}; flips waited for the blanking {}, slipped a refresh {}; copied behind the scan {}, flipped as large {}, flipped with no copy window {}; copy times {:?} us",
+            "gpu frames: worst queueing {queue_worst} us, worst wait {wait_worst} us, worst queue-to-flip {engine_worst} us, background rebuilt {rebuilds}, pictures not drawn {pics_missed}; flips waited for blanking {}, slipped {}; copied behind the scan {}, flipped large {}, no copy window {}; copy times {:?} us",
             gfx.starts().flips_waited,
             gfx.starts().flips_slipped,
             gfx.starts().two_d_behind,

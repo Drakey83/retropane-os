@@ -311,7 +311,7 @@ pub(super) fn rec_start(
     shell.set_recording(Some(rp_shell::recorder::Run::default()));
     let _ = writeln!(
         RunLog,
-        "recorder: started at {now_ms} ms into {} ({} KiB claimed, its run found {}, {} us: the card settled in {} us, the name free in {} us, the run claimed in {} us, the header and wallpaper in {} us)",
+        "recorder: started at {now_ms} ms into {} ({} KiB, run found {}, {} us: settle {}, name {}, claim {}, header+wallpaper {} us)",
         rp_today::rec::path(&name),
         staged.len() >> 10,
         if found_ahead { "ahead" } else { "now" },
@@ -499,12 +499,14 @@ pub(super) fn rec_stop(
     }
     let _ = writeln!(
         RunLog,
-        "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames recorded, {} the same skipped, {} waited for their pictures (R561), {} only defining before the first (R688), {} bytes of definitions; CPU {} us a frame recording, {} ms writing the card in all{})",
+        "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames, {} same skipped, {} before their pictures (R890), {} waited, tables restarted {}, {} defining before the first, {} bytes defined; CPU {} us a frame, card {} ms{})",
         if ok { "saved" } else { "NOT saved" },
         rp_today::rec::path(&live.name),
         r.rec.frames,
         r.rec.same,
+        r.rec.early,
         r.rec.waited,
+        r.rec.cleared,
         r.rec.arming,
         r.rec.def_bytes,
         live.rec_us / r.rec.frames.max(1),

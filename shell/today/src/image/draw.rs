@@ -1086,7 +1086,7 @@ pub(super) fn frame_pass(
         {
             let _ = writeln!(
                 RunLog,
-                "slow frame {} at {} ms{}: {us} us (its list built in {} us, its backdrop and fade {} us, the service {} us, the lines after {} us; queueing {} us, wait {} us, background {} ({} px), rows written {} reused {}, {} rects, {} px dithered, {} command words, {} commands drawn; {} glyph atlases begun ({} evicted), {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits; {} waits for the engine mid-frame, {} copied forward, {} from the cache, {} commands hidden under a panel)",
+                "slow frame {} at {} ms{}: {us} us (list {} us, backdrop+fade {} us, service {} us, after {} us; queueing {} us, wait {} us, background {} ({} px), rows written {} reused {}, {} rects, {} px dithered, {} command words, {} drawn; {} atlases begun ({} evicted), {} glyphs, {} pictures uploaded; engine px {} copied, {} blended, {} text, {} converted, {} blits; {} engine waits, {} copied forward, {} cached, {} hidden under a panel)",
                 ls.frames + 1,
                 now_ms,
                 if moving { " (moving)" } else { "" },
@@ -1328,7 +1328,7 @@ pub(super) fn burst_log(
                 }
                 let _ = writeln!(
                     RunLog,
-                    "movement at {first} ms: its list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, the backdrop {} us ({} rows since start), the whole compose {} us (its objects placed {} us); the last moving frame with rows missing {:?} (how many, of, from, the first), the warm-up's end {}; frames made beside a render, and handed in so, since start {:?} (R824), the looks for one by how they ended {:?}",
+                    "movement at {first} ms: list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, backdrop {} us ({} rows), compose {} us (placed {} us); last moving frame's rows missing {:?} (n, of, from, first), warm-up end {}; frames beside a render {:?} (R824), looks by end {:?}",
                     us[0],
                     us[1],
                     us[2],

@@ -78,6 +78,44 @@ pub struct Sound {
     pub samples: Vec<i16>,
 }
 
+/// R890 (the owner, 2026-12-18: "the sound during game play is very off
+/// as to when it should play"): a taped game's sound laid out on the
+/// device's clock by its speaker's own played count. `heard` holds each
+/// read of it (the device's time in us, sample frames played by then):
+/// the frames played since the read before end at that read's time, any
+/// gap before them silence (the speaker stalled: a slow frame, the map
+/// loading). Joined end to end, each stall pulled every sound after it
+/// early: the owner's 2026-12-17 recording by 11.8 s. Interleaved samples
+/// from `open_us` on; returns them, the silence put in (sample frames)
+/// and the stalls.
+#[must_use]
+pub fn lay_out(s: &Sound, open_us: u64, heard: &[(u64, u64)]) -> (Vec<i16>, u64, u32) {
+    let ch = usize::from(s.channels.max(1));
+    let total = (s.samples.len() / ch) as u64;
+    let rate = u64::from(s.rate);
+    let mut out = Vec::with_capacity(s.samples.len());
+    let (mut cursor, mut from, mut dry, mut stalls) = (0u64, 0u64, 0u64, 0u32);
+    for &(t, played) in heard {
+        let to = played.min(total);
+        if to <= from {
+            continue;
+        }
+        let n = to - from;
+        let ends = t.saturating_sub(open_us) * rate / 1_000_000;
+        let start = ends.saturating_sub(n).max(cursor);
+        if start > cursor {
+            dry += start - cursor;
+            stalls += 1;
+            out.resize(out.len() + (start - cursor) as usize * ch, 0);
+        }
+        out.extend_from_slice(&s.samples[from as usize * ch..to as usize * ch]);
+        cursor = start + n;
+        from = to;
+    }
+    out.extend_from_slice(&s.samples[from as usize * ch..]);
+    (out, dry, stalls)
+}
+
 #[cfg(windows)]
 pub use win::play;
 
@@ -983,6 +1021,9 @@ mod win {
         out_n: u32,
         last: Option<Vec<u8>>,
         snd_open_us: Option<u64>,
+        /// R890: the device's speaker's played count at each read, and
+        /// the device's time then: the track is laid out by it.
+        heard: Vec<(u64, u64)>,
     }
 
     type Q<T> = std::collections::VecDeque<(u32, T)>;
@@ -1691,7 +1732,12 @@ mod win {
             .as_mut()
             .and_then(|t| Taping::take(&mut t.played, t.at, &mut t.unasked, &mut t.past))
         {
-            Some(Ok(v)) => return v as i64,
+            Some(Ok(v)) => {
+                if let Some(t) = me.taped.as_mut() {
+                    t.heard.push((t.now, v));
+                }
+                return v as i64;
+            }
             Some(Err(_)) => return -1,
             None => {}
         }
@@ -2300,6 +2346,14 @@ mod win {
             // the sound from its open on the device's clock, the video's
             // from the tape's first time
             if let (Some(s), Some(at)) = (played.sound.as_mut(), t.snd_open_us) {
+                let (laid, dry, stalls) = super::lay_out(s, at, &t.heard);
+                s.samples = laid;
+                if dry > 0 {
+                    eprintln!(
+                        "legacysync: the device's speaker stalled {stalls} times, {} ms in all: the sound laid out by its played count (R890)",
+                        dry * 1000 / u64::from(s.rate.max(1))
+                    );
+                }
                 let lead = (at.saturating_sub(t.first) * u64::from(s.rate) / 1_000_000) as usize
                     * usize::from(s.channels);
                 s.samples.splice(0..0, std::iter::repeat_n(0i16, lead));
@@ -2344,6 +2398,33 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R890: a speaker that stalls for a second between two reads: the
+    /// sound after it starts a second later, not straight after the
+    /// sound before (each stall pulled every later sound early); one
+    /// that keeps up is joined end to end, nothing put in.
+    #[test]
+    fn a_game_s_sound_is_laid_out_by_the_speaker_s_played_count() {
+        let rate = 1000;
+        let s = super::Sound {
+            rate,
+            channels: 1,
+            samples: (1..=300).collect(),
+        };
+        // 100 played by 0.1 s, the speaker stalled, the next 100 played
+        // by 1.2 s, the last 100 by 1.3 s
+        let heard = [(100_000, 100), (1_200_000, 200), (1_300_000, 300)];
+        let (out, dry, stalls) = super::lay_out(&s, 0, &heard);
+        assert_eq!((dry, stalls), (1000, 1));
+        assert_eq!(out[99], 100, "the first stretch where it was");
+        assert!(out[100..1100].iter().all(|&x| x == 0), "the stall silent");
+        assert_eq!(out[1100], 101, "the second stretch a second on");
+        assert_eq!(out.len(), 1300);
+        // kept up: the same samples, nothing put in
+        let even = [(100_000, 100), (200_000, 200), (300_000, 300)];
+        let (out, dry, _) = super::lay_out(&s, 0, &even);
+        assert_eq!((out, dry), (s.samples.clone(), 0));
+    }
 
     #[test]
     fn a_port_path_maps_by_its_longest_mount_and_never_climbs_out() {

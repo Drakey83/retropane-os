@@ -564,3 +564,53 @@ fn a_recording_begins_by_defining_a_share_a_frame_never_all_at_once() {
         "a share a frame (one image may cross it): {defined:?}"
     );
 }
+
+/// R890: the owner's recording of 2026-12-17 stopped taking frames after
+/// a game ("too many fonts or images": the apps, reopened, drew with fonts
+/// at new addresses), and LegacySync held the game's last frame for the
+/// rest of the video. Three tables' worth of fonts, a new one a frame:
+/// every frame recorded, and each comes back with its own font.
+#[test]
+fn a_recording_never_stops_for_its_tables_filling() {
+    let fonts: Vec<&'static Font> = (0..3 * FONTS).map(|_| font()).collect();
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"r890", 0, &mut file).unwrap();
+    let none = |_: Pic, _: &mut dyn FnMut(&[u32])| false;
+    for (n, &font) in fonts.iter().enumerate() {
+        let mut f = Frame::new();
+        // the earlier fonts too, as a screen's other words would be
+        if n > 0 {
+            f.text(0, 0, fonts[n - 1], 0xFFFF_FFFF, b"before");
+        }
+        f.text(0, 20, font, 0xFFFF_FFFF, b"new");
+        rec.frame(33 * n as u64, &f, 0..0, &none, &mut file);
+    }
+    assert_eq!(rec.stopped(), None, "never stopped");
+    assert_eq!(rec.frames as usize, fonts.len(), "every frame recorded");
+    assert!(rec.cleared >= 2, "started over {} times", rec.cleared);
+    rec.end(10_000, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut got = 0;
+    while let Some(item) = p.read().unwrap() {
+        if let Item::Frame { .. } = item {
+            let mut f = Frame::new();
+            p.frame(&mut f, &|_| None).unwrap();
+            let texts: Vec<&Font> = f
+                .cmds()
+                .filter_map(|c| match *c {
+                    Cmd::Text { font, .. } => Some(font),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts.len(), if got == 0 { 1 } else { 2 }, "frame {got}");
+            // the played font is the one defined for it: same glyph shapes
+            let want = fonts[got];
+            let last = texts.last().unwrap();
+            assert_eq!(last.glyphs.len(), want.glyphs.len());
+            assert_eq!(last.glyphs[1].cover, want.glyphs[1].cover);
+            got += 1;
+        }
+    }
+    assert_eq!(got, fonts.len(), "every frame played back");
+}

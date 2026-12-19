@@ -723,6 +723,21 @@ pub fn play(
     }
     let held = ring::held_faces(&parts);
     drop(parts);
+    // R890: a frame may come before a picture it shows is whole (the
+    // device records every frame now and sends a big picture a share a
+    // frame): each picture's first whole words, read ahead.
+    let mut later: BTreeMap<u32, (u16, u16, Vec<u32>)> = BTreeMap::new();
+    let mut ahead = Player::new(file).map_err(bad)?;
+    while let Some(i) = ahead.read().ok().flatten() {
+        if let Item::Pic { key } = i
+            && !later.contains_key(&key)
+            && let Some(d) = ahead.pic(key)
+        {
+            later.insert(key, (d.w, d.h, d.words.clone()));
+        }
+    }
+    drop(ahead);
+    let (mut early, mut skipped) = (0u32, 0u32);
     pics.clear();
     let mut screen = Replay::new(wall, pics);
     let mut map: BTreeMap<u32, Pic> = BTreeMap::new();
@@ -851,6 +866,32 @@ pub fn play(
                 _ => {}
             },
             Item::Frame { t } => {
+                // Its pictures not defined yet, taken from further on.
+                let missing = std::cell::RefCell::new(Vec::new());
+                let _ = p.frame(&mut frame, &|k| {
+                    let h = map.get(&k).copied();
+                    if h.is_none() {
+                        missing.borrow_mut().push(k);
+                    }
+                    h
+                });
+                for k in missing.into_inner() {
+                    let Some((w, h, words)) = later.get(&k) else {
+                        continue;
+                    };
+                    let Some(at) = pics
+                        .alloc(*w, *h)
+                        .or_else(|| make_room(pics, &mut map, &last.borrow(), *w, *h))
+                    else {
+                        continue;
+                    };
+                    pics.write(at, |px| {
+                        let n = px.len().min(words.len());
+                        px[..n].copy_from_slice(&words[..n]);
+                    });
+                    map.insert(k, at);
+                    early += 1;
+                }
                 match p.frame(&mut frame, &|k| {
                     last.borrow_mut().insert(k, frames as u64);
                     map.get(&k).copied()
@@ -869,14 +910,24 @@ pub fn play(
                             }
                             h
                         });
+                        // R890: a picture never defined (freed before it
+                        // was whole) loses that frame alone; it ended the
+                        // whole video before ("the entire video doesnt
+                        // render", the owner 2026-12-18)
+                        if missing.get().is_some() {
+                            skipped += 1;
+                            if skipped <= 3 {
+                                eprintln!(
+                                    "legacysync: frame {frames} names picture {:#x}, never defined: that frame left out",
+                                    missing.get().unwrap_or(0)
+                                );
+                            }
+                            continue;
+                        }
                         eprintln!(
-                            "legacysync: frame {frames} unreadable ({e:?}) at byte {} of {}{}: played to the one before",
+                            "legacysync: frame {frames} unreadable ({e:?}) at byte {} of {} (every picture it named defined): played to the one before",
                             p.at(),
                             file.len(),
-                            missing.get().map_or_else(
-                                || " (every picture it named defined)".to_owned(),
-                                |k| format!(" (picture {k:#x} never defined)")
-                            )
                         );
                         break;
                     }
@@ -906,6 +957,11 @@ pub fn play(
             Item::End { t } => end = t,
             Item::Header { .. } => {}
         }
+    }
+    if early > 0 || skipped > 0 {
+        eprintln!(
+            "legacysync: {early} pictures taken from further on for frames recorded before them, {skipped} frames left out for a picture never defined (R890)"
+        );
     }
     Ok(end)
 }
@@ -1525,6 +1581,58 @@ mod tests {
             [1, 10, 27, 43, 60]
         );
         assert_eq!(s[4].1, 64);
+    }
+
+    /// R890: a frame recorded before a big picture it shows is whole
+    /// (the device sends a picture a share a frame, and no longer drops
+    /// the frames meanwhile: up to 269 of 598 in the owner's recordings)
+    /// plays with the picture, read ahead from further on in the file.
+    #[test]
+    fn a_frame_recorded_before_its_picture_is_whole_plays_with_it() {
+        use rp_draw::pics::Pics;
+        use rp_draw::{Cmd, Rect};
+        let (w, h) = (128u16, 96u16); // three frames' shares
+        let block: &'static mut [u32] =
+            Box::leak(vec![0u32; Pics::words(&[(w, h, 1)])].into_boxed_slice());
+        let store: &'static Pics<'static> = Box::leak(Box::new(Pics::new(block, &[(w, h, 1)])));
+        let pic = store.alloc(w, h).unwrap();
+        store.write(pic, |px| px.fill(0xFF00_FF00));
+        let words = |p, f: &mut dyn FnMut(&[u32])| store.read(p, |w| f(w)).is_some();
+        let frame = |n: u32, with: bool| {
+            let mut f = rp_draw::Frame::new();
+            f.damage(Rect::new(0, 0, 480, 640));
+            f.push(Cmd::Fill {
+                r: Rect::new(0, 0, 480, 640),
+                color: 0xFF00_0000 | n,
+            });
+            if with {
+                f.push(Cmd::Pic { x: 0, y: 0, pic });
+            }
+            f
+        };
+        let mut file = File(Vec::new());
+        let mut space = Space::new();
+        let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+        rec.frame(1, &frame(1, false), 0..0, &words, &mut file);
+        for n in 2..8u32 {
+            rec.frame(u64::from(n) * 33, &frame(n, true), 0..0, &words, &mut file);
+        }
+        assert_eq!(rec.stopped(), None);
+        assert_eq!((rec.frames, rec.waited), (7, 0), "every frame recorded");
+        assert!(rec.early >= 2, "{} before the picture was whole", rec.early);
+        rec.end(1000, &mut file);
+        let mut shown = Vec::new();
+        let wall = vec![0u8; rp_today::WALLPAPER_BYTES];
+        play(&file.0, Some(&wall), new_pics(), &mut |t, s| {
+            shown.push((t, s[(10 * 480 + 10) * 3 + 1]));
+        })
+        .unwrap();
+        let after: Vec<_> = shown.iter().filter(|x| x.0 >= 66).collect();
+        assert_eq!(after.len(), 6, "{shown:?}");
+        assert!(
+            after.iter().all(|x| x.1 > 240),
+            "the picture in each: {shown:?}"
+        );
     }
 
     /// An app opening in depth (R557): the arriving screen fades in over
