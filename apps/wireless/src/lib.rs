@@ -23,6 +23,9 @@ use rp_app::scroll::{Answer, List};
 use rp_app::{Argb, Cmd, Ctx, Event, Frame, Key, MARGIN, Program, Rect, Reply, W, WIDE};
 
 /// The list's window: under the large title (and the chips in B).
+/// How far from the card's right edge a tap still reaches a radio's
+/// switch: the switch (76 wide) and a thumb's width round it.
+const SWITCH_REACH: u16 = 128;
 const VIEW_A: Rect = Rect::new(0, 112, W, 600 - 112);
 const VIEW_B: Rect = Rect::new(0, 160, W, 600 - 160);
 /// The chips' place in layout B.
@@ -1423,7 +1426,18 @@ impl Wireless {
             let sw = Rect::new(row.x + row.w - 88, row.y + 9, 76, 34);
             kit::gel(f, cx, sw, key, on);
         }
-        self.target(Hit::Switch(r), Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+        // The switch alone turns the radio on or off, with room round it
+        // for a thumb (the owner's run today-0174, 2026-12-18: Wi-Fi off
+        // three times, on again seconds later, each from a tap on the
+        // row; the whole row was the switch, so a tap on its words to look
+        // turned the radio off). The words are only words now, as on
+        // today's phones; Windows Mobile's Wireless Manager made the
+        // whole button the switch.
+        self.target(
+            Hit::Switch(r),
+            Rect::new(MARGIN + WIDE - SWITCH_REACH, 0, SWITCH_REACH, kit::ROW),
+            y + 4,
+        );
         if r == Radio::WiFi {
             if let Some(row) = card.and_then(|c| c.row(1)) {
                 let (note, value): (&[u8], &[u8]) = if self.dock {

@@ -2533,3 +2533,21 @@ fn an_old_searchs_rows_go_with_a_new_search_or_the_radio_off() {
     tap_hit(&mut w, Hit::Pair);
     assert_eq!(kept(&w), [0x80]);
 }
+
+/// The owner's run today-0174 (2026-12-18): Wi-Fi off three times from
+/// taps on its row, on again seconds later. A tap on the row's words leaves
+/// the radio as it is; the switch itself still turns it off.
+#[test]
+fn a_tap_on_the_wifi_rows_words_leaves_wifi_on() {
+    let mut w = Wireless::sample(Layout::OnePage);
+    draw(&mut w);
+    let sw = w.hits.find(Hit::Switch(Radio::WiFi)).expect("the switch");
+    let (x, y) = (MARGIN + 40, sw.y + sw.h / 2);
+    let cx = ctx();
+    w.event(Event::PenDown { x, y }, &cx);
+    w.event(Event::PenUp { x, y }, &cx);
+    assert!(w.wifi, "a tap on \"Wi-Fi\" left the radio on");
+    assert!(sw.x > MARGIN + WIDE / 2, "the switch alone: {sw:?}");
+    tap_hit(&mut w, Hit::Switch(Radio::WiFi));
+    assert!(!w.wifi, "the switch still turns it off");
+}
