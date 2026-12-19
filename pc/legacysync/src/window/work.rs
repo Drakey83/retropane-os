@@ -40,6 +40,9 @@ pub(super) enum Job {
     Soloist,
     /// Every recording here made a video again (R842).
     Render,
+    /// The videos here listed again (R894: one made from a recording that
+    /// came over the link).
+    Videos,
 }
 
 /// What the window reads.
@@ -408,6 +411,10 @@ impl Hand {
             }
             Job::Soloist => self.start_soloist(),
             Job::Render => self.render(card.as_ref().ok().map(PathBuf::as_path)),
+            Job::Videos => {
+                self.videos();
+                Ok(())
+            }
         };
         self.share.wrong(&done.err().unwrap_or_default());
         self.share.lock().backs.doing = None;
@@ -770,7 +777,12 @@ impl Hand {
         };
         let r = crate::recordings::render_again(&self.places.videos, card, &mut said);
         self.videos();
-        r.map(|_| ())
+        // (R894: a Render that found nothing said nothing, and looked dead)
+        match r {
+            Ok(0) if crate::recordings::making() > 0 => Err("A video is being made now: it shows here when it's done".into()),
+            Ok(0) => Err("No recording here yet to make a video of. One still coming from the X51v is made a video by itself when it's whole".into()),
+            r => r.map(|_| ()),
+        }
     }
 
     /// The videos there are, the newest first.

@@ -143,6 +143,74 @@ fn make_video(
     demos: usize,
     card: &std::path::Path,
 ) -> Result<PathBuf, String> {
+    // (R894: counted whichever way the recording came, the card's, the
+    // link's or Render's, for the window's "Making the video")
+    MAKING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    unthrottled();
+    let made = make_video_now(rpcap, bytes, games, demos, card);
+    MAKING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    made
+}
+
+/// The calling thread kept out of Windows 11's efficiency mode (EcoQoS:
+/// slow cores at a low clock for a program with no window in front):
+/// 2026-12-19, LegacySync hidden by the clock took 4.5 minutes to make a
+/// video its command line made in 77 s at low priority, one core busy
+/// throughout. Each thread that makes a video says so for itself.
+#[allow(unsafe_code)]
+pub fn unthrottled() {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct State {
+            version: u32,
+            control: u32,
+            state: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut core::ffi::c_void;
+            fn SetThreadInformation(
+                thread: *mut core::ffi::c_void,
+                class: i32,
+                info: *const core::ffi::c_void,
+                size: u32,
+            ) -> i32;
+        }
+        // THREAD_POWER_THROTTLING_CURRENT_VERSION, EXECUTION_SPEED, off
+        let s = State {
+            version: 1,
+            control: 1,
+            state: 0,
+        };
+        // SAFETY: ThreadPowerThrottling (3) with its own struct, sized.
+        unsafe {
+            SetThreadInformation(
+                GetCurrentThread(),
+                3,
+                (&raw const s).cast(),
+                size_of::<State>() as u32,
+            );
+        }
+    }
+}
+
+/// Videos being made now (R894).
+static MAKING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Videos being made now, however their recordings came (R894).
+#[must_use]
+pub fn making() -> u32 {
+    MAKING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn make_video_now(
+    rpcap: &std::path::Path,
+    bytes: &[u8],
+    games: &[(u64, String)],
+    demos: usize,
+    card: &std::path::Path,
+) -> Result<PathBuf, String> {
     let mut avi = rpcap.with_extension("mp4");
     let started = std::time::Instant::now();
     let played = !games.is_empty() && demos > 0 && game_video(rpcap, &avi, card);
@@ -198,6 +266,15 @@ pub fn render_again(
         })
         .collect();
     all.sort();
+    // (2026-12-19: a Render pressed while a recording was being made a
+    // video waited its turn, then deleted the video just made and made it
+    // again; the owner saw the video come and go. Only a recording with no
+    // video, or one older than it or than this program, is made again)
+    let program = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .and_then(|m| m.modified())
+        .ok();
+    all.retain(|p| !video_current(p, program));
     let mut made = 0;
     for p in &all {
         if !said(made, all.len()) {
@@ -224,6 +301,16 @@ pub fn render_again(
     Ok(made)
 }
 
+/// Whether `rpcap` has a video made after it and after `program` was
+/// built (a video an older LegacySync made may be a broken one, R842).
+fn video_current(rpcap: &std::path::Path, program: Option<std::time::SystemTime>) -> bool {
+    let at = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(rec) = at(rpcap) else { return false };
+    ["mp4", "avi"].iter().any(|e| {
+        at(&rpcap.with_extension(e)).is_some_and(|v| v >= rec && program.is_none_or(|p| v >= p))
+    })
+}
+
 /// R842: a recording coming over the link (the X51v's `rec` and `bit`
 /// lines, `rp_player::upload`): put together in `<name>.part` in the
 /// videos' folder, which a cut link leaves to go on from; whole, it is
@@ -236,17 +323,77 @@ pub struct Incoming {
     now: Option<(String, u32, u32)>,
     /// Recordings taken whole this run (the window's count).
     took: u32,
+    /// When the one offered began coming this time, and what was held
+    /// then; when its last bytes came (R894: the window's progress).
+    since: Option<(std::time::Instant, u32)>,
+    last: Option<std::time::Instant>,
+    /// Recordings taken whole and done with, for the owner's notice (R894):
+    /// the recording's name, and whether its video was made.
+    done: std::sync::Arc<std::sync::Mutex<Vec<(String, bool)>>>,
+}
+
+/// A recording coming over the link, as the window shows it (R894).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Receiving {
+    /// Its name, as it is kept.
+    pub name: String,
+    /// The bytes here of it.
+    pub held: u32,
+    /// Its size.
+    pub size: u32,
+    /// Bytes a second since it began coming this time (0: not known yet).
+    pub rate: u32,
+    /// Seconds since its last bytes came.
+    pub quiet: u64,
 }
 
 impl Incoming {
     /// Recordings to go into `to`.
     #[must_use]
-    pub const fn new(to: PathBuf) -> Self {
+    pub fn new(to: PathBuf) -> Self {
         Self {
             to,
             now: None,
             took: 0,
+            since: None,
+            last: None,
+            done: std::sync::Arc::default(),
         }
+    }
+
+    /// The recordings done with since last asked (R894's notice): each
+    /// one's name, and whether its video was made (else it waits for
+    /// Render).
+    pub fn take_done(&self) -> Vec<(String, bool)> {
+        self.done
+            .lock()
+            .map(|mut d| std::mem::take(&mut *d))
+            .unwrap_or_default()
+    }
+
+    /// The recording coming now, if one is (not yet whole).
+    #[must_use]
+    pub fn receiving(&self) -> Option<Receiving> {
+        let (name, size, held) = self.now.clone()?;
+        if held >= size || !name.to_ascii_lowercase().ends_with(".rpcap") {
+            return None;
+        }
+        let rate = self.since.map_or(0, |(t, h0)| {
+            let s = t.elapsed().as_secs_f64();
+            if s < 2.0 {
+                0
+            } else {
+                (f64::from(held.saturating_sub(h0)) / s) as u32
+            }
+        });
+        let quiet = self.last.map_or(0, |t| t.elapsed().as_secs());
+        Some(Receiving {
+            name,
+            held,
+            size,
+            rate,
+            quiet,
+        })
     }
 
     /// Recordings taken whole since this began.
@@ -292,6 +439,8 @@ impl Incoming {
                 return Some(0);
             }
         }
+        self.since = Some((std::time::Instant::now(), held));
+        self.last = None;
         self.now = Some((name, size, held));
         Some(held)
     }
@@ -320,6 +469,7 @@ impl Incoming {
             return Some(held);
         }
         let held = held + b.len() as u32;
+        self.last = Some(std::time::Instant::now());
         self.now = Some((name.clone(), size, held));
         if held < size {
             return None;
@@ -342,6 +492,7 @@ impl Incoming {
         if !name.to_ascii_lowercase().ends_with(".rpcap") {
             return Some(size);
         }
+        let done = std::sync::Arc::clone(&self.done);
         std::thread::spawn(move || {
             let made = std::fs::read(&rpcap)
                 .map_err(|e| e.to_string())
@@ -357,11 +508,14 @@ impl Incoming {
                         .count();
                     make_video(&rpcap, &bytes, &games, demos, &dir)
                 });
-            if let Err(e) = made {
+            if let Err(e) = &made {
                 eprintln!(
                     "legacysync: {} couldn't be made a video: {e}",
                     rpcap.display()
                 );
+            }
+            if let Ok(mut d) = done.lock() {
+                d.push((name, made.is_ok()));
             }
         });
         Some(size)
@@ -608,6 +762,7 @@ pub fn game_video_pc(
     card: &std::path::Path,
 ) -> Result<(), String> {
     use crate::game;
+    unthrottled();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dlls = game::dll_dir(&exe).ok_or("no game DLLs (cargo xtask xash-pc)")?;
     let source = game_source(card);
@@ -622,6 +777,15 @@ pub fn game_video_pc(
         .find(|p| p.join("valve").is_dir())
         .ok_or("the game's files aren't on the card")?;
     let file = std::fs::read(rpcap).map_err(|e| format!("{}: {e}", rpcap.display()))?;
+    // the OS's screens replayed on a core of their own while the games play
+    // (2026-12-19: one after the other, 24.8 s and 38.8 s of 77)
+    let replay = {
+        let file = file.clone();
+        std::thread::spawn(move || {
+            unthrottled();
+            crate::capture::screens(&file, None, crate::capture::new_pics())
+        })
+    };
     let dems = rpcap.parent().unwrap_or(std::path::Path::new("."));
     let scratch = std::env::temp_dir().join("legacysync-game");
     let mut spans: Vec<(String, Vec<Vec<u8>>, Option<game::Sound>)> = Vec::new();
@@ -759,11 +923,13 @@ pub fn game_video_pc(
         spans.push((name, frames, played.sound));
     }
     let _ = std::fs::remove_dir_all(&scratch);
-    let pics = crate::capture::new_pics();
+    let screens = replay
+        .join()
+        .map_err(|_| "the screens' replay failed".to_string())??;
     let mut sounds: Vec<Option<game::Sound>> = spans.iter_mut().map(|s| s.2.take()).collect();
     let spans = &spans;
     let format = crate::capture::Format::for_path(avi, 92);
-    let video = crate::capture::video_as(&file, None, pics, 30, format, &mut |name| {
+    let video = crate::capture::video_from(screens, &file, 30, format, &mut |name| {
         let k = spans.iter().position(|s| s.0 == name)?;
         let sound = sounds[k].take();
         let frames = &spans[k].1;
@@ -999,6 +1165,18 @@ mod tests {
         let rpcap = dir.join("Screen Recording 1.rpcap");
         std::fs::write(&rpcap, &file.0).unwrap();
         std::fs::write(rpcap.with_extension("mp4"), b"the broken one").unwrap();
+        // made by an older LegacySync (before this program was built): made again
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(rpcap.with_extension("mp4"))
+            .and_then(|f| f.set_modified(old))
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&rpcap)
+            .and_then(|f| f.set_modified(old))
+            .unwrap();
         let mut seen = Vec::new();
         let made = super::render_again(&dir, None, &mut |a, n| {
             seen.push((a, n));
@@ -1013,6 +1191,9 @@ mod tests {
             .unwrap();
         let bytes = std::fs::read(&video).unwrap();
         assert_ne!(bytes, b"the broken one");
+        // pressed again: the video just made is kept, nothing made
+        assert_eq!(super::render_again(&dir, None, &mut |_, _| true), Ok(0));
+        assert!(video.exists(), "the video just made kept");
         if video.extension().is_some_and(|e| e == "mp4") {
             // each track's sample count (`stsz`): the video's 60
             let counts: Vec<u32> = bytes
@@ -1048,6 +1229,12 @@ mod tests {
         assert_eq!(inc.offered(name, 1000), Some(0));
         assert_eq!(inc.bit(0, &words(&rec[..240])), None);
         assert_eq!(inc.bit(240, &words(&rec[240..480])), None);
+        // (R894) the window is told what comes, and how far it has come
+        let r = inc.receiving().expect("coming");
+        assert_eq!(
+            (r.name.as_str(), r.held, r.size),
+            ("Screen Recording 1.rpcap", 480, 1000)
+        );
         // the link cut; a fresh one: offered again, it goes on from 480
         let mut inc = super::Incoming::new(dir.clone());
         assert_eq!(inc.offered(name, 1000), Some(480));
@@ -1065,6 +1252,7 @@ mod tests {
         }
         assert_eq!(last, Some(1000));
         assert_eq!(inc.took(), 1);
+        assert_eq!(inc.receiving(), None, "whole: nothing coming");
         assert_eq!(
             std::fs::read(dir.join("Screen Recording 1.rpcap")).unwrap(),
             rec

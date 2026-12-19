@@ -199,6 +199,10 @@ pub struct Seen {
     pub battery: Option<(u8, bool)>,
     /// Its screen, as a picture's address, if it sent it.
     pub screen: Option<String>,
+    /// A recording coming over the link (R894).
+    pub receiving: Option<crate::recordings::Receiving>,
+    /// Videos being made from recordings just received.
+    pub making: u32,
 }
 
 /// The backups, as the page shows them.
@@ -421,6 +425,17 @@ pub fn page(s: &Seen) -> String {
     let card = s
         .card
         .map(|(free, all)| format!("{{\"free\":{free},\"all\":{all}}}"));
+    // (R894) a recording coming over the link
+    let inc = or_null(s.receiving.as_ref().map(|r| {
+        format!(
+            "{{\"name\":{},\"held\":{},\"size\":{},\"rate\":{},\"quiet\":{}}}",
+            text(&r.name),
+            r.held,
+            r.size,
+            r.rate,
+            r.quiet
+        )
+    }));
     let b = &s.backs;
     let days = list(
         b.days
@@ -437,14 +452,15 @@ pub fn page(s: &Seen) -> String {
         text(&b.said)
     );
     format!(
-        "{{\"here\":{here},\"said\":{},\"battery\":{},\"screen\":{},\"card\":{},\"kinds\":{kinds},\"rows\":{rows},\"videos\":{videos},\"play\":{play},\"set\":{set},\"askid\":{},\"redirect\":{},\"wrong\":{},\"backs\":{backs}}}",
+        "{{\"here\":{here},\"said\":{},\"battery\":{},\"screen\":{},\"card\":{},\"kinds\":{kinds},\"rows\":{rows},\"videos\":{videos},\"play\":{play},\"set\":{set},\"askid\":{},\"redirect\":{},\"wrong\":{},\"backs\":{backs},\"inc\":{inc},\"making\":{}}}",
         text(how_to(s)),
         or_null(s.battery.map(|(b, dock)| format!("[{b},{dock}]"))),
         or_null(s.screen.as_deref().map(text)),
         or_null(card),
         s.ask_id,
         text(&crate::spotify::auth::redirect()),
-        text(&s.wrong)
+        text(&s.wrong),
+        s.making
     )
 }
 
@@ -472,6 +488,8 @@ mod tests {
             wrong: String::new(),
             battery: None,
             screen: None,
+            receiving: None,
+            making: 0,
         }
     }
 

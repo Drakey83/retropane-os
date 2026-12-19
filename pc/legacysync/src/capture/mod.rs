@@ -1288,8 +1288,53 @@ pub fn video_as<'a>(
     format: Format,
     game: &mut dyn FnMut(&str) -> Option<GameSpan<'a>>,
 ) -> Result<Vec<u8>, String> {
+    let screens = screens(file, wall, pics)?;
+    video_from(screens, file, fps, format, game)
+}
+
+/// A recording's screens replayed (the OS's, each with its time), and its
+/// end (ms): [`video_from`]'s first half, on its own so it can run beside
+/// the games' play (2026-12-19: the two one after the other, 24.8 s and
+/// 38.8 s of a 5-minute recording's 77).
+pub struct Screens {
+    shots: Vec<(u64, Vec<u8>)>,
+    end: u64,
+}
+
+/// [`Screens`] of `file`.
+///
+/// # Errors
+/// The recording can't be read.
+pub fn screens(
+    file: &[u8],
+    wall: Option<&[u8]>,
+    pics: &'static Pics<'static>,
+) -> Result<Screens, String> {
     let mut shots: Vec<(u64, Vec<u8>)> = Vec::new();
+    let t0 = std::time::Instant::now();
     let end = play(file, wall, pics, &mut |t, s| shots.push((t, s)))?;
+    eprintln!(
+        "legacysync: the recording's {} screens replayed in {:.1} s ({} s of it)",
+        shots.len(),
+        t0.elapsed().as_secs_f32(),
+        end / 1000
+    );
+    Ok(Screens { shots, end })
+}
+
+/// The video of `file` from its replayed `screens`, its games played in.
+///
+/// # Errors
+/// A game's frame is wrong, or the encoder failed.
+pub fn video_from<'a>(
+    screens: Screens,
+    file: &[u8],
+    fps: u32,
+    format: Format,
+    game: &mut dyn FnMut(&str) -> Option<GameSpan<'a>>,
+) -> Result<Vec<u8>, String> {
+    let Screens { shots, end } = screens;
+    let t1 = std::time::Instant::now();
     let named = games(file)?;
     let mut spans: Vec<Option<GameSpan<'a>>> = named
         .iter()
@@ -1386,7 +1431,14 @@ pub fn video_as<'a>(
         avi.sound(sound_of(n, shown));
         shown_px = Some(rgb.into_owned());
     }
-    avi.finish()
+    let t2 = std::time::Instant::now();
+    let out = avi.finish();
+    eprintln!(
+        "legacysync: {frames} video frames encoded in {:.1} s, finished in {:.1} s",
+        t2.duration_since(t1).as_secs_f32(),
+        t2.elapsed().as_secs_f32()
+    );
+    out
 }
 
 #[cfg(test)]

@@ -153,6 +153,7 @@ impl Desk {
         let w = self.work.look();
         let kept = Kept::read(&self.places.own).ok();
         let (line, _) = self.hub.state();
+        let inc = self.hub.receiving();
         let p = State::read(&line).unwrap_or_default();
         let kinds = Sort::ALL.iter().zip(&w.kinds).map(|(&k, how)| {
             let how = if self.set.off.contains(&k) {
@@ -198,6 +199,8 @@ impl Desk {
             backs: w.backs,
             battery: self.hub.battery(),
             screen: None,
+            receiving: inc.0,
+            making: inc.1,
         }
     }
 
@@ -361,6 +364,14 @@ impl frame::Desk for Desk {
         for said in self.work.share().said() {
             to.tell(&said);
         }
+        // R894 (the owner 2026-12-19: "tell the user when this is done and
+        // ready"): each recording taken whole and done with, said in
+        // Windows' notice; the page's list of videos read again
+        let done = self.hub.recordings_done();
+        if let Some(text) = recordings_notice(&done) {
+            to.notice(text.0, &text.1);
+            self.work.ask(work::Job::Videos);
+        }
         let s = self.seen();
         let here = s.heard == Some(0) || s.card.is_some();
         if here && !self.here && self.set.open && self.places.tried.is_none() {
@@ -403,3 +414,63 @@ impl frame::Desk for Desk {
 
 /// Where Spotify gives its player out.
 const GET_SOLOIST: &str = "https://developer.spotify.com/documentation";
+
+/// Windows' notice for the recordings `done` (R894): its title, and its
+/// words; none when there are none. A recording whose video couldn't be
+/// made waits for Render.
+fn recordings_notice(done: &[(String, bool)]) -> Option<(&'static str, String)> {
+    let made: Vec<&str> = done.iter().filter(|d| d.1).map(|d| d.0.as_str()).collect();
+    let left = done.len() - made.len();
+    let name = |n: &str| n.trim_end_matches(".rpcap").to_string();
+    match (made.as_slice(), left) {
+        ([], 0) => None,
+        ([one], 0) => Some((
+            "Your recording's video is ready",
+            format!(
+                "{} came over from the X51v and was made a video. Open LegacySync to watch it",
+                name(one)
+            ),
+        )),
+        (m, 0) => Some((
+            "Your recordings' videos are ready",
+            format!(
+                "{} recordings came over from the X51v and were made videos. Open LegacySync to watch them",
+                m.len()
+            ),
+        )),
+        (m, l) => Some((
+            "A recording is here, ready to render",
+            format!(
+                "{l} recording{} came over from the X51v{}. Press Render now in Recordings to make {}",
+                if l == 1 { "" } else { "s" },
+                if m.is_empty() {
+                    String::new()
+                } else {
+                    format!(", and {} made a video", m.len())
+                },
+                if l == 1 { "its video" } else { "their videos" }
+            ),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    /// R894: what the owner is told as a recording lands.
+    #[test]
+    fn a_recording_done_is_told_and_one_left_points_to_render() {
+        assert_eq!(super::recordings_notice(&[]), None);
+        let one =
+            super::recordings_notice(&[("Screen Recording 2026-12-19 155919.rpcap".into(), true)])
+                .unwrap();
+        assert_eq!(one.0, "Your recording's video is ready");
+        assert!(
+            one.1
+                .starts_with("Screen Recording 2026-12-19 155919 came over"),
+            "{}",
+            one.1
+        );
+        let left = super::recordings_notice(&[("a.rpcap".into(), false)]).unwrap();
+        assert!(left.1.contains("Render now"), "{}", left.1);
+    }
+}

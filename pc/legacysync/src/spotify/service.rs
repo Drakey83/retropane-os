@@ -127,6 +127,21 @@ impl Service {
         &self.live
     }
 
+    /// The recordings taken whole and done with since last asked (R894's
+    /// notice), and whether each one's video was made.
+    #[must_use]
+    pub fn recordings_done(&self) -> Vec<(String, bool)> {
+        lock(&self.incoming).take_done()
+    }
+
+    /// A recording coming over the link from the X51v (R894), and how
+    /// many videos are being made from recordings taken whole.
+    #[must_use]
+    pub fn receiving(&self) -> (Option<crate::recordings::Receiving>, u32) {
+        let i = lock(&self.incoming);
+        (i.receiving(), crate::recordings::making())
+    }
+
     /// The battery of the X51v that is here, in percent, and whether it is on
     /// the dock's power.
     #[must_use]

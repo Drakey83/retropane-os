@@ -231,6 +231,11 @@ impl Window {
         self.h
     }
 
+    /// Windows' notice from the ball: `title` and `text` (R894).
+    pub(super) fn notice(&self, title: &str, text: &str) {
+        NOTICE.with(|b| *b.borrow_mut() = Some((title.to_string(), text.to_string())));
+    }
+
     /// The ball by the clock: green when the X51v is here, with `tip`.
     pub(super) fn ball(&self, lit: bool, tip: &str) {
         // (held already by the caller: the words are put for the next tick)
@@ -240,6 +245,39 @@ impl Window {
 
 thread_local! {
     static BALL: RefCell<Option<(bool, String)>> = const { RefCell::new(None) };
+    static NOTICE: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+}
+
+/// Windows' own notice from the ball by the clock (R894: a recording here
+/// and its video made, said where the owner is, the window hidden or not):
+/// `title`, and `text` under it. A press on it opens the window.
+fn notice(h: Ptr, icon: Ptr, title: &str, text: &str) -> bool {
+    let mut t = Tray {
+        size: u32::try_from(size_of::<Tray>()).unwrap_or(0),
+        window: h,
+        id: 1,
+        // NIF_INFO alone: the icon and the tip stay as they are
+        flags: 0x10,
+        message: WM_TRAY,
+        icon,
+        tip: [0; 128],
+        state: [0; 2],
+        info: [0; 256],
+        version: 0,
+        title: [0; 64],
+        // NIIF_INFO
+        info_flags: 1,
+        guid: [0; 4],
+        balloon: null_mut(),
+    };
+    for (d, s) in t.info[..255].iter_mut().zip(text.encode_utf16()) {
+        *d = s;
+    }
+    for (d, s) in t.title[..63].iter_mut().zip(title.encode_utf16()) {
+        *d = s;
+    }
+    // SAFETY: a whole NOTIFYICONDATAW, its size said; NIM_MODIFY.
+    unsafe { Shell_NotifyIconW(1, &raw mut t) != 0 }
 }
 
 fn tray(h: Ptr, what: u32, icon: Ptr, tip: &str) -> bool {
@@ -501,6 +539,11 @@ unsafe extern "system" fn proc(h: Ptr, m: u32, w: usize, l: isize) -> isize {
                         let how = u32::from(x.in_tray);
                         x.in_tray |= tray(h, how, x.icon[usize::from(lit)], &tip);
                     }
+                    if x.in_tray
+                        && let Some((title, text)) = NOTICE.with(|b| b.borrow_mut().take())
+                    {
+                        notice(h, x.icon[usize::from(x.lit)], &title, &text);
+                    }
                 });
                 return 0;
             }
@@ -512,8 +555,8 @@ unsafe extern "system" fn proc(h: Ptr, m: u32, w: usize, l: isize) -> isize {
             }
             WM_TRAY => {
                 match l as u32 & 0xFFFF {
-                    // a press, or two
-                    0x202 | 0x203 => {
+                    // a press, or two; or on the notice (NIN_BALLOONUSERCLICK)
+                    0x202 | 0x203 | 0x405 => {
                         SendMessageW(h, WM_SHOW, 0, 0);
                     }
                     0x205 => menu(h),
