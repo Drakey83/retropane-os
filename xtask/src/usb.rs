@@ -583,15 +583,29 @@ fn cardlog_from_slots(
     // The run: by image and number, or the newest (by the index's order).
     let pick = |ix: &Option<Vec<u8>>| {
         ix.as_deref().and_then(|ix| {
-            cardlog::find(ix, image.map(str::as_bytes), number).map(|(slot, n)| {
-                let e = cardlog::index_entry(ix, slot);
-                (
-                    slot,
-                    n,
-                    e.map_or(0, |e| e.order),
-                    e.map(|e| e.name.to_vec()),
-                )
-            })
+            // A run's name is its image and, since kit e6f4914a, its build
+            // (`today-e6f4914a`): `cardlog today` means the newest run of
+            // the image under any build, not an older one named `today`
+            // alone (2026-12-18: it fetched today-0176 while the owner's run
+            // was today-e6f4914a-0001, and the warning was cut off)
+            let newest = cardlog::find(ix, None, None)
+                .filter(|_| number.is_none())
+                .filter(|&(slot, _)| {
+                    image.is_some_and(|i| {
+                        cardlog::index_entry(ix, slot).is_some_and(|e| of_image(e.name, i))
+                    })
+                });
+            newest
+                .or_else(|| cardlog::find(ix, image.map(str::as_bytes), number))
+                .map(|(slot, n)| {
+                    let e = cardlog::index_entry(ix, slot);
+                    (
+                        slot,
+                        n,
+                        e.map_or(0, |e| e.order),
+                        e.map(|e| e.name.to_vec()),
+                    )
+                })
         })
     };
     let (a, b) = (pick(&sd), pick(&cf));
@@ -659,6 +673,16 @@ fn cardlog_from_slots(
             .flatten()
             .any(|ix| loader_started_after(ix, order)),
     }))
+}
+
+/// Whether a run named `name` is of `image`: the same name, or the image's
+/// name and a build after a dash (`today-e6f4914a` is of `today`).
+fn of_image(name: &[u8], image: &str) -> bool {
+    let i = image.as_bytes();
+    name == i
+        || name
+            .strip_prefix(i)
+            .is_some_and(|r| r.first() == Some(&b'-'))
 }
 
 /// The newest run in `ix` if it ran after the run of `order`: its name
@@ -1288,6 +1312,7 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
                 for l in &lines {
                     println!("{l}");
                 }
+                whole_from_card(root, &lines);
                 return run_verdict(&lines);
             }
             if let Some(r) = relay {
@@ -1302,6 +1327,7 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
                 for l in &log {
                     println!("{l}");
                 }
+                whole_from_card(root, &log);
                 run_verdict(&log)?;
             } else {
                 if log.is_empty() {
@@ -1325,6 +1351,21 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
             Ok(())
         }
         Some(r) => Err(format!("the loader refused the image: {r}")),
+    }
+}
+
+/// The loader's copy of a run log holds a long run's start only (`[run log
+/// full: later output dropped]`): the whole run, kept on the cards as it
+/// went, is fetched at once (`cardlog`, the newest run) so a cut copy is
+/// never what is read (the owner 2026-12-18, the third time a cut copy
+/// stood in for a run's log).
+fn whole_from_card(root: &Path, lines: &[String]) {
+    if !lines.iter().any(|l| l.contains("[run log full")) {
+        return;
+    }
+    eprintln!("    the loader's copy is cut short: the whole run from the cards");
+    if let Err(e) = cardlog(root, None, None) {
+        eprintln!("    the card log: {e}");
     }
 }
 
@@ -1754,9 +1795,10 @@ pub fn command(root: &Path, command: &str) -> Result<(), String> {
 pub fn last_log(root: &Path) -> Result<(), String> {
     let (lines, _) = query(root, "log")?;
     eprintln!("    the last run's log, from the loader:");
-    for l in lines {
+    for l in &lines {
         println!("{l}");
     }
+    whole_from_card(root, &lines);
     Ok(())
 }
 
@@ -2056,6 +2098,18 @@ fn stderr_note(stderr: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::of_image;
+
+    /// 2026-12-18: `cardlog today` must take today-e6f4914a's run, the
+    /// image under a build, and never a different image that starts alike.
+    #[test]
+    fn a_run_is_of_its_image_with_or_without_a_build() {
+        assert!(of_image(b"today", "today"));
+        assert!(of_image(b"today-e6f4914a", "today"));
+        assert!(!of_image(b"todayish", "today"));
+        assert!(!of_image(b"rp-today", "today"));
+        assert!(!of_image(b"today-e6f4914a", "today-e6"));
+    }
 
     /// A loader's room (C104): believed between the old loader's frame room
     /// and the largest image area, from its own reply only.
