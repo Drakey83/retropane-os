@@ -2290,6 +2290,11 @@ pub fn library<D: BlockDevice>(
     Ok(at)
 }
 
+/// A cover bigger than this (bytes) is read from its album's kept small
+/// copy when there is one (R896; Music's `SHRINK_OVER`, R880: it keeps a
+/// copy of every cover over this).
+pub const BIG_COVER: u32 = 32 * 1024;
+
 /// The songs a library page reads ([`library`]): about 8 x 5 small card
 /// reads, tens of milliseconds.
 pub const LIB_PAGE: usize = 8;
@@ -2437,6 +2442,14 @@ pub fn find_cover<D: BlockDevice>(
             ogg: Some(o),
         });
     }
+    // R896: a big picture of the song's own (Music keeps its album a small
+    // copy once read, R880) gives way to that copy: the copy is read in a
+    // piece or few, the big one in tens, decoded again each visit.
+    if pic.is_none_or(|p| p.raw > BIG_COVER)
+        && let Some(k) = kept_cover(&mut *card, start, &key)?
+    {
+        pic = Some(k);
+    }
     if let Some(p) = pic.as_mut().filter(|p| p.unsync) {
         // The plain bytes counted once, so the reader knows its end.
         let (mut at, mut ff, mut plain) = (0u32, false, 0u32);
@@ -2464,10 +2477,6 @@ pub fn find_cover<D: BlockDevice>(
             at += got as u32;
         }
         p.len = plain;
-    }
-    if pic.is_none() {
-        // The cover kept for the album, if one was ever found.
-        pic = kept_cover(&mut *card, start, &key)?;
     }
     if pic.is_none() {
         pic = folder_pic(&mut *card, start, &file)?;
@@ -3645,6 +3654,54 @@ mod tests {
         assert_eq!(text(&out[..n]), "0|ONE.MP3\n1|TWO.MP3\n");
         // nor one of the user's pictures
         assert_eq!(list(&mut card, start, b"pic", &mut out), Ok(0));
+    }
+
+    /// R896 (the owner 2026-12-19: "local album covers are still taking too
+    /// long and arent cached"): a song's own big picture gives way to its
+    /// album's kept small copy once there is one; a small own picture stays
+    /// its own.
+    #[test]
+    fn a_big_own_cover_gives_way_to_the_albums_kept_small_copy() {
+        let big = picture(BIG_COVER as usize + 8_000);
+        let little = picture(9_000);
+        let a: [(&[u8; 4], &str); 2] = [(b"TALB", "Max Tribute"), (b"TPE1", "Tenacious D")];
+        let b: [(&[u8; 4], &str); 2] = [(b"TALB", "Bandwagon"), (b"TPE1", "Small Own")];
+        let one = tagged(&a, Some(&big), false);
+        let two = tagged(&b, Some(&little), false);
+        let (mut card, start) = card_of(&[("ONE.MP3", &one), ("TWO.MP3", &two)]);
+        let s = song(&mut card, start, 0).unwrap();
+        assert_eq!(s.cover(), Some((big.len() as u32, Kind::Jpeg, false)));
+        let small = picture(6_000);
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut piece = vec![0u8; 2048];
+        let mut keep = |card: &mut Card, song: &Song, data: &[u8]| {
+            keep_cover(
+                &mut *card,
+                start,
+                song,
+                data.len(),
+                &mut scratch,
+                &mut piece,
+                &mut |at, out| {
+                    let n = out.len().min(data.len() - at);
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                    n
+                },
+            )
+        };
+        assert_eq!(keep(&mut card, &s, &small), Ok(()));
+        let mut again = song(&mut card, start, 0).unwrap();
+        assert_eq!(
+            again.cover(),
+            Some((6_000, Kind::Jpeg, true)),
+            "the kept copy"
+        );
+        assert!(cover_of(&mut card, start, &mut again, 4096, 0) == small);
+        // a small own picture is read as it is, a copy kept or not
+        let t = song(&mut card, start, 1).unwrap();
+        assert_eq!(keep(&mut card, &t, &picture(5_000)), Ok(()));
+        let t = song(&mut card, start, 1).unwrap();
+        assert_eq!(t.cover(), Some((9_000, Kind::Jpeg, false)));
     }
 
     fn fat_card() -> (Card, u32) {

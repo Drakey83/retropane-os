@@ -112,6 +112,14 @@ pub fn playing() -> bool {
     R.with(|r| r.playing())
 }
 
+/// Whether a screen recording is on its way to LegacySync (R894: the
+/// Wi-Fi radio held awake for it, as for a stream, but never under a
+/// headset's music).
+#[must_use]
+pub fn sending() -> bool {
+    ORG.with(|o| o.up.sending().is_some())
+}
+
 /// Station `url` asked for, in place of any before.
 ///
 /// # Errors
@@ -331,7 +339,11 @@ pub fn organizer(
             }
             // (Music's or the player's connection serves as well)
             o.live.step(r, store, card, now);
-            if let Some((c, start, live)) = recs {
+            // R895 (kit 61ca29de: Spotify cutting out on the speaker and the
+            // headset while a recording came over the same connection, its
+            // bites beside the stream's): a recording waits while a stream
+            // plays, music first; it goes on from where it stood after
+            if let Some((c, start, live)) = recs.filter(|_| !r.playing()) {
                 let have = o.live.take_have();
                 o.up.step(
                     r,

@@ -10,8 +10,11 @@ use rp_hublink::{Do, Kind, LINE, Parts, State, live};
 
 use crate::stream::{Now, Station, Tunnel, Why};
 
-/// The commands' room while the line is busy: a dozen taps.
-const OUT: usize = 512;
+/// The commands' room while the line is busy: a dozen taps, or a pass of a
+/// recording's bites (R894: at 512 one bite of 240 bytes went a pass, its
+/// line 330 long, and a recording came at about 6 KB/s; the upload's eight
+/// lines fit now).
+const OUT: usize = 3 * 1024;
 
 /// Whether `url` is LegacySync's one connection (its path `/link`), not a
 /// station.
@@ -599,5 +602,25 @@ impl<const RX: usize, T: Tunnel> crate::live::Line for Source<RX, T> {
 
     fn ask(&mut self, ask: &Do<'_>) -> bool {
         self.hub.ask(ask)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R894: a pass of a recording's bites (the upload's eight lines of
+    /// 240 bytes) fits the commands' room; at 512 one did, and a recording
+    /// came at about 6 KB/s.
+    #[test]
+    fn a_pass_of_a_recordings_bites_fits_the_commands_room() {
+        let mut hub = Hub::new();
+        let bite = [0xA5u8; rp_hublink::live::BITE];
+        let mut w = [0u8; rp_hublink::live::BITE.div_ceil(3) * 4];
+        let data = rp_hublink::live::words(&bite, &mut w).unwrap();
+        for k in 0..8u32 {
+            let from = 2_400_000 + k * rp_hublink::live::BITE as u32;
+            assert!(hub.ask(&Do::Bit { from, data }), "bite {k}");
+        }
     }
 }

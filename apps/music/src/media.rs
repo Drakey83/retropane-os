@@ -81,6 +81,7 @@ const ROW_POLL_MS: u32 = 40;
 /// R880: a card cover bigger than this (bytes) is kept small for its
 /// album once read: 176 pixels at quality 90 is 7-15 KB, so a cover
 /// already under it gains little.
+/// (R896: the card's `BIG_COVER` reads the kept copy over this: the same.)
 const SHRINK_OVER: u32 = 32 * 1024;
 /// The small copy's room (bytes): a 176-pixel sleeve at quality 90 is
 /// 6-14 KB (kit 38243dec: 5,767 and 13,510).

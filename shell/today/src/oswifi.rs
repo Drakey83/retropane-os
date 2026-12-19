@@ -1355,7 +1355,12 @@ impl Wifi {
         // (sound coming in, not a connection open in silence: today-0162's
         // organizer connection held the radio awake for good, taking the
         // shared air from the headset's music)
-        let streaming = crate::osradio::playing();
+        // R894: a recording sending to LegacySync holds it awake too (Android's
+        // Wi-Fi lock in a photo backup: dozing, each bite waited for a
+        // beacon and a recording came at 6 KB/s), but never under a
+        // headset's music (`rx_ours`: R866's shared air)
+        let streaming =
+            crate::osradio::playing() || (!self.rx_ours && crate::osradio::sending());
         if self.check.is_some() || self.ping.is_some() || streaming {
             self.busy_at = now;
         }
