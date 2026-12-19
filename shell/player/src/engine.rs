@@ -47,6 +47,11 @@ pub trait Os: Write {
     fn radio_song(&self, _out: &mut [u8]) -> (usize, bool) {
         (0, false)
     }
+    /// What the station's connection heard since the stream began
+    /// (`afresh`: counted from now), if one is open (R873/R875).
+    fn radio_heard(&mut self, _afresh: bool) -> Option<rp_net::tcp::Heard> {
+        None
+    }
 }
 
 /// R763: the song number a station plays as (the card's list holds 255
@@ -208,6 +213,9 @@ pub struct Music<O: Os> {
     pub radio: bool,
     /// Why the last station stopped, for the app.
     pub radio_why: Option<Why>,
+    /// The stream's dry spells already in the log, and when it began
+    /// (ticks): each new one logged with what the connection heard.
+    dry_logged: (u32, u32),
 }
 
 /// The volume's travel between ticks (the sheet's - and + step).
@@ -273,6 +281,7 @@ impl<O: Os> Music<O> {
             spk_eq: crate::music::Eq::OFF,
             radio: false,
             radio_why: None,
+            dry_logged: (0, 0),
         }
     }
 
@@ -446,6 +455,8 @@ impl<O: Os> Music<O> {
         self.player.set_gain(4096);
         self.song = Some((crate::cardfiles::Opened::stream(), RADIO));
         self.radio = true;
+        self.dry_logged = (0, self.os.ticks());
+        let _ = self.os.radio_heard(true);
         (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
         (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);
         let _ = writeln!(
@@ -810,6 +821,23 @@ pub fn radio_read<O: Os>(m: &mut Music<O>) {
             m.reads += 1;
             m.player.got(got);
         }
+    }
+    // R873/R875: each dry spell in the log with what the connection heard
+    // till then: segments lost on the air (past a hole), resent by the PC,
+    // cut for a full buffer, and its longest quiet: which of the air, the
+    // PC or this side stopped the sound
+    let (ms, n) = m.player.cushion();
+    if n > m.dry_logged.0 {
+        m.dry_logged.0 = n;
+        let at = m.os.ticks().wrapping_sub(m.dry_logged.1) / 3250;
+        // (its counts from the stream's start: the last spell's line is the
+        // song's whole)
+        let h = m.os.radio_heard(false).unwrap_or_default();
+        let _ = writeln!(
+            m.os,
+            "music: the stream ran dry ({n}) {at} ms in, cushion {ms} ms; heard {} past a hole, {} resent, {} cut, quiet {} ms at most ({} past 250)",
+            h.past_hole, h.again, h.cut, h.quiet_ms, h.quiets
+        );
     }
 }
 

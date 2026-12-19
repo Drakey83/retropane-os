@@ -62,8 +62,11 @@ const PAGES: usize = 8;
 const OWN: u32 = 400;
 const OWN_FOR: Duration = Duration::from_secs(300);
 
-/// The longest cover handed over (300 px is 10-40 KB).
-const COVER: usize = 128 << 10;
+/// The longest cover fetched from Spotify (its 300 px files run 10-70 KB).
+const COVER: usize = 1 << 20;
+/// The longest cover handed to the X51v: its answers fit 32 KB with the
+/// part headers (R871).
+pub const COVER_SENT: usize = 30_000;
 
 /// The hosts a cover is fetched from: Spotify's own, so the X51v's
 /// connection is never a way to anything else.
@@ -266,10 +269,13 @@ impl Service {
     fn cover(url: &str) -> Result<Vec<u8>, String> {
         let (host, path) = cover_at(url).ok_or("not a cover of Spotify's")?;
         let (status, b) = http::ask("GET", host, path, "", "")?;
-        if status != 200 || b.len() > COVER || !b.starts_with(&[0xFF, 0xD8]) {
-            return Err("no cover".into());
+        if status != 200 {
+            return Err(format!("Spotify answered {status} for it"));
         }
-        Ok(b)
+        if b.len() > COVER || !b.starts_with(&[0xFF, 0xD8]) {
+            return Err(format!("not a JPEG Music reads ({} bytes)", b.len()));
+        }
+        fitted_cover(&b)
     }
 
     /// `ask` done: what to send back (`None`: the state says it).
@@ -485,3 +491,54 @@ fn soloist_id(j: &super::json::Json) -> Option<String> {
 
 /// Soloist's name in Spotify (`--device-name`).
 pub const DEVICE: &str = "LegacySync";
+
+/// A cover made the size Music shows it (`rp_app::kit::MUSIC_SLEEVE`,
+/// 176 px) and under [`COVER_SENT`] (R871, the owner 2026-12-18: Spotify's
+/// covers "dont always show up").
+///
+/// Rule 0. Spotify's 300 px files ran 10-70 KB and were handed over whole:
+/// past the X51v's 32 KB answer they were cut and the cover lost, about
+/// one song in three. A streaming client usually asks the server for a
+/// size; Spotify offers only 64, 300 and 640. Ours makes it here, with the
+/// X51v's own decoder (its area-averaging scale: the picture the X51v
+/// would have made, at the PC's leisure) and the recorder's baseline
+/// encoder in full colour (4:4:4: a cover's lettering keeps its colour
+/// edges): every cover arrives, in about a third of the bytes over Wi-Fi,
+/// and the X51v decodes a picture already its size.
+///
+/// # Errors
+/// The JPEG didn't decode.
+pub fn fitted_cover(jpeg: &[u8]) -> Result<Vec<u8>, String> {
+    let side = rp_app::kit::MUSIC_SLEEVE;
+    let mut d = rp_pim::jpeg::Decoder::sized(side, side);
+    let mut acc = vec![0u32; d.words()];
+    let mut at = 0;
+    loop {
+        match d.feed(&jpeg[at..], true, &mut acc) {
+            Ok(rp_pim::jpeg::Progress::Done) => break,
+            Ok(rp_pim::jpeg::Progress::More(n)) if n > 0 || at == 0 => at += n,
+            Ok(rp_pim::jpeg::Progress::More(_)) => return Err("its JPEG ended early".into()),
+            Err(e) => return Err(format!("its JPEG didn't decode ({e:?})")),
+        }
+    }
+    let n = usize::from(side);
+    let mut rgb = Vec::with_capacity(n * n * 3);
+    for y in 0..n {
+        for x in 0..n {
+            let (r, g, b) = d.rgb(&acc, x, y);
+            rgb.extend_from_slice(&[r, g, b]);
+        }
+    }
+    // In full colour at quality 92: 1.7-2.5 levels off on average in
+    // 10-16 KB (measured on the decoder's test pictures), under a quarter
+    // of the X51v's 16-bit panel step (8 levels red and blue, 4 green);
+    // 4:2:0, the encoder's video way, stayed 5 off even at quality 100
+    let mut q = 92u8;
+    loop {
+        let out = crate::capture::jpeg::encode_full(&rgb, n, n, q);
+        if out.len() <= COVER_SENT || q <= 40 {
+            return Ok(out);
+        }
+        q -= 8;
+    }
+}

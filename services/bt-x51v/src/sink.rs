@@ -96,6 +96,9 @@ pub struct Sink {
     /// and whether this play started so (the level it learns into).
     pub busy: bool,
     play_busy: bool,
+    /// Wi-Fi joined or left during this play: it played on both airs, so
+    /// it teaches neither level.
+    mixed: bool,
     /// The level this play is at.
     level_at: u8,
     /// This play judged as it goes.
@@ -166,6 +169,7 @@ impl Sink {
             kept_busy: (0, 0),
             busy: false,
             play_busy: false,
+            mixed: false,
             level_at: 0,
             judge: rp_bt::a2dp::level::Judge::DEFAULT,
             over: 0,
@@ -190,6 +194,7 @@ impl Sink {
         if let Some(st) = self.stream.as_mut() {
             let (lo, hi) = st.range();
             self.play_busy = self.busy;
+            self.mixed = false;
             let kept = if self.busy { self.kept_busy } else { self.kept };
             st.hold_bitpool(rp_bt::a2dp::level::start(kept, lo, hi));
             self.level_at = st.bitpool();
@@ -239,6 +244,23 @@ impl Sink {
     /// A button pressed on the headset since the last call.
     pub fn take_pressed(&mut self) -> Option<rp_bt::avrcp::Key> {
         self.pressed.take()
+    }
+
+    /// Wi-Fi joined or left (`busy`): between songs the level is held for
+    /// the new air at once (today-0176: the stream opened before Wi-Fi
+    /// joined, the first song played at the quiet air's 28 with Wi-Fi up,
+    /// fell behind, and its 19 was learned as the quiet air's); mid-song
+    /// it stays (the A50 glitches at a change), the next song taking it.
+    pub fn set_busy(&mut self, busy: bool) {
+        if busy == self.busy {
+            return;
+        }
+        self.busy = busy;
+        if self.judge.resting() && self.stream.is_some() {
+            self.hold_level();
+        } else {
+            self.mixed = true;
+        }
     }
 
     /// Whether this play started with Wi-Fi on the air.
@@ -324,7 +346,12 @@ impl Sink {
         let (lo, hi) = self.stream.as_ref()?.range();
         let busy = self.play_busy;
         let mut next = None;
-        for play in [self.judge.play(), game].into_iter().flatten() {
+        let plays = if self.mixed {
+            [None, None]
+        } else {
+            [self.judge.play(), game]
+        };
+        for play in plays.into_iter().flatten() {
             let kept = if busy {
                 &mut self.kept_busy
             } else {

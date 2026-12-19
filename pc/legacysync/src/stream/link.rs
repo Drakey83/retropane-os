@@ -68,6 +68,115 @@ const BETWEEN: usize = 2;
 /// position kept true).
 const AGAIN: Duration = Duration::from_secs(5);
 
+/// A pause past this in Soloist's sound, or in a send, is a line in the
+/// stream's log.
+const NOTED: Duration = Duration::from_millis(250);
+
+/// R873/R875: the sound's road on this side, as the X51v's log has its
+/// own: Soloist's capture pausing (Spotify itself late) or the sends
+/// held (the X51v's window closed, the air or the network stalled). Its
+/// times are from the sound's start, as the X51v's "ran dry ... ms in".
+struct Health {
+    start: Instant,
+    rate: u32,
+    frames: u64,
+    last: Option<Instant>,
+    gaps: (u32, Duration),
+    held: (u32, Duration),
+    lines: Vec<String>,
+}
+
+impl Health {
+    fn new(rate: u32) -> Self {
+        Self {
+            start: Instant::now(),
+            rate,
+            frames: 0,
+            last: None,
+            gaps: (0, Duration::ZERO),
+            held: (0, Duration::ZERO),
+            lines: Vec::new(),
+        }
+    }
+
+    fn at(&self) -> u128 {
+        self.start.elapsed().as_millis()
+    }
+
+    fn note(&mut self, line: String) {
+        if self.lines.len() < 200 {
+            self.lines.push(line);
+        }
+    }
+
+    /// `n` frames captured now.
+    fn got(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(gap) = self.last.map(|t| now - t)
+            && gap > NOTED
+        {
+            self.gaps = (self.gaps.0 + 1, self.gaps.1.max(gap));
+            let at = self.at();
+            self.note(format!(
+                "{at} ms in: Soloist's sound paused {} ms",
+                gap.as_millis()
+            ));
+        }
+        self.last = Some(now);
+        self.frames += n as u64;
+    }
+
+    /// A send took `took`.
+    fn sent(&mut self, took: Duration) {
+        if took > NOTED {
+            self.held = (self.held.0 + 1, self.held.1.max(took));
+            let at = self.at();
+            self.note(format!("{at} ms in: a send waited {} ms", took.as_millis()));
+        }
+    }
+
+    /// The log's lines for this sound, appended to LegacySync's stream
+    /// log (kept under a megabyte).
+    fn end(&self) {
+        if cfg!(test) {
+            return;
+        }
+        let secs = self.start.elapsed().as_secs_f64();
+        let had = self.frames as f64 / f64::from(self.rate.max(1));
+        let mut t = format!(
+            "sound to the X51v, {secs:.1} s: Soloist gave {had:.1} s of it, paused {} times (longest {} ms); sends held {} times (longest {} ms)\n",
+            self.gaps.0,
+            self.gaps.1.as_millis(),
+            self.held.0,
+            self.held.1.as_millis()
+        );
+        for l in &self.lines {
+            t.push_str("  ");
+            t.push_str(l);
+            t.push('\n');
+        }
+        let Some(dir) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let p = std::path::PathBuf::from(dir)
+            .join("LegacySync")
+            .join("stream-log.txt");
+        if std::fs::metadata(&p).is_ok_and(|m| m.len() > 1 << 20) {
+            let _ = std::fs::remove_file(&p);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&p)
+        {
+            let _ = f.write_all(t.as_bytes());
+        }
+    }
+}
+
 /// A message going: its kind, its ask, its bytes, how many have gone.
 type Going = (Kind, u8, Vec<u8>, usize);
 
@@ -148,6 +257,7 @@ pub fn run<S: Source>(
             on.store(false, Ordering::SeqCst);
         });
         let mut playing: Option<(S, AacStream, u32)> = None;
+        let mut health: Option<Health> = None;
         let (mut said, mut when) = (None, Instant::now());
         let (mut pcm, mut frames) = (Vec::new(), Vec::new());
         let mut at = 0;
@@ -156,9 +266,15 @@ pub fn run<S: Source>(
                 let want = hub.kbps().unwrap_or(kbps);
                 if !sound.load(Ordering::SeqCst) {
                     playing = None;
+                    if let Some(h) = health.take() {
+                        h.end();
+                    }
                 } else if playing.is_none() || at != want {
                     // (another quality chosen: the sound goes on in it)
                     playing = None;
+                    if let Some(h) = health.replace(Health::new(rate)) {
+                        h.end();
+                    }
                     at = want;
                     match open().and_then(|s| Ok((s, AacStream::new(rate, channels, at)?))) {
                         Ok((s, a)) => {
@@ -176,9 +292,10 @@ pub fn run<S: Source>(
                         return Ok(());
                     }
                     pcm.clear();
-                    src.read(&mut pcm, 20)?;
+                    let got = src.read(&mut pcm, 20)?;
                     frames.clear();
                     enc.push(&pcm, &mut frames)?;
+                    let went = Instant::now();
                     for f in &frames {
                         let n = f.chunks(PIECE).count();
                         for (i, p) in f.chunks(PIECE).enumerate() {
@@ -186,6 +303,10 @@ pub fn run<S: Source>(
                             b.extend_from_slice(p);
                             conn.write_all(&b).map_err(e)?;
                         }
+                    }
+                    if let Some(h) = health.as_mut() {
+                        h.got(got);
+                        h.sent(went.elapsed());
                     }
                     BETWEEN
                 } else {
@@ -208,6 +329,9 @@ pub fn run<S: Source>(
             Ok(())
         };
         let _ = down();
+        if let Some(h) = health.take() {
+            h.end();
+        }
         had = playing.map(|(_, _, mine)| mine);
         on.store(false, Ordering::SeqCst);
         // (the reader's wait ends at once)

@@ -358,19 +358,19 @@ impl Service {
         })
     }
 
-    /// Wi-Fi's state on the shared band (R673): `None` off, `Some(0)` on
-    /// and looking, `Some(c)` joined on channel `c`. The radio is told
-    /// from [`Service::poll`], one command at a time.
     /// R850's trial: Soft Gemini as normal, or told Wi-Fi is off.
     pub fn trial_gemini(&mut self, on: bool) {
         self.coex.trial_gemini(on);
     }
 
+    /// Wi-Fi's state on the shared band (R673): `None` off, `Some(0)` on
+    /// and looking, `Some(c)` joined on channel `c`. The radio is told
+    /// from [`Service::poll`], one command at a time.
     pub fn wifi_air(&mut self, air: Option<u8>) {
         self.coex.set(air);
         self.busy_air = matches!(air, Some(c) if c > 0);
         if let Some(s) = self.sink.as_mut() {
-            s.busy = self.busy_air;
+            s.set_busy(self.busy_air);
         }
     }
 

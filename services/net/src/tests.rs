@@ -789,6 +789,43 @@ mod tcp {
         (0..1000).map(|i| (k * 7 + i) as u8).collect()
     }
 
+    /// R873/R875: the stream's health counted as it comes: a segment
+    /// past a hole (lost on the air), one wholly had before (the peer
+    /// resent it), the longest quiet between new data and the quiets
+    /// past 250 ms; counted afresh on asking.
+    #[test]
+    fn what_the_data_went_through_is_counted() {
+        let mut c = open_sack();
+        let base = IRS + 1;
+        let to = |c: &mut Conn, now: u64, k: u32| {
+            give(
+                c,
+                now,
+                &from_peer(
+                    base + k * 1000,
+                    ISS.wrapping_add(1),
+                    flag::ACK,
+                    60_000,
+                    &seg(k),
+                    None,
+                ),
+            );
+            let _ = acks(c, now);
+        };
+        // 0 at 40 ms, 2 at 60 (1 lost), 1 at 700 (the hole filled after
+        // a 640 ms quiet), 1 again at 710 (resent twice)
+        to(&mut c, 40, 0);
+        to(&mut c, 60, 2);
+        to(&mut c, 700, 1);
+        to(&mut c, 710, 1);
+        let h = c.heard();
+        assert_eq!((h.past_hole, h.again, h.cut), (1, 1, 0));
+        assert_eq!((h.quiet_ms, h.quiets), (640, 1));
+        c.heard_afresh();
+        let h = c.heard();
+        assert_eq!((h.past_hole, h.again, h.quiet_ms, h.quiets), (0, 0, 0, 0));
+    }
+
     #[test]
     fn segments_past_a_hole_are_held_reported_and_joined_when_it_fills() {
         let mut c = open_sack();

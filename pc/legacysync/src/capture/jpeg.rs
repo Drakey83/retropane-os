@@ -223,6 +223,18 @@ struct Coded {
 /// `rgb` (`w` x `h`, 3 bytes a pixel) as a JPEG at `quality` (1-100).
 #[must_use]
 pub fn encode(rgb: &[u8], w: usize, h: usize, quality: u8) -> Vec<u8> {
+    encode_as(rgb, w, h, quality, false)
+}
+
+/// [`encode`] with colour at every pixel (4:4:4), for a small picture
+/// whose colour edges matter (a cover's lettering): 4:2:0 alone left a
+/// 176 px cover 5 levels off on average at quality 100 (R871).
+#[must_use]
+pub fn encode_full(rgb: &[u8], w: usize, h: usize, quality: u8) -> Vec<u8> {
+    encode_as(rgb, w, h, quality, true)
+}
+
+fn encode_as(rgb: &[u8], w: usize, h: usize, quality: u8, full: bool) -> Vec<u8> {
     let (lq, cq) = (scaled(&LUMA_Q, quality), scaled(&CHROMA_Q, quality));
     let c = cosines();
     let px = |x: usize, y: usize| {
@@ -238,9 +250,26 @@ pub fn encode(rgb: &[u8], w: usize, h: usize, quality: u8) -> Vec<u8> {
             0.5 * r - 0.418_688 * g - 0.081_312 * b,
         )
     };
-    // The blocks: per 16 x 16, four of luma, one each of Cb and Cr.
+    // The blocks: per 16 x 16, four of luma, one each of Cb and Cr (per
+    // 8 x 8 one of each, in full colour).
     let mut coded = Coded { blocks: Vec::new() };
-    for my in (0..h).step_by(16) {
+    if full {
+        for my in (0..h).step_by(8) {
+            for mx in (0..w).step_by(8) {
+                let (mut yb, mut cb, mut cr) = ([0f32; 64], [0f32; 64], [0f32; 64]);
+                for y in 0..8 {
+                    for x in 0..8 {
+                        let (l, u, v) = px(mx + x, my + y);
+                        (yb[y * 8 + x], cb[y * 8 + x], cr[y * 8 + x]) = (l, u, v);
+                    }
+                }
+                coded.blocks.push((block(&yb, &lq, &c), 0));
+                coded.blocks.push((block(&cb, &cq, &c), 1));
+                coded.blocks.push((block(&cr, &cq, &c), 2));
+            }
+        }
+    }
+    for my in (0..if full { 0 } else { h }).step_by(16) {
         for mx in (0..w).step_by(16) {
             let mut cb = [0f32; 64];
             let mut cr = [0f32; 64];
@@ -282,7 +311,18 @@ pub fn encode(rgb: &[u8], w: usize, h: usize, quality: u8) -> Vec<u8> {
     out.extend([0xFF, 0xC0, 0, 17, 8]);
     out.extend((h as u16).to_be_bytes());
     out.extend((w as u16).to_be_bytes());
-    out.extend([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+    out.extend([
+        3,
+        1,
+        if full { 0x11 } else { 0x22 },
+        0,
+        2,
+        0x11,
+        1,
+        3,
+        0x11,
+        1,
+    ]);
     // DHT: DC luma (class 0 id 0), AC luma (1, 0), DC chroma (0, 1), AC
     // chroma (1, 1).
     for (k, class_id) in [(0, 0x00), (1, 0x10), (2, 0x01), (3, 0x11)] {

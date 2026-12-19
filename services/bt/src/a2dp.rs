@@ -1138,6 +1138,12 @@ pub mod level {
             })
         }
 
+        /// Whether no music plays now (none yet, or rested since).
+        #[must_use]
+        pub const fn resting(&self) -> bool {
+            self.last.is_none()
+        }
+
         /// Music played so far (ms).
         #[must_use]
         pub const fn played_ms(&self) -> u32 {

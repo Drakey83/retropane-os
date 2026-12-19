@@ -529,3 +529,110 @@ fn an_unsigned_soloist_is_named_as_the_step_to_take() {
     assert!(p.signed_in());
     assert!(not_a_device(true).contains("isn't among"));
 }
+
+/// R871: a cover past the X51v's 32 KB answer (as one Spotify file in
+/// three) is made Music's 176 px and under the limit, a baseline JPEG the
+/// X51v's decoder reads whole, its picture the source's; a progressive
+/// one too.
+#[test]
+fn every_cover_is_made_music_s_size_and_fits_the_answer() {
+    for (name, jpeg) in [
+        (
+            "93 KB",
+            &include_bytes!("../../../../shell/pim/src/jpeg_fixtures/wall.jpg")[..],
+        ),
+        (
+            "43 KB 4:4:4",
+            &include_bytes!("../../../../shell/pim/src/jpeg_fixtures/base444.jpg")[..],
+        ),
+        (
+            "progressive",
+            &include_bytes!("../../../../shell/pim/src/jpeg_fixtures/prog.jpg")[..],
+        ),
+    ] {
+        let out = crate::spotify::service::fitted_cover(jpeg).unwrap();
+        assert!(
+            out.len() <= crate::spotify::service::COVER_SENT,
+            "{name}: {}",
+            out.len()
+        );
+        // read back as the X51v reads it: the size, and the picture's
+        let side = rp_app::kit::MUSIC_SLEEVE;
+        let decode = |j: &[u8]| {
+            let mut d = rp_pim::jpeg::Decoder::sized(side, side);
+            let mut acc = vec![0u32; d.words()];
+            let mut at = 0;
+            while let rp_pim::jpeg::Progress::More(n) = d.feed(&j[at..], true, &mut acc).unwrap() {
+                at += n;
+            }
+            let n = usize::from(side);
+            let px: Vec<(u8, u8, u8)> = (0..n * n).map(|i| d.rgb(&acc, i % n, i / n)).collect();
+            (d.size(), px)
+        };
+        let (size, ours) = decode(&out);
+        assert_eq!(size, (u32::from(side), u32::from(side)), "{name}");
+        let (_, theirs) = decode(jpeg);
+        let err: f64 = ours
+            .iter()
+            .zip(&theirs)
+            .map(|(a, b)| {
+                f64::from(a.0.abs_diff(b.0))
+                    + f64::from(a.1.abs_diff(b.1))
+                    + f64::from(a.2.abs_diff(b.2))
+            })
+            .sum::<f64>()
+            / (ours.len() * 3) as f64;
+        // (the panel's step is 8 levels red and blue, 4 green)
+        assert!(err < 3.0, "{name}: {err:.2} levels off on average");
+    }
+}
+
+#[test]
+#[ignore = "R871 measurement"]
+fn cover_quality_sweep() {
+    let side = rp_app::kit::MUSIC_SLEEVE;
+    let n = usize::from(side);
+    let decode = |j: &[u8]| {
+        let mut d = rp_pim::jpeg::Decoder::sized(side, side);
+        let mut acc = vec![0u32; d.words()];
+        let mut at = 0;
+        while let rp_pim::jpeg::Progress::More(k) = d.feed(&j[at..], true, &mut acc).unwrap() {
+            at += k;
+        }
+        (0..n * n)
+            .flat_map(|i| {
+                let p = d.rgb(&acc, i % n, i / n);
+                [p.0, p.1, p.2]
+            })
+            .collect::<Vec<u8>>()
+    };
+    for f in [
+        "wall.jpg",
+        "base444.jpg",
+        "prog.jpg",
+        "base420.jpg",
+        "camera.jpg",
+    ] {
+        let src = std::fs::read(format!("../../shell/pim/src/jpeg_fixtures/{f}")).unwrap();
+        let rgb = decode(&src);
+        for q in [60u8, 75, 85, 92, 100] {
+            for (how, out) in [
+                ("4:2:0", crate::capture::jpeg::encode(&rgb, n, n, q)),
+                ("4:4:4", crate::capture::jpeg::encode_full(&rgb, n, n, q)),
+            ] {
+                let back = decode(&out);
+                let err: f64 = rgb
+                    .iter()
+                    .zip(&back)
+                    .map(|(a, b)| f64::from(a.abs_diff(*b)))
+                    .sum::<f64>()
+                    / rgb.len() as f64;
+                std::println!(
+                    "{f} {} B src, {how} q{q}: {} B, {err:.2} levels",
+                    src.len(),
+                    out.len()
+                );
+            }
+        }
+    }
+}

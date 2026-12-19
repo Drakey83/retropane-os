@@ -434,6 +434,9 @@ impl rp_player::engine::Os for ImageOs {
     fn radio_song(&self, out: &mut [u8]) -> (usize, bool) {
         crate::osradio::song(out)
     }
+    fn radio_heard(&mut self, afresh: bool) -> Option<rp_net::tcp::Heard> {
+        crate::osradio::heard(afresh)
+    }
 }
 
 /// The music player (its own crate since R787a: rp-player's engine), in

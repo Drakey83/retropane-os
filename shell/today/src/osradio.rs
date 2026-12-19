@@ -93,6 +93,12 @@ pub fn poll(now: u64, pkt: &mut [u8]) -> Option<([u8; 6], u16, usize)> {
     R.with(|r| r.station.poll(now, pkt))
 }
 
+/// What the stream's connection heard (R873/R875; `afresh`: counted
+/// from now).
+pub fn heard(afresh: bool) -> Option<rp_net::tcp::Heard> {
+    R.with(|r| r.station.heard(afresh))
+}
+
 /// Whether a station is wanted or playing.
 #[must_use]
 pub fn active() -> bool {

@@ -919,7 +919,12 @@ impl Media {
                         let mut n = head.len();
                         said[..n].copy_from_slice(head);
                         if ok {
-                            let why = other.map_or(&b""[..], |(_, w)| w);
+                            // (no reason: the answer was past the room,
+                            // `rp_player::hub`'s cut, as today-0176's)
+                            let why = match other.map_or(&b""[..], |(_, w)| w) {
+                                b"" => &b"an answer past the X51v's room"[..],
+                                w => w,
+                            };
                             let k = why.len().min(said.len() - n);
                             said[n..n + k].copy_from_slice(&why[..k]);
                             n += k;

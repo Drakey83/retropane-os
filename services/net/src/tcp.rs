@@ -69,6 +69,39 @@ pub const HELD: usize = 8;
 /// SACK blocks an ACK carries (no timestamps: 4 fit the 40 option bytes).
 pub const SACK_BLOCKS: usize = 4;
 
+/// What the data received went through, for a stream's health in the log
+/// (R873/R875: a live stream that runs dry tells whether the air lost
+/// segments, the peer resent them, the buffer filled, or nothing came).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Heard {
+    /// Segments that came past a hole: each a segment lost on the way
+    /// (or reordered).
+    pub past_hole: u32,
+    /// Segments wholly received before: the peer resent them (its timer
+    /// or its recovery).
+    pub again: u32,
+    /// Segments cut for a full receive buffer.
+    pub cut: u32,
+    /// The longest quiet between two segments with new data, ms.
+    pub quiet_ms: u32,
+    /// Quiets past 250 ms.
+    pub quiets: u32,
+    /// When new data last came, ms.
+    last: Option<u64>,
+}
+
+impl Heard {
+    /// New data came at `now`.
+    fn data(&mut self, now: u64) {
+        if let Some(t) = self.last {
+            let q = u32::try_from(now.saturating_sub(t)).unwrap_or(u32::MAX);
+            self.quiet_ms = self.quiet_ms.max(q);
+            self.quiets += u32::from(q > 250);
+        }
+        self.last = Some(now);
+    }
+}
+
 /// Header flags.
 pub mod flag {
     /// No more data from the sender.
@@ -263,6 +296,7 @@ pub struct Tcp<const TX: usize, const RX: usize> {
     rxt_next: u32,
     /// A duplicate ACK in recovery lets one more hole go.
     sack_send: bool,
+    heard: Heard,
 }
 
 impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
@@ -309,7 +343,28 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             sacked_n: 0,
             rxt_next: iss,
             sack_send: false,
+            heard: Heard {
+                past_hole: 0,
+                again: 0,
+                cut: 0,
+                quiet_ms: 0,
+                quiets: 0,
+                last: None,
+            },
         }
+    }
+
+    /// What the data received went through since the last
+    /// [`Tcp::heard_afresh`].
+    #[must_use]
+    pub const fn heard(&self) -> Heard {
+        self.heard
+    }
+
+    /// [`Tcp::heard`] counted from now (a song's start: its quiets from
+    /// its first data).
+    pub fn heard_afresh(&mut self) {
+        self.heard = Heard::default();
     }
 
     /// Where it is.
@@ -504,6 +559,16 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             return;
         }
         if !acceptable {
+            // data had already (the peer resent it), or past the window
+            // (the buffer full)
+            if !s.data.is_empty() {
+                let end = s.seq.wrapping_add(s.data.len() as u32);
+                if le(end, self.rcv_nxt) {
+                    self.heard.again += 1;
+                } else {
+                    self.heard.cut += 1;
+                }
+            }
             self.ack_now = true;
             return;
         }
@@ -627,11 +692,17 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             if seq != self.rcv_nxt {
                 // Past a hole: held in place; the duplicate ACK (with its
                 // SACK blocks) asks for the hole.
+                self.heard.past_hole += 1;
+                self.heard.data(now);
                 self.hold(seq, data);
                 self.ack_now = true;
                 return;
             }
             let n = data.len().min(RX - self.rx_len);
+            self.heard.cut += u32::from(n < data.len());
+            if n > 0 {
+                self.heard.data(now);
+            }
             self.rx[self.rx_len..self.rx_len + n].copy_from_slice(&data[..n]);
             self.rx_len += n;
             self.rcv_nxt = self.rcv_nxt.wrapping_add(n as u32);

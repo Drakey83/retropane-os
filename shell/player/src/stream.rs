@@ -771,6 +771,20 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.links
     }
 
+    /// What the open stream's connection heard ([`rp_net::tcp::Heard`]);
+    /// `afresh`: counted from now.
+    pub fn heard(&mut self, afresh: bool) -> Option<rp_net::tcp::Heard> {
+        let Phase::Body { sock, .. } = self.phase else {
+            return None;
+        };
+        let t = self.net.tcp(sock)?;
+        let h = t.heard();
+        if afresh {
+            t.heard_afresh();
+        }
+        Some(h)
+    }
+
     /// `b` sent up the open stream, whole or not at all.
     pub fn tell(&mut self, b: &[u8]) -> bool {
         let Phase::Body { sock, .. } = self.phase else {
