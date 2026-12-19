@@ -1503,8 +1503,11 @@ pub(super) fn wifi_pass(
         }
     }
     // the owner's switch: kept on the card when he moves it, read back
-    // once after start (on: Wi-Fi up, the saved network joined by itself)
-    if let Some(on) = crate::oswifi::take_wanted() {
+    // once after start (on: Wi-Fi up, the saved network joined by itself);
+    // both when nothing moves (R884: the write, in the switch's own pass
+    // as it slid, held the screen 131-211 ms, today-0179)
+    let still = !shell.needs_frame();
+    if let Some(on) = still.then(crate::oswifi::take_wanted).flatten() {
         let ok =
             rp_bt::bonds::Keep::write(&mut OsFiles(card), crate::oswifi::ON_PATH, &[u8::from(on)]);
         let _ = writeln!(
@@ -1512,7 +1515,7 @@ pub(super) fn wifi_pass(
             "wi-fi: switched {} by the owner, kept {ok}",
             if on { "on" } else { "off" }
         );
-    } else if crate::oswifi::restore_due(now_ms) {
+    } else if still && crate::oswifi::restore_due(now_ms) {
         let mut b = [0u8; 2];
         let kept = rp_bt::bonds::Keep::read(&mut OsFiles(card), crate::oswifi::ON_PATH, &mut b);
         if kept == Some(1) && b[0] == 1 && !crate::oswifi::is_on() {

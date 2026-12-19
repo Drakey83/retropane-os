@@ -319,7 +319,7 @@ mod image {
         };
         let _ = writeln!(
             RunLog,
-            "movement at {} ms: a frame's time between frames (R777): asleep {} us, music {} us, card asks {} us, apps drawing {} us, their other calls {} us, turning from app to app {} us; {} pen moves; a wanted frame held {} passes by the engine, {} by the aside, {} by the backdrop, {} by a reveal (the engine's: 2D {}, flip {}, armed {}, 3D {}, aside {}, copy {}, commit {}, compose {})",
+            "movement at {} ms: between frames (R777): asleep {} us, music {} us, card asks {} us, apps drawing {} us, apps' other calls {} us, app switches {} us; {} pen moves; a frame held {} passes by the engine, {} the aside, {} the backdrop, {} a reveal (engine: 2D {}, flip {}, armed {}, 3D {}, aside {}, copy {}, commit {}, compose {})",
             m.first,
             m.cost[0],
             m.cost[1],
