@@ -230,6 +230,10 @@ pub enum Ask {
     SweepSong(u8),
     FindAll,
     KeepAll(u8),
+    /// R880: song `n`'s big cover, decoded once at the sleeve's size and
+    /// written small, kept as its album's (`CARDKEEP`): every later
+    /// showing reads the small one.
+    Shrink(u8),
     /// Picture `p` of the card kept as song `n`'s album cover, copied on
     /// the card (`CARDPICK p n`, R749: a cover chosen by hand).
     Pick(u8, u8),

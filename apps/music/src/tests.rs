@@ -666,6 +666,71 @@ fn albums_read_their_covers_from_their_first_songs() {
     assert!(p.lib.m.flow.shows(pic), "a sleeve worked out from it");
 }
 
+/// R880 (the owner, kit 007fd9ba: "the local album cover take too long to
+/// load"): a song's big cover is read once at the sleeve's size and kept
+/// small for its album (`CARDKEEP`), its sleeve then read again from the
+/// small one; an album is kept small once, and a small cover never.
+#[test]
+fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&ctx(0));
+    while p.card_ask().is_some() {
+        p.net_answer(false, b"", &cx);
+    }
+    let r = p.spot(key_of(Tab::Albums)).unwrap();
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    draw_in(&mut p, &cx);
+    // a camera-sized cover: 512 pixels of fine detail, well past 32 KB
+    let noise = |x: usize, y: usize| {
+        let h = (x * 73_856_093 ^ y * 19_349_663) as u32;
+        (h as u8, (h >> 8) as u8, (x + y) as u8)
+    };
+    let mut big = vec![0u8; 512 * 1024];
+    let n = rp_pim::jpeg_out::encode_side(512, &noise, 98, &mut big[..]).unwrap();
+    big.truncate(n);
+    assert!(big.len() > 64 * 1024, "{}", big.len());
+    let al = p.lib.m.lib.album_order[0];
+    let first = p.lib.m.lib.album_first(al);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDCOVER"[..], format!("{first} 0").as_bytes()));
+    feed_answer(&mut p.lib, &cx, &big);
+    // its small copy asked to be kept for the album, before any other cover
+    let (what, arg) = card(&mut p).unwrap();
+    assert_eq!(what, b"CARDKEEP");
+    let words = std::string::String::from_utf8(arg).unwrap();
+    let (len, song) = words.split_once(' ').unwrap();
+    assert_eq!(song, format!("{first}"));
+    let len: usize = len.parse().unwrap();
+    let mut kept = Vec::new();
+    let mut piece = [0u8; 777];
+    loop {
+        let k = p.net_body(kept.len(), &mut piece, &cx);
+        if k == 0 {
+            break;
+        }
+        kept.extend_from_slice(&piece[..k]);
+    }
+    assert_eq!(kept.len(), len);
+    assert!(len < 20 * 1024 && len * 4 < big.len(), "{len} of {}", big.len());
+    // the kept copy is the sleeve's picture
+    let mut d = rp_pim::jpeg::Decoder::sized(kit::MUSIC_SLEEVE, kit::MUSIC_SLEEVE);
+    let mut acc = vec![0u32; d.words()];
+    assert_eq!(d.feed(&kept, true, &mut acc), Ok(rp_pim::jpeg::Progress::Done));
+    assert_eq!(d.size(), (176, 176));
+    assert!(p.lib.m.said.get().starts_with(b"a cover of "), "logged");
+    p.net_answer(true, b"", &cx);
+    assert!(p.lib.fetched.is_none(), "the waiting copy let go");
+    // the sleeve read again, now from the small one; once read, it shows
+    draw_in(&mut p, &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDCOVER"[..], format!("{first} 0").as_bytes()));
+    feed_answer(&mut p.lib, &cx, &kept);
+    assert!(card(&mut p).is_none_or(|(w, _)| w != b"CARDKEEP"), "a small one is never kept again");
+    draw_in(&mut p, &cx);
+    let pic = p.view().sleeve_pic_for(al).expect("kept");
+    assert_eq!((pic.w, pic.h), (kit::MUSIC_ALBUM / 2, kit::MUSIC_ALBUM));
+}
+
 /// Albums opens on the playing song's album, the player's answer before the
 /// page or after it; turned by hand first, it stays where it was put.
 #[test]

@@ -23,6 +23,14 @@ pub struct Media {
     pub started: bool,
     pub asking: Option<Ask>,
     pub fetched: Option<(Pic, u32)>,
+    /// R880: the card song whose cover the next piece is (set by the
+    /// card's answers only), the song whose cover is being read to be
+    /// kept small, the one whose small copy waits in `fetched`, and the
+    /// albums already kept small this time (never twice).
+    pub card_song: Option<u8>,
+    pub shrink: Option<u8>,
+    pub shrunk_wait: Option<u8>,
+    pub shrunk: [u32; 8],
     /// A picture chosen as the album's cover: the picture, the song, and
     /// how it stands (asking, kept: `Idle`, or `NotKept`).
     pub picked: Option<(u8, u8, Find)>,
@@ -65,6 +73,12 @@ pub struct RowCover {
 
 /// How often a row's cover is looked for (ms), and how long it may take.
 const ROW_POLL_MS: u32 = 40;
+/// R880: a card cover bigger than this (bytes) is kept small for its
+/// album once read: 176 pixels at quality 90 is 7-15 KB, so a cover
+/// already under it gains little.
+const SHRINK_OVER: u32 = 32 * 1024;
+/// The small copy's room, pixels a side (four bytes each).
+const SHRINK_ROOM: u16 = 80;
 const ROW_WAIT_MS: u32 = 8_000;
 
 /// How often a tick asks the playing song's state again (ms): its place
@@ -324,6 +338,10 @@ impl Media {
             started: false,
             asking: None,
             fetched: None,
+            card_song: None,
+            shrink: None,
+            shrunk_wait: None,
+            shrunk: [0; 8],
             picked: None,
             cover_at: Text::EMPTY,
             cover_told: false,
@@ -488,6 +506,11 @@ impl Media {
         {
             return Some(a);
         }
+        // R880: a big cover's small copy kept before the next cover is
+        // read (a sleeve waiting for it reads the small one)
+        if let (Some(n), Some(_)) = (self.shrunk_wait, self.fetched) {
+            return Some(Ask::Shrink(n));
+        }
         // the album covers on the screen, the app's and the card's
         if self.here == MUSIC
             && let Some(a) = self.m.sleeve_ask()
@@ -539,11 +562,20 @@ impl Media {
             // A new picture: the reader's sums in a slot of their own.
             // The playing song's cover at the sleeve's size (R708), a
             // picture at the Pictures page's.
-            let side = match n {
-                COVER => kit::MUSIC_SLEEVE,
-                music_app::SLEEVE0.. => self.m.sleeve_side(),
-                _ => THUMB,
-            };
+            let mut side = self.slot_side(n);
+            // R880: a big cover of a card song read once at the sleeve's
+            // size, to be kept small for its album
+            let whole = u32::from_le_bytes([size[0], size[1], size[2], size[3]]);
+            self.shrink = self.card_song.filter(|&song| {
+                let al = self.m.lib.songs.get(usize::from(song)).map(|x| x.album);
+                whole > SHRINK_OVER
+                    && self.fetched.is_none()
+                    && self.m.sweep.is_none()
+                    && al.is_some_and(|al| self.shrunk[usize::from(al / 32)] & 1 << (al % 32) == 0)
+            });
+            if self.shrink.is_some() {
+                side = kit::MUSIC_SLEEVE;
+            }
             self.dec = rp_pim::jpeg::Decoder::sized(side, side);
             self.dec.pace();
             if let Some(a) = self.acc.filter(|a| a.w != side) {
@@ -572,6 +604,15 @@ impl Media {
             Ok(rp_pim::jpeg::Progress::Done) => {
                 self.reading = 0;
                 self.started = false;
+                if let Some(song) = self.shrink.take() {
+                    self.keep_small(song, acc, size, pics);
+                    // read at the sleeve's size for its keeping: a slot
+                    // shown smaller reads the small one once it is kept
+                    if acc.w != self.slot_side(n) {
+                        *self.slot(n) = Thumb::No;
+                        return;
+                    }
+                }
                 // Kept at 16 bits, two pixels a word (`Cmd::Pic16`), the
                 // 2 x 2 ordered dither hiding the steps.
                 let Some(out) = pics.alloc_exact(acc.w / 2, acc.w) else {
@@ -597,6 +638,60 @@ impl Media {
         }
     }
 
+    /// The side slot `n`'s picture is read at: the playing song's cover at
+    /// the sleeve's (R708), the app's sleeves at their own, a picture at
+    /// the Pictures page's.
+    fn slot_side(&self, n: u8) -> u16 {
+        match n {
+            COVER => kit::MUSIC_SLEEVE,
+            music_app::SLEEVE0.. => self.m.sleeve_side(),
+            _ => THUMB,
+        }
+    }
+
+    /// R880: song `song`'s cover, just read at the sleeve's size in `acc`
+    /// from `from` bytes, written as a small JPEG into a waiting slot
+    /// ([`Ask::Shrink`] keeps it for the album). Its album is marked
+    /// either way, so a cover that won't shrink is never read twice for it.
+    fn keep_small(&mut self, song: u8, acc: Pic, from: u64, pics: &rp_app::Pics<'static>) {
+        if let Some(al) = self.m.lib.songs.get(usize::from(song)).map(|x| x.album) {
+            self.shrunk[usize::from(al / 32)] |= 1 << (al % 32);
+        }
+        // 25 KB of room: a 176-pixel sleeve at quality 90 is 7-15 KB
+        let Some(pic) = pics.alloc(SHRINK_ROOM, SHRINK_ROOM) else {
+            return;
+        };
+        let side = usize::from(acc.w);
+        let dec = self.dec.pixels();
+        let mut len = None;
+        pics.write(acc, |sums| {
+            pics.write(pic, |words| {
+                // the first quality that fits under the slot's room
+                len = [90u8, 80, 70].into_iter().find_map(|q| {
+                    rp_pim::jpeg_out::encode_side(side, &|x, y| dec.rgb(sums, x, y), q, &mut *words)
+                });
+            });
+        });
+        let mut said = [0u8; 96];
+        let mut line = rp_app::Bytes::new(&mut said);
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "a cover of {from} bytes kept small for its album: {}",
+                len.map_or(0, |n| n)
+            ),
+        );
+        let k = line.len();
+        self.m.said = Text::of(&said[..k]);
+        match len {
+            Some(n) if n as u64 * 2 < from => {
+                self.fetched = Some((pic, n as u32));
+                self.shrunk_wait = Some(song);
+            }
+            _ => pics.free(pic),
+        }
+    }
+
     pub fn card_ask(&mut self) -> Option<NetAsk> {
         if self.asking.is_some() {
             return None;
@@ -614,6 +709,7 @@ impl Media {
             Ask::Pls => self.m.pls_got = Got::Asking,
             Ask::PlsOpen(_) => self.m.pls_read = Got::Asking,
             Ask::PlsSave => self.m.pls_save = false,
+            Ask::Shrink(_) => self.shrunk_wait = None,
             Ask::Radio => self.m.radio_go = false,
             Ask::PlsDrop(_) => self.m.pls_drop = None,
             Ask::Del(_) => self.m.deleting = None,
@@ -688,7 +784,7 @@ impl Media {
                     arg: Text::of(&words[..k]),
                 }
             }
-            Ask::KeepAll(n) => {
+            Ask::KeepAll(n) | Ask::Shrink(n) => {
                 let len = self.fetched.map_or(0, |(_, len)| u64::from(len));
                 let k = join(
                     &mut words,
@@ -1062,9 +1158,15 @@ impl Media {
                 self.m.cover = Thumb::No;
                 (self.reading, self.started) = (0, false);
             }
-            Ask::Cover(_) => self.thumb_piece(COVER, ok, body, cx),
+            Ask::Cover(n) => {
+                self.card_song = Some(n);
+                self.thumb_piece(COVER, ok, body, cx);
+                self.card_song = None;
+            }
             Ask::Sleeve(k, al) => {
+                self.card_song = Some(self.m.lib.album_first(al));
                 self.thumb_piece(music_app::SLEEVE0 + k, ok, body, cx);
+                self.card_song = None;
                 self.m.sleeve_read(self.started, k, al);
             }
             Ask::Art(k) => {
@@ -1128,6 +1230,13 @@ impl Media {
                             s.find = Find::Idle;
                         }
                     }
+                }
+            }
+            // R880: kept or not, the waiting copy let go; a sleeve left to
+            // read reads the small one now (the OS found the album again)
+            Ask::Shrink(_) => {
+                if let (Some((pic, _)), Some(pics)) = (self.fetched.take(), cx.pics) {
+                    pics.free(pic);
                 }
             }
             Ask::KeepAll(_) => {
@@ -1239,7 +1348,7 @@ impl Media {
                 out[..k].copy_from_slice(&from[..k]);
                 k
             }
-            Some(Ask::KeepAll(_)) => {
+            Some(Ask::KeepAll(_) | Ask::Shrink(_)) => {
                 let (Some((pic, len)), Some(pics)) = (self.fetched, cx.pics) else {
                     return 0;
                 };

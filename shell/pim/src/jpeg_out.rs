@@ -131,24 +131,46 @@ fn scaled(base: &[u8; 64], quality: u8) -> [u8; 64] {
     out
 }
 
+/// Where the bytes go: a byte buffer, or a picture slot's words (four
+/// bytes a word, the first lowest: the Music app keeps a cover there).
+pub trait Sink {
+    /// Byte `n` set to `c`; false when past the end.
+    fn set(&mut self, n: usize, c: u8) -> bool;
+}
+
+impl Sink for [u8] {
+    fn set(&mut self, n: usize, c: u8) -> bool {
+        self.get_mut(n).map(|o| *o = c).is_some()
+    }
+}
+
+impl Sink for [u32] {
+    fn set(&mut self, n: usize, c: u8) -> bool {
+        self.get_mut(n / 4)
+            .map(|w| {
+                let sh = 8 * (n % 4);
+                *w = *w & !(0xFF << sh) | u32::from(c) << sh;
+            })
+            .is_some()
+    }
+}
+
 /// Bytes into the caller's buffer: `None` once past its end.
-struct Out<'a> {
-    b: &'a mut [u8],
+struct Out<'a, S: Sink + ?Sized> {
+    b: &'a mut S,
     n: usize,
     full: bool,
     acc: u32,
     bits: u32,
 }
 
-impl Out<'_> {
+impl<S: Sink + ?Sized> Out<'_, S> {
     fn put(&mut self, s: &[u8]) {
         for &c in s {
-            match self.b.get_mut(self.n) {
-                Some(o) => {
-                    *o = c;
-                    self.n += 1;
-                }
-                None => self.full = true,
+            if self.b.set(self.n, c) {
+                self.n += 1;
+            } else {
+                self.full = true;
             }
         }
     }
@@ -178,7 +200,13 @@ impl Out<'_> {
 }
 
 /// One 8x8 block (level-shifted samples) coded: its DC from `pred`.
-fn block(o: &mut Out<'_>, f: &[i32; 64], q: &[u8; 64], chroma: usize, pred: &mut i32) {
+fn block<S: Sink + ?Sized>(
+    o: &mut Out<'_, S>,
+    f: &[i32; 64],
+    q: &[u8; 64],
+    chroma: usize,
+    pred: &mut i32,
+) {
     // The forward DCT: F(u,v) = 1/4 sum K[x][u] K[y][v] f(x,y).
     let mut tmp = [0i64; 64];
     for y in 0..8 {
@@ -245,6 +273,21 @@ pub fn encode(
     quality: u8,
     out: &mut [u8],
 ) -> Option<usize> {
+    encode_side(SIDE, px, quality, out)
+}
+
+/// A square of `side` pixels (a multiple of 16, at most 4,080) written as
+/// [`encode`] does, into any [`Sink`].
+#[inline(never)]
+pub fn encode_side<S: Sink + ?Sized>(
+    side: usize,
+    px: &dyn Fn(usize, usize) -> (u8, u8, u8),
+    quality: u8,
+    out: &mut S,
+) -> Option<usize> {
+    if side == 0 || !side.is_multiple_of(16) || side > 4_080 {
+        return None;
+    }
     let ql = scaled(&Q_LUMA, quality);
     let qc = scaled(&Q_CHROMA, quality);
     let mut o = Out {
@@ -262,9 +305,9 @@ pub fn encode(
         o.put(&[0xFF, 0xDB, 0, 67, t]);
         o.put(q);
     }
-    let side = SIDE as u8;
+    let (hi, lo) = ((side >> 8) as u8, side as u8);
     o.put(&[
-        0xFF, 0xC0, 0, 17, 8, 0, side, 0, side, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
+        0xFF, 0xC0, 0, 17, 8, hi, lo, hi, lo, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
     ]);
     for (class, t, counts, syms) in [
         (0u8, 0u8, &DC_COUNTS[0], &DC_SYMS[..]),
@@ -288,8 +331,8 @@ pub fn encode(
             ((32_768 * r - 27_439 * g - 5_329 * b + 32_768) >> 16) + 128,
         )
     };
-    for my in 0..SIDE / 16 {
-        for mx in 0..SIDE / 16 {
+    for my in 0..side / 16 {
+        for mx in 0..side / 16 {
             // Four luma blocks, then the two colours at a quarter.
             for b in 0..4 {
                 let mut f = [0i32; 64];
@@ -371,6 +414,43 @@ mod tests {
         }
         // Too small a buffer: refused, never cut.
         assert_eq!(encode(&scene, 85, &mut [0u8; 600]), None);
+    }
+
+    /// R880: an album's cover kept at the sleeve's 176 pixels, written
+    /// into a picture slot's words, reads back as the picture, in the
+    /// bytes a card keeps (a 176-pixel cover in 10-20 KB).
+    #[test]
+    fn a_sleeve_written_into_words_reads_back_as_the_sleeve() {
+        const S: usize = 176;
+        let scene = |x: usize, y: usize| {
+            let r = (x * 255 / (S - 1)) as u8;
+            let g = (y * 255 / (S - 1)) as u8;
+            let b = ((x * 7 + y * 3) % 256) as u8;
+            (r, g, b)
+        };
+        let mut words = std::vec![0u32; 24 * 1024 / 4];
+        let t = std::time::Instant::now();
+        let n = encode_side(S, &scene, 90, &mut words[..]).expect("fits");
+        let took = t.elapsed();
+        let bytes: std::vec::Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let mut d = Decoder::sized(S as u16, S as u16);
+        let mut acc = std::vec![0u32; d.words()];
+        assert_eq!(d.feed(&bytes[..n], true, &mut acc), Ok(Progress::Done));
+        let mut total = 0u64;
+        for y in 0..S {
+            for x in 0..S {
+                let (a, b) = (d.rgb(&acc, x, y), scene(x, y));
+                total += u64::from(a.0.abs_diff(b.0))
+                    + u64::from(a.1.abs_diff(b.1))
+                    + u64::from(a.2.abs_diff(b.2));
+            }
+        }
+        let mean = total as f64 / (S * S * 3) as f64;
+        std::println!("176 px at quality 90: {n} bytes, {mean:.2} levels off, {took:?}");
+        assert!(mean < 6.0, "{mean:.2} levels off");
+        assert!((2_000..20 * 1024).contains(&n), "{n} bytes");
+        // not a multiple of 16: refused
+        assert_eq!(encode_side(100, &scene, 90, &mut words[..]), None);
     }
 
     #[test]
