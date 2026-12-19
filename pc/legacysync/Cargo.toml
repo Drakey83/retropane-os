@@ -29,6 +29,7 @@ rp-ce-setup = { path = "../../personality/ce/setup" }
 # the X51v's own renderers (the 2D engine's model, the image's set-up
 # code), made a video.
 rp-capture = { path = "../../services/capture", features = ["alloc"] }
+rp-player = { path = "../../shell/player" }
 rp-draw = { path = "../../drivers/draw" }
 rp-app = { path = "../../apps/api" }
 rp-today = { path = "../../shell/today" }
@@ -41,6 +42,7 @@ rp-vram-map = { path = "../../drivers/vram-map" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-gfx = { path = "../../drivers/gfx" }
 rp-shell = { path = "../../shell/core" }
+rp-weather = { path = "../../shell/weather" }
 # A recording's game played on the PC (R620): the X51v's own frame
 # checks and runs (rp-port), the 2700G driver's set-up and feed, into the
 # emulator's 2700G model built as a DLL.

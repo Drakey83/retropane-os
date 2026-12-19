@@ -1369,16 +1369,23 @@ impl Wifi {
             && match self.doze {
                 Doze::Auto => now.saturating_sub(self.busy_at) >= DOZE_AFTER_MS,
                 Doze::On => true,
-                // R866: the setting's "never doze" yields to music on a
-                // headset (`rx_ours`, told each pass: the headset's music
-                // playing): today-0171, power save set Off mid-run, the
-                // awake chip took the shared air and the A50 fell 159-196
-                // ms behind four times, its radio full, the CPU on time
-                Doze::Off => self.rx_ours,
+                Doze::Off => false,
             };
-        // R866: under a headset's music Wi-Fi isn't carrying, the chip
-        // wakes every fifth beacon, not each one (`power_block_every`)
-        let every = if doze && self.rx_ours { DEEP_EVERY } else { 0 };
+        // R885: under a headset's card music the air chooses how Wi-Fi
+        // wakes (`image::wake_pick`): every fifth beacon (R866's guess,
+        // today-0180: 150-980 ms behind), every beacon, or awake
+        // (today-0167: clean), whichever let the headset take the most
+        let pick = crate::image::wake_pick();
+        let doze = if self.rx_ours && s.up() && !streaming {
+            pick != 2
+        } else {
+            doze
+        };
+        let every = if doze && self.rx_ours && pick == 0 {
+            DEEP_EVERY
+        } else {
+            0
+        };
         if doze != r.dozing() || every != r.every() {
             let was = r.dozing();
             let told = r.power_save_every(self.aid, doze, every);

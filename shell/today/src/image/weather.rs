@@ -1329,6 +1329,9 @@ pub(super) fn sky_log(
 /// The real radar (R184): the place's map coloured in the look shown, the
 /// rain's frames composed a step a pass, the frame shown blended over it.
 #[inline(never)]
+// steering only (the pixels are the renderers', at full speed): built
+// small to keep rp-today in its 2,916,352 B (R898, R899)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn radar_pass(
     real: &Option<Option<u8>>,
@@ -1392,6 +1395,8 @@ pub(super) fn radar_pass(
             // Its window round the map (R214: this path never
             // painted it).
             rp_today::show_window(gfx.two_d(), shell.radar_window());
+            let mapped = ls.layers_of == Some(MapOf::Place);
+            rec_radar(ls, card, shell, look.filter(|_| mapped), true, now_ms);
             ls.backdrop_shown = look;
             let _ = writeln!(
                 RunLog,
@@ -1726,9 +1731,52 @@ pub(super) fn radar_pass(
             if let Some(t) = split {
                 wall_split_line(t);
             }
+            rec_radar(ls, card, shell, None, want.is_some(), now_ms);
             ls.backdrop_shown = want;
         }
     }
+}
+
+/// R898: the radar's map into the recording ([`rp_capture::event::RADAR`]):
+/// `look` the map's (`None`: not here yet, the water), `on` false the
+/// wallpaper back.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn rec_radar(
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    shell: &Shell,
+    look: Option<rp_weather::maplayers::Look>,
+    on: bool,
+    now_ms: u64,
+) {
+    if ls.recording.live.is_none() {
+        return;
+    }
+    let mut d = [0u8; 10 + 8];
+    let mut n = 0;
+    if on {
+        let k = shell.radar_key();
+        d[0] = match look {
+            Some(rp_weather::maplayers::Look::Paper) => 0,
+            Some(rp_weather::maplayers::Look::Night) => 2,
+            Some(_) => 1,
+            None => 0xFF,
+        };
+        d[1..5].copy_from_slice(&k.lat.to_le_bytes());
+        d[5..9].copy_from_slice(&k.lon.to_le_bytes());
+        d[9] = k.zoom;
+        let (b, m) = rp_today::rec::backdrop_bytes(shell.radar_window());
+        d[10..10 + m].copy_from_slice(&b[..m]);
+        n = 10 + m;
+    }
+    super::recorder::rec_event(
+        &mut *ls.recording,
+        card,
+        now_ms,
+        rp_capture::event::RADAR,
+        &d[..n],
+    );
 }
 
 /// The radar's borrowed pages (a bit each) whose "not made" was already

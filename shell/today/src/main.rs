@@ -1383,7 +1383,7 @@ mod image {
     mod player;
     #[allow(clippy::wildcard_imports)]
     use player::*;
-    pub(crate) use player::{coex_trial, hs_music};
+    pub(crate) use player::{coex_trial, hs_music, wake_pick};
 
     /// Wi-Fi's slot.
 

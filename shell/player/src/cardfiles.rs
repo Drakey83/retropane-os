@@ -363,6 +363,12 @@ impl Opened {
         }
     }
 
+    /// The file's path on the card (empty: a stream).
+    #[must_use]
+    pub fn path(&self) -> &[u8] {
+        &self.path[..self.len]
+    }
+
     /// The file's name (no folder), as the card has it.
     #[must_use]
     pub fn name(&self) -> &[u8] {

@@ -174,8 +174,15 @@ fn capture(args: &[String]) -> Result<(), String> {
     }
     let pics = rp_legacysync::capture::new_pics();
     let format = rp_legacysync::capture::Format::for_path(&out, quality);
-    let video =
-        rp_legacysync::capture::video_as(&file, wall.as_deref(), pics, fps, format, &mut |_| None)?;
+    let video = rp_legacysync::capture::video_as(
+        &file,
+        wall.as_deref(),
+        pics,
+        fps,
+        format,
+        &mut |_| None,
+        &|p| rp_legacysync::recordings::song_file(None, p),
+    )?;
     std::fs::write(&out, &video).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!(
         "legacysync: {} made from {} ({} KB) in {:.1} s: {} KB",

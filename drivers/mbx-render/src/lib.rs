@@ -583,6 +583,9 @@ pub struct FrameStats {
     pub px_dither: u32,
     /// Pixels converted from the work picture into the screen.
     pub px_convert: u32,
+    /// R899: pictures made from their earlier version's copy by their
+    /// changed rows, not uploaded whole.
+    pub rows_in: u32,
     /// Blits queued.
     pub blits: u32,
     /// Rectangles copied forward from the picture on screen.
@@ -2436,11 +2439,61 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             return Ok(at);
         }
         let pics = self.pics.ok_or(Miss::NoStore)?;
+        // R899: renewed from the version in the cache, only its changed
+        // rows copied in (Notes' ink: a stroke's rows, not 79 KB a move)
+        if let Some(at) = self.rows_in(pics, pic, key) {
+            return Ok(at);
+        }
         match pics.read(pic, |px| self.upload(key, px)) {
             Some(Some(at)) => Ok(at),
             Some(None) => Err(Miss::TooBig),
             None => Err(pics.why_not(pic)),
         }
+    }
+
+    /// R899: `pic` made from its slot's earlier version in the cache by
+    /// copying the rows changed since ([`rp_draw::pics::Pics::delta`]):
+    /// its place, the cache's entry now under `key`; `None`: upload it
+    /// whole. An entry this frame already draws is left as it is.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn rows_in(
+        &mut self,
+        pics: &rp_draw::pics::Pics<'_>,
+        pic: rp_draw::pics::Pic,
+        key: usize,
+    ) -> Option<usize> {
+        let (b, y0, y1) = pics.delta(pic)?;
+        let old = ((pic.key() & !0xFFFF) | u32::from(b)) as usize;
+        let old = old << 2 | 1;
+        let now = self.frame_no;
+        let e = self
+            .images
+            .iter()
+            .position(|e| e.is_some_and(|e| e.0 == old && e.3 != now))?;
+        let (_, off, bytes, _) = self.images[e]?;
+        let w = usize::from(pic.w);
+        if bytes < w * usize::from(pic.h) * 4 {
+            return None;
+        }
+        let at = self.l.images.0 + off;
+        // the engine may still be drawing from it
+        self.wait();
+        if y0 <= y1 {
+            let (y0, y1) = (usize::from(y0), usize::from(y1).min(usize::from(pic.h) - 1));
+            pics.read(pic, |px| {
+                if let Some(rows) = px.get(y0 * w..(y1 + 1) * w) {
+                    self.mem.store(at + y0 * w * 4, rows);
+                    self.mem.sync();
+                }
+            })?;
+            self.last.image_bytes += ((y1 + 1 - y0) * w * 4) as u32;
+        } else {
+            pics.read(pic, |_| ())?;
+        }
+        self.images[e] = Some((key, off, bytes, now));
+        self.last.rows_in += 1;
+        Some(at)
     }
 
     /// An uploaded picture's place, by key (marked drawn this frame).

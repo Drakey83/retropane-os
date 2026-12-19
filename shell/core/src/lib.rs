@@ -6287,7 +6287,20 @@ impl Shell {
             (hi, lo)
         };
         let k = rp_draw::changes::KEY_WORDS;
-        let n = rp_draw::changes::cmd_keys(f, now);
+        // R899: a picture renewed from the one the last frame showed (Notes'
+        // ink) compared as that one, its changed rows marked alone, its own
+        // key put back for the next frame
+        let mut renewed = [(0usize, [0u32; 4], Rect::new(0, 0, 0, 0)); 4];
+        let mut nr = 0;
+        let n = match self.app_pics {
+            Some(p) => {
+                rp_draw::changes::cmd_keys_by(f, now, &|pic| p.delta(pic), 4, &mut |i, key, r| {
+                    renewed[nr] = (i, key, r);
+                    nr += 1;
+                })
+            }
+            None => rp_draw::changes::cmd_keys(f, now),
+        };
         if leaving {
             // Today's last list, as the picture the caller keeps shows it.
             self.left_today = true;
@@ -6316,6 +6329,16 @@ impl Shell {
                     });
                 }
                 _ => f.damage(Rect::new(0, 0, W, H)),
+            }
+            for &(_, _, r) in &renewed[..nr] {
+                if r.w > 0 && r.h > 0 {
+                    f.damage(r);
+                }
+            }
+        }
+        for &(i, key, _) in &renewed[..nr] {
+            if let Some(s) = now.get_mut(i * k..(i + 1) * k) {
+                s.copy_from_slice(&key);
             }
         }
         // An app's window opening on the renderer's layers ([`OpenStep`]):

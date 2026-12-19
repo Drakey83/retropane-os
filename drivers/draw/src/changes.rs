@@ -89,6 +89,85 @@ pub fn cmd_keys(f: &Frame, out: &mut [u32]) -> Option<usize> {
     Some(n)
 }
 
+/// [`cmd_keys`], a picture renewed from an earlier version keyed as that
+/// version (R899): if the last frame showed that version, the two compare
+/// the same and `renewed` is told the command's place in the list, its
+/// own key (to keep for the next frame) and the rows it changed on the
+/// screen, to mark alone (Notes' ink: a stroke's rows, not its 448 x 352
+/// sheet). `delta` is the store's [`crate::pics::Pics::delta`]. At most
+/// `most` pictures so; any more keyed as they are.
+pub fn cmd_keys_by(
+    f: &Frame,
+    out: &mut [u32],
+    delta: &dyn Fn(crate::pics::Pic) -> Option<(u16, u16, u16)>,
+    most: usize,
+    renewed: &mut dyn FnMut(usize, [u32; KEY_WORDS], Rect),
+) -> Option<usize> {
+    if f.overflowed() {
+        return None;
+    }
+    let (mut n, mut told) = (0, 0);
+    for (c, clip) in f.cmds_clipped() {
+        let Some(k) = key(f, c, clip) else {
+            continue;
+        };
+        let was = match *c {
+            Cmd::Cover { pic, y, .. } | Cmd::Pic { pic, y, .. } | Cmd::Pic16 { pic, y, .. }
+                if told < most =>
+            {
+                delta(pic).map(|(b, y0, y1)| {
+                    let old = crate::pics::Pic::of_key(
+                        (pic.key() & !0xFFFF) | u32::from(b),
+                        pic.w,
+                        pic.h,
+                    );
+                    let c2 = match *c {
+                        Cmd::Cover { x, color, .. } => Cmd::Cover {
+                            x,
+                            y,
+                            pic: old,
+                            color,
+                        },
+                        Cmd::Pic { x, .. } => Cmd::Pic { x, y, pic: old },
+                        _ => Cmd::Pic16 { x: 0, y, pic: old },
+                    };
+                    let c2 = match (c2, *c) {
+                        (Cmd::Pic16 { y, pic, .. }, Cmd::Pic16 { x, .. }) => {
+                            Cmd::Pic16 { x, y, pic }
+                        }
+                        (c2, _) => c2,
+                    };
+                    (
+                        c2,
+                        i32::from(y) + i32::from(y0),
+                        i32::from(y) + i32::from(y1) + 1,
+                    )
+                })
+            }
+            _ => None,
+        };
+        let slot = out.get_mut(n * KEY_WORDS..(n + 1) * KEY_WORDS)?;
+        match was.and_then(|(c2, top, end)| Some((key(f, &c2, clip)?, top, end))) {
+            Some((k2, top, end)) => {
+                slot.copy_from_slice(&k2);
+                let b = area(&k);
+                let t = top.max(i32::from(b.y));
+                let e = end.min(i32::from(b.y) + i32::from(b.h));
+                let rows = if t < e {
+                    Rect::new(b.x, t as u16, b.w, (e - t) as u16)
+                } else {
+                    Rect::new(b.x, b.y, 0, 0)
+                };
+                renewed(n, k, rows);
+                told += 1;
+            }
+            None => slot.copy_from_slice(&k),
+        }
+        n += 1;
+    }
+    Some(n)
+}
+
 /// Whether `f`'s commands' keys are exactly `keys` (from [`cmd_keys`]),
 /// worked out one at a time, with no room needed: a list kept for a
 /// screen still matches the screen as it would be drawn now. `false` for

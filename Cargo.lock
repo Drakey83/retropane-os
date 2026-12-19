@@ -1077,11 +1077,13 @@ dependencies = [
  "rp-mbx-render",
  "rp-mbx3d-render",
  "rp-pim",
+ "rp-player",
  "rp-port",
  "rp-ring",
  "rp-shell",
  "rp-today",
  "rp-vram-map",
+ "rp-weather",
 ]
 
 [[package]]

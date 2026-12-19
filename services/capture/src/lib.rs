@@ -65,6 +65,17 @@ pub mod tag {
     pub const EVENT: u8 = 8;
     /// The end: ms since the last.
     pub const END: u8 = 9;
+    /// R898, R899: rows of a picture renewed from one the recording has
+    /// whole: its key, that one's key, the first row and the rows' count,
+    /// whether it is the last such part (the picture whole then), the
+    /// rows' words squeezed ([`crate::lz`], no dictionary). A pen's stroke
+    /// sends its few rows, not Notes' 79 KB layer each move.
+    pub const PIC_ROWS: u8 = 10;
+    /// R898: a picture by its maker's recipe, not its words (a turning
+    /// sleeve's 77 KB as 25 bytes, a map from the card's own map file):
+    /// key, width, height (`var`s), the recipe's three words; a sleeve's
+    /// cover sent before it.
+    pub const PIC_RECIPE: u8 = 11;
 }
 
 /// The events' kinds ([`tag::EVENT`]).
@@ -151,6 +162,21 @@ pub mod event {
     /// named by [`FACE`], [`FACE_HELD`] and [`FACE_GONE`] under
     /// [`crate::cards::FACE_AT`] and the app's number.
     pub const CARDS: u8 = 20;
+    /// The music as it changed (R898, the owner: "why doesnt the video
+    /// record capture the music that is playing"): playing (1), paused (2)
+    /// or stopped (0); from a stream (1) or a file (0); its place in the
+    /// song (ms, 4 bytes); then the file's path on the card. A few bytes
+    /// at each change, where its sound would be 176 KB a second: LegacySync
+    /// plays the same file through the X51v's own player into the video.
+    pub const MUSIC: u8 = 21;
+    /// R898: the radar's map into the wallpaper, as the X51v drew it there
+    /// outside any frame (the owner: "its not rendering the map for the
+    /// radar either"): the look (0 Paper, 1 Ink, 2 Night), the place
+    /// (latitude, longitude in thousandths, 4 bytes each), the zoom, then
+    /// the window round it ([`BACKDROP`]'s bytes); the look 0xFF: the map
+    /// not here yet (the look's water in the window). Empty: the wallpaper
+    /// back. LegacySync colors the map from the card's own map file.
+    pub const RADAR: u8 = 22;
 }
 
 /// The task switcher's frames in a recording ([`event::CARDS`], R479): the
@@ -430,6 +456,13 @@ pub struct Recorder<'a> {
     armed: bool,
     /// Frames that only defined, before the first recorded.
     pub arming: u32,
+    /// R898, R899: the store, asked which rows a renewed picture changed
+    /// (none: every picture sent whole).
+    pub store: Option<&'static rp_draw::pics::Pics<'static>>,
+    /// Pictures sent as their changed rows.
+    pub rows_sent: u32,
+    /// R898: pictures sent as their recipe.
+    pub recipes_sent: u32,
 }
 
 /// A picture's words, for the recorder: `f` is given them (the store's
@@ -473,6 +506,9 @@ impl<'a> Recorder<'a> {
             budget: usize::MAX,
             armed: false,
             arming: 0,
+            store: None,
+            rows_sent: 0,
+            recipes_sent: 0,
         })
     }
 
@@ -827,8 +863,20 @@ impl<'a> Recorder<'a> {
             }
             self.pics[slot] = 0;
         }
+        // R898: made by a recipe the replay knows: its few words
+        if let Some((a, b, c)) = self.store.and_then(|s| s.recipe_of(pic)) {
+            return self.recipe(pic, key, (a, b, c), pics, sink);
+        }
         if self.budget == 0 {
             return false;
+        }
+        // R898, R899: renewed from the version the recording has whole,
+        // only its changed rows
+        if self.part.is_none_or(|(k, _)| k != key)
+            && let Some((b, y0, y1)) = self.store.and_then(|s| s.delta(pic))
+            && self.pics[slot] == u32::from(b) + 1
+        {
+            return self.rows(pic, key, b, (y0, y1), pics, sink);
         }
         // Resumed where it stopped (a picture gone since is begun again
         // under its new key: the player keeps parts by key).
@@ -894,6 +942,106 @@ impl<'a> Recorder<'a> {
         }
         // A stale handle: nothing to wait for.
         self.part = None;
+        true
+    }
+
+    /// `pic` (`key`) sent as its recipe ([`tag::PIC_RECIPE`]); a sleeve's
+    /// cover first (false while it is still going).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn recipe(
+        &mut self,
+        pic: Pic,
+        key: u32,
+        (a, b, c): (u32, u32, u32),
+        pics: PicWords<'_>,
+        sink: &mut dyn Sink,
+    ) -> bool {
+        if let Some((_, _, _, n)) = rp_draw::sleeve::of_recipe(a)
+            && n != 0
+            && !self.pic(Pic::of_key(b, n / 2, n), pics, sink)
+        {
+            return false;
+        }
+        let slot = (key >> 16) as usize % PIC_SLOTS;
+        self.def_bytes += record(sink, tag::PIC_RECIPE, &|o| {
+            o.u32(key);
+            o.var(u32::from(pic.w));
+            o.var(u32::from(pic.h));
+            o.u32(a);
+            o.u32(b);
+            o.u32(c);
+        }) as u64;
+        self.pics[slot] = (key & 0xFFFF) + 1;
+        // (no words summed: back from a game it is sent again)
+        self.pics[PIC_SLOTS + slot] = 0;
+        self.recipes_sent += 1;
+        true
+    }
+
+    /// `pic` (`key`) sent as rows `y0` to `y1` against the version `base`
+    /// of its slot the recording has whole ([`tag::PIC_ROWS`]).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn rows(
+        &mut self,
+        pic: Pic,
+        key: u32,
+        base: u16,
+        (y0, y1): (u16, u16),
+        pics: PicWords<'_>,
+        sink: &mut dyn Sink,
+    ) -> bool {
+        let slot = (key >> 16) as usize % PIC_SLOTS;
+        let base_key = (key & !0xFFFF) | u32::from(base);
+        let w = usize::from(pic.w).max(1);
+        let (first, rows) = if y0 > y1 {
+            (0, 0)
+        } else {
+            let y0 = usize::from(y0).min(usize::from(pic.h));
+            (y0, (usize::from(y1) + 1).min(usize::from(pic.h)) - y0)
+        };
+        let per = (PIC_PART / 4 / w).max(1);
+        let (table, out) = (&mut *self.table, &mut *self.out);
+        let raw = &mut self.buf[BODY..BODY + PIC_PART];
+        let budget = &mut self.budget;
+        let (mut bytes, mut hash) = (0usize, 0u32);
+        let ok = pics(pic, &mut |words: &[u32]| {
+            hash = sum(words);
+            let mut r = 0;
+            loop {
+                let n = per.min(rows - r);
+                let at = first + r;
+                let part = words.get(at * w..(at + n) * w).unwrap_or(&[]);
+                *budget = budget.saturating_sub(part.len());
+                for (b, x) in raw.as_chunks_mut::<4>().0.iter_mut().zip(part) {
+                    *b = x.to_le_bytes();
+                }
+                let mut o = Writer::new(&mut out[..]);
+                lz::compress(&raw[..part.len() * 4], 0, table, &mut o);
+                let len = o.len();
+                let squeezed = &out[..len];
+                r += n;
+                let last = r >= rows;
+                bytes += record(sink, tag::PIC_ROWS, &|o| {
+                    o.u32(key);
+                    o.u32(base_key);
+                    o.var(at as u32);
+                    o.var(n as u32);
+                    o.u8(u8::from(last));
+                    o.put(squeezed);
+                });
+                if last {
+                    break;
+                }
+            }
+        });
+        self.def_bytes += bytes as u64;
+        if ok {
+            self.pics[slot] = (key & 0xFFFF) + 1;
+            self.pics[PIC_SLOTS + slot] = hash;
+            self.rows_sent += 1;
+        }
         true
     }
 }

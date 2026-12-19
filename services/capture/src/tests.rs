@@ -614,3 +614,149 @@ fn a_recording_never_stops_for_its_tables_filling() {
     }
     assert_eq!(got, fonts.len(), "every frame played back");
 }
+
+/// R898, R899: a picture renewed with its rows said goes into the
+/// recording as those rows (Notes' ink: a stroke's rows, not the layer),
+/// and the player makes each version back word for word.
+#[test]
+fn a_renewed_picture_goes_as_its_changed_rows_and_comes_back_whole() {
+    let block: &'static mut [u32] =
+        alloc::boxed::Box::leak(alloc::vec![0u32; Pics::words(&[(8, 8, 2)])].into_boxed_slice());
+    let pics: &'static Pics<'static> =
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(Pics::new(block, &[(8, 8, 2)])));
+    let mut pic = pics.alloc(8, 8).unwrap();
+    pics.write(pic, |w| {
+        for (i, x) in w.iter_mut().enumerate() {
+            *x = i as u32;
+        }
+    });
+    let words = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"test-build", 1000, &mut file).unwrap();
+    rec.store = Some(pics);
+    let mut want = Vec::new();
+    for n in 0..4u32 {
+        if n > 0 {
+            pic = pics.renew(pic).unwrap();
+            let row = (n * 2) as usize;
+            pics.write(pic, |w| {
+                for x in &mut w[row * 8..row * 8 + 8] {
+                    *x = 1000 + n;
+                }
+            });
+            pics.rows(pic, row as u16, row as u16);
+        }
+        let mut f = Frame::new();
+        f.push(Cmd::Pic { x: 0, y: 0, pic });
+        rec.frame(1000 + 33 * u64::from(n), &f, 0..0, &words, &mut file);
+        want.push(pics.read(pic, <[u32]>::to_vec).unwrap());
+    }
+    assert_eq!(rec.stopped(), None);
+    assert_eq!(rec.rows_sent, 3, "each renewal as its one row");
+    rec.end(1200, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut got = Vec::new();
+    while let Some(item) = p.read().unwrap() {
+        if let Item::Pic { key } = item {
+            got.push(p.pic(key).unwrap().words.clone());
+        }
+    }
+    assert_eq!(got, want);
+}
+
+/// R898: a frame naming a picture the recording never had is drawn
+/// without it, everything else as it was (it was left out whole: the
+/// owner's Notes, the map page, the album row, 2026-12-19).
+#[test]
+fn a_frame_is_drawn_without_a_picture_it_never_had() {
+    let mut block = alloc::vec![0u32; Pics::words(&[(8, 8, 2)])];
+    let pics = Pics::new(&mut block, &[(8, 8, 2)]);
+    let pic = pics.alloc(8, 8).unwrap();
+    let none = |_: Pic, _: &mut dyn FnMut(&[u32])| false;
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"test-build", 1000, &mut file).unwrap();
+    let mut f = Frame::new();
+    f.push(Cmd::Fill {
+        r: rp_draw::Rect::new(1, 2, 3, 4),
+        color: 0xFF12_3456,
+    });
+    f.push(Cmd::Pic { x: 0, y: 0, pic });
+    f.push(Cmd::Fill {
+        r: rp_draw::Rect::new(5, 6, 7, 8),
+        color: 0xFF65_4321,
+    });
+    rec.frame(1000, &f, 0..0, &none, &mut file);
+    rec.end(1100, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut drawn = None;
+    while let Some(item) = p.read().unwrap() {
+        if let Item::Frame { .. } = item {
+            let mut g = Frame::new();
+            assert!(p.frame(&mut g, &|_| None).is_err());
+            p.frame_without(&mut g, &|_| None).unwrap();
+            drawn = Some(g.cmds().filter(|c| matches!(c, Cmd::Fill { .. })).count());
+            assert!(!g.cmds().any(|c| matches!(c, Cmd::Pic { .. })));
+        }
+    }
+    assert_eq!(drawn, Some(2));
+}
+
+/// R898: a picture its maker gave a recipe for (Music's turning sleeve)
+/// goes into the recording as the recipe, its cover before it, and the
+/// player makes the very words the app painted; one the player can't make
+/// (a map without its card) is left out, never a wrong picture.
+#[test]
+fn a_sleeve_goes_as_its_recipe_and_comes_back_word_for_word() {
+    use rp_draw::sleeve;
+    const N: u16 = 64;
+    let w = 120u16;
+    let classes = [(N / 2, N, 1), (w / 2, sleeve::TALL, 1), (8, 8, 1)];
+    let block: &'static mut [u32] =
+        alloc::boxed::Box::leak(alloc::vec![0u32; Pics::words(&classes)].into_boxed_slice());
+    let pics: &'static Pics<'static> =
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(Pics::new(block, &classes)));
+    let cover = pics.alloc(N / 2, N).unwrap();
+    pics.write(cover, |px| {
+        for (i, x) in px.iter_mut().enumerate() {
+            *x = (i as u32).wrapping_mul(0x9E37_79B9);
+        }
+    });
+    let a = sleeve::recipe(w, 40, true, N);
+    let pic = pics.alloc(w / 2, sleeve::TALL).unwrap();
+    let words = pics.read(cover, <[u32]>::to_vec).unwrap();
+    pics.write(pic, |out| {
+        sleeve::from_recipe(a, cover.key(), Some(&words), out).unwrap();
+    });
+    pics.recipe(pic, a, cover.key(), 0);
+    let painted = pics.read(pic, <[u32]>::to_vec).unwrap();
+    // a map's: the player has no maker for it here
+    let map = pics.alloc(8, 8).unwrap();
+    pics.recipe(map, 2, 1, 2);
+    let read = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"test-build", 1000, &mut file).unwrap();
+    rec.store = Some(pics);
+    let mut f = Frame::new();
+    f.push(Cmd::Pic16 { x: 0, y: 0, pic });
+    f.push(Cmd::Pic {
+        x: 0,
+        y: 0,
+        pic: map,
+    });
+    rec.frame(1000, &f, 0..0, &read, &mut file);
+    assert_eq!(rec.recipes_sent, 2);
+    rec.end(1100, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut got = alloc::collections::BTreeMap::new();
+    while let Some(item) = p.read().unwrap() {
+        if let Item::Pic { key } = item {
+            got.insert(key, p.pic(key).unwrap().words.clone());
+        }
+    }
+    assert_eq!(got.get(&pic.key()), Some(&painted));
+    assert_eq!(got.get(&cover.key()), Some(&words));
+    assert_eq!(got.get(&map.key()), None);
+}

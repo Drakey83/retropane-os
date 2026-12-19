@@ -1457,7 +1457,9 @@ pub fn paint_cover_zoom(
     off: (i32, i32),
     s: i32,
     want: Argb,
-) {
+) -> (u16, u16) {
+    // R899: the first and last row changed (first past last: none)
+    let (mut lo, mut hi) = (u16::MAX, 0u16);
     brush_at(
         INK_W,
         INK_H,
@@ -1477,9 +1479,13 @@ pub fn paint_cover_zoom(
                 && n > (*word >> shift) & 15
             {
                 *word = (*word & !(15 << shift)) | (n << shift);
+                let row = (i / usize::from(INK_W)) as u16;
+                lo = lo.min(row);
+                hi = hi.max(row);
             }
         },
     );
+    (lo, hi)
 }
 
 /// [`paint_cover`] with each stroke's widths, its ink block `dy` pixels
@@ -1860,7 +1866,8 @@ impl Notes {
             {
                 let (off, s) = self.sheet_off(d);
                 pics.write(p, |w| {
-                    paint_cover_zoom(w, &[&pts[..u.n]], &[u.style], &[widths], off, s, colour)
+                    let _ =
+                        paint_cover_zoom(w, &[&pts[..u.n]], &[u.style], &[widths], off, s, colour);
                 });
             }
         });
@@ -3535,9 +3542,13 @@ impl Notes {
         let marker = style & MARKER != 0;
         let ws: &[u8] = if marker { &[] } else { &self.live_w[from..n] };
         let (off, s) = self.sheet_off(self.live_dy);
+        let mut rows = (u16::MAX, 0);
         pics.write(p, |w| {
-            paint_cover_zoom(w, &[pts], &[style], &[ws], off, s, colour)
+            rows = paint_cover_zoom(w, &[pts], &[style], &[ws], off, s, colour);
         });
+        // R899: the layer's readers (the screen, the recording) copy these
+        // rows alone, not its 79 KB
+        pics.rows(p, rows.0, rows.1);
     }
 
     /// The style of a stroke written now: the pen's colour or the marker,

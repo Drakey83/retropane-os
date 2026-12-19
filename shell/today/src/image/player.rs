@@ -2017,6 +2017,116 @@ static LATE_AT: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 /// When the OS's music last went to a headset ([`MUSIC_CLOCK`]'s ms).
 static HS_MUSIC_AT: rt::Global<Option<u32>> = rt::Global::new(None);
 
+/// R885: how Wi-Fi wakes while the headset plays card music, chosen by the
+/// air itself. today-0167 played clean with the chip awake; today-0180,
+/// waking every fifth beacon (R866), fell 150-980 ms behind 168 times and
+/// the headset's level sank to 17. No fixed setting is right on every
+/// network, so each 10 s of music under one setting counts the radio
+/// buffers the headset freed: three turns (every fifth beacon, every
+/// beacon, awake), then the best kept for 2 minutes and tried again; a
+/// tie (within 3%) keeps the one that sleeps the most.
+/// (the setting now: 0 every fifth, 1 every beacon, 2 awake; the turn,
+/// 0-2 trying, 3+ keeping; each setting's count; the freed count when the
+/// window began)
+static WAKE: rt::Global<(u8, u8, [u32; 3], Option<u32>)> = rt::Global::new((0, 0, [0; 3], None));
+
+/// R898: what the recording last said of the music: the song (its
+/// number, 0x100 set for a stream; `u16::MAX` none), playing (1) or
+/// paused (2), its place (ms), and when (ms).
+static MUSIC_SAID: rt::Global<(u16, u8, u32, u64)> = rt::Global::new((u16::MAX, 0, 0, 0));
+
+/// R898: the music's changes into the recording ([`rp_capture::event::MUSIC`]):
+/// a new song, play or pause, a jump in its place (a seek), or its end.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn music_event(
+    recording: &mut Recording,
+    card: &mut Option<(crate::image::Card, u32)>,
+    now_ms: u64,
+) {
+    if recording.live.is_none() {
+        // not recording: the next recording says the music from its start
+        MUSIC_SAID.with(|m| *m = (u16::MAX, 0, 0, 0));
+        return;
+    }
+    let mut data = [0u8; 6 + 200];
+    let got = sound::with(|p| {
+        let m = p.music.as_ref()?;
+        let (o, n) = m.song.as_ref()?;
+        let at = (m.player.played() * 1000 / u64::from(m.player.rate().max(1))) as u32;
+        let path = o.path();
+        let len = path.len().min(200);
+        data[6..6 + len].copy_from_slice(&path[..len]);
+        let song = u16::from(*n) | if len == 0 { 0x100 } else { 0 };
+        Some((song, if m.paused { 2 } else { 1 }, at, len))
+    });
+    let (song, state, at, len) = got.unwrap_or((u16::MAX, 0, 0, 0));
+    let (s0, st0, at0, t0) = MUSIC_SAID.with(|m| *m);
+    let expect = if st0 == 1 {
+        at0.wrapping_add(now_ms.saturating_sub(t0) as u32)
+    } else {
+        at0
+    };
+    if song == s0 && state == st0 && (state != 1 || at.abs_diff(expect) <= 1_500) {
+        return;
+    }
+    MUSIC_SAID.with(|m| *m = (song, state, at, now_ms));
+    data[0] = state;
+    data[1] = u8::from(song & 0x100 != 0);
+    data[2..6].copy_from_slice(&at.to_le_bytes());
+    rec_event(
+        recording,
+        card,
+        now_ms,
+        rp_capture::event::MUSIC,
+        &data[..6 + len],
+    );
+}
+
+/// R885: Wi-Fi's wake setting under the headset's music (see [`WAKE`]).
+pub(crate) fn wake_pick() -> u8 {
+    WAKE.with(|w| w.0)
+}
+
+/// R885: a 10 s window of the headset's music ended with `freed` buffers
+/// freed so far: its count kept for the setting it ran under, the next
+/// setting chosen.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn wake_window(freed: u32) {
+    let said = WAKE.with(|w| {
+        let Some(from) = w.3.replace(freed) else {
+            return None;
+        };
+        let got = freed.wrapping_sub(from);
+        if w.1 < 3 {
+            w.2[usize::from(w.0)] = got;
+            w.1 += 1;
+            if w.1 < 3 {
+                w.0 = w.1;
+                return None;
+            }
+            let best = w.2.iter().copied().max().unwrap_or(0);
+            w.0 = w.2.iter().position(|&n| n * 100 >= best * 97).unwrap_or(0) as u8;
+            return Some(*w);
+        }
+        w.1 += 1;
+        // 2 minutes kept (12 windows), then the turns again
+        if w.1 >= 15 {
+            w.1 = 0;
+            w.0 = 0;
+        }
+        None
+    });
+    if let Some(w) = said {
+        let _ = writeln!(
+            RunLog,
+            "wi-fi wake under the headset: every fifth beacon {}, every beacon {}, awake {} buffers in 10 s; kept {}",
+            w.2[0], w.2[1], w.2[2], w.0
+        );
+    }
+}
+
 /// Whether music plays to a Bluetooth headset now (sent within the last
 /// second): the shared 2.4 GHz air is the headset's, and background
 /// Wi-Fi traffic waits (R850, `rp_player::live::Sight::music`).
@@ -2635,6 +2745,9 @@ pub(super) fn music_pass_in(
             b.svc.level_room(),
         );
         m.air0 = (air.0, air.1);
+        if hs_music() {
+            wake_window(b.svc.host.freed);
+        }
     }
     if m.player.ended() && m.fill == 0 {
         b.svc.music_rest();
@@ -2929,6 +3042,7 @@ pub(super) fn chime_pass(
     card: &mut Option<(crate::image::Card, u32)>,
     now_ms: u64,
 ) -> bool {
+    music_event(recording, card, now_ms);
     let Some(a) = audio.as_mut() else {
         return false;
     };

@@ -172,6 +172,12 @@ pub const PIC_WRITE: u32 = 4;
 pub const PIC_READ: u32 = 5;
 /// The pixels closed: `r1` the key.
 pub const PIC_SHUT: u32 = 6;
+/// The rows a picture just renewed changed: `r1` its key, `r2` its size,
+/// `r3` the first and last row (R898, R899).
+pub const PIC_ROWS: u32 = 9;
+/// How a picture was made (R898): `r1` its key, `r2` and `r3` the
+/// recipe's two words ([`rp_draw`'s `Pics::recipe`]).
+pub const PIC_RECIPE: u32 = 10;
 /// Settings kept: `r1` their name's address, `r2` the values', `r3` the
 /// two's lengths; 1 when there were some, copied there.
 pub const KEPT_LOAD: u32 = 7;
@@ -189,6 +195,25 @@ pub fn picture(op: u32, key: u32, w: u16, h: u16) -> u32 {
         u32::from(w) | u32::from(h) << 16,
         0,
     )
+}
+
+/// [`PIC_ROWS`]: picture `key` (`w` x `h`) changed rows `y0` to `y1`
+/// alone since it was renewed.
+#[cfg(target_os = "none")]
+pub fn picture_rows(key: u32, w: u16, h: u16, y0: u16, y1: u16) {
+    let _ = super::arch::syscall(
+        super::SYS_APP,
+        PIC_ROWS,
+        key,
+        u32::from(w) | u32::from(h) << 16,
+        u32::from(y0) | u32::from(y1) << 16,
+    );
+}
+
+/// [`PIC_RECIPE`]: picture `key` was made as `a` and `b` say.
+#[cfg(target_os = "none")]
+pub fn picture_recipe(key: u32, a: u32, b: u32) {
+    let _ = super::arch::syscall(super::SYS_APP, PIC_RECIPE, key, a, b);
 }
 
 /// `f` with the pixels of picture `key`, its own and not yet shown, to

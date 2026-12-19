@@ -1651,6 +1651,9 @@ pub(super) fn still_pass(
 /// pages made and lent, once the pages it needs are ready (or the layer
 /// goes down).
 #[inline(never)]
+// steering only (the pixels are the renderers', at full speed): built
+// small to keep rp-today in its 2,916,352 B (R898, R899)
+#[cfg_attr(target_os = "none", optimize(size))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plane_pass(
     pc: Option<rp_graphics::ClientId>,

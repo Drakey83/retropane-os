@@ -432,7 +432,10 @@ impl Filter {
         self.landed
     }
 
-    /// One sample (`None`: no pressure, or no pen) at `now_ms`.
+    /// One sample (`None`: no pressure, or no pen) at `now_ms`. Never
+    /// inlined: the loop calls it from two places (R899's drain), and a
+    /// copy each cost 1,164 bytes of rp-today's budget.
+    #[inline(never)]
     pub fn sample(&mut self, raw: Option<Sample>, now_ms: u32) -> Pen {
         let Some(s) = raw.filter(|s| s.z1 >= Z_MIN) else {
             // A reported touch outlasts a single empty sample (a dropout

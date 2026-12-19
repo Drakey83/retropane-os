@@ -319,13 +319,13 @@ impl Asks<'_, '_> {
                 u32::from(ok == Some(true))
             }
             _ => self
-                .picture(op, a, b as u16, (b >> 16) as u16)
+                .picture(op, a, b as u16, (b >> 16) as u16, c)
                 .unwrap_or(u32::MAX),
         }
     }
 
     #[cfg_attr(target_os = "none", optimize(size))]
-    fn picture(&mut self, op: u32, key: u32, w: u16, h: u16) -> Option<u32> {
+    fn picture(&mut self, op: u32, key: u32, w: u16, h: u16, rows: u32) -> Option<u32> {
         let pics = self.from.pics?;
         let pic = Pic::of_key(key, w, h);
         let held = self.open.iter_mut().find(|o| o.is_some_and(|o| o.0 == key));
@@ -350,6 +350,14 @@ impl Asks<'_, '_> {
                 Some(0)
             }
             ask::PIC_RENEW => pics.renew(pic).map(|p| p.key()),
+            ask::PIC_ROWS => {
+                pics.rows(pic, rows as u16, (rows >> 16) as u16);
+                Some(0)
+            }
+            ask::PIC_RECIPE => {
+                pics.recipe(pic, u32::from(w) | u32::from(h) << 16, rows, 0);
+                Some(0)
+            }
             ask::PIC_WRITE | ask::PIC_READ => {
                 let place = self.open.iter_mut().find(|o| o.is_none())?;
                 let write = op == ask::PIC_WRITE;

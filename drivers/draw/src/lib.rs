@@ -2057,6 +2057,7 @@ pub mod frost;
 pub mod frozen;
 pub mod pics;
 pub mod shrink;
+pub mod sleeve;
 
 /// Adds `r` to the changed rectangles `list[..*n]` so no pixel is listed
 /// twice where it can be helped, and as few pixels as can be drawn that

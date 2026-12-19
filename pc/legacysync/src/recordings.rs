@@ -211,20 +211,24 @@ fn make_video_now(
     demos: usize,
     card: &std::path::Path,
 ) -> Result<PathBuf, String> {
+    crate::capture::use_card(card);
     let mut avi = rpcap.with_extension("mp4");
     let started = std::time::Instant::now();
     let played = !games.is_empty() && demos > 0 && game_video(rpcap, &avi, card);
     if !played {
         let pics = crate::capture::new_pics();
         let format = crate::capture::Format::for_path(&avi, 92);
-        let video = match crate::capture::video_as(bytes, None, pics, 30, format, &mut |_| None) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("legacysync: the MP4 couldn't be made ({e}): an .avi instead");
-                avi = rpcap.with_extension("avi");
-                crate::capture::video(bytes, None, crate::capture::new_pics(), 30, 92)?
-            }
-        };
+        let video =
+            match crate::capture::video_as(bytes, None, pics, 30, format, &mut |_| None, &|p| {
+                song_file(Some(card), p)
+            }) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("legacysync: the MP4 couldn't be made ({e}): an .avi instead");
+                    avi = rpcap.with_extension("avi");
+                    crate::capture::video(bytes, None, crate::capture::new_pics(), 30, 92)?
+                }
+            };
         std::fs::write(&avi, &video).map_err(|e| format!("{}: {e}", avi.display()))?;
         if !games.is_empty() {
             eprintln!(
@@ -754,6 +758,45 @@ fn game_video(rpcap: &std::path::Path, avi: &std::path::Path, card: &std::path::
     game_video_emu(rpcap, avi)
 }
 
+/// R898: a song's file by its path on the X51v's card: from the card's
+/// folder when it is here, else the file of that name in this PC's Music
+/// (the owner's songs came from there). A path that would leave the card
+/// (`..`) is refused.
+#[must_use]
+pub fn song_file(card: Option<&std::path::Path>, path: &[u8]) -> Option<Vec<u8>> {
+    let rel = String::from_utf8_lossy(path).replace('\\', "/");
+    let rel = rel.trim_start_matches('/');
+    if rel.is_empty() || rel.split('/').any(|c| c == ".." || c.contains(':')) {
+        return None;
+    }
+    if let Some(c) = card
+        && let Ok(b) = std::fs::read(c.join(rel))
+    {
+        return Some(b);
+    }
+    let name = rel.rsplit('/').next()?;
+    let music = std::path::PathBuf::from(std::env::var_os("USERPROFILE")?).join("Music");
+    find_named(&music, name, 6)
+}
+
+/// The first file named `name` (any case) under `dir`, `depth` folders
+/// down at most; links not followed.
+fn find_named(dir: &std::path::Path, name: &str, depth: u32) -> Option<Vec<u8>> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_file() && e.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+            return std::fs::read(e.path()).ok();
+        }
+        if ft.is_dir()
+            && depth > 0
+            && let Some(b) = find_named(&e.path(), name, depth - 1)
+        {
+            return Some(b);
+        }
+    }
+    None
+}
+
 /// The game's PC build plays each game span's demo, its frames kept
 /// packed until the video takes them.
 pub fn game_video_pc(
@@ -765,6 +808,10 @@ pub fn game_video_pc(
     unthrottled();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dlls = game::dll_dir(&exe).ok_or("no game DLLs (cargo xtask xash-pc)")?;
+    // R898: the songs and the kept maps from the card itself, not the
+    // games' copy
+    let songs_root = card.to_path_buf();
+    crate::capture::use_card(card);
     let source = game_source(card);
     let card = source.as_path();
     let xash = card.join("rp-xash");
@@ -929,16 +976,24 @@ pub fn game_video_pc(
     let mut sounds: Vec<Option<game::Sound>> = spans.iter_mut().map(|s| s.2.take()).collect();
     let spans = &spans;
     let format = crate::capture::Format::for_path(avi, 92);
-    let video = crate::capture::video_from(screens, &file, 30, format, &mut |name| {
-        let k = spans.iter().position(|s| s.0 == name)?;
-        let sound = sounds[k].take();
-        let frames = &spans[k].1;
-        Some(crate::capture::GameSpan {
-            frames: frames.len(),
-            frame: Box::new(move |k| game::unpack_frame(&frames[k])),
-            sound,
-        })
-    })?;
+    let songs = |p: &[u8]| song_file(Some(&songs_root), p);
+    let video = crate::capture::video_from(
+        screens,
+        &file,
+        30,
+        format,
+        &mut |name| {
+            let k = spans.iter().position(|s| s.0 == name)?;
+            let sound = sounds[k].take();
+            let frames = &spans[k].1;
+            Some(crate::capture::GameSpan {
+                frames: frames.len(),
+                frame: Box::new(move |k| game::unpack_frame(&frames[k])),
+                sound,
+            })
+        },
+        &songs,
+    )?;
     std::fs::write(avi, &video).map_err(|e| format!("{}: {e}", avi.display()))
 }
 
@@ -1105,6 +1160,33 @@ fn game_video_emu(rpcap: &std::path::Path, avi: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// R898: a recording's song path never reads outside the card or
+    /// this PC's Music (a recording is the X51v's word, not trusted).
+    #[test]
+    fn a_song_path_that_leaves_the_card_is_refused() {
+        let dir = std::env::temp_dir().join(format!("rp-songs-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Music")).unwrap();
+        std::fs::write(dir.join("Music").join("a.mp3"), b"song").unwrap();
+        std::fs::write(dir.join("secret.txt"), b"no").unwrap();
+        assert_eq!(
+            crate::recordings::song_file(Some(&dir.join("Music")), b"a.mp3").as_deref(),
+            Some(&b"song"[..])
+        );
+        assert_eq!(
+            crate::recordings::song_file(Some(&dir.join("Music")), b"../secret.txt"),
+            None
+        );
+        assert_eq!(
+            crate::recordings::song_file(Some(&dir), b"Music/../secret.txt"),
+            None
+        );
+        assert_eq!(
+            crate::recordings::song_file(Some(&dir), b"C:/Windows/win.ini"),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use rp_capture::{Recorder, Sink, Space};
 
     /// The owner, 2026-12-17: "its not recording game play anymore": with

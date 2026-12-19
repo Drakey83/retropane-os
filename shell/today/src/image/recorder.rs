@@ -603,6 +603,7 @@ pub(super) fn rec_frame(
         }
         if !shade {
             let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+            rec.store = Some(pics);
             let waited = rec.waited;
             rec.frame(now_ms, frame, hide, &words, sink);
             if let Some(o) = r_owed.as_mut() {

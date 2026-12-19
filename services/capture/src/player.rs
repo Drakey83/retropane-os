@@ -87,7 +87,8 @@ pub struct PicData {
     pub h: u16,
     /// Its words.
     pub words: Vec<u32>,
-    want: usize,
+    /// How many it has whole (fewer in [`Self::words`]: still coming).
+    pub want: usize,
 }
 
 /// Reads one recording.
@@ -99,11 +100,18 @@ pub struct Player<'a> {
     images: Vec<Option<&'static Image>>,
     arts: Vec<Option<&'static PanelArt>>,
     pics: BTreeMap<u32, PicData>,
+    /// R898: a recipe's picture the player doesn't make itself (a map):
+    /// its words from the recipe's three, width and height; `None`: left
+    /// out.
+    pub maker: Option<Maker>,
     /// The last frame's body, then the one just read.
     buf: Vec<u8>,
     last: usize,
     body: usize,
 }
+
+/// [`Player::maker`].
+pub type Maker = alloc::boxed::Box<dyn Fn(u32, u32, u32, u16, u16) -> Option<Vec<u32>>>;
 
 fn set<T>(v: &mut Vec<Option<T>>, id: usize, t: T) {
     if v.len() <= id {
@@ -126,6 +134,7 @@ impl<'a> Player<'a> {
             images: Vec::new(),
             arts: Vec::new(),
             pics: BTreeMap::new(),
+            maker: None,
             buf: vec![0; 2 * BODY],
             last: 0,
             body: 0,
@@ -294,6 +303,59 @@ impl<'a> Player<'a> {
                 );
                 (p.words.len() == p.want).then_some(Item::Pic { key })
             }
+            tag::PIC_ROWS => {
+                let (key, base) = (r.u32()?, r.u32()?);
+                let (at, n) = (r.var()? as usize, r.var()? as usize);
+                let last = r.u8()? != 0;
+                if !self.pics.contains_key(&key) {
+                    let b = self.pics.get(&base)?;
+                    if b.words.len() != b.want {
+                        return None;
+                    }
+                    let copy = PicData {
+                        w: b.w,
+                        h: b.h,
+                        words: b.words.clone(),
+                        want: b.want,
+                    };
+                    self.pics.insert(key, copy);
+                }
+                let p = self.pics.get_mut(&key)?;
+                let w = usize::from(p.w);
+                if n > 0 {
+                    let mut raw = vec![0u8; n * w * 4];
+                    let rest = r.bytes(p_len(r))?;
+                    lz::decompress(rest, &mut raw, 0, n * w * 4)?;
+                    let to = p.words.get_mut(at * w..(at + n) * w)?;
+                    for (x, b) in to.iter_mut().zip(raw.as_chunks::<4>().0) {
+                        *x = u32::from_le_bytes(*b);
+                    }
+                }
+                last.then_some(Item::Pic { key })
+            }
+            tag::PIC_RECIPE => {
+                let key = r.u32()?;
+                let (w, h) = (r.var16()?, r.var16()?);
+                let (a, b, c) = (r.u32()?, r.u32()?, r.u32()?);
+                let words = match rp_draw::sleeve::of_recipe(a) {
+                    Some((_, _, _, n)) => {
+                        let cover = (n != 0)
+                            .then(|| self.pics.get(&b).map(|p| p.words.as_slice()))
+                            .flatten();
+                        let mut out = vec![0u32; usize::from(w) * usize::from(h)];
+                        rp_draw::sleeve::from_recipe(a, b, cover, &mut out).map(|()| out)
+                    }
+                    None => self.maker.as_ref().and_then(|m| m(a, b, c, w, h)),
+                };
+                let words = words.filter(|v| v.len() == usize::from(w) * usize::from(h));
+                // one the PC can't make: a frame naming it goes without
+                let Some(words) = words else {
+                    return Some(None);
+                };
+                let want = words.len();
+                self.pics.insert(key, PicData { w, h, words, want });
+                Some(Item::Pic { key })
+            }
             tag::FRAME => {
                 self.t += u64::from(r.var()?);
                 let n = r.var()? as usize;
@@ -328,10 +390,35 @@ impl<'a> Player<'a> {
     /// key given its handle in the renderer's store by `pic`.
     pub fn frame(&self, f: &mut Frame, pic: &dyn Fn(u32) -> Option<Pic>) -> Result<(), Bad> {
         let body = &self.buf[self.last..self.last + self.body];
-        self.build(body, f, pic).ok_or(Bad::Undefined(self.at))
+        self.build(body, f, pic, false)
+            .ok_or(Bad::Undefined(self.at))
     }
 
-    fn build(&self, body: &[u8], f: &mut Frame, pic: &dyn Fn(u32) -> Option<Pic>) -> Option<()> {
+    /// The frame as [`Self::frame`] makes it, a picture `pic` doesn't have
+    /// left out of it (R898: the frame drawn without it, not lost whole).
+    pub fn frame_without(
+        &self,
+        f: &mut Frame,
+        pic: &dyn Fn(u32) -> Option<Pic>,
+    ) -> Result<(), Bad> {
+        let body = &self.buf[self.last..self.last + self.body];
+        self.build(body, f, pic, true)
+            .ok_or(Bad::Undefined(self.at))
+    }
+
+    fn build(
+        &self,
+        body: &[u8],
+        f: &mut Frame,
+        pic: &dyn Fn(u32) -> Option<Pic>,
+        without: bool,
+    ) -> Option<()> {
+        // a picture: `Some(None)` when it is missing and may be left out
+        let have = |k: u32| match pic(k) {
+            Some(p) => Some(Some(p)),
+            None if without => Some(None),
+            None => None,
+        };
         let mut r = Reader::new(body);
         f.clear();
         // In the order `body::put` writes them: the flags, the streaks'
@@ -381,22 +468,22 @@ impl<'a> Player<'a> {
                     y: r.var16()?,
                     img: self.images.get(r.var()? as usize).copied().flatten()?,
                 },
-                op::PIC => Cmd::Pic {
-                    x: r.var16()?,
-                    y: i16::try_from(r.svar()?).ok()?,
-                    pic: pic(r.u32()?)?,
-                },
-                op::COVER => Cmd::Cover {
-                    x: r.var16()?,
-                    y: i16::try_from(r.svar()?).ok()?,
-                    pic: pic(r.u32()?)?,
-                    color: r.u32()?,
-                },
-                op::PIC16 => Cmd::Pic16 {
-                    x: r.var16()?,
-                    y: i16::try_from(r.svar()?).ok()?,
-                    pic: pic(r.u32()?)?,
-                },
+                op::PIC => {
+                    let (x, y) = (r.var16()?, i16::try_from(r.svar()?).ok()?);
+                    let Some(pic) = have(r.u32()?)? else { continue };
+                    Cmd::Pic { x, y, pic }
+                }
+                op::COVER => {
+                    let (x, y) = (r.var16()?, i16::try_from(r.svar()?).ok()?);
+                    let (k, color) = (r.u32()?, r.u32()?);
+                    let Some(pic) = have(k)? else { continue };
+                    Cmd::Cover { x, y, pic, color }
+                }
+                op::PIC16 => {
+                    let (x, y) = (r.var16()?, i16::try_from(r.svar()?).ok()?);
+                    let Some(pic) = have(r.u32()?)? else { continue };
+                    Cmd::Pic16 { x, y, pic }
+                }
                 op::LAYERS => Cmd::Layers {
                     op: match r.u8()? {
                         0 => LayerOp::Capture {

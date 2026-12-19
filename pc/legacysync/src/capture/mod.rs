@@ -228,6 +228,8 @@ pub struct Replay {
     /// on the video plane (RGB), and the time shown (ms).
     depth: Option<(u64, bool, Vec<u8>)>,
     at_ms: u64,
+    /// The wallpaper's file, for the radar's going (R898).
+    wall: Option<Vec<u8>>,
 }
 
 impl Replay {
@@ -242,6 +244,7 @@ impl Replay {
         gpu.set_pics(pics);
         let mut scratch = rp_today::WallScratch::new();
         rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
+        let wall = Some(wall.to_vec());
         // The service's parts live as long as the program (a replay's
         // renderer, 3D state and the compose's rows: ~3 MB a recording
         // played, as the image holds them for good).
@@ -282,6 +285,7 @@ impl Replay {
             screen: vec![0; W * H * 3],
             depth: None,
             at_ms: 0,
+            wall,
         }
     }
 
@@ -290,6 +294,50 @@ impl Replay {
     pub fn look(&mut self, light: bool, streaks: u8) {
         let look = rp_draw::frost::Streaks::of(light).at_strength(streaks);
         rp_today::frost_look(self.g.two_d(), &mut self.scratch, look);
+    }
+
+    /// R898: the radar's map into the wallpaper ([`event::RADAR`]): from
+    /// the card's own map file, the look's water while it is missing;
+    /// empty `data`, the wallpaper back.
+    pub fn radar(&mut self, data: &[u8]) {
+        use rp_weather::maplayers;
+        let Some(wall) = self.wall.clone() else {
+            return;
+        };
+        if data.len() < 10 {
+            let _ =
+                rp_today::show_backdrop(self.g.two_d(), &wall, None, None, &mut self.scratch, 0);
+            return;
+        }
+        let look = match data[0] {
+            0 => maplayers::Look::Paper,
+            2 => maplayers::Look::Night,
+            _ => maplayers::Look::Ink,
+        };
+        let i32_at =
+            |k: usize| i32::from_le_bytes([data[k], data[k + 1], data[k + 2], data[k + 3]]);
+        let key = rp_weather::mapcard::Key {
+            lat: i32_at(1),
+            lon: i32_at(5),
+            zoom: data[9],
+        };
+        let window = backdrop_of(&data[10..]);
+        let mut map = vec![maplayers::water(look); maplayers::W * maplayers::H];
+        if data[0] != 0xFF
+            && let Some(layers) = layers_from_card(key)
+        {
+            maplayers::colour(&layers, look, &mut map);
+        }
+        let _ = rp_today::show_backdrop(
+            self.g.two_d(),
+            &wall,
+            Some(&map),
+            window,
+            &mut self.scratch,
+            0,
+        );
+        rp_today::show_radar(self.g.two_d(), &map, None);
+        rp_today::show_window(self.g.two_d(), window);
     }
 
     /// The app windows' backdrop.
@@ -658,6 +706,55 @@ impl Fade {
     }
 }
 
+/// R898: the X51v's card (its root), where a replay finds the maps it
+/// kept ([`map_from_card`]); set by whoever makes the video from it.
+static CARD: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// The card a recording's maps are read from (once; later calls keep it).
+pub fn use_card(root: &std::path::Path) {
+    let _ = CARD.set(root.to_path_buf());
+}
+
+/// A map picture from its recipe ([`rp_shell::prog_map::map_recipe`],
+/// latitude, longitude): the X51v's own kept map file for that place and
+/// zoom, checked as the X51v checks it (the card is the X51v's, hostile
+/// input), colored as it colored it.
+fn map_from_card(a: u32, lat: u32, lon: u32, w: u16, h: u16) -> Option<Vec<u32>> {
+    use rp_weather::{mapcard, maplayers};
+    let (zoom, light) = rp_shell::prog_map::of_map_recipe(a)?;
+    let (mw, mh) = rp_app::kit::MAP_PIC;
+    if (w, h) != (mw / 2, mh) {
+        return None;
+    }
+    let key = mapcard::Key {
+        lat: lat.cast_signed(),
+        lon: lon.cast_signed(),
+        zoom,
+    };
+    let layers = layers_from_card(key)?;
+    let look = if light {
+        maplayers::Look::Paper
+    } else {
+        maplayers::Look::Night
+    };
+    let mut out = vec![0u32; usize::from(w) * usize::from(h)];
+    rp_shell::prog_map::map_picture(&layers, look, &mut out);
+    Some(out)
+}
+
+/// The radar view's unpacked layers kept on the card for `key` (R898).
+fn layers_from_card(key: rp_weather::mapcard::Key) -> Option<Vec<u8>> {
+    use rp_weather::{mapcard, maplayers};
+    let path = key.path();
+    let file = std::fs::read(CARD.get()?.join(std::str::from_utf8(&path).ok()?)).ok()?;
+    let head = mapcard::check(file.get(..mapcard::HEAD)?, key).ok()?;
+    let map = file.get(mapcard::HEAD..mapcard::HEAD + head.len)?;
+    mapcard::check_map(&head, map).ok()?;
+    let mut layers = vec![0u8; maplayers::BYTES];
+    maplayers::unpack(map, &mut layers).ok()?;
+    Some(layers)
+}
+
 /// A recording played: each screen it made, with its time (ms since the
 /// start), to `each`; the recording's end time. `wall` is the wallpaper
 /// when the recording carries none ([`event::WALLPAPER`]); `pics` the
@@ -711,6 +808,7 @@ pub fn play(
     // come after the frames that show it.
     let mut parts = Vec::new();
     let mut ahead = Player::new(file).map_err(bad)?;
+    ahead.maker = Some(Box::new(map_from_card));
     while let Some(i) = ahead.read().ok().flatten() {
         if let Item::Event {
             kind: event::FACE_PART,
@@ -728,6 +826,7 @@ pub fn play(
     // frame): each picture's first whole words, read ahead.
     let mut later: BTreeMap<u32, (u16, u16, Vec<u32>)> = BTreeMap::new();
     let mut ahead = Player::new(file).map_err(bad)?;
+    ahead.maker = Some(Box::new(map_from_card));
     while let Some(i) = ahead.read().ok().flatten() {
         if let Item::Pic { key } = i
             && !later.contains_key(&key)
@@ -736,14 +835,16 @@ pub fn play(
             later.insert(key, (d.w, d.h, d.words.clone()));
         }
     }
-    drop(ahead);
+    // (kept to the end: R898's account of the pictures a frame missed)
     let (mut early, mut skipped) = (0u32, 0u32);
+    let mut missed: BTreeMap<u32, u32> = BTreeMap::new();
     pics.clear();
     let mut screen = Replay::new(wall, pics);
     let mut map: BTreeMap<u32, Pic> = BTreeMap::new();
     // The frame each picture was last drawn in (a full store's way out).
     let last: std::cell::RefCell<BTreeMap<u32, u64>> = std::cell::RefCell::default();
     let mut p = Player::new(file).map_err(bad)?;
+    p.maker = Some(Box::new(map_from_card));
     let mut frame = Frame::new();
     let mut end = 0;
     // Where the next frame goes, if not the screen (its event's kind and
@@ -820,6 +921,7 @@ pub fn play(
                     screen.look(data.first() == Some(&1), data.get(1).copied().unwrap_or(50))
                 }
                 event::BACKDROP => screen.backdrop(backdrop_of(data)),
+                event::RADAR => screen.radar(data),
                 event::KEEP => screen.keep(),
                 event::SEED => screen.seed(),
                 event::KEPT_NEXT | event::PAGE_BAND => target = Some((kind, data.to_vec())),
@@ -914,22 +1016,31 @@ pub fn play(
                         // was whole) loses that frame alone; it ended the
                         // whole video before ("the entire video doesnt
                         // render", the owner 2026-12-18)
-                        if missing.get().is_some() {
+                        // R898: drawn without it (its area shows what lies
+                        // under it), not left out: a frame left out lost
+                        // everything else it showed (the owner's Notes, the
+                        // map page, the album row, 2026-12-19)
+                        if let Some(k) = missing.get() {
+                            *missed.entry(k).or_insert(0) += 1;
                             skipped += 1;
                             if skipped <= 3 {
                                 eprintln!(
-                                    "legacysync: frame {frames} names picture {:#x}, never defined: that frame left out",
-                                    missing.get().unwrap_or(0)
+                                    "legacysync: frame {frames} names picture {k:#x}, never defined: drawn without it"
                                 );
                             }
-                            continue;
+                            if p.frame_without(&mut frame, &|k| map.get(&k).copied())
+                                .is_err()
+                            {
+                                continue;
+                            }
+                        } else {
+                            eprintln!(
+                                "legacysync: frame {frames} unreadable ({e:?}) at byte {} of {} (every picture it named defined): played to the one before",
+                                p.at(),
+                                file.len(),
+                            );
+                            break;
                         }
-                        eprintln!(
-                            "legacysync: frame {frames} unreadable ({e:?}) at byte {} of {} (every picture it named defined): played to the one before",
-                            p.at(),
-                            file.len(),
-                        );
-                        break;
                     }
                     Err(e) => return Err(bad(e)),
                 }
@@ -960,7 +1071,30 @@ pub fn play(
     }
     if early > 0 || skipped > 0 {
         eprintln!(
-            "legacysync: {early} pictures taken from further on for frames recorded before them, {skipped} frames left out for a picture never defined (R890)"
+            "legacysync: {early} pictures taken from further on for frames recorded before them, {skipped} frames drawn without a picture never defined (R890, R898)"
+        );
+    }
+    // R898: why each missing picture never came: never begun (the device
+    // couldn't read it), or begun and cut short (its share of the frames
+    // ran out before it was freed)
+    if !missed.is_empty() {
+        let mut never = 0;
+        for (k, n) in &missed {
+            let why = match ahead.pic(*k) {
+                Some(d) if d.words.len() < d.want => {
+                    format!("begun, {} of {} words", d.words.len(), d.want)
+                }
+                Some(d) => format!("whole only later ({} x {})", d.w, d.h),
+                None => {
+                    never += 1;
+                    "never begun".to_string()
+                }
+            };
+            eprintln!("legacysync: picture {k:#x}: {n} frames left out; {why}");
+        }
+        eprintln!(
+            "legacysync: {} pictures missing, {never} of them never begun (R898)",
+            missed.len()
         );
     }
     Ok(end)
@@ -1031,11 +1165,13 @@ fn chime(tone: u8, amplitude: u16, rate: u32) -> Vec<i16> {
 /// frame's time), each OS chime at its time (moved as the OS's screens
 /// are, after a game), silence elsewhere: stereo at `rate`, `frames`
 /// video frames' worth at `fps`.
+#[allow(clippy::too_many_arguments)] // the track's parts, each its own kind
 fn track(
     line: &[(u64, Pick)],
     times: &[u64],
     games: &[Option<&crate::game::Sound>],
     chimes: &[(u64, u8, u16)],
+    songs: &[(u64, Vec<i16>)],
     rate: u32,
     frames: u64,
     fps: u32,
@@ -1069,6 +1205,18 @@ fn track(
             .unwrap_or(t);
         put(at, &chime(tone, amp, rate));
     }
+    // R898: each song's span from where its first screen went
+    for (t, pcm) in songs {
+        let k = times.partition_point(|&x| x <= *t).checked_sub(1);
+        let at = k
+            .and_then(|k| {
+                line.iter()
+                    .find(|e| e.1 == Pick::Os(k))
+                    .map(|e| e.0 + (t - times[k]))
+            })
+            .unwrap_or(*t);
+        put(at, pcm);
+    }
     out
 }
 
@@ -1082,6 +1230,50 @@ pub struct GameSpan<'a> {
     pub frame: Box<dyn FnMut(usize) -> Result<Vec<u8>, String> + 'a>,
     /// The game's sound under its frames (R620), if it was played with it.
     pub sound: Option<crate::game::Sound>,
+}
+
+/// Whether a game's frame (RGB, 3 bytes a pixel) shows the game: a
+/// fifth of it or more lit, where loading is black with a few lines of
+/// console text (R898).
+fn lit(rgb: &[u8]) -> bool {
+    let px = rgb.len() / 3;
+    let on = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .step_by(7)
+        .filter(|p| u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) > 90)
+        .count();
+    on * 7 * 5 >= px
+}
+
+/// `span` from its first [`lit`] frame (at most 30 s looked through; none
+/// lit: it as it was), its sound cut to match.
+fn from_first_lit(mut span: GameSpan<'_>, fps: u32) -> GameSpan<'_> {
+    let most = span.frames.min(30 * fps as usize);
+    let mut lead = 0;
+    while lead < most && !(span.frame)(lead).is_ok_and(|f| lit(&f)) {
+        lead += 1;
+    }
+    if lead == 0 || lead == most {
+        return span;
+    }
+    eprintln!(
+        "legacysync: the game's first {:.1} s (loading, black) left out",
+        lead as f32 / fps as f32
+    );
+    let mut frame = span.frame;
+    let sound = span.sound.map(|mut s| {
+        let cut = (lead as u64 * u64::from(s.rate) / u64::from(fps)) as usize
+            * usize::from(s.channels.max(1));
+        s.samples.drain(..cut.min(s.samples.len()));
+        s
+    });
+    GameSpan {
+        frames: span.frames - lead,
+        frame: Box::new(move |k| frame(k + lead)),
+        sound,
+    }
 }
 
 /// A game's sound as the video's: stereo at `rate` (a mono one doubled,
@@ -1272,7 +1464,7 @@ pub fn video_with_games<'a>(
     quality: u8,
     game: &mut dyn FnMut(&str) -> Option<GameSpan<'a>>,
 ) -> Result<Vec<u8>, String> {
-    video_as(file, wall, pics, fps, Format::Avi(quality), game)
+    video_as(file, wall, pics, fps, Format::Avi(quality), game, &no_songs)
 }
 
 /// [`video_with_games`] made as `format`.
@@ -1287,9 +1479,127 @@ pub fn video_as<'a>(
     fps: u32,
     format: Format,
     game: &mut dyn FnMut(&str) -> Option<GameSpan<'a>>,
+    songs: Songs<'_>,
 ) -> Result<Vec<u8>, String> {
     let screens = screens(file, wall, pics)?;
-    video_from(screens, file, fps, format, game)
+    video_from(screens, file, fps, format, game, songs)
+}
+
+/// A song's file by its path on the X51v's card (R898): the card's own
+/// folder, else the same file in this PC's Music; `None`: not found (the
+/// video goes without that song).
+pub type Songs<'a> = &'a dyn Fn(&[u8]) -> Option<Vec<u8>>;
+
+/// One change of the music ([`music`]): its time (ms), playing (1) /
+/// paused (2) / stopped (0), its place in the song (ms), the song's path.
+pub type MusicChange = (u64, u8, u32, Vec<u8>);
+
+/// No songs ([`Songs`]): a video without its music.
+pub fn no_songs(_: &[u8]) -> Option<Vec<u8>> {
+    None
+}
+
+/// The music's changes in a recording ([`event::MUSIC`]): each one's time
+/// (ms), playing (1) / paused (2) / stopped (0), its place in the song
+/// (ms), and the song's path on the card (empty: a stream).
+pub fn music(file: &[u8]) -> Result<Vec<MusicChange>, String> {
+    let mut p = Player::new(file).map_err(|e| format!("the recording: {e:?}"))?;
+    let mut out = Vec::new();
+    while let Ok(Some(i)) = p.read() {
+        if let Item::Event {
+            kind: event::MUSIC,
+            data,
+            t,
+        } = i
+            && data.len() >= 6
+        {
+            let at = u32::from_le_bytes([data[2], data[3], data[4], data[5]]);
+            out.push((t, data[0], at, data[6..].to_vec()));
+        }
+    }
+    Ok(out)
+}
+
+/// `file` (a song, any kind the X51v plays) from `from_ms` for `ms`,
+/// through the X51v's own player, as stereo at `rate`: what the X51v
+/// played.
+fn song_pcm(file: &[u8], from_ms: u32, ms: u64, rate: u32) -> Option<Vec<i16>> {
+    let file = file.to_vec();
+    // the player is large: on a thread with room for it
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let mut p = Box::new(rp_player::music::Player::new());
+            p.open(file.len() as u64);
+            let mut out: Vec<i16> = Vec::new();
+            let mut buf = vec![0i16; 2 * 2048];
+            let want = |r: u32| (u64::from(from_ms) + ms) * u64::from(r.max(1)) / 1000;
+            let mut idle = 0;
+            while !p.ended() && idle < 10_000 {
+                if let Some((at, room)) = p.wants() {
+                    let at = (at as usize).min(file.len());
+                    let n = room.len().min(file.len() - at);
+                    room[..n].copy_from_slice(&file[at..at + n]);
+                    p.got(n);
+                }
+                let n = p.take(&mut buf);
+                idle = if n == 0 { idle + 1 } else { 0 };
+                out.extend_from_slice(&buf[..n * 2]);
+                if out.len() as u64 / 2 >= want(p.rate()) {
+                    break;
+                }
+            }
+            let r = p.rate().max(1);
+            let a = (u64::from(from_ms) * u64::from(r) / 1000) as usize * 2;
+            let b = (want(r) as usize * 2).min(out.len());
+            let samples = out.get(a.min(b)..b)?.to_vec();
+            let s = crate::game::Sound {
+                rate: r,
+                channels: 2,
+                samples,
+            };
+            // the speaker's level against a game's: under it
+            Some(
+                stereo_at(&s, rate)
+                    .into_iter()
+                    .map(|v| (i32::from(v) * 7 / 10) as i16)
+                    .collect(),
+            )
+        })
+        .ok()?
+        .join()
+        .ok()
+        .flatten()
+}
+
+/// The music's sound (R898): each span the X51v played a song, from its
+/// place, for as long as it played; `(start ms, stereo at rate)`.
+fn music_spans(
+    changes: &[MusicChange],
+    end: u64,
+    songs: Songs<'_>,
+    rate: u32,
+) -> Vec<(u64, Vec<i16>)> {
+    let mut out = Vec::new();
+    let mut files: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+    for (k, (t, state, at, path)) in changes.iter().enumerate() {
+        if *state != 1 || path.is_empty() {
+            continue;
+        }
+        let until = changes.get(k + 1).map_or(end, |c| c.0);
+        let file = files.entry(path.clone()).or_insert_with(|| songs(path));
+        let Some(file) = file else {
+            eprintln!(
+                "legacysync: the song {} isn't on the card or in this PC's Music: the video goes without it",
+                String::from_utf8_lossy(path)
+            );
+            continue;
+        };
+        if let Some(pcm) = song_pcm(file, *at, until.saturating_sub(*t), rate) {
+            out.push((*t, pcm));
+        }
+    }
+    out
 }
 
 /// A recording's screens replayed (the OS's, each with its time), and its
@@ -1332,8 +1642,19 @@ pub fn video_from<'a>(
     fps: u32,
     format: Format,
     game: &mut dyn FnMut(&str) -> Option<GameSpan<'a>>,
+    songs: Songs<'_>,
 ) -> Result<Vec<u8>, String> {
-    let Screens { shots, end } = screens;
+    let Screens { mut shots, end } = screens;
+    // R898: the recording's first screens black (it starts once a frame's
+    // pictures are whole): the first screen shown in their place, so the
+    // video, and Windows' thumbnail of it, opens on the X51v's screen
+    let dark = |rgb: &[u8]| rgb.iter().step_by(97).all(|&b| b < 24);
+    if let Some(first) = shots.iter().position(|s| !dark(&s.1)) {
+        let shown = shots[first].1.clone();
+        for s in &mut shots[..first] {
+            s.1.clone_from(&shown);
+        }
+    }
     let t1 = std::time::Instant::now();
     let named = games(file)?;
     let mut spans: Vec<Option<GameSpan<'a>>> = named
@@ -1348,6 +1669,14 @@ pub fn video_from<'a>(
             span
         })
         .collect();
+    // R898: a game's span from its first lit frame: the PC build's
+    // loading (black, its console's text; about 10 s in 155919's video)
+    // left out, the X51v's own screen kept till the game showed
+    for span in spans.iter_mut() {
+        if let Some(s) = span.take() {
+            *span = Some(from_first_lit(s, fps));
+        }
+    }
     let counts: Vec<usize> = spans
         .iter()
         .map(|s| s.as_ref().map_or(0, |s| s.frames))
@@ -1364,16 +1693,15 @@ pub fn video_from<'a>(
         .iter()
         .map(|s| s.as_ref().and_then(|s| s.sound.as_ref()))
         .collect();
-    let rate = game_sounds
-        .iter()
-        .flatten()
-        .map(|s| s.rate)
-        .next()
-        .or((!chimes.is_empty()).then(|| rp_audio::LINK_RATE.hz()));
+    let rate = game_sounds.iter().flatten().map(|s| s.rate).next();
+    let changes = music(file)?;
+    let rate =
+        rate.or((!chimes.is_empty() || !changes.is_empty()).then(|| rp_audio::LINK_RATE.hz()));
     let sound = rate.map(|r| {
+        let songs = music_spans(&changes, end, songs, r);
         (
             r,
-            track(&line, &times, &game_sounds, &chimes, r, frames, fps),
+            track(&line, &times, &game_sounds, &chimes, &songs, r, frames, fps),
         )
     });
     if let Some((r, _)) = &sound {
@@ -1562,6 +1890,7 @@ mod tests {
             &shots,
             &[Some(&game)],
             &[(9050, 0, 8000)],
+            &[],
             8000,
             frames,
             30,

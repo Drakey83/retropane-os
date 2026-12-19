@@ -120,6 +120,10 @@ pub struct Afar {
     pub free: fn(Pic),
     /// [`Pics::renew`].
     pub renew: fn(Pic) -> Option<Pic>,
+    /// [`Pics::rows`].
+    pub rows: fn(Pic, u16, u16),
+    /// [`Pics::recipe`].
+    pub recipe: fn(Pic, u32, u32),
     /// [`Pics::write`]: the picture's own pixels, for the closure's length.
     pub write: fn(Pic, &mut dyn FnMut(&mut [Argb])) -> bool,
     /// [`Pics::read`].
@@ -144,6 +148,16 @@ struct Slot<'a> {
     /// Read since it was made: its pixels are final (a renderer may hold a
     /// copy keyed by its handle).
     sealed: Cell<bool>,
+    /// R898, R899: since which version the picture changed in which rows
+    /// alone: (that version, the version it describes, the first and last
+    /// row changed, whether the writer said its rows). Started at a
+    /// renewal of a picture someone read (that version is what they
+    /// hold), widened by each renewal and [`Pics::rows`] after; true only
+    /// while the slot still holds the version it describes.
+    delta: Cell<(u16, u16, u16, u16, bool)>,
+    /// R898: how the picture of this generation was made, when its maker
+    /// said ([`Pics::recipe`]): the generation, and the recipe's two words.
+    recipe: Cell<(u16, u32, u32, u32)>,
 }
 
 /// The store: slots of the sizes asked for, from one block.
@@ -251,6 +265,8 @@ impl<'a> Pics<'a> {
                     owner: Cell::new(0),
                     used: Cell::new(false),
                     sealed: Cell::new(false),
+                    delta: Cell::new((0, 0, 0, 0, false)),
+                    recipe: Cell::new((0, 0, 0, 0)),
                 });
                 n += 1;
             }
@@ -556,11 +572,70 @@ impl<'a> Pics<'a> {
             return (a.renew)(pic);
         }
         let s = self.live(pic)?;
+        let now = s.era.get();
+        let (b, of, y0, y1, told) = s.delta.get();
+        // read since: what the reader holds is the version changes count
+        // from; else the last change's rows carry on, if they were said
+        let (b, y0, y1) = if s.sealed.get() {
+            (now, u16::MAX, 0)
+        } else if b != 0 && of == now && told {
+            (b, y0, y1)
+        } else {
+            (0, 0, 0)
+        };
         let era = s.top.get().wrapping_add(1);
         s.top.set(era);
         s.era.set(era);
         s.sealed.set(false);
+        s.delta.set((b, era, y0, y1, false));
         Some(Pic { era, ..pic })
+    }
+
+    /// R898, R899: the writer of `pic`, just renewed, says it changed rows
+    /// `y0` to `y1` alone (`y0 > y1`: none); readers holding the version
+    /// it was renewed from then copy those rows only ([`Self::delta`]).
+    pub fn rows(&self, pic: Pic, y0: u16, y1: u16) {
+        if let Some(a) = self.afar.get() {
+            return (a.rows)(pic, y0, y1);
+        }
+        if let Some(s) = self.live(pic) {
+            let (b, of, a0, a1, told) = s.delta.get();
+            if b != 0 && of == pic.era && !told {
+                s.delta.set((b, of, a0.min(y0), a1.max(y1), true));
+            }
+        }
+    }
+
+    /// R898: how `pic` was made, as its maker's own words `a`, `b` and
+    /// `c` (`a`'s low bits the kind: a sleeve's [`crate::sleeve::recipe`],
+    /// a map's 2), for a recording to send in its place; it holds for
+    /// this generation only. An app program's `c` is 0 (its call carries
+    /// two words).
+    pub fn recipe(&self, pic: Pic, a: u32, b: u32, c: u32) {
+        if let Some(f) = self.afar.get() {
+            return (f.recipe)(pic, a, b);
+        }
+        if let Some(s) = self.live(pic) {
+            s.recipe.set((pic.era, a, b, c));
+        }
+    }
+
+    /// [`Self::recipe`] of `pic`, if its maker gave one for it.
+    #[must_use]
+    pub fn recipe_of(&self, pic: Pic) -> Option<(u32, u32, u32)> {
+        let s = self.live(pic)?;
+        let (era, a, b, c) = s.recipe.get();
+        (era == pic.era && a != 0).then_some((a, b, c))
+    }
+
+    /// R898, R899: `pic` against an earlier version of its slot: that
+    /// version's generation and the first and last row changed since
+    /// (first past last: none); `None` when not known (read it whole).
+    #[must_use]
+    pub fn delta(&self, pic: Pic) -> Option<(u16, u16, u16)> {
+        let s = self.live(pic)?;
+        let (b, of, y0, y1, told) = s.delta.get();
+        (b != 0 && of == pic.era && told).then_some((b, y0, y1))
     }
 
     /// Zeroes the pixels of every free slot, and the frozen store's free
@@ -768,6 +843,40 @@ mod tests {
     use super::*;
 
     const CLASSES: [(u16, u16, u8); 2] = [(4, 4, 2), (8, 8, 1)];
+
+    /// R898, R899: a renewal says its changed rows against the version a
+    /// reader holds; renewals before the next read add up; one whose rows
+    /// were never said ends what is known; a stale handle says nothing.
+    #[test]
+    fn a_renewal_says_its_changed_rows_against_the_version_read() {
+        let pics = store();
+        let p = pics.alloc(8, 8).unwrap();
+        assert_eq!(pics.delta(p), None, "a new picture: read it whole");
+        pics.read(p, |_| ()).unwrap();
+        let q = pics.renew(p).unwrap();
+        assert_eq!(pics.delta(q), None, "its rows not said yet");
+        pics.rows(q, 2, 3);
+        assert_eq!(pics.delta(q), Some((p.era, 2, 3)));
+        let r = pics.renew(q).unwrap();
+        pics.rows(r, 6, 6);
+        assert_eq!(pics.delta(r), Some((p.era, 2, 6)), "added up");
+        let s = pics.renew(r).unwrap();
+        let t = pics.renew(s).unwrap();
+        pics.rows(t, 1, 1);
+        assert_eq!(pics.delta(t), None, "a change whose rows weren't said");
+        pics.read(t, |_| ()).unwrap();
+        let u = pics.renew(t).unwrap();
+        pics.rows(u, 4, 5);
+        assert_eq!(pics.delta(u), Some((t.era, 4, 5)), "from the version read");
+        assert_eq!(pics.delta(t), None, "a stale handle");
+        // nothing changed: first past last
+        let v = {
+            pics.read(u, |_| ()).unwrap();
+            pics.renew(u).unwrap()
+        };
+        pics.rows(v, u16::MAX, 0);
+        assert_eq!(pics.delta(v), Some((u.era, u16::MAX, 0)));
+    }
 
     fn store() -> Pics<'static> {
         Pics::new(

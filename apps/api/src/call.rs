@@ -343,6 +343,8 @@ fn afar(pics: &Pics<'static>) {
             let k = app::picture(app::PIC_RENEW, p.key(), p.w, p.h);
             (k != u32::MAX).then(|| Pic::of_key(k, p.w, p.h))
         },
+        rows: |p, y0, y1| app::picture_rows(p.key(), p.w, p.h, y0, y1),
+        recipe: |p, a, b| app::picture_recipe(p.key(), a, b),
         write: |p, f| app::pixels(p.key(), p.w, p.h, f),
         read: |p, f| app::pixels_read(p.key(), p.w, p.h, f),
     };

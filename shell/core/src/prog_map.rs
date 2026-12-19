@@ -75,6 +75,39 @@ const CUT: (usize, usize) = (
     (rp_weather::maplayers::H - rp_app::kit::MAP_PIC.1 as usize) / 2,
 );
 
+/// R898: a map's recipe's first word ([`rp_draw::pics::Pics::recipe`]):
+/// kind 2, the zoom, light (Paper) or not (Night).
+#[must_use]
+pub const fn map_recipe(zoom: u8, light: bool) -> u32 {
+    2 | (zoom as u32) << 8 | (light as u32) << 16
+}
+
+/// [`map_recipe`]'s zoom and light back; `None`: not a map's.
+#[must_use]
+pub const fn of_map_recipe(a: u32) -> Option<(u8, bool)> {
+    if a & 0xFF != 2 {
+        return None;
+    }
+    Some(((a >> 8) as u8, a >> 16 & 1 != 0))
+}
+
+/// The program's map picture ([`rp_app::kit::MAP_PIC`], two RGB565 pixels a
+/// word) from the radar view's unpacked `layers`, colored in `look`: the
+/// device's and LegacySync's replay alike.
+pub fn map_picture(layers: &[u8], look: rp_weather::maplayers::Look, px: &mut [u32]) {
+    let (w, h) = rp_app::kit::MAP_PIC;
+    let (w, h) = (usize::from(w), usize::from(h));
+    let mut row = [0u32; rp_weather::maplayers::W];
+    for (y, out) in px.chunks_exact_mut(w / 2).take(h).enumerate() {
+        rp_weather::maplayers::colour_row(layers, CUT.1 + y, look, &mut row);
+        let row = &row[CUT.0..CUT.0 + w];
+        for (i, pair) in out.iter_mut().enumerate() {
+            let px = |k: usize| u32::from(dither565(row[k], k, y));
+            *pair = px(2 * i) | px(2 * i + 1) << 16;
+        }
+    }
+}
+
 /// The 2700G 3D core's 4 x 4 dither matrix (`rp-gpubench` run P2 on the
 /// X51v, as `rp_drv_mbx_render::DITHER_3D`): a channel goes one step up
 /// where the fraction it loses reaches `t` sixteenths of a step.
@@ -216,18 +249,15 @@ impl Shell {
             }
             let (w, h) = rp_app::kit::MAP_PIC;
             let pic = self.owning(|| pics.alloc(w / 2, h))?;
-            let (w, h) = (usize::from(w), usize::from(h));
-            let written = pics.write(pic, |px| {
-                let mut row = [0u32; rp_weather::maplayers::W];
-                for (y, out) in px.chunks_exact_mut(w / 2).take(h).enumerate() {
-                    rp_weather::maplayers::colour_row(layers, CUT.1 + y, look, &mut row);
-                    let row = &row[CUT.0..CUT.0 + w];
-                    for (i, pair) in out.iter_mut().enumerate() {
-                        let px = |k: usize| u32::from(dither565(row[k], k, y));
-                        *pair = px(2 * i) | px(2 * i + 1) << 16;
-                    }
-                }
-            });
+            let written = pics.write(pic, |px| map_picture(layers, look, px));
+            // R898: a recording sends the map as its place, zoom and look:
+            // LegacySync colors it from the card's own map file
+            pics.recipe(
+                pic,
+                map_recipe(key.zoom, light),
+                key.lat.cast_unsigned(),
+                key.lon.cast_unsigned(),
+            );
             if written {
                 Some(pic)
             } else {
