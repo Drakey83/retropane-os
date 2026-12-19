@@ -1506,7 +1506,7 @@ pub(super) fn wifi_pass(
     // once after start (on: Wi-Fi up, the saved network joined by itself);
     // both when nothing moves (R884: the write, in the switch's own pass
     // as it slid, held the screen 131-211 ms, today-0179)
-    let still = !shell.needs_frame();
+    let still = super::draw::at_rest(shell);
     if let Some(on) = still.then(crate::oswifi::take_wanted).flatten() {
         let ok =
             rp_bt::bonds::Keep::write(&mut OsFiles(card), crate::oswifi::ON_PATH, &[u8::from(on)]);

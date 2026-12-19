@@ -2648,7 +2648,15 @@ fn an_app_closing_in_depth_starts_todays_picture_from_the_kept_one() {
         NOW.with(|n| n.set(n.get().wrapping_add(18)));
         show(&mut r, &frame(1, Some(back), Rect::default()));
     }
+    // (R877) a refresh's step counted once, however often it is ticked in
+    // its blanking; the next refresh's counted again
+    let t0 = r.depth_ticks;
     assert!(r.depth_tick());
+    assert!(r.depth_tick());
+    assert_eq!(r.depth_ticks, t0.wrapping_add(1), "one a refresh");
+    NOW.with(|n| n.set(n.get().wrapping_add(17)));
+    assert!(r.depth_tick());
+    assert_eq!(r.depth_ticks, t0.wrapping_add(2), "the next refresh's");
     assert_eq!(mixed(&mut r, &mem), home, "Today whole as the motion ends");
     show(&mut r, &frame(1, Some(LayerOp::Land), Rect::default()));
     assert!(!r.depth_shown());

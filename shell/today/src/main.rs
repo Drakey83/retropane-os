@@ -1602,7 +1602,7 @@ mod image {
         let f = &c.frozen;
         let _ = writeln!(
             RunLog,
-            "game: Game Mode out: the shell's {} pages frozen in {} us ({} zero, {} whole, {} store frames), thawed in {} us; the game ran {} us with {} frames free at its start, {} large-region sections; kernel stack margin {} words",
+            "game: Game Mode out: {} pages frozen in {} us ({} zero, {} whole, {} store frames), thawed {} us; ran {} us, {} frames free at start, {} large sections; kernel stack margin {} words",
             f.pages,
             us(c.freeze_ticks),
             f.zero,
@@ -4049,6 +4049,8 @@ mod image {
             burst_ticks,
             want_ticks,
             burst_idle,
+            depth_seen: 0,
+            forecast_owed: None,
             burst_cost,
             burst_pen: false,
             burst_kind,

@@ -1060,26 +1060,53 @@ pub(super) fn look_fade(
     why.is_none()
 }
 
-/// A forecast answer kept on the card (R155, [`rp_today::fcard::write`]):
-/// `h` put in front of the answer's `l` bytes in `buf` (read already),
-/// written whole; logged after the card is let go.
+/// A forecast answer made the card's file in place (R155,
+/// [`rp_today::fcard::write`]): `h` put in front of the answer's `l` bytes
+/// in `buf`; its length, written later by [`keep_forecast`] (R892: at a
+/// pass nothing moves).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn fold_forecast(buf: &mut [u8], l: usize, h: &[u8; rp_weather::fcard::HEAD]) -> Option<usize> {
+    let n = h.len() + l;
+    if buf.len() < n {
+        let _ = writeln!(RunLog, "forecast: not kept ({l} bytes, no room)");
+        return None;
+    }
+    buf.copy_within(..l, h.len());
+    buf[..h.len()].copy_from_slice(h);
+    Some(n)
+}
+
+/// (R892) the forecast's file owed, written at a pass nothing moves or
+/// after 5 s whatever moves; its bytes stay at the front of the answer's
+/// buffer meanwhile (no question is asked over them).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn forecast_owed_pass(
+    ls: &mut Loop<'static>,
+    shell: &Shell,
+    card: &mut Option<(Card, u32)>,
+    now_ms: u64,
+) {
+    if let Some((n, at)) = ls.forecast_owed
+        && (super::draw::at_rest(shell) || now_ms.wrapping_sub(at) > 5_000)
+    {
+        ls.forecast_owed = None;
+        keep_forecast(card, &mut ls.card_tried, &ls.net_buf[..n], ls.map_scratch);
+    }
+}
+
+/// The forecast's file made by [`fold_forecast`], `buf`, written whole;
+/// logged after the card is let go.
 #[inline(never)]
 #[optimize(size)]
 pub(super) fn keep_forecast(
     card: &mut Option<(Card, u32)>,
     card_tried: &mut bool,
-    buf: &mut [u8],
-    l: usize,
-    h: &[u8; rp_weather::fcard::HEAD],
+    buf: &[u8],
     scratch: &mut [u8],
 ) {
-    let n = h.len() + l;
-    if buf.len() < n {
-        let _ = writeln!(RunLog, "forecast: not kept ({l} bytes, no room)");
-        return;
-    }
-    buf.copy_within(..l, h.len());
-    buf[..h.len()].copy_from_slice(h);
+    let n = buf.len();
     if !*card_tried {
         *card_tried = true;
         *card = take_card();
@@ -1088,7 +1115,7 @@ pub(super) fn keep_forecast(
     let r = match card.as_mut() {
         Some((c, start)) => {
             rp_hal_x51v::cardsink::settle_sd();
-            rp_today::fcard::write(&mut *c, *start, &buf[..n], scratch).map_err(|e| e.name())
+            rp_today::fcard::write(&mut *c, *start, buf, scratch).map_err(|e| e.name())
         }
         None => Err("no SD card"),
     };

@@ -301,6 +301,17 @@ pub(super) fn window_pass(
 
 /// Whether the Start menu's press names another backdrop than the one the
 /// app under it shows, with nothing to draw from that one (R823).
+/// Nothing on screen moves or wants a frame: the pass for work that holds
+/// the loop, a card write first (R884/R892: the Wi-Fi switch's kept
+/// setting, the settings' save and a forecast's file, each written inside a
+/// movement, held its frame 113-211 ms on the X51v). One test for all of
+/// them, out of line.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn at_rest(shell: &Shell) -> bool {
+    !shell.needs_frame() && !shell.animating()
+}
+
 pub(super) fn over_app(shell: &Shell, shown: Option<rp_app::aurora::Backdrop>) -> bool {
     shown.is_some()
         && !shell.needs_frame()
@@ -884,6 +895,12 @@ pub(super) fn frame_pass(
                 "compare: the whole screen redrawn over it: CPU {us} us"
             );
         }
+        // (R877) an opening in depth's refreshes since the last frame: its
+        // fade and dimming stepped on screen at each, so its frames' period
+        // is the screen's changes', not the redraws' alone (today-0179:
+        // every opening graded 28-45 fps by its redraws, a refresh in two,
+        // while the planes moved at every refresh)
+        let steps = gfx.two_d().depth_steps(&mut ls.depth_seen);
         // An app's window opening (R395): one line when it lands,
         // the device's times for `cargo xtask motion-cost`'s prices.
         {
@@ -899,7 +916,8 @@ pub(super) fn frame_pass(
             if shell.opening_app() || landed {
                 ls.closing |= shell.closing_app();
                 let o = ls.app_open.get_or_insert((now_ms, 0, 0));
-                o.1 += 1;
+                // (R877: and the refreshes its fade stepped between)
+                o.1 += steps;
                 o.2 = o.2.max(wait);
             }
             if !shell.opening_app()
@@ -933,7 +951,7 @@ pub(super) fn frame_pass(
                     let fps10 = if mean > 0 { 10_000_000 / mean } else { 0 };
                     let _ = writeln!(
                         RunLog,
-                        "movement at {t0} ms (opening): {n} frames in {} ms, period median {mean} us (~{}.{} fps; the frames' mean), worst wait for the engine {wait} us; the app's window in depth (R777)",
+                        "movement at {t0} ms (opening): {n} frames in {} ms, period median {mean} us (~{}.{} fps; the frames' mean), worst wait for the engine {wait} us; in depth, its fade's refreshes counted (R877)",
                         now_ms - t0,
                         fps10 / 10,
                         fps10 % 10
@@ -997,6 +1015,7 @@ pub(super) fn frame_pass(
                 let finger = pen_down || ls.burst_pen;
                 match rp_today::logpace::period_us(finger, ls.burst_ticks, asked, t0) {
                     Some(us) => {
+                        let us = us / steps;
                         ls.burst_period.add(us);
                         if REPLAY_REALTIME && us > 50_000 {
                             let k = usize::from(ls.late_n);

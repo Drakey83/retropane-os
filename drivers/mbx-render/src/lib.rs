@@ -688,6 +688,11 @@ pub struct Mbx2dRenderer<R, M> {
     /// Flips written after waiting [`FLIP_WAIT_US`] for the blanking
     /// without seeing it (written anyway: a refresh may tear).
     pub late_flips: u32,
+    /// Refreshes an opening in depth stepped its fade and dimming between
+    /// its frames ([`Self::depth_tick`]; wrapping): on screen, each one a
+    /// change the eye sees, so a movement's grade counts them (R877).
+    pub depth_ticks: u32,
+    depth_tick_at: u32,
     /// Holds a finished frame's flip until [`Self::flip`]: the graphics
     /// service draws its 3D areas into the picture first (ADR-0030 G1).
     pub hold: bool,
@@ -907,6 +912,8 @@ macro_rules! renderer_start {
             chunk_owner: [0; GCHUNKS],
             frame_no: 0,
             late_flips: 0,
+            depth_ticks: 0,
+            depth_tick_at: 0,
             hold: false,
             landed: None,
             drawn: [Rect::new(0, 0, 0, 0); MAX_DIRTY],
@@ -1823,14 +1830,31 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// (the fade and the dimming run at every refresh; the sizes change
     /// with its frames). The caller is in the blanking. `false`: no opening
     /// is on the planes.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     pub fn depth_tick(&mut self) -> bool {
         match self.depth {
             Some(d) if d.shown => {
                 self.depth_alphas(d.at(self.us_since(d.since)));
+                // (one a refresh: the loop may wake twice in a blanking)
+                let now = (self.now)();
+                if now.wrapping_sub(self.depth_tick_at) > self.ticks_per_ms * 8 {
+                    self.depth_tick_at = now;
+                    self.depth_ticks = self.depth_ticks.wrapping_add(1);
+                }
                 true
             }
             _ => false,
         }
+    }
+
+    /// The screen's changes since `seen` was last brought up to date: one
+    /// for the frame, and each refresh an opening in depth stepped its
+    /// fade between (R877).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn depth_steps(&self, seen: &mut u32) -> u32 {
+        self.depth_ticks.wrapping_sub(core::mem::replace(seen, self.depth_ticks)) + 1
     }
 
     /// Whether an opening in depth is on the planes.

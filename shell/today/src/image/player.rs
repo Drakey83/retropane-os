@@ -364,7 +364,7 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
         let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
         let _ = writeln!(
             RunLog,
-            "bluetooth: chime sent, {sent} frames (DMA: {dma} packets, {faults} faults; {} stuck, {} ms on CTS; mode {} changes, last {:?}, {} out of sniff, {} dozes; queue wait {} us most, {} freed)",
+            "bluetooth: chime sent, {sent} frames (DMA {dma}, faults {faults}; stuck {}, CTS {} ms; modes {} last {:?}, unsniff {}, dozes {}; queue {} us most, freed {})",
             port.stuck,
             port.held_ms,
             b.svc.host.modes,
@@ -1347,7 +1347,7 @@ pub(super) fn log_why_say() {
     );
     let _ = writeln!(
         RunLog,
-        "naps of 1 ms, by what asked (a sample, a frame shown, the network, the radar, the engine, an animation, cold rows, the replay's pause, a backdrop, the radio, else): {:?}",
+        "naps of 1 ms (sample, shown, net, radar, engine, anim, cold, replay, backdrop, radio, else): {:?}",
         NAPS.with(core::mem::take)
     );
 }

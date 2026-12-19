@@ -286,4 +286,9 @@ pub(super) struct Loop<'a> {
     pub(super) z_filter: Zone,
     pub(super) z_shell: Zone,
     pub(super) z_compositor: Zone,
+    /// A forecast answer to keep on the card at a still pass (R892): its
+    /// file's length at the front of the answer's buffer, when it came.
+    pub(super) forecast_owed: Option<(usize, u64)>,
+    /// The renderer's `depth_ticks` at the last frame (R877).
+    pub(super) depth_seen: u32,
 }

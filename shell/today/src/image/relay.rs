@@ -25,6 +25,11 @@ pub(super) fn relay_pass(
     spans_shown: &mut [Option<(u16, u16)>; rp_today::rain::BANDS],
     card: &mut Option<(crate::image::Card, u32)>,
 ) {
+    // (R892) a forecast answer kept on the card at a pass nothing moves
+    // (113-128 ms a write on the X51v, today-0170s: inside a movement it
+    // held the frame), or after 5 s whatever moves; its bytes stay in the
+    // answer's buffer meanwhile, no question asked over them
+    forecast_owed_pass(ls, shell, card, now_ms);
     // The dock's dev relay: the port polled each pass; the shell's
     // next question sent when none is waiting, its answer read into
     // the RAM pool and handed back whole (weather-settings-build.md
@@ -48,7 +53,12 @@ pub(super) fn relay_pass(
         // The link's ping (R406): nothing in flight and the relay not
         // heard for a while. Unanswered, the link is down within
         // `link::PING_TIMEOUT_MS` and the open program is told at once.
-        if !n.waiting && n.udc.configured() && n.udc.host_open() && n.heard.ping_due(now_ms) {
+        if !n.waiting
+            && ls.forecast_owed.is_none()
+            && n.udc.configured()
+            && n.udc.host_open()
+            && n.heard.ping_due(now_ms)
+        {
             let line = rp_today::link::PING;
             n.out[..line.len()].copy_from_slice(line);
             n.out_n = line.len();
@@ -58,6 +68,7 @@ pub(super) fn relay_pass(
             n.asked_ms = now_ms;
         }
         if !n.waiting
+            && ls.forecast_owed.is_none()
             && n.udc.configured()
             && n.udc.host_open()
             && n.heard(now_ms)
@@ -327,7 +338,8 @@ pub(super) fn relay_pass(
                 // The forecast kept on the card (R155): its header
                 // in front of the same bytes.
                 if let Some(h) = shell.take_forecast_to_keep() {
-                    keep_forecast(card, &mut ls.card_tried, ls.net_buf, l, &h, ls.map_scratch);
+                    ls.forecast_owed =
+                        fold_forecast(ls.net_buf, l, &h).map(|n| (n, now_ms));
                 }
             }
             let after = shell.forecast();

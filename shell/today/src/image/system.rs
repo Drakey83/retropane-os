@@ -791,7 +791,9 @@ fn system_save(
     // with the system's settings (read after Weather settings'
     // at start).
     ls.sys.save |= shell.system_owed();
-    if ls.sys.save {
+    // (R884, the Wi-Fi switch's class: a card write inside a movement held
+    // its frame; written at the first pass nothing moves)
+    if ls.sys.save && super::draw::at_rest(shell) {
         ls.sys.save = false;
         if let (Some(k), Some((c, _))) = (ls.sys.kept.as_mut(), card.as_mut()) {
             rp_hal_x51v::cardsink::settle_sd();

@@ -667,7 +667,7 @@ impl Ring {
                 let (b, s1, h) = self.started;
                 let _ = writeln!(
                     RunLog,
-                    "carousel: closed ({} look), {} frames, {} us apart on average, the longest {} us; started behind the scan {}, into screen 1 then copied {}, held {}, outran their plan {}; the last render {:?} us, the band planned for {:?} us, a whole-screen copy {:?} us",
+                    "carousel: closed ({}), {} frames, {} us apart (mean), longest {} us; behind the scan {}, via screen 1 {}, held {}, outran plan {}; last render {:?} us, band plan {:?} us, whole copy {:?} us",
                     if self.light { "light" } else { "dark" },
                     self.frames,
                     us(self.gaps) / n,
@@ -1617,7 +1617,7 @@ pub(super) fn still_pass(
             if batch.made > 0 || batch.missing > 0 {
                 let _ = writeln!(
                     RunLog,
-                    "icons: {} pictures made, {} missing (the pack lacks them, or no slot) in {} passes, {} us in all (slowest {} us: inflate {} us, shrink {} us; {} inflates so far; {} of {} slots){}",
+                    "icons: {} made, {} missing in {} passes, {} us (slowest {} us: inflate {}, shrink {}; {} inflates; {} of {} slots){}",
                     batch.made,
                     batch.missing,
                     batch.passes,
