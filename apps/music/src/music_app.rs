@@ -901,10 +901,8 @@ impl<H: Host> View<'_, H> {
         // (the owner 2026-12-18: "all full screen apps"); the tabs at the
         // foot over the dock
         self.app_band(f, cx);
-        if !now {
-            if self.m.detail.is_none() {
-                self.tab_bar(f, cx);
-            }
+        if !now && self.m.detail.is_none() {
+            self.tab_bar(f, cx);
         }
         self.sleeves_begin();
         self.s.spots.clear();
