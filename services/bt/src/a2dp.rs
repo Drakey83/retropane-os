@@ -1223,22 +1223,36 @@ pub mod level {
         b
     }
 
-    /// The link's room, measured as a play goes: the radio's pieces freed
-    /// between two passes close together that both found it full (its six
-    /// pieces drain in about 100 ms, so a pass 40 ms or less after a full
-    /// one saw it full throughout).
+    /// The link's room, measured as a play goes: over each two-second
+    /// stretch, the radio's pieces freed a second; a stretch whose passes
+    /// found the radio full a third of the time or more ([`ROOM_PCT`]) was
+    /// the link at its limit, and its rate is the room. A stretch with
+    /// room to spare says only what was sent, so it counts for nothing.
+    ///
+    /// (today-0178: the first way, counting only between two passes that
+    /// both found it full, read 41 pieces a second where 58 got through:
+    /// a piece freed leaves the radio not full, so the moments it freed
+    /// were the ones left out.)
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Room {
-        /// The last pass: its time (ms), the pieces freed so far, full.
-        last: (u32, u32, bool),
+        /// The last pass: its time (ms) and the pieces freed so far; none
+        /// after a pause.
+        last: Option<(u32, u32)>,
+        /// This stretch: its time, pieces freed, passes, passes full.
+        piece: (u32, u32, u32, u32),
+        /// The stretches at the link's limit: their time and pieces.
         ms: u32,
         freed: u32,
     }
 
+    /// A stretch judged (ms).
+    const ROOM_PIECE_MS: u32 = 2_000;
+
     impl Room {
         /// Nothing measured.
         pub const NEW: Self = Self {
-            last: (0, 0, false),
+            last: None,
+            piece: (0, 0, 0, 0),
             ms: 0,
             freed: 0,
         };
@@ -1246,30 +1260,39 @@ pub mod level {
         /// A pass at `ms`: whether the radio was `full`, and the pieces
         /// it has freed in all.
         pub fn pass(&mut self, ms: u32, full: bool, freed: u32) {
-            let (at, was, was_full) = self.last;
-            let d = ms.wrapping_sub(at);
-            if was_full && full && d <= 40 {
-                self.ms += d;
-                self.freed += freed.wrapping_sub(was);
+            if let Some((at, was)) = self.last {
+                let p = &mut self.piece;
+                p.0 += ms.wrapping_sub(at).min(GAP_MS);
+                p.1 += freed.wrapping_sub(was);
+                p.2 += 1;
+                p.3 += u32::from(full);
+                if p.0 >= ROOM_PIECE_MS {
+                    if p.3 * 100 >= p.2 * ROOM_PCT {
+                        self.ms += p.0;
+                        self.freed += p.1;
+                    }
+                    *p = (0, 0, 0, 0);
+                }
             }
-            self.last = (ms, freed, full);
+            self.last = Some((ms, freed));
         }
 
         /// The music paused: the next pass starts afresh.
         pub const fn rest(&mut self) {
-            self.last.2 = false;
+            self.last = None;
         }
 
-        /// The time measured (ms).
+        /// The time measured at the link's limit (ms).
         #[must_use]
         pub const fn measured_ms(&self) -> u32 {
             self.ms
         }
 
-        /// Pieces a second, in tenths; 0 until a second is measured.
+        /// Pieces a second at the link's limit, in tenths; 0 until a
+        /// stretch was measured there.
         #[must_use]
         pub const fn x10(&self) -> u32 {
-            if self.ms < 1_000 {
+            if self.ms < ROOM_PIECE_MS {
                 return 0;
             }
             self.freed * 10_000 / self.ms
@@ -1342,34 +1365,36 @@ pub mod level {
             assert_eq!(fits(5_000, 2, 35), 35);
         }
 
-        /// The room is what the radio freed while full at two close
-        /// passes; passes with room, or far apart, teach nothing.
+        /// The room is the rate of stretches at the link's limit: a
+        /// stretch full a third of its passes or more counts whole (its
+        /// frees included, today-0178's undercount); one with room to
+        /// spare, or a pause, counts nothing.
         #[test]
-        fn the_link_s_room_is_measured_only_while_the_radio_is_full() {
+        fn the_link_s_room_is_the_rate_where_the_radio_was_full() {
             let mut r = Room::NEW;
-            // 3 s of passes 10 ms apart, full, 80 pieces freed a second
-            let mut freed = 0;
-            for k in 0..300u32 {
-                freed = k * 8 / 10;
-                r.pass(k * 10, true, freed);
+            // 4 s at 10 ms passes, 58 pieces a second, full every other
+            // pass (a piece freed leaves it not full)
+            for k in 0..=400u32 {
+                r.pass(k * 10, k % 2 == 0, k * 58 / 100);
             }
-            assert!(
-                (795..=800).contains(&r.x10()),
-                "80 pieces a second: {}",
-                r.x10()
-            );
+            assert!((575..=585).contains(&r.x10()), "58 a second: {}", r.x10());
+            assert_eq!(r.measured_ms(), 4_000);
+            // 4 s more with room to spare (never full): nothing added
             let was = r;
-            // with room (not full), then full passes 500 ms apart
-            for k in 300..400u32 {
-                freed += 1;
-                r.pass(k * 10, false, freed);
+            for k in 401..=800u32 {
+                r.pass(k * 10, false, k * 58 / 100);
             }
-            r.pass(4_500, true, freed + 50);
-            r.pass(5_000, true, freed + 99);
-            assert_eq!(r.x10(), was.x10());
-            // a pause: the pass after it starts afresh
+            assert_eq!(
+                r,
+                Room {
+                    last: r.last,
+                    piece: r.piece,
+                    ..was
+                }
+            );
+            // a pause, then a pass 10 s on: the gap isn't counted
             r.rest();
-            r.pass(5_010, true, freed + 500);
+            r.pass(20_000, true, 9_999);
             assert_eq!(r.x10(), was.x10());
         }
 
