@@ -4655,6 +4655,61 @@ mod image {
                     Pen::Hold(..) | Pen::Nothing => Action::Nothing,
                 }
             };
+            // R899: the rest of a stroke's waiting samples, this pass. One a
+            // pass (R779 M4a) left Notes' ink 100-360 ms behind the pen in
+            // today-0180: each pass drew a whole frame (66 ms, 15 fps), the
+            // pen's thread gave about 100 samples a second, and the queue
+            // grew. Each is filtered and given to the shell as the pass's
+            // first was; the screen is drawn once for them all, so it is
+            // never more than a frame behind the pen and the stroke keeps
+            // every point.
+            let mut act = act;
+            if pen::on() && !REPLAY && !shell.wants_raw() && filter.down() {
+                let mut taken = 0u32;
+                while taken < 128 && pen::pending() > 0 {
+                    let Some((s, at)) = pen::next() else { break };
+                    taken += 1;
+                    let age = u64::from(rt::ticks().wrapping_sub(at) / TICKS_MS);
+                    let raw2 = s.map(|(r, _)| r);
+                    let was = filter.down();
+                    let ev2 = filter.sample(
+                        raw2.map(|s| Sample {
+                            x: s.x,
+                            y: s.y,
+                            z1: s.z1,
+                        }),
+                        (now_ms.saturating_sub(age) & 0xFFFF_FFFF) as u32,
+                    );
+                    pen_record(&raw2, ev2, was, &mut ls.recorded, now_ms, &s);
+                    let a = match ev2 {
+                        Pen::Move(rx, ry) => {
+                            let (x, y) = map(rx, ry);
+                            ls.burst_moves += 1;
+                            shell.input(Input::PenMove { x, y })
+                        }
+                        Pen::Up(rx, ry) => {
+                            let (x, y) = map(rx, ry);
+                            ls.trail
+                                .push(now_ms as u32, rp_today::trail::What::Up(x, y), screen);
+                            shell.input(Input::PenUp { x, y })
+                        }
+                        Pen::Down(rx, ry) => {
+                            let (x, y) = map(rx, ry);
+                            ls.trail
+                                .push(now_ms as u32, rp_today::trail::What::Down(x, y), screen);
+                            shell.input(Input::PenDown { x, y })
+                        }
+                        Pen::Hold(..) | Pen::Nothing => Action::Nothing,
+                    };
+                    if act == Action::Nothing {
+                        act = a;
+                    }
+                    // a lift, or an answer that isn't a move's: the rest wait
+                    if !filter.down() || a != Action::Nothing {
+                        break;
+                    }
+                }
+            }
             // Latency: the first answer to a touch counts from the touch
             // itself (the landing and the filter included); anything later
             // in the same touch (a hold, a move, the lift) from its sample.
