@@ -857,6 +857,12 @@ pub fn music_fill<O: Os>(
     speaker: bool,
     must: bool,
 ) -> bool {
+    // a live stream read first: the speaker's only reader is here, so a
+    // part waiting for its sound must still take what came (kit b2fd0b5d
+    // waited for sound it never read: Spotify silent on the speaker)
+    if m.radio {
+        music_read(m, card, card_tried);
+    }
     if !live_part(m, out, must) {
         return false;
     }
@@ -962,7 +968,11 @@ pub fn rescue_fill<O: Os>(m: &mut Music<O>, out: &mut [u8], speaker: bool) -> bo
     if m.player.ended() {
         return false;
     }
-    // (the thread steps in with the ring nearly empty: the part is due)
+    // (the thread steps in with the ring nearly empty: the part is due;
+    // what the Wi-Fi's pass received taken first)
+    if m.radio {
+        rescue_feed(m);
+    }
     if !live_part(m, out, true) {
         return true;
     }

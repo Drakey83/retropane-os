@@ -62,6 +62,10 @@ struct Pc {
     /// A station opens (else its name isn't found), and its sound comes.
     radio_ok: bool,
     radio_playing: bool,
+    /// A station's sound, and how much of it has come and been read.
+    sound: Vec<u8>,
+    came: usize,
+    read: usize,
 }
 
 impl Write for Pc {
@@ -106,8 +110,11 @@ impl Os for Pc {
     fn radio_names(&self, _: &mut [u8; 48], _: &mut [u8; TITLE_MAX]) -> (usize, usize) {
         (0, 0)
     }
-    fn radio_read(&mut self, _: &mut [u8]) -> usize {
-        0
+    fn radio_read(&mut self, out: &mut [u8]) -> usize {
+        let n = out.len().min(self.came.min(self.sound.len()) - self.read);
+        out[..n].copy_from_slice(&self.sound[self.read..self.read + n]);
+        self.read += n;
+        n
     }
 }
 
@@ -345,4 +352,38 @@ fn the_volume_ticks_at_each_step_over_a_song_too() {
     m.paused = true;
     m.turn(75);
     assert!(m.take_tick());
+}
+
+/// Kit b2fd0b5d (the owner: "no songs would play from spotify on my
+/// speakers"): a live stream to the speaker is read by `music_fill`
+/// itself, even while each part waits for its whole sound; the first
+/// parts fill once the cushion has come, and are sound, not silence.
+#[test]
+fn a_station_on_the_speaker_is_read_while_its_parts_wait() {
+    let one = include_bytes!("../../../lib/aac/data/transient48.aac");
+    let sound: Vec<u8> = one.iter().copied().cycle().take(one.len() * 40).collect();
+    let mut m = player(Pc {
+        wifi: true,
+        radio_ok: true,
+        radio_playing: true,
+        sound,
+        ..Pc::default()
+    });
+    m.radio(b"http://hub.example/stream");
+    let (mut card, mut tried) = (None, false);
+    let mut part = std::vec![0u8; 4096];
+    let (mut filled, mut loud) = (0, false);
+    // passes 10 ms apart, the stream coming at its rate (about 1.1 KB
+    // each: 20 seconds of it in 14 KB here, 16 frames a 0.34 s file)
+    let per_pass = one.len() * 10 / 341;
+    for _ in 0..400 {
+        m.os.came += per_pass;
+        if music_fill(&mut m, &mut part, &mut card, &mut tried, true, false) {
+            filled += 1;
+            loud |= part.iter().any(|&b| b != 0);
+        }
+    }
+    assert!(m.os.read > 0, "the stream was read");
+    assert!(filled > 20, "parts filled: {filled}");
+    assert!(loud, "the parts are sound");
 }
