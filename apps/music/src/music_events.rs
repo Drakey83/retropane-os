@@ -29,6 +29,22 @@ impl<H: Host> View<'_, H> {
         self.s.spots.at(x, cy)
     }
 
+    /// R884: a tap [`Self::hit`] found nothing under: the nearest target
+    /// within the slop, asked only where nothing else takes the tap.
+    pub fn near_hit(&self, x: u16, y: u16) -> Option<H> {
+        // (under the last whole row: the more-below key's, or air)
+        if self.s.list.under(y) {
+            return None;
+        }
+        let (x, cy) = self.s.content(x, y)?;
+        self.s.spots.near(x, cy)
+    }
+
+    /// The target a tap takes: [`Self::hit`], else [`Self::near_hit`].
+    pub fn pick(&self, x: u16, y: u16) -> Option<H> {
+        self.hit(x, y).or_else(|| self.near_hit(x, y))
+    }
+
     /// The text the app is taking first (R763): a delete being confirmed,
     /// a station's address or a playlist's name being typed. `None`: none.
     pub fn text_event(&mut self, e: Event) -> Option<Reply> {
@@ -325,7 +341,7 @@ impl<H: Host> View<'_, H> {
                     y,
                     across: false,
                 });
-                self.s.down = self.hit(x, y);
+                self.s.down = self.pick(x, y);
                 match self.s.down.and_then(H::music) {
                     Some(Target::Seek) if self.m.playing.is_some() => {
                         self.m.seeking = true;
@@ -416,7 +432,7 @@ impl<H: Host> View<'_, H> {
                 }
                 match a {
                     Answer::Moved => Reply::Animate,
-                    _ => match (down, self.hit(x, y)) {
+                    _ => match (down, self.pick(x, y)) {
                         // Acts where the touch went down and came up.
                         (Some(d), Some(u)) if d == u => self.act(d),
                         _ => Reply::Redraw,

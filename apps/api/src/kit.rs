@@ -575,6 +575,11 @@ pub fn fitted(f: &mut Frame, x: u16, y: u16, font: &'static Font, c: Argb, s: &[
     f.text(x, y, font, c, &buf[..n + 2]);
 }
 
+/// How far (px) a tap that touches no target may be from one and still
+/// take it (R884): about 1.2 mm on the X51v's screen, inside a finger's
+/// and a stylus's miss; Android and iOS widen a small target the same way.
+pub const TAP_SLOP: u16 = 10;
+
 /// The large title band's height (design-language.md "The large title").
 pub const TITLE_BAND: u16 = 76;
 
@@ -1499,6 +1504,27 @@ impl<T: Copy, const N: usize> Hits<T, N> {
             .and_then(|(_, t)| *t)
     }
 
+    /// A tap that touched no target, nothing else of the screen's taking
+    /// it either: the nearest within [`TAP_SLOP`] (R884: today-0162..0179's
+    /// ignored taps, most a few pixels off a row). Asked last, after every
+    /// key of the screen's own (a list's more-below key is no target here).
+    #[must_use]
+    pub fn near(&self, x: u16, y: u16) -> Option<T> {
+        let all = &self.at[..self.n];
+        let off = |a: u16, lo: u16, len: u16| {
+            let hi = lo.saturating_add(len.saturating_sub(1));
+            lo.saturating_sub(a).max(a.saturating_sub(hi))
+        };
+        all.iter()
+            .rev()
+            .filter_map(|(r, t)| {
+                let d = off(x, r.x, r.w).max(off(y, r.y, r.h));
+                (d <= TAP_SLOP).then_some((d, (*t)?))
+            })
+            .min_by_key(|(d, _)| *d)
+            .map(|(_, t)| t)
+    }
+
     /// Where a target `f` accepts was drawn (the last added), if one was.
     #[must_use]
     pub fn find_by(&self, f: impl Fn(T) -> bool) -> Option<Rect> {
@@ -2307,4 +2333,17 @@ mod swatch_tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_tap_just_off_a_target_takes_the_nearest_within_the_slop() {
+    let mut s: Hits<u8, 4> = Hits::new();
+    s.add(Rect::new(0, 100, 480, 40), 1);
+    s.add(Rect::new(0, 140, 480, 40), 2);
+    assert_eq!(s.at(50, 120), Some(1), "inside");
+    assert_eq!(s.at(50, 92), None, "exact only");
+    assert_eq!(s.near(50, 92), Some(1), "8 px above the first row");
+    assert_eq!(s.near(50, 185), Some(2), "6 px under the last");
+    assert_eq!(s.near(50, 80), None, "20 px off: nothing");
 }

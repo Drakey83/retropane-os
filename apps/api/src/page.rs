@@ -63,9 +63,14 @@ impl<H: Copy + PartialEq, const N: usize> Surface<H, N> {
     /// The screen point `(x, y)` in the page's content.
     #[must_use]
     pub fn content(&self, x: u16, y: u16) -> Option<(u16, u16)> {
-        if !self.view.contains_point(x, y) {
+        // (R884: a tap within the slop above the window, under the band,
+        // is its top row's, kit::TAP_SLOP; under the window lie its keys,
+        // the more-below cue's among them, so nothing is widened there)
+        let v = self.view;
+        if x < v.x || x >= v.x + v.w || y + crate::kit::TAP_SLOP < v.y || y >= v.y + v.h {
             return None;
         }
+        let y = y.max(v.y);
         let cy = i32::from(y) - i32::from(self.view.y) + self.list.offset();
         u16::try_from(cy).ok().map(|cy| (x, cy))
     }

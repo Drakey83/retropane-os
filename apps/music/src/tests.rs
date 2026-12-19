@@ -2433,6 +2433,26 @@ fn one_done_puts_the_keys_away_whatever_field_was_left_standing() {
 
 /// Kit os-0041 (R838): Spotify's song showed no length beside the seek bar,
 /// and nothing in the card log said what came with it. Its length is the
+/// R884: a tap a few pixels above a list's first row (between the band
+/// and the list: today-0162..0179's ignored taps at y 105-120 in Music)
+/// takes that row.
+#[test]
+fn a_tap_just_above_the_list_takes_its_first_row() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.view().app_tab(Tab::Songs);
+    draw_in(&mut p, &cx);
+    let top = rp_app::kit::CONTENT.y;
+    let v = p.view();
+    let exact = v.hit(200, top + 20).expect("the first row");
+    assert_eq!(v.hit(200, top - 6), None, "nothing exactly there");
+    assert_eq!(
+        v.pick(200, top - 6),
+        Some(exact),
+        "taken by the row under it"
+    );
+}
+
 /// R882: Music's own button, deep in its lists, goes to Now Playing at
 /// once (today-0179: ten presses of it answered with nothing).
 #[test]
