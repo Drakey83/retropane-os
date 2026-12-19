@@ -48,6 +48,16 @@ and icon packs are swappable from the SD or CF card.
 Everything is judged through four lenses: 🔁 **iterate** · ✨ **modernize** ·
 🗄️ **legacy support** · ⚡ **better/faster**.
 
+## LegacySync, the PC companion
+
+LegacySync is RetroPane's program for Windows 10 and 11: the jobs
+ActiveSync did for a Pocket PC, rebuilt for today. It keeps the X51v's
+calendar, contacts, tasks, notes and pictures in step with the PC, streams
+Spotify to the X51v's Music app, makes the X51v's screen recordings into
+videos, and copies files either way. [More, with screenshots](docs/legacysync/README.md).
+
+<img src="docs/legacysync/screenshots/x51v.png" width="70%" alt="LegacySync's X51v page: connected, synchronized, each kind of information with its status, and the song playing on the X51v">
+
 ## The look (in design)
 
 - **A PDA, proudly.** Organiser, capture, reading and media, with two card
@@ -86,6 +96,7 @@ Details: [the design area](docs/design/README.md).
 - [Roadmap](docs/ROADMAP.md)
 - [Design: everything in one place](docs/design/README.md) (UI direction, apps and packs, weather)
 - [Security](docs/security.md)
+- [LegacySync, the PC companion](docs/legacysync/README.md)
 - [Architecture decision records](docs/adr/)
 - [Clean-room and reverse-engineering policy](docs/CLEANROOM.md)
 - [Hardware inventory and prior work](docs/research/hardware-inventory.md)
