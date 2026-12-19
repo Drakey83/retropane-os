@@ -760,3 +760,29 @@ fn a_sleeve_goes_as_its_recipe_and_comes_back_word_for_word() {
     assert_eq!(got.get(&cover.key()), Some(&words));
     assert_eq!(got.get(&map.key()), None);
 }
+
+/// R898: the radar's rain frame goes as its number then its relay file
+/// (~11 KB, larger than a squeezed part), every byte back, and a frame
+/// shown again goes as its number alone.
+#[test]
+fn a_rain_frame_comes_back_as_its_number_and_its_file() {
+    let file_bytes: Vec<u8> = (0..11_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+    rec.event_with(10, event::RAIN, &[3], &file_bytes, &mut file);
+    rec.event_with(20, event::RAIN, &[3], &[], &mut file);
+    rec.end(30, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut got = Vec::new();
+    while let Some(i) = p.read().unwrap() {
+        if let Item::Event { t, kind, data } = i {
+            assert_eq!(kind, event::RAIN);
+            got.push((t, data.to_vec()));
+        }
+    }
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].1[0], 3);
+    assert_eq!(got[0].1[1..], file_bytes[..]);
+    assert_eq!(got[1], (20, vec![3]));
+}

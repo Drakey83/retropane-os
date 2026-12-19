@@ -230,6 +230,10 @@ pub struct Replay {
     at_ms: u64,
     /// The wallpaper's file, for the radar's going (R898).
     wall: Option<Vec<u8>>,
+    /// R898: the radar's map shown (colored), its look and window.
+    radar_map: Option<(Vec<u32>, rp_weather::maplayers::Look, Option<Backdrop>)>,
+    /// R898: the rain frames the recording gave, decoded, by number.
+    rain: Vec<Option<Vec<u32>>>,
 }
 
 impl Replay {
@@ -245,6 +249,7 @@ impl Replay {
         let mut scratch = rp_today::WallScratch::new();
         rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
         let wall = Some(wall.to_vec());
+        let (radar_map, rain) = (None, vec![None; rp_weather::radar::PAST]);
         // The service's parts live as long as the program (a replay's
         // renderer, 3D state and the compose's rows: ~3 MB a recording
         // played, as the image holds them for good).
@@ -286,6 +291,8 @@ impl Replay {
             depth: None,
             at_ms: 0,
             wall,
+            radar_map,
+            rain,
         }
     }
 
@@ -304,7 +311,9 @@ impl Replay {
         let Some(wall) = self.wall.clone() else {
             return;
         };
+        self.rain.iter_mut().for_each(|f| *f = None);
         if data.len() < 10 {
+            self.radar_map = None;
             let _ =
                 rp_today::show_backdrop(self.g.two_d(), &wall, None, None, &mut self.scratch, 0);
             return;
@@ -338,6 +347,33 @@ impl Replay {
         );
         rp_today::show_radar(self.g.two_d(), &map, None);
         rp_today::show_window(self.g.two_d(), window);
+        self.radar_map = Some((map, look, window));
+    }
+
+    /// R898: the radar's rain frame shown ([`event::RAIN`]): its file kept
+    /// when given (checked as the X51v checks it), then blended over the
+    /// map as the X51v blends it (`maplayers::rain_over`).
+    pub fn rain(&mut self, data: &[u8]) {
+        use rp_weather::maplayers;
+        let Some((&f, file)) = data.split_first() else {
+            return;
+        };
+        let f = usize::from(f);
+        if !file.is_empty() && f < self.rain.len() {
+            let mut px = vec![0u32; maplayers::W * maplayers::H];
+            self.rain[f] = rp_weather::rprn::decode(file, &mut px).is_ok().then_some(px);
+        }
+        let Some((map, look, window)) = self.radar_map.as_ref() else {
+            return;
+        };
+        let shown = self.rain.get(f).and_then(Option::as_ref).map(|rain| {
+            map.iter()
+                .zip(rain)
+                .map(|(&m, &c)| maplayers::rain_over(m, c, *look))
+                .collect::<Vec<u32>>()
+        });
+        rp_today::show_radar(self.g.two_d(), shown.as_deref().unwrap_or(map), None);
+        rp_today::show_window(self.g.two_d(), *window);
     }
 
     /// The app windows' backdrop.
@@ -922,6 +958,7 @@ pub fn play(
                 }
                 event::BACKDROP => screen.backdrop(backdrop_of(data)),
                 event::RADAR => screen.radar(data),
+                event::RAIN => screen.rain(data),
                 event::KEEP => screen.keep(),
                 event::SEED => screen.seed(),
                 event::KEPT_NEXT | event::PAGE_BAND => target = Some((kind, data.to_vec())),
@@ -1523,7 +1560,7 @@ pub fn music(file: &[u8]) -> Result<Vec<MusicChange>, String> {
 /// `file` (a song, any kind the X51v plays) from `from_ms` for `ms`,
 /// through the X51v's own player, as stereo at `rate`: what the X51v
 /// played.
-fn song_pcm(file: &[u8], from_ms: u32, ms: u64, rate: u32) -> Option<Vec<i16>> {
+pub(crate) fn song_pcm(file: &[u8], from_ms: u32, ms: u64, rate: u32) -> Option<Vec<i16>> {
     let file = file.to_vec();
     // the player is large: on a thread with room for it
     std::thread::Builder::new()
@@ -1574,6 +1611,10 @@ fn song_pcm(file: &[u8], from_ms: u32, ms: u64, rate: u32) -> Option<Vec<i16>> {
 
 /// The music's sound (R898): each span the X51v played a song, from its
 /// place, for as long as it played; `(start ms, stereo at rate)`.
+/// R898: a stream's span asks the songs for `STREAM` and its time in the
+/// recording (ms): the sound LegacySync kept as it sent it.
+pub const STREAM: &str = "\u{0}stream:";
+
 fn music_spans(
     changes: &[MusicChange],
     end: u64,
@@ -1583,10 +1624,21 @@ fn music_spans(
     let mut out = Vec::new();
     let mut files: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
     for (k, (t, state, at, path)) in changes.iter().enumerate() {
-        if *state != 1 || path.is_empty() {
+        if *state != 1 {
             continue;
         }
         let until = changes.get(k + 1).map_or(end, |c| c.0);
+        if path.is_empty() {
+            // R898: a stream (LegacySync's Spotify): its sound kept on this
+            // PC as it was sent, asked by the recording's time
+            let key = format!("{STREAM}{t}");
+            if let Some(file) = songs(key.as_bytes())
+                && let Some(pcm) = song_pcm(&file, 0, until.saturating_sub(*t), rate)
+            {
+                out.push((*t, pcm));
+            }
+            continue;
+        }
         let file = files.entry(path.clone()).or_insert_with(|| songs(path));
         let Some(file) = file else {
             eprintln!(

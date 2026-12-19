@@ -155,6 +155,7 @@ fn capture(args: &[String]) -> Result<(), String> {
     }
     let input = input.ok_or(USAGE)?;
     let file = std::fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?;
+    rp_legacysync::recordings::use_start(&input);
     let wall = match wall {
         Some(p) => Some(std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?),
         None => None,

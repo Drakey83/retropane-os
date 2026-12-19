@@ -7,7 +7,7 @@
 
 mod ball;
 mod frame;
-mod shell;
+pub(crate) mod shell;
 mod webview;
 mod work;
 

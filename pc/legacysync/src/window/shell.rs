@@ -176,7 +176,7 @@ pub(super) fn text_size() -> i32 {
 }
 
 /// Minutes east of UTC this PC is at the wall time `t` (minutes from 1970).
-pub(super) fn east(t: u32) -> i32 {
+pub(crate) fn east(t: u32) -> i32 {
     use rp_pim::date;
     let d = date::date_of(date::day_of(t));
     let n = |v: u32| v as u16;

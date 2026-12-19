@@ -1590,6 +1590,12 @@ pub(super) fn radar_pass(
             match show_bands(gfx, ls.rc, &ls.band_pool, c.as_ref(), spans_shown) {
                 Ok((a, n)) => {
                     ls.banded = target;
+                    // (a recording begun with the radar up: its map first)
+                    if !RADAR_SAID.with(|s| *s) {
+                        let mapped = ls.layers_of == Some(MapOf::Place);
+                        rec_radar(ls, card, shell, look.filter(|_| mapped), true, now_ms);
+                    }
+                    rec_rain(ls, card, rain_store, target, now_ms);
                     a[..n].iter().for_each(|&r| shell.redraw(r));
                     let px: u32 = a[..n].iter().map(|r| u32::from(r.w) * u32::from(r.h)).sum();
                     let _ = writeln!(
@@ -1751,8 +1757,10 @@ fn rec_radar(
     now_ms: u64,
 ) {
     if ls.recording.live.is_none() {
+        RADAR_SAID.with(|s| *s = false);
         return;
     }
+    RADAR_SAID.with(|s| *s = on);
     let mut d = [0u8; 10 + 8];
     let mut n = 0;
     if on {
@@ -1770,6 +1778,7 @@ fn rec_radar(
         d[10..10 + m].copy_from_slice(&b[..m]);
         n = 10 + m;
     }
+    RAIN_SENT.with(|s| *s = [0; rp_weather::radar::PAST]);
     super::recorder::rec_event(
         &mut *ls.recording,
         card,
@@ -1777,6 +1786,49 @@ fn rec_radar(
         rp_capture::event::RADAR,
         &d[..n],
     );
+}
+
+/// R898: whether this recording has the radar's map (the next one says
+/// it again).
+static RADAR_SAID: rt::Global<bool> = rt::Global::new(false);
+
+/// R898: each rain frame's file as last put in the recording (a hash; 0:
+/// not since the map was).
+static RAIN_SENT: rt::Global<[u32; rp_weather::radar::PAST]> =
+    rt::Global::new([0; rp_weather::radar::PAST]);
+
+/// R898: the rain frame shown into the recording ([`rp_capture::event::RAIN`]):
+/// its number, and its relay file the first time it shows over this map.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn rec_rain(
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    store: &rp_today::rain::Store<'_>,
+    f: Option<usize>,
+    now_ms: u64,
+) {
+    if ls.recording.live.is_none() {
+        RAIN_SENT.with(|s| *s = [0; rp_weather::radar::PAST]);
+        RADAR_SAID.with(|s| *s = false);
+        return;
+    }
+    let file = f.and_then(|f| Some((f, store.tile(f, 0)?)));
+    let mut data: &[u8] = &[];
+    if let Some((f, b)) = file {
+        // FNV-1a over the file: a frame whose rain changed goes again
+        let h = b
+            .iter()
+            .fold(0x811c_9dc5_u32, |h, &x| (h ^ u32::from(x)).wrapping_mul(0x0100_0193))
+            | 1;
+        if RAIN_SENT.with(|s| core::mem::replace(&mut s[f], h)) != h {
+            data = b;
+        }
+    }
+    let head = [file.map_or(0xFF, |(f, _)| f as u8)];
+    super::recorder::rec_with_dyn(&mut *ls.recording, card, &mut |rec, sink| {
+        rec.event_with(now_ms, rp_capture::event::RAIN, &head, data, sink);
+    });
 }
 
 /// The radar's borrowed pages (a bit each) whose "not made" was already

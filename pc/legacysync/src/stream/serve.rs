@@ -197,12 +197,17 @@ pub fn serve_one<S: Source>(
     // (the newest listener has the sound: `link::run`)
     let mine = turn.fetch_add(1, Ordering::SeqCst) + 1;
     let mut enc = AacStream::new(rate, channels, kbps)?;
+    // R898: what the X51v hears, kept for its videos
+    let mut kept = super::tee::Tee::new();
     let (mut pcm, mut frames) = (Vec::new(), Vec::new());
     while turn.load(Ordering::SeqCst) == mine {
         pcm.clear();
         src.read(&mut pcm, 50)?;
         frames.clear();
         enc.push(&pcm, &mut frames)?;
+        if let Some(k) = kept.as_mut() {
+            k.put(&frames);
+        }
         for f in &frames {
             if conn.write_all(f).is_err() {
                 return Ok(()); // the listener went

@@ -257,6 +257,7 @@ pub fn run<S: Source>(
             on.store(false, Ordering::SeqCst);
         });
         let mut playing: Option<(S, AacStream, u32)> = None;
+        let mut kept: Option<super::tee::Tee> = None;
         let mut health: Option<Health> = None;
         let (mut said, mut when) = (None, Instant::now());
         let (mut pcm, mut frames) = (Vec::new(), Vec::new());
@@ -278,6 +279,8 @@ pub fn run<S: Source>(
                     at = want;
                     match open().and_then(|s| Ok((s, AacStream::new(rate, channels, at)?))) {
                         Ok((s, a)) => {
+                            // R898: what the X51v hears, kept for its videos
+                            kept = super::tee::Tee::new();
                             let mine = turn.fetch_add(1, Ordering::SeqCst) + 1;
                             playing = Some((s, a, mine));
                         }
@@ -295,6 +298,9 @@ pub fn run<S: Source>(
                     let got = src.read(&mut pcm, 20)?;
                     frames.clear();
                     enc.push(&pcm, &mut frames)?;
+                    if let Some(k) = kept.as_mut() {
+                        k.put(&frames);
+                    }
                     let went = Instant::now();
                     for f in &frames {
                         let n = f.chunks(PIECE).count();

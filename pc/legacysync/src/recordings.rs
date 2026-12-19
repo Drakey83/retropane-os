@@ -198,6 +198,39 @@ pub fn unthrottled() {
 /// Videos being made now (R894).
 static MAKING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// R898: the recording whose video is being made: its start, local wall
+/// ms, from its name (a stream's sound is found by it).
+static STARTED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// The recording `rpcap`'s video is made next.
+pub fn use_start(rpcap: &std::path::Path) {
+    #[cfg(windows)]
+    let t = rpcap
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(crate::stream::tee::started);
+    #[cfg(not(windows))]
+    let t = {
+        let _ = rpcap;
+        None
+    };
+    if let Ok(mut s) = STARTED.lock() {
+        *s = t;
+    }
+}
+
+/// The streamed sound `t` ms into the recording being made a video.
+fn stream_at(t: u64) -> Option<Vec<u8>> {
+    let start = (*STARTED.lock().ok()?)?;
+    #[cfg(windows)]
+    return crate::stream::tee::from(start + t);
+    #[cfg(not(windows))]
+    {
+        let _ = (start, t);
+        None
+    }
+}
+
 /// Videos being made now, however their recordings came (R894).
 #[must_use]
 pub fn making() -> u32 {
@@ -212,6 +245,7 @@ fn make_video_now(
     card: &std::path::Path,
 ) -> Result<PathBuf, String> {
     crate::capture::use_card(card);
+    use_start(rpcap);
     let mut avi = rpcap.with_extension("mp4");
     let started = std::time::Instant::now();
     let played = !games.is_empty() && demos > 0 && game_video(rpcap, &avi, card);
@@ -764,6 +798,10 @@ fn game_video(rpcap: &std::path::Path, avi: &std::path::Path, card: &std::path::
 /// (`..`) is refused.
 #[must_use]
 pub fn song_file(card: Option<&std::path::Path>, path: &[u8]) -> Option<Vec<u8>> {
+    // R898: a stream's span: the sound kept as LegacySync sent it
+    if let Some(t) = path.strip_prefix(crate::capture::STREAM.as_bytes()) {
+        return stream_at(std::str::from_utf8(t).ok()?.parse().ok()?);
+    }
     let rel = String::from_utf8_lossy(path).replace('\\', "/");
     let rel = rel.trim_start_matches('/');
     if rel.is_empty() || rel.split('/').any(|c| c == ".." || c.contains(':')) {
@@ -812,6 +850,7 @@ pub fn game_video_pc(
     // games' copy
     let songs_root = card.to_path_buf();
     crate::capture::use_card(card);
+    use_start(rpcap);
     let source = game_source(card);
     let card = source.as_path();
     let xash = card.join("rp-xash");

@@ -177,6 +177,11 @@ pub mod event {
     /// not here yet (the look's water in the window). Empty: the wallpaper
     /// back. LegacySync colors the map from the card's own map file.
     pub const RADAR: u8 = 22;
+    /// R898: the radar's rain frame shown: [frame (0xFF: none)], then, the
+    /// first time that frame shows over this map (or its rain changed), the
+    /// dock relay's file for it (`rp_weather::rprn`), which LegacySync
+    /// blends over the map as the X51v does.
+    pub const RAIN: u8 = 23;
 }
 
 /// The task switcher's frames in a recording ([`event::CARDS`], R479): the
@@ -690,6 +695,19 @@ impl<'a> Recorder<'a> {
         record(sink, tag::EVENT, &|o| {
             o.var(dt.min(u64::from(u32::MAX)) as u32);
             o.u8(kind);
+            o.put(data);
+        });
+    }
+
+    /// An event whose bytes are `head` then `data` (R898: the rain's
+    /// frame, its number and its file, with no copy made).
+    pub fn event_with(&mut self, t: u64, kind: u8, head: &[u8], data: &[u8], sink: &mut dyn Sink) {
+        let dt = t.saturating_sub(self.t);
+        self.t = t;
+        record(sink, tag::EVENT, &|o| {
+            o.var(dt.min(u64::from(u32::MAX)) as u32);
+            o.u8(kind);
+            o.put(head);
             o.put(data);
         });
     }
