@@ -2433,6 +2433,55 @@ fn one_done_puts_the_keys_away_whatever_field_was_left_standing() {
 
 /// Kit os-0041 (R838): Spotify's song showed no length beside the seek bar,
 /// and nothing in the card log said what came with it. Its length is the
+/// R889 (today-0179, the owner: Now Playing's animation "cutting in and
+/// out ... like every 2 seconds" through a Spotify album): LegacySync's
+/// line comes only in the answers after the PC said something new, and an
+/// answer without it left nothing playing, so the record slid back into
+/// its sleeve until the next. Spotify's song stays playing between them.
+#[test]
+fn spotify_s_song_stays_playing_between_legacysync_s_lines() {
+    use crate::shared::RADIO_SONG;
+    let cx = ctx_full(1000, Some(pics()), None);
+    let mut p = music_program(&cx, 0);
+    let s = rp_hublink::State {
+        there: true,
+        playing: true,
+        at: 30_000,
+        long: 185_000,
+        shuffle: false,
+        repeat: 0,
+        uri: "spotify:track:2Ab",
+        name: "Song",
+        by: "Band",
+        album: "Album",
+        cover: "https://i.scdn.co/image/ab67",
+    };
+    let mut l = [0u8; 512];
+    let n = s.line(&mut l).unwrap();
+    let mut body = std::vec::Vec::from(&b"P 255 30 162\nL "[..]);
+    body.extend_from_slice(&l[..n]);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, &body, &cx);
+    assert!(p.lib.m.playing.is_some_and(|q| !q.held), "playing");
+    // the next answer: the OS's player's line alone
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 255 31 167\n", &cx);
+    assert_eq!(p.lib.m.song.n, Some(RADIO_SONG));
+    assert!(
+        p.lib.m.playing.is_some_and(|q| !q.held),
+        "still playing between LegacySync's lines"
+    );
+    assert_eq!(
+        p.lib.m.hub_song.get(),
+        b"spotify:track:2Ab",
+        "the same song"
+    );
+    // paused on the OS's side: held
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"H 255 32 172\n", &cx);
+    assert!(p.lib.m.playing.is_some_and(|q| q.held), "held");
+}
+
 /// hub's, read as the card's songs' are, and a line says what it brought.
 #[test]
 fn spotify_s_song_has_its_length_and_says_what_came_with_it() {

@@ -254,8 +254,12 @@ impl Media {
         let s = line
             .and_then(|l| rp_hublink::State::read(core::str::from_utf8(l).ok()?))
             .filter(|s| !s.uri.is_empty());
-        let (Some(s), Some(p)) = (s, playing_of(body).filter(|p| p.n == RADIO_SONG)) else {
-            self.m.hub_song = Text::EMPTY;
+        let radio = playing_of(body).filter(|p| p.n == RADIO_SONG);
+        let (Some(s), Some(p)) = (s, radio) else {
+            // (R889: an answer without LegacySync's line is no new song)
+            if radio.is_none() {
+                self.m.hub_song = Text::EMPTY;
+            }
             return;
         };
         self.m.playing = Some(Playing {
@@ -1044,12 +1048,23 @@ impl Media {
                     Ask::Player(w) => w,
                     _ => Want::State,
                 };
+                let was = self.m.playing;
                 self.m.playing = if ok { playing_of(body) } else { None };
                 // R763: a station is no card song: kept apart, every song
                 // path left alone
                 self.m.station = if ok { station_of(body) } else { self.m.station };
-                if self.m.playing.is_some_and(|p| p.n == RADIO_SONG) {
-                    self.m.playing = None;
+                if let Some(p) = self.m.playing.filter(|p| p.n == RADIO_SONG) {
+                    // R889: LegacySync's song stays as its last line said
+                    // until the next (today-0179: an answer without the
+                    // line slid the record into its sleeve every second
+                    // or two), held or not and its meters as now
+                    self.m.playing =
+                        was.filter(|_| self.m.song.n == Some(RADIO_SONG))
+                            .map(|q| Playing {
+                                held: p.held,
+                                meters: p.meters,
+                                ..q
+                            });
                 } else if self.m.playing.is_some() {
                     self.m.station = None;
                 }
