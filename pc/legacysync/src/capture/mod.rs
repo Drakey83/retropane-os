@@ -361,7 +361,9 @@ impl Replay {
         let f = usize::from(f);
         if !file.is_empty() && f < self.rain.len() {
             let mut px = vec![0u32; maplayers::W * maplayers::H];
-            self.rain[f] = rp_weather::rprn::decode(file, &mut px).is_ok().then_some(px);
+            self.rain[f] = rp_weather::rprn::decode(file, &mut px)
+                .is_ok()
+                .then_some(px);
         }
         let Some((map, look, window)) = self.radar_map.as_ref() else {
             return;

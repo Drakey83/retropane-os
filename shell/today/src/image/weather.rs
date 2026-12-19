@@ -1817,10 +1817,9 @@ fn rec_rain(
     let mut data: &[u8] = &[];
     if let Some((f, b)) = file {
         // FNV-1a over the file: a frame whose rain changed goes again
-        let h = b
-            .iter()
-            .fold(0x811c_9dc5_u32, |h, &x| (h ^ u32::from(x)).wrapping_mul(0x0100_0193))
-            | 1;
+        let h = b.iter().fold(0x811c_9dc5_u32, |h, &x| {
+            (h ^ u32::from(x)).wrapping_mul(0x0100_0193)
+        }) | 1;
         if RAIN_SENT.with(|s| core::mem::replace(&mut s[f], h)) != h {
             data = b;
         }
