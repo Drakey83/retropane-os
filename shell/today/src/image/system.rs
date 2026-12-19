@@ -178,7 +178,7 @@ pub(super) fn leave_pass(
         // Wi-Fi left and powered down (it is back on at the
         // switch)
         if let Some(w) = ls.wifi.as_mut()
-            && w.on()
+            && w.on_or_coming()
         {
             let c = match audio.as_mut() {
                 Some(a) => a.board_mut().cpld.as_mut(),

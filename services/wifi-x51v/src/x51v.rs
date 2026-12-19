@@ -31,6 +31,43 @@ fn play(steps: &[crate::Step], gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>, cpld: &mu
     }
 }
 
+/// The power-up a step at a time, for a caller that must not wait (the
+/// OS's loop draws the screen meanwhile; today-0178: the whole sequence in
+/// one pass, 155 ms of it fixed waits, held the screen with the firmware's
+/// upload for 797 ms): from step `at`, the steps until a wait of 2 ms or
+/// more, then that wait. `Some((next, us))`: come back for `next` after
+/// `us`; `None`: every step done, the [`crate::POWER_UP_SETTLE_US`] after
+/// them included, and the reset released ([`power_finish`]'s to check).
+pub fn power_step(
+    at: usize,
+    gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>,
+    cpld: &mut BoardCpld,
+) -> Option<(usize, u32)> {
+    let steps = &crate::POWER_UP;
+    let mut i = at;
+    while i < steps.len() {
+        if let crate::Step::Wait(us) = steps[i]
+            && us >= 2_000
+        {
+            return Some((i + 1, us));
+        }
+        play(&steps[i..=i], gpio, cpld);
+        i += 1;
+    }
+    if i == steps.len() {
+        // the settle after the last step
+        return Some((i + 1, crate::POWER_UP_SETTLE_US));
+    }
+    gpio.make_output(crate::WIFI_RESET, false);
+    None
+}
+
+/// After [`power_step`]'s last: 1 ms, then whether the chip runs.
+pub fn power_finish(gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>, cpld: &mut BoardCpld) -> bool {
+    rt::delay_us(1_000);
+    crate::running(|r| cpld.shadow(r), gpio.read(crate::WIFI_RESET))
+}
+
 /// The chip powered up by [`crate::POWER_UP`] and its reset released;
 /// true if it is then [`crate::running`].
 #[inline(never)]

@@ -109,6 +109,12 @@ pub struct Wifi {
     saved: [u32; SAVED],
     /// The firmware's revision, as its image names it (Wireless' details).
     firmware: [u8; 16],
+    /// The power-up under way, a step a pass (R879): the next step, when
+    /// it is due (ms), the fresh bytes for the address, and its start
+    /// (ticks).
+    powering: Option<(usize, u64, [u8; 32], u32)>,
+    /// The loop's time in the power-up so far (us).
+    power_held: u64,
     /// A network the app joined, kept until the generator seals it on the
     /// card (its passphrase wiped then).
     pending: Option<board::saved::Net>,
@@ -283,6 +289,8 @@ impl Wifi {
             room,
             saved: [0; SAVED],
             firmware: [0; 16],
+            powering: None,
+            power_held: 0,
             pending: None,
             forget: None,
             prefer: 0,
@@ -445,6 +453,13 @@ impl Wifi {
         self.radio.is_some()
     }
 
+    /// Whether the chip is up or its power-up under way (what the switch
+    /// shows: on from the owner's press, not from the chip's answer).
+    #[optimize(size)]
+    pub fn on_or_coming(&self) -> bool {
+        self.radio.is_some() || self.powering.is_some()
+    }
+
     /// An ask from the Wireless app.
     #[allow(clippy::too_many_arguments)]
     #[optimize(size)]
@@ -461,7 +476,7 @@ impl Wifi {
         let _ = writeln!(RunLog, "wi-fi: asked {a:?}");
         match a {
             Ask::WifiPower(true) => {
-                if self.radio.is_none() {
+                if self.radio.is_none() && self.powering.is_none() {
                     self.power_up(gpio, cpld, files, fresh, now);
                 }
             }
@@ -642,8 +657,10 @@ impl Wifi {
         }
     }
 
-    /// Powered up by our sequence (unless found running), both firmwares
-    /// read and the chip brought up; then a scan.
+    /// The power-up begun (R879): found running, the chip brought up at
+    /// once; else our sequence a step a pass ([`Self::power_pass`]), the
+    /// screen drawn through its waits (today-0178: the sequence and the
+    /// bring-up in one pass held the screen 797 ms).
     #[inline(never)]
     #[optimize(size)]
     fn power_up(
@@ -654,15 +671,68 @@ impl Wifi {
         fresh: [u8; 32],
         now: u64,
     ) {
-        let t0 = rt::ticks();
         self.doze = Self::doze_kept(files);
-        let was = board::running(|r| cpld.shadow(r), gpio.read(board::WIFI_RESET));
-        if !was && !board::power_up(gpio, cpld) {
-            let _ = writeln!(RunLog, "wi-fi: our power-up left the chip NOT running");
-            board::power_down(gpio, cpld);
+        if board::running(|r| cpld.shadow(r), gpio.read(board::WIFI_RESET)) {
+            self.bring_up(gpio, cpld, files, fresh, now, (0, 0), true);
             return;
         }
-        let powered_us = us_since(t0);
+        self.powering = Some((0, now, fresh, rt::ticks()));
+        let _ = self.power_pass(gpio, cpld, files, now);
+    }
+
+    /// Once round the loop while powering: the steps now due, then their
+    /// wait left to later passes. True when it ended (the chip up, or
+    /// left down).
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn power_pass(
+        &mut self,
+        gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>,
+        cpld: &mut board::BoardCpld,
+        files: &mut dyn Files,
+        now: u64,
+    ) -> bool {
+        let Some((at, due, fresh, t0)) = self.powering else {
+            return false;
+        };
+        if now < due {
+            return false;
+        }
+        let t = rt::ticks();
+        if let Some((next, us)) = board::power_step(at, gpio, cpld) {
+            self.powering = Some((next, now + u64::from(us.div_ceil(1_000)), fresh, t0));
+            self.power_held += us_since(t);
+            return false;
+        }
+        self.powering = None;
+        let ok = board::power_finish(gpio, cpld);
+        self.power_held += us_since(t);
+        let held = core::mem::take(&mut self.power_held);
+        if !ok {
+            let _ = writeln!(RunLog, "wi-fi: our power-up left the chip NOT running");
+            board::power_down(gpio, cpld);
+            return true;
+        }
+        self.bring_up(gpio, cpld, files, fresh, now, (us_since(t0), held), false);
+        true
+    }
+
+    /// Both firmwares read and the chip brought up; then a scan.
+    /// `powered`: the power-up's time in all and the loop's time in it.
+    #[inline(never)]
+    #[optimize(size)]
+    #[allow(clippy::too_many_arguments)]
+    fn bring_up(
+        &mut self,
+        gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>,
+        cpld: &mut board::BoardCpld,
+        files: &mut dyn Files,
+        fresh: [u8; 32],
+        now: u64,
+        powered: (u64, u64),
+        was: bool,
+    ) {
+        let t_files = rt::ticks();
         let Some(bus) = self.bus.take() else {
             return;
         };
@@ -733,6 +803,7 @@ impl Wifi {
         self.sta = [0x02, fresh[0], fresh[1], fresh[2], fresh[3], fresh[4]];
         self.xid = u32::from_le_bytes([fresh[5], fresh[6], fresh[7], fresh[8]]);
         self.seed = self.xid;
+        let files_us = us_since(t_files);
         let t1 = rt::ticks();
         match Radio::bring_up(
             Window::new(bus, board::DIRECT_BELOW),
@@ -759,8 +830,14 @@ impl Wifi {
                 self.bt_air = Some(false);
                 let _ = writeln!(
                     RunLog,
-                    "wi-fi: powered in {powered_us} us ({}), the chip up in {} us",
-                    if was { "found running" } else { "our sequence" },
+                    "wi-fi: powered in {} us ({}, the loop held {} us of it), its files read in {files_us} us, the chip up in {} us",
+                    powered.0,
+                    if was {
+                        "found running"
+                    } else {
+                        "our sequence a step a pass"
+                    },
+                    powered.1,
                     us_since(t1)
                 );
                 self.scan(now);
@@ -784,6 +861,12 @@ impl Wifi {
         note: &mut dyn FnMut(Note),
     ) {
         self.leave(note);
+        // a power-up under way stopped where it was
+        if self.powering.take().is_some() {
+            self.power_held = 0;
+            board::power_down(gpio, cpld);
+            let _ = writeln!(RunLog, "wi-fi: its power-up stopped, powered down");
+        }
         if let Some(r) = self.radio.take() {
             self.bus = Some(r.into_chip().into_inner());
             board::power_down(gpio, cpld);
