@@ -692,7 +692,10 @@ fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
     let al = p.lib.m.lib.album_order[0];
     let first = p.lib.m.lib.album_first(al);
     let a = p.card_ask().unwrap();
-    assert_eq!((a.what, a.arg.get()), (&b"CARDCOVER"[..], format!("{first} 0").as_bytes()));
+    assert_eq!(
+        (a.what, a.arg.get()),
+        (&b"CARDCOVER"[..], format!("{first} 0").as_bytes())
+    );
     feed_answer(&mut p.lib, &cx, &big);
     // its small copy asked to be kept for the album, before any other cover
     let (what, arg) = card(&mut p).unwrap();
@@ -711,11 +714,18 @@ fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
         kept.extend_from_slice(&piece[..k]);
     }
     assert_eq!(kept.len(), len);
-    assert!(len < 20 * 1024 && len * 4 < big.len(), "{len} of {}", big.len());
+    assert!(
+        len < 20 * 1024 && len * 4 < big.len(),
+        "{len} of {}",
+        big.len()
+    );
     // the kept copy is the sleeve's picture
     let mut d = rp_pim::jpeg::Decoder::sized(kit::MUSIC_SLEEVE, kit::MUSIC_SLEEVE);
     let mut acc = vec![0u32; d.words()];
-    assert_eq!(d.feed(&kept, true, &mut acc), Ok(rp_pim::jpeg::Progress::Done));
+    assert_eq!(
+        d.feed(&kept, true, &mut acc),
+        Ok(rp_pim::jpeg::Progress::Done)
+    );
     assert_eq!(d.size(), (176, 176));
     assert!(p.lib.m.said.get().starts_with(b"a cover of "), "logged");
     p.net_answer(true, b"", &cx);
@@ -723,9 +733,15 @@ fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
     // the sleeve read again, now from the small one; once read, it shows
     draw_in(&mut p, &cx);
     let a = p.card_ask().unwrap();
-    assert_eq!((a.what, a.arg.get()), (&b"CARDCOVER"[..], format!("{first} 0").as_bytes()));
+    assert_eq!(
+        (a.what, a.arg.get()),
+        (&b"CARDCOVER"[..], format!("{first} 0").as_bytes())
+    );
     feed_answer(&mut p.lib, &cx, &kept);
-    assert!(card(&mut p).is_none_or(|(w, _)| w != b"CARDKEEP"), "a small one is never kept again");
+    assert!(
+        card(&mut p).is_none_or(|(w, _)| w != b"CARDKEEP"),
+        "a small one is never kept again"
+    );
     draw_in(&mut p, &cx);
     let pic = p.view().sleeve_pic_for(al).expect("kept");
     assert_eq!((pic.w, pic.h), (kit::MUSIC_ALBUM / 2, kit::MUSIC_ALBUM));
