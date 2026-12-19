@@ -2067,6 +2067,9 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
     // (the loop's clock, carried forward: one clock for the stream)
     let now = music_ms();
     let lead = music_lead(b);
+    if b.svc.probing() {
+        pace.hold(now);
+    }
     let mut owed = pace.owed(now);
     if owed < lead / 2 {
         m.pace = Some(pace);
@@ -2515,7 +2518,9 @@ pub(super) fn music_pass_in(
     } else {
         i32::from(rp_audio::level_gain_q15(out_level(m.volume)))
     };
-    if !b.svc.can_play() {
+    if b.svc.probing() {
+        pace.hold(now);
+    } else if !b.svc.can_play() {
         pace.wait(now);
     }
     let mut owed = pace.owed(now);

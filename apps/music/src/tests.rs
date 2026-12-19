@@ -729,7 +729,7 @@ fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
     assert_eq!(d.size(), (176, 176));
     assert!(p.lib.m.said.get().starts_with(b"a cover of "), "logged");
     p.net_answer(true, b"", &cx);
-    assert!(p.lib.fetched.is_none(), "the waiting copy let go");
+    assert_eq!(p.lib.small_len, 0, "the copy let go");
     // the sleeve read again, now from the small one; once read, it shows
     draw_in(&mut p, &cx);
     let a = p.card_ask().unwrap();

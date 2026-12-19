@@ -2693,6 +2693,14 @@ impl Pace {
         }
     }
 
+    /// On time as of `now`, whatever was sent (R878: the headset's silent
+    /// measure, mid-song too; kit 38243dec's ran the clock on through it
+    /// and the music began 600-870 ms behind).
+    pub fn hold(&mut self, now: u32) {
+        let sent_ms = self.sent * 1000 / u64::from(self.rate.max(1));
+        self.start = now.wrapping_sub(sent_ms as u32);
+    }
+
     /// `n` samples were sent.
     pub fn sent(&mut self, n: u32) {
         self.sent += u64::from(n);
@@ -2717,6 +2725,22 @@ impl Pace {
 mod tests {
     extern crate std;
     use super::*;
+
+    /// R878: a headset's silent measure mid-song holds the count: on time
+    /// at its end, nothing behind (kit 38243dec: 600-870 ms behind).
+    #[test]
+    fn a_hold_mid_song_leaves_the_stream_on_time() {
+        let mut p = Pace::new(44_100, 8_820, 1_000);
+        // two seconds sent on time
+        for _ in 0..(2 * 44_100 / 128) {
+            p.sent(128);
+        }
+        assert_eq!(p.behind_ms(3_000), 0);
+        // half a second of the measure, then held
+        p.hold(3_500);
+        assert_eq!(p.behind_ms(3_500), 0, "held: nothing behind");
+        assert!(p.owed(3_500) <= 8_820 + 128, "owed only its lead");
+    }
     use std::vec::Vec;
 
     /// A stall past a second (the count started again from then) still

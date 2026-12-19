@@ -31,6 +31,11 @@ pub struct Media {
     pub shrink: Option<u8>,
     pub shrunk_wait: Option<u8>,
     pub shrunk: [u32; 8],
+    /// The small copy itself, in the app's own memory (kit 38243dec: a
+    /// copy left in a picture slot read back empty in the OS's later
+    /// calls for the bytes, so the card refused it as "not a picture").
+    pub small: [u8; SMALL_MAX],
+    pub small_len: usize,
     /// A picture chosen as the album's cover: the picture, the song, and
     /// how it stands (asking, kept: `Idle`, or `NotKept`).
     pub picked: Option<(u8, u8, Find)>,
@@ -77,8 +82,9 @@ const ROW_POLL_MS: u32 = 40;
 /// album once read: 176 pixels at quality 90 is 7-15 KB, so a cover
 /// already under it gains little.
 const SHRINK_OVER: u32 = 32 * 1024;
-/// The small copy's room, pixels a side (four bytes each).
-const SHRINK_ROOM: u16 = 80;
+/// The small copy's room (bytes): a 176-pixel sleeve at quality 90 is
+/// 6-14 KB (kit 38243dec: 5,767 and 13,510).
+const SMALL_MAX: usize = 16 * 1024;
 const ROW_WAIT_MS: u32 = 8_000;
 
 /// How often a tick asks the playing song's state again (ms): its place
@@ -342,6 +348,8 @@ impl Media {
             shrink: None,
             shrunk_wait: None,
             shrunk: [0; 8],
+            small: @each 0,
+            small_len: 0,
             picked: None,
             cover_at: Text::EMPTY,
             cover_told: false,
@@ -508,7 +516,7 @@ impl Media {
         }
         // R880: a big cover's small copy kept before the next cover is
         // read (a sleeve waiting for it reads the small one)
-        if let (Some(n), Some(_)) = (self.shrunk_wait, self.fetched) {
+        if let Some(n) = self.shrunk_wait {
             return Some(Ask::Shrink(n));
         }
         // the album covers on the screen, the app's and the card's
@@ -569,7 +577,7 @@ impl Media {
             self.shrink = self.card_song.filter(|&song| {
                 let al = self.m.lib.songs.get(usize::from(song)).map(|x| x.album);
                 whole > SHRINK_OVER
-                    && self.fetched.is_none()
+                    && self.shrunk_wait.is_none()
                     && self.m.sweep.is_none()
                     && al.is_some_and(|al| self.shrunk[usize::from(al / 32)] & 1 << (al % 32) == 0)
             });
@@ -657,19 +665,14 @@ impl Media {
         if let Some(al) = self.m.lib.songs.get(usize::from(song)).map(|x| x.album) {
             self.shrunk[usize::from(al / 32)] |= 1 << (al % 32);
         }
-        // 25 KB of room: a 176-pixel sleeve at quality 90 is 7-15 KB
-        let Some(pic) = pics.alloc(SHRINK_ROOM, SHRINK_ROOM) else {
-            return;
-        };
         let side = usize::from(acc.w);
         let dec = self.dec.pixels();
+        let small = &mut self.small;
         let mut len = None;
         pics.write(acc, |sums| {
-            pics.write(pic, |words| {
-                // the first quality that fits under the slot's room
-                len = [90u8, 80, 70].into_iter().find_map(|q| {
-                    rp_pim::jpeg_out::encode_side(side, &|x, y| dec.rgb(sums, x, y), q, &mut *words)
-                });
+            // the first quality that fits the copy's room
+            len = [90u8, 80, 70].into_iter().find_map(|q| {
+                rp_pim::jpeg_out::encode_side(side, &|x, y| dec.rgb(sums, x, y), q, &mut small[..])
             });
         });
         let mut said = [0u8; 96];
@@ -683,12 +686,9 @@ impl Media {
         );
         let k = line.len();
         self.m.said = Text::of(&said[..k]);
-        match len {
-            Some(n) if n as u64 * 2 < from => {
-                self.fetched = Some((pic, n as u32));
-                self.shrunk_wait = Some(song);
-            }
-            _ => pics.free(pic),
+        if let Some(n) = len.filter(|&n| n as u64 * 2 < from) {
+            self.small_len = n;
+            self.shrunk_wait = Some(song);
         }
     }
 
@@ -785,7 +785,11 @@ impl Media {
                 }
             }
             Ask::KeepAll(n) | Ask::Shrink(n) => {
-                let len = self.fetched.map_or(0, |(_, len)| u64::from(len));
+                let len = if matches!(a, Ask::Shrink(_)) {
+                    self.small_len as u64
+                } else {
+                    self.fetched.map_or(0, |(_, len)| u64::from(len))
+                };
                 let k = join(
                     &mut words,
                     &[digits(len, &mut o20), b" ", num(usize::from(n), &mut a4)],
@@ -1234,11 +1238,7 @@ impl Media {
             }
             // R880: kept or not, the waiting copy let go; a sleeve left to
             // read reads the small one now (the OS found the album again)
-            Ask::Shrink(_) => {
-                if let (Some((pic, _)), Some(pics)) = (self.fetched.take(), cx.pics) {
-                    pics.free(pic);
-                }
-            }
+            Ask::Shrink(_) => self.small_len = 0,
             Ask::KeepAll(_) => {
                 if let (Some((pic, _)), Some(pics)) = (self.fetched.take(), cx.pics) {
                     pics.free(pic);
@@ -1348,7 +1348,13 @@ impl Media {
                 out[..k].copy_from_slice(&from[..k]);
                 k
             }
-            Some(Ask::KeepAll(_) | Ask::Shrink(_)) => {
+            Some(Ask::Shrink(_)) => {
+                let from = self.small[..self.small_len].get(at..).unwrap_or(&[]);
+                let k = from.len().min(out.len());
+                out[..k].copy_from_slice(&from[..k]);
+                k
+            }
+            Some(Ask::KeepAll(_)) => {
                 let (Some((pic, len)), Some(pics)) = (self.fetched, cx.pics) else {
                     return 0;
                 };

@@ -759,6 +759,12 @@ impl Service {
         self.sink.as_ref()
     }
 
+    /// R878: the headset's silent measure runs (the music's clock held).
+    #[must_use]
+    pub fn probing(&self) -> bool {
+        self.sink.as_ref().is_some_and(crate::sink::Sink::probing)
+    }
+
     /// Whether the headset can take a chunk of sound now.
     #[must_use]
     pub fn can_play(&self) -> bool {

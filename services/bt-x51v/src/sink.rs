@@ -762,6 +762,12 @@ impl Sink {
         self.room_for(host) && self.probe.is_none()
     }
 
+    /// R878: the silent measure is running (the music's clock held).
+    #[must_use]
+    pub const fn probing(&self) -> bool {
+        self.probe.is_some()
+    }
+
     /// The stream running and the radio with room for a packet.
     fn room_for(&self, host: &Host) -> bool {
         self.stage == Stage::Streaming
