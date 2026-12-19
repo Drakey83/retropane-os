@@ -320,6 +320,14 @@ fn a_jack_edge_while_up_reroutes_after_the_debounce() {
     assert_eq!(a.poll_jack(), None);
     w.borrow_mut().us += 1_000;
     let from = w.borrow().ev.len();
+    // (R884) the amplifier on and left to settle, the loop not held: no
+    // wait inside the call, the route at a call after its settle
+    let t = w.borrow().us;
+    assert_eq!(a.poll_jack(), None, "the amplifier settling");
+    assert!(w.borrow().us - t < 2_000, "no wait in the loop");
+    w.borrow_mut().us += u64::from(AMP_SETTLE_US / 2);
+    assert_eq!(a.poll_jack(), None, "still settling");
+    w.borrow_mut().us += u64::from(AMP_SETTLE_US / 2);
     assert_eq!(a.poll_jack(), Some(Output::Speaker));
     let ev = w.borrow().ev[from..].to_vec();
     // Amplifier on and settled before the speaker pair is unmuted.

@@ -219,6 +219,10 @@ pub struct Audio<B, I, L> {
     /// A jack edge seen while up, waiting out the debounce: since when.
     jack_pending: Option<u32>,
     amp: bool,
+    /// The amplifier switched on for a jack's re-route to the speaker, not
+    /// yet settled: since when (`now_ms`); the route follows at a later
+    /// [`Audio::poll_jack`] (R884: its 70 ms settle had held the loop).
+    amp_since: Option<u32>,
     /// I2S is running (up, or asleep: the codec off, the link on).
     link_on: bool,
     /// The last sound's end or wake (`now_ms`), for the idle sleep.
@@ -245,6 +249,7 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             jack_dirty: false,
             jack_pending: None,
             amp: false,
+            amp_since: None,
             link_on: false,
             last_active: 0,
             listening: None,
@@ -643,7 +648,25 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             return None;
         };
         if c.output() == want {
+            self.amp_since = None;
             return None;
+        }
+        // To the speaker: the amplifier on now, the route once it settled,
+        // the loop not held meanwhile (the jack's sound stays where it was,
+        // as through the debounce)
+        if want == Output::Speaker {
+            if !self.amp {
+                self.board.speaker_amp(true);
+                self.amp = true;
+                self.amp_since = Some(now);
+            }
+            if let Some(t) = self.amp_since {
+                if now.wrapping_sub(t) < AMP_SETTLE_US / 1_000 {
+                    self.jack_pending = Some(since);
+                    return None;
+                }
+                self.amp_since = None;
+            }
         }
         self.reroute(want).ok().map(|()| want)
     }
@@ -705,6 +728,7 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
         if self.amp {
             self.board.speaker_amp(false);
             self.amp = false;
+            self.amp_since = None;
         }
     }
 
