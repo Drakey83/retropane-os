@@ -905,15 +905,26 @@ impl Media {
                         self.thumb_piece(COVER, true, b, cx);
                         self.cover_in = self.started;
                     }
-                    _ => {
+                    other => {
                         self.thumb_piece(COVER, false, b"", cx);
                         self.cover_in = false;
-                        // R871: a cover lost while it was read
-                        self.m.said = Text::of(if ok {
-                            b"Spotify's cover: LegacySync had none to give"
+                        // R871: a cover lost, and LegacySync's why ("!" and
+                        // its reason) in the card log
+                        let mut said = [0u8; 96];
+                        let head: &[u8] = if ok {
+                            b"Spotify's cover: LegacySync said "
                         } else {
                             b"Spotify's cover: lost while it was read"
-                        });
+                        };
+                        let mut n = head.len();
+                        said[..n].copy_from_slice(head);
+                        if ok {
+                            let why = other.map_or(&b""[..], |(_, w)| w);
+                            let k = why.len().min(said.len() - n);
+                            said[n..n + k].copy_from_slice(&why[..k]);
+                            n += k;
+                        }
+                        self.m.said = Text::of(&said[..n]);
                     }
                 }
             }
