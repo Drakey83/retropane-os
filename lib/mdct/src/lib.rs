@@ -575,3 +575,70 @@ mod tests {
         }
     }
 }
+
+/// The requantizer's curve both AAC and MP3 use: n^(4/3) with
+/// [`POW43_FRAC`] fraction bits for n up to 1,026, each the cube root of
+/// n^4 * 2^51 rounded down exactly, built by the compiler.
+///
+/// Rule 0: FAAD2, FFmpeg and libmad each carry their own x^(4/3) table per
+/// codec (in float or their own fixed point); ours had two as well, AAC's
+/// in Q13 and MP3's in Q17, 8 KB of the image for one curve. One table at
+/// the finer precision serves both: AAC takes it to its Q13 rounded
+/// ([`pow43_q13`]), so its output is unchanged, and the image has 4 KB
+/// back (R876: rp-today sits a page from Game Mode's megabyte).
+pub static POW43: [u32; 1027] = {
+    let mut t = [0u32; 1027];
+    let mut n = 0;
+    while n < 1027 {
+        let n4 = (n as u128) * (n as u128) * (n as u128) * (n as u128);
+        t[n] = cube_root(n4 << (3 * POW43_FRAC)) as u32;
+        n += 1;
+    }
+    t
+};
+
+/// [`POW43`]'s fraction bits.
+pub const POW43_FRAC: u32 = 17;
+
+/// n^(4/3) in Q13 for n up to 1,024, rounded to nearest from [`POW43`].
+#[must_use]
+#[inline]
+pub fn pow43_q13(n: usize) -> u32 {
+    (POW43[n] + (1 << (POW43_FRAC - 14))) >> (POW43_FRAC - 13)
+}
+
+/// The largest integer whose cube is at most `x`.
+const fn cube_root(x: u128) -> u128 {
+    let (mut lo, mut hi) = (0u128, 1u128 << 43);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if mid * mid > x / mid || mid * mid * mid > x {
+            hi = mid - 1;
+        } else {
+            lo = mid;
+        }
+    }
+    lo
+}
+
+#[cfg(test)]
+mod pow43_tests {
+    /// The shared curve within a unit of the true n^(4/3) in Q17, and
+    /// AAC's Q13 from it the nearest value (AAC's own former table, all
+    /// 1,025 entries, was exactly this: checked 2026-12-18 when it went).
+    #[test]
+    fn the_codecs_shared_curve_is_exact_in_both_precisions() {
+        for n in 0..1027usize {
+            let x = (n as f64).powf(4.0 / 3.0);
+            let q17 = f64::from(super::POW43[n]);
+            assert!(
+                x * 131_072.0 - q17 >= -1e-6 && x * 131_072.0 - q17 < 1.0,
+                "{n}"
+            );
+            if n <= 1024 {
+                let q13 = f64::from(super::pow43_q13(n));
+                assert!((x * 8192.0 - q13).abs() <= 0.5 + 1e-6, "{n}");
+            }
+        }
+    }
+}

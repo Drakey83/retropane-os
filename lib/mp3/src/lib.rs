@@ -819,20 +819,10 @@ const fn root(x: u128, k: u32) -> u128 {
     lo
 }
 
-/// n^(4/3) with 17 fraction bits for n up to 1026: the cube root of
-/// n^4 * 2^51. Larger values (linbits' up to 8206) interpolate n / 8,
-/// where the curve is straight enough for 18 bits.
-const POW43_FRAC: u32 = 17;
-static POW43: [u32; 1027] = {
-    let mut t = [0u32; 1027];
-    let mut n = 0;
-    while n < 1027 {
-        let n4 = (n as u128) * (n as u128) * (n as u128) * (n as u128);
-        t[n] = root(n4 << (3 * POW43_FRAC), 3) as u32;
-        n += 1;
-    }
-    t
-};
+/// n^(4/3) with 17 fraction bits for n up to 1026: the codecs' shared
+/// curve (`rp_mdct::POW43`). Larger values (linbits' up to 8206)
+/// interpolate n / 8, where the curve is straight enough for 18 bits.
+use rp_mdct::{POW43, POW43_FRAC};
 
 /// 2^(k/4) for k 0 to 3, 30 fraction bits: the fourth root of 2^(k + 120).
 static QUARTER: [u32; 4] = {

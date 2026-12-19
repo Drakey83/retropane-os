@@ -11,6 +11,8 @@ publish.workspace = true
 # The in-place maker (`Decoder::make`): 22 KB of state made in its slot,
 # never on the stack.
 rp-hal-mem = { path = "../../hal/mem" }
+# the requantizer's x^(4/3), shared with AAC
+rp-mdct = { path = "../mdct" }
 
 [lints]
 workspace = true

@@ -2140,6 +2140,10 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
             if m.player.ended() || tries >= 2 {
                 if !m.player.ended() {
                     m.dry += 1;
+                    // (R873: a live stream run out at the headset)
+                    if owed > lead + HS_RATE / 4 {
+                        m.player.live_starved();
+                    }
                 }
                 sound::count(11);
                 break;
@@ -2294,7 +2298,10 @@ pub(super) fn music_speaker_in(
             let pre = usize::from(m.spk_pre);
             if pre < speaker::PRE {
                 let part = &mut ring[pre * part_len..(pre + 1) * part_len];
-                music_fill(m, part, card, card_tried, speaker);
+                // (a live stream's first parts wait for its cushion)
+                if !music_fill(m, part, card, card_tried, speaker, false) {
+                    return;
+                }
                 dma.filled(part);
                 m.spk_pre += 1;
             }
@@ -2382,7 +2389,13 @@ pub(super) fn music_speaker_in(
                     part.fill(0);
                     m.spk_end -= 1;
                 } else {
-                    music_fill(m, part, card, card_tried, speaker);
+                    // a live stream's part waits for its sound, unless the
+                    // ring has run nearly empty (then it is silent)
+                    let must = speaker::ahead(next, cur) <= speaker::LOW;
+                    let filled = music_fill(m, part, card, card_tried, speaker, must);
+                    if !filled && !must {
+                        break;
+                    }
                 }
                 dma.filled(part);
                 next = (next + 1) % SPK_PARTS;
@@ -2510,7 +2523,12 @@ pub(super) fn music_pass_in(
         m.fill += m.player.take(&mut m.pcm[2 * m.fill..]);
         if m.fill < 128 {
             if !m.player.ended() {
-                // the window wants the card's next bytes first
+                // the window wants the card's next bytes first; a live
+                // stream a quarter second past the headset's lead has run
+                // out there (R873): held for a larger cushion
+                if owed > lead + HS_RATE / 4 {
+                    m.player.live_starved();
+                }
                 m.dry += 1;
                 break;
             }
@@ -2579,7 +2597,7 @@ pub(super) fn music_pass_in(
         let stage = u8::from(coex_trial().0);
         let _ = writeln!(
             RunLog,
-            "music: {} s: blocks {}, reads {} ({} us), card waits {}, full {}, behind {} ms ({}), dropped {}, lead {}, bitpool {} low {} now {} chg ({}); bufs {} ({} kept) freed {} ended {}; chg {} unsniff {}; reclaimed {} flushed {} sends-lost {}; wifi out {} in {} doze {} coex {}",
+            "music: {} s: blocks {}, reads {} ({} us), card waits {}, full {}, behind {} ms ({}), dropped {}, lead {}, bitpool {} low {} now {} chg ({}); bufs {} ({} kept) freed {} ended {}; chg {} unsniff {}; reclaimed {} flushed {} sends-lost {}; wifi out {} in {} doze {} coex {} room {}",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2609,6 +2627,7 @@ pub(super) fn music_pass_in(
             air.1.wrapping_sub(m.air0.1),
             air.2,
             stage,
+            b.svc.level_room(),
         );
         m.air0 = (air.0, air.1);
     }

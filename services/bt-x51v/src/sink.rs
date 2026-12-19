@@ -101,6 +101,8 @@ pub struct Sink {
     mixed: bool,
     /// The level this play is at.
     level_at: u8,
+    /// The link's room, measured this play (R866).
+    room: rp_bt::a2dp::level::Room,
     /// This play judged as it goes.
     judge: rp_bt::a2dp::level::Judge,
     /// The music's furthest past what the headset holds (ms), counted
@@ -171,6 +173,7 @@ impl Sink {
             play_busy: false,
             mixed: false,
             level_at: 0,
+            room: rp_bt::a2dp::level::Room::NEW,
             judge: rp_bt::a2dp::level::Judge::DEFAULT,
             over: 0,
             rescued: None,
@@ -195,6 +198,7 @@ impl Sink {
             let (lo, hi) = st.range();
             self.play_busy = self.busy;
             self.mixed = false;
+            self.room = rp_bt::a2dp::level::Room::NEW;
             let kept = if self.busy { self.kept_busy } else { self.kept };
             st.hold_bitpool(rp_bt::a2dp::level::start(kept, lo, hi));
             self.level_at = st.bitpool();
@@ -299,8 +303,9 @@ impl Sink {
     /// os-0032 still cut in and out (one level, bitpool 24, 307 ms behind),
     /// while the game's steering played clean on the same headset and air.
     /// So the music now steers as the game does ([`Sink::steer`]).
-    pub fn music_pass(&mut self, ms: u32, full: bool, behind: u32) {
+    pub fn music_pass(&mut self, ms: u32, full: bool, behind: u32, freed: u32) {
         self.judge.pass(ms, rp_bt::a2dp::level::tight(full, behind));
+        self.room.pass(ms, full, freed);
         let holds = u32::from(self.delay_ms().map_or(300, |d| d.clamp(60, 300)));
         let over = behind.saturating_sub(holds);
         if over > self.over {
@@ -331,9 +336,17 @@ impl Sink {
         self.level_at = self.low;
     }
 
+    /// The link's room measured this play (pieces a second, tenths; 0
+    /// until a second is measured).
+    #[must_use]
+    pub fn room_x10(&self) -> u32 {
+        self.room.x10()
+    }
+
     /// The music stopped (the sound ended).
     pub fn music_rest(&mut self) {
         self.judge.rest();
+        self.room.rest();
         self.over = 0;
         self.rescued = None;
     }
@@ -351,13 +364,24 @@ impl Sink {
         } else {
             [self.judge.play(), game]
         };
+        let room = self.room;
         for play in plays.into_iter().flatten() {
             let kept = if busy {
                 &mut self.kept_busy
             } else {
                 &mut self.kept
             };
-            let n = rp_bt::a2dp::level::learn(*kept, self.level_at, play, lo, hi);
+            let mut n = rp_bt::a2dp::level::learn(*kept, self.level_at, play, lo, hi);
+            // the link's measured room, 2 s or more of it, sets the level
+            // (never past it after a lag)
+            if room.measured_ms() >= 2_000 {
+                let fit = rp_bt::a2dp::level::fits(room.x10(), lo, hi);
+                n.0 = if play.skipped_ms > 0 {
+                    fit.min(n.0)
+                } else {
+                    fit
+                };
+            }
             *kept = n;
             next = Some((n, busy));
         }

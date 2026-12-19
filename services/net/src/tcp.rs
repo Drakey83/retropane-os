@@ -297,6 +297,24 @@ pub struct Tcp<const TX: usize, const RX: usize> {
     /// A duplicate ACK in recovery lets one more hole go.
     sack_send: bool,
     heard: Heard,
+    /// The window's right edge (`rcv_nxt` + window) last said to the
+    /// peer: a read that moves it on by [`WINDOW_SAY`] says so at once.
+    told_edge: u32,
+}
+
+/// How far the window must open past what the peer was last told before
+/// a read says so at once (bytes): RFC 1122 4.2.3.3's receiver side, as
+/// Linux's `tcp_cleanup_rbuf` does it (two segments' worth, or half the
+/// buffer when that is less).
+///
+/// Before (R873, kit e6f4914a): only a window opened from entirely shut
+/// was said. A buffer filled to within a segment (a long pass of the
+/// loop: 814 ms at 20 KB/s is 16 KB) left the sender a window too small
+/// to use, and it waited for its persist timer, doubling each time: the
+/// Spotify stream went quiet up to 5 s with nothing lost on the air.
+const fn window_say(rx: usize) -> u32 {
+    let two = 2 * MSS as usize;
+    (if rx / 2 < two { rx / 2 } else { two }) as u32
 }
 
 impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
@@ -333,6 +351,7 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             ack_now: false,
             ack_at: None,
             unacked_segs: 0,
+            told_edge: 0,
             fin_queued: false,
             time_wait_end: 0,
             id: (iss >> 16) as u16,
@@ -424,10 +443,10 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             .max()
             .unwrap_or(0);
         self.rx.copy_within(n..(self.rx_len + extent).min(RX), 0);
-        let was_full = self.rx_len == RX;
         self.rx_len -= n;
-        // A window that opens from shut is said at once.
-        if was_full && n > 0 {
+        // A window opened by enough to use is said at once ([`window_say`]).
+        let edge = self.rcv_nxt.wrapping_add(u32::from(self.window()));
+        if n > 0 && edge.wrapping_sub(self.told_edge) as i32 >= window_say(RX) as i32 {
             self.ack_now = true;
         }
         n
@@ -1106,6 +1125,9 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         t[12] = (((TCP_HEADER + opt) / 4) as u8) << 4;
         t[13] = flags;
         t[14..16].copy_from_slice(&self.window().to_be_bytes());
+        if flags & flag::ACK != 0 {
+            self.told_edge = self.rcv_nxt.wrapping_add(u32::from(self.window()));
+        }
         t[16..20].copy_from_slice(&[0; 4]);
         if syn {
             t[20..28].copy_from_slice(&[2, 4, (MSS >> 8) as u8, MSS as u8, 1, 1, 4, 2]);

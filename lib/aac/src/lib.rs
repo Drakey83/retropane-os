@@ -43,8 +43,8 @@ pub mod mp4;
 
 use tables::{
     BOOK_AT, BOOK_VALUES, BOOK_VALUES_AT, BOOKS, KBD_LONG, KBD_SHORT, LONG_AT, LONG_EDGES,
-    POW2_QUARTER, POW43, SF_BOOK, SHORT_AT, SHORT_EDGES, SINE_LONG, SINE_SHORT, TNS_COEF_3,
-    TNS_COEF_4, TNS_TOP_LONG, TNS_TOP_SHORT,
+    POW2_QUARTER, SF_BOOK, SHORT_AT, SHORT_EDGES, SINE_LONG, SINE_SHORT, TNS_COEF_3, TNS_COEF_4,
+    TNS_TOP_LONG, TNS_TOP_SHORT,
 };
 
 /// Samples a channel a frame.
@@ -1150,11 +1150,11 @@ fn mulq31(a: i32, b: i32) -> i32 {
 fn pow43(x: u32) -> u32 {
     let x = x.min(8191);
     if x <= 1024 {
-        POW43[x as usize]
+        rp_mdct::pow43_q13(x as usize)
     } else {
         let (a, r) = ((x >> 3) as usize, x & 7);
-        let lo = u64::from(POW43[a]);
-        let hi = u64::from(POW43[a + 1]);
+        let lo = u64::from(rp_mdct::pow43_q13(a));
+        let hi = u64::from(rp_mdct::pow43_q13(a + 1));
         (16 * (lo * u64::from(8 - r) + hi * u64::from(r)) / 8) as u32
     }
 }

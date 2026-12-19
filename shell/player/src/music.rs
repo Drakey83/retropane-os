@@ -49,9 +49,21 @@ pub const CHUNK: usize = 8192;
 /// for a good one. The rate the PC's capture runs at against the X51v's
 /// clock differs by parts per million: a cushion drains by it a second in
 /// hours, so no rate nudging is needed.
-pub const LIVE_START_MS: u32 = 500;
+///
+/// What counts (kit e6f4914a, R873): the time in hand is the frames' own
+/// (each ADTS frame is 1,024 samples: [`Player::live_ms`]), never bytes
+/// over a bitrate guessed from the stream's first frame (a quiet start's
+/// tiny frame read 500 ms where 60 were); and only the output running out
+/// is a dry spell ([`Player::live_starved`], the speaker's ring nearly
+/// empty, the headset more than a quarter second behind), never a take
+/// that came short while the speaker's 743 ms ring was full: that had
+/// held the stream, the ring was padded with silence, and the speaker ran
+/// dry 7 times in 19 s on a clean network. It starts at a second: Wi-Fi's
+/// ordinary jitter on the owner's network (a 386 ms quiet in today-
+/// e6f4914a-0001's first minute) is inside it from the first note.
+pub const LIVE_START_MS: u32 = 1_000;
 /// The cushion's growth at each time the stream ran dry (ms).
-pub const LIVE_STEP_MS: u32 = 300;
+pub const LIVE_STEP_MS: u32 = 500;
 /// The cushion's most (ms), and never past what the window holds.
 pub const LIVE_MAX_MS: u32 = 2_400;
 
@@ -970,7 +982,7 @@ impl Player {
     pub fn take(&mut self, out: &mut [i16]) -> usize {
         let live = self.size == u64::MAX;
         if live && self.hold {
-            if self.ahead_ms() < self.cushion {
+            if self.live_ms() < self.cushion {
                 return 0;
             }
             self.hold = false;
@@ -991,35 +1003,101 @@ impl Player {
         }
         self.eq.run(&mut out[..2 * n]);
         self.played += n as u64;
-        // a live stream run dry mid-play: held until a larger cushion is in
-        if live && n < out.len() / 2 && !self.ended {
-            self.hold = true;
-            self.rebuffers += 1;
-            self.cushion = (self.cushion + LIVE_STEP_MS).min(self.cushion_most());
-        }
         n
     }
 
     /// A live stream's sound in hand, not yet played (ms): its bytes at
     /// its bit rate (128 kbit/s until the first frame says).
-    fn ahead_ms(&self) -> u32 {
+    /// The sound in hand (ms): ADTS's whole frames in the window counted
+    /// from their headers (1,024 samples each, exactly), other streams'
+    /// bytes at their bit rate; and the samples decoded and not yet
+    /// given. With it, the bytes a frame takes on average in the window
+    /// (0: none counted).
+    #[inline(never)]
+    fn in_hand(&self) -> (u32, u32) {
+        let decoded = {
+            let left = (self.made - self.given) + (self.flen - self.fpos);
+            let r = if self.rate > 0 { self.rate } else { 44_100 };
+            (left as u64 * 1000 / u64::from(r)) as u32
+        };
+        // (before its first frame is decoded, a stream that starts with an
+        // ADTS header is counted as one)
+        let adts = self.kind == Kind::Adts
+            || (self.rate == 0 && rp_aac::adts(&self.win[self.at..self.have]).is_some());
+        if adts {
+            let (mut at, mut frames, mut rate) = (self.at, 0u64, 0u32);
+            while let Some((cfg, _, len)) = self.win.get(at..self.have).and_then(rp_aac::adts) {
+                if len == 0 || at + len > self.have {
+                    break;
+                }
+                (at, frames, rate) = (at + len, frames + 1, cfg.rate);
+            }
+            if rate > 0 {
+                let ms = frames * rp_aac::FRAME as u64 * 1000 / u64::from(rate);
+                let per = ((at - self.at) as u64 / frames) as u32;
+                return (decoded + ms as u32, per);
+            }
+        }
         let bytes = (self.have - self.at) as u64;
         let bps = if self.bitrate > 0 {
             u64::from(self.bitrate)
         } else {
             128_000
         };
-        u32::try_from(bytes * 8_000 / bps).unwrap_or(u32::MAX)
+        (
+            decoded + u32::try_from(bytes * 8_000 / bps).unwrap_or(u32::MAX),
+            0,
+        )
     }
 
-    /// The most cushion the window holds at this stream's rate (ms).
+    /// A live stream's sound in hand now (ms).
+    #[must_use]
+    pub fn live_ms(&self) -> u32 {
+        self.in_hand().0
+    }
+
+    /// A live stream can give `ms` of sound now, whole (that much in hand,
+    /// and its cushion if held): what the speaker fills a part only with,
+    /// so a part is never padded with silence while the rest is coming.
+    #[must_use]
+    pub fn live_ready(&self, ms: u32) -> bool {
+        // (held, the cushion must be in hand too: the next take lets it go)
+        let need = if self.hold { ms.max(self.cushion) } else { ms };
+        self.live_ms() >= need
+    }
+
+    /// The output ran out of a live stream's sound (the speaker's ring
+    /// nearly empty, the headset well behind): held until a larger
+    /// cushion is in hand. Nothing while held already, or not live.
+    #[inline(never)]
+    pub fn live_starved(&mut self) {
+        if self.size != u64::MAX || self.hold || self.ended {
+            return;
+        }
+        self.hold = true;
+        self.rebuffers += 1;
+        self.cushion = (self.cushion + LIVE_STEP_MS).min(self.cushion_most());
+    }
+
+    /// The most cushion the window holds at this stream's rate (ms): its
+    /// frames' measured size where counted.
     fn cushion_most(&self) -> u32 {
-        let bps = if self.bitrate > 0 {
-            u64::from(self.bitrate)
-        } else {
-            128_000
+        let room = (WINDOW - 2 * CHUNK) as u64;
+        let fits = match self.in_hand() {
+            (_, per) if per > 0 && self.rate > 0 => {
+                // frames that fit, each 1,024 samples at the stream's rate
+                (room / u64::from(per) * rp_aac::FRAME as u64 * 1000
+                    / u64::from(self.aac.config().rate.max(1))) as u32
+            }
+            _ => {
+                let bps = if self.bitrate > 0 {
+                    u64::from(self.bitrate)
+                } else {
+                    128_000
+                };
+                (room * 8_000 / bps) as u32
+            }
         };
-        let fits = ((WINDOW - 2 * CHUNK) as u64 * 8_000 / bps) as u32;
         LIVE_MAX_MS.min(fits)
     }
 
@@ -2785,6 +2863,10 @@ mod tests {
             let n = p.take(&mut buf);
             out += n;
             let now = n == 441;
+            // (no ring here: a short take is the output run out)
+            if !now {
+                p.live_starved();
+            }
             if sounding && !now {
                 gaps += 1;
             }
@@ -2792,9 +2874,10 @@ mod tests {
         }
         let (cushion, dry) = p.cushion();
         assert!(out > 44_100 * 10, "it played: {out}");
-        assert!(gaps <= 2, "{gaps} gaps (cushion {cushion} ms, dry {dry})");
+        // (the 400 ms holds are inside the first cushion: never dry)
+        assert_eq!(gaps, 0, "{gaps} gaps (cushion {cushion} ms, dry {dry})");
         assert!(
-            cushion > LIVE_START_MS && cushion <= LIVE_MAX_MS,
+            (LIVE_START_MS..=LIVE_MAX_MS).contains(&cushion),
             "{cushion}"
         );
         // a file of known length is never held
@@ -2805,6 +2888,83 @@ mod tests {
             p.got(n);
         }
         assert!(p.take(&mut buf) > 0, "a song plays at once");
+    }
+
+    /// R873 (kit e6f4914a: Spotify on the speaker ran dry 7 times in 19 s
+    /// on a clean network): an AAC stream from the PC, steady but in
+    /// bursts, played through a speaker ring of 32 parts of 1,024 frames
+    /// that fills a part only with its sound in hand, and goes silent only
+    /// when nearly empty. It never goes silent once sounding, and the time
+    /// in hand is the frames' own, whatever their size.
+    #[test]
+    fn spotify_through_the_speaker_s_ring_never_runs_dry_on_a_steady_network() {
+        let one = include_bytes!("../../../lib/aac/data/transient48.aac");
+        // the file's frames and length, from its headers
+        let (mut at, mut frames) = (0usize, 0u64);
+        while let Some((cfg, _, len)) = rp_aac::adts(&one[at..]) {
+            assert_eq!(cfg.rate, 48_000);
+            (at, frames) = (at + len, frames + 1);
+        }
+        let file_ms = frames * 1024 * 1000 / 48_000;
+        let mut m = core::mem::MaybeUninit::uninit();
+        let p = Player::make(&mut m);
+        p.open(u64::MAX);
+        // its frames, read in hand, are what the headers say
+        let room = p.wants().unwrap().1;
+        let n = room.len().min(at);
+        room[..n].copy_from_slice(&one[..n]);
+        p.got(n);
+        if n == at {
+            assert_eq!(u64::from(p.live_ms()), file_ms, "the whole file in hand");
+        }
+        // a fresh stream, fed at its real rate in 150 ms bursts
+        p.open(u64::MAX);
+        let per_10ms = at as f64 / (file_ms as f64 / 10.0);
+        let (mut sent, mut due) = (0usize, 0.0f64);
+        const PARTS: usize = 32;
+        let (mut ahead, mut played_in_part) = (0usize, 0usize);
+        let (mut sounding, mut silent, mut parts) = (false, 0, 0);
+        let mut part = [0i16; 2 * 1024];
+        for tick in 0..3_000usize {
+            due += per_10ms;
+            if tick % 15 == 0 {
+                while (sent as f64) < due {
+                    let Some((_, room)) = p.wants() else { break };
+                    let k = room.len().min(due as usize - sent).max(1);
+                    for (j, b) in room[..k].iter_mut().enumerate() {
+                        *b = one[(sent + j) % at];
+                    }
+                    p.got(k);
+                    sent += k;
+                }
+            }
+            // the speaker plays 441 frames each 10 ms
+            if ahead > 0 {
+                played_in_part += 441;
+                while played_in_part >= 1024 && ahead > 0 {
+                    played_in_part -= 1024;
+                    ahead -= 1;
+                }
+            }
+            // the loop's refill: parts with their sound, or silence when low
+            while ahead < PARTS {
+                if p.live_ready(24) {
+                    let got = p.take(&mut part);
+                    assert_eq!(got, 1024, "a ready part is whole");
+                    (sounding, parts) = (true, parts + 1);
+                } else if ahead <= 4 {
+                    p.live_starved();
+                    if sounding {
+                        silent += 1;
+                    }
+                } else {
+                    break;
+                }
+                ahead += 1;
+            }
+        }
+        assert!(parts > 1_000, "it played: {parts} parts");
+        assert_eq!(silent, 0, "silent parts once sounding ({:?})", p.cushion());
     }
 
     /// R763's equalizer: each curve's level at a frequency, measured on

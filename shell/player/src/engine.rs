@@ -844,13 +844,22 @@ pub fn radio_read<O: Os>(m: &mut Music<O>) {
 /// R755: `out` (whole stereo frames for the I2S ring) filled with the
 /// song's next sound at the music's level, the card read as the player
 /// asks; silence where the song has ended or the card is late.
+///
+/// A live stream (a station, Spotify from the PC) fills the part only
+/// when the whole of it is in hand: false, and nothing filled, if not.
+/// `must` (the ring nearly empty: the speaker has run out) fills it with
+/// silence instead and holds the stream for a larger cushion (R873).
 pub fn music_fill<O: Os>(
     m: &mut Music<O>,
     out: &mut [u8],
     card: &mut Option<(O::Card, u32)>,
     card_tried: &mut bool,
     speaker: bool,
-) {
+    must: bool,
+) -> bool {
+    if !live_part(m, out, must) {
+        return false;
+    }
     let frames = out.as_chunks_mut::<4>().0;
     let (mut i, mut tries) = (0usize, 0u8);
     while i < frames.len() {
@@ -892,6 +901,34 @@ pub fn music_fill<O: Os>(
     }
     crate::speaker::mix_tick(&mut m.mix, frames);
     m.blocks += (i / 128) as u32;
+    true
+}
+
+/// Whether a part of the speaker's ring is filled from the player now: a
+/// live stream's only with the part's whole sound in hand. Before
+/// (today-e6f4914a-0001), every short take marked the stream dry, held it
+/// for a larger cushion and padded the part with silence, while the
+/// speaker's ring (743 ms) still had most of a second to play: on a clean
+/// network the speaker paused 7 times in 19 s. Now the ring waits for the
+/// sound, and only a ring run nearly empty (`must`) is a dry spell: that
+/// part silent (a gap is a gap) and the stream held for a larger cushion.
+#[inline(never)]
+fn live_part<O: Os>(m: &mut Music<O>, out: &mut [u8], must: bool) -> bool {
+    if !m.radio || m.player.ended() {
+        return true;
+    }
+    // the part's length (ms), rounded up
+    let ms = ((out.len() / 4) as u32 * 1000).div_ceil(44_100);
+    if m.player.live_ready(ms) {
+        return true;
+    }
+    if !must {
+        return false;
+    }
+    m.player.live_starved();
+    out.fill(0);
+    crate::speaker::mix_tick(&mut m.mix, out.as_chunks_mut::<4>().0);
+    false
 }
 
 /// R779 M4b: the player fed while the loop is away: a song from its RAM
@@ -924,6 +961,10 @@ pub fn rescue_feed<O: Os>(m: &mut Music<O>) {
 pub fn rescue_fill<O: Os>(m: &mut Music<O>, out: &mut [u8], speaker: bool) -> bool {
     if m.player.ended() {
         return false;
+    }
+    // (the thread steps in with the ring nearly empty: the part is due)
+    if !live_part(m, out, true) {
+        return true;
     }
     let frames = out.as_chunks_mut::<4>().0;
     let (mut i, mut tries) = (0usize, 0u8);

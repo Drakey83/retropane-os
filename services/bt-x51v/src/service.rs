@@ -568,7 +568,7 @@ impl Service {
     /// music's lag (ms).
     pub fn music_pass(&mut self, now: u32, full: bool, behind: u32) {
         if let Some(s) = self.sink.as_mut() {
-            s.music_pass(now, full, behind);
+            s.music_pass(now, full, behind, self.host.freed);
         }
     }
 
@@ -635,6 +635,13 @@ impl Service {
     #[must_use]
     pub fn level_why(&self) -> &'static str {
         self.sink.as_ref().map_or("", crate::sink::Sink::steer_why)
+    }
+
+    /// The link's room measured this play (pieces a second, in tenths; 0
+    /// until measured): the next play's level fits it (R866).
+    #[must_use]
+    pub fn level_room(&self) -> u32 {
+        self.sink.as_ref().map_or(0, crate::sink::Sink::room_x10)
     }
 
     /// The headset's stream's level now and its changes this play (the

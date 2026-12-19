@@ -116,3 +116,34 @@ fn song_through_the_chain() {
         adts.len() as f64 * 8.0 / (frames.len() as f64 * 1024.0 / 48_000.0) / 1000.0
     );
 }
+
+/// R873's measurement: the encoder's first frames' sizes against the
+/// stream's average (the X51v had guessed the stream's rate from its
+/// first frame).
+#[test]
+#[ignore = "a measurement: cargo test -p rp-legacysync first_frames -- --ignored --nocapture"]
+fn first_frames_against_the_average() {
+    let mut enc = AacStream::new(48_000, 2, 160).unwrap();
+    let mut frames = Vec::new();
+    // a song's start: a quarter second of silence, then music-like sound
+    let mut pcm = vec![0i16; 2 * 12_000];
+    let mut x: u32 = 1;
+    for i in 0..(48_000 * 4) {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let tone =
+            ((i as f64 * 440.0 * 2.0 * core::f64::consts::PI / 48_000.0).sin() * 6000.0) as i32;
+        let v = (tone + ((x >> 16) as i32 % 2000) - 1000) as i16;
+        pcm.push(v);
+        pcm.push(v);
+    }
+    for c in pcm.chunks(4800) {
+        enc.push(c, &mut frames).unwrap();
+    }
+    let sizes: Vec<usize> = frames.iter().map(Vec::len).collect();
+    let avg = sizes.iter().sum::<usize>() as f64 / sizes.len() as f64;
+    println!(
+        "{} frames, first 16 {:?}, average {avg:.0} bytes",
+        sizes.len(),
+        &sizes[..16.min(sizes.len())]
+    );
+}

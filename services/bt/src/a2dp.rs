@@ -1188,6 +1188,94 @@ pub mod level {
         }
     }
 
+    /// The radio's pieces a second a level needs (tenths): SBC at 44.1
+    /// kHz, joint stereo, 8 subbands and 16 blocks makes `13 + 2 * level`
+    /// bytes a frame, 344.5 frames a second, packed into the BRF6150's
+    /// 339-byte pieces about 90% full ([`super::Packer::room`]).
+    #[must_use]
+    pub const fn pieces_x10(level: u8) -> u32 {
+        let bytes = 13 + 2 * level as u32;
+        // 344.53 frames/s * bytes / (339 * 0.9) bytes a piece, in tenths
+        bytes * 34_453 / 3_051
+    }
+
+    /// The highest level the link's measured room carries (`room_x10`,
+    /// its pieces a second while the radio was full, in tenths) with a
+    /// tenth to spare, inside the headset's range and never under the
+    /// floor (R866, kit e6f4914a: the learned level climbed a step per two
+    /// clean songs and fell two at any lag, so the A50 sat at 19 for whole
+    /// songs while its link freed what 19 needed and more).
+    ///
+    /// Rule 0: Android and Windows Mobile fix the level at the headset's
+    /// highest (53 and 39) and let it break up; the level learned between
+    /// plays (ours till now) is slow and blind to the air's room. The
+    /// radio itself says the room: while all its buffers wait, the pieces
+    /// it frees a second are what the link carries. Measured each play,
+    /// the next play starts at the level that fits it.
+    #[must_use]
+    pub fn fits(room_x10: u32, lo: u8, hi: u8) -> u8 {
+        let floor = lo.max(FLOOR.min(hi));
+        let room = room_x10 * 9 / 10;
+        let mut b = floor;
+        while b < hi && pieces_x10(b + 1) <= room {
+            b += 1;
+        }
+        b
+    }
+
+    /// The link's room, measured as a play goes: the radio's pieces freed
+    /// between two passes close together that both found it full (its six
+    /// pieces drain in about 100 ms, so a pass 40 ms or less after a full
+    /// one saw it full throughout).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Room {
+        /// The last pass: its time (ms), the pieces freed so far, full.
+        last: (u32, u32, bool),
+        ms: u32,
+        freed: u32,
+    }
+
+    impl Room {
+        /// Nothing measured.
+        pub const NEW: Self = Self {
+            last: (0, 0, false),
+            ms: 0,
+            freed: 0,
+        };
+
+        /// A pass at `ms`: whether the radio was `full`, and the pieces
+        /// it has freed in all.
+        pub fn pass(&mut self, ms: u32, full: bool, freed: u32) {
+            let (at, was, was_full) = self.last;
+            let d = ms.wrapping_sub(at);
+            if was_full && full && d <= 40 {
+                self.ms += d;
+                self.freed += freed.wrapping_sub(was);
+            }
+            self.last = (ms, freed, full);
+        }
+
+        /// The music paused: the next pass starts afresh.
+        pub const fn rest(&mut self) {
+            self.last.2 = false;
+        }
+
+        /// The time measured (ms).
+        #[must_use]
+        pub const fn measured_ms(&self) -> u32 {
+            self.ms
+        }
+
+        /// Pieces a second, in tenths; 0 until a second is measured.
+        #[must_use]
+        pub const fn x10(&self) -> u32 {
+            if self.ms < 1_000 {
+                return 0;
+            }
+            self.freed * 10_000 / self.ms
+        }
+    }
+
     /// Behind real time this far (ms) mid-play, the music drops once to
     /// [`FLOOR`]: the A50 holds about 200 ms (its delay report), so past
     /// 150 the next stall is a cut-out either way.
@@ -1237,6 +1325,53 @@ pub mod level {
             skipped_ms: 612,
             worst_wait_pct: 70,
         };
+
+        /// The level for a link's measured room: today-e6f4914a-0001's
+        /// A50 freed 58 pieces a second at level 19 (what 19 needs);
+        /// R850's Wi-Fi-off runs freed 80-87 with the radio full, where
+        /// bta2dp-0035 played clean at 28.
+        #[test]
+        fn the_level_fits_the_link_s_room() {
+            assert_eq!(pieces_x10(19), 575, "19 needs 57.6 pieces/s");
+            assert_eq!(fits(870, 2, 53), 28);
+            assert_eq!(fits(800, 2, 53), 25);
+            // a link with no room to spare stays at the floor
+            assert_eq!(fits(580, 2, 53), FLOOR);
+            assert_eq!(fits(0, 2, 53), FLOOR);
+            // never past the headset's highest
+            assert_eq!(fits(5_000, 2, 35), 35);
+        }
+
+        /// The room is what the radio freed while full at two close
+        /// passes; passes with room, or far apart, teach nothing.
+        #[test]
+        fn the_link_s_room_is_measured_only_while_the_radio_is_full() {
+            let mut r = Room::NEW;
+            // 3 s of passes 10 ms apart, full, 80 pieces freed a second
+            let mut freed = 0;
+            for k in 0..300u32 {
+                freed = k * 8 / 10;
+                r.pass(k * 10, true, freed);
+            }
+            assert!(
+                (795..=800).contains(&r.x10()),
+                "80 pieces a second: {}",
+                r.x10()
+            );
+            let was = r;
+            // with room (not full), then full passes 500 ms apart
+            for k in 300..400u32 {
+                freed += 1;
+                r.pass(k * 10, false, freed);
+            }
+            r.pass(4_500, true, freed + 50);
+            r.pass(5_000, true, freed + 99);
+            assert_eq!(r.x10(), was.x10());
+            // a pause: the pass after it starts afresh
+            r.rest();
+            r.pass(5_010, true, freed + 500);
+            assert_eq!(r.x10(), was.x10());
+        }
 
         #[test]
         fn a_play_is_judged_by_its_worst_piece_and_a_chime_teaches_nothing() {

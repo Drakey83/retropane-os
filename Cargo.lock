@@ -1251,6 +1251,7 @@ name = "rp-mp3"
 version = "0.0.0"
 dependencies = [
  "rp-hal-mem",
+ "rp-mdct",
 ]
 
 [[package]]

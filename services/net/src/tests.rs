@@ -826,6 +826,55 @@ mod tcp {
         assert_eq!((h.past_hole, h.again, h.quiet_ms, h.quiets), (0, 0, 0, 0));
     }
 
+    /// R873 (kit e6f4914a: Spotify quiet up to 5 s, nothing lost): a
+    /// buffer filled to within a segment leaves the sender a window too
+    /// small to use; a read that opens it by enough says so at once, not
+    /// only one that opens it from entirely shut. A small read says
+    /// nothing (no ACK for every few bytes).
+    #[test]
+    fn a_window_opened_enough_to_use_is_said_at_once() {
+        let mut c = open_sack();
+        let base = IRS + 1;
+        let (mut k, mut wnd) = (0u32, u16::MAX);
+        // filled until less than a segment of window is left
+        while wnd as usize >= MSS as usize {
+            give(
+                &mut c,
+                40,
+                &from_peer(
+                    base + k * 1000,
+                    ISS.wrapping_add(1),
+                    flag::ACK,
+                    60_000,
+                    &seg(k),
+                    None,
+                ),
+            );
+            k += 1;
+            let mut out = [0u8; 1600];
+            while let Some(n) = c.poll(40 + u64::from(k), &mut out) {
+                let p = ip::parse(&out[..n]).unwrap();
+                wnd = parse(&p).unwrap().window;
+            }
+        }
+        let windows = |c: &mut Conn, now: u64| {
+            let mut v = Vec::new();
+            let mut out = [0u8; 1600];
+            while let Some(n) = c.poll(now, &mut out) {
+                let p = ip::parse(&out[..n]).unwrap();
+                v.push(parse(&p).unwrap().window);
+            }
+            v
+        };
+        let mut buf = [0u8; 4000];
+        assert_eq!(c.read(&mut buf[..100]), 100);
+        assert!(windows(&mut c, 200).is_empty(), "a small read says nothing");
+        assert_eq!(c.read(&mut buf), 4000);
+        let w = windows(&mut c, 201);
+        assert_eq!(w.len(), 1, "the opened window said at once: {w:?}");
+        assert!(usize::from(w[0]) >= 4000, "{w:?}");
+    }
+
     #[test]
     fn segments_past_a_hole_are_held_reported_and_joined_when_it_fills() {
         let mut c = open_sack();
