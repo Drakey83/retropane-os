@@ -888,6 +888,13 @@ impl Media {
                     (self.cover_told, self.cover_look, self.cover_ms) = (true, false, None);
                 } else {
                     self.m.cover = Thumb::Failed;
+                    // R871 (the owner: Spotify's covers "dont always show
+                    // up"): each lost cover in the card log, and where
+                    self.m.said = Text::of(if ok {
+                        b"Spotify's cover: LegacySync refused the ask"
+                    } else {
+                        b"Spotify's cover: the ask went unanswered"
+                    });
                 }
             }
             Ask::Hub(crate::cloud::Hub::CoverTaken) => {
@@ -901,6 +908,12 @@ impl Media {
                     _ => {
                         self.thumb_piece(COVER, false, b"", cx);
                         self.cover_in = false;
+                        // R871: a cover lost while it was read
+                        self.m.said = Text::of(if ok {
+                            b"Spotify's cover: LegacySync had none to give"
+                        } else {
+                            b"Spotify's cover: lost while it was read"
+                        });
                     }
                 }
             }

@@ -1383,10 +1383,12 @@ fn up_next_rows_move_up_and_down() {
     p.net_answer(true, b"P 1 3 10 00000000 0 0 70\nQ 0 01020304\n", &cx);
     p.view().app_tab(Tab::Now);
     draw_in(&mut p, &cx);
+    let row = (0..5u8).find(|&k| p.spot(Spot::Music(Target::Queue(k))).is_some());
+    assert_eq!(row, Some(2), "the next song's row");
     let r = p
-        .spot(Spot::Music(Target::Queue(3)))
+        .spot(Spot::Music(Target::Queue(2)))
         .expect("an Up Next row");
-    for (k, word) in [(4u8, &b"up 3"[..]), (5, b"down 3")] {
+    for (k, word) in [(4u8, &b"up 2"[..]), (5, b"down 2")] {
         let (x, y) = (r.x + 30, r.y + r.h / 2);
         p.event(Event::PenDown { x, y }, &ctx(1000));
         p.event(Event::Tick, &ctx(1300));
@@ -1692,12 +1694,12 @@ fn now_playing_is_whole_on_its_page() {
             assert!(b.right() <= 480 && b.bottom() <= 640, "{t:?} {b:?}");
         }
     }
-    // the two next whole, and the way to the rest
+    // the next whole, and the way to the rest (one since the band came,
+    // the owner 2026-12-18)
     let t = texts(&draw_in(&mut p, &cx));
     assert!(t.iter().any(|s| s.starts_with(b"6 SONGS, ")), "{t:?}");
-    for k in [0u8, 3] {
-        assert!(p.spot(Spot::Music(Target::Queue(k))).is_some(), "{k}");
-    }
+    assert!(p.spot(Spot::Music(Target::Queue(0))).is_some());
+    assert!(p.spot(Spot::Music(Target::Queue(3))).is_none());
     assert!(p.spot(Spot::Music(Target::Queue(5))).is_none());
     tap_on(&mut p, Spot::Music(Target::UpNext));
     assert_eq!(p.lib.m.detail, Some(super::music_app::Detail::Queue));

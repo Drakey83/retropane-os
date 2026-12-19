@@ -258,6 +258,22 @@ pub fn safe_uri(uri: &str) -> bool {
         && uri.bytes().all(|b| b.is_ascii_alphanumeric() || b == b':')
 }
 
+/// Soloist's own volume, kept full (R872, the owner on the X51v
+/// 2026-12-18: Spotify "incredibly soft no matter what the volume is set
+/// to"): Windows' capture takes its sound after its volume, and it starts
+/// at 40 (its `--initial-volume` default), so the X51v heard 40% of every
+/// song before its own volume counted. The X51v's volume is the one that
+/// sets the loudness: Soloist is set full when it comes up, and again
+/// whenever Spotify (a phone's Connect slider) turns it down.
+pub const FULL_VOLUME: &str = r#"{"type":"command","command":"set_volume","volume":100}"#;
+
+/// Whether event `e` turned Soloist's volume below full ([`FULL_VOLUME`]
+/// to send again).
+#[must_use]
+pub fn turned_down(e: &Json) -> bool {
+    e.text("type") == "volume_changed" && num(e, "volume") < 100.0
+}
+
 /// The commands Soloist takes for `ask` (none: not its to do).
 #[must_use]
 pub fn commands(ask: &Do<'_>) -> Vec<String> {

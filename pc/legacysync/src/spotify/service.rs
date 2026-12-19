@@ -390,6 +390,8 @@ impl Service {
                 {
                     lock(&self.to).extend(commands(&Do::Resume));
                 }
+                // its own volume full: the X51v's sets the loudness (R872)
+                lock(&self.to).insert(0, super::player::FULL_VOLUME.to_string());
                 while on() {
                     let cmds = std::mem::take(&mut *lock(&self.to));
                     if cmds.iter().any(|c| s.send(c).is_err()) {
@@ -398,6 +400,9 @@ impl Service {
                     match s.next(Duration::from_millis(30)) {
                         Ok(Some(m)) => {
                             if let Some(j) = super::json::Json::parse(&m) {
+                                if super::player::turned_down(&j) {
+                                    lock(&self.to).push(super::player::FULL_VOLUME.to_string());
+                                }
                                 self.set(|p| p.take(&j));
                                 self.fill_in();
                             }

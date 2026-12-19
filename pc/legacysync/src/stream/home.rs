@@ -28,9 +28,17 @@ pub const PROGRAM: &str = "Soloist.exe";
 /// capture too (measured: peak 1), so that way is no way.
 #[must_use]
 pub fn soloist_args(quiet: Option<&str>) -> Vec<String> {
-    let mut a: Vec<String> = ["-n", crate::spotify::service::DEVICE, "-w", "127.0.0.1:0"]
-        .map(String::from)
-        .into();
+    // (`-i 100`: it starts full, R872; see `spotify::player::FULL_VOLUME`)
+    let mut a: Vec<String> = [
+        "-n",
+        crate::spotify::service::DEVICE,
+        "-w",
+        "127.0.0.1:0",
+        "-i",
+        "100",
+    ]
+    .map(String::from)
+    .into();
     if let Some(id) = quiet {
         a.extend(["-d".to_string(), id.to_string()]);
     }
@@ -114,9 +122,9 @@ mod tests {
     #[test]
     fn soloist_is_started_with_its_name_and_a_local_link() {
         let a = super::soloist_args(None);
-        assert_eq!(a, ["-n", "LegacySync", "-w", "127.0.0.1:0"]);
+        assert_eq!(a, ["-n", "LegacySync", "-w", "127.0.0.1:0", "-i", "100"]);
         let q = super::soloist_args(Some("{0.0.0.00000000}.{x}"));
-        assert_eq!(q[4..], ["-d", "{0.0.0.00000000}.{x}"]);
+        assert_eq!(q[6..], ["-d", "{0.0.0.00000000}.{x}"]);
         assert_eq!(a[1], crate::spotify::service::DEVICE);
     }
 }

@@ -367,6 +367,22 @@ mod player {
         assert_eq!(n, Playing::default());
     }
 
+    /// R872: Soloist's volume kept full, the X51v's own sets the loudness.
+    #[test]
+    fn soloist_turned_down_is_set_full_again() {
+        use super::super::json::Json;
+        use super::super::player::{FULL_VOLUME, turned_down};
+        let j = |s: &str| Json::parse(s).unwrap();
+        assert!(turned_down(&j(r#"{"type":"volume_changed","volume":40}"#)));
+        assert!(!turned_down(&j(
+            r#"{"type":"volume_changed","volume":100}"#
+        )));
+        assert!(!turned_down(&j(
+            r#"{"type":"playback_changed","status":"paused"}"#
+        )));
+        assert!(FULL_VOLUME.contains(r#""command":"set_volume","volume":100"#));
+    }
+
     #[test]
     fn asks_become_soloists_commands_and_nothing_else() {
         let play = commands(&Do::Play {

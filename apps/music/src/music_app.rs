@@ -887,7 +887,7 @@ impl<H: Host> View<'_, H> {
             r: Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP),
             color: 0x5800_0000,
         });
-        // Now Playing has the whole page (R805): no band, its own window
+        // Now Playing's own window under the band
         let now = tab == Tab::Now && self.m.detail.is_none();
         self.s.view = match self.m.detail {
             Some(_) => OPEN_VIEW,
@@ -897,10 +897,11 @@ impl<H: Host> View<'_, H> {
         };
         let view = self.s.view;
         self.s.dots.clear();
+        // every page's band (the tab's name and the ⋯), Now Playing's too
+        // (the owner 2026-12-18: "all full screen apps"); the tabs at the
+        // foot over the dock
+        self.app_band(f, cx);
         if !now {
-            // every page's band (the tab's name and the ⋯), the tabs at
-            // the foot over the dock (the owner 2026-12-18)
-            self.app_band(f, cx);
             if self.m.detail.is_none() {
                 self.tab_bar(f, cx);
             }
@@ -984,7 +985,7 @@ impl<H: Host> View<'_, H> {
             190
         } else {
             self.deck(f, cx, top, playing, said);
-            super::DECK + 6
+            super::DECK + 2
         };
         self.next_card(f, cx, top, y)
     }
@@ -1057,11 +1058,15 @@ impl<H: Host> View<'_, H> {
         n
     }
 
-    /// What plays next on its own card from `y`: two songs whole, and the
-    /// heading the way to all of them.
+    /// What plays next on its own card from `y`: the next song whole, and
+    /// the heading the way to all of them. One song since the band came to
+    /// Now Playing (the owner 2026-12-18, "all full screen apps"): the deck
+    /// is whole as he picked it (N1) and the page still fits, the rest a
+    /// tap on UP NEXT away.
     fn next_card(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
         const ROW2: u16 = 44;
-        let g = Rect::new(MARGIN, y, WIDE, 26 + 2 * ROW2);
+        const ROWS: usize = 1;
+        let g = Rect::new(MARGIN, y, WIDE, 24 + ROWS as u16 * ROW2);
         self.s.panel(f, cx, g);
         let (after, left) = self.left();
         let head = Rect::new(g.x, g.y, g.w, 24);
@@ -1089,7 +1094,7 @@ impl<H: Host> View<'_, H> {
                 f,
                 top,
                 g.x + 14,
-                y + 60,
+                y + 52,
                 cx.fonts.ui,
                 DIM,
                 if playing && !self.m.hub_song.is_empty() {
@@ -1110,7 +1115,7 @@ impl<H: Host> View<'_, H> {
         if let Ok(ty) = u16::try_from(top + i32::from(y + 18)) {
             kit::right(f, g.right() - 14, ty, cx.fonts.label, DIM, &b[..n]);
         }
-        for k in 0..left.min(2) {
+        for k in 0..left.min(ROWS) {
             let s = self.m.queue[after + k];
             let row = Rect::new(g.x, g.y + 24 + k as u16 * ROW2, g.w, ROW2);
             let h = H::of(Target::Queue(s));

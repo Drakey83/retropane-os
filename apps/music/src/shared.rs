@@ -421,7 +421,16 @@ pub const DOCK_Y: u16 = DECK - 10 - kit::MUSIC_BAR.1;
 /// Now Playing's window: no band over it (the title bar says Music, the
 /// deck the song), so the deck, what plays next and the foot tabs are all
 /// whole on one page.
-pub const NOW_VIEW: Rect = Rect::new(0, kit::BAND_TOP + 8, W, kit::FOOT.y - kit::BAND_TOP - 8);
+/// Now Playing's window, under the band every full-screen page has (the
+/// owner 2026-12-18, kit 9906f091: "music full screen app has no header in
+/// Now Playing even though i said all full screen apps are supposed to
+/// have it universally").
+pub const NOW_VIEW: Rect = Rect::new(
+    0,
+    kit::BAND_TOP + kit::TITLE_BAND,
+    W,
+    kit::FOOT.y - kit::BAND_TOP - kit::TITLE_BAND,
+);
 
 /// The made sleeve's color while the song shows no cover (the mock-up's
 /// album color).
