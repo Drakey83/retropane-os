@@ -2551,6 +2551,42 @@ const STATION_JSON: &[u8] = br#"{"latitude": 37.7, "longitude": -89.86,
     "wind_avg": 5.0, "wind_direction": 360, "uv": 0, "station_pressure": 813.2}}"#;
 
 #[test]
+fn a_kept_station_forecast_brings_back_the_station_key_and_asks_the_station() {
+    // The owner, 2026-12-19: "the station button is gone again in the
+    // weather app" (today-0179: the kept forecast fresh, nothing asked).
+    let station = |utc| {
+        let mut s = clocked(utc);
+        s.wset.provider = rp_weather::settings::Provider::Tempest;
+        s.wset.station = rp_weather::settings::Station::Tempest;
+        s
+    };
+    let mut s = station(SLOT + 120);
+    let mut file = None;
+    for _ in 0..12 {
+        let Some(q) = s.next_ask() else { break };
+        let tempest = q.line().starts_with(b"RPNET TEMPEST");
+        s.net_answer(tempest, if tempest { STATION_JSON } else { b"" });
+        if let Some(h) = s.take_forecast_to_keep() {
+            let mut f = h.to_vec();
+            f.extend_from_slice(STATION_JSON);
+            file = Some(f);
+        }
+    }
+    assert!(s.at_station());
+    let file = file.expect("the station's forecast kept");
+    // The next start, ten minutes on: the kept forecast read back, at the
+    // station's place, before any answer.
+    let mut t = station(SLOT + 720);
+    t.wset = s.wset.clone();
+    assert!(t.station_key().is_none(), "no instruments yet");
+    t.forecast_from_card(&file).expect("used");
+    assert!(t.station_key().is_some(), "the Station key back with it");
+    let asked = asks_until_quiet(&mut t, false, b"");
+    assert!(!asked.contains(&Ask::Forecast), "{asked:?}");
+    assert!(asked.contains(&Ask::Tempest), "asked live: {asked:?}");
+}
+
+#[test]
 fn a_place_picked_keeps_its_own_forecast_once_a_station_is_home() {
     // The owner, 2026-10-31 (today-0036): with the station connected,
     // Seattle picked from the header's menu still showed the station.

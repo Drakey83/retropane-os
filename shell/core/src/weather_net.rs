@@ -895,6 +895,17 @@ impl Shell {
                 self.good_until = Some(self.now.wrapping_add(left as u32));
             }
         }
+        // The station's own answer also carries its instruments: the
+        // Station key with them at once, their age the answer's (the owner
+        // 2026-12-19, "the station button is gone again": a start inside
+        // the refresh window read the forecast back and never the
+        // instruments, and asked the station nothing).
+        if provider == Provider::Tempest
+            && let Some(n) = rp_weather::tempest::station_now(body)
+        {
+            self.station = Some(n);
+            self.station_at = self.fetched_at.unwrap_or(self.now);
+        }
         Ok(h)
     }
 
@@ -934,7 +945,13 @@ impl Shell {
         self.push_log(b" min old)\n");
         self.want(Ask::Alerts);
         let provider = self.provider_here();
-        self.want_station(provider);
+        if provider == Provider::Tempest && self.wset.station == Station::Tempest {
+            // (the forecast is the station's own, not asked: its
+            // instruments asked live, the kept ones as old as the file)
+            self.want(Ask::Tempest);
+        } else {
+            self.want_station(provider);
+        }
     }
 
     /// The station's answer (as [`Self::forecast_answer`]).

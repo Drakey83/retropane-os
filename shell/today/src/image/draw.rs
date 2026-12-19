@@ -700,7 +700,7 @@ pub(super) fn frame_pass(
             ls.slides_seen = sl.ended;
             let _ = writeln!(
                 RunLog,
-                "slid list: {} frames slid in {} slides, {} rows drawn, {} px behind; last refused {:?}; took us: plan {}, rows {} (keys {}, drawn {}, written {}), commit {} (behind {}, 2D queued {}, last poll {}); 2D: {:?} (rects, blits, px copied, blended, text, converted, waits)",
+                "slid list: {} frames in {} slides, {} rows, {} px behind; last refused {:?}; took us: plan {}, rows {} (keys {}, drawn {}, written {}), commit {} (behind {}, 2D queued {}, last poll {}); 2D (rects, blits, copied, blended, text, converted, waits): {:?}",
                 sl.frames,
                 sl.begun,
                 sl.rows,

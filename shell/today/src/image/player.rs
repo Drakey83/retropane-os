@@ -2602,7 +2602,7 @@ pub(super) fn music_pass_in(
         let stage = u8::from(coex_trial().0);
         let _ = writeln!(
             RunLog,
-            "music: {} s: blocks {}, reads {} ({} us), card waits {}, full {}, behind {} ms ({}), dropped {}, lead {}, bitpool {} low {} now {} chg ({}); bufs {} ({} kept) freed {} ended {}; chg {} unsniff {}; reclaimed {} flushed {} sends-lost {}; wifi out {} in {} doze {} coex {} room {}",
+            "music: {} s: blk {}, rd {} ({} us), cw {}, full {}, behind {} ms ({}), drop {}, lead {}, bp {} lo {} now {} chg ({}); bufs {} ({}) freed {} end {}; chg {} unsn {}; recl {} flush {} lost {}; wifi out {} in {} doze {} coex {} room {}",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
