@@ -10,6 +10,7 @@
 //! port and the card are the device's.
 
 #![cfg_attr(target_os = "none", no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 use core::fmt;

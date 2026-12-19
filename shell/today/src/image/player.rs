@@ -355,7 +355,7 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
     // full while music was due, how far the music is behind
     let behind = due.saturating_sub(lead + *sent) / (HS_RATE / 1000);
     let full = *sent < due && !ended && !b.svc.can_play();
-    b.svc.music_pass(now, full, behind);
+    b.svc.music_pass(port, now, full, behind);
     if ended && core::mem::take(&mut b.hs_fill) {
         b.hs = None;
         b.hs_idle = Some(now);
@@ -2556,7 +2556,7 @@ pub(super) fn music_pass_in(
         m.pace = Some(pace);
     }
     let full = owed >= 128 && !b.svc.can_play();
-    b.svc.music_pass(now, full, behind);
+    b.svc.music_pass(port, now, full, behind);
     m.full += u32::from(full);
     // (a stall past a second counted too: the pace starts again after
     // one and reads on time, which had hidden the headset check's hold)

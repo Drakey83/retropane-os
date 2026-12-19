@@ -1212,6 +1212,7 @@ pub mod level {
     /// radio itself says the room: while all its buffers wait, the pieces
     /// it frees a second are what the link carries. Measured each play,
     /// the next play starts at the level that fits it.
+    #[inline(never)]
     #[must_use]
     pub fn fits(room_x10: u32, lo: u8, hi: u8) -> u8 {
         let floor = lo.max(FLOOR.min(hi));
@@ -1221,6 +1222,14 @@ pub mod level {
             b += 1;
         }
         b
+    }
+
+    /// R878: the level a silent start's measure fits: `freed` pieces in
+    /// `ms` with the radio kept full of silence.
+    #[inline(never)]
+    #[must_use]
+    pub fn probed(freed: u32, ms: u32, lo: u8, hi: u8) -> u8 {
+        fits(freed * 10_000 / ms.max(1), lo, hi)
     }
 
     /// The link's room, measured as a play goes: over each two-second
@@ -1396,6 +1405,29 @@ pub mod level {
             r.rest();
             r.pass(20_000, true, 9_999);
             assert_eq!(r.x10(), was.x10());
+        }
+
+        /// R878: half a second of silence measured at the start sets the
+        /// level the whole room fits, the same as a play's measure would.
+        #[test]
+        fn a_silent_start_s_measure_sets_the_level_the_room_fits() {
+            for per_s in [41u32, 58, 70, 90, 120] {
+                let freed = per_s / 2;
+                assert_eq!(
+                    probed(freed, 500, 2, 53),
+                    fits(freed * 20, 2, 53),
+                    "{per_s}"
+                );
+            }
+            assert!(
+                probed(60, 500, 2, 53) > probed(29, 500, 2, 53),
+                "more room, a higher level"
+            );
+            assert_eq!(
+                probed(5, 0, 2, 53),
+                fits(50_000, 2, 53),
+                "no time: no division by it"
+            );
         }
 
         #[test]

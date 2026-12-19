@@ -566,8 +566,10 @@ impl Service {
     /// A pass of the OS's music to the headset (M6c's judge): `full` if
     /// the radio had no buffer for music that was due, `behind` the
     /// music's lag (ms).
-    pub fn music_pass(&mut self, now: u32, full: bool, behind: u32) {
-        if let Some(s) = self.sink.as_mut() {
+    pub fn music_pass(&mut self, port: &mut Uart, now: u32, full: bool, behind: u32) {
+        if let Some(s) = self.sink.as_mut()
+            && !s.probe_pass(&mut self.host, port, now)
+        {
             s.music_pass(now, full, behind, self.host.freed);
         }
     }

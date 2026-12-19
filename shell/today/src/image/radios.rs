@@ -1567,19 +1567,15 @@ pub(super) fn wifi_pass(
                     shell.radio_note(n);
                 },
             );
+            told = true;
+        }
+        // R879: the power-up's steps due this pass; the radios' state told
+        // after an ask or the power-up's end
+        let mut files = OsFiles(card);
+        if w.power_pass(&mut gpio.borrow_mut(), c, &mut files, now_ms) || told {
             crate::oswifi::set_on(w.on_or_coming());
             shell.radio_note(rp_app::radio::Note::Radios {
                 wifi: w.on_or_coming(),
-                bt: bt.as_ref().is_some_and(|b| b.port.is_some()),
-            });
-            told = true;
-        }
-        // R879: the power-up's steps due this pass
-        let mut files = OsFiles(card);
-        if w.power_pass(&mut gpio.borrow_mut(), c, &mut files, now_ms) {
-            crate::oswifi::set_on(w.on());
-            shell.radio_note(rp_app::radio::Note::Radios {
-                wifi: w.on(),
                 bt: bt.as_ref().is_some_and(|b| b.port.is_some()),
             });
             told = true;

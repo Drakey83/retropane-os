@@ -44,6 +44,11 @@ pub enum Stage {
 /// BRF6150's 339-byte pieces, so two packets in flight keep the air busy
 /// without filling the radio's buffers with music that may yet be late.
 const AHEAD: u16 = 6;
+/// R878: the silent start's length (ms): about 30 of the radio's pieces
+/// on a busy air, the level within one step.
+const PROBE_MS: u32 = 500;
+/// Silence, 16 stereo samples a push (the encoder gathers its blocks).
+static SILENCE: [i16; 32] = [0; 32];
 
 /// No link's handle (HCI's are 12 bits): an open on it is refused.
 const NO_LINK: u16 = 0xFFFF;
@@ -103,6 +108,14 @@ pub struct Sink {
     level_at: u8,
     /// The link's room, measured this play (R866).
     room: rp_bt::a2dp::level::Room,
+    /// R878 (the owner, kit 007fd9ba: the first song shouldn't wait for
+    /// the second to sound right): the stream's first moments sent as
+    /// silence at the top level, the radio kept full, the pieces it frees
+    /// measured: when it began (0: not yet) and the freed count then. The
+    /// music waits meanwhile ([`Sink::can_take`]); once a connection per
+    /// air ([`Sink::probed`]).
+    probe: Option<(u32, u32)>,
+    probed: [bool; 2],
     /// This play judged as it goes.
     judge: rp_bt::a2dp::level::Judge,
     /// The music's furthest past what the headset holds (ms), counted
@@ -169,6 +182,8 @@ impl Sink {
             since: now,
             kept: (0, 0),
             kept_busy: (0, 0),
+            probe: None,
+            probed: [false; 2],
             busy: false,
             play_busy: false,
             mixed: false,
@@ -201,6 +216,11 @@ impl Sink {
             self.room = rp_bt::a2dp::level::Room::NEW;
             let kept = if self.busy { self.kept_busy } else { self.kept };
             st.hold_bitpool(rp_bt::a2dp::level::start(kept, lo, hi));
+            // R878: this air not measured this connection: silence first
+            if !self.probed[usize::from(self.busy)] {
+                st.hold_bitpool(hi);
+                self.probe = Some((0, 0));
+            }
             self.level_at = st.bitpool();
             self.low = self.level_at;
             self.why_level = if self.busy {
@@ -739,10 +759,59 @@ impl Sink {
     /// radio has room for a packet within [`AHEAD`] pieces.
     #[must_use]
     pub fn can_take(&self, host: &Host) -> bool {
+        self.room_for(host) && self.probe.is_none()
+    }
+
+    /// The stream running and the radio with room for a packet.
+    fn room_for(&self, host: &Host) -> bool {
         self.stage == Stage::Streaming
             && self.stream.is_some()
             && host.awake()
             && host.room.free() >= host.reserve.saturating_add(AHEAD / 2)
+    }
+
+    /// R878: while the stream starts, silence at the top level as fast as
+    /// the radio takes it, for [`PROBE_MS`]; then the level the pieces
+    /// it freed fit, before the first note (a change in silence is not
+    /// heard). True while it runs (the music waits).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn probe_pass(&mut self, host: &mut Host, port: &mut Uart, ms: u32) -> bool {
+        let Some((at, was)) = self.probe else {
+            return false;
+        };
+        if at == 0 {
+            // timed from the stream's first room
+            if self.room_for(host) {
+                self.probe = Some((ms | 1, host.freed));
+            }
+        } else if ms.wrapping_sub(at) >= PROBE_MS {
+            self.probe = None;
+            self.probed[usize::from(self.busy)] = true;
+            if let Some(st) = self.stream.as_mut() {
+                let (lo, hi) = st.range();
+                let b = rp_bt::a2dp::level::probed(
+                    host.freed.wrapping_sub(was),
+                    ms.wrapping_sub(at),
+                    lo,
+                    hi,
+                );
+                st.hold_bitpool(b);
+                (self.level_at, self.low) = (b, b);
+                let kept = if self.busy {
+                    &mut self.kept_busy
+                } else {
+                    &mut self.kept
+                };
+                kept.0 = b;
+                self.why_level = "measured in silence at the start";
+            }
+            return false;
+        }
+        while self.room_for(host) {
+            self.take(host, port, &SILENCE);
+        }
+        true
     }
 
     /// `pcm` (interleaved stereo at the agreed rate) encoded and its full
