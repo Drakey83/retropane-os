@@ -544,7 +544,11 @@ pub enum Power {
 /// caller gives it [`RESET_MS`] its own way (the OS goes on drawing: the
 /// wait held its whole loop, 300 ms of each switch-on's 0.67 s, kit
 /// os-0038), then brings it up with [`Power::Raised`].
+#[optimize(size)]
 pub fn power_up_start(gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
+    // (at the start, the ticks since it began: past the settle long since)
+    let off = OFF_AT.load(core::sync::atomic::Ordering::Relaxed);
+    rt::delay_us(crate::settle_left(rt::ticks().wrapping_sub(off), rt::TICK_HZ) / 13 * 4);
     rt::enable_clock(rt::CKEN_BTUART);
     gpio.make_input(42);
     gpio.make_input(44);
@@ -655,9 +659,14 @@ pub fn power_down(gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
     }
     rt::delay_us(300);
     cpld.clear(0x16, 0x0008);
-    rt::delay_us(50_000);
+    // R884: Dell's 50 ms settle waited by the next power-up, if it comes
+    // that soon ([`crate::settle_left`]), not here
+    OFF_AT.store(rt::ticks(), core::sync::atomic::Ordering::Relaxed);
     light(gpio, false);
 }
+
+/// When the radio's power last went off (ticks; 0, the start, before).
+static OFF_AT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Whether the radio's power bits and reset are all set.
 #[must_use]

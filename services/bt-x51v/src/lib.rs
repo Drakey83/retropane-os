@@ -119,9 +119,34 @@ pub const fn wrong_pin(why: u8) -> bool {
 /// BlueZ and Android guess one PIN from a list by name.
 pub const FIXED_PINS: [&[u8]; 4] = [b"0000", b"1234", b"1111", b"8888"];
 
+/// Dell's settle after the radio's power is off (bluetooth.md): 50 ms
+/// before it may be powered again.
+pub const OFF_SETTLE_US: u32 = 50_000;
+
+/// R884: the ticks a power-up still waits, `ticks_since_off` after the
+/// power-down (`hz` ticks a second): the rest of [`OFF_SETTLE_US`], else
+/// none. The power-down no longer waits it out itself (it held the
+/// screen 51 ms each time Bluetooth went off, today-0179): only a
+/// power-up that comes sooner does.
+#[must_use]
+pub const fn settle_left(ticks_since_off: u32, hz: u32) -> u32 {
+    (hz / 1000 * (OFF_SETTLE_US / 1000)).saturating_sub(ticks_since_off)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R884: a power-up straight after a power-down waits Dell's 50 ms
+    /// out; one after it, nothing.
+    #[test]
+    fn a_power_up_waits_only_what_is_left_of_the_settle() {
+        let hz = 3_250_000;
+        assert_eq!(super::settle_left(0, hz), 162_500);
+        assert_eq!(super::settle_left(162_500 - 3250, hz), 3250, "1 ms left");
+        assert_eq!(super::settle_left(162_500, hz), 0);
+        assert_eq!(super::settle_left(u32::MAX, hz), 0);
+    }
 
     #[test]
     fn an_address_is_logged_in_hex() {
