@@ -7013,16 +7013,14 @@ impl Shell {
         );
         f.text(START_BOX.x + 30, 25, ui, TEXT, b"Start");
         self.decorate(f, Target::Start);
-        if app {
-            if self.shows_ok() {
-                self.press_under(f, Target::Ok);
-                f.push(Cmd::Outline {
-                    r: OK_BOX,
-                    color: EDGE_LIGHT,
-                });
-                keyboard::centre_in(f, OK_BOX, ui, TEXT, b"ok");
-                self.decorate(f, Target::Ok);
-            }
+        if app && self.shows_ok() {
+            self.press_under(f, Target::Ok);
+            f.push(Cmd::Outline {
+                r: OK_BOX,
+                color: EDGE_LIGHT,
+            });
+            keyboard::centre_in(f, OK_BOX, ui, TEXT, b"ok");
+            self.decorate(f, Target::Ok);
         }
         if self.shows_caption() {
             self.draw_caption(f);
