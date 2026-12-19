@@ -554,6 +554,10 @@ mod image {
     /// of a 128 kbps MP3 and ~1.5 s of the heaviest FLAC, past os-0030's
     /// longest stall (836 ms).
     const SONG_CACHE: usize = 262_144;
+    /// Bluetooth's two DMA send buffers (R866), each on its cache lines
+    /// with room for its alignment.
+    const BT_ROOMS_BYTES: usize =
+        2 * (core::mem::size_of::<rp_bt_x51v::Room>() + core::mem::align_of::<rp_bt_x51v::Room>());
     /// The sleep timer's fade (ms), R763: today's players fade, Windows
     /// Mobile had no sleep timer.
     const SLEEP_FADE_MS: u32 = 20_000;
@@ -2226,6 +2230,13 @@ mod image {
             ring_words.as_ptr() as usize,
             CHIME_RING
         );
+        // Bluetooth's two DMA send buffers (R866), on cache lines: in the
+        // pool, not the image's zeroed RAM.
+        let (bt_words, rest) =
+            rp_hal_mem::take_lines(rest, BT_ROOMS_BYTES / 4).expect("the pool's DMA carves");
+        if !image::radios::bt_rooms_in(rp_hal_mem::words_as_bytes_mut(bt_words)) {
+            crash(format_args!("no room for Bluetooth's send buffers"));
+        }
         // The song cache (R779 M1b), 256 KB: in the pool, not the image's.
         let (song_words, rest) =
             rp_hal_mem::take_lines(rest, SONG_CACHE / 4).expect("the pool's DMA carves");

@@ -82,7 +82,8 @@ pub fn us_since(t0: u32) -> u64 {
     u64::from(rt::ticks().wrapping_sub(t0)) * 1_000_000 / u64::from(rt::TICK_HZ)
 }
 
-use rp_drv_pxa_uart::dmatx::{DmaTx, Room};
+use rp_drv_pxa_uart::dmatx::DmaTx;
+pub use rp_drv_pxa_uart::dmatx::Room;
 
 /// The two send buffers' place (taken once: the OS's or the test image's
 /// one port).
@@ -678,6 +679,30 @@ pub fn open_port(
     power: Power,
     slot: &mut Option<Uart>,
 ) -> Option<()> {
+    let rooms = match (
+        TX_ROOMS[0].put_with(Room::new),
+        TX_ROOMS[1].put_with(Room::new),
+    ) {
+        (Some(a), Some(b)) => Some([a, b]),
+        _ => None,
+    };
+    open_port_with(out, steps, gpio, cpld, power, slot, rooms)
+}
+
+/// [`open_port`] sending by DMA from `rooms`, the caller's (the OS's are
+/// in its RAM pool, R866: in the image's zeroed RAM their 4.3 KB took
+/// rp-today past Game Mode's line); `None` sends by the CPU until a kept
+/// sender is given back.
+#[inline(never)]
+pub fn open_port_with(
+    out: &mut dyn Write,
+    steps: u32,
+    gpio: &mut Gpio<Mmio>,
+    cpld: &mut BoardCpld,
+    power: Power,
+    slot: &mut Option<Uart>,
+    rooms: Option<[&'static mut Room; 2]>,
+) -> Option<()> {
     // 1. Power.
     let _ = writeln!(out, "step 1 of {steps}: power");
     let on = powered(cpld);
@@ -742,13 +767,10 @@ pub fn open_port(
         fat: &mut [],
         board: None,
         // sends by DMA when the channel and its buffers are free
-        tx: match (
-            rt::take_dma(rp_hal_pxa27x::dma_map::BTUART),
-            TX_ROOMS[0].put_with(Room::new),
-            TX_ROOMS[1].put_with(Room::new),
-        ) {
-            (Some(dma), Some(a), Some(b)) => Some(DmaTx::new(dma, BTUART_TX, [a, b])),
-            _ => None,
+        tx: match rooms {
+            Some(r) => rt::take_dma(rp_hal_pxa27x::dma_map::BTUART)
+                .map(|dma| DmaTx::new(dma, BTUART_TX, r)),
+            None => None,
         },
         watch: (0, 0),
         looked: 0,

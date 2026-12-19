@@ -410,13 +410,14 @@ fn bt_rise(
             } else {
                 rp_bt_x51v::Power::Raised
             };
-            let open = rp_bt_x51v::open_port(
+            let open = rp_bt_x51v::open_port_with(
                 &mut log,
                 5,
                 &mut gpio.borrow_mut(),
                 cpld,
                 power,
                 &mut b.rising,
+                BT_ROOMS.with(Option::take),
             );
             if let Some(port) = b.rising.as_mut()
                 && b.tx_kept.is_some()
@@ -1962,4 +1963,27 @@ pub(super) fn wifi_loop_pass(
             hs_pass(b, now_ms as u32);
         }
     });
+}
+
+/// The radio's two DMA send buffers, in the RAM pool (R866: 4.3 KB of the
+/// image's zeroed RAM before, which took rp-today past Game Mode's line);
+/// handed to the port the first time it opens, its sender kept after.
+static BT_ROOMS: rt::Global<Option<[&'static mut rp_bt_x51v::Room; 2]>> = rt::Global::new(None);
+
+/// The two send buffers made in `bytes` (the pool's, on cache lines):
+/// whether they fit.
+#[inline(never)]
+pub(crate) fn bt_rooms_in(bytes: &'static mut [u8]) -> bool {
+    let Some((a, rest)) = rp_hal_mem::uninit_in::<rp_bt_x51v::Room>(bytes) else {
+        return false;
+    };
+    let Some((b, _)) = rp_hal_mem::uninit_in::<rp_bt_x51v::Room>(rest) else {
+        return false;
+    };
+    let rooms = [
+        a.write(rp_bt_x51v::Room::new()),
+        b.write(rp_bt_x51v::Room::new()),
+    ];
+    BT_ROOMS.with(|r| *r = Some(rooms));
+    true
 }
