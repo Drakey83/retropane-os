@@ -252,7 +252,16 @@ impl<H: Host> View<'_, H> {
                     _ => Reply::Nothing,
                 }
             }
-            Key::App => Reply::Nothing,
+            // R882: Music's own program button (Settings > Buttons):
+            // Now Playing at once from anywhere in it, as Windows Mobile's
+            // own button goes to an app's main view (today-0179: ten
+            // presses answered with nothing)
+            Key::App => {
+                self.app_tab(super::Tab::Now);
+                self.s.list.top();
+                self.s.fsel = None;
+                Reply::Redraw
+            }
         }
     }
 

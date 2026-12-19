@@ -2433,6 +2433,20 @@ fn one_done_puts_the_keys_away_whatever_field_was_left_standing() {
 
 /// Kit os-0041 (R838): Spotify's song showed no length beside the seek bar,
 /// and nothing in the card log said what came with it. Its length is the
+/// R882: Music's own button, deep in its lists, goes to Now Playing at
+/// once (today-0179: ten presses of it answered with nothing).
+#[test]
+fn music_s_own_button_goes_to_now_playing_from_anywhere() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.view().app_tab(Tab::Albums);
+    draw_in(&mut p, &cx);
+    assert_eq!(p.lib.m.app(), Some(Tab::Albums));
+    assert_eq!(p.event(Event::Key(rp_app::Key::App), &cx), Reply::Redraw);
+    assert_eq!(p.lib.m.app(), Some(Tab::Now));
+    assert!(p.lib.m.detail.is_none());
+}
+
 /// R889 (today-0179, the owner: Now Playing's animation "cutting in and
 /// out ... like every 2 seconds" through a Spotify album): LegacySync's
 /// line comes only in the answers after the PC said something new, and an
