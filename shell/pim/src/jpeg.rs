@@ -34,9 +34,16 @@ pub const SIDE: usize = 96;
 /// The caller's words for the square ([`Decoder::feed`]).
 pub const WORDS: usize = SIDE * SIDE;
 
-/// The bytes a paced [`Decoder`] takes a feed: 20-30 ms of the X51v's CPU
-/// (3.5-5 us a byte measured, today-0115), a frame or two.
-pub const PACE: usize = 6 * 1024;
+/// The bytes a paced [`Decoder`] takes a feed: 4.5-6.5 ms of the X51v's
+/// CPU (3.5-5 us a byte measured, today-0115), inside a frame. R884: at 6
+/// KB (20-30 ms, a frame or two) the screen waited on every piece, 388
+/// times in today-0179 (8.9 s, the slow answers' largest unnamed part:
+/// Contacts' card thumbnails, Music's covers); a picture now loads in more,
+/// smaller pieces, the card read sized to them, and nothing moving stalls.
+pub const PACE: usize = 1280;
+/// R884's guard: a feed at the measured worst (5 us a byte) inside half
+/// a 60 fps frame's 16.7 ms.
+const _: () = assert!(PACE * 5 <= 8_000);
 
 /// Why a file can't be read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
