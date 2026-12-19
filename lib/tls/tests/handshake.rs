@@ -52,7 +52,12 @@ fn run(dir: &Path, args: &[&str]) {
 
 /// A fresh CA and the two servers' keys and certificates in a new folder.
 fn certs() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rp-tls-{}-{}", std::process::id(), nanos()));
+    // a counter as well as the clock: two tests starting at once got one
+    // folder, and the first done deleted it under the other (CI on the
+    // owner's PC, 2026-12-19: "ca.pem" not found)
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rp-tls-{}-{n}-{}", std::process::id(), nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("ext.cnf"),
