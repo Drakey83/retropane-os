@@ -116,7 +116,8 @@ impl Media {
                 // R902 (the owner, 2026-12-19: Spotify's Now Playing with
                 // an empty case, nothing in the card log): the wait's end
                 // was the one loss that said nothing
-                self.m.said = Text::of(b"Spotify's cover: not in 30 s after LegacySync took the ask");
+                self.m.said =
+                    Text::of(b"Spotify's cover: not in 30 s after LegacySync took the ask");
             } else if ms.wrapping_sub(looked) >= crate::cloud::POLL_MS {
                 (self.cover_ms, self.cover_look) = (Some((asked, ms)), true);
             }
@@ -569,10 +570,8 @@ impl Media {
         }
         let mut said = [0u8; 48];
         let mut line = rp_app::Bytes::new(&mut said);
-        let _ = core::fmt::Write::write_fmt(
-            &mut line,
-            format_args!("Spotify's cover: in, {w} x {h}"),
-        );
+        let _ =
+            core::fmt::Write::write_fmt(&mut line, format_args!("Spotify's cover: in, {w} x {h}"));
         let k = line.len();
         self.m.said = Text::of(&said[..k]);
     }
