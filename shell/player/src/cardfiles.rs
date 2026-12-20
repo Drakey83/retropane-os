@@ -1277,6 +1277,8 @@ impl OggPic {
 /// read for their picture blocks (the front cover, else the first), the
 /// picture's length and what it is; none for any other file.
 #[inline(never)]
+// cold (parsing, setup): built small (H1 made room, ADR-0005)
+#[cfg_attr(target_os = "none", optimize(size))]
 fn ogg_cover(read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Option<(OggPic, u32, Kind)> {
     const KEY: &[u8] = b"METADATA_BLOCK_PICTURE=";
     let pk = OggPacket::second(read)?;
@@ -1548,6 +1550,8 @@ fn cover_key(tags: &Tags, file: &Opened) -> [u8; 14] {
 /// picture, WAV's INFO list or its ID3 chunk, an M4A's iTunes list, an
 /// Ogg's comment header, else MP3's (or a raw AAC's) ID3.
 #[inline(never)]
+// cold (parsing, setup): built small (H1 made room, ADR-0005)
+#[cfg_attr(target_os = "none", optimize(size))]
 fn tags_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
     let mut magic = [0u8; 12];
     let n = read(0, &mut magic);
@@ -2073,6 +2077,8 @@ fn wav_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
 /// length), else the frames' bytes over the first frame's bit rate. A few
 /// small reads, never the music.
 #[inline(never)]
+// cold (parsing, setup): built small (H1 made room, ADR-0005)
+#[cfg_attr(target_os = "none", optimize(size))]
 fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
     let mut head = [0u8; rp_flac::HEAD];
     let n = read(0, &mut head);

@@ -404,7 +404,8 @@ impl rp_player::engine::Os for ImageOs {
         crate::storage::on()
     }
     fn wifi_on(&self) -> bool {
-        crate::oswifi::is_on()
+        // H1: docked, LegacySync is reached over the cable
+        crate::oswifi::is_on() || crate::osradio::is_docked()
     }
     fn radio_open(&mut self, url: &[u8]) -> Result<(), crate::osradio::Why> {
         crate::osradio::open(url)
@@ -632,7 +633,8 @@ pub(super) fn card_asked_in(
         let (t, n) = match verb {
             "open" | "shut" => {
                 let url = (verb == "open").then_some(rest.as_bytes());
-                let ok = (url.is_none() || crate::oswifi::is_on()) && hub::hub_open(url).is_ok();
+                let ok = (url.is_none() || crate::oswifi::is_on() || hub::is_docked())
+                    && hub::hub_open(url).is_ok();
                 (b'0' + u8::from(ok), 0)
             }
             "ask" => (b'0' + u8::from(hub::hub_ask(rest)), 0),

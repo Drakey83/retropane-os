@@ -476,6 +476,8 @@ impl<O: Os> Music<O> {
     /// The state as the page reads it: `P` playing, `H` held (paused)
     /// or `S` stopped; the song's number; seconds played; thousandths
     /// of the file gone.
+    // cold (parsing, setup): built small (H1 made room, ADR-0005)
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn state(&self, out: &mut [u8]) -> usize {
         let mut w = rp_app::Bytes::new(out);
         let _ = match self.song.as_ref() {

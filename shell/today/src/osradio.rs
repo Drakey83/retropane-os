@@ -99,6 +99,38 @@ pub fn heard(afresh: bool) -> Option<rp_net::tcp::Heard> {
     R.with(|r| r.station.heard(afresh))
 }
 
+/// H1: the dock's relay link up or down: LegacySync's connection goes over
+/// the cable while it is up (one open over it ends when it goes).
+pub fn docked(up: bool) {
+    R.with(|r| {
+        let p = r.station.pipe();
+        if up {
+            p.docked = true;
+        } else if p.docked {
+            p.gone();
+        }
+    });
+}
+
+/// H1: whether the dock's link is up (LegacySync reachable without Wi-Fi).
+#[must_use]
+pub fn is_docked() -> bool {
+    R.with(|r| r.station.pipe().docked)
+}
+
+/// H1: the pipe's next question for the relay into `out` (`poll`: a
+/// stream's bytes asked for with none to send): its length.
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn pipe_ask(out: &mut [u8], poll: bool) -> Option<usize> {
+    R.with(|r| r.station.pipe().ask(out, poll))
+}
+
+/// H1: the relay's answer to the pipe's question.
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn pipe_answered(ok: bool, body: &[u8]) {
+    R.with(|r| r.station.pipe().answered(ok, body));
+}
+
 /// Whether a station is wanted or playing.
 #[must_use]
 pub fn active() -> bool {

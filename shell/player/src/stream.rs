@@ -186,6 +186,8 @@ impl<'a> Url<'a> {
     ///
     /// # Errors
     /// [`Bad`] says why it can't be streamed.
+    // cold (parsing, setup): built small (H1 made room, ADR-0005)
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn parse(s: &'a str) -> Result<Self, Bad> {
         let s = s.trim();
         if s.is_empty() || s.len() > URL_MAX {
@@ -310,6 +312,8 @@ impl Head {
     /// The head at the start of `b`: `None` while its blank line hasn't
     /// come, `Some(Err)` if it never can (too long, not HTTP or ICY).
     #[must_use]
+    // cold (parsing, setup): built small (H1 made room, ADR-0005)
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn read(b: &[u8]) -> Option<Result<Self, ()>> {
         let b = &b[..b.len().min(HEAD_MAX)];
         let end = match find_end(b) {
@@ -499,7 +503,7 @@ impl Icy {
 
 // ---- the station's connection (R763; ADR-0041 S3c's sockets) ----------
 
-use rp_net::stack::{Sock, Stack};
+use rp_net::stack::Sock;
 
 /// Waits (ms): the name's answer, the connection and the answer's head;
 /// the network's address, while Wi-Fi joins; sound, before a reconnect.
@@ -656,7 +660,7 @@ impl Tunnel for Plain {
 /// A station's connection over its own sockets: `RX` bytes received
 /// held (the OS's a second of sound), an `https://` one through `T`.
 pub struct Station<const RX: usize, T: Tunnel = Plain> {
-    net: Stack<1, 512, RX>,
+    net: crate::dock::Net<RX>,
     tls: T,
     /// LegacySync's on the home network ([`crate::near`]).
     near: crate::near::Near,
@@ -733,7 +737,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     #[must_use]
     pub const fn with(tls: T) -> Self {
         Self {
-            net: Stack::new([0; 6]),
+            net: crate::dock::Net::new([0; 6]),
             tls,
             near: crate::near::Near::new(),
             secure: false,
@@ -771,13 +775,18 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.links
     }
 
+    /// H1: the dock's pipe ([`crate::dock`]), for the OS's relay pass.
+    pub fn pipe(&mut self) -> &mut crate::dock::Pipe {
+        &mut self.net.pipe
+    }
+
     /// What the open stream's connection heard ([`rp_net::tcp::Heard`]);
     /// `afresh`: counted from now.
     pub fn heard(&mut self, afresh: bool) -> Option<rp_net::tcp::Heard> {
         let Phase::Body { sock, .. } = self.phase else {
             return None;
         };
-        let t = self.net.tcp(sock)?;
+        let mut t = self.net.tcp(sock)?;
         let h = t.heard();
         if afresh {
             t.heard_afresh();
@@ -806,7 +815,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         self.net
             .tcp(sock)
-            .is_some_and(|t| t.room() >= b.len() && t.write(b) == b.len())
+            .is_some_and(|mut t| t.room() >= b.len() && t.write(b) == b.len())
     }
 
     /// The connection dropped and asked again (what came wasn't what it
@@ -836,10 +845,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
     }
 
-    /// Whether the network has an address.
+    /// Whether LegacySync can be reached: the network has an address, or
+    /// the dock's link is up (H1).
     #[must_use]
     pub const fn linked(&self) -> bool {
-        self.up
+        // H1: the dock's link reaches LegacySync too
+        self.up || self.net.pipe.docked
     }
 
     /// A payload from the link into the stack.
@@ -951,7 +962,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// The connection's next plain bytes into `out`.
     fn body(&mut self, sock: Sock, out: &mut [u8]) -> usize {
         if !self.secure {
-            return self.net.tcp(sock).map_or(0, |t| t.read(out));
+            return self.net.tcp(sock).map_or(0, |mut t| t.read(out));
         }
         for _ in 0..4 {
             match tunnel!(self).read(out) {
@@ -972,7 +983,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// Bytes moved between the socket and the tunnel, both ways: whether
     /// any came in.
     fn carry(&mut self, sock: Sock) -> bool {
-        let Some(t) = self.net.tcp(sock) else {
+        let Some(mut t) = self.net.tcp(sock) else {
             return false;
         };
         let by = tunnel!(self);
@@ -1002,7 +1013,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.net.hush();
         (self.unasked, self.broken) = (false, None);
         if let Phase::Head { sock, .. } | Phase::Body { sock, .. } = self.phase {
-            if let Some(t) = self.net.tcp(sock) {
+            if let Some(mut t) = self.net.tcp(sock) {
                 t.close();
             }
             self.net.release(sock);
@@ -1054,7 +1065,11 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             Phase::Want { since } => {
                 let since = since.unwrap_or(now);
                 self.phase = Phase::Want { since: Some(since) };
-                if !self.up {
+                // H1: LegacySync over the dock's cable while docked (its
+                // near call first, as on the home network); Wi-Fi away
+                let dock = self.net.pipe.docked && !self.far && self.home_key().is_some();
+                self.net.dock = dock;
+                if !self.up && !dock {
                     if now.saturating_sub(since) > LINK_MS {
                         self.fail(Why::NoWifi);
                     }
@@ -1135,6 +1150,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     self.connect(ip, to, port, iss, now);
                 } else if now.saturating_sub(since) > FIND_MS {
                     self.net.hush();
+                    // (the dock's call unanswered: over the air next)
+                    self.net.dock = false;
                     self.far = true;
                     self.phase = Phase::Want { since: Some(now) };
                 }
@@ -1167,10 +1184,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                         return self.fail(Why::Untrusted);
                     }
                 }
-                let gone = self.broken.is_some()
-                    || self.net.tcp(sock).is_none_or(|t| {
-                        t.finished() || matches!(t.state(), rp_net::tcp::State::Closed(_))
-                    });
+                let gone = self.broken.is_some() || self.net.tcp(sock).is_none_or(|mut t| t.gone());
                 if gone || now.saturating_sub(heard) > QUIET_MS {
                     self.again(Why::Lost, now);
                 }
@@ -1178,6 +1192,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
     }
 
+    // cold (parsing, setup): built small (H1 made room, ADR-0005)
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn connect(&mut self, ip: [u8; 4], port: u16, tport: u16, iss: u32, now: u64) {
         let Some(sock) = self.net.connect((ip, port), tport, iss) else {
             return self.fail(Why::NoWifi);
@@ -1199,7 +1215,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             let port = self.url().map_or(443, |u| u.port);
             let mut req = [0u8; 160];
             let n = connect_request(host, port, &mut req);
-            let sent = n > 0 && self.net.tcp(sock).map_or(0, |t| t.write(&req[..n])) == n;
+            let sent = n > 0 && self.net.tcp(sock).map_or(0, |mut t| t.write(&req[..n])) == n;
             (self.secure, self.opening, self.unasked) = (false, true, false);
             if !sent {
                 self.fail(Why::BadUrl);
@@ -1216,15 +1232,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// The proxy's answer to the `CONNECT`: once it says 200, TLS begins
     /// through it as if it were the server. Whether the head goes on.
     fn opened(&mut self, sock: Sock, since: u64, now: u64) -> bool {
-        let Some(t) = self.net.tcp(sock) else {
+        let Some(mut t) = self.net.tcp(sock) else {
             self.again(Why::NoAnswer, now);
             return false;
         };
         self.head_n += t.read(&mut self.head[self.head_n..]);
-        let closed = self
-            .net
-            .tcp(sock)
-            .is_none_or(|t| t.finished() || matches!(t.state(), rp_net::tcp::State::Closed(_)));
+        let closed = self.net.tcp(sock).is_none_or(|mut t| t.gone());
         match Head::read(&self.head[..self.head_n]) {
             None if closed || now.saturating_sub(since) > HEAD_MS => {
                 self.again(Why::NoAnswer, now);
@@ -1266,6 +1279,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     }
 
     /// The request sent, once the way is open (a plain one at once).
+    // cold (parsing, setup): built small (H1 made room, ADR-0005)
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn ask(&mut self, sock: Sock) {
         let mut req = [0u8; 512];
         let proxied = self.via && !self.secure;
@@ -1280,7 +1295,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     return;
                 }
             },
-            false => self.net.tcp(sock).map_or(0, |t| t.write(&req[..n])) == n,
+            false => self.net.tcp(sock).map_or(0, |mut t| t.write(&req[..n])) == n,
         };
         self.unasked = false;
         if !sent {
@@ -1297,7 +1312,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             self.ask(sock);
             self.carry(sock);
         }
-        let Some(t) = self.net.tcp(sock) else {
+        let Some(mut t) = self.net.tcp(sock) else {
             return self.again(Why::NoAnswer, now);
         };
         if self.secure {
@@ -1318,10 +1333,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         } else {
             self.head_n += t.read(&mut self.head[self.head_n..]);
         }
-        let closed = self
-            .net
-            .tcp(sock)
-            .is_none_or(|t| t.finished() || matches!(t.state(), rp_net::tcp::State::Closed(_)));
+        let closed = self.net.tcp(sock).is_none_or(|mut t| t.gone());
         let h = match Head::read(&self.head[..self.head_n]) {
             None if closed => return self.again(Why::NoAnswer, now),
             None if now.saturating_sub(since) > HEAD_MS => return self.again(Why::NoAnswer, now),

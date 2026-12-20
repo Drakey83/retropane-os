@@ -4,6 +4,12 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// H1: a stream's bytes asked for this often with none to send (ms).
+const PIPE_POLL_MS: u64 = 8;
+
+/// H1: when the pipe's stream was last asked.
+static PIPE_POLLED: rt::Global<u64> = rt::Global::new(0);
+
 /// The dock's dev relay: the port polled each pass; the shell's next
 /// question sent when none is waiting, its answer read into the RAM pool
 /// and handed back whole (weather-settings-build.md).
@@ -97,6 +103,22 @@ pub(super) fn relay_pass(
                 core::str::from_utf8(q.logged()).unwrap_or("?").trim_end()
             );
         }
+        // H1: LegacySync's connection over the cable while the relay is
+        // there (its bytes as questions when the shell has none; a
+        // stream's asked for every few ms with none to send)
+        let up = n.udc.configured() && n.udc.host_open() && n.heard(now_ms);
+        crate::osradio::docked(up);
+        if up && !n.waiting && ls.forecast_owed.is_none() {
+            let poll = now_ms.wrapping_sub(PIPE_POLLED.with(|p| *p)) >= PIPE_POLL_MS;
+            if let Some(k) = crate::osradio::pipe_ask(&mut n.out, poll) {
+                PIPE_POLLED.with(|p| *p = now_ms);
+                n.out_n = k;
+                n.out_at = 0;
+                n.waiting = true;
+                n.pipe = true;
+                n.asked_ms = now_ms;
+            }
+        }
         // What is left of the question, as the port takes it; then
         // a PUT's body, a piece at a time (zeros if the program's
         // ran short: the relay reads the length it was told).
@@ -175,7 +197,11 @@ pub(super) fn relay_pass(
                                 _ => {
                                     ls.relay_failed |= n.pack;
                                     let _ = writeln!(RunLog, "net: the relay answered \"{h}\"");
-                                    shell.net_answer(false, &[]);
+                                    if n.pipe {
+                                        crate::osradio::pipe_answered(false, &[]);
+                                    } else {
+                                        shell.net_answer(false, &[]);
+                                    }
                                     n.reset();
                                 }
                             }
@@ -191,6 +217,14 @@ pub(super) fn relay_pass(
                     Some(_) => {}
                 }
             }
+        }
+        // H1: the pipe's answer is LegacySync's bytes (or its call's)
+        if n.pipe
+            && let Some(l) = n.len
+            && n.got == l
+        {
+            crate::osradio::pipe_answered(true, &ls.net_buf[..l]);
+            n.reset();
         }
         if let Some(l) = n.len
             && n.got == l
@@ -367,7 +401,11 @@ pub(super) fn relay_pass(
         // No answer in time: the shell decides what still matters.
         if n.waiting && now_ms.wrapping_sub(n.asked_ms) > NET_TIMEOUT_MS {
             let _ = writeln!(RunLog, "net: no answer in {NET_TIMEOUT_MS} ms");
-            shell.net_answer(false, &[]);
+            if n.pipe {
+                crate::osradio::pipe_answered(false, &[]);
+            } else {
+                shell.net_answer(false, &[]);
+            }
             n.reset();
         }
     }

@@ -177,6 +177,8 @@ impl Hub {
 
     /// What plays, its place as it is by now.
     #[must_use]
+    // cold (parsing, setup): built small (H1 made room, ADR-0005)
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn song(&self) -> Option<State<'_>> {
         let mut s = State::read(core::str::from_utf8(&self.state[..self.state_n]).ok()?)?;
         if s.playing {
@@ -377,6 +379,8 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
 
     /// `url` connected to, unless it is LegacySync's and there already
     /// (one it lost for good is asked for again).
+    // cold (parsing, setup): built small (H1 made room, ADR-0005)
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn connect(&mut self, url: &[u8]) -> Result<(), Why> {
         self.leaving = false;
         if is_hub(url) && self.on && self.station.active() {

@@ -38,6 +38,15 @@ const ECHO_MAX: usize = 1500;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Sock(usize);
 
+impl Sock {
+    /// A handle for a connection outside the stack (H1: the dock's): `n`
+    /// one no stack gives.
+    #[must_use]
+    pub const fn from_raw(n: usize) -> Self {
+        Self(n)
+    }
+}
+
 /// Why a lookup failed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {

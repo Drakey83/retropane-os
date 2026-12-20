@@ -1999,6 +1999,9 @@ mod image {
         cmd: rp_today::link::Command,
         /// It came: acted on once the frame's input is read.
         home: bool,
+        /// H1: the question in flight is LegacySync's pipe's
+        /// (`osradio::pipe_ask`), its answer the pipe's.
+        pipe: bool,
     }
 
     impl Net {
@@ -2021,6 +2024,7 @@ mod image {
             self.stream = 0;
             self.streamed = 0;
             self.ping = false;
+            self.pipe = false;
         }
     }
 
@@ -3622,6 +3626,7 @@ mod image {
                             heard: rp_today::link::Heard::new(),
                             cmd: rp_today::link::Command::default(),
                             home: false,
+                            pipe: false,
                         });
                     }
                     Err(e) => {

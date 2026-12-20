@@ -3590,6 +3590,72 @@ while ($true) {{
                 "COVER found: $($pic.Length) bytes"
                 Answer ([byte[]]$pic)
             }}
+            'PIPE' {{
+                # H1 (R894): LegacySync's connection over the dock's cable.
+                # The X51v's near call goes to LegacySync on this PC, then
+                # its stream's bytes both ways; LegacySync's seal proves
+                # it to the X51v, the relay only carries bytes. Its body
+                # is read first, so the port stays in step.
+                $verb = $w[2]
+                $n = 0
+                if ($w.Length -gt 3 -and $w[3] -match '^[0-9]{{1,5}}$') {{ $n = [int]$w[3] }}
+                $b = New-Object byte[] $n
+                $got = 0
+                $sp.ReadTimeout = 5000
+                try {{ while ($got -lt $n) {{ $got += $sp.Read($b, $got, $n - $got) }} }} finally {{ $sp.ReadTimeout = 500 }}
+                if ($verb -eq 'CALL') {{
+                    if ($null -eq $script:pipeUdp) {{
+                        $script:pipeUdp = New-Object Net.Sockets.UdpClient 0
+                        $script:pipeUdp.Client.ReceiveTimeout = 1500
+                    }}
+                    try {{
+                        $null = $script:pipeUdp.Send($b, $b.Length, '127.0.0.1', 8443)
+                        $ep = New-Object Net.IPEndPoint ([Net.IPAddress]::Any), 0
+                        $a = $script:pipeUdp.Receive([ref]$ep)
+                        "PIPE: LegacySync answered the X51v's call over the dock"
+                        Answer $a
+                    }} catch {{ Refuse 504 'LegacySync did not answer on this PC' }}
+                }} elseif ($verb -eq 'OPEN') {{
+                    if ($script:pipe) {{ $script:pipe.Close() }}
+                    $script:pipe = $null
+                    try {{
+                        $c = New-Object Net.Sockets.TcpClient
+                        $c.NoDelay = $true
+                        $c.Connect('127.0.0.1', $n)
+                        $script:pipe = $c
+                        "PIPE: open to LegacySync (port $n) over the dock"
+                        Answer @()
+                    }} catch {{ Refuse 502 'LegacySync refused the connection' }}
+                }} elseif ($verb -eq 'DATA') {{
+                    $c = $script:pipe
+                    $room = 0
+                    if ($w.Length -gt 4 -and $w[4] -match '^[0-9]{{1,5}}$') {{ $room = [int]$w[4] }}
+                    if ($null -eq $c -or -not $c.Connected) {{
+                        Refuse 410 'the pipe is closed'
+                    }} else {{
+                        try {{
+                            $s = $c.GetStream()
+                            if ($n -gt 0) {{ $s.Write($b, 0, $n) }}
+                            $k = [Math]::Min($c.Available, $room)
+                            if ($k -eq 0 -and $c.Client.Poll(0, [Net.Sockets.SelectMode]::SelectRead) -and $c.Available -eq 0) {{
+                                # readable with nothing to read: LegacySync closed it
+                                $c.Close(); $script:pipe = $null
+                                Refuse 410 'LegacySync closed the pipe'
+                            }} else {{
+                                $o = New-Object byte[] $k
+                                $r = 0
+                                while ($r -lt $k) {{ $r += $s.Read($o, $r, $k - $r) }}
+                                Answer $o
+                            }}
+                        }} catch {{ $c.Close(); $script:pipe = $null; Refuse 410 'the pipe was lost' }}
+                    }}
+                }} elseif ($verb -eq 'SHUT') {{
+                    if ($script:pipe) {{ $script:pipe.Close() }}
+                    $script:pipe = $null
+                    "PIPE: closed by the X51v"
+                    Answer @()
+                }} else {{ Refuse 400 'what pipe?' }}
+            }}
             'PUT' {{
                 # An export (a .vcf or .ics the device wrote) kept in
                 # Documents\RetroPane: a plain name only, 4 MB at most.
