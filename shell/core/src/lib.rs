@@ -6488,8 +6488,12 @@ impl Shell {
             f.map_colors(|c, text| look_color(c, text, style));
         }
         // the words on the glass over the wallpaper glow (an app's own
-        // window over its backdrop reads without)
-        if self.screen != Screen::Program {
+        // window over its backdrop reads without). R900 (the owner
+        // 2026-12-19, kit 85b19e11's video: Home's System and Games pages,
+        // "STATUS", "SOUND", "READY TO PLAY" white on the snow, dark on the
+        // mountains): a program drawn on the wallpaper itself, no window
+        // under it, glows as the shell's own screens do
+        if self.screen != Screen::Program || !self.windowed() {
             Self::glow_pass(f, 0);
         }
     }

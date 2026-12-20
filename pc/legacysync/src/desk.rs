@@ -203,6 +203,8 @@ pub struct Seen {
     pub receiving: Option<crate::recordings::Receiving>,
     /// Videos being made from recordings just received.
     pub making: u32,
+    /// R894: the video being made now: per-mille done, seconds left.
+    pub render: Option<(u32, Option<u64>)>,
 }
 
 /// The backups, as the page shows them.
@@ -452,7 +454,7 @@ pub fn page(s: &Seen) -> String {
         text(&b.said)
     );
     format!(
-        "{{\"here\":{here},\"said\":{},\"battery\":{},\"screen\":{},\"card\":{},\"kinds\":{kinds},\"rows\":{rows},\"videos\":{videos},\"play\":{play},\"set\":{set},\"askid\":{},\"redirect\":{},\"wrong\":{},\"backs\":{backs},\"inc\":{inc},\"making\":{}}}",
+        "{{\"here\":{here},\"said\":{},\"battery\":{},\"screen\":{},\"card\":{},\"kinds\":{kinds},\"rows\":{rows},\"videos\":{videos},\"play\":{play},\"set\":{set},\"askid\":{},\"redirect\":{},\"wrong\":{},\"backs\":{backs},\"inc\":{inc},\"making\":{},\"render\":{}}}",
         text(how_to(s)),
         or_null(s.battery.map(|(b, dock)| format!("[{b},{dock}]"))),
         or_null(s.screen.as_deref().map(text)),
@@ -460,7 +462,11 @@ pub fn page(s: &Seen) -> String {
         s.ask_id,
         text(&crate::spotify::auth::redirect()),
         text(&s.wrong),
-        s.making
+        s.making,
+        or_null(
+            s.render
+                .map(|(p, left)| format!("[{p},{}]", left.map_or(-1, |l| l as i64)))
+        )
     )
 }
 
@@ -490,6 +496,7 @@ mod tests {
             screen: None,
             receiving: None,
             making: 0,
+            render: None,
         }
     }
 

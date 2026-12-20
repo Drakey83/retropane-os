@@ -2747,6 +2747,14 @@ pub(super) fn music_pass_in(
             b.svc.level_room(),
         );
         m.air0 = (air.0, air.1);
+        if let Some((st, svc, tok, lat)) = b.svc.host.qos.take() {
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: QoS asked (guaranteed, {} B/s, {} us): status {st}, service {svc}, {tok} B/s, latency {lat} us",
+                rp_bt_x51v::host::QOS_TOKEN_RATE,
+                rp_bt_x51v::host::QOS_LATENCY_US,
+            );
+        }
         if hs_music() {
             wake_window(b.svc.host.freed);
         }

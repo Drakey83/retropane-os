@@ -201,6 +201,7 @@ impl Desk {
             screen: None,
             receiving: inc.0,
             making: inc.1,
+            render: crate::capture::rendering(),
         }
     }
 

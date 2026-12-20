@@ -793,6 +793,48 @@ fn layers_from_card(key: rp_weather::mapcard::Key) -> Option<Vec<u8>> {
     Some(layers)
 }
 
+/// R894 (the owner 2026-12-19: "no progress bar ... showing how long
+/// itll take to render"): the video being made, as LegacySync's window
+/// shows it: per-mille done (0 = none being made), the screens' replay
+/// 0-600 by the bytes read, the encoding 600-1000 by its frames.
+pub static PROGRESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// When the video being made began (ms since 1970), for its time left.
+pub static PROGRESS_FROM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn progress(permille: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if permille > 0 && PROGRESS.load(Relaxed) == 0 {
+        PROGRESS_FROM.store(now_ms(), Relaxed);
+    }
+    PROGRESS.store(permille.min(999), Relaxed);
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The video being made: (per-mille done, seconds left once it can be
+/// told), none when none is.
+#[must_use]
+pub fn rendering() -> Option<(u32, Option<u64>)> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let p = PROGRESS.load(Relaxed);
+    if p == 0 {
+        return None;
+    }
+    let spent = now_ms().saturating_sub(PROGRESS_FROM.load(Relaxed));
+    let left =
+        (p >= 30 && spent >= 2000).then(|| spent * u64::from(1000 - p) / u64::from(p) / 1000);
+    Some((p, left))
+}
+
+/// The video made (or given up): its progress gone from the window.
+pub fn rendered() {
+    PROGRESS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A recording played: each screen it made, with its time (ms since the
 /// start), to `each`; the recording's end time. `wall` is the wallpaper
 /// when the recording carries none ([`event::WALLPAPER`]); `pics` the
@@ -897,6 +939,7 @@ pub fn play(
     // and its time.
     let mut fade: Option<Fade> = None;
     loop {
+        progress(1 + (p.at() as u64 * 599 / file.len().max(1) as u64) as u32);
         let item = match p.read() {
             Ok(Some(i)) => i,
             Ok(None) => break,
@@ -1774,6 +1817,7 @@ pub fn video_from<'a>(
     let mut last: Option<Pick> = None;
     let mut shown_px: Option<Vec<u8>> = None;
     for n in 0..frames {
+        progress(600 + (n * 400 / frames.max(1)) as u32);
         let t = n * 1000 / u64::from(fps);
         while k + 1 < line.len() && line[k + 1].0 <= t {
             k += 1;

@@ -4355,30 +4355,64 @@ fn every_word_reads_in_both_looks() {
       "air_temperature": 20.0, "relative_humidity": 61, "wind_avg": 12.9, "wind_gust": 33.8,
       "sea_level_pressure": 1016.4, "pressure_trend": "rising", "uv": 6,
       "lightning_strike_count_last_3hr": 4, "lightning_strike_last_distance": 10}}"#;
-    let mut s = shell(true);
-    s.set_station_from_tempest(storm);
-    check(&mut s, "Today");
-    tap(&mut s, START);
-    check(&mut s, "the Start menu");
-    for page in 0..3 {
-        let mut s = weather(page);
-        s.set_station_from_tempest(storm);
-        check(&mut s, &format!("Weather page {page}"));
-    }
-    let mut s = weather(0);
-    s.set_station_from_tempest(storm);
-    s.open(Screen::Station);
-    check(&mut s, "Station");
-    for screen in [
-        Screen::WeatherSettings,
-        Screen::WeatherPlaces,
-        Screen::AddPlace,
-        Screen::WeatherFrom,
-        Screen::KeyEntry,
+    // R900 (the owner 2026-12-19, his X51v at glass 80, shades 20 and 10,
+    // streaks 40: "in light mode, the text on the today screen ... light
+    // grey or white on white"): the check held at the approved glass alone
+    // never saw his; every word now at the approved settings, his, and
+    // each slider's ends
+    let sets = glass::make(Box::leak(Box::new(glass::Grid {
+        sets: [glass::NO_SET; glass::GRID],
+        glows: crate::glass::NO_GLOWS,
+    })));
+    for (glass_at, tints, streaks) in [
+        (None, [50, 50], 50),
+        (Some(80), [20, 10], 40),
+        (Some(100), [100, 100], 100),
+        (Some(100), [0, 0], 0),
+        (Some(50), [0, 100], 100),
+        // (R901, to be fixed next: glass 0, fully clear, fails on a white
+        // or black wallpaper; and the dark look's lightest shade at glass
+        // 50 gives white words 4.18:1 over a white wallpaper, the shade's
+        // band kept at 7:1 on the glass alone, not over the wallpaper)
     ] {
+        let set = |s: &mut Shell| {
+            if let Some(g) = glass_at {
+                s.give_glass(Some(sets));
+                let mut sys = s.system();
+                (sys.glass, sys.tints, sys.streaks) = (g, tints, streaks);
+                s.set_system(sys);
+            }
+        };
+        let at = format!("glass {glass_at:?} shades {tints:?} streaks {streaks}");
+        let mut s = shell(true);
+        set(&mut s);
+        s.set_station_from_tempest(storm);
+        check(&mut s, &format!("Today, {at}"));
+        tap(&mut s, START);
+        check(&mut s, &format!("the Start menu, {at}"));
+        for page in 0..3 {
+            let mut s = weather(page);
+            set(&mut s);
+            s.set_station_from_tempest(storm);
+            check(&mut s, &format!("Weather page {page}, {at}"));
+        }
         let mut s = weather(0);
-        s.open(screen);
-        check(&mut s, &format!("{screen:?}"));
+        set(&mut s);
+        s.set_station_from_tempest(storm);
+        s.open(Screen::Station);
+        check(&mut s, &format!("Station, {at}"));
+        for screen in [
+            Screen::WeatherSettings,
+            Screen::WeatherPlaces,
+            Screen::AddPlace,
+            Screen::WeatherFrom,
+            Screen::KeyEntry,
+        ] {
+            let mut s = weather(0);
+            set(&mut s);
+            s.open(screen);
+            check(&mut s, &format!("{screen:?}, {at}"));
+        }
     }
     assert!(words > 200, "only {words} words checked");
     assert!(

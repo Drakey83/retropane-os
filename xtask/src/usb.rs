@@ -727,7 +727,21 @@ fn show_card_log(
     let text = String::from_utf8_lossy(&joined).into_owned();
     let dir = root.join("local/cardlog");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let dest = dir.join(name);
+    let mut dest = dir.join(name);
+    // R908 (2026-12-19): today-0181's 548,638 B, saved at the load's end,
+    // was written over by 0 B read again from the CF card alone; a copy
+    // shorter than the one kept goes beside it, never over it
+    let kept = std::fs::metadata(&dest).map_or(0, |m| m.len());
+    if kept > text.len() as u64 {
+        let shorter = dest.with_extension(format!("{}-bytes.txt", text.len()));
+        eprintln!(
+            "    {} already holds {kept} bytes of this run, more than this read's {}: kept, this read saved as {}",
+            dest.display(),
+            text.len(),
+            shorter.display()
+        );
+        dest = shorter;
+    }
     std::fs::write(&dest, text.as_bytes()).map_err(|e| format!("{}: {e}", dest.display()))?;
     println!("{text}");
     // R562: every run read is graded on motion, every time.

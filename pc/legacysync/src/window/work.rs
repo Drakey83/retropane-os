@@ -123,6 +123,7 @@ impl Work {
             // how this PC's folders were as they were last made the same
             let mut last: Option<u64> = None;
             let mut seen = 0;
+            let mut had_card = false;
             hand.videos();
             hand.backs("");
             loop {
@@ -133,6 +134,18 @@ impl Work {
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
                 let by_itself = hand.share.lock().set.auto;
+                // R894 (the owner 2026-12-19: "i want to be able to make
+                // screen recording from loader"): the card's coming back
+                // (the X51v on its loader, a link send cut halfway) is
+                // always new, so its recordings are looked at again;
+                // before, the live link's sync left `last` the same and
+                // the card's new recording waited unseen
+                let has_card = hand.card().is_some();
+                if has_card && !had_card {
+                    last = None;
+                    seen = 0;
+                }
+                had_card = has_card;
                 match job {
                     Some(j) => hand.job(j),
                     None if hand.card().is_none() => {

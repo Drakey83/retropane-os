@@ -38,6 +38,14 @@ use rp_bt::conn::link::{
     EXIT_SNIFF, FLUSH_SLOTS, POLICY_DOZE, POLICY_ROLE_SWITCH, SNIFF, SNIFF_PARAMS,
     WRITE_FLUSH_TIMEOUT, WRITE_LINK_POLICY, mode_change,
 };
+
+/// HCI_QoS_Setup (Bluetooth 1.2, Vol 2 Part E 7.2.6).
+const QOS_SETUP: u16 = 0x0807;
+/// R885: the sound's rate asked for (bytes a second): SBC at bitpool 53,
+/// 44.1 kHz joint stereo, its headers counted, with room over it.
+pub const QOS_TOKEN_RATE: u32 = 48_000;
+/// R885: the latency asked for (us): a piece every 10 ms at most.
+pub const QOS_LATENCY_US: u32 = 10_000;
 /// HCI_Create_Connection_Cancel: a page under way stopped.
 const CREATE_CONNECTION_CANCEL: u16 = 0x0408;
 /// HCI_Disconnect's reason: the user ended the connection.
@@ -265,6 +273,10 @@ pub struct Host {
     pub mode: (u8, u16),
     /// The times the link was taken out of sniff.
     pub unsniffed: u32,
+    /// R885: the radio's answer to the sound link's QoS Setup (status,
+    /// service type, token rate in bytes/s, latency in us), once, for the
+    /// run's log ([`QOS_TOKEN_RATE`]).
+    pub qos: Option<(u8, u8, u32, u32)>,
     /// Sniff asked for while no sound plays (R745): the time the link was
     /// told to doze, `None` while it is kept awake for sound.
     dozing: Option<u32>,
@@ -348,6 +360,7 @@ impl Host {
             modes: 0,
             mode: (0, 0),
             unsniffed: 0,
+            qos: None,
             dozing: None,
             waking: None,
             dozes: 0,
@@ -416,6 +429,7 @@ impl Host {
             modes: 0,
             mode: (0, 0),
             unsniffed: 0,
+            qos: None,
             dozing: None,
             waking: None,
             dozes: 0,
@@ -863,6 +877,18 @@ impl Host {
         self.command(port, WRITE_LINK_POLICY, &p);
         p[2..].copy_from_slice(&FLUSH_SLOTS.to_le_bytes());
         self.command(port, WRITE_FLUSH_TIMEOUT, &p);
+        // R885: guaranteed service asked for the sound's rate and a short
+        // latency (HCI_QoS_Setup, Vol 2 Part E 7.2.6): the radio's
+        // scheduler told the music's needs, tried because nothing else on
+        // the air settings was left (policy, flush, role, DH5, AFH, Soft
+        // Gemini, combo mode, Wi-Fi's wake: all measured, docs/hw/bluetooth.md)
+        let mut q = [0u8; 20];
+        q[..2].copy_from_slice(&h.to_le_bytes());
+        q[3] = 0x02; // guaranteed
+        q[4..8].copy_from_slice(&QOS_TOKEN_RATE.to_le_bytes());
+        q[12..16].copy_from_slice(&QOS_LATENCY_US.to_le_bytes());
+        q[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        self.command(port, QOS_SETUP, &q);
     }
 
     /// No sound for a while (the stream paused): the link may sniff, so
@@ -1117,6 +1143,38 @@ impl Host {
                         Note::Gone(h, _) => self.dropped(h),
                         _ => {}
                     }
+                }
+                // R885: the QoS Setup's answer, kept for the log
+                if let [
+                    0x04,
+                    0x0D,
+                    _,
+                    status,
+                    _,
+                    _,
+                    _,
+                    svc,
+                    t0,
+                    t1,
+                    t2,
+                    t3,
+                    _,
+                    _,
+                    _,
+                    _,
+                    l0,
+                    l1,
+                    l2,
+                    l3,
+                    ..,
+                ] = self.pkt[..n]
+                {
+                    self.qos = Some((
+                        status,
+                        svc,
+                        u32::from_le_bytes([t0, t1, t2, t3]),
+                        u32::from_le_bytes([l0, l1, l2, l3]),
+                    ));
                 }
                 // the link's mode (R743): sniff on our link is left at once
                 if let Some((h, mode, interval)) = mode_change(&self.pkt[..n]) {

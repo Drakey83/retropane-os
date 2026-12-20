@@ -148,6 +148,7 @@ fn make_video(
     MAKING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     unthrottled();
     let made = make_video_now(rpcap, bytes, games, demos, card);
+    crate::capture::rendered();
     MAKING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     made
 }
@@ -263,7 +264,7 @@ fn make_video_now(
                     crate::capture::video(bytes, None, crate::capture::new_pics(), 30, 92)?
                 }
             };
-        std::fs::write(&avi, &video).map_err(|e| format!("{}: {e}", avi.display()))?;
+        put_video(&avi, &video)?;
         if !games.is_empty() {
             eprintln!(
                 "legacysync: {} game span(s) in it ({demos} demo file(s) received): not played in, this PC has no RetroPane emulator; each holds the screen before the game",
@@ -1033,7 +1034,39 @@ pub fn game_video_pc(
         },
         &songs,
     )?;
-    std::fs::write(avi, &video).map_err(|e| format!("{}: {e}", avi.display()))
+    put_video(avi, &video)
+}
+
+/// R894 (the owner 2026-12-19, the 155919 video open in a player while it
+/// was made again: "The process cannot access the file"): the video
+/// written to `to`; when a player holds the old one, beside it as
+/// `<name> (new).<ext>` instead of the work thrown away, and said.
+///
+/// # Errors
+/// Neither could be written.
+fn put_video(to: &std::path::Path, video: &[u8]) -> Result<(), String> {
+    match std::fs::write(to, video) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let stem = to
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let ext = to
+                .extension()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let beside = to.with_file_name(format!("{stem} (new).{ext}"));
+            std::fs::write(&beside, video)
+                .map_err(|e2| format!("{}: {e}; {}: {e2}", to.display(), beside.display()))?;
+            eprintln!(
+                "legacysync: {} is open in another program ({e}): made as {}; close it and Render again to replace it",
+                to.display(),
+                beside.display()
+            );
+            Ok(())
+        }
+    }
 }
 
 /// The card's command line for playing a demo into frames: its own words
