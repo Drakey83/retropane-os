@@ -289,56 +289,17 @@ pub fn fix_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<S
         clock: 0,
     };
     let mut said = Vec::new();
-    let was = s.shell.appearance();
-    let at = rp_weather::settings::Appearance::ALL
-        .iter()
-        .position(|a| *a == was)
-        .unwrap_or(0) as u8;
+    // the light look held by the build (RP_TODAY_HOLD_LIGHT), never
+    // chosen or saved: the owner's own setting untouched
+    s.shell.set_appearance(rp_weather::settings::Appearance::Light);
     s.expect(Screen::Today, "the start")?;
     s.tap(Target::Hero, GAP_MS);
     s.expect(Screen::Weather, "the hero")?;
-    let settings = |s: &mut Script| -> Result<(), String> {
-        // the band's three-dot key opens its menu (R412)
-        let before = format!(
-            "{:?} more at {:?}",
-            s.shell.screen(),
-            s.shell.rect_of(Target::More)
-        );
-        let act = s.tap(Target::More, 4_000);
-        let n = s.shell.weather_actions().1;
-        let after_more = format!(
-            "{before}; act {act:?}; {:?} menu {} at {:?}",
-            s.shell.screen(),
-            s.shell.menu_open(),
-            s.shell.rect_of(Target::MoreItem(n))
-        );
-        s.tap(Target::MoreItem(n), 1_500);
-        s.expect(Screen::WeatherSettings, "Menu, Settings")
-            .map_err(|e| format!("{e} (after More: {after_more})"))
-    };
-    settings(&mut s)?;
-    s.tap(Target::Look(1), 2_500);
-    if !s.shell.light() {
-        return Err("fix-replay: Light chosen, the shell isn't light".into());
-    }
-    s.tap(Target::SoftLeft, 2_500);
-    s.expect(Screen::Weather, "back from settings")?;
     s.tap(Target::Tab(0), 2_500);
-    said.push(format!(
-        "Weather in the light look (was {was:?}), Now at rest 8 s"
-    ));
-    s.at_ms += 8_000;
-    // the look put back as it was before Calendar
-    settings(&mut s)?;
-    s.tap(Target::Look(at), 2_500);
-    if s.shell.appearance() != was {
-        return Err(format!("fix-replay: the look not put back to {was:?}"));
-    }
-    s.tap(Target::SoftLeft, 2_500);
-    s.expect(Screen::Weather, "back from settings again")?;
+    said.push("Weather in the light look (held by the build), Now at rest 10 s".into());
+    s.at_ms += 10_000;
     s.tap(Target::Back, 3_000);
     s.expect(Screen::Today, "back to Today")?;
-    said.push(format!("the look put back to {was:?}"));
     // Calendar is its own program on the device: its taps by position,
     // the model left on Today (where the device comes back to)
     let centre = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);

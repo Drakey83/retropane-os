@@ -209,7 +209,9 @@ pub(super) fn replay_end(
 
 /// R914 and R922's probes: in replay builds only (the unattended runs
 /// that prove them), never in a kit.
-const PROBES: bool = option_env!("RP_TODAY_REPLAY").is_some();
+pub(super) const PROBES: bool = option_env!("RP_TODAY_REPLAY").is_some();
+/// R914's run holds the light look (`RP_TODAY_HOLD_LIGHT`, replay builds).
+pub(super) const HOLD_LIGHT: bool = PROBES && option_env!("RP_TODAY_HOLD_LIGHT").is_some();
 
 /// R914 (the owner, kit dede9f31: words gray on the light glass on the
 /// X51v, dark in LegacySync's replay): once in the light look, Weather's

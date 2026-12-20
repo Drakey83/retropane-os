@@ -3177,7 +3177,8 @@ mod image {
         // The look check reads the whole screen back: the image, the
         // service's owner here, grants it to its pages' client (audit C99:
         // no client asks for that itself).
-        if LOOK_CHECK {
+        // (and R914/R922's probe runs: run today-0185 read nothing without)
+        if LOOK_CHECK || checks::PROBES {
             gfx.grant_readback(pc);
         }
         // Today's picture kept as it is left and the return started from it
@@ -4176,6 +4177,14 @@ mod image {
                 &mut ls.look_unknown,
                 &mut ls.look_last,
             );
+            // R914's run: the light look held in memory, never saved (the
+            // Settings screen is the only saver; the relay's answer ~15 s
+            // in would put the saved look back)
+            if checks::HOLD_LIGHT
+                && shell.appearance() != rp_weather::settings::Appearance::Light
+            {
+                shell.set_appearance(rp_weather::settings::Appearance::Light);
+            }
             checks::word_probe(pc, &*shell, &mut *gfx, now_ms);
             checks::foot_probe(pc, &*shell, &mut *gfx, now_ms);
             let nw = gfx.starts().flips_no_window;

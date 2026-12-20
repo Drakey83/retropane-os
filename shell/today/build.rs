@@ -125,6 +125,7 @@ fn main() {
     // Rebuilt each time, so the clock starts near the real time.
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=RP_TODAY_FORCE");
+    println!("cargo:rerun-if-env-changed=RP_TODAY_HOLD_LIGHT");
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
