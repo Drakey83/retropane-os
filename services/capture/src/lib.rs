@@ -454,6 +454,9 @@ pub struct Recorder<'a> {
     part: Option<(u32, usize)>,
     /// Picture words this frame may still define (`usize::MAX`: no limit).
     budget: usize,
+    /// R910: the picture (its place among the frame's pictures) the next
+    /// frame's share begins at: where this one's ran out.
+    turn: usize,
     /// The first frame recorded: until one is wholly defined within a
     /// frame's share, frames define and aren't recorded (os-0016: the
     /// first frame defined every font, image, art and picture at once,
@@ -509,6 +512,7 @@ impl<'a> Recorder<'a> {
             ahead: false,
             part: None,
             budget: usize::MAX,
+            turn: 0,
             armed: false,
             arming: 0,
             store: None,
@@ -789,22 +793,57 @@ impl<'a> Recorder<'a> {
                     self.image(img, sink)?;
                 }
                 Cmd::Panel { art, .. } => self.art(art, sink)?,
-                Cmd::Pic { pic, .. } | Cmd::Cover { pic, .. } | Cmd::Pic16 { pic, .. } => {
-                    // R890: once recording, a frame never waits for its
-                    // pictures: the player reads the file ahead for one
-                    // still on its way (a key is one picture's words)
-                    let got = self.pic(pic, pics, sink);
-                    if self.armed {
-                        self.ahead |= !got;
-                    } else {
-                        whole &= got;
-                    }
-                }
                 _ => {}
             }
             if known == Some(false) {
                 let words = usize::try_from((self.def_bytes - before) / 4).unwrap_or(usize::MAX);
                 self.budget = self.budget.saturating_sub(words);
+            }
+        }
+        // R910 (the owner 2026-12-19, recording 204114: Now Playing's case
+        // and needle never drawn, the Albums flow's middle cover missing):
+        // the pictures took the share in drawing order, so one renewed
+        // every frame (the spinning disc, the flow's slices) took all of
+        // it each frame and those drawn after it never began. They take
+        // turns: each frame's share begins where the last one's ran out
+        let keys = || {
+            f.cmds()
+                .enumerate()
+                .filter(|(i, _)| !hide.contains(i))
+                .filter_map(|(_, c)| match *c {
+                    Cmd::Pic { pic, .. } | Cmd::Cover { pic, .. } | Cmd::Pic16 { pic, .. } => {
+                        Some(pic)
+                    }
+                    _ => None,
+                })
+        };
+        let n = keys().count();
+        if n > 0 {
+            // a picture half sent and still on screen goes on first; one
+            // gone (the spinning disc renewed under a new key) gives its
+            // turn to the picture after it
+            let start = self
+                .part
+                .and_then(|(k, _)| keys().position(|p| p.key() == k))
+                .unwrap_or(self.turn % n);
+            let mut next = None;
+            for (k, pic) in keys().skip(start).chain(keys().take(start)).enumerate() {
+                let had = self.budget;
+                // R890: once recording, a frame never waits for its
+                // pictures: the player reads the file ahead for one still
+                // on its way (a key is one picture's words)
+                let got = self.pic(pic, pics, sink);
+                if self.armed {
+                    self.ahead |= !got;
+                } else {
+                    whole &= got;
+                }
+                if !got && had > 0 && self.budget == 0 && next.is_none() {
+                    next = Some((start + k + 1) % n);
+                }
+            }
+            if let Some(t) = next {
+                self.turn = t;
             }
         }
         Ok(whole)

@@ -281,6 +281,14 @@ pub fn commands(ask: &Do<'_>) -> Vec<String> {
     let none = String::new;
     let on = |v: bool| format!(r#","enabled":{v}"#);
     match *ask {
+        // R903 (the owner 2026-12-19: Garth Brooks picked, Tenacious D
+        // played, then Brooks and Dunn): the song in its album or
+        // playlist, never alone (alone, Spotify's autoplay chose what
+        // followed it)
+        Do::Play { uri, of } if safe_uri(uri) && safe_uri(of) => vec![
+            c("activate", none()),
+            c("play", format!(r#","uri":"{of}","skip_to_uri":"{uri}""#)),
+        ],
         Do::Play { uri, .. } if safe_uri(uri) => vec![
             c("activate", none()),
             c("play", format!(r#","uri":"{uri}""#)),

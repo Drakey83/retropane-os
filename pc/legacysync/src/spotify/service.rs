@@ -341,13 +341,22 @@ impl Service {
         };
         let cmds = if song {
             let body = play_body(uri, of, &lock(&self.pages));
-            // Soloist made the active device first, so the Web API's play
-            // lands on it and not on his phone
-            lock(&self.to).extend(
-                commands(&Do::Resume)
-                    .into_iter()
-                    .filter(|c| c.contains("activate")),
-            );
+            // R903 (the owner 2026-12-19: Garth Brooks picked, Tenacious D
+            // played first): Soloist is made the active device only when
+            // Spotify doesn't list it yet; "activate" on a listed Soloist
+            // went on with what it last played before the Web API's play
+            let listed = self
+                .with(|a| Ok(soloist_id(&a.get("/v1/me/player/devices")?)))
+                .ok()
+                .flatten();
+            if listed.is_none() {
+                lock(&self.to).extend(
+                    commands(&Do::Resume)
+                        .into_iter()
+                        .filter(|c| c.contains("activate")),
+                );
+                std::thread::sleep(Duration::from_millis(1500));
+            }
             match self.with(|a| {
                 let path = match soloist_id(&a.get("/v1/me/player/devices")?) {
                     Some(id) => format!("/v1/me/player/play?device_id={id}"),
@@ -356,8 +365,14 @@ impl Service {
                 a.put(&path, &body)
             }) {
                 Ok(()) => vec![],
-                // (the song alone is better than silence)
-                Err(why) => alone(why)?,
+                // (the song in its album or playlist through Soloist is
+                // better than silence; why said, R903)
+                Err(why) => {
+                    eprintln!(
+                        "legacysync: Spotify's play refused ({why}): {uri} played through Soloist"
+                    );
+                    alone(why)?
+                }
             }
         } else {
             alone("not playable".into())?

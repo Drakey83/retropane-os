@@ -95,12 +95,25 @@ impl Tee {
 /// kept stream was playing then: from the first batch sent at or after it.
 #[must_use]
 pub fn from(from: u64) -> Option<Vec<u8>> {
-    let (_, aac, idx) = kept().into_iter().rev().find(|(t, _, _)| *t <= from)?;
+    // R911 (recording 204114: its Spotify span at 20:43:07 by the X51v's
+    // clock, the stream kept from 20:43:27 by the PC's, so nothing was
+    // found and the video had no Spotify sound): the X51v's clock and the
+    // PC's differ by seconds, so a span takes the stream that began
+    // nearest it, within a minute; one begun after it is played from its
+    // start, the span's start being the stream's
+    let (t0, aac, idx) = kept()
+        .into_iter()
+        .filter(|(t, _, _)| t.abs_diff(from) <= NEAR_MS || *t <= from)
+        .min_by_key(|(t, _, _)| t.abs_diff(from))?;
     let idx = std::fs::read(idx).ok()?;
-    let at = at_time(&idx, from)?;
+    let at = at_time(&idx, from.max(t0))?;
     let aac = std::fs::read(aac).ok()?;
     aac.get(usize::try_from(at).ok()?..).map(<[u8]>::to_vec)
 }
+
+/// How far apart (ms) a recording's stream span and a kept stream's start
+/// may be and still be the same stream (the X51v's clock against the PC's).
+const NEAR_MS: u64 = 60_000;
 
 /// The byte offset of the first batch in `idx` sent at or after `from`.
 fn at_time(idx: &[u8], from: u64) -> Option<u64> {

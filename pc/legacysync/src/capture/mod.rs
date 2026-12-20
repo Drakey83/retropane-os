@@ -1677,10 +1677,29 @@ fn music_spans(
             // R898: a stream (LegacySync's Spotify): its sound kept on this
             // PC as it was sent, asked by the recording's time
             let key = format!("{STREAM}{t}");
-            if let Some(file) = songs(key.as_bytes())
-                && let Some(pcm) = song_pcm(&file, 0, until.saturating_sub(*t), rate)
-            {
-                out.push((*t, pcm));
+            // (said, never silent: R911, a video without Spotify's sound
+            // and no word why)
+            match songs(key.as_bytes()) {
+                Some(file) => match song_pcm(&file, 0, until.saturating_sub(*t), rate) {
+                    Some(pcm) => {
+                        eprintln!(
+                            "legacysync: the stream at {} s, {} s of it: its sound from what this PC kept",
+                            t / 1000,
+                            until.saturating_sub(*t) / 1000
+                        );
+                        out.push((*t, pcm));
+                    }
+                    None => eprintln!(
+                        "legacysync: the stream at {} s: the sound kept ({} KB) couldn't be read",
+                        t / 1000,
+                        file.len() / 1024
+                    ),
+                },
+                None => eprintln!(
+                    "legacysync: the stream at {} s ({} s of it) wasn't kept on this PC: the video goes without its sound",
+                    t / 1000,
+                    until.saturating_sub(*t) / 1000
+                ),
             }
             continue;
         }
