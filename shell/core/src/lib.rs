@@ -6437,6 +6437,12 @@ impl Shell {
         self.shown_n = n;
     }
 
+    /// The look's setting as chosen (the replay scripts put it back).
+    #[must_use]
+    pub fn appearance(&self) -> rp_weather::settings::Appearance {
+        self.wset.appearance
+    }
+
     /// Whether the light look is on: the settings' Light, or Auto between
     /// sunrise and sunset at the place shown (ui.md "Light and dark":
     /// decided by the owner, both modes, a toggle and a change with the time

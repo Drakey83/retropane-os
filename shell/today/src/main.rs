@@ -4176,6 +4176,8 @@ mod image {
                 &mut ls.look_unknown,
                 &mut ls.look_last,
             );
+            checks::word_probe(pc, &*shell, &mut *gfx, now_ms);
+            checks::foot_probe(pc, &*shell, &mut *gfx, now_ms);
             let nw = gfx.starts().flips_no_window;
             if nw != ls.no_window_seen {
                 ls.no_window_seen = nw;

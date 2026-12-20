@@ -206,3 +206,123 @@ pub(super) fn replay_end(
         *back = true;
     }
 }
+
+/// R914 and R922's probes: in replay builds only (the unattended runs
+/// that prove them), never in a kit.
+const PROBES: bool = option_env!("RP_TODAY_REPLAY").is_some();
+
+/// R914 (the owner, kit dede9f31: words gray on the light glass on the
+/// X51v, dark in LegacySync's replay): once in the light look, Weather's
+/// first page at rest, its word rows read back point by point; the
+/// darkest word pixel's parts in the card log, the graphics plane's, the
+/// video plane's colour and alpha over it, and the pixel shown. A dark
+/// colour under an alpha short of 255 is the composing (the engine's
+/// 32 bpp blend lowering the alpha, docs/hw/2700g.md B6); a gray colour
+/// at full alpha is the word as drawn.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn word_probe(
+    pc: Option<rp_graphics::ClientId>,
+    shell: &Shell,
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    now_ms: u64,
+) {
+    use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let Some(pc) = pc.filter(|_| PROBES) else {
+        return;
+    };
+    if DONE.load(Relaxed)
+        || !shell.light()
+        || !matches!(shell.screen(), rp_shell::Screen::Weather)
+        || shell.weather_page().0 != 0
+        || shell.animating()
+        || shell.needs_frame()
+        || gfx.busy()
+        || gfx.fading()
+    {
+        return;
+    }
+    DONE.store(true, Relaxed);
+    let (mut best, mut dark, mut n) =
+        (None::<(u32, rp_drv_mbx_display::layers::Shown)>, 0u32, 0u32);
+    for y in [140u16, 155, 170, 185, 215, 222] {
+        for x in (40u16..220).step_by(2) {
+            let Some(s) = gfx.shown_parts_at(pc, x, y) else {
+                continue;
+            };
+            let l = u32::from(rp_today::look::luma(s.out));
+            n += 1;
+            if l < 96 {
+                dark += 1;
+            }
+            if best.is_none_or(|b| l < b.0) {
+                best = Some((l, s));
+            }
+        }
+    }
+    let _ = match best {
+        Some((l, s)) => writeln!(
+            RunLog,
+            "look probe (R914) at {now_ms} ms, light glass, Weather's words: {n} points, {dark} dark (under 96); the darkest {l}: graphics {:06x}, video over {:?}, shown {:06x}",
+            s.under, s.over, s.out
+        ),
+        None => writeln!(RunLog, "look probe (R914): nothing read back"),
+    };
+}
+
+/// R922 (the owner, kit dede9f31: Calendar's bottom row gone on Agenda):
+/// with a program shown and still, the foot's word row read back each
+/// 2 s; logged when it changes: how many of its points differ from the
+/// row's mean (words drawn) and whether the video plane covers it.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn foot_probe(
+    pc: Option<rp_graphics::ClientId>,
+    shell: &Shell,
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    now_ms: u64,
+) {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
+    let Some(pc) = pc.filter(|_| PROBES) else {
+        return;
+    };
+    let now = now_ms as u32;
+    if now < NEXT.load(Relaxed)
+        || matches!(
+            shell.screen(),
+            rp_shell::Screen::Today | rp_shell::Screen::Weather
+        )
+        || shell.needs_frame()
+        || gfx.busy()
+    {
+        return;
+    }
+    NEXT.store(now + 2000, Relaxed);
+    // the foot tabs' words (y 576) and the list's last row above them (530)
+    let mut said = [(0u32, 0u32, 0u32); 2];
+    for (o, y) in said.iter_mut().zip([576u16, 530]) {
+        let mut px = [0u32; 112];
+        let mut covered = 0u32;
+        for (i, p) in px.iter_mut().enumerate() {
+            if let Some(s) = gfx.shown_parts_at(pc, 16 + 4 * i as u16, y) {
+                *p = u32::from(rp_today::look::luma(s.out));
+                covered += u32::from(s.over.is_some());
+            }
+        }
+        let mean = px.iter().sum::<u32>() / px.len() as u32;
+        let words = px.iter().filter(|&&l| l.abs_diff(mean) > 40).count() as u32;
+        *o = (words, mean, covered);
+    }
+    let [(fw, fm, fc), (lw, lm, lc)] = said;
+    let key = fw << 24 | fc << 16 | lw << 8 | lc;
+    if LAST.swap(key, Relaxed) != key {
+        let _ = writeln!(
+            RunLog,
+            "foot probe (R922) at {now_ms} ms on {:?}: the tabs' row {fw} of 112 points off its mean {fm}, video plane over {fc}; the row above them {lw} off {lm}, over {lc}",
+            shell.screen()
+        );
+    }
+}

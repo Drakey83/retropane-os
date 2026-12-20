@@ -430,6 +430,8 @@ commands:
   smoke-grade <log>  K14: an unattended X51v run's card log graded, each
             failure ever found (dropped log bytes, the speaker's ring
             refused, the sound test, a crash) a PASS or FAIL line
+  fix-replay R914/R922's unattended run into target/fix-taps.txt: Weather
+            light at rest (the word probe), Calendar's Agenda (the foot probe)
   motion-replay  R777's drags from the shell's layout (Weather's pages up
             and down fast, slow and flicked; Today both ways) into
             target/motion-taps.txt, for an image built with
@@ -663,6 +665,7 @@ fn main() -> ExitCode {
         | "hl-route"
         | "hl-demo-routes"
         | "motion-replay"
+        | "fix-replay"
         | "hl-bot"
         | "emu-xash-kit"
         | "xash-profile"
@@ -1398,6 +1401,15 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| emu::today_look(&workspace_root())),
         "emu-today-radar-card" => cross().and_then(|()| emu::today_radar_card(&workspace_root())),
         "look-replay" => lookcheck::make(&workspace_root()),
+        "fix-replay" => {
+            let root = workspace_root();
+            let set = std::fs::read(root.join("local/weather-settings.bin")).ok();
+            lookcheck::fix_recording(&root, set.as_deref(), lookcheck::FIX_RECORDING).map(|said| {
+                for l in said {
+                    eprintln!("    {l}");
+                }
+            })
+        }
         "motion-replay" => {
             let root = workspace_root();
             let set = std::fs::read(root.join("local/weather-settings.bin")).ok();

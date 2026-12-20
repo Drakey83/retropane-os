@@ -229,7 +229,8 @@ pub fn recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<(u32, Vec
     let mut looks = vec![s.shell.light()];
     for round in 0..3 {
         // Menu opens the band's menu (R469); its Settings row.
-        s.tap(Target::SoftRight, 4_000);
+        // the band's three-dot key opens its menu (R412)
+        s.tap(Target::More, 4_000);
         let n = s.shell.weather_actions().1;
         s.tap(Target::MoreItem(n), 1_500);
         s.expect(Screen::WeatherSettings, "Menu, Settings")?;
@@ -259,6 +260,119 @@ pub fn recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<(u32, Vec
     let out = root.join(out);
     std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok((s.taps, looks))
+}
+
+/// R914 and R922's unattended run (`cargo xtask fix-replay`), made from the
+/// shell's layout and checked on it: Weather in the light look, its first
+/// page left at rest (the image's word probe reads its words), then
+/// Calendar from Today's panel, its Agenda tab, Today, Agenda again (the
+/// foot probe reads its bottom rows), Weather's look put back as it was,
+/// Start, Back to loader. Calendar is its own program: its tabs are tapped
+/// where its layout puts them ([`rp_app::kit::foot_tab`]).
+pub fn fix_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<String>, String> {
+    let mut shell = Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    if let Some(set) = set {
+        shell.settings_from_card(set);
+    }
+    // as `recording`'s (its look steps proven on the X51v): the model
+    // only places the taps
+    let mut f = rp_draw::Frame::new();
+    shell.frame(&mut f);
+    let mut s = Script {
+        shell,
+        cal: Calibration::X51V_DEFAULT,
+        text: String::from(
+            "# R914/R922 fix replay (cargo xtask fix-replay): made from the shell's layout, not recorded\n",
+        ),
+        at_ms: 0,
+        taps: 0,
+        clock: 0,
+    };
+    let mut said = Vec::new();
+    let was = s.shell.appearance();
+    let at = rp_weather::settings::Appearance::ALL
+        .iter()
+        .position(|a| *a == was)
+        .unwrap_or(0) as u8;
+    s.expect(Screen::Today, "the start")?;
+    s.tap(Target::Hero, GAP_MS);
+    s.expect(Screen::Weather, "the hero")?;
+    let settings = |s: &mut Script| -> Result<(), String> {
+        // the band's three-dot key opens its menu (R412)
+        let before = format!(
+            "{:?} more at {:?}",
+            s.shell.screen(),
+            s.shell.rect_of(Target::More)
+        );
+        let act = s.tap(Target::More, 4_000);
+        let n = s.shell.weather_actions().1;
+        let after_more = format!(
+            "{before}; act {act:?}; {:?} menu {} at {:?}",
+            s.shell.screen(),
+            s.shell.menu_open(),
+            s.shell.rect_of(Target::MoreItem(n))
+        );
+        s.tap(Target::MoreItem(n), 1_500);
+        s.expect(Screen::WeatherSettings, "Menu, Settings")
+            .map_err(|e| format!("{e} (after More: {after_more})"))
+    };
+    settings(&mut s)?;
+    s.tap(Target::Look(1), 2_500);
+    if !s.shell.light() {
+        return Err("fix-replay: Light chosen, the shell isn't light".into());
+    }
+    s.tap(Target::SoftLeft, 2_500);
+    s.expect(Screen::Weather, "back from settings")?;
+    s.tap(Target::Tab(0), 2_500);
+    said.push(format!(
+        "Weather in the light look (was {was:?}), Now at rest 8 s"
+    ));
+    s.at_ms += 8_000;
+    // the look put back as it was before Calendar
+    settings(&mut s)?;
+    s.tap(Target::Look(at), 2_500);
+    if s.shell.appearance() != was {
+        return Err(format!("fix-replay: the look not put back to {was:?}"));
+    }
+    s.tap(Target::SoftLeft, 2_500);
+    s.expect(Screen::Weather, "back from settings again")?;
+    s.tap(Target::Back, 3_000);
+    s.expect(Screen::Today, "back to Today")?;
+    said.push(format!("the look put back to {was:?}"));
+    // Calendar is its own program on the device: its taps by position,
+    // the model left on Today (where the device comes back to)
+    let centre = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+    let raw_tap = |s: &mut Script, (x, y): (u16, u16), wait: u32| {
+        let (rx, ry) = raw_for(&s.cal, x, y);
+        s.at_ms += wait;
+        for _ in 0..SAMPLES {
+            let _ = writeln!(s.text, "R {} {rx} {ry} {Z1}", s.at_ms);
+            s.at_ms += SAMPLE_MS;
+        }
+        let _ = writeln!(s.text, "R {} - - - - U", s.at_ms);
+        s.taps += 1;
+    };
+    let p = centre(s.shell.rect_of(Target::Agenda));
+    raw_tap(&mut s, p, 2_500);
+    said.push("Calendar from Today's panel".into());
+    for (k, name) in [(1usize, "Agenda"), (0, "Today"), (1, "Agenda")] {
+        let p = centre(rp_app::kit::foot_tab(5, k));
+        raw_tap(&mut s, p, 6_000);
+        said.push(format!("Calendar's {name} tab at {p:?}"));
+    }
+    let p = centre(s.shell.rect_of(Target::CloseApp));
+    raw_tap(&mut s, p, 6_000);
+    s.at_ms += 3_000;
+    said.push("Calendar closed by its X".into());
+    s.tap(Target::Start, 2_500);
+    let last = Shell::menu_entries(true, true) - 1;
+    if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
+        return Err("fix-replay: the Start menu's last entry isn't Back to loader".into());
+    }
+    said.push(format!("{} taps, {} s", s.taps, s.at_ms / 1000));
+    let out = root.join(out);
+    std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(said)
 }
 
 /// A drawn stroke: from, to, the ms between samples, its name.
@@ -565,6 +679,8 @@ pub const STROKE: &str = "# stroke";
 
 /// Where the motion replay's recording is written.
 pub const MOTION_RECORDING: &str = "target/motion-taps.txt";
+/// R914/R922's fix replay's recording (`cargo xtask fix-replay`).
+pub const FIX_RECORDING: &str = "target/fix-taps.txt";
 
 /// `cargo xtask look-replay`: makes the recording and says what it taps.
 pub fn make(root: &Path) -> Result<(), String> {
