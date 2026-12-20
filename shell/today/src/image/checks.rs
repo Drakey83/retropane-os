@@ -209,7 +209,8 @@ pub(super) fn replay_end(
 
 /// R914 and R922's probes: in replay builds only (the unattended runs
 /// that prove them), never in a kit.
-pub(super) const PROBES: bool = option_env!("RP_TODAY_REPLAY").is_some();
+pub(super) const PROBES: bool =
+    option_env!("RP_TODAY_REPLAY").is_some() || option_env!("RP_TODAY_PROBES").is_some();
 /// R914's run holds the light look (`RP_TODAY_HOLD_LIGHT`, replay builds).
 pub(super) const HOLD_LIGHT: bool = PROBES && option_env!("RP_TODAY_HOLD_LIGHT").is_some();
 
@@ -246,6 +247,7 @@ pub(super) fn word_probe(
         return;
     }
     DONE.store(true, Relaxed);
+    let mut at = None::<(u16, u16)>;
     let (mut best, mut dark, mut n) =
         (None::<(u32, rp_drv_mbx_display::layers::Shown)>, 0u32, 0u32);
     for y in [140u16, 155, 170, 185, 215, 222] {
@@ -260,8 +262,23 @@ pub(super) fn word_probe(
             }
             if best.is_none_or(|b| l < b.0) {
                 best = Some((l, s));
+                at = Some((x, y));
             }
         }
+    }
+    // the line through the darkest point, 12 px each side: the stroke and
+    // its glow ring's width and level (R914's next suspect)
+    if let Some((_, s0)) = best {
+        let _ = s0;
+    }
+    if let Some((bx, by)) = at {
+        let _ = write!(RunLog, "look probe (R914) the line through it at y {by}:");
+        for x in bx.saturating_sub(12)..=bx + 12 {
+            if let Some(s) = gfx.shown_parts_at(pc, x, by) {
+                let _ = write!(RunLog, " {}", rp_today::look::luma(s.out));
+            }
+        }
+        let _ = writeln!(RunLog);
     }
     let _ = match best {
         Some((l, s)) => writeln!(
@@ -302,29 +319,20 @@ pub(super) fn foot_probe(
     {
         return;
     }
-    NEXT.store(now + 2000, Relaxed);
-    // the foot tabs' words (y 576) and the list's last row above them (530)
-    let mut said = [(0u32, 0u32, 0u32); 2];
-    for (o, y) in said.iter_mut().zip([576u16, 530]) {
+    NEXT.store(now + 4000, Relaxed);
+    let _ = LAST.load(Relaxed);
+    let _ = write!(RunLog, "foot probe (R922) at {now_ms} ms on {:?}:", shell.screen());
+    for y in [566u16, 576, 586, 530] {
         let mut px = [0u32; 112];
-        let mut covered = 0u32;
         for (i, p) in px.iter_mut().enumerate() {
             if let Some(s) = gfx.shown_parts_at(pc, 16 + 4 * i as u16, y) {
                 *p = u32::from(rp_today::look::luma(s.out));
-                covered += u32::from(s.over.is_some());
             }
         }
         let mean = px.iter().sum::<u32>() / px.len() as u32;
-        let words = px.iter().filter(|&&l| l.abs_diff(mean) > 40).count() as u32;
-        *o = (words, mean, covered);
+        let (lo, hi) = (px.iter().min().copied().unwrap_or(0), px.iter().max().copied().unwrap_or(0));
+        let words = px.iter().filter(|&&l| l.abs_diff(mean) > 24).count();
+        let _ = write!(RunLog, " y {y}: {words} off mean {mean} ({lo}-{hi});");
     }
-    let [(fw, fm, fc), (lw, lm, lc)] = said;
-    let key = fw << 24 | fc << 16 | lw << 8 | lc;
-    if LAST.swap(key, Relaxed) != key {
-        let _ = writeln!(
-            RunLog,
-            "foot probe (R922) at {now_ms} ms on {:?}: the tabs' row {fw} of 112 points off its mean {fm}, video plane over {fc}; the row above them {lw} off {lm}, over {lc}",
-            shell.screen()
-        );
-    }
+    let _ = writeln!(RunLog);
 }

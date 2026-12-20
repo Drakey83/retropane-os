@@ -126,6 +126,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=RP_TODAY_FORCE");
     println!("cargo:rerun-if-env-changed=RP_TODAY_HOLD_LIGHT");
+    println!("cargo:rerun-if-env-changed=RP_TODAY_PROBES");
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
