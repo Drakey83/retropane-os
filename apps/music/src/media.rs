@@ -1020,6 +1020,22 @@ impl Media {
             Ask::Thumb(n) => self.thumb_piece(n, ok, body, cx),
             // no card or no player: nothing plays
             Ask::Dock => {}
+            // R917: a Spotify cover that comes in after its song gave way
+            // (a card song chosen while it was on its way) is let go: it
+            // was taken as the card song's, at Spotify's size, and the
+            // deck showed the bare sleeve with no record's motion (the
+            // owner 2026-12-20, today-0182: Tribute after The Thunder
+            // Rolls)
+            Ask::Hub(crate::cloud::Hub::Cover | crate::cloud::Hub::CoverTaken)
+                if self.m.song.n != Some(RADIO_SONG) =>
+            {
+                (self.cover_told, self.cover_look, self.cover_ms) = (false, false, None);
+                self.cover_in = false;
+                if self.reading > 0 || self.started {
+                    (self.reading, self.started) = (0, false);
+                }
+                self.m.said = Text::of(b"Spotify's cover: in after its song, let go (R917)");
+            }
             Ask::Hub(crate::cloud::Hub::Cover) => {
                 // refused: the connection isn't there any more
                 if ok && body.first() == Some(&b'1') {

@@ -68,6 +68,23 @@ pub const PIC_CLASSES: &[(u16, u16, u8)] = &[
     (1024, 1024, 4),
 ];
 
+/// Picture `k` (its slot above 16 bits, its version below), else the
+/// newest version of its slot held before it, else any held version of
+/// it: a picture renewed while its new version was still coming in
+/// (Spotify's cover, Notes' ink) shows as it was, not as a hole for those
+/// frames (the owner 2026-12-20: "this animation is flashing"; remake of
+/// 233231: 416 frames drew without a picture begun but not whole).
+fn held_pic(map: &BTreeMap<u32, Pic>, k: u32) -> Option<Pic> {
+    if let Some(h) = map.get(&k) {
+        return Some(*h);
+    }
+    let slot = k & !0xFFFF;
+    map.range(slot..k)
+        .next_back()
+        .or_else(|| map.range(k..=slot | 0xFFFF).next())
+        .map(|(_, h)| *h)
+}
+
 /// Room for a `w` x `h` picture in a full store: the pictures drawn
 /// longest ago (never drawn first) give way, one at a time, until it fits.
 /// Lossy only for a picture the recording draws again after so long, and
@@ -1078,7 +1095,7 @@ pub fn play(
                 }
                 match p.frame(&mut frame, &|k| {
                     last.borrow_mut().insert(k, frames as u64);
-                    map.get(&k).copied()
+                    held_pic(&map, k)
                 }) {
                     Ok(()) => {}
                     // The run's old bytes past a cut-short recording.
