@@ -1235,9 +1235,13 @@ pub fn sounds(file: &[u8]) -> Result<Vec<(u64, u8, u16)>, String> {
 }
 
 /// A chime as the device made it (`rp_audio::chime::Chime`, the tone its
-/// index in `TONES`): stereo frames at `rate`.
+/// index in `TONES`; 6 the volume's tick, R904): stereo frames at `rate`.
 fn chime(tone: u8, amplitude: u16, rate: u32) -> Vec<i16> {
-    let notes = &rp_audio::chime::TONES[usize::from(tone).min(5)];
+    let notes: &[rp_audio::chime::Note] = if tone == 6 {
+        &rp_audio::chime::TICK
+    } else {
+        &rp_audio::chime::TONES[usize::from(tone).min(5)]
+    };
     rp_audio::chime::Sound::new(notes, rate, amplitude.min(16_383))
         .flat_map(|f| [(f >> 16) as u16 as i16, f as u16 as i16])
         .collect()

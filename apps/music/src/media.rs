@@ -113,6 +113,10 @@ impl Media {
             let (asked, looked) = *self.cover_ms.get_or_insert((ms, ms));
             if ms.wrapping_sub(asked) >= crate::cloud::WAIT_MS {
                 (self.m.cover, self.cover_told) = (Thumb::Failed, false);
+                // R902 (the owner, 2026-12-19: Spotify's Now Playing with
+                // an empty case, nothing in the card log): the wait's end
+                // was the one loss that said nothing
+                self.m.said = Text::of(b"Spotify's cover: not in 30 s after LegacySync took the ask");
             } else if ms.wrapping_sub(looked) >= crate::cloud::POLL_MS {
                 (self.cover_ms, self.cover_look) = (Some((asked, ms)), true);
             }
@@ -554,6 +558,25 @@ impl Media {
         None
     }
 
+    /// R902: the playing song's cover in, at its side (0 x 0: its JPEG not
+    /// read), in the card log
+    /// (out of [`Self::thumb_piece`]'s frame: the stack rule).
+    #[inline(never)]
+    fn cover_said(&mut self, w: u16, h: u16) {
+        if w == 0 {
+            self.m.said = Text::of(b"Spotify's cover: its JPEG not read");
+            return;
+        }
+        let mut said = [0u8; 48];
+        let mut line = rp_app::Bytes::new(&mut said);
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!("Spotify's cover: in, {w} x {h}"),
+        );
+        let k = line.len();
+        self.m.said = Text::of(&said[..k]);
+    }
+
     pub fn thumb_piece(&mut self, n: u8, ok: bool, body: &[u8], cx: &Ctx) {
         let Some(pics) = cx.pics else {
             *self.slot(n) = Thumb::Failed;
@@ -646,8 +669,18 @@ impl Media {
                     });
                 });
                 *self.slot(n) = Thumb::Made(out);
+                // R902: the playing song's cover in, at its side (the deck
+                // draws only one the sleeve's size)
+                if n == COVER {
+                    self.cover_said(out.w, out.h);
+                }
             }
-            _ => fail(self),
+            _ => {
+                if n == COVER {
+                    self.cover_said(0, 0);
+                }
+                fail(self);
+            }
         }
     }
 

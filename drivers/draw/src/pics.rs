@@ -431,6 +431,25 @@ impl<'a> Pics<'a> {
     }
 
     /// The slot behind `pic` while `pic` is its current picture.
+    /// R906 (the owner, 2026-12-19: Notes' sketching "blinking in and out"
+    /// on the X51v): `pic` renewed since (Notes' ink, written by its own
+    /// process while the shell's frame named the version before): the
+    /// slot's newest version, if that one was made by [`Self::renew`] from
+    /// this picture's line (a slot freed and given to another picture is
+    /// never this: its version wasn't renewed). Run today-0181 drew the
+    /// ink layer as nothing, "Stale", frame after frame while the pen
+    /// moved; ink only grows, so the newest is the one to show.
+    #[must_use]
+    pub fn newest(&self, pic: Pic) -> Option<Pic> {
+        let s = self.slots.get(usize::from(pic.slot))?.as_ref()?;
+        let era = s.era.get();
+        (s.used.get()
+            && era != pic.era
+            && s.delta.get().1 == era
+            && era.wrapping_sub(pic.era) < 0x8000)
+            .then_some(Pic { era, ..pic })
+    }
+
     fn live(&self, pic: Pic) -> Option<&Slot<'a>> {
         let s = self.slots.get(usize::from(pic.slot))?.as_ref()?;
         (s.used.get() && s.era.get() == pic.era).then_some(s)

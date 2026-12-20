@@ -1144,6 +1144,9 @@ mod image {
     /// as Game Mode's), then each pass one step of copying, sized from the
     /// card's measured rate to [`FROZEN_STEP_MS`].
     #[inline(never)]
+    // idle: the card's copying a step a pass (built for size: the image's
+    // budget, R900)
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub(crate) fn frozen_idle(
         card: &mut Option<(Card, u32)>,
         cf: &mut Option<(Card, u32)>,

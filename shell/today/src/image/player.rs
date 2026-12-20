@@ -157,7 +157,19 @@ fn hs_tick(b: &mut Bt, level: u32, now: u32) {
 #[cfg_attr(target_os = "none", optimize(size))]
 fn tick_log(road: u8, ready: bool, now: u32) {
     let _ = writeln!(RunLog, "sound: vol tick {road} ready {ready} at {now}");
+    TICK_HEARD.with(|t| *t = Some(now));
 }
+
+/// R904 (the owner, 2026-12-19: "the windows chime doesnt play in the
+/// screen recording"): the volume's tick (the Ding) played at this time
+/// on any road, for [`chime_pass`] to put on the recording as
+/// [`TICK_TONE`] (the tick goes straight to the DMA or the headset, past
+/// the alerts' one recorded path).
+static TICK_HEARD: rt::Global<Option<u32>> = rt::Global::new(None);
+
+/// The recording's sound event's tone for the volume's tick: the six
+/// alert tones are 0-5 (`rp_audio::chime::TONES`).
+pub(super) const TICK_TONE: u8 = 6;
 
 /// The tick's level: its twelve partials add to about 25,400 at their
 /// peak (0.77 of this times 32,767), under full scale.
@@ -3053,6 +3065,16 @@ pub(super) fn chime_pass(
     now_ms: u64,
 ) -> bool {
     music_event(recording, card, now_ms);
+    if let Some(at) = TICK_HEARD.with(Option::take) {
+        let [lo, hi] = TICK_AMPLITUDE.to_le_bytes();
+        rec_event(
+            &mut *recording,
+            card,
+            u64::from(at),
+            rp_capture::event::SOUND,
+            &[TICK_TONE, lo, hi],
+        );
+    }
     let Some(a) = audio.as_mut() else {
         return false;
     };

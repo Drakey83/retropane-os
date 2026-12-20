@@ -303,6 +303,20 @@ pub(super) fn act_pass(
                         for (_, k) in pages.iter_mut().flatten() {
                             *k ^= 1;
                         }
+                        // R905 (the owner, 2026-12-19: the video left out
+                        // the top half of Weather's Hourly page): a page
+                        // being made ahead a band at a time had its bands
+                        // above the one in hand made before the recording,
+                        // never in it; it starts over from its top
+                        if let Some((job, i, _, _)) = ls.page_job.as_mut() {
+                            let _ = writeln!(
+                                RunLog,
+                                "recorder: page {i} was made ahead to row {}: started over from its top, into the recording (R905)",
+                                job.top
+                            );
+                            job.top = 0;
+                            job.key = rp_today::KEY_START;
+                        }
                         ls.pages_check = true;
                     }
                 }

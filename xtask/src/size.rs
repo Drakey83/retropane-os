@@ -1860,7 +1860,10 @@ pub const BUDGETS: &[Budget] = &[
         // 242,652 B measured.
         // 239 KiB the same day (test image): R824's frame made
         // beside a render to its end (measured again at the next size run).
-        max_load: 239 * 1024,
+        // 240 KiB on 2026-12-19 (test image; Claude's call): the
+        // renderer draws a renewed picture's newest version (R906, Notes'
+        // ink blinking); 244,880 B measured.
+        max_load: 240 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list

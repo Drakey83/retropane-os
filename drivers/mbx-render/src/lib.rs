@@ -2447,7 +2447,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         match pics.read(pic, |px| self.upload(key, px)) {
             Some(Some(at)) => Ok(at),
             Some(None) => Err(Miss::TooBig),
-            None => Err(pics.why_not(pic)),
+            None => match pics.why_not(pic) {
+                // R906: renewed since the frame named it (Notes' ink): its
+                // newest version, not nothing
+                Miss::Stale if let Some(n) = pics.newest(pic) => self.pic(n),
+                why => Err(why),
+            },
         }
     }
 

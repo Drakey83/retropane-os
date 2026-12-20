@@ -901,6 +901,11 @@ impl<'a> Recorder<'a> {
     /// frame's share goes; true once it is wholly defined.
     fn pic(&mut self, pic: Pic, pics: PicWords<'_>, sink: &mut dyn Sink) -> bool {
         let key = pic.key();
+        // R906 (Notes' sketches "kept dissapearing in screen recording"):
+        // renewed since the frame named it (Notes' ink, its own process),
+        // the newest version's words under the frame's key, as the X51v
+        // draws it (`rp_draw::pics::Pics::newest`)
+        let pic = self.store.and_then(|s| s.newest(pic)).unwrap_or(pic);
         let slot = (key >> 16) as usize % PIC_SLOTS;
         let era = (key & 0xFFFF) + 1;
         if self.pics[slot] == era {
@@ -966,7 +971,6 @@ impl<'a> Recorder<'a> {
                 if *budget == 0 {
                     break;
                 }
-                *budget = budget.saturating_sub(part.len());
                 upto += part.len();
                 for (b, w) in raw.as_chunks_mut::<4>().0.iter_mut().zip(part) {
                     *b = w.to_le_bytes();
@@ -975,6 +979,15 @@ impl<'a> Recorder<'a> {
                 let mut o = Writer::new(&mut out[..]);
                 lz::compress(raw, 0, table, &mut o);
                 let n = o.len();
+                // R906 (the owner, 2026-12-19: in Notes "the sketes kept
+                // dissapearing in screen recording"): the share charged by
+                // what goes to the card, the squeezed words, not the raw
+                // ones; an eighth of the raw at least, to hold the CPU's
+                // squeezing to 8x the share a frame. A note's ink layer
+                // (79 KB, mostly empty, renewed at every stroke) went at
+                // 16 KB a frame and was renewed before it was whole, every
+                // time; squeezed it goes whole in the frame it was drawn
+                *budget = budget.saturating_sub((n / 4).max(part.len() / 8).max(1));
                 let squeezed = &out[..n];
                 bytes += record(sink, tag::PIC_DATA, &|o| {
                     o.u32(key);

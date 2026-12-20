@@ -1774,6 +1774,8 @@ pub(super) fn radios_now(w: Option<&crate::oswifi::Wifi>, b: Option<&Bt>) -> rp_
 }
 
 #[inline(never)]
+// cold: a Bluetooth control pressed (built for size: the image's budget)
+#[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn bt_action(shell: &mut Shell, a: rp_hid::keymap::Action) -> Action {
     use rp_hid::keymap::Action as K;
     use rp_shell::hwkeys::Typed;
