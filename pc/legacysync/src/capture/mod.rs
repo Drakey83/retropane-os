@@ -2115,7 +2115,18 @@ mod tests {
             Box::leak(vec![0u32; Pics::words(&[(w, h, 1)])].into_boxed_slice());
         let store: &'static Pics<'static> = Box::leak(Box::new(Pics::new(block, &[(w, h, 1)])));
         let pic = store.alloc(w, h).unwrap();
-        store.write(pic, |px| px.fill(0xFF00_FF00));
+        // green under noise in the low bits: it doesn't squeeze, so it
+        // still takes three frames' shares (R906 charges the squeezed
+        // words; a plain fill went whole in the first)
+        store.write(pic, |px| {
+            let mut x = 0x1234_5678u32;
+            for p in px.iter_mut() {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                *p = 0xFF00_FF00 | (x & 0x00FF_00FF) | (x >> 8 & 0x1F00);
+            }
+        });
         let words = |p, f: &mut dyn FnMut(&[u32])| store.read(p, |w| f(w)).is_some();
         let frame = |n: u32, with: bool| {
             let mut f = rp_draw::Frame::new();
