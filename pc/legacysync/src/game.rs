@@ -1024,6 +1024,10 @@ mod win {
         /// R890: the device's speaker's played count at each read, and
         /// the device's time then: the track is laid out by it.
         heard: Vec<(u64, u64)>,
+        /// Sample frames the device's mixer took that the PC's engine
+        /// didn't hand over at that write (each a slide of the sound).
+        short: u64,
+        shorts: u32,
     }
 
     type Q<T> = std::collections::VecDeque<(u32, T)>;
@@ -1653,11 +1657,37 @@ mod win {
             .as_mut()
             .and_then(|t| Taping::take(&mut t.rooms, t.at, &mut t.unasked, &mut t.past))
         {
-            Some(Ok(v)) => v.min(c_int::MAX as u64) as c_int,
+            // R913: on a tape the room is the clock's (`clocked_played`):
+            // half a second queued at most, as the device's ring holds
+            Some(Ok(_)) => {
+                let (played, written, rate) = clocked(me);
+                (rate / 2).saturating_sub(written.saturating_sub(played)) as c_int
+            }
             Some(Err(_)) => -1,
             // the player keeps everything: a second's worth is always room
             None => 48_000,
         }
+    }
+
+    /// R913 (the owner, 2026-12-19: "the sound sync is still VERY off on
+    /// HL screen capture"): on a tape, the sound frames played by the
+    /// device's clock (its time since the sound opened, at the rate), the
+    /// frames written, the rate. R890 replayed the device's own played
+    /// counts and laid the PC's sound out by them, but the PC's engine
+    /// asked at other moments and mixed other amounts (rec 204114: 6.80 M
+    /// frames written against 4.85 M played, 14,466 asks with no answer
+    /// taped): the count belonged to other samples. Clocked, frame `n` of
+    /// the PC's sound plays at `n / rate` after the open by construction.
+    fn clocked(me: &Player<'_>) -> (u64, u64, u64) {
+        let rate = me.snd.map_or(0, |f| u64::from(f.0));
+        let written = me
+            .snd
+            .map_or(0, |f| (me.samples.len() / usize::from(f.1)) as u64);
+        let played = me.taped.as_ref().map_or(0, |t| {
+            t.snd_open_us
+                .map_or(0, |o| t.now.saturating_sub(o) * rate / 1_000_000)
+        });
+        (played, written, rate)
     }
 
     unsafe extern "C" fn h_snd_open(
@@ -1711,7 +1741,23 @@ mod win {
             .as_mut()
             .and_then(|t| Taping::take(&mut t.writes, t.at, &mut t.unasked, &mut t.past))
         {
-            Some(Ok(took)) => count = count.min(took as usize * ch),
+            Some(Ok(_)) => {
+                // R913: everything the engine hands over, at the clock:
+                // where it fell behind (a slow frame, a load), the silence
+                // the device's speaker played, so frame n stays at n / rate
+                let (played, written, _) = clocked(me);
+                if played > written {
+                    if let Some(t) = me.taped.as_mut() {
+                        t.short += played - written;
+                        t.shorts += 1;
+                    }
+                    let gap = ((played - written) as usize * ch).min(1 << 22);
+                    me.samples.resize(me.samples.len() + gap, 0);
+                }
+                let room = clocked(me);
+                let room = (room.2 / 2).saturating_sub(room.1.saturating_sub(room.0));
+                count = count.min(room as usize * ch);
+            }
             Some(Err(_)) => return -1,
             None => {}
         }
@@ -1736,7 +1782,8 @@ mod win {
                 if let Some(t) = me.taped.as_mut() {
                     t.heard.push((t.now, v));
                 }
-                return v as i64;
+                let (played, written, _) = clocked(me);
+                return played.min(written) as i64;
             }
             Some(Err(_)) => return -1,
             None => {}
@@ -2346,14 +2393,13 @@ mod win {
             // the sound from its open on the device's clock, the video's
             // from the tape's first time
             if let (Some(s), Some(at)) = (played.sound.as_mut(), t.snd_open_us) {
-                let (laid, dry, stalls) = super::lay_out(s, at, &t.heard);
-                s.samples = laid;
-                if dry > 0 {
-                    eprintln!(
-                        "legacysync: the device's speaker stalled {stalls} times, {} ms in all: the sound laid out by its played count (R890)",
-                        dry * 1000 / u64::from(s.rate.max(1))
-                    );
-                }
+                let written = (s.samples.len() / usize::from(s.channels.max(1))) as u64;
+                let last = t.heard.last().map_or(0, |h| h.1);
+                eprintln!(
+                    "legacysync: the game's sound on the device's clock (R913): {written} sample frames, the device's speaker played {last}; {} silences where the engine fell behind ({} ms)",
+                    t.shorts,
+                    t.short * 1000 / u64::from(s.rate.max(1))
+                );
                 let lead = (at.saturating_sub(t.first) * u64::from(s.rate) / 1_000_000) as usize
                     * usize::from(s.channels);
                 s.samples.splice(0..0, std::iter::repeat_n(0i16, lead));

@@ -59,6 +59,13 @@ static struct
 	int calls, saved; // calls made and not made (the run log's line)
 	uint64_t since;
 	qboolean peak; // kit 73: the output's peak measured only with -rpsndpeak
+	/* R912: the volume as the game settled it (the first 5 s after the
+	   sound opened: its config's own value read in), and whether the
+	   player has moved it since (the device's level then given back) */
+	float    volume;
+	uint64_t opened_at;
+	qboolean handed;
+	int      gain; // of 32767: the test's start level until handed
 } s_rp;
 
 qboolean SNDDMA_Init( void )
@@ -76,6 +83,9 @@ qboolean SNDDMA_Init( void )
 		return false;
 	}
 
+	s_rp.gain = rp_snd_test_gain();
+	if( s_rp.gain < 0 || s_rp.gain > 32767 )
+		s_rp.gain = 32767;
 	snd.format.speed = rate;
 	Con_Printf( "sound: the engine mixes at %d Hz\n", rate );
 	snd.format.channels = 2;
@@ -152,6 +162,29 @@ void SNDDMA_Submit( void )
 	if( !s_rp.open || !snd.buffer )
 		return;
 
+	/* R912 (the owner, 2026-12-19): the game starts at the test's level
+	   (-rpgamevol 22, 5%); once the player moves the game's own volume, the
+	   test's gain comes off and that volume alone sets how loud it is,
+	   whatever it is set to (the codec is at full: -rpgamevol). Windows Mobile's games had the one
+	   system volume; here the game's slider is the one control, as on a
+	   PC, without a second hidden cap under it. */
+	if( !s_rp.handed && s_rp.gain < 32767 )
+	{
+		float    v = Cvar_VariableValue( "volume" );
+		uint64_t now = rp_time_us();
+
+		if( !s_rp.opened_at )
+			s_rp.opened_at = now ? now : 1;
+		if( now - s_rp.opened_at < 5000000u )
+			s_rp.volume = v;
+		else if( v != s_rp.volume )
+		{
+			s_rp.handed = true;
+			s_rp.gain = 32767;
+			fprintf( stderr, "s_rp: R912: the game's volume moved by hand (%.2f to %.2f): the test's 5% off, the game's volume sets the loudness\n", s_rp.volume, v );
+		}
+	}
+
 	if( end - s_rp.sent > RING_FRAMES )
 		s_rp.sent = end - RING_FRAMES;
 
@@ -216,7 +249,21 @@ void SNDDMA_Submit( void )
 			}
 		}
 		s_rp.calls++;
-		took = rp_snd_write((const int16_t *)snd.buffer + at * 2, (size_t)frames * 2 );
+		if( s_rp.gain < 32767 )
+		{
+			/* R912: the test's level in the samples, through a copy (what
+			   the OS doesn't take is offered again next frame) */
+			static int16_t  quiet[512 * 2];
+			const int16_t  *p = (const int16_t *)snd.buffer + at * 2;
+
+			if( frames > 512 )
+				frames = 512;
+			for( int i = 0; i < frames * 2; i++ )
+				quiet[i] = (int16_t)(( p[i] * s_rp.gain ) >> 15 );
+			took = rp_snd_write( quiet, (size_t)frames * 2 );
+		}
+		else
+			took = rp_snd_write((const int16_t *)snd.buffer + at * 2, (size_t)frames * 2 );
 		if( took <= 0 )
 			break;
 

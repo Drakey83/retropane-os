@@ -2359,7 +2359,10 @@ pub const BUDGETS: &[Budget] = &[
         // 208,300 B measured.
         // +3 KiB on 2026-12-16: the radio's bring-up a step at a time
         // (R805), shared with the OS.
-        max_load: 207 * 1024,
+        // 208 KiB on 2026-12-19 (test image; Claude's call): the link's
+        // QoS trial (R909, HCI QoS_Setup asked for and its answer read),
+        // shared with the OS; 212,016 B measured.
+        max_load: 208 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of

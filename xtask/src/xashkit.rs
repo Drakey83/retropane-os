@@ -118,10 +118,13 @@ pub const TEST_LEVEL: u32 = 22;
 
 fn quiet_tests(line: String) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
-    if words.contains(&"-rpvol") {
+    if words.contains(&"-rpvol") || words.contains(&"-rpgamevol") {
         line
     } else {
-        format!("{line} -rpvol {TEST_LEVEL}")
+        // R912 (the owner, 2026-12-19): the game starts at 5% and its own
+        // volume, once moved, sets the loudness: the level in the game's
+        // samples, not a cap on the codec
+        format!("{line} -rpgamevol {TEST_LEVEL}")
     }
 }
 
@@ -1135,7 +1138,7 @@ engine c
             assert!(!words.contains(&test), "{test} in {line}");
         }
         assert!(line.contains(&format!("-rpbase /{FOLDER}/game -rodir /Ports")));
-        assert!(line.ends_with(" -rpvol 22"), "{line}");
+        assert!(line.ends_with(" -rpgamevol 22"), "{line}");
         assert!(args_fit(&line).is_ok());
         let emu = os_args("+map c1a0 -rpend 15");
         assert!(emu.starts_with("+map c1a0 -rpend 15 -rpfps "), "{emu}");
@@ -1145,9 +1148,9 @@ engine c
     /// tests too; only a named level is kept.
     #[test]
     fn every_kit_is_quiet_unless_it_names_a_level() {
-        assert!(quiet_tests(base_for_test()).ends_with(" -rpvol 22"));
+        assert!(quiet_tests(base_for_test()).ends_with(" -rpgamevol 22"));
         let play = with_extra(base_for_test(), Some("+rp_emit 2 -rpplay"));
-        assert!(quiet_tests(play).ends_with(" -rpplay -rpvol 22"));
+        assert!(quiet_tests(play).ends_with(" -rpplay -rpgamevol 22"));
         let named = with_extra(base_for_test(), Some("-rpvol 40"));
         assert_eq!(quiet_tests(named.clone()), named);
     }
