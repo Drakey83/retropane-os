@@ -791,8 +791,7 @@ pub const fn split_us(us: u64) -> (i64, i32) {
 /// (of 32767) a test starts the program's sound at, set by its runner
 /// (`-rpgamevol`); 32767 none. The program lifts it itself when its player
 /// moves its own volume (ports/xash/platform/s_rp.c).
-pub static TEST_GAIN: core::sync::atomic::AtomicU32 =
-    core::sync::atomic::AtomicU32::new(32767);
+pub static TEST_GAIN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(32767);
 
 #[cfg(target_os = "none")]
 mod face {
@@ -1250,7 +1249,9 @@ mod face {
     /// `rp_snd_test_gain` (R912): [`super::TEST_GAIN`].
     #[unsafe(no_mangle)]
     pub extern "C" fn rp_snd_test_gain() -> c_int {
-        super::TEST_GAIN.load(core::sync::atomic::Ordering::Relaxed).cast_signed()
+        super::TEST_GAIN
+            .load(core::sync::atomic::Ordering::Relaxed)
+            .cast_signed()
     }
 
     /// `rp_snd_close`: 0, or -1 with `errno`.
