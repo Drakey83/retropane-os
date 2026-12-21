@@ -183,7 +183,10 @@ pub const STALL_US: u64 = 2_000_000;
 struct Line {
     handle: Option<u16>,
     addr: Addr,
-    l2cap: Link<4>,
+    /// (8 channels: kit 91a5e181's controller asked for a channel when
+    /// SDP's, the X51v's two HID ones and its own were open, the 4 a link
+    /// had: refused for no room, and it went silent)
+    l2cap: Link<8>,
     frames: Reassembly<FRAME>,
 }
 

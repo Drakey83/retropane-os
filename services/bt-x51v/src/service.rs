@@ -329,6 +329,12 @@ pub struct Service {
     /// bit 0 control opened, 1 interrupt opened, 2 control refused, 3
     /// interrupt refused, 4 one closed, 5 SDP refused.
     pub hid_ch: u8,
+    /// R945: the link's channel notes as they came (the last 8): each
+    /// kind (1 opened by us, 2 opened by the device, 3 closed, 4 refused)
+    /// << 48, its PSM << 32, then its CID or the refusal's result.
+    pub chan_log: [u64; 8],
+    /// Channel notes so far.
+    pub chan_n: u32,
     /// The search: its inquiry, whether it runs, the devices numbered.
     inq: Inquiry,
     searching: bool,
@@ -385,6 +391,8 @@ impl Service {
             first_full_n: 0,
             stopped_pages: 0,
             hid_ch: 0,
+            chan_log: [0; 8],
+            chan_n: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -421,6 +429,8 @@ impl Service {
             first_full_n: 0,
             stopped_pages: 0,
             hid_ch: 0,
+            chan_log: [0; 8],
+            chan_n: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -1775,6 +1785,20 @@ impl Service {
             l2cap::Note::Refused { psm, .. } if psm == psm::SDP => 32,
             _ => 0,
         };
+        let mine = self.dev.as_ref().is_some_and(
+            |d| matches!(c, l2cap::Note::Opened { cid, .. } if d.mine.contains(&Some(cid))),
+        );
+        let e: u64 = match c {
+            l2cap::Note::Opened { cid, psm, .. } => {
+                (if mine { 1 } else { 2 }) << 48 | u64::from(psm) << 32 | u64::from(cid)
+            }
+            l2cap::Note::Closed { cid } => 3 << 48 | u64::from(cid),
+            l2cap::Note::Refused { psm, result } => {
+                4 << 48 | u64::from(psm) << 32 | u64::from(result)
+            }
+        };
+        self.chan_log[self.chan_n as usize % 8] = e;
+        self.chan_n = self.chan_n.wrapping_add(1);
         let Some(d) = self.dev.as_mut() else { return };
         match c {
             // R945: ours opened beside the device's own on the same

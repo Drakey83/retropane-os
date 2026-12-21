@@ -3952,6 +3952,15 @@ impl Wireless {
                         let old = s.id;
                         (s.id, s.paired) = (id, true);
                         self.numbered = None;
+                        // the owner 2026-12-21 (kit 91a5e181, the controller
+                        // twice again): paired afresh over its own bond, the
+                        // bond's row from start-up holds the same number; the
+                        // row the pairing was for is the one kept
+                        for (j, o) in self.devs.iter_mut().enumerate() {
+                            if j != usize::from(r) && o.is_some_and(|o| o.paired && o.id == id) {
+                                *o = None;
+                            }
+                        }
                         if self.connecting == Some(old) {
                             self.connecting = Some(id);
                         }

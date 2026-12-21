@@ -2572,3 +2572,35 @@ fn a_bond_s_unnamed_note_joins_the_paired_row_not_a_second_one() {
         (0x80, &b"Wireless Controller"[..])
     );
 }
+
+/// The owner 2026-12-21 (kit 91a5e181: the controller twice again): paired
+/// afresh over its own bond from start-up, the pairing's row takes the bond's
+/// number and the start-up row goes: one row.
+#[test]
+fn a_device_paired_afresh_over_its_own_bond_is_one_row() {
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    let note = |w: &mut Wireless, id: u8, name: &[u8], paired: bool| {
+        let mut n = [0u8; 32];
+        n[..name.len()].copy_from_slice(name);
+        w.radio_note(radio::Note::Found {
+            id,
+            name: n,
+            len: name.len() as u8,
+            kind: radio::Kind::Controller,
+            paired,
+            connected: false,
+        });
+    };
+    note(&mut w, 0x80, b"", true);
+    note(&mut w, 3, b"Wireless Controller", false);
+    let row = w
+        .devs
+        .iter()
+        .position(|d| d.is_some_and(|d| d.id == 3))
+        .unwrap();
+    w.numbered = Some(row as u8);
+    note(&mut w, 0x80, b"", true);
+    let rows: Vec<_> = w.devs.iter().flatten().filter(|d| d.paired).collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name(), b"Wireless Controller");
+}
