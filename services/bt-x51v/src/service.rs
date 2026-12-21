@@ -167,6 +167,11 @@ impl core::fmt::Debug for Event {
     }
 }
 
+/// R948: a PS4 controller asked for its full reports (the touchpad's):
+/// off until the full reports stream on the X51v (today-0188 to today-0197:
+/// every run that asked died in seconds or crawled at 4 reports a second).
+const FULL_REPORTS: bool = false;
+
 /// File transfer on this radio (ADR-0033 P3: not on the built-in radio's
 /// PIN pairing): a constant, so this image carries none of its code while
 /// it is off (29 KB), and every path below it falls away.
@@ -1912,7 +1917,14 @@ impl Service {
             // (0x05, its calibration as Linux's hid-playstation reads it over
             // Bluetooth: kit de482bca's 0x02, the USB one's ID, came just
             // before both drops)
-            self.host.send_on(port, c, &hidp::get_feature(0x05));
+            // R945 (today-0188 to today-0197): asked, the pad switched to
+            // full reports and died in seconds or crawled at 4 a second in
+            // every run; left in its basic report (today-0188) it streamed
+            // 13150. Not asked until R948 finds why: sticks and buttons
+            // first, the touchpad after.
+            if FULL_REPORTS {
+                self.host.send_on(port, c, &hidp::get_feature(0x05));
+            }
             // (its pace no longer set: R945, the reports fell to 4 a second
             // after the rate report in every run since 79290268 and then
             // stopped; today-0188, with no report sent to it, read 13150)
