@@ -30,6 +30,20 @@ const SLACK_MS: u32 = 2000;
 /// A name request unanswered this long: the next one (the radio's page
 /// timeout is 5.12 s by default).
 const NAME_MS: u32 = 8000;
+/// R924 (the owner, 2026-12-20: the Bluetooth app "unable to even see any
+/// new devices ... it has never not been broken"): a command the radio
+/// never answered hung the search for good, saying nothing (today-0187: a
+/// Search asked, then nothing for 25 s). The radio takes one command at a
+/// time, and a search begun while the bonded headset was being called
+/// sent the call's cancel and its own first command back to back. Each
+/// step now has its deadline: inquiry mode unanswered this long, the
+/// inquiry goes ahead without it (results then may carry no signal).
+const MODE_MS: u32 = 750;
+/// An inquiry neither taken nor refused this long: sent again.
+const ACK_MS: u32 = 1500;
+/// An inquiry refused (the radio still busy, say with the cancelled
+/// page): asked again this long after, while the search lasts.
+const RETRY_MS: u32 = 1000;
 
 /// What became of a device's name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,9 +97,23 @@ pub enum Do {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
     Idle,
-    Mode,
-    Inquiring { at: u32 },
-    Naming { at: u32 },
+    /// Inquiry mode asked; since when (the first tick's time: the start
+    /// has no clock).
+    Mode {
+        since: Option<u32>,
+    },
+    /// Asked at `at`; `taken` once the radio said it took it.
+    Inquiring {
+        at: u32,
+        taken: bool,
+    },
+    /// Refused at `at`: asked again [`RETRY_MS`] on.
+    Refused {
+        at: u32,
+    },
+    Naming {
+        at: u32,
+    },
     Done,
 }
 
@@ -161,12 +189,15 @@ impl Inquiry {
     /// inquiry. The list is emptied; remembered names stay.
     pub fn start(&mut self, out: &mut [u8]) -> Do {
         self.list = [None; DEVICES];
-        self.stage = Stage::Mode;
+        self.stage = Stage::Mode { since: None };
         command(op::WRITE_INQUIRY_MODE, &[1], out).map_or(Do::Failed(0xFF), Do::Send)
     }
 
     fn inquire(&mut self, now: u32, out: &mut [u8]) -> Do {
-        self.stage = Stage::Inquiring { at: now };
+        self.stage = Stage::Inquiring {
+            at: now,
+            taken: false,
+        };
         let p = [GIAC[0], GIAC[1], GIAC[2], LENGTH, 0];
         command(op::INQUIRY, &p, out).map_or(Do::Failed(0xFF), Do::Send)
     }
@@ -259,16 +290,28 @@ impl Inquiry {
         };
         match (self.stage, e) {
             // mode 1 refused: results come without signal strength
-            (Stage::Mode, Event::Complete(_, op::WRITE_INQUIRY_MODE, r)) => {
+            (Stage::Mode { .. }, Event::Complete(_, op::WRITE_INQUIRY_MODE, r)) => {
                 self.with_rssi = r.first() == Some(&0);
                 self.began = now;
                 self.inquire(now, out)
             }
+            // refused: asked again a moment on while the search lasts,
+            // the radio's own refusal said only once it is over
             (Stage::Inquiring { .. }, Event::Status(s, _, op::INQUIRY)) if s != 0 => {
-                self.stage = Stage::Done;
-                Do::Failed(s)
+                if now.wrapping_sub(self.began) < SEARCH_MS {
+                    self.stage = Stage::Refused { at: now };
+                    Do::Wait
+                } else {
+                    self.stage = Stage::Done;
+                    Do::Failed(s)
+                }
             }
-            (Stage::Inquiring { .. }, Event::Results { n, .. }) => {
+            (Stage::Inquiring { at, .. }, Event::Status(0, _, op::INQUIRY)) => {
+                self.stage = Stage::Inquiring { at, taken: true };
+                Do::Wait
+            }
+            (Stage::Inquiring { at, .. }, Event::Results { n, .. }) => {
+                self.stage = Stage::Inquiring { at, taken: true };
                 let mut changed = false;
                 for i in 0..n {
                     if let Some(f) = e.found(i) {
@@ -321,7 +364,19 @@ impl Inquiry {
     /// Time passing: an Inquiry Complete or a name that never came.
     pub fn on_tick(&mut self, now: u32, out: &mut [u8]) -> Do {
         match self.stage {
-            Stage::Inquiring { at }
+            Stage::Mode { since: None } => {
+                self.stage = Stage::Mode { since: Some(now) };
+                Do::Wait
+            }
+            Stage::Mode { since: Some(t) } if now.wrapping_sub(t) > MODE_MS => {
+                self.began = now;
+                self.inquire(now, out)
+            }
+            Stage::Inquiring { at, taken: false } if now.wrapping_sub(at) > ACK_MS => {
+                self.again(now, out)
+            }
+            Stage::Refused { at } if now.wrapping_sub(at) > RETRY_MS => self.again(now, out),
+            Stage::Inquiring { at, .. }
                 if now.wrapping_sub(at) > u32::from(LENGTH) * 1280 + SLACK_MS =>
             {
                 self.next_name(now, out)
@@ -331,6 +386,17 @@ impl Inquiry {
                 self.next_name(now, out)
             }
             _ => Do::Wait,
+        }
+    }
+
+    /// The inquiry asked again, while the search lasts; else done with what
+    /// it found.
+    fn again(&mut self, now: u32, out: &mut [u8]) -> Do {
+        if now.wrapping_sub(self.began) < SEARCH_MS {
+            self.inquire(now, out)
+        } else {
+            self.stage = Stage::Done;
+            Do::Done
         }
     }
 

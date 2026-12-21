@@ -209,9 +209,17 @@ fn a_radio_that_refuses_or_goes_quiet_never_hangs_the_list() {
     q.start(&mut out);
     q.on_event(&ev(0x0E, &[1, 0x45, 0x0C, 0x01]), 0, &mut out);
     assert!(!q.with_rssi());
-    // the inquiry refused
+    // the inquiry refused (R924): asked again a second on while the
+    // search lasts, its refusal said only once it is over
     assert_eq!(
         q.on_event(&ev(0x0F, &[0x0C, 1, 0x01, 0x04]), 1, &mut out),
+        Do::Wait
+    );
+    assert_eq!(q.on_tick(1001, &mut out), Do::Wait);
+    let again = sent(q.on_tick(1002, &mut out), &out);
+    assert_eq!(&again[..3], [1, 0x01, 0x04], "the inquiry asked again");
+    assert_eq!(
+        q.on_event(&ev(0x0F, &[0x0C, 1, 0x01, 0x04]), 30_000, &mut out),
         Do::Failed(0x0C)
     );
     // no Inquiry Complete: named after 5.12 s and the slack
@@ -3822,4 +3830,45 @@ fn a_headset_that_calls_in_leads_and_one_refusal_is_not_the_end() {
     l.asked(0x41);
     l.opened(0x42);
     assert_eq!(l.opened(0x41), Opened::Close);
+}
+
+/// R924 (the owner, 2026-12-20: the Bluetooth app "unable to even see any
+/// new devices"; run today-0187: a Search asked, then nothing for 25 s):
+/// the search begun while the bonded headset was being called sent the
+/// call's cancel and inquiry mode back to back, and the radio, taking one
+/// command at a time, never answered the second. Every command of the
+/// search has a deadline: mode unanswered, the inquiry goes ahead; an
+/// inquiry unanswered is sent again; the list fills as ever.
+#[test]
+fn a_command_the_radio_never_answers_never_hangs_the_search() {
+    let mut out = [0u8; 64];
+    let mut q = Inquiry::new();
+    sent(q.start(&mut out), &out);
+    // inquiry mode never answered: the clock starts at the first tick
+    assert_eq!(q.on_tick(5_000, &mut out), Do::Wait);
+    assert_eq!(q.on_tick(5_750, &mut out), Do::Wait);
+    let inq = sent(q.on_tick(5_751, &mut out), &out);
+    assert_eq!(&inq[..3], [1, 0x01, 0x04], "the inquiry, without mode 1");
+    // the inquiry dropped too: neither taken nor refused, sent again
+    assert_eq!(q.on_tick(5_751 + 1500, &mut out), Do::Wait);
+    let inq = sent(q.on_tick(5_751 + 1501, &mut out), &out);
+    assert_eq!(&inq[..3], [1, 0x01, 0x04], "the inquiry again");
+    // this time taken: no resend while it runs, and devices listed
+    assert_eq!(
+        q.on_event(&ev(0x0F, &[0, 1, 0x01, 0x04]), 7_300, &mut out),
+        Do::Wait
+    );
+    assert_eq!(
+        q.on_tick(7_300 + 1600, &mut out),
+        Do::Wait,
+        "taken: no resend"
+    );
+    assert_eq!(
+        q.on_event(&results(&[(4, 0x24_0404, 0x0ABC, -50)]), 8_000, &mut out),
+        Do::Changed
+    );
+    assert_eq!(q.devices().count(), 1);
+    // its end: the name asked
+    let req = sent(q.on_event(&ev(0x01, &[0]), 12_500, &mut out), &out);
+    assert_eq!(&req[..3], [1, 0x19, 0x04], "Remote Name Request");
 }
