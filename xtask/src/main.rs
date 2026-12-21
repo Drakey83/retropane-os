@@ -1843,7 +1843,12 @@ fn build_id() -> String {
 /// Whatever an xtask writes into a kit is its own code's: one older than
 /// any file of its source says why, and builds nothing.
 fn stale_self(root: &Path) -> Option<String> {
-    let built = std::env::current_exe().ok()?.metadata().ok()?.modified().ok()?;
+    let built = std::env::current_exe()
+        .ok()?
+        .metadata()
+        .ok()?
+        .modified()
+        .ok()?;
     let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
     let mut dirs = vec![root.join("xtask/src")];
     while let Some(d) = dirs.pop() {
@@ -1874,10 +1879,17 @@ fn a_kit_is_never_built_by_an_xtask_older_than_its_source() {
     let src = root.join("xtask/src");
     std::fs::create_dir_all(&src).unwrap();
     let f = std::fs::File::create(src.join("main.rs")).unwrap();
-    let built = std::env::current_exe().unwrap().metadata().unwrap().modified().unwrap();
-    f.set_modified(built - std::time::Duration::from_secs(60)).unwrap();
+    let built = std::env::current_exe()
+        .unwrap()
+        .metadata()
+        .unwrap()
+        .modified()
+        .unwrap();
+    f.set_modified(built - std::time::Duration::from_secs(60))
+        .unwrap();
     assert_eq!(stale_self(&root), None, "source older: fine");
-    f.set_modified(built + std::time::Duration::from_secs(60)).unwrap();
+    f.set_modified(built + std::time::Duration::from_secs(60))
+        .unwrap();
     let why = stale_self(&root).expect("source newer: refused");
     assert!(why.contains("main.rs"), "{why}");
     let _ = std::fs::remove_dir_all(&root);

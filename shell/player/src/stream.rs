@@ -1076,10 +1076,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 self.phase = Phase::Want { since: Some(since) };
                 // H1: LegacySync over the dock's cable while docked (its
                 // near call first, as on the home network); Wi-Fi away
-                let dock = self.net.pipe.docked
-                    && !self.far
-                    && !self.aired
-                    && self.home_key().is_some();
+                let dock =
+                    self.net.pipe.docked && !self.far && !self.aired && self.home_key().is_some();
                 self.net.dock = dock;
                 if !self.up && !dock {
                     if now.saturating_sub(since) > LINK_MS {

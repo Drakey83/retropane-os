@@ -786,7 +786,9 @@ fn the_cards_covers_come_while_a_song_plays() {
                     covers += 1;
                     let at: usize = arg.rsplit(' ').next().unwrap().parse().unwrap_or(0);
                     let mut body = (COVER_JPEG.len() as u32).to_le_bytes().to_vec();
-                    body.extend_from_slice(&COVER_JPEG[at.min(COVER_JPEG.len())..(at + 700).min(COVER_JPEG.len())]);
+                    body.extend_from_slice(
+                        &COVER_JPEG[at.min(COVER_JPEG.len())..(at + 700).min(COVER_JPEG.len())],
+                    );
                     p.net_answer(true, &body, &cx)
                 }
                 _ => p.net_answer(false, b"", &cx),
@@ -800,10 +802,14 @@ fn the_cards_covers_come_while_a_song_plays() {
         .iter()
         .filter(|&&al| {
             let m = &p.lib.m;
-            (0..m.sleeves.len()).any(|k| m.sleeve_of[k] == al && matches!(m.sleeves[k], Thumb::Made(_)))
+            (0..m.sleeves.len())
+                .any(|k| m.sleeve_of[k] == al && matches!(m.sleeves[k], Thumb::Made(_)))
         })
         .count();
-    assert_eq!(shown, n, "every card album's cover in while it played: {asked:?}");
+    assert_eq!(
+        shown, n,
+        "every card album's cover in while it played: {asked:?}"
+    );
 }
 
 #[test]
