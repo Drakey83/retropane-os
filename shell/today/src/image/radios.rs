@@ -1315,12 +1315,13 @@ pub(super) fn bt_pass(
             *s = Some(p);
         }
         let answer = bt_action(shell, a);
-        if *acts_said < 40 && !matches!(a, rp_hid::keymap::Action::Pointer { .. }) {
+        // by name, never the key itself (a typed character could be a
+        // password's; R938: and 1.3 KB of printing no longer in the image)
+        if *acts_said < 40
+            && let Some(p) = press_name(a)
+        {
             *acts_said += 1;
-            let _ = writeln!(
-                RunLog,
-                "bluetooth: its {a:?}: the shell's answer {answer:?}"
-            );
+            let _ = writeln!(RunLog, "bluetooth: its {p}: the shell's answer {answer:?}");
         }
         match answer {
             Action::BackToLoader => out.back = true,

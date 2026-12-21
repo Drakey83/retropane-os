@@ -21,6 +21,13 @@ static LINE: Lend<BtLine> = Lend::new();
 static NOW: Lend<Option<State>> = Lend::new();
 /// Reports read, for the run's log.
 pub static REPORTS: AtomicU32 = AtomicU32::new(0);
+/// R934: packets read off the controller's own line, and those on its
+/// link that weren't a report it reads (kit c716246f's second game read 0
+/// reports this way, the first 10517 off the headset's line), with the
+/// first such packet's head: the next run says which.
+pub static LINE_PACKETS: AtomicU32 = AtomicU32::new(0);
+static ON_LINK: AtomicU32 = AtomicU32::new(0);
+static FIRST: Lend<[u8; 12]> = Lend::new();
 
 /// The controller's record from the handover's bytes after a headset's
 /// (`b`: the controller's 24); false if it isn't one.
@@ -60,7 +67,14 @@ pub fn read() -> Option<rp_hal_cabi::Pad> {
             })
             .flatten();
         let Some(n) = n else { break };
-        tap(&buf[..n.min(buf.len())]);
+        let p = &buf[..n.min(buf.len())];
+        LINE_PACKETS.fetch_add(1, Relaxed);
+        if !tap(p) && on_link(p) && ON_LINK.fetch_add(1, Relaxed) == 0 {
+            let mut head = [0u8; 12];
+            let k = p.len().min(12);
+            head[..k].copy_from_slice(&p[..k]);
+            let _ = FIRST.put(head);
+        }
     }
     let s = NOW.with(|n| *n).flatten().unwrap_or(State {
         axes: [128, 128, 128, 128, 0, 0],
@@ -73,6 +87,27 @@ pub fn read() -> Option<rp_hal_cabi::Pad> {
         reserved: 0,
         buttons: s.buttons,
     })
+}
+
+/// Whether `p` is an ACL packet on the controller's link.
+fn on_link(p: &[u8]) -> bool {
+    let handle = PAD.with(|d| d.handle);
+    matches!(p, [2, h0, h1, ..] if Some(u16::from_le_bytes([*h0, *h1]) & 0x0FFF) == handle)
+}
+
+/// The own line's count for the run's log (R934).
+pub fn line_note(out: &mut dyn core::fmt::Write) {
+    let Some(()) = LINE.with(|_| ()) else { return };
+    let _ = write!(
+        out,
+        "pad: the own line: {} packets read, {} on the controller's link not taken",
+        LINE_PACKETS.load(Relaxed),
+        ON_LINK.load(Relaxed)
+    );
+    if let Some(h) = FIRST.with(|h| *h) {
+        let _ = write!(out, " (the first began {h:02x?})");
+    }
+    let _ = writeln!(out);
 }
 
 /// The game's end: the controller's own line left as the OS takes it

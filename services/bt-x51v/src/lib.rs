@@ -90,13 +90,20 @@ pub const PAGES: u32 = 10;
 
 /// Whether a failed connection is worth paging again: no answer (page
 /// timeout 0x04, connection timeout 0x08, LMP response timeout 0x22, not
-/// established 0x3E), no room for now (limited resources 0x0D) or a
+/// established 0x3E), no room for now (limited resources 0x0D), the radio
+/// not free for it yet (command disallowed 0x0C: R930, today-0188, the
+/// controller's and the A50's first pairings each refused in the same
+/// millisecond, the search they were picked from still stopping, both
+/// paired at the owner's second tap) or a
 /// device's wait between pairings (repeated attempts 0x17), never a
 /// refusal (authentication failed 0x05, PIN missing 0x06, rejected
 /// 0x0D-0x0F's security and address refusals, the user's own "no" 0x13).
 #[must_use]
 pub const fn retry_page(why: u8) -> bool {
-    matches!(why, 0x04 | 0x08 | 0x0D | REPEATED_ATTEMPTS | 0x22 | 0x3E)
+    matches!(
+        why,
+        0x04 | 0x08 | 0x0C | 0x0D | REPEATED_ATTEMPTS | 0x22 | 0x3E
+    )
 }
 
 /// HCI's "repeated attempts" (0x17): a device's wait between pairings,
@@ -161,7 +168,7 @@ mod tests {
 
     #[test]
     fn only_silence_is_paged_again_never_a_refusal() {
-        for why in [0x04, 0x08, 0x0D, 0x17, 0x22, 0x3E] {
+        for why in [0x04, 0x08, 0x0C, 0x0D, 0x17, 0x22, 0x3E] {
             assert!(retry_page(why), "{why:#04x}");
             assert!(!wrong_pin(why), "{why:#04x}");
         }

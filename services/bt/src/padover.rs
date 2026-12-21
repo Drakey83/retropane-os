@@ -179,6 +179,9 @@ impl Pad {
         } else {
             match rest.split_first() {
                 Some((&id, d)) if id == self.id => d,
+                // R938: its full report (the OS asks for it, for the
+                // touchpad): the basic report's nine bytes after two more
+                Some((&FULL, d)) if self.id == 1 => d.get(2..11)?,
                 _ => return None,
             }
         };
@@ -234,6 +237,93 @@ impl Pad {
     }
 }
 
+/// A PS4 controller's full input report's ID (Sony's layout).
+pub const FULL: u8 = 0x11;
+
+/// R938: whether `r` (a HID report, its ID first) is a PS4 controller's
+/// full report 0x11: its basic report's nine bytes from byte 3 (read as
+/// report 1 by its descriptor), the touchpad's two fingers from byte 37.
+#[must_use]
+pub fn is_full(r: &[u8]) -> bool {
+    r.len() >= 45 && r[0] == FULL
+}
+
+/// A full report's touchpad finger `i` (0, 1): four bytes from byte 37 a
+/// finger, bit 7 of the first set when lifted, then 12-bit x and y.
+fn finger(r: &[u8], i: usize) -> Option<(i32, i32)> {
+    let b = r.get(37 + 4 * i..41 + 4 * i)?;
+    (b[0] & 0x80 == 0).then(|| {
+        (
+            i32::from(b[1]) | i32::from(b[2] & 0x0F) << 8,
+            i32::from(b[2] >> 4) | i32::from(b[3]) << 4,
+        )
+    })
+}
+
+/// R938: the touchpad as the OS's mouse. One finger moves the pointer
+/// (its counts eased to the screen: slow strokes fine, fast ones far), two
+/// scroll (the wheel), the pad's click is the left button: as a mouse's
+/// report, into the shell's one pointer path. A finger put
+/// down or a finger more or less never jumps the pointer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Touch {
+    last: Option<(i32, i32)>,
+    two: bool,
+    rem: (i32, i32),
+    roll: i32,
+    click: bool,
+}
+
+/// Counts of the touchpad's travel (1920 across) a wheel step takes.
+const ROLL: i32 = 48;
+
+impl Touch {
+    /// Nothing touched yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            last: None,
+            two: false,
+            rem: (0, 0),
+            roll: 0,
+            click: false,
+        }
+    }
+
+    /// A full report ([`is_full`]) and the pad's click: the pointer's
+    /// motion, wheel and buttons when anything changed.
+    #[inline(never)]
+    pub fn step(&mut self, r: &[u8], click: bool) -> Option<(i32, i32, i32, u32)> {
+        let f = [finger(r, 0), finger(r, 1)];
+        let two = f[1].is_some();
+        let at = f[0].or(f[1]);
+        let (mut dx, mut dy, mut wheel) = (0, 0, 0);
+        if let (Some((x, y)), Some((lx, ly))) = (at, self.last)
+            && two == self.two
+        {
+            let (mx, my) = (x - lx, y - ly);
+            if two {
+                self.roll += my;
+                wheel = self.roll / ROLL;
+                self.roll %= ROLL;
+            } else {
+                // a mouse's counts: the pad's are finer (1920 across), so
+                // two make one, the odd one kept; the shell's pointer eases
+                // them (slow fine, fast far) as it does a mouse's
+                let (ax, ay) = (mx + self.rem.0, my + self.rem.1);
+                (dx, dy) = (ax / 2, ay / 2);
+                self.rem = (ax % 2, ay % 2);
+            }
+        } else {
+            (self.rem, self.roll) = ((0, 0), 0);
+        }
+        (self.last, self.two) = (at, two);
+        let changed = click != self.click;
+        self.click = click;
+        (changed || dx != 0 || dy != 0 || wheel != 0).then_some((dx, dy, wheel, u32::from(click)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +331,126 @@ mod tests {
     /// The PS4 controller's report 1 as its descriptor lays it out: X, Y,
     /// Z, Rz a byte each, the hat's 4 bits, 14 buttons, 6 bits of counter,
     /// Rx, Ry.
+    /// R938: the full report (asked for by the OS for the touchpad) reads
+    /// as the basic one in a game, and its fingers move the pointer.
+    #[test]
+    fn the_full_report_plays_and_its_touchpad_points() {
+        let p = ds4();
+        let mut r = vec![0u8; 78];
+        r[0] = FULL;
+        r[3..12].copy_from_slice(&[0, 255, 128, 64, 0x02 | 1 << 5, 1 << 1, 0, 10, 250]);
+        r[37] = 0x80;
+        r[41] = 0x80;
+        let mut h4 = vec![2, 0x0B, 0x20, 0, 0, 0, 0, 0x41, 0, 0xA1];
+        h4.extend_from_slice(&r);
+        let s = p.read(&h4).unwrap();
+        assert_eq!(
+            (s.axes, s.hat, s.buttons),
+            ([0, 255, 128, 64, 10, 250], 2, 1 << 1 | 1 << 5)
+        );
+        assert!(is_full(&r));
+        assert_eq!([finger(&r, 0), finger(&r, 1)], [None, None]);
+        let put = |r: &mut [u8], i: usize, x: i32, y: i32| {
+            let at = 37 + 4 * i;
+            r[at] = 0;
+            r[at + 1] = x as u8;
+            r[at + 2] = (x >> 8) as u8 & 0x0F | (y as u8 & 0x0F) << 4;
+            r[at + 3] = (y >> 4) as u8;
+        };
+        put(&mut r, 0, 1000, 500);
+        assert_eq!([finger(&r, 0), finger(&r, 1)], [Some((1000, 500)), None]);
+        let mut t = Touch::default();
+        // put down: no jump
+        assert_eq!(
+            {
+                put(&mut r, 0, 1000, 500);
+                r[41] = 0x80;
+                t.step(&r, false)
+            },
+            None
+        );
+        // half the counts, the odd one kept for the next
+        assert_eq!(
+            {
+                put(&mut r, 0, 1009, 500);
+                r[41] = 0x80;
+                t.step(&r, false)
+            },
+            Some((4, 0, 0, 0))
+        );
+        assert_eq!(
+            {
+                put(&mut r, 0, 1110, 439);
+                r[41] = 0x80;
+                t.step(&r, false)
+            },
+            Some((51, -30, 0, 0))
+        );
+        // lifted and put down elsewhere: no jump
+        assert_eq!(
+            {
+                r[37] = 0x80;
+                r[41] = 0x80;
+                t.step(&r, false)
+            },
+            None
+        );
+        assert_eq!(
+            {
+                put(&mut r, 0, 10, 10);
+                r[41] = 0x80;
+                t.step(&r, false)
+            },
+            None
+        );
+        // the click alone is the left button, down and up
+        assert_eq!(
+            {
+                put(&mut r, 0, 10, 10);
+                r[41] = 0x80;
+                t.step(&r, true)
+            },
+            Some((0, 0, 0, 1))
+        );
+        assert_eq!(
+            {
+                put(&mut r, 0, 10, 10);
+                r[41] = 0x80;
+                t.step(&r, false)
+            },
+            Some((0, 0, 0, 0))
+        );
+        // two fingers: the wheel, the pointer still; a finger more no jump
+        assert_eq!(
+            {
+                put(&mut r, 0, 10, 10);
+                put(&mut r, 1, 300, 10);
+                t.step(&r, false)
+            },
+            None
+        );
+        assert_eq!(
+            {
+                put(&mut r, 0, 10, 106);
+                put(&mut r, 1, 300, 106);
+                t.step(&r, false)
+            },
+            Some((0, 0, 2, 0))
+        );
+        assert_eq!(
+            {
+                put(&mut r, 0, 10, 120);
+                r[41] = 0x80;
+                t.step(&r, false)
+            },
+            None
+        );
+        // too short a report, or another one, is not full
+        assert!(!is_full(&r[..44]));
+        r[0] = 1;
+        assert!(!is_full(&r));
+    }
+
     fn ds4() -> Pad {
         let f = [
             (1u8, 1u16, 0x30u16, 0x30u16, 0u16, 8u8, 1u8, false),
@@ -282,7 +492,7 @@ mod tests {
         h4[7] = 0x40;
         assert_eq!(p.read(&h4), None, "another channel");
         h4[7] = 0x41;
-        h4[10] = 0x11;
+        h4[10] = 0x12;
         assert_eq!(p.read(&h4), None, "another report");
         h4[10] = 1;
         assert_eq!(p.read(&h4).map(|s| s.hat), Some(8), "released");

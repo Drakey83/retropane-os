@@ -266,6 +266,8 @@ pub struct Service {
     pub host: Host,
     frame: [u8; FRAME],
     dev: Option<Dev>,
+    /// R938: a controller's touchpad as the mouse.
+    touch: rp_bt::padover::Touch,
     /// Reports read.
     pub reports: u32,
     /// The search: its inquiry, whether it runs, the devices numbered.
@@ -313,6 +315,7 @@ impl Service {
             host: Host::new(),
             frame: [0; FRAME],
             dev: None,
+            touch: rp_bt::padover::Touch::new(),
             reports: 0,
             inq: Inquiry::new(),
             searching: false,
@@ -339,6 +342,7 @@ impl Service {
             host: @with Host::make,
             frame: @each 0,
             dev: None,
+            touch: rp_bt::padover::Touch::new(),
             reports: 0,
             inq: Inquiry::new(),
             searching: false,
@@ -1604,6 +1608,20 @@ impl Service {
             l2cap::Note::Opened { cid, psm, .. } if psm == psm::HID_INTERRUPT => {
                 d.interrupt = Some(cid);
             }
+            _ => {}
+        }
+        // R938: a controller with both channels asked for its full report
+        // (feature report 2 read: a PS4 controller's touchpad comes only
+        // in it; another controller answers no and keeps its own)
+        if d.kind == Kind::Controller
+            && let (Some(c), Some(_), l2cap::Note::Opened { psm, .. }) = (d.control, d.interrupt, c)
+            && (psm == psm::HID_CONTROL || psm == psm::HID_INTERRUPT)
+        {
+            self.touch = rp_bt::padover::Touch::new();
+            self.host.send_on(port, c, &hidp::get_feature(0x02));
+        }
+        let Some(d) = self.dev.as_mut() else { return };
+        match c {
             l2cap::Note::Opened { cid, psm, .. } if psm == psm::SDP => {
                 d.sdp = Some(cid);
                 d.have = 0;
@@ -1646,10 +1664,22 @@ impl Service {
             }
             return;
         }
-        let hidp::Msg::Report(r) = hidp::interrupt(&self.frame[..len]) else {
-            return;
+        // R938: a PS4 controller's full report (its ID after HIDP's byte):
+        // its touchpad as the mouse after; its basic part read in place by
+        // its descriptor (the ID 1 written over the two bytes before it)
+        let full = d.kind == Kind::Controller
+            && self.frame[0] == 0xA1
+            && self.frame.get(1..len).is_some_and(rp_bt::padover::is_full);
+        let st = if full {
+            self.frame[3] = 1;
+            rp_hid::read(&d.layout, &self.frame[3..13])
+        } else {
+            let hidp::Msg::Report(r) = hidp::interrupt(&self.frame[..len]) else {
+                return;
+            };
+            rp_hid::read(&d.layout, r)
         };
-        let st = match rp_hid::read(&d.layout, r) {
+        let st = match st {
             Ok(s) => s,
             Err(rp_hid::Skip::Rollover) => return,
             Err(rp_hid::Skip::Malformed) => {
@@ -1658,6 +1688,18 @@ impl Service {
             }
         };
         self.reports += 1;
+        if full
+            && let Some((dx, dy, wheel, buttons)) = self
+                .touch
+                .step(&self.frame[1..len], st.buttons & 1 << 13 != 0)
+        {
+            act(Action::Pointer {
+                dx,
+                dy,
+                wheel,
+                buttons,
+            });
+        }
         if let (Kind::Controller, Some(m)) = (d.kind, self.map.as_mut()) {
             mapped(d, m, &st, now, act);
         } else if d.kind == Kind::Controller {

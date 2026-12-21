@@ -1904,6 +1904,7 @@ mod image {
             "pad: {} controller reports read (R925)",
             super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed)
         );
+        super::pad::line_note(&mut Out);
         super::pad::leave();
         rp_image::finish()
     }
@@ -2020,6 +2021,7 @@ mod image {
             "pad: {} controller reports read (R925)",
             super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed)
         );
+        super::pad::line_note(&mut Out);
         super::pad::leave();
         rp_image::finish()
     }
@@ -3466,6 +3468,7 @@ mod image {
                     "pad: {} controller reports read (R925)",
                     super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed)
                 );
+                super::pad::line_note(&mut Out);
                 super::pad::leave();
                 rp_image::finish()
             }
