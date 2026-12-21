@@ -1238,6 +1238,24 @@ impl Wireless {
                         named && d.name() == dev.name() && (dev.paired || d.paired)
                     })
                 })
+            })
+            .or_else(|| {
+                // the owner 2026-12-21 (kit 6b961e70: "why does controller
+                // show up double"): a bond's note, unnamed, after the
+                // pairing page had closed, matched neither the paired row
+                // (still under the search's number) nor its name, and came
+                // as a second row. A bond's number (0x80 up) joins the
+                // paired row of its kind still under a search's number.
+                self.devs.iter().position(|s| {
+                    s.as_ref().is_some_and(|d| {
+                        dev.paired
+                            && dev.id != NO_ID
+                            && dev.id >= 0x80
+                            && d.paired
+                            && d.id < 0x80
+                            && d.kind == dev.kind
+                    })
+                })
             });
         if let Some(d) = at.and_then(|i| self.devs[i].as_mut()) {
             // a paired row keeps its own number when a search sees it

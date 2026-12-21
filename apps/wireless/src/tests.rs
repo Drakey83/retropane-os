@@ -2552,3 +2552,23 @@ fn a_tap_on_the_wifi_rows_words_leaves_wifi_on() {
     tap_hit(&mut w, Hit::Switch(Radio::WiFi));
     assert!(!w.wifi, "the switch still turns it off");
 }
+
+/// The owner 2026-12-21 (kit 6b961e70: the controller twice in MY
+/// DEVICES, "Controller" and "Wireless Controller"): a bond's unnamed note
+/// joins the paired row of its kind still under the search's number.
+#[test]
+fn a_bond_s_unnamed_note_joins_the_paired_row_not_a_second_one() {
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    let mut found = Dev::new(b"Wireless Controller", Kind::Controller, true, false, None);
+    found.id = 2;
+    w.found(found);
+    let mut bond = Dev::new(b"", Kind::Controller, true, false, None);
+    bond.id = 0x80;
+    w.found(bond);
+    let rows: Vec<_> = w.devs.iter().flatten().filter(|d| d.paired).collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].id, rows[0].name()),
+        (0x80, &b"Wireless Controller"[..])
+    );
+}

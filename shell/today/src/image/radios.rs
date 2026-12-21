@@ -1325,6 +1325,12 @@ pub(super) fn bt_pass(
                 &b.svc.first_full[..usize::from(f)]
             );
         }
+        let (pieces, frames, int, ctl) = b.svc.host_trace();
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: the last pieces {pieces:04x?}; {} frames, the last to {:04x?}; interrupt {int:04x?}, control {ctl:04x?}",
+            frames.0, frames.1
+        );
         SAID.with(|s| *s = (ms, r, f, ch, have));
     }
     // the bond store sealed once the tap that changed it has its answer

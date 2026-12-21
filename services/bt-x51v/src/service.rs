@@ -815,12 +815,26 @@ impl Service {
     /// read: the log's account of a controller that says nothing.
     #[must_use]
     pub fn hid_trace(&self) -> (u8, bool, usize, (u32, u32, u32)) {
+        // (the pieces and frames, `host.pieces` and `host.frames_in`, are
+        // read by the log from `Service::host_trace`)
         let (sdp, have) = self
             .dev
             .as_ref()
             .map_or((false, 0), |d| (d.sdp.is_some(), d.have));
         let (a, r) = self.host.acl_in;
         (self.hid_ch, sdp, have, (a, r, self.host.events_in))
+    }
+
+    /// R945: the last 8 radio pieces (length, bit 15 a frame's first),
+    /// the frames made and their last 8 channels, and the controller's
+    /// interrupt and control channels: where a quiet pad's reports went.
+    #[must_use]
+    pub fn host_trace(&self) -> ([u16; 8], (u32, [u16; 8]), Option<u16>, Option<u16>) {
+        let (i, c) = self
+            .dev
+            .as_ref()
+            .map_or((None, None), |d| (d.interrupt, d.control));
+        (self.host.pieces, self.host.frames_in, i, c)
     }
 
     /// A headset that connected to us: its known quirks, read by the OS

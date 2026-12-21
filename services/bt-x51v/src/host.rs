@@ -281,6 +281,13 @@ pub struct Host {
     /// went quiet as a whole: kit 0041a87a's controller ignored seven
     /// Disconnects).
     pub events_in: u32,
+    /// R945 (kit 6b961e70: 19 pieces came in 5 s and made 1 report, none
+    /// refused): the last 8 pieces as read, each its length, bit 15 set
+    /// for a frame's first piece, and the frames they made and to which
+    /// channel (`frames_in`, the last 8 channels): where the reports went.
+    pub pieces: [u16; 8],
+    /// Whole frames made, and the last 8 frames' channels (as `pieces`).
+    pub frames_in: (u32, [u16; 8]),
     /// R885: the radio's answer to the sound link's QoS Setup (status,
     /// service type, token rate in bytes/s, latency in us), once, for the
     /// run's log ([`QOS_TOKEN_RATE`]).
@@ -370,6 +377,8 @@ impl Host {
             unsniffed: 0,
             acl_in: (0, 0),
             events_in: 0,
+            pieces: [0; 8],
+            frames_in: (0, [0; 8]),
             qos: None,
             dozing: None,
             waking: None,
@@ -441,6 +450,8 @@ impl Host {
             unsniffed: 0,
             acl_in: (0, 0),
             events_in: 0,
+            pieces: [0; 8],
+            frames_in: (0, [0; 8]),
             qos: None,
             dozing: None,
             waking: None,
@@ -1222,8 +1233,14 @@ impl Host {
                     return Some(got);
                 };
                 got.link = Some(a.handle);
+                self.pieces[self.acl_in.0 as usize % 8] =
+                    (a.data.len() as u16 & 0x7FFF) | u16::from(a.first) << 15;
                 let (cid, payload) = match line.frames.push(&a) {
-                    Ok(Some(f)) => f,
+                    Ok(Some(f)) => {
+                        self.frames_in.1[self.frames_in.0 as usize % 8] = f.0;
+                        self.frames_in.0 = self.frames_in.0.wrapping_add(1);
+                        f
+                    }
                     Ok(None) => return Some(got),
                     Err(_) => {
                         self.acl_in.1 += 1;
