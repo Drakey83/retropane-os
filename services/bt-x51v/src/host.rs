@@ -273,6 +273,14 @@ pub struct Host {
     pub mode: (u8, u16),
     /// The times the link was taken out of sniff.
     pub unsniffed: u32,
+    /// R945: ACL pieces read from the radio, and those refused (unread,
+    /// for no link, or broken in reassembly): the log's test of whether a
+    /// controller that went quiet stopped sending or was lost here.
+    pub acl_in: (u32, u32),
+    /// R945: radio events read (with `acl_in`, whether the radio's line
+    /// went quiet as a whole: kit 0041a87a's controller ignored seven
+    /// Disconnects).
+    pub events_in: u32,
     /// R885: the radio's answer to the sound link's QoS Setup (status,
     /// service type, token rate in bytes/s, latency in us), once, for the
     /// run's log ([`QOS_TOKEN_RATE`]).
@@ -360,6 +368,8 @@ impl Host {
             modes: 0,
             mode: (0, 0),
             unsniffed: 0,
+            acl_in: (0, 0),
+            events_in: 0,
             qos: None,
             dozing: None,
             waking: None,
@@ -429,6 +439,8 @@ impl Host {
             modes: 0,
             mode: (0, 0),
             unsniffed: 0,
+            acl_in: (0, 0),
+            events_in: 0,
             qos: None,
             dozing: None,
             waking: None,
@@ -1111,6 +1123,7 @@ impl Host {
         match self.pkt[0] {
             h4::EVENT => {
                 self.last = n;
+                self.events_in = self.events_in.wrapping_add(1);
                 got.completed = self.landed(n);
                 let mut k = 0;
                 let pkt = self.pkt;
@@ -1199,15 +1212,23 @@ impl Host {
             }
             h4::ACL => {
                 let pkt = self.pkt;
+                self.acl_in.0 = self.acl_in.0.wrapping_add(1);
                 let Ok(a) = acl::read(&pkt[..n]) else {
+                    self.acl_in.1 += 1;
                     return Some(got);
                 };
                 let Some(line) = self.lines.iter_mut().find(|l| l.handle == Some(a.handle)) else {
+                    self.acl_in.1 += 1;
                     return Some(got);
                 };
                 got.link = Some(a.handle);
-                let Ok(Some((cid, payload))) = line.frames.push(&a) else {
-                    return Some(got);
+                let (cid, payload) = match line.frames.push(&a) {
+                    Ok(Some(f)) => f,
+                    Ok(None) => return Some(got),
+                    Err(_) => {
+                        self.acl_in.1 += 1;
+                        return Some(got);
+                    }
                 };
                 let len = payload.len().min(FRAME);
                 frame[..len].copy_from_slice(&payload[..len]);

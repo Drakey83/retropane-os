@@ -810,6 +810,19 @@ impl Service {
             .is_some_and(|s| s.addr == *addr && s.stage() != crate::sink::Stage::Over)
     }
 
+    /// R945: the connected device's HID channels so far (as
+    /// `hid_ch`), whether its SDP channel is open, and the record bytes
+    /// read: the log's account of a controller that says nothing.
+    #[must_use]
+    pub fn hid_trace(&self) -> (u8, bool, usize, (u32, u32, u32)) {
+        let (sdp, have) = self
+            .dev
+            .as_ref()
+            .map_or((false, 0), |d| (d.sdp.is_some(), d.have));
+        let (a, r) = self.host.acl_in;
+        (self.hid_ch, sdp, have, (a, r, self.host.events_in))
+    }
+
     /// A headset that connected to us: its known quirks, read by the OS
     /// when [`Event::Connected`] named it.
     pub fn set_sink_quirks(&mut self, addr: &Addr, quirks: u32) {
@@ -1397,16 +1410,12 @@ impl Service {
             };
             let on = d.link;
             let _ = self.host.open(port, on, first);
-            // R945: a controller's HID channels opened beside its SDP, not
-            // after: a PS4 controller hangs up about 8 s after connecting
-            // with them closed, and with Wi-Fi on the air its SDP took 5.5
-            // to 6 s (today-0189, kit c8a72c78: gone 7.6 to 8.7 s in, 0
-            // reports; 2.5 s with Wi-Fi off, where it stayed). Reports
-            // before its descriptor is read are refused, and harmless.
-            if first == psm::SDP {
-                let _ = self.host.open(port, on, psm::HID_CONTROL);
-            }
-            if let Some(d) = self.dev.as_mut() {
+            // (kit 0041a87a opened HID beside SDP here: the controller then
+            // sat connected 47 s with no record read, no report and no
+            // answer to a disconnect; HID waits for SDP again)
+            if first != psm::SDP
+                && let Some(d) = self.dev.as_mut()
+            {
                 d.hid_asked = true;
             }
         }

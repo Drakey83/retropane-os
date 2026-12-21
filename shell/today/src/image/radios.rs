@@ -1303,15 +1303,20 @@ pub(super) fn bt_pass(
     // R945: a controller's reports said each 5 s while they change (kit
     // c8a72c78's froze with nothing said of them), and its first full
     // report's bytes once
-    static SAID: rt::Global<(u32, u32, u8)> = rt::Global::new((0, 0, 0));
+    static SAID: rt::Global<(u32, u32, u8, u8, usize)> = rt::Global::new((0, 0, 0, 0, 0));
     if ms.wrapping_sub(SAID.with(|s| s.0)) >= 5_000
         && let Some((_, rp_bt::bonds::Kind::Controller)) = b.svc.connected()
     {
         let (r, f) = (b.svc.reports + b.svc.bad, b.svc.first_full_n);
-        if SAID.with(|s| (s.1, s.2)) != (r, f) {
+        let (ch, sdp, have, acl) = b.svc.hid_trace();
+        // (kit 0041a87a: a controller that sent nothing was never said)
+        if SAID.with(|s| (s.1, s.2, s.3, s.4)) != (r, f, ch, have) || r == 0 {
             let _ = writeln!(
                 RunLog,
-                "bluetooth: controller {} reports, {} full, {} refused, {} points, the last {} ms ago; first full {:02x?}",
+                "bluetooth: controller channels {ch:06b}, SDP open {sdp} with {have} bytes, radio pieces {} ({} refused), events {}; {} reports, {} full, {} refused, {} points, the last {} ms ago; first full {:02x?}",
+                acl.0,
+                acl.1,
+                acl.2,
                 b.svc.reports,
                 b.svc.fulls,
                 b.svc.bad,
@@ -1320,7 +1325,7 @@ pub(super) fn bt_pass(
                 &b.svc.first_full[..usize::from(f)]
             );
         }
-        SAID.with(|s| *s = (ms, r, f));
+        SAID.with(|s| *s = (ms, r, f, ch, have));
     }
     // the bond store sealed once the tap that changed it has its answer
     if let Some(t) = b.save_owed
