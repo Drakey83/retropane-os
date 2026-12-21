@@ -507,6 +507,13 @@ int rp_input_poll( struct rp_event *ev )
 	return host->input_poll( host->ctx, ev );
 }
 
+int rp_pad_read( struct rp_pad *out )
+{
+	/* R925: a recording's game plays its demo on the PC, no controller */
+	(void)out;
+	return 0;
+}
+
 int rp_gfx_open( struct rp_gfx *g )
 {
 	return host->gfx_open( host->ctx, g ) < 0 ? RP_PC_Fail( ENODEV ) : 0;

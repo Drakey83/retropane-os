@@ -65,6 +65,8 @@ pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     sound: Option<&'a mut dyn Voice>,
     /// The game's input, where the image has it.
     input: Option<&'a mut dyn Events>,
+    /// R925: the controller the OS handed over, read when the game asks.
+    pad: Option<fn() -> Option<rp_hal_cabi::Pad>>,
     /// The 2700G, where the image gives it to the program.
     screen: Option<&'a mut dyn Screen>,
     /// When the screen was last pumped from a clock read, and how often
@@ -220,6 +222,7 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
             screen_idle: false,
             screen_pump_us: SCREEN_PUMP_US,
             input: None,
+            pad: None,
             library: None,
             refused: None,
             cwd: ([0; CWD], 0),
@@ -335,6 +338,11 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
     /// `rp_input_open` and `rp_input_poll` reach.
     pub fn set_input(&mut self, input: &'a mut dyn Events) {
         self.input = Some(input);
+    }
+
+    /// R925: what `rp_pad_read` reaches (the runner's controller).
+    pub fn set_pad(&mut self, pad: fn() -> Option<rp_hal_cabi::Pad>) {
+        self.pad = Some(pad);
     }
 
     /// How often a clock read may pump the screen, in microseconds (0:
@@ -674,6 +682,10 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         let now = self.clock.at((self.ticks)());
         let input = self.input.as_mut().ok_or(Errno::NoSys)?;
         input.open(Turn::from_c(turn).ok_or(Errno::Invalid)?, now)
+    }
+
+    fn pad_read(&mut self) -> Result<Option<rp_hal_cabi::Pad>, Errno> {
+        Ok(self.pad.ok_or(Errno::NoSys)?())
     }
 
     fn input_poll(&mut self) -> Result<Option<Event>, Errno> {

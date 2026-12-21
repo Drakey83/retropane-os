@@ -1457,6 +1457,108 @@ static int RP_DemoShots( void )
 	return 1;
 }
 
+/*
+R925: a Bluetooth controller (the owner, 2026-12-20: "half life cant be
+controlled by my BT controller"), its state from the OS's handover read
+each frame, as the engine's own PS4 backend feeds it (platform/ps4):
+the sticks and triggers as the joystick's axes (the left stick moves, the
+right looks; the triggers press R2 and L2 past their threshold), the
+buttons as keys of their own (K_AUX7 and up: the X51v's buttons are
+AUX1-6), bound in rp_binds.cfg and remappable. In a menu or the console
+the D-pad is the arrows, Cross Enter and Circle or Options Escape.
+*/
+static const struct { uint32_t bit; int key; } rp_pad_keys[] =
+{
+	{ 0,  K_PADDLE3_BUTTON }, // Square: reload
+	{ 1,  K_PADDLE1_BUTTON }, // Cross: jump
+	{ 2,  K_PADDLE2_BUTTON }, // Circle: duck
+	{ 3,  K_PADDLE4_BUTTON }, // Triangle: use
+	{ 4,  K_MISC_BUTTON },    // L1: the weapon before
+	{ 5,  K_MISC2_BUTTON },   // R1: the next weapon
+	{ 8,  K_BACK_BUTTON },    // Share: the scores
+	{ 9,  K_ESCAPE },         // Options: the menu
+	{ 10, K_LSTICK },         // L3: walk
+	{ 11, K_RSTICK },         // R3: the flashlight
+	{ 12, K_MODE_BUTTON },    // PS
+	{ 13, K_TOUCHPAD },       // the touchpad
+};
+
+static struct
+{
+	qboolean seen;      // a controller answered (logged once)
+	uint32_t buttons;   // the keys held down for it, a bit each
+	int hat_key;        // the D-pad's key held, or 0
+	short axes[MAX_AXES];
+} rp_pad;
+
+static void RP_PadKey( int key, qboolean down )
+{
+	// a menu or the console: Cross Enter, Circle Escape
+	if( cls.key_dest != key_game )
+	{
+		if( key == K_PADDLE1_BUTTON ) key = K_ENTER;
+		else if( key == K_PADDLE2_BUTTON ) key = K_ESCAPE;
+	}
+	Key_Event( key, down );
+}
+
+static void RP_PadAxis( engineAxis_t axis, short v )
+{
+	if( rp_pad.axes[axis] == v )
+		return;
+	rp_pad.axes[axis] = v;
+	Joy_AxisMotionEvent( axis, v );
+}
+
+static void RP_Pad( void )
+{
+	struct rp_pad p;
+	size_t i;
+	int hat_key = 0;
+
+	if( rp_pad_read( &p ) != 1 )
+		return;
+	if( !rp_pad.seen )
+	{
+		rp_pad.seen = true;
+		fprintf( stderr, "in_rp: a controller (R925): the sticks, triggers and buttons read\n" );
+	}
+	for( i = 0; i < ARRAYSIZE( rp_pad_keys ); i++ )
+	{
+		uint32_t m = 1u << rp_pad_keys[i].bit;
+		qboolean down = ( p.buttons & m ) != 0;
+
+		if( down != (( rp_pad.buttons & m ) != 0 ))
+		{
+			RP_PadKey( rp_pad_keys[i].key, down );
+			rp_pad.buttons ^= m;
+		}
+	}
+	// the D-pad: its four directions (a diagonal is its nearer one)
+	if( p.hat < 8 )
+	{
+		static const int game[4] = { K_DPAD_UP, K_DPAD_RIGHT, K_DPAD_DOWN, K_DPAD_LEFT };
+		static const int menu[4] = { K_UPARROW, K_RIGHTARROW, K_DOWNARROW, K_LEFTARROW };
+		int d = (( p.hat + 1 ) / 2 ) % 4;
+
+		hat_key = cls.key_dest == key_game ? game[d] : menu[d];
+	}
+	if( hat_key != rp_pad.hat_key )
+	{
+		if( rp_pad.hat_key )
+			Key_Event( rp_pad.hat_key, false );
+		if( hat_key )
+			Key_Event( hat_key, true );
+		rp_pad.hat_key = hat_key;
+	}
+	RP_PadAxis( JOY_AXIS_SIDE, (short)bound( -32768, ( p.axes[0] - 128 ) * 256, 32767 ));
+	RP_PadAxis( JOY_AXIS_FWD, (short)bound( -32768, ( p.axes[1] - 128 ) * 256, 32767 ));
+	RP_PadAxis( JOY_AXIS_YAW, (short)bound( -32768, ( p.axes[2] - 128 ) * 256, 32767 ));
+	RP_PadAxis( JOY_AXIS_PITCH, (short)bound( -32768, ( p.axes[3] - 128 ) * 256, 32767 ));
+	RP_PadAxis( JOY_AXIS_LT, (short)( p.axes[4] * 32767 / 255 ));
+	RP_PadAxis( JOY_AXIS_RT, (short)( p.axes[5] * 32767 / 255 ));
+}
+
 void Platform_RunEvents( void )
 {
 	struct rp_event ev;
@@ -1502,6 +1604,8 @@ void Platform_RunEvents( void )
 			;
 		return;
 	}
+
+	RP_Pad( );
 
 	while( rp_input_poll( &ev ) == 1 )
 	{

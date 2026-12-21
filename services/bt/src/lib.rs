@@ -75,6 +75,7 @@ pub mod hidp;
 pub mod inquiry;
 pub mod l2cap;
 pub mod obex;
+pub mod padover;
 pub mod rfcomm;
 pub mod room;
 pub mod sco;

@@ -150,6 +150,21 @@ int rp_input_open(int turn);
  * -1 with errno (EBADF: not open). The last 32 events are kept. */
 int rp_input_poll(struct rp_event *ev);
 
+/* A game controller the OS handed over (R925): its state now. */
+struct rp_pad {
+    uint8_t axes[6]; /* left stick across, down; right stick across, down;
+                        left trigger, right trigger: 0-255, a stick's
+                        middle 128 */
+    uint8_t hat;     /* the D-pad: 0 up, clockwise in eighths; 8 released */
+    uint8_t reserved;
+    uint32_t buttons; /* held, the controller's button 1 bit 0 (PS4: Square,
+                         Cross, Circle, Triangle, L1, R1, L2, R2, Share,
+                         Options, L3, R3, PS, the touchpad) */
+};
+/* 1 with the controller's state in *out, 0 with no controller, -1 with
+ * errno (ENOSYS: no controller support on this system). */
+int rp_pad_read(struct rp_pad *out);
+
 /*
  * Modules: a big program's libraries (ADR-0039). A module is a file the
  * OS's build linked at the address it runs at, against this runner; it is

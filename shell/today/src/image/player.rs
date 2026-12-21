@@ -106,6 +106,30 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
     r.len()
 }
 
+/// R925: a connected controller for the game (`rp_bt::padover`), its
+/// record in `out` after the headset's; its length (0: none). The port's
+/// sends finished and a search ended, so the game takes a quiet line.
+#[inline(never)]
+pub(super) fn pad_to_game(b: &mut Bt, out: &mut [u8]) -> usize {
+    let Some(r) = b.svc.pad_out() else {
+        return 0;
+    };
+    let Some(port) = b.port.as_mut() else {
+        return 0;
+    };
+    let Some(to) = out.get_mut(..r.len()) else {
+        return 0;
+    };
+    if b.svc.searching() {
+        let mut log = RunLog;
+        b.svc.stop(&mut log, port);
+    }
+    port.finish_sends();
+    to.copy_from_slice(&r);
+    let _ = writeln!(RunLog, "game: the controller handed to the game (R925)");
+    r.len()
+}
+
 /// M7b: the headset's stream back from the game: its numbers carried
 /// on, or closed as the game's record says.
 #[inline(never)]

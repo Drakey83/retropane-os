@@ -109,6 +109,9 @@ pub struct Headset<'a, L: Line> {
     /// and reads, the feeds, and the longest wait between two (ms: the
     /// game starving the pump).
     pub clock: Option<(fn() -> u32, u32)>,
+    /// R925: a packet the controller's (its reports) taken off the line
+    /// before the stream sees it; true when it took it.
+    pub tap: Option<fn(&[u8]) -> bool>,
     /// The timer's ticks in the encoder.
     pub enc_ticks: u64,
     /// The timer's ticks in the radio's sends and reads.
@@ -179,6 +182,7 @@ impl<'a, L: Line> Headset<'a, L> {
             last_t: 0,
             low_bitpool: h.bitpool,
             clock: None,
+            tap: None,
             enc_ticks: 0,
             line_ticks: 0,
             feeds: 0,
@@ -232,7 +236,11 @@ impl<'a, L: Line> Headset<'a, L> {
         // never started.
         let _ = self.line.free();
         while let Some(n) = self.line.packet(&mut self.out) {
-            self.media.heard(&self.out[..n.min(PACKET)]);
+            let p = &self.out[..n.min(PACKET)];
+            if self.tap.is_some_and(|t| t(p)) {
+                continue;
+            }
+            self.media.heard(p);
         }
         // what was held goes first, as the radio freed buffers
         while self.held_n > 0 {

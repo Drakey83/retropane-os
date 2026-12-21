@@ -169,6 +169,23 @@ bind L1_BUTTON invprev
 bind R1_BUTTON invnext
 bind C_BUTTON impulse 100
 bind Z_BUTTON +attack2
+bind R2_BUTTON +attack
+bind L2_BUTTON +attack2
+bind PADDLE1 +jump
+bind PADDLE2 +duck
+bind PADDLE3 +reload
+bind PADDLE4 +use
+bind MISC_BUTTON invprev
+bind MISC2_BUTTON invnext
+bind STICK1 +speed
+bind STICK2 impulse 100
+bind BACK +showscores
+bind TOUCHPAD impulse 100
+bind DPAD_UP impulse 100
+bind DPAD_DOWN +use
+bind DPAD_LEFT invprev
+bind DPAD_RIGHT invnext
+hud_fastswitch 1
 unbind MOUSE1
 sensitivity 12.8
 rp_tk_alpha 0.18
@@ -180,7 +197,7 @@ echo rp_binds.cfg: the X51v's buttons bound
 /// (the pen's tap is not bound: the owner, 2026-11-16, only the D-pad's
 /// centre fires; dragging looks around).
 #[cfg(test)]
-const KEY_NAMES: [&str; 13] = [
+const KEY_NAMES: [&str; 29] = [
     "UPARROW",
     "DOWNARROW",
     "LEFTARROW",
@@ -194,6 +211,22 @@ const KEY_NAMES: [&str; 13] = [
     "R1_BUTTON",
     "C_BUTTON",
     "Z_BUTTON",
+    "R2_BUTTON",
+    "L2_BUTTON",
+    "PADDLE1",
+    "PADDLE2",
+    "PADDLE3",
+    "PADDLE4",
+    "MISC_BUTTON",
+    "MISC2_BUTTON",
+    "STICK1",
+    "STICK2",
+    "BACK",
+    "TOUCHPAD",
+    "DPAD_UP",
+    "DPAD_DOWN",
+    "DPAD_LEFT",
+    "DPAD_RIGHT",
 ];
 /// [`BINDS`]' file in the game's folder on the card.
 pub const BINDS_FILE: &str = "rp_binds.cfg";
@@ -207,14 +240,15 @@ pub const BINDS_FILE: &str = "rp_binds.cfg";
 /// config's layout 3 kept the old order: the owner, run 279, "the record
 /// and wifi swap got swapped back"; 5: the touch keys' glass at 0.18, the
 /// owner 2026-11-22, which 0c35f47a made in [`BINDS`] without raising this,
-/// so his saved layout 4 kept 0.25). [`LAYOUT_OF`] holds the binds' sum
+/// so his saved layout 4 kept 0.25; 6: a Bluetooth controller's buttons and
+/// D-pad, R925, the owner 2026-12-20). [`LAYOUT_OF`] holds the binds' sum
 /// each layout was raised for: a test fails a change to [`BINDS`] that
 /// left the number as it was.
-pub const LAYOUT: u32 = 5;
+pub const LAYOUT: u32 = 6;
 /// The CRC-32 of [`BINDS`] when [`LAYOUT`] was last raised (read by the
 /// test that guards [`LAYOUT`] only).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const LAYOUT_OF: u32 = 0xFBEB6547;
+pub const LAYOUT_OF: u32 = 0x455C90E4;
 
 /// The 2700G's clock while the game draws (the runner's `-rpclock`: PLL
 /// M, N, P, the cores' divider): 125.67 / 1, the owner's ruling of

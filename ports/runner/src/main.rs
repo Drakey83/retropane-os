@@ -64,6 +64,8 @@ mod cpu;
 #[cfg(target_os = "none")]
 mod gfx;
 #[cfg(target_os = "none")]
+mod pad;
+#[cfg(target_os = "none")]
 mod panel;
 
 #[cfg(target_os = "none")]
@@ -1897,6 +1899,8 @@ mod image {
         );
         longest_quiet();
         panel::done(b"The replay is over.|Its numbers are in|the card log.");
+        let _ = writeln!(Out, "pad: {} controller reports read (R925)", super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed));
+        super::pad::leave();
         rp_image::finish()
     }
 
@@ -2007,6 +2011,8 @@ mod image {
         let _ = writeln!(Out, "\nrunner: the program called exit({code})");
         longest_quiet();
         panel::done(b"The program ended|itself. Back to the|loader.");
+        let _ = writeln!(Out, "pad: {} controller reports read (R925)", super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed));
+        super::pad::leave();
         rp_image::finish()
     }
 
@@ -2404,13 +2410,26 @@ mod image {
         let gpio: &'static SharedGpio = gpio;
         // M7b: a headset's running stream the OS handed the game: the
         // game's sound goes there (the codec left off).
-        let handed = {
+        // R925: a controller's record after the headset's, or alone
+        let (handed, pad_in) = {
             let mut b = [0u8; 64];
             let n = rt::handed(&mut b);
-            (n == rp_bt::handover::LEN)
-                .then(|| rp_bt::handover::Handed::from_bytes(&b[..n]))
-                .flatten()
+            let (hs, pad) = match n {
+                rp_bt::handover::LEN => (Some(&b[..n]), None),
+                rp_bt::padover::LEN => (None, Some(&b[..n])),
+                _ if n == rp_bt::handover::LEN + rp_bt::padover::LEN => {
+                    (Some(&b[..rp_bt::handover::LEN]), Some(&b[rp_bt::handover::LEN..n]))
+                }
+                _ => (None, None),
+            };
+            (
+                hs.and_then(rp_bt::handover::Handed::from_bytes),
+                pad.is_some_and(super::pad::take),
+            )
         };
+        if pad_in {
+            let _ = writeln!(uart, "pad: the OS handed over a controller (R925)");
+        }
         if let Some(h) = &handed {
             let _ = writeln!(
                 uart,
@@ -2451,6 +2470,19 @@ mod image {
                 None
             }
         };
+        let mut headset = headset;
+        if pad_in {
+            match headset.as_mut() {
+                // its reports taken off the headset's line
+                Some(h) => h.tap = Some(super::pad::tap),
+                None if super::pad::own_line() => {
+                    let _ = writeln!(uart, "pad: the radio's line read for the controller alone");
+                }
+                None => {
+                    let _ = writeln!(uart, "pad: the radio's line isn't granted: no controller");
+                }
+            }
+        }
         let voice = match (
             if headset.is_some() { None } else { speaker },
             scratch.take(),
@@ -2851,6 +2883,9 @@ mod image {
             None => {
                 let _ = writeln!(uart, "input: none (no keypad or SSP1)");
             }
+        }
+        if pad_in {
+            s.set_pad(super::pad::read);
         }
         // R570: the OS's ask to end (Power held), said to the game as an
         // input event so it closes its demo and settings itself
@@ -3417,7 +3452,9 @@ mod image {
             Ok(code) => {
                 let _ = writeln!(uart, "runner: the program returned {code}");
                 panel::done(b"The program ended.|Back to the loader.");
-                rp_image::finish()
+                let _ = writeln!(Out, "pad: {} controller reports read (R925)", super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed));
+                super::pad::leave();
+        rp_image::finish()
             }
             Err(e) => {
                 let _ = writeln!(uart, "runner: {PROGRAM} was not started ({e:?})");

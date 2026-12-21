@@ -49,6 +49,10 @@ pub struct Media {
     pub cover_look: bool,
     pub cover_in: bool,
     pub cover_ms: Option<(u32, u32)>,
+    /// R923: when the deck's and the cover's pictures were last looked
+    /// at ([`Self::heal`]); a piece refused for want of room, retried.
+    pub healed_at: u32,
+    pub roomless: bool,
     pub hub_busy: bool,
     /// The row of Spotify's page whose cover is on its way (one at a time:
     /// the connection keeps one answer).
@@ -121,6 +125,70 @@ impl Media {
             } else if ms.wrapping_sub(looked) >= crate::cloud::POLL_MS {
                 (self.cover_ms, self.cover_look) = (Some((asked, ms)), true);
             }
+        }
+    }
+
+    /// R923 (the owner, 2026-12-20: the hero "often doesnt get/display
+    /// the album art and more then half of the time it doesnt diplay its
+    /// animation"): the deck's pieces and the cover held as read while
+    /// their pictures were gone (taken back while the program was away,
+    /// its warm copy's frozen pictures not all put back, the shell short
+    /// of room): the deck drew empty glass that never moved and the sleeve
+    /// bare, and nothing read them again. Once a second each is looked at
+    /// (the OS maps the picture, nothing copied) and one gone is read
+    /// again; a piece refused for want of room is asked again too, never
+    /// left failed for good (a file of the wrong size still is: an old
+    /// card).
+    pub fn heal(&mut self, cx: &Ctx) {
+        let Some(pics) = cx.pics else { return };
+        if cx.ms.wrapping_sub(self.healed_at) < 1000 {
+            return;
+        }
+        self.healed_at = cx.ms;
+        let gone = |t: Thumb| matches!(t, Thumb::Made(p) if pics.read(p, |_| ()).is_none());
+        // (a tonearm piece is read again at the place the arm is at)
+        let mut lost = 0;
+        for a in &mut self.m.art {
+            if gone(*a) {
+                *a = Thumb::No;
+                lost += 1;
+            }
+        }
+        for i in 0..self.m.arm_in.len() {
+            if gone(self.m.arm_in[i]) {
+                self.m.arm_in = [Thumb::No; 2];
+                self.m.arm_in_at = ARM_NONE;
+                lost += 1;
+                break;
+            }
+        }
+        if gone(self.m.cover) && self.reading == 0 && !self.started {
+            self.m.cover = Thumb::No;
+            (self.cover_told, self.cover_look, self.cover_in, self.cover_ms) =
+                (false, false, false, None);
+            lost += 1;
+        }
+        if core::mem::take(&mut self.roomless) {
+            for a in &mut self.m.art {
+                if *a == Thumb::Failed {
+                    *a = Thumb::No;
+                }
+            }
+            if self.m.cover == Thumb::Failed && self.reading == 0 && !self.started {
+                self.m.cover = Thumb::No;
+                (self.cover_told, self.cover_look, self.cover_in, self.cover_ms) =
+                    (false, false, false, None);
+            }
+        }
+        if lost > 0 {
+            let mut said = [0u8; 64];
+            let mut line = rp_app::Bytes::new(&mut said);
+            let _ = core::fmt::Write::write_fmt(
+                &mut line,
+                format_args!("the deck's pictures: {lost} gone, read again (R923)"),
+            );
+            let k = line.len();
+            self.m.said = Text::of(&said[..k]);
         }
     }
 
@@ -366,6 +434,8 @@ impl Media {
             cover_look: false,
             cover_in: false,
             cover_ms: None,
+            healed_at: 0,
+            roomless: false,
             hub_busy: false,
             row: None,
             m: @with music_app::Music::make,
@@ -571,7 +641,10 @@ impl Media {
         let mut said = [0u8; 48];
         let mut line = rp_app::Bytes::new(&mut said);
         let _ =
-            core::fmt::Write::write_fmt(&mut line, format_args!("Spotify's cover: in, {w} x {h}"));
+            core::fmt::Write::write_fmt(&mut line, format_args!(
+                "{}'s cover: in, {w} x {h}",
+                if self.m.song.n == Some(RADIO_SONG) { "Spotify" } else { "the card song" }
+            ));
         let k = line.len();
         self.m.said = Text::of(&said[..k]);
     }
@@ -620,7 +693,12 @@ impl Media {
             if self.acc.is_none() {
                 self.acc = pics.alloc(side, side);
             }
-            let Some(a) = self.acc else { return fail(self) };
+            let Some(a) = self.acc else {
+                // no room: asked again a second on (R923)
+                self.roomless = true;
+                self.m.said = Text::of(b"a cover: no room for it, asked again (R923)");
+                return fail(self);
+            };
             pics.write(a, |px| px.fill(0));
         }
         let Some(acc) = self.acc else {
@@ -1253,6 +1331,12 @@ impl Media {
                         });
                         Some(pic)
                     });
+                // (a right-sized file with no room for it: asked again,
+                // R923; a wrong-sized one is an old card's, failed)
+                if made.is_none() && ok && body.len() == words * 4 {
+                    self.roomless = true;
+                    self.m.said = Text::of(b"the deck's piece: no room for it, asked again (R923)");
+                }
                 self.m.art[usize::from(k)] = made.map_or(Thumb::Failed, Thumb::Made);
             }
             Ask::ArmIn(k, at) => {

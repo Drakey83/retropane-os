@@ -1601,6 +1601,7 @@ impl Program for Pages {
                     // a song may have ended since: asked again, once a
                     // second
                     self.lib.ticked(cx.ms);
+                    self.lib.heal(cx);
                 }
                 let r = self.pen(e, cx);
                 let waits = self.lib.waits();

@@ -551,7 +551,8 @@ pub(super) fn act_pass(
                     });
                     // M7b: a playing headset's stream handed to
                     // the game (the runner's sound goes there).
-                    let mut handed = [0u8; rp_bt::handover::LEN];
+                    // R925: and a connected controller's record after it
+                    let mut handed = [0u8; rp_bt::handover::LEN + rp_bt::padover::LEN];
                     // the game has the headset's stream: the song ends
                     sound::with(|p| {
                         ring_drop(p);
@@ -583,7 +584,15 @@ pub(super) fn act_pass(
                     if let Some((c, _)) = card.as_mut() {
                         c.settle_sent();
                     }
-                    let handed_len = sound::bt(|bt| bt.map_or(0, |b| hs_to_game(b, &mut handed)));
+                    let hs_len = sound::bt(|bt| {
+                        bt.map_or(0, |b| {
+                            let hs = (&mut handed[..rp_bt::handover::LEN]).try_into();
+                            hs.map_or(0, |hs| hs_to_game(b, hs))
+                        })
+                    });
+                    let handed_len = hs_len + sound::bt(|bt| {
+                        bt.map_or(0, |b| pad_to_game(b, &mut handed[hs_len..]))
+                    });
                     // (the game checks in in the loop's place: R796)
                     rt::loop_watch_off();
                     let (outcome, costs) = rp_kernel_os::run_game(&mut rp_kernel_os::Game {
@@ -601,10 +610,10 @@ pub(super) fn act_pass(
                         swap,
                         handed: &mut handed[..handed_len],
                     });
-                    if handed_len > 0 {
+                    if hs_len > 0 {
                         sound::bt(|bt| {
                             if let Some(b) = bt {
-                                hs_from_game(b, &handed[..handed_len], now_ms as u32);
+                                hs_from_game(b, &handed[..hs_len], now_ms as u32);
                             }
                         });
                     }

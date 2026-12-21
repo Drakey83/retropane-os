@@ -796,6 +796,20 @@ impl Service {
             .map(|h| h.to_bytes())
     }
 
+    /// R925: the connected controller for Game Mode's game
+    /// (`rp_bt::padover`): its link, its interrupt channel and where its
+    /// report holds each stick, trigger, the D-pad and the buttons; `None`
+    /// without a controller whose channel is open.
+    #[must_use]
+    pub fn pad_out(&self) -> Option<[u8; rp_bt::padover::LEN]> {
+        let d = self.dev.as_ref().filter(|d| d.kind == Kind::Controller)?;
+        let cid = d.interrupt?;
+        let mut f = d.layout.fields().iter().map(|f| {
+            (f.id, f.page, f.usage, f.usage_max, f.at, f.size, f.count, f.array)
+        });
+        rp_bt::padover::Pad::from_fields(d.link, cid, &mut f).map(|p| p.to_bytes())
+    }
+
     /// The stream back from the game (its record's bytes as the game
     /// left them); false if they don't read as a record (the stream then
     /// closed: nothing is guessed).

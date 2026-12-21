@@ -2548,3 +2548,59 @@ fn spotify_s_song_has_its_length_and_says_what_came_with_it() {
     assert_eq!(&said[..k], b"Spotify's song, 185 s long, its cover named");
     assert_eq!(rp_app::Program::log(&mut *p, &mut said), 0, "said once");
 }
+
+/// R923 (the owner, 2026-12-20: the hero "often doesnt get/display the
+/// album art and more then half of the time it doesnt diplay its
+/// animation"): a deck piece or the cover whose picture is taken back
+/// while the program holds it (its warm copy's pictures not all put
+/// back) is read again, never held as read with nothing drawn; a piece
+/// refused for want of room is asked again, not failed for good.
+#[test]
+fn the_decks_pictures_taken_back_are_read_again() {
+    let mut p = music_app(&ctx(0));
+    let pics = pics();
+    let cx = ctx_full(5_000, Some(pics), None);
+    give_art(&mut p.lib, &cx);
+    assert!(p.lib.m.deck_ready());
+    // two pieces and the cover gone behind the program's back
+    let Thumb::Made(a) = p.lib.m.art[0] else { panic!() };
+    let Thumb::Made(b) = p.lib.m.art[2] else { panic!() };
+    pics.free(a);
+    pics.free(b);
+    let cover = pics.alloc(kit::MUSIC_SLEEVE, kit::MUSIC_SLEEVE).unwrap();
+    p.lib.m.cover = Thumb::Made(cover);
+    pics.free(cover);
+    p.lib.heal(&cx);
+    assert_eq!(p.lib.m.art[0], Thumb::No);
+    assert_eq!(p.lib.m.art[2], Thumb::No);
+    assert_eq!(p.lib.m.cover, Thumb::No);
+    assert!(!p.lib.m.deck_ready(), "the deck waits for its pieces again");
+    assert_eq!(p.lib.m.art_wanted(), Some(0), "and asks for them");
+    assert_eq!(
+        core::str::from_utf8(p.lib.m.said.get()).unwrap(),
+        "the deck's pictures: 3 gone, read again (R923)"
+    );
+    // a piece refused for want of room: failed, then asked again a
+    // second on (an old card's wrong size stays failed)
+    let full: Vec<_> = core::iter::from_fn(|| {
+        let (_, w, h, _) = super::ART[0];
+        pics.alloc_exact(w, h)
+    })
+    .collect();
+    let (_, w, h, _) = super::ART[0];
+    p.lib.asking = Some(Ask::Art(0));
+    p.lib.net_answer(true, &vec![0u8; usize::from(w) * usize::from(h) * 4], &cx);
+    assert_eq!(p.lib.m.art[0], Thumb::Failed);
+    for f in full {
+        pics.free(f);
+    }
+    p.lib.heal(&ctx_full(5_500, Some(pics), None));
+    assert_eq!(p.lib.m.art[0], Thumb::Failed, "a second apart");
+    p.lib.heal(&ctx_full(6_000, Some(pics), None));
+    assert_eq!(p.lib.m.art[0], Thumb::No, "asked again");
+    p.lib.asking = Some(Ask::Art(2));
+    p.lib.net_answer(true, &[0u8; 8], &cx);
+    assert_eq!(p.lib.m.art[2], Thumb::Failed);
+    p.lib.heal(&ctx_full(7_000, Some(pics), None));
+    assert_eq!(p.lib.m.art[2], Thumb::Failed, "a wrong-sized file stays failed");
+}

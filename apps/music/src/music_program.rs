@@ -102,6 +102,7 @@ impl MusicApp {
                     // a song may have ended since: asked again, once a
                     // second
                     self.lib.ticked(cx.ms);
+                    self.lib.heal(cx);
                     self.cloud.step(cx.ms);
                 }
                 let r = {

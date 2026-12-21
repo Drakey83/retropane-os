@@ -557,6 +557,12 @@ impl<O: TapeOut> Sys for Taped<'_, O> {
         self.res(Call::InputOpen, r, |()| 0)
     }
 
+    // R925: the controller passed through, not taped (a game's video
+    // plays its demo, not the tape: R921)
+    fn pad_read(&mut self) -> Result<Option<rp_hal_cabi::Pad>, Errno> {
+        self.inner.pad_read()
+    }
+
     fn input_poll(&mut self) -> Result<Option<Event>, Errno> {
         let r = self.inner.input_poll();
         let mut rec = Rec::new(Call::Poll);

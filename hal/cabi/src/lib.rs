@@ -154,6 +154,24 @@ pub struct Event {
     pub time_us: u64,
 }
 
+/// A game controller's state (`struct rp_pad`, R925): what
+/// `rp_pad_read` gives.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Pad {
+    /// The left stick across and down, the right stick across and down,
+    /// the left and right triggers: 0-255, a stick's middle 128.
+    pub axes: [u8; 6],
+    /// The D-pad: 0 up, clockwise in eighths; 8 released.
+    pub hat: u8,
+    /// 0 (kept 0).
+    pub reserved: u8,
+    /// Buttons held, the controller's button 1 bit 0 (a PS4 controller:
+    /// Square, Cross, Circle, Triangle, L1, R1, L2, R2, Share, Options,
+    /// L3, R3, PS, the touchpad).
+    pub buttons: u32,
+}
+
 impl Event {
     /// No event (all zero).
     pub const NONE: Self = Self {
@@ -492,6 +510,14 @@ pub trait Sys {
     /// # Errors
     /// The input is not open.
     fn input_poll(&mut self) -> Result<Option<Event>, Errno> {
+        Err(Errno::NoSys)
+    }
+    /// A game controller's state now (`rp_pad_read`, R925); `None`
+    /// without one.
+    ///
+    /// # Errors
+    /// No controller support here (`ENOSYS`, the default).
+    fn pad_read(&mut self) -> Result<Option<Pad>, Errno> {
         Err(Errno::NoSys)
     }
     /// Takes the screen for the program's 3D frames (`rp_gfx_open`): the
@@ -1511,6 +1537,28 @@ mod face {
         };
         match with(|s| s.input_open(turn)) {
             Ok(()) => 0,
+            Err(e) => fail(e) as c_int,
+        }
+    }
+
+    /// `rp_pad_read` (R925): 1 with the controller's state in `*out`, 0
+    /// with no controller (`*out` untouched), or -1 with `errno`.
+    ///
+    /// # Safety
+    /// `out` points at a writable `struct rp_pad`.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rp_pad_read(out: *mut crate::Pad) -> c_int {
+        if out.is_null() || !out.is_aligned() {
+            return fail(Errno::Invalid) as c_int;
+        }
+        match with(|s| s.pad_read()) {
+            Ok(Some(p)) => {
+                // SAFETY: the caller's contract: a writable `struct
+                // rp_pad` at `out`, not null and aligned (both checked).
+                unsafe { out.write(p) };
+                1
+            }
+            Ok(None) => 0,
             Err(e) => fail(e) as c_int,
         }
     }
