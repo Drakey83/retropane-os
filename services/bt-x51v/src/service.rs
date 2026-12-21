@@ -252,6 +252,12 @@ struct Dev {
     /// the one the controller opened to us as we opened ours to it. Its
     /// reports are read as the first's.
     interrupt_too: Option<u16>,
+    /// R945 (today-0195: the controller opened its own HID channels while
+    /// its record was read, the X51v opened a second pair after, and the
+    /// pad slowed to 4 reports a second and stopped): the HID channels this
+    /// host asked for. One the device opened is kept; ours on the same
+    /// protocol is closed, never two sessions at once.
+    mine: [Option<u16>; 2],
     /// The controller's buttons and stick direction held, and when the
     /// direction next repeats.
     buttons: u32,
@@ -1449,7 +1455,7 @@ impl Service {
         {
             d.opens = true;
             let on = d.link;
-            let _ = self.host.open(port, on, psm::HID_CONTROL);
+            d.mine[0] = self.host.open(port, on, psm::HID_CONTROL).ok();
         }
         for c in got.channels.into_iter().flatten() {
             if FILES
@@ -1676,10 +1682,13 @@ impl Service {
         if let Some(c) = cid {
             self.host.close(port, c);
         }
-        // (not again if it was asked beside SDP: R945)
+        // (not again if it was asked beside SDP: R945; nor if the device
+        // opened its own while its record was read: today-0195)
         if let Some(d) = self.dev.as_mut().filter(|d| !d.hid_asked) {
             d.hid_asked = true;
-            let _ = self.host.open(port, d.link, psm::HID_CONTROL);
+            if d.control.is_none() && d.interrupt.is_none() {
+                d.mine[0] = self.host.open(port, d.link, psm::HID_CONTROL).ok();
+            }
         }
     }
 
@@ -1701,6 +1710,7 @@ impl Service {
             control: None,
             interrupt: None,
             interrupt_too: None,
+            mine: [None; 2],
             buttons: 0,
             dir: None,
             opens,
@@ -1762,11 +1772,26 @@ impl Service {
         };
         let Some(d) = self.dev.as_mut() else { return };
         match c {
+            // R945: ours opened beside the device's own on the same
+            // protocol is closed (one HID session); the device's own kept
+            l2cap::Note::Opened { cid, psm, .. }
+                if (psm == psm::HID_CONTROL && d.control.is_some_and(|c| c != cid)
+                    || psm == psm::HID_INTERRUPT && d.interrupt.is_some_and(|c| c != cid))
+                    && d.mine.contains(&Some(cid)) =>
+            {
+                self.host.close(port, cid);
+                return;
+            }
             l2cap::Note::Opened { cid, psm, .. } if psm == psm::HID_CONTROL => {
+                if let Some(old) = d.control.filter(|&o| d.mine.contains(&Some(o))) {
+                    self.host.close(port, old);
+                }
                 d.control = Some(cid);
                 if d.opens {
                     d.opens = false;
-                    let _ = self.host.open(port, d.link, psm::HID_INTERRUPT);
+                    if d.interrupt.is_none() {
+                        d.mine[1] = self.host.open(port, d.link, psm::HID_INTERRUPT).ok();
+                    }
                 }
                 // a keyboard or mouse with no descriptor kept speaks the
                 // boot protocol, which every one must
@@ -1775,8 +1800,13 @@ impl Service {
                 }
             }
             l2cap::Note::Opened { cid, psm, .. } if psm == psm::HID_INTERRUPT => {
+                // the device's own after ours: ours closed (one session);
+                // kept beside it only if closing fails to land
                 if let Some(old) = d.interrupt.filter(|&o| o != cid) {
                     d.interrupt_too = Some(old);
+                    if d.mine.contains(&Some(old)) {
+                        self.host.close(port, old);
+                    }
                 }
                 d.interrupt = Some(cid);
             }
@@ -1791,7 +1821,9 @@ impl Service {
             // no SDP: the boot protocol's layout stands, HID opened
             l2cap::Note::Refused { psm, .. } if psm == psm::SDP && !d.hid_asked => {
                 d.hid_asked = true;
-                let _ = self.host.open(port, d.link, psm::HID_CONTROL);
+                if d.control.is_none() {
+                    d.mine[0] = self.host.open(port, d.link, psm::HID_CONTROL).ok();
+                }
             }
             l2cap::Note::Closed { cid } => {
                 if d.sdp == Some(cid) {
