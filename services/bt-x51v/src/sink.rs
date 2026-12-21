@@ -689,8 +689,12 @@ impl Sink {
         if let Some(c) = self.sdp.take() {
             host.close(port, c);
         }
-        match found {
-            Some(p) if p == psm::AVDTP => {
+        // R947 (kit c8a72c78: the A50 just paired, its records read with no
+        // sink, the session ended in 0.8 s): AVDTP's PSM is fixed by the
+        // A2DP spec (0x0019), so an answer naming none is tried on it; a
+        // device with no sink refuses the channel and the session ends then
+        match found.unwrap_or(psm::AVDTP) {
+            p if p == psm::AVDTP => {
                 self.avdtp = p;
                 match host.open(port, self.link.unwrap_or(NO_LINK), p) {
                     Ok(c) => {
@@ -702,8 +706,7 @@ impl Sink {
                     Err(_) => self.end("AVDTP's channel refused"),
                 }
             }
-            Some(_) => self.end("its sink names another PSM than AVDTP's"),
-            None => self.end("no audio sink in its records"),
+            _ => self.end("its sink names another PSM than AVDTP's"),
         }
     }
 

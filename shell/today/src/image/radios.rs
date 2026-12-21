@@ -1192,8 +1192,8 @@ pub(super) fn bt_events(
                 if matches!(e, Event::Gone(_)) {
                     let _ = writeln!(
                         RunLog,
-                        "bluetooth: gone after {} reports ({} full, {} points)",
-                        b.svc.reports, b.svc.fulls, b.svc.points
+                        "bluetooth: gone after {} reports ({} full, {} points; channels {:06b})",
+                        b.svc.reports, b.svc.fulls, b.svc.points, b.svc.hid_ch
                     );
                 }
                 bt_recall(b, e, ms);

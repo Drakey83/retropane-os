@@ -257,6 +257,9 @@ struct Dev {
     /// de482bca's controller dropped 2.5 s after the early ask, twice).
     since: u32,
     asked_full: bool,
+    /// R945: HID's control channel asked for on this link (once: beside
+    /// SDP for a controller just paired, else after it).
+    hid_asked: bool,
     /// Paired just now: this host opens HID's channels (a device opens
     /// them itself only when it reconnects).
     opens: bool,
@@ -305,6 +308,11 @@ pub struct Service {
     pub first_full_n: u8,
     /// R946: pages a search stopped (for the log).
     pub stopped_pages: u8,
+    /// R945 (kit c8a72c78's controller went 3 s after its records were
+    /// read, 0 reports sent): its HID channels as they went, for the log:
+    /// bit 0 control opened, 1 interrupt opened, 2 control refused, 3
+    /// interrupt refused, 4 one closed, 5 SDP refused.
+    pub hid_ch: u8,
     /// The search: its inquiry, whether it runs, the devices numbered.
     inq: Inquiry,
     searching: bool,
@@ -360,6 +368,7 @@ impl Service {
             first_full: [0; 16],
             first_full_n: 0,
             stopped_pages: 0,
+            hid_ch: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -395,6 +404,7 @@ impl Service {
             first_full: [0; 16],
             first_full_n: 0,
             stopped_pages: 0,
+            hid_ch: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -1387,6 +1397,18 @@ impl Service {
             };
             let on = d.link;
             let _ = self.host.open(port, on, first);
+            // R945: a controller's HID channels opened beside its SDP, not
+            // after: a PS4 controller hangs up about 8 s after connecting
+            // with them closed, and with Wi-Fi on the air its SDP took 5.5
+            // to 6 s (today-0189, kit c8a72c78: gone 7.6 to 8.7 s in, 0
+            // reports; 2.5 s with Wi-Fi off, where it stayed). Reports
+            // before its descriptor is read are refused, and harmless.
+            if first == psm::SDP {
+                let _ = self.host.open(port, on, psm::HID_CONTROL);
+            }
+            if let Some(d) = self.dev.as_mut() {
+                d.hid_asked = true;
+            }
         }
         // R941: a controller whose link came back with no HID channel 2 s
         // on: opened from here (its first report then asks its full one)
@@ -1626,8 +1648,10 @@ impl Service {
         if let Some(c) = cid {
             self.host.close(port, c);
         }
-        if let Some(h) = self.dev.as_ref().map(|d| d.link) {
-            let _ = self.host.open(port, h, psm::HID_CONTROL);
+        // (not again if it was asked beside SDP: R945)
+        if let Some(d) = self.dev.as_mut().filter(|d| !d.hid_asked) {
+            d.hid_asked = true;
+            let _ = self.host.open(port, d.link, psm::HID_CONTROL);
         }
     }
 
@@ -1653,13 +1677,14 @@ impl Service {
             opens,
             since: now,
             asked_full: false,
+            hid_asked: false,
             sdp: None,
             have: 0,
             tid: 0,
             asking_ids: false,
         });
         self.map = None;
-        (self.streams, self.first_full_n) = (false, 0);
+        (self.streams, self.first_full_n, self.hid_ch) = (false, 0, 0);
         self.fill_layout(&a, kind);
         kind
     }
@@ -1697,6 +1722,15 @@ impl Service {
 
     #[inline(never)]
     fn on_channel(&mut self, port: &mut Uart, c: l2cap::Note) {
+        self.hid_ch |= match c {
+            l2cap::Note::Opened { psm, .. } if psm == psm::HID_CONTROL => 1,
+            l2cap::Note::Opened { psm, .. } if psm == psm::HID_INTERRUPT => 2,
+            l2cap::Note::Refused { psm, .. } if psm == psm::HID_CONTROL => 4,
+            l2cap::Note::Refused { psm, .. } if psm == psm::HID_INTERRUPT => 8,
+            l2cap::Note::Closed { .. } => 16,
+            l2cap::Note::Refused { psm, .. } if psm == psm::SDP => 32,
+            _ => 0,
+        };
         let Some(d) = self.dev.as_mut() else { return };
         match c {
             l2cap::Note::Opened { cid, psm, .. } if psm == psm::HID_CONTROL => {
@@ -1723,7 +1757,8 @@ impl Service {
                 self.ask_sdp(port, &[]);
             }
             // no SDP: the boot protocol's layout stands, HID opened
-            l2cap::Note::Refused { psm, .. } if psm == psm::SDP => {
+            l2cap::Note::Refused { psm, .. } if psm == psm::SDP && !d.hid_asked => {
+                d.hid_asked = true;
                 let _ = self.host.open(port, d.link, psm::HID_CONTROL);
             }
             l2cap::Note::Closed { cid } => {
@@ -1758,6 +1793,12 @@ impl Service {
                 let a = d.addr;
                 self.host.bonds.remove(&a);
             }
+            return;
+        }
+        // R945: a controller's reports while its SDP still runs (its HID
+        // channels open beside it) wait for its descriptor: read by the
+        // boot keyboard's layout they would be keys
+        if d.kind == Kind::Controller && d.sdp.is_some() {
             return;
         }
         // R938: a PS4 controller's full report (its ID after HIDP's byte):
