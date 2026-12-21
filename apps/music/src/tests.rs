@@ -2613,3 +2613,25 @@ fn the_decks_pictures_taken_back_are_read_again() {
         "a wrong-sized file stays failed"
     );
 }
+
+/// R874, R915: a Spotify list asked, read or failed says so in the card
+/// log, with why (the owner's searches failed and no run's log said why).
+#[test]
+fn spotifys_lists_say_what_became_of_them() {
+    use crate::cloud::{Cloud, Hub};
+    let mut c = Cloud::new();
+    c.answer(Hub::Page, true, b"1", 0);
+    assert_eq!(c.said.get(), b"Spotify's Liked Songs: asked of LegacySync");
+    // refused twice (the second after opening again): not read, and why
+    c.answer(Hub::Page, false, b"", 10);
+    c.answer(Hub::Page, false, b"", 20);
+    assert_eq!(
+        c.said.get(),
+        b"Spotify's Liked Songs: not read: Your PC can't be reached"
+    );
+    c.answer(Hub::Taken, true, b"!Spotify isn't signed in", 30);
+    assert_eq!(
+        c.said.get(),
+        b"Spotify's Liked Songs: not read: Spotify isn't signed in"
+    );
+}

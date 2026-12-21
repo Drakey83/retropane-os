@@ -88,7 +88,39 @@ fn in_pieces(kind: &[u8]) -> bool {
     matches!(kind, b"pic" | b"txt" | b"mus")
 }
 
+/// R920 (the owner's screenshot, 2026-12-20: two test programs' result
+/// files offered in Notes as if they were his): the text files the OS,
+/// its loader and its test images write beside the user's, never a
+/// person's text. Matched whole, case ignored; a test image's own
+/// results go in its own folder, which no list walks.
+const OS_TEXT: [&[u8]; 9] = [
+    b"startup.txt",
+    b"default.txt",
+    b"crashlog.txt",
+    b"network.txt",
+    b"manifest.txt",
+    b"keep.txt",
+    b"rpbot.txt",
+    b"rpbot-demo.txt",
+    b"cfwrite.txt",
+];
+
+/// Whether `name` is one of the OS's own text files, or a test image's
+/// (`rp<name>.txt`, `<test>-quick.txt`, `<test>-log.txt`).
+fn os_text(name: &[u8]) -> bool {
+    let low = |b: &[u8], w: &[u8]| b.len() >= w.len() && b[..w.len()].eq_ignore_ascii_case(w);
+    let ends =
+        |w: &[u8]| name.len() >= w.len() && name[name.len() - w.len()..].eq_ignore_ascii_case(w);
+    OS_TEXT.iter().any(|t| name.eq_ignore_ascii_case(t))
+        || ends(b"-quick.txt")
+        || ends(b"-log.txt")
+        || (low(name, b"rp") && !name.contains(&b' ') && ends(b".txt"))
+}
+
 fn is_kind(name: &[u8], kind: &[u8]) -> bool {
+    if kind == b"txt" && os_text(name) {
+        return false;
+    }
     extensions(kind)
         .iter()
         .any(|e| name.len() > e.len() && name[name.len() - e.len()..].eq_ignore_ascii_case(e))
@@ -2761,6 +2793,42 @@ pub fn keep_cover_from<D: BlockDevice>(
         },
     );
     if picture { r } else { Err("not a picture") }
+}
+
+#[cfg(test)]
+mod os_text_tests {
+    /// R920: the OS's and its test images' text files never offered as a
+    /// person's; a person's files, even ones named like ours in part, are.
+    #[test]
+    fn the_oss_own_text_files_are_not_offered_as_notes() {
+        for ours in [
+            &b"startup.txt"[..],
+            b"CRASHLOG.TXT",
+            b"rpnoise.txt",
+            b"storfast-quick.txt",
+            b"clocks-log.txt",
+        ] {
+            assert!(
+                !super::is_kind(ours, b"txt"),
+                "{}",
+                String::from_utf8_lossy(ours)
+            );
+        }
+        for theirs in [
+            &b"shopping.txt"[..],
+            b"rpg ideas.txt",
+            b"Notes.md",
+            b"startup ideas.txt",
+        ] {
+            assert!(
+                super::is_kind(theirs, b"txt"),
+                "{}",
+                String::from_utf8_lossy(theirs)
+            );
+        }
+        // other kinds untouched
+        assert!(super::is_kind(b"rpsong.mp3", b"mus"));
+    }
 }
 
 #[cfg(test)]

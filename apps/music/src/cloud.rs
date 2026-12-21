@@ -145,6 +145,11 @@ pub struct Cloud {
     /// is asked for.
     pub typing: bool,
     typed: Option<u32>,
+    /// R874, R915 (the owner: Spotify's search "spotty", failing docked
+    /// and on Wi-Fi alike, and no run's log said why): each list asked,
+    /// read, or failed and why, for the card log (taken by the program's
+    /// [`rp_app::Program::log`]).
+    pub said: Text<96>,
     /// Counts the pages read: the rows' pictures are one page's.
     pub epoch: u8,
     from: u32,
@@ -193,6 +198,7 @@ impl Cloud {
             kind: 0,
             typing: false,
             typed: None,
+            said: Text::EMPTY,
             epoch: 0,
             from: 0,
             page: @with Page::make,
@@ -234,6 +240,7 @@ impl Cloud {
             kind: 0,
             typing: false,
             typed: None,
+            said: Text::EMPTY,
             epoch: 0,
             from: 0,
             page: Page::new(),
@@ -576,6 +583,14 @@ impl Cloud {
 
     fn fail(&mut self, why: &[u8]) {
         (self.load, self.why) = (Load::Failed, Text::of(why));
+        self.say(b"not read: ", why);
+    }
+
+    /// A line for the card log: the list's title, then `what` and `more`.
+    fn say(&mut self, what: &[u8], more: &[u8]) {
+        let mut b = [0u8; 96];
+        let n = join(&mut b, &[b"Spotify's ", self.title(), b": ", what, more]);
+        self.said = Text::of(&b[..n]);
     }
 
     /// The next question; `playing`: the player has LegacySync's sound.
@@ -687,6 +702,7 @@ impl Cloud {
             Hub::Tell => (self.tell, self.note) = (None, Text::of(NOT_ADDED)),
             Hub::Open => self.fail(b"Wi-Fi isn't connected, or a station is playing"),
             Hub::Page if yes => {
+                self.say(b"asked of LegacySync", b"");
                 (self.since, self.looked, self.look) = (ms, ms, false);
                 self.load = Load::Asked;
                 // (asked for once: a page that fails is only read again)
@@ -703,6 +719,11 @@ impl Cloud {
                     Some((b'-', _)) if ok => {}
                     Some((b'+', b)) if ok && self.page.take(b.get(4..).unwrap_or(&[])) => {
                         self.load = Load::Ready;
+                        let mut d = [0u8; 20];
+                        let rows = digits(self.page.len() as u64, &mut d);
+                        let mut w = [0u8; 24];
+                        let k = join(&mut w, &[rows, b" rows"]);
+                        self.say(b"read, ", &w[..k]);
                         self.holds = self.list;
                         // (a song added is on its playlist's last page)
                         self.from = self.page.from;

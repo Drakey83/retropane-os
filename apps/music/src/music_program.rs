@@ -228,7 +228,14 @@ impl Program for MusicApp {
     }
 
     fn log(&mut self, out: &mut [u8]) -> usize {
-        let said = core::mem::replace(&mut self.lib.m.said, Text::EMPTY);
+        // (Music's own line first; Spotify's lists' the pass after, R874)
+        let said = match core::mem::replace(&mut self.lib.m.said, Text::EMPTY) {
+            t if t.is_empty() => {
+                let c = core::mem::replace(&mut self.cloud.said, Text::EMPTY);
+                Text::of(c.get())
+            }
+            t => t,
+        };
         let n = said.get().len().min(out.len());
         out[..n].copy_from_slice(&said.get()[..n]);
         n
