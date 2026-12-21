@@ -247,6 +247,11 @@ struct Dev {
     keys: Keys,
     control: Option<u16>,
     interrupt: Option<u16>,
+    /// R945 (kit 0eafa71e, proven: 153 full reports came to channel
+    /// 0x0040 while `interrupt` was 0x0043): a second interrupt channel,
+    /// the one the controller opened to us as we opened ours to it. Its
+    /// reports are read as the first's.
+    interrupt_too: Option<u16>,
     /// The controller's buttons and stick direction held, and when the
     /// direction next repeats.
     buttons: u32,
@@ -1695,6 +1700,7 @@ impl Service {
             keys: Keys::new(),
             control: None,
             interrupt: None,
+            interrupt_too: None,
             buttons: 0,
             dir: None,
             opens,
@@ -1769,6 +1775,9 @@ impl Service {
                 }
             }
             l2cap::Note::Opened { cid, psm, .. } if psm == psm::HID_INTERRUPT => {
+                if let Some(old) = d.interrupt.filter(|&o| o != cid) {
+                    d.interrupt_too = Some(old);
+                }
                 d.interrupt = Some(cid);
             }
             _ => {}
@@ -1792,7 +1801,10 @@ impl Service {
                     d.control = None;
                 }
                 if d.interrupt == Some(cid) {
-                    d.interrupt = None;
+                    d.interrupt = d.interrupt_too.take();
+                }
+                if d.interrupt_too == Some(cid) {
+                    d.interrupt_too = None;
                 }
             }
             _ => {}
@@ -1810,7 +1822,7 @@ impl Service {
         note: &mut dyn FnMut(Event),
     ) {
         let Some(d) = self.dev.as_mut() else { return };
-        if d.interrupt != Some(cid) {
+        if d.interrupt != Some(cid) && d.interrupt_too != Some(cid) {
             if d.control == Some(cid) && hidp::control(&self.frame[..len]) == hidp::Msg::Unplug {
                 // the device ended its bond: forgotten (the caller saves)
                 let a = d.addr;
