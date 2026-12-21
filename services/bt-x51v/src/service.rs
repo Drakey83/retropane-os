@@ -36,6 +36,19 @@ use crate::{Uart, ask_with};
 
 /// HCI_Write_Scan_Enable.
 const WRITE_SCAN_ENABLE: u16 = 0x0C1A;
+/// R941: Write Page Scan Activity and Write Page Scan Type (HCI 7.3.20,
+/// 7.3.52).
+const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0C1C;
+const WRITE_PAGE_SCAN_TYPE: u16 = 0x0C47;
+/// R941 (the owner 2026-12-21, kit c8a72c78: "controller still wont auto
+/// connect"): the chip's default page scan (11.25 ms each 1.28 s,
+/// standard) gave a bonded controller's call few slots once the headset's
+/// sound took the radio, and it gave up (a PS4 controller pages for about
+/// 5 s). BlueZ's fast-connectable mode scans interlaced every 160 ms; here
+/// interlaced every 640 ms: two trains a window, a call heard well inside
+/// one second, at 3.5% of the radio's time (BlueZ's 14%: the battery's
+/// rule). In 0.625 ms slots, little-endian: interval, window.
+const PAGE_SCAN_ACTIVITY: [u8; 4] = [0x00, 0x04, 0x12, 0x00];
 /// Page scan only: connectable, never discoverable.
 const PAGE_SCAN: u8 = 0x02;
 
@@ -1162,6 +1175,20 @@ impl Service {
             return false;
         }
         let mut buf = [0u8; 16];
+        // R941: answered or not, the scan goes on (a chip that refuses
+        // keeps its default); said either way
+        let act = ask_with(
+            port,
+            WRITE_PAGE_SCAN_ACTIVITY,
+            &PAGE_SCAN_ACTIVITY,
+            &mut buf,
+        )
+        .is_ok();
+        let kind = ask_with(port, WRITE_PAGE_SCAN_TYPE, &[1], &mut buf).is_ok();
+        let _ = writeln!(
+            out,
+            "  page scan every 640 ms, interlaced: {act} {kind} (R941)"
+        );
         match ask_with(port, WRITE_SCAN_ENABLE, &[PAGE_SCAN], &mut buf) {
             Ok(_) => {
                 let _ = writeln!(
