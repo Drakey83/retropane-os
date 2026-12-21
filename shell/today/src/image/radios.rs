@@ -729,6 +729,11 @@ pub(super) fn bt_ask(
             if !b.svc.search(port) {
                 shell.radio_note(Note::SearchDone);
             }
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the search began, {} pages stopped for it (R946)",
+                b.svc.stopped_pages
+            );
             // the generator seeded beside the search (C113), ready
             // for a keyboard's PIN before one can be tapped
             if b.rng.is_none() && b.seeding.is_none() {

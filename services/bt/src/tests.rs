@@ -3872,3 +3872,16 @@ fn a_command_the_radio_never_answers_never_hangs_the_search() {
     let req = sent(q.on_event(&ev(0x01, &[0]), 12_500, &mut out), &out);
     assert_eq!(&req[..3], [1, 0x19, 0x04], "Remote Name Request");
 }
+
+/// R946 (kit c8a72c78: the search found nothing while a page ran): the
+/// devices being paged are known, so a search can stop them first.
+#[test]
+fn the_devices_being_paged_are_known_for_a_search_to_stop() {
+    use crate::conn::Links;
+    let mut l = Links::<2>::new();
+    let a = [1, 2, 3, 4, 5, 6];
+    assert_eq!(l.paging().count(), 0);
+    let mut out = [0u8; 64];
+    l.connect(&a, 1, None, &mut out).unwrap();
+    assert_eq!(l.paging().collect::<std::vec::Vec<_>>(), [a]);
+}

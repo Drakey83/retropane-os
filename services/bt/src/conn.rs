@@ -224,6 +224,16 @@ impl<const N: usize> Links<N> {
         }
     }
 
+    /// R946: the devices this host is paging now (no link yet): a search
+    /// stops them first, since the radio won't search while it pages.
+    pub fn paging(&self) -> impl Iterator<Item = Addr> + '_ {
+        self.links
+            .iter()
+            .flatten()
+            .filter(|l| l.paged && l.handle == 0)
+            .map(|l| l.addr)
+    }
+
     /// Opens pairing (the app's "pair a new device", its PIN shown), or
     /// closes it with `None`.
     pub fn pair(&mut self, p: Option<Pairing>) {

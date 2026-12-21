@@ -303,6 +303,8 @@ pub struct Service {
     streams: bool,
     pub first_full: [u8; 16],
     pub first_full_n: u8,
+    /// R946: pages a search stopped (for the log).
+    pub stopped_pages: u8,
     /// The search: its inquiry, whether it runs, the devices numbered.
     inq: Inquiry,
     searching: bool,
@@ -357,6 +359,7 @@ impl Service {
             streams: false,
             first_full: [0; 16],
             first_full_n: 0,
+            stopped_pages: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -391,6 +394,7 @@ impl Service {
             streams: false,
             first_full: [0; 16],
             first_full_n: 0,
+            stopped_pages: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -947,6 +951,19 @@ impl Service {
     #[inline(never)]
     pub fn search(&mut self, port: &mut Uart) -> bool {
         self.stop_calling(port, "a search asked");
+        // R946 (the owner 2026-12-21, kit c8a72c78: "its looking but not
+        // finding anyhting" until Bluetooth was turned off and on): every
+        // page still under way stopped, not only the headset session's;
+        // the radio refuses an inquiry while it pages, and the inquiry's
+        // refusals are asked again inside its search
+        let mut stopped = [None; 2];
+        for (s, a) in stopped.iter_mut().zip(self.host.links.paging()) {
+            *s = Some(a);
+        }
+        for a in stopped.iter().flatten() {
+            self.host.stop_page(port, a);
+        }
+        self.stopped_pages = stopped.iter().flatten().count() as u8;
         self.inq = Inquiry::new();
         self.seen = [None; SEEN];
         self.searching = true;
