@@ -112,6 +112,8 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
 #[inline(never)]
 pub(super) fn pad_to_game(b: &mut Bt, out: &mut [u8]) -> usize {
     let Some(r) = b.svc.pad_out() else {
+        // R945: today-0189's game read no controller and said nothing why
+        let _ = writeln!(RunLog, "game: no controller ({})", b.svc.pad_why());
         return 0;
     };
     let Some(port) = b.port.as_mut() else {

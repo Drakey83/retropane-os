@@ -373,7 +373,9 @@ impl Wifi {
     }
 
     /// Bluetooth's radio powered or not (R673): the chip's combo mode
-    /// follows, set once per change.
+    /// follows, set once per change. (Out of line: the loop and a game's
+    /// start share one copy, Game Mode's line.)
+    #[inline(never)]
     #[optimize(size)]
     pub fn bluetooth(&mut self, on: bool) {
         if self.bt_air == Some(on) {

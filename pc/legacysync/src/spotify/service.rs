@@ -364,14 +364,23 @@ impl Service {
                 };
                 a.put(&path, &body)
             }) {
-                Ok(()) => vec![],
+                Ok(()) => {
+                    self.check_song(uri);
+                    vec![]
+                }
                 // (the song in its album or playlist through Soloist is
                 // better than silence; why said, R903)
                 Err(why) => {
-                    eprintln!(
-                        "legacysync: Spotify's play refused ({why}): {uri} played through Soloist"
-                    );
-                    alone(why)?
+                    log(&format!(
+                        "Spotify's play refused ({why}): {uri} in {of} through Soloist"
+                    ));
+                    // R929: Soloist's own play started the list at its top
+                    // (the owner: "only able to select the top song"): the
+                    // song asked for played by itself and the page after
+                    let first = alone(why)?;
+                    lock(&self.to).extend(first);
+                    self.check_song(uri);
+                    vec![]
                 }
             }
         } else {
@@ -379,6 +388,34 @@ impl Service {
         };
         lock(&self.to).extend(cmds);
         Ok(())
+    }
+
+    /// R929: the song asked for is what plays: if Spotify plays another a
+    /// moment after (the list from its top, the owner 2026-12-21), the song
+    /// is played again by itself, with the songs after it on its page.
+    fn check_song(&self, uri: &str) {
+        std::thread::sleep(Duration::from_millis(1500));
+        let now = self.with(|a| a.get("/v1/me/player/currently-playing"));
+        let Ok(j) = now else {
+            log(&format!("{uri}: what plays not read"));
+            return;
+        };
+        if !playing_other(&j, uri) {
+            log(&format!("{uri}: plays as asked"));
+            return;
+        }
+        log(&format!(
+            "{uri}: {} played instead; the song asked for played by itself",
+            j.get("item").map_or("", |i| i.text("uri"))
+        ));
+        let body = play_body(uri, "", &lock(&self.pages));
+        let r = self.with(|a| {
+            let id = soloist_id(&a.get("/v1/me/player/devices")?).ok_or("Soloist not listed")?;
+            a.put(&format!("/v1/me/player/play?device_id={id}"), &body)
+        });
+        if let Err(why) = r {
+            log(&format!("{uri}: played again, refused ({why})"));
+        }
     }
 
     /// What plays, as the X51v's line, and a count that moves as it
@@ -507,6 +544,39 @@ pub fn play_body(uri: &str, of: &str, pages: &[Vec<Row>]) -> String {
         uris.push(format!("\"{uri}\""));
     }
     format!(r#"{{"uris":[{}]}}"#, uris.join(","))
+}
+
+/// R929: whether Spotify's "currently playing" `j` names a song other than
+/// `uri` (nor `uri` relinked: its `linked_from`); nothing playing is not.
+#[must_use]
+pub fn playing_other(j: &super::json::Json, uri: &str) -> bool {
+    j.get("item").is_some_and(|i| {
+        let now = i.text("uri");
+        !now.is_empty() && now != uri && i.get("linked_from").is_none_or(|l| l.text("uri") != uri)
+    })
+}
+
+/// A line of what Spotify's plays did, in LegacySync's folder
+/// (`spotify-log.txt`, started again past 1 MB): the window's own errors
+/// are seen by no one.
+pub(crate) fn log(line: &str) {
+    use std::io::Write;
+    let Some(dir) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let p = PathBuf::from(dir)
+        .join("LegacySync")
+        .join("spotify-log.txt");
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = std::fs::remove_file(&p);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&p)
+    {
+        let _ = writeln!(f, "{} {line}", now_ms());
+    }
 }
 
 /// Soloist's id among the account's devices: the one named LegacySync.

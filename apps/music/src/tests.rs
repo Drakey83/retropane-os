@@ -2722,3 +2722,51 @@ fn spotifys_lists_say_what_became_of_them() {
         b"Spotify's Liked Songs: not read: Spotify isn't signed in"
     );
 }
+
+/// R944 (the owner 2026-12-21: "when switching from a spotify song to a
+/// local song the music player album doest update the new album cover";
+/// today-0189: Spotify's cover wait ran on into the card song and failed
+/// its cover 30 s later): a card song ends the stream's cover wait, and
+/// its own cover is left to be asked.
+#[test]
+fn a_card_song_after_spotify_gets_its_own_cover() {
+    use crate::shared::RADIO_SONG;
+    let cx = ctx_full(1000, Some(pics()), None);
+    let mut p = music_program(&cx, 0);
+    let s = rp_hublink::State {
+        there: true,
+        playing: true,
+        at: 30_000,
+        long: 185_000,
+        shuffle: false,
+        repeat: 0,
+        uri: "spotify:track:2Ab",
+        name: "Song",
+        by: "Band",
+        album: "Album",
+        cover: "https://i.scdn.co/image/ab67",
+    };
+    let mut l = [0u8; 512];
+    let n = s.line(&mut l).unwrap();
+    let mut body = std::vec::Vec::from(&b"P 255 30 162\nL "[..]);
+    body.extend_from_slice(&l[..n]);
+    p.lib.hub_plays(&body, &cx);
+    assert_eq!(p.lib.m.song.n, Some(RADIO_SONG));
+    // the stream's cover asked of LegacySync, on its way
+    p.lib.cover_told = true;
+    p.lib.ticked(1000);
+    assert!(p.lib.cover_waits());
+    // a card song starts
+    p.lib.asking = Some(Ask::Song(0));
+    p.lib.net_answer(true, b"Title\nArtist\nAlbum\n", &cx);
+    assert!(
+        !p.lib.cover_waits(),
+        "the stream's wait ended with its song"
+    );
+    p.lib.ticked(40_000);
+    assert_eq!(
+        p.lib.m.cover,
+        Thumb::No,
+        "the card song's cover still to be asked, never failed"
+    );
+}

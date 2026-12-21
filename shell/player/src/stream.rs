@@ -2154,6 +2154,46 @@ mod tests {
         out
     }
 
+    /// R943 (the owner 2026-12-21: "i cant search spotify while on the
+    /// dock"): an ask with nothing at all heard 8 s after it was told is a
+    /// dead connection: made again, and the ask told on the new one.
+    #[test]
+    fn an_ask_unanswered_8_s_makes_the_connection_again_and_asks_again() {
+        use crate::hub::Source;
+        let url = b"http://hub.example.org/link?k=secret";
+        let mut net = Net::new(b"HTTP/1.1 200 OK\r\n\r\n");
+        let mut s = Source::with(Station::<8192>::new());
+        s.station.link(MAC, Some(lease()));
+        let mut body = [0u8; 100];
+        let mut t = 0;
+        let mut go = |net: &mut Net, s: &mut Source<8192, Plain>, body: &mut [u8], step: u64| {
+            for _ in 0..60 {
+                t += step;
+                net.round(&mut s.station, t);
+                let mut d = || [t as u8; 32];
+                s.step(t, Some(&mut d), body);
+                s.read(&mut [0; 700], body);
+            }
+        };
+        s.app_open(url).unwrap();
+        assert!(s.ask("page l=songs"));
+        go(&mut net, &mut s, &mut body, 10);
+        let said = |n: &Net| String::from_utf8(n.asked.clone()).unwrap();
+        assert_eq!(said(&net).matches("page l=songs").count(), 1);
+        assert_eq!((s.stalls(), s.station.connections()), (0, 1));
+        // 7 s of nothing: still waited for
+        go(&mut net, &mut s, &mut body, 100);
+        assert_eq!(s.stalls(), 0, "a slow answer is not a dead link");
+        // past 8 s of nothing: the connection made again, the ask told again
+        go(&mut net, &mut s, &mut body, 100);
+        assert_eq!(s.stalls(), 1);
+        // (asked again after the stream's own wait between tries)
+        go(&mut net, &mut s, &mut body, 50);
+        assert_eq!(s.station.connections(), 2, "made again");
+        // (the test network's record is the new connection's)
+        assert!(said(&net).ends_with("1 page l=songs\n"), "{}", said(&net));
+    }
+
     /// LegacySync's connection kept for Music's library beside the player:
     /// opened in silence its answers still come, playing from it asks for
     /// the sound over the same connection, a pause and a stop end the sound

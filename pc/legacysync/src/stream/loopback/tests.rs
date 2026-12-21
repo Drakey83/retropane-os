@@ -143,3 +143,18 @@ fn probe_which_program_sounds() {
         println!("pid {pid}: {r:?}, {} frames, peak {peak}", got.len() / 2);
     }
 }
+
+/// R939: a full-scale square wave reads 0 dBFS, a half one about -6; the
+/// silence between is left out of the level.
+#[test]
+fn spotify_s_level_is_measured_without_its_silences() {
+    use crate::stream::serve::Meter;
+    let mut m = Meter::new();
+    let quiet = vec![0i16; 100_000];
+    assert!(m.add(&quiet).is_none());
+    let half: Vec<i16> = (0..882_000)
+        .map(|i| if i % 2 == 0 { 16384 } else { -16384 })
+        .collect();
+    let line = m.add(&half).expect("a measure");
+    assert!(line.contains("level -6.0 dBFS RMS, peak -6.0"), "{line}");
+}

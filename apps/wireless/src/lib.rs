@@ -3884,6 +3884,10 @@ impl Wireless {
     /// save; the radios' state comes with [`Wireless::new`]).
     pub fn opened(&mut self) {
         self.ask(radio::Ask::WifiDoze(None));
+        // R942 (the owner 2026-12-21: joined at start-up, "the signal says
+        // its at 0%"): the joined network's strength asked every opening,
+        // not only with Details (the start-up's word came before the app)
+        self.ask(radio::Ask::WifiInfo);
     }
 
     /// Whether a search is under way.

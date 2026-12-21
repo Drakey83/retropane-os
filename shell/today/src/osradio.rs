@@ -477,6 +477,18 @@ pub fn read(out: &mut [u8]) -> usize {
 pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     crate::ostls::tick(now);
     R.with(|r| BODY.with(|b| r.step(now, draw, b)));
+    // R943: an ask to LegacySync gone unanswered and its connection made
+    // again, said (today-0189's failed search said only "didn't answer")
+    // (the dock and Wi-Fi said by their own lines around it)
+    static STALLS: rt::Global<u16> = rt::Global::new(0);
+    let n = R.with(|r| r.stalls());
+    if STALLS.with(|s| core::mem::replace(s, n)) != n {
+        use core::fmt::Write as _;
+        let _ = writeln!(
+            rp_hal_x51v::devices::RunLog,
+            "hub: unanswered 8 s, made again ({n})"
+        );
+    }
     if STATIONS.is_some() {
         check(now);
     }

@@ -240,6 +240,36 @@ impl Pad {
 /// A PS4 controller's full input report's ID (Sony's layout).
 pub const FULL: u8 = 0x11;
 
+/// R937/R945: a PS4 controller's report interval (ms) once its full
+/// reports flow. Linux's hid-playstation sets 4 ms (250 a second) for a
+/// game pad alone; here the controller shares the radio with a headset's
+/// sound (today-0188: sound better with the controller off, at 64
+/// reports a second), and the screen moves at 60 fps: 16 ms is one report
+/// a frame, the pointer's every step drawn, the air no busier than the
+/// basic report's that the headset already shared with.
+pub const RATE_MS: u8 = 16;
+
+/// The output report that sets it, as sent on HIDP's interrupt channel:
+/// DATA|OUTPUT (0xA2), report 0x11, the hardware byte (HID 0x80, CRC
+/// 0x40, the interval below), nothing else marked valid (the light and
+/// motors left as they are), and the CRC-32 of all before it, the 0xA2
+/// included (Linux's `dualshock4_output_report_bt`, 78 bytes after the
+/// header).
+#[must_use]
+pub fn rate_report(ms: u8) -> [u8; 79] {
+    let mut r = [0u8; 79];
+    (r[0], r[1], r[2]) = (0xA2, FULL, 0xC0 | ms.min(62));
+    let mut c = !0u32;
+    for &b in &r[..75] {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(c & 1));
+        }
+    }
+    r[75..].copy_from_slice(&(!c).to_le_bytes());
+    r
+}
+
 /// R938: whether `r` (a HID report, its ID first) is a PS4 controller's
 /// full report 0x11: its basic report's nine bytes from byte 3 (read as
 /// report 1 by its descriptor), the touchpad's two fingers from byte 37.
@@ -333,6 +363,16 @@ mod tests {
     /// Rx, Ry.
     /// R938: the full report (asked for by the OS for the touchpad) reads
     /// as the basic one in a game, and its fingers move the pointer.
+    #[test]
+    fn the_controllers_pace_is_set_by_a_report_its_crc_checks() {
+        let r = super::rate_report(super::RATE_MS);
+        assert_eq!((r[0], r[1], r[2]), (0xA2, 0x11, 0xC0 | 16));
+        assert!(r[3..75].iter().all(|&b| b == 0), "nothing else changed");
+        // the CRC-32 (IEEE) of the 75 bytes before it, as zlib makes it
+        assert_eq!(u32::from_le_bytes(r[75..].try_into().unwrap()), 0x4628_DFCC);
+        assert_eq!(super::rate_report(200)[2], 0xC0 | 62, "62 ms at most");
+    }
+
     #[test]
     fn the_full_report_plays_and_its_touchpad_points() {
         let p = ds4();

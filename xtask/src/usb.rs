@@ -917,13 +917,17 @@ fn parse(output: &str) -> Outcome {
 /// ends (crate::devlock; a test keeps this the only way).
 pub(crate) fn powershell(script: &str) -> Result<std::process::Output, String> {
     crate::devlock::ensure_held()?;
-    powershell_beside(script)
+    powershell_beside(script, false)
 }
 
 /// [`powershell`] without taking the device's lock: for `home`, which runs
 /// beside the load that holds it (it waited for that lock all run, the
 /// first try 2026-12-05) and only asks the relay or the OS's own port.
-fn powershell_beside(script: &str) -> Result<std::process::Output, String> {
+///
+/// `live` (R943): each line of its output shown as it comes as well (the
+/// dock's relay: its whole run's lines came only when it ended, so a relay
+/// serving and one stuck looked the same for a run, 2026-12-21).
+fn powershell_beside(script: &str, live: bool) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("powershell");
     let encoded = encode_command(script);
     // Windows takes a command line of 32,767 characters at most; the dock
@@ -964,11 +968,45 @@ fn powershell_beside(script: &str) -> Result<std::process::Output, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd.output().map_err(|e| format!("powershell: {e}"));
+    let out =
+        if live { live_output(cmd) } else { cmd.output() }.map_err(|e| format!("powershell: {e}"));
     if let Some(f) = file {
         let _ = std::fs::remove_file(f);
     }
     out
+}
+
+/// `cmd` run with each line of its output on this program's as it comes
+/// (and kept), its errors read beside it.
+fn live_output(mut cmd: Command) -> std::io::Result<std::process::Output> {
+    use std::io::{BufRead, Read};
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let mut err = child.stderr.take();
+    let errs = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        if let Some(e) = err.as_mut() {
+            let _ = e.read_to_end(&mut v);
+        }
+        v
+    });
+    let mut text = Vec::new();
+    if let Some(o) = child.stdout.take() {
+        for line in std::io::BufReader::new(o).split(b'\n') {
+            let Ok(line) = line else { break };
+            eprintln!("{}", String::from_utf8_lossy(&line).trim_end());
+            text.extend_from_slice(&line);
+            text.push(b'\n');
+        }
+    }
+    let status = child.wait()?;
+    Ok(std::process::Output {
+        status,
+        stdout: text,
+        stderr: errs.join().unwrap_or_default(),
+    })
 }
 
 /// Windows' `CREATE_NO_WINDOW` process creation flag: a console program
@@ -2935,7 +2973,7 @@ try {{
     "SENT $p"
 }} catch {{ "HELD $($_.Exception.Message)" }}"#
     );
-    if String::from_utf8_lossy(&powershell_beside(&loader_up)?.stdout).contains("LOADER") {
+    if String::from_utf8_lossy(&powershell_beside(&loader_up, false)?.stdout).contains("LOADER") {
         eprintln!("    the loader is already up");
         return Ok(());
     }
@@ -2944,7 +2982,8 @@ try {{
     let mut last_direct: Option<std::time::Instant> = None;
     while start.elapsed().as_secs() < 30 {
         std::thread::sleep(std::time::Duration::from_secs(1));
-        if String::from_utf8_lossy(&powershell_beside(&loader_up)?.stdout).contains("LOADER") {
+        if String::from_utf8_lossy(&powershell_beside(&loader_up, false)?.stdout).contains("LOADER")
+        {
             let _ = std::fs::remove_file(&req);
             eprintln!(
                 "    RetroPane went back to the loader in {} s",
@@ -2958,7 +2997,7 @@ try {{
             && last_direct.is_none_or(|t| t.elapsed().as_secs() >= 4)
         {
             last_direct = Some(std::time::Instant::now());
-            let out = powershell_beside(&direct)?;
+            let out = powershell_beside(&direct, false)?;
             eprintln!(
                 "    no relay took it: {}",
                 String::from_utf8_lossy(&out.stdout).trim()
@@ -4060,7 +4099,7 @@ fn relay_wait(script: &str, wait_secs: u64, sent: Option<&Path>) -> Result<(), S
         // (no `MI_` interface), never the loader's, so a loader command
         // never waits on the relay (the owner, 2026-12-06: a check waited,
         // the relay was stopped, "From PC" went dead).
-        let out = powershell_beside(script)?;
+        let out = powershell_beside(script, true)?;
         let text = String::from_utf8_lossy(&out.stdout);
         let err = String::from_utf8_lossy(&out.stderr);
         // The port held past the script's own 5 s of retries (Windows
@@ -4083,11 +4122,12 @@ fn relay_wait(script: &str, wait_secs: u64, sent: Option<&Path>) -> Result<(), S
                 err.lines().next().unwrap_or("no reason given").trim()
             );
         } else if opened {
+            // (its lines shown as they came)
             eprintln!(
-                "    net: the relay found the image's port {} s after it started",
+                "    net: the relay's port served, from {} s after it started",
                 start.elapsed().as_secs()
             );
-            eprintln!("{text}{err}");
+            eprintln!("{err}");
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_secs(1));

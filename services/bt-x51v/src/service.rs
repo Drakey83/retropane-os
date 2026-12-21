@@ -238,6 +238,12 @@ struct Dev {
     /// direction next repeats.
     buttons: u32,
     dir: Option<(Action, u32)>,
+    /// R941: when its link was secured (its HID channels opened by this
+    /// host if the device hasn't 2 s after), and its full report asked for
+    /// (R938: once its first report came, not as its channels open: kit
+    /// de482bca's controller dropped 2.5 s after the early ask, twice).
+    since: u32,
+    asked_full: bool,
     /// Paired just now: this host opens HID's channels (a device opens
     /// them itself only when it reconnects).
     opens: bool,
@@ -270,6 +276,10 @@ pub struct Service {
     touch: rp_bt::padover::Touch,
     /// Reports read.
     pub reports: u32,
+    /// R945, for the log: the controller's full reports read, and the
+    /// pointer moves its touchpad gave.
+    pub fulls: u32,
+    pub points: u32,
     /// The search: its inquiry, whether it runs, the devices numbered.
     inq: Inquiry,
     searching: bool,
@@ -317,6 +327,8 @@ impl Service {
             dev: None,
             touch: rp_bt::padover::Touch::new(),
             reports: 0,
+            fulls: 0,
+            points: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -344,6 +356,8 @@ impl Service {
             dev: None,
             touch: rp_bt::padover::Touch::new(),
             reports: 0,
+            fulls: 0,
+            points: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -823,6 +837,18 @@ impl Service {
         rp_bt::padover::Pad::from_fields(d.link, cid, &mut f).map(|p| p.to_bytes())
     }
 
+    /// Why no controller goes to a game (R945, for the log): 0 none on
+    /// the link, 1 another kind, 2 its input channel not open, 3 its
+    /// layout unread.
+    pub fn pad_why(&self) -> u8 {
+        match self.dev.as_ref() {
+            None => 0,
+            Some(d) if d.kind != Kind::Controller => 1,
+            Some(d) if d.interrupt.is_none() => 2,
+            _ => 3,
+        }
+    }
+
     /// The stream back from the game (its record's bytes as the game
     /// left them); false if they don't read as a record (the stream then
     /// closed: nothing is guessed).
@@ -1271,7 +1297,7 @@ impl Service {
                         self.host.end_link(port, old);
                         note(Event::Gone(was));
                     }
-                    let kind = self.on_secure(a, h, just_paired == Some(a));
+                    let kind = self.on_secure(a, h, just_paired == Some(a), now);
                     note(Event::Connected(a, kind));
                 }
                 Note::Gone(h, _) => {
@@ -1297,6 +1323,19 @@ impl Service {
             };
             let on = d.link;
             let _ = self.host.open(port, on, first);
+        }
+        // R941: a controller whose link came back with no HID channel 2 s
+        // on: opened from here (its first report then asks its full one)
+        if let Some(d) = self.dev.as_mut()
+            && d.kind == Kind::Controller
+            && !d.opens
+            && d.control.is_none()
+            && d.sdp.is_none()
+            && now.wrapping_sub(d.since) > 2000
+        {
+            d.opens = true;
+            let on = d.link;
+            let _ = self.host.open(port, on, psm::HID_CONTROL);
         }
         for c in got.channels.into_iter().flatten() {
             if FILES
@@ -1335,7 +1374,7 @@ impl Service {
             if self.dev.as_ref().is_some_and(|d| d.sdp == Some(cid)) {
                 self.sdp_piece(port, room, len, note);
             } else {
-                self.on_data(cid, len, now, act, note);
+                self.on_data(port, cid, len, now, act, note);
             }
         }
         true
@@ -1532,7 +1571,7 @@ impl Service {
     /// its kind given back. Its own frame: a device with its layout is
     /// 2 KB, kept out of the poll's (the stack rule).
     #[inline(never)]
-    fn on_secure(&mut self, a: Addr, link: u16, opens: bool) -> Kind {
+    fn on_secure(&mut self, a: Addr, link: u16, opens: bool, now: u32) -> Kind {
         let kind = self.host.bonds.get(&a).map_or(Kind::Keyboard, |b| b.kind);
         // one layout in this frame: the record made with the boot
         // keyboard's, then the bond's descriptor parsed into it in place
@@ -1548,6 +1587,8 @@ impl Service {
             buttons: 0,
             dir: None,
             opens,
+            since: now,
+            asked_full: false,
             sdp: None,
             have: 0,
             tid: 0,
@@ -1610,17 +1651,6 @@ impl Service {
             }
             _ => {}
         }
-        // R938: a controller with both channels asked for its full report
-        // (feature report 2 read: a PS4 controller's touchpad comes only
-        // in it; another controller answers no and keeps its own)
-        if d.kind == Kind::Controller
-            && let (Some(c), Some(_), l2cap::Note::Opened { psm, .. }) = (d.control, d.interrupt, c)
-            && (psm == psm::HID_CONTROL || psm == psm::HID_INTERRUPT)
-        {
-            self.touch = rp_bt::padover::Touch::new();
-            self.host.send_on(port, c, &hidp::get_feature(0x02));
-        }
-        let Some(d) = self.dev.as_mut() else { return };
         match c {
             l2cap::Note::Opened { cid, psm, .. } if psm == psm::SDP => {
                 d.sdp = Some(cid);
@@ -1649,6 +1679,7 @@ impl Service {
     #[inline(never)]
     fn on_data(
         &mut self,
+        port: &mut Uart,
         cid: u16,
         len: usize,
         now: u32,
@@ -1688,11 +1719,32 @@ impl Service {
             }
         };
         self.reports += 1;
+        // R938: a controller's first report: its full one asked for
+        // (feature report 5 read: a PS4 controller's touchpad comes only in
+        // it; another controller answers no and keeps its own)
+        if d.kind == Kind::Controller
+            && !d.asked_full
+            && let Some(c) = d.control
+        {
+            d.asked_full = true;
+            self.touch = rp_bt::padover::Touch::new();
+            // (0x05, its calibration as Linux's hid-playstation reads it over
+            // Bluetooth: kit de482bca's 0x02, the USB one's ID, came just
+            // before both drops)
+            self.host.send_on(port, c, &hidp::get_feature(0x05));
+            // (its pace set too: R937, the headset's air)
+            if let Some(i) = d.interrupt {
+                let r = rp_bt::padover::rate_report(rp_bt::padover::RATE_MS);
+                self.host.send_on(port, i, &r);
+            }
+        }
+        self.fulls += u32::from(full);
         if full
             && let Some((dx, dy, wheel, buttons)) = self
                 .touch
                 .step(&self.frame[1..len], st.buttons & 1 << 13 != 0)
         {
+            self.points += 1;
             act(Action::Pointer {
                 dx,
                 dy,

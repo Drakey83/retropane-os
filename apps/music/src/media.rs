@@ -1325,6 +1325,18 @@ impl Media {
                 }
                 self.m.cover = Thumb::No;
                 (self.reading, self.started) = (0, false);
+                // R944 (the owner 2026-12-21: from a Spotify song to a card
+                // song the deck kept the old cover; today-0189: Spotify's
+                // cover wait ran on 30 s into the card song, marked its
+                // cover failed, and the card's own was never asked): the
+                // last stream's wait ends with its song
+                (
+                    self.cover_told,
+                    self.cover_look,
+                    self.cover_in,
+                    self.cover_ms,
+                ) = (false, false, false, None);
+                self.m.said = Text::of(b"the card song: Spotify's cover wait ended (R944)");
             }
             Ask::Cover(n) => {
                 self.card_song = Some(n);

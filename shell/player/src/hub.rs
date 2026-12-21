@@ -54,6 +54,13 @@ pub enum Key {
 }
 
 /// The connection's state beside its [`Station`].
+/// R943: an ask with nothing heard this long after it was told (ms): the
+/// connection made again. LegacySync's quiet link still sends the state
+/// every second while it plays, and a search answers in under 2 s on the
+/// dock (today-0189's eight that came), so 8 s is a dead link, not a slow
+/// answer; Music's own 30 s still ends the wait.
+const STALL_MS: u64 = 8_000;
+
 pub struct Hub {
     parts: Parts,
     /// Which of the station's connections this is about, and whether it is
@@ -69,6 +76,12 @@ pub struct Hub {
     want: [u8; LINE],
     want_n: usize,
     want_told: bool,
+    /// R943: when the page or cover was told, when anything last came,
+    /// and how many asks went unanswered so long the connection was made
+    /// again (the dock's way, then the air's: the stream's own fallback).
+    told_at: u64,
+    heard_at: u64,
+    pub stalls: u16,
     /// How much of its answer is in.
     got: usize,
     /// It ended: `Ok` its length, `Err` the refusal's words' length.
@@ -111,6 +124,9 @@ impl Hub {
             want: [0; LINE],
             want_n: 0,
             want_told: false,
+            told_at: 0,
+            heard_at: 0,
+            stalls: 0,
             got: 0,
             done: None,
             out: [0; OUT],
@@ -226,7 +242,7 @@ impl Hub {
             self.out_n -= k;
         }
         if self.waiting() && !self.want_told && st.tell(&self.want[..self.want_n]) {
-            self.want_told = true;
+            (self.want_told, self.told_at) = (true, self.now);
         }
     }
 
@@ -256,6 +272,20 @@ impl Hub {
             (self.want_told, self.got, self.state_in) = (false, 0, 0);
             (self.sync_n, self.sync_in) = (0, None);
         }
+        // R943 (the owner 2026-12-21: "i cant search spotify while on the
+        // dock"; today-0189: an ask with nothing back for 30 s on a link
+        // that said it was up): nothing at all heard 8 s after the ask was
+        // told, the connection is made again (a dock's that broke goes
+        // over the air next) and the ask told on the new one
+        if self.waiting()
+            && self.want_told
+            && self.heard_at <= self.told_at
+            && self.now.saturating_sub(self.told_at) >= STALL_MS
+        {
+            st.reconnect();
+            (self.want_told, self.told_at) = (false, self.now);
+            self.stalls = self.stalls.wrapping_add(1);
+        }
         self.tell(st);
         let (mut n, mut b) = (0, [0u8; 512]);
         while n < sound.len() {
@@ -265,6 +295,7 @@ impl Hub {
             if k == 0 {
                 break;
             }
+            self.heard_at = self.now;
             let mut at = 0;
             while at < k {
                 let Ok((used, part)) = self.parts.next(&b[at..k]) else {
@@ -548,6 +579,12 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     #[must_use]
     pub const fn answer(&self) -> Option<Result<usize, usize>> {
         self.hub.answer()
+    }
+
+    /// Asks gone unanswered and the connection made again (R943).
+    #[must_use]
+    pub const fn stalls(&self) -> u16 {
+        self.hub.stalls
     }
 
     /// A player key while LegacySync plays; `false`: it doesn't, or the key

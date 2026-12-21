@@ -1182,6 +1182,15 @@ pub(super) fn bt_events(
                 b.svc.set_sink_quirks(&a, q);
             }
             Event::Streaming(_) | Event::SinkOver(..) | Event::Connected(..) | Event::Gone(_) => {
+                // R945: what the link carried before it went (today-0189's
+                // controller went 8 s in, twice, saying nothing of it)
+                if matches!(e, Event::Gone(_)) {
+                    let _ = writeln!(
+                        RunLog,
+                        "bluetooth: gone after {} reports ({} full, {} points)",
+                        b.svc.reports, b.svc.fulls, b.svc.points
+                    );
+                }
                 bt_recall(b, e, ms);
                 bt_bonds_note(b, shell);
             }
@@ -1321,7 +1330,14 @@ pub(super) fn bt_pass(
             && let Some(p) = press_name(a)
         {
             *acts_said += 1;
-            let _ = writeln!(RunLog, "bluetooth: its {p}: the shell's answer {answer:?}");
+            // (whether the shell acted, not its answer printed whole: the
+            // shell's Debug printer was 1.3 KB of the image, Game Mode's line)
+            let acted = if answer == Action::Nothing {
+                "nothing"
+            } else {
+                "acted"
+            };
+            let _ = writeln!(RunLog, "bluetooth: its {p}: the shell {acted}");
         }
         match answer {
             Action::BackToLoader => out.back = true,

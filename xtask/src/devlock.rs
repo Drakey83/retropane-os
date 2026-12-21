@@ -542,7 +542,7 @@ mod tests {
                 let body = whole("fn powershell(");
                 let (lock, start) = (
                     body.find("crate::devlock::ensure_held()?"),
-                    body.find("powershell_beside(script)"),
+                    body.find("powershell_beside(script, false)"),
                 );
                 assert!(
                     lock.is_some() && lock < start,

@@ -36,7 +36,69 @@ pub trait Source {
 
 impl Source for super::loopback::Loopback {
     fn read(&mut self, out: &mut Vec<i16>, wait_ms: u32) -> Result<usize, String> {
-        super::loopback::Loopback::read(self, out, wait_ms)
+        let from = out.len();
+        let n = super::loopback::Loopback::read(self, out, wait_ms)?;
+        if let Some(line) = METER.with(|m| m.borrow_mut().add(&out[from..])) {
+            crate::spotify::service::log(&line);
+        }
+        Ok(n)
+    }
+}
+
+thread_local! {
+    static METER: std::cell::RefCell<Meter> = const { std::cell::RefCell::new(Meter::new()) };
+}
+
+/// R939 (the owner 2026-12-21: "i think spotify playback volume is
+/// different the local audio playback volume"): Spotify's sound as it
+/// leaves this PC, measured: its loud part's level (RMS, dBFS) and its
+/// peak, each 10 s of sound (silence left out), in the Spotify log, to set
+/// beside the card songs' own (measured from the card) before either is
+/// moved: a guess at a gain would be wrong one way or the other.
+pub struct Meter {
+    sum: f64,
+    n: u64,
+    peak: i32,
+}
+
+/// Samples in a measure: 10 s of 44.1 kHz stereo.
+const MEASURE: u64 = 882_000;
+
+impl Meter {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            sum: 0.0,
+            n: 0,
+            peak: 0,
+        }
+    }
+
+    /// `s` counted (a silent sample isn't: the pauses between songs would
+    /// read as a quieter song); a line once a measure is full.
+    pub fn add(&mut self, s: &[i16]) -> Option<String> {
+        for &x in s.iter().filter(|&&x| x.unsigned_abs() > 32) {
+            self.sum += f64::from(x) * f64::from(x);
+            self.n += 1;
+            self.peak = self.peak.max(i32::from(x.unsigned_abs()));
+        }
+        if self.n < MEASURE {
+            return None;
+        }
+        let rms = (self.sum / self.n as f64).sqrt() / 32768.0;
+        let line = format!(
+            "sound: Spotify's level {:.1} dBFS RMS, peak {:.1} dBFS (10 s; R939)",
+            20.0 * rms.log10(),
+            20.0 * (f64::from(self.peak) / 32768.0).log10()
+        );
+        *self = Self::new();
+        Some(line)
+    }
+}
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

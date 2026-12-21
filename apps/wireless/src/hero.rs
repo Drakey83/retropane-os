@@ -353,11 +353,13 @@ impl Wireless {
                     return (false, None);
                 }
                 let dbm = self.info.map(|i| i.dbm).filter(|&d| d != 0);
+                // R942: no strength read yet and no bars heard is no number,
+                // never a false 0%
                 let pct = match dbm {
-                    Some(d) => ((i16::from(d) + 90).clamp(0, 40) * 100 / 40) as u8,
-                    None => s.bars.unwrap_or(0) * 25,
+                    Some(d) => Some(((i16::from(d) + 90).clamp(0, 40) * 100 / 40) as u8),
+                    None => s.bars.filter(|&b| b > 0).map(|b| b * 25),
                 };
-                (true, Some(pct))
+                (true, pct)
             }
             Radio::Bluetooth => {
                 let linked = s.part > 0;

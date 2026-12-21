@@ -592,6 +592,17 @@ pub(super) fn act_pass(
                     });
                     let handed_len = hs_len
                         + sound::bt(|bt| bt.map_or(0, |b| pad_to_game(b, &mut handed[hs_len..])));
+                    // R945: the headset's game sound gets the air as the OS's
+                    // music to it does (combo mode off, Wi-Fi taking only our
+                    // network's frames): the game's frozen OS can't steer it,
+                    // and with Wi-Fi joined and sharing, kit de482bca's game
+                    // dropped 62% of its sound (today-0165, Wi-Fi off: 7%)
+                    if hs_len > 0
+                        && let Some(w) = ls.wifi.as_deref_mut()
+                    {
+                        w.bluetooth(false);
+                        w.trial_rx(true);
+                    }
                     // (the game checks in in the loop's place: R796)
                     rt::loop_watch_off();
                     let (outcome, costs) = rp_kernel_os::run_game(&mut rp_kernel_os::Game {

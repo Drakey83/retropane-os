@@ -475,7 +475,24 @@ mod player {
 mod service {
     use super::super::json::Json;
     use super::super::library::List;
-    use super::super::service::{cover_at, play_body};
+    use super::super::service::{cover_at, play_body, playing_other};
+
+    /// R929 (the owner 2026-12-21: "only able to select the top song"): the
+    /// song asked for is checked against what Spotify plays, relinked or not.
+    #[test]
+    fn another_song_playing_is_seen_and_the_asked_one_is_not_mistaken() {
+        let j = |t: &str| Json::parse(t).unwrap();
+        let top = j(r#"{"item":{"uri":"spotify:track:top"}}"#);
+        assert!(playing_other(&top, "spotify:track:third"));
+        assert!(!playing_other(&top, "spotify:track:top"));
+        let relinked =
+            j(r#"{"item":{"uri":"spotify:track:b","linked_from":{"uri":"spotify:track:a"}}}"#);
+        assert!(!playing_other(&relinked, "spotify:track:a"));
+        assert!(
+            !playing_other(&j("{}"), "spotify:track:a"),
+            "nothing playing yet"
+        );
+    }
 
     #[test]
     fn covers_come_from_spotify_alone() {

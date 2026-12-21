@@ -2426,7 +2426,8 @@ fn power_save_is_asked_on_opening_and_stepped_by_stylus_and_dpad() {
     let mut w = Wireless::new(Layout::Tabs, true, true);
     // the program's opening asks the OS for the kept setting
     w.opened();
-    assert_eq!(asks(&mut w), [Ask::WifiDoze(None)]);
+    // (and the joined network's strength: R942)
+    assert_eq!(asks(&mut w), [Ask::WifiDoze(None), Ask::WifiInfo]);
     // the OS answers what it keeps
     w.radio_note(Note::WifiDoze(Doze::Off));
     assert_eq!(w.doze, Doze::Off);
