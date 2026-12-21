@@ -805,7 +805,16 @@ impl Service {
         let d = self.dev.as_ref().filter(|d| d.kind == Kind::Controller)?;
         let cid = d.interrupt?;
         let mut f = d.layout.fields().iter().map(|f| {
-            (f.id, f.page, f.usage, f.usage_max, f.at, f.size, f.count, f.array)
+            (
+                f.id,
+                f.page,
+                f.usage,
+                f.usage_max,
+                f.at,
+                f.size,
+                f.count,
+                f.array,
+            )
         });
         rp_bt::padover::Pad::from_fields(d.link, cid, &mut f).map(|p| p.to_bytes())
     }

@@ -291,7 +291,8 @@ pub fn fix_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<S
     let mut said = Vec::new();
     // the light look held by the build (RP_TODAY_HOLD_LIGHT), never
     // chosen or saved: the owner's own setting untouched
-    s.shell.set_appearance(rp_weather::settings::Appearance::Light);
+    s.shell
+        .set_appearance(rp_weather::settings::Appearance::Light);
     s.expect(Screen::Today, "the start")?;
     s.tap(Target::Hero, GAP_MS);
     s.expect(Screen::Weather, "the hero")?;

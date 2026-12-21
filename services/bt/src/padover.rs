@@ -194,7 +194,11 @@ impl Pad {
                 v |= u32::from(byte >> (bit % 8) & 1) << i;
             }
             // to 0-255 from the field's own width
-            Some(if size >= 8 { v >> (size - 8) } else { v << (8 - size) })
+            Some(if size >= 8 {
+                v >> (size - 8)
+            } else {
+                v << (8 - size)
+            })
         };
         let mut st = State {
             axes: [128, 128, 128, 128, 0, 0],
@@ -270,7 +274,9 @@ mod tests {
     #[test]
     fn another_link_channel_or_report_is_not_the_controller_s() {
         let p = ds4();
-        let mut h4 = vec![2, 0x0C, 0x20, 0, 0, 0, 0, 0x41, 0, 0xA1, 1, 0, 0, 0, 0, 8, 0, 0, 0, 0];
+        let mut h4 = vec![
+            2, 0x0C, 0x20, 0, 0, 0, 0, 0x41, 0, 0xA1, 1, 0, 0, 0, 0, 8, 0, 0, 0, 0,
+        ];
         assert_eq!(p.read(&h4), None, "another link");
         h4[1] = 0x0B;
         h4[7] = 0x40;

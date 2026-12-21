@@ -2563,8 +2563,12 @@ fn the_decks_pictures_taken_back_are_read_again() {
     give_art(&mut p.lib, &cx);
     assert!(p.lib.m.deck_ready());
     // two pieces and the cover gone behind the program's back
-    let Thumb::Made(a) = p.lib.m.art[0] else { panic!() };
-    let Thumb::Made(b) = p.lib.m.art[2] else { panic!() };
+    let Thumb::Made(a) = p.lib.m.art[0] else {
+        panic!()
+    };
+    let Thumb::Made(b) = p.lib.m.art[2] else {
+        panic!()
+    };
     pics.free(a);
     pics.free(b);
     let cover = pics.alloc(kit::MUSIC_SLEEVE, kit::MUSIC_SLEEVE).unwrap();
@@ -2589,7 +2593,8 @@ fn the_decks_pictures_taken_back_are_read_again() {
     .collect();
     let (_, w, h, _) = super::ART[0];
     p.lib.asking = Some(Ask::Art(0));
-    p.lib.net_answer(true, &vec![0u8; usize::from(w) * usize::from(h) * 4], &cx);
+    p.lib
+        .net_answer(true, &vec![0u8; usize::from(w) * usize::from(h) * 4], &cx);
     assert_eq!(p.lib.m.art[0], Thumb::Failed);
     for f in full {
         pics.free(f);
@@ -2602,5 +2607,9 @@ fn the_decks_pictures_taken_back_are_read_again() {
     p.lib.net_answer(true, &[0u8; 8], &cx);
     assert_eq!(p.lib.m.art[2], Thumb::Failed);
     p.lib.heal(&ctx_full(7_000, Some(pics), None));
-    assert_eq!(p.lib.m.art[2], Thumb::Failed, "a wrong-sized file stays failed");
+    assert_eq!(
+        p.lib.m.art[2],
+        Thumb::Failed,
+        "a wrong-sized file stays failed"
+    );
 }

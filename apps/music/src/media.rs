@@ -164,8 +164,12 @@ impl Media {
         }
         if gone(self.m.cover) && self.reading == 0 && !self.started {
             self.m.cover = Thumb::No;
-            (self.cover_told, self.cover_look, self.cover_in, self.cover_ms) =
-                (false, false, false, None);
+            (
+                self.cover_told,
+                self.cover_look,
+                self.cover_in,
+                self.cover_ms,
+            ) = (false, false, false, None);
             lost += 1;
         }
         if core::mem::take(&mut self.roomless) {
@@ -176,8 +180,12 @@ impl Media {
             }
             if self.m.cover == Thumb::Failed && self.reading == 0 && !self.started {
                 self.m.cover = Thumb::No;
-                (self.cover_told, self.cover_look, self.cover_in, self.cover_ms) =
-                    (false, false, false, None);
+                (
+                    self.cover_told,
+                    self.cover_look,
+                    self.cover_in,
+                    self.cover_ms,
+                ) = (false, false, false, None);
             }
         }
         if lost > 0 {
@@ -640,11 +648,17 @@ impl Media {
         }
         let mut said = [0u8; 48];
         let mut line = rp_app::Bytes::new(&mut said);
-        let _ =
-            core::fmt::Write::write_fmt(&mut line, format_args!(
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
                 "{}'s cover: in, {w} x {h}",
-                if self.m.song.n == Some(RADIO_SONG) { "Spotify" } else { "the card song" }
-            ));
+                if self.m.song.n == Some(RADIO_SONG) {
+                    "Spotify"
+                } else {
+                    "the card song"
+                }
+            ),
+        );
         let k = line.len();
         self.m.said = Text::of(&said[..k]);
     }

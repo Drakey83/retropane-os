@@ -590,9 +590,8 @@ pub(super) fn act_pass(
                             hs.map_or(0, |hs| hs_to_game(b, hs))
                         })
                     });
-                    let handed_len = hs_len + sound::bt(|bt| {
-                        bt.map_or(0, |b| pad_to_game(b, &mut handed[hs_len..]))
-                    });
+                    let handed_len = hs_len
+                        + sound::bt(|bt| bt.map_or(0, |b| pad_to_game(b, &mut handed[hs_len..])));
                     // (the game checks in in the loop's place: R796)
                     rt::loop_watch_off();
                     let (outcome, costs) = rp_kernel_os::run_game(&mut rp_kernel_os::Game {

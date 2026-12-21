@@ -1899,7 +1899,11 @@ mod image {
         );
         longest_quiet();
         panel::done(b"The replay is over.|Its numbers are in|the card log.");
-        let _ = writeln!(Out, "pad: {} controller reports read (R925)", super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed));
+        let _ = writeln!(
+            Out,
+            "pad: {} controller reports read (R925)",
+            super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed)
+        );
         super::pad::leave();
         rp_image::finish()
     }
@@ -2011,7 +2015,11 @@ mod image {
         let _ = writeln!(Out, "\nrunner: the program called exit({code})");
         longest_quiet();
         panel::done(b"The program ended|itself. Back to the|loader.");
-        let _ = writeln!(Out, "pad: {} controller reports read (R925)", super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed));
+        let _ = writeln!(
+            Out,
+            "pad: {} controller reports read (R925)",
+            super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed)
+        );
         super::pad::leave();
         rp_image::finish()
     }
@@ -2417,9 +2425,10 @@ mod image {
             let (hs, pad) = match n {
                 rp_bt::handover::LEN => (Some(&b[..n]), None),
                 rp_bt::padover::LEN => (None, Some(&b[..n])),
-                _ if n == rp_bt::handover::LEN + rp_bt::padover::LEN => {
-                    (Some(&b[..rp_bt::handover::LEN]), Some(&b[rp_bt::handover::LEN..n]))
-                }
+                _ if n == rp_bt::handover::LEN + rp_bt::padover::LEN => (
+                    Some(&b[..rp_bt::handover::LEN]),
+                    Some(&b[rp_bt::handover::LEN..n]),
+                ),
                 _ => (None, None),
             };
             (
@@ -3452,9 +3461,13 @@ mod image {
             Ok(code) => {
                 let _ = writeln!(uart, "runner: the program returned {code}");
                 panel::done(b"The program ended.|Back to the loader.");
-                let _ = writeln!(Out, "pad: {} controller reports read (R925)", super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed));
+                let _ = writeln!(
+                    Out,
+                    "pad: {} controller reports read (R925)",
+                    super::pad::REPORTS.load(core::sync::atomic::Ordering::Relaxed)
+                );
                 super::pad::leave();
-        rp_image::finish()
+                rp_image::finish()
             }
             Err(e) => {
                 let _ = writeln!(uart, "runner: {PROGRAM} was not started ({e:?})");

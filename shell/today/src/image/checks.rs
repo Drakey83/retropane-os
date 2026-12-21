@@ -321,7 +321,11 @@ pub(super) fn foot_probe(
     }
     NEXT.store(now + 4000, Relaxed);
     let _ = LAST.load(Relaxed);
-    let _ = write!(RunLog, "foot probe (R922) at {now_ms} ms on {:?}:", shell.screen());
+    let _ = write!(
+        RunLog,
+        "foot probe (R922) at {now_ms} ms on {:?}:",
+        shell.screen()
+    );
     for y in [566u16, 576, 586, 530] {
         let mut px = [0u32; 112];
         for (i, p) in px.iter_mut().enumerate() {
@@ -330,7 +334,10 @@ pub(super) fn foot_probe(
             }
         }
         let mean = px.iter().sum::<u32>() / px.len() as u32;
-        let (lo, hi) = (px.iter().min().copied().unwrap_or(0), px.iter().max().copied().unwrap_or(0));
+        let (lo, hi) = (
+            px.iter().min().copied().unwrap_or(0),
+            px.iter().max().copied().unwrap_or(0),
+        );
         let words = px.iter().filter(|&&l| l.abs_diff(mean) > 24).count();
         let _ = write!(RunLog, " y {y}: {words} off mean {mean} ({lo}-{hi});");
     }

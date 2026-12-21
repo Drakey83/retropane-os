@@ -4180,9 +4180,7 @@ mod image {
             // R914's run: the light look held in memory, never saved (the
             // Settings screen is the only saver; the relay's answer ~15 s
             // in would put the saved look back)
-            if checks::HOLD_LIGHT
-                && shell.appearance() != rp_weather::settings::Appearance::Light
-            {
+            if checks::HOLD_LIGHT && shell.appearance() != rp_weather::settings::Appearance::Light {
                 shell.set_appearance(rp_weather::settings::Appearance::Light);
             }
             checks::word_probe(pc, &*shell, &mut *gfx, now_ms);
