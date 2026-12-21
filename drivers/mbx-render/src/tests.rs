@@ -1563,7 +1563,9 @@ fn a_look_switch_uploads_only_its_new_atlases() {
     // Five fonts that fill the glyph memory between them.
     let n = (Layout::X51V.glyphs.1 / 5 / 4096).min(super::GLYPHS);
     let fonts: Vec<&'static Font> = (0..5).map(|k| big_font(n, k as u8 * 31)).collect();
-    let (dark, light) = (0xFFE0_E0E0, 0xFF20_2020);
+    // (a hair see-through: opaque words go as 4 bpp since R914, an eighth
+    // of the memory, and never fill it; these keep the 32 bpp atlases)
+    let (dark, light) = (0xFEE0_E0E0, 0xFE20_2020);
     // The second look draws its new pairs first, as a screen may: a flush
     // then would drop the shared ones in the same frame.
     let look = |second: bool| -> Vec<(&'static Font, u32)> {
