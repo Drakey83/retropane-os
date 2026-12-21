@@ -241,10 +241,13 @@ pub const BINDS_FILE: &str = "rp_binds.cfg";
 /// and wifi swap got swapped back"; 5: the touch keys' glass at 0.18, the
 /// owner 2026-11-22, which 0c35f47a made in [`BINDS`] without raising this,
 /// so his saved layout 4 kept 0.25; 6: a Bluetooth controller's buttons and
-/// D-pad, R925, the owner 2026-12-20). [`LAYOUT_OF`] holds the binds' sum
-/// each layout was raised for: a test fails a change to [`BINDS`] that
-/// left the number as it was.
-pub const LAYOUT: u32 = 6;
+/// D-pad, R925, the owner 2026-12-20; 7: the binds unchanged, raised once
+/// to put them back over the PC keyboard layout the menu's Default keys
+/// had saved, R927, the owner 2026-12-20: "I want it back to how it was";
+/// the menu's Default keys now runs [`BINDS_FILE`] itself). [`LAYOUT_OF`]
+/// holds the binds' sum each layout was raised for: a test fails a change
+/// to [`BINDS`] that left the number as it was.
+pub const LAYOUT: u32 = 7;
 /// The CRC-32 of [`BINDS`] when [`LAYOUT`] was last raised (read by the
 /// test that guards [`LAYOUT`] only).
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1677,6 +1680,21 @@ engine c
             body.find("nearzi = zis[i];") < body.find("zis[i] = RP_ZFarther( zis[i] );"),
             "the mip level taken from the face's own depth"
         );
+    }
+
+    /// R927 (the owner 2026-12-20: Default keys put the PC's keyboard
+    /// layout on the X51v): the menu's Default keys runs the Axim port's
+    /// own binds file, the one the kit writes, never Half-Life's
+    /// kb_def.lst.
+    #[test]
+    fn the_menus_default_keys_are_the_ports_own() {
+        let patch = include_str!("../../ports/xash/patches/mainui.patch");
+        let at = patch
+            .find("void CMenuControls::ResetKeysList")
+            .expect("the hunk");
+        let hunk = &patch[at..at + 600];
+        assert!(hunk.contains(&format!("exec {BINDS_FILE}")), "{hunk}");
+        assert!(hunk.contains("#if XASH_RETROPANE"));
     }
 
     /// R351's guard: the menus show no control that cannot act on the

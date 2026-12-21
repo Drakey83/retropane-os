@@ -419,6 +419,25 @@ index 6e0a981..1d9880f 100644
  	AddButton( L( "Done" ), L( "Go back to the Main menu" ),
  		PC_DONE, VoidCb( &CMenuOptions::Hide ), QMF_NOTIFY );
  }
+diff --git a/menus/Controls.cpp b/menus/Controls.cpp
+index b4f1aac..18fda9a 100644
+--- a/menus/Controls.cpp
++++ b/menus/Controls.cpp
+@@ -111,6 +111,14 @@ void CMenuKeysModel::OnDeleteEntry(int line)
+ 
+ void CMenuControls::ResetKeysList( void )
+ {
++#if XASH_RETROPANE
++	/* RetroPane (the owner 2026-12-20: "Default keys" put the PC's keyboard
++	   layout on the X51v): the defaults are the Axim port's own layout,
++	   the kit's rp_binds.cfg (stylus, D-pad, buttons, controller) */
++	EngFuncs::ClientCmd( true, "unbindall\nexec rp_binds.cfg\n" );
++	keysListModel.Update();
++	return;
++#endif
+ 	char *afile = (char *)EngFuncs::COM_LoadFile( "gfx/shell/kb_def.lst", NULL );
+ 	char *pfile = afile;
+ 	char token[1024];
 diff --git a/menus/Main.cpp b/menus/Main.cpp
 index 4d1a382..41f7663 100644
 --- a/menus/Main.cpp

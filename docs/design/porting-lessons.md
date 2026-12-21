@@ -100,6 +100,8 @@ lessons carry only where they say so).
 | **After a crashed run the sound link may not start**: the controller is reset before use. | R301 | All |
 | **Set the backlight for games**: the runner otherwise inherits whatever Windows Mobile left. | R341 | All |
 | **Every port has the Picture brightness slider** (the owner, 2026-11-22: "universal in every port I make"). The X51v's panel shows a dark game's lower third as near black, and the game's own gamma and brightness did nothing useful on it. One slider replaces them: nine steps, each moving the screen's tone curve (the 2700G's scan-out gamma table, the runner's, free each frame) and the game's light together (Half-Life: its lightmaps lifted, textures' contrast kept), seen at once behind the menu and saved with the options. A port supplies only its light half; the screen-curve half is the runner's. | R343 (runs 290-292: the owner's pick M75), `rp_picture` in r_emit.c and mainui VideoOptions | All |
+| **Every port takes a Bluetooth controller** (the owner, 2026-12-20: "I want controller support for all my ports that we eventually make"). The runner owns it, as it owns the stylus: it adopts the paired controller's link (its own, or tapped from the headset's when both are up) and every port reads the same 12-byte state, `rp_pad_read` in `ports/include/retropane.h` (six axes, the hat, 32 buttons). A port maps it in its own input file (Half-Life: `in_rp.c`, the sticks to its joystick axes, the buttons to its gamepad keys, Cross/Circle as Enter/Escape in menus) and ships the controller's binds in its default binds. | R925, 51ff8e34 | All |
+| **The menu's own "default keys" is the port's layout**, never the PC game's keyboard defaults: Half-Life's Use defaults ran Valve's kb_def.lst and put a PC keyboard layout on the X51v (the owner, 2026-12-20); it now runs the kit's binds file. | R927 | All |
 | **Every port has a Show FPS setting in its own menu**, saved with the options (the owner, 2026-11-22: "a selectable thing in each port"): the engine's own counter where it has one (Half-Life: `cl_showfps`, Video options), else the runner's frame-rate bar (`-rpfpsbar`, a test word until a port needs it as a setting). | R261, R361 | All |
 
 ## 7. A new port's first day (checklist)
@@ -120,3 +122,6 @@ lessons carry only where they say so).
    (docs/quality-audit.md).
 9. Put the Picture brightness slider and the Show FPS setting in the
    game's own options menu from the first build (section 6).
+10. Read the controller (`rp_pad_read`) and map it, with its binds among
+    the port's defaults, from the first build; make the menu's own
+    "default keys" the port's layout (section 6).
