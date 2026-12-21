@@ -180,9 +180,10 @@ fn commands_draw_what_they_say() {
     assert_eq!(l.get(46, 31), Some(0));
     // The first glyph overhangs the left edge (left -1): its second
     // column (cover 128) lands at x 0, row baseline - top = 8.
-    // Colour alpha 255: the coverage is the alpha.
+    // Colour alpha 255: the coverage is the alpha, in the 2700G's 16
+    // steps (R914: 128 to 136, step 8).
     let ink = |c: u32| layer::over(c << 24 | 0x00FF_FFFF, 0);
-    assert_eq!(l.get(0, 8), Some(ink(128)));
+    assert_eq!(l.get(0, 8), Some(ink(136)));
     // The second glyph at pen 3, left -1: x 2..4.
     assert_eq!(l.get(2, 8), Some(ink(255)));
     // Out to the plane as ARGB8888, little-endian.

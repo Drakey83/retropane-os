@@ -1136,6 +1136,15 @@ pub fn glow_ring(font: &Font, color: Argb, text: &[u8]) -> Option<Argb> {
     })
 }
 
+/// A coverage to the nearest of 16 steps (`n * 17`): how the 2700G keeps
+/// an opaque word's glyphs and its glow (4 bpp coverage through a solid
+/// colour, R914), and so how every renderer draws them, alike.
+#[must_use]
+pub const fn step16(c: u8) -> u8 {
+    let n = (c as u16 + 8) / 17;
+    (if n > 15 { 15 } else { n }) as u8 * 17
+}
+
 /// How far a glyph's glow reaches past its box, every side.
 pub const GLOW_PAD: u8 = 3;
 
@@ -2058,6 +2067,7 @@ pub mod frozen;
 pub mod pics;
 pub mod shrink;
 pub mod sleeve;
+pub mod turn;
 
 /// Adds `r` to the changed rectangles `list[..*n]` so no pixel is listed
 /// twice where it can be helped, and as few pixels as can be drawn that

@@ -1027,7 +1027,11 @@ impl<'a> Recorder<'a> {
         pics: PicWords<'_>,
         sink: &mut dyn Sink,
     ) -> bool {
-        if let Some((_, _, _, n)) = rp_draw::sleeve::of_recipe(a)
+        // (a sleeve's or a turning label's cover first, R926)
+        let cover = rp_draw::sleeve::of_recipe(a)
+            .map(|(_, _, _, n)| n)
+            .or_else(|| rp_draw::turn::of_recipe(a).map(|(_, n)| n));
+        if let Some(n) = cover
             && n != 0
             && !self.pic(Pic::of_key(b, n / 2, n), pics, sink)
         {

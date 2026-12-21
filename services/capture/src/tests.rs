@@ -761,6 +761,76 @@ fn a_sleeve_goes_as_its_recipe_and_comes_back_word_for_word() {
     assert_eq!(got.get(&map.key()), None);
 }
 
+/// R926 (the owner 2026-12-20: the capture got Music's hero wrong): the
+/// record's turning label goes as its recipe (turn, cover), its cover
+/// first, every frame a few bytes, and comes back word for word; a label
+/// of one color too.
+#[test]
+fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
+    use rp_draw::turn;
+    const N: u16 = 96;
+    let side = turn::SIDE as u16;
+    let classes = [(N / 2, N, 1), (side, side, 2)];
+    let block: &'static mut [u32] =
+        alloc::boxed::Box::leak(alloc::vec![0u32; Pics::words(&classes)].into_boxed_slice());
+    let pics: &'static Pics<'static> =
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(Pics::new(block, &classes)));
+    let cover = pics.alloc(N / 2, N).unwrap();
+    pics.write(cover, |px| {
+        for (i, x) in px.iter_mut().enumerate() {
+            *x = (i as u32).wrapping_mul(0x9E37_79B9);
+        }
+    });
+    let words = pics.read(cover, <[u32]>::to_vec).unwrap();
+    let a = turn::recipe(77, N);
+    let pic = pics.alloc_exact(side, side).unwrap();
+    pics.write(pic, |out| {
+        turn::label(
+            77,
+            usize::from(N),
+            |cx, cy| {
+                let w = words[cy * usize::from(N / 2) + cx / 2];
+                turn::rgb_of_565((w >> (16 * (cx & 1))) as u16)
+            },
+            out,
+        );
+    });
+    pics.recipe(pic, a, cover.key(), 0);
+    let painted = pics.read(pic, <[u32]>::to_vec).unwrap();
+    let plain = pics.alloc_exact(side, side).unwrap();
+    pics.write(plain, |out| turn::label(5, 1, |_, _| 0xFF3A_2E5C, out));
+    pics.recipe(plain, turn::recipe(5, 0), 0xFF3A_2E5C, 0);
+    let plain_painted = pics.read(plain, <[u32]>::to_vec).unwrap();
+    let read = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"test-build", 1000, &mut file).unwrap();
+    rec.store = Some(pics);
+    let mut f = Frame::new();
+    f.push(Cmd::Pic { x: 0, y: 0, pic });
+    f.push(Cmd::Pic {
+        x: 0,
+        y: 0,
+        pic: plain,
+    });
+    // (the cover, past one frame's share, goes first over two frames)
+    for t in 0..4 {
+        rec.frame(1000 + t * 17, &f, 0..0, &read, &mut file);
+    }
+    assert_eq!(rec.recipes_sent, 2);
+    rec.end(1100, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut got = alloc::collections::BTreeMap::new();
+    while let Some(item) = p.read().unwrap() {
+        if let Item::Pic { key } = item {
+            got.insert(key, p.pic(key).unwrap().words.clone());
+        }
+    }
+    assert_eq!(got.get(&pic.key()), Some(&painted));
+    assert_eq!(got.get(&plain.key()), Some(&plain_painted));
+    assert_eq!(got.get(&cover.key()), Some(&words));
+}
+
 /// R898: the radar's rain frame goes as its number then its relay file
 /// (~11 KB, larger than a squeezed part), every byte back, and a frame
 /// shown again goes as its number alone.

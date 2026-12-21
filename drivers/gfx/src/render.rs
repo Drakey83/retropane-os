@@ -767,6 +767,9 @@ impl<'a> CpuRenderer<'a> {
         clip: Rect,
     ) {
         let mut pen = x;
+        // an opaque word in 16 coverage steps, as the 2700G keeps it
+        // (`rp_draw::step16`, R914): the same picture on both
+        let steps = color >> 24 == 0xFF;
         for &c in text {
             let Some(g) = font.glyph(c) else {
                 continue;
@@ -774,7 +777,7 @@ impl<'a> CpuRenderer<'a> {
             let gx = pen + i32::from(g.left);
             let gy = baseline - i32::from(g.top);
             pen += i32::from(g.advance);
-            if g.sub == 0 {
+            if g.sub == 0 && !steps {
                 let mask = Mask {
                     cover: g.cover,
                     w: u32::from(g.w),
@@ -783,12 +786,17 @@ impl<'a> CpuRenderer<'a> {
                 self.layer.draw_mask_in(&mask, color, gx, gy, clip);
                 continue;
             }
-            // A glyph moved by quarter pixels (R565): its rows
-            // mixed one at a time (256 bytes on the stack).
+            // A glyph moved by quarter pixels (R565), or stepped: its
+            // rows mixed one at a time (256 bytes on the stack).
             let mut row = [0u8; 256];
             for y in 0..usize::from(g.h) {
                 if !g.row_into(y, &mut row) {
                     break;
+                }
+                if steps {
+                    for c in &mut row[..usize::from(g.w)] {
+                        *c = rp_draw::step16(*c);
+                    }
                 }
                 let mask = Mask {
                     cover: &row[..usize::from(g.w)],

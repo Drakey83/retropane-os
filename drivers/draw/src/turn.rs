@@ -100,6 +100,54 @@ fn isqrt(n: u32) -> u32 {
     x
 }
 
+/// The label's recipe ([`crate::pics::Pics::recipe`], R926): turned `a`,
+/// from a cover `n` texels a side (a [`crate::Cmd::Pic16`], its key the
+/// recipe's second word), or `n` 0: one color, the second word. The
+/// owner 2026-12-20: the screen capture "definitely doesn't handle the
+/// music hero animation correctly at all": the label, renewed every frame,
+/// was 16 KB of picture a frame, the recorder's whole share, so the
+/// hero's frames waited on it. As a recipe it is a few bytes.
+#[must_use]
+pub const fn recipe(a: u8, n: u16) -> u32 {
+    4 | (a as u32) << 8 | (n as u32) << 16
+}
+
+/// [`recipe`]'s turn and cover side back; `None`: not a label's.
+#[must_use]
+pub const fn of_recipe(r: u32) -> Option<(u8, u16)> {
+    if r & 0xFF != 4 {
+        return None;
+    }
+    Some(((r >> 8) as u8, (r >> 16) as u16))
+}
+
+/// The label from its recipe `r` and `b` (the cover's words, two RGB565
+/// pixels a word, when `n` isn't 0; else `b` the color) into `out`
+/// ([`SIDE`] x [`SIDE`]): the words the app made; `None` when the cover
+/// or `out` is the wrong size.
+pub fn from_recipe(r: u32, b: u32, cover: Option<&[u32]>, out: &mut [u32]) -> Option<()> {
+    let (a, n) = of_recipe(r)?;
+    if out.len() < SIDE * SIDE {
+        return None;
+    }
+    if n == 0 {
+        label(a, 1, |_, _| b, out);
+        return Some(());
+    }
+    let px = cover?;
+    let n = usize::from(n);
+    if px.len() < n / 2 * n {
+        return None;
+    }
+    label(
+        a,
+        n,
+        |cx, cy| rgb_of_565((px[cy * (n / 2) + cx / 2] >> (16 * (cx & 1))) as u16),
+        out,
+    );
+    Some(())
+}
+
 /// An RGB565 pixel as RGB.
 #[must_use]
 pub fn rgb_of_565(p: u16) -> u32 {

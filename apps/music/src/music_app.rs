@@ -3636,9 +3636,14 @@ impl<H: Host> View<'_, H> {
                         });
                     };
                     match cover {
-                        Some(c) if pics.read(c, read).is_some() => {}
+                        Some(c) if pics.read(c, read).is_some() => {
+                            // R926: a recording sends the label as its
+                            // turn and its cover, not 16 KB a frame
+                            pics.recipe(pic, turn::recipe(turn, size), c.key(), 0);
+                        }
                         _ => {
                             pics.write(pic, |out| turn::label(turn, 1, |_, _| SLEEVE, out));
+                            pics.recipe(pic, turn::recipe(turn, 0), SLEEVE, 0);
                         }
                     }
                     (pic, turn)

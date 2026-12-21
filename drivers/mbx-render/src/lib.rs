@@ -2672,9 +2672,11 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             return None;
         }
         // a glow mask as 4 bpp coverage, its rows whole words (8 px): an
-        // eighth of a 32-bit glyph's bytes, blended through its colour
+        // eighth of a 32-bit glyph's bytes, blended through its colour;
+        // an opaque word's glyphs too (R914, [`four_bpp`])
+        let four = four_bpp(glow, a.color);
         let stride4 = w.div_ceil(8) * 4;
-        let bytes = if glow { stride4 * h } else { w * h * 4 }.next_multiple_of(16);
+        let bytes = if four { stride4 * h } else { w * h * 4 }.next_multiple_of(16);
         let n = (self.l.glyphs.1 / GCHUNK).min(GCHUNKS);
         let k = bytes.div_ceil(GCHUNK);
         if k > n {
@@ -2724,11 +2726,22 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         let (rgb, alpha) = (color & 0x00FF_FFFF, color >> 24);
         let at = self.l.glyphs.0 + off;
         let mut buf = [0u32; CHUNK];
-        if glow {
+        if four {
             // pixel 0 in the high nibble (the engine's order, 2700g.md)
-            let mut row = [0u8; rp_draw::GLOW_ROW_MAX];
+            // (a word's glyph up to 256 px wide, as uploaded)
+            let mut row = [0u8; 256];
             for y in 0..h {
-                g.glow_row(y, &mut row);
+                if glow {
+                    g.glow_row(y, &mut row);
+                } else {
+                    // the word's own coverage to the nearest of 16 steps
+                    // (the steps the CPU's renderer draws too)
+                    row.fill(0);
+                    g.row_into(y, &mut row);
+                    for c in &mut row[..w] {
+                        *c = rp_draw::step16(*c);
+                    }
+                }
                 let words = stride4 / 4;
                 for (i, word) in buf[..words].iter_mut().enumerate() {
                     let mut b = [0u8; 4];
@@ -3294,6 +3307,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             return;
         };
         let pad = if glow { rp_draw::GLOW_PAD } else { 0 };
+        let four = four_bpp(glow, color);
         let mut pen = x;
         for &ch in text {
             let Some(g) = font.glyph(ch) else {
@@ -3310,8 +3324,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 let Some(at) = self.glyph_at(k, font, idx) else {
                     continue;
                 };
-                if glow {
-                    // its 4 bpp mask through the glow's colour
+                if four {
+                    // its 4 bpp mask through the glow's (or word's) colour
                     self.last.px_blend += u32::from(to.w) * u32::from(to.h);
                     self.last.blits += 1;
                     if let Some((wd, n)) = cmd::blit(
@@ -3340,6 +3354,19 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             }
         }
     }
+}
+
+/// Whether a pair's glyphs are kept as 4 bpp coverage and blended through
+/// a solid colour: a glow mask always, and since R914 an opaque word too.
+/// The owner, 2026-12-20: in the light look every word on the X51v was
+/// gray on its white glass while the screen capture (this renderer on the
+/// 2D engine's model) drew it dark. Dell's driver draws all its text by
+/// solid colour through 4 bpp coverage, the one blend measured exact on
+/// the X51v at all 16 levels (2700g.md); a 32 bpp per-pixel source was
+/// measured only onto 16 bpp, and onto a 32 bpp page it lowers the page's
+/// alpha (B6). A word with its own alpha (fading) keeps the 32 bpp path.
+const fn four_bpp(glow: bool, color: Argb) -> bool {
+    glow || color >> 24 == 0xFF
 }
 
 /// An opening in depth on the planes ([`Mbx2dRenderer::depth_layers`]).

@@ -345,6 +345,15 @@ impl<'a> Player<'a> {
                         let mut out = vec![0u32; usize::from(w) * usize::from(h)];
                         rp_draw::sleeve::from_recipe(a, b, cover, &mut out).map(|()| out)
                     }
+                    // R926: the record's label turned, from its cover
+                    None if rp_draw::turn::of_recipe(a).is_some() => {
+                        let n = rp_draw::turn::of_recipe(a).map_or(0, |(_, n)| n);
+                        let cover = (n != 0)
+                            .then(|| self.pics.get(&b).map(|p| p.words.as_slice()))
+                            .flatten();
+                        let mut out = vec![0u32; usize::from(w) * usize::from(h)];
+                        rp_draw::turn::from_recipe(a, b, cover, &mut out).map(|()| out)
+                    }
                     None => self.maker.as_ref().and_then(|m| m(a, b, c, w, h)),
                 };
                 let words = words.filter(|v| v.len() == usize::from(w) * usize::from(h));
