@@ -64,6 +64,55 @@ const ASKS: usize = 4;
 /// Pieces of other things sent between two reads of the sound: 2 KB each
 /// 20 ms is 100 KB/s, a page in a blink, and never 12 ms of a slow link.
 const BETWEEN: usize = 2;
+/// R875, R916 (the owner, 2026-12-19: Spotify on Wi-Fi with Bluetooth
+/// sound "cuts out alot"; today-0181: the headset's link freed 44-50
+/// buffers a second with the stream coming, against 58 with Wi-Fi joined
+/// and quiet, and bitpool 17 needs 49): each AAC frame went the moment it
+/// was made, about 50 small Wi-Fi frames a second, each with its own
+/// power-save poll and acknowledgement, the X51v's Wi-Fi on the shared
+/// air all the while. After the first second (sent as it comes, so a song
+/// starts no later), the sound goes in bursts of this much: four full
+/// frames four times a second, Wi-Fi asleep between and the headset with
+/// the air. The X51v's cushion starts at a second (`LIVE_START_MS`), so
+/// a burst's wait is well inside it.
+const BURST: Duration = Duration::from_millis(250);
+/// Sound sent as it comes at a stream's start, before the bursts.
+const BURST_AFTER: Duration = Duration::from_secs(1);
+
+/// The sound's pieces held for the next burst.
+#[derive(Default)]
+struct Burst {
+    /// The bytes held, headers with them.
+    held: Vec<u8>,
+    /// Their sound's length (ms).
+    held_ms: u64,
+    /// The sound sent so far (ms).
+    sent_ms: u64,
+}
+
+impl Burst {
+    /// An encoded frame of `ms` of sound added: the bytes to send now, if
+    /// it is time (the first second at once, then a burst at a time).
+    fn put(&mut self, frame: &[u8], ms: u64) -> Option<Vec<u8>> {
+        let n = frame.chunks(PIECE).count();
+        for (i, p) in frame.chunks(PIECE).enumerate() {
+            self.held
+                .extend_from_slice(&head(Kind::Sound, 0, i + 1 == n, p.len()));
+            self.held.extend_from_slice(p);
+        }
+        self.held_ms += ms;
+        let early = self.sent_ms < BURST_AFTER.as_millis() as u64;
+        (early || self.held_ms >= BURST.as_millis() as u64).then(|| self.take())
+    }
+
+    /// Everything held, sent now.
+    fn take(&mut self) -> Vec<u8> {
+        self.sent_ms += self.held_ms;
+        self.held_ms = 0;
+        core::mem::take(&mut self.held)
+    }
+}
+
 /// The state said again when nothing changed (the link shown alive, the
 /// position kept true).
 const AGAIN: Duration = Duration::from_secs(5);
@@ -261,17 +310,27 @@ pub fn run<S: Source>(
         let mut health: Option<Health> = None;
         let (mut said, mut when) = (None, Instant::now());
         let (mut pcm, mut frames) = (Vec::new(), Vec::new());
+        let mut burst = Burst::default();
         let mut at = 0;
         let mut down = || -> Result<(), String> {
             while on.load(Ordering::SeqCst) {
                 let want = hub.kbps().unwrap_or(kbps);
                 if !sound.load(Ordering::SeqCst) {
+                    // (the sound held for a burst goes before it stops)
+                    if playing.is_some() && !burst.held.is_empty() {
+                        conn.write_all(&burst.take()).map_err(e)?;
+                    }
+                    burst = Burst::default();
                     playing = None;
                     if let Some(h) = health.take() {
                         h.end();
                     }
                 } else if playing.is_none() || at != want {
                     // (another quality chosen: the sound goes on in it)
+                    if playing.is_some() && !burst.held.is_empty() {
+                        conn.write_all(&burst.take()).map_err(e)?;
+                    }
+                    burst = Burst::default();
                     playing = None;
                     if let Some(h) = health.replace(Health::new(rate)) {
                         h.end();
@@ -302,11 +361,10 @@ pub fn run<S: Source>(
                         k.put(&frames);
                     }
                     let went = Instant::now();
+                    // (an AAC frame is 1,024 samples)
+                    let frame_ms = 1024 * 1000 / u64::from(rate.max(1));
                     for f in &frames {
-                        let n = f.chunks(PIECE).count();
-                        for (i, p) in f.chunks(PIECE).enumerate() {
-                            let mut b = head(Kind::Sound, 0, i + 1 == n, p.len()).to_vec();
-                            b.extend_from_slice(p);
+                        if let Some(b) = burst.put(f, frame_ms) {
                             conn.write_all(&b).map_err(e)?;
                         }
                     }
@@ -415,5 +473,52 @@ fn asks<'s, 'e>(
                 ) => {}
             Err(_) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod burst_tests {
+    use super::{BURST, BURST_AFTER, Burst};
+
+    /// R875: the first second goes as it comes; then the sound goes a
+    /// burst at a time, every byte of it, in order.
+    #[test]
+    fn the_sound_goes_in_bursts_after_its_first_second() {
+        let mut b = Burst::default();
+        let ms = 1024 * 1000 / 48_000; // 21 ms a frame
+        let mut sends = Vec::new();
+        let mut all = Vec::new();
+        for k in 0..200u32 {
+            let frame = vec![k as u8; 300];
+            all.push(frame.clone());
+            if let Some(x) = b.put(&frame, ms) {
+                sends.push((k, x));
+            }
+        }
+        let early = (BURST_AFTER.as_millis() as u64).div_ceil(ms) as usize;
+        assert_eq!(
+            sends.len(),
+            early + (200 - early) / 12,
+            "bursts of 12 frames after the start"
+        );
+        assert!(
+            sends[..early]
+                .iter()
+                .enumerate()
+                .all(|(i, (k, _))| *k as usize == i)
+        );
+        let per = (BURST.as_millis() as u64).div_ceil(ms) as usize;
+        assert_eq!(per, 12);
+        let gaps: Vec<u32> = sends[early..].windows(2).map(|w| w[1].0 - w[0].0).collect();
+        assert!(gaps.iter().all(|g| *g == 12), "{gaps:?}");
+        // every byte, in order, each frame's header before it
+        let mut sent: Vec<u8> = sends.into_iter().flat_map(|(_, x)| x).collect();
+        sent.extend(b.take());
+        let mut want = Vec::new();
+        for f in &all {
+            want.extend_from_slice(&rp_hublink::head(rp_hublink::Kind::Sound, 0, true, f.len()));
+            want.extend_from_slice(f);
+        }
+        assert_eq!(sent, want);
     }
 }
