@@ -65,6 +65,7 @@ pub struct Meter {
 const MEASURE: u64 = 882_000;
 
 impl Meter {
+    /// A measure begun, nothing counted.
     #[must_use]
     pub const fn new() -> Self {
         Self {
