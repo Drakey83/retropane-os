@@ -128,6 +128,15 @@ impl Media {
         }
     }
 
+    /// A picture refused for want of room (R923): asked again a second on,
+    /// said in the log. Out of line: its words kept out of the reader's
+    /// frame (`cargo xtask ci`'s stack rule).
+    #[inline(never)]
+    fn no_room(&mut self, said: &[u8]) {
+        self.roomless = true;
+        self.m.said = Text::of(said);
+    }
+
     /// R923 (the owner, 2026-12-20: the hero "often doesnt get/display
     /// the album art and more then half of the time it doesnt diplay its
     /// animation"): the deck's pieces and the cover held as read while
@@ -709,8 +718,7 @@ impl Media {
             }
             let Some(a) = self.acc else {
                 // no room: asked again a second on (R923)
-                self.roomless = true;
-                self.m.said = Text::of(b"a cover: no room for it, asked again (R923)");
+                self.no_room(b"a cover: no room for it, asked again (R923)");
                 return fail(self);
             };
             pics.write(a, |px| px.fill(0));
@@ -1348,8 +1356,7 @@ impl Media {
                 // (a right-sized file with no room for it: asked again,
                 // R923; a wrong-sized one is an old card's, failed)
                 if made.is_none() && ok && body.len() == words * 4 {
-                    self.roomless = true;
-                    self.m.said = Text::of(b"the deck's piece: no room for it, asked again (R923)");
+                    self.no_room(b"the deck's piece: no room for it, asked again (R923)");
                 }
                 self.m.art[usize::from(k)] = made.map_or(Thumb::Failed, Thumb::Made);
             }
