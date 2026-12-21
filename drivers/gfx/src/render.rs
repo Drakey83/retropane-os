@@ -777,17 +777,9 @@ impl<'a> CpuRenderer<'a> {
             let gx = pen + i32::from(g.left);
             let gy = baseline - i32::from(g.top);
             pen += i32::from(g.advance);
-            if g.sub == 0 && !steps {
-                let mask = Mask {
-                    cover: g.cover,
-                    w: u32::from(g.w),
-                    h: u32::from(g.h),
-                };
-                self.layer.draw_mask_in(&mask, color, gx, gy, clip);
-                continue;
-            }
-            // A glyph moved by quarter pixels (R565), or stepped: its
-            // rows mixed one at a time (256 bytes on the stack).
+            // Its rows one at a time (256 bytes on the stack): a glyph
+            // moved by quarter pixels (R565) mixed, an opaque word's
+            // stepped; one path for both, the image's code the smaller.
             let mut row = [0u8; 256];
             for y in 0..usize::from(g.h) {
                 if !g.row_into(y, &mut row) {

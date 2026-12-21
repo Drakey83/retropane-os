@@ -106,15 +106,24 @@ const OS_TEXT: [&[u8]; 9] = [
 ];
 
 /// Whether `name` is one of the OS's own text files, or a test image's
-/// (`rp<name>.txt`, `<test>-quick.txt`, `<test>-log.txt`).
+/// (`rp<name>.txt`, `<test>-quick.txt`, `<test>-log.txt`). Out of line and
+/// small: every list walk calls it.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
 fn os_text(name: &[u8]) -> bool {
-    let low = |b: &[u8], w: &[u8]| b.len() >= w.len() && b[..w.len()].eq_ignore_ascii_case(w);
-    let ends =
-        |w: &[u8]| name.len() >= w.len() && name[name.len() - w.len()..].eq_ignore_ascii_case(w);
-    OS_TEXT.iter().any(|t| name.eq_ignore_ascii_case(t))
-        || ends(b"-quick.txt")
+    let at = |off: usize, w: &[u8]| {
+        name.get(off..off + w.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(w))
+    };
+    let ends = |w: &[u8]| name.len() >= w.len() && at(name.len() - w.len(), w);
+    for t in OS_TEXT {
+        if name.len() == t.len() && at(0, t) {
+            return true;
+        }
+    }
+    ends(b"-quick.txt")
         || ends(b"-log.txt")
-        || (low(name, b"rp") && !name.contains(&b' ') && ends(b".txt"))
+        || (at(0, b"rp") && !name.contains(&b' ') && ends(b".txt"))
 }
 
 fn is_kind(name: &[u8], kind: &[u8]) -> bool {
