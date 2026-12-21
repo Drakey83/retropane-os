@@ -1989,6 +1989,17 @@ fn every_missing_cover_is_found_on_one_key() {
     assert!(t.contains(&b"all looked up: 1 found".to_vec()), "{t:?}");
 }
 
+/// A playlist of fifty songs with covers (a whole page of LegacySync's).
+static PLAYLIST50: std::sync::LazyLock<std::string::String> = std::sync::LazyLock::new(|| {
+    let mut t = std::string::String::from("T\t50\t0\t\n");
+    for k in 1..=50 {
+        t += &std::format!(
+            "S\tspotify:track:p{k}\tSong {k}\tBand\tA\t61000\thttps://i.scdn.co/image/r\n"
+        );
+    }
+    t
+});
+
 /// LegacySync and the OS's player, as far as Music asks them.
 #[derive(Default)]
 struct Pc {
@@ -2056,6 +2067,10 @@ impl Pc {
                         "T\t2\t0\nS\tspotify:track:s1\tOne\tBand\tNight Drive\t120000\t\n\
                          S\tspotify:track:s2\tTwo\tBand\tNight Drive\t61000\t\n"
                     }
+                    "page l=playlists&from=0" => {
+                        "T\t1\t0\t\nP\tspotify:playlist:pL\tLong drive\tMe\t\t50\thttps://i.scdn.co/image/p\n"
+                    }
+                    "page l=playlist&id=pL&from=0" => PLAYLIST50.as_str(),
                     "page l=search&t=track&q=road&from=0" => "T\t0\t0\t\n",
                     "page l=search&t=playlist&q=road&from=0" => {
                         "T\t30\t0\t10\nP\tspotify:playlist:m\tRoad trip\tMe\t\t40\thttps://i.scdn.co/image/r\n\
@@ -2087,9 +2102,25 @@ impl Pc {
 
     /// The app run for `n` steps of 50 ms, its questions answered.
     fn run(&mut self, p: &mut MusicApp, ms: &mut u32, n: u32) {
+        self.run_in(p, ms, n, &ctx, false);
+    }
+
+    /// [`Self::run`] with its context made by `with` (a picture store kept
+    /// across the steps: the rows' covers are read as on the X51v).
+    fn run_in(
+        &mut self,
+        p: &mut MusicApp,
+        ms: &mut u32,
+        n: u32,
+        with: &dyn Fn(u32) -> Ctx<'static, 'static>,
+        drawn: bool,
+    ) {
         for _ in 0..n {
             *ms += 50;
-            let cx = ctx(*ms);
+            let cx = with(*ms);
+            if drawn {
+                draw_in(p, &cx);
+            }
             p.event(Event::Tick, &cx);
             for _ in 0..6 {
                 let Some(a) = p.card_ask().or_else(|| p.net_ask()) else {
@@ -2199,6 +2230,53 @@ fn spotifys_lists_open_and_its_songs_play_on_the_deck() {
     p.lib.m.want = Some(Want::Next);
     pc.run(&mut p, &mut ms, 1);
     assert!(pc.asked.iter().any(|a| a == "CARDPLAY next"));
+}
+
+/// The owner, 2026-12-21: "if you are looking at playlist you are only able
+/// to select the top song, no songs below it on the list": every song of a
+/// playlist (its rows with their covers) plays when tapped, not only the first.
+#[test]
+fn every_song_of_a_spotify_playlist_plays_when_tapped() {
+    use crate::cloud::Load;
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    let mut pc = Pc::default();
+    p.view().app_tab(Tab::Lists);
+    pc.run_in(&mut p, &mut ms, 10, &full, true);
+    let press = |p: &mut MusicApp, t: Target, ms: u32| {
+        draw_in(p, &full(ms));
+        let r = p.spot(Spot::Music(t)).unwrap_or_else(|| panic!("{t:?}"));
+        tap(p, r.x + 20, r.y + 10);
+    };
+    press(&mut p, Target::CloudList(2), ms);
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    assert_eq!((p.cloud.load, p.cloud.page.len()), (Load::Ready, 1));
+    press(&mut p, Target::Cloud(0), ms);
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    let rows = p.cloud.page.len();
+    assert_eq!(p.cloud.load, Load::Ready);
+    assert!(rows >= 4, "{rows}");
+    for (k, uri) in [(1u8, "p2"), (2, "p3"), (3, "p4"), (0, "p1")] {
+        press(&mut p, Target::Cloud(k), ms);
+        pc.run_in(&mut p, &mut ms, 30, &full, true);
+        assert_eq!(pc.plays, std::format!("spotify:track:{uri}"), "row {k}: {:?}", pc.asked);
+    }
+    // and by the D-pad: down the list from its top (past PLAY and
+    // SHUFFLE), each song chosen plays
+    for (downs, uri) in [(3u8, "p2"), (4, "p3"), (5, "p4")] {
+        draw_in(&mut p, &full(ms));
+        p.s.fsel = None;
+        for _ in 0..downs {
+            p.event(Event::Key(Key::Down), &full(ms));
+            draw_in(&mut p, &full(ms));
+        }
+        assert_eq!(p.s.fsel, Some(Spot::Music(Target::Cloud(downs - 2))));
+        p.event(Event::Key(Key::Enter), &full(ms));
+        pc.run_in(&mut p, &mut ms, 30, &full, true);
+        assert_eq!(pc.plays, std::format!("spotify:track:{uri}"), "{downs} downs");
+    }
 }
 
 /// The owner, 2026-12-16: "search for play list and navigate spotify from the

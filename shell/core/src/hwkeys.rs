@@ -402,7 +402,9 @@ mod tests {
         s.pointed(0, 0, 0, 0);
         let (x, y) = s.ptr.at();
         let ev = seen();
-        assert_eq!(ev.first(), Some(&rp_app::Event::PenDown { x, y }));
+        // (after the program's first tick as it opened, R928)
+        let first = ev.iter().find(|e| **e != rp_app::Event::Tick);
+        assert_eq!(first, Some(&rp_app::Event::PenDown { x, y }));
         assert!(!ev.iter().any(|e| matches!(e, rp_app::Event::PenUp { .. })));
         s.tick(1_000 + crate::pointer::HOLD_MS);
         assert!(seen().contains(&rp_app::Event::PenUp { x, y }), "lifted");

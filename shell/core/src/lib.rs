@@ -4461,6 +4461,15 @@ impl Shell {
             self.prog_step = Some(OpenStep::Capture(0));
             self.prog_fresh = true;
         }
+        // R928 (the owner, 2026-12-21: "the music hero stops playing the
+        // animation when the app is minimized and opened back up"): a
+        // program steps by the clock only once a reply of its own asks for
+        // the next step, and one reopened warm with its motion under way
+        // (Music's record turning, its pictures all kept) had nothing to
+        // answer, so no step came and it stood still. Whatever moves by the
+        // clock gets its first step now, as an event's reply would give it
+        // (one tick to any program: a still one answers Nothing).
+        self.prog_anim = Some(self.now.wrapping_add(self.program_step()));
         self.tell_radios();
         self.dirty(Rect::new(0, 0, W, H));
     }

@@ -290,6 +290,63 @@ mod tests {
         assert!(!s.take_stop_music());
     }
 
+    /// Steps counted by a program that moves by the clock (one test).
+    static STEPS: AtomicU32 = AtomicU32::new(0);
+
+    /// A program whose motion is under way: it moves by the clock and asks
+    /// for each next step (Music's deck while a song plays).
+    struct Turning;
+
+    impl Program for Turning {
+        fn title(&self) -> &'static str {
+            "Music"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &Ctx) {}
+        fn quick(&self) -> bool {
+            true
+        }
+        fn event(&mut self, e: Event, _cx: &Ctx) -> Reply {
+            if e == Event::Tick {
+                STEPS.fetch_add(1, Ordering::Relaxed);
+                return Reply::Animate;
+            }
+            Reply::Nothing
+        }
+    }
+
+    /// R928 (the owner, 2026-12-21: "the music hero stops playing the
+    /// animation when the app is minimized and opened back up"): an app
+    /// whose motion is under way steps again by itself once reopened warm,
+    /// with no tap or answer to start it.
+    #[test]
+    fn an_app_moving_by_the_clock_moves_on_once_reopened_warm() {
+        use crate::Target;
+        let mut s = shell(true);
+        s.use_programs(true);
+        drawn(&mut s);
+        let music = rp_app::system::app(b"Music").unwrap();
+        s.open_program_n(music, Box::leak(Box::new(Turning)));
+        s.end_opening();
+        drawn(&mut s);
+        crate::tests::tap_target(&mut s, Target::Minimize);
+        assert!(s.is_warm(music));
+        let g = s.take_warm(music, 0).expect("kept");
+        s.resume_program(music, g);
+        s.end_opening();
+        drawn(&mut s);
+        let before = STEPS.load(Ordering::Relaxed);
+        let mut ms = s.now;
+        for _ in 0..10 {
+            ms += 20;
+            s.tick(ms);
+        }
+        let steps = STEPS.load(Ordering::Relaxed) - before;
+        assert!(steps >= 5, "it moved on {steps} steps in 200 ms");
+    }
+
     /// Draws a marker colour over its whole area.
     struct Painter;
 
