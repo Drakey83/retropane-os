@@ -53,7 +53,6 @@ pub enum Key {
     Repeat(u8),
 }
 
-/// The connection's state beside its [`Station`].
 /// R943: an ask with nothing heard this long after it was told (ms): the
 /// connection made again. LegacySync's quiet link still sends the state
 /// every second while it plays, and a search answers in under 2 s on the
@@ -61,6 +60,7 @@ pub enum Key {
 /// answer; Music's own 30 s still ends the wait.
 const STALL_MS: u64 = 8_000;
 
+/// The connection's state beside its [`Station`].
 pub struct Hub {
     parts: Parts,
     /// Which of the station's connections this is about, and whether it is
@@ -81,6 +81,7 @@ pub struct Hub {
     /// again (the dock's way, then the air's: the stream's own fallback).
     told_at: u64,
     heard_at: u64,
+    /// Asks gone unanswered so long the connection was made again.
     pub stalls: u16,
     /// How much of its answer is in.
     got: usize,
