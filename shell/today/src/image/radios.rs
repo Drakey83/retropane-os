@@ -1286,6 +1286,9 @@ fn press_name(a: rp_hid::keymap::Action) -> Option<&'static str> {
     })
 }
 
+/// R945: Bluetooth passes since the controller's last 5-second line.
+static BT_PASSES: rt::Global<u32> = rt::Global::new(0);
+
 /// One pass of Bluetooth in the OS's loop: at most one packet from
 /// the radio (a device's keys into the shell), the service's events
 /// to the open program, and the program's asks done.
@@ -1303,6 +1306,7 @@ pub(super) fn bt_pass(
     // R945: a controller's reports said each 5 s while they change (kit
     // c8a72c78's froze with nothing said of them), and its first full
     // report's bytes once
+    BT_PASSES.with(|p| *p = p.wrapping_add(1));
     static SAID: rt::Global<(u32, u32, u8, u8, usize)> = rt::Global::new((0, 0, 0, 0, 0));
     if ms.wrapping_sub(SAID.with(|s| s.0)) >= 5_000
         && let Some((_, rp_bt::bonds::Kind::Controller)) = b.svc.connected()
@@ -1326,10 +1330,15 @@ pub(super) fn bt_pass(
             );
         }
         let (pieces, frames, int, ctl) = b.svc.host_trace();
+        // R945 (kit c61856b2: 4.4 reports a second, Wi-Fi off, a couple
+        // of seconds behind): the line's bytes and the radio's sleeps
+        // (HCILL), the passes that read it, and the link's mode changes
+        let passes = BT_PASSES.with(core::mem::take);
+        let (heard, slept) = b.port.as_ref().map_or((0, 0), |p| (p.heard, p.slept));
         let _ = writeln!(
             RunLog,
-            "bluetooth: the last pieces {pieces:04x?}; {} frames, the last to {:04x?}; interrupt {int:04x?}, control {ctl:04x?}",
-            frames.0, frames.1
+            "bluetooth: the last pieces {pieces:04x?}; {} frames, the last to {:04x?}; interrupt {int:04x?}, control {ctl:04x?}; line bytes {heard}, radio sleeps {slept}, passes {passes}, link modes {} (last {:?})",
+            frames.0, frames.1, b.svc.host.modes, b.svc.host.mode
         );
         SAID.with(|s| *s = (ms, r, f, ch, have));
     }
