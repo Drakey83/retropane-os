@@ -1913,11 +1913,9 @@ impl Service {
             // Bluetooth: kit de482bca's 0x02, the USB one's ID, came just
             // before both drops)
             self.host.send_on(port, c, &hidp::get_feature(0x05));
-            // (its pace set too: R937, the headset's air)
-            if let Some(i) = d.interrupt {
-                let r = rp_bt::padover::rate_report(rp_bt::padover::RATE_MS);
-                self.host.send_on(port, i, &r);
-            }
+            // (its pace no longer set: R945, the reports fell to 4 a second
+            // after the rate report in every run since 79290268 and then
+            // stopped; today-0188, with no report sent to it, read 13150)
         }
         self.fulls += u32::from(full);
         // R945: an unset report (all four sticks at 0, the PS4 controller's
