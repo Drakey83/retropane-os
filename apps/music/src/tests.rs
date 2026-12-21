@@ -2261,7 +2261,12 @@ fn every_song_of_a_spotify_playlist_plays_when_tapped() {
     for (k, uri) in [(1u8, "p2"), (2, "p3"), (3, "p4"), (0, "p1")] {
         press(&mut p, Target::Cloud(k), ms);
         pc.run_in(&mut p, &mut ms, 30, &full, true);
-        assert_eq!(pc.plays, std::format!("spotify:track:{uri}"), "row {k}: {:?}", pc.asked);
+        assert_eq!(
+            pc.plays,
+            std::format!("spotify:track:{uri}"),
+            "row {k}: {:?}",
+            pc.asked
+        );
     }
     // and by the D-pad: down the list from its top (past PLAY and
     // SHUFFLE), each song chosen plays
@@ -2275,7 +2280,11 @@ fn every_song_of_a_spotify_playlist_plays_when_tapped() {
         assert_eq!(p.s.fsel, Some(Spot::Music(Target::Cloud(downs - 2))));
         p.event(Event::Key(Key::Enter), &full(ms));
         pc.run_in(&mut p, &mut ms, 30, &full, true);
-        assert_eq!(pc.plays, std::format!("spotify:track:{uri}"), "{downs} downs");
+        assert_eq!(
+            pc.plays,
+            std::format!("spotify:track:{uri}"),
+            "{downs} downs"
+        );
     }
 }
 

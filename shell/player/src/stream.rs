@@ -672,6 +672,9 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     /// LegacySync isn't on this network, or was and broke off as it opened:
     /// by its address this time.
     far: bool,
+    /// R932: the dock's way failed (its call unanswered, its stream broken):
+    /// the near call over Wi-Fi next, before the far way.
+    aired: bool,
     /// The next tunnel's seed.
     seed: [u8; 32],
     /// The request is still to be sent (it waits for the server's proof).
@@ -744,6 +747,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             near_by: false,
             called: [0; rp_hublink::near::NONCE],
             far: false,
+            aired: false,
             seed: [0; 32],
             unasked: false,
             broken: None,
@@ -841,7 +845,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             self.drop_sock();
             self.phase = Phase::Want { since: None };
             // (the next network may be home)
-            self.far = false;
+            (self.far, self.aired) = (false, false);
         }
     }
 
@@ -897,7 +901,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.url[..s.len()].copy_from_slice(s);
         (self.url_n, self.redirects, self.retries, self.name_n) = (s.len(), 0, 0, 0);
         self.icy = Icy::new(0);
-        (self.held, self.far) = (false, false);
+        (self.held, self.far, self.aired) = (false, false, false);
         self.phase = Phase::Want { since: None };
         Ok(())
     }
@@ -1042,10 +1046,15 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
 
     /// The stream asked again, if retries are left (else `why`).
     fn again(&mut self, why: Why, now: u64) {
-        // (found here but not got through to: the long way, if it has one)
-        self.far = self.near_by
-            && matches!(self.phase, Phase::Head { .. })
-            && self.url().is_some_and(|u| u.secure);
+        if self.net.dock {
+            // R932: the dock's way broke: over the air next, near first
+            self.aired = true;
+        } else {
+            // (found here but not got through to: the long way, if it has one)
+            self.far = self.near_by
+                && matches!(self.phase, Phase::Head { .. })
+                && self.url().is_some_and(|u| u.secure);
+        }
         self.drop_sock();
         if self.retries < RETRIES {
             self.retries += 1;
@@ -1067,7 +1076,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 self.phase = Phase::Want { since: Some(since) };
                 // H1: LegacySync over the dock's cable while docked (its
                 // near call first, as on the home network); Wi-Fi away
-                let dock = self.net.pipe.docked && !self.far && self.home_key().is_some();
+                let dock = self.net.pipe.docked
+                    && !self.far
+                    && !self.aired
+                    && self.home_key().is_some();
                 self.net.dock = dock;
                 if !self.up && !dock {
                     if now.saturating_sub(since) > LINK_MS {
@@ -1150,9 +1162,16 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     self.connect(ip, to, port, iss, now);
                 } else if now.saturating_sub(since) > FIND_MS {
                     self.net.hush();
-                    // (the dock's call unanswered: over the air next)
-                    self.net.dock = false;
-                    self.far = true;
+                    // R932 (the owner, 2026-12-21: "its also connected to
+                    // the WIFI so why does that not work on the dock??"):
+                    // the dock's call unanswered, the same near call over
+                    // Wi-Fi next; only a call unanswered there too goes
+                    // the far way (an `http://` home address has none)
+                    if core::mem::take(&mut self.net.dock) {
+                        self.aired = true;
+                    } else {
+                        self.far = true;
+                    }
                     self.phase = Phase::Want { since: Some(now) };
                 }
             }
@@ -1715,6 +1734,36 @@ mod tests {
         assert_eq!(net.asked, HELLO, "nothing asked of it");
         let away = b"HTTP/1.0 302 Found\r\nLocation: http://hub.example.org/\r\n\r\n";
         assert_eq!(run(PROOF, away, 300).1.now(), Now::Failed(Why::Secure));
+    }
+
+    /// R932 (the owner, 2026-12-21: Spotify said "your PC can't be reached"
+    /// on the dock, the relay broken, "its also connected to the WIFI so why
+    /// does that not work on the dock??"): docked, a dock call nobody
+    /// answers is made again over Wi-Fi, never given up for want of the far
+    /// way (a home `http://` address has none).
+    #[test]
+    fn a_dock_call_unanswered_goes_over_wifi_next() {
+        const K: &str = "0123456789abcdef0123456789abcdef";
+        let home = std::format!("http://legacysync/link?k={K}");
+        let mut net = Net::new(b"");
+        net.home = Some(K.into());
+        let mut st = Station::<8192, Toy>::with(Toy::default());
+        st.link(MAC, Some(lease()));
+        st.pipe().docked = true;
+        st.open(home.as_bytes()).unwrap();
+        for t in 0..40 {
+            net.round(&mut st, t * 10);
+        }
+        assert_eq!(net.called, 0, "the call went to the dock");
+        for t in 40..120 {
+            net.round(&mut st, t * 10);
+        }
+        assert!(net.called >= 1, "then over Wi-Fi");
+        assert!(
+            !matches!(st.now(), Now::Failed(_)),
+            "not given up: {:?}",
+            st.now()
+        );
     }
 
     /// The owner, 2026-12-16: "have local play, not needing the tailscale, if

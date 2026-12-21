@@ -775,7 +775,9 @@ fn main() -> ExitCode {
         }
         "os-build" => {
             eprintln!("==> os-build {flag}");
-            if flag == "--check" {
+            if let Some(why) = stale_self(&workspace_root()) {
+                Err(why)
+            } else if flag == "--check" {
                 match args().nth(3) {
                     // The SD kit built fresh: its boot files are what the
                     // card's are checked against.
@@ -1833,6 +1835,52 @@ fn build_id() -> String {
     let hash = git(&["rev-parse", "--short=8", "HEAD"]).unwrap_or_else(|| "unknown".into());
     let dirty = git(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
     if dirty { format!("{hash}+") } else { hash }
+}
+
+/// R933 (kit c716246f, 2026-12-21: the owner "i cant control HL"): the kit
+/// was built by an xtask from the morning before, so Half-Life started with
+/// `+rp_defaults 5` where the source said 7, and his saved keys were kept.
+/// Whatever an xtask writes into a kit is its own code's: one older than
+/// any file of its source says why, and builds nothing.
+fn stale_self(root: &Path) -> Option<String> {
+    let built = std::env::current_exe().ok()?.metadata().ok()?.modified().ok()?;
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut dirs = vec![root.join("xtask/src")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).ok()?.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if let Ok(t) = e.metadata().and_then(|m| m.modified())
+                && newest.as_ref().is_none_or(|(n, _)| t > *n)
+            {
+                newest = Some((t, path));
+            }
+        }
+    }
+    let (t, path) = newest?;
+    (t > built).then(|| {
+        format!(
+            "this xtask is older than its source ({} changed since it was built): build it again (cargo build -p xtask) and run that one",
+            path.display()
+        )
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn a_kit_is_never_built_by_an_xtask_older_than_its_source() {
+    let root = std::env::temp_dir().join(format!("rp-stale-{}", std::process::id()));
+    let src = root.join("xtask/src");
+    std::fs::create_dir_all(&src).unwrap();
+    let f = std::fs::File::create(src.join("main.rs")).unwrap();
+    let built = std::env::current_exe().unwrap().metadata().unwrap().modified().unwrap();
+    f.set_modified(built - std::time::Duration::from_secs(60)).unwrap();
+    assert_eq!(stale_self(&root), None, "source older: fine");
+    f.set_modified(built + std::time::Duration::from_secs(60)).unwrap();
+    let why = stale_self(&root).expect("source newer: refused");
+    assert!(why.contains("main.rs"), "{why}");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 pub(crate) fn workspace_root() -> PathBuf {

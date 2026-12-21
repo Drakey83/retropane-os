@@ -751,6 +751,61 @@ fn the_music_card_is_the_deck_and_four_albums_whole() {
     assert_eq!(q.view().card_albums().0, albums);
 }
 
+/// R931 (the owner, 2026-12-21: the Music card's "played lately" albums had
+/// no covers until the music stopped, "they should be able to do it at the
+/// same time"): with a song playing and the deck moving, the card's album
+/// covers are asked for.
+#[test]
+fn the_cards_covers_come_while_a_song_plays() {
+    let store = pics();
+    let cx0 = ctx_full(0, Some(store), None);
+    let mut p = music_playing(&cx0, 0);
+    let lib: std::string::String = (0..12)
+        .map(|k| format!("{k}|Song {k}|Who|Album {}|1|60\n", k / 2))
+        .collect();
+    p.lib.m.lib.add(0, lib.as_bytes());
+    give_art(&mut p.lib, &cx0);
+    let mut ms = 0;
+    let mut asked: Vec<std::string::String> = Vec::new();
+    let mut covers = 0;
+    for _ in 0..300 {
+        ms += 16;
+        let cx = ctx_full(ms, Some(store), None);
+        draw_in(&mut p, &cx);
+        p.event(Event::Tick, &cx);
+        for _ in 0..4 {
+            let Some(a) = p.card_ask() else { break };
+            let what = std::string::String::from_utf8_lossy(a.what).into_owned();
+            let arg = std::string::String::from_utf8_lossy(a.arg.get()).into_owned();
+            asked.push(format!("{what} {arg}"));
+            match a.what {
+                b"CARDPLAY" => p.net_answer(true, b"P 0 30 100 f0804c21\n", &cx),
+                b"CARDSONG" => p.net_answer(true, b"\n\n\n0 - -\n", &cx),
+                b"CARDCOVER" => {
+                    // a piece of the album's cover at the place asked
+                    covers += 1;
+                    let at: usize = arg.rsplit(' ').next().unwrap().parse().unwrap_or(0);
+                    let mut body = (COVER_JPEG.len() as u32).to_le_bytes().to_vec();
+                    body.extend_from_slice(&COVER_JPEG[at.min(COVER_JPEG.len())..(at + 700).min(COVER_JPEG.len())]);
+                    p.net_answer(true, &body, &cx)
+                }
+                _ => p.net_answer(false, b"", &cx),
+            };
+        }
+    }
+    assert!(p.lib.m.playing.is_some_and(|q| !q.held), "still playing");
+    assert!(covers > 0, "no cover asked while it played: {asked:?}");
+    let (albums, n, _) = p.view().card_albums();
+    let shown = albums[..n]
+        .iter()
+        .filter(|&&al| {
+            let m = &p.lib.m;
+            (0..m.sleeves.len()).any(|k| m.sleeve_of[k] == al && matches!(m.sleeves[k], Thumb::Made(_)))
+        })
+        .count();
+    assert_eq!(shown, n, "every card album's cover in while it played: {asked:?}");
+}
+
 #[test]
 fn a_card_that_cant_be_read_says_so_and_is_not_asked_again() {
     let cx = ctx_full(0, Some(pics()), None);
