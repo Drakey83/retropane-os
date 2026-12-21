@@ -1204,3 +1204,8 @@ What it means for us:
    GPIO10; the reset bit confirmed on the X51v 2026-12-09 (above).
 4. HCI transport framing (H4, or TI's HCILL on top) and the baud rate
    before the script runs.
+
+## The BTUART's receive trigger and RTS (measured 2026-12-21, R945)
+
+With hardware flow control on (MCR's AFE and RTS), the PXA27x UART drops RTS when its receive FIFO holds FCR's trigger level (ITL, bits 7:6). RetroPane's driver had ITL at its reset value, 1 byte, so the radio stopped after every byte until the OS's loop read it: the Bluetooth line carried about 400 bytes a second at 115,200 baud (today-0194 to today-0199: a PS4 controller's full reports 4 a second, its basic ones about 19, 176 in a 92 s Half-Life game; the loop read the line 190 times a second, the radio never slept). The FIFO now triggers at 32 bytes (FCR 0xC7), leaving 32 for what the radio sends after RTS drops. Source: measured on the X51v (line bytes per 5 s against passes); ITL's meaning is the PXA27x developer's manual's (FCR), not yet checked against a run at 32.
+

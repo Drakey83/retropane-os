@@ -67,6 +67,10 @@ pub const fn divisor(baud: u32) -> u16 {
 /// milliseconds of polling, so a working UART never gets near it.
 pub const TX_POLL_LIMIT: u32 = 100_000;
 
+/// FCR with the FIFOs on and emptied and the receive trigger at 32 bytes
+/// (ITL = 11), the RTS threshold under hardware flow control.
+pub const FCR_ON: u32 = 0b11 << 6 | 0b111;
+
 /// A PXA27x UART on some register bus.
 #[derive(Debug)]
 pub struct PxaUart<B> {
@@ -147,9 +151,17 @@ impl<B: RegisterBus> PxaUart<B> {
 
     /// The 64-byte FIFOs on (emptied) or off: at 921,600 baud a byte comes
     /// every 11 us, more than a polled loop can promise between reads.
+    ///
+    /// The receive trigger at 32 bytes (FCR's ITL, bits 7:6 = 11): with
+    /// [`Uart::flow`] the UART drops RTS when that many bytes wait, so at
+    /// ITL's reset value of 1 byte the radio stopped after every byte until
+    /// the loop's next read. The X51v's Bluetooth line carried 400 bytes a
+    /// second that way (today-0194 to today-0199: 4 PS4 full reports a
+    /// second, 176 in a 92 s game), a 30th of 115,200 baud; 32 leaves the
+    /// FIFO's other 32 bytes for what the radio sends after RTS drops.
     pub fn fifo(&mut self, on: bool) {
-        // FCR: TRFIFOE (bit 0), RESETRF (1), RESETTF (2)
-        self.bus.write32(reg::FCR, if on { 0b111 } else { 0 });
+        // FCR: TRFIFOE (bit 0), RESETRF (1), RESETTF (2), ITL (7:6)
+        self.bus.write32(reg::FCR, if on { FCR_ON } else { 0 });
     }
 
     /// Hardware flow control (CTS and RTS by the UART itself: MCR's AFE,
@@ -219,6 +231,16 @@ mod tests {
                 (reg::IER, 0x40), // UUE
             ]
         );
+    }
+
+    /// today-0194 to today-0199: at a 1-byte receive trigger, hardware
+    /// flow control stopped the radio after every byte (400 bytes a
+    /// second); the FIFO's trigger is 32 bytes.
+    #[test]
+    fn the_fifo_s_receive_trigger_is_32_bytes_not_1() {
+        let mut uart = PxaUart::new(MockBus::new());
+        uart.fifo(true);
+        assert_eq!(uart.into_inner().writes(), vec![(reg::FCR, 0xC7)]);
     }
 
     #[test]

@@ -170,7 +170,7 @@ impl core::fmt::Debug for Event {
 /// R948: a PS4 controller asked for its full reports (the touchpad's):
 /// off until the full reports stream on the X51v (today-0188 to today-0197:
 /// every run that asked died in seconds or crawled at 4 reports a second).
-const FULL_REPORTS: bool = false;
+const FULL_REPORTS: bool = true;
 
 /// File transfer on this radio (ADR-0033 P3: not on the built-in radio's
 /// PIN pairing): a constant, so this image carries none of its code while
