@@ -293,6 +293,16 @@ pub struct Service {
     /// pointer moves its touchpad gave.
     pub fulls: u32,
     pub points: u32,
+    /// R945 (kit c8a72c78 froze on the controller's connecting, an Up
+    /// repeating for a minute): its reports refused, when the last was
+    /// read, whether it sends without stopping (two reports under 50 ms
+    /// apart: a PS4 controller does), and its first full report's first
+    /// bytes as they came (0 kept: none yet), for the log.
+    pub bad: u32,
+    pub last_rep: u32,
+    streams: bool,
+    pub first_full: [u8; 16],
+    pub first_full_n: u8,
     /// The search: its inquiry, whether it runs, the devices numbered.
     inq: Inquiry,
     searching: bool,
@@ -342,6 +352,11 @@ impl Service {
             reports: 0,
             fulls: 0,
             points: 0,
+            bad: 0,
+            last_rep: 0,
+            streams: false,
+            first_full: [0; 16],
+            first_full_n: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -371,6 +386,11 @@ impl Service {
             reports: 0,
             fulls: 0,
             points: 0,
+            bad: 0,
+            last_rep: 0,
+            streams: false,
+            first_full: [0; 16],
+            first_full_n: 0,
             inq: Inquiry::new(),
             searching: false,
             seen: [None; SEEN],
@@ -1622,6 +1642,7 @@ impl Service {
             asking_ids: false,
         });
         self.map = None;
+        (self.streams, self.first_full_n) = (false, 0);
         self.fill_layout(&a, kind);
         kind
     }
@@ -1725,6 +1746,11 @@ impl Service {
         // R938: a PS4 controller's full report (its ID after HIDP's byte):
         // its touchpad as the mouse after; its basic part read in place by
         // its descriptor (the ID 1 written over the two bytes before it)
+        if self.first_full_n == 0 && self.frame[..len.min(2)] == [0xA1, rp_bt::padover::FULL] {
+            let n = len.min(16);
+            self.first_full[..n].copy_from_slice(&self.frame[..n]);
+            self.first_full_n = n as u8;
+        }
         let full = d.kind == Kind::Controller
             && self.frame[0] == 0xA1
             && self.frame.get(1..len).is_some_and(rp_bt::padover::is_full);
@@ -1741,11 +1767,14 @@ impl Service {
             Ok(s) => s,
             Err(rp_hid::Skip::Rollover) => return,
             Err(rp_hid::Skip::Malformed) => {
+                self.bad += 1;
                 note(Event::BadReport);
                 return;
             }
         };
         self.reports += 1;
+        self.streams = now.wrapping_sub(self.last_rep) < 50;
+        self.last_rep = now;
         // R938: a controller's first report: its full one asked for
         // (feature report 5 read: a PS4 controller's touchpad comes only in
         // it; another controller answers no and keeps its own)
@@ -1766,6 +1795,14 @@ impl Service {
             }
         }
         self.fulls += u32::from(full);
+        // R945: an unset report (all four sticks at 0, the PS4 controller's
+        // first) is no push up-left: kit c8a72c78 read it as Up
+        let axes = if full {
+            &self.frame[4..8]
+        } else {
+            &self.frame[2..6]
+        };
+        let unset = d.kind == Kind::Controller && crate::unset_sticks(axes);
         if full
             && let Some((dx, dy, wheel, buttons)) = self
                 .touch
@@ -1779,7 +1816,8 @@ impl Service {
                 buttons,
             });
         }
-        if let (Kind::Controller, Some(m)) = (d.kind, self.map.as_mut()) {
+        if unset {
+        } else if let (Kind::Controller, Some(m)) = (d.kind, self.map.as_mut()) {
             mapped(d, m, &st, now, act);
         } else if d.kind == Kind::Controller {
             pad(d, &st, now, act);
@@ -1793,6 +1831,13 @@ impl Service {
         let Some(d) = self.dev.as_mut() else { return };
         if d.kind != Kind::Controller {
             d.keys.tick(now, act);
+            return;
+        }
+        // R945: a controller that sends without stopping and has gone
+        // quiet holds nothing: its last direction stops (kit c8a72c78's
+        // Up repeated a minute after its reports stopped being read)
+        if crate::gone_quiet(self.streams, self.last_rep, now) {
+            d.dir = None;
             return;
         }
         if let Some((a, at)) = d.dir

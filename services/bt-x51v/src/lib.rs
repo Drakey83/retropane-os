@@ -140,6 +140,39 @@ pub const fn settle_left(ticks_since_off: u32, hz: u32) -> u32 {
     (hz / 1000 * (OFF_SETTLE_US / 1000)).saturating_sub(ticks_since_off)
 }
 
+/// R945: a pad that sends without stopping, quiet past 300 ms (twenty of
+/// its reports missed): nothing is held any more.
+pub const fn gone_quiet(streams: bool, last: u32, now: u32) -> bool {
+    streams && now.wrapping_sub(last) > 300
+}
+
+/// R945: four stick bytes all 0, a report not yet set (the PS4
+/// controller's first), never a push up-left.
+pub fn unset_sticks(axes: &[u8]) -> bool {
+    axes.iter().all(|&b| b == 0)
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    /// R945 (kit c8a72c78: an Up repeated a minute after the controller's
+    /// reports stopped being read, and the X51v seemed frozen).
+    #[test]
+    fn a_streaming_pads_held_direction_ends_when_it_goes_quiet() {
+        assert!(!super::gone_quiet(true, 1_000, 1_300), "300 ms: still held");
+        assert!(super::gone_quiet(true, 1_000, 1_301), "past it: let go");
+        assert!(
+            !super::gone_quiet(false, 1_000, 60_000),
+            "a pad that reports only on change keeps its repeat"
+        );
+        assert!(
+            super::gone_quiet(true, u32::MAX - 100, 250),
+            "across the clock's wrap"
+        );
+        assert!(super::unset_sticks(&[0, 0, 0, 0]));
+        assert!(!super::unset_sticks(&[128, 0, 128, 128]), "a real push up");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
