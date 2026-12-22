@@ -610,6 +610,19 @@ fn ci_scope(backup: bool) -> Result {
 }
 
 fn main() -> ExitCode {
+    // Every command on a thread with a stack of its own (R835, 2026-12-21:
+    // emu-apps overflowed the main thread's 1 MB on Windows in the debug
+    // build, drawing its reference screens with the shell's frames on the
+    // stack); the shell and its apps are sized for the X51v's stacks, not
+    // the host's debug frames.
+    std::thread::Builder::new()
+        .name("xtask".into())
+        .stack_size(64 << 20)
+        .spawn(run_command)
+        .map_or(ExitCode::FAILURE, |t| t.join().unwrap_or(ExitCode::FAILURE))
+}
+
+fn run_command() -> ExitCode {
     // A worktree has no `local/` of its own: the art folders the build
     // reads are linked to the main checkout's before anything is built or
     // measured (R528).
