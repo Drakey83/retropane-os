@@ -800,11 +800,16 @@ fn show_card_log(
         },
         dest.display()
     );
-    if let Some(missing) = missing_close(&text, reset_after) {
+    let missing = missing_close(&text, reset_after);
+    LAST_CLOSED.store(missing.is_none(), std::sync::atomic::Ordering::Relaxed);
+    if let Some(missing) = missing {
         eprintln!("    no closing line: {missing}; the log ends at its last line written");
     }
     Ok(())
 }
+
+/// Whether the last card log shown had its closing line (R951).
+static LAST_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// What a card log without its closing line means, or `None` when it has
 /// one: a run's (`[card log closed: `) or the loader's start-up log's
@@ -1462,6 +1467,17 @@ fn whole_from_card(root: &Path, lines: &[String]) {
     eprintln!("    the loader's copy is cut short: the whole run from the cards");
     if let Err(e) = cardlog(root, None, None) {
         eprintln!("    the card log: {e}");
+    }
+    // R951 (today-0208): read the moment the run came back, the log showed
+    // 6,382 B with no closing line; read again later, all 148,643 B and
+    // closed. A read without its closing line is read once more after the
+    // loader has had time to finish the cards.
+    if !LAST_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("    no closing line yet: the cards read again in 10 s");
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        if let Err(e) = cardlog(root, None, None) {
+            eprintln!("    the card log: {e}");
+        }
     }
 }
 
