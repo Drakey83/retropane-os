@@ -26,9 +26,9 @@ the tape holds a hash of the player's place and the server's clock: a
 replay that drifts says the frame. R435's load rule watches the wall clock,
 so a taped run is given `-rpnoload` by the runner.
 
-The file: "RPT1", then records, little-endian: 'M' a frame's move as the
+The file: "RPT3", the map, the player's state at frame 0, then records, little-endian: 'M' a frame's move as the
 fields changed since the last (a mask, then those fields), 'C' a command,
-'S' a sync hash, 'E' the segment's end and the map it went on to. Read as
+'S' a sync hash and the values hashed, 'E' the segment's end and the map it went on to. Read as
 it plays, 4 KB at a time (ADR-0039: never whole in RAM).
 */
 #include "common.h"
@@ -140,22 +140,52 @@ static edict_t *T_Player( void )
 	return svs.clients[0].edict;
 }
 
-/* the player's place and the server's clock, FNV-1a */
-static uint32_t T_Hash( void )
+/* what a sync mark holds: the player's place, speed and health and the
+   server's clock (RPT2: the values themselves, so a drift says which one
+   moved, not only that the hash did) */
+typedef struct
 {
-	edict_t  *me = T_Player( );
-	uint32_t h = 2166136261u;
-	byte     b[64];
-	int      i, n = 0;
+	float  at[3], vel[3], health;
+	double time;
+} mark_t;
 
+static void T_Mark( mark_t *m )
+{
+	edict_t *me = T_Player( );
+
+	memset( m, 0, sizeof( *m ));
 	if( me )
 	{
-		memcpy( b + n, me->v.origin, 12 ); n += 12;
-		memcpy( b + n, me->v.velocity, 12 ); n += 12;
-		memcpy( b + n, &me->v.health, 4 ); n += 4;
+		VectorCopy( me->v.origin, m->at );
+		VectorCopy( me->v.velocity, m->vel );
+		m->health = me->v.health;
 	}
-	memcpy( b + n, &sv.time, 8 ); n += 8;
-	for( i = 0; i < n; i++ )
+	m->time = sv.time;
+}
+
+/* the player at a segment's frame 0 (RPT3): the two ways into a segment
+   (the recording's save and load inside a running game, a replay's load
+   from the command line) left him in different states, the same save and
+   server clock: c2a2g's entry, mid-fall, was moved one 1/32 s frame along
+   his velocity by the first and stopped by the second (2026-12-22). The
+   tape keeps the state the recording began from; a replay puts him there */
+typedef struct
+{
+	float  at[3], vel[3];
+	int    flags;  // FL_ONGROUND and FL_DUCKING: how the next move treats him
+	double time;   // the server's clock, compared (never set)
+} begin_t;
+
+#define BEGIN_FLAGS ( FL_ONGROUND | FL_DUCKING )
+
+/* FNV-1a over the mark's values */
+static uint32_t T_Hash( const mark_t *m )
+{
+	uint32_t    h = 2166136261u;
+	const byte *b = (const byte *)m;
+	size_t      i;
+
+	for( i = 0; i < sizeof( *m ); i++ )
 		h = ( h ^ b[i] ) * 16777619u;
 	return h;
 }
@@ -188,29 +218,71 @@ static void T_Begin( void )
 	}
 	if( tape.mode == 1 )
 	{
-		T_Put( "RPT1", 4 );
+		edict_t *me = T_Player( );
+		begin_t  b;
+
+		memset( &b, 0, sizeof( b ));
+		if( me )
+		{
+			VectorCopy( me->v.origin, b.at );
+			VectorCopy( me->v.velocity, b.vel );
+			b.flags = me->v.flags & BEGIN_FLAGS;
+		}
+		b.time = sv.time;
+		T_Put( "RPT3", 4 );
 		T_Put( tape.map, sizeof( tape.map ));
+		T_Put( &b, sizeof( b ));
 	}
 	else
 	{
-		char magic[4], map[32];
-		int  i;
+		char     magic[4], map[32];
+		begin_t  b;
+		byte    *bb = (byte *)&b;
+		edict_t *me = T_Player( );
+		int      i;
 
 		for( i = 0; i < 4; i++ )
 			magic[i] = (char)T_GetU8( );
 		for( i = 0; i < 32; i++ )
 			map[i] = (char)T_GetU8( );
 		map[31] = 0;
-		if( memcmp( magic, "RPT1", 4 ) || Q_stricmp( map, tape.map ))
+		for( i = 0; i < (int)sizeof( b ); i++ )
+			bb[i] = (byte)T_GetU8( );
+		if( memcmp( magic, "RPT3", 4 ) || Q_stricmp( map, tape.map ))
 		{
 			Con_Printf( "rp-tape: segment %d: %s is taped for %s, the game is on %s\n", tape.seg, path,
 				map, tape.map );
 			tape.drifted = 1;
 		}
+		else if( me )
+		{
+			vec3_t d;
+
+			VectorSubtract( b.at, me->v.origin, d );
+			if( VectorLength( d ) > 0.0f || !VectorCompare( b.vel, me->v.velocity )
+				|| ( me->v.flags & BEGIN_FLAGS ) != b.flags )
+				Con_Printf( "rp-tape: segment %d put at its taped start: moved (%.2f %.2f %.2f), moving (%.2f %.2f %.2f) for (%.2f %.2f %.2f)\n",
+					tape.seg, d[0], d[1], d[2], b.vel[0], b.vel[1], b.vel[2], me->v.velocity[0],
+					me->v.velocity[1], me->v.velocity[2] );
+			VectorCopy( b.at, me->v.origin );
+			VectorCopy( b.vel, me->v.velocity );
+			me->v.flags = ( me->v.flags & ~BEGIN_FLAGS ) | b.flags;
+			SV_LinkEdict( me, false );
+			if( b.time != sv.time )
+				Con_Printf( "rp-tape: segment %d begins at server time %.4f, taped at %.4f\n", tape.seg, sv.time,
+					b.time );
+		}
 	}
 	tape.state = T_RUN;
 	T_Seed( );
 	Con_Printf( "rp-tape: segment %d (%s) %s\n", tape.seg, tape.map, tape.mode == 1 ? "taping" : "playing" );
+	{
+		mark_t m;
+
+		T_Mark( &m );
+		Con_Printf( "rp-tape: segment %d begins at server time %.4f, at (%.2f %.2f %.2f), moving (%.2f %.2f %.2f)\n",
+			tape.seg, m.time, m.at[0], m.at[1], m.at[2], m.vel[0], m.vel[1], m.vel[2] );
+	}
 }
 
 static void T_End( void )
@@ -340,6 +412,19 @@ int RP_TapeEvents( void )
 			T_End( );
 			return 0;
 		}
+		/* a tape with nothing left and no end record (a recording cut off
+		   by its run's limit): said, and the replay stops there, never
+		   idling out the run's hours */
+		if( tape.mode == 2 && T_Peek( ) < 0 )
+		{
+			Con_Printf( "rp-tape: segment %d (%s) did not replay exactly: its tape ran out at frame %u, before the map's end\n",
+				tape.seg, tape.map, tape.frame );
+			FS_Close( tape.f );
+			tape.f = NULL;
+			tape.state = T_DONE;
+			Cbuf_AddText( "quit\n" );
+			return 0;
+		}
 		break;
 	default:
 		return 0;
@@ -348,29 +433,39 @@ int RP_TapeEvents( void )
 	/* the sync mark */
 	if( tape.frame % TAPE_SYNC == 0 )
 	{
-		uint32_t h = T_Hash( );
+		mark_t   m;
+		uint32_t h;
 
+		T_Mark( &m );
+		h = T_Hash( &m );
 		if( tape.mode == 1 )
 		{
 			T_PutU8( 'S' );
 			T_PutU32( tape.frame );
 			T_PutU32( h );
+			T_Put( &m, sizeof( m ));
 		}
 		else if( T_Peek( ) == 'S' )
 		{
 			uint32_t at, want;
+			mark_t   w;
+			byte    *wb = (byte *)&w;
+			size_t   i;
 
 			at = T_Take( );
 			want = T_GetU32( );
+			for( i = 0; i < sizeof( w ); i++ )
+				wb[i] = (byte)T_GetU8( );
 			tape.syncs++;
 			if(( at != tape.frame || want != h ) && !tape.drifted )
 			{
-				edict_t *me = T_Player( );
-
 				tape.drifted = 1;
-				Con_Printf( "rp-tape: segment %d (%s) drifted at frame %u (mark of frame %u), at (%.1f %.1f %.1f)\n",
-					tape.seg, tape.map, tape.frame, at, me ? me->v.origin[0] : 0.0f, me ? me->v.origin[1] : 0.0f,
-					me ? me->v.origin[2] : 0.0f );
+				Con_Printf( "rp-tape: segment %d (%s) drifted at frame %u (mark of frame %u)\n",
+					tape.seg, tape.map, tape.frame, at );
+				Con_Printf( "rp-tape:   taped: time %.4f at (%.2f %.2f %.2f) moving (%.2f %.2f %.2f) health %.1f\n",
+					w.time, w.at[0], w.at[1], w.at[2], w.vel[0], w.vel[1], w.vel[2], w.health );
+				Con_Printf( "rp-tape:   now:   time %.4f at (%.2f %.2f %.2f) moving (%.2f %.2f %.2f) health %.1f\n",
+					m.time, m.at[0], m.at[1], m.at[2], m.vel[0], m.vel[1], m.vel[2], m.health );
 			}
 		}
 	}

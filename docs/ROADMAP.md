@@ -278,7 +278,10 @@ and ends by updating this section.
    - [x] record from c2a2e and prove one tape replays exactly
      (`cargo xtask hl-tape record c2a2e`, then `check`): c2a2e's 8,662
      frames replayed with 270 of 270 sync marks equal (2026-12-22)
-   - [ ] the tape compiled for the X51v (`cargo xtask xash-kit`)
+   - [x] the tape compiled for the X51v (`cargo xtask xash-eval`: only the
+     two names the engine supplies at link, as before)
+   - [x] a map entered moving replays exactly too: the tape keeps the
+     player's frame-0 state (c2a2e, c2a2f, c2a2g: 3 of 3, 2026-12-22)
    - [ ] every map taped from c0a0; every tape checked; failures retaped alone
    - [ ] the whole game replayed from the tapes on the PC (`hl-tape play`)
    - [ ] the same tapes on the X51v (a drifted map finished by the bot)

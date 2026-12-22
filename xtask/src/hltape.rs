@@ -51,10 +51,18 @@ pub fn args(mode: &Mode, secs: u32) -> String {
         // drawn through the PC's 2700G model cost the run 4 s of real time
         // for 1 of play (2026-12-22); the moves' light level is taped, so
         // a drawn replay sends the server the same
-        Mode::Record(first) => format!(
-            "{} -rptape -rpnoload +r_norefresh 1",
-            hlbot::args(first, secs)
-        ),
+        // `from:N`: a stopped recording picked up at segment N, from the
+        // entry save it made there (the finished tapes before it kept)
+        Mode::Record(first) => match resume_at(first) {
+            Some(n) => format!(
+                "{} -rptape -rpfrom {n} -rpnoload +r_norefresh 1",
+                hlbot::args("c0a0", secs).replacen("+map c0a0", &format!("+load rpt-{n:03}"), 1)
+            ),
+            None => format!(
+                "{} -rptape -rpnoload +r_norefresh 1",
+                hlbot::args(first, secs)
+            ),
+        },
         Mode::Check(n) => {
             format!("+load rpt-{n:03} -rptapeplay -rponly -rpfrom {n} {common} +r_norefresh 1")
         }
@@ -63,6 +71,30 @@ pub fn args(mode: &Mode, secs: u32) -> String {
             format!("+load rpt-{n:03} -rptapeplay -rpfrom {n} {common} +r_norefresh 1")
         }
     }
+}
+
+/// `from:N`'s segment, or None for a map name.
+#[must_use]
+pub fn resume_at(first: &str) -> Option<u32> {
+    first.strip_prefix("from:")?.parse().ok()
+}
+
+/// The segments a run's lines say were taped to their end (a tape cut off
+/// by the run's limit has no end record, so it is neither checked nor
+/// played: a later `from:N` retapes it).
+#[must_use]
+pub fn finished(lines: &str) -> Vec<u32> {
+    lines
+        .lines()
+        .filter(|l| l.starts_with("rp-tape: segment ") && l.contains(") taped: "))
+        .filter_map(|l| {
+            l["rp-tape: segment ".len()..]
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect()
 }
 
 /// The kept segments' numbers, in order.
@@ -124,10 +156,20 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
     let bvalve = base.join("valve");
     std::fs::create_dir_all(&bvalve).map_err(|e| format!("{}: {e}", bvalve.display()))?;
     match mode {
-        Mode::Record(_) => {
+        Mode::Record(first) => {
             let routes = hlbot::routes(root).0;
             std::fs::copy(&routes, bvalve.join("rpbot.txt"))
                 .map_err(|e| format!("{}: {e}", routes.display()))?;
+            if let Some(n) = resume_at(first) {
+                let entry = kept.join("save").join(format!("rpt-{n:03}.sav"));
+                if !entry.is_file() {
+                    return Err(format!(
+                        "{}: no entry save to pick up from",
+                        entry.display()
+                    ));
+                }
+                hlbot::copy_dir(&kept.join("save"), &bvalve.join("save"))?;
+            }
         }
         Mode::Check(_) | Mode::Play(_) => {
             if segments(root).is_empty() {
@@ -166,13 +208,39 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
     }
     let started = std::time::Instant::now();
     let played = game::play(&play, &mut |_, _| true)?;
-    // a recording's tapes and entry saves kept (a fresh store: a run's
-    // segments are numbered from its start)
-    if let Mode::Record(_) = mode {
-        let _ = std::fs::remove_dir_all(&kept);
-        hlbot::copy_dir(&bvalve.join("tapes"), &kept.join("tapes"))?;
-        let save = kept.join("save");
-        std::fs::create_dir_all(&save).map_err(|e| format!("{}: {e}", save.display()))?;
+    let mut out = String::new();
+    for l in &played.kept {
+        let at = l
+            .find("rp-tape:")
+            .or_else(|| l.find("rp-bot:"))
+            .unwrap_or(0);
+        out.push_str(&l[at..]);
+        out.push('\n');
+    }
+    // a recording's finished tapes and every entry save it made kept: a
+    // fresh store when it started at a map (its segments are numbered from
+    // there); from:N keeps the segments before N and replaces the rest
+    if let Mode::Record(first) = mode {
+        let from = resume_at(first);
+        let (tapes, save) = (kept.join("tapes"), kept.join("save"));
+        if from.is_none() {
+            let _ = std::fs::remove_dir_all(&kept);
+        }
+        for d in [&tapes, &save] {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        for n in segments(root) {
+            if from.is_some_and(|f| n >= f) {
+                let _ = std::fs::remove_file(tapes.join(format!("{n:03}.rpt")));
+            }
+        }
+        for n in finished(&out) {
+            let name = format!("{n:03}.rpt");
+            std::fs::copy(bvalve.join("tapes").join(&name), tapes.join(&name))
+                .map_err(|e| format!("{name}: {e}"))?;
+        }
+        // the saves all kept, the unfinished segment's too: from:N starts
+        // there
         for e in std::fs::read_dir(bvalve.join("save"))
             .map_err(|e| e.to_string())?
             .flatten()
@@ -182,15 +250,6 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
                 std::fs::copy(e.path(), save.join(&name)).map_err(|e| format!("{name}: {e}"))?;
             }
         }
-    }
-    let mut out = String::new();
-    for l in &played.kept {
-        let at = l
-            .find("rp-tape:")
-            .or_else(|| l.find("rp-bot:"))
-            .unwrap_or(0);
-        out.push_str(&l[at..]);
-        out.push('\n');
     }
     let exact = out
         .lines()
@@ -220,6 +279,22 @@ mod tests {
     /// 2026-12-22, used `-rpplay`, R425's hand-play start, which put the
     /// player at the fight's spot 3 s in and toggled god mode back off).
     const TAPE_WORDS: [&str; 5] = ["-rptape", "-rptapeplay", "-rponly", "-rpfrom", "-rptapelog"];
+
+    #[test]
+    fn only_tapes_taped_to_their_end_are_kept_and_a_recording_picks_up_where_it_stopped() {
+        let lines = "rp-tape: segment 0 (c2a2e) taped: 8662 frames, on to c2a2f\n\
+                     rp-bot: on c2a2f 2 s in\n\
+                     rp-tape: segment 1 (c2a2f) taping\n\
+                     rp-tape: segment 1 (c2a2f) taped: 418 frames, on to c2a2g\n\
+                     rp-tape: segment 4 (c2a3a) taping\n";
+        assert_eq!(finished(lines), vec![0, 1]);
+        assert_eq!(resume_at("from:4"), Some(4));
+        assert_eq!(resume_at("c0a0"), None);
+        let a = args(&Mode::Record("from:4".into()), 600);
+        assert!(a.starts_with("+load rpt-004 -rpbot "), "{a}");
+        assert!(a.contains(" -rptape -rpfrom 4 "));
+        assert!(!a.contains("+map"));
+    }
 
     #[test]
     fn the_tapes_words_are_read_by_the_tape_alone() {

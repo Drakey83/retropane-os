@@ -331,7 +331,7 @@ commands:
             menu's background is made for the screen on the way
             (xtask/src/hlprep.rs) and the engine's 30th frame comes back
             as target/xash-modules/frame.png
-  hl-tape record [map] [secs] | check [N] | play [N]  the play-through taped
+  hl-tape record [map|from:N] [secs] | check [N] | play [N]  the play-through taped
             map by map and replayed exactly (docs/research/hl-taped-run.md)
   hl-bot [map] [secs] the campaign bot plays from a map on the PC build
             (R737; its lines in local/runs/hl-bot.txt)
@@ -2427,7 +2427,7 @@ fn hl_bot(rest: &[String]) -> Result {
     Ok(())
 }
 
-/// `cargo xtask hl-tape record [first-map] [secs] | check [N] | play [N]`
+/// `cargo xtask hl-tape record [first-map|from:N] [secs] | check [N] | play [N]`
 /// (K13, R816; hltape.rs, docs/research/hl-taped-run.md): the play-through
 /// as a taped, segmented run. Each run's lines to `local/runs/hl-tape-*.txt`;
 /// `check` with no number checks every kept segment, one after another, and
@@ -2477,7 +2477,7 @@ fn hl_tape(rest: &[String]) -> Result {
         "play" => vec![hltape::Mode::Play(number(1).unwrap_or(0))],
         _ => {
             return Err(
-                "usage: cargo xtask hl-tape record [first-map] [secs] | check [N] | play [N]"
+                "usage: cargo xtask hl-tape record [first-map|from:N] [secs] | check [N] | play [N]"
                     .into(),
             );
         }

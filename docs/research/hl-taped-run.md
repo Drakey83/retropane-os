@@ -155,3 +155,31 @@ anything else is built.
     three failures.
   - The second replay matched every mark: 8,662 frames, 270 of 270 sync
     marks (`local/runs/keep/k13-tape-check-0-exact.txt`).
+- 2026-12-22, 08:16: the other kept tapes checked. c2a2f replayed
+  exactly (418 frames, 13 marks); c2a2g and c2a3 drifted at their first
+  mark, frame 32, yet c2a2g still left at its taped frame (4,854) for the
+  taped map. Both maps are entered moving; c2a2e and c2a2f standing.
+  Marks now carry the values they hash (place, velocity, health, server
+  clock) and each segment logs its start, so a drift names the value.
+  - Measured on c2a2g: the server clock was equal (1.1000 at the start,
+    2.1006 at frame 32). The player was not: the recording began at
+    (-1926.75 -3694.66 -444.34) moving (0 144.68 -138.09), the replay at
+    (-1926.75 -3699.14 -440.06) at rest. The difference is exactly one
+    1/32 s frame of that velocity. The two ways into a segment differ:
+    the recording's save and load inside a running game moved him one
+    frame on; a replay's load from the command line stopped him.
+    (`local/runs/keep/k13-tape-check-2-cause.txt`.)
+  - Fix: the tape (RPT3) holds the player's state at frame 0 (place,
+    velocity, on-ground and ducking flags, and the server clock, which is
+    compared, never set). A replay puts him there and says when it had
+    to. The world's own state needs no such help: its clock is equal.
+    That is the second of the stop rule's three failures; each named its
+    cause.
+  - A tape cut off by its run's limit has no end record: it is no longer
+    kept, and a replay whose tape runs out says so and stops. A stopped
+    recording picks up with `hl-tape record from:N`, from the entry save
+    it made there.
+  - Proved, 08:21: c2a2g retaped with its start and replayed exactly,
+    4,854 frames, 151 of 151 marks; the replay said it put the player
+    (0.00 4.49 -4.28) on, at his taped velocity: the measured difference
+    (`local/runs/keep/k13-tape-check-2-exact.txt`).
