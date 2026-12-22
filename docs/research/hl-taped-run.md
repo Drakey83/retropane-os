@@ -350,3 +350,54 @@ anything else is built.
   11 s. The tapes therefore cross the final boss, as they do the Gonarch,
   by assist; a boss leg in the route format is R972's. Next: every tape
   checked alone (`hl-tape check`), then the whole replay.
+- 2026-12-22, 11:20: three findings, and a retape of the whole game for them.
+  - **The checker loaded each segment twice.** A segment checked alone
+    starts from the save the command line loads, but the recorder's new
+    guard (a segment begins only from a save asked for on that map) saw
+    no map asked and made the save again, 0.1 s of server time later, so
+    every segment drifted at its first mark. Fixed (`tape_rp.c`): a save
+    the tape didn't ask for is taken as loaded. Checked again, segments
+    0 to 6 and 8 to 12 replayed exactly; 7 (c1a0d) drifted at frame 1,408,
+    still leaving at its taped frame, and 13 (c1a1a) at frame 32, 19 units
+    short a second in: the start state a check makes differs from the
+    recording's there in something the begin record doesn't hold (open).
+  - **PC tapes drift on the X51v by last-place rounding.** c0a0's tape,
+    replayed by the X51v's kit in the emulator, matched to frame 576 and
+    drifted at 608: x 1 ulp apart, the tram's velocity 2 and 4 ulps, the
+    level left at the same frame (the drift line now names each value
+    that differs, to the bit). Cause, by elimination: not picolibc's
+    float algorithms (`__OBSOLETE_MATH` the same on both), not its
+    machine folders (exactly rounded functions only), not the compiler
+    (no FMA, no fast-math, the same `-O2` and float literals), not the
+    fused dot (`rp_fdot.h`, proven bit-exact); the X51v's game modules
+    take our own integer `sin` and `cos` (`hal/mem/src/trig.rs`, R294),
+    the PC build picolibc's. Fix: the same `trig.rs` built for the PC
+    (`ports/xash/pc/trig.rs`, a static library each game DLL links before
+    picolibc). The tapes made before it are kept in
+    `target/hl-tape/store-old-picolibc-trig`.
+  - **The two bosses fought, not skipped** (`Bot_Boss`, R972): on a map
+    whose route reaches no exit, a live Nihilanth or Gonarch is fought.
+    From the game's source: the Gonarch is hurt only in hit group 1; the
+    Nihilanth's health stops at 1 until its crystals are broken (each
+    breakable's relay kills a recharger `n_rechargerN`) and a hit in group
+    2 opens the way to the killing shot. The bot shoots the crystal still
+    feeding it, then the boss at the middle of that hit box as the
+    engine's bullet trace builds it (`Mod_HullForStudio`), with the python,
+    letting go each quarter second so the gun reloads; out of sight 2 s,
+    he is put on the nearest world floor that sees the target (300 to
+    1,500 units, an assist); on its death the map's own ending plays for
+    30 s before any assist.
+  - **Proved, 11:28:** c0a0 taped on the PC with the X51v's `sin` and
+    `cos`, replayed by the X51v's kit in the emulator: exact, all 1,232
+    frames and 38 marks (`local/runs/keep/k13-tape-emu-3-trig-exact.log`;
+    before the fix it drifted at frame 608).
+  - **The load-frame drift (segments 7 and 13), found:** from a segment's
+    save asked to its first taped frame, the client's moves went to the
+    server untaped. Recording, those were the bot's held keys (+forward
+    and the like, which the tape never holds as commands: the moves carry
+    them); replaying, nobody's. So the same save left the player in a
+    different state each way, and the begin record put back only where he
+    was and how fast, not the ground, duck and step state the moves had
+    changed. Fix (`RP_TapeMove`): an empty move through those frames,
+    recording and replay alike, so what a load leaves is the save's alone.
+    The whole game is taped again with both fixes.

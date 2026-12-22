@@ -65,6 +65,7 @@ static struct
 	int     bot;      // this segment's map is the bot's, from frame bot_at
 	uint32_t bot_at;
 	uint32_t drift_at; // -rptapedrift N: a drift made at frame N of each segment (the rescue's test)
+	uint32_t trace_n;  // -rptapetrace N: the player's state at each of a segment's first N frames
 	uint32_t syncs, moves;
 	int     htype;    // play: the next record's type, read (-1: not yet)
 	uint32_t hframe;  // and its frame
@@ -388,6 +389,8 @@ static int T_On( void )
 		tape.rescue = tape.mode == 2 && Sys_CheckParm( "-rpbot" ) ? 1 : 0;
 		if( Sys_GetParmFromCmdLine( "-rptapedrift", v ))
 			tape.drift_at = (uint32_t)Q_atoi( v );
+		if( Sys_GetParmFromCmdLine( "-rptapetrace", v ))
+			tape.trace_n = (uint32_t)Q_atoi( v );
 		if( Sys_GetParmFromCmdLine( "-rpfrom", v ))
 			tape.seg = bound( 0, Q_atoi( v ), 999 );
 		/* a segment played alone starts from its save, loaded by the
@@ -498,6 +501,22 @@ int RP_TapeEvents( void )
 		return 0;
 	}
 
+	/* -rptapetrace N: the state each move starts from, the same line in a
+	   recording and a replay, so the frame where the two first differ and
+	   what differs is read off two logs (K13: c1a1a's check drifted at its
+	   first mark, slowed by friction the recording didn't have) */
+	if( tape.frame < tape.trace_n )
+	{
+		edict_t *me = T_Player( );
+
+		if( me )
+			Con_Printf( "rp-tape-trace: %u at %.9g %.9g %.9g v %.9g %.9g %.9g bv %.9g %.9g %.9g fl %d ground %d "
+				"fr %.9g max %.9g grav %.9g water %d move %d\n", tape.frame, me->v.origin[0], me->v.origin[1],
+				me->v.origin[2], me->v.velocity[0], me->v.velocity[1], me->v.velocity[2], me->v.basevelocity[0],
+				me->v.basevelocity[1], me->v.basevelocity[2], me->v.flags & ( FL_ONGROUND | FL_DUCKING | FL_ONTRAIN ),
+				me->v.groundentity ? NUM_FOR_EDICT( me->v.groundentity ) : -1, me->v.friction, me->v.maxspeed,
+				me->v.gravity, me->v.waterlevel, me->v.movetype );
+	}
 	if( tape.mode == 2 && tape.drift_at && tape.frame == tape.drift_at && !tape.drifted )
 	{
 		Con_Printf( "rp-tape: segment %d (%s): a drift made at frame %u (-rptapedrift)\n", tape.seg, tape.map,
@@ -642,6 +661,23 @@ void RP_TapeMove( usercmd_t *cmd )
 {
 	usercmd_t *l = &tape.last;
 
+	/* from a segment's save asked to its first frame (the save, the load,
+	   the reconnect): an empty move, recording and replay alike, so what
+	   the load leaves is the save's alone. K13's check, 2026-12-22: the
+	   bot's held keys (+forward, never taped: the moves carry them) kept
+	   moving him through the load frames of a recording and nobody's in a
+	   replay, so the same save began 2.9 units and 92 u/s apart (c1a0d)
+	   or with a slide the replay didn't have (c1a1a, apart at frame 32);
+	   the begin record put back where and how fast, never the ground,
+	   duck and step state the move had changed */
+	if( T_On( ) && !tape.bot && ( tape.state == T_IDLE || tape.state == T_WAIT_GONE || tape.state == T_WAIT_BACK ))
+	{
+		cmd->forwardmove = cmd->sidemove = cmd->upmove = 0.0f;
+		cmd->buttons = 0;
+		cmd->impulse = 0;
+		cmd->weaponselect = 0;
+		return;
+	}
 	if( !T_On( ) || tape.state != T_RUN || tape.bot )
 		return;
 	if( tape.mode == 1 )
