@@ -115,7 +115,12 @@ pub(crate) const FRAME_POINTER_IMAGES: &[&str] = &["rp-crash"];
 /// What a frame-pointer image is built with: frame pointers in the whole
 /// build (`core` and `compiler_builtins` too, `-Zbuild-std` builds them
 /// with these flags, so the chain is unbroken) and the walker compiled in.
-const FRAME_POINTER_FLAGS: &str = "-C force-frame-pointers=yes --cfg rp_frame_pointers";
+const FRAME_POINTER_FLAGS: &str =
+    "-C force-frame-pointers=yes --cfg rp_frame_pointers -Zlocation-detail=file,line";
+/// The X51v targets' own flags (`.cargo/config.toml`), given again wherever
+/// a build sets RUSTFLAGS, which replaces them: a panic's place without its
+/// column, which the crash line never printed (os-slim-2026-12-21.md F2).
+pub(crate) const TARGET_FLAGS: &str = "-Zlocation-detail=file,line";
 
 /// Sets up a cargo build of `image` into target folder `dir`: for a
 /// frame-pointer image ([`FRAME_POINTER_IMAGES`]) its flags, and a folder of
@@ -2798,7 +2803,17 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
             .into_iter()
             .chain(stack_dir.map(|_| stacks::FLAG))
             .collect();
-        all.join(" ")
+        if all.is_empty() {
+            return String::new();
+        }
+        // RUSTFLAGS replaces the targets' own flags: given again (once: a
+        // frame-pointer image's flags carry them already)
+        let mut f = all.join(" ");
+        if !f.contains(TARGET_FLAGS) {
+            f.push(' ');
+            f.push_str(TARGET_FLAGS);
+        }
+        f
     };
     let env = |more: Option<&str>| {
         let mut cmd = Command::new("");
