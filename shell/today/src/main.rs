@@ -633,6 +633,31 @@ mod image {
             }
         );
     }
+    /// R969: the core at Dell's 624 MHz, never a clock left behind. The
+    /// image inherits the loader's clock, and a trip home from the standby
+    /// screen (turbo off, 208 MHz) left the loader there: every image after
+    /// it ran at a third of the speed, Half-Life 15.7 fps against ~26
+    /// (today-0211 to 0215; the wallpaper's convert 411 ms against 139).
+    /// Turbo goes on only from the point the standby screen leaves (run
+    /// 208, turbo 624: no PLL relock, the bus unchanged); any other point is
+    /// logged and left alone. Said in the run log at the start and at the
+    /// way home, so a slow inherited clock shows in every log.
+    #[inline(never)]
+    pub(crate) fn core_full_speed(when: &str) {
+        use rp_hal_pxa27x::clocks;
+        let p = clocks::read().point();
+        let found = p.core_khz() / 1000;
+        let fixed = !p.turbo && !p.half && p.l == 16 && p.n2 == 6;
+        if fixed {
+            clocks::set_turbo(true);
+        }
+        let _ = writeln!(
+            RunLog,
+            "clock: the core at {} MHz {when} (found at {found}{})",
+            clocks::read().point().core_khz() / 1000,
+            if fixed { ", turbo off: on" } else { "" }
+        );
+    }
     /// The display's underrun flag (`DINTRS` bit 4): a clock change parks
     /// the system clock on its reference a moment (G4).
     const GFX_UNDERRUN: u32 = 1 << 4;
@@ -2565,6 +2590,7 @@ mod image {
             }
             Err(e) => crash(format_args!("the shell's RAM back to the kernel: {e}")),
         }
+        core_full_speed("at start");
         let net_buf = rp_hal_mem::words_as_bytes_mut(net_words);
         let plane_bytes = rp_hal_mem::words_as_bytes_mut(plane_words);
         let wall_bytes =
