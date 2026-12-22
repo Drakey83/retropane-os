@@ -620,7 +620,7 @@ fn the_line_s_queue_moves_on_with_the_radio_s_buffers_all_in_use() {
     );
 }
 
-/// R976: the radio's completions counted per whole second, and how long it
+/// R980: the radio's completions counted per whole second, and how long it
 /// freed nothing while full: a radio that stops completing while the pump
 /// looks every 5 ms shows as stuck (the radio slow), not as a long gap
 /// between feeds (not looked at).
@@ -665,7 +665,7 @@ fn a_radio_that_stops_completing_is_told_from_a_pump_that_stops_looking() {
     let mut out = std::string::String::new();
     hs.report(&mut out);
     assert!(
-        out.contains("R976 the radio's completions: 0 a second at the least"),
+        out.contains("R980 the radio's completions: 0 a second at the least"),
         "{out}"
     );
 }

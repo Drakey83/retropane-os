@@ -117,7 +117,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
         .collect()
 }
 
-/// R972: every module in Half-Life's card folder (`card`) is the one just
+/// R974: every module in Half-Life's card folder (`card`) is the one just
 /// linked beside the runner (`linked`), byte for byte. `xash-os` links the
 /// runner and its modules every time but makes the card folder only with
 /// `RETROPANE_HL_FILES` set, so a run without it left yesterday's folder
@@ -705,7 +705,7 @@ fn ffmpeg() -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
 
-    /// R972: a card folder whose engine.rpm isn't the one linked beside the
+    /// R974: a card folder whose engine.rpm isn't the one linked beside the
     /// runner is refused (Kit 1's "crash"); the same bytes pass, and a module
     /// the runner's folder doesn't hold isn't asked about.
     #[test]

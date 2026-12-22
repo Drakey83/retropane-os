@@ -472,7 +472,11 @@ pub fn bot_args(first: &str, clock: &str) -> String {
 /// a map whose replay drifts, and the next map's tape takes over.
 #[must_use]
 pub fn taped_args(clock: &str) -> String {
-    bot_args("c0a0", clock).trim_end().to_string() + " -rptapeplay -rpnoload\n"
+    format!(
+        "{} -rptapeplay {}\n",
+        bot_args("c0a0", clock).trim_end(),
+        crate::hltape::REPEAT
+    )
 }
 
 /// A map's name as the engine takes one (`c0a0`, `c2a5d`).
@@ -834,7 +838,10 @@ mod tests {
     fn the_taped_runs_words_replay_with_the_bot_beside() {
         let a = taped_args("1 2 3 4");
         assert!(a.starts_with("+map c0a0 -rpbot "), "{a}");
-        assert!(a.ends_with(" -rptapeplay -rpnoload\n"), "{a}");
+        assert!(
+            a.ends_with(" -rptapeplay -rpnoload -rpsearchwork 60\n"),
+            "{a}"
+        );
         assert!(a.split_whitespace().count() <= 64, "{a}");
         crate::xashkit::args_fit(a.trim_end()).unwrap();
     }

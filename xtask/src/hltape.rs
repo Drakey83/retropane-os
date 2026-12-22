@@ -31,6 +31,13 @@ pub enum Mode {
     Play(u32),
 }
 
+/// What every run that must repeat is given (taping, a check, a replay,
+/// the X51v's): R435's load rule off (it reads the clock), and the
+/// monsters' route-search windows counted in trial steps, 60 a frame,
+/// not microseconds (`-rpsearchwork`, schedule.cpp: K13's check found a
+/// grunt choosing otherwise on a busier moment of the PC).
+pub const REPEAT: &str = "-rpnoload -rpsearchwork 60";
+
 /// Where the tapes and their entry saves are kept between runs.
 #[must_use]
 pub fn store(root: &Path) -> PathBuf {
@@ -43,7 +50,7 @@ pub fn store(root: &Path) -> PathBuf {
 #[must_use]
 pub fn args(mode: &Mode, secs: u32) -> String {
     let common = format!(
-        "-rpend {secs} -rpnoholdend -rpnoload -rpbase /rp-xash/game -rodir /Ports -console -log \
+        "-rpend {secs} -rpnoholdend {REPEAT} -rpbase /rp-xash/game -rodir /Ports -console -log \
          +cl_nopred 0 +cl_lw 1 +rp_defaults 5 +rp_emit 2"
     );
     match mode {
@@ -55,11 +62,11 @@ pub fn args(mode: &Mode, secs: u32) -> String {
         // entry save it made there (the finished tapes before it kept)
         Mode::Record(first) => match resume_at(first) {
             Some(n) => format!(
-                "{} -rptape -rpfrom {n} -rpnoload +r_norefresh 1",
+                "{} -rptape -rpfrom {n} {REPEAT} +r_norefresh 1",
                 hlbot::args("c0a0", secs).replacen("+map c0a0", &format!("+load rpt-{n:03}"), 1)
             ),
             None => format!(
-                "{} -rptape -rpnoload +r_norefresh 1",
+                "{} -rptape {REPEAT} +r_norefresh 1",
                 hlbot::args(first, secs)
             ),
         },

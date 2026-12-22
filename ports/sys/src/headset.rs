@@ -125,14 +125,14 @@ pub struct Headset<'a, L: Line> {
     /// Windows spent in the specification's cheaper stereo test.
     pub spec_windows: u32,
     last_feed_ms: u32,
-    /// R976: the radio's completions (buffers freed) in the fewest of any
+    /// R980: the radio's completions (buffers freed) in the fewest of any
     /// whole second.
     pub freed_least_s: u32,
-    /// R976: the whole seconds counted.
+    /// R980: the whole seconds counted.
     pub seconds: u32,
     sec_from_ms: u32,
     sec_freed: u32,
-    /// R976: the longest the radio had no room (or packets waited) and
+    /// R980: the longest the radio had no room (or packets waited) and
     /// freed nothing while the pump looked (ms): beside the longest wait
     /// between two feeds, it tells "the radio slow" from "not looked at".
     pub stuck_most_ms: u32,
@@ -235,7 +235,7 @@ impl<'a, L: Line> Headset<'a, L> {
         &self.media
     }
 
-    /// R976: the radio's completions counted per whole second, and how
+    /// R980: the radio's completions counted per whole second, and how
     /// long it freed nothing while it was full or packets waited.
     fn completions(&mut self, now_ms: u32) {
         let freed = self.media.freed;
@@ -518,7 +518,7 @@ impl<L: Line> Voice for Headset<'_, L> {
         }
         let _ = writeln!(
             out,
-            "sound: R976 the radio's completions: {} a second at the least over {} whole seconds; the longest it freed nothing while full or holding {} ms",
+            "sound: R980 the radio's completions: {} a second at the least over {} whole seconds; the longest it freed nothing while full or holding {} ms",
             if self.seconds == 0 {
                 0
             } else {

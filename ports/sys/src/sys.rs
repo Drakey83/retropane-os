@@ -734,7 +734,7 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         if let Some(g) = self.screen.as_mut() {
             g.pump();
         }
-        // R976: the beat wakes the mixer too, so a headset (whose radio
+        // R980: the beat wakes the mixer too, so a headset (whose radio
         // the mixer's engine feeds and reads, M7b) is fed while the game
         // makes no call: a load or a hitch starved it (today-0218: a 3 s
         // gap between feeds, 599 buffers freed a minute against ~2,700,
@@ -1471,7 +1471,7 @@ mod tests {
         }
     }
 
-    /// R976: the screen's beat (the runner's tick, `pump_screen`) wakes the
+    /// R980: the screen's beat (the runner's tick, `pump_screen`) wakes the
     /// mixer with the clock's time, so a headset is fed while the game
     /// makes no call of its own.
     #[test]

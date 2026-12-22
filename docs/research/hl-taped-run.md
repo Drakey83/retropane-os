@@ -285,3 +285,132 @@ anything else is built.
     starting nearest where he stands.
   - Tapes 000 to 071 and entry saves to 072 kept by hand; the routes made
     again, then `from:72`.
+- 2026-12-22, 10:40: segments 72 to 88 taped (c2a5x played across
+  properly with the c2a5w fix, then the rest of Surface Tension, Forget
+  About Freeman and the Lambda Core to c3a2d). Two faults, each fixed as
+  a class, and segments 85 on taped again:
+  - c4a1 (Xen) skipped. The map's arrival teleports the player from the
+    landmark at (0 2496) to "tele" at (96 1936) as it loads, before the
+    bot's first look; the route's first two points are the speedrunner's
+    at the landmark, so the bot walked back for them over the void, fell
+    into `deathfall` (a player_loadsaved) three times, and the loop guard
+    forced c4a2 after 15 s. Fix in the bot (`Bot_Rejoin`): on entry the
+    route starts at the nearest of its first 8 points within 160 units of
+    him, and mid-map, a move further in one look than 2,000 units a
+    second allows, with no load and no put-on of the bot's own, rejoins
+    the route at the nearest point ahead. Any map's teleport works with
+    no per-map script.
+  - c3a2a cut 5 points from its end: the 15-minute map limit ran out
+    while he was still making ground (points 348 to 365 in his last
+    minute, fighting alien grunts on a 370-point route). The limit now
+    counts from the last route point reached: 5 minutes with no new
+    point, or 45 minutes on one map in all.
+  - Tapes 000 to 088 and entry saves to 089 kept by hand (the c4a1 tape
+    and on discarded), then `from:85` so c3a2a is played whole.
+  - `from:85`: c3a2a played whole (31,126 frames, all 370 points, out by
+    its own level change). On c4a1 the rejoin worked (point 4, 40 units
+    from him), but the next point is the speedrun's: 1,500 units down
+    onto an island 1,840 across, crossed at strafed speed. Walked off, he
+    fell short into `deathfall` and the map was skipped again. Fix in the
+    bot: before a drop or a jump down, the gap is checked against the
+    engine's physics (a jump's 268 up, gravity 800, 320 across: about 770
+    units for that fall); a landing beyond it is put on, an assist. Tapes
+    085 to 088 and saves to 089 kept, then `from:89`.
+  - `from:89`: the long drop was put on as designed ("1,840 across and
+    1,496 down: a run off the edge reaches 767"), then he fell between
+    two islands (262 across, 37 down) and reloaded three times again. The
+    route tags that leg "walk", and its "jump" sits on the speedrunner's
+    takeoff (`hl-demo-routes` marks the takeoff, `hl-route` the landing;
+    the bot jumps 120 units before either), so he went over the edge in
+    the air. Two more general parts in the bot:
+    - an edge check: on the ground, the player's hull traced down from 20
+      units ahead to 72 below the point's height; no floor and no water
+      is a gap, jumped when the engine's jump reaches the point, else put
+      on;
+    - a fall net: in the air, falling, more than 200 units under both the
+      point left and the point walked for: put on the point (c4a1's
+      `deathfall` sheet lies at z -704, its islands near 150).
+  - With the three, c4a1 was crossed for the first time (the net caught
+    him three times between islands, the edge check jumped one gap), to
+    the route's end in 98 s. There the route grew: c4a1's level change is
+    use-only (spawnflags 2, fired by the map's own script), so standing in
+    its middle does nothing, and the bot appended the middle again each
+    time it was reached, 609 points in 30 s, each counted as progress (so
+    no limit started). Fix: the middle is appended once; reached again,
+    the level-change assist takes the change, sent once.
+- 2026-12-22, 11:02: **the whole game taped on the PC**, c0a0 to c5a1, in
+  100 segments (000 to 099; `from:89` taped the last eleven in 7.5 minutes of real time, engine build included,
+  29,821 frames). c4a1 played to its end with the three Xen fixes and left
+  by the level-change assist at once ("point 70 is the level change").
+  c4a2 to c4a1f were crossed with no stop: the fall net and the gap check
+  caught every Xen fall; c4a1b's 5,977 frames are mostly put-ons undone by
+  its arrival teleport (R972). c4a3 has no route: the Nihilanth's arena
+  needs the boss killed (the multi_manager `tele_exit_mm` fires
+  `change_to_c5a1`), so the bot's no-route assist changed level after
+  11 s. The tapes therefore cross the final boss, as they do the Gonarch,
+  by assist; a boss leg in the route format is R972's. Next: every tape
+  checked alone (`hl-tape check`), then the whole replay.
+- 2026-12-22, 11:20: three findings, and a retape of the whole game for them.
+  - **The checker loaded each segment twice.** A segment checked alone
+    starts from the save the command line loads, but the recorder's new
+    guard (a segment begins only from a save asked for on that map) saw
+    no map asked and made the save again, 0.1 s of server time later, so
+    every segment drifted at its first mark. Fixed (`tape_rp.c`): a save
+    the tape didn't ask for is taken as loaded. Checked again, segments
+    0 to 6 and 8 to 12 replayed exactly; 7 (c1a0d) drifted at frame 1,408,
+    still leaving at its taped frame, and 13 (c1a1a) at frame 32, 19 units
+    short a second in: the start state a check makes differs from the
+    recording's there in something the begin record doesn't hold (open).
+  - **PC tapes drift on the X51v by last-place rounding.** c0a0's tape,
+    replayed by the X51v's kit in the emulator, matched to frame 576 and
+    drifted at 608: x 1 ulp apart, the tram's velocity 2 and 4 ulps, the
+    level left at the same frame (the drift line now names each value
+    that differs, to the bit). Cause, by elimination: not picolibc's
+    float algorithms (`__OBSOLETE_MATH` the same on both), not its
+    machine folders (exactly rounded functions only), not the compiler
+    (no FMA, no fast-math, the same `-O2` and float literals), not the
+    fused dot (`rp_fdot.h`, proven bit-exact); the X51v's game modules
+    take our own integer `sin` and `cos` (`hal/mem/src/trig.rs`, R294),
+    the PC build picolibc's. Fix: the same `trig.rs` built for the PC
+    (`ports/xash/pc/trig.rs`, a static library each game DLL links before
+    picolibc). The tapes made before it are kept in
+    `target/hl-tape/store-old-picolibc-trig`.
+  - **The two bosses fought, not skipped** (`Bot_Boss`, R972): on a map
+    whose route reaches no exit, a live Nihilanth or Gonarch is fought.
+    From the game's source: the Gonarch is hurt only in hit group 1; the
+    Nihilanth's health stops at 1 until its crystals are broken (each
+    breakable's relay kills a recharger `n_rechargerN`) and a hit in group
+    2 opens the way to the killing shot. The bot shoots the crystal still
+    feeding it, then the boss at the middle of that hit box as the
+    engine's bullet trace builds it (`Mod_HullForStudio`), with the python,
+    letting go each quarter second so the gun reloads; out of sight 2 s,
+    he is put on the nearest world floor that sees the target (300 to
+    1,500 units, an assist); on its death the map's own ending plays for
+    30 s before any assist.
+  - **Proved, 11:28:** c0a0 taped on the PC with the X51v's `sin` and
+    `cos`, replayed by the X51v's kit in the emulator: exact, all 1,232
+    frames and 38 marks (`local/runs/keep/k13-tape-emu-3-trig-exact.log`;
+    before the fix it drifted at frame 608).
+  - **The load-frame drift (segments 7 and 13), found:** from a segment's
+    save asked to its first taped frame, the client's moves went to the
+    server untaped. Recording, those were the bot's held keys (+forward
+    and the like, which the tape never holds as commands: the moves carry
+    them); replaying, nobody's. So the same save left the player in a
+    different state each way, and the begin record put back only where he
+    was and how fast, not the ground, duck and step state the moves had
+    changed. Fix (`RP_TapeMove`): an empty move through those frames,
+    recording and replay alike, so what a load leaves is the save's alone.
+    The whole game is taped again with both fixes.
+  - **The clock-timed monster searches (segments 19, 24, 25, 26 of the
+    first retape), found and fixed:** the drift began in the monsters, not
+    the player (c1a3a's first grunt took 286 trial walks to start its task
+    recorded, 357 replayed). R432's two windows for route searches, a
+    frame's and a think's, read the wall clock, so a busier moment stopped
+    a search at another step and the monster chose otherwise. Now any run
+    that must repeat gives `-rpsearchwork 60` (`hltape::REPEAT`, beside
+    `-rpnoload`): both windows count trial steps, the frame's still one
+    shared by every monster. The X51v's replay gets the same words, so its
+    monsters choose as the PC's did; and a frame's cost is bounded by its
+    work on any machine. The count is a first value from the X51v's
+    measured step costs (R975 reads it on the device). Retaped again with
+    it.

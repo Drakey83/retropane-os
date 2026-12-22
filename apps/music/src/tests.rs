@@ -2636,6 +2636,64 @@ fn spotify_s_song_has_its_length_and_says_what_came_with_it() {
     assert_eq!(rp_app::Program::log(&mut *p, &mut said), 0, "said once");
 }
 
+/// R977 (the owner 2026-12-22, "spotify albums do not quickly update to
+/// the new album art", today-0218): a song that follows on by itself is
+/// named by Soloist before its cover is known, and LegacySync says the
+/// same song again with the cover once it is. That second line asks for
+/// the cover; it was taken as nothing new and the sleeve stayed empty.
+#[test]
+fn spotify_s_cover_named_late_is_asked_for() {
+    use crate::shared::RADIO_SONG;
+    let cx = ctx_full(1000, Some(pics()), None);
+    let mut p = music_program(&cx, 0);
+    let line = |cover: &'static str, album: &'static str| {
+        let s = rp_hublink::State {
+            there: true,
+            playing: true,
+            at: 4_000,
+            long: 170_000,
+            shuffle: false,
+            repeat: 0,
+            uri: "spotify:track:7Mh",
+            name: "Mistletoe And Holly",
+            by: "Garth Brooks",
+            album,
+            cover,
+        };
+        let mut l = [0u8; 512];
+        let n = s.line(&mut l).unwrap();
+        let mut body = std::vec::Vec::from(&b"P 255 30 162\nL "[..]);
+        body.extend_from_slice(&l[..n]);
+        body
+    };
+    // first said with no cover (Soloist's details are "when known")
+    p.lib.hub_plays(&line("", ""), &cx);
+    assert_eq!(p.lib.m.song.n, Some(RADIO_SONG));
+    assert_eq!(p.lib.m.song.kind, b'-', "no cover to ask for yet");
+    let mut said = [0u8; 96];
+    let k = rp_app::Program::log(&mut *p, &mut said);
+    assert_eq!(&said[..k], b"Spotify's song, 170 s long, no cover named");
+    // the same song again, its cover and album known now
+    let cover = "https://i.scdn.co/image/ab67616d00001e02";
+    p.lib.hub_plays(&line(cover, "Christmas"), &cx);
+    assert_eq!(p.lib.m.song.kind, b'J', "its cover to be asked for");
+    assert_eq!(p.lib.cover_at.get(), cover.as_bytes());
+    assert!(!p.lib.cover_told, "not asked yet: asked next");
+    assert_eq!(p.lib.m.song.album.get(), b"Christmas");
+    assert_eq!(
+        p.lib.m.song.title.get(),
+        b"Mistletoe And Holly",
+        "the same song"
+    );
+    let k = rp_app::Program::log(&mut *p, &mut said);
+    assert_eq!(&said[..k], b"Spotify's song: its cover named late (R977)");
+    // said again with it: nothing more to do, the cover not asked twice
+    p.lib.cover_told = true;
+    p.lib.hub_plays(&line(cover, "Christmas"), &cx);
+    assert!(p.lib.cover_told, "the ask under way left alone");
+    assert_eq!(rp_app::Program::log(&mut *p, &mut said), 0);
+}
+
 /// R923 (the owner, 2026-12-20: the hero "often doesnt get/display the
 /// album art and more then half of the time it doesnt diplay its
 /// animation"): a deck piece or the cover whose picture is taken back

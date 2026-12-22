@@ -138,6 +138,16 @@ static struct
 	int         stuck_n;           // how many times in a row it did
 	int         same_at;           // the point the last assist was made at (-1: none this map)
 	int         same_n;            // assists in a row made at it
+	double      moved_t;           // when the bot last put him somewhere itself (rp_setpos)
+	int         short_route;       // the route reaches no exit ("reached false", or none)
+	int         boss;              // the boss fought (edict number), or 0
+	int         boss_group;        // the hit group it is hurt in
+	int         boss_target;       // what is shot now: the boss or a crystal feeding it
+	double      boss_t;            // when the fight began (0: none yet this map)
+	double      boss_look_t;       // when a boss was last looked for
+	double      boss_seen_t;       // when the target was last in his sight
+	double      boss_ammo_t;       // when the ammo was last given
+	double      boss_dead_t;       // when the boss died (0: alive or none)
 } bot;
 
 /* whether the player's hull at `at` starts in something solid */
@@ -220,7 +230,47 @@ static void Bot_PutOn( edict_t *me, const botpoint_t *p, const vec3_t at )
 		SV_SetMinMaxSize( me, bot_duck_min, bot_duck_max, false );
 		Bot_Hold( "duck", &bot.ducking, 1 );
 	}
+	bot.moved_t = sv.time; // his own move: not the map's teleport (Bot_Rejoin)
 	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", at[0], at[1], at[2], cl.viewangles[YAW] ));
+}
+
+/* The map moved him (a trigger_teleport): the route rejoined at the point
+   nearest where he now stands, of points first..last-1, if one is within
+   160 units. Kept on the old point, the bot walked back for where the
+   speedrunner stood before the teleport: c4a1's arrival sends the player
+   from the landmark at (0 2496) to "tele" at (96 1936), the route's first
+   two points are the landmark's, and walking back to them over Xen's void
+   fell into "deathfall" (a player_loadsaved) three times, so the loop
+   guard skipped the map (K13, 2026-12-22). Rule 0: a TAS's script plays
+   the teleport frame by frame; the bot instead finds itself on the route
+   again wherever the map puts him, so any map's teleport works unscripted. */
+static int Bot_Rejoin( const edict_t *me, int first, int last, const char *why )
+{
+	int   i, best = -1;
+	float bd = 160.0f * 160.0f;
+
+	for( i = first; i < last && i < bot.n; i++ )
+	{
+		float dx = bot.p[i].x - me->v.origin[0];
+		float dy = bot.p[i].y - me->v.origin[1];
+		float dz = bot.p[i].z - me->v.origin[2];
+		float d = dx * dx + dy * dy + dz * dz;
+
+		if( d < bd )
+		{
+			bd = d;
+			best = i;
+		}
+	}
+	if( best < 0 || best == bot.at )
+		return 0;
+	Bot_Say( "rp-bot: on %s %s: the route rejoined at point %d of %d (%.0f units from him), not %d\n",
+		bot.map, why, best + 1, bot.n, sqrtf( bd ), bot.at + 1 );
+	bot.at = best;
+	bot.best_d = 1e9f;
+	bot.best_t = sv.time;
+	bot.point_t = sv.time;
+	return 1;
 }
 
 static char bot_prev[32];
@@ -284,6 +334,9 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 	bot.n = bot.legs = bot.at = 0;
 	bot.have = 0;
 	bot.to[0] = 0;
+	bot.short_route = 0;
+	bot.boss = bot.boss_target = 0;
+	bot.boss_t = bot.boss_look_t = bot.boss_seen_t = bot.boss_ammo_t = bot.boss_dead_t = 0.0;
 	/* the points' room only in a bot run (32 KiB the kits' engine never
 	   holds otherwise) */
 	if( !bot.p )
@@ -369,7 +422,9 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 			}
 			if( pass == 0 || !in )
 				continue;
-			if( !Q_strncmp( buf, "  then ", 7 ))
+			if( !Q_strncmp( buf, "reached false", 13 ))
+				bot.short_route = 1;
+			else if( !Q_strncmp( buf, "  then ", 7 ))
 			{
 				botleg_t *l;
 				char     *at = Q_strstr( buf, " at " );
@@ -498,6 +553,311 @@ static int Bot_Enemy( const vec3_t eye )
 		best = i;
 	}
 	return best;
+}
+
+/* ---- the bosses (K13, R972) ----
+
+   Two maps' way out waits on a boss's death: c4a3's (the Nihilanth: its
+   death teleports him to the petal whose trigger changes level to c5a1)
+   and c4a2b's (the Gonarch: its last node breaks the floor to the level
+   change). The whole taping of 2026-12-22 crossed both by assists, the
+   end of the game unplayed. The game's own rules, read in its source
+   (hlsdk dlls/nihilanth.cpp, bigmomma.cpp), say how each dies: the
+   Gonarch is hurt only in hit group 1 (its sack); the Nihilanth's health
+   stops at 1 until its crystals are broken (each breakable's relay kills
+   one recharger, `n_recharger<N>`), its head opens, and a hit in group 2
+   (the brain) lets the next shot kill. So: a boss fought only where the
+   route reaches no exit, a crystal still feeding it shot first, the boss
+   then at the middle of the hit box it is hurt in, taken from the engine's
+   own boxes (Mod_HullForStudio, as the bullet's trace takes them); out of
+   sight 2 s, he is put on the nearest floor that sees it (an assist, as a
+   put-on on a route is). Rule 0: a TAS plays a boss with a script of
+   aims made by hand for one route; ours reads where the game hurts the
+   boss and finds its own place to shoot from, for any route into it. */
+
+/* the hit group a boss is hurt in, or 0 for no boss */
+static int Bot_BossGroup( const char *c )
+{
+	if( !Q_strcmp( c, "monster_nihilanth" ))
+		return 2;
+	if( !Q_strcmp( c, "monster_bigmomma" ))
+		return 1;
+	return 0;
+}
+
+/* the middle of the first hit box of `group` on a studio monster, as the
+   engine builds it for a bullet's trace (six planes a box, two to an axis
+   of its bone; the bone's axes are its normals) */
+static int Bot_HitboxMid( edict_t *e, int group, vec3_t out )
+{
+	model_t       *mod = SV_ModelHandle( e->v.modelindex );
+	studiohdr_t   *h;
+	mstudiobbox_t *bb;
+	hull_t        *hull;
+	vec3_t        size = { 0.0f, 0.0f, 0.0f };
+	int           n = 0;
+
+	if( !mod || mod->type != mod_studio || !( h = (studiohdr_t *)Mod_StudioExtradata( mod )))
+		return 0;
+	hull = Mod_HullForStudio( mod, e->v.frame, e->v.sequence, e->v.angles, e->v.origin, size, e->v.controller,
+		e->v.blending, &n, e );
+	if( !hull || n <= 0 || n > h->numhitboxes )
+		return 0;
+	bb = (mstudiobbox_t *)((byte *)h + h->hitboxindex );
+	for( int i = 0; i < n; i++ )
+	{
+		const mplane_t *pl = hull[i].planes;
+
+		if( bb[i].group != group )
+			continue;
+		VectorClear( out );
+		for( int k = 0; k < 3; k++ )
+			VectorMA( out, 0.5f * ( pl[2 * k].dist + pl[2 * k + 1].dist ), pl[2 * k].normal, out );
+		return 1;
+	}
+	return 0;
+}
+
+/* the crystal nearest him still feeding the Nihilanth: for each recharger
+   left (an info_target `n_recharger<N>`, killed by its crystal's relay),
+   the live breakable nearest it within 600 units; 0 when none is left */
+static int Bot_Feeder( const edict_t *boss, const vec3_t eye )
+{
+	int   best = 0;
+	float best_d = 1e18f;
+
+	if( Q_strcmp( SV_ClassName( boss ), "monster_nihilanth" ))
+		return 0;
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *r = &svgame.edicts[i];
+		int           crystal = 0;
+		float         cd = 600.0f * 600.0f;
+		vec3_t        mid;
+
+		if( r->free || Q_strncmp( SV_GetString( r->v.targetname ), "n_recharger", 11 ))
+			continue;
+		for( int j = 1; j < svgame.numEntities; j++ )
+		{
+			const edict_t *c = &svgame.edicts[j];
+			float         dd;
+
+			if( c->free || c->v.takedamage == DAMAGE_NO || c->v.health <= 0.0f || c->v.solid == SOLID_NOT
+				|| Q_strcmp( SV_ClassName( c ), "func_breakable" ))
+				continue;
+			VectorAverage( c->v.absmin, c->v.absmax, mid );
+			dd = VectorDistance2( mid, r->v.origin );
+			if( dd < cd )
+			{
+				cd = dd;
+				crystal = j;
+			}
+		}
+		if( crystal )
+		{
+			const edict_t *c = &svgame.edicts[crystal];
+			float         dd;
+
+			VectorAverage( c->v.absmin, c->v.absmax, mid );
+			dd = VectorDistance2( mid, eye );
+			if( dd < best_d )
+			{
+				best_d = dd;
+				best = crystal;
+			}
+		}
+	}
+	return best;
+}
+
+/* a floor in sight of `aim`, nearest it first and then nearest `from`:
+   the standing hull dropped onto world floor (no water, no slope steeper
+   than a ramp) at 300 to 1,500 units from it, and the line from its eye
+   to `aim` clear of the world */
+static int Bot_Vantage( const vec3_t aim, const vec3_t from, vec3_t spot )
+{
+	static const float radii[] = { 300.0f, 600.0f, 900.0f, 1200.0f, 1500.0f };
+	static const float heights[] = { 0.0f, -300.0f, 300.0f, -600.0f, -900.0f };
+
+	for( int ri = 0; ri < (int)ARRAYSIZE( radii ); ri++ )
+	{
+		float best_d = 1e18f;
+		int   found = 0;
+
+		for( int hi = 0; hi < (int)ARRAYSIZE( heights ); hi++ )
+			for( int a = 0; a < 16; a++ )
+			{
+				vec3_t    start, end, eye;
+				trace_t   tr;
+				pmtrace_t pt;
+				float     ang = (float)a * ( M_PI_F * 2.0f / 16.0f ), dd;
+				int       c;
+
+				VectorSet( start, aim[0] + radii[ri] * cosf( ang ), aim[1] + radii[ri] * sinf( ang ), aim[2] + heights[hi] );
+				VectorSet( end, start[0], start[1], start[2] - 400.0f );
+				tr = SV_MoveNoEnts( start, bot_stand_min, bot_stand_max, end, MOVE_NOMONSTERS, NULL );
+				if( tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.7f )
+					continue;
+				c = SV_PointContents( tr.endpos );
+				if( c == CONTENTS_SOLID || c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA )
+					continue;
+				VectorSet( eye, tr.endpos[0], tr.endpos[1], tr.endpos[2] + 28.0f );
+				pt = CL_TraceLine( eye, (float *)aim, PM_WORLD_ONLY );
+				if( pt.fraction < 0.98f )
+					continue;
+				dd = VectorDistance2( tr.endpos, from );
+				if( dd < best_d )
+				{
+					best_d = dd;
+					VectorCopy( tr.endpos, spot );
+					found = 1;
+				}
+			}
+		if( found )
+			return 1;
+	}
+	return 0;
+}
+
+/* The fight, each frame while a boss holds the way out: 1 while it goes
+   on (the route waits), 0 when there is none to fight */
+static int Bot_Boss( edict_t *me, double now )
+{
+	edict_t   *b;
+	vec3_t    eye, aim;
+	pmtrace_t pt;
+	int       t;
+	float     dist;
+
+	if( !bot.short_route )
+		return 0;
+	/* looked for once a second: the Gonarch comes in after him */
+	if( !bot.boss && !bot.boss_dead_t && now - bot.boss_look_t >= 1.0 )
+	{
+		bot.boss_look_t = now;
+		for( int i = 1 + svs.maxclients; i < svgame.numEntities; i++ )
+		{
+			edict_t *e = &svgame.edicts[i];
+			int     g;
+
+			if( e->free || !( e->v.flags & FL_MONSTER ) || e->v.deadflag != DEAD_NO || e->v.health <= 0.0f )
+				continue;
+			if(( g = Bot_BossGroup( SV_ClassName( e ))) == 0 )
+				continue;
+			bot.boss = i;
+			bot.boss_group = g;
+			bot.boss_t = bot.boss_seen_t = now;
+			bot.boss_ammo_t = 0.0;
+			bot.boss_target = 0;
+			Bot_Say( "rp-bot: a %s holds %s's way out: fought, shot where it is hurt (hit group %d)\n",
+				SV_ClassName( e ), bot.map, g );
+			break;
+		}
+	}
+	if( bot.boss_dead_t )
+	{
+		/* its death plays the map's own ending: 30 s for it, then the
+		   route's rules (the no-route assist) again */
+		if( now - bot.boss_dead_t >= 30.0 )
+			return 0;
+		bot.best_t = bot.point_t = now;
+		return 1;
+	}
+	if( !bot.boss )
+		return 0;
+	b = &svgame.edicts[bot.boss];
+	if( b->free || b->v.deadflag != DEAD_NO || b->v.health <= 0.0f )
+	{
+		Bot_Say( "rp-bot: the boss on %s is dead after %.0f s of fighting: the map's own ending plays\n", bot.map,
+			now - bot.boss_t );
+		bot.boss = 0;
+		bot.boss_dead_t = now;
+		Bot_Hold( "attack", &bot.attacking, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 );
+		bot.best_t = bot.point_t = now;
+		return 1;
+	}
+	/* 15 minutes at most: the assists then take him on as before */
+	if( now - bot.boss_t > 900.0 )
+	{
+		Bot_Say( "rp-bot: the boss on %s still alive after 15 minutes: left to the assists\n", bot.map );
+		bot.boss = 0;
+		bot.short_route = 0;
+		Bot_Hold( "attack", &bot.attacking, 0 );
+		return 0;
+	}
+	/* the python (hit-scan, 40 a shot, a narrow cone), its ammo given again
+	   every 20 s as the run's start gives it */
+	if( now - bot.boss_ammo_t >= 20.0 )
+	{
+		bot.boss_ammo_t = now;
+		Cbuf_AddText( "impulse 101\nweapon_357\n" );
+	}
+
+	VectorAdd( me->v.origin, me->v.view_ofs, eye );
+	t = Bot_Feeder( b, eye );
+	if( t )
+	{
+		const edict_t *c = &svgame.edicts[t];
+
+		VectorAverage( c->v.absmin, c->v.absmax, aim );
+	}
+	else
+	{
+		t = bot.boss;
+		if( !Bot_HitboxMid( b, bot.boss_group, aim ))
+			VectorAverage( b->v.absmin, b->v.absmax, aim );
+	}
+	if( t != bot.boss_target )
+	{
+		bot.boss_target = t;
+		bot.boss_seen_t = now;
+		Bot_Say( "rp-bot: on %s shooting %s at (%.0f %.0f %.0f)\n", bot.map,
+			t == bot.boss ? "the boss" : "a crystal that feeds it", aim[0], aim[1], aim[2] );
+	}
+	pt = CL_TraceLine( eye, aim, PM_WORLD_ONLY );
+	dist = VectorDistance( eye, aim );
+	Bot_Hold( "forward", &bot.forward, 0 );
+	if( pt.fraction >= 0.98f && dist < 1600.0f )
+	{
+		bot.boss_seen_t = now;
+		Bot_Face( eye, aim, 1 );
+		/* let go a quarter of each second: held through an empty clip,
+		   the game clicks and never reloads */
+		Bot_Hold( "attack", &bot.attacking, ((int)( now * 4.0 ) & 3 ) != 3 );
+	}
+	else
+	{
+		Bot_Hold( "attack", &bot.attacking, 0 );
+		if( now - bot.boss_seen_t > 2.0 && now - bot.moved_t > 2.0 )
+		{
+			vec3_t spot;
+
+			if( Bot_Vantage( aim, me->v.origin, spot ))
+			{
+				botpoint_t p;
+
+				memset( &p, 0, sizeof( p ));
+				p.x = spot[0];
+				p.y = spot[1];
+				p.z = spot[2];
+				bot.assists++;
+				bot.total_assists++;
+				Bot_Say( "rp-bot: assist %d on %s: the target out of sight: put on at (%.0f %.0f %.0f), %.0f units from it\n",
+					bot.assists, bot.map, spot[0], spot[1], spot[2], VectorDistance( spot, aim ));
+				Bot_PutOn( me, &p, spot );
+			}
+			else
+			{
+				Bot_Say( "rp-bot: on %s no floor in sight of the target at (%.0f %.0f %.0f)\n", bot.map, aim[0],
+					aim[1], aim[2] );
+			}
+			bot.boss_seen_t = now;
+		}
+	}
+	/* the fight is progress: no limit runs out on it */
+	bot.best_t = bot.point_t = now;
+	return 1;
 }
 
 /* A put-on (R791, c2a5d 2026-12-14: assist 4 put him 516 units on and
@@ -912,6 +1272,7 @@ void RP_Bot( void )
 			bot.forced_t -= back;
 		bot.started = 0; // god mode and the weapons again: a load restores the player
 		bot.assist_t = 0.0; // a put-on before the load is the load's to undo
+		bot.moved_t = 0.0;
 		/* the route rejoined where the load put him: the point nearest
 		   him at or before where the bot was (a load only goes back). Kept
 		   where it was, the bot walked for a point the save never reached,
@@ -980,11 +1341,16 @@ void RP_Bot( void )
 		Q_strncpy( bot.map, sv.name, sizeof( bot.map ));
 		Q_strncpy( bot.from, bot_prev[0] ? bot_prev : "(start)", sizeof( bot.from ));
 		Bot_Load( bot.map, bot.from, me->v.origin );
+		/* already past the route's first points (a teleport as the map
+		   loaded, c4a1's): started where he stands */
+		if( bot.have )
+			Bot_Rejoin( me, 0, 8, "entered past its start" );
 		Bot_Backs( );
 		if( bot_backs )
 			Bot_Say( "rp-bot: %s: %d level change%s the route doesn't take, kept clear of\n", bot.map, bot_backs,
 				bot_backs > 1 ? "s" : "" );
 		bot.t0 = now;
+		bot.moved_t = 0.0; // the clock starts again with each map
 		bot.started = 0;
 		bot.assists = 0;
 		bot.same_at = -1;
@@ -1038,6 +1404,16 @@ void RP_Bot( void )
 			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 			return;
 		}
+	}
+	/* moved further in one look than any run or fall could (2000 units a
+	   second, the engine's top speed), with no load and no put-on of the
+	   bot's own: the map teleported him; the route rejoined ahead */
+	else if( bot.have && now >= bot.last_t && now - bot.moved_t > 1.0 )
+	{
+		float far = 160.0f + 2000.0f * (float)( now - bot.last_t );
+
+		if( VectorDistance( me->v.origin, bot.last_at ) > far )
+			Bot_Rejoin( me, bot.at, bot.n, "teleported" );
 	}
 	bot.last_t = now;
 	VectorCopy( me->v.origin, bot.last_at );
@@ -1131,10 +1507,14 @@ void RP_Bot( void )
 			bot.at + 1, bot.n, me->v.origin[0], me->v.origin[1], me->v.origin[2], bot.assists );
 	}
 	/* never stuck forever, whatever holds him (fights that keep coming, a
-	   route that loops, a level change that didn't take): a map longer
-	   than 15 minutes of play, or a forced change that left him here 30 s
-	   on, goes on to the map its route leads to, counted and logged */
-	if( Bot_Next( ) && (( !bot.forced_t && now - bot.t0 > 900.0 ) || ( bot.forced_t && now - bot.forced_t > 30.0 )))
+	   route that loops, a level change that didn't take): 5 minutes with
+	   no new route point, 45 on one map in all, or a forced change that
+	   left him here 30 s on, goes on to the map its route leads to,
+	   counted and logged. Counted from the last point, not the map's
+	   start: a flat 15 minutes cut c3a2a's 370-point route 5 points from
+	   its end while he was still making ground (K13, 2026-12-22) */
+	if( Bot_Next( ) && (( !bot.forced_t && ( now - bot.point_t > 300.0 || now - bot.t0 > 2700.0 ))
+		|| ( bot.forced_t && now - bot.forced_t > 30.0 )))
 	{
 		/* three forced changes in a row that didn't take: the level it
 		   leads to can't be loaded from here, and another try is the
@@ -1156,6 +1536,9 @@ void RP_Bot( void )
 		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 		return;
 	}
+	/* a boss that holds the way out: fought before any route or assist */
+	if( Bot_Boss( me, now ))
+		return;
 	if( !bot.have || bot.at >= bot.n )
 	{
 		Bot_Hold( "forward", &bot.forward, 0 );
@@ -1269,8 +1652,22 @@ void RP_Bot( void )
 				/* the last leg's end: its trigger's middle (the level change
 				   or a trigger) */
 				const botleg_t *l = &bot.leg[bot.legs ? bot.legs - 1 : 0];
+				const botpoint_t *e = &bot.p[bot.n - 1];
 
-				if( bot.legs && l->end != END_USE && bot.n < BOT_POINTS )
+				/* reached already and he is still here: the level change
+				   doesn't fire on a touch (c4a1's is use-only, spawnflags 2,
+				   fired by the map's own script): the level-change assist.
+				   Appended again, the middle was reached each frame, the
+				   route grew to 609 points in 30 s and every one counted as
+				   progress (K13, 2026-12-22) */
+				if( bot.legs && l->end != END_USE && fabsf( e->x - l->aim[0] ) < 1.0f
+					&& fabsf( e->y - l->aim[1] ) < 1.0f && fabsf( e->z - l->aim[2] ) < 1.0f )
+				{
+					bot.at = bot.n - 1;
+					if( !bot.forced_t ) // once: a change in flight is waited for
+						Bot_Assist( e, 0.0f );
+				}
+				else if( bot.legs && l->end != END_USE && bot.n < BOT_POINTS )
 				{
 					botpoint_t *q = &bot.p[bot.n++];
 
@@ -1322,6 +1719,127 @@ void RP_Bot( void )
 				bot.best_t = now;
 				bot.best_d = 1e9f;
 				return;
+			}
+		}
+
+		/* a drop or a jump down that no run off the edge reaches: the
+		   speedrunner crossed it at a speed his strafing built, the bot
+		   runs at 320. From the takeoff (the point before), a jump's 268
+		   units a second up, then the fall at the game's gravity of 800,
+		   carries him 320 units a second across; a landing further than
+		   that (and a step's slack) is put on, an assist, before he falls
+		   short into whatever the map does with a fall. c4a1's arrival:
+		   1,500 units down onto an island 1,840 away; walked off, he fell
+		   into "deathfall" (a player_loadsaved) and the map was skipped
+		   (K13, 2026-12-22). Rule 0: a TAS replays the strafe; the bot
+		   works out from the engine's own physics which gaps it can't
+		   cross, so no map needs a script for its long jumps. */
+		if(( p->act == ACT_DROP || p->act == ACT_JUMP ) && bot.at > 0 )
+		{
+			const botpoint_t *o = &bot.p[bot.at - 1];
+			float            h = o->z - p->z;
+			float            gx = p->x - o->x, gy = p->y - o->y;
+			float            ox = o->x - feet[0], oy = o->y - feet[1];
+
+			if( h > 64.0f && ox * ox + oy * oy < 64.0f * 64.0f )
+			{
+				float t = ( 268.0f + sqrtf( 268.0f * 268.0f + 2.0f * 800.0f * h )) / 800.0f;
+				float reach = 320.0f * t + 32.0f;
+				float gap = sqrtf( gx * gx + gy * gy );
+
+				if( gap > reach )
+				{
+					Bot_Say( "rp-bot: on %s point %d is %.0f units across and %.0f down from the last: a run off the edge reaches %.0f; put on\n",
+						bot.map, bot.at + 1, gap, h, reach );
+					Bot_Assist( p, d );
+					bot.best_t = now;
+					bot.best_d = 1e9f;
+					return;
+				}
+			}
+		}
+
+		/* falling off the route: in the air, falling, more than 200 units
+		   under both the point he left and the one he walks for, and
+		   none of his own put-ons this second: whatever sent him over (a
+		   jump the route marked at the speedrunner's takeoff, made 120
+		   units early; an edge the trace above didn't see), he is put on
+		   the point before the map's own fall catches him (c4a1's
+		   "deathfall" sheet lies at z -704, its islands near 150; three
+		   reloads skipped the map, K13 2026-12-22). A safety net under
+		   every route, not a fix per gap. */
+		{
+			float below = Q_min( p->z, bot.at > 0 ? bot.p[bot.at - 1].z : p->z ) - 200.0f;
+
+			if( !( me->v.flags & FL_ONGROUND ) && me->v.waterlevel == 0 && me->v.velocity[2] < -200.0f
+				&& feet[2] < below && now - bot.moved_t > 1.0 )
+			{
+				Bot_Say( "rp-bot: on %s falling off the route at (%.0f %.0f %.0f), %.0f under point %d: put on\n",
+					bot.map, feet[0], feet[1], feet[2], below + 200.0f - feet[2], bot.at + 1 );
+				Bot_Assist( p, d );
+				bot.best_t = now;
+				bot.best_d = 1e9f;
+				return;
+			}
+		}
+
+		/* an edge ahead with nothing under it down to the point's height
+		   (a step's slack): a gap, whatever the route calls the point (the
+		   speedrun's c4a1 tags the 262-unit jump between two islands
+		   "walk"; walked off, he fell into "deathfall"). The player's own
+		   hull, 20 units on toward the point, traced down; water counts as
+		   a floor. Jumped when the engine's jump (268 up, gravity 800, 320
+		   across) reaches the point, else put on, an assist. A drop or a
+		   stair has floor at the point's height, so it is walked as
+		   before. */
+		if(( me->v.flags & FL_ONGROUND ) && me->v.waterlevel < 2 && p->act != ACT_CLIMB && p->act != ACT_SWIM
+			&& p->act != ACT_LIFT && dxy > 48.0f && !riding )
+		{
+			float h = feet[2] - p->z;
+
+			if( h > -40.0f )
+			{
+				vec3_t  a0, a1;
+				trace_t tr;
+
+				a0[0] = me->v.origin[0] + 20.0f * ( to[0] - feet[0] ) / dxy;
+				a0[1] = me->v.origin[1] + 20.0f * ( to[1] - feet[1] ) / dxy;
+				a0[2] = me->v.origin[2] + 2.0f;
+				VectorCopy( a0, a1 );
+				a1[2] -= 2.0f + Q_max( h, 0.0f ) + 72.0f;
+				tr = SV_Move( a0, me->v.mins, me->v.maxs, a1, MOVE_NOMONSTERS, me, false );
+				if( !tr.startsolid && tr.fraction >= 1.0f )
+				{
+					int c = SV_PointContents( tr.endpos );
+
+					if( c != CONTENTS_WATER && c != CONTENTS_SLIME && c != CONTENTS_LAVA )
+					{
+						float t = ( 268.0f + sqrtf( 268.0f * 268.0f + 1600.0f * Q_max( h, -44.0f ))) / 800.0f;
+						float reach = 320.0f * t;
+
+						if( dxy <= reach )
+						{
+							if( now >= bot.pressed_until )
+							{
+								bot.pressed_until = now + 0.5;
+								Bot_Face( eye, to, 0 );
+								Bot_Hold( "forward", &bot.forward, 1 );
+								Cbuf_AddText( "+jump\nwait\n-jump\n" );
+								Bot_Say( "rp-bot: on %s a gap before point %d (%.0f across, %.0f down): jumped\n",
+									bot.map, bot.at + 1, dxy, h );
+							}
+						}
+						else
+						{
+							Bot_Say( "rp-bot: on %s a gap before point %d (%.0f across, %.0f down) no jump reaches (%.0f): put on\n",
+								bot.map, bot.at + 1, dxy, h, reach );
+							Bot_Assist( p, d );
+							bot.best_t = now;
+							bot.best_d = 1e9f;
+							return;
+						}
+					}
+				}
 			}
 		}
 
