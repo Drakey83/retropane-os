@@ -495,6 +495,36 @@ pub fn check(root: &Path, card: &Path) -> Result<(), String> {
     }
 }
 
+/// The card takes a write, within `limit`: a one-byte file written and
+/// removed on a thread, so a read-only card (left so by `drive ro`, or its
+/// lock switch) or a reader that hangs fails the stage at once with what to
+/// do, instead of a copy that waits forever (two stages hung so on
+/// 2026-12-22).
+///
+/// # Errors
+/// The write refused, or no answer within `limit`.
+pub fn writable(card: &Path, limit: std::time::Duration) -> Result<(), String> {
+    let probe = card.join("RPWCHK.TMP");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p = probe.clone();
+    std::thread::spawn(move || {
+        let r = std::fs::write(&p, b"w").and_then(|()| std::fs::remove_file(&p));
+        let _ = tx.send(r);
+    });
+    match rx.recv_timeout(limit) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(format!(
+            "the card ({}) refused a write ({e}): it is read-only or not there; run `cargo xtask drive rw` (or check the card's lock switch), then stage again",
+            card.display()
+        )),
+        Err(_) => Err(format!(
+            "the card ({}) did not answer a one-byte write in {} s: run `cargo xtask drive rw`, or reseat the card, then stage again",
+            card.display(),
+            limit.as_secs()
+        )),
+    }
+}
+
 /// Copies the build onto a card in the PC's reader (`card`, a drive's
 /// root such as `I:`), every file of the manifest and the manifest, then
 /// has Windows write the drive's cache out (a card pulled with the copy
@@ -507,6 +537,7 @@ pub fn check(root: &Path, card: &Path) -> Result<(), String> {
 /// # Errors
 /// No build, a copy that failed, the flush refused, or a file that differs.
 pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
+    writable(card, std::time::Duration::from_secs(20))?;
     let built = dir(root);
     let m = std::fs::read_to_string(built.join(MANIFEST))
         .map_err(|e| format!("no OS build ({e}): run `cargo xtask os-build`"))?;
@@ -703,6 +734,24 @@ fn ffmpeg() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_card_that_takes_a_write_passes_and_keeps_no_probe() {
+        let d = std::env::temp_dir().join(format!("rpw-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        super::writable(&d, std::time::Duration::from_secs(5)).unwrap();
+        assert!(!d.join("RPWCHK.TMP").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_card_that_refuses_a_write_fails_at_once_saying_drive_rw() {
+        let d = std::env::temp_dir()
+            .join(format!("rpw-none-{}", std::process::id()))
+            .join("gone");
+        let e = super::writable(&d, std::time::Duration::from_secs(5)).unwrap_err();
+        assert!(e.contains("drive rw"), "{e}");
+    }
+
     use super::*;
 
     /// R974: a card folder whose engine.rpm isn't the one linked beside the
