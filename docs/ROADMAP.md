@@ -285,8 +285,11 @@ and ends by updating this section.
    - [ ] every map taped from c0a0; every tape checked; failures retaped alone
    - [ ] the whole game replayed from the tapes on the PC (`hl-tape play`)
    - [ ] the same tapes on the X51v (a drifted map finished by the bot)
-   - [ ] first, the c0a0 tape on the X51v's own code in the emulator
-     (`cargo xtask hl-tape emu`): the ARM's arithmetic before the device
+   - [x] first, the c0a0 tape on the X51v's own code in the emulator
+     (`cargo xtask hl-tape emu`): the ARM's arithmetic before the device.
+     Replayed exactly, 1,232 frames and 38 marks, once the PC build took
+     the X51v's own sin/cos (4aa30f61; log
+     `local/runs/keep/k13-tape-emu-3-trig-exact.log`, 2026-12-22)
 6. **Half-Life's frame rate in Game Mode (2026-12-21 overnight, branch
    `claude/affectionate-mcclintock-483bb6`, sheet
    [hl-gamemode-fps-2026-12-21.md](research/sheets/hl-gamemode-fps-2026-12-21.md)):**
