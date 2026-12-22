@@ -39,6 +39,12 @@ const WRITE_SCAN_ENABLE: u16 = 0x0C1A;
 /// R941: Write Page Scan Activity and Write Page Scan Type (HCI 7.3.20,
 /// 7.3.52).
 const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0C1C;
+/// R945: R941's interlaced page scan every 640 ms asked of the radio.
+/// Off: since c0329fe5 set it, no bonded device has reconnected (the A50
+/// last did in today-0189, before it); in today-0204 the radio made the
+/// A50's link and then answered none of the four commands sent on it
+/// (three authentications and a disconnect) nor ended a search.
+const INTERLACED_SCAN: bool = false;
 const WRITE_PAGE_SCAN_TYPE: u16 = 0x0C47;
 /// R941 (the owner 2026-12-21, kit c8a72c78: "controller still wont auto
 /// connect"): the chip's default page scan (11.25 ms each 1.28 s,
@@ -1277,18 +1283,22 @@ impl Service {
         let mut buf = [0u8; 16];
         // R941: answered or not, the scan goes on (a chip that refuses
         // keeps its default); said either way
-        let act = ask_with(
-            port,
-            WRITE_PAGE_SCAN_ACTIVITY,
-            &PAGE_SCAN_ACTIVITY,
-            &mut buf,
-        )
-        .is_ok();
-        let kind = ask_with(port, WRITE_PAGE_SCAN_TYPE, &[1], &mut buf).is_ok();
-        let _ = writeln!(
-            out,
-            "  page scan every 640 ms, interlaced: {act} {kind} (R941)"
-        );
+        if INTERLACED_SCAN {
+            let act = ask_with(
+                port,
+                WRITE_PAGE_SCAN_ACTIVITY,
+                &PAGE_SCAN_ACTIVITY,
+                &mut buf,
+            )
+            .is_ok();
+            let kind = ask_with(port, WRITE_PAGE_SCAN_TYPE, &[1], &mut buf).is_ok();
+            let _ = writeln!(
+                out,
+                "  page scan every 640 ms, interlaced: {act} {kind} (R941)"
+            );
+        } else {
+            let _ = writeln!(out, "  page scan the radio's own (R941's off, R945)");
+        }
         match ask_with(port, WRITE_SCAN_ENABLE, &[PAGE_SCAN], &mut buf) {
             Ok(_) => {
                 let _ = writeln!(
