@@ -2278,6 +2278,44 @@ fn on_the_planes_the_layer_hands_back_for_menus_the_radar_and_settings() {
     assert!(s.page_layer().is_none());
 }
 
+/// R976 (the owner 2026-12-22, photo at 11:51: the Wireless button's card
+/// drawn behind Now's glass temperature panel): a page on its layer is
+/// over the 2D frame, so every overlay takes the page off it while it is
+/// up, the Wireless card and the recording's banner included, and the page
+/// goes back on once the card is gone.
+#[test]
+fn on_the_planes_every_overlay_takes_the_page_off_its_layer() {
+    use wireless_key::SHOWN_MS;
+    let mut s = weather(0);
+    s.use_planes(true);
+    s.tick(10_000);
+    drawn(&mut s);
+    assert!(s.page_layer().is_some(), "Now on its layer");
+    s.input(Input::Key(Key::Wireless));
+    assert!(s.overlay_up());
+    assert!(
+        s.page_layer().is_none(),
+        "the card over the page, not under it"
+    );
+    let f = drawn(&mut s);
+    assert!(texts(&f).iter().any(|t| t == b"WIRELESS BUTTON"));
+    assert!(
+        f.dirty().iter().any(|d| d.union(&weather_app::PAGE) == *d),
+        "the page drawn again on screen 0: {:?}",
+        f.dirty()
+    );
+    // the card gone: the page back on its layer
+    while s.take_radio_ask().is_some() {}
+    s.tick(10_000 + SHOWN_MS + 6_000);
+    drawn(&mut s);
+    assert!(!s.overlay_up());
+    assert!(s.page_layer().is_some(), "Now back on its layer");
+    // the recording's banner too
+    s.rec_saved(Some(recorder::Run::default()));
+    assert!(s.overlay_up());
+    assert!(s.page_layer().is_none(), "the banner over the page");
+}
+
 #[test]
 fn on_the_planes_entrances_move_the_window_and_draw_nothing() {
     let mut s = shell(true);

@@ -610,19 +610,16 @@ impl Shell {
         (self.planes
             && self.screen == super::Screen::Weather
             && self.tab < RADAR
-            && !self.menu_open
-            // Classic's own Start menu, drawn on screen 0 too (the owner,
-            // 2026-12-15: under Classic it showed behind the page's layer)
-            && !self.desk_start
+            // every overlay, Classic's own Start menu included (the owner,
+            // 2026-12-15: under Classic it showed behind the page's layer;
+            // R976: the Wireless card too)
+            && !self.overlay_up()
             && !self.place_menu
             && !self.weather_menu
-            && !self.shade
-            && !self.volume_open()
             && self.chart.is_none()
             && self.align.is_none()
-            && !self.bare
-            && !self.reminder_shown())
-        .then_some(self.tab)
+            && !self.bare)
+            .then_some(self.tab)
     }
 
     /// The page layer's view now (`None`: the page is drawn on screen 0).
