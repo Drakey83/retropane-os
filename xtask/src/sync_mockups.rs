@@ -100,10 +100,7 @@ impl Program for Sync {
         Some(tint::WEATHER)
     }
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
-        let summary: &[u8] = match self.0 {
-            Layout::Classic => b"Connected",
-            _ => b"Synced 10:41 PM with DESKTOP-PC",
-        };
+        let summary: &[u8] = b"Synced 10:41 PM with DESKTOP-PC";
         let mut y = kit::large_title(f, cx, kit::BAND_TOP, b"LegacySync", summary, tint::WEATHER);
         match self.0 {
             Layout::Status => {
