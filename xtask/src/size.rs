@@ -2441,7 +2441,10 @@ pub const BUDGETS: &[Budget] = &[
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
         // +3 KiB on 2026-12-16: the radio's bring-up a step at a time
         // (R805), shared with the OS.
-        max_load: 152 * 1024,
+        // 154 KiB on 2026-12-21 (test image; Claude's call): R945's link
+        // events, 8 channels a link and the authentication asked again,
+        // shared with the OS; 156,640 B measured.
+        max_load: 154 * 1024,
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
         max_zero: 29 * 1024,
