@@ -21,7 +21,10 @@ pub(super) struct Loop<'a> {
     pub(super) prog_scratch: &'a mut [u8],
     pub(super) recording: &'a mut Recording,
     pub(super) net_buf: &'a mut [u8],
-    pub(super) map_layers: &'a mut [u8],
+    /// When the radar's memory was last refused (os-slim R3).
+    pub(super) radar_refused: Option<u64>,
+    /// The radar's memory while the kernel has it (os-slim R3).
+    pub(super) radar_lent: Option<crate::image::weather::RadarLent>,
     pub(super) wallpaper: &'a mut [u8],
     pub(super) layers_of: Option<crate::image::weather::MapOf>,
     pub(super) coloured: Option<(crate::image::weather::MapOf, rp_weather::maplayers::Look)>,

@@ -1333,6 +1333,43 @@ impl Shell {
         }
     }
 
+    /// Whether the radar's memory may be given back (os-slim R3, R955):
+    /// the radar not on screen, no program's map wanted, none of its
+    /// questions asked or waiting, and its frames past their ten-minute
+    /// refresh (opening it again would ask for them anyway) or `game` (a
+    /// game is starting: the memory is the game's). Opened again within the
+    /// ten minutes, the radar is as it was left, at once.
+    #[must_use]
+    pub fn radar_idle(&self, game: bool) -> bool {
+        let shown = self.screen == Screen::Weather && self.tab == super::weather_app::RADAR;
+        let asked = [Ask::Frames, Ask::Tile, Ask::ProgMap]
+            .iter()
+            .any(|&a| self.asking == Some(a));
+        let stale = self.radar_for.is_none() || self.now.wrapping_sub(self.radar_asked) > 600_000;
+        !shown && !asked && self.prog_map_key().is_none() && (stale || game)
+    }
+
+    /// The radar's memory given back ([`Self::radar_idle`]): its map, frames
+    /// and marks forgotten, so the next opening starts as the first did
+    /// (the map from the device's copy, the frames asked for).
+    pub fn radar_released(&mut self) {
+        self.radar_for = None;
+        self.radar_map = false;
+        self.radar_map_for = None;
+        self.radar_card = CardMap::Unknown;
+        self.asked_map = false;
+        self.radar_n = 0;
+        self.radar_frame = 0;
+        self.radar_have = 0;
+        self.radar_ready = 0;
+        self.radar_tile = None;
+        self.radar_lost = 0;
+        self.radar_retried = 0;
+        self.radar_refresh = false;
+        self.radar_moves = None;
+        self.wants &= !(bit(Ask::Frames) | bit(Ask::Tile));
+    }
+
     /// Whether radar tiles are still coming.
     pub(crate) fn radar_loading(&self) -> bool {
         self.radar_for.is_some() && (!self.radar_map || self.wants(Ask::Frames))

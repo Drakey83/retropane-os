@@ -100,7 +100,7 @@ pub(super) fn act_pass(
     gpio: &rp_audio_x51v::SharedGpio,
     pen_irq: &mut rp_hal_pxa27x::rt::IrqLine,
     radar_job: &mut Option<crate::image::weather::Job>,
-    rain_store: &mut rp_today::rain::Store<'_>,
+    radar: &mut Option<RadarMem>,
     audio: &mut Option<rp_audio_x51v::Service<'_>>,
 ) -> bool {
     match *act {
@@ -474,6 +474,12 @@ pub(super) fn act_pass(
                     // whole and Half-Life ran out loading a map.
                     let dropped = shell.drop_all_warm();
                     let away = rooms::before_game(shell, ls.prog_scratch);
+                    // The radar's memory (os-slim R3) the game's too: given
+                    // back, not frozen (its rain is packed already and
+                    // stayed whole in the freeze).
+                    if shell.radar_idle(true) {
+                        weather::radar_release(radar, ls, shell, gfx, radar_job, true);
+                    }
                     ls.pack_ahead = None;
                     ls.prog_file.fill(0);
                     ls.prog_scratch.fill(0);
@@ -712,8 +718,10 @@ pub(super) fn act_pass(
                     if ls.band_pool.total() > 0 || radar_job.is_some() {
                         ls.banded = None;
                         *radar_job = None;
-                        for f in 0..rp_weather::radar::PAST {
-                            rain_store.set_composed(f, None);
+                        if let Some(m) = radar.as_mut() {
+                            for f in 0..rp_weather::radar::PAST {
+                                m.store.set_composed(f, None);
+                            }
                         }
                         shell.set_radar_ready(0);
                         for h in ls.band_pool.take_pics().into_iter().flatten() {

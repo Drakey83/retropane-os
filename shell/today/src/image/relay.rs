@@ -23,7 +23,7 @@ pub(super) fn relay_pass(
     now_ms: u64,
     shell: &mut Shell,
     kept: &mut KeptMap,
-    rain_store: &mut rp_today::rain::Store<'_>,
+    radar: &mut Option<RadarMem>,
     def_file: &mut [u8],
     maker: &mut rp_today::Maker<'static>,
     radar_job: &mut Option<crate::image::weather::Job>,
@@ -252,12 +252,14 @@ pub(super) fn relay_pass(
                     let prog = shell.layers_for_program();
                     let key = shell.layers_key();
                     let t0 = rt::ticks();
-                    let got = match ls.map_file.get_mut(HEAD..HEAD + l) {
-                        Some(f) => {
+                    // (the radar's memory is open while either asks:
+                    // os-slim R3; an answer after it went is refused)
+                    let got = match (ls.map_file.get_mut(HEAD..HEAD + l), radar.as_mut()) {
+                        (Some(f), Some(m)) => {
                             f.copy_from_slice(&ls.net_buf[..l]);
-                            rp_weather::maplayers::unpack(f, ls.map_layers)
+                            rp_weather::maplayers::unpack(f, m.layers())
                         }
-                        None => Err(rp_weather::maplayers::Error::Room),
+                        _ => Err(rp_weather::maplayers::Error::Room),
                     };
                     let _ = writeln!(
                         RunLog,
@@ -277,8 +279,11 @@ pub(super) fn relay_pass(
                         kept.ram = None;
                         kept.step = MapStep::Idle;
                     }
-                    if prog && got.is_ok() {
-                        shell.prog_map_layers(key, ls.map_layers);
+                    if prog
+                        && got.is_ok()
+                        && let Some(m) = radar.as_mut()
+                    {
+                        shell.prog_map_layers(key, m.layers());
                     }
                     shell.net_answer(got.is_ok(), &[]);
                     if got.is_ok() && !prog {
@@ -290,22 +295,27 @@ pub(super) fn relay_pass(
                 // frame is composed. A frame's first tile starts it
                 // afresh.
                 let f = usize::from(f);
-                if ls.filling != Some(f) {
-                    rain_store.clear(f);
-                    ls.filling = Some(f);
-                }
-                let ok = rain_store.put(f, usize::from(k), &ls.net_buf[..l]);
-                if !ok {
-                    let _ = writeln!(
-                        RunLog,
-                        "radar: frame {f}'s tile {k} ({l} bytes) not kept: the rain's store is full ({} bytes held): asked again once, never shown dry",
-                        rain_store.used()
-                    );
-                }
+                // (an answer after the radar's memory went, os-slim R3:
+                // the frame is forgotten, as the radar was)
+                let ok = radar.as_mut().is_some_and(|m| {
+                    if ls.filling != Some(f) {
+                        m.store.clear(f);
+                        ls.filling = Some(f);
+                    }
+                    let ok = m.store.put(f, usize::from(k), &ls.net_buf[..l]);
+                    if !ok {
+                        let _ = writeln!(
+                            RunLog,
+                            "radar: frame {f}'s tile {k} ({l} bytes) not kept: the rain's store is full ({} bytes held): asked again once, never shown dry",
+                            m.store.used()
+                        );
+                        // Audit C97: never composed without its rain.
+                        m.store.clear(f);
+                    }
+                    ok
+                });
                 shell.net_answer(true, &[]);
                 if !ok {
-                    // Audit C97: never composed without its rain.
-                    rain_store.clear(f);
                     shell.radar_forget(f as u8);
                 }
             } else if n.pack {
@@ -339,7 +349,10 @@ pub(super) fn relay_pass(
             } else {
                 shell.net_answer(true, &ls.net_buf[..l]);
                 // A radar refresh kept frames by their time (P7).
-                if let Some(m) = shell.take_radar_moves() {
+                if let Some(m) = shell.take_radar_moves()
+                    && let Some(mem) = radar.as_mut()
+                {
+                    let rain_store = &mut mem.store;
                     // Only the frame-to-row map moves: the kept PNGs
                     // and composed bands stay in their rows; the rows
                     // whose frame went give their band slots back

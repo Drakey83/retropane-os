@@ -77,6 +77,13 @@ impl<'a> Store<'a> {
         s
     }
 
+    /// Its bytes back, what it kept gone (the radar's memory lent back to
+    /// the kernel, os-slim R3).
+    #[must_use]
+    pub fn into_bytes(self) -> &'a mut [u8] {
+        self.bytes
+    }
+
     fn live(&self) -> bool {
         self.bytes.len() > DATA
     }

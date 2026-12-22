@@ -98,6 +98,244 @@ pub(super) struct RainScratch<'a> {
     pub(super) view: &'a mut [u32],
 }
 
+/// The radar's memory (os-slim R3, R955): the rain's store, the map's
+/// layers, the map's view and the rain's, 5.6 MB together, carved from the
+/// RAM pool as whole pages and lent back to the kernel
+/// (`rp_kernel_os::pool_loan`) whenever the radar has no use for them: from
+/// the start, again when it is idle ([`rp_shell::Shell::radar_idle`]), and
+/// at a game's start; taken back (`pool_reclaim`) when the radar or a
+/// program's map needs them.
+///
+/// Rule 0: Windows Mobile and our first version held them from start to
+/// end, used or not (most sessions never open the radar); Android drops a
+/// backgrounded activity's bitmaps under pressure (`onTrimMemory`) and
+/// rebuilds them; Linux's CMA lends a region to others and migrates them
+/// out when its owner wants it. Ours lends the pages to the kernel, which
+/// hands them out after every other free frame (so taking them back finds
+/// them free unless memory ran short), keeps them while the radar's frames
+/// are fresh (reopened within ten minutes it is as it was, at once), and
+/// rebuilds the map from its packed copy still in RAM (~175 ms, no card
+/// read). Why it wins: 5.6 MB that every app and game has whenever the
+/// radar isn't in use, the game's freeze no longer carrying 2 MB of rain
+/// that doesn't compress, and nothing on screen changes.
+pub(super) struct RadarMem {
+    pub(super) store: rp_today::rain::Store<'static>,
+    layers: &'static mut [u32],
+    view_map: &'static mut [u32],
+    view: &'static mut [u32],
+}
+
+const VIEW_PX: usize = rp_weather::tiles::VIEW_W * rp_weather::tiles::VIEW_H;
+/// The four parts' words, each whole pages.
+pub(super) const RADAR_WORDS: [usize; 4] = [
+    (RAIN_STORE / 4).next_multiple_of(1024),
+    rp_weather::maplayers::BYTES
+        .div_ceil(4)
+        .next_multiple_of(1024),
+    VIEW_PX.next_multiple_of(1024),
+    VIEW_PX.next_multiple_of(1024),
+];
+const _: () = assert!(rp_hal_x51v::devices::LOANS >= RADAR_WORDS.len());
+
+/// The radar's memory's runs while the kernel has them.
+pub(super) type RadarLent = [rp_kernel_os::PoolLoan; 4];
+
+impl RadarMem {
+    /// The bytes it holds.
+    pub(super) const BYTES: usize =
+        (RADAR_WORDS[0] + RADAR_WORDS[1] + RADAR_WORDS[2] + RADAR_WORDS[3]) * 4;
+
+    /// The map's layers, the map's view, the rain's view and the rain's
+    /// store, each its exact length.
+    pub(super) fn parts(
+        &mut self,
+    ) -> (
+        &mut rp_today::rain::Store<'static>,
+        &mut [u8],
+        &mut [u32],
+        &mut [u32],
+    ) {
+        let layers = rp_hal_mem::words_as_bytes_mut(self.layers);
+        (
+            &mut self.store,
+            &mut layers[..rp_weather::maplayers::BYTES],
+            &mut self.view_map[..VIEW_PX],
+            &mut self.view[..VIEW_PX],
+        )
+    }
+
+    /// The map's layers alone.
+    pub(super) fn layers(&mut self) -> &mut [u8] {
+        self.parts().1
+    }
+
+    /// From its four runs (fresh: the rain's store emptied).
+    fn from_words([rain, layers, view_map, view]: [&'static mut [u32]; 4]) -> Self {
+        Self {
+            store: rp_today::rain::Store::new(rp_hal_mem::words_as_bytes_mut(rain)),
+            layers,
+            view_map,
+            view,
+        }
+    }
+
+    /// The runs lent to the kernel (the carves at start, or the memory
+    /// given back): `None` (and the runs gone until the next start) if
+    /// the kernel refused one, which only a wrong carve can make it do.
+    pub(super) fn lend(words: [&'static mut [u32]; 4]) -> Option<RadarLent> {
+        let [a, b, c, d] = words.map(rp_kernel_os::pool_loan);
+        Some([a.ok()?, b.ok()?, c.ok()?, d.ok()?])
+    }
+
+    /// The memory taken back from the kernel; `Err` with the runs still
+    /// lent if a page of one is held (memory short: tried again later).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub(super) fn take(lent: RadarLent) -> Result<Self, RadarLent> {
+        let [a, b, c, d] = lent.map(rp_kernel_os::pool_reclaim);
+        match (a, b, c, d) {
+            (Ok(a), Ok(b), Ok(c), Ok(d)) => Ok(Self::from_words([a, b, c, d])),
+            (a, b, c, d) => {
+                // Each part taken back lent again, so all four are lent.
+                let again = |r: Result<&'static mut [u32], rp_kernel_os::PoolLoan>| match r {
+                    Ok(w) => rp_kernel_os::pool_loan(w).ok(),
+                    Err(l) => Some(l),
+                };
+                match (again(a), again(b), again(c), again(d)) {
+                    (Some(a), Some(b), Some(c), Some(d)) => Err([a, b, c, d]),
+                    _ => panic!("the radar's memory: a part not lent again"),
+                }
+            }
+        }
+    }
+
+    /// Its runs back as words, what it held gone.
+    fn into_words(self) -> [&'static mut [u32]; 4] {
+        let rain = rp_hal_mem::bytes_as_words_mut(self.store.into_bytes());
+        let Some(rain) = rain else {
+            panic!("the radar's rain store off its words")
+        };
+        [rain, self.layers, self.view_map, self.view]
+    }
+}
+
+/// The radar's memory opened when the radar or a program's map needs it,
+/// and given back when the radar is idle (`game`: a game starts) with its
+/// band pictures in 2700G memory: os-slim R3, R955. Logged both ways.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn radar_memory(
+    radar: &mut Option<RadarMem>,
+    ls: &mut Loop<'static>,
+    kept: &mut KeptMap,
+    shell: &mut Shell,
+    gfx: &mut Graphics<'static, Mmio, Vram>,
+    radar_job: &mut Option<Job>,
+    game: bool,
+    now_ms: u64,
+) {
+    let need = !game && (shell.backdrop().is_some() || shell.prog_map_key().is_some());
+    if radar.is_none() {
+        // (the layers in RAM are in the radar's memory: gone with it)
+        kept.ram = None;
+    }
+    if need && radar.is_none() {
+        // (refused: tried again a second on, the radar saying it's loading)
+        if ls
+            .radar_refused
+            .is_some_and(|t| now_ms.wrapping_sub(t) < 1000)
+        {
+            return;
+        }
+        let Some(lent) = ls.radar_lent.take() else {
+            return;
+        };
+        let t0 = rt::ticks();
+        match RadarMem::take(lent) {
+            Ok(m) => {
+                *radar = Some(m);
+                ls.radar_refused = None;
+                let _ = writeln!(
+                    RunLog,
+                    "radar: its memory taken back from the kernel, {} bytes in {} us, {} pages left free",
+                    RadarMem::BYTES,
+                    rt::ticks().wrapping_sub(t0) / 13 * 4,
+                    rp_kernel_os::free_frames().0
+                );
+            }
+            Err(lent) => {
+                ls.radar_lent = Some(lent);
+                ls.radar_refused = Some(now_ms);
+                let _ = writeln!(
+                    RunLog,
+                    "radar: its memory held by the kernel's ({} pages free): asked again in 1 s",
+                    rp_kernel_os::free_frames().0
+                );
+            }
+        }
+    } else if !need
+        && shell.radar_idle(game)
+        && !matches!(kept.step, MapStep::Read { .. } | MapStep::Unpack { .. })
+        && radar_release(radar, ls, shell, gfx, radar_job, game)
+    {
+        kept.ram = None;
+    }
+}
+
+/// The radar's memory and its band pictures given back (the radar not
+/// shown: its bands are off). True if it was held.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn radar_release(
+    radar: &mut Option<RadarMem>,
+    ls: &mut Loop<'static>,
+    shell: &mut Shell,
+    gfx: &mut Graphics<'static, Mmio, Vram>,
+    radar_job: &mut Option<Job>,
+    game: bool,
+) -> bool {
+    let Some(mut m) = radar.take() else {
+        return false;
+    };
+    {
+        if let Some(j) = radar_job.take() {
+            j.give_back(&mut ls.band_pool);
+        }
+        for f in 0..rp_weather::radar::PAST {
+            give_back(&mut ls.band_pool, &mut m.store.take_composed(f));
+        }
+        for h in ls.band_pool.take_pics().into_iter().flatten() {
+            let _ = gfx.free_picture(ls.rc, h);
+        }
+        ls.radar_lent = RadarMem::lend(m.into_words());
+        ls.banded = None;
+        ls.bands_tried = false;
+        ls.no_band_room = false;
+        ls.filling = None;
+        ls.layers_of = None;
+        ls.coloured = None;
+        shell.radar_released();
+        let _ = writeln!(
+            RunLog,
+            "radar: its memory lent to the kernel ({} bytes{} and its band pictures{}), {} pages free",
+            RadarMem::BYTES,
+            if ls.radar_lent.is_some() {
+                ""
+            } else {
+                ", REFUSED: kept nowhere"
+            },
+            if game {
+                ", for a game"
+            } else {
+                ": idle past its refresh"
+            },
+            rp_kernel_os::free_frames().0
+        );
+    }
+    true
+}
+
 /// A frame being composed, a step a pass (run today-0054: a whole
 /// frame in one pass held the loop 0.56 s): step 0 expands its RPRN
 /// answer, 1 finds the rainy bands, 2 on write a band each.
@@ -297,7 +535,7 @@ pub(super) fn kept_map_pass(
     card: &mut Option<(Card, u32)>,
     card_tried: &mut bool,
     map_file: &mut [u8],
-    map_layers: &mut [u8],
+    mut map_layers: Option<&mut [u8]>,
     scratch: &mut [u8],
     layers_of: &mut Option<MapOf>,
     coloured: &mut Option<(MapOf, rp_weather::maplayers::Look)>,
@@ -313,6 +551,20 @@ pub(super) fn kept_map_pass(
             shell.radar_map_card(Some(kept.crc));
             shell.radar_map_in();
             let _ = writeln!(RunLog, "radar map: the place's layers still in RAM");
+        } else if kept.key == Some(key) && matches!(kept.step, MapStep::Idle) {
+            // Its packed copy still in RAM (the radar's memory given back
+            // and taken again, os-slim R3): unpacked again, no card read.
+            shell.radar_map_card(Some(kept.crc));
+            *layers_of = None;
+            *coloured = None;
+            kept.asked_ms = now_ms;
+            kept.read_us = 0;
+            kept.unpack_us = 0;
+            kept.step = MapStep::Unpack { key, layer: 0 };
+            let _ = writeln!(
+                RunLog,
+                "radar map: the place's packed copy still in RAM: unpacking it"
+            );
         } else {
             if !*card_tried {
                 *card_tried = true;
@@ -371,8 +623,10 @@ pub(super) fn kept_map_pass(
     // way: the layers still in RAM coloured at once, else its file on
     // the card read a piece a pass, else the relay's.
     if let Some(key) = shell.prog_map_wanted() {
-        if kept.ram == Some(key) {
-            shell.prog_map_layers(key, map_layers);
+        if kept.ram == Some(key)
+            && let Some(layers) = map_layers.as_deref()
+        {
+            shell.prog_map_layers(key, layers);
             let _ = writeln!(RunLog, "program map: its layers still in RAM, coloured");
         } else {
             if !*card_tried {
@@ -475,7 +729,15 @@ pub(super) fn kept_map_pass(
                 _ => fail(shell, kept, "a piece not readable"),
             }
         }
+        MapStep::Unpack { .. } if map_layers.is_none() => {
+            // (the radar's memory not there: opened again first, os-slim R3)
+            kept.step = MapStep::Idle;
+            kept.ram = None;
+        }
         MapStep::Unpack { key, layer } => {
+            let Some(map_layers) = map_layers.as_deref_mut() else {
+                return;
+            };
             let t0 = rt::ticks();
             let got = rp_weather::maplayers::unpack_layer(
                 &map_file[HEAD..HEAD + kept.len],
@@ -1252,7 +1514,7 @@ pub(super) fn radar_map_pass(
     card: &mut Option<(crate::image::Card, u32)>,
     card_tried: &mut bool,
     map_file: &mut [u8],
-    map_layers: &mut [u8],
+    map_layers: Option<&mut [u8]>,
     map_scratch: &mut [u8],
     layers_of: &mut Option<weather::MapOf>,
     coloured: &mut Option<(weather::MapOf, rp_weather::maplayers::Look)>,
@@ -1340,22 +1602,38 @@ pub(super) fn radar_pass(
     real: &Option<Option<u8>>,
     look: Option<rp_weather::maplayers::Look>,
     ls: &mut Loop<'static>,
-    radar_view_map: &mut [u32],
+    radar: &mut Option<RadarMem>,
     shell: &mut Shell,
     gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
     spans_shown: &mut [Option<(u16, u16)>; rp_today::rain::BANDS],
     radar_job: &mut Option<crate::image::weather::Job>,
-    rain_store: &mut rp_today::rain::Store<'_>,
     pc: Option<rp_graphics::ClientId>,
     pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
     pages_lent: u8,
-    scratch: &mut RainScratch<'_>,
     cpu: &mut rp_gfx::render::CpuRenderer<'_>,
     frame: &mut Frame,
     card: &mut Option<(crate::image::Card, u32)>,
     pics: &'static rp_draw::pics::Pics<'static>,
     now_ms: u64,
 ) {
+    // The radar's memory is opened before this pass whenever the radar is
+    // shown (`radar_memory`, os-slim R3); without it (refused, asked again
+    // in a second) only the way back to the wallpaper needs doing.
+    let Some((rain_store, map_layers, radar_view_map, view)) = radar.as_mut().map(RadarMem::parts)
+    else {
+        if look.is_none() && ls.backdrop_shown.is_some() {
+            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+            let split =
+                rp_today::show_backdrop(gfx.two_d(), ls.wallpaper, None, None, ls.wall, ls.wall_id);
+            if let Some(t) = split {
+                wall_split_line(t);
+            }
+            rec_radar(ls, card, shell, None, false, now_ms);
+            ls.backdrop_shown = None;
+        }
+        return;
+    };
+    let scratch = &mut RainScratch { view };
     if real.is_some() {
         // The place's map: its layers coloured in the look shown
         // when either changed (Paper, Ink or Night from the same
@@ -1368,7 +1646,7 @@ pub(super) fn radar_pass(
             look,
             ls.layers_of,
             &mut ls.coloured,
-            ls.map_layers,
+            map_layers,
             radar_view_map,
         );
         let have = shell.radar_have();

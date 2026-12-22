@@ -2281,7 +2281,6 @@ mod image {
         // The user's own wallpaper's decode (O3b, 1.2 MB) has no room of
         // its own: it borrows the kept pictures' (`snap_words`) for its one
         // making (os-slim R2, R954; `system::own_pass`).
-        let (map_words, rest) = rest.split_at_mut(rp_weather::maplayers::BYTES.div_ceil(4));
         // The plane path's page drawing: the CPU's layer (ARGB8888) and the
         // picture it is flushed into (ARGB4444), the tallest page's size.
         let (layer_px, rest) = rest.split_at_mut(W * PIC_ROWS);
@@ -2367,14 +2366,25 @@ mod image {
         let (big_px, rest) = rest.split_at_mut(rp_today::BIG_WORDS);
         let (shrink_words, rest) = rest.split_at_mut(rp_today::Maker::shrink_words());
         let shrink_px: &'static mut [i32] = rp_hal_mem::words_as_i32_mut(shrink_words);
+        // The radar's memory (os-slim R3, R955): the rain's store, the map's
+        // layers and its two views, 5.6 MB as whole pages, lent to the kernel
+        // below until the radar first needs it (`weather::RadarMem`).
+        let Some((radar_rain, rest)) = rp_hal_mem::take_pages(rest, RADAR_WORDS[0]) else {
+            crash(format_args!("no room for the radar's rain"))
+        };
+        let Some((radar_layers, rest)) = rp_hal_mem::take_pages(rest, RADAR_WORDS[1]) else {
+            crash(format_args!("no room for the radar's map"))
+        };
+        let Some((radar_map_view, rest)) = rp_hal_mem::take_pages(rest, RADAR_WORDS[2]) else {
+            crash(format_args!("no room for the radar's view"))
+        };
+        let Some((radar_rain_view, rest)) = rp_hal_mem::take_pages(rest, RADAR_WORDS[3]) else {
+            crash(format_args!("no room for the radar's rain view"))
+        };
         // The real radar (R184 step 2, way C): the map's view, the rain
         // frame being composed, and the relay's frames kept (RPRN, ~11 KB
         // each; eight 32-bit frames took 7.1 MB, and the PNG reader's
         // scratch 0.8 MB more, gone with the PNGs).
-        let view_px = rp_weather::tiles::VIEW_W * rp_weather::tiles::VIEW_H;
-        let (radar_view_map, rest) = rest.split_at_mut(view_px);
-        let (rain_view, rest) = rest.split_at_mut(view_px);
-        let (rain_words, rest) = rest.split_at_mut(RAIN_STORE / 4);
         // Touch to flush, then its parts (5 KB): in the RAM pool, not the
         // image's zeroed RAM (R840's check took the image past Game Mode's
         // megabyte, 0xA8300000).
@@ -2392,7 +2402,6 @@ mod image {
         );
         let (ahead_words, rest) = rest
             .split_at_mut(core::mem::size_of::<Option<rp_app::aurora::Painter>>().div_ceil(4) + 2);
-        let mut rain_store = rp_today::rain::Store::new(rp_hal_mem::words_as_bytes_mut(rain_words));
         // The place's radar map as a file (R184 step 3): its header and the
         // relay's bytes, read from the card or kept from the dock to write
         // there; and the write's scratch (rp-fat searches the FAT for free
@@ -2639,12 +2648,25 @@ mod image {
             }
             Err(e) => crash(format_args!("the shell's RAM back to the kernel: {e}")),
         }
+        // The radar's memory lent to the kernel until the radar first needs
+        // it (os-slim R3): most sessions never open it.
+        let radar_lent =
+            RadarMem::lend([radar_rain, radar_layers, radar_map_view, radar_rain_view]);
+        let _ = writeln!(
+            RunLog,
+            "ram: the radar's {} bytes {}, {} frames free",
+            RadarMem::BYTES,
+            if radar_lent.is_some() {
+                "lent to the kernel until it opens"
+            } else {
+                "REFUSED by the kernel: lost until the next start"
+            },
+            rp_kernel_os::free_frames().0
+        );
         let net_buf = rp_hal_mem::words_as_bytes_mut(net_words);
         let plane_bytes = rp_hal_mem::words_as_bytes_mut(plane_words);
         let wall_bytes =
             &mut rp_hal_mem::words_as_bytes_mut(wall_words)[..rp_today::WALLPAPER_BYTES];
-        let map_layers: &'static mut [u8] =
-            &mut rp_hal_mem::words_as_bytes_mut(map_words)[..rp_weather::maplayers::BYTES];
         let t0 = rt::ticks();
         if let Err(e) = rp_today::unpack_wallpaper(WALLPAPER_PACKED, wall_bytes) {
             crash(format_args!("wallpaper unpacking: {e:?}"))
@@ -2715,7 +2737,8 @@ mod image {
         let list_rounds = 0u8;
         let mut spans_shown = [None; rp_today::rain::BANDS];
         let filling: Option<usize> = None;
-        let mut scratch = RainScratch { view: rain_view };
+        // The radar's memory, taken while it is in use (os-slim R3).
+        let mut radar: Option<RadarMem> = None;
         let _ = writeln!(
             RunLog,
             "wallpaper unpacked: {} -> {} bytes in {unpacked_us} us; the clouds {} -> {} bytes in {clouds_us} us, {} glyphs",
@@ -3996,7 +4019,8 @@ mod image {
             prog_scratch,
             recording,
             net_buf,
-            map_layers,
+            radar_refused: None,
+            radar_lent,
             wallpaper,
             layers_of,
             coloured,
@@ -4903,7 +4927,7 @@ mod image {
                 &gpio,
                 &mut pen_irq,
                 &mut radar_job,
-                &mut rain_store,
+                &mut radar,
                 &mut audio,
             ) {
                 continue;
@@ -5173,7 +5197,7 @@ mod image {
                 now_ms,
                 shell,
                 &mut kept,
-                &mut rain_store,
+                &mut radar,
                 &mut *def_file,
                 &mut *maker,
                 &mut radar_job,
@@ -5286,13 +5310,23 @@ mod image {
                 );
             }
 
+            radar_memory(
+                &mut radar,
+                &mut ls,
+                &mut kept,
+                shell,
+                &mut *gfx,
+                &mut radar_job,
+                false,
+                now_ms,
+            );
             radar_map_pass(
                 &mut *shell,
                 &mut kept,
                 &mut *card,
                 &mut ls.card_tried,
                 &mut *ls.map_file,
-                &mut *ls.map_layers,
+                radar.as_mut().map(RadarMem::layers),
                 &mut *ls.map_scratch,
                 &mut ls.layers_of,
                 &mut ls.coloured,
@@ -5327,16 +5361,14 @@ mod image {
                     &real,
                     look,
                     &mut ls,
-                    &mut *radar_view_map,
+                    &mut radar,
                     shell,
                     &mut *gfx,
                     &mut spans_shown,
                     &mut radar_job,
-                    &mut rain_store,
                     pc,
                     &mut pages,
                     pages_lent,
-                    &mut scratch,
                     &mut cpu,
                     frame,
                     &mut *card,
