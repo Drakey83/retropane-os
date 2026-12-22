@@ -1315,6 +1315,26 @@ pub(super) fn bt_pass(
     let n = b.svc.host.link_n;
     // (and each ask again, with the line's state then)
     let key = n ^ b.svc.host.auth_again << 16;
+    // R945: an authentication asked again means the radio said nothing
+    // for a second after a link was made (today-0204 to 0206: not one byte
+    // from it after the link, every reconnect since the receive trigger
+    // went to 32, kit 7aacd6fc). The line's RTS and CTS pins read (GPLR1
+    // bits 13 and 12: GPIO45 our RTS, GPIO44 the radio's; low asserted),
+    // then hardware flow control set again, so an RTS the UART left
+    // dropped is raised and the radio can answer the ask.
+    static KICKED: rt::Global<u32> = rt::Global::new(0);
+    let again = b.svc.host.auth_again;
+    if again != KICKED.with(|k| core::mem::replace(k, again))
+        && let Some(port) = b.port.as_mut()
+    {
+        let pins = gpio.borrow_mut().levels()[1] >> 12 & 0b11;
+        port.uart.flow(false);
+        port.uart.flow(true);
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: the line's flow control set again at ask {again}: pins before (bit 1 our RTS, bit 0 the radio's CTS; 1 = held) {pins:02b}"
+        );
+    }
     if LINKS_SAID.with(|s| core::mem::replace(s, key)) != key {
         let _ = writeln!(
             RunLog,
