@@ -1,6 +1,6 @@
 # The campaign bot's routes taught by a speedrun (R782)
 
-`cargo xtask hl-demo-routes` (xtask/src/hldemo.rs): 90 demos, 69 minutes of play, 122 map visits in the run; 63 of the generated routes' 104 visits take the demo's path, the rest keep their own (why, per visit, below). The bot reads them from `target/hl-route/rpbot-demo.txt` (`cargo xtask hl-bot` takes it when it is newer than `rpbot.txt`).
+`cargo xtask hl-demo-routes` (xtask/src/hldemo.rs): 90 demos, 69 minutes of play, 122 map visits in the run; 63 of the generated routes' 105 visits take the demo's path, the rest keep their own (why, per visit, below). The bot reads them from `target/hl-route/rpbot-demo.txt` (`cargo xtask hl-bot` takes it when it is newer than `rpbot.txt`).
 
 | map | from | to | route |
 |---|---|---|---|
@@ -28,7 +28,12 @@
 | c1a2b | c1a2a | c1a2c | generated (the demo goes on to c1a3 (a shortcut)) |
 | c1a2c | c1a2b | c1a2b | generated (no demo visit) |
 | c1a2b | c1a2c | c1a3 | the demo's, 22 points, 3596 units, back on the generated route before the exit |
-| c1a3 | c1a2b | c1a4 | the demo's, 35 points, 3316 units |
+| c1a3 | c1a2b | c1a3d | generated (the demo goes on to c1a4 (a shortcut)) |
+| c1a3d | c1a3 | c1a3a | generated (no demo visit) |
+| c1a3a | c1a3d | c1a3b | generated (no demo visit) |
+| c1a3b | c1a3a | c1a3c | generated (no demo visit) |
+| c1a3c | c1a3b | c1a3 | generated (no demo visit) |
+| c1a3 | c1a3c | c1a4 | the demo's, 19 points, 1744 units |
 | c1a4 | c1a3 | c1a4k | the demo's, 69 points, 19842 units |
 | c1a4k | c1a4 | c1a4b | the demo's, 78 points, 6452 units |
 | c1a4b | c1a4k | c1a4d | generated (the demo goes on to c1a4i (a shortcut)) |
@@ -75,7 +80,7 @@
 | c2a5a | c2a5x | c2a5b | the demo's, 107 points, 12950 units |
 | c2a5b | c2a5a | c2a5c | the demo's, 66 points, 8830 units, back on the generated route before the exit |
 | c2a5c | c2a5b | c2a5d | the demo's, 68 points, 7266 units |
-| c2a5d | c2a5c | c2a5e | the demo's, 67 points, 7525 units |
+| c2a5d | c2a5c | c2a5e | the demo's, 65 points, 7342 units |
 | c2a5e | c2a5d | c2a5f | the demo's, 216 points, 27740 units |
 | c2a5f | c2a5e | c2a5g | the demo's, 81 points, 11282 units |
 | c2a5g | c2a5f | c3a1 | the demo's, 71 points, 13498 units |
@@ -84,15 +89,15 @@
 | c3a1b | c3a1a | c3a2e | the demo's, 42 points, 5745 units, back on the generated route before the exit |
 | c3a2e | c3a1b | c3a2 | the demo's, 99 points, 12418 units |
 | c3a2 | c3a2e | c3a2a | the demo's, 76 points, 8606 units |
-| c3a2a | c3a2 | c3a2b | the demo's, 368 points, 42128 units |
+| c3a2a | c3a2 | c3a2b | the demo's, 369 points, 42286 units |
 | c3a2b | c3a2a | c3a2c | the demo's, 5 points, 843 units, back on the generated route before the exit |
 | c3a2c | c3a2b | c3a2d | generated (the demo's path never meets the generated route (1878 units from its entry)) |
 | c3a2d | c3a2c | c4a1 | generated (the demo's path: a teleport or a load 80% of the way in) |
 | c4a1 | c3a2d | c4a2 | the demo's, 66 points, 9076 units |
 | c4a2 | c4a1 | c4a2a | the demo's, 36 points, 7465 units |
 | c4a2a | c4a2 | c4a2b | the demo's, 13 points, 2159 units, back on the generated route before the exit |
-| c4a2b | c4a2a | c4a1a | the demo's, 34 points, 3918 units |
-| c4a1a | c4a2b | c4a1b | generated (the demo's path never meets the generated route (241 units from its entry)) |
+| c4a2b | c4a2a | c4a1a | the demo's, 31 points, 3832 units |
+| c4a1a | c4a2b | c4a1b | generated (the demo's path meets the generated route only at one place) |
 | c4a1b | c4a1a | c4a1c | generated (the demo's path never meets the generated route (1367 units from its entry)) |
 | c4a1c | c4a1b | c4a1d | generated (the demo's path never meets the generated route (799 units from its entry)) |
 | c4a1d | c4a1c | c4a1e | the demo's, 7 points, 609 units |
@@ -100,11 +105,7 @@
 | c4a1f | c4a1e | c4a3 | generated (the demo's path never meets the generated route (1752 units from its entry)) |
 | c4a3 | c4a1f | c5a1 | generated (the demo goes on to nothing (a shortcut)) |
 | c1a2d | c1a2 | c1a2 | generated (no demo visit) |
-| c1a3a | c1a3b | c1a3d | generated (no demo visit) |
-| c1a3b | c1a3a | c1a3c | generated (no demo visit) |
-| c1a3c | c1a3b | c1a3 | generated (no demo visit) |
-| c1a3d | c1a3a | c1a3 | generated (no demo visit) |
 | c2a2b2 | c2a2a | c2a2a | generated (no demo visit) |
 | c2a2h | c2a2g | c2a2g | generated (the demo's path ends away from the exit and never comes back to the generated route) |
 | c3a2f | c3a2c | c3a2c | generated (the demo's path: a teleport or a load 100% of the way in) |
-| c5a1 | c4a3 | c4a3 | generated (no demo visit) |
+| c5a1 | c4a3 | (end) | generated (no demo visit) |
