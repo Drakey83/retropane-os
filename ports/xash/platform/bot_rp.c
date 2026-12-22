@@ -1330,8 +1330,22 @@ void RP_Bot( void )
 				/* the last leg's end: its trigger's middle (the level change
 				   or a trigger) */
 				const botleg_t *l = &bot.leg[bot.legs ? bot.legs - 1 : 0];
+				const botpoint_t *e = &bot.p[bot.n - 1];
 
-				if( bot.legs && l->end != END_USE && bot.n < BOT_POINTS )
+				/* reached already and he is still here: the level change
+				   doesn't fire on a touch (c4a1's is use-only, spawnflags 2,
+				   fired by the map's own script): the level-change assist.
+				   Appended again, the middle was reached each frame, the
+				   route grew to 609 points in 30 s and every one counted as
+				   progress (K13, 2026-12-22) */
+				if( bot.legs && l->end != END_USE && fabsf( e->x - l->aim[0] ) < 1.0f
+					&& fabsf( e->y - l->aim[1] ) < 1.0f && fabsf( e->z - l->aim[2] ) < 1.0f )
+				{
+					bot.at = bot.n - 1;
+					if( !bot.forced_t ) // once: a change in flight is waited for
+						Bot_Assist( e, 0.0f );
+				}
+				else if( bot.legs && l->end != END_USE && bot.n < BOT_POINTS )
 				{
 					botpoint_t *q = &bot.p[bot.n++];
 
@@ -1383,6 +1397,127 @@ void RP_Bot( void )
 				bot.best_t = now;
 				bot.best_d = 1e9f;
 				return;
+			}
+		}
+
+		/* a drop or a jump down that no run off the edge reaches: the
+		   speedrunner crossed it at a speed his strafing built, the bot
+		   runs at 320. From the takeoff (the point before), a jump's 268
+		   units a second up, then the fall at the game's gravity of 800,
+		   carries him 320 units a second across; a landing further than
+		   that (and a step's slack) is put on, an assist, before he falls
+		   short into whatever the map does with a fall. c4a1's arrival:
+		   1,500 units down onto an island 1,840 away; walked off, he fell
+		   into "deathfall" (a player_loadsaved) and the map was skipped
+		   (K13, 2026-12-22). Rule 0: a TAS replays the strafe; the bot
+		   works out from the engine's own physics which gaps it can't
+		   cross, so no map needs a script for its long jumps. */
+		if(( p->act == ACT_DROP || p->act == ACT_JUMP ) && bot.at > 0 )
+		{
+			const botpoint_t *o = &bot.p[bot.at - 1];
+			float            h = o->z - p->z;
+			float            gx = p->x - o->x, gy = p->y - o->y;
+			float            ox = o->x - feet[0], oy = o->y - feet[1];
+
+			if( h > 64.0f && ox * ox + oy * oy < 64.0f * 64.0f )
+			{
+				float t = ( 268.0f + sqrtf( 268.0f * 268.0f + 2.0f * 800.0f * h )) / 800.0f;
+				float reach = 320.0f * t + 32.0f;
+				float gap = sqrtf( gx * gx + gy * gy );
+
+				if( gap > reach )
+				{
+					Bot_Say( "rp-bot: on %s point %d is %.0f units across and %.0f down from the last: a run off the edge reaches %.0f; put on\n",
+						bot.map, bot.at + 1, gap, h, reach );
+					Bot_Assist( p, d );
+					bot.best_t = now;
+					bot.best_d = 1e9f;
+					return;
+				}
+			}
+		}
+
+		/* falling off the route: in the air, falling, more than 200 units
+		   under both the point he left and the one he walks for, and
+		   none of his own put-ons this second: whatever sent him over (a
+		   jump the route marked at the speedrunner's takeoff, made 120
+		   units early; an edge the trace above didn't see), he is put on
+		   the point before the map's own fall catches him (c4a1's
+		   "deathfall" sheet lies at z -704, its islands near 150; three
+		   reloads skipped the map, K13 2026-12-22). A safety net under
+		   every route, not a fix per gap. */
+		{
+			float below = Q_min( p->z, bot.at > 0 ? bot.p[bot.at - 1].z : p->z ) - 200.0f;
+
+			if( !( me->v.flags & FL_ONGROUND ) && me->v.waterlevel == 0 && me->v.velocity[2] < -200.0f
+				&& feet[2] < below && now - bot.moved_t > 1.0 )
+			{
+				Bot_Say( "rp-bot: on %s falling off the route at (%.0f %.0f %.0f), %.0f under point %d: put on\n",
+					bot.map, feet[0], feet[1], feet[2], below + 200.0f - feet[2], bot.at + 1 );
+				Bot_Assist( p, d );
+				bot.best_t = now;
+				bot.best_d = 1e9f;
+				return;
+			}
+		}
+
+		/* an edge ahead with nothing under it down to the point's height
+		   (a step's slack): a gap, whatever the route calls the point (the
+		   speedrun's c4a1 tags the 262-unit jump between two islands
+		   "walk"; walked off, he fell into "deathfall"). The player's own
+		   hull, 20 units on toward the point, traced down; water counts as
+		   a floor. Jumped when the engine's jump (268 up, gravity 800, 320
+		   across) reaches the point, else put on, an assist. A drop or a
+		   stair has floor at the point's height, so it is walked as
+		   before. */
+		if(( me->v.flags & FL_ONGROUND ) && me->v.waterlevel < 2 && p->act != ACT_CLIMB && p->act != ACT_SWIM
+			&& p->act != ACT_LIFT && dxy > 48.0f && !riding )
+		{
+			float h = feet[2] - p->z;
+
+			if( h > -40.0f )
+			{
+				vec3_t  a0, a1;
+				trace_t tr;
+
+				a0[0] = me->v.origin[0] + 20.0f * ( to[0] - feet[0] ) / dxy;
+				a0[1] = me->v.origin[1] + 20.0f * ( to[1] - feet[1] ) / dxy;
+				a0[2] = me->v.origin[2] + 2.0f;
+				VectorCopy( a0, a1 );
+				a1[2] -= 2.0f + Q_max( h, 0.0f ) + 72.0f;
+				tr = SV_Move( a0, me->v.mins, me->v.maxs, a1, MOVE_NOMONSTERS, me, false );
+				if( !tr.startsolid && tr.fraction >= 1.0f )
+				{
+					int c = SV_PointContents( tr.endpos );
+
+					if( c != CONTENTS_WATER && c != CONTENTS_SLIME && c != CONTENTS_LAVA )
+					{
+						float t = ( 268.0f + sqrtf( 268.0f * 268.0f + 1600.0f * Q_max( h, -44.0f ))) / 800.0f;
+						float reach = 320.0f * t;
+
+						if( dxy <= reach )
+						{
+							if( now >= bot.pressed_until )
+							{
+								bot.pressed_until = now + 0.5;
+								Bot_Face( eye, to, 0 );
+								Bot_Hold( "forward", &bot.forward, 1 );
+								Cbuf_AddText( "+jump\nwait\n-jump\n" );
+								Bot_Say( "rp-bot: on %s a gap before point %d (%.0f across, %.0f down): jumped\n",
+									bot.map, bot.at + 1, dxy, h );
+							}
+						}
+						else
+						{
+							Bot_Say( "rp-bot: on %s a gap before point %d (%.0f across, %.0f down) no jump reaches (%.0f): put on\n",
+								bot.map, bot.at + 1, dxy, h, reach );
+							Bot_Assist( p, d );
+							bot.best_t = now;
+							bot.best_d = 1e9f;
+							return;
+						}
+					}
+				}
 			}
 		}
 
