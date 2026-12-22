@@ -2055,6 +2055,22 @@ fn base_apps() -> Vec<Mock> {
                 s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::Strip));
             }),
         },
+        // R940: LegacySync's app on the X51v, three layouts (sync_mockups.rs).
+        Mock {
+            name: "r940-sync-a-status",
+            what: "LegacySync on the X51v (R940), A: the PC and how it is reached with SYNC NOW, what syncs as six tiles, what runs through the PC as rows",
+            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Status))),
+        },
+        Mock {
+            name: "r940-sync-b-tabs",
+            what: "LegacySync on the X51v (R940), B: Status / Sync / Through PC tabs; Status shows the dock, home Wi-Fi and away with the one in use lit, the last sync and SYNC NOW",
+            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Tabs))),
+        },
+        Mock {
+            name: "r940-sync-c-classic",
+            what: "LegacySync on the X51v (R940), C: Windows Mobile's ActiveSync screen modernized: the state and time, SYNC and STOP, what the last syncs did",
+            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Classic))),
+        },
         Mock {
             name: "r778-volume-muted",
             what: "Volume in the title bar (R778): muted, no headset: MUTED, the slider dim, the speaker crossed in the bar, PAIR A HEADSET",

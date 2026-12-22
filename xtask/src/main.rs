@@ -61,6 +61,7 @@ mod spot;
 mod stacks;
 mod switcher_mockups;
 mod symbols;
+mod sync_mockups;
 #[cfg(test)]
 mod taglines;
 mod trace;
