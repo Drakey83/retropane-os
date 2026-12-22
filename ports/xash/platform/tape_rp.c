@@ -66,6 +66,7 @@ static struct
 	uint32_t bot_at;
 	uint32_t drift_at; // -rptapedrift N: a drift made at frame N of each segment (the rescue's test)
 	uint32_t trace_n;  // -rptapetrace N: the player's state at each of a segment's first N frames
+	uint32_t cmds;     // moves run this frame (RP_TapeCmdSeed)
 	uint32_t syncs, moves;
 	int     htype;    // play: the next record's type, read (-1: not yet)
 	uint32_t hframe;  // and its frame
@@ -412,11 +413,26 @@ void RP_TapeHost( double *frametime )
 	if( !T_On( ))
 		return;
 	*frametime = TAPE_STEP;
+	tape.cmds = 0;
 	if( tape.state == T_RUN )
 	{
 		tape.frame++;
 		T_Seed( );
 	}
+}
+
+/* SV_RunCmd: the seed a move's weapons draw their spread from (the game's
+   shared random, through CmdStart). The engine gives the netchan's
+   sequence number, which no tape holds and which a load's reconnect
+   counts by the wall clock (its handshake resends on real time): K13's
+   retape, 2026-12-22, a second check of c1a3 the same as the first, both
+   apart from the recording, where the bot fought from 2 s in. While taped
+   or played: from the segment and the frame, the same everywhere */
+int RP_TapeCmdSeed( int seed )
+{
+	if( !T_On( ))
+		return seed;
+	return (int)( 0x5EEDu + (uint32_t)tape.seg * 7919u + tape.frame * 31u + tape.cmds++ );
 }
 
 /* Platform_RunEvents, before the bot: the clock's step, the segment's

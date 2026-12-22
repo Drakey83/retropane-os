@@ -3469,10 +3469,10 @@ index d61e51b..243840c 100644
  extern convar_t		mp_logfile;
  extern convar_t		sv_log_onefile;
 diff --git a/engine/server/sv_client.c b/engine/server/sv_client.c
-index c95ce9a..d87e892 100644
+index c95ce9a..c561056 100644
 --- a/engine/server/sv_client.c
 +++ b/engine/server/sv_client.c
-@@ -2001,6 +2001,32 @@ static qboolean SV_Noclip_f( sv_client_t *cl )
+@@ -2001,6 +2001,44 @@ static qboolean SV_Noclip_f( sv_client_t *cl )
  	return true;
  }
  
@@ -3488,8 +3488,20 @@ index c95ce9a..d87e892 100644
 +{
 +	edict_t *e = cl->edict;
 +
-+	if( sv.background || !Cvar_VariableInteger( "sv_cheats" ) || Cmd_Argc() != 6 )
++	if( sv.background || !Cvar_VariableInteger( "sv_cheats" ) || ( Cmd_Argc() != 6 && Cmd_Argc() != 7 ))
 +		return true;
++	/* K13: a sixth word 1 puts him down ducked, as the game's own move
++	   leaves a player who ducked into a vent (the flag, the ducked hull and
++	   eye): given in the command, so a taped run's replay does it too (the
++	   bot wrote it on the edict itself, which no tape held) */
++	if( Cmd_Argc() == 7 && Q_atoi( Cmd_Argv( 6 )))
++	{
++		static const vec3_t duck_min = { -16.0f, -16.0f, -18.0f }, duck_max = { 16.0f, 16.0f, 18.0f };
++
++		e->v.flags |= FL_DUCKING;
++		e->v.view_ofs[2] = 12.0f;
++		SV_SetMinMaxSize( e, duck_min, duck_max, false );
++	}
 +	e->v.origin[0] = Q_atof( Cmd_Argv( 1 ));
 +	e->v.origin[1] = Q_atof( Cmd_Argv( 2 ));
 +	e->v.origin[2] = Q_atof( Cmd_Argv( 3 ));
@@ -3505,7 +3517,7 @@ index c95ce9a..d87e892 100644
  /*
  ==================
  SV_Godmode_f
-@@ -3132,6 +3158,7 @@ static const ucmd_t ucmds[] =
+@@ -3132,6 +3170,7 @@ static const ucmd_t ucmds[] =
  { "kill", SV_Kill_f },
  { "new", SV_New_f },
  { "noclip", SV_Noclip_f },
@@ -4680,7 +4692,7 @@ index bfd679b..5d6d3ae 100644
  			continue;
  
 diff --git a/engine/server/sv_pmove.c b/engine/server/sv_pmove.c
-index f146b9f..384e276 100644
+index f146b9f..5597c72 100644
 --- a/engine/server/sv_pmove.c
 +++ b/engine/server/sv_pmove.c
 @@ -44,6 +44,12 @@ static qboolean SV_CopyEdictToPhysEnt( physent_t *pe, edict_t *ed )
@@ -4696,6 +4708,20 @@ index f146b9f..384e276 100644
  	pe->player = false;
  
  	pe->info = NUM_FOR_EDICT( ed );
+@@ -901,6 +907,13 @@ void SV_RunCmd( sv_client_t *cl, usercmd_t *ucmd, int random_seed )
+ 	if( cl->state <= cs_zombie )
+ 		return;
+ 
++#if defined( __retropane__ )
++	{
++		int RP_TapeCmdSeed( int seed );
++
++		random_seed = RP_TapeCmdSeed( random_seed ); // K13: a taped run's own (tape_rp.c)
++	}
++#endif
+ 	clent = cl->edict;
+ 	cmd = *ucmd;
+ 
 diff --git a/engine/server/sv_save.c b/engine/server/sv_save.c
 index 54975d6..892cd97 100644
 --- a/engine/server/sv_save.c
