@@ -460,3 +460,53 @@ anything else is built.
     aim at fixed points from a human's run. Ours is found from the map's
     own geometry and the engine's own traces, so it holds for any
     crystal or boss the bot meets and needs no recorded route.
+- 2026-12-22, 13:35: **the fourth retape (every fix to then) and a fifth
+  cause found.** Retape 4's checks as it went: 0 to 18 and 20 to 23
+  exact, then 19 (c1a2, frame 1472) and 24 (c1a3, frame 640) drifted, as
+  in retape 3. Found, not guessed, with two new tools:
+  - `RP_TAPE_HOME` (a run's own home under `target/`) and
+    `RP_XASHPC_DIR` (a PC engine built in its own folder) let one segment
+    be retaped and checked, traced, beside a whole recording without
+    wiping its folder or writing over the engine DLL it has loaded.
+  - `-rptapetrace` now names what the player stands on, when not the
+    world, and hashes the whole world at each traced frame (every live
+    entity's place, motion, think time, solidity, health;
+    `rp-tape-world`); `-rptapedump N` lists each entity's hash from frame
+    N, so two runs' logs name the first frame and the entity that parts.
+  - c1a2 retaped alone drifted too (frame 1504). The player trace parted
+    at frame 1473: the recording stood on entity 320, 2 units up, the
+    replay on the floor. 320 was freed that frame, its last box 4 by 4
+    by 4 on the floor, moving by steps: a cockroach (its box (-1,-1,0) to
+    (1,1,2), padded 1), squashed by the recording's player; the replay's
+    had wandered elsewhere. The world hash then parted at **frame 1**, in
+    one entity: an `env_spark`'s think time, a random draw.
+  - **The cause:** the numbers were reseeded every frame from the
+    segment's first frame, but not while its save loads. The engine
+    spawns or restores the world and runs its settle frames there, and
+    anything that thinks then (a spark, a cockroach) drew from whatever
+    the process had drawn before: a fresh check's state, or the last
+    map's in a whole run. **Fixed:** `SV_SpawnServer` reseeds from the
+    segment's number once the engine's own salts are drawn
+    (`RP_TapeSpawn`), and every frame while the save loads reseeds from
+    the segment and the server's time, which a recording and its replay
+    share there (`T_LoadSeed`).
+  - That alone did not make c1a2 exact (now frame 1536), nor c1a3
+    (672). Traced again: c1a2's world now equal for 48 frames, then two
+    `env_beam`s' think times parted at frame 49 (the frame after the bot
+    used its leg's end); c1a3's world parted at frame 1 in a `speaker`'s,
+    each a random draw with the rest of the world equal. **The second
+    cause:** the reseed ran at the host frame's start, and the client
+    ran before the server in that frame (the bot, the console's
+    commands, the client's update and its move; after a load its whole
+    reconnect), so whatever it drew went into the world, and a
+    recording's client and a fresh replay's do not draw alike.
+    **Fixed:** `Host_ServerFrame` reseeds before the moves are read
+    (`RP_TapeServer`): from the segment and frame while one runs, from
+    the segment and server time while its save loads. The server's
+    numbers now come from the server's own count.
+  - The other way: TAS tools for Half-Life fix the shared random seed
+    at a run's start and replay from the first frame, so they never meet
+    a mid-run load or a client that differs between taping and playing;
+    a segmented run must make each load a start of its own and keep the
+    client's draws out of the world, and this does both, from the
+    segment's own numbers.

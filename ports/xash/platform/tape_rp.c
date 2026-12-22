@@ -66,6 +66,7 @@ static struct
 	uint32_t bot_at;
 	uint32_t drift_at; // -rptapedrift N: a drift made at frame N of each segment (the rescue's test)
 	uint32_t trace_n;  // -rptapetrace N: the player's state at each of a segment's first N frames
+	uint32_t dump_at;  // -rptapedump N: every entity's state at each traced frame from N on
 	uint32_t cmds;     // moves run this frame (RP_TapeCmdSeed)
 	uint32_t syncs, moves;
 	int     htype;    // play: the next record's type, read (-1: not yet)
@@ -195,6 +196,72 @@ static uint32_t T_Hash( const mark_t *m )
 	for( i = 0; i < sizeof( *m ); i++ )
 		h = ( h ^ b[i] ) * 16777619u;
 	return h;
+}
+
+/* the world's state as one number: every live entity's place, motion,
+   think time, solidity and health, so two runs' traces name the first
+   frame where anything in the world parts, not only the player (K13, c1a2:
+   the player parted where the recording stepped on a cockroach the replay
+   had elsewhere) */
+static uint32_t T_Fnv( uint32_t h, const void *p, size_t n )
+{
+	const byte *b = (const byte *)p;
+
+	for( size_t i = 0; i < n; i++ )
+		h = ( h ^ b[i] ) * 16777619u;
+	return h;
+}
+
+static uint32_t T_EntHash( const edict_t *e )
+{
+	uint32_t h = 2166136261u;
+
+	h = T_Fnv( h, e->v.origin, sizeof( e->v.origin ));
+	h = T_Fnv( h, e->v.velocity, sizeof( e->v.velocity ));
+	h = T_Fnv( h, e->v.angles, sizeof( e->v.angles ));
+	h = T_Fnv( h, &e->v.nextthink, sizeof( e->v.nextthink ));
+	h = T_Fnv( h, &e->v.solid, sizeof( e->v.solid ));
+	h = T_Fnv( h, &e->v.movetype, sizeof( e->v.movetype ));
+	h = T_Fnv( h, &e->v.health, sizeof( e->v.health ));
+	return h;
+}
+
+static void T_World( void )
+{
+	uint32_t h = 2166136261u;
+	int      n = 0;
+
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+		uint32_t      eh;
+
+		if( e->free )
+			continue;
+		eh = T_EntHash( e );
+		h = T_Fnv( h, &i, sizeof( i ));
+		h = T_Fnv( h, &eh, sizeof( eh ));
+		n++;
+		if( tape.dump_at && tape.frame >= tape.dump_at )
+			Con_Printf( "rp-tape-dump: %u %d %s %08x at %.9g %.9g %.9g think %.9g\n", tape.frame, i,
+				SV_ClassName( e ), eh, e->v.origin[0], e->v.origin[1], e->v.origin[2], e->v.nextthink );
+	}
+	Con_Printf( "rp-tape-world: %u hash %08x of %d\n", tape.frame, h, n );
+}
+
+/* the frames a segment's save loads in: the numbers reseeded too, from
+   the segment and the server's time, which a recording and its replay
+   share there (a segment begins at the same server time in both). Before
+   (K13, 2026-12-22), they went on from whatever the process had drawn: a
+   fresh check's state, or the last map's in a whole run, so what thought
+   while the save loaded drew differently. c1a2 found it: the world's hash
+   parted at frame 1 in one env_spark's think time, and at frame 1473 the
+   recording stepped on a cockroach the replay had wandered elsewhere */
+static void T_LoadSeed( void )
+{
+	uint32_t t = SV_Active( ) ? (uint32_t)( sv.time * 1000.0 + 0.5 ) : 0u;
+
+	COM_SetRandomSeed( (int)( 0x10ADu + (uint32_t)tape.seg * 7919u + t * 31u ));
 }
 
 static void T_Seed( void )
@@ -392,6 +459,8 @@ static int T_On( void )
 			tape.drift_at = (uint32_t)Q_atoi( v );
 		if( Sys_GetParmFromCmdLine( "-rptapetrace", v ))
 			tape.trace_n = (uint32_t)Q_atoi( v );
+		if( Sys_GetParmFromCmdLine( "-rptapedump", v ))
+			tape.dump_at = (uint32_t)Q_atoi( v );
 		if( Sys_GetParmFromCmdLine( "-rpfrom", v ))
 			tape.seg = bound( 0, Q_atoi( v ), 999 );
 		/* a segment played alone starts from its save, loaded by the
@@ -419,6 +488,36 @@ void RP_TapeHost( double *frametime )
 		tape.frame++;
 		T_Seed( );
 	}
+	else if( tape.state == T_WAIT_GONE || tape.state == T_WAIT_BACK )
+		T_LoadSeed( );
+}
+
+/* Host_ServerFrame, before the moves are read: the server's numbers from
+   the server's own count (K13, 2026-12-22). With the reseed only at the
+   host frame's start, what the client drew before the server ran went
+   into the world: c1a2's world hash parted at frame 49 in two env_beams'
+   think times, c1a3's at frame 1 in a speaker's, each a random draw, the
+   rest of the world equal. The client's reconnect after a load and its
+   frame's work differ between a recording and a fresh replay; the
+   server's frames don't */
+void RP_TapeServer( void )
+{
+	if( !T_On( ))
+		return;
+	if( tape.state == T_RUN )
+		COM_SetRandomSeed( (int)( 0x5E7Fu + (uint32_t)tape.seg * 7919u + tape.frame * 2654435761u ));
+	else if( tape.state == T_WAIT_GONE || tape.state == T_WAIT_BACK )
+		T_LoadSeed( );
+}
+
+/* SV_SpawnServer, after the engine's own salts: the world spawned or
+   restored, then its settle frames, from the segment's seed */
+void RP_TapeSpawn( void )
+{
+	/* the segment's number alone: here a recording's old map may still
+	   count as running and a fresh check's has none, so not the time */
+	if( T_On( ))
+		COM_SetRandomSeed( (int)( 0x5BA4u + (uint32_t)tape.seg * 7919u ));
 }
 
 /* SV_RunCmd: the seed a move's weapons draw their spread from (the game's
@@ -525,6 +624,8 @@ int RP_TapeEvents( void )
 	{
 		edict_t *me = T_Player( );
 
+		T_World( );
+
 		if( me )
 			Con_Printf( "rp-tape-trace: %u at %.9g %.9g %.9g v %.9g %.9g %.9g bv %.9g %.9g %.9g fl %d ground %d "
 				"fr %.9g max %.9g grav %.9g water %d move %d\n", tape.frame, me->v.origin[0], me->v.origin[1],
@@ -532,6 +633,19 @@ int RP_TapeEvents( void )
 				me->v.basevelocity[1], me->v.basevelocity[2], me->v.flags & ( FL_ONGROUND | FL_DUCKING | FL_ONTRAIN ),
 				me->v.groundentity ? NUM_FOR_EDICT( me->v.groundentity ) : -1, me->v.friction, me->v.maxspeed,
 				me->v.gravity, me->v.waterlevel, me->v.movetype );
+		/* what it stands on, when not the world: a corpse or a crate the
+		   recording had and the replay hasn't is named here (K13, c1a2:
+		   the recording stood on entity 320 at frame 1473, the replay on
+		   the floor) */
+		if( me && me->v.groundentity && NUM_FOR_EDICT( me->v.groundentity ) > 0 )
+		{
+			const edict_t *g = me->v.groundentity;
+
+			Con_Printf( "rp-tape-trace: %u on %d %s at %.9g %.9g %.9g box %.9g %.9g %.9g to %.9g %.9g %.9g solid %d "
+				"move %d dead %d\n", tape.frame, NUM_FOR_EDICT( g ), SV_ClassName( g ), g->v.origin[0],
+				g->v.origin[1], g->v.origin[2], g->v.absmin[0], g->v.absmin[1], g->v.absmin[2], g->v.absmax[0],
+				g->v.absmax[1], g->v.absmax[2], g->v.solid, g->v.movetype, g->v.deadflag );
+		}
 	}
 	if( tape.mode == 2 && tape.drift_at && tape.frame == tape.drift_at && !tape.drifted )
 	{

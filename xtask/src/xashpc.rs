@@ -99,6 +99,17 @@ fn model_piece<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
     Some(&text[a..b])
 }
 
+/// Where the PC build goes: `target/xash-pc`, or `target/<RP_XASHPC_DIR>`,
+/// so an engine with a trace added builds and runs beside one a long run
+/// has loaded (Windows keeps a loaded DLL from being written over)
+pub fn out_dir(root: &Path) -> PathBuf {
+    let name = std::env::var("RP_XASHPC_DIR")
+        .ok()
+        .filter(|n| !n.is_empty() && !n.contains(['/', '\\', '.']))
+        .unwrap_or_else(|| "xash-pc".into());
+    root.join("target").join(name)
+}
+
 /// `cargo xtask xash-pc`: the PC's C library and C++ runtime, then the
 /// port's parts, built for the PC.
 ///
@@ -108,7 +119,7 @@ pub fn build(root: &Path) -> Result<(), String> {
     let tc = cc::toolchain(root)?;
     let libc = cc::libc_for(root, &tc, &cc::PC)?;
     cc::program(root, &tc, &libc, "rpcxx", &root.join("ports/libc"))?;
-    let out = root.join("target").join("xash-pc");
+    let out = out_dir(root);
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     // The X51v's parts, every one as its build lists them: a game replayed
     // from its tape (R624) runs whole, its server and menu with it (a

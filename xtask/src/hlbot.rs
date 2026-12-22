@@ -91,7 +91,7 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
             routes.display()
         ));
     }
-    let dlls = root.join("target").join("xash-pc").join("dll");
+    let dlls = crate::xashpc::out_dir(root).join("dll");
     if !dlls.join("engine.dll").is_file() {
         return Err(format!(
             "{}: no PC build (cargo xtask xash-pc)",
