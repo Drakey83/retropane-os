@@ -581,14 +581,22 @@ impl Host {
         let mut best: Option<(Found<K>, i16)> = None;
         for look in 1..=looks {
             let mut q = Inquiry::new();
+            let mut events = 0u32;
             let t0 = rt::ticks();
             let ms = || (us_since(t0) / 1000) as u32;
             let mut d = q.start(&mut cmd);
             loop {
                 match d {
                     Do::Send(n) => {
-                        if port.send(&cmd[..n]).is_err() {
-                            let _ = writeln!(out, "  the radio is gone");
+                        if let Err(e) = port.send(&cmd[..n]) {
+                            // R937: why the send failed, and the radio's
+                            // ready line (CTS) then
+                            let _ = writeln!(
+                                out,
+                                "  the radio is gone: {e:?}, CTS {}, {} bytes heard in all",
+                                u8::from(port.uart.modem_status() & (1 << 4) != 0),
+                                port.heard
+                            );
                             return None;
                         }
                     }
@@ -603,7 +611,10 @@ impl Host {
                     break;
                 }
                 d = match port.packet(&mut buf, 50) {
-                    Ok(n) => q.on_event(&buf[..n], ms(), &mut cmd),
+                    Ok(n) => {
+                        events += 1;
+                        q.on_event(&buf[..n], ms(), &mut cmd)
+                    }
                     Err(Error::Port) => q.on_tick(ms(), &mut cmd),
                     Err(e) => {
                         let _ = writeln!(out, "  receive: {e:?}");
@@ -651,10 +662,16 @@ impl Host {
             {
                 return best.map(|(f, _)| f);
             }
+            // R937: how long the look ran and the radio's events in it: a
+            // look of 0 devices that ended at once is the radio refusing,
+            // one that ran its 5 s with no events is the radio deaf
+            // (bta2dp 2026-12-22: 0 devices from look 5, then a send failed)
             let _ = writeln!(
                 out,
-                "  look {look} of {looks}: {} devices, none near yet",
-                q.devices().count()
+                "  look {look} of {looks}: {} devices, none near yet ({} ms, {} events)",
+                q.devices().count(),
+                ms(),
+                events
             );
             // what each one was, so a miss says why (not in pairing mode,
             // or a class the pick doesn't know); classes and signal only,
