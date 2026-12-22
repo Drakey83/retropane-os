@@ -85,6 +85,12 @@ Half-Life's speedrun and TAS community solved this problem.
    - On the X51v, whose processor may round its maths differently, a map
      that drifts is finished by the bot from where it is, and the run goes
      on. The log names the map and the frame.
+   - Before the X51v: `cargo xtask hl-tape emu` replays c0a0's tape on
+     the X51v's own kit in the emulator (the ARM's code, its software
+     floats), so a rounding difference shows on the PC first.
+   - On the X51v: `cargo xtask hl-campaign build` lays the tapes in the
+     bench kit, and `cargo xtask hl-campaign taped` runs the whole game
+     from c0a0 with them, the bot beside.
 6. **Making the tapes:**
    - The bot plays each map once, recording.
    - The first recording that reaches the map's exit is that map's tape,
