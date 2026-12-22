@@ -152,3 +152,30 @@ night's further runs waited on a hand at the device. The run script now
 sends it itself (R962). Its card log says why the image's own return
 didn't come. That image's R959 line said nothing either way: it had no
 pump thread.
+
+## Item 5's design: the pump woken by the GPU's line (R960)
+
+- **Dell:** SYSINTR 27 is GPIO85. One kernel thread serves it and
+  dispatches status bits 2 (render done) and 4 (TA done) among others,
+  with `0x130` = `0x87F5`, so bit 15 is the master enable and bit 4 is
+  enabled (2700g.md "Interrupts (Dell's driver)", static (A)). On the
+  X51v, render done on GPIO85 is proven (T10). TA done is Dell's code
+  only, so it is a claim until a run shows it.
+- **Textbook:** an interrupt handler per device that does the work in
+  the interrupt (the render started in the ISR). Under Game Mode that
+  would mean kernel code touching the game's GPU state: a second owner
+  of the chip and a new security edge.
+- **Ours:** the kernel claims GPIO85's edges while a game runs and does
+  nothing in the interrupt except set one event. The game's pump thread
+  sleeps "until 1 ms or the GPU's line" (a flag on `SYS_SLEEP`), so it
+  wakes within microseconds of TA done or render done and does the look
+  it already does. The chip keeps one owner, the game's runner. A
+  missing edge (bit 4 not wired, or an enabled status bit held) costs
+  nothing: the 1 ms deadline is today's behavior. The kernel counts
+  edges, so the run's log says whether TA done reaches the line.
+- **Why ours wins:** after R959 the look comes 0-1 ms late (0.5 ms on
+  average); with the line it comes in microseconds, ~0.5 ms a frame.
+  Once edges are proven, the deadline can go from 1 ms to 4 ms, cutting
+  ~75% of the pump's 1,000 wakes a second (each a switch and a
+  syscall), which is CPU the game gets back. The device run's R959 line
+  gives the beats' real cost before that step.
