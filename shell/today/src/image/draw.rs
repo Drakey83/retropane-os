@@ -715,7 +715,7 @@ pub(super) fn frame_pass(
                 took[3],
                 took[4],
                 took[5],
-                d2,
+                super::Seq(&d2),
             );
         }
         // The 3D-composed lists (R414): a line when a list stops
@@ -743,7 +743,7 @@ pub(super) fn frame_pass(
                 .compose_seen
                 .line(st.skipped, st.frames, st.why.map(|w| w as u8))
         {
-            let t = st.tiles;
+            let t = super::Seq(&st.tiles);
             let _ = write!(
                 RunLog,
                 "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?})",
@@ -775,7 +775,7 @@ pub(super) fn frame_pass(
                     sts.behind.wrapping_sub(ls.copy_seen.2),
                     sts.with_2d.0.wrapping_sub(ls.copy_seen.3),
                     sts.with_2d.1.wrapping_sub(ls.copy_seen.4),
-                    sts.with_2d_last,
+                    super::Seq(&sts.with_2d_last),
                 );
                 ls.copy_seen = (
                     sts.screen1,
@@ -1356,10 +1356,10 @@ pub(super) fn burst_log(
                     t.backs,
                     us[5],
                     us[6],
-                    t.cold,
+                    super::Seq(&t.cold),
                     t.warm_end,
-                    t.aheads,
-                    t.ahead_whys
+                    super::Seq(&t.aheads),
+                    super::Seq(&t.ahead_whys)
                 );
                 let [a, b, c, d, n] = ls.burst_parts;
                 let n1 = n.max(1);

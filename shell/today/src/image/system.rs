@@ -211,10 +211,10 @@ pub(super) fn leave_pass(
             pen::counts()[1],
             pen::counts()[2]
         );
+        let (made, unsettled, off, checked, (ax, ay)) = pen::spread_counts();
         let _ = writeln!(
             RunLog,
-            "the pen's readings (R813): {:?} (spread, not settled, the spread way off, compared, the furthest apart on X and Y)",
-            pen::spread_counts()
+            "the pen's readings (R813): ({made}, {unsettled}, {off}, {checked}, ({ax}, {ay})) (spread, not settled, the spread way off, compared, the furthest apart on X and Y)"
         );
         let _ = writeln!(
             RunLog,
@@ -750,7 +750,8 @@ fn system_desk(
                         let _ = writeln!(
                             RunLog,
                             "desktop: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
-                            opening.layout, opening.theirs
+                            super::Seq(&opening.layout),
+                            super::Seq(&opening.theirs)
                         );
                         shell.desktop_failed("Classic needs updating");
                     }

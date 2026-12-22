@@ -42,6 +42,25 @@ mod image {
         }
     }
 
+    /// `{:?}` of a slice, the same text as the array's own (`[1, 2, 3]`),
+    /// printed by one copy of the code an element type: `{:?}` of an array
+    /// built a list printer for every length and tuple shape a log line
+    /// printed (13 KB, docs/research/os-slim-2026-12-21.md F3).
+    struct Seq<'a, T>(&'a [T]);
+    impl<T: core::fmt::Debug> core::fmt::Debug for Seq<'_, T> {
+        #[optimize(size)]
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("[")?;
+            for (k, v) in self.0.iter().enumerate() {
+                if k > 0 {
+                    f.write_str(", ")?;
+                }
+                v.fmt(f)?;
+            }
+            f.write_str("]")
+        }
+    }
+
     use rp_draw::Frame;
     use rp_draw::Renderer as _;
     use rp_drv_mbx_display::Display;

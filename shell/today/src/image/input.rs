@@ -251,7 +251,9 @@ pub(super) fn act_pass(
                                 let _ = writeln!(
                                     RunLog,
                                     "storage: the worker's turns since the last program, by class (count, us in all, longest us): programs {:?}, songs {:?}, card log {:?}",
-                                    c[0], c[1], c[2]
+                                    super::Seq(&c[0]),
+                                    super::Seq(&c[1]),
+                                    super::Seq(&c[2])
                                 );
                             }
                             *serve_now = true;
@@ -260,7 +262,8 @@ pub(super) fn act_pass(
                             let _ = writeln!(
                                 RunLog,
                                 "program: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
-                                opening.layout, opening.theirs
+                                super::Seq(&opening.layout),
+                                super::Seq(&opening.theirs)
                             );
                             shell.tell("This app needs updating");
                         }
