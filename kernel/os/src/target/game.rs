@@ -2224,6 +2224,31 @@ impl<T> ShellShared<T> {
         r
     }
 
+    /// [`with_guarded`](Self::with_guarded) with `other` lent too when no
+    /// other thread holds it now (its mutex tried, never waited for):
+    /// one guarded unit over both, each value and mutex given back
+    /// whatever ends it ([`rt::Lend::with_guarded_and`]; R847, the sound
+    /// thread's wake: a fault in the headset's part never leaves
+    /// Bluetooth held).
+    pub fn with_guarded_and<U, R>(
+        &self,
+        other: &ShellShared<U>,
+        f: impl FnOnce(&mut T, Option<&mut U>) -> R,
+    ) -> Option<Option<R>> {
+        let m = self.enter();
+        let o = other.lock.with(|l| *l);
+        let free = o.is_none_or(ShellMutex::try_lock);
+        let r = if free {
+            let r = self.cell.with_guarded_and(&other.cell, f);
+            Self::leave(o);
+            r
+        } else {
+            self.cell.with_guarded(|v| f(v, None))
+        };
+        Self::leave(m);
+        r
+    }
+
     /// The mutex given back.
     #[inline(never)]
     #[optimize(size)]

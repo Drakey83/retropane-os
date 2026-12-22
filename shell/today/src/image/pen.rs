@@ -115,11 +115,40 @@ pub(super) fn with<R>(f: impl FnOnce(&mut Touch) -> R) -> R {
     }
 }
 
-/// Whether the pen line reads down (one register read under the lock).
+/// [`with`] as a guarded unit of work (R847, O5 P6b): `None` when a fault
+/// in the touch controller's driver (or, strict, a touch outside the pen's
+/// host) ended it, the controller given back and the fault counted; the
+/// next sample sets the controller up again as any reading does.
+fn guarded<R>(f: impl FnOnce(&mut Touch) -> R) -> Option<R> {
+    match TOUCH.with_guarded(f) {
+        Some(Some(r)) => Some(r),
+        Some(None) => {
+            let (kind, pc) = rt::guarded_fault();
+            FAULTED.with(|f| *f = (f.0.wrapping_add(1), Some((kind, pc))));
+            None
+        }
+        None => crash(format_args!("the touch controller not put in")),
+    }
+}
+
+/// The wall check's one touch outside the pen's grants made (R847).
+static WALL_STRAY: rt::Global<bool> = rt::Global::new(false);
+
+/// Samples a fault ended (R847), and the last one's kind and pc.
+static FAULTED: rt::Global<(u32, Option<(rt::Fault, u32)>)> = rt::Global::new((0, None));
+
+/// Samples a fault ended so far, and the last one's kind and pc (R847).
+#[must_use]
+pub(super) fn faulted() -> (u32, Option<(rt::Fault, u32)>) {
+    FAULTED.with(|f| *f)
+}
+
+/// Whether the pen line reads down (one register read under the lock; a
+/// read a fault ended reads up).
 #[inline(never)]
 pub(super) fn line_down() -> bool {
     // (a reading begins only with the pen down, and ends within 3 ms)
-    with(|t| SHARED.with(|s| s.0) || t.pen_down())
+    guarded(|t| SHARED.with(|s| s.0) || t.pen_down()).unwrap_or(false)
 }
 
 /// A sample now (the loop's own, without a thread).
@@ -304,7 +333,8 @@ fn reading(s: &mut Spread, wake: ShellEvent, at: u32) -> Option<Option<(RawTouch
     let got = loop {
         let us = u64::from(rt::ticks().wrapping_sub(at)) * 4 / 13;
         let parking = STATE.with(|s| s.2);
-        let step = with(|t| {
+        // (a guarded unit, R847: a fault ends this reading, no sample)
+        let step = guarded(|t| {
             let others = SHARED.with(|u| u.1);
             if parking || seen.is_some_and(|n| n != others) {
                 t.spread_end(s);
@@ -320,7 +350,7 @@ fn reading(s: &mut Spread, wake: ShellEvent, at: u32) -> Option<Option<(RawTouch
             };
             SHARED.with(|u| u.0 = s.under_way());
             step
-        });
+        })?;
         match step? {
             Step::Read(r) => break r,
             Step::Wait => {
@@ -358,6 +388,12 @@ extern "C" fn thread(_: usize) -> ! {
     let mut mimic = Spread::NEW;
     mimic.mimic = true;
     loop {
+        // R847's check (the wall check's build, hosts strict): one read of
+        // the card controller's status, the storage host's, outside the
+        // pen's grants: refused, the unit ended by its guard, the OS on
+        if super::WALL_TEST && !WALL_STRAY.with(|w| core::mem::replace(w, true)) {
+            let _ = guarded(|_| rp_hal_pxa27x::hosts::touch(0x4110_0004));
+        }
         if STATE.with(|s| s.2) {
             STATE.with(|s| s.3 = true);
             let _ = resume.wait(None);

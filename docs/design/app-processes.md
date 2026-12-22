@@ -378,8 +378,16 @@ through these windows, so nothing of a game changes.
   per request; ours ends only the unit that faulted, in place, with no
   crossing on the way in. Proof: `emu-today-wall` (strict) has the storage
   worker touch the display host once: refused, the piece ended, the OS on
-  to the wall check's end. Left: the pen and sound threads' units, then the
-  X51v strict.
+  to the wall check's end. *Then the pen and sound threads:* the pen's
+  sample is its unit (`TOUCH.with_guarded`; a fault reads as no pen that
+  sample); the sound thread's wake holds two values, the player's parts
+  and Bluetooth's state, and a guarded call inside another runs unguarded,
+  so a fault in the headset's part would have left Bluetooth held for
+  good. One call lends both instead (`Lend::with_guarded_and`,
+  `ShellShared::with_guarded_and`: the second tried, never waited for, as
+  before), both given back whatever ends the wake, the next wake 5 ms on.
+  The wall check plants one touch outside each of the three helpers' hosts
+  and wants each unit's ended line. Left: the X51v strict.
 - **P6c, each host's memory its own:** the drivers' state on pages of
   their own, run in user mode as the apps are, their transfers' cache work
   asked of the kernel. Priced first: every DMA transfer then crosses once.
