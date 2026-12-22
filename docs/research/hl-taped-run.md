@@ -264,3 +264,24 @@ anything else is built.
     kept by hand as `keep` keeps them (000 to 053 and segment 54's entry
     save); resumed `from:54` with the progress limit at 10 minutes, so a
     loop like it ends in 10 minutes with the store kept, not 30.
+- 2026-12-22, 09:45: segments 54 to 71 taped (c2a2g, the c2a2g fix
+  proved, through c2a3, c2a4 and its c2a4f side trip, to c2a5 and c2a5w:
+  Questionable Ethics and the start of Surface Tension), then c2a5w and
+  c2a5x went round: c2a5w was played three times (segments 71, 73, 75)
+  and the loop guard skipped c2a5x with a forced level change to c2a5a
+  (segment 76, one frame). A skipped map isn't the whole game, so
+  segments 72 on are not kept.
+  - Cause (the route generator): c2a5w and c2a5x are joined twice
+    (landmarks `wtoxa` and `wtoxb`, 1,500 units apart). c2a5w's route
+    leaves by `wtoxb`, as the speedrun does, but c2a5x's route was worked
+    from the first trigger in c2a5w's list that leads there, `wtoxa`. He
+    came in 1,400 units from its first point; the put-on there stood him
+    in the `wtoxa` trigger back to c2a5w, whose one route sent him round
+    again.
+  - Fix, both ends of the class (any two maps joined more than once):
+    `hl-route` enters each visit through the level change the visit
+    before it really leaves by (the trigger its last point stands at),
+    and the bot, among the visits for the same way in, takes the one
+    starting nearest where he stands.
+  - Tapes 000 to 071 and entry saves to 072 kept by hand; the routes made
+    again, then `from:72`.

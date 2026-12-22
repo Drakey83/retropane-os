@@ -260,8 +260,12 @@ static int Bot_Act( const char *w )
 	return ACT_WALK;
 }
 
-/* The route for this map entered from `from` (the visit whose "from"
-   matches, else the map's first), parsed from rpbot.txt: lines
+/* The route for this map entered from `from` (of the visits whose "from"
+   matches, the one starting nearest `at`, where he stands: two maps joined
+   twice, as c2a5w and c2a5x are, have a visit for each way in (K13's
+   taping, 2026-12-22: the one route worked from the other way in, 1,400
+   units off, sent him round c2a5w three times); else the map's first),
+   parsed from rpbot.txt: lines
 
      map <map> from <from|(start)> to <next>
      reached <true|false>
@@ -269,12 +273,13 @@ static int Bot_Act( const char *w )
        <x> <y> <z> <act> [name]
        then <change level|use ...|touch ...> at <x> <y> <z>
 */
-static void Bot_Load( const char *map, const char *from )
+static void Bot_Load( const char *map, const char *from, const vec3_t at )
 {
 	fs_offset_t len = 0;
 	byte        *file = FS_LoadFile( "rpbot.txt", &len, false );
 	char        *s, *line;
-	int         pick = -1, visit = -1, first = -1;
+	int         pick = -1, visit = -1, first = -1, near = -1, cand = 0;
+	float       near_d = 0.0f;
 
 	bot.n = bot.legs = bot.at = 0;
 	bot.have = 0;
@@ -325,12 +330,17 @@ static void Bot_Load( const char *map, const char *from )
 				visit++;
 				sscanf( buf, "map %31s from %31s to %31s", m, f, t );
 				in = !Q_stricmp( m, map );
+				cand = 0;
 				if( pass == 0 && in )
 				{
 					if( first < 0 )
 						first = visit;
-					if( pick < 0 && !Q_stricmp( f, from ))
-						pick = visit;
+					if( !Q_stricmp( f, from ))
+					{
+						cand = 1;
+						if( pick < 0 )
+							pick = visit;
+					}
 				}
 				if( pass == 1 )
 				{
@@ -339,6 +349,23 @@ static void Bot_Load( const char *map, const char *from )
 						Q_strncpy( bot.to, t, sizeof( bot.to ));
 				}
 				continue;
+			}
+			/* a way-in's visit: how far its first point is from him */
+			if( pass == 0 && cand && buf[0] == ' ' && buf[1] == ' ' && buf[2] != 't' )
+			{
+				vec3_t p;
+
+				cand = 0;
+				if( sscanf( buf, "%f %f %f", &p[0], &p[1], &p[2] ) == 3 )
+				{
+					float d = (float)VectorDistance( p, at );
+
+					if( near < 0 || d < near_d )
+					{
+						near = visit;
+						near_d = d;
+					}
+				}
 			}
 			if( pass == 0 || !in )
 				continue;
@@ -374,6 +401,8 @@ static void Bot_Load( const char *map, const char *from )
 		}
 		if( pass == 0 )
 		{
+			if( near >= 0 )
+				pick = near;
 			if( pick < 0 )
 				pick = first;
 			if( pick < 0 )
@@ -950,7 +979,7 @@ void RP_Bot( void )
 		}
 		Q_strncpy( bot.map, sv.name, sizeof( bot.map ));
 		Q_strncpy( bot.from, bot_prev[0] ? bot_prev : "(start)", sizeof( bot.from ));
-		Bot_Load( bot.map, bot.from );
+		Bot_Load( bot.map, bot.from, me->v.origin );
 		Bot_Backs( );
 		if( bot_backs )
 			Bot_Say( "rp-bot: %s: %d level change%s the route doesn't take, kept clear of\n", bot.map, bot_backs,

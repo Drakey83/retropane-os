@@ -1985,11 +1985,31 @@ fn back_hops(back: &HashMap<String, String>, m: &str, cur: &str) -> usize {
 /// and then takes him elsewhere (c2a3e: dragged off, dropped in the trash
 /// compactor), the place it leaves him: his play starts there (R816: every
 /// assist aimed back at the scene, 5,000 units away).
-pub fn entry(graph: &BTreeMap<String, Links>, map: &str, from: Option<&str>) -> Option<(V3, V3)> {
-    let b = arrival(graph, map, from)?;
+///
+/// Through the level change `from`'s route really leaves by
+/// (its landmark): two maps joined twice (c2a5w and c2a5x, by `wtoxa`
+/// and `wtoxb`) are entered where the last map was left, never by the
+/// first of the two in the file (K13's taping, 2026-12-22: c2a5w's route
+/// left by `wtoxb`, c2a5x's was worked from `wtoxa`, 1,400 units off; the
+/// bot's put-on there touched the way back and he did c2a5w three times).
+pub fn entry_via(
+    graph: &BTreeMap<String, Links>,
+    map: &str,
+    from: Option<&str>,
+    via: Option<&str>,
+) -> Option<(V3, V3)> {
+    let b = arrival(graph, map, from, via)?;
     let meets = |s: &(V3, V3)| (0..3).all(|k| s.0[k] <= b.1[k] && b.0[k] <= s.1[k]);
     let scene = graph.get(map)?.scenes.iter().find(|s| meets(&s.0));
     Some(scene.map_or(b, |s| around(s.1)))
+}
+
+/// How far a point is from a box (0 inside).
+fn box_dist(b: (V3, V3), q: V3) -> f32 {
+    let d: f32 = (0..3)
+        .map(|k| (b.0[k] - q[k]).max(q[k] - b.1[k]).max(0.0).powi(2))
+        .sum();
+    d.sqrt()
 }
 
 /// A standing player's box about his origin.
@@ -1997,14 +2017,23 @@ fn around(p: V3) -> (V3, V3) {
     (sub(p, [16.0, 16.0, 40.0]), add(p, [16.0, 16.0, 36.0]))
 }
 
-/// [`entry`], whatever happens to him there.
-fn arrival(graph: &BTreeMap<String, Links>, map: &str, from: Option<&str>) -> Option<(V3, V3)> {
+/// [`entry_via`], whatever happens to him there.
+fn arrival(
+    graph: &BTreeMap<String, Links>,
+    map: &str,
+    from: Option<&str>,
+    via: Option<&str>,
+) -> Option<(V3, V3)> {
     let here = graph.get(map)?;
     let Some(from) = from else {
         return here.starts.first().copied().map(around);
     };
     let there = graph.get(from)?;
-    let link = there.out.iter().find(|l| l.to == map)?;
+    let link = there
+        .out
+        .iter()
+        .find(|l| l.to == map && via.is_none_or(|v| l.landmark == v))
+        .or_else(|| there.out.iter().find(|l| l.to == map))?;
     let lm_here = here.landmarks.get(&link.landmark);
     if link.use_only || lm_here.is_none() {
         // the player is wherever the ride left him: the map's player
@@ -2362,12 +2391,20 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
     }
     let mut navs: HashMap<String, Nav> = HashMap::new();
     let mut built_in: HashMap<String, f32> = HashMap::new();
-    type Key = (String, Option<String>, String);
-    let mut routes: HashMap<Key, Route> = HashMap::new();
-    let mut solve = |map: &str, from: Option<&str>, to: &str| -> bool {
-        let key = (map.to_string(), from.map(str::to_string), to.to_string());
-        if let Some(r) = routes.get(&key) {
-            return r.reached;
+    // a visit's route by its map, where from, where to and the landmark
+    // it was entered by (none: the first way in)
+    type Key = (String, Option<String>, String, Option<String>);
+    let mut routes: HashMap<Key, (Route, Option<String>)> = HashMap::new();
+    // the route, and the landmark of the level change it leaves by
+    let mut solve = |map: &str, from: Option<&str>, to: &str, via: Option<&str>| {
+        let key = (
+            map.to_string(),
+            from.map(str::to_string),
+            to.to_string(),
+            via.map(str::to_string),
+        );
+        if let Some((r, by)) = routes.get(&key) {
+            return (r.reached, by.clone());
         }
         let l = &levels[map];
         let t0 = std::time::Instant::now();
@@ -2381,7 +2418,7 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
             .filter(|x| x.to == to)
             .map(|x| x.ent)
             .collect();
-        let r = match entry(&graph, map, from) {
+        let r = match entry_via(&graph, map, from, via) {
             Some(p) => route(l, nav, p, &exits),
             None => Route {
                 legs: Vec::new(),
@@ -2391,9 +2428,19 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
                 reach: None,
             },
         };
+        // the way out his last point stands at (the nearest of those to `to`)
+        let last = r.legs.last().and_then(|g| g.path.last()).map(|p| nav.feet(p.0));
+        let by = last.filter(|_| r.reached).and_then(|q| {
+            graph[map]
+                .out
+                .iter()
+                .filter(|x| x.to == to)
+                .min_by(|a, b| box_dist(a.bbox, q).total_cmp(&box_dist(b.bbox, q)))
+                .map(|x| x.landmark.clone())
+        });
         let ok = r.reached;
-        routes.insert(key, r);
-        ok
+        routes.insert(key, (r, by.clone()));
+        (ok, by)
     };
     // RP_ROUTE_PROBE="map x y": what each hull meets down that column
     if let Some(pr) = std::env::var_os("RP_ROUTE_PROBE") {
@@ -2418,7 +2465,7 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         }
     }
     let visits = if only.is_empty() {
-        let mut v = walk("c0a0", &graph, &mut solve);
+        let mut v = walk("c0a0", &graph, &mut |m, f, t| solve(m, f, t, None).0);
         // a map the walk never entered (its way in was a route that
         // failed, and going back for it was too far) still gets its own
         // visit: from each map that leads in, to each way out, the first
@@ -2448,7 +2495,7 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
             }
             let pick = pairs
                 .iter()
-                .find(|(f, t)| solve(m, Some(f), t))
+                .find(|(f, t)| solve(m, Some(f), t, None).0)
                 .or(pairs.first())
                 .cloned();
             if let Some((f, t)) = pick {
@@ -2467,8 +2514,17 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
             .filter(|v| only.contains(&v.map))
             .collect()
     };
-    for v in &visits {
-        solve(&v.map, v.from.as_deref(), &v.to);
+    // each visit entered where the one before it left (R816, K13)
+    let mut vias: Vec<Option<String>> = Vec::new();
+    let mut left: Option<String> = None;
+    for (k, v) in visits.iter().enumerate() {
+        let chained = k > 0 && {
+            let p = &visits[k - 1];
+            v.from.as_deref() == Some(p.map.as_str()) && p.to == v.map
+        };
+        let via = if chained { left.clone() } else { None };
+        left = solve(&v.map, v.from.as_deref(), &v.to, via.as_deref()).1;
+        vias.push(via);
     }
     let out_dir = root.join("target").join("hl-route");
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
@@ -2489,7 +2545,7 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         let l = &levels[&v.map];
         let nav = &navs[&v.map];
         let built = built_in.get(&v.map).copied().unwrap_or(0.0);
-        let r = &routes[&(v.map.clone(), v.from.clone(), v.to.clone())];
+        let r = &routes[&(v.map.clone(), v.from.clone(), v.to.clone(), vias[k].clone())].0;
         let text = route_text(&v.map, v, nav, &l.bsp.ents, r);
         bot.push_str(&bot_text(&v.map, v, nav, &l.bsp.ents, r));
         if let Some((reach, aim, from)) = &r.reach {
@@ -3207,14 +3263,14 @@ mod tests {
             ..Links::default()
         };
         let graph = |l: &Links| BTreeMap::from([("m".to_string(), l.clone())]);
-        let stood = entry(&graph(&here), "m", None).unwrap();
+        let stood = entry_via(&graph(&here), "m", None, None).unwrap();
         assert!(stood.0[0] <= 0.0 && 0.0 <= stood.1[0]);
         // a scene's teleport elsewhere in the map: not his start
         here.scenes = vec![(([500.0; 3], [600.0; 3]), far)];
-        assert_eq!(entry(&graph(&here), "m", None).unwrap(), stood);
+        assert_eq!(entry_via(&graph(&here), "m", None, None).unwrap(), stood);
         // one under his feet
         here.scenes = vec![(([-64.0, -64.0, 0.0], [64.0, 64.0, 16.0]), far)];
-        let b = entry(&graph(&here), "m", None).unwrap();
+        let b = entry_via(&graph(&here), "m", None, None).unwrap();
         assert!((0..3).all(|k| b.0[k] < far[k] && far[k] < b.1[k]), "{b:?}");
     }
 
@@ -3243,12 +3299,47 @@ mod tests {
                 side("low", 50.0, vec![[0.0, 0.0, 400.0], [900.0, 0.0, 90.0]]),
             ),
         ]);
-        let b = entry(&g, "high", Some("low")).unwrap();
+        let b = entry_via(&g, "high", Some("low"), None).unwrap();
         assert!(b.0[2] < 400.0 && 400.0 < b.1[2], "{b:?}");
         // no stop over it: in the trigger, as a doorway's
         g.get_mut("high").unwrap().stops.clear();
-        let b = entry(&g, "high", Some("low")).unwrap();
+        let b = entry_via(&g, "high", Some("low"), None).unwrap();
         assert_eq!((b.0[2], b.1[2]), (50.0, 70.0));
+    }
+
+    #[test]
+    fn two_maps_joined_twice_are_entered_where_the_last_was_left() {
+        // c2a5w and c2a5x: ways a (x -896) and b (x 640) each way, the
+        // landmarks 1408 apart in y
+        let door = |to: &str, lm: &str, x: f32, y: f32| Link {
+            to: to.to_string(),
+            landmark: lm.to_string(),
+            ent: 0,
+            bbox: ([x - 64.0, y - 8.0, 0.0], [x + 64.0, y + 8.0, 100.0]),
+            use_only: false,
+        };
+        let map = |to: &str, y: f32| Links {
+            out: vec![door(to, "a", -896.0, y), door(to, "b", 640.0, y)],
+            landmarks: HashMap::from([
+                ("a".to_string(), [-896.0, y, 0.0]),
+                ("b".to_string(), [640.0, y, 0.0]),
+            ]),
+            ..Links::default()
+        };
+        let g = BTreeMap::from([("w".to_string(), map("x", 448.0)), ("x".to_string(), map("w", -960.0))]);
+        let mid = |b: (V3, V3)| (b.0[0] + b.1[0]) / 2.0;
+        // left by b: entered by b, not the first in the list
+        let by_b = entry_via(&g, "x", Some("w"), Some("b")).unwrap();
+        assert_eq!(mid(by_b), 640.0, "{by_b:?}");
+        // by a, or not said (the first): a
+        assert_eq!(mid(entry_via(&g, "x", Some("w"), Some("a")).unwrap()), -896.0);
+        assert_eq!(mid(entry_via(&g, "x", Some("w"), None).unwrap()), -896.0);
+        // a landmark no way has: the first, never nothing
+        assert_eq!(mid(entry_via(&g, "x", Some("w"), Some("zz")).unwrap()), -896.0);
+        // how far a point is from a way's box
+        let b = door("x", "b", 640.0, 0.0).bbox;
+        assert_eq!(box_dist(b, [640.0, 0.0, 50.0]), 0.0);
+        assert_eq!(box_dist(b, [640.0, 108.0, 50.0]), 100.0);
     }
 
     #[test]
