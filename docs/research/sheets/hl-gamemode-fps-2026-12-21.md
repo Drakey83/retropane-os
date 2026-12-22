@@ -1,0 +1,95 @@
+# Half-Life's frame rate in Game Mode: baseline, where the time goes, the ranked list (2026-12-21 night)
+
+Claude's overnight work (the owner asleep; no device run, nothing pushed).
+Every fps here is from a recorded X51v card log; none from the emulator or
+the PC.
+
+## The baseline (recorded X51v runs only)
+
+**Game Mode, the OS kits (the game as the owner plays it now).** The
+runner's own 5-second lines (`rp-note: frame rate`) in the card logs:
+
+| run | what | play's 5 s readings (fps) |
+|---|---|---|
+| today-0188 (kit de482bca) | free play, headset | 21.8-29.0, most 28.1-29.0 |
+| today-0199 (kit 7223a5fc) | free play | 19.1-28.0 (one 32.2) |
+| today-0201 (kit 89737dc4) | three games, headset and controller | 21.7-27.8, then 22.4-23.4; 21.9-30.7; 18.9-25.7 |
+
+So **about 22-29 fps in play, ~26 typical**. Earlier Game Mode readings:
+the owner's c0a0 tape replayed in Game Mode 37.4 fps (os-0021, R734), the
+two t0a0 tapes 28.2 and 25.0 (bare 33.0 and 28.1).
+
+**The bare runner (test image, no OS), the last yardsticks:** kit 106
+cascade 29.8 calm / 22.9 heavy, fight 21.6 / 23.8 (ROADMAP Half-Life 7c);
+run 441a free play 15.1-29.2 a 5 s reading.
+
+Goals: 30 fps minimum, 45+ average, 60 stretch (R324, retropane-hl-45fps).
+
+## Where the time goes (from those logs)
+
+The runner's `rp-gfx` lines, Game Mode (today-0201's play) against the
+bare runner (run 441a), per frame:
+
+| | bare (run 441a) | Game Mode (today-0201) |
+|---|---|---|
+| frame words, strips | 22,700-29,600, 680-830 | 25,800-29,600, 700-840 |
+| descriptors a frame | 2,229-2,777 | 2,398-2,804 |
+| **the CPU feeding the frame** | **1.0-1.2 ms** | **3.2-3.9 ms** |
+| TA done seen after the arm | 9.9-11.3 ms | 15.8-17.8 ms |
+| **the TA's done seen late by (mean bound)** | **0.9-1.0 ms** | **8.8-10.2 ms** |
+| waiting at the frame call for the last render | 0-1.1 ms | 5.7-10.8 ms |
+| a render, start to done | 15-20 ms | 21-27 ms |
+
+Read together:
+
+1. **The GPU path is serial**: each frame's TA waits for the last render
+   (kit 113's overlap is off by the owner's ruling on R423). So a frame is
+   at least TA + render: ~7-8 ms + ~21 ms here.
+2. **Game Mode starts each render late**: the TA finishes ~7-8 ms after the
+   arm (the arm-to-seen time less the late bound, in every Game Mode log
+   from today-0180 to today-0201), but is noticed 7-10 ms later on
+   average, where the bare runner's 1 kHz interrupt notices it within
+   1 ms. The render starts only when it is noticed, so that time is added
+   to every frame (38 ms frames = 8 + 9 + 21). The cause is not proven:
+   the pump thread beats at 1 kHz (`PUMP_HZ`) and the main thread pumps
+   at its 34 clock reads a frame, yet for those milliseconds neither
+   looked. The candidates: the pump woken late (the CPU in a system call,
+   which the kernel never cuts, or in a more urgent shell thread: the
+   headset's encoder), the beat left for the main thread's unmask, or the
+   frame feed's own kernel calls.
+3. **Game Mode's feed costs 2.2-2.7 ms more CPU a frame**: the kernel
+   checks and translates every descriptor of the chain
+   (`gdma::translate_bulk`). It kept one run of the game's memory, but the
+   chain alternates between the table of constants (a strip's header and
+   end) and the frame's words on nearly every descriptor, and every
+   target is the TA's window: a table walk every other side and a grant
+   search every descriptor.
+4. **The hot code is off the SRAM in Game Mode**: "runner: sram.bin: a
+   range outside the modules' code: no SRAM" in every Game Mode log; the
+   user build refuses it (R484). On the bare runner it was worth 25.6 ->
+   27.4 calm and 15.5 -> 17.7 heavy (kit 93, +7% / +14%).
+5. The bare runner's last whole profile (run 441a, play): `rp_gfx_frame_parts`
+   13.3% (the frame call, its wait for the last render included),
+   `rp_time_us` 4.1%, the float helpers ~8% (`rp_fadd`, `rp_fmul`,
+   `rp_fdot3`, `rp_fcmpeq`, `rp_fdiv`), the model path ~7% (`RP_StudioCmdSend`,
+   `CmdLit`, `VertsFixed`), sound 2.5% (`rp_snd_write`). No Game Mode
+   profile exists yet, and `-rpsample` in Game Mode stopped the pump
+   thread from starting (the bare sampler's tick ran it): fixed tonight,
+   so the kit's profile run is the game as played.
+
+## The ranked list
+
+Each with its expected gain on the Game Mode play above (~38 ms a frame,
+~26 fps). Rule 0 for each: the textbook or vendor way, ours, why ours wins.
+
+| # | item | expected gain | status |
+|---|---|---|---|
+| 1 | **Why the render starts late** (R953): the pump thread's beats due, run and left, its late wakes, the longest gap, and the kernel's chain and cache calls' times, every 5 s in the log. Textbook: guess and tune the timer; ours: measure which of the three causes it is first (the owner's rule), at no cost to the game. | none itself; it points the fix at up to ~7-9 ms a frame (38 -> ~30 ms, 26 -> ~33 fps) | built |
+| 2 | **The kernel's chain check keeps two runs and the device window** (`translate_bulk`, and `translate` through the same checker). Linux's `dma_map_sg` walks the tables per entry; our first form kept one run; ours keeps the two the chain alternates between (the last used in front) and the TA's window, the misses out of line. Exact: the same chain written, host-tested. A four-run form cost 1,176 B, past Game Mode's line; this one fits by compiling one checker for both chain forms, not two. | ~1-2 ms of the 2.2-2.7 ms Game Mode feed: 38 -> ~36.5 ms (~+4%) | built |
+| 3 | **Hot code on the SRAM in Game Mode** (R484): a kernel grant of SRAM pages mapped at the game's own code addresses. Textbook: leave the I-cache to replacement (Xash, GoldSrc) or hand overlays (consoles); ours: the profile's hottest pages on the PXA270's SRAM at the same addresses, as kit 93 proved bare. | +7% calm / +14% heavy (kit 93) | next |
+| 4 | **The render started where the TA's done is seen**, once item 1 names the cause: if the CPU is in a long kernel call, the kernel starts the render (its pump at the call's end); if a shell thread, the pump's priority above it while a frame is in flight; if the mask, the beat at the unmask is already there. Rule 0: Dell and Linux poll in the driver; ours puts the look where the CPU is. | up to ~7-9 ms a frame | waits on item 1's run |
+| 5 | **The TA's done as an interrupt** (GPIO85): the 2700G's display events reach GPIO85 (2700g.md); whether the core's TA-done bit (0x12C bit 4, enable 0x130) does is unproven. If it does, the render starts in the interrupt, no polling at all. | the rest of item 4's time, and the 1 kHz beat's own cost | a probe first |
+| 6 | **The overlap again** (kit 113, R423): TA of frame N+1 while frame N renders, the GPU's two stages in parallel. The owner ruled it off after glitches (R352's write-after-read on textures); a rule-0 answer to the hazard (textures written only between renders, as R340's hold does) would make it safe. | TA's ~7-8 ms off every frame | the owner's ruling (a trade-off) |
+
+What's left beyond tonight: items 3-6, and the CPU side once the GPU path
+is no longer the limit (the float helpers, the models' path, sound).
