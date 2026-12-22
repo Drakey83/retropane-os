@@ -44,8 +44,9 @@ pub struct Work<'a> {
 }
 
 /// [`Work`] made in `words` (at least [`WORK_WORDS`]); `None` when they
-/// are too few.
-pub fn place(words: &'static mut [u32]) -> Option<Work<'static>> {
+/// are too few. The image lends it the kept pictures' room for one
+/// making (os-slim R2, R954): it holds nothing between makings.
+pub fn place(words: &mut [u32]) -> Option<Work<'_>> {
     let (acc, rest) = words.split_at_mut(ACC_WORDS.min(words.len()));
     let (at, _) = rp_hal_mem::uninit_in::<Decoder>(rp_hal_mem::words_as_bytes_mut(rest))?;
     Some(Work {

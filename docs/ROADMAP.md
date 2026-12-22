@@ -293,7 +293,15 @@ pool are. The lossless image shrinks are built there (each commit with its
 held for worst cases never reached, the frozen store 5.4 MB against a
 210 KB peak) and the architecture moves (R956: the song decoders and TLS
 out of the resident image, panic places read on the PC) are designs to
-build next, R957 the next shrinks.
+build next, R957 the next shrinks. Where it stands (2026-12-22 morning,
+merged into `switcher` through bcad39af, 6f8ee9fe waiting): rp-today
+61,616 B smaller than its 0f745e95 base; R953 step 1 (the frozen store's
+high-water logged) and R954 step 1 (the own wallpaper made in the kept
+pictures' room, -1.23 MB of the pool) built, each with a device check on
+the next kit; the Thumb image (R958, -674 KB) runs in the emulator since
+7cf28cb5 and waits for the owner's yes; R955 (the radar's 5.6 MB only
+while shown) needs the pool given back to the kernel at run time, a
+design first.
 
 **Set aside until 1-4 are done:** voice recording's rest and the Record
 button (R832; the driver layer 0422cebb and the encoder 01c5d542 are

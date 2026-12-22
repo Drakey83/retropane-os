@@ -667,6 +667,16 @@ fn system_own_wall(
     card: &mut Option<(crate::image::Card, u32)>,
 ) {
     if let Some(n) = ls.sys.own.take() {
+        // The making borrows the kept pictures' room (os-slim R2, R954):
+        // not while their file is being written from it (a pass or two of
+        // pieces), and the kept pictures read again from the card after.
+        if !matches!(
+            ls.snap_step,
+            super::weather::SnapStep::Idle | super::weather::SnapStep::Build
+        ) {
+            ls.sys.own = Some(n);
+            return;
+        }
         if !ls.card_tried {
             ls.card_tried = true;
             *card = take_card();
@@ -675,15 +685,23 @@ fn system_own_wall(
         let made = match card.as_mut() {
             Some((c, start)) => {
                 rp_hal_x51v::cardsink::settle_sd();
-                rp_today::ownwall::make(
-                    &mut *c,
-                    *start,
-                    n,
-                    ls.net_buf,
-                    &mut ls.own_work,
-                    ls.wallpaper,
-                    &mut ls.map_scratch[..rp_today::cardfiles::SCRATCH],
-                )
+                // the kept pictures' room no longer their file: never
+                // served from until read again
+                (ls.snap_key, ls.snap_len, ls.snap_tried) = (None, 0, false);
+                match rp_hal_mem::bytes_as_words_mut(ls.snap_file)
+                    .and_then(rp_today::ownwall::place)
+                {
+                    Some(mut work) => rp_today::ownwall::make(
+                        &mut *c,
+                        *start,
+                        n,
+                        ls.net_buf,
+                        &mut work,
+                        ls.wallpaper,
+                        &mut ls.map_scratch[..rp_today::cardfiles::SCRATCH],
+                    ),
+                    None => Err("no room"),
+                }
             }
             None => Err("no card"),
         };
