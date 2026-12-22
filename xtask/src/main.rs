@@ -32,6 +32,7 @@ mod hlbot;
 mod hldemo;
 mod hlprep;
 mod hlroute;
+mod hltape;
 mod localart;
 mod lookcheck;
 mod measure;
@@ -330,6 +331,8 @@ commands:
             menu's background is made for the screen on the way
             (xtask/src/hlprep.rs) and the engine's 30th frame comes back
             as target/xash-modules/frame.png
+  hl-tape record [map] [secs] | check [N] | play [N]  the play-through taped
+            map by map and replayed exactly (docs/research/hl-taped-run.md)
   hl-bot [map] [secs] the campaign bot plays from a map on the PC build
             (R737; its lines in local/runs/hl-bot.txt)
   hl-demo-routes [folder]  the bot taught by a speedrun (R782): the
@@ -688,6 +691,7 @@ fn run_command() -> ExitCode {
         | "motion-replay"
         | "fix-replay"
         | "hl-bot"
+        | "hl-tape"
         | "emu-xash-kit"
         | "xash-profile"
         | "emu-xash"
@@ -1371,6 +1375,7 @@ fn run_step(step: &str) -> Result {
         // R737: the campaign bot's routes, from the owner's maps
         "hl-route" => hl_route(&args().skip(2).collect::<Vec<_>>()),
         "hl-bot" => hl_bot(&args().skip(2).collect::<Vec<_>>()),
+        "hl-tape" => hl_tape(&args().skip(2).collect::<Vec<_>>()),
         "hl-demo-routes" => hl_demo_routes(args().nth(2)),
         "emu-xash-kit" => emu_xash_kit(args().nth(2).as_deref() == Some("--cf")),
         "xash-profile" => {
@@ -2419,6 +2424,104 @@ fn hl_bot(rest: &[String]) -> Result {
     std::fs::write(&f, &out).map_err(|e| format!("{}: {e}", f.display()))?;
     print!("{}", out.lines().last().unwrap_or(""));
     println!();
+    Ok(())
+}
+
+/// `cargo xtask hl-tape record [first-map] [secs] | check [N] | play [N]`
+/// (K13, R816; hltape.rs, docs/research/hl-taped-run.md): the play-through
+/// as a taped, segmented run. Each run's lines to `local/runs/hl-tape-*.txt`;
+/// `check` with no number checks every kept segment, one after another, and
+/// names each.
+fn hl_tape(rest: &[String]) -> Result {
+    let root = workspace_root();
+    let what = rest.first().map_or("", String::as_str);
+    // two threads for the PC host's model, as hl-bot (the owner's PC runs
+    // low priority, 2026-12-14): the command runs itself again with it set,
+    // after the PC engine is built from the sources as they are
+    if std::env::var_os("LEGACYSYNC_THREADS").is_none() {
+        xashpc::build(&root)?;
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let live = root
+            .join("local")
+            .join("runs")
+            .join(format!("hl-tape-{what}-live.txt"));
+        let _ = std::fs::write(&live, "");
+        eprintln!("    hl-tape: live log {}", live.display());
+        let ok = Command::new(&me)
+            .arg("hl-tape")
+            .args(rest)
+            .env("LEGACYSYNC_THREADS", "2")
+            .env("RP_BOT_LOG", &live)
+            .status()
+            .map_err(|e| e.to_string())?
+            .success();
+        return if ok {
+            Ok(())
+        } else {
+            Err("hl-tape failed".into())
+        };
+    }
+    let valve = hl_files()?.join("valve");
+    let number = |i: usize| rest.get(i).and_then(|s| s.parse::<u32>().ok());
+    let modes: Vec<hltape::Mode> = match what {
+        "record" => vec![hltape::Mode::Record(
+            rest.get(1).cloned().unwrap_or_else(|| "c0a0".into()),
+        )],
+        "check" => match number(1) {
+            Some(n) => vec![hltape::Mode::Check(n)],
+            None => hltape::segments(&root)
+                .into_iter()
+                .map(hltape::Mode::Check)
+                .collect(),
+        },
+        "play" => vec![hltape::Mode::Play(number(1).unwrap_or(0))],
+        _ => {
+            return Err(
+                "usage: cargo xtask hl-tape record [first-map] [secs] | check [N] | play [N]"
+                    .into(),
+            );
+        }
+    };
+    let secs = if what == "record" {
+        number(2).unwrap_or(36_000)
+    } else {
+        36_000
+    };
+    let mut all = String::new();
+    for mode in &modes {
+        let out = hltape::run(&root, &valve, mode, secs)?;
+        eprint!(
+            "{}",
+            out.lines()
+                .filter(|l| l.starts_with("rp-tape:")
+                    && !l.ends_with("taping")
+                    && !l.ends_with("playing"))
+                .map(|l| format!("    {l}\n"))
+                .collect::<String>()
+        );
+        all.push_str(&out);
+    }
+    let f = root
+        .join("local")
+        .join("runs")
+        .join(format!("hl-tape-{what}.txt"));
+    std::fs::write(&f, &all).map_err(|e| format!("{}: {e}", f.display()))?;
+    let exact = all
+        .lines()
+        .filter(|l| l.starts_with("rp-tape:") && l.contains(") replayed exactly"))
+        .count();
+    let drifted = all
+        .lines()
+        .filter(|l| l.starts_with("rp-tape:") && l.contains(") did not replay exactly"))
+        .count();
+    let taped = all
+        .lines()
+        .filter(|l| l.starts_with("rp-tape:") && l.contains(") taped: "))
+        .count();
+    println!(
+        "    hl-tape {what}: {taped} taped, {exact} replayed exactly, {drifted} not; lines in {}",
+        f.display()
+    );
     Ok(())
 }
 

@@ -54,6 +54,17 @@ reached with its time, every fight and assist.
 #include <stdarg.h>
 #include <math.h>
 
+/* K13: every command the bot gives is taped as well while a run is taped
+   (tape_rp.c keeps those that aren't the moves' own), so a replay gives
+   them at their frames: a put-on, god mode, a forced level change */
+void RP_TapeNote( const char *text );
+static void Bot_Cbuf( const char *text )
+{
+	RP_TapeNote( text );
+	Cbuf_AddText( text );
+}
+#define Cbuf_AddText Bot_Cbuf
+
 /* Each report line to the stderr the runner keeps (the run's report) and
    to the engine's console, which -log writes to engine.log flushed line
    by line: a run that never ends (the owner's of 2026-12-14, 6 hours in
@@ -568,28 +579,23 @@ static void Bot_Backs( void )
 	}
 }
 
-/* the level change (other than the route's) that his box, moved `ahead`
-   units toward `to`, would touch and `to` itself is not inside, or -1 */
-static int Bot_IntoBack( edict_t *me, const vec3_t to, float ahead )
+/* the level change (other than the route's) within `near` units of his
+   box across the floor (any way: a wall can turn his walk, c2a2f's held
+   him at one x while he went north, where a look along the way to the
+   point missed the trigger), whose brush `to` is not in, or -1 */
+static int Bot_IntoBack( edict_t *me, const vec3_t to, float near )
 {
-	vec3_t dir, lo, hi;
-	float  len;
+	vec3_t lo, hi;
 	int    i, k;
 
-	VectorSubtract( to, me->v.origin, dir );
-	dir[2] = 0.0f;
-	len = VectorLength( dir );
-	if( len < 1.0f )
-		return -1;
-	VectorScale( dir, Q_min( ahead, len ) / len, dir );
 	for( i = 0; i < bot_backs; i++ )
 	{
 		int in = 1, hit = 1;
 
 		for( k = 0; k < 3; k++ )
 		{
-			lo[k] = me->v.absmin[k] + dir[k];
-			hi[k] = me->v.absmax[k] + dir[k];
+			lo[k] = me->v.absmin[k] - ( k < 2 ? near : 0.0f );
+			hi[k] = me->v.absmax[k] + ( k < 2 ? near : 0.0f );
 			if( hi[k] < bot_back[i].mins[k] || lo[k] > bot_back[i].maxs[k] )
 				hit = 0;
 			if( to[k] < bot_back[i].mins[k] - 16.0f || to[k] > bot_back[i].maxs[k] + 16.0f )
@@ -909,6 +915,9 @@ void RP_Bot( void )
 		Q_strncpy( bot.from, bot_prev[0] ? bot_prev : "(start)", sizeof( bot.from ));
 		Bot_Load( bot.map, bot.from );
 		Bot_Backs( );
+		if( bot_backs )
+			Bot_Say( "rp-bot: %s: %d level change%s the route doesn't take, kept clear of\n", bot.map, bot_backs,
+				bot_backs > 1 ? "s" : "" );
 		bot.t0 = now;
 		bot.started = 0;
 		bot.assists = 0;
@@ -1237,7 +1246,7 @@ void RP_Bot( void )
 		/* the way on runs into a level change the route doesn't take
 		   (c2a2f's back to c2a2e): put on at the point instead */
 		{
-			int b = Bot_IntoBack( me, to, 48.0f );
+			int b = Bot_IntoBack( me, to, 32.0f );
 
 			if( b >= 0 )
 			{

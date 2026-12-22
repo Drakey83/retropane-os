@@ -139,3 +139,19 @@ anything else is built.
 - 2026-12-22: designed. Nothing built yet. The bot fixes of the night
   (c1a1c's vent 18f021f1; c2a2f's trigger back c3c2091c) stay, because the
   bot is the tapes' recorder.
+- 2026-12-22, 08:06: built and test 1 passed. `tape_rp.c` (record, check,
+  play; driven by `cargo xtask hl-tape`), the engine's two hooks (the
+  frame step in `Host_Frame`, the taped move in `CL_CreateCmd`) and a
+  32 Hz shot clock. Recorded undrawn from c2a2e at about 4x real time:
+  c2a2e 8,662 frames (87 KB), c2a2f 418, c2a2g 4,854, c2a3 5,721.
+  Test 1 was run on c2a2e, the map in hand, instead of c1a0.
+  - The first replay drifted at frame 96, the mark the first differing
+    one named. Its cause was the tape's own word: `-rpplay` was also R425's
+    hand-play start in `in_rp.c`, which at 2 s put the player at the
+    fight's spot and gave god mode a second time (off). Renamed
+    `-rptapeplay`, and the test
+    `the_tapes_words_are_read_by_the_tape_alone` fails if any other
+    platform file reads a tape word. That counts as one of the stop rule's
+    three failures.
+  - The second replay matched every mark: 8,662 frames, 270 of 270 sync
+    marks (`local/runs/keep/k13-tape-check-0-exact.txt`).

@@ -48,12 +48,21 @@ and the OS's sign of life.
 */
 static int      rp_shot_clock;
 static uint64_t rp_shot_base, rp_shot_frames;
+static uint32_t rp_shot_rate = 30; // frames a second of game time
 
 void RP_ShotClockStart( void )
 {
 	rp_shot_base = rp_time_us();
 	rp_shot_frames = 0;
 	rp_shot_clock = 1;
+}
+
+/* the taped run's clock (tape_rp.c): the same frame-count clock at `hz`
+   frames a second; 32 makes each step 31250 us, whole and exact */
+void RP_ShotClockStartAt( uint32_t hz )
+{
+	rp_shot_rate = hz;
+	RP_ShotClockStart( );
 }
 
 void RP_ShotClockStep( void )
@@ -67,7 +76,7 @@ double Platform_DoubleTime( void )
 	uint64_t now = rp_time_us();
 
 	if( rp_shot_clock )
-		now = rp_shot_base + rp_shot_frames * 1000000u / 30u;
+		now = rp_shot_base + rp_shot_frames * 1000000u / rp_shot_rate;
 	return (double)now * 0.000001;
 }
 

@@ -18,7 +18,7 @@ use std::path::Path;
 /// The run's words: the card's own settings for the PC (`-rpbase`,
 /// `-rodir`, the client's), the bot, and a clock long enough for the
 /// campaign (`-rpend` in seconds of play).
-fn args(first: &str, end_s: u32) -> String {
+pub(crate) fn args(first: &str, end_s: u32) -> String {
     // -log: the engine's console to engine.log, flushed line by line (its
     // own Sys_PrintLog): a level that hangs before the bot's first frame
     // still shows where (R782, c2a5d 2026-12-14).
@@ -207,7 +207,7 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
 /// How long the bot may write nothing (`RP_HLBOT_STALL_S`, default
 /// 10 minutes of real time: the owner, 2026-12-14, "a time limit 6 hours
 /// is rediculous"; the slowest map so far took 13 at low priority).
-fn stall_limit() -> std::time::Duration {
+pub(crate) fn stall_limit() -> std::time::Duration {
     std::time::Duration::from_secs(
         std::env::var("RP_HLBOT_STALL_S")
             .ok()
@@ -222,7 +222,7 @@ fn stall_limit() -> std::time::Duration {
 /// map so far took 13 at low priority). A bot that goes round writes all
 /// the while, so the log's growth alone never ends it: the run of
 /// 2026-12-15 went between c4a3 and c5a1 for six hours.
-fn progress_limit() -> std::time::Duration {
+pub(crate) fn progress_limit() -> std::time::Duration {
     std::time::Duration::from_secs(
         std::env::var("RP_HLBOT_PROGRESS_S")
             .ok()
@@ -268,7 +268,14 @@ fn ground(bot: &str) -> usize {
             *b = (*b).max(n);
         }
     }
-    maps_entered(bot) + best.values().sum::<usize>()
+    // a taped run's segments (K13, hltape.rs): each one begun is ground
+    let segments = bot
+        .lines()
+        .filter(|l| {
+            l.contains("rp-tape: segment") && (l.ends_with("taping") || l.ends_with("playing"))
+        })
+        .count();
+    maps_entered(bot) + best.values().sum::<usize>() + segments
 }
 
 /// How the run ended, from the bot's lines, plainly.
@@ -289,7 +296,7 @@ fn ending(bot: &str) -> String {
 /// `limit`, or the run has covered no new ground for `progress`, its
 /// bot lines copied to `named` as it grows (a stuck engine or bot never
 /// hands the play back; one going round writes all the while).
-fn watch_live(
+pub(crate) fn watch_live(
     live: &Path,
     named: Option<&Path>,
     limit: std::time::Duration,
@@ -300,7 +307,11 @@ fn watch_live(
         if let (Some(to), Ok(text)) = (named, std::fs::read_to_string(live)) {
             let bot: String = text
                 .lines()
-                .filter_map(|l| l.find("rp-bot:").map(|at| &l[at..]))
+                .filter_map(|l| {
+                    l.find("rp-bot:")
+                        .or_else(|| l.find("rp-tape:"))
+                        .map(|at| &l[at..])
+                })
                 .flat_map(|l| [l, "\n"])
                 .collect();
             let _ = std::fs::write(to, bot);
@@ -347,7 +358,7 @@ fn watch_live(
     }
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     for e in std::fs::read_dir(from)
         .map_err(|e| format!("{}: {e}", from.display()))?

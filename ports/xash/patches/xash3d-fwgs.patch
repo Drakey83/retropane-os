@@ -158,10 +158,25 @@ index ec7fdeb..f1bf3ce 100644
  	}
  
 diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
-index 39e4f9c..bbb2eaf 100644
+index 39e4f9c..372b99f 100644
 --- a/engine/client/cl_main.c
 +++ b/engine/client/cl_main.c
-@@ -868,7 +868,7 @@ static void CL_WritePacket( void )
+@@ -827,6 +827,14 @@ static void CL_CreateCmd( void )
+ 		if( !cl.background ) pcmd->cmd.msec = 0;
+ 	}
+ 
++#if defined( __retropane__ )
++	if( !cls.demoplayback )
++	{
++		void RP_TapeMove( usercmd_t *cmd );
++
++		RP_TapeMove( &pcmd->cmd ); // K13: the move taped, or the tape's played (tape_rp.c)
++	}
++#endif
+ 	// demo always have commands so don't overwrite them
+ 	if( !cls.demoplayback ) cl.cmd = pcmd->cmd;
+ 
+@@ -868,7 +876,7 @@ static void CL_WritePacket( void )
  {
  	enum { MAX_CMD_BUFFER = 8000 };
  	sizebuf_t buf;
@@ -170,7 +185,7 @@ index 39e4f9c..bbb2eaf 100644
  	runcmd_t *pcmd;
  	int numbackup, maxbackup, maxcmds;
  	const connprotocol_t proto = cls.net_protocol;
-@@ -895,7 +895,7 @@ static void CL_WritePacket( void )
+@@ -895,7 +903,7 @@ static void CL_WritePacket( void )
  
  	CL_ComputePacketLoss( );
  
@@ -179,7 +194,7 @@ index 39e4f9c..bbb2eaf 100644
  
  	switch( proto )
  	{
-@@ -3758,6 +3758,7 @@ static void CL_InitLocal( void )
+@@ -3758,6 +3766,7 @@ static void CL_InitLocal( void )
  
  	// server commands
  	Cmd_AddCommand ("noclip", NULL, "enable or disable no clipping mode" );
@@ -1995,10 +2010,24 @@ index 0084a31..b79beb5 100644
  {
  	for( convar_t *var = cvar_vars; var; var = var->next )
 diff --git a/engine/common/host.c b/engine/common/host.c
-index 8b43cfc..b51080a 100644
+index 8b43cfc..c6e21bd 100644
 --- a/engine/common/host.c
 +++ b/engine/common/host.c
-@@ -1131,6 +1131,13 @@ static void Host_InitCommon( int argc, char **argv, const char *progname, qboole
+@@ -661,6 +661,13 @@ void Host_Frame( double time )
+ 	// decide the simulation time
+ 	if( !Host_FilterTime( time ))
+ 		return;
++#if defined( __retropane__ )
++	{
++		void RP_TapeHost( double *frametime );
++
++		RP_TapeHost( &host.frametime ); // K13: the taped run's exact step (tape_rp.c)
++	}
++#endif
+ 
+ 	double t1 = Platform_DoubleTime();
+ 
+@@ -1131,6 +1138,13 @@ static void Host_InitCommon( int argc, char **argv, const char *progname, qboole
  	host.bugcomp = Host_CheckBugcomp();
  
  	Cmd_AddCommand( "memlist", Mem_Stats_f, "prints memory pool information" );
