@@ -851,6 +851,7 @@ impl Wifi {
 
     /// The session left, the chip's window kept, the power down by our
     /// sequence.
+    #[inline(never)]
     #[optimize(size)]
     fn power_down(
         &mut self,
@@ -870,7 +871,30 @@ impl Wifi {
             board::power_down(gpio, cpld);
             let _ = writeln!(RunLog, "wi-fi: powered down");
         }
+        // a chip powered up again starts taking every frame
+        self.rx_ours = false;
         self.phase = Phase::Off;
+    }
+
+    /// R950 (the owner, 2026-12-21: "kill wifi automatically until game
+    /// mode is exited"): the radio powered down as a game starts; whether
+    /// it was on (the game's end turns it on again, the saved network
+    /// joined by itself; the owner's own switch on the card untouched).
+    #[optimize(size)]
+    #[inline(never)]
+    pub fn off_for_game(
+        &mut self,
+        gpio: &core::cell::RefCell<rp_drv_pxa_gpio::Gpio<Mmio>>,
+        cpld: Option<&mut board::BoardCpld>,
+    ) -> bool {
+        let Some(c) = cpld.filter(|_| self.on_or_coming()) else {
+            return false;
+        };
+        let _ = writeln!(RunLog, "wi-fi: off for the game (R950)");
+        // (the screen is the game's: the switch is told as Wi-Fi comes
+        // back after it)
+        self.power_down(&mut gpio.borrow_mut(), c, &mut |_| {});
+        true
     }
 
     /// A scan from channel 1.

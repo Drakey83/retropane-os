@@ -4800,6 +4800,7 @@ mod image {
                 &mut pen_irq,
                 &mut radar_job,
                 &mut rain_store,
+                &mut audio,
             ) {
                 continue;
             }

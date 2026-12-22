@@ -101,6 +101,7 @@ pub(super) fn act_pass(
     pen_irq: &mut rp_hal_pxa27x::rt::IrqLine,
     radar_job: &mut Option<crate::image::weather::Job>,
     rain_store: &mut rp_today::rain::Store<'_>,
+    audio: &mut Option<rp_audio_x51v::Service<'_>>,
 ) -> bool {
     match *act {
         Action::BackToLoader => *back = true,
@@ -592,6 +593,12 @@ pub(super) fn act_pass(
                     });
                     let handed_len = hs_len
                         + sound::bt(|bt| bt.map_or(0, |b| pad_to_game(b, &mut handed[hs_len..])));
+                    // R950: Wi-Fi off for the whole game (kit de482bca's
+                    // game dropped 62% of its headset sound with Wi-Fi
+                    // joined, 7% with it off, today-0165), on again after
+                    let wifi_back = ls.wifi.as_deref_mut().is_some_and(|w| {
+                        w.off_for_game(gpio, super::radios::cpld_of(audio, &mut ls.spare_cpld))
+                    });
                     // R945: the headset's game sound gets the air as the OS's
                     // music to it does (combo mode off, Wi-Fi taking only our
                     // network's frames): the game's frozen OS can't steer it,
@@ -626,6 +633,9 @@ pub(super) fn act_pass(
                                 hs_from_game(b, &handed[..hs_len], now_ms as u32);
                             }
                         });
+                    }
+                    if wifi_back {
+                        crate::oswifi::queue(rp_app::radio::Ask::WifiPower(true));
                     }
                     rooms::after_game(shell, away, ls.prog_scratch);
                     sound::resume();

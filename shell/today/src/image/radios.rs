@@ -1973,10 +1973,7 @@ pub(super) fn bt_input_pass(
     // (R779 M1b-3: Bluetooth's lock held only around its work)
     sound::bt(|bt| {
         if let Some(b) = bt {
-            let c = match audio.as_mut() {
-                Some(a) => a.board_mut().cpld.as_mut(),
-                None => spare_cpld.as_mut(),
-            };
+            let c = cpld_of(audio, spare_cpld);
             let t0 = rt::ticks();
             let screen = shell.screen().name();
             let got = bt_pass(b, shell, gpio, c, card, now_ms as u32);
@@ -2009,6 +2006,20 @@ pub(super) fn bt_input_pass(
 /// radios on one band (R673), each told of the other once per change.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
+/// The board's CPLD: the audio service's, or the spare one when it didn't
+/// take it (one copy of the choice for every pass that powers a part).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn cpld_of<'a>(
+    audio: &'a mut Option<rp_audio_x51v::Service<'_>>,
+    spare_cpld: &'a mut Option<rp_audio_x51v::BoardCpld>,
+) -> Option<&'a mut rp_audio_x51v::BoardCpld> {
+    match audio.as_mut() {
+        Some(a) => a.board_mut().cpld.as_mut(),
+        None => spare_cpld.as_mut(),
+    }
+}
+
 pub(super) fn wifi_loop_pass(
     wifi: &mut Option<&mut crate::oswifi::Wifi>,
     audio: &mut Option<rp_audio_x51v::Service<'_>>,
@@ -2022,10 +2033,7 @@ pub(super) fn wifi_loop_pass(
 ) {
     // Wi-Fi (R681): its asks, the scan's channel, the session.
     if let Some(w) = wifi.as_mut() {
-        let c = match audio.as_mut() {
-            Some(a) => a.board_mut().cpld.as_mut(),
-            None => spare_cpld.as_mut(),
-        };
+        let c = cpld_of(audio, spare_cpld);
         let t0 = rt::ticks();
         if sound::bt(|bt| wifi_pass(w, bt, shell, gpio, c, card, now_ms)) {
             *key_redraw = true;

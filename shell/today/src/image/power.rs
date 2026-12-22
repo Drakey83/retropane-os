@@ -24,10 +24,7 @@ pub(super) fn battery_pass(
     rate_was: &mut Option<bool>,
     shell: &mut Shell,
 ) {
-    let c = match audio.as_mut() {
-        Some(a) => a.board_mut().cpld.as_mut(),
-        None => spare_cpld.as_mut(),
-    };
+    let c = super::radios::cpld_of(audio, spare_cpld);
     if let Some(c) = c {
         use rp_drv_battmeter::{MUX_BITS, MUX_REG};
         let got = gauge.pass(
