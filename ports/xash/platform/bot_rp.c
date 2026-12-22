@@ -86,6 +86,7 @@ typedef struct
 	byte  act;
 	byte  leg;   // which leg it belongs to
 	byte  last;  // the leg's last point
+	byte  low;   // only a ducked player fits here (Bot_Low)
 } botpoint_t;
 
 typedef struct
@@ -132,6 +133,82 @@ static int Bot_Solid( edict_t *me, const vec3_t at )
 {
 	trace_t tr = SV_Move( at, me->v.mins, me->v.maxs, at, MOVE_NORMAL, me, false );
 	return tr.startsolid || tr.allsolid;
+}
+
+/* The two hulls a player has (the engine's hull 1 standing, 3 ducked)
+   and where each one's middle stands over a route point's feet: a point
+   in a vent was tested, put on and raised as if he stood there (K13's
+   third whole run, c1a1c 2026-12-16: points 71-91 a vent, every one
+   "inside something solid", the put-on at 81 raised 31 units clear, out
+   of the vent and on top of it, 85 assists and the map's 15 minutes) */
+static vec3_t bot_stand_min = { -16.0f, -16.0f, -36.0f }, bot_stand_max = { 16.0f, 16.0f, 36.0f };
+static vec3_t bot_duck_min = { -16.0f, -16.0f, -18.0f }, bot_duck_max = { 16.0f, 16.0f, 18.0f };
+
+static float Bot_Rise( const botpoint_t *p )
+{
+	return p->low ? 19.0f : 37.0f;
+}
+
+/* where his middle goes for point `p`, `lift` units over it */
+static void Bot_Centre( const botpoint_t *p, float lift, vec3_t out )
+{
+	VectorSet( out, p->x, p->y, p->z + Bot_Rise( p ) + lift );
+}
+
+/* whether the hull point `p` needs (ducked or standing) starts in
+   something solid at `at` (anything solid: the world, a door, a crate) */
+static int Bot_SolidFor( edict_t *me, const botpoint_t *p, const vec3_t at )
+{
+	trace_t tr = SV_Move( at, p->low ? bot_duck_min : bot_stand_min, p->low ? bot_duck_max : bot_stand_max, at,
+		MOVE_NORMAL, me, false );
+	return tr.startsolid || tr.allsolid;
+}
+
+/* Whether only a ducked player fits at a route point: the standing hull
+   meets the map's own world there and the ducked one doesn't. Read from
+   the map itself, not the route's word for the move, so every route a
+   vent passes through gets it: the generated one says "crouch" only for
+   a plain walk (a breakable grate, a door or a drop in a vent is said as
+   that), and a speedrun's points say how its runner moved. The world
+   only: a door or a grate shut now is opened or broken by the time he
+   is there. Rule 0: a deathmatch bot's waypoints carry a crouch flag
+   placed by hand or recorded from a player; ours asks the engine's own
+   hulls at each point, so it needs neither. */
+static int Bot_Low( const botpoint_t *p )
+{
+	vec3_t  up, down;
+	trace_t ts, td;
+
+	if( p->act == ACT_CROUCH )
+		return 1;
+	if( p->act == ACT_CLIMB || p->act == ACT_SWIM || p->act == ACT_LIFT )
+		return 0;
+	VectorSet( up, p->x, p->y, p->z + 37.0f );
+	VectorSet( down, p->x, p->y, p->z + 19.0f );
+	ts = SV_MoveNoEnts( up, bot_stand_min, bot_stand_max, up, MOVE_NOMONSTERS, NULL );
+	if( !ts.startsolid && !ts.allsolid )
+		return 0;
+	td = SV_MoveNoEnts( down, bot_duck_min, bot_duck_max, down, MOVE_NOMONSTERS, NULL );
+	return !td.startsolid && !td.allsolid;
+}
+
+static void Bot_Hold( const char *what, int *held, int want );
+
+/* A put-on at point `p` (`at` its hull's middle): ducked first when the
+   point is low, as the game's own movement leaves a player who ducked
+   into a vent (FL_DUCKING, the ducked hull, the ducked eye; the engine's
+   move keeps him so while the standing hull doesn't fit), else he would
+   arrive standing in the vent's roof */
+static void Bot_PutOn( edict_t *me, const botpoint_t *p, const vec3_t at )
+{
+	if( me && p->low )
+	{
+		me->v.flags |= FL_DUCKING;
+		me->v.view_ofs[2] = 12.0f;
+		SV_SetMinMaxSize( me, bot_duck_min, bot_duck_max, false );
+		Bot_Hold( "duck", &bot.ducking, 1 );
+	}
+	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", at[0], at[1], at[2], cl.viewangles[YAW] ));
 }
 
 static char bot_prev[32];
@@ -293,8 +370,14 @@ static void Bot_Load( const char *map, const char *from )
 	}
 	Mem_Free( file );
 	bot.have = bot.n > 0;
-	Bot_Say( "rp-bot: %s entered from %s: %s (%d points, %d legs)\n", map, from,
-		bot.have ? "its route" : "no route", bot.n, bot.legs );
+	{
+		int k, lows = 0;
+
+		for( k = 0; k < bot.n; k++ )
+			lows += bot.p[k].low = (byte)Bot_Low( &bot.p[k] );
+		Bot_Say( "rp-bot: %s entered from %s: %s (%d points, %d legs, %d low)\n", map, from,
+			bot.have ? "its route" : "no route", bot.n, bot.legs, lows );
+	}
 }
 
 static edict_t *Bot_Player( void )
@@ -431,9 +514,10 @@ static void Bot_Assist( const botpoint_t *p, float d )
 
 		for( k = bot.at + 1; k < bot.n && k <= bot.at + 5; k++ )
 		{
-			vec3_t c = { bot.p[k].x, bot.p[k].y, bot.p[k].z + 37.0f };
+			vec3_t c;
 
-			if( !Bot_Solid( me, c ))
+			Bot_Centre( &bot.p[k], 0.0f, c );
+			if( !Bot_SolidFor( me, &bot.p[k], c ))
 			{
 				ahead = k;
 				break;
@@ -473,16 +557,21 @@ static void Bot_Assist( const botpoint_t *p, float d )
 		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 		return;
 	}
-	vec3_t  at = { p->x, p->y, p->z + 37.0f };
+	vec3_t  at;
 	int     lift = 0;
 
+	Bot_Centre( p, 0.0f, at );
 	if( me )
 	{
-		while( lift <= 72 && Bot_Solid( me, at ))
+		/* raised out of a floor or a ramp; a low point no more than a
+		   step (its roof is a vent's: over it is outside the vent) */
+		while( lift <= ( p->low ? 18 : 72 ) && Bot_SolidFor( me, p, at ))
 		{
-			lift += 18;
-			at[2] = p->z + 37.0f + lift;
+			lift += p->low ? 6 : 18;
+			Bot_Centre( p, (float)lift, at );
 		}
+		if( lift > ( p->low ? 18 : 72 ))
+			lift = 73;
 		if( lift > 72 )
 		{
 			/* the point is in something solid (the full run: c3a1a's
@@ -494,9 +583,10 @@ static void Bot_Assist( const botpoint_t *p, float d )
 
 			for( k = bot.at + 1; k < bot.n && k <= bot.at + 4; k++ )
 			{
-				vec3_t c = { bot.p[k].x, bot.p[k].y, bot.p[k].z + 37.0f };
+				vec3_t c;
 
-				if( !Bot_Solid( me, c ))
+				Bot_Centre( &bot.p[k], 0.0f, c );
+				if( !Bot_SolidFor( me, &bot.p[k], c ))
 				{
 					ahead = k;
 					break;
@@ -508,7 +598,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 					bot.at + 1, bot.n, bot.map, ahead + 1 );
 				bot.at = ahead;
 				p = &bot.p[ahead];
-				VectorSet( at, p->x, p->y, p->z + 37.0f );
+				Bot_Centre( p, 0.0f, at );
 				lift = 0;
 			}
 			else if( bot.at + 1 >= bot.n && Bot_Next( ))
@@ -530,15 +620,17 @@ static void Bot_Assist( const botpoint_t *p, float d )
 				const botpoint_t *b = &bot.p[bot.at - 1];
 				Bot_Say( "rp-bot: point %d of %d on %s is inside something solid: put back at point %d\n",
 					bot.at + 1, bot.n, bot.map, bot.at );
-				VectorSet( at, b->x, b->y, b->z + 37.0f );
+				Bot_Centre( b, 0.0f, at );
+				p = b;
 			}
 		}
 	}
 	bot.assists++;
 	bot.total_assists++;
-	Bot_Say( "rp-bot: assist %d on %s: put %.0f units on, at point %d of %d (%.0f %.0f %.0f)%s\n", bot.assists,
-		bot.map, d, bot.at + 1, bot.n, at[0], at[1], at[2] - 37.0f, lift && lift <= 72 ? ", raised clear" : "" );
-	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", at[0], at[1], at[2], cl.viewangles[YAW] ));
+	Bot_Say( "rp-bot: assist %d on %s: put %.0f units on, at point %d of %d (%.0f %.0f %.0f)%s%s\n", bot.assists,
+		bot.map, d, bot.at + 1, bot.n, at[0], at[1], p->z, lift && lift <= 72 ? ", raised clear" : "",
+		p->low ? ", ducked" : "" );
+	Bot_PutOn( me, p, at );
 	bot.assist_t = sv.time;
 	bot.assist_from = bot.at > 0 ? bot.at - 1 : 0;
 }
@@ -801,9 +893,10 @@ void RP_Bot( void )
 		{
 			for( k = bot.assist_from + 2; k < bot.n && k <= bot.assist_from + 6; k++ )
 			{
-				vec3_t c = { bot.p[k].x, bot.p[k].y, bot.p[k].z + 37.0f };
+				vec3_t c;
 
-				if( !Bot_Solid( me, c ))
+				Bot_Centre( &bot.p[k], 0.0f, c );
+				if( !Bot_SolidFor( me, &bot.p[k], c ))
 				{
 					ahead = k;
 					break;
@@ -813,13 +906,15 @@ void RP_Bot( void )
 			if( ahead >= 0 )
 			{
 				const botpoint_t *b = &bot.p[ahead];
+				vec3_t           c;
 
 				Bot_Say( "rp-bot: the put-on at point %d ended in something solid three times: put on at point %d\n",
 					bot.assist_from + 2, ahead + 1 );
 				bot.at = ahead;
 				bot.best_d = 1e9f;
 				bot.best_t = now;
-				Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", b->x, b->y, b->z + 37.0f, cl.viewangles[YAW] ));
+				Bot_Centre( b, 0.0f, c );
+				Bot_PutOn( me, b, c );
 			}
 			else if( Bot_Next( ))
 			{
@@ -834,10 +929,13 @@ void RP_Bot( void )
 		else if( Bot_Solid( me, me->v.origin ) && bot.assist_from < bot.n )
 		{
 			const botpoint_t *b = &bot.p[bot.assist_from];
+			vec3_t           c;
+
 			Bot_Say( "rp-bot: stuck in something solid after the put-on at (%.0f %.0f %.0f): stepped back to point %d\n",
 				me->v.origin[0], me->v.origin[1], me->v.origin[2], bot.assist_from + 1 );
 			bot.at = bot.assist_from;
-			Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", b->x, b->y, b->z + 37.0f, cl.viewangles[YAW] ));
+			Bot_Centre( b, 0.0f, c );
+			Bot_PutOn( me, b, c );
 		}
 	}
 	/* a heartbeat every 30 s of play: where he is, so a live log shows a
@@ -1029,7 +1127,7 @@ void RP_Bot( void )
 
 		/* how */
 		Bot_Face( eye, to, p->act == ACT_CLIMB || p->act == ACT_SWIM );
-		Bot_Hold( "duck", &bot.ducking, p->act == ACT_CROUCH );
+		Bot_Hold( "duck", &bot.ducking, p->low );
 		Bot_Hold( "forward", &bot.forward, 1 );
 		if( p->act == ACT_JUMP && dxy < 120.0f && ( me->v.flags & FL_ONGROUND ) && now >= bot.pressed_until )
 		{
