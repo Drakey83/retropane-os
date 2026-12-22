@@ -276,3 +276,35 @@ pump thread.
     fix, 3.5x after.
 - **Next:** the X51v run on t0a0 with this fix (thread off) against 0201's
   ~26, then the thread fix and R484 measured against it.
+
+## 2026-12-22, 10:30: the rest of the gap was the core at 208 MHz (R969)
+
+- **What today-0214 showed** (the R967 fix, t0a0): 15.7 fps steady, the
+  spiral gone (35 rewrites). But every piece of work took ~2-3x the wall
+  time:
+  - The mixer's own math: 1,190 "cycles" a frame against 611. Game Mode's
+    `rt::cycles` is the OS timer x 192, so these are wall time.
+  - The CPU feeding the TA: 8.3 ms against 3.8.
+  - The TA: 27 ms against 17.
+- **The shell's start-up, before any game, is 2.9x slower too:**
+
+  | Start-up step | today-0201 | today-0214 |
+  |---|---|---|
+  | Wallpaper convert | 139 ms | 411 ms |
+  | Frost blur | 4.4 ms | 12.7 ms |
+
+  2.9x is 624 against 208 MHz.
+- **Bisected by the logs:** every run up to today-0210 (08:03) converts in
+  ~139 ms, and every run from today-0211 (08:15) on in ~411 ms, whatever
+  the build. today-0210 is last night's unattended OS: "standby: up at
+  300016 ms" (turbo off, R136), then "RPCMD HOME, back to the loader".
+  The way home put back only the 2700G's clock. Nothing in an image sets
+  the core's clock, so the loader and every image after it ran at 208 MHz.
+- **The 512-sample profile didn't help:** Game Mode's sampler keeps the
+  first 512 samples of each step, so "the play" was the map's first
+  half-second (texture loads). Worth fixing so a profile covers the
+  steady play (on the reminders).
+- **Fixed (R969):** rp-today turns turbo on at start, and on the way home,
+  when it finds the standby screen's point (run 208, turbo off, no PLL
+  relock), and logs the core's clock both times.
+- **Next:** the X51v run on R967 + R969 against ~26.
