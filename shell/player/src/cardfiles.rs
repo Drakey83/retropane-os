@@ -2471,14 +2471,26 @@ fn kept_cover<D: BlockDevice>(
         path[COVERS.len() + 1..COVERS.len() + 1 + key.len()].copy_from_slice(&key);
         let len = COVERS.len() + 1 + key.len();
         let lba = one_run(&mut vol, &path[..len], size);
+        // its first bytes through the volume already mounted (as
+        // `folder_pic`'s: `part` mounted the card again, its frames under
+        // this one's on the song's path, the deepest of rp-today's stack;
+        // os-slim 2026-12-22)
+        let named = core::str::from_utf8(&path[..len]).map_err(|_| "a name that isn't text")?;
+        let (mut magic, mut n) = ([0u8; 4], 0);
+        crate::cardread::with(|scratch| {
+            vol.read_range(named, 0, 4, scratch, &mut |c| {
+                let k = c.len().min(4 - n);
+                magic[n..n + k].copy_from_slice(&c[..k]);
+                n += k;
+            })
+        })
+        .map_err(|_| "not readable")?;
         let kept = Opened {
             path,
             len,
             size,
             lba,
         };
-        let mut magic = [0u8; 4];
-        let n = part(&mut *card, start, &kept, 0, &mut magic)?;
         if let Some(kind) = rp_mp3::id3::kind_of(&magic[..n]) {
             return Ok(Some(Pic {
                 file: kept,
@@ -2671,8 +2683,20 @@ fn folder_pic<D: BlockDevice>(
         size,
         lba,
     };
-    let mut magic = [0u8; 4];
-    let n = part(&mut *card, start, &pic, 0, &mut magic)?;
+    // its first bytes through the volume already mounted (not `part`,
+    // which mounts the card again: two more sector reads, and its frame
+    // under this one's on the song's path, os-slim 2026-12-22)
+    let (mut magic, mut n) = ([0u8; 4], 0);
+    let named =
+        core::str::from_utf8(&path[..cut + 1 + len]).map_err(|_| "a name that isn't text")?;
+    crate::cardread::with(|scratch| {
+        vol.read_range(named, 0, 4, scratch, &mut |c| {
+            let k = c.len().min(4 - n);
+            magic[n..n + k].copy_from_slice(&c[..k]);
+            n += k;
+        })
+    })
+    .map_err(|_| "not readable")?;
     Ok(rp_mp3::id3::kind_of(&magic[..n]).map(|kind| Pic {
         file: pic,
         at: 0,

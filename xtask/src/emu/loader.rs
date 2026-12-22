@@ -3196,11 +3196,11 @@ pub fn boot_loader_run_limit(root: &Path) -> Result<(), String> {
     if at == 0 {
         return Err(format!("run limit: the fault line names no address:{log}"));
     }
-    // rp-hang is built may-omit (ADR-0001): no walker, and its report says so.
-    if !log.contains(rp_hal_pxa27x::backtrace::NO_CHAIN) || log.contains("CHAIN ") {
+    // rp-hang is built may-omit (ADR-0001): no chain walked; its report
+    // lists the calls its stack shows instead (os-slim F4: `CALLS`).
+    if !log.contains("CALLS") || log.contains("CHAIN ") {
         return Err(format!(
-            "run limit: a may-omit image's report must say `{}` and walk nothing:{log}",
-            rp_hal_pxa27x::backtrace::NO_CHAIN
+            "run limit: a may-omit image's report must list `CALLS` and walk no chain:{log}"
         ));
     }
     if log.contains("did not return") {

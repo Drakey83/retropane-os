@@ -105,7 +105,7 @@ pub(crate) fn target_dir(root: &Path) -> PathBuf {
 /// The Thumb variant of the target (ADR-0015: cold code as Thumb).
 const THUMB_TARGET_SPEC: &str = "targets/thumbv5te-x51v-none-eabi.json";
 /// Images built as Thumb (ADR-0015); empty it to go back to all-ARM.
-const THUMB_IMAGES: &[&str] = &["rp-loader"];
+const THUMB_IMAGES: &[&str] = &["rp-loader", "rp-today"];
 /// Images built with frame pointers (ADR-0001, "The crash-screen backtrace
 /// is mode-dependent"): their crash report walks the frame chain
 /// (hal/pxa27x/src/backtrace.rs). Every other image is may-omit, has no
@@ -117,11 +117,12 @@ pub(crate) const FRAME_POINTER_IMAGES: &[&str] = &["rp-crash"];
 /// build (`core` and `compiler_builtins` too, `-Zbuild-std` builds them
 /// with these flags, so the chain is unbroken) and the walker compiled in.
 const FRAME_POINTER_FLAGS: &str =
-    "-C force-frame-pointers=yes --cfg rp_frame_pointers -Zlocation-detail=file,line";
+    "-C force-frame-pointers=yes --cfg rp_frame_pointers -Zlocation-detail=none";
 /// The X51v targets' own flags (`.cargo/config.toml`), given again wherever
-/// a build sets RUSTFLAGS, which replaces them: a panic's place without its
-/// column, which the crash line never printed (os-slim-2026-12-21.md F2).
-pub(crate) const TARGET_FLAGS: &str = "-Zlocation-detail=file,line";
+/// a build sets RUSTFLAGS, which replaces them: no panic places in the
+/// image, the crash's `CALLS` line named on the PC (os-slim-2026-12-21.md
+/// F2, F4: `cargo xtask symbols`).
+pub(crate) const TARGET_FLAGS: &str = "-Zlocation-detail=none";
 
 /// Sets up a cargo build of `image` into target folder `dir`: for a
 /// frame-pointer image ([`FRAME_POINTER_IMAGES`]) its flags, and a folder of
@@ -163,7 +164,7 @@ commands:
   adrs      the ADR index (docs/adr/README.md) must match the records
   adr-index write the ADR index from the records
   symbols   a crash report's addresses as functions and source lines:
-            `symbols <image | elf> <addr...>` (its CHAIN line, the fault address)
+            `symbols <image | elf> <addr...>` (its CHAIN or CALLS line as it is, the fault address)
   perf      the performance ratchet on the docked X51v: the device suite against
             docs/perf-floors.md (`--update` ratchets faster floors down;
             `perf noise N` sets every floor and tolerance from N runs;

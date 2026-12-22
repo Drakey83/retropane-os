@@ -5693,7 +5693,9 @@ mod image {
 
     #[panic_handler]
     fn panic(info: &core::panic::PanicInfo) -> ! {
-        match info.location() {
+        // (no place in a build without panic places, os-slim F4: `cargo
+        // xtask symbols` names the crash's address on the PC)
+        match info.location().filter(|l| l.line() != 0) {
             Some(l) => crash(format_args!("PANIC {}:{}", l.file(), l.line())),
             None => crash(format_args!("PANIC")),
         }

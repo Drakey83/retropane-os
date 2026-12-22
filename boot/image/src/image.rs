@@ -9,9 +9,10 @@ use rp_drv_pxa_uart::PxaUart;
 // one (the serial driver is small and never called there).
 #[cfg(feature = "user")]
 use rp_drv_pxa_uart as _;
-use rp_hal_pxa27x::rt::{self, Global};
+use rp_hal_pxa27x::backtrace;
 #[cfg(rp_frame_pointers)]
-use rp_hal_pxa27x::{backtrace, mmu};
+use rp_hal_pxa27x::mmu;
+use rp_hal_pxa27x::rt::{self, Global};
 use rp_hal_x51v::devices;
 
 /// Where a crash's backtrace starts: the caller's frame record (a
@@ -129,7 +130,12 @@ pub fn need<T>(v: Option<T>, what: &str) -> T {
     match v {
         Some(v) => v,
         None => {
+            // (no place in a build without panic places, os-slim F4: the
+            // crash's `CALLS` line names it on the PC)
             let at = core::panic::Location::caller();
+            if at.line() == 0 {
+                crash(format_args!("{what} refused"))
+            }
             crash(format_args!(
                 "{what} refused at {}:{}",
                 at.file(),
@@ -181,7 +187,9 @@ impl Line<'_> {
             Self::Panic(info) => {
                 w.write_str("PANIC ")?;
                 write!(w, "{}", info.message())?;
-                if let Some(l) = info.location() {
+                // (none in a build without panic places, os-slim F4: the
+                // `CALLS` line names them on the PC)
+                if let Some(l) = info.location().filter(|l| l.line() != 0) {
                     w.write_str(" at ")?;
                     w.write_str(l.file())?;
                     write!(w, ":{}", l.line())?;
@@ -199,7 +207,7 @@ impl Line<'_> {
 #[cfg(rp_frame_pointers)]
 type Trace = Option<backtrace::Chain>;
 #[cfg(not(rp_frame_pointers))]
-type Trace = ();
+type Trace = Option<u32>;
 
 /// The backtrace from frame pointer `fp`, walked if `walk` (the first crash
 /// of a run). The walk reads only word-aligned SDRAM, by `try_read`, which
@@ -208,8 +216,13 @@ type Trace = ();
 fn trace(fp: u32, walk: bool) -> Trace {
     walk.then(|| backtrace::walk(fp, mmu::SDRAM, &mut |a| rt::try_read(a as usize)))
 }
+/// In a may-omit build, where the stack is at the crash: its `CALLS` line
+/// is scanned from there (os-slim F4, named on the PC by `cargo xtask
+/// symbols`), if `walk`.
 #[cfg(not(rp_frame_pointers))]
-fn trace(_fp: u32, _walk: bool) -> Trace {}
+fn trace(_fp: u32, walk: bool) -> Trace {
+    walk.then(rt::stack_pointer)
+}
 
 /// The backtrace's line: `CHAIN ...`, or what a build without frame
 /// pointers says instead.
@@ -222,8 +235,15 @@ fn trace_line(w: &mut dyn Write, t: &Trace) -> core::fmt::Result {
     w.write_char('\n')
 }
 #[cfg(not(rp_frame_pointers))]
-fn trace_line(w: &mut dyn Write, _t: &Trace) -> core::fmt::Result {
-    w.write_str(rp_hal_pxa27x::backtrace::NO_CHAIN)?;
+fn trace_line(w: &mut dyn Write, t: &Trace) -> core::fmt::Result {
+    match t {
+        Some(sp) => {
+            let code = rt::code_and_constants();
+            let code = code.start as u32..code.end as u32;
+            backtrace::calls_line(w, *sp, 2048, code, &mut |a| rt::try_read(a as usize))?;
+        }
+        None => w.write_str(rp_hal_pxa27x::backtrace::NO_CHAIN)?,
+    }
     w.write_char('\n')
 }
 

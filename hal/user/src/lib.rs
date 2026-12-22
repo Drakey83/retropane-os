@@ -226,8 +226,16 @@ pub const fn is_err(v: u32) -> bool {
 
 #[cfg(target_os = "none")]
 mod arch {
-    /// One system call.
-    #[inline(always)]
+    /// One system call. In a Thumb image (ADR-0015 option 3) an ARM
+    /// function of its own: the call's number goes in r7, which Thumb code
+    /// keeps as its frame pointer, so Thumb can't name it in `asm!`. Inlined
+    /// as before in the ARM images, which pay nothing for it.
+    #[cfg_attr(not(target_feature = "thumb-mode"), inline(always))]
+    #[cfg_attr(
+        target_feature = "thumb-mode",
+        inline(never),
+        instruction_set(arm::a32)
+    )]
     pub fn syscall(n: u32, a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
         let r: u32;
         // SAFETY: `SWI` enters the kernel, which reads r0-r3 and r7 and

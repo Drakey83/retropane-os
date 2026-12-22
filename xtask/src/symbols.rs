@@ -105,6 +105,29 @@ pub fn start_clears_fp(elf: &Path) -> Result<bool, String> {
 }
 
 /// A number as a crash report writes it (`0x` and hex) or plain hex.
+/// The call instruction a return address follows: the last instruction in
+/// `objdump` (the bytes just before it, disassembled) if it is a `bl` or
+/// `blx`, by its address.
+fn call_before(objdump: &str) -> Option<u32> {
+    let (at, insn) = objdump
+        .lines()
+        .filter_map(|l| {
+            let (at, rest) = l.split_once(':')?;
+            let at = u32::from_str_radix(at.trim(), 16).ok()?;
+            let insn = rest.split_whitespace().next()?;
+            Some((at, insn))
+        })
+        .last()?;
+    let call = insn == "bl" || insn == "blx" || insn.starts_with("bl.") || insn.starts_with("blx");
+    call.then_some(at)
+}
+
+/// A crash line's own words, passed over so the line can be given as it
+/// is (`CALLS 0x... 0x...`, `CHAIN ...`, os-slim F4).
+fn is_label(s: &str) -> bool {
+    matches!(s, "CALLS" | "CHAIN")
+}
+
 fn parse_addr(s: &str) -> Option<u32> {
     let h = s
         .strip_prefix("0x")
@@ -158,8 +181,26 @@ pub fn symbols(root: &Path, image: &str, addrs: &[String]) -> Result<Vec<String>
     }
     let symbols = code_symbols(&String::from_utf8_lossy(&nm.stdout));
     let mut out = Vec::new();
-    for a in addrs {
-        let addr = parse_addr(a).ok_or_else(|| format!("`{a}`: not an address"))?;
+    // A `CALLS` line's words are return-address candidates (os-slim F4):
+    // each kept only if the instruction before it is a call, and named by
+    // that call.
+    let candidates = addrs.first().is_some_and(|a| a == "CALLS");
+    for a in addrs.iter().filter(|a| !is_label(a)) {
+        let mut addr = parse_addr(a).ok_or_else(|| format!("`{a}`: not an address"))?;
+        if candidates {
+            let ret = addr & !1;
+            let dump = Command::new(llvm_tool("llvm-objdump"))
+                .args(["-d", "--no-show-raw-insn"])
+                .arg(format!("--start-address={:#x}", ret.saturating_sub(4)))
+                .arg(format!("--stop-address={ret:#x}"))
+                .arg(&elf)
+                .output()
+                .map_err(|e| format!("llvm-objdump: {e}"))?;
+            match call_before(&String::from_utf8_lossy(&dump.stdout)) {
+                Some(call) => addr = call,
+                None => continue,
+            }
+        }
         let function = match function_at(&symbols, addr) {
             Some((name, 0)) => name.to_string(),
             Some((name, off)) => format!("{name}+{off:#x}"),
@@ -182,6 +223,28 @@ pub fn symbols(root: &Path, image: &str, addrs: &[String]) -> Result<Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_candidate_counts_only_after_a_call() {
+        let after_bl = "\nrp-today:\tfile format elf32-littlearm\n\nDisassembly of section .text:\n\n\
+            a8010000 <f>:\na8010000:      \tbl\t0xa8020000 <g>\n";
+        assert_eq!(call_before(after_bl), Some(0xa801_0000));
+        let thumb = "a8010000:      \tmovs\tr0, #1\na8010002:      \tblx\tr3\n";
+        assert_eq!(call_before(thumb), Some(0xa801_0002));
+        let not = "a8010000:      \tmov\tr0, r1\n";
+        assert_eq!(call_before(not), None);
+    }
+
+    #[test]
+    fn a_crash_line_is_taken_as_pasted() {
+        let line = "CALLS 0xa8010004 0xa8020011";
+        let addrs: Vec<u32> = line
+            .split_whitespace()
+            .filter(|a| !is_label(a))
+            .filter_map(parse_addr)
+            .collect();
+        assert_eq!(addrs, [0xa801_0004, 0xa802_0011]);
+    }
 
     const NM: &str = "\
 a8008000 00000000 T _start

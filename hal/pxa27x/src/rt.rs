@@ -1646,6 +1646,20 @@ pub fn frame_pointer() -> u32 {
     fp
 }
 
+/// The stack pointer: where a may-omit build's crash scans for its calls
+/// (backtrace.rs, os-slim F4). Always inlined, so it is the caller's.
+#[cfg(not(rp_frame_pointers))]
+#[inline(always)]
+#[must_use]
+pub fn stack_pointer() -> u32 {
+    let sp: u32;
+    // SAFETY: reads a register; nothing else changes.
+    unsafe {
+        core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags))
+    };
+    sp
+}
+
 /// Reports an unrecoverable fault through the fault handler.
 pub(crate) fn report_fault(kind: Fault, addr: u32) -> ! {
     // The numbers the exception entries pass to rp_fault.

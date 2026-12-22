@@ -435,7 +435,9 @@ mod target {
     }
 
     /// Whether the abort came from an interrupt handler (abort mode: the
-    /// SPSR is the interrupted mode's).
+    /// SPSR is the interrupted mode's). ARM in a Thumb image too: Thumb-1
+    /// has no `mrs`.
+    #[instruction_set(arm::a32)]
     fn from_irq() -> bool {
         let spsr: u32;
         // SAFETY: reads the SPSR; called from the abort handler, in abort

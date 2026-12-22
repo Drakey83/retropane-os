@@ -1,4 +1,4 @@
-cargo-features = ["trim-paths"]
+cargo-features = ["trim-paths", "profile-rustflags"]
 
 [workspace]
 resolver = "3"
@@ -191,6 +191,51 @@ debug = true
 # from its crate's root and the image is the same from every checkout.
 trim-paths = "object"
 
+# os-slim F12 (ADR-0015 option 3): rp-today is built as Thumb, its hot
+# crates as ARM. The renderers, the blitters, memory copies and fills, the
+# SIMD helpers, the ciphers, the unpackers and the sound decoders and mixer
+# run per pixel or per sample: ARM (16 registers, conditional execution,
+# the DSP multiplies). Whole crates, not marked functions: a hot function
+# can't be missed, and LLVM never inlines across the two, so each side's
+# callees stay with it. A no-op in the ARM images. (The toolchain warns that
+# `thumb-mode` is unstable: R967, checked at every toolchain bump.)
+[profile.release.package.rp-draw]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-gfx]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-mbx-render]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-mbx3d-render]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-drv-blit2d]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-hal-mem]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-hal-simd]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-crypto]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-inflate]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-lz4]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-mp3]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-flac]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-alac]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-sbc]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-voice]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-ring]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-player]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-audio]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+
 [profile.dev]
 panic = "abort"
 
@@ -205,15 +250,19 @@ opt-level = "z"
 # was 57 KB of code, inlined and unrolled; one frame's work (two 2,048-point
 # IMDCTs, the Huffman reads) is a small part of a frame's 23 ms either way.
 [profile.release.package.rp-aac]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
 opt-level = "s"
 # Vorbis and its IMDCT (R758): for size as AAC is; a packet's work is a
 # small part of its time.
 [profile.release.package.rp-vorbis]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
 opt-level = "s"
 [profile.release.package.rp-mdct]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
 opt-level = "s"
 # Opus (R758): for size as the other codecs are.
 [profile.release.package.rp-opus]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
 opt-level = "s"
 # TLS (R642): the handshake, the certificates and the records' bookkeeping
 # run once a connection or once a 16 KB record; the ciphers, which run over

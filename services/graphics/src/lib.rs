@@ -1759,17 +1759,22 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     #[inline(never)]
     fn scene_room(&mut self) -> Result<(), Error> {
         let t = self.three_d.as_deref_mut().ok_or(Error::No3d)?;
-        let r = r3d::Renderer::new_in(
-            &mut self.pool,
-            8,
-            16,
-            rp_vram_map::PARAMS,
-            rp_vram_map::PM_TABLE,
-        )
-        .ok_or(Error::NoMemory)?;
+        // Built straight into its place, one expression: an `ok_or` on the
+        // renderer, or the scene made first and inserted after, each copied
+        // its ~6 KiB through the stack once more (os-slim F12: a 17 KB
+        // frame in the Thumb build, 85% of rp-today's stack).
         let s = t.scene.insert(Scene {
             owner: 0,
-            r,
+            r: match r3d::Renderer::new_in(
+                &mut self.pool,
+                8,
+                16,
+                rp_vram_map::PARAMS,
+                rp_vram_map::PM_TABLE,
+            ) {
+                Some(r) => r,
+                None => return Err(Error::NoMemory),
+            },
             x: 0,
             y: 0,
             w: 8,
