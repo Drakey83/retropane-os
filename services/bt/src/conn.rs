@@ -186,6 +186,11 @@ pub struct Links<const N: usize> {
     pairing: Option<Pairing>,
     /// The time as [`Links::stalled`] last gave it (ms).
     now: u32,
+    /// R945: what became of the last Connection Complete: 0 taken (the
+    /// authentication asked), 1 its length wrong, 2 not a data link, 3 no
+    /// call of ours to that address, 4 a failure. today-0203: the A50's
+    /// link was made and never authenticated, nor asked again.
+    pub made: u8,
 }
 
 /// R945: how long an authentication asked waits for the radio's key or PIN
@@ -245,6 +250,7 @@ impl<const N: usize> Links<N> {
             links: [None; N],
             pairing: None,
             now: 0,
+            made: 0,
         }
     }
 
@@ -420,6 +426,9 @@ impl<const N: usize> Links<N> {
             return Ok(0);
         };
         if usize::from(*len) != d.len() {
+            if *code == ev::CONN_COMPLETE {
+                self.made = 1;
+            }
             return Ok(0);
         }
         match *code {
@@ -534,9 +543,11 @@ impl<const N: usize> Links<N> {
                 // the voice handle; when the call ended the host thought
                 // the headset gone)
                 if d.get(9) != Some(&1) {
+                    self.made = 2;
                     return Ok(0);
                 }
                 let Some(i) = self.by_addr(&a) else {
+                    self.made = 3;
                     return Ok(0);
                 };
                 let Some(l) = self.links[i].as_mut() else {
@@ -544,6 +555,7 @@ impl<const N: usize> Links<N> {
                 };
                 l.calls = l.calls.saturating_sub(1);
                 l.paged = false;
+                self.made = if status == 0 { 0 } else { 4 };
                 if status != 0 {
                     // one of two calls crossing: the link it made, or may
                     // yet make, stands (a headset switched on calls in
