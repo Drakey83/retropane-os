@@ -117,6 +117,31 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
         .collect()
 }
 
+/// R974: every module in Half-Life's card folder (`card`) is the one just
+/// linked beside the runner (`linked`), byte for byte. `xash-os` links the
+/// runner and its modules every time but makes the card folder only with
+/// `RETROPANE_HL_FILES` set, so a run without it left yesterday's folder
+/// beside today's runner; the kit packaged both, and the runner refused
+/// engine.rpm ("built for another build of the runner": Kit 1,
+/// today-0216, the owner's "Half-Life crashes").
+fn same_modules(card: &Path, linked: &Path) -> Result<(), String> {
+    let mut found = Vec::new();
+    tree(card, "", &mut found)?;
+    for (name, at) in found.iter().filter(|(n, _)| n.ends_with(".rpm")) {
+        let fresh = linked.join(name);
+        let Ok(want) = std::fs::read(&fresh) else {
+            continue;
+        };
+        if std::fs::read(at).map_err(|e| format!("{}: {e}", at.display()))? != want {
+            return Err(format!(
+                "Half-Life's card folder holds a {name} from another build than its runner ({}): run `cargo xtask xash-os` with RETROPANE_HL_FILES set, so the two go on the card together",
+                fresh.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Every file of `dir`, with its path under it (`/`-separated).
 fn tree(dir: &Path, under: &str, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
     let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -312,6 +337,10 @@ pub fn build(root: &Path) -> Result<(), String> {
     }
     let mut hl = Vec::new();
     if xash.join(crate::xashkit::FOLDER).is_dir() && pe.is_file() {
+        same_modules(
+            &xash.join(crate::xashkit::FOLDER),
+            pe.parent().unwrap_or(&xash),
+        )?;
         tree(&xash, "", &mut hl)?;
         let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
         let stem = String::from_utf8_lossy(&rp_today::program::GAMES[0].stem).into_owned();
@@ -675,6 +704,27 @@ fn ffmpeg() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R974: a card folder whose engine.rpm isn't the one linked beside the
+    /// runner is refused (Kit 1's "crash"); the same bytes pass, and a module
+    /// the runner's folder doesn't hold isn't asked about.
+    #[test]
+    fn a_card_folder_from_another_build_than_its_runner_is_refused() {
+        let at = std::env::temp_dir().join(format!("rp-osbuild-r972-{}", std::process::id()));
+        let (card, linked) = (at.join("rp-xash"), at.join("modules"));
+        for d in [&card, &linked] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(linked.join("engine.rpm"), b"today").unwrap();
+        std::fs::write(card.join("engine.rpm"), b"today").unwrap();
+        std::fs::write(card.join("args.txt"), b"-rpfps").unwrap();
+        std::fs::write(card.join("other.rpm"), b"kept").unwrap();
+        assert_eq!(same_modules(&card, &linked), Ok(()));
+        std::fs::write(card.join("engine.rpm"), b"yesterday").unwrap();
+        let why = same_modules(&card, &linked).unwrap_err();
+        assert!(why.contains("engine.rpm from another build"), "{why}");
+        let _ = std::fs::remove_dir_all(&at);
+    }
 
     /// R545's class: the runner's fingerprint names its crates (cargo's
     /// list), `ports/` and the recipe, and is the same read twice.
