@@ -847,6 +847,7 @@ dependencies = [
  "rp-hal-mem",
  "rp-mbx-render",
  "rp-mbx3d-render",
+ "rp-shell",
  "rp-vram-map",
 ]
 

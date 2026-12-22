@@ -6521,14 +6521,18 @@ impl Shell {
     /// (or the original; R629, display-calibration.md): the theme's
     /// colors and every program's, made for the default picture, land on
     /// the chosen curve as the wallpaper and icons do. The whole screen
-    /// is drawn again.
+    /// is drawn again: marked whole, as the dial is under the draw list
+    /// (the panels' art takes it as the renderer expands it, R630), never
+    /// [`Self::restate`], which draws only where the list differs (R963:
+    /// the start-up's dial, set after the first frame, left every panel
+    /// not drawn since under the old curve, the Play key 2 steps off).
     pub fn set_dial(&mut self, step: u8, original: bool) {
         let dial = (step != rp_draw::look::DEFAULT_STEP || original)
             .then(|| rp_draw::look::from_default(step, original));
         if dial != self.dial {
             self.dial = dial;
             self.dial_key = dial.map(|_| (step, original));
-            self.restated = true;
+            self.dirty(Rect::new(0, 0, W, H));
         }
     }
 

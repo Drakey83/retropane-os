@@ -491,8 +491,27 @@ impl<'a> CpuRenderer<'a> {
                 // Aero glass in a window shows the backdrop lit by the
                 // streaks under it, as the GPU's twin does (R509).
                 if !art.frost {
-                    rp_draw::panel_cmds(r, art, cut, left, |p| {
-                        self.panel_part(frame, &p, art.xf, clip)
+                    // A gel (a key, a chip) wholly on a glass card with no
+                    // lit floor under the list (a window's floor: the lit
+                    // backdrop is set under it, as here by its clears): the
+                    // card already drawn shows through its body, as the 2D
+                    // path draws it (R705's branch of `see_through`), so its clears
+                    // are skipped and its rows blended over the card, not
+                    // set in its place (R963: the clears and rows set the
+                    // layer's alpha to the key's, and the core blended
+                    // Classic's Play key over the wallpaper: 2 steps off).
+                    let gel_on_glass = frame.floor().is_none()
+                        && self.floor.is_none()
+                        && self.streaks.is_none()
+                        && rp_draw::on_glass(frame, cmd, r);
+                    rp_draw::panel_cmds(r, art, cut, left, |p| match p {
+                        Cmd::Fill { r: f, color } if gel_on_glass => {
+                            if color != rp_draw::CLEAR {
+                                let c = rp_draw::dialed(color, self.dial.map());
+                                self.layer.fill_over(rect(f).intersect(&clip), c);
+                            }
+                        }
+                        p => self.panel_part(frame, &p, art.xf, clip),
                     });
                 } else if let Some(dy) = self.streaks {
                     // On the page layer: each glass pixel made to show over

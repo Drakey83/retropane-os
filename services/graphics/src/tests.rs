@@ -4780,6 +4780,90 @@ mod moving {
         assert_eq!(off, 0, "first {first:x?}");
     }
 
+    /// R963: Classic's music card as emu-game draws it (the shell's own
+    /// light card and light key, no transform, over the wallpaper and its
+    /// frost): the 3D core's list and the 2D path within one RGB565 step
+    /// but at the corners.
+    #[test]
+    fn classic_music_cards_key_is_composed_as_the_2d_path() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let rig_wall = || {
+            let mut r = rig();
+            r.g.two_d().dither = true;
+            for (y, row) in back.as_chunks::<480>().0.iter().enumerate() {
+                let wide: std::vec::Vec<u32> = row.iter().map(|&p| m2::widen(p)).collect();
+                r.g.two_d().wallpaper_row(y as u16, &wide);
+                let mut l = *row;
+                rp_draw::frost::light(y, &mut l, rp_draw::frost::Streaks::LIGHT);
+                r.g.two_d().frost_row(y as u16, &l);
+            }
+            r.g.two_d().wallpaper_changed();
+            let words =
+                std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
+            assert!(r.g.lend_rows(words));
+            r
+        };
+        let card = Rect::new(12, 254, 456, 76);
+        let key = Rect::new(346, 260, 64, 64);
+        let frame = || {
+            let mut f = Frame::new();
+            f.damage(Rect::new(0, 0, 480, 640));
+            f.push(Cmd::Moving { r: WIN, offset: 0 });
+            // the approved art: the run's had no transform (level 50, share 0)
+            let g = rp_shell::glass::Glass::at(None, [50, 50], 50);
+            for (r, art) in [
+                (card, g.art(rp_shell::glass::Which::Panel, true)),
+                (key, g.art(rp_shell::glass::Which::Key, true)),
+            ] {
+                f.push(Cmd::Panel {
+                    r,
+                    art,
+                    cut: 0,
+                    left: 0,
+                });
+            }
+            f.push(Cmd::Clip { r: NO_CLIP });
+            f
+        };
+        let mut three = rig_wall();
+        let mut two = rig_wall();
+        assert_eq!(three.frame_moving(&mut frame()), Step::Shown);
+        two.frame(&frame());
+        let mut off = std::vec::Vec::new();
+        for y in u32::from(card.y)..u32::from(card.bottom()) {
+            for x in u32::from(card.x)..u32::from(card.right()) {
+                let (a, b) = (three.on_screen(x, y), two.on_screen(x, y));
+                if near565(a, b) {
+                    continue;
+                }
+                let (px, py) = (x as u16, y as u16);
+                let corner = [card, key].iter().any(|p| {
+                    p.contains_point(px, py)
+                        && (px < p.x + 12 || px >= p.right() - 12)
+                        && (py < p.y + 12 || py >= p.bottom() - 12)
+                });
+                if !corner {
+                    off.push((x, y, a, b));
+                }
+            }
+        }
+        let in_key = off
+            .iter()
+            .filter(|o| key.contains_point(o.0 as u16, o.1 as u16))
+            .count();
+        let mut at = |x: u32, y: u32| (three.on_screen(x, y), two.on_screen(x, y));
+        let samples = [at(378, 278), at(378, 310), at(100, 290)];
+        assert!(
+            off.is_empty(),
+            "{} off ({in_key} in the key), first {:?}; key middle (3D, 2D) {:06x?} {:06x?}, card body {:06x?}",
+            off.len(),
+            off.first(),
+            samples[0],
+            samples[1],
+            samples[2]
+        );
+    }
+
     /// R963: a key cut at the top (slid up past a clip: `cut` rows gone)
     /// draws its lower rows as the whole key does, on both paths: the list
     /// comparison keys a panel by its whole place, not the cut (R813), so a

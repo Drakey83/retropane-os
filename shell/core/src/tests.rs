@@ -355,6 +355,23 @@ fn a_new_minute_redraws_only_the_clocks() {
     assert!(f.dirty().contains(&TITLE_CLOCK));
 }
 
+/// R963: the contrast dial is under the draw list (the panels' art takes it
+/// in the renderer), so a new dial draws the whole screen, not only where
+/// the list differs.
+#[test]
+fn a_new_contrast_dial_draws_the_whole_screen() {
+    let mut s = shell(false);
+    drawn(&mut s);
+    drawn(&mut s);
+    s.set_dial(5, false);
+    let f = drawn(&mut s);
+    assert_eq!(f.dirty(), &[Rect::new(0, 0, W, H)]);
+    // the same dial again: nothing
+    s.set_dial(5, false);
+    let f = drawn(&mut s);
+    assert_ne!(f.dirty(), &[Rect::new(0, 0, W, H)]);
+}
+
 #[test]
 fn text_formats() {
     let mut b = [0; 32];
