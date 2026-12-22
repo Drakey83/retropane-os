@@ -2393,7 +2393,9 @@ mod tests {
     }
 
     /// LegacySync's address goes to the X51v as LegacySync wrote it or not
-    /// at all, and the relay's log never says it (its key opens the sound).
+    /// at all, and the relay's log never says it (its key opens the sound;
+    /// LegacySync's `stream` is Windows' alone).
+    #[cfg(windows)]
     #[test]
     fn the_relay_hands_over_legacysync_s_address_and_never_logs_it() {
         let p = std::path::Path::new("x");

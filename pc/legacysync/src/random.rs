@@ -39,3 +39,15 @@ pub fn fill(b: &mut [u8]) -> Result<(), String> {
 pub fn fill(_b: &mut [u8]) -> Result<(), String> {
     Err("the hub runs on Windows".into())
 }
+
+/// A new key: 16 bytes from the OS's generator as 32 hex digits (the hub's
+/// listeners' keys, Spotify's sign-in; outside `stream` so Spotify's code
+/// builds on every host, as GitHub's Linux CI builds it).
+///
+/// # Errors
+/// The generator failed.
+pub fn new_key() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    fill(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}

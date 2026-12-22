@@ -351,7 +351,7 @@ impl Socket {
                 .map_err(e)?;
         s.set_read_timeout(Some(Duration::from_secs(5)))
             .map_err(e)?;
-        let k = crate::stream::serve::new_key()?;
+        let k = crate::random::new_key()?;
         let mut key = [0u8; 16];
         for (i, b) in key.iter_mut().enumerate() {
             *b = u8::from_str_radix(&k[2 * i..2 * i + 2], 16).unwrap_or(0);

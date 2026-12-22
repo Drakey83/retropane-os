@@ -277,7 +277,9 @@ fn nothing_is_lost_or_doubled_whenever_it_is_cut() {
 }
 
 /// The connection as it is: LegacySync's own service at a socket, the
-/// X51v's own code at the other end of it.
+/// X51v's own code at the other end of it (the service, `stream`, is
+/// Windows' alone).
+#[cfg(windows)]
 #[test]
 fn over_the_service_s_own_connection() {
     use crate::spotify::service::Service;

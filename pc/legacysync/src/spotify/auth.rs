@@ -215,7 +215,7 @@ pub fn sign_in(
     client: &str,
     open: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), String> {
-    use crate::stream::serve::new_key;
+    use crate::random::new_key;
     let verifier = new_key()? + &new_key()?;
     let state = new_key()?;
     let l = TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| format!("port {PORT}: {e}"))?;

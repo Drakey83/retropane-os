@@ -22,6 +22,7 @@ pub mod capture;
 pub mod desk;
 pub mod game;
 pub mod ini;
+pub mod random;
 pub mod recordings;
 pub mod registration;
 pub mod select;

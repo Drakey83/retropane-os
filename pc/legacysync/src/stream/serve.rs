@@ -186,15 +186,8 @@ pub fn for_x51v(base: &str, key: &str) -> Result<String, String> {
     Ok(format!("{base}{}?k={key}", link::PATH))
 }
 
-/// A fresh key: 128 bits from the OS's generator, as 32 hex digits.
-///
-/// # Errors
-/// The generator failed.
-pub fn new_key() -> Result<String, String> {
-    let mut b = [0u8; 16];
-    super::random::fill(&mut b)?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
-}
+/// A fresh key: [`crate::random::new_key`].
+pub use crate::random::new_key;
 
 /// One listener served: its request read and checked, then the source's
 /// sound encoded at `rate`/`channels`/`kbps` and written as ADTS frames
