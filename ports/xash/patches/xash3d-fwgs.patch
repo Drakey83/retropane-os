@@ -16,6 +16,22 @@ index 8784293..3f97e3f 100644
  #define HISTORY_MASK	( HISTORY_MAX - 1 )
  
  #include "entity_state.h"
+diff --git a/common/com_model.h b/common/com_model.h
+index f907447..9ddfaec 100644
+--- a/common/com_model.h
++++ b/common/com_model.h
+@@ -250,7 +250,10 @@ typedef struct mextrasurf_s
+ 	unsigned short	numverts;		// world->vertexes[]
+ 	int		firstvertex;	// fisrt look up in tr.tbn_vectors[], then acess to world->vertexes[]
+ 
+-	intptr_t	reserved[32];	// just for future expansions or mod-makers
++	// RetroPane R995: 8 of the 32 words kept (ref_soft's CACHESPOT uses
++	// 0-3, ref_rp's face slots 4-7, nothing the rest): 96 bytes a surface,
++	// 860 KiB of c2a5f's 9,000 surfaces in Game Mode's 32 MiB heap
++	intptr_t	reserved[8];
+ } mextrasurf_t;
+ 
+ #ifdef SUPPORT_HL25_EXTENDED_STRUCTS
 diff --git a/common/port.h b/common/port.h
 index 9581a61..ed3529c 100644
 --- a/common/port.h
@@ -5316,10 +5332,21 @@ index 4541703..141c7d7 100644
  
  searchpath_t *FS_AddDir_Fullpath( const char *path, int flags )
 diff --git a/filesystem/io.c b/filesystem/io.c
-index d30047f..6128130 100644
+index d30047f..5f384e0 100644
 --- a/filesystem/io.c
 +++ b/filesystem/io.c
-@@ -160,7 +160,7 @@ int FS_Flush( file_t *file )
+@@ -37,7 +37,9 @@ GNU General Public License for more details.
+ #include "filesystem_internal.h"
+ #include "common/com_strings.h"
+ 
+-#define FILE_COPY_SIZE		(1024 * 1024)
++// RetroPane R995: a save's copy in 64 KiB pieces, not a 1 MiB buffer (the
++// one allocation c2a5f's first autosave could not get in Game Mode's heap)
++#define FILE_COPY_SIZE		(64 * 1024)
+ 
+ static void FS_Purge( file_t *file )
+ {
+@@ -160,7 +162,7 @@ int FS_Flush( file_t *file )
  	FS_Purge( file );
  
  	// sync
