@@ -329,7 +329,8 @@ struct Slot<'a> {
     role: Role,
     legacy: bool,
     hint: bool,
-    /// May be counted interactive by its write pattern.
+    /// May be counted interactive by its write pattern (not
+    /// [`StreamConfig::own_pace`]).
     pattern: bool,
     write: u64,
     ended: bool,
@@ -1341,11 +1342,30 @@ impl<'a> Mixer<'a> {
         } else {
             BACKGROUND_LEAD
         };
+        // R967: a game's stream ([`StreamConfig::own_pace`]: it writes on
+        // its own frame's clock, never on a wake) that ran dry within the
+        // hold is waited for at the short lead. The silence mixed ahead for
+        // it is what its return re-mixes: at the long lead that is the whole
+        // ring each time, and a game behind its sound writes again at once,
+        // so every write re-mixed ~10,800 frames and held Half-Life at
+        // 1.1 fps (today-0211 to 0213). A program fed by the wakes (a
+        // decoder) keeps the long lead: its refill comes on a later wake,
+        // and the silence ahead is what it fills seamlessly. After the hold
+        // the stream counts as gone.
+        let hw = self.hw;
         let data = self
             .slots
             .iter()
             .flatten()
-            .filter_map(Slot::data_end)
+            .filter_map(|s| {
+                s.data_end().or_else(|| {
+                    let just_dry = !s.pattern
+                        && !s.ended
+                        && s.paused_at.is_none()
+                        && s.starved_at.is_some_and(|at| hw < at + frames(HOLD_MS));
+                    just_dry.then_some(hw + INTERACTIVE_LEAD)
+                })
+            })
             .min()
             .unwrap_or(u64::MAX)
             .max(self.hw + INTERACTIVE_LEAD);
