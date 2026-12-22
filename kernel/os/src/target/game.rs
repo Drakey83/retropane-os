@@ -2948,6 +2948,7 @@ fn game_icache(op: u32, va: u32, len: u32) -> u32 {
 }
 
 #[inline(never)]
+#[optimize(size)]
 fn game_thread(entry: u32, arg: u32) -> u32 {
     if !is_game() {
         return ERR_NOT_YOURS;
