@@ -1448,9 +1448,13 @@ pub static HOLD_END: rt::Global<HoldEnd> = rt::Global::new(HoldEnd {
     needless: 0,
     needless_us: 0,
 });
-/// The margin on the estimate: the pump sees a render's end up to 1 ms
-/// late, and a frame's TA may run a little longer than the last one's.
-const END_MARGIN_US: u32 = 2_500;
+/// R993 (`-rpbeside`): the bound a TA is armed beside a render on
+/// (`rp_port::beside`: the window's quickest render against its slowest
+/// TA), in place of run 314's guess from the last frame.
+pub static BESIDE: rt::Global<rp_port::beside::Beside> =
+    rt::Global::new(rp_port::beside::Beside::new());
+/// The OS timer's ticks a ms (13 ticks are 4 us).
+const TICKS_MS: u32 = 3_250;
 
 /// R340 (run 305): a frame's primitives fed by class, solid first, then
 /// blended ([`chain::Chain`]'s build); `-rpnosort` the program's order.
@@ -2282,6 +2286,7 @@ impl Chip {
                     b.ta_n += 1;
                 });
                 o.ta_us = us;
+                BESIDE.with(|b| b.note_ta(us));
                 frame_ev(
                     FrameKind::TaDone,
                     o.pm_frame,
@@ -2618,6 +2623,17 @@ impl Chip {
             he.needless_us / 1000,
             self.open.as_ref().map_or(0, |o| o.render_us),
             self.open.as_ref().map_or(0, |o| o.ta_us)
+        ));
+        let bs = BESIDE.with(|b| *b);
+        let (floor, ta_hi) = bs.bound().unwrap_or((0, 0));
+        (self.log)(format_args!(
+            "rp-gfx: R993 beside: {}; {} frames armed beside a render, {} scenes lost with a chain in flight (each a {} s strict spell); the bound now: the render at least {} us, the TA at most {} us",
+            if he.beside_ok { "on (-rpbeside)" } else { "off" },
+            he.beside,
+            bs.misses,
+            rp_port::beside::BACK_OFF_MS / 1000,
+            floor,
+            ta_hi
         ));
         let e9 = EV9.with(|e| *e);
         if e9.idle + e9.early + e9.late > 0 || e9.answer {
@@ -3190,6 +3206,16 @@ impl Open {
                         }
                     ));
                 }
+                if at.is_some() {
+                    // R993: a scene lost with a chain in flight: strict
+                    // order for a while
+                    BESIDE.with(|b| {
+                        b.miss(
+                            rt::ticks()
+                                .wrapping_add(rp_port::beside::BACK_OFF_MS * TICKS_MS),
+                        )
+                    });
+                }
                 EV9.with(|e| {
                     match at {
                         None => e.idle += 1,
@@ -3243,6 +3269,7 @@ impl Open {
         regs.write32(MBX + reg::ENABLE, self.en);
         if ok {
             self.render_us = us;
+            BESIDE.with(|b| b.note_render(us));
             frame_ev(FrameKind::RenderDone, self.pm_frame, us, 1);
             mem_back(regs, self.overlap);
             Ok(us)
@@ -3516,6 +3543,7 @@ impl Open {
         }
         if let Some(t0) = self.rendering.take() {
             self.render_us = us_since(t0);
+            BESIDE.with(|b| b.note_render(self.render_us));
             frame_ev(FrameKind::RenderDone, self.pm_frame, self.render_us, 0);
         }
         regs.write32(MBX + reg::CLEAR, m3::RENDER_DONE);
@@ -4207,8 +4235,10 @@ impl Screen for Chip {
                 && let Some(t0) = o.rendering
                 && !o.render_done_now(regs)
             {
-                let left = o.render_us.saturating_sub(us_since(t0));
-                if !HOLD_END.with(|h| h.beside_ok) || left < o.ta_us + END_MARGIN_US {
+                let elapsed = us_since(t0);
+                if !HOLD_END.with(|h| h.beside_ok)
+                    || !BESIDE.with(|b| b.safe(elapsed, rt::ticks()))
+                {
                     if HOLD_END.with(|h| h.defer) && o.pending.is_none() {
                         // the arm put off to the pump, the program let go
                         defer = true;

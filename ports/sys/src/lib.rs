@@ -22,6 +22,7 @@
 
 pub mod behind;
 pub mod bench;
+pub mod beside;
 pub mod clock;
 pub mod files;
 pub mod gfx;
