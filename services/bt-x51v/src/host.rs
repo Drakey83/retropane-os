@@ -41,8 +41,6 @@ use rp_bt::conn::link::{
 
 /// HCI_QoS_Setup (Bluetooth 1.2, Vol 2 Part E 7.2.6).
 const QOS_SETUP: u16 = 0x0807;
-/// HCI_Change_Connection_Packet_Type (Vol 2 Part E 7.1.14).
-const CHANGE_PACKET_TYPE: u16 = 0x040F;
 /// R885: the sound's rate asked for (bytes a second): SBC at bitpool 53,
 /// 44.1 kHz joint stereo, its headers counted, with room over it.
 pub const QOS_TOKEN_RATE: u32 = 48_000;
@@ -926,16 +924,13 @@ impl Host {
     fn stay_active(&mut self, port: &mut Uart, h: u16) {
         let mut p = [0u8; 4];
         p[..2].copy_from_slice(&h.to_le_bytes());
-        // R937: every packet type up to DH5 on this link, whoever called.
-        // A link the device made (the A50 calling in at start-up) was
-        // never told: `conn::PACKET_TYPES` went only with our own page.
-        // A Bluetooth 1.2 radio (the BRF6150) may hold an incoming link
-        // to one-slot packets, about 21.6 KB/s; the OS's music measured
-        // 17-20 KB/s (today-0178 to 0216) where our own pages carried
-        // 270-309 kbps (bta2dp-0030). Linux's stack (a finding) sends this
-        // on every incoming link of a radio older than 2.0.
-        p[2..].copy_from_slice(&conn::PACKET_TYPES.to_le_bytes());
-        self.command(port, CHANGE_PACKET_TYPE, &p);
+        // R937: no Change Connection Packet Type here. 4de50d25 asked DH5
+        // on every secure link: today-0218 showed the radio at 5 slots on
+        // both, the A50's room no different (592 pieces/s against
+        // today-0178's 596), and the game's headset at 10 buffers a second
+        // with the controller's link (93 reports a second) given 5 slots
+        // too, so it is taken out; the radio's own slots and role are
+        // still logged (`Host::air`).
         p[2..].copy_from_slice(&POLICY_ROLE_SWITCH.to_le_bytes());
         self.command(port, WRITE_LINK_POLICY, &p);
         p[2..].copy_from_slice(&FLUSH_SLOTS.to_le_bytes());

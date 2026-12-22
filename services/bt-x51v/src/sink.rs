@@ -39,11 +39,18 @@ pub enum Stage {
     Over,
 }
 
-/// The stream's packets are sent at most this many pieces ahead of the
-/// radio: a full packet (an MTU of SBC frames) is about three of the
-/// BRF6150's 339-byte pieces, so two packets in flight keep the air busy
-/// without filling the radio's buffers with music that may yet be late.
-const AHEAD: u16 = 6;
+/// The most of the radio's pieces one media packet takes: an MTU of SBC
+/// frames (672 bytes) in the BRF6150's 339-byte pieces is two at most.
+///
+/// R937: a packet is sent when the radio has room for it, so all six of
+/// its buffers stay in flight. Until today-0218 the stream waited for
+/// three free (half of six), so at most four were in flight and the
+/// link's measured room was 50-59 pieces a second in every OS run,
+/// barely bitpool 17; the test images that kept the radio full carried
+/// 100-114 (bta2dp-0030; run 37, capped at four of six, had a 4 s slow
+/// spell). Not yet proven the cause: the next kit's room says. The music's lateness is bounded by the headset's 200 ms,
+/// not by holding buffers back: six pieces are about 25 ms of music.
+const PIECES: u16 = 2;
 /// R878: the silent start's length (ms): about 30 of the radio's pieces
 /// on a busy air, the level within one step.
 const PROBE_MS: u32 = 500;
@@ -759,7 +766,7 @@ impl Sink {
     }
 
     /// Whether a chunk can be encoded and sent now: streaming, and the
-    /// radio has room for a packet within [`AHEAD`] pieces.
+    /// radio has room for a packet ([`PIECES`]).
     #[must_use]
     pub fn can_take(&self, host: &Host) -> bool {
         self.room_for(host) && self.probe.is_none()
@@ -776,7 +783,7 @@ impl Sink {
         self.stage == Stage::Streaming
             && self.stream.is_some()
             && host.awake()
-            && host.room.free() >= host.reserve.saturating_add(AHEAD / 2)
+            && host.room.free() >= host.reserve.saturating_add(PIECES)
     }
 
     /// R878: while the stream starts, silence at the top level as fast as
