@@ -282,6 +282,9 @@ struct Dev {
     /// R945: HID's control channel asked for on this link (once: beside
     /// SDP for a controller just paired, else after it).
     hid_asked: bool,
+    /// R945: its layout asked by SDP on a reconnect (once a link), its
+    /// bond holding none.
+    layout_asked: bool,
     /// Paired just now: this host opens HID's channels (a device opens
     /// them itself only when it reconnects).
     opens: bool,
@@ -1485,6 +1488,26 @@ impl Service {
             let on = d.link;
             d.mine[0] = self.host.open(port, on, psm::HID_CONTROL).ok();
         }
+        // R945: a controller back whose bond holds no layout (kept before
+        // 2026-12-21, when a long one kept nothing): its record asked by
+        // SDP beside its own HID channels, so its buttons read without a
+        // pairing again; the record's reading keeps it in the bond
+        if let Some(d) = self.dev.as_mut()
+            && d.kind == Kind::Controller
+            && !d.opens
+            && !d.layout_asked
+            && d.sdp.is_none()
+            && now.wrapping_sub(d.since) > 2000
+            && self
+                .host
+                .bonds
+                .get(&d.addr)
+                .is_some_and(|b| b.descriptor().is_empty())
+        {
+            d.layout_asked = true;
+            let on = d.link;
+            let _ = self.host.open(port, on, psm::SDP);
+        }
         for c in got.channels.into_iter().flatten() {
             if FILES
                 && self.peer.is_some()
@@ -1745,6 +1768,7 @@ impl Service {
             since: now,
             asked_full: false,
             hid_asked: false,
+            layout_asked: false,
             sdp: None,
             have: 0,
             tid: 0,
