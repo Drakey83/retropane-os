@@ -707,21 +707,21 @@ mod image {
             }
         );
     }
-    /// R969: the core at Dell's 624 MHz, never a clock left behind. The
+    /// R969: the core at its turbo point, never a clock left behind. The
     /// image inherits the loader's clock, and a trip home from the standby
     /// screen (turbo off, 208 MHz) left the loader there: every image after
     /// it ran at a third of the speed, Half-Life 15.7 fps against ~26
     /// (today-0211 to 0215; the wallpaper's convert 411 ms against 139).
-    /// Turbo goes on only from the point the standby screen leaves (run
-    /// 208, turbo 624: no PLL relock, the bus unchanged); any other point is
-    /// logged and left alone. Said in the run log at the start and at the
+    /// Turbo goes on only from the point the standby screen leaves
+    /// ([`clocks::Point::turbo_left_off`]: no PLL relock, the bus
+    /// unchanged); any other point is logged and left alone. Said in the run log at the start and at the
     /// way home, so a slow inherited clock shows in every log.
     #[inline(never)]
     pub(crate) fn core_full_speed(when: &str) {
         use rp_hal_pxa27x::clocks;
         let p = clocks::read().point();
         let found = p.core_khz() / 1000;
-        let fixed = !p.turbo && !p.half && p.l == 16 && p.n2 == 6;
+        let fixed = p.turbo_left_off();
         if fixed {
             clocks::set_turbo(true);
         }
