@@ -1223,6 +1223,9 @@ pub struct Shell {
     /// What Today's calendar panel shows, worked from the store when it
     /// changes ([`today_feed`]).
     feed: core::cell::RefCell<today_feed::Feed>,
+    /// The clouds' font ([`sky::cloud_glyphs`]): built in off the X51v, made
+    /// by the image at start on it (`set_clouds`, its covers in the pool).
+    clouds: &'static Font,
     /// Today's card slot's page (R665; taken modulo the cards shown).
     card_at: u8,
     /// The radios as the OS hands them over (Today's Wireless card).
@@ -1787,6 +1790,7 @@ macro_rules! shell_start {
         rp_hal_mem::in_place!($($how)* Shell {
             apps: apps::Apps::new(),
             feed: core::cell::RefCell::new(today_feed::Feed::new()),
+            clouds: sky::start_clouds(),
             card_at: 0,
             radios: rp_app::radio::Now::OFF,
             devices: [None; 8],
@@ -2915,7 +2919,7 @@ impl Shell {
         self.scene(f);
         self.look(f);
         self.home_over(f);
-        Self::glow_pass(f, 0);
+        self.glow_pass(f, 0);
         self.contrast_pass(f, 0);
         (self.screen, self.menu_open, self.focus, self.pressed) = saved;
         let k = rp_draw::changes::KEY_WORDS;
@@ -6265,7 +6269,7 @@ impl Shell {
         // Words on the glass over the wallpaper glow (an app's own window
         // over its backdrop reads without).
         if self.screen != Screen::Program {
-            Self::glow_pass(f, 0);
+            self.glow_pass(f, 0);
         }
         // A desktop program's Start menu over everything (after its home
         // and any app).
@@ -6276,7 +6280,7 @@ impl Shell {
                 let style = self.style_now();
                 f.map_colors_from(start, |c, text| look_color(c, text, style));
             }
-            Self::glow_pass(f, start);
+            self.glow_pass(f, start);
         }
         self.contrast_pass(f, 0);
         // The list kept for the next frame, and a restatement's areas:
@@ -6509,7 +6513,7 @@ impl Shell {
         // mountains): a program drawn on the wallpaper itself, no window
         // under it, glows as the shell's own screens do
         if self.screen != Screen::Program || !self.windowed() {
-            Self::glow_pass(f, 0);
+            self.glow_pass(f, 0);
         }
     }
 
@@ -6533,10 +6537,10 @@ impl Shell {
     /// look's light words, light under the light look's dark ones). Not
     /// the sky's glyphs nor the weather's word shadows (they are the
     /// words' own glow already).
-    fn glow_pass(f: &mut Frame, start: usize) {
+    fn glow_pass(&self, f: &mut Frame, start: usize) {
         f.glow_words(start, |font, c| {
             core::ptr::eq(font, &sky::SKY)
-                || core::ptr::eq(font, &sky::CLOUDS)
+                || core::ptr::eq(font, self.clouds)
                 || c == weather_app::SHADOW_LIGHT
                 || c == weather_app::SHADOW_DARK
         });

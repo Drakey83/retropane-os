@@ -2217,6 +2217,9 @@ mod image {
         // timer's ticks, 3.25 MHz.
         wall.set_clock(rt::ticks);
         let (wall_words, rest) = rest.split_at_mut(rp_today::WALLPAPER_BYTES.div_ceil(4));
+        // The sky's cloud covers (os-slim F7: packed in the image, here
+        // unpacked)
+        let (cloud_words, rest) = rest.split_at_mut(rp_shell::sky::CLOUD_BYTES.div_ceil(4));
         let (radar_px, rest) = rest.split_at_mut(rp_today::RADAR_WORDS);
         let (dial_px, rest) = rest.split_at_mut(rp_shell::station::DIAL_WORDS);
         // The user's own wallpaper's decode (O3b, 1.2 MB): its sums, used
@@ -2595,6 +2598,29 @@ mod image {
             crash(format_args!("wallpaper unpacking: {e:?}"))
         }
         let unpacked_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+        let t0 = rt::ticks();
+        let clouds = &mut rp_hal_mem::words_as_bytes_mut(cloud_words)[..rp_shell::sky::CLOUD_BYTES];
+        if let Err(e) = rp_today::unpack_clouds(rp_today::CLOUDS_PACKED, clouds) {
+            crash(format_args!("cloud unpacking: {e:?}"))
+        }
+        let clouds_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+        let clouds: &'static [u8] = clouds;
+        let Ok(clouds) = <&'static [u8; rp_shell::sky::CLOUD_BYTES]>::try_from(clouds) else {
+            crash(format_args!("the clouds' covers"))
+        };
+        static CLOUD_GLYPHS: rt::Slot<[rp_draw::Glyph; rp_shell::sky::CLOUD_GLYPH_COUNT]> =
+            rt::Slot::new();
+        static CLOUD_FONT: rt::Slot<rp_draw::Font> = rt::Slot::new();
+        let Some(clouds) = CLOUD_GLYPHS
+            .put_with(|| rp_shell::sky::cloud_glyphs(clouds))
+            .and_then(|g| {
+                let g: &'static [rp_draw::Glyph] = g;
+                CLOUD_FONT.put_with(move || rp_shell::sky::clouds_font(g))
+            })
+        else {
+            crash(format_args!("the clouds' font"))
+        };
+        let clouds: &'static rp_draw::Font = clouds;
         // Rewritten when the user picks another (O3b), between frames.
         let wallpaper: &'static mut [u8] = wall_bytes;
         // The radar's base map as layers (R184, rp_weather::maplayers): the
@@ -2640,9 +2666,12 @@ mod image {
         let mut scratch = RainScratch { view: rain_view };
         let _ = writeln!(
             RunLog,
-            "wallpaper unpacked: {} -> {} bytes in {unpacked_us} us",
+            "wallpaper unpacked: {} -> {} bytes in {unpacked_us} us; the clouds {} -> {} bytes in {clouds_us} us, {} glyphs",
             WALLPAPER_PACKED.len(),
-            wallpaper.len()
+            wallpaper.len(),
+            rp_today::CLOUDS_PACKED.len(),
+            rp_shell::sky::CLOUD_BYTES,
+            clouds.glyphs.len(),
         );
         let t0 = rt::ticks();
         let wall_split = rp_today::show_gpu(two_d, wallpaper, rt::delay_us, wall);
@@ -2833,6 +2862,7 @@ mod image {
             crash(format_args!("no room for the shell's state"))
         };
         shell.set_dials(dials);
+        shell.set_clouds(clouds);
         shell.keep_lists(shown_words);
         shell.give_apps(rp_hal_mem::words_as_bytes_mut(apps_words));
         // The organiser's entries open the app programs on the card.

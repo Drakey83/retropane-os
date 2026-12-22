@@ -866,6 +866,23 @@ pub fn unpack_wallpaper(packed: &[u8], dst: &mut [u8]) -> Result<(), rp_inflate:
     Ok(())
 }
 
+/// The sky's cloud covers, packed by the build (`rp_inflate::plane`,
+/// docs/research/os-slim-2026-12-21.md F7).
+pub static CLOUDS_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clouds.rppl"));
+
+/// Unpacks [`CLOUDS_PACKED`] into `dst` ([`rp_shell::sky::CLOUD_BYTES`]),
+/// laid out as `sky-cloud.alpha` (`rp_shell::sky::cloud_glyphs`).
+///
+/// # Errors
+/// A `dst` of another size, or damaged bytes.
+pub fn unpack_clouds(packed: &[u8], dst: &mut [u8]) -> Result<(), rp_inflate::Error> {
+    if dst.len() != rp_shell::sky::CLOUD_BYTES {
+        return Err(rp_inflate::Error::Bad);
+    }
+    rp_inflate::unpack_planes(packed, &rp_shell::sky::CLOUD_PLANES, dst)?;
+    Ok(())
+}
+
 /// An empty picture description (room for one made at start).
 pub const NO_IMAGE: Image = Image {
     w: 0,
@@ -2487,6 +2504,34 @@ mod tests {
             let w = ui.width(n.as_bytes());
             assert!(w <= rp_shell::NOTICE_W, "{n}: {w} px");
         }
+    }
+
+    /// The packed clouds unpack to `sky-cloud.alpha` byte for byte, and the
+    /// glyphs made of them are the built-in font's: the X51v draws the
+    /// clouds the PC's tests draw. Damage is refused.
+    #[test]
+    fn the_packed_clouds_unpack_to_the_built_in_clouds() {
+        let raw = include_bytes!("../../core/src/sky-cloud.alpha");
+        let mut out = vec![0u8; rp_shell::sky::CLOUD_BYTES];
+        assert_eq!(unpack_clouds(CLOUDS_PACKED, &mut out), Ok(()));
+        assert!(out == raw[..], "unpacked clouds differ");
+        let leaked: &'static [u8] = Box::leak(out.into_boxed_slice());
+        let all: &'static [u8; rp_shell::sky::CLOUD_BYTES] = leaked.try_into().unwrap();
+        let made = rp_shell::sky::cloud_glyphs(all);
+        let built = rp_shell::sky::CLOUDS.glyphs;
+        assert_eq!(made.len(), built.len());
+        for (m, b) in made.iter().zip(built) {
+            assert_eq!(
+                (m.w, m.h, m.left, m.top, m.advance, m.sub, m.cover),
+                (b.w, b.h, b.left, b.top, b.advance, b.sub, b.cover)
+            );
+        }
+        let mut bad = CLOUDS_PACKED.to_vec();
+        let mid = bad.len() / 2;
+        bad[mid] ^= 0x10;
+        let mut out = vec![0u8; rp_shell::sky::CLOUD_BYTES];
+        assert!(unpack_clouds(&bad, &mut out).is_err() || out != raw[..]);
+        assert!(unpack_clouds(CLOUDS_PACKED, &mut out[..1000]).is_err());
     }
 
     /// The image's own packed wallpaper unpacks to the planes it was made

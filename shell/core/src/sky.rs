@@ -119,38 +119,26 @@ const fn flake_cover() -> [u8; FLAKE * FLAKE] {
 const BIG: (usize, usize) = (128, 40);
 const SMALL: (usize, usize) = (80, 32);
 const SHAPES: usize = 8;
-const CLOUD_ALL: &[u8; 4 * BIG.0 * BIG.1 + 4 * SMALL.0 * SMALL.1] =
-    include_bytes!("sky-cloud.alpha");
+/// The clouds' covers end to end, the four long then the four small, as
+/// `sky-cloud.alpha` holds them (30,720 B).
+pub const CLOUD_BYTES: usize = 4 * BIG.0 * BIG.1 + 4 * SMALL.0 * SMALL.1;
+/// The long clouds' covers as one plane (four 128 x 40 masks, one under
+/// the other) and the small ones' (four 80 x 32), for packing.
+pub const CLOUD_PLANES: [(usize, usize); 2] = [(BIG.0, 4 * BIG.1), (SMALL.0, 4 * SMALL.1)];
 
-/// Big cloud `k`'s coverage.
-const fn big(k: usize) -> [u8; BIG.0 * BIG.1] {
-    let mut c = [0u8; BIG.0 * BIG.1];
-    let mut i = 0;
-    while i < c.len() {
-        c[i] = CLOUD_ALL[k * BIG.0 * BIG.1 + i];
-        i += 1;
-    }
-    c
-}
-
-/// Small cloud `k`'s coverage.
-const fn small(k: usize) -> [u8; SMALL.0 * SMALL.1] {
-    let mut c = [0u8; SMALL.0 * SMALL.1];
-    let mut i = 0;
-    while i < c.len() {
-        c[i] = CLOUD_ALL[4 * BIG.0 * BIG.1 + k * SMALL.0 * SMALL.1 + i];
-        i += 1;
-    }
-    c
-}
+/// The covers built in, off the X51v (the PC's tests and tools). The X51v's
+/// image carries them packed and unpacks them into the RAM pool at start
+/// ([`cloud_glyphs`], [`clouds_font`], `Shell::set_clouds`;
+/// docs/research/os-slim-2026-12-21.md F7: 30,720 B raw in the image was
+/// both loaded bytes and the image's span, Game Mode's line).
+#[cfg(not(target_os = "none"))]
+static CLOUD_ALL: [u8; CLOUD_BYTES] = *include_bytes!("sky-cloud.alpha");
 
 /// The order clouds come in: long and small by turns.
 const ORDER: [usize; SHAPES] = [0, 4, 1, 5, 2, 6, 3, 7];
 
 static DROP: [u8; DROP_W * DROP_H] = drop_cover();
 static FLAKE_PX: [u8; FLAKE * FLAKE] = flake_cover();
-static BIG_PX: [[u8; BIG.0 * BIG.1]; 4] = [big(0), big(1), big(2), big(3)];
-static SMALL_PX: [[u8; SMALL.0 * SMALL.1]; 4] = [small(0), small(1), small(2), small(3)];
 
 const fn space(advance: u8) -> Glyph {
     Glyph {
@@ -217,14 +205,22 @@ static GLYPHS: [Glyph; 9] = [
 /// moved a whole pixel every fourth (7.5 fps).
 const QUARTERS: usize = 4;
 
-/// Cloud glyph `k` (shape `k % SHAPES`, quarter `k / SHAPES`).
-const fn cloud_k(k: usize) -> Glyph {
+/// Cloud glyph `k` (shape `k % SHAPES`, quarter `k / SHAPES`), its cover
+/// in `all`.
+const fn cloud_k(all: &'static [u8; CLOUD_BYTES], k: usize) -> Glyph {
     let (shape, q) = (k % SHAPES, (k / SHAPES) as u8);
-    if shape < 4 {
-        cloud_glyph(BIG.0, BIG.1, &BIG_PX[shape], q)
+    let (w, h, at) = if shape < 4 {
+        (BIG.0, BIG.1, shape * BIG.0 * BIG.1)
     } else {
-        cloud_glyph(SMALL.0, SMALL.1, &SMALL_PX[shape - 4], q)
-    }
+        (
+            SMALL.0,
+            SMALL.1,
+            4 * BIG.0 * BIG.1 + (shape - 4) * SMALL.0 * SMALL.1,
+        )
+    };
+    let (_, from) = all.as_slice().split_at(at);
+    let (cover, _) = from.split_at(w * h);
+    cloud_glyph(w, h, cover, q)
 }
 
 /// The clouds, a font of their own: its atlas only in the clouds' colour
@@ -236,15 +232,26 @@ const fn cloud_k(k: usize) -> Glyph {
 /// uploads it into the chip's own memory (no flash, no system RAM, the
 /// same one blend a frame as before), and the recorder writes the mixed
 /// mask, so a recording plays alike.
-static CLOUD_GLYPHS: [Glyph; SHAPES * QUARTERS] = {
-    let mut g = [cloud_k(0); SHAPES * QUARTERS];
+///
+/// The glyphs of covers `all` ([`CLOUD_BYTES`], laid out as
+/// `sky-cloud.alpha`): the X51v's image makes them at start from the
+/// covers it unpacked into the RAM pool, the same glyphs as the PC's.
+#[must_use]
+pub const fn cloud_glyphs(all: &'static [u8; CLOUD_BYTES]) -> [Glyph; SHAPES * QUARTERS] {
+    let mut g = [cloud_k(all, 0); SHAPES * QUARTERS];
     let mut k = 1;
     while k < SHAPES * QUARTERS {
-        g[k] = cloud_k(k);
+        g[k] = cloud_k(all, k);
         k += 1;
     }
     g
-};
+}
+
+/// Cloud glyphs, as many as [`cloud_glyphs`] makes.
+pub const CLOUD_GLYPH_COUNT: usize = SHAPES * QUARTERS;
+
+#[cfg(not(target_os = "none"))]
+static CLOUD_GLYPHS: [Glyph; SHAPES * QUARTERS] = cloud_glyphs(&CLOUD_ALL);
 
 /// The sky's font: rain and snow (its line spans every glyph, for the
 /// renderers' bounds).
@@ -260,15 +267,49 @@ pub static SKY: Font = Font {
 const RAIN: u8 = b' ' + 7;
 const SNOW: u8 = b' ' + 8;
 
-/// The clouds' font (its line spans a large cloud).
-pub static CLOUDS: Font = Font {
-    line: 60,
-    ascent: 30,
-    first: b'A',
-    glyphs: &CLOUD_GLYPHS,
-    glow: None,
-    glows: false,
-};
+/// The clouds' font of `glyphs` ([`cloud_glyphs`]; its line spans a large
+/// cloud).
+#[must_use]
+pub const fn clouds_font(glyphs: &'static [Glyph]) -> Font {
+    Font {
+        line: 60,
+        ascent: 30,
+        first: b'A',
+        glyphs,
+        glow: None,
+        glows: false,
+    }
+}
+
+/// The clouds' font, built in (off the X51v).
+#[cfg(not(target_os = "none"))]
+pub static CLOUDS: Font = clouds_font(&CLOUD_GLYPHS);
+
+/// No clouds yet: the X51v's shell until the image gives it the font it
+/// made at start (`Shell::set_clouds`). Every cloud's place is still worked
+/// out from its glyph's size ([`Cloud::rect`]), not from this.
+#[cfg(target_os = "none")]
+static NO_CLOUDS: Font = clouds_font(&[]);
+
+/// The clouds' font a shell starts with.
+pub(crate) fn start_clouds() -> &'static Font {
+    #[cfg(not(target_os = "none"))]
+    {
+        &CLOUDS
+    }
+    #[cfg(target_os = "none")]
+    {
+        &NO_CLOUDS
+    }
+}
+
+/// A cloud glyph's mask and placement with no cover: what [`Cloud::rect`]
+/// reads, the same with covers in or not.
+const fn cloud_shape(k: usize) -> Glyph {
+    let shape = k % SHAPES;
+    let (w, h) = if shape < 4 { BIG } else { SMALL };
+    cloud_glyph(w, h, &[], (k / SHAPES) as u8)
+}
 
 /// A run of particles at x offsets `xs` (ascending, from the run's start):
 /// each gap in spaces, then the particle.
@@ -375,7 +416,15 @@ impl Cloud {
 
     /// Where its mask falls (wholly left of its pen).
     fn rect(&self) -> Rect {
-        let (l, r, t, b) = CLOUDS.ink(&[self.glyph]).unwrap_or((0, 0, 0, 0));
+        // its glyph's size and place: the same with the covers in or not
+        let k = usize::from(self.glyph.wrapping_sub(b'A'));
+        let (l, r, t, b) = if k < SHAPES * QUARTERS {
+            let g = cloud_shape(k);
+            let (x0, y0) = (i32::from(g.left), -i32::from(g.top));
+            (x0, x0 + i32::from(g.w), y0, y0 + i32::from(g.h))
+        } else {
+            (0, 0, 0, 0)
+        };
         let x0 = (i32::from(self.x) + l).max(0);
         let y0 = (i32::from(self.y) + t).max(0);
         let x1 = (i32::from(self.x) + r).max(x0);
@@ -412,6 +461,18 @@ fn weather_of(sky: rp_weather::Sky) -> Weather {
 }
 
 impl Shell {
+    /// The clouds' font the X51v's image made at start, its covers in the
+    /// RAM pool ([`cloud_glyphs`], [`clouds_font`]).
+    pub fn set_clouds(&mut self, clouds: &'static Font) {
+        self.clouds = clouds;
+    }
+
+    /// The clouds' font drawn with.
+    #[must_use]
+    pub fn clouds(&self) -> &'static Font {
+        self.clouds
+    }
+
     /// Whether the sky moves now: on the Today screen, nothing over it, a
     /// real forecast (or the previews' word, [`Shell::preview_sky`]). Not
     /// under the carousel (K9, os-0033 on the X51v: the sky stepped ~23
@@ -661,7 +722,7 @@ impl Shell {
             let glyph = [c.glyph; 2];
             // The storm's flash: a cloud twice over, lit.
             let k = if flash && g == 0 { 2 } else { 1 };
-            f.text(c.x, c.y, &CLOUDS, cloud_ink, &glyph[..k]);
+            f.text(c.x, c.y, self.clouds, cloud_ink, &glyph[..k]);
         }
         f.clip(Some(FALL));
 
