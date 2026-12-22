@@ -497,6 +497,110 @@ static int Bot_Avoided( const char *map, int at )
 	return Q_stristr( list, want ) != NULL;
 }
 
+/* The map's level changes that lead anywhere but where the route goes:
+   the bot never walks into one. The fourth whole run's c2a2f: its next
+   point after the arrival was the train ride's far end, and the straight
+   way there ran through the trigger back to c2a2e, 2 s in, twice, and the
+   loop rule broke it only on the third entry (30 minutes of play gone).
+   Read from the map's own entities (its trigger_changelevel brushes), so
+   every map is covered, not only the one that showed it. */
+#define BOT_BACKS 8
+static struct { vec3_t mins, maxs; char map[32]; } bot_back[BOT_BACKS];
+static int bot_backs;
+
+/* the quoted value after `key` in one entity's text [b, e), or "" */
+static void Bot_Key( const char *b, const char *e, const char *key, char *out, size_t size )
+{
+	const char *s = b;
+	size_t     kl = Q_strlen( key );
+
+	out[0] = 0;
+	while(( s = Q_strstr( s, "\"" )) && s < e )
+	{
+		const char *k = s + 1, *ke = Q_strstr( k, "\"" ), *v, *ve;
+
+		if( !ke || ke >= e )
+			return;
+		v = Q_strstr( ke + 1, "\"" );
+		if( !v || v >= e )
+			return;
+		ve = Q_strstr( v + 1, "\"" );
+		if( !ve || ve >= e )
+			return;
+		if((size_t)( ke - k ) == kl && !Q_strnicmp( k, key, kl ))
+		{
+			size_t n = Q_min((size_t)( ve - v - 1 ), size - 1 );
+
+			memcpy( out, v + 1, n );
+			out[n] = 0;
+			return;
+		}
+		s = ve + 1;
+	}
+}
+
+static void Bot_Backs( void )
+{
+	const char *s = sv.worldmodel ? sv.worldmodel->entities : NULL;
+
+	bot_backs = 0;
+	while( s && ( s = Q_strstr( s, "{" )) && bot_backs < BOT_BACKS )
+	{
+		const char *e = Q_strstr( s, "}" );
+		char       cls[64], map[32], model[16];
+		int        n;
+
+		if( !e )
+			break;
+		Bot_Key( s, e, "classname", cls, sizeof( cls ));
+		Bot_Key( s, e, "map", map, sizeof( map ));
+		Bot_Key( s, e, "model", model, sizeof( model ));
+		n = model[0] == '*' ? Q_atoi( model + 1 ) : -1;
+		if( !Q_stricmp( cls, "trigger_changelevel" ) && map[0] && Q_stricmp( map, bot.to ) && n > 0
+			&& n < sv.worldmodel->numsubmodels )
+		{
+			VectorCopy( sv.worldmodel->submodels[n].mins, bot_back[bot_backs].mins );
+			VectorCopy( sv.worldmodel->submodels[n].maxs, bot_back[bot_backs].maxs );
+			Q_strncpy( bot_back[bot_backs].map, map, sizeof( bot_back[0].map ));
+			bot_backs++;
+		}
+		s = e + 1;
+	}
+}
+
+/* the level change (other than the route's) that his box, moved `ahead`
+   units toward `to`, would touch and `to` itself is not inside, or -1 */
+static int Bot_IntoBack( edict_t *me, const vec3_t to, float ahead )
+{
+	vec3_t dir, lo, hi;
+	float  len;
+	int    i, k;
+
+	VectorSubtract( to, me->v.origin, dir );
+	dir[2] = 0.0f;
+	len = VectorLength( dir );
+	if( len < 1.0f )
+		return -1;
+	VectorScale( dir, Q_min( ahead, len ) / len, dir );
+	for( i = 0; i < bot_backs; i++ )
+	{
+		int in = 1, hit = 1;
+
+		for( k = 0; k < 3; k++ )
+		{
+			lo[k] = me->v.absmin[k] + dir[k];
+			hi[k] = me->v.absmax[k] + dir[k];
+			if( hi[k] < bot_back[i].mins[k] || lo[k] > bot_back[i].maxs[k] )
+				hit = 0;
+			if( to[k] < bot_back[i].mins[k] - 16.0f || to[k] > bot_back[i].maxs[k] + 16.0f )
+				in = 0;
+		}
+		if( hit && !in )
+			return i;
+	}
+	return -1;
+}
+
 static void Bot_Assist( const botpoint_t *p, float d )
 {
 	edict_t *me = Bot_Player( );
@@ -804,6 +908,7 @@ void RP_Bot( void )
 		Q_strncpy( bot.map, sv.name, sizeof( bot.map ));
 		Q_strncpy( bot.from, bot_prev[0] ? bot_prev : "(start)", sizeof( bot.from ));
 		Bot_Load( bot.map, bot.from );
+		Bot_Backs( );
 		bot.t0 = now;
 		bot.started = 0;
 		bot.assists = 0;
@@ -1127,6 +1232,22 @@ void RP_Bot( void )
 			bot.best_t = now;
 			bot.best_d = 1e9f;
 			return;
+		}
+
+		/* the way on runs into a level change the route doesn't take
+		   (c2a2f's back to c2a2e): put on at the point instead */
+		{
+			int b = Bot_IntoBack( me, to, 48.0f );
+
+			if( b >= 0 )
+			{
+				Bot_Say( "rp-bot: on %s the way to point %d runs into the level change to %s: put on\n", bot.map,
+					bot.at + 1, bot_back[b].map );
+				Bot_Assist( p, d );
+				bot.best_t = now;
+				bot.best_d = 1e9f;
+				return;
+			}
 		}
 
 		/* how */
