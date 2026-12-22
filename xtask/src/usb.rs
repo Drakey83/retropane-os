@@ -713,6 +713,50 @@ fn loader_started_after(index: &[u8], order: u32) -> bool {
     })
 }
 
+/// A run's two halves joined to the last byte either holds, a missing
+/// piece (sectors neither card holds) said in place and passed over
+/// (R951, 2026-12-21: today-0208's CF part read back empty, and the join,
+/// which ended at the first zero, showed 6,382 of its 143,846 bytes and
+/// called a run that returned one that never did).
+pub(crate) fn join_whole(sd: Option<&[u8]>, cf: Option<&[u8]>) -> Vec<u8> {
+    const SECTOR: usize = rp_hal_x51v::cardlog::SECTOR;
+    let at = |f: Option<&[u8]>, i: usize| f.and_then(|f| f.get(i)).copied().unwrap_or(0);
+    let len = sd.map_or(0, <[u8]>::len).max(cf.map_or(0, <[u8]>::len));
+    let end = (0..len)
+        .rev()
+        .find(|&i| at(sd, i) | at(cf, i) != 0)
+        .map_or(0, |i| i + 1);
+    let mut out = Vec::with_capacity(end);
+    let mut i = 0;
+    while i < end {
+        let b = at(sd, i) | at(cf, i);
+        if b != 0 {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        // a zero: the rest of this sector is the written part's end; whole
+        // sectors after it that neither card holds are a missing piece
+        let next = (i / SECTOR + 1) * SECTOR;
+        let mut j = next;
+        while j < end && (j..(j + SECTOR).min(end)).all(|k| at(sd, k) | at(cf, k) == 0) {
+            j += SECTOR;
+        }
+        if j > next {
+            out.extend_from_slice(
+                format!(
+                    "\n[card log: sectors {} to {} on neither card (a part lost); the log goes on after them]\n",
+                    next / SECTOR,
+                    j / SECTOR - 1
+                )
+                .as_bytes(),
+            );
+        }
+        i = j.max(next);
+    }
+    out
+}
+
 /// Joins a run's two halves, saves it under `local/cardlog/` as `name`
 /// and prints it.
 fn show_card_log(
@@ -723,7 +767,7 @@ fn show_card_log(
     reset_after: bool,
 ) -> Result<(), String> {
     let folder = rp_hal_x51v::cardlog::FOLDER;
-    let joined: Vec<u8> = rp_hal_x51v::cardlog::join(sd_part, cf_part).collect();
+    let joined = join_whole(sd_part, cf_part);
     let text = String::from_utf8_lossy(&joined).into_owned();
     let dir = root.join("local/cardlog");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -2150,6 +2194,20 @@ fn stderr_note(stderr: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_piece_is_said_and_the_log_goes_on() {
+        let s = rp_hal_x51v::cardlog::SECTOR;
+        let mut sd = vec![0u8; 8 * s];
+        sd[..5].copy_from_slice(b"head\n");
+        sd[3 * s..3 * s + 5].copy_from_slice(b"tail\n");
+        let j = String::from_utf8(super::join_whole(Some(&sd), Some(&[]))).unwrap();
+        assert!(j.starts_with("head\n"), "{j}");
+        assert!(j.contains("sectors 1 to 2 on neither card"), "{j}");
+        assert!(j.ends_with("tail\n"), "{j}");
+        let whole = String::from_utf8(super::join_whole(Some(b"a\nb\n"), None)).unwrap();
+        assert_eq!(whole, "a\nb\n");
+    }
+
     use super::of_image;
 
     /// 2026-12-18: `cardlog today` must take today-e6f4914a's run, the
