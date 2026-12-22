@@ -4615,6 +4615,235 @@ mod moving {
         }
     }
 
+    /// R963 (emu-game, since 15175c58): the Classic music card's Play key,
+    /// a 64-px key (the shell's light key art: rows, no frost) on a glass
+    /// panel over the wallpaper, as the 3D core composes it and the 2D
+    /// path draws it: within one RGB565 step but its corners.
+    #[test]
+    fn a_key_on_a_glass_panel_is_composed_as_the_2d_paths() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let rig_wall = || {
+            let mut r = rig();
+            r.g.two_d().dither = true;
+            for (y, row) in back.as_chunks::<480>().0.iter().enumerate() {
+                let wide: std::vec::Vec<u32> = row.iter().map(|&p| m2::widen(p)).collect();
+                r.g.two_d().wallpaper_row(y as u16, &wide);
+                let mut l = *row;
+                rp_draw::frost::light(y, &mut l, rp_draw::frost::Streaks::DARK);
+                r.g.two_d().frost_row(y as u16, &l);
+            }
+            r.g.two_d().wallpaper_changed();
+            let words =
+                std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
+            assert!(r.g.lend_rows(words));
+            r
+        };
+        static ROWS: [u32; 64] = [
+            0xF0D0D4D8, 0xF0D0D0D8, 0xF0D0D0D8, 0xF0D0D0D8, 0xF0C8D0D8, 0xF0C8D0D8, 0xF0C8D0D8,
+            0xF0C8CCD0, 0xF0C8CCD0, 0xF0C8CCD0, 0xF0C8CCD0, 0xF0C8CCD0, 0xF0C8C8D0, 0xF0C8C8D0,
+            0xF0C8C8D0, 0xF0C0C8D0, 0xF0C0C8D0, 0xF0C0C8D0, 0xF0C0C4D0, 0xF0C0C4D0, 0xF0C0C4C8,
+            0xF0C0C4C8, 0xF0C0C4C8, 0xF0C0C0C8, 0xF0C0C0C8, 0xF0B8C0C8, 0xF0B8C0C8, 0xF0B8C0C8,
+            0xF0B8BCC8, 0xF0B8BCC8, 0xF0B8BCC8, 0xF0A8ACB8, 0xF0A8ACB8, 0xF0A8ACB8, 0xF0A8ACB8,
+            0xF0A0ACB8, 0xF0A0A8B8, 0xF0A0A8B8, 0xF0A0A8B8, 0xF0A0A8B0, 0xF0A0A8B0, 0xF0A0A8B0,
+            0xF0A0A8B0, 0xF0A0A4B0, 0xF0A0A4B0, 0xF0A0A4B0, 0xF0A0A4B0, 0xF0A0A4B0, 0xF098A4B0,
+            0xF098A4B0, 0xF098A0B0, 0xF098A0B0, 0xF098A0B0, 0xF098A0B0, 0xF098A0B0, 0xF098A0A8,
+            0xF098A0A8, 0xF0989CA8, 0xF0989CA8, 0xF0989CA8, 0xF0909CA8, 0xF0909CA8, 0xF0909CA8,
+            0xF09098A8,
+        ];
+        let glass = aero();
+        let key: &'static rp_draw::PanelArt =
+            std::boxed::Box::leak(std::boxed::Box::new(rp_draw::PanelArt {
+                rows: &ROWS,
+                top: [0xF0EE_F0F6, 0xF0A8_ACB6],
+                bottom: [0xF070_747E, 0xF0C4_C8D2],
+                side: 0xF092_96A0,
+                frost: false,
+                // the user's glass on it (a key: half the shade's share)
+                xf: rp_draw::Xf {
+                    level: 100,
+                    share: 40,
+                    toward: 0xFFE0_9060,
+                },
+                ..*glass
+            }));
+        let list = || {
+            let (mut f, mut panels) = glass_list(0, 128, 140);
+            f.set_floor(None);
+            f.set_floor_picture(false);
+            let k = Rect::new(344, 134, 64, 64);
+            f.push(Cmd::Panel {
+                r: k,
+                art: key,
+                cut: 0,
+                left: 0,
+            });
+            panels.push(k);
+            (f, panels)
+        };
+        let mut r = rig_wall();
+        let mut two = rig_wall();
+        let (mut f, panels) = list();
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        two.frame(&list().0);
+        let mut off = std::vec::Vec::new();
+        for y in 134..198 {
+            for x in 344..408 {
+                let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                if near565(a, b) {
+                    continue;
+                }
+                let (px, py) = (x as u16, y as u16);
+                let corner = panels.iter().any(|p| {
+                    p.contains_point(px, py)
+                        && (px < p.x + 12 || px >= p.right() - 12)
+                        && (py < p.y + 12 || py >= p.bottom() - 12)
+                });
+                if !corner {
+                    off.push((x, y, a, b));
+                }
+            }
+        }
+        assert!(
+            off.is_empty(),
+            "{} off, first {:x?}",
+            off.len(),
+            off.first()
+        );
+    }
+
+    /// R963: a key in a sliding list, drawn cut at the window's top, then
+    /// slid whole into view: the 3D core's list draws it as a fresh frame
+    /// at that place does (its rows kept from the cut frame would not).
+    #[test]
+    fn a_key_slid_into_view_is_drawn_whole() {
+        static ROWS: [u32; 64] = {
+            let mut r = [0u32; 64];
+            let mut i = 0;
+            while i < 64 {
+                let c = 0xF0 - 2 * i as u32;
+                r[i] = 0xF000_0000 | c << 16 | c << 8 | 0xF0;
+                i += 1;
+            }
+            r
+        };
+        let glass = aero();
+        let key: &'static rp_draw::PanelArt =
+            std::boxed::Box::leak(std::boxed::Box::new(rp_draw::PanelArt {
+                rows: &ROWS,
+                frost: false,
+                ..*glass
+            }));
+        // the card at content 40, the key 6 rows into it
+        let frame = |offset: i32| {
+            let mut f = Frame::new();
+            f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+            f.set_floor_picture(true);
+            f.damage(Rect::new(0, 0, 480, 640));
+            f.push(Cmd::Moving { r: WIN, offset });
+            for (x, cy, w, h, art) in [(12, 40, 456, 76, glass), (346, 46, 64, 64, key)] {
+                let y = i32::from(WIN.y) + cy - offset;
+                let cut = (i32::from(WIN.y) - y).max(0);
+                if cut >= h {
+                    continue;
+                }
+                f.push(Cmd::Panel {
+                    r: Rect::new(x, (y + cut) as u16, w, (h - cut) as u16),
+                    art,
+                    cut: cut as u16,
+                    left: 0,
+                });
+            }
+            f.push(Cmd::Clip { r: NO_CLIP });
+            f
+        };
+        let mut slid = rig();
+        for offset in [70, 58, 50, 20, 0] {
+            assert_eq!(
+                slid.frame_moving(&mut frame(offset)),
+                Step::Shown,
+                "{offset}"
+            );
+        }
+        let mut fresh = rig();
+        assert_eq!(fresh.frame_moving(&mut frame(0)), Step::Shown);
+        let mut off = 0;
+        let mut first = None;
+        for y in 142..206u32 {
+            for x in 346..410u32 {
+                let (a, b) = (slid.on_screen(x, y), fresh.on_screen(x, y));
+                if !near565(a, b) {
+                    off += 1;
+                    first.get_or_insert((x, y, a, b));
+                }
+            }
+        }
+        assert_eq!(off, 0, "first {first:x?}");
+    }
+
+    /// R963: a key cut at the top (slid up past a clip: `cut` rows gone)
+    /// draws its lower rows as the whole key does, on both paths: the list
+    /// comparison keys a panel by its whole place, not the cut (R813), so a
+    /// cut key that drew other rows is never drawn again.
+    #[test]
+    fn a_cut_key_draws_the_whole_keys_rows() {
+        static ROWS: [u32; 64] = {
+            let mut r = [0u32; 64];
+            let mut i = 0;
+            while i < 64 {
+                let c = 0xF0 - 2 * i as u32;
+                r[i] = 0xF000_0000 | c << 16 | c << 8 | 0xF0;
+                i += 1;
+            }
+            r
+        };
+        let glass = aero();
+        let key: &'static rp_draw::PanelArt =
+            std::boxed::Box::leak(std::boxed::Box::new(rp_draw::PanelArt {
+                rows: &ROWS,
+                frost: false,
+                ..*glass
+            }));
+        let frame = |cut: u16| {
+            let (mut f, _) = glass_list(0, 128, 140);
+            f.set_floor(None);
+            f.set_floor_picture(false);
+            f.push(Cmd::Panel {
+                r: Rect::new(344, 134 + cut, 64, 64 - cut),
+                art: key,
+                cut,
+                left: 0,
+            });
+            f
+        };
+        for cut in [6u16, 20] {
+            let (mut whole3, mut cut3) = (rig(), rig());
+            let (mut whole2, mut cut2) = (rig(), rig());
+            assert_eq!(whole3.frame_moving(&mut frame(0)), Step::Shown);
+            assert_eq!(cut3.frame_moving(&mut frame(cut)), Step::Shown);
+            whole2.frame(&frame(0));
+            cut2.frame(&frame(cut));
+            let mut off = [0usize; 2];
+            let mut first = [None; 2];
+            for y in 134 + u32::from(cut) + 12..198 - 12 {
+                for x in 344 + 12..408 - 12 {
+                    for (k, (a, b)) in [
+                        (whole3.on_screen(x, y), cut3.on_screen(x, y)),
+                        (whole2.on_screen(x, y), cut2.on_screen(x, y)),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if !near565(a, b) {
+                            off[k] += 1;
+                            first[k].get_or_insert((x, y, a, b));
+                        }
+                    }
+                }
+            }
+            assert_eq!(off, [0, 0], "cut {cut}: (3D, 2D) off, first {first:x?}");
+        }
+    }
+
     /// [`rig_moving`], the backdrop's copy lit by the glass streaks under
     /// it (`lit`), read by Aero glass: the frost whole.
     fn rig_glass(back: &[u16], lit: bool) -> Rig {
