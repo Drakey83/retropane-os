@@ -237,3 +237,6 @@ anything else is built.
     only its own entry save, so an older recording's saves, numbered
     another way, are never mixed in.
   - Retaping from c1a2 (`from:19`).
+  - Proved, 08:57: from c1a2's entry save the same autosave after the
+    headcrab fight finished ("Saving game to save/autosave.sav") and play
+    went on.
