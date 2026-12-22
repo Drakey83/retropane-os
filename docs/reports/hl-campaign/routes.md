@@ -30,7 +30,7 @@ The campaign bot's routes (R737, the roadmap's 7h7; design/hl-campaign-test.md "
 | 19 | c1a2 | c1a1c | c1a2a | yes | 6025 | 3 | break 16, crouch 136, door 12, drop 2, jump 3 |  |
 | 20 | c1a2a | c1a2 | c1a2b | yes | 4540 | 0 | climb 1, jump 1 |  |
 | 21 | c1a2b | c1a2a | c1a2c | yes | 4230 | 0 | break 9, crouch 1, drop 2, jump 2 |  |
-| 22 | c1a2c | c1a2b | c1a2b | yes | 96 | 0 | crouch 12 |  |
+| 22 | c1a2c | c1a2b | c1a2b | yes | 91 | 0 |  |  |
 | 23 | c1a2b | c1a2c | c1a3 | **no** | 5675 | 0 | break 9, door 8 | at the edge: func_button, func_breakable, func_breakable, func_breakable; no way to: change level (aim -386 -1569 1659; from -776 -1596 0, 46726 of 54414 places reachable, nearest -184 -1572 384); nearest 1291 units |
 | 24 | c1a3 | c1a2b | c1a3d | yes | 8005 | 4 | door 27, drop 1, jump 6 |  |
 | 25 | c1a3d | c1a3 | c1a3a | **no** | 3964 | 0 | climb 2, door 108, jump 3, lift 1 | at the edge: func_wall dontmove, func_wall dontmove, func_door dontmove, func_door dontmove; no way to: change level (aim 1376 -1096 1152; from 576 -604 768, 15381 of 18074 places reachable, nearest 1376 -1164 1280); nearest 145 units |
@@ -42,8 +42,8 @@ The campaign bot's routes (R737, the roadmap's 7h7; design/hl-campaign-test.md "
 | 31 | c1a4k | c1a4 | c1a4b | **no** | 5401 | 0 | climb 1, crouch 1, drop 2, jump 3, lift 1 | at the edge: func_button, func_wall, func_wall, func_wall; no way to: change level (aim -2664 -911 -1662; from -2020 -2331 -3238, 73463 of 79905 places reachable, nearest -2668 -795 -1512); nearest 190 units |
 | 32 | c1a4b | c1a4k | c1a4d | **no** | 4494 | 0 | drop 1 | at the edge: func_wall, func_rot_button, func_door c1a4idoor1, func_wall; no way to: change level (aim -2649 -786 -1022; from -637 -3448 -1006, 75182 of 105595 places reachable, nearest -1885 -864 -2418); nearest 1593 units |
 | 33 | c1a4d | c1a4b | c1a4e | yes | 2869 | 0 | drop 1, jump 3 |  |
-| 34 | c1a4e | c1a4d | c1a4d | yes | 192 | 0 |  |  |
-| 35 | c1a4d | c1a4e | c1a4b | yes | 6737 | 0 | climb 2, drop 3, jump 1 |  |
+| 34 | c1a4e | c1a4d | c1a4d | yes | 178 | 0 |  |  |
+| 35 | c1a4d | c1a4e | c1a4b | yes | 6603 | 0 | climb 2, drop 1, jump 1 |  |
 | 36 | c1a4b | c1a4d | c1a4f | **no** | 4739 | 0 | crouch 6, drop 2 | at the edge: func_wall, func_door c1a4bdoor3, func_wall, func_wall; no way to: change level (aim 6 813 -1243; from -2653 -1048 -926, 75632 of 105595 places reachable, nearest -245 40 -2418); nearest 1429 units |
 | 37 | c1a4f | c1a4b | c1a4b | yes | 504 | 0 | jump 1 |  |
 | 38 | c1a4b | c1a4f | c1a4i | **no** | 2002 | 0 | jump 2 | at the edge: func_wall, func_rot_button, func_door c1a4bdoor5, func_wall; no way to: change level (aim -58 -1100 -951; from -301 856 -1266, 72904 of 105595 places reachable, nearest -373 -608 -1382); nearest 726 units |
@@ -80,7 +80,7 @@ The campaign bot's routes (R737, the roadmap's 7h7; design/hl-campaign-test.md "
 | 69 | c2a4g | c2a4e | c2a5 | yes | 1913 | 1 | break 13, door 7 |  |
 | 70 | c2a5 | c2a4g | c2a5w | yes | 7919 | 1 | door 7, drop 8, jump 5 |  |
 | 71 | c2a5w | c2a5 | c2a5x | yes | 5467 | 0 | climb 1, crouch 14, drop 1, jump 7 |  |
-| 72 | c2a5x | c2a5w | c2a5a | yes | 5470 | 0 | drop 1, jump 5 |  |
+| 72 | c2a5x | c2a5w | c2a5a | yes | 3855 | 0 | drop 1, jump 5 |  |
 | 73 | c2a5a | c2a5x | c2a5b | yes | 8740 | 0 | climb 2, crouch 178, drop 6, jump 9 |  |
 | 74 | c2a5b | c2a5a | c2a5c | **no** | 5702 | 0 | climb 1, crouch 98, door 13, drop 1, jump 2 | the level change is fired by the map itself: wait; at the edge: func_door enddoor, func_breakable, func_tankrocket brad_turret, func_breakable; no way to: change level (aim -2056 2432 64; from 300 1092 -114, 81873 of 116751 places reachable, nearest -2060 2428 -208); nearest 272 units |
 | 75 | c2a5c | c2a5b | c2a5d | yes | 6008 | 0 | crouch 43, drop 1, jump 8 |  |
