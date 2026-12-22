@@ -73,8 +73,9 @@ pub fn args(mode: &Mode, secs: u32) -> String {
         // entry save it made there (the finished tapes before it kept)
         Mode::Record(first) => match resume_at(first) {
             Some(n) => format!(
-                "{} -rptape -rpfrom {n} {REPEAT} +r_norefresh 1",
-                hlbot::args("c0a0", secs).replacen("+map c0a0", &format!("+load rpt-{n:03}"), 1)
+                "{} -rptape{} -rpfrom {n} {REPEAT} +r_norefresh 1",
+                hlbot::args("c0a0", secs).replacen("+map c0a0", &format!("+load rpt-{n:03}"), 1),
+                if only(first) { " -rponly" } else { "" }
             ),
             None => format!(
                 "{} -rptape {REPEAT} +r_norefresh 1",
@@ -111,7 +112,17 @@ pub fn counts(lines: &str) -> (usize, usize, usize) {
 /// `from:N`'s segment, or None for a map name.
 #[must_use]
 pub fn resume_at(first: &str) -> Option<u32> {
-    first.strip_prefix("from:")?.parse().ok()
+    first
+        .strip_prefix("from:")
+        .or_else(|| first.strip_prefix("only:"))?
+        .parse()
+        .ok()
+}
+
+/// `only:N`: segment N retaped alone, from its entry save as its check
+/// loads it (the save not made again), and the run ends at its map's end
+fn only(first: &str) -> bool {
+    first.starts_with("only:")
 }
 
 /// The segments a run's lines say were taped to their end (a tape cut off

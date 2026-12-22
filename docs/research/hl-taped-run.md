@@ -504,6 +504,34 @@ anything else is built.
     (`RP_TapeServer`): from the segment and frame while one runs, from
     the segment and server time while its save loads. The server's
     numbers now come from the server's own count.
+  - Result: c1a2 **replayed exactly** (6,872 frames, 214 marks), the
+    segment that drifted in every retape. c1a3 still parted at frame 1
+    in a `speaker`'s think. A count of the draws between reseeds
+    (`rp-tape-seed` lines, the engine's `rp_rand_draws`) showed the
+    recording's reload drawing 39 after the world's spawn and the cold
+    check 6,071. **The third cause:** every restored entity is
+    precached, the world first, and the world's `SENTENCEG_Init` deals
+    every sentence group's order (thousands of draws) once per process:
+    a cold check dealt it, a recording's reload in a running game did
+    not, so the speaker's own draw came from another place in the
+    stream. Beside it, a few statics the game keeps outside the save
+    for the whole process (`g_talkWaitTime`, the grunts' question, the
+    squeak's and tentacle's sounds, and function statics in the apache,
+    hassassin, ichthyosaur and the tracer counts). **Fixed:** in a taped
+    run `SENTENCEG_Init` deals again on every load, where a cold start
+    deals, and `RestoreGlobalState` (a load's first call into the game)
+    gives the rest a fresh process's values: a segment begins from its
+    save alone, in a running game or a fresh one. Proven on c1a3 by the
+    path a whole taping takes (saved and loaded in the running game,
+    checked in a fresh one): world hashes equal for all 199 traced
+    frames (before: parted at frame 1), and the replay held every sync
+    mark to the tape's end at frame 1,145 (before: drifted at 768).
+  - `record only:N` tapes one segment alone from its entry save and
+    stops at its map's end, for a retape of one map.
+  - Two candidates ruled out by reading: the server's tick rule under a
+    slow PC (`RP_Load`, the wall clock) and the monsters' think budget
+    (the clock unless `-rpsearchwork`): every taping, check and replay
+    already passes both (`REPEAT`: `-rpnoload -rpsearchwork 60`).
   - The other way: TAS tools for Half-Life fix the shared random seed
     at a run's start and replay from the first frame, so they never meet
     a mid-run load or a client that differs between taping and playing;

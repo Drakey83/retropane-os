@@ -1900,10 +1900,30 @@ index 786a155..e5f70fb 100644
  	word->sfx->cache = NULL;
  	word->sfx = NULL;
 diff --git a/engine/common/common.c b/engine/common/common.c
-index 50ebab6..a31cea9 100644
+index 50ebab6..e1db6d1 100644
 --- a/engine/common/common.c
 +++ b/engine/common/common.c
-@@ -125,6 +125,17 @@ float GAME_EXPORT COM_RandomFloat( float flLow, float flHigh )
+@@ -66,11 +66,19 @@ static int idum = 0;
+ #define AM		(1.0 / IM)
+ #define RNMX		(1.0 - EPS)
+ 
++#if defined( __retropane__ )
++int rp_rand_draws; // K13: draws since the taped run's last reseed (tape_rp.c's trace)
++#endif
++
+ static int lran1( void )
+ {
+ 	static int iy = 0;
+ 	static int iv[NTAB];
+ 
++#if defined( __retropane__ )
++	rp_rand_draws++;
++#endif
++
+ 	if( idum <= 0 || !iy )
+ 	{
+ 		if( -(idum) < 1 ) idum = 1;
+@@ -125,6 +133,17 @@ float GAME_EXPORT COM_RandomFloat( float flLow, float flHigh )
  	return (fl * (flHigh - flLow)) + flLow; // float in [low, high)
  }
  

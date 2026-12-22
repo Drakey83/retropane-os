@@ -257,16 +257,32 @@ static void T_World( void )
    while the save loaded drew differently. c1a2 found it: the world's hash
    parted at frame 1 in one env_spark's think time, and at frame 1473 the
    recording stepped on a cockroach the replay had wandered elsewhere */
+/* every reseed through here: with -rptapetrace, the ones around a
+   segment's start said (where, its state, the server's time, and the
+   draws since the last), so two runs' logs name the first one that
+   differs */
+extern int rp_rand_draws;
+
+static void T_Reseed( const char *where, uint32_t seed )
+{
+	if( tape.trace_n && ( tape.state != T_RUN || tape.frame < 3u ))
+		Con_Printf( "rp-tape-seed: %s state %d seg %d frame %u time %.6f sim %d draws %d seed %08x\n", where,
+			(int)tape.state, tape.seg, tape.frame, SV_Active( ) ? sv.time : -1.0, SV_Active( ) ? sv.simulating : -1,
+			rp_rand_draws, seed );
+	rp_rand_draws = 0;
+	COM_SetRandomSeed( (int)seed );
+}
+
 static void T_LoadSeed( void )
 {
 	uint32_t t = SV_Active( ) ? (uint32_t)( sv.time * 1000.0 + 0.5 ) : 0u;
 
-	COM_SetRandomSeed( (int)( 0x10ADu + (uint32_t)tape.seg * 7919u + t * 31u ));
+	T_Reseed( "load", 0x10ADu + (uint32_t)tape.seg * 7919u + t * 31u );
 }
 
 static void T_Seed( void )
 {
-	COM_SetRandomSeed( 0x5EED + tape.seg * 7919 + (int)tape.frame );
+	T_Reseed( "host", (uint32_t)( 0x5EED + tape.seg * 7919 + (int)tape.frame ));
 }
 
 /* a drift: said once; in a rescued replay (the X51v's: `-rpbot` given
@@ -431,7 +447,9 @@ static void T_End( void )
 	tape.f = NULL;
 	tape.seg++;
 	tape.state = T_IDLE;
-	if( tape.mode == 2 && tape.only )
+	/* one segment alone, played or taped (`record only:N`): done at its
+	   map's end */
+	if( tape.only )
 	{
 		tape.state = T_DONE;
 		Cbuf_AddText( "quit\n" );
@@ -505,7 +523,7 @@ void RP_TapeServer( void )
 	if( !T_On( ))
 		return;
 	if( tape.state == T_RUN )
-		COM_SetRandomSeed( (int)( 0x5E7Fu + (uint32_t)tape.seg * 7919u + tape.frame * 2654435761u ));
+		T_Reseed( "server", 0x5E7Fu + (uint32_t)tape.seg * 7919u + tape.frame * 2654435761u );
 	else if( tape.state == T_WAIT_GONE || tape.state == T_WAIT_BACK )
 		T_LoadSeed( );
 }
@@ -517,7 +535,7 @@ void RP_TapeSpawn( void )
 	/* the segment's number alone: here a recording's old map may still
 	   count as running and a fresh check's has none, so not the time */
 	if( T_On( ))
-		COM_SetRandomSeed( (int)( 0x5BA4u + (uint32_t)tape.seg * 7919u ));
+		T_Reseed( "spawn", 0x5BA4u + (uint32_t)tape.seg * 7919u );
 }
 
 /* SV_RunCmd: the seed a move's weapons draw their spread from (the game's

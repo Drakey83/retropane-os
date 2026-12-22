@@ -2427,13 +2427,13 @@ fn hl_bot(rest: &[String]) -> Result {
     Ok(())
 }
 
-/// `cargo xtask hl-tape record [first-map|from:N] [secs] | check [N|N,M,..] | play [N]`
+/// `cargo xtask hl-tape record [first-map|from:N|only:N] [secs] | check [N|N,M,..] | play [N]`
 /// (K13, R816; hltape.rs, docs/research/hl-taped-run.md): the play-through
 /// as a taped, segmented run. Each run's lines to `local/runs/hl-tape-*.txt`;
 /// `check` with no number checks every kept segment, two processes side by
 /// side, and names each.
 /// How `cargo xtask hl-tape` is used.
-const HL_TAPE_USAGE: &str = "usage: cargo xtask hl-tape record [first-map|from:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]";
+const HL_TAPE_USAGE: &str = "usage: cargo xtask hl-tape record [first-map|from:N|only:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]";
 
 fn hl_tape(rest: &[String]) -> Result {
     let root = workspace_root();
