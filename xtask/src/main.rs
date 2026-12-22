@@ -2694,6 +2694,14 @@ fn hl_campaign(what: &str, rest: &[String]) -> Result {
                 format!("{}/valve/rpbot.txt", campaign::BOT_GAME),
                 std::fs::read(&routes).map_err(|e| format!("{}: {e} (cargo xtask hl-route)", routes.display()))?,
             ));
+            // the PC's tapes (cargo xtask hl-tape record), for the taped
+            // run (`hl-campaign taped`)
+            let tapes = hltape::store(&root).join("tapes");
+            if tapes.is_dir() {
+                for (rel, bytes) in files_under(&tapes)? {
+                    files.push((format!("{}/valve/tapes/{rel}", campaign::BOT_GAME), bytes));
+                }
+            }
             campaign::lay_out(&root, &arm_release(&root).join("rp-port-runner"), &files).map(|_| ())
         }
         "run" => campaign::run(&root, rest),
@@ -2702,12 +2710,13 @@ fn hl_campaign(what: &str, rest: &[String]) -> Result {
             rest.first().map_or("c0a0", String::as_str),
             &hlbot::routes(&root).0,
         ),
+        "taped" => campaign::taped(&root, &hlbot::routes(&root).0),
         "report" => {
             let kit = git_short(&root)?;
             campaign::write_report(&root, &kit, &hl_files()?.join("valve")).map(|_| ())
         }
         _ => Err(
-            "usage: cargo xtask hl-campaign build | run <tape> [tape ...] | report | bot [first-map]"
+            "usage: cargo xtask hl-campaign build | run <tape> [tape ...] | report | bot [first-map] | taped"
                 .into(),
         ),
     }
