@@ -295,6 +295,12 @@ pub struct Host {
     pub link_n: u32,
     /// R945: authentications asked again (or half-made links let go).
     pub auth_again: u32,
+    /// R945: the radio's line at the last ask again (today-0204/0205: the
+    /// radio answered nothing after a link was made): bytes heard, sleep
+    /// bytes, the sleep state (0 awake, 1 asleep, 2 waking), the modem
+    /// status (bit 4 the radio's CTS), the line status, sends queued by
+    /// DMA and sent so far.
+    pub stall_line: [u32; 7],
     /// R945 (kit 6b961e70: 19 pieces came in 5 s and made 1 report, none
     /// refused): the last 8 pieces as read, each its length, bit 15 set
     /// for a frame's first piece, and the frames they made and to which
@@ -394,6 +400,7 @@ impl Host {
             link_log: [0; 8],
             link_n: 0,
             auth_again: 0,
+            stall_line: [0; 7],
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
             qos: None,
@@ -470,6 +477,7 @@ impl Host {
             link_log: [0; 8],
             link_n: 0,
             auth_again: 0,
+            stall_line: [0; 7],
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
             qos: None,
@@ -1144,6 +1152,24 @@ impl Host {
         {
             let _ = port.send(&self.out[..m]);
             self.auth_again = self.auth_again.wrapping_add(1);
+            let sleep = match port.link.state() {
+                rp_drv_brf6150::ll::State::Awake => 0,
+                rp_drv_brf6150::ll::State::Asleep => 1,
+                rp_drv_brf6150::ll::State::Waking => 2,
+            };
+            let (queued, sent) = port
+                .tx
+                .as_ref()
+                .map_or((0, 0), |t| (u32::from(t.queued()), t.sent));
+            self.stall_line = [
+                port.heard,
+                port.slept,
+                sleep,
+                port.uart.modem_status(),
+                port.uart.line_status(),
+                queued,
+                sent,
+            ];
         }
     }
 

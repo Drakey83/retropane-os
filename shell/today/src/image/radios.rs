@@ -1313,11 +1313,16 @@ pub(super) fn bt_pass(
     // fails says where: the call, the key asked, the link made or lost)
     static LINKS_SAID: rt::Global<u32> = rt::Global::new(0);
     let n = b.svc.host.link_n;
-    if LINKS_SAID.with(|s| core::mem::replace(s, n)) != n {
+    // (and each ask again, with the line's state then)
+    let key = n ^ b.svc.host.auth_again << 16;
+    if LINKS_SAID.with(|s| core::mem::replace(s, key)) != key {
         let _ = writeln!(
             RunLog,
-            "bluetooth: link events {n} at {ms} ms (code << 8 | status or the call's kind; 04 call, 03 made, 05 lost, 17 key asked, 16 PIN asked, 18 key given, 06 authenticated, 08 encrypted, 0f a command refused or the authentication's answer, 12 role switched): {:04x?}; authentications asked again {}, the last link made {} (0 taken, 1 bad length, 2 not data, 3 no call of ours, 4 failed)",
-            b.svc.host.link_log, b.svc.host.auth_again, b.svc.host.links.made
+            "bluetooth: link events {n} at {ms} ms (code << 8 | status or the call's kind; 04 call, 03 made, 05 lost, 17 key asked, 16 PIN asked, 18 key given, 06 authenticated, 08 encrypted, 0f a command refused or the authentication's answer, 12 role switched): {:04x?}; authentications asked again {}, the last link made {} (0 taken, 1 bad length, 2 not data, 3 no call of ours, 4 failed); the line at the last ask again (heard, sleep bytes, asleep, MSR, LSR, queued, sent) {:?}",
+            b.svc.host.link_log,
+            b.svc.host.auth_again,
+            b.svc.host.links.made,
+            b.svc.host.stall_line
         );
     }
     static SAID: rt::Global<(u32, u32, u8, u8, usize)> = rt::Global::new((0, 0, 0, 0, 0));
