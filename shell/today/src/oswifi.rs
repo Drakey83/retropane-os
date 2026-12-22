@@ -20,8 +20,6 @@
 //! radio, the power sequences); this file is the order the OS runs them
 //! in, the shell's loop calling [`Wifi::pass`] each time round.
 
-use core::fmt::Write;
-
 use rp_app::radio::{Ask, Doze, Hop, Lock, Note};
 use rp_drv_acx100::frame::{Bss, Protection};
 use rp_drv_acx100::{Image, MAX_FRAME, Window, reg};
@@ -369,7 +367,7 @@ impl Wifi {
         };
         self.rx_ours = ours;
         let got = r.rx_ours_only(ours);
-        let _ = writeln!(RunLog, "wi-fi: ours-only {ours}: {}", got.is_ok());
+        let _ = rp_logln!(RunLog, "wi-fi: ours-only {ours}: {}", got.is_ok());
     }
 
     /// Bluetooth's radio powered or not (R673): the chip's combo mode
@@ -386,7 +384,7 @@ impl Wifi {
         };
         self.bt_air = Some(on);
         let got = r.share_air(on);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wi-fi: combo mode {} for Bluetooth on the air: {got:?}",
             if on { "on" } else { "off" }
@@ -475,7 +473,7 @@ impl Wifi {
         now: u64,
         note: &mut dyn FnMut(Note),
     ) {
-        let _ = writeln!(RunLog, "wi-fi: asked {a:?}");
+        let _ = rp_logln!(RunLog, "wi-fi: asked {a:?}");
         match a {
             Ask::WifiPower(true) => {
                 if self.radio.is_none() && self.powering.is_none() {
@@ -506,7 +504,7 @@ impl Wifi {
                         if hidden {
                             self.hidden = Some(name_of(name));
                         }
-                        let _ = writeln!(RunLog, "wi-fi: joining {n:?}, from the app");
+                        let _ = rp_logln!(RunLog, "wi-fi: joining {n:?}, from the app");
                         // sealed on the card once the generator gives a nonce
                         self.pending = Some(n);
                         self.prefer = tag(name);
@@ -561,10 +559,13 @@ impl Wifi {
                     let p = rp_net::ping::Ping::new(self.sta, l, to, id);
                     let r = p.replies();
                     self.ping = Some((p, r));
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "wi-fi: pinging {}.{}.{}.{}",
-                        to[0], to[1], to[2], to[3]
+                        to[0],
+                        to[1],
+                        to[2],
+                        to[3]
                     );
                 }
                 None => note(Note::WifiPinged {
@@ -596,14 +597,14 @@ impl Wifi {
                 let p = set.proxy;
                 rp_wifi::proxy::put(f, tag(name), p.host(), p.port);
                 kept &= files.write(rp_wifi::proxy::PATH, f);
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "wi-fi: web proxy {}:{}",
                     core::str::from_utf8(p.host()).unwrap_or("?"),
                     p.port
                 );
                 if !kept {
-                    let _ = writeln!(RunLog, "wi-fi: the address NOT kept: the card refused");
+                    let _ = rp_logln!(RunLog, "wi-fi: the address NOT kept: the card refused");
                     note(Note::WifiRefused(rp_app::radio::WifiWhy::NotKept));
                 }
                 // joined to it (or joining): joined again, so it takes hold
@@ -619,7 +620,7 @@ impl Wifi {
                 if let Some(d) = d {
                     self.doze = d;
                     if !files.write(DOZE_PATH, &[d.byte()]) {
-                        let _ = writeln!(RunLog, "wi-fi: power save NOT kept: the card refused");
+                        let _ = rp_logln!(RunLog, "wi-fi: power save NOT kept: the card refused");
                         note(Note::WifiRefused(rp_app::radio::WifiWhy::NotKept));
                     }
                 } else {
@@ -632,7 +633,7 @@ impl Wifi {
                     let at = self.room.len() - MAX_FRAME;
                     if let rp_wifi::session::Act::Send(n) = s.renew(now, &mut self.room[at..]) {
                         let _ = rp_wifi::radio::Air::send(r, &self.room[at..at + n]);
-                        let _ = writeln!(RunLog, "wi-fi: renewing the address");
+                        let _ = rp_logln!(RunLog, "wi-fi: renewing the address");
                     }
                 }
             }
@@ -711,7 +712,7 @@ impl Wifi {
         self.power_held += us_since(t);
         let held = core::mem::take(&mut self.power_held);
         if !ok {
-            let _ = writeln!(RunLog, "wi-fi: our power-up left the chip NOT running");
+            let _ = rp_logln!(RunLog, "wi-fi: our power-up left the chip NOT running");
             board::power_down(gpio, cpld);
             return true;
         }
@@ -747,7 +748,7 @@ impl Wifi {
             .read(board::NETWORK_FILE, net_room)
             .and_then(|n| board::network(&net_room[..n]))
             .map(|(ssid, pass)| {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "wi-fi: the saved network \"{}\", a passphrase of {} characters",
                     core::str::from_utf8(ssid).unwrap_or("?"),
@@ -767,7 +768,7 @@ impl Wifi {
                 .filter(|n| n.hidden())
                 .last()
                 .map(|n| name_of(n.name()));
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "wi-fi: {} networks joined here before",
                 st.iter().count()
@@ -786,7 +787,7 @@ impl Wifi {
         // X51v's): read from the bytes uploaded, so it is what the chip runs
         self.firmware = mac_len.map_or([0; 16], |m| revision(&mac_room[..m]));
         let Some((mac, radio_fw)) = images else {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "wi-fi: the firmware files are missing or damaged ({} and {}): Wi-Fi stays off",
                 board::MAC_FILE,
@@ -818,7 +819,7 @@ impl Wifi {
                 let oe_was = r.oe_was;
                 let c = r.chip();
                 let out = c.read(reg::GPIO_OUT);
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "wi-fi: light pin (bit 5): dir {oe_was:04X} -> {:04X}; in {:04X}, out {out:04X}, 0x2A0 {:04X}, 0x288 {:08X}",
                     c.read(reg::GPIO_OE),
@@ -830,7 +831,7 @@ impl Wifi {
                 self.radio = Some(r);
                 // its option word as the bring-up left it: combo off
                 self.bt_air = Some(false);
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "wi-fi: powered in {} us ({}, loop held {} us), files {files_us} us, chip up {} us",
                     powered.0,
@@ -841,7 +842,7 @@ impl Wifi {
                 self.scan(now);
             }
             Err((stage, e)) => {
-                let _ = writeln!(RunLog, "wi-fi: the chip stopped at {stage:?}: {e:?}");
+                let _ = rp_logln!(RunLog, "wi-fi: the chip stopped at {stage:?}: {e:?}");
                 // the window went with the failed bring-up: the chip
                 // stays down until the OS starts again
                 board::power_down(gpio, cpld);
@@ -864,12 +865,12 @@ impl Wifi {
         if self.powering.take().is_some() {
             self.power_held = 0;
             board::power_down(gpio, cpld);
-            let _ = writeln!(RunLog, "wi-fi: its power-up stopped, powered down");
+            let _ = rp_logln!(RunLog, "wi-fi: its power-up stopped, powered down");
         }
         if let Some(r) = self.radio.take() {
             self.bus = Some(r.into_chip().into_inner());
             board::power_down(gpio, cpld);
-            let _ = writeln!(RunLog, "wi-fi: powered down");
+            let _ = rp_logln!(RunLog, "wi-fi: powered down");
         }
         // a chip powered up again starts taking every frame
         self.rx_ours = false;
@@ -890,7 +891,7 @@ impl Wifi {
         let Some(c) = cpld.filter(|_| self.on_or_coming()) else {
             return false;
         };
-        let _ = writeln!(RunLog, "wi-fi: off for the game (R950)");
+        let _ = rp_logln!(RunLog, "wi-fi: off for the game (R950)");
         // (the screen is the game's: the switch is told as Wi-Fi comes
         // back after it)
         self.power_down(&mut gpio.borrow_mut(), c, &mut |_| {});
@@ -909,7 +910,7 @@ impl Wifi {
     fn tune(&mut self, ch: u8, now: u64) {
         let Some(r) = self.radio.as_mut() else { return };
         if let Err(e) = r.tune(ch) {
-            let _ = writeln!(RunLog, "wi-fi: channel {ch} not taken: {e:?}");
+            let _ = rp_logln!(RunLog, "wi-fi: channel {ch} not taken: {e:?}");
         } else if let Some(h) = self.hidden {
             // a hidden network's access points answer only a probe naming
             // it (the X51v's 802.11b rates offered, as the test image's
@@ -941,7 +942,7 @@ impl Wifi {
                 let _ = rp_wifi::radio::Air::send(r, &out[..n]);
             }
             note(Note::WifiLeft);
-            let _ = writeln!(RunLog, "wi-fi: left");
+            let _ = rp_logln!(RunLog, "wi-fi: left");
         }
         self.bss = None;
         self.lease = None;
@@ -974,7 +975,7 @@ impl Wifi {
             let n = u64::from(LIGHT_LINES - left);
             let (first, last) = self.light_at;
             let every = if n > 1 { (last - first) / (n - 1) } else { 0 };
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "wi-fi: light pin switched {n}x (first {first}, last {last}, every {every} ms), {} at {now} ms (out {out:04X})",
                 if out & reg::LIGHT != 0 { "high" } else { "low" }
@@ -1013,7 +1014,7 @@ impl Wifi {
             Phase::Join { at } => {
                 self.serve(now, note);
                 if self.phase == (Phase::Join { at }) && now.saturating_sub(at) > UP_MS {
-                    let _ = writeln!(RunLog, "wi-fi: not up after {UP_MS} ms: {:?}", self.counts);
+                    let _ = rp_logln!(RunLog, "wi-fi: not up after {UP_MS} ms: {:?}", self.counts);
                     self.leave(note);
                     self.phase = Phase::Rest {
                         until: now + RETRY_MS,
@@ -1104,7 +1105,7 @@ impl Wifi {
             }),
         );
         let Some(key) = key else {
-            let _ = writeln!(RunLog, "wi-fi: no device key: the network not kept");
+            let _ = rp_logln!(RunLog, "wi-fi: no device key: the network not kept");
             if self.pending.take().is_some() {
                 note(Note::WifiRefused(rp_app::radio::WifiWhy::NoKey));
             }
@@ -1135,7 +1136,7 @@ impl Wifi {
             if in_file {
                 let _ = files.write(board::NETWORK_FILE, b"");
             }
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "wi-fi: forgot \"{}\" ({}{})",
                 core::str::from_utf8(named(&f)).unwrap_or("?"),
@@ -1153,7 +1154,7 @@ impl Wifi {
         let nonce: [u8; 12] = draw()[..12].try_into().unwrap_or([0; 12]);
         let ok = files.write(PATH, st.seal(&key, &nonce));
         self.room[at..].fill(0);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wi-fi: the saved networks {}",
             if ok {
@@ -1220,7 +1221,7 @@ impl Wifi {
             return;
         }
         note(Note::ScanDone);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wi-fi: a scan heard {} access points; the saved network {}",
             self.told_n,
@@ -1298,12 +1299,12 @@ impl Wifi {
         let (secret, our_rsn) = match self.secret(&bss, files, draw) {
             Some(Ok(s)) => s,
             Some(Err(why)) => {
-                let _ = writeln!(RunLog, "wi-fi: not joined: {why:?}");
+                let _ = rp_logln!(RunLog, "wi-fi: not joined: {why:?}");
                 self.phase = Phase::Rest { until: u64::MAX };
                 return;
             }
             None => {
-                let _ = writeln!(RunLog, "wi-fi: the network file is gone: not joined");
+                let _ = rp_logln!(RunLog, "wi-fi: the network file is gone: not joined");
                 self.phase = Phase::Rest { until: u64::MAX };
                 return;
             }
@@ -1316,13 +1317,13 @@ impl Wifi {
         let snonce = draw();
         let Some(r) = self.radio.as_mut() else { return };
         if let Err(e) = r.join(&bss) {
-            let _ = writeln!(RunLog, "wi-fi: JOIN refused: {e:?}");
+            let _ = rp_logln!(RunLog, "wi-fi: JOIN refused: {e:?}");
             self.phase = Phase::Rest {
                 until: now + RETRY_MS,
             };
             return;
         }
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wi-fi: joining \"{}\" on channel {} by {kind} (the secret made in {} us)",
             core::str::from_utf8(bss.name()).unwrap_or("?"),
@@ -1421,7 +1422,7 @@ impl Wifi {
             {
                 let _ = rp_wifi::radio::Air::send(r, &out[..n]);
             }
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "wi-fi: power save {doze}, waking every {} beacons: {told:?}",
                 every.max(1)
@@ -1475,7 +1476,7 @@ impl Wifi {
             }
             if c.done() {
                 let a = c.answers();
-                let _ = writeln!(RunLog, "wi-fi: the check: {a:?}");
+                let _ = rp_logln!(RunLog, "wi-fi: the check: {a:?}");
                 note(Note::WifiChecked {
                     router: hop(a.router),
                     lookup: hop(a.lookup),
@@ -1507,7 +1508,7 @@ impl Wifi {
                     // element by element: the array's own printer was 808 B
                     // more (os-slim F3)
                     let [a, b, c, d] = now_r;
-                    let _ = writeln!(RunLog, "wi-fi: the ping: [{a:?}, {b:?}, {c:?}, {d:?}]");
+                    let _ = rp_logln!(RunLog, "wi-fi: the ping: [{a:?}, {b:?}, {c:?}, {d:?}]");
                     *ping = None;
                 }
             }
@@ -1532,7 +1533,7 @@ impl Wifi {
                         len: n as u8,
                         addr: lease.addr,
                     });
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "wi-fi: up: joined at {:?} ms, address {}.{}.{}.{} at {} ms",
                         self.joined_at.map(|j| j.saturating_sub(self.join_at)),
@@ -1553,7 +1554,7 @@ impl Wifi {
                     self.phase = Phase::Up;
                 }
                 Event::Down(d) => {
-                    let _ = writeln!(RunLog, "wi-fi: down: {d:?}; {:?}", self.counts);
+                    let _ = rp_logln!(RunLog, "wi-fi: down: {d:?}; {:?}", self.counts);
                     crate::osradio::link(self.sta, None);
                     self.session = None;
                     self.bss = None;
@@ -1680,11 +1681,11 @@ pub fn battery(level: u8, docked: bool) {
     use rp_wifi::low::Do;
     match LOW.with(|g| g.battery(level, docked, is_on())) {
         Do::Off => {
-            let _ = writeln!(RunLog, "wi-fi: off, the battery at {level}%");
+            let _ = rp_logln!(RunLog, "wi-fi: off, the battery at {level}%");
             queue(Ask::WifiPower(false));
         }
         Do::On => {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "wi-fi: back on, the battery at {level}% (docked {docked})"
             );

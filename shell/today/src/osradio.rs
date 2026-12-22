@@ -333,7 +333,6 @@ pub fn organizer(
     card: u32,
     recs: Option<(&mut crate::image::Card, u32, Option<&[u8]>)>,
 ) -> bool {
-    use core::fmt::Write as _;
     ORG.with(|o| {
         if o.read != Some(store.changes()) {
             o.read = Some(store.changes());
@@ -363,7 +362,7 @@ pub fn organizer(
             }
             if r.live() != o.open {
                 o.open = r.live();
-                let _ = writeln!(
+                let _ = rp_logln!(
                     rp_hal_x51v::devices::RunLog,
                     "legacysync: the organizer's connection {} at {now} ms",
                     if o.open { "opened" } else { "let go" }
@@ -393,7 +392,7 @@ pub fn organizer(
                     now,
                 );
                 if o.up.taken() > 0 {
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         rp_hal_x51v::devices::RunLog,
                         "legacysync: a screen recording sent whole to the PC at {now} ms (R842)"
                     );
@@ -483,8 +482,7 @@ pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     static STALLS: rt::Global<u16> = rt::Global::new(0);
     let n = R.with(|r| r.stalls());
     if STALLS.with(|s| core::mem::replace(s, n)) != n {
-        use core::fmt::Write as _;
-        let _ = writeln!(
+        let _ = rp_logln!(
             rp_hal_x51v::devices::RunLog,
             "hub: unanswered 8 s, made again ({n})"
         );
@@ -527,12 +525,11 @@ pub const CHECKING: bool = STATIONS.is_some();
 /// network came in four minutes (said). The image goes back to the loader:
 /// nobody is there to press it (an unattended test ends by itself).
 pub fn check_over(now_ms: u64) -> bool {
-    use core::fmt::Write as _;
     const NO_NETWORK_MS: u64 = 240_000;
     let Some(all) = STATIONS else { return false };
     CHECK.with(|c| {
         if !c.linked && now_ms > NO_NETWORK_MS {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 rp_hal_x51v::devices::RunLog,
                 "station check: no network by {now_ms} ms"
             );
@@ -554,7 +551,6 @@ static CHECK: rt::Global<Check> = rt::Global::new(Check {
 #[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
 fn check(now: u64) {
-    use core::fmt::Write as _;
     const EACH_MS: u64 = 30_000;
     let mut buf = [0u8; 512];
     CHECK.with(|c| {
@@ -567,7 +563,7 @@ fn check(now: u64) {
         if c.asked == 0 {
             c.asked = now.max(1);
             let got = open(url.as_bytes());
-            let _ = writeln!(
+            let _ = rp_logln!(
                 rp_hal_x51v::devices::RunLog,
                 "station check {}: {url} asked at {now} ms: {got:?}",
                 c.at
@@ -586,7 +582,7 @@ fn check(now: u64) {
         let state = self::now();
         let failed = matches!(state, Now::Failed(_));
         if failed || now.wrapping_sub(c.asked) > EACH_MS {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 rp_hal_x51v::devices::RunLog,
                 "station check {}: {} B, first sound after {:?} ms, in {} ms, ended {state:?}",
                 c.at,

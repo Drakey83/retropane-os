@@ -107,10 +107,15 @@ pub(super) fn act_pass(
         Action::BackToLoader => *back = true,
         Action::Calibrated(c) => {
             *cal = c;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "calibrated: a {} b {} c {} d {} e {} f {} (screen = (a rx + b ry + c) / 65536, (d rx + e ry + f) / 65536)",
-                c.a, c.b, c.c, c.d, c.e, c.f
+                c.a,
+                c.b,
+                c.c,
+                c.d,
+                c.e,
+                c.f
             );
             pending.get_or_insert(since);
         }
@@ -125,7 +130,7 @@ pub(super) fn act_pass(
             rp_today::load_wallpaper(gfx.two_d(), ls.wallpaper, depth, ls.wall);
             shell.set_wall_hue(ls.wall.hue());
             gfx.two_d().wallpaper_changed();
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "compare: {WALL_NAME} at {}, {}: converted in {} us",
                 // Since ADR-0023's L1 the wallpaper is kept as
@@ -149,7 +154,7 @@ pub(super) fn act_pass(
         Action::OpenProgram(n) => {
             // The file buffer is this program's now.
             if shell.drop_behind() {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "carousel: the page behind Today let go for a program"
                 );
@@ -171,7 +176,7 @@ pub(super) fn act_pass(
                     ls.pages_lent |= 1 << 1;
                     ls.pages_check = true;
                     ls.list_rounds = 1;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "list: room made as an app opens at {now_ms} ms (the pool {free} bytes free, its largest block {largest}): the pages lent their pictures: {pages_lent:#05b} (Hourly 0b010)"
                     );
@@ -224,7 +229,7 @@ pub(super) fn act_pass(
                     }
                     match opening.program.take() {
                         Some(p) => {
-                            let _ = writeln!(
+                            let _ = rp_logln!(
                                 RunLog,
                                 "program: {name} read in {read_us} us ({} bytes, {ahead} of them read ahead on the press), loaded in {} us; its place on the card {}",
                                 read.unwrap_or(0),
@@ -236,7 +241,7 @@ pub(super) fn act_pass(
                             let opened = rt::ticks().wrapping_sub(t1) / 13 * 4;
                             let a = AHEAD_SEEN.with(|s| *s);
                             let w = WAIT_SEEN.with(|w| *w);
-                            let _ = writeln!(
+                            let _ = rp_logln!(
                                 RunLog,
                                 "program: {name} started in {opened} us; the press's read: {} sleeps saw it, {} found the card log programming, {} too short (the most left {} us), the last wait {} ms (why {:#b})",
                                 a[0],
@@ -249,7 +254,7 @@ pub(super) fn act_pass(
                             super::player::log_why_say();
                             if crate::storage::on() {
                                 let c = crate::storage::by_class();
-                                let _ = writeln!(
+                                let _ = rp_logln!(
                                     RunLog,
                                     "storage: the worker's turns since the last program, by class (count, us in all, longest us): programs {:?}, songs {:?}, card log {:?}",
                                     super::Seq(&c[0]),
@@ -260,7 +265,7 @@ pub(super) fn act_pass(
                             *serve_now = true;
                         }
                         None => {
-                            let _ = writeln!(
+                            let _ = rp_logln!(
                                 RunLog,
                                 "program: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
                                 super::Seq(&opening.layout),
@@ -271,7 +276,7 @@ pub(super) fn act_pass(
                     }
                 }
                 Some(Err(why)) => {
-                    let _ = writeln!(RunLog, "program: {name} not loaded: {why:?}");
+                    let _ = rp_logln!(RunLog, "program: {name} not loaded: {why:?}");
                     shell.tell(if why == rp_today::program::Refused::NoMemory {
                         "Not enough memory for this app"
                     } else {
@@ -279,7 +284,7 @@ pub(super) fn act_pass(
                     });
                 }
                 None => {
-                    let _ = writeln!(RunLog, "program: {name}: no file on the card");
+                    let _ = rp_logln!(RunLog, "program: {name}: no file on the card");
                     shell.tell("This app isn't on the card");
                 }
             }
@@ -313,7 +318,7 @@ pub(super) fn act_pass(
                         // above the one in hand made before the recording,
                         // never in it; it starts over from its top
                         if let Some((job, i, _, _)) = ls.page_job.as_mut() {
-                            let _ = writeln!(
+                            let _ = rp_logln!(
                                 RunLog,
                                 "recorder: page {i} was made ahead to row {}: started over from its top, into the recording (R905)",
                                 job.top
@@ -459,12 +464,12 @@ pub(super) fn act_pass(
             });
             match read {
                 None => {
-                    let _ = writeln!(RunLog, "game: {name}: no file on the card");
+                    let _ = rp_logln!(RunLog, "game: {name}: no file on the card");
                     shell.tell("This game isn't on the card");
                 }
                 Some((len, lent)) => {
                     let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "game: {name} read in {read_us} us ({len} bytes); Game Mode in"
                     );
@@ -491,7 +496,7 @@ pub(super) fn act_pass(
                     ls.pack_ahead = None;
                     ls.prog_file.fill(0);
                     ls.prog_scratch.fill(0);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "game: the warm programs let go for it ({} of them, bits {dropped:#b}), the open one and the desktop put away (bits {away:#b}), the pictures' free room zeroed, {} pages free",
                         dropped.count_ones(),
@@ -527,7 +532,7 @@ pub(super) fn act_pass(
                     // while it is up, so the kernel's plane will
                     // show it); Power held 3 s closes the game.
                     let mut ask = |up: bool| {
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "game: {name} {}",
                             if up {
@@ -586,16 +591,17 @@ pub(super) fn act_pass(
                     // (R779 M1b-2) the sound thread parked: the
                     // shell's RAM, its stack too, is frozen next
                     if !sound::park() {
-                        let _ = writeln!(RunLog, "sound: its thread didn't park before the game");
+                        let _ = rp_logln!(RunLog, "sound: its thread didn't park before the game");
                     }
                     if !pen::park() {
-                        let _ = writeln!(RunLog, "pen: its thread didn't park before the game");
+                        let _ = rp_logln!(RunLog, "pen: its thread didn't park before the game");
                     }
                     if !crate::storage::park() {
-                        let _ = writeln!(RunLog, "storage: its worker didn't park before the game");
+                        let _ =
+                            rp_logln!(RunLog, "storage: its worker didn't park before the game");
                     }
                     if !crate::ostls::park() {
-                        let _ = writeln!(RunLog, "tls: its worker didn't park before the game");
+                        let _ = rp_logln!(RunLog, "tls: its worker didn't park before the game");
                     }
                     // TLS's program let go (os-slim F6): its worker is
                     // between passes; a station's connection ends with it
@@ -741,7 +747,7 @@ pub(super) fn act_pass(
                         }
                     }
                     shell.chip_memory_lost();
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "game: the 2700G back: {regs} display registers put back, the last screen shown, its copies made again from RAM in {} us",
                         rt::ticks().wrapping_sub(t0) / 13 * 4

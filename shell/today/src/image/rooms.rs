@@ -118,7 +118,7 @@ fn put_away(shell: &Shell, n: usize, keep: usize, bounce: &mut [u8]) -> bool {
         }
     }
     room_close(n);
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "room: {} put away in {} us, {bytes} bytes as {}; {} pages free",
         name(n),
@@ -159,7 +159,7 @@ pub(super) fn bring(shell: &mut Shell, n: usize, bounce: &mut [u8]) -> bool {
         z.drop_memory(owner);
         shut(n);
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "room: {} {} in {} us ({bytes} bytes)",
         name(n),

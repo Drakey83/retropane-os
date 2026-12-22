@@ -176,8 +176,8 @@ pub(crate) fn usb_read_until(
             Ok(0) => break,
             Ok(n) => {
                 got.extend_from_slice(&buf[..n]);
-                if String::from_utf8_lossy(&got).contains(want) {
-                    let text = String::from_utf8_lossy(&got).into_owned();
+                if crate::rplog::text_lossy(&got).contains(want) {
+                    let text = crate::rplog::text_lossy(&got);
                     check_stack(&text)?;
                     return Ok(text);
                 }
@@ -192,7 +192,7 @@ pub(crate) fn usb_read_until(
     }
     Err(format!(
         "no `{want}` on the emulated USB port; got {:?}",
-        String::from_utf8_lossy(&got)
+        crate::rplog::text_lossy(&got)
     ))
 }
 
@@ -213,12 +213,12 @@ pub(crate) fn usb_read_line(
             Ok(0) => break,
             Ok(n) => {
                 got.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&got);
+                let text = crate::rplog::text_lossy(&got);
                 if let Some(at) = text.find(start)
                     && text[at..].contains('\n')
                 {
                     check_stack(&text)?;
-                    return Ok(text.into_owned());
+                    return Ok(text);
                 }
             }
             Err(e)
@@ -231,7 +231,7 @@ pub(crate) fn usb_read_line(
     }
     Err(format!(
         "no whole `{start}` line on the emulated USB port; got {:?}",
-        String::from_utf8_lossy(&got)
+        crate::rplog::text_lossy(&got)
     ))
 }
 

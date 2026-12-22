@@ -50,6 +50,7 @@ mod policy;
 mod profile;
 mod reminders;
 mod ring_pages_mockups;
+mod rplog;
 mod sampled;
 mod screen;
 mod sdkit;
@@ -1961,9 +1962,11 @@ fn workspace_crates() -> Result<Vec<Crate>> {
             .into_iter()
             .flatten()
             .find(|t| {
+                // a proc macro is a library too (rp-log-macro, os-slim
+                // F10): run on the PC while building, never an image
                 t["kind"]
                     .as_array()
-                    .is_some_and(|k| k.iter().any(|k| k == "lib"))
+                    .is_some_and(|k| k.iter().any(|k| k == "lib" || k == "proc-macro"))
             })
             .and_then(|t| t["src_path"].as_str())
             .map(PathBuf::from);

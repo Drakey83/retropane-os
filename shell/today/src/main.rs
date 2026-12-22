@@ -5,6 +5,11 @@
 #![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
+// The run log's lines as records, their words on the PC (os-slim F10):
+// the device's code only (the PC's build of the shell logs nothing).
+#[cfg_attr(target_os = "none", macro_use)]
+extern crate rp_log_macro;
+
 #[cfg(target_os = "none")]
 mod oswifi;
 
@@ -391,7 +396,7 @@ mod image {
         } else {
             0
         };
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "movement at {} ms: between frames (R777): asleep {} us, music {} us, card asks {} us, apps drawing {} us, apps' other calls {} us, app switches {} us; {} pen moves; a frame held {} passes by the engine, {} the aside, {} the backdrop, {} a reveal (engine: 2D {}, flip {}, armed {}, 3D {}, aside {}, copy {}, commit {}, compose {})",
             m.first,
@@ -415,7 +420,7 @@ mod image {
             m.jobs[7],
             m.jobs[8]
         );
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "movement at {} ms ({}): {} frames in {} ms, period median {} us (~{}.{} fps), worst {} us; CPU median {} us, worst {} us; queue to flip median {} us, worst {} us; background rebuilt {} px, rows written {}, reused {}; list rows drawn {} in {} composed; {} waits for the stylus left out",
             m.first,
@@ -453,7 +458,7 @@ mod image {
         let worst = gaps[gaps.len() - 1];
         let all: u64 = gaps.iter().map(|&g| u64::from(g)).sum();
         let fps10 = if med > 0 { 10_000_000 / med } else { 0 };
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "movement at {t0} ms (opening): {} frames in {} ms, period median {med} us (~{}.{} fps), worst {worst} us; CPU mean {} us, worst {} us; a step staged to done {} us, done to the next staged {} us (means); the Reveal's glide, its commits alone (R777)",
             gaps.len() + 1,
@@ -678,7 +683,7 @@ mod image {
         let a = clock::put_back(regs, rt::delay_us, set_cs3);
         let under = rp_drv_mbx_display::ack_events(regs, GFX_UNDERRUN) & GFX_UNDERRUN != 0;
         gfx.clock_changed();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "clock: Windows Mobile's 2700G clock put back {when}: {a:?}; underrun flag {under}"
         );
@@ -697,7 +702,7 @@ mod image {
             let _ = clock::put_back(regs, rt::delay_us, set_cs3);
         }
         gfx.clock_changed();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "clock: the 2700G to 149.50 / 2 {when}: {a:?}; COREPLL {pll:08x} MBXCLK {clk:08x}; underrun flag {under}{}",
             if a.is_none() {
@@ -793,16 +798,16 @@ mod image {
     /// nothing).
     #[optimize(size)]
     fn cards_line(shell: &rp_shell::Shell, pics: &rp_draw::pics::Pics<'_>) {
-        let _ = write!(RunLog, "today cards:");
+        let _ = rp_log!(RunLog, "today cards:");
         for (id, pic) in shell.today_cards() {
             let _ = match pic {
-                Some(p) => write!(
+                Some(p) => rp_log!(
                     RunLog,
                     " {id}:{:#x}{}",
                     p.key(),
                     if pics.is_live(p) { "" } else { " stale" }
                 ),
-                None => write!(RunLog, " {id}:none"),
+                None => rp_log!(RunLog, " {id}:none"),
             };
         }
         let _ = writeln!(RunLog);
@@ -1057,7 +1062,7 @@ mod image {
         // R788: a block of sectors a data request, if the card offers it
         // (plain commands stay valid for the loader's card log)
         let m = cf.take_multiple();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "cf: {} sectors a data request{}",
             m.max(1),
@@ -1092,7 +1097,7 @@ mod image {
         if place.is_some_and(|(_, cf)| cf != 0) && c.tier.frames > 0 && back_us > 1_000_000 {
             CF_SWAP_SLOW.with(|s| *s = true);
             *place = None;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "game: the CF card brought the shell back in {} ms ({} KiB), over a second: the swap goes on the SD card from the next game",
                 back_us / 1000,
@@ -1128,7 +1133,7 @@ mod image {
         };
         match found {
             Ok((p, sectors)) => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "game: Game Mode's swap file {} at block {} ({} MiB) on the {on} card in {} us",
                     if p.made { "made" } else { "found" },
@@ -1139,7 +1144,7 @@ mod image {
                 Some((p, sectors))
             }
             Err(e) => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "game: Game Mode's swap file on the {on} card: {e} (the shell stays in RAM)"
                 );
@@ -1270,7 +1275,7 @@ mod image {
                 Ok(p) => {
                     FROZEN_CARD.with(|f| f.0 = Some((p.lba, p.blocks, on_cf)));
                     z.set_card(p.blocks);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "frozen: the card tier's swap file {} at block {} ({} MiB) on the {on} card in {} us (R788)",
                         if p.made { "made" } else { "found" },
@@ -1280,7 +1285,7 @@ mod image {
                     );
                 }
                 Err(e) => {
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "frozen: the card tier's swap file on the {on} card: {e} (pictures stay in RAM)"
                     );
@@ -1308,7 +1313,7 @@ mod image {
             }
         } else if !z.has_card() {
             FROZEN_CARD.with(|f| f.0 = None);
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "frozen: a write to the card tier's swap file failed: the tier off, pictures on the card alone dropped (their programs open fresh)"
             );
@@ -1335,7 +1340,7 @@ mod image {
         };
         let read = z.card_counts.get().2.wrapping_sub(before);
         if read > 0 || !ok {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "frozen: program {n}'s {read} pictures read back from the card in {} us{}",
                 rt::ticks().wrapping_sub(t0) / 13 * 4,
@@ -1403,7 +1408,7 @@ mod image {
                     && one[..] == two.0[k as usize * BLOCK..(k as usize + 1) * BLOCK]
             });
         card.host_mut().set_dma(dma_ok, false);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "sd: reads by DMA {}",
             if dma_ok {
@@ -1478,7 +1483,7 @@ mod image {
     #[inline(never)]
     fn opening_fault() {
         let (kind, pc) = rt::guarded_fault();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "app fault: opening took a {} at {pc:#010x}{}; not opened",
             kind.name(),
@@ -1513,7 +1518,7 @@ mod image {
             (Some(t), Some(c)) => {
                 let (ts, ti, tf) = tenths(t);
                 let (cs, ci, cf) = tenths(c);
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "battery: {ts}{ti}.{tf} C (raw {}), the touch chip {cs}{ci}.{cf} C{}",
                     r.therm,
@@ -1526,14 +1531,14 @@ mod image {
             }
             (Some(t), None) => {
                 let (ts, ti, tf) = tenths(t);
-                let _ = writeln!(RunLog, "battery: {ts}{ti}.{tf} C (raw {})", r.therm);
+                let _ = rp_logln!(RunLog, "battery: {ts}{ti}.{tf} C (raw {})", r.therm);
             }
             (None, _) => {
-                let _ = writeln!(RunLog, "battery: no thermistor reading (raw {})", r.therm);
+                let _ = rp_logln!(RunLog, "battery: no thermistor reading (raw {})", r.therm);
             }
         }
         if now.cut != was.cut {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "battery: {}",
                 if now.cut {
@@ -1544,7 +1549,7 @@ mod image {
             );
         }
         if now.hot != was.hot {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "battery: {}",
                 if now.hot {
@@ -1586,7 +1591,7 @@ mod image {
     fn batt_log(r: crate::osbatt::Reading, fuel: &rp_drv_battmeter::fuel::Fuel, now_ms: u64) {
         let lv = fuel.level().unwrap_or(0);
         if r.docked() {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "battery: {} mV (about {lv}%), on the dock's power, at {} s",
                 r.mv,
@@ -1594,7 +1599,7 @@ mod image {
             );
         } else {
             let (mohm, taught) = fuel.resistance();
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "battery: {} mV (about {lv}%), {} mA from the battery, {} mV at rest, {mohm} mohm ({taught} learned), at {} s",
                 r.mv,
@@ -1634,7 +1639,7 @@ mod image {
     #[optimize(size)]
     fn log_system(what: &str, s: &rp_app::system::System) {
         let b = s.encode();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {} light level {} shade {} dark {} light streaks {} contrast {} original {}",
             b[1],
@@ -1661,27 +1666,33 @@ mod image {
         use rp_kernel_os::Outcome;
         let us = |t: u32| t / 13 * 4;
         let _ = match *o {
-            Outcome::Ended(r) => writeln!(
+            Outcome::Ended(r) => rp_logln!(
                 RunLog,
                 "game: {name} ended: report {:#x} {:#x} {:#x} {:#x}",
-                r[0], r[1], r[2], r[3]
+                r[0],
+                r[1],
+                r[2],
+                r[3]
             ),
             Outcome::Fault { addr, pc } => {
-                writeln!(
+                rp_logln!(
                     RunLog,
                     "game: {name} faulted at {addr:#010x} (pc {pc:#010x})"
                 )
             }
-            Outcome::Power => writeln!(RunLog, "game: {name} ended by Power held 3 s"),
-            Outcome::Asked(r) => writeln!(
+            Outcome::Power => rp_logln!(RunLog, "game: {name} ended by Power held 3 s"),
+            Outcome::Asked(r) => rp_logln!(
                 RunLog,
                 "game: {name} ended by Power held 3 s: it closed itself when asked, report {:#x} {:#x} {:#x} {:#x}",
-                r[0], r[1], r[2], r[3]
+                r[0],
+                r[1],
+                r[2],
+                r[3]
             ),
-            Outcome::Refused(why) => writeln!(RunLog, "game: {name} refused: {why}"),
+            Outcome::Refused(why) => rp_logln!(RunLog, "game: {name} refused: {why}"),
         };
         let f = &c.frozen;
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "game: Game Mode out: {} pages frozen in {} us ({} zero, {} whole, {} store frames), thawed {} us; ran {} us, {} frames free at start, {} large sections; kernel stack margin {} words",
             f.pages,
@@ -1697,7 +1708,7 @@ mod image {
         );
         let t = &c.tier;
         let _ = if t.frames > 0 {
-            writeln!(
+            rp_logln!(
                 RunLog,
                 "game: full tier: {} store frames out to the card in {} runs in {} us, back in {} us ({} moved, {} runs read twice)",
                 t.frames,
@@ -1708,14 +1719,14 @@ mod image {
                 t.retried
             )
         } else {
-            writeln!(
+            rp_logln!(
                 RunLog,
                 "game: full tier not used: {}",
                 t.why.unwrap_or("no swap file")
             )
         };
         if let Some(id) = c.card {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "game: the card started again after the game: rca {:#06x}",
                 id.rca
@@ -1851,7 +1862,7 @@ mod image {
             });
             let shown = read
                 .is_some_and(|(_, len)| rp_today::gameicon::icon(&file[..len], work, out, side));
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "card: {}'s icon at {side} px: {}",
                 g.name,
@@ -1885,7 +1896,7 @@ mod image {
             (false, 3) => "not loaded: the app's shapes aren't the shell's (rebuild it)",
             (false, _) => "not loaded: the app gave no program",
         };
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "carousel: card {k}'s page {what} behind Today in {us} us"
         );
@@ -1911,7 +1922,7 @@ mod image {
             rp_today::program::PackEnd::Read(n) => Some(n),
             rp_today::program::PackEnd::Missing => None,
             rp_today::program::PackEnd::TooBig(at) => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "card: {} is {at} bytes, past its {room}-byte buffer",
                     core::str::from_utf8(&stem).unwrap_or("?"),
@@ -1938,7 +1949,7 @@ mod image {
                 // R788: the card tier's counts (bytes written logged, the
                 // amendment's wear rule)
                 let (cc, cr, cb, cw) = shell.frozen().map_or((0, 0, 0, 0), |z| z.card_counts.get());
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "program: {name} back warm in {} us ({} kept; pictures frozen {f}, put back {t}, refused {r}, {b} bytes held; the card tier: {cc} copied, {cr} released, {cb} read back, {} KiB written; its idle passes {}, {} with nothing frozen)",
                     rt::ticks().wrapping_sub(t0) / 13 * 4,
@@ -1950,7 +1961,7 @@ mod image {
                 true
             }
             None => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "program: {name} was kept but opens fresh (intent {intent}, a new day, a picture lost or a fault)"
                 );
@@ -1980,7 +1991,7 @@ mod image {
         if pack.as_ref().is_none_or(|(i, _)| *i != ni) {
             *pack = Some((ni, pack_read(ni, stem)));
             AHEAD_SEEN.with(|s| *s = [0; 4]);
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "program: {name} read ahead on the press at {now_ms} ms"
             );
@@ -2152,6 +2163,9 @@ mod image {
     #[optimize(size)]
     fn main() -> ! {
         rt::init_mmu();
+        // The build this run's log lines are records of, named before any
+        // of them (os-slim F10): the PC writes them back from its words.
+        rp_hal_x51v::devices::log_build_line();
         // The image's start, for the start-to-screen time (the sheet's
         // target: under 0.5 s; P4's baseline).
         let t_image = rt::ticks();
@@ -2183,7 +2197,7 @@ mod image {
             let pwm = pwm0
                 .as_mut()
                 .map(|p| (p.read32(0), p.read32(4), p.read32(8)));
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "look: {} (curve 1.75, saturation {}/{}); GSCTRL {gsctrl:08X}, gamma table {}; GFXGAM {}; backlight PWM0 (CR, DCR, PCR) {}",
                 if rp_draw::look::ON {
@@ -2308,7 +2322,7 @@ mod image {
         // buffer a DMA channel fills or plays (K14).
         let (ring_words, rest) =
             rp_hal_mem::take_lines(rest, CHIME_RING / 4).expect("the pool's DMA carves");
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "sound: the speaker's ring at {:#010x}, {} bytes",
             ring_words.as_ptr() as usize,
@@ -2627,7 +2641,7 @@ mod image {
             + STREAM_BUF
             + rp_today::BIG_WORDS * 4
             + rp_today::Maker::shrink_words() * 4;
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "ram: the image's parts of the RAM pool {} bytes of {} (the pictures {pictures}: store {}, default pack {DEF_FILE}, card stream {STREAM_BUF}, decode scratch {})",
             (pool_words - rest.len()) * 4,
@@ -2638,7 +2652,7 @@ mod image {
         match rp_kernel_os::give_back(rest) {
             Ok(kept) => {
                 let (free, order) = rp_kernel_os::free_frames();
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "kernel: map live (first-level table at {:#010x}{}), the shell keeps {kept} pages, {free} frames free (largest block 2^{} pages)",
                     booted.l1,
@@ -2656,7 +2670,7 @@ mod image {
         // it (os-slim R3): most sessions never open it.
         let radar_lent =
             RadarMem::lend([radar_rain, radar_layers, radar_map_view, radar_rain_view]);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "ram: the radar's {} bytes {}, {} frames free",
             RadarMem::BYTES,
@@ -2743,7 +2757,7 @@ mod image {
         let filling: Option<usize> = None;
         // The radar's memory, taken while it is in use (os-slim R3).
         let mut radar: Option<RadarMem> = None;
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wallpaper unpacked: {} -> {} bytes in {unpacked_us} us; the clouds {} -> {} bytes in {clouds_us} us, {} glyphs",
             WALLPAPER_PACKED.len(),
@@ -2760,7 +2774,7 @@ mod image {
         // unused).
         match rp_today::probe_widen(two_d, POOL.at as usize) {
             Some(w) => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "probe: the engine widens RGB565 to 32 bpp: by repeating the top bits {}, by zeros {}, either {}, neither {} (first: {})",
                     w.replicated,
@@ -2771,7 +2785,7 @@ mod image {
                 );
             }
             None => {
-                let _ = writeln!(RunLog, "probe: the engine didn't finish the 16-bit copy");
+                let _ = rp_logln!(RunLog, "probe: the engine didn't finish the 16-bit copy");
             }
         }
         // The graphics service (ADR-0030) owns the engines from here; the
@@ -2805,7 +2819,7 @@ mod image {
             us: 0,
             rest: 0,
         };
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "gpu: wallpaper ({WALL_NAME}) converted to 32 bpp and shown in {shown_us} us"
         );
@@ -2870,7 +2884,7 @@ mod image {
         pics.set_frozen(frozen);
         if PAGING_TEST {
             let held = pics.hold_programs(3);
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "paging test: {held} of the programs' picture slots held, the frozen store 512 KiB, memory for a few programs (K10, O5 P5)"
             );
@@ -2906,7 +2920,7 @@ mod image {
         if let Some(imgs) = RADAR_IMGS.put_with(|| [rp_today::NO_IMAGE; 3]) {
             icons.radar = rp_today::radar_into(radar_px, imgs);
         }
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "radar cells drawn in {} us",
             rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -2917,7 +2931,7 @@ mod image {
                 Some(imgs) => rp_today::dials_into(dial_px, imgs),
                 None => rp_shell::station::Dials::NONE,
             };
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "station dials painted in {} us",
             rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -2972,7 +2986,7 @@ mod image {
         let glass = rp_hal_mem::uninit_in(rp_hal_mem::words_as_bytes_mut(glass_words))
             .map(|(m, _)| rp_shell::glass::make(rp_shell::glass::Grid::new_in(m)));
         shell.give_glass(glass);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "glass: {} settings' art made in {} us",
             if glass.is_some() {
@@ -3020,7 +3034,7 @@ mod image {
         let places_t0 = rt::ticks();
         if let Some((c, start)) = card.as_mut() {
             let n = find_places(c, *start);
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "program: {n} of {} programs' files found in one run on the card in {} us",
                 rp_today::program::PROGRAMS.len(),
@@ -3042,7 +3056,7 @@ mod image {
                 .is_some_and(|mut vol| {
                     rp_today::cardread::with(|scratch| vol.put("RPCLKA.PAK", &a, scratch).is_ok())
                 });
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "clock: the PC's time kept with the real-time clock at {rtc_now} ({})",
                 if kept { "on the card" } else { "not written" }
@@ -3058,13 +3072,13 @@ mod image {
             .map(|m| m + carried);
         match how {
             clock::How::Carried(s) => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "clock: started from the card, the PC's last time carried {s} s by the real-time clock ({rtc_now})"
                 );
             }
             clock::How::Stale => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "clock: the real-time clock's count ({rtc_now}) can't carry the PC's last time: it is stale"
                 );
@@ -3089,7 +3103,7 @@ mod image {
                 shell.set_time(t);
                 // The date and time set, to check against the PC's (R182).
                 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "clock: {}, set to {} {}/{} {:02}:{:02} (local)",
                     if carried > 0 {
@@ -3106,7 +3120,7 @@ mod image {
             }
             None => {
                 shell.set_year(year_at(start_minutes()));
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "clock: the build's time (no time file on the card: R182)"
                 );
@@ -3131,7 +3145,7 @@ mod image {
             })
         }) {
             Some(Ok((files, made, picked))) => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "organiser: its files on the card at sectors {} and {} ({made} made) in {} us; {}",
                     files.lba[0],
@@ -3150,7 +3164,7 @@ mod image {
                     s.load_start(None);
                 }
                 shell.pim_loaded();
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "organiser: records kept in RAM only this run ({})",
                     match got {
@@ -3178,7 +3192,7 @@ mod image {
         {
             Some(n) => {
                 shell.settings_from_card(&stream_buf[..n]);
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "settings: read from the card ({n} bytes) in {} us: icon pack {}",
                     rt::ticks().wrapping_sub(t0) / 13 * 4,
@@ -3186,7 +3200,7 @@ mod image {
                 );
             }
             None => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "settings: none on the card (the relay's at its answer)"
                 );
@@ -3232,7 +3246,7 @@ mod image {
                     }
                 }
                 Err(e) => {
-                    let _ = writeln!(RunLog, "system: the settings' file: {e}");
+                    let _ = rp_logln!(RunLog, "system: the settings' file: {e}");
                 }
             }
         }
@@ -3243,7 +3257,7 @@ mod image {
             .as_mut()
             .is_some_and(|(c, start)| has_pack(c, *start, rp_today::program::PROGRAMS[5].1));
         shell.start_tools(!settings_here);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "start: Settings {} the card: Start's tools {}",
             if settings_here { "on" } else { "not on" },
@@ -3256,7 +3270,7 @@ mod image {
         // The built-in wallpaper's hue (loaded at start: `show_gpu`).
         shell.set_wall_hue(wall.hue());
         log_system("kept", &system);
-        let _ = writeln!(RunLog, "system: {walls} wallpapers on the card");
+        let _ = rp_logln!(RunLog, "system: {walls} wallpapers on the card");
         if system.wallpaper != rp_app::system::Wallpaper::BuiltIn || system.dim_at_night {
             let t0 = rt::ticks();
             let dim = system.dim_at_night && shell.night();
@@ -3269,7 +3283,7 @@ mod image {
                 }
                 Err(e) => {
                     let (k, n) = wall_tag(system.wallpaper);
-                    let _ = writeln!(RunLog, "wallpaper: {k}{n}: {e}");
+                    let _ = rp_logln!(RunLog, "wallpaper: {k}{n}: {e}");
                     let _ = wall_into(card, rp_app::system::Wallpaper::BuiltIn, net_buf, wallpaper);
                 }
             }
@@ -3284,7 +3298,7 @@ mod image {
             wall_id += 1;
             gfx.two_d().wallpaper_is(wall_id);
             let (k, n) = wall_tag(system.wallpaper);
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "wallpaper: {k}{n}{} up in {} us",
                 if dim { ", dimmed for the night" } else { "" },
@@ -3337,7 +3351,7 @@ mod image {
         };
         let mut cpu = CpuRenderer::new(cpu_layer, plane_bytes, W * 4, PlaneFormat::Argb8888);
         cpu.set_pics(pics);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "icons: the picture store {} slots, {} bytes; the default pack's file {DEF_FILE} bytes; {} pictures wanted",
             pics.slots(),
@@ -3350,7 +3364,7 @@ mod image {
         let chart_key: Option<u32> = None;
         let t0 = rt::ticks();
         rp_today::keep_graph(shell, pics, &mut graph_key);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "graph: Hourly's line painted in {} us ({})",
             rt::ticks().wrapping_sub(t0) / 13 * 4,
@@ -3407,7 +3421,7 @@ mod image {
         // The 2D renderer keeps two layers: an app's window opens on them
         // (R395).
         shell.use_layers(true);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "plane path: {}",
             if PLANES && pc.is_some() {
@@ -3595,11 +3609,11 @@ mod image {
                 .map(|(at, _)| at.write(crate::oswifi::Wifi::new(room, common)))
             }
             _ => {
-                let _ = writeln!(RunLog, "wi-fi: no window: no Wi-Fi");
+                let _ = rp_logln!(RunLog, "wi-fi: no window: no Wi-Fi");
                 None
             }
         };
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "sound: {} (level {CHIME_LEVEL})",
             if audio.is_some() {
@@ -3619,25 +3633,25 @@ mod image {
         });
         if SOUND_THREAD {
             let _ = match sound::start(sound_stack) {
-                Ok(()) => writeln!(
+                Ok(()) => rp_logln!(
                     RunLog,
                     "sound: its thread runs (priority 80, a {} KB stack), the loop's late refills its",
                     SOUND_STACK_WORDS / 256
                 ),
-                Err(e) => writeln!(RunLog, "sound: no thread ({e}): the loop refills alone"),
+                Err(e) => rp_logln!(RunLog, "sound: no thread ({e}): the loop refills alone"),
             };
             // K12b: TLS's worker, less urgent still
             if let Err(e) = crate::ostls::start(tls_stack) {
-                let _ = writeln!(RunLog, "tls: no worker ({e}): https stations refused");
+                let _ = rp_logln!(RunLog, "tls: no worker ({e}): https stations refused");
             }
             // R779 M2: storage's worker, in the loop's sleeps
             let _ = match crate::storage::start(storage_stack, storage_job) {
-                Ok(()) => writeln!(
+                Ok(()) => rp_logln!(
                     RunLog,
                     "storage: its worker runs in the loop's sleeps (priority 95, a {} KB stack)",
                     STORAGE_STACK_WORDS / 256
                 ),
-                Err(e) => writeln!(
+                Err(e) => rp_logln!(
                     RunLog,
                     "storage: no worker ({e}): the loop reads for itself"
                 ),
@@ -3650,7 +3664,7 @@ mod image {
             let strict = option_env!("RP_TODAY_WALL_TEST").is_some();
             rp_kernel_os::hosts_strict(strict);
             let _ = match rp_kernel_os::hosts_start(true) {
-                Ok(()) => writeln!(
+                Ok(()) => rp_logln!(
                     RunLog,
                     "hosts: on, each helper thread held to its grants ({}); each thread's first opening of each named",
                     if strict {
@@ -3659,7 +3673,7 @@ mod image {
                         "a touch outside them counted"
                     }
                 ),
-                Err(e) => writeln!(RunLog, "hosts: not on ({e})"),
+                Err(e) => rp_logln!(RunLog, "hosts: not on ({e})"),
             };
         }
         // Windows Mobile leaves GPIO24 as SSP1's frame signal (function 2,
@@ -3690,11 +3704,11 @@ mod image {
             crash(format_args!("started twice"))
         };
         let _ = match pen::start(touch, pen_stack, pen_queue) {
-            Ok(()) => writeln!(
+            Ok(()) => rp_logln!(
                 RunLog,
                 "pen: its thread samples every {PEN_DOWN_SLEEP_MS} ms while the pen is down (priority 85), the loop drains them"
             ),
-            Err(e) => writeln!(RunLog, "pen: no thread ({e}): the loop samples for itself"),
+            Err(e) => rp_logln!(RunLog, "pen: no thread ({e}): the loop samples for itself"),
         };
         if WALL_TEST {
             wall::test();
@@ -3741,7 +3755,7 @@ mod image {
                 }
                 match udc.enable() {
                     Ok(()) => {
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "net: USB serial up, waiting for the PC's relay (cargo xtask net)"
                         );
@@ -3768,12 +3782,12 @@ mod image {
                         });
                     }
                     Err(e) => {
-                        let _ = writeln!(RunLog, "net: USB not enabled ({e:?})");
+                        let _ = rp_logln!(RunLog, "net: USB not enabled ({e:?})");
                     }
                 }
             }
         }
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "touch: GPIO24 function {cs_found} as found, now a plain GPIO (chip select)"
         );
@@ -3940,7 +3954,7 @@ mod image {
         let window_lit = pc.and_then(|pc| gfx.picture_rgb565_rows(pc, 1280).ok());
         let window_pic = window_lit.or_else(|| pc.and_then(|pc| gfx.picture_rgb565(pc).ok()));
         if window_pic.is_some() && window_lit.is_none() {
-            let _ = writeln!(RunLog, "backdrop: no room for its copy lit for the glass");
+            let _ = rp_logln!(RunLog, "backdrop: no room for its copy lit for the glass");
         }
         // The Weather pages' window glass, drawn by the CPU onto the page
         // layer, lit by the same streaks as every app's (R509: Weather full
@@ -3972,7 +3986,7 @@ mod image {
         let mut ahead_refused = None;
         shell.use_backdrops(window_pic.is_some());
         if window_pic.is_none() {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "backdrop: no picture for it (the windows keep their row)"
             );
@@ -4258,7 +4272,7 @@ mod image {
             // with where (R694).
             if let Some(title) = shell.app_fault() {
                 let (kind, pc) = rt::guarded_fault();
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "app fault: {title} took a {} at {pc:#010x}{}; closed, the OS goes on",
                     kind.name(),
@@ -4345,7 +4359,7 @@ mod image {
                 // 101 ms on the device, every part's worst far less).
                 // Not in the replay: a line mid-run is a card write in the loop (C59).
                 if total > SLOW_ANSWER_US && (!REPLAY || LOOK_CHECK) {
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "slow answer at {} ms: {total} us; its frame's CPU {} us, wait {} us, engine {} us; {} glyph atlases begun, {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits; since the last answer the loop gave Bluetooth {} us (one pass at most {}) and Wi-Fi {} us (at most {}), and the pages made ahead {} us (one pass at most {})",
                         now_ms,
@@ -4428,7 +4442,7 @@ mod image {
                     shell.set_clock_utc(utc - (now_ms / 1000) as i64);
                     crate::ostls::utc(utc - (now_ms / 1000) as i64);
                     if off_by.abs() >= 60_000 {
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "clock: the PC's time over the dock link at {now_ms} ms: ours was {} s off",
                             -off_by / 1000
@@ -4669,7 +4683,7 @@ mod image {
                                     ls.replay_stroke.0 += 1;
                                 }
                                 None if ls.replay_stroke.0 >= 40 => {
-                                    let _ = writeln!(
+                                    let _ = rp_logln!(
                                         RunLog,
                                         "replay: a stroke of {} samples from raw {:?} in {} ms, ended at {now_ms} ms on {:?} (opening {})",
                                         ls.replay_stroke.0,
@@ -4902,25 +4916,25 @@ mod image {
                 && now_ms >= 10_000
                 && let Some(n) = ls.auto_app.take()
             {
-                let _ = writeln!(RunLog, "auto: opens app {n} at {now_ms} ms");
+                let _ = rp_logln!(RunLog, "auto: opens app {n} at {now_ms} ms");
                 ls.auto_back_ms = Some(now_ms + 20_000);
                 Action::OpenProgram(n)
             } else if act == Action::Nothing && ls.auto_game && now_ms >= AUTO_GAME_S * 1000 {
                 ls.auto_game = false;
-                let _ = writeln!(RunLog, "auto: the game test starts game 0 at {now_ms} ms");
+                let _ = rp_logln!(RunLog, "auto: the game test starts game 0 at {now_ms} ms");
                 Action::Game(0)
             } else if act == Action::Nothing && ls.auto_back_ms.is_some_and(|t| now_ms >= t) {
-                let _ = writeln!(RunLog, "auto: back to the loader");
+                let _ = rp_logln!(RunLog, "auto: back to the loader");
                 Action::BackToLoader
             } else if act == Action::Nothing
                 && let Some(n) = ls.net.as_mut()
                 && core::mem::take(&mut n.home)
             {
                 if shell.dev_exit() {
-                    let _ = writeln!(RunLog, "pc: RPCMD HOME, back to the loader");
+                    let _ = rp_logln!(RunLog, "pc: RPCMD HOME, back to the loader");
                     Action::BackToLoader
                 } else {
-                    let _ = writeln!(RunLog, "pc: RPCMD HOME refused (not a development image)");
+                    let _ = rp_logln!(RunLog, "pc: RPCMD HOME refused (not a development image)");
                     act
                 }
             } else {
@@ -4969,10 +4983,11 @@ mod image {
             );
 
             if back && LOOK_CHECK {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "look check: {look_wrong} wrong; right: dark on pages 0-3 {:?}, light on pages 0-3 {:?}; {look_unknown} passes unknown (too few points agreeing)",
-                    ls.look_seen[0], ls.look_seen[1]
+                    ls.look_seen[0],
+                    ls.look_seen[1]
                 );
             }
             // A reminder has come up: its chime, once (two rising notes
@@ -4993,10 +5008,11 @@ mod image {
                     let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100))
                         / 100)
                         .max(1) as u16;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "sound: tone {} at {}% to the headset at {now_ms} ms",
-                        sound.tone, sound.level
+                        sound.tone,
+                        sound.level
                     );
                     hs_chime(b, usize::from(sound.tone), level, now_ms as u32);
                     None
@@ -5142,7 +5158,7 @@ mod image {
                         Some(i) => ls.chosen = Some((want, i)),
                         None => shell.icon_pack_failed(),
                     }
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "icons: pack {want} {} in {} us",
                         if ls.chosen.is_some() {
@@ -5201,10 +5217,12 @@ mod image {
             let seen = (shell.screen(), shell.weather_page().0, shell.icon_pack());
             if seen != ls.screen_logged {
                 ls.screen_logged = seen;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "screen: {:?}, page {}, icon pack {} at {now_ms} ms",
-                    seen.0, seen.1, seen.2
+                    seen.0,
+                    seen.1,
+                    seen.2
                 );
                 if seen.0 == rp_shell::Screen::Today {
                     cards_line(shell, pics);
@@ -5234,7 +5252,7 @@ mod image {
             // (R398).
             if configured && !ls.link_configured {
                 ls.link_configured = true;
-                let _ = writeln!(RunLog, "net: the PC configured the port at {now_ms} ms");
+                let _ = rp_logln!(RunLog, "net: the PC configured the port at {now_ms} ms");
             }
             // Up only while the relay is heard (R406), not from the port's
             // DTR alone.
@@ -5245,7 +5263,7 @@ mod image {
                     .is_some_and(|n| n.udc.host_open() && n.heard(now_ms));
             if link_up {
                 if ls.link_down_since.take().is_some() {
-                    let _ = writeln!(RunLog, "net: the link to the PC is up at {now_ms} ms");
+                    let _ = rp_logln!(RunLog, "net: the link to the PC is up at {now_ms} ms");
                 }
                 ls.link_said_down = false;
                 shell.net_link(true);
@@ -5253,7 +5271,7 @@ mod image {
             {
                 if !ls.link_said_down {
                     ls.link_said_down = true;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "net: no relay heard at {now_ms} ms: the link is down"
                     );
@@ -5291,7 +5309,7 @@ mod image {
                 } else if ls.turbo_was {
                     rp_hal_pxa27x::clocks::set_turbo(true);
                 }
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "standby: {} at {now_ms} ms",
                     if face { "up" } else { "awake" }
@@ -5305,7 +5323,7 @@ mod image {
                 if want != ls.backlight_on {
                     b.set_on(want);
                     ls.backlight_on = want;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "look: the backlight {want} of {} counts on (brightness {level}%; Windows Mobile's was {found})",
                         rp_drv_pxa_pwm::COUNTS
@@ -5322,7 +5340,7 @@ mod image {
             if shell.light() != ls.last_light {
                 ls.last_light = shell.light();
                 ls.pages_check = true;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "look: {} at {now_ms} ms: the pages and the app's pictures made again ahead",
                     if ls.last_light { "light" } else { "dark" }
@@ -5439,7 +5457,7 @@ mod image {
                     if pages[i].is_some() {
                         ls.pages_lent &= !(1 << i);
                     }
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar: page {i}, lent to it, made again to be shown in {} us{}",
                         rt::ticks().wrapping_sub(t0) / 13 * 4,
@@ -5470,7 +5488,7 @@ mod image {
             if ls.planes_lost && pages.iter().all(Option::is_some) {
                 ls.planes_lost = false;
                 shell.use_planes(true);
-                let _ = writeln!(RunLog, "plane path: back on, the three pages held again");
+                let _ = rp_logln!(RunLog, "plane path: back on, the three pages held again");
             }
             trace_mark(&mut ls, 4);
             let want_held = shell
@@ -5558,7 +5576,7 @@ mod image {
                     | u8::from(ls.frame_prepared) << 3;
                 if now & !ls.check_held != 0 {
                     ls.check_held |= now;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "3d check: put off so far by {:04b} (1 an app opening, 2 the engine, 4 a commit, 8 the next frame built)",
                         ls.check_held
@@ -5602,7 +5620,7 @@ mod image {
                     && ls.check_lines < 12
                 {
                     ls.check_lines += 1;
-                    let _ = writeln!(RunLog, "3d check: frame {} not checked: {why}", st.frames);
+                    let _ = rp_logln!(RunLog, "3d check: frame {} not checked: {why}", st.frames);
                 }
                 if let Ok(c) = c {
                     ls.checks += 1;
@@ -5615,7 +5633,7 @@ mod image {
                     }
                     if c.wrong > 0 && ls.check_lines < 40 {
                         ls.check_lines += 1;
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "3d check: composed frame {}, rows {}-{}: {} of {} tiles unlike the reference; the first at tile {},{} (kind {}, {} of 128 off, {:06x} for {:06x})",
                             st.frames,

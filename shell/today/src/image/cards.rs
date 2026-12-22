@@ -247,7 +247,7 @@ impl Ring {
                 .ok()
         });
         let Some(pic) = pic else {
-            let _ = writeln!(RunLog, "switcher: no room for app {was}'s picture");
+            let _ = rp_logln!(RunLog, "switcher: no room for app {was}'s picture");
             return false;
         };
         self.apps.pics[k] = Some(pic);
@@ -264,7 +264,7 @@ impl Ring {
         let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
         match r {
             Ok(()) => {
-                let _ = writeln!(RunLog, "switcher: app {was}'s picture taken in {us} us");
+                let _ = rp_logln!(RunLog, "switcher: app {was}'s picture taken in {us} us");
                 let bit = 1 << (was & 31);
                 self.apps.stale &= !bit;
                 self.apps.failed &= !bit;
@@ -279,7 +279,7 @@ impl Ring {
                 true
             }
             Err(e) => {
-                let _ = writeln!(RunLog, "switcher: app {was}'s picture refused ({e:?})");
+                let _ = rp_logln!(RunLog, "switcher: app {was}'s picture refused ({e:?})");
                 // half made, never shown
                 self.apps.pics[k] = None;
                 self.apps.notes.changed(k, |m| &mut m.gone);
@@ -324,7 +324,7 @@ impl Ring {
                 }
                 let us = |t: u32| t / 13 * 4;
                 let a = &mut self.apps;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "switcher: closed, {} frames, {} us apart on average, the longest {} us",
                     a.frames,
@@ -353,7 +353,7 @@ impl Ring {
             self.cards_halve(gfx, clock);
             let (x, y, w, h) = RING_AREA;
             if let Err(e) = gfx.open_scene(self.c, x, y, w, h) {
-                let _ = writeln!(RunLog, "switcher: the scene refused ({e:?})");
+                let _ = rp_logln!(RunLog, "switcher: the scene refused ({e:?})");
                 self.apps.refused = true;
                 return false;
             }
@@ -361,7 +361,7 @@ impl Ring {
             gfx.scene_steady(self.c, true);
             self.apps.open = true;
             let held = self.apps.pics.iter().flatten().count();
-            let _ = writeln!(RunLog, "switcher: opened, {held} pictures held");
+            let _ = rp_logln!(RunLog, "switcher: opened, {held} pictures held");
         }
         if !new {
             return false;

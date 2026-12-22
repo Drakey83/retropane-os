@@ -142,7 +142,7 @@ impl Held {
         self.state
             .with(|s| s.now = if ok { Now::Open } else { Now::Broken });
         if !ok {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "{}: a call faulted or its answer wasn't one; the program is let go and loaded again when next wanted",
                 self.name
@@ -216,7 +216,7 @@ impl Held {
         let fail = |why: &str| {
             self.state
                 .with(|s| (s.now, s.failed) = (Now::Wanted, Some(now)));
-            let _ = writeln!(RunLog, "{}: not loaded: {why}", self.name);
+            let _ = rp_logln!(RunLog, "{}: not loaded: {why}", self.name);
         };
         let Some((c, start)) = card.as_mut() else {
             return fail("no card");
@@ -302,7 +302,7 @@ impl Held {
             self.state.with(|s| s.failed = Some(now));
             return;
         }
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "{}: loaded in {} us ({len} bytes read in {read_us} us), {} KB of memory",
             self.name,
@@ -327,7 +327,7 @@ impl Held {
         let _ = app_may(o.code.0..o.code.1, None);
         let _ = app_may(o.data.0..o.data.1, None);
         room_close(self.room);
-        let _ = writeln!(RunLog, "{}: let go ({why})", self.name);
+        let _ = rp_logln!(RunLog, "{}: let go ({why})", self.name);
     }
 }
 

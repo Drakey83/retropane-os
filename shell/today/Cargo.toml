@@ -14,6 +14,8 @@ rp-net = { path = "../../services/net" }
 rp-app = { path = "../../apps/api" }
 # The music player, its own crate (R787a)
 rp-player = { path = "../player" }
+# The run log's words kept on the PC (os-slim F10).
+rp-log-macro = { path = "../../lib/log-macro" }
 # The music decoders' call, as the shell makes it to their program (os-slim F5).
 rp-decode-call = { path = "../../lib/decode-call" }
 # Also on the host: the music player converts every rate with the mixer's

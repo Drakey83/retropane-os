@@ -60,7 +60,7 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
     if b.svc.searching() {
         let mut log = RunLog;
         b.svc.stop(&mut log, port);
-        let _ = writeln!(RunLog, "bluetooth: the search ended for the game's sound");
+        let _ = rp_logln!(RunLog, "bluetooth: the search ended for the game's sound");
     }
     b.svc.resume_sound(port);
     let t0 = rt::ticks();
@@ -91,14 +91,14 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
     port.finish_sends();
     let Some(r) = b.svc.hand_out() else {
         let (again, refused, why) = b.svc.starts();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "game: the headset's stream didn't start in 1.5 s ({again} STARTs again, {refused} refused, code {why}): the speaker plays"
         );
         return 0;
     };
     *out = r;
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "game: the headset's stream handed to the game ({} ms to start)",
         rt::ticks().wrapping_sub(t0) / 3250
@@ -113,7 +113,7 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
 pub(super) fn pad_to_game(b: &mut Bt, out: &mut [u8]) -> usize {
     let Some(r) = b.svc.pad_out() else {
         // R945: today-0189's game read no controller and said nothing why
-        let _ = writeln!(RunLog, "game: no controller ({})", b.svc.pad_why());
+        let _ = rp_logln!(RunLog, "game: no controller ({})", b.svc.pad_why());
         return 0;
     };
     let Some(port) = b.port.as_mut() else {
@@ -128,7 +128,7 @@ pub(super) fn pad_to_game(b: &mut Bt, out: &mut [u8]) -> usize {
     }
     port.finish_sends();
     to.copy_from_slice(&r);
-    let _ = writeln!(RunLog, "game: the controller handed to the game (R925)");
+    let _ = rp_logln!(RunLog, "game: the controller handed to the game (R925)");
     r.len()
 }
 
@@ -139,7 +139,7 @@ pub(super) fn hs_from_game(b: &mut Bt, back: &[u8], now: u32) {
     let Some(port) = b.port.as_mut() else { return };
     let ok = b.svc.hand_back(port, back);
     let stop = rp_bt::handover::Handed::from_bytes(back).and_then(|h| h.stop);
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "game: the headset's stream back from the game ({}; stopped: {stop:?})",
         if ok {
@@ -182,7 +182,7 @@ fn hs_tick(b: &mut Bt, level: u32, now: u32) {
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 fn tick_log(road: u8, ready: bool, now: u32) {
-    let _ = writeln!(RunLog, "sound: vol tick {road} ready {ready} at {now}");
+    let _ = rp_logln!(RunLog, "sound: vol tick {road} ready {ready} at {now}");
     TICK_HEARD.with(|t| *t = Some(now));
 }
 
@@ -260,7 +260,7 @@ fn speaker_tick(
         m.tick_on = Some((now, was));
     } else {
         let _ = a.set_level(was);
-        let _ = writeln!(RunLog, "sound: the volume's tick refused at {now} ms");
+        let _ = rp_logln!(RunLog, "sound: the volume's tick refused at {now} ms");
     }
 }
 
@@ -400,7 +400,7 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
     } else if ended {
         b.svc.music_rest();
         let (dma, faults) = port.tx.as_ref().map_or((0, 0), |t| (t.sent, t.faults));
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "bluetooth: chime sent, {sent} frames (DMA {dma}, faults {faults}; stuck {}, CTS {} ms; modes {} last {:?}, unsniff {}, dozes {}; queue {} us most, freed {})",
             port.stuck,
@@ -525,7 +525,7 @@ pub(super) fn song_of<'m>(
         let mut song = rp_today::cardfiles::song_words(&mut *card, at, file);
         let t1 = rt::ticks();
         rp_today::cardfiles::find_cover(&mut *card, at, &mut song)?;
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "music: song {n} says {} + {} + {} bytes of title, artist and album; a cover of {} bytes; found in {} us, its cover in {}",
             song.tags.title.get().len(),
@@ -809,7 +809,7 @@ pub(super) fn card_asked_in(
             )?;
             // every delete in the card log (R853: a game half deleted
             // once, found only from the card's raw entries)
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "settings: game {:?} deleting: {went} entries went{}",
                 core::str::from_utf8(rest).unwrap_or("?"),
@@ -989,7 +989,7 @@ pub(super) fn batt_real(r: crate::osbatt::Reading, said: &mut bool) -> bool {
     let real = r.plausible();
     if !real && !*said {
         *said = true;
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "battery: a reading of {} mV is not a battery's: passed by",
             r.mv
@@ -1014,7 +1014,7 @@ pub(super) fn music_button(
     };
     let mut answer = [0u8; 1024];
     let said = music_ask(m, bt, c, *start, w, now, &mut answer);
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "music: a button's {} -> {}",
         core::str::from_utf8(w).unwrap_or("?"),
@@ -1046,7 +1046,7 @@ pub(super) fn headset_word(
         .and_then(|a| bt.svc.host.bonds.get(&a))
         .map_or(0, |b| b.off);
     if off & rp_bt::bonds::BUTTONS_OFF != 0 {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "music: the headset's {key:?} left alone: its buttons are off"
         );
@@ -1063,7 +1063,7 @@ pub(super) fn headset_word(
         }
         Act::Nothing => None,
     };
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "music: the headset's {key:?} at {now} ms -> {}",
         w.map_or("nothing to do", |w| core::str::from_utf8(w).unwrap_or("?"))
@@ -1121,10 +1121,12 @@ fn hosts_said() {
             .get(usize::from(r.host))
             .map_or("?", |h| h.name());
         // (thread 255: an interrupt handler)
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "hosts: thread {} opened the {name} host, first at pc {:#010x}, address {:#010x}",
-            r.who, r.pc, r.addr
+            r.who,
+            r.pc,
+            r.addr
         );
     });
     // P6b: each thread's grants, once (R847: which thread is which)
@@ -1132,7 +1134,7 @@ fn hosts_said() {
         for who in 0..rp_hal_pxa27x::hosts::GRANTED_THREADS {
             let g = rp_hal_pxa27x::hosts::grants_of(who);
             if g != rp_hal_pxa27x::hosts::ALL_HOSTS {
-                let _ = writeln!(RunLog, "hosts: thread {who} granted {g:#04x}");
+                let _ = rp_logln!(RunLog, "hosts: thread {who} granted {g:#04x}");
             }
         }
     }
@@ -1145,7 +1147,7 @@ fn hosts_said() {
         && n != was
         && (was == 0 || n.ilog2() > was.ilog2())
     {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "hosts: OUTSIDE its grants: thread {who} (granted {:#04x}) touched the {} host at pc {pc:#010x}, address {addr:#010x} ({n} so far)",
             rp_hal_pxa27x::hosts::grants_of(usize::from(who)),
@@ -1166,7 +1168,7 @@ fn hosts_said() {
             && HOSTS_ENDED.with(|s| core::mem::replace(&mut s[k], n)) != n
             && n.is_power_of_two()
         {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "hosts: {unit} ended by a fault ({kind:?} at pc {pc:#010x}), its device handed back, the OS running on ({n} so far)"
             );
@@ -1176,7 +1178,7 @@ fn hosts_said() {
         HOSTS_MORE.with(|m| {
             if *m != more {
                 *m = more;
-                let _ = writeln!(RunLog, "hosts: {more} openings past the table");
+                let _ = rp_logln!(RunLog, "hosts: {more} openings past the table");
             }
         });
     }
@@ -1419,7 +1421,7 @@ pub(super) fn log_why_say() {
         return;
     }
     let w = LOG_WHY.with(core::mem::take);
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "card log: {} turns, {} the card programming, {} a cover read, {} no card, {} too short, {} sent; a sector costs {} us; {} bytes wait",
         w[0],
@@ -1431,7 +1433,7 @@ pub(super) fn log_why_say() {
         LOG_COST.with(|c| *c) / 13 * 4,
         rp_hal_x51v::cardsink::waiting()
     );
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "naps of 1 ms (sample, shown, net, radar, engine, anim, cold, replay, backdrop, radio, else): {:?}",
         NAPS.with(core::mem::take)
@@ -1821,7 +1823,7 @@ pub(super) fn hs_test_ask(
         _ => ((stage, id, pin), None),
     };
     if next.0 != stage {
-        let _ = writeln!(RunLog, "sound test: headset step {} at {ms} ms", next.0);
+        let _ = rp_logln!(RunLog, "sound test: headset step {} at {ms} ms", next.0);
     }
     HS_TEST.with(|t| *t = next);
     ask
@@ -1875,14 +1877,14 @@ pub(super) fn sound_test(
         LOAD_SEEN.with(|s| *s = true);
         let (name, stem) = rp_today::program::PROGRAMS[LOAD];
         *pack = Some((LOAD, pack_read(LOAD, stem)));
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "sound test: {name}'s file read during play from {now} ms"
         );
     }
     match *step {
         (0, _) if now >= 120_000 && SOUND_TEST_HS && HS_TEST.with(|t| t.0) < 4 => {
-            let _ = writeln!(RunLog, "sound test: no headset streaming by {now} ms");
+            let _ = rp_logln!(RunLog, "sound test: no headset streaming by {now} ms");
             *step = (3, now);
         }
         (0, _) if now >= 2_000 && (!SOUND_TEST_HS || HS_TEST.with(|t| t.0) >= 4) => {
@@ -1903,14 +1905,14 @@ pub(super) fn sound_test(
                 }
                 m.start(c, *start, 0)
             });
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "sound test: song 0 started at {now} ms: {started:?}"
             );
             *step = if started.is_ok() { (1, now) } else { (3, now) };
         }
         (1, t) if now.wrapping_sub(t) >= 4_000 => {
-            let _ = writeln!(RunLog, "sound test: the loop held 2000 ms from {now} ms");
+            let _ = rp_logln!(RunLog, "sound test: the loop held 2000 ms from {now} ms");
             let t0 = rt::ticks();
             while rt::ticks().wrapping_sub(t0) < 2_000 * TICKS_MS {
                 rt::check_in();
@@ -1924,13 +1926,13 @@ pub(super) fn sound_test(
                 }
             });
             let _ = match pack.as_ref() {
-                Some((_, r)) => writeln!(
+                Some((_, r)) => rp_logln!(
                     RunLog,
                     "sound test: the program's file during play: {} bytes read, {:?}",
                     r.read(),
                     r.end()
                 ),
-                None => writeln!(
+                None => rp_logln!(
                     RunLog,
                     "sound test: the program's file during play: none started"
                 ),
@@ -1939,12 +1941,21 @@ pub(super) fn sound_test(
             let sc = crate::storage::counts();
             let a = AHEAD_SEEN.with(|s| *s);
             let wj = WAIT_JOBS.with(|w| *w);
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "sound test: the passes the read waited, by the engine's job: idle {}, 2D {}, flip {}, armed {}, 3D {}, aside {}, copy {}, commit {}, compose {}; {} waited over 1 ms",
-                wj[0], wj[1], wj[2], wj[3], wj[4], wj[5], wj[6], wj[7], wj[8], wj[9]
+                wj[0],
+                wj[1],
+                wj[2],
+                wj[3],
+                wj[4],
+                wj[5],
+                wj[6],
+                wj[7],
+                wj[8],
+                wj[9]
             );
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "sound test: the program's read: {} lends saw it, {} found the card log programming, {} too short a sleep (the most left {} us), wait {} ms (why {:#010b}, the engine's job {})",
                 a[0],
@@ -1955,26 +1966,43 @@ pub(super) fn sound_test(
                 WAIT_SEEN.with(|w| *w >> 16 & 0xFF),
                 WAIT_SEEN.with(|w| *w >> 24)
             );
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "sound test: storage: {} lends, {} pieces read in them, {} takes waited for a piece ({} us at most), {} put off for time, the worker woke {} times, {} found the card taken back",
-                sc[0], sc[1], sc[2], sc[3], sc[4], sc[5], sc[6]
+                sc[0],
+                sc[1],
+                sc[2],
+                sc[3],
+                sc[4],
+                sc[5],
+                sc[6]
             );
             let (l, n) = sound::LOOKS.with(|l| *l);
             for w in &l[..n] {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "sound test: look at {} ms, {} us: {} free, {} queued, {} sent, {} reads, {} ms owed",
-                    w[0], w[1], w[2], w[3], w[4], w[5], w[6]
+                    w[0],
+                    w[1],
+                    w[2],
+                    w[3],
+                    w[4],
+                    w[5],
+                    w[6]
                 );
             }
             let (cut, sc) = (rt::cut_counts(), rp_kernel_os::shell_counts());
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "sound test: interrupts into kernel mode: {} cut in, {} with preemption off, {} held off, {} from another mode; the hook ran {} times, {} switches",
-                cut[0], cut[1], cut[2], cut[3], sc[0], sc[1]
+                cut[0],
+                cut[1],
+                cut[2],
+                cut[3],
+                sc[0],
+                sc[1]
             );
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "sound test: done at {now} ms; the thread: {} passes, {} waits timed out, {} set, early returns: {} no player or DMA, {} no speaker ring, {} the song's state; its headset looks: {} with Bluetooth's lock held, {} no stream, {} not due, {} all sent, {} the radio full, {} no samples, {} its link dozing; {} buffers free in those, summed",
                 st[0],
@@ -2235,10 +2263,13 @@ fn wake_window(freed: u32) {
         None
     });
     if let Some(w) = said {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wi-fi wake under the headset: every fifth beacon {}, every beacon {}, awake {} buffers in 10 s; kept {}",
-            w.2[0], w.2[1], w.2[2], w.0
+            w.2[0],
+            w.2[1],
+            w.2[2],
+            w.0
         );
     }
 }
@@ -2551,7 +2582,7 @@ pub(super) fn music_speaker_in(
             m.spk_fed = fed_at(speaker::PRE, 0, part_ticks);
             (m.spk_pos, m.spk_moved) = (usize::MAX, m.spk_seen);
             (m.spk_looks, m.spk_stalest) = (0, 0);
-            let _ = writeln!(RunLog, "music: song {n} to the speaker");
+            let _ = rp_logln!(RunLog, "music: song {n} to the speaker");
         }
         Some(next) => {
             let speaker = a.output() == Some(rp_audio::Output::Speaker);
@@ -2581,7 +2612,7 @@ pub(super) fn music_speaker_in(
                 dma.stop();
                 let _ = a.down();
                 m.spk = None;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "music: song {n}: the speaker's engine stood still {} ms at {pos}: audio brought down, up again next pass",
                     t.wrapping_sub(m.spk_moved) / 3250
@@ -2598,7 +2629,7 @@ pub(super) fn music_speaker_in(
             let part_us = ring_us / SPK_PARTS as u32;
             if unfed + part_us >= ring_us {
                 m.spk_lapped += 1;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "music: the speaker's ring lapped: {} ms unfed, the loop away {} ms, {} parts refilled by the thread, at {} ms",
                     unfed / 1000,
@@ -2692,7 +2723,7 @@ pub(super) fn music_pass_in(
         // A song begun with no headset is the speaker pass's.
         if m.pace.take().is_some() {
             m.paused = true;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "music: song {n} paused: the headset went at {now} ms"
             );
@@ -2726,14 +2757,14 @@ pub(super) fn music_pass_in(
     let absolute = b.svc.sink_volume(port, out_level(m.volume).min(100) as u8);
     if let Some(v) = b.svc.headset_turned() {
         m.volume = u32::from(v);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "music: volume {v} from the headset's own wheel at {now} ms"
         );
     }
     if absolute != m.absolute {
         m.absolute = absolute;
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "music: the headset {} the volume (AVRCP absolute volume) at {now} ms",
             if absolute { "keeps" } else { "doesn't keep" }
@@ -2803,7 +2834,7 @@ pub(super) fn music_pass_in(
         LATE_AT.with(|t| t.0 = now);
         let w = sound::WORST.with(core::mem::take);
         let c = sound::STATS.with(|s| *s);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "music: {} ms behind at {now}: pass gap {}, thread late {} lock {}; {} {} {} {} {} {} {}",
             behind.max(stall),
@@ -2826,7 +2857,7 @@ pub(super) fn music_pass_in(
         let air = crate::oswifi::air();
         // (combo mode off for the headset's music: 0; on: 1)
         let stage = u8::from(coex_trial().0);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "music: {} s: blk {}, rd {} ({} us), cw {}, full {}, behind {} ms ({}), drop {}, lead {}, bp {} lo {} now {} chg ({}); bufs {} ({}) freed {} end {}; chg {} unsn {}; recl {} flush {} lost {}; wifi out {} in {} doze {} coex {} room {}",
             m.player.played() / u64::from(m.player.rate().max(1)),
@@ -2862,7 +2893,7 @@ pub(super) fn music_pass_in(
         );
         m.air0 = (air.0, air.1);
         if let Some((st, svc, tok, lat)) = b.svc.host.qos.take() {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "bluetooth: QoS asked (guaranteed, {} B/s, {} us): status {st}, service {svc}, {tok} B/s, latency {lat} us",
                 rp_bt_x51v::host::QOS_TOKEN_RATE,
@@ -2946,14 +2977,14 @@ pub(super) fn music_loop_pass(
                         rp_shell::volume::VolAct::Level(l) => {
                             let l = u32::from(l.min(100));
                             m.turn(l);
-                            let _ = writeln!(
+                            let _ = rp_logln!(
                                 RunLog,
                                 "music: volume {l} (the title bar) at {now_ms} ms"
                             );
                         }
                         rp_shell::volume::VolAct::Kept(l) => {
                             m.restore_volume(u32::from(l));
-                            let _ = writeln!(RunLog, "music: volume {l} (as kept) at {now_ms} ms");
+                            let _ = rp_logln!(RunLog, "music: volume {l} (as kept) at {now_ms} ms");
                         }
                         rp_shell::volume::VolAct::Speaker(keep) => {
                             m.keep_speaker = keep;
@@ -2965,7 +2996,7 @@ pub(super) fn music_loop_pass(
                                     b.svc.music_rest();
                                 }
                             }
-                            let _ = writeln!(
+                            let _ = rp_logln!(
                                 RunLog,
                                 "music: playing on the {} (the title bar) at {now_ms} ms",
                                 if keep { "speaker" } else { "headset" }
@@ -3121,7 +3152,7 @@ fn ring_pass(p: &mut sound::Parts, a: &mut rp_audio_x51v::Service<'_>, now: u32)
     if alone && let Some(dma) = p.dma.as_mut() {
         rp_hal_api::DmaRing::stop(dma);
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "sound: tone {} at {}% {} {} ms after it was asked for, {} ms long, ended at {now} ms{}",
         r.tone,

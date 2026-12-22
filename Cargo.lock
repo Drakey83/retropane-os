@@ -1153,6 +1153,10 @@ name = "rp-loadproto"
 version = "0.0.0"
 
 [[package]]
+name = "rp-log-macro"
+version = "0.0.0"
+
+[[package]]
 name = "rp-looks"
 version = "0.0.0"
 dependencies = [
@@ -1717,6 +1721,7 @@ dependencies = [
  "rp-inflate",
  "rp-kernel-os",
  "rp-kernel-pe",
+ "rp-log-macro",
  "rp-mbx-render",
  "rp-mbx3d-render",
  "rp-mp3",

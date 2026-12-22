@@ -4198,8 +4198,13 @@ fn boot(root: &Path, cfg: &Boot<'_>) -> Result<String, String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = [0u8; 256];
+        // a run log's `rp_log!` records as their lines (os-slim F10)
+        let mut words = crate::rplog::Stream::new(
+            crate::rplog::Words::default(),
+            Some(crate::workspace_root()),
+        );
         while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+            if n == 0 || tx.send(words.push(&buf[..n])).is_err() {
                 break;
             }
         }

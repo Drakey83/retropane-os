@@ -609,6 +609,41 @@ pub(crate) fn log_text() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts((LOG_BASE + LOG_HEADER) as *const u8, log_len()) }
 }
 
+/// The image's build id (`--build-id`, `boot/link.x`), empty if it has
+/// none: what its run log names first so the PC finds the words of its
+/// `rp_log!` records (os-slim F10).
+#[must_use]
+pub fn build_id() -> &'static [u8] {
+    unsafe extern "C" {
+        static __rp_build_id: u8;
+        static __rp_build_id_end: u8;
+    }
+    let (at, end) = (
+        core::ptr::addr_of!(__rp_build_id) as usize,
+        core::ptr::addr_of!(__rp_build_id_end) as usize,
+    );
+    // the note's head: name size, id size, type, "GNU\0"
+    if end < at + 16 {
+        return &[];
+    }
+    // SAFETY: the linker's two symbols bound the note in the loaded image.
+    let note = unsafe { core::slice::from_raw_parts(at as *const u8, end - at) };
+    let size = u32::from_le_bytes([note[4], note[5], note[6], note[7]]) as usize;
+    note.get(16..16 + size).unwrap_or(&[])
+}
+
+/// The log's first line in an image whose lines are `rp_log!` records:
+/// `rplog: build <id>` (os-slim F10; xtask's `rplog::BUILD_LINE`).
+pub fn log_build_line() {
+    use core::fmt::Write;
+    let mut w = RunLog;
+    let _ = w.write_str("rplog: build ");
+    for b in build_id() {
+        let _ = write!(w, "{b:02x}");
+    }
+    let _ = w.write_str("\n");
+}
+
 /// A `core::fmt::Write` sink for [`log_write`].
 pub struct RunLog;
 

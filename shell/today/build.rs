@@ -220,6 +220,8 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=65536");
         // Its apps may read its code and constants, to the page (boot/link.x).
         println!("cargo:rustc-link-arg-bins=--defsym=__own_pages=1");
+        // Its build's id, which its run log names first (os-slim F10).
+        println!("cargo:rustc-link-arg-bins=--build-id=sha1");
     }
 }
 

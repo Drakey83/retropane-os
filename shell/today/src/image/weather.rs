@@ -85,7 +85,7 @@ pub(super) fn take_band_pics(
             break;
         }
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "radar: {} band slots of {SLOTS} wanted in 2700G memory ({} bytes)",
         pool.total(),
@@ -256,7 +256,7 @@ pub(super) fn radar_memory(
             Ok(m) => {
                 *radar = Some(m);
                 ls.radar_refused = None;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "radar: its memory taken back from the kernel, {} bytes in {} us, {} pages left free",
                     RadarMem::BYTES,
@@ -267,7 +267,7 @@ pub(super) fn radar_memory(
             Err(lent) => {
                 ls.radar_lent = Some(lent);
                 ls.radar_refused = Some(now_ms);
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "radar: its memory held by the kernel's ({} pages free): asked again in 1 s",
                     rp_kernel_os::free_frames().0
@@ -316,7 +316,7 @@ pub(super) fn radar_release(
         ls.layers_of = None;
         ls.coloured = None;
         shell.radar_released();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "radar: its memory lent to the kernel ({} bytes{} and its band pictures{}), {} pages free",
             RadarMem::BYTES,
@@ -408,7 +408,7 @@ pub(super) fn job_step(
                 // Never composed as a dry frame (audit C97): the caller
                 // gives it back to the shell, which asks again once.
                 job.bad = true;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "radar: frame {f} wasn't read ({got:?}): asked again once, never shown dry"
                 );
@@ -512,7 +512,7 @@ pub(super) fn recolour(
     let t0 = rt::ticks();
     rp_weather::maplayers::colour(layers, l, view);
     *coloured = Some((of, l));
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "radar map: {of:?}'s layers coloured {l:?} in {} us",
         rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -550,7 +550,7 @@ pub(super) fn kept_map_pass(
             // Still in RAM (the same place after a refused frame list).
             shell.radar_map_card(Some(kept.crc));
             shell.radar_map_in();
-            let _ = writeln!(RunLog, "radar map: the place's layers still in RAM");
+            let _ = rp_logln!(RunLog, "radar map: the place's layers still in RAM");
         } else if kept.key == Some(key) && matches!(kept.step, MapStep::Idle) {
             // Its packed copy still in RAM (the radar's memory given back
             // and taken again, os-slim R3): unpacked again, no card read.
@@ -561,7 +561,7 @@ pub(super) fn kept_map_pass(
             kept.read_us = 0;
             kept.unpack_us = 0;
             kept.step = MapStep::Unpack { key, layer: 0 };
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "radar map: the place's packed copy still in RAM: unpacking it"
             );
@@ -595,7 +595,7 @@ pub(super) fn kept_map_pass(
                         run,
                         got: if run.is_some() { 0 } else { HEAD },
                     };
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: the place's on the card ({} bytes, written at {}, {}): reading it, its header in {} us",
                         h.len,
@@ -610,7 +610,7 @@ pub(super) fn kept_map_pass(
                 }
                 Err(why) => {
                     shell.radar_map_card(None);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: not from the card ({why}, {} us): the dock's",
                         kept.read_us
@@ -627,7 +627,7 @@ pub(super) fn kept_map_pass(
             && let Some(layers) = map_layers.as_deref()
         {
             shell.prog_map_layers(key, layers);
-            let _ = writeln!(RunLog, "program map: its layers still in RAM, coloured");
+            let _ = rp_logln!(RunLog, "program map: its layers still in RAM, coloured");
         } else {
             if !*card_tried {
                 *card_tried = true;
@@ -654,7 +654,7 @@ pub(super) fn kept_map_pass(
                         run,
                         got: if run.is_some() { 0 } else { HEAD },
                     };
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "program map: on the card ({} bytes): reading it",
                         h.len
@@ -662,7 +662,7 @@ pub(super) fn kept_map_pass(
                 }
                 Err(why) => {
                     shell.prog_map_card(None);
-                    let _ = writeln!(RunLog, "program map: not on the card ({why}): the dock's");
+                    let _ = rp_logln!(RunLog, "program map: not on the card ({why}): the dock's");
                 }
             }
         }
@@ -678,13 +678,13 @@ pub(super) fn kept_map_pass(
         kept.key = None;
         kept.ram = None;
         kept.step = MapStep::Idle;
-        let _ = writeln!(RunLog, "radar map: the card's not used ({why}): the dock's");
+        let _ = rp_logln!(RunLog, "radar map: the card's not used ({why}): the dock's");
     };
     match kept.step {
         MapStep::Idle => {}
         MapStep::Read { key, .. } | MapStep::Unpack { key, .. } if key != current => {
             kept.step = MapStep::Idle;
-            let _ = writeln!(RunLog, "radar map: the card's read stopped (another place)");
+            let _ = rp_logln!(RunLog, "radar map: the card's read stopped (another place)");
         }
         MapStep::Read {
             key,
@@ -760,10 +760,12 @@ pub(super) fn kept_map_pass(
                     *layers_of = None;
                     *coloured = None;
                     shell.prog_map_layers(key, map_layers);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "program map: from the card, {} bytes: read in {} us, unpacked in {} us",
-                        kept.len, kept.read_us, kept.unpack_us
+                        kept.len,
+                        kept.read_us,
+                        kept.unpack_us
                     );
                 }
                 Ok(()) => {
@@ -772,7 +774,7 @@ pub(super) fn kept_map_pass(
                     *layers_of = Some(MapOf::Place);
                     *coloured = None;
                     shell.radar_map_in();
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: the place's from the card, {} bytes: read in {} us, unpacked in {} us ({LAYERS} passes), in {} ms after Radar asked",
                         kept.len,
@@ -782,7 +784,7 @@ pub(super) fn kept_map_pass(
                     );
                 }
                 Err(e) => {
-                    let _ = writeln!(RunLog, "radar map: the card's layer {layer}: {e:?}");
+                    let _ = rp_logln!(RunLog, "radar map: the card's layer {layer}: {e:?}");
                     fail(shell, kept, "a layer not unpacked");
                 }
             }
@@ -821,7 +823,7 @@ pub(super) fn kept_map_pass(
             match got {
                 Ok(st) => {
                     kept.step = MapStep::Pieces { key, st, at: 0 };
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: writing it to the card ({} bytes, {} sectors): its run found in {took} us",
                         HEAD + len,
@@ -829,14 +831,14 @@ pub(super) fn kept_map_pass(
                     );
                 }
                 Err(why) => {
-                    let _ = writeln!(RunLog, "radar map: not kept on the card ({why}, {took} us)");
+                    let _ = rp_logln!(RunLog, "radar map: not kept on the card ({why}, {took} us)");
                 }
             }
         }
         MapStep::Pieces { key, st, at } if !pen_down => {
             if kept.key != Some(key) {
                 kept.step = MapStep::Idle;
-                let _ = writeln!(RunLog, "radar map: its write stopped (a new map)");
+                let _ = rp_logln!(RunLog, "radar map: its write stopped (a new map)");
                 return;
             }
             let n = (st.sectors - at).min(rp_today::kept::PIECE as u32 / 512);
@@ -866,7 +868,7 @@ pub(super) fn kept_map_pass(
                 Ok(()) => kept.step = MapStep::Commit { key, st },
                 Err(why) => {
                     kept.step = MapStep::Idle;
-                    let _ = writeln!(RunLog, "radar map: not kept on the card (a piece: {why})");
+                    let _ = rp_logln!(RunLog, "radar map: not kept on the card (a piece: {why})");
                 }
             }
         }
@@ -900,7 +902,7 @@ pub(super) fn kept_map_pass(
             );
             match got {
                 Ok(dropped) => {
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: kept on the card ({} bytes) in {passes} passes, {total} us, the longest pass {worst} us (linked in {took} us){}",
                         kept.len + HEAD,
@@ -912,7 +914,7 @@ pub(super) fn kept_map_pass(
                     );
                 }
                 Err(why) => {
-                    let _ = writeln!(RunLog, "radar map: not kept on the card ({why}, {took} us)");
+                    let _ = rp_logln!(RunLog, "radar map: not kept on the card ({why}, {took} us)");
                 }
             }
         }
@@ -946,15 +948,15 @@ pub(super) fn snap_read(
     };
     let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
     let _ = match (n, len) {
-        (Some((_, b, c)), _) => writeln!(
+        (Some((_, b, c)), _) => rp_logln!(
             RunLog,
             "icons: R706 the kept pictures: {c} read, {b} bytes in {us} us"
         ),
-        (None, Some(_)) => writeln!(
+        (None, Some(_)) => rp_logln!(
             RunLog,
             "icons: R706 the kept pictures: none for this pack and look (made again, then kept), in {us} us"
         ),
-        (None, None) => writeln!(
+        (None, None) => rp_logln!(
             RunLog,
             "icons: R706 the kept pictures: none on the card yet, in {us} us"
         ),
@@ -1056,7 +1058,7 @@ pub(super) fn snap_write(
         SnapStep::Idle => {}
         SnapStep::Build => {
             let Some(key) = snap_key_of(c, *start, pack, look) else {
-                let _ = writeln!(RunLog, "icons: R706 not kept (the pack's file not read)");
+                let _ = rp_logln!(RunLog, "icons: R706 not kept (the pack's file not read)");
                 return;
             };
             let want = shell.wanted();
@@ -1086,7 +1088,7 @@ pub(super) fn snap_write(
             match w.finish().filter(|_| ok) {
                 Some(len) => *step = SnapStep::Stage(len, key),
                 None => {
-                    let _ = writeln!(RunLog, "icons: R706 not kept (the pictures don't fit)");
+                    let _ = rp_logln!(RunLog, "icons: R706 not kept (the pictures don't fit)");
                 }
             }
         }
@@ -1094,7 +1096,7 @@ pub(super) fn snap_write(
             Ok(Some(st)) => *step = SnapStep::Pieces(st, 0, len, key),
             Ok(None) => {}
             Err(e) => {
-                let _ = writeln!(RunLog, "icons: R706 not kept ({})", e.name());
+                let _ = rp_logln!(RunLog, "icons: R706 not kept ({})", e.name());
             }
         },
         SnapStep::Pieces(st, at, len, key) => {
@@ -1105,7 +1107,7 @@ pub(super) fn snap_write(
                 Ok(_) if at + n < st.sectors => *step = SnapStep::Pieces(st, at + n, len, key),
                 Ok(_) => *step = SnapStep::Commit(st, len, key),
                 Err(e) => {
-                    let _ = writeln!(RunLog, "icons: R706 not kept (a piece: {})", e.name());
+                    let _ = rp_logln!(RunLog, "icons: R706 not kept (a piece: {})", e.name());
                 }
             }
         }
@@ -1114,14 +1116,14 @@ pub(super) fn snap_write(
                 Ok(_) => {
                     // the buffer is the file kept: served from again
                     (*key_now, *len_now) = (Some(key), len);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "icons: R706 the pictures shown kept made on the card ({len} bytes, the link in {} us)",
                         rt::ticks().wrapping_sub(t0) / 13 * 4
                     );
                 }
                 Err(e) => {
-                    let _ = writeln!(RunLog, "icons: R706 not kept (the link: {})", e.name());
+                    let _ = rp_logln!(RunLog, "icons: R706 not kept (the link: {})", e.name());
                 }
             }
         }
@@ -1274,13 +1276,13 @@ pub(super) fn kept_forecast(
     let _ = match used {
         Ok((h, n)) => {
             let ((a, b), (c, d)) = (hm(h.at), hm(h.good_until));
-            writeln!(
+            rp_logln!(
                 RunLog,
                 "forecast: kept from {a:02}:{b:02} ({:?}, {n} bytes), read in {read_us} us, parsed in {parse_us} us, good until {c:02}:{d:02}",
                 h.provider
             )
         }
-        Err(e) => writeln!(RunLog, "forecast: the card's not used ({e})"),
+        Err(e) => rp_logln!(RunLog, "forecast: the card's not used ({e})"),
     };
 }
 
@@ -1311,7 +1313,7 @@ pub(super) fn look_fade(
             NoFade::Fading => "a fade running",
         })
     };
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "look: {} at {now_ms} ms, {}{}",
         if light { "light" } else { "dark" },
@@ -1338,7 +1340,7 @@ pub(super) fn fold_forecast(
 ) -> Option<usize> {
     let n = h.len() + l;
     if buf.len() < n {
-        let _ = writeln!(RunLog, "forecast: not kept ({l} bytes, no room)");
+        let _ = rp_logln!(RunLog, "forecast: not kept ({l} bytes, no room)");
         return None;
     }
     buf.copy_within(..l, h.len());
@@ -1390,8 +1392,8 @@ pub(super) fn keep_forecast(
     };
     let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
     let _ = match r {
-        Ok(()) => writeln!(RunLog, "forecast: kept on the card ({n} bytes) in {us} us"),
-        Err(e) => writeln!(RunLog, "forecast: not kept on the card ({e}, {us} us)"),
+        Ok(()) => rp_logln!(RunLog, "forecast: kept on the card ({n} bytes) in {us} us"),
+        Err(e) => rp_logln!(RunLog, "forecast: not kept on the card ({e}, {us} us)"),
     };
 }
 
@@ -1555,7 +1557,7 @@ pub(super) fn sky_log(
     sky_log_pace: &mut u32,
 ) {
     if sky_logged.map(|(k, _, _, _)| k) != Some(key) {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "sky: {} (test {} {}; the weather shown {}; the sky drawn WMO {} cover {}%, the hero's words \"{}\") at {now_ms} ms",
             if sky.live { "running" } else { sky.why },
@@ -1580,7 +1582,7 @@ pub(super) fn sky_log(
             rp_today::logpace::per_minute(sky.steps.wrapping_sub(steps), now_ms.wrapping_sub(at));
         *sky_log_gap = rp_today::logpace::next_gap(*sky_log_gap, *sky_log_pace, pace);
         *sky_log_pace = pace;
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "sky: {} steps, {} of them moved something, in {} ms",
             sky.steps.wrapping_sub(steps),
@@ -1679,7 +1681,7 @@ pub(super) fn radar_pass(
             let mapped = ls.layers_of == Some(MapOf::Place);
             rec_radar(ls, card, shell, look.filter(|_| mapped), true, now_ms);
             ls.backdrop_shown = look;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "radar: the map into the wallpaper in {} us",
                 rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -1737,7 +1739,7 @@ pub(super) fn radar_pass(
                 }
                 take_band_pics(gfx, ls.rc, &mut ls.band_pool);
             }
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "radar: the pages lent their pictures for it: {pages_lent:#05b} (Hourly 0b010)"
             );
@@ -1792,12 +1794,12 @@ pub(super) fn radar_pass(
                     Some(j) => {
                         give_back(&mut ls.band_pool, &mut rain_store.take_composed(j));
                         let _ =
-                            writeln!(RunLog, "radar: frame {j}'s bands given way for {}", job.f);
+                            rp_logln!(RunLog, "radar: frame {j}'s bands given way for {}", job.f);
                         got = Ok(false);
                     }
                     None => {
                         ls.no_band_room = true;
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "radar: no band slot for frame {} ({} of {} free): it waits",
                             job.f,
@@ -1819,7 +1821,7 @@ pub(super) fn radar_pass(
                     let bands = job.comp.spans.iter().filter(|b| b.is_some()).count();
                     rain_store.set_composed(job.f, Some(job.comp));
                     *radar_job = None;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar: frame {} composed over the map in {} us of steps ({} decoding, {} composing; {} us since it began; {bands} of {} bands rain; {} of {} band slots free; the rain's PNGs {} bytes)",
                         job.f,
@@ -1838,7 +1840,7 @@ pub(super) fn radar_pass(
                     job.give_back(&mut ls.band_pool);
                     *radar_job = None;
                     if !matches!(e, rp_graphics::Error::NoMemory) {
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "radar: frame {} not composed ({e:?}): asked again once",
                             job.f
@@ -1879,14 +1881,14 @@ pub(super) fn radar_pass(
                     rec_rain(ls, card, rain_store, target, now_ms);
                     a[..n].iter().for_each(|&r| shell.redraw(r));
                     let px: u32 = a[..n].iter().map(|r| u32::from(r.w) * u32::from(r.h)).sum();
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar: frame {target:?} shown in {} us ({n} areas, {px} px redrawn)",
                         rt::ticks().wrapping_sub(t0) / 13 * 4,
                     );
                 }
                 Err(e) => {
-                    let _ = writeln!(RunLog, "radar: frame {target:?} not shown ({e:?})");
+                    let _ = rp_logln!(RunLog, "radar: frame {target:?} not shown ({e:?})");
                 }
             }
         }
@@ -1910,7 +1912,7 @@ pub(super) fn radar_pass(
             for h in ls.band_pool.take_pics().into_iter().flatten() {
                 let _ = gfx.free_picture(ls.rc, h);
             }
-            let _ = writeln!(RunLog, "radar: its band pictures given back");
+            let _ = rp_logln!(RunLog, "radar: its band pictures given back");
         }
         // Only the page about to be shown is made now; the others
         // the radar borrowed are made ahead while still, one a pass
@@ -1957,7 +1959,7 @@ pub(super) fn radar_pass(
                 was && pages[i].is_none()
             });
             if !said {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "radar: the page shown ({t}) of those it borrowed from ({pages_lent:#05b}) made again in {} us{}",
                     rt::ticks().wrapping_sub(t0) / 13 * 4,
@@ -2005,7 +2007,7 @@ pub(super) fn radar_pass(
                 ls.wall,
                 ls.wall_id,
             );
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "backdrop: {} in {} us",
                 if want.is_some() {

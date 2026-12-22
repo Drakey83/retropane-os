@@ -250,7 +250,8 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
     let bytes = guest_ram(root, wsl, LOG_BASE, LOG_SIZE, "game-log.bin")?;
     let used = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     let text = &bytes[16..(16 + used).min(LOG_SIZE)];
-    let mut log = String::from_utf8_lossy(text).replace("\r\n", "\n");
+    // its `rp_log!` records as their lines (os-slim F10)
+    let mut log = crate::rplog::text_lossy(text).replace("\r\n", "\n");
     // The header's overflow flag (bit 0): past the 64 KiB the image's lines
     // go to the stream past it for the card (2026-12-05: emu-happy's "the
     // map playing never came" was a full log). The ring keeps the newest
@@ -270,7 +271,7 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
             ));
         }
         let tail: Vec<u8> = (from..more).map(|k| ring[k & (MORE_SIZE - 1)]).collect();
-        log.push_str(&String::from_utf8_lossy(&tail).replace("\r\n", "\n"));
+        log.push_str(&crate::rplog::text_lossy(&tail).replace("\r\n", "\n"));
         if dropped > 0 {
             log.push_str("\n[run log full: later output dropped]\n");
             // R615: the newest of what was dropped, as the loader puts it
@@ -285,7 +286,7 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
                 log.push_str(
                     "[the log's newest bytes, kept past the dropped ones (from mid-line):]\n",
                 );
-                log.push_str(&String::from_utf8_lossy(&tail).replace("\r\n", "\n"));
+                log.push_str(&crate::rplog::text_lossy(&tail).replace("\r\n", "\n"));
             }
         }
     }

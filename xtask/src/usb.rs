@@ -768,7 +768,8 @@ fn show_card_log(
 ) -> Result<(), String> {
     let folder = rp_hal_x51v::cardlog::FOLDER;
     let joined = join_whole(sd_part, cf_part);
-    let text = String::from_utf8_lossy(&joined).into_owned();
+    // its records as their lines (os-slim F10), by the build it names
+    let text = crate::rplog::text_lossy(&joined);
     let dir = root.join("local/cardlog");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut dest = dir.join(name);
@@ -1019,6 +1020,12 @@ fn powershell_beside(script: &str, live: bool) -> Result<std::process::Output, S
     }
     let out =
         if live { live_output(cmd) } else { cmd.output() }.map_err(|e| format!("powershell: {e}"));
+    // a run log's `rp_log!` records written back as their lines (os-slim
+    // F10): every reader after this sees the text the X51v meant
+    let out = out.map(|mut o| {
+        o.stdout = crate::rplog::text(&crate::workspace_root(), &o.stdout);
+        o
+    });
     if let Some(f) = file {
         let _ = std::fs::remove_file(f);
     }
@@ -1042,9 +1049,17 @@ fn live_output(mut cmd: Command) -> std::io::Result<std::process::Output> {
         v
     });
     let mut text = Vec::new();
+    // records shown as their lines as they come (os-slim F10)
+    let mut words = crate::rplog::Stream::new(
+        crate::rplog::Words::default(),
+        Some(crate::workspace_root()),
+    );
     if let Some(o) = child.stdout.take() {
         for line in std::io::BufReader::new(o).split(b'\n') {
             let Ok(line) = line else { break };
+            let mut line = words.push(&line);
+            line.extend(words.push(b"\n"));
+            line.pop();
             eprintln!("{}", String::from_utf8_lossy(&line).trim_end());
             text.extend_from_slice(&line);
             text.push(b'\n');

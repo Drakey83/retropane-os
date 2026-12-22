@@ -37,6 +37,14 @@ SECTIONS
     } > SDRAM
 
     .rodata : ALIGN(4) { *(.rodata .rodata.*) } > SDRAM
+    /* The build's id (lld's --build-id, an image that asks for one:
+     * rp-today, os-slim F10): its run log names it first, so the PC
+     * finds the ELF whose words its records need. */
+    .note.gnu.build-id : ALIGN(4) {
+        __rp_build_id = .;
+        KEEP(*(.note.gnu.build-id))
+        __rp_build_id_end = .;
+    } > SDRAM
     /* (faulting instruction, fixup) pairs for rt::try_read / try_write. */
     .rp_fixup : ALIGN(4) {
         __rp_fixup_start = .;
@@ -98,6 +106,10 @@ SECTIONS
         . += DEFINED(__abt_stack_size) ? __abt_stack_size : 0;
         __abt_stack_top = .;
     } > SDRAM
+
+    /* The run log's words (rp_log!, os-slim F10): in the ELF for the PC,
+     * never loaded. A record names its words by their place here. */
+    .rplog 0 (INFO) : { *(.rplog .rplog.*) }
 
     /DISCARD/ : { *(.ARM.exidx .ARM.exidx.* .ARM.extab.*) }
 }

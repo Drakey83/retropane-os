@@ -49,7 +49,7 @@ pub(super) fn relay_pass(
             // without a word (run today-0014: "RPNET PHOTOS 0" at
             // 528 s, then no program question for the rest of the
             // run, R398).
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "net: the port closed under the question at {now_ms} ms: asked again when it opens"
             );
@@ -196,7 +196,7 @@ pub(super) fn relay_pass(
                                 (true, Some(l)) if l <= ls.net_buf.len() => n.len = Some(l),
                                 _ => {
                                     ls.relay_failed |= n.pack;
-                                    let _ = writeln!(RunLog, "net: the relay answered \"{h}\"");
+                                    let _ = rp_logln!(RunLog, "net: the relay answered \"{h}\"");
                                     if n.pipe {
                                         crate::osradio::pipe_answered(false, &[]);
                                     } else {
@@ -237,7 +237,7 @@ pub(super) fn relay_pass(
                 if l == 0 {
                     // The check of the card's map (R184 step 3): the
                     // relay's is the same.
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: the card's is the relay's ({} ms to check)",
                         now_ms.wrapping_sub(n.asked_ms)
@@ -261,7 +261,7 @@ pub(super) fn relay_pass(
                         }
                         _ => Err(rp_weather::maplayers::Error::Room),
                     };
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: the place's layers, {l} bytes, unpacked {got:?} in {} us",
                         rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -304,7 +304,7 @@ pub(super) fn relay_pass(
                     }
                     let ok = m.store.put(f, usize::from(k), &ls.net_buf[..l]);
                     if !ok {
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "radar: frame {f}'s tile {k} ({l} bytes) not kept: the rain's store is full ({} bytes held): asked again once, never shown dry",
                             m.store.used()
@@ -336,7 +336,7 @@ pub(super) fn relay_pass(
                     ls.relay_failed = ls.def_index.is_none();
                     ls.relay_got = None;
                     maker.forget();
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "icons: the default pack {} ({got} bytes from the PC through the dock, kept in RAM)",
                         if ls.relay_failed {
@@ -376,7 +376,7 @@ pub(super) fn relay_pass(
                         }
                     }
                     ls.filling = None;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar: {} frames kept by their time, the rest asked",
                         m.iter().filter(|&&j| j != u8::MAX).count()
@@ -392,7 +392,7 @@ pub(super) fn relay_pass(
             if *after != before {
                 ls.pages_check = true;
             }
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "net: {l} bytes answered at {now_ms} ms ({} ms after asking){}",
                 now_ms.wrapping_sub(n.asked_ms),
@@ -413,7 +413,7 @@ pub(super) fn relay_pass(
         }
         // No answer in time: the shell decides what still matters.
         if n.waiting && now_ms.wrapping_sub(n.asked_ms) > NET_TIMEOUT_MS {
-            let _ = writeln!(RunLog, "net: no answer in {NET_TIMEOUT_MS} ms");
+            let _ = rp_logln!(RunLog, "net: no answer in {NET_TIMEOUT_MS} ms");
             if n.pipe {
                 crate::osradio::pipe_answered(false, &[]);
             } else {

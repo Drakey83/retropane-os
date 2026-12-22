@@ -47,7 +47,7 @@ pub(super) fn organiser_pass(
             rp_hal_x51v::cardsink::settle_sd();
             let _ = rp_today::organiser::begin(&mut *c, files, s);
             *org_load = (0, 0);
-            let _ = writeln!(RunLog, "organiser: an app failed with it open; read again");
+            let _ = rp_logln!(RunLog, "organiser: an app failed with it open; read again");
             if s.loaded() {
                 shell.pim_loaded();
             }
@@ -59,10 +59,11 @@ pub(super) fn organiser_pass(
             if s.loaded() {
                 let n = s.len();
                 shell.pim_loaded();
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "organiser: loaded, {n} records ({} sectors read in {} us)",
-                    org_load.0, org_load.1
+                    org_load.0,
+                    org_load.1
                 );
             }
         } else if s.dirty() && !s.stalled() {
@@ -73,7 +74,7 @@ pub(super) fn organiser_pass(
             org_saved.1 = org_saved.1.max(rt::ticks().wrapping_sub(t0) / 13 * 4);
             if failed && s.stalled() && !*org_stall_logged {
                 *org_stall_logged = true;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "organiser: the card refused three writes; the changes stay in RAM and are tried again each minute"
                 );
@@ -169,10 +170,11 @@ pub(super) fn leave_pass(
                 if let Some(c) = c {
                     bt_power(b, false, gpio, c);
                 }
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "bluetooth: {} reports read; powered down ({} of what the sound thread read didn't fit its queue)",
-                    b.svc.reports, b.queue_lost
+                    b.svc.reports,
+                    b.queue_lost
                 );
             }
         });
@@ -198,7 +200,7 @@ pub(super) fn leave_pass(
         }
         let (n, median, worst) = ls.latency.summary();
         let (stalls, fifo_full) = (gfx.two_d().stalls, gfx.two_d().fifo_full);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "touch to flush: {n} answered, median {median} us, worst {worst} us \
              (promise: 50 ms); {frames} frames, worst draw {draw_us_worst} us; pen line down without pressure {phantom} times; \
@@ -212,11 +214,11 @@ pub(super) fn leave_pass(
             pen::counts()[2]
         );
         let (made, unsettled, off, checked, (ax, ay)) = pen::spread_counts();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "the pen's readings (R813): ({made}, {unsettled}, {off}, {checked}, ({ax}, {ay})) (spread, not settled, the spread way off, compared, the furthest apart on X and Y)"
         );
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "worst draw: {draw_us_worst} us at {} ms on {:?} page {}{}",
             ls.draw_worst_at.0,
@@ -225,7 +227,7 @@ pub(super) fn leave_pass(
             if ls.draw_worst_at.3 { ", moving" } else { "" }
         );
         let up = gfx.two_d().mem().inner().stats();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "uploads (R465): staged in SRAM {}; {} halves by DMA ({} words), {} words by the CPU, {} sends failed",
             gfx.two_d().mem().inner().staged(),
@@ -234,10 +236,13 @@ pub(super) fn leave_pass(
             up.cpu_words,
             up.failed
         );
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "3d check: {} checks of the 3D-composed lists, {} tiles read, {} unlike the CPU's reference (R471), {} healed by a whole redraw (R840)",
-            ls.checks, ls.check_tiles, ls.check_wrong, ls.check_healed
+            ls.checks,
+            ls.check_tiles,
+            ls.check_wrong,
+            ls.check_healed
         );
         // The list frames that went by the 2D path, by reason
         // (R571).
@@ -259,21 +264,23 @@ pub(super) fn leave_pass(
             );
         }
         let cm = gfx.commits();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "plane path: {} commits (window moves and hand-offs), {} ending outside the plane window (lines 640-642), the last on line {:?}; {commits_busy} tried while the service was busy and tried again",
-            cm.done, cm.late, cm.last_line
+            cm.done,
+            cm.late,
+            cm.last_line
         );
         // R953 (os-slim R1): the frozen store's high-water against the
         // arena it was given, so the reserve can be sized by use
         if let Some(z) = shell.frozen() {
             let (peak, size) = z.high_water();
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "ram: the frozen store's high-water {peak} bytes of its {size} (R953)"
             );
         }
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "gpu frames: worst queueing {queue_worst} us, worst wait {wait_worst} us, worst queue-to-flip {engine_worst} us, background rebuilt {rebuilds}, pictures not drawn {pics_missed}; flips waited for blanking {}, slipped {}; copied behind the scan {}, flipped large {}, no copy window {}; copy times {} us",
             gfx.starts().flips_waited,
@@ -284,7 +291,7 @@ pub(super) fn leave_pass(
             super::OptPair(gfx.copy_times())
         );
         for (line, rects, n, band) in &ls.windowless[..ls.windowless_n] {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "windowless copy: at line {line}, {n} rectangles (top, rows, pixels) {}, the copies' band {} us",
                 super::Triples(&rects[..(*n).min(3)]),
@@ -298,17 +305,17 @@ pub(super) fn leave_pass(
             ("queue to flip (engine, polled every ms)", &mut *ls.to_flip),
         ] {
             let (n, median, worst) = l.summary();
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "  {name}: {n} times, median {median} us, worst {worst} us"
             );
         }
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "movement: {movements_quiet} more at 30 fps or better, or of a frame or two (not logged one by one); {repaints} bursts of repaints as content arrived, nothing moving (not movements)"
         );
         if ls.slow_alike > 0 {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "slow frames: {slow_alike} more while moving, each like the one logged before it (worst {slow_alike_worst} us)"
             );
@@ -320,7 +327,7 @@ pub(super) fn leave_pass(
                 ("shell frame (layout and draw list)", &ls.z_shell),
                 ("compositor (2D queueing)", &ls.z_compositor),
             ] {
-                let _ = writeln!(RunLog, "PROFILE {name}: {}", z.tally.split());
+                let _ = rp_logln!(RunLog, "PROFILE {name}: {}", z.tally.split());
             }
             super::walled::say_spent();
         }
@@ -333,7 +340,7 @@ pub(super) fn leave_pass(
             let (n, _) = rp_today::organiser::save(&mut *c, files, s, 4096);
             ls.org_saved.0 += n as u32;
         }
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "organiser: {} records; the load read {} sectors in {} us; {} sectors saved (slowest {} us){}",
             shell.pim().map_or(0, |s| s.len()),
@@ -356,7 +363,7 @@ pub(super) fn leave_pass(
                 rt::delay_us,
                 set_cs3,
             );
-            let _ = writeln!(RunLog, "clock: Windows Mobile's put back: {a:?}");
+            let _ = rp_logln!(RunLog, "clock: Windows Mobile's put back: {a:?}");
         }
         before.restore(&mut gfx.two_d().parts().0.regs);
         rp_image::finish()
@@ -394,7 +401,7 @@ fn read_ahead(
     if let Ok(n) = answer {
         ask_cache.put(b"CARDPACK", name, &ls.net_buf[..n]);
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "card files: CARDPACK {} read ahead",
         core::str::from_utf8(name).unwrap_or("?")
@@ -477,7 +484,7 @@ pub(super) fn card_asks_pass(
                     true
                 } else {
                     if *n > 0 {
-                        let _ = writeln!(RunLog, "card files: the ask before {} more times", *n);
+                        let _ = rp_logln!(RunLog, "card files: the ask before {} more times", *n);
                     }
                     (*k, *n) = (key, 0);
                     false
@@ -485,7 +492,7 @@ pub(super) fn card_asks_pass(
             });
             let piece = piece || again;
             if !piece {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "card files: {} {} asked",
                     core::str::from_utf8(what).unwrap_or("?"),
@@ -518,7 +525,7 @@ pub(super) fn card_asks_pass(
                 ASKED.with(|(k, _)| *k = 0);
             }
             if answer.is_err() || !(piece || what == b"CARDPLAY") || read_us > 20_000 {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "card files: {} {} -> {} in {read_us} us",
                     core::str::from_utf8(what).unwrap_or("?"),
@@ -545,7 +552,7 @@ pub(super) fn card_asks_pass(
             // (the app's own part said when a frame could feel it)
             let app_us = rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us;
             if app_us > 10_000 {
-                let _ = writeln!(RunLog, "card files: its answer took the app {app_us} us");
+                let _ = rp_logln!(RunLog, "card files: its answer took the app {app_us} us");
             }
         }
         break;
@@ -644,7 +651,7 @@ fn system_wall(
         gfx.two_d().wallpaper_is(ls.wall_id);
         shell.wallpaper_changed();
         let (k, n) = wall_tag(s.wallpaper);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wallpaper: {k}{n}{}{} in {} us",
             if dim { ", dimmed for the night" } else { "" },
@@ -705,7 +712,7 @@ fn system_own_wall(
             }
             None => Err("no card"),
         };
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wallpaper: the card's picture {n} made the wallpaper: {} in {} us",
             match made {
@@ -767,7 +774,7 @@ fn system_desk(
                     Some(d) => {
                         shell.set_desktop(Some(d));
                         shell.restore_desk(ls.sys.desk.get());
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "desktop: {name} loaded in {} us ({} bytes)",
                             rt::ticks().wrapping_sub(t0) / 13 * 4,
@@ -775,7 +782,7 @@ fn system_desk(
                         );
                     }
                     None => {
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "desktop: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
                             super::Seq(&opening.layout),
@@ -786,11 +793,11 @@ fn system_desk(
                 }
             }
             Some(Err(why)) => {
-                let _ = writeln!(RunLog, "desktop: {name} not loaded: {why:?}");
+                let _ = rp_logln!(RunLog, "desktop: {name} not loaded: {why:?}");
                 shell.desktop_failed("Classic's file is damaged");
             }
             None => {
-                let _ = writeln!(RunLog, "desktop: {name}: no file on the card");
+                let _ = rp_logln!(RunLog, "desktop: {name}: no file on the card");
                 shell.desktop_failed("Classic isn't on the card");
             }
         }
@@ -829,7 +836,7 @@ fn system_save(
             rp_hal_x51v::cardsink::settle_sd();
             let s = shell.system();
             if let Err(e) = rp_today::syscard::save(&mut *c, k, &s, &ls.sys.desk) {
-                let _ = writeln!(RunLog, "system: not kept: {e}");
+                let _ = rp_logln!(RunLog, "system: not kept: {e}");
             }
         }
     }
@@ -855,7 +862,7 @@ fn system_clock(ls: &mut Loop<'static>, card: &mut Option<(crate::image::Card, u
                     rp_today::cardread::with(|scratch| vol.put("RPCLKA.PAK", &a, scratch).is_ok())
                 })
         });
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "clock: the dock's time kept with the real-time clock ({})",
             if kept { "on the card" } else { "not written" }

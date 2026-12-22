@@ -46,6 +46,7 @@ members = [
     "lib/lz4",
     "lib/hublink",
     "lib/decode-call",
+    "lib/log-macro",
     "lib/inflate",
     "kernel/sched",
     "kernel/gamemode",

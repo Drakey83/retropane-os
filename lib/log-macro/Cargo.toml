@@ -1,0 +1,14 @@
+[package]
+name = "rp-log-macro"
+description = "rp_log!: a run-log line whose words stay on the PC (os-slim F10): the format string in the ELF's never-loaded .rplog, the line a record of its place and values"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true

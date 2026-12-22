@@ -189,7 +189,7 @@ pub(super) fn rec_with_dyn(
 #[optimize(size)]
 pub(super) fn wall_split_line(t: rp_today::WallSplit) {
     let us = |ticks: u32| ticks / 13 * 4;
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "wallpaper load by part: convert {} us, upload {} us, frost blur {} us, frost written {} us",
         us(t.convert),
@@ -268,7 +268,7 @@ pub(super) fn rec_start(
         match rp_today::rec::claim(&mut *c, start, rp_today::rec::path(&name), ahead, scratch) {
             Ok(st) => st,
             Err(e) => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "recorder: no run reserved on the card ({})",
                     e.name()
@@ -309,7 +309,7 @@ pub(super) fn rec_start(
         wallpaper,
     );
     shell.set_recording(Some(rp_shell::recorder::Run::default()));
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: started at {now_ms} ms into {} ({} KiB, run found {}, {} us: settle {}, name {}, claim {}, header+wallpaper {} us)",
         rp_today::rec::path(&name),
@@ -360,7 +360,7 @@ pub(super) fn rec_into_game(
         })
     });
     if !put {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "recorder: the game's hand-over ({}) could not be written: the recording finished before the game",
             rp_today::rec::GAME_DEMO_FILE
@@ -376,7 +376,7 @@ pub(super) fn rec_into_game(
             rp_today::rec::piece(&mut *c, start, &st, at, d)
         })
     });
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: through the game at {now_ms} ms (R570): its demo {}.dem asked of the port, {} bytes recorded so far {} in {} us",
         core::str::from_utf8(&demo[..len]).unwrap_or("?"),
@@ -407,7 +407,7 @@ pub(super) fn keep_claims(card: &mut Option<(Card, u32)>, when: &str) {
         return;
     };
     if kept != Some(0) || freed != Some(0) {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "card: {when}: {} claim(s) kept as their files (R588), {} cut-short write(s) freed",
             kept.map_or(-1, i64::from),
@@ -446,7 +446,7 @@ pub(super) fn rec_after_game(r: &mut Recording, now_ms: u64) {
     l.layer = None;
     l.scene = None;
     l.kept = false;
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: on after the game at {now_ms} ms ({} bytes so far)",
         r.ring.len()
@@ -497,7 +497,7 @@ pub(super) fn rec_stop(
     } else {
         shell.tell("Recording not saved");
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames, {} same skipped, {} before their pictures (R890), {} waited, tables restarted {}, {} defining before the first, {} bytes defined; CPU {} us a frame, card {} ms{})",
         if ok { "saved" } else { "NOT saved" },
@@ -530,7 +530,7 @@ pub(super) fn rec_delete(r: &mut Recording, card: &mut Option<(Card, u32)>) {
         rp_hal_x51v::cardsink::settle_sd();
         rp_today::rec::remove(&mut *c, *start, rp_today::rec::path(&name))
     });
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: {} {}",
         rp_today::rec::path(&name),
@@ -973,7 +973,7 @@ pub(super) fn rec_pass(
         bytes: r.ring.len() as u32,
     }));
     if r.ring.failed() || r.ring.nearly_full(1 << 20) {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "recorder: stopping at {now_ms} ms: {}",
             if r.ring.failed() {
@@ -1038,7 +1038,7 @@ pub(super) fn rec_wallpaper(
     if sent == 0 {
         rec_event(r, card, now_ms, event::WALLPAPER, raw);
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: the wallpaper recorded {} ({} bytes)",
         if sent == 0 {
@@ -1091,9 +1091,9 @@ pub(super) fn pen_record(
             _ if REPLAY => {
                 let _ = match *raw {
                     Some(s) => {
-                        writeln!(RunLog, "R {ms} {} {} {} 0 {what} 0 0 0 0 0", s.x, s.y, s.z1)
+                        rp_logln!(RunLog, "R {ms} {} {} {} 0 {what} 0 0 0 0 0", s.x, s.y, s.z1)
                     }
-                    None => writeln!(RunLog, "R {ms} - - - - {what}"),
+                    None => rp_logln!(RunLog, "R {ms} - - - - {what}"),
                 };
             }
             // Then X and Y had they settled 16 conversions (32
@@ -1101,14 +1101,18 @@ pub(super) fn pen_record(
             // 32): how short a sample could be, from recordings.
             Some((s, t)) => {
                 let [x16, x32, x64, x128] = t.x.early;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "R {ms} {} {} {} {} {what} {x16} {x32} {x64} {x128} {}",
-                    s.x, s.y, s.z1, s.z2, t.y.early[0]
+                    s.x,
+                    s.y,
+                    s.z1,
+                    s.z2,
+                    t.y.early[0]
                 );
             }
             None => {
-                let _ = writeln!(RunLog, "R {ms} - - - - {what}");
+                let _ = rp_logln!(RunLog, "R {ms} - - - - {what}");
             }
         }
     }

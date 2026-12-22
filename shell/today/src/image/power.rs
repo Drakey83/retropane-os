@@ -52,7 +52,7 @@ pub(super) fn battery_pass(
             // Empty (R707): said and on the card at once, so a
             // battery that dies after this still leaves its log.
             if level == 0 && !r.docked() && !shell.battery_empty() {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "battery: empty at {} mV at rest",
                     fuel.ocv(r.mv, r.ma)
