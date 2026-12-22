@@ -883,3 +883,24 @@ fn the_sd_cards_wait_never_waits_for_the_cf_card() {
     settle_unit(&mut s, &mut run, CF);
     assert!(run.clock.wrapping_sub(t0) > 0);
 }
+
+#[test]
+fn the_owner_of_the_sd_card_writes_the_log_after_both_were_taken() {
+    // today-0208: the SD card taken (the log on CF), then CF taken (paused);
+    // the OS, owning SD, writes the log itself (`sync_owned`'s steps)
+    let mut run = Run::new();
+    let mut s = Run::state([true, true]);
+    run.log(&mut s, b"first\n");
+    run.taken[SD] = true;
+    run.log(&mut s, b"on cf\n");
+    run.taken[CF] = true;
+    for i in 0..10 {
+        run.log(&mut s, format!("held back {i}\n").as_bytes());
+    }
+    run.taken[SD] = false;
+    s.off &= !(1 << SD);
+    sync(&mut s, &mut run, &mut [0; SECTOR]);
+    let joined = run.joined(&s);
+    let shown = std::string::String::from_utf8_lossy(&joined).into_owned();
+    assert!(shown.contains("held back 9\n"), "{shown}");
+}

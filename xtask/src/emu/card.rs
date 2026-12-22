@@ -292,8 +292,8 @@ pub(crate) fn joined_card_log(
             ));
         }
     }
-    let bytes: Vec<u8> =
-        rp_hal_x51v::cardlog::join(sd_part.as_deref(), cf_part.as_deref()).collect();
+    // R951: past a missing piece, as the X51v's logs are read
+    let bytes = crate::usb::join_whole(sd_part.as_deref(), cf_part.as_deref());
     Ok(String::from_utf8_lossy(&bytes)
         .replace("\r\n", "\n")
         .trim_end_matches('\n')
