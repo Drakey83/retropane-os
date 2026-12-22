@@ -138,6 +138,7 @@ static struct
 	int         stuck_n;           // how many times in a row it did
 	int         same_at;           // the point the last assist was made at (-1: none this map)
 	int         same_n;            // assists in a row made at it
+	double      moved_t;           // when the bot last put him somewhere itself (rp_setpos)
 } bot;
 
 /* whether the player's hull at `at` starts in something solid */
@@ -220,7 +221,47 @@ static void Bot_PutOn( edict_t *me, const botpoint_t *p, const vec3_t at )
 		SV_SetMinMaxSize( me, bot_duck_min, bot_duck_max, false );
 		Bot_Hold( "duck", &bot.ducking, 1 );
 	}
+	bot.moved_t = sv.time; // his own move: not the map's teleport (Bot_Rejoin)
 	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", at[0], at[1], at[2], cl.viewangles[YAW] ));
+}
+
+/* The map moved him (a trigger_teleport): the route rejoined at the point
+   nearest where he now stands, of points first..last-1, if one is within
+   160 units. Kept on the old point, the bot walked back for where the
+   speedrunner stood before the teleport: c4a1's arrival sends the player
+   from the landmark at (0 2496) to "tele" at (96 1936), the route's first
+   two points are the landmark's, and walking back to them over Xen's void
+   fell into "deathfall" (a player_loadsaved) three times, so the loop
+   guard skipped the map (K13, 2026-12-22). Rule 0: a TAS's script plays
+   the teleport frame by frame; the bot instead finds itself on the route
+   again wherever the map puts him, so any map's teleport works unscripted. */
+static int Bot_Rejoin( const edict_t *me, int first, int last, const char *why )
+{
+	int   i, best = -1;
+	float bd = 160.0f * 160.0f;
+
+	for( i = first; i < last && i < bot.n; i++ )
+	{
+		float dx = bot.p[i].x - me->v.origin[0];
+		float dy = bot.p[i].y - me->v.origin[1];
+		float dz = bot.p[i].z - me->v.origin[2];
+		float d = dx * dx + dy * dy + dz * dz;
+
+		if( d < bd )
+		{
+			bd = d;
+			best = i;
+		}
+	}
+	if( best < 0 || best == bot.at )
+		return 0;
+	Bot_Say( "rp-bot: on %s %s: the route rejoined at point %d of %d (%.0f units from him), not %d\n",
+		bot.map, why, best + 1, bot.n, sqrtf( bd ), bot.at + 1 );
+	bot.at = best;
+	bot.best_d = 1e9f;
+	bot.best_t = sv.time;
+	bot.point_t = sv.time;
+	return 1;
 }
 
 static char bot_prev[32];
@@ -912,6 +953,7 @@ void RP_Bot( void )
 			bot.forced_t -= back;
 		bot.started = 0; // god mode and the weapons again: a load restores the player
 		bot.assist_t = 0.0; // a put-on before the load is the load's to undo
+		bot.moved_t = 0.0;
 		/* the route rejoined where the load put him: the point nearest
 		   him at or before where the bot was (a load only goes back). Kept
 		   where it was, the bot walked for a point the save never reached,
@@ -980,11 +1022,16 @@ void RP_Bot( void )
 		Q_strncpy( bot.map, sv.name, sizeof( bot.map ));
 		Q_strncpy( bot.from, bot_prev[0] ? bot_prev : "(start)", sizeof( bot.from ));
 		Bot_Load( bot.map, bot.from, me->v.origin );
+		/* already past the route's first points (a teleport as the map
+		   loaded, c4a1's): started where he stands */
+		if( bot.have )
+			Bot_Rejoin( me, 0, 8, "entered past its start" );
 		Bot_Backs( );
 		if( bot_backs )
 			Bot_Say( "rp-bot: %s: %d level change%s the route doesn't take, kept clear of\n", bot.map, bot_backs,
 				bot_backs > 1 ? "s" : "" );
 		bot.t0 = now;
+		bot.moved_t = 0.0; // the clock starts again with each map
 		bot.started = 0;
 		bot.assists = 0;
 		bot.same_at = -1;
@@ -1038,6 +1085,16 @@ void RP_Bot( void )
 			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 			return;
 		}
+	}
+	/* moved further in one look than any run or fall could (2000 units a
+	   second, the engine's top speed), with no load and no put-on of the
+	   bot's own: the map teleported him; the route rejoined ahead */
+	else if( bot.have && now >= bot.last_t && now - bot.moved_t > 1.0 )
+	{
+		float far = 160.0f + 2000.0f * (float)( now - bot.last_t );
+
+		if( VectorDistance( me->v.origin, bot.last_at ) > far )
+			Bot_Rejoin( me, bot.at, bot.n, "teleported" );
 	}
 	bot.last_t = now;
 	VectorCopy( me->v.origin, bot.last_at );
@@ -1131,10 +1188,14 @@ void RP_Bot( void )
 			bot.at + 1, bot.n, me->v.origin[0], me->v.origin[1], me->v.origin[2], bot.assists );
 	}
 	/* never stuck forever, whatever holds him (fights that keep coming, a
-	   route that loops, a level change that didn't take): a map longer
-	   than 15 minutes of play, or a forced change that left him here 30 s
-	   on, goes on to the map its route leads to, counted and logged */
-	if( Bot_Next( ) && (( !bot.forced_t && now - bot.t0 > 900.0 ) || ( bot.forced_t && now - bot.forced_t > 30.0 )))
+	   route that loops, a level change that didn't take): 5 minutes with
+	   no new route point, 45 on one map in all, or a forced change that
+	   left him here 30 s on, goes on to the map its route leads to,
+	   counted and logged. Counted from the last point, not the map's
+	   start: a flat 15 minutes cut c3a2a's 370-point route 5 points from
+	   its end while he was still making ground (K13, 2026-12-22) */
+	if( Bot_Next( ) && (( !bot.forced_t && ( now - bot.point_t > 300.0 || now - bot.t0 > 2700.0 ))
+		|| ( bot.forced_t && now - bot.forced_t > 30.0 )))
 	{
 		/* three forced changes in a row that didn't take: the level it
 		   leads to can't be loaded from here, and another try is the

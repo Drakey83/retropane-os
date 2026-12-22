@@ -285,3 +285,25 @@ anything else is built.
     starting nearest where he stands.
   - Tapes 000 to 071 and entry saves to 072 kept by hand; the routes made
     again, then `from:72`.
+- 2026-12-22, 10:40: segments 72 to 88 taped (c2a5x played across
+  properly with the c2a5w fix, then the rest of Surface Tension, Forget
+  About Freeman and the Lambda Core to c3a2d). Two faults, each fixed as
+  a class, and segments 85 on taped again:
+  - c4a1 (Xen) skipped. The map's arrival teleports the player from the
+    landmark at (0 2496) to "tele" at (96 1936) as it loads, before the
+    bot's first look; the route's first two points are the speedrunner's
+    at the landmark, so the bot walked back for them over the void, fell
+    into `deathfall` (a player_loadsaved) three times, and the loop guard
+    forced c4a2 after 15 s. Fix in the bot (`Bot_Rejoin`): on entry the
+    route starts at the nearest of its first 8 points within 160 units of
+    him, and mid-map, a move further in one look than 2,000 units a
+    second allows, with no load and no put-on of the bot's own, rejoins
+    the route at the nearest point ahead. Any map's teleport works with
+    no per-map script.
+  - c3a2a cut 5 points from its end: the 15-minute map limit ran out
+    while he was still making ground (points 348 to 365 in his last
+    minute, fighting alien grunts on a 370-point route). The limit now
+    counts from the last route point reached: 5 minutes with no new
+    point, or 45 minutes on one map in all.
+  - Tapes 000 to 088 and entry saves to 089 kept by hand (the c4a1 tape
+    and on discarded), then `from:85` so c3a2a is played whole.
