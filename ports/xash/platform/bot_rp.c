@@ -148,6 +148,7 @@ static struct
 	double      boss_seen_t;       // when the target was last in his sight
 	double      boss_ammo_t;       // when the ammo was last given
 	double      boss_dead_t;       // when the boss died (0: alive or none)
+	double      boss_say_t;        // the fight's last health line
 } bot;
 
 /* whether the player's hull at `at` starts in something solid */
@@ -334,7 +335,7 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 	bot.to[0] = 0;
 	bot.short_route = 0;
 	bot.boss = bot.boss_target = 0;
-	bot.boss_t = bot.boss_look_t = bot.boss_seen_t = bot.boss_ammo_t = bot.boss_dead_t = 0.0;
+	bot.boss_t = bot.boss_look_t = bot.boss_seen_t = bot.boss_ammo_t = bot.boss_dead_t = bot.boss_say_t = 0.0;
 	/* the points' room only in a bot run (32 KiB the kits' engine never
 	   holds otherwise) */
 	if( !bot.p )
@@ -672,36 +673,101 @@ static int Bot_Feeder( const edict_t *boss, const vec3_t eye )
    the standing hull dropped onto world floor (no water, no slope steeper
    than a ramp) at 300 to 1,500 units from it, and the line from its eye
    to `aim` clear of the world */
-static int Bot_Vantage( const vec3_t aim, const vec3_t from, vec3_t spot )
+/* a shot from `eye` at `aim` reaches the target: the world's trace gets
+   there, or ends inside the target's box [lo, hi] (a bullet traces the
+   entities too and stops at the target first). Retape 3's c4a3: the third
+   crystal's box centre lay inside the rock it is set in, no trace ever
+   reached it, and 14 minutes went by with "no floor in sight" */
+static int Bot_Sees( const vec3_t eye, const vec3_t aim, const vec3_t lo, const vec3_t hi )
 {
-	static const float radii[] = { 300.0f, 600.0f, 900.0f, 1200.0f, 1500.0f };
-	static const float heights[] = { 0.0f, -300.0f, 300.0f, -600.0f, -900.0f };
+	pmtrace_t pt = CL_TraceLine( (float *)eye, (float *)aim, PM_WORLD_ONLY );
+	int       k;
 
-	for( int ri = 0; ri < (int)ARRAYSIZE( radii ); ri++ )
-	{
-		float best_d = 1e18f;
-		int   found = 0;
+	if( pt.fraction >= 0.98f )
+		return 1;
+	for( k = 0; k < 3; k++ )
+		if( pt.endpos[k] < lo[k] - 4.0f || pt.endpos[k] > hi[k] + 4.0f )
+			return 0;
+	return 1;
+}
 
-		for( int hi = 0; hi < (int)ARRAYSIZE( heights ); hi++ )
-			for( int a = 0; a < 16; a++ )
+/* how far a shot at a boss is taken from: the python is hit-scan, 8,192
+   units, little spread; 6,000 keeps a margin (retape 3's c4a3 at 1,600:
+   the crystal set high in the wall was in reach of no floor) */
+#define BOT_BOSS_RANGE 6000.0f
+
+/* the shot from `eye` at the boss `b` hits it in hit group `group`: the
+   engine's own bullet trace (the world and every entity, the studio hit
+   boxes), as the python's shot is traced. Retape 3's c4a3, fourth test:
+   from 60 s to 100 s the shots took the Nihilanth from 833 to 1, then 120
+   s more at 1: its health stays at 1 until a shot lands in group 2 (the
+   brain, in the opened head), and the shots aimed at that box's middle hit
+   the head around it first */
+static int Bot_HitsGroup( edict_t *me, const vec3_t eye, const vec3_t aim, edict_t *b, int group )
+{
+	vec3_t  dir, end;
+	trace_t tr;
+
+	VectorSubtract( aim, eye, dir );
+	VectorNormalize( dir );
+	VectorMA( eye, 8192.0f, dir, end );
+	tr = SV_Move( eye, vec3_origin, vec3_origin, end, MOVE_NORMAL, me, false );
+	return tr.ent == b && tr.hitgroup == group;
+}
+
+/* a shot at the target lands where it must: for a boss whose health is
+   at its floor, in its group (Bot_HitsGroup); else the world lets it through */
+static int Bot_Lands( edict_t *me, const vec3_t eye, const vec3_t aim, const vec3_t lo, const vec3_t hi, edict_t *b,
+	int group )
+{
+	if( b )
+		return Bot_HitsGroup( me, eye, aim, b, group );
+	return Bot_Sees( eye, aim, lo, hi );
+}
+
+static int Bot_Vantage( edict_t *me, const vec3_t aim, const vec3_t lo, const vec3_t hi, edict_t *b, int group,
+	const vec3_t from, vec3_t spot )
+{
+	/* every floor in a 128-unit grid of columns within 2,000 units of the
+	   target across, each column followed down through every floor it
+	   passes, 1,000 units above the target to 4,500 below, within a shot's
+	   reach (BOT_BOSS_RANGE). Retape 3's c4a3: rings at five radii and five
+	   heights, each looking 400 units down, found no floor in sight of the
+	   crystal set high in the wall (z 1,832; the arena's floor near -2,300)
+	   for 14 minutes. Of those that see it, the nearest to where he is */
+	float best_d = 1e18f;
+	int   found = 0;
+
+	for( int gx = -15; gx <= 15; gx++ )
+		for( int gy = -15; gy <= 15; gy++ )
+		{
+			vec3_t start, end, eye;
+			float  dx = gx * 128.0f, dy = gy * 128.0f;
+			int    floors = 0;
+
+			if( dx * dx + dy * dy > 2000.0f * 2000.0f )
+				continue;
+			VectorSet( start, aim[0] + dx, aim[1] + dy, aim[2] + 1000.0f );
+			while( floors++ < 6 && start[2] > aim[2] - 4500.0f )
 			{
-				vec3_t    start, end, eye;
-				trace_t   tr;
-				pmtrace_t pt;
-				float     ang = (float)a * ( M_PI_F * 2.0f / 16.0f ), dd;
-				int       c;
+				trace_t tr;
+				int     c;
+				float   dd;
 
-				VectorSet( start, aim[0] + radii[ri] * cosf( ang ), aim[1] + radii[ri] * sinf( ang ), aim[2] + heights[hi] );
-				VectorSet( end, start[0], start[1], start[2] - 400.0f );
+				VectorSet( end, start[0], start[1], aim[2] - 4500.0f );
 				tr = SV_MoveNoEnts( start, bot_stand_min, bot_stand_max, end, MOVE_NOMONSTERS, NULL );
-				if( tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.7f )
+				if( tr.allsolid || tr.fraction >= 1.0f )
+					break;
+				/* the next floor below: on from under this one */
+				VectorCopy( tr.endpos, start );
+				start[2] -= 80.0f;
+				if( tr.startsolid || tr.plane.normal[2] < 0.7f )
 					continue;
 				c = SV_PointContents( tr.endpos );
 				if( c == CONTENTS_SOLID || c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA )
 					continue;
 				VectorSet( eye, tr.endpos[0], tr.endpos[1], tr.endpos[2] + 28.0f );
-				pt = CL_TraceLine( eye, (float *)aim, PM_WORLD_ONLY );
-				if( pt.fraction < 0.98f )
+				if( VectorDistance( eye, aim ) >= BOT_BOSS_RANGE || !Bot_Lands( me, eye, aim, lo, hi, b, group ))
 					continue;
 				dd = VectorDistance2( tr.endpos, from );
 				if( dd < best_d )
@@ -711,10 +777,8 @@ static int Bot_Vantage( const vec3_t aim, const vec3_t from, vec3_t spot )
 					found = 1;
 				}
 			}
-		if( found )
-			return 1;
-	}
-	return 0;
+		}
+	return found;
 }
 
 /* The fight, each frame while a boss holds the way out: 1 while it goes
@@ -722,8 +786,7 @@ static int Bot_Vantage( const vec3_t aim, const vec3_t from, vec3_t spot )
 static int Bot_Boss( edict_t *me, double now )
 {
 	edict_t   *b;
-	vec3_t    eye, aim;
-	pmtrace_t pt;
+	vec3_t    eye, aim, lo, hi;
 	int       t;
 	float     dist;
 
@@ -799,12 +862,18 @@ static int Bot_Boss( edict_t *me, double now )
 		const edict_t *c = &svgame.edicts[t];
 
 		VectorAverage( c->v.absmin, c->v.absmax, aim );
+		VectorCopy( c->v.absmin, lo );
+		VectorCopy( c->v.absmax, hi );
 	}
 	else
 	{
 		t = bot.boss;
 		if( !Bot_HitboxMid( b, bot.boss_group, aim ))
 			VectorAverage( b->v.absmin, b->v.absmax, aim );
+		/* the hit box's middle, give or take: a shot that gets within 24
+		   units of it is at the boss itself */
+		VectorSet( lo, aim[0] - 24.0f, aim[1] - 24.0f, aim[2] - 24.0f );
+		VectorSet( hi, aim[0] + 24.0f, aim[1] + 24.0f, aim[2] + 24.0f );
 	}
 	if( t != bot.boss_target )
 	{
@@ -813,10 +882,22 @@ static int Bot_Boss( edict_t *me, double now )
 		Bot_Say( "rp-bot: on %s shooting %s at (%.0f %.0f %.0f)\n", bot.map,
 			t == bot.boss ? "the boss" : "a crystal that feeds it", aim[0], aim[1], aim[2] );
 	}
-	pt = CL_TraceLine( eye, aim, PM_WORLD_ONLY );
 	dist = VectorDistance( eye, aim );
+	/* its health at the floor (1: the Nihilanth's until a shot lands in
+	   group 2): only a shot the engine traces into the group counts */
+	edict_t *exact = t == bot.boss && b->v.health <= 1.0f ? b : NULL;
+	/* its health every 10 s of the fight, so a run's log says whether the
+	   shots tell */
+	if( now - bot.boss_say_t >= 10.0 )
+	{
+		bot.boss_say_t = now;
+		Bot_Say( "rp-bot: on %s the boss at %.0f health after %.0f s, %s, %.0f units off; it at (%.0f %.0f %.0f), "
+			"aimed at (%.0f %.0f %.0f)\n", bot.map, b->v.health, now - bot.boss_t,
+			Bot_Lands( me, eye, aim, lo, hi, exact, bot.boss_group ) ? "in sight" : "out of sight", dist, b->v.origin[0], b->v.origin[1],
+			b->v.origin[2], aim[0], aim[1], aim[2] );
+	}
 	Bot_Hold( "forward", &bot.forward, 0 );
-	if( pt.fraction >= 0.98f && dist < 1600.0f )
+	if( Bot_Lands( me, eye, aim, lo, hi, exact, bot.boss_group ) && dist < BOT_BOSS_RANGE )
 	{
 		bot.boss_seen_t = now;
 		Bot_Face( eye, aim, 1 );
@@ -831,7 +912,7 @@ static int Bot_Boss( edict_t *me, double now )
 		{
 			vec3_t spot;
 
-			if( Bot_Vantage( aim, me->v.origin, spot ))
+			if( Bot_Vantage( me, aim, lo, hi, exact, bot.boss_group, me->v.origin, spot ))
 			{
 				botpoint_t p;
 

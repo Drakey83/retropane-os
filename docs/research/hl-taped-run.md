@@ -414,3 +414,49 @@ anything else is built.
     work on any machine. The count is a first value from the X51v's
     measured step costs (R975 reads it on the device). Retaped again with
     it.
+- 2026-12-22, 12:57: **the third retape taped the whole game again**, c0a0
+  to c5a1 in 100 segments ("the game's end reached: c5a1, the campaign's
+  last map, after 101 maps and 602 assists"; runner's log kept,
+  `local/runs/keep/k13-retape3-whole-game.log`), with the trig, load and
+  work-window fixes. Checked as it went: 0 to 18, 20 to 23, 25, 27 to 45,
+  47, 48, 50 to 53 exact; 19, 24, 26, 46, 49, 54 to 56 drifted.
+  - **Two more causes found in those drifts, both fixed:** (1) the
+    weapons' spread seed was the netchan's sequence number, untaped and
+    counted by the wall clock through a load's reconnect (two checks of
+    c1a3 matched each other exactly and both parted from the recording;
+    every drifting segment had the bot fighting first, 8 to 18 times):
+    now from the segment and frame while taped or played (8ecba3a9);
+    (2) the bot's low put-on wrote the duck on the player itself, untaped:
+    now `rp_setpos`'s sixth word (44c7453a). c2a1's early drift (frame
+    96, no fight yet) is still to be traced if it stays.
+  - **The Nihilanth:** two of its three crystals broken; the third's box
+    centre lies inside the rock it is set in, so no trace ever reached it
+    and every place was "out of sight" for 14 minutes, then the
+    no-route assist ended the map. Fixed, and c4a3 taped alone
+    (`record from:99`) until it ended (log kept,
+    `local/runs/keep/k13-nihilanth-beaten.log`): all three crystals
+    broken in 30 s, the boss dead after 90 s of fighting, the map's own
+    ending on to c5a1, 3,883 frames and 4 assists. Four steps, each from
+    the last test's log:
+    1. A target is in sight when the world's trace reaches it or ends
+       inside its box (`Bot_Sees`): a bullet stops at the crystal first.
+    2. Still "no floor in sight": the floor search dropped only 400 units
+       and the shot reach was my own 1,600, but the arena floor is ~4,000
+       below the high crystal. The reach is now 6,000 (the python is
+       hit-scan to 8,192), and floors come from a grid of columns 128
+       units apart, 2,000 across, each traced down through up to six
+       floors to 4,500 below the target; the nearest floor with the shot
+       wins.
+    3. The boss then fell from 833 to 1 health in 40 s and stayed at 1
+       for 120 s: the game keeps the Nihilanth at 1 until a shot lands in
+       hit group 2 (the brain, in its opened head), and the shots aimed at
+       that box's middle hit the head around it.
+    4. At that floor, a shot is fired, and a floor chosen, only where the
+       engine's own bullet trace (`SV_Move`, the studio hit boxes, as the
+       python's shot is traced) puts it into group 2 (`Bot_HitsGroup`).
+       A log line every 10 s of the fight gives its health, place and the
+       aim, so a run's log shows whether the shots tell.
+    The other way, the textbook way: a speedrun's route or a scripted
+    aim at fixed points from a human's run. Ours is found from the map's
+    own geometry and the engine's own traces, so it holds for any
+    crystal or boss the bot meets and needs no recorded route.
