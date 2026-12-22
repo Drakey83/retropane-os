@@ -266,9 +266,11 @@ and ends by updating this section.
    - Lists on Now Playing's foot: done in a402207d (on the next load); the
      other ways to reach Spotify go to him as mock-ups (R837).
 5. **The full Half-Life run (K13, R816):** the end reached on the PC only in
-   resumed pieces; the third whole run held at c1a1c route point 81. Next:
-   what blocks point 81, crates as floor for c2a3e, then one unbroken PC
-   run, then the X51v.
+   resumed pieces; the third whole run held at c1a1c route point 81, a
+   vent the bot met standing (fixed 18f021f1, proved on the PC: 200 s and
+   12 assists there, 900 s and 85 before). The crates as c2a3e's floor were
+   in the routes already (96fd4aed). Next: one unbroken PC run (the fourth
+   started 2026-12-22), then the X51v.
 
 **Set aside until 1-4 are done:** voice recording's rest and the Record
 button (R832; the driver layer 0422cebb and the encoder 01c5d542 are
