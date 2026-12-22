@@ -120,7 +120,10 @@ pub struct Parts<'a, const N: usize, M: Pages> {
 /// Freezes pages `first..first + table.len()` (frame numbers, each held
 /// alone by `frames` as an allocated frame) into `table`, one entry a page,
 /// their contents kept in the store and in whole frames; then gives each
-/// page to `frames` (free for the game).
+/// page to `frames` (free for the game). Pages `lent` names are passed
+/// over (lent back to the kernel already, os-slim R3: free, not the
+/// shell's): their entries [`ZERO`], neither freed here nor taken by
+/// [`thaw`], which must be given the same `lent`.
 ///
 /// # Errors
 /// [`Error::NoMemory`]: everything stored so far is freed again and the
@@ -128,6 +131,7 @@ pub struct Parts<'a, const N: usize, M: Pages> {
 pub fn freeze<const N: usize, M: Pages>(
     first: usize,
     table: &mut [u32],
+    lent: &impl Fn(usize) -> bool,
     p: &mut Parts<'_, N, M>,
 ) -> Result<Frozen, Error> {
     let Parts {
@@ -142,6 +146,10 @@ pub fn freeze<const N: usize, M: Pages>(
         ..Frozen::default()
     };
     for k in 0..table.len() {
+        if lent(first + k) {
+            table[k] = ZERO;
+            continue;
+        }
         work.page.copy_from_slice(mem.page(first + k));
         let entry = if work.page.iter().all(|&b| b == 0) {
             out.zero += 1;
@@ -162,7 +170,7 @@ pub fn freeze<const N: usize, M: Pages>(
         }
     }
     out.store_frames = store.stats().0 - store_before;
-    for k in 0..table.len() {
+    for k in (0..table.len()).filter(|&k| !lent(first + k)) {
         FrameAlloc::free(*frames, first + k);
     }
     Ok(out)
@@ -211,6 +219,7 @@ fn release(table: &[u32], frames: &mut impl FrameAlloc, mem: &mut impl Pages, st
 pub fn thaw<const N: usize, M: Pages>(
     first: usize,
     table: &[u32],
+    lent: &impl Fn(usize) -> bool,
     p: &mut Parts<'_, N, M>,
 ) -> Result<(), Error> {
     let Parts {
@@ -219,9 +228,9 @@ pub fn thaw<const N: usize, M: Pages>(
         store,
         work,
     } = p;
-    for k in 0..table.len() {
+    for k in (0..table.len()).filter(|&k| !lent(first + k)) {
         if !frames.take(first + k) {
-            for j in 0..k {
+            for j in (0..k).filter(|&j| !lent(first + j)) {
                 FrameAlloc::free(*frames, first + j);
             }
             return Err(Error::Held(first + k));
@@ -229,6 +238,9 @@ pub fn thaw<const N: usize, M: Pages>(
     }
     let mut damaged = None;
     for (k, &e) in table.iter().enumerate() {
+        if lent(first + k) {
+            continue;
+        }
         if e == ZERO {
             work.page.fill(0);
         } else if e & WHOLE != 0 {

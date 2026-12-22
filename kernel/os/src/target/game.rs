@@ -715,10 +715,12 @@ impl rp_mode::Steps for Steps<'_, '_> {
                                 .as_deref_mut()
                                 .and_then(|t| t.get_mut(..shell_pages))
                                 .ok_or(freeze::Error::NoMemory.name())?;
+                            let lent = lent_pages(k);
                             let mut mem = Mem { k };
                             freeze::freeze(
                                 0,
                                 table,
+                                &|p| lent.iter().any(|r| r.contains(&p)),
                                 &mut freeze::Parts {
                                     frames,
                                     mem: &mut StorePages(&mut mem),
@@ -858,10 +860,12 @@ impl rp_mode::Steps for Steps<'_, '_> {
                             else {
                                 unreachable!("the freeze had the table")
                             };
+                            let lent = lent_pages(k);
                             let mut mem = Mem { k };
                             freeze::thaw(
                                 0,
                                 table,
+                                &|p| lent.iter().any(|r| r.contains(&p)),
                                 &mut freeze::Parts {
                                     frames,
                                     mem: &mut StorePages(&mut mem),
@@ -3342,3 +3346,11 @@ pub fn kernel_frames_free() -> usize {
 
 /// The error code a fault gives a call (for the shell's log).
 pub const FAULT_CODE: u32 = ERR_FAULT;
+
+/// The shell's pages lent back to the kernel (os-slim R3: free frames,
+/// not the shell's): the freeze and the thaw pass them over.
+fn lent_pages(k: &super::Kernel) -> [core::ops::Range<usize>; rp_hal_x51v::devices::LOANS] {
+    let loans = k.ram.as_ref().map(rp_hal_x51v::devices::OsRam::loans);
+    let loans = loans.unwrap_or([(0, 0); rp_hal_x51v::devices::LOANS]);
+    loans.map(|(s, e)| s..e)
+}

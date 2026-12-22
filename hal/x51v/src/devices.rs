@@ -1059,6 +1059,29 @@ pub struct OsRam {
     /// A run lent until given back ([`OsRam::lend_block`]), `0..0` when
     /// none is out.
     block: (usize, usize),
+    /// Runs of the lent pages their owner gave back for a while
+    /// ([`OsRam::loan`]): the token's to hand out until
+    /// [`OsRam::reclaim`]; `0..0` for a free slot.
+    loans: [(usize, usize); LOANS],
+}
+
+/// Runs of the lent pages that may be given back at once (the shell's
+/// radar memory: its rain, map layers and two views, os-slim R3).
+pub const LOANS: usize = 4;
+
+/// A run of the lent pages given back to the token ([`OsRam::loan`]):
+/// the one way to have it again ([`OsRam::reclaim`]). Not `Clone`.
+pub struct Loan {
+    p: usize,
+    n: usize,
+}
+
+impl Loan {
+    /// Its pages, `p..p + n` (counted from [`OS_RAM_BASE`]).
+    #[must_use]
+    pub fn pages(&self) -> core::ops::Range<usize> {
+        self.p..self.p + self.n
+    }
 }
 
 /// Pages of the OS's RAM lent by [`OsRam::lend_block`] until
@@ -1107,6 +1130,7 @@ pub fn take_os_ram() -> Option<OsRam> {
         frozen: false,
         kernel: (0, 0),
         block: (0, 0),
+        loans: [(0, 0); LOANS],
     })
 }
 
@@ -1151,6 +1175,63 @@ impl OsRam {
         self.lent
     }
 
+    /// Whole pages `words` (inside the lent run) given back by their owner
+    /// for a while: the token's to hand out ([`Self::page`], [`Self::run`])
+    /// until [`Self::reclaim`]. `words` is consumed, the owner's one
+    /// reference. `None` (and `words` gone) if it isn't whole pages of the
+    /// lent run, overlaps a run already given back, or every slot is used.
+    pub fn loan(&mut self, words: &'static mut [u32]) -> Option<Loan> {
+        let at = words.as_ptr() as usize;
+        let n = words.len() / 1024;
+        let p = at.checked_sub(OS_RAM_BASE)? / 4096;
+        if !at.is_multiple_of(4096) || words.len() != n * 1024 || n == 0 || p + n > self.lent {
+            return None;
+        }
+        if self.loans.iter().any(|&(s, e)| p < e && s < p + n) {
+            return None;
+        }
+        let slot = self.loans.iter_mut().find(|l| l.1 == 0)?;
+        *slot = (p, p + n);
+        Some(Loan { p, n })
+    }
+
+    /// A run given back ([`Self::loan`]) its owner's again: its words. The
+    /// kernel takes every page of it back from wherever it lent them
+    /// first (each page free in its frame allocator), so nothing else
+    /// reaches them.
+    pub fn reclaim(&mut self, loan: Loan) -> &'static mut [u32] {
+        if let Some(l) = self
+            .loans
+            .iter_mut()
+            .find(|l| **l == (loan.p, loan.p + loan.n))
+        {
+            *l = (0, 0);
+        }
+        // SAFETY: the run a `loan` checked (whole pages of the lent run,
+        // so the OS's RAM at its own address) and consumed its owner's
+        // reference for; `Loan` isn't `Clone` and is consumed here, so this
+        // is that run's one reference again; the token no longer hands its
+        // pages out (the slot is cleared), and the borrows it gave are of
+        // the token, over by now.
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                (OS_RAM_BASE + loan.p * 4096) as *mut u32,
+                loan.n * 1024,
+            )
+        }
+    }
+
+    /// The runs given back now (`0..0` for a free slot).
+    #[must_use]
+    pub fn loans(&self) -> [(usize, usize); LOANS] {
+        self.loans
+    }
+
+    /// Whether `p..end` lies inside one run given back.
+    fn loaned(&self, p: usize, end: usize) -> bool {
+        self.loans.iter().any(|&(s, e)| s <= p && end <= e && s < e)
+    }
+
     /// Makes the lent pages the kernel's (`true`, Game Mode's freeze: their
     /// owner is suspended in the call until `false`, by which time every
     /// byte is back as it was).
@@ -1175,7 +1256,7 @@ impl OsRam {
         if self.block.1 != 0
             || n == 0
             || end > OS_RAM_PAGES
-            || (p < self.lent && !self.frozen)
+            || (p < self.lent && !self.frozen && !self.loaned(p, end))
             || (p < ke && ks < end)
         {
             return None;
@@ -1287,7 +1368,7 @@ impl OsRam {
         let (bs, be) = self.block;
         if n == 0
             || end > OS_RAM_PAGES
-            || (p < self.lent && !self.frozen)
+            || (p < self.lent && !self.frozen && !self.loaned(p, end))
             || (p < ke && ks < end)
             || (p < be && bs < end)
         {
@@ -1295,7 +1376,9 @@ impl OsRam {
         }
         // SAFETY: inside the OS's RAM (above); not lent (the lent run is a
         // prefix, so a run starting past it is wholly outside it), or lent
-        // and frozen (its owner suspended); not the kernel's own pages
+        // and frozen (its owner suspended), or inside a run its owner gave
+        // back (`loan` consumed its reference; `reclaim` ends the borrow
+        // first, as it takes the token); not the kernel's own pages
         // (checked above), nor the lent block; the borrow is of the
         // token, so this is the only reference the token has out.
         Some(unsafe {
