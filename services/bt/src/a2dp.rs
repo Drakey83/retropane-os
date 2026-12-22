@@ -1211,6 +1211,24 @@ pub mod level {
         }
     }
 
+    /// The level to keep after a play: `learned` ([`learn`]'s), set by
+    /// the link's measured room `fit` where 2 s or more of it was
+    /// measured (never past it after a lag); a play that fell behind with
+    /// no room measured keeps the floor (R937, today-0220 to 0224: the
+    /// game's play at 53 fell behind unmeasured, [`learn`] kept 51, and
+    /// every song after it started at 51 on a link that carries about 60
+    /// pieces a second, fell a second behind in its first 8 s and dropped
+    /// to the floor: a cut-out at the start of each song).
+    #[must_use]
+    pub fn settle(learned: u8, play: Play, fit: Option<u8>, lo: u8, hi: u8) -> u8 {
+        match fit {
+            Some(f) if play.skipped_ms > 0 => f.min(learned),
+            Some(f) => f,
+            None if play.skipped_ms > 0 => lo.max(FLOOR.min(hi)),
+            None => learned,
+        }
+    }
+
     /// The radio's pieces a second a level needs (tenths): SBC at 44.1
     /// kHz, joint stereo, 8 subbands and 16 blocks makes `13 + 2 * level`
     /// bytes a frame, 344.5 frames a second, packed in whole frames into
@@ -1404,6 +1422,26 @@ pub mod level {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_play_that_fell_behind_unmeasured_keeps_the_floor_not_its_level() {
+            let lag = Play {
+                skipped_ms: 300,
+                worst_wait_pct: 0,
+            };
+            let clean = Play {
+                skipped_ms: 0,
+                worst_wait_pct: 0,
+            };
+            // the game's play at 53, behind, no room measured: the floor
+            assert_eq!(settle(51, lag, None, 2, 53), FLOOR);
+            // clean and unmeasured: what was learned
+            assert_eq!(settle(29, clean, None, 2, 53), 29);
+            // measured: the room sets it, never past it after a lag
+            assert_eq!(settle(51, lag, Some(19), 2, 53), 19);
+            assert_eq!(settle(17, lag, Some(19), 2, 53), 17);
+            assert_eq!(settle(17, clean, Some(19), 2, 53), 19);
+        }
 
         #[test]
         fn wifi_wake_stays_while_the_music_plays_clean() {

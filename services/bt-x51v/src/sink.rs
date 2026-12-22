@@ -400,15 +400,10 @@ impl Sink {
             };
             let mut n = rp_bt::a2dp::level::learn(*kept, self.level_at, play, lo, hi);
             // the link's measured room, 2 s or more of it, sets the level
-            // (never past it after a lag)
-            if room.measured_ms() >= 2_000 {
-                let fit = rp_bt::a2dp::level::fits(room.x10(), lo, hi);
-                n.0 = if play.skipped_ms > 0 {
-                    fit.min(n.0)
-                } else {
-                    fit
-                };
-            }
+            // (never past it after a lag); a lag unmeasured, the floor
+            let fit =
+                (room.measured_ms() >= 2_000).then(|| rp_bt::a2dp::level::fits(room.x10(), lo, hi));
+            n.0 = rp_bt::a2dp::level::settle(n.0, play, fit, lo, hi);
             *kept = n;
             next = Some((n, busy));
         }
