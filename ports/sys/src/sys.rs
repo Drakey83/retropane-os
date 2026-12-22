@@ -51,6 +51,11 @@ pub const SCREEN_PUMP_US: u64 = 200;
 /// pumped at [`SCREEN_PUMP_US`] again from its own call on.
 pub const SCREEN_IDLE_PUMP_US: u64 = 2_000;
 
+/// R945: how often the controller's own line is read between the game's
+/// asks (us): its 32-byte receive trigger fills in about 3 ms at 115,200
+/// baud, so the radio never waits long on a full FIFO.
+pub const PAD_DRAIN_US: u64 = 1_000;
+
 /// A C program's system: `N` file handles over the card, a console, a heap.
 pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     files: Files<'a, D, N>,
@@ -67,6 +72,10 @@ pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     input: Option<&'a mut dyn Events>,
     /// R925: the controller the OS handed over, read when the game asks.
     pad: Option<fn() -> Option<rp_hal_cabi::Pad>>,
+    /// R945: the controller's line read between the game's asks, and when
+    /// it last was (us).
+    pad_drain: Option<fn()>,
+    pad_drained: u64,
     /// The 2700G, where the image gives it to the program.
     screen: Option<&'a mut dyn Screen>,
     /// When the screen was last pumped from a clock read, and how often
@@ -223,6 +232,8 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
             screen_pump_us: SCREEN_PUMP_US,
             input: None,
             pad: None,
+            pad_drain: None,
+            pad_drained: 0,
             library: None,
             refused: None,
             cwd: ([0; CWD], 0),
@@ -338,6 +349,12 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
     /// `rp_input_open` and `rp_input_poll` reach.
     pub fn set_input(&mut self, input: &'a mut dyn Events) {
         self.input = Some(input);
+    }
+
+    /// R945: the controller's line read between frames, at most every
+    /// [`PAD_DRAIN_US`] as the game reads its clock.
+    pub fn set_pad_drain(&mut self, drain: fn()) {
+        self.pad_drain = Some(drain);
     }
 
     /// R925: what `rp_pad_read` reaches (the runner's controller).
@@ -643,6 +660,12 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         // And the pad's reading, so a press between two polls is kept.
         if let Some(i) = self.input.as_mut() {
             i.pump(us);
+        }
+        if let Some(d) = self.pad_drain
+            && (us < self.pad_drained || us - self.pad_drained >= PAD_DRAIN_US)
+        {
+            self.pad_drained = us;
+            d();
         }
         at = self.pump_took(1, at);
         // And the screen's: a frame fed by DMA has its render started as

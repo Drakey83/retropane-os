@@ -284,6 +284,15 @@ pub struct Host {
     /// went quiet as a whole: kit 0041a87a's controller ignored seven
     /// Disconnects).
     pub events_in: u32,
+    /// R945: the links' events as they came (the last 8): a call (0x04,
+    /// its kind), a link made (0x03), lost (0x05), a key or PIN asked
+    /// (0x17, 0x16), a key given (0x18), authentication (0x06) and
+    /// encryption (0x08), each its code << 8 and its first byte (the
+    /// status, or the call's kind): auto-connect's failures say where
+    /// (kit 7aacd6fc's controller never reconnected, nothing logged).
+    pub link_log: [u16; 8],
+    /// Such events so far.
+    pub link_n: u32,
     /// R945 (kit 6b961e70: 19 pieces came in 5 s and made 1 report, none
     /// refused): the last 8 pieces as read, each its length, bit 15 set
     /// for a frame's first piece, and the frames they made and to which
@@ -380,6 +389,8 @@ impl Host {
             unsniffed: 0,
             acl_in: (0, 0),
             events_in: 0,
+            link_log: [0; 8],
+            link_n: 0,
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
             qos: None,
@@ -453,6 +464,8 @@ impl Host {
             unsniffed: 0,
             acl_in: (0, 0),
             events_in: 0,
+            link_log: [0; 8],
+            link_n: 0,
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
             qos: None,
@@ -1138,6 +1151,18 @@ impl Host {
             h4::EVENT => {
                 self.last = n;
                 self.events_in = self.events_in.wrapping_add(1);
+                if let [
+                    _,
+                    code @ (0x03 | 0x04 | 0x05 | 0x06 | 0x08 | 0x16 | 0x17 | 0x18),
+                    _,
+                    d @ ..,
+                ] = &self.pkt[..n]
+                {
+                    let first = if *code == 0x04 { d.get(9) } else { d.first() };
+                    self.link_log[self.link_n as usize % 8] =
+                        u16::from(*code) << 8 | u16::from(first.copied().unwrap_or(0));
+                    self.link_n = self.link_n.wrapping_add(1);
+                }
                 got.completed = self.landed(n);
                 let mut k = 0;
                 let pkt = self.pkt;

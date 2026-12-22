@@ -159,8 +159,9 @@ pub(super) fn leave_pass(
         // off when the OS started it), the pointer gone.
         sound::bt(|bt| {
             if let Some(b) = bt {
+                let epoch = gfx.memory_epoch();
                 let (engine, mem) = gfx.two_d().parts();
-                bt_pointer(b, None, &mut engine.regs, mem);
+                bt_pointer(b, None, &mut engine.regs, mem, epoch);
                 let c = match audio.as_mut() {
                     Some(a) => a.board_mut().cpld.as_mut(),
                     None => ls.spare_cpld.as_mut(),

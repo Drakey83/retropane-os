@@ -2897,6 +2897,7 @@ mod image {
         }
         if pad_in {
             s.set_pad(super::pad::read);
+            s.set_pad_drain(super::pad::drain);
         }
         // R570: the OS's ask to end (Power held), said to the game as an
         // input event so it closes its demo and settings itself

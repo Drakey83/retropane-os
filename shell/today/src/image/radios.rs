@@ -19,8 +19,10 @@ pub(super) struct Bt {
     pub(super) svc: rp_bt_x51v::service::Service,
     /// The radio's port while it is powered.
     pub(super) port: Option<rp_bt_x51v::Uart>,
-    /// The pointer's picture is in the chip's memory.
-    pub(super) arrow: bool,
+    /// The pointer's picture is in the chip's memory, put there in this
+    /// memory epoch (a game had the 2700G since: it is put there again,
+    /// the owner's photos after kit 7aacd6fc's game showed it garbled).
+    pub(super) arrow: Option<u32>,
     /// The pointer is on the cursor plane.
     pub(super) shown: bool,
     /// TI's script and FAT's room, lent at each power-up.
@@ -257,7 +259,7 @@ pub(super) fn bt_make_in(
     rp_hal_mem::in_place!(m, Bt {
         svc: @with rp_bt_x51v::service::Service::make,
         port: None,
-        arrow: false,
+        arrow: None,
         shown: false,
         scratch: room,
         key: None,
@@ -1307,6 +1309,17 @@ pub(super) fn bt_pass(
     // c8a72c78's froze with nothing said of them), and its first full
     // report's bytes once
     BT_PASSES.with(|p| *p = p.wrapping_add(1));
+    // R945: the links' events said as they change (a reconnect that
+    // fails says where: the call, the key asked, the link made or lost)
+    static LINKS_SAID: rt::Global<u32> = rt::Global::new(0);
+    let n = b.svc.host.link_n;
+    if LINKS_SAID.with(|s| core::mem::replace(s, n)) != n {
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: link events {n} at {ms} ms (code << 8 | status or the call's kind; 04 call, 03 made, 05 lost, 17 key asked, 16 PIN asked, 18 key given, 06 authenticated, 08 encrypted): {:04x?}",
+            b.svc.host.link_log
+        );
+    }
     static SAID: rt::Global<(u32, u32, u8, u8, usize)> = rt::Global::new((0, 0, 0, 0, 0));
     if ms.wrapping_sub(SAID.with(|s| s.0)) >= 5_000
         && let Some((_, rp_bt::bonds::Kind::Controller)) = b.svc.connected()
@@ -1339,6 +1352,11 @@ pub(super) fn bt_pass(
             RunLog,
             "bluetooth: the last pieces {pieces:04x?}; {} frames, the last to {:04x?}; interrupt {int:04x?}, control {ctl:04x?}; line bytes {heard}, radio sleeps {slept}, passes {passes}, link modes {} (last {:?})",
             frames.0, frames.1, b.svc.host.modes, b.svc.host.mode
+        );
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: channel notes {} (kind 1 ours, 2 the device's, 3 closed, 4 refused; PSM; CID or result): {:012x?}",
+            b.svc.chan_n, b.svc.chan_log
         );
         SAID.with(|s| *s = (ms, r, f, ch, have));
     }
@@ -1881,6 +1899,7 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
     at: Option<(u16, u16, u8)>,
     regs: &mut R,
     mem: &mut M,
+    epoch: u32,
 ) {
     use rp_drv_mbx_display::layers::{CursorPic, cursor_hide, cursor_move, cursor_show};
     let pic = CursorPic {
@@ -1889,7 +1908,9 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
     };
     match at {
         Some((x, y, alpha)) => {
-            if !b.arrow {
+            if b.arrow != Some(epoch) {
+                // after a game the cursor plane is set up again too
+                b.shown &= b.arrow.is_none();
                 // a row (16 words) at a time: no 2 KB array on the stack
                 for (r, row) in rp_shell::pointer::PICTURE
                     .chunks_exact(rp_shell::pointer::SIDE)
@@ -1901,7 +1922,7 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
                     }
                     mem.store(pic.at as usize + r * rp_shell::pointer::SIDE * 2, &words);
                 }
-                b.arrow = true;
+                b.arrow = Some(epoch);
             }
             if b.shown {
                 cursor_move(regs, x, y, alpha);
@@ -1970,8 +1991,9 @@ pub(super) fn bt_input_pass(
             *key_redraw |= got.redraw;
             if b.port.is_some() {
                 let at = shell.pointer();
+                let epoch = gfx.memory_epoch();
                 let (engine, mem) = gfx.two_d().parts();
-                bt_pointer(b, at, &mut engine.regs, mem);
+                bt_pointer(b, at, &mut engine.regs, mem, epoch);
             }
         }
     });

@@ -54,10 +54,38 @@ pub fn tap(h4: &[u8]) -> bool {
     true
 }
 
+/// R945: the controller's own line read between frames too (each time the
+/// game reads its clock, at most every millisecond: `Sys::set_pad_drain`).
+/// Read only when the game asked for the pad, once a frame, the radio's
+/// line stood still between frames under flow control: today-0200's game
+/// read 1169 reports in 105 s, 11 a second, while the OS read 93 a second
+/// of the same controller, and Gordon moved on reports seconds old.
+pub fn drain() {
+    if PAD.with(|_| ()).is_some() {
+        take_line();
+    }
+}
+
 /// `rp_pad_read`'s answer: the line read first when it is the
 /// controller's alone; `None` without a controller.
 pub fn read() -> Option<rp_hal_cabi::Pad> {
     PAD.with(|_| ())?;
+    take_line();
+    let s = NOW.with(|n| *n).flatten().unwrap_or(State {
+        axes: [128, 128, 128, 128, 0, 0],
+        hat: 8,
+        buttons: 0,
+    });
+    Some(rp_hal_cabi::Pad {
+        axes: s.axes,
+        hat: s.hat,
+        reserved: 0,
+        buttons: s.buttons,
+    })
+}
+
+/// The packets waiting on the controller's own line, its reports kept.
+fn take_line() {
     let mut buf = [0u8; 512];
     for _ in 0..32 {
         let n = LINE
@@ -76,17 +104,6 @@ pub fn read() -> Option<rp_hal_cabi::Pad> {
             let _ = FIRST.put(head);
         }
     }
-    let s = NOW.with(|n| *n).flatten().unwrap_or(State {
-        axes: [128, 128, 128, 128, 0, 0],
-        hat: 8,
-        buttons: 0,
-    });
-    Some(rp_hal_cabi::Pad {
-        axes: s.axes,
-        hat: s.hat,
-        reserved: 0,
-        buttons: s.buttons,
-    })
 }
 
 /// Whether `p` is an ACL packet on the controller's link.
