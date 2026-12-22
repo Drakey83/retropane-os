@@ -734,6 +734,15 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         if let Some(g) = self.screen.as_mut() {
             g.pump();
         }
+        // R980: the beat wakes the mixer too, so a headset (whose radio
+        // the mixer's engine feeds and reads, M7b) is fed while the game
+        // makes no call: a load or a hitch starved it (today-0218: a 3 s
+        // gap between feeds, 599 buffers freed a minute against ~2,700,
+        // "unlistenable"). Cheap when the mixer isn't due.
+        if let Some(v) = self.sound.as_mut() {
+            let us = self.clock.at((self.ticks)());
+            v.pump((us / 1_000) as u32);
+        }
     }
 
     fn gfx_wait(&mut self) -> Result<(), Errno> {
@@ -1460,6 +1469,38 @@ mod tests {
         fn shut(&mut self) {
             self.0.push(("shut", 0));
         }
+    }
+
+    /// R980: the screen's beat (the runner's tick, `pump_screen`) wakes the
+    /// mixer with the clock's time, so a headset is fed while the game
+    /// makes no call of its own.
+    #[test]
+    fn the_beat_wakes_the_mixer_while_the_game_makes_no_call() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        each(|vol, _| {
+            COUNTER.store(0, Ordering::Relaxed);
+            let scratch = &mut vec![0u8; 8192][..];
+            let room = &mut vec![0u8; 16][..];
+            let mut said = Said(Vec::new());
+            let files: Files<'_, Disk, 2> = Files::new(vol, scratch, room);
+            let mut heard = Heard::default();
+            let mut s = System::new(files, &mut said, Break::new(0, 0), || {
+                COUNTER.load(Ordering::Relaxed)
+            });
+            s.screen_pump();
+            s.set_sound(&mut heard);
+            for ms in [7, 8, 3_000] {
+                COUNTER.store(ms * 3_250, Ordering::Relaxed);
+                s.screen_pump();
+            }
+            s.end();
+            let (_, _) = s.into_parts();
+            assert_eq!(
+                heard.0,
+                [("pump", 7), ("pump", 8), ("pump", 3_000), ("shut", 0)]
+            );
+        });
     }
 
     #[test]
