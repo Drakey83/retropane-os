@@ -411,8 +411,12 @@ fn pick_emulator(root: &Path) -> Result<Emulator, String> {
                     "{e}; the load knob needs it in WSL: `cargo xtask qemu-pinned` builds it"
                 ));
             }
+            // Not a quiet note (R965, 2026-12-22: a morning went into
+            // emu-bthid's generator stopping on the Windows build, while
+            // the Linux build, GitHub's, passed it): the Windows build's
+            // answers can differ from CI's.
             Err(_) => eprintln!(
-                "    emulator: the WSL build isn't {QEMU_RELEASE}, so the downloaded release (`cargo xtask qemu-pinned` builds it in WSL)"
+                "    emulator: WARNING: the WSL build isn't {QEMU_RELEASE}, so the downloaded Windows release runs this check; its answers can differ from GitHub's Linux build (R965: emu-bthid fails on it and passes on Linux). Run `cargo xtask qemu-pinned` (about 10 minutes, once a pin) before trusting a failure"
             ),
         }
     }
