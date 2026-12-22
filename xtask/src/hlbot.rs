@@ -163,7 +163,7 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
         let limit = stall_limit();
         let progress = progress_limit();
         std::thread::spawn(move || {
-            watch_live(&engine_log, named.as_deref(), limit, progress, None)
+            watch_live(&engine_log, named.as_deref(), limit, progress, None, None)
         });
     }
     let played = game::play(&play, &mut |n, _rgb| {
@@ -307,6 +307,10 @@ pub(crate) fn watch_live(
     // after another (hl-tape check) ends each run's watcher with its run,
     // never leaves it to call a finished log stuck
     stop: Option<&std::sync::atomic::AtomicBool>,
+    // what is kept before it ends the process (hl-tape: the store, so a
+    // stuck recording's finished tapes and entry saves are there for
+    // `from:N`, 2026-12-22)
+    before_end: Option<&dyn Fn()>,
 ) {
     let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let copy = || {
@@ -350,6 +354,9 @@ pub(crate) fn watch_live(
                 progress.as_secs(),
                 live.display()
             );
+            if let Some(f) = before_end {
+                f();
+            }
             std::process::exit(4);
         }
         if now != seen {
@@ -362,6 +369,9 @@ pub(crate) fn watch_live(
                 limit.as_secs(),
                 live.display()
             );
+            if let Some(f) = before_end {
+                f();
+            }
             std::process::exit(3);
         }
     }

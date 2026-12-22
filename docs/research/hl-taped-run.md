@@ -217,3 +217,23 @@ anything else is built.
     stall limit is now 3 minutes, so a repeat costs 3 minutes and resumes
     from its segment with `from:N`.
   - Retaping from c1a0e (`from:10`) with both fixes.
+- 2026-12-22, 08:53: the c1a2 stop repeated on the retaping at the same
+  moment, which made it provable. A sampler built for it (suspend the
+  thread, read its instruction pointer, name it from the DLL's symbols)
+  put the engine in `R_CreateDecalList` under `SaveGameState`, walking a
+  surface's decal chain that never ended. The engine's own memory, read
+  out while it spun, showed three decals pointing to themselves and
+  chains crossing from one surface to another.
+  - Cause: `Mod_LoadWorld` keeps the world when the same map loads again
+    ("already loaded?"), so its surfaces kept their decal chains, while
+    `R_NewMap` wiped the decal pool under them. The next decals were
+    appended to chains of reused pool entries and looped. Every segment
+    start (a save, then a load of the map he is on) does that, and so does
+    a player loading a quick save on the map he is on.
+  - Fix (the engine patch, ref_soft's `R_NewMap`): the world's surfaces
+    let go of their decals before the pool is wiped.
+  - Also: a stuck recording now keeps its finished tapes and entry saves
+    before the watcher ends it (it lost them before), and `from:N` takes
+    only its own entry save, so an older recording's saves, numbered
+    another way, are never mixed in.
+  - Retaping from c1a2 (`from:19`).

@@ -9716,7 +9716,7 @@ index 1a7efd6..e0337bb 100644
  extern int   r_aliasblendcolor;
  
 diff --git a/ref/soft/r_main.c b/ref/soft/r_main.c
-index 2c644f6..ea0273a 100644
+index 2c644f6..3cbb6ad 100644
 --- a/ref/soft/r_main.c
 +++ b/ref/soft/r_main.c
 @@ -199,6 +199,76 @@ static int R_TransEntityCompare( const cl_entity_t **a, const cl_entity_t **b )
@@ -10094,7 +10094,26 @@ index 2c644f6..ea0273a 100644
  	r_viewcluster = -1;
  
  	tr.draw_list->num_solid_entities = 0;
-@@ -1370,6 +1678,8 @@ qboolean GAME_EXPORT R_Init( void )
+@@ -1231,6 +1539,18 @@ void GAME_EXPORT R_NewMap( void )
+ 	tr.draw_list->num_beam_entities = 0;
+ 	tr.draw_list->num_edge_entities = 0;
+ 
++	/* RetroPane K13: the world's surfaces let go of their decals before the
++	   pool is wiped. Mod_LoadWorld keeps the world when the same map loads
++	   again (a save of the map he is on), so its surfaces still pointed
++	   into the wiped pool; the next decals joined those old chains, three
++	   ran into themselves, and a save's walk of a chain never ended (the
++	   taped run's c1a2, 2026-12-22: R_CreateDecalList under SaveGameState,
++	   read from the stopped engine's own memory). */
++	if( world )
++	{
++		for( int i = 0; i < world->numsurfaces; i++ )
++			world->surfaces[i].pdecals = NULL;
++	}
+ 	R_ClearDecals(); // clear all level decals
+ 	R_StudioResetPlayerModels();
+ 
+@@ -1370,6 +1690,8 @@ qboolean GAME_EXPORT R_Init( void )
  	tr.lineargammatable = (uint16_t *)ENGINE_GET_PARM( PARM_GET_LINEARGAMMATABLE_PTR );
  		tr.elights = (dlight_t *)ENGINE_GET_PARM( PARM_GET_ELIGHTS_PTR );
  

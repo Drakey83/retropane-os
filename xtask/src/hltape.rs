@@ -185,7 +185,11 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
                         entry.display()
                     ));
                 }
-                hlbot::copy_dir(&kept.join("save"), &bvalve.join("save"))?;
+                // its own entry save only: the later ones are this run's
+                let to = bvalve.join("save");
+                std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+                std::fs::copy(&entry, to.join(format!("rpt-{n:03}.sav")))
+                    .map_err(|e| format!("{}: {e}", entry.display()))?;
             }
         }
         Mode::Check(_) | Mode::Play(_) => {
@@ -226,8 +230,35 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
         let named = std::env::var_os("RP_BOT_LOG").map(PathBuf::from);
         let (limit, progress) = (hlbot::stall_limit(), hlbot::progress_limit());
         let over = over.clone();
+        let (root, bvalve, first) = (
+            root.to_path_buf(),
+            bvalve.clone(),
+            match mode {
+                Mode::Record(first) => Some(first.clone()),
+                _ => None,
+            },
+        );
         std::thread::spawn(move || {
-            hlbot::watch_live(&engine_log, named.as_deref(), limit, progress, Some(&over));
+            let last = || {
+                if let Some(first) = &first {
+                    let text = std::fs::read_to_string(&engine_log).unwrap_or_default();
+                    match keep(&root, first, &bvalve, &text) {
+                        Ok(()) => eprintln!(
+                            "    hl-tape: its finished tapes and entry saves kept in {}",
+                            store(&root).display()
+                        ),
+                        Err(e) => eprintln!("    hl-tape: the store not kept: {e}"),
+                    }
+                }
+            };
+            hlbot::watch_live(
+                &engine_log,
+                named.as_deref(),
+                limit,
+                progress,
+                Some(&over),
+                Some(&last),
+            );
         });
     }
     let started = std::time::Instant::now();
@@ -243,39 +274,8 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
         out.push_str(&l[at..]);
         out.push('\n');
     }
-    // a recording's finished tapes and every entry save it made kept: a
-    // fresh store when it started at a map (its segments are numbered from
-    // there); from:N keeps the segments before N and replaces the rest
     if let Mode::Record(first) = mode {
-        let from = resume_at(first);
-        let (tapes, save) = (kept.join("tapes"), kept.join("save"));
-        if from.is_none() {
-            let _ = std::fs::remove_dir_all(&kept);
-        }
-        for d in [&tapes, &save] {
-            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-        }
-        for n in segments(root) {
-            if from.is_some_and(|f| n >= f) {
-                let _ = std::fs::remove_file(tapes.join(format!("{n:03}.rpt")));
-            }
-        }
-        for n in finished(&out) {
-            let name = format!("{n:03}.rpt");
-            std::fs::copy(bvalve.join("tapes").join(&name), tapes.join(&name))
-                .map_err(|e| format!("{name}: {e}"))?;
-        }
-        // the saves all kept, the unfinished segment's too: from:N starts
-        // there
-        for e in std::fs::read_dir(bvalve.join("save"))
-            .map_err(|e| e.to_string())?
-            .flatten()
-        {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with("rpt-") {
-                std::fs::copy(e.path(), save.join(&name)).map_err(|e| format!("{name}: {e}"))?;
-            }
-        }
+        keep(root, first, &bvalve, &out)?;
     }
     let (taped, exact, not) = counts(&out);
     out.push_str(&format!(
@@ -285,9 +285,76 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
     Ok(out)
 }
 
+/// A recording's finished tapes (those `lines` say were taped) and every
+/// entry save it made, kept in the store: a fresh store when it started at
+/// a map (`first`; its segments are numbered from there); `from:N` keeps
+/// the segments before N and replaces the rest. Also run by the watcher
+/// before it ends a stuck run, so `from:N` finds them.
+fn keep(root: &Path, first: &str, bvalve: &Path, lines: &str) -> Result<(), String> {
+    let kept = store(root);
+    let from = resume_at(first);
+    let (tapes, save) = (kept.join("tapes"), kept.join("save"));
+    if from.is_none() {
+        let _ = std::fs::remove_dir_all(&kept);
+    }
+    for d in [&tapes, &save] {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    for n in segments(root) {
+        if from.is_some_and(|f| n >= f) {
+            let _ = std::fs::remove_file(tapes.join(format!("{n:03}.rpt")));
+        }
+    }
+    for n in finished(lines) {
+        let name = format!("{n:03}.rpt");
+        std::fs::copy(bvalve.join("tapes").join(&name), tapes.join(&name))
+            .map_err(|e| format!("{name}: {e}"))?;
+    }
+    // the saves all kept, the unfinished segment's too: from:N starts
+    // there; from:N's own from N on replace the store's (an older
+    // recording's, numbered another way, never left behind)
+    if let Some(f) = from {
+        for e in std::fs::read_dir(&save)
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
+            if save_number(&e.file_name().to_string_lossy()).is_some_and(|n| n >= f) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    for e in std::fs::read_dir(bvalve.join("save"))
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if save_number(&name).is_some_and(|n| from.is_none_or(|f| n >= f)) {
+            std::fs::copy(e.path(), save.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// The segment of an entry save's file name (`rpt-NNN.sav`).
+fn save_number(name: &str) -> Option<u32> {
+    name.strip_prefix("rpt-")?
+        .strip_suffix(".sav")?
+        .parse()
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only `rpt-NNN.sav` names are a segment's entry save.
+    #[test]
+    fn save_numbers() {
+        assert_eq!(save_number("rpt-019.sav"), Some(19));
+        assert_eq!(save_number("rpt-019.bmp"), None);
+        assert_eq!(save_number("autosave.sav"), None);
+        assert_eq!(save_number("c1a2.HL1"), None);
+    }
 
     /// The tape's own engine words, read by tape_rp.c only: a word another
     /// platform file reads too turns its run on as well (the first replay,
