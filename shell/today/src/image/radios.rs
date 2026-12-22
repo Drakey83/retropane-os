@@ -1933,8 +1933,17 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
             if b.shown {
                 cursor_move(regs, x, y, alpha);
             } else {
+                let before = rp_drv_mbx_display::layers::slots(regs);
                 cursor_show(regs, pic, x, y, alpha);
                 b.shown = true;
+                // R952: the planes' slots as the pointer appears (GSCADR,
+                // VSCADR, HCSIZE before, then after), the flash's suspect
+                let _ = writeln!(
+                    RunLog,
+                    "pointer: shown, slots {:08x?} then {:08x?}",
+                    before,
+                    rp_drv_mbx_display::layers::slots(regs)
+                );
             }
         }
         None if b.shown => {
