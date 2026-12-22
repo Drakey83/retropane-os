@@ -1362,6 +1362,37 @@ pub mod level {
         }
     }
 
+    /// Wi-Fi's wake settings under a headset's music, in the order tried:
+    /// every fifth beacon, every beacon, awake.
+    pub const WAKES: usize = 3;
+
+    /// R937: how Wi-Fi wakes under the headset's music, changed only when
+    /// a 10 s window of it fell [`DROP_MS`] behind. R885 tried all three
+    /// settings for 10 s each every 2.5 minutes, so a clean song spent
+    /// 20 s of every 2.5 minutes under worse settings: today-0216's
+    /// awake turn fell 648 ms behind and the owner heard it cut out
+    /// ("it was cutting out when i was doing the test"), while every fifth
+    /// beacon won 7 of R885's 10 trials and awake one, within 5%. Now the
+    /// setting stays while the music plays clean; a window that lagged
+    /// marks its setting with its worst lag (ms, `worst`) and moves to
+    /// the first setting not yet seen to lag, or, when all have, to the
+    /// one that lagged least. Returns the setting for the next window.
+    #[must_use]
+    pub fn wake_next(now: u8, worst: &mut [u16; WAKES], window_behind_ms: u32) -> u8 {
+        let i = usize::from(now).min(WAKES - 1);
+        if window_behind_ms < DROP_MS {
+            return i as u8;
+        }
+        worst[i] = worst[i].max(window_behind_ms.min(u32::from(u16::MAX)) as u16);
+        let untried = (1..WAKES)
+            .map(|k| (i + k) % WAKES)
+            .find(|&k| worst[k] == 0);
+        let pick = untried.unwrap_or_else(|| {
+            (0..WAKES).min_by_key(|&k| (worst[k], k)).unwrap_or(0)
+        });
+        pick as u8
+    }
+
     /// Whether a pass counts against the play (its judge's `full`): the
     /// radio full while the music is behind real time. A full radio with
     /// the music ahead (its lead, up to 200 ms, sent early) is the radio
@@ -1376,6 +1407,33 @@ pub mod level {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn wifi_wake_stays_while_the_music_plays_clean() {
+            let mut worst = [0; WAKES];
+            // today-0216's song: clean windows never move it (R885 tried
+            // the other two every 2.5 minutes, and awake cut out)
+            for _ in 0..20 {
+                assert_eq!(wake_next(0, &mut worst, 149), 0);
+            }
+            assert_eq!(worst, [0, 0, 0]);
+        }
+
+        #[test]
+        fn wifi_wake_moves_on_a_lag_and_settles_on_the_least_bad() {
+            let mut worst = [0; WAKES];
+            // every fifth beacon lags (today-0180: 150-980 ms behind)
+            assert_eq!(wake_next(0, &mut worst, 980), 1);
+            // every beacon plays clean: it stays
+            assert_eq!(wake_next(1, &mut worst, 20), 1);
+            // then lags: awake, not yet seen to lag
+            assert_eq!(wake_next(1, &mut worst, 300), 2);
+            // awake lags too (today-0216: 648 ms): the least bad, every beacon
+            assert_eq!(wake_next(2, &mut worst, 648), 1);
+            assert_eq!(worst, [980, 300, 648]);
+            // a setting out of range is read as awake, never a panic
+            assert_eq!(wake_next(9, &mut [0; WAKES], 0), 2);
+        }
 
         const CLEAN: Play = Play {
             skipped_ms: 0,
