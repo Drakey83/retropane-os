@@ -307,6 +307,13 @@ static cvar_t *rp_decal; /* 1 turns them on while a run plays (-rpcombo's second
    for each decal polygon drawn in it */
 static cvar_t *rp_shot;
 static int     rp_shot_now;
+/* R991: -rptadump: at frames 600, 1200 and 1800 the 2700G's picture
+   (shot-N.565) and the frame's own words as handed to the chip (shot-N.ta:
+   `RPTA0001`, the parts' count, then each part's count and words, little
+   endian), for the PC's count of what the render spends its time on
+   (`cargo xtask taframe`): the layers, the blended and see-through area,
+   the texture formats and filters, from the real frame */
+static int rp_tadump, rp_tadump_now;
 
 void RP_EmitInit( void )
 {
@@ -326,6 +333,8 @@ void RP_EmitInit( void )
 		rp_lmhold = 1;
 	if( gEngfuncs.Sys_CheckParm( "-rpcoplanar" ))
 		rp_coplanar_off = 1;
+	if( gEngfuncs.Sys_CheckParm( "-rptadump" ))
+		rp_tadump = 1;
 	if( gEngfuncs.Sys_CheckParm( "-rpdecalsoft" )) /* R352: decals baked into the lit surface, the old way */
 		rp_decal_on = 0;
 	if( gEngfuncs.Sys_CheckParm( "-rpdecalunlit" ))
@@ -871,6 +880,9 @@ void RP_EmitFrame( void )
 	rp_shot_now = rp_shot && rp_shot->value != 0.0f && rp_emit_on == 2;
 	if( rp_shot_now )
 		gEngfuncs.Cvar_SetValue( "rp_shot", 0.0f );
+	rp_tadump_now = rp_tadump && rp_emit_on == 2 && ( tr.framecount == 600 || tr.framecount == 1200 || tr.framecount == 1800 );
+	if( rp_tadump_now )
+		rp_shot_now = 1;
 	{
 		/* R347: 1 to 8 units, in 1/16ths */
 		float n = rp_near->value;
@@ -7179,6 +7191,33 @@ int RP_StudioCmdLit( int fan, int n, const short *cmd, const byte ( *ncol )[3], 
 
 static void RP_ChipShotTo( const char *path );
 
+/* R991: the frame's parts as handed to the chip, to the card (-rptadump) */
+static void RP_TaDump( const struct rp_gfx_part *list, int k )
+{
+	char     path[40];
+	FILE    *f;
+	uint32_t n = (uint32_t)k;
+
+	snprintf( path, sizeof( path ), "/rp-xash/shot-%d.ta", tr.framecount );
+	f = fopen( path, "wb" );
+	if( !f )
+	{
+		fprintf( stderr, "rp-emit: R991 %s could not be made\n", path );
+		return;
+	}
+	fwrite( "RPTA0001", 1, 8, f );
+	fwrite( &n, sizeof( n ), 1, f );
+	for( int i = 0; i < k; i++ )
+	{
+		uint32_t c = (uint32_t)list[i].count;
+
+		fwrite( &c, sizeof( c ), 1, f );
+		fwrite( list[i].words, sizeof( uint32_t ), c, f );
+	}
+	fclose( f );
+	fprintf( stderr, "rp-emit: R991 frame %d's words written to %s (%d parts)\n", tr.framecount, path, k );
+}
+
 static void RP_ChipShot( void )
 {
 	RP_ChipShotTo( RP_GPU_SHOT );
@@ -7365,6 +7404,8 @@ void RP_EmitSubmit( void )
 			else
 				rp_count.refused++;
 		}
+		else if( rp_tadump_now )
+			RP_TaDump( list, k );
 	}
 	if( rp_shot_now )
 	{

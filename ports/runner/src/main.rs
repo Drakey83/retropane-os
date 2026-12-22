@@ -165,10 +165,6 @@ mod image {
     /// to 5%". Test kits pass 22, 5% of full amplitude on the taper
     /// (`xashkit::TEST_LEVEL`); a play kit leaves [`LEVEL`].
     const VOL_WORD: &[u8] = b"-rpvol";
-    /// R912: `-rpgamevol <level>`: the program's sound starts at that
-    /// level's gain in its own samples (the codec left at full), lifted by
-    /// the program when its player moves its own volume.
-    const GAME_VOL_WORD: &[u8] = b"-rpgamevol";
     /// A streamed demo's piece on its way to the card (R570): 8 sectors,
     /// one write-behind run (a demo of ~5 KB/s sends one a second or so).
     const STREAM_PIECE: usize = 4096;
@@ -3302,23 +3298,6 @@ mod image {
                 uart,
                 "sound: -rpvol: the codec's level {level} of 100 ({})",
                 if set.is_ok() { "set" } else { "not set" }
-            );
-        }
-        if let Some(level) = args[..arg_count]
-            .iter()
-            .position(|a| a.to_bytes() == GAME_VOL_WORD)
-            .and_then(
-                |at| match number(args[..arg_count].get(at + 1)?.to_bytes())? {
-                    (v, []) => Some(v.min(100)),
-                    _ => None,
-                },
-            )
-        {
-            let gain = u32::from(rp_audio::level_gain_q15(level));
-            rp_hal_cabi::TEST_GAIN.store(gain, core::sync::atomic::Ordering::Relaxed);
-            let _ = writeln!(
-                uart,
-                "sound: -rpgamevol: the game starts at level {level} of 100 (gain {gain} of 32767 in its samples), the codec at full; the game's own volume lifts it (R912)"
             );
         }
         let sample_on = args[..arg_count]

@@ -80,10 +80,6 @@ int rp_snd_write(const int16_t *samples, size_t count);
 int64_t rp_snd_played(void);
 /* Closes the sound; what was queued and not yet played is dropped. */
 int rp_snd_close(void);
-/* R912: the gain (of 32767) a test asks the program to start its sound
- * at (-rpgamevol), or 32767 for none: the program's own volume control
- * may lift it once the player moves it. */
-int rp_snd_test_gain(void);
 
 /*
  * Input: the X51v's buttons and its stylus, as events the game polls.

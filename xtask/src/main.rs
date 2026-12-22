@@ -63,6 +63,7 @@ mod stacks;
 mod switcher_mockups;
 mod symbols;
 mod sync_mockups;
+mod taframe;
 #[cfg(test)]
 mod taglines;
 mod trace;
@@ -568,6 +569,8 @@ commands:
   mutants   the deliberate bugs each test suite must catch (docs/testing.md);
             --emu adds the slow emulator ones; RETROPANE_MUTANT=<text> only those
             whose name holds it
+  taframe   R991: a Half-Life frame's render work from its dump (`-rptadump`'s
+            shot-N.ta): `taframe <shot-N.ta>...`
   size-diff what grew and shrank, by function, between two kept OS builds
             (local/builds, one per build): `size-diff [<old> [<new>]]`,
             a commit or a path; the two newest when left out
@@ -1199,6 +1202,7 @@ fn run_command() -> ExitCode {
                 }
             })
         }
+        "taframe" => taframe::run(&args().skip(2).collect::<Vec<_>>()),
         "size-diff" => builds::diff(
             &workspace_root(),
             args().nth(2).as_deref(),

@@ -600,13 +600,6 @@ int rp_snd_close( void )
 	return host->snd_close( host->ctx );
 }
 
-/* R912: a video's sound is the game's whole mix (the device's test
-   level was the player's, not the recording's) */
-int rp_snd_test_gain( void )
-{
-	return 32767;
-}
-
 void *rp_module_load( const char *name )
 {
 	return host->module_load( host->ctx, name );
