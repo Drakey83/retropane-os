@@ -2432,6 +2432,9 @@ fn hl_bot(rest: &[String]) -> Result {
 /// as a taped, segmented run. Each run's lines to `local/runs/hl-tape-*.txt`;
 /// `check` with no number checks every kept segment, two processes side by
 /// side, and names each.
+/// How `cargo xtask hl-tape` is used.
+const HL_TAPE_USAGE: &str = "usage: cargo xtask hl-tape record [first-map|from:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]";
+
 fn hl_tape(rest: &[String]) -> Result {
     let root = workspace_root();
     let what = rest.first().map_or("", String::as_str);
@@ -2441,6 +2444,11 @@ fn hl_tape(rest: &[String]) -> Result {
     // after the PC engine is built from the sources as they are
     if what == "emu" {
         return hl_tape_emu(rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(60));
+    }
+    // the words first: a bare `hl-tape` built the PC engine under a
+    // running recording before it said how to use it (2026-12-22)
+    if !matches!(what, "record" | "check" | "play") {
+        return Err(HL_TAPE_USAGE.into());
     }
     if std::env::var_os("LEGACYSYNC_THREADS").is_none() {
         xashpc::build(&root)?;
@@ -2534,10 +2542,7 @@ fn hl_tape(rest: &[String]) -> Result {
         },
         "play" => vec![hltape::Mode::Play(number(1).unwrap_or(0))],
         _ => {
-            return Err(
-                "usage: cargo xtask hl-tape record [first-map|from:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]"
-                    .into(),
-            );
+            return Err(HL_TAPE_USAGE.into());
         }
     };
     let secs = if what == "record" {
