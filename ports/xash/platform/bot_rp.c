@@ -223,15 +223,13 @@ static void Bot_Hold( const char *what, int *held, int want );
    arrive standing in the vent's roof */
 static void Bot_PutOn( edict_t *me, const botpoint_t *p, const vec3_t at )
 {
+	/* the duck goes in the command (rp_setpos's sixth word), so a taped
+	   run holds it: written on the edict here, no replay did it (K13) */
 	if( me && p->low )
-	{
-		me->v.flags |= FL_DUCKING;
-		me->v.view_ofs[2] = 12.0f;
-		SV_SetMinMaxSize( me, bot_duck_min, bot_duck_max, false );
 		Bot_Hold( "duck", &bot.ducking, 1 );
-	}
 	bot.moved_t = sv.time; // his own move: not the map's teleport (Bot_Rejoin)
-	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f\n", at[0], at[1], at[2], cl.viewangles[YAW] ));
+	Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f %d\n", at[0], at[1], at[2], cl.viewangles[YAW],
+		me && p->low ? 1 : 0 ));
 }
 
 /* The map moved him (a trigger_teleport): the route rejoined at the point

@@ -3469,10 +3469,10 @@ index d61e51b..243840c 100644
  extern convar_t		mp_logfile;
  extern convar_t		sv_log_onefile;
 diff --git a/engine/server/sv_client.c b/engine/server/sv_client.c
-index c95ce9a..d87e892 100644
+index c95ce9a..c561056 100644
 --- a/engine/server/sv_client.c
 +++ b/engine/server/sv_client.c
-@@ -2001,6 +2001,32 @@ static qboolean SV_Noclip_f( sv_client_t *cl )
+@@ -2001,6 +2001,44 @@ static qboolean SV_Noclip_f( sv_client_t *cl )
  	return true;
  }
  
@@ -3488,8 +3488,20 @@ index c95ce9a..d87e892 100644
 +{
 +	edict_t *e = cl->edict;
 +
-+	if( sv.background || !Cvar_VariableInteger( "sv_cheats" ) || Cmd_Argc() != 6 )
++	if( sv.background || !Cvar_VariableInteger( "sv_cheats" ) || ( Cmd_Argc() != 6 && Cmd_Argc() != 7 ))
 +		return true;
++	/* K13: a sixth word 1 puts him down ducked, as the game's own move
++	   leaves a player who ducked into a vent (the flag, the ducked hull and
++	   eye): given in the command, so a taped run's replay does it too (the
++	   bot wrote it on the edict itself, which no tape held) */
++	if( Cmd_Argc() == 7 && Q_atoi( Cmd_Argv( 6 )))
++	{
++		static const vec3_t duck_min = { -16.0f, -16.0f, -18.0f }, duck_max = { 16.0f, 16.0f, 18.0f };
++
++		e->v.flags |= FL_DUCKING;
++		e->v.view_ofs[2] = 12.0f;
++		SV_SetMinMaxSize( e, duck_min, duck_max, false );
++	}
 +	e->v.origin[0] = Q_atof( Cmd_Argv( 1 ));
 +	e->v.origin[1] = Q_atof( Cmd_Argv( 2 ));
 +	e->v.origin[2] = Q_atof( Cmd_Argv( 3 ));
@@ -3505,7 +3517,7 @@ index c95ce9a..d87e892 100644
  /*
  ==================
  SV_Godmode_f
-@@ -3132,6 +3158,7 @@ static const ucmd_t ucmds[] =
+@@ -3132,6 +3170,7 @@ static const ucmd_t ucmds[] =
  { "kill", SV_Kill_f },
  { "new", SV_New_f },
  { "noclip", SV_Noclip_f },
