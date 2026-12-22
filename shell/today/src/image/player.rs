@@ -1333,10 +1333,20 @@ fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
     // a quarter of the log waits and nothing moves: in any sleep (the loop
     // napped a millisecond at a time for minutes on end, 47 KB lost,
     // today-0139; a sector's 4 ms past its wake show on no still screen)
-    let now_or_lost = LOG_STILL.with(|s| *s) && rp_hal_x51v::cardsink::pressed();
-    if !now_or_lost && !rp_today::program::log_fits(left, LOG_COST.with(|c| *c)) {
+    let still = LOG_STILL.with(|s| *s);
+    // Something moving (a finger, an animation, a frame due) and little
+    // waiting: the log holds (today-0208: one sector's write ran 14 ms past
+    // the loop's wake mid-drag, the SD card's own slow moments, which no
+    // estimate sees). Held at most 8 KB, a few seconds of lines, so a crash
+    // still finds nearly all of the run on the card (R951).
+    let hold = !still && rp_hal_x51v::cardsink::waiting() < 8 * 1024;
+    let now_or_lost = still && rp_hal_x51v::cardsink::pressed();
+    if hold || !now_or_lost && !rp_today::program::log_fits(left, LOG_COST.with(|c| *c)) {
         log_why(4);
-        LOG_COST.with(|c| *c = rp_today::program::log_cost_waited(*c));
+        // (a hold says nothing of the sleep's length: the cost kept)
+        if !hold {
+            LOG_COST.with(|c| *c = rp_today::program::log_cost_waited(*c));
+        }
         return false;
     }
     rp_hal_x51v::cardsink::settle_sd();
