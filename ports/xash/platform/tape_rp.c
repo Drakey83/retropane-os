@@ -453,8 +453,13 @@ int RP_TapeEvents( void )
 		if( !active )
 			return 0;
 		/* a segment begins only from its own save, on the map it was
-		   made on: else the save is made again where he is now */
-		if( Q_stricmp( sv.name, tape.saving ) || !FS_FileExists( va( "save/rpt-%03d.sav", tape.seg ), true ))
+		   made on: else the save is made again where he is now. A save
+		   loaded by the command line (a segment played alone) was asked
+		   on no map here: its own map is the one it brought (the K13
+		   check of 2026-12-22 made every segment's save again, 0.1 s
+		   later, and all drifted at their first mark) */
+		if( tape.saving[0] &&
+			( Q_stricmp( sv.name, tape.saving ) || !FS_FileExists( va( "save/rpt-%03d.sav", tape.seg ), true )))
 		{
 			Con_Printf( "rp-tape: segment %d's save on %s didn't take (on %s now): made again\n", tape.seg,
 				tape.saving, sv.name );
