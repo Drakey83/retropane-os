@@ -364,13 +364,28 @@ impl Media {
         self.m.modes = (s.shuffle, s.repeat);
         // (what comes next is the PC's player's to know)
         (self.m.qlen, self.m.qat) = (0, 0);
-        if self.m.hub_song.get() == s.uri.as_bytes() && self.m.song.n == Some(RADIO_SONG) {
-            return;
-        }
-        self.m.hub_song = Text::of(s.uri.as_bytes());
         // (an address cut short would be another's: none then)
         let cover = s.cover.as_bytes();
         let whole = !cover.is_empty() && cover.len() <= 160;
+        if self.m.hub_song.get() == s.uri.as_bytes() && self.m.song.n == Some(RADIO_SONG) {
+            // R977 (the owner 2026-12-22, "spotify albums do not quickly
+            // update to the new album art"; today-0218): Soloist names a
+            // song that follows on by itself before it knows its cover,
+            // and LegacySync says the same song again once it does. The
+            // cover come late is taken then; the song stays as it is.
+            if whole && self.m.song.kind != b'J' {
+                self.cover_at = Text::of(cover);
+                self.m.song.kind = b'J';
+                if self.m.song.album.is_empty() {
+                    self.m.song.album = Text::of(s.album.as_bytes());
+                }
+                (self.reading, self.started) = (0, false);
+                (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
+                self.m.said = Text::of(b"Spotify's song: its cover named late (R977)");
+            }
+            return;
+        }
+        self.m.hub_song = Text::of(s.uri.as_bytes());
         self.cover_at = Text::of(if whole { cover } else { b"" });
         // in the card log: what came with it (kit os-0041: no cover and no
         // length, and nothing said where they were lost)
