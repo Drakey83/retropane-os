@@ -21,6 +21,9 @@ rp-fat = { path = "../../kernel/fat" }
 rp-pim = { path = "../pim" }
 # our own decoders (R758)
 rp-mp3 = { path = "../../lib/mp3" }
+# The decoders' calls (os-slim F5): their program on the X51v, in place on
+# the PC.
+rp-decode-call = { path = "../../lib/decode-call" }
 rp-alac = { path = "../../lib/alac" }
 rp-flac = { path = "../../lib/flac" }
 rp-aac = { path = "../../lib/aac" }

@@ -473,6 +473,14 @@ pub(super) fn act_pass(
                     // pages (Game Mode frees those): kit os-0031 kept them
                     // whole and Half-Life ran out loading a map.
                     let dropped = shell.drop_all_warm();
+                    // the music's decoders too, unless a song is loaded
+                    // (paused): its decoders' set-up (a FLAC's info, an
+                    // Ogg's headers) lives in them, and it plays on after
+                    // the game (os-slim F5; with none, loaded again when
+                    // music next needs them)
+                    if !sound::with(|p| p.music.as_ref().is_some_and(|m| m.song.is_some())) {
+                        decode::let_go("a game starts");
+                    }
                     let away = rooms::before_game(shell, ls.prog_scratch);
                     // The radar's memory (os-slim R3) the game's too: given
                     // back, not frozen (its rain is packed already and

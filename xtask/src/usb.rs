@@ -1723,6 +1723,10 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
     let pe = release.join("rp-app-classic.pe");
     let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
     files.push((bytes, String::from_utf8_lossy(&stem).into_owned(), name));
+    // The music decoders' program (os-slim F5), loaded when music plays.
+    let pe = release.join("rp-decode.pe");
+    let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+    files.push((bytes, DECODERS.to_string(), "Music's decoders"));
     files.extend(crate::deskicons::card_files(root)?);
     // The wallpaper pack and Settings' tiles of it (O3b), from the
     // owner's local copies when this checkout has them.
@@ -1732,6 +1736,9 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
     files.extend(crate::music_mockups::card_files());
     Ok(files)
 }
+
+/// The music decoders' card file's stem (`rp_today`'s `image::decode`).
+pub const DECODERS: &str = "DCMUS";
 
 /// A card file's parts (`<stem>A.PAK`, `B`, ..., [`PACK_PART`] each, an
 /// empty one closing it): the names and bytes, as the image joins them.

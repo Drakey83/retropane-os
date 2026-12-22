@@ -1701,6 +1701,12 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
     for (part, data) in super::apps::card_parts("APMUS", &music) {
         super::loader::card_put(&sd, &part, &data, name)?;
     }
+    // the decoders' program (os-slim F5): the song plays through it
+    let pe = release.join("rp-decode.pe");
+    let decoders = std::fs::read(&pe).map_err(|e| format!("{name}: {}: {e}", pe.display()))?;
+    for (part, data) in super::apps::card_parts(crate::usb::DECODERS, &decoders) {
+        super::loader::card_put(&sd, &part, &data, name)?;
+    }
     if hs {
         super::loader::card_put(
             &sd,

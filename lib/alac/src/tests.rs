@@ -193,3 +193,17 @@ fn configs_we_do_not_play_are_refused() {
     long[..4].copy_from_slice(&(MAX_FRAME as u32 + 1).to_be_bytes());
     assert!(Config::parse(&long).is_none(), "longer than the block");
 }
+
+/// A config's bytes read back as itself (how it crosses to the decoders'
+/// program, os-slim F5).
+#[test]
+fn a_configs_bytes_read_back_as_it() {
+    let mut c = [0u8; 24];
+    c[..4].copy_from_slice(&4096u32.to_be_bytes());
+    c[5..10].copy_from_slice(&[24, 40, 10, 14, 1]);
+    c[10..12].copy_from_slice(&255u16.to_be_bytes());
+    c[20..].copy_from_slice(&96_000u32.to_be_bytes());
+    let cfg = Config::parse(&c).unwrap();
+    assert_eq!(Config::parse(&cfg.bytes()), Some(cfg));
+    assert_eq!(cfg.bytes(), c);
+}

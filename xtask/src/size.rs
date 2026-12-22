@@ -2669,6 +2669,18 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
+    // OS component, set at its first build on 2026-12-22 (os-slim F5): the
+    // music decoders as their own program, read from the card and laid out
+    // in a room by the shell while music plays (its code out of rp-today's
+    // line, its state out of the RAM pool while none does). Never started
+    // by the loader: a program the shell calls. Its zeroed data is the six
+    // decoders' state, their 128 KB work block and the call area.
+    Budget {
+        image: "rp-decode",
+        max_load: 296 * 1024,
+        max_zero: 264 * 1024,
+        device: OnDevice::NeverReturns,
+    },
 ];
 
 /// The device's RAM (docs/memory-budget.md).

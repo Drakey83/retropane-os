@@ -1458,6 +1458,10 @@ mod image {
     #[allow(clippy::wildcard_imports)]
     use radios::*;
     mod player;
+    // The music decoders as a program of their own (os-slim F5).
+    mod decode;
+    // A program the shell holds while something needs it (os-slim F5, F6).
+    pub(crate) mod held;
     #[allow(clippy::wildcard_imports)]
     use player::*;
     pub(crate) use player::{coex_trial, hs_music, wake_pick};
@@ -3549,6 +3553,8 @@ mod image {
                 rp_hal_mem::words_as_bytes_mut(player_words),
             )?;
             Some(rp_today::music::Player::make(at)).map(|p| {
+                // (their program's, os-slim F5)
+                p.set_link(decode::link);
                 Music::new(
                     ImageOs,
                     CHIME_LEVEL,
@@ -4560,6 +4566,10 @@ mod image {
                     &mut ls.pack_ahead,
                 );
             }
+            // the decoders' program loaded before the music reads a byte,
+            // let go after a minute of none (os-slim F5)
+            let playing = sound::with(|p| p.music.as_ref().is_some_and(|m| m.song.is_some()));
+            decode::serve(&mut *shell, &mut ls, &mut *card, playing, now_ms as u32);
             music_loop_pass(
                 now_ms,
                 &mut *shell,

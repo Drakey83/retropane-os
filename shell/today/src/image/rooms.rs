@@ -196,6 +196,36 @@ pub(super) fn name(n: usize) -> &'static str {
     PROGRAMS.get(n).map_or("the desktop", |p| p.0)
 }
 
+/// `file` laid out in room `n`, not an app's: mapped in `domain`, with
+/// `tail` bytes more after what the file asks for, its memory made way
+/// for as an app's is (os-slim F5: the music decoders, called from the
+/// shell's own threads, their opening record and stack in the tail).
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn place_in(
+    shell: &mut Shell,
+    n: usize,
+    file: &[u8],
+    scratch: &mut [u8],
+    (tail, domain): (usize, u32),
+) -> Result<Placed, Refused> {
+    room_close(n);
+    let placed = rp_today::program::load(
+        file,
+        room_at(n) as u32,
+        scratch,
+        &mut |bytes, bounce| {
+            make_way(shell, n, bytes + tail, bounce)
+                && rp_kernel_os::room_open_in(n, bytes + tail, domain).is_ok()
+        },
+        &mut |page, fill| room_page(n, page, |p| fill(p)),
+    );
+    match &placed {
+        Ok(_) => room_settle(n),
+        Err(_) => room_close(n),
+    }
+    placed
+}
+
 /// `file` laid out in program `n`'s own memory, as much as it asks for,
 /// whatever it had before gone.
 #[cfg_attr(target_os = "none", optimize(size))]

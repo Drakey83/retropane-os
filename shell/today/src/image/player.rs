@@ -438,6 +438,9 @@ impl rp_player::engine::Os for ImageOs {
     fn take_card(&mut self) -> Option<(Card, u32)> {
         take_card()
     }
+    fn decoders(&mut self) -> bool {
+        super::decode::ready()
+    }
     fn worker(&self) -> bool {
         crate::storage::on()
     }
@@ -1658,9 +1661,12 @@ pub(super) mod sound {
             thread,
             0,
             stack,
-            // its hosts (O5 P6b): the speaker's and the headset's radio
+            // its hosts (O5 P6b): the speaker's and the headset's radio,
+            // and the decoders' program (os-slim F5: it decodes when the
+            // loop is late)
             1 << rp_hal_pxa27x::hosts::Host::Audio as u8
-                | 1 << rp_hal_pxa27x::hosts::Host::Radios as u8,
+                | 1 << rp_hal_pxa27x::hosts::Host::Radios as u8
+                | 1 << rp_hal_pxa27x::hosts::Host::Program as u8,
         )
         .map(|_| ())
         .ok_or("no thread for the sound")

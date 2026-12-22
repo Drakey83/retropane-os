@@ -1,0 +1,18 @@
+[package]
+name = "rp-decode"
+description = "The music decoders as their own program (os-slim F5): a PE user image the player loads when a song starts and releases after the queue ends, called from the sound thread, its memory in an ARM domain only that thread opens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-decode-call = { path = "../../lib/decode-call" }
+
+# The program's runtime (entry, panic) only in the device build.
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-user = { path = "../../hal/user", features = ["app"] }
+
+[lints]
+workspace = true

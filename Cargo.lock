@@ -560,6 +560,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-decode"
+version = "0.0.0"
+dependencies = [
+ "rp-decode-call",
+ "rp-hal-user",
+]
+
+[[package]]
+name = "rp-decode-call"
+version = "0.0.0"
+dependencies = [
+ "rp-aac",
+ "rp-alac",
+ "rp-flac",
+ "rp-hal-mem",
+ "rp-mp3",
+ "rp-opus",
+ "rp-vorbis",
+]
+
+[[package]]
 name = "rp-devdb"
 version = "0.0.0"
 dependencies = [
@@ -1341,6 +1362,7 @@ dependencies = [
  "rp-alac",
  "rp-app",
  "rp-audio",
+ "rp-decode-call",
  "rp-fat",
  "rp-flac",
  "rp-hal-api",
@@ -1646,6 +1668,7 @@ dependencies = [
  "rp-bt-x51v",
  "rp-capture",
  "rp-crypto",
+ "rp-decode-call",
  "rp-devdb",
  "rp-draw",
  "rp-drv-acx100",

@@ -77,6 +77,19 @@ impl Config {
             && c.rate > 0;
         ok.then_some(c)
     }
+
+    /// The 24 bytes [`Self::parse`] reads back as this config (how it
+    /// crosses to the decoders' program, os-slim F5; the two fields the
+    /// decoder doesn't keep, the largest frame and the mean bit rate, 0).
+    #[must_use]
+    pub fn bytes(&self) -> [u8; 24] {
+        let mut b = [0u8; 24];
+        b[..4].copy_from_slice(&self.frame.to_be_bytes());
+        b[5..10].copy_from_slice(&[self.bits, self.pb, self.mb, self.kb, self.channels]);
+        b[10..12].copy_from_slice(&self.max_run.to_be_bytes());
+        b[20..].copy_from_slice(&self.rate.to_be_bytes());
+        b
+    }
 }
 
 /// Why a packet was not decoded.

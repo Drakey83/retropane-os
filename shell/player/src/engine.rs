@@ -52,6 +52,13 @@ pub trait Os: Write {
     fn radio_heard(&mut self, _afresh: bool) -> Option<rp_net::tcp::Heard> {
         None
     }
+    /// The decoders there to be called (os-slim F5: on the X51v, their
+    /// program loaded and open); not, they are asked for, and the song's
+    /// bytes wait (every byte the player decodes comes through
+    /// [`music_read`], so none is decoded before they are).
+    fn decoders(&mut self) -> bool {
+        true
+    }
 }
 
 /// R763: the song number a station plays as (the card's list holds 255
@@ -750,6 +757,9 @@ pub fn music_read<O: Os>(
     card: &mut Option<(O::Card, u32)>,
     card_tried: &mut bool,
 ) {
+    if m.song.is_some() && !m.os.decoders() {
+        return;
+    }
     if m.radio {
         return radio_read(m);
     }
