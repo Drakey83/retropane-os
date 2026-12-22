@@ -271,6 +271,17 @@ and ends by updating this section.
    12 assists there, 900 s and 85 before). The crates as c2a3e's floor were
    in the routes already (96fd4aed). Next: one unbroken PC run (the fourth
    started 2026-12-22), then the X51v.
+6. **Half-Life's frame rate in Game Mode (2026-12-21 overnight, branch
+   `claude/affectionate-mcclintock-483bb6`, sheet
+   [hl-gamemode-fps-2026-12-21.md](research/sheets/hl-gamemode-fps-2026-12-21.md)):**
+   play measured at ~26 fps (today-0188..0201). The cause was found and
+   fixed: Game Mode never had its 1 kHz pump thread (`SYS_THREAD` refused
+   the runner's large-region address, R959, 1bd2f2b9), so each render
+   started 7-10 ms late. Also in: the kernel's chain check keeps the two
+   buffers the chain alternates between (2cfeb05a, rp-today 420 B smaller).
+   Next: the sheet's morning kit on the X51v (expected ~32-34 fps), then
+   R960 (TA done as an interrupt), R484 (SRAM, needs a section split),
+   R961 (the overlap again).
 
 **The OS made small (the owner, 2026-12-21: "make it as optimized and as
 sleek as possible ... fit in ROM and run with the limited RAM"):** one

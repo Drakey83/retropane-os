@@ -704,6 +704,17 @@ pub fn cursor_show<B: RegisterBus>(regs: &mut B, pic: CursorPic, x: u16, y: u16,
     );
 }
 
+/// The three planes' slot registers as they stand (`GSCADR`, `VSCADR`,
+/// `HCSIZE`), for the log (R952: the screen flashed as the pointer was
+/// first shown; these say whether two planes shared a slot).
+pub fn slots<B: RegisterBus>(regs: &mut B) -> [u32; 3] {
+    [
+        regs.read32(crate::reg::GSCADR),
+        regs.read32(reg::VSCADR),
+        regs.read32(reg::HCSIZE),
+    ]
+}
+
 /// Moves the shown cursor to `(x, y)` with plane alpha `alpha` (its fade):
 /// two register writes, nothing redrawn.
 pub fn cursor_move<B: RegisterBus>(regs: &mut B, x: u16, y: u16, alpha: u8) {

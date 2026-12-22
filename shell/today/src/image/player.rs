@@ -1133,11 +1133,14 @@ fn hosts_said() {
             }
         }
     }
-    // a touch outside its thread's grants, said at the 1st, 2nd, 4th, 8th
-    // ... (os-0044's replay: one said a touch filled the run log)
+    // a touch outside its thread's grants, said as the count reaches the
+    // 1st, 2nd, 4th, 8th ... (os-0044's replay: one said a touch filled
+    // the run log); passed between two looks counts too (three touches
+    // in one burst said none, 2026-12-22)
     if let (n, Some((who, pc, addr, h))) = rp_kernel_os::hosts_outside()
-        && HOSTS_OUTSIDE.with(|s| core::mem::replace(s, n)) != n
-        && n.is_power_of_two()
+        && let was = HOSTS_OUTSIDE.with(|s| core::mem::replace(s, n))
+        && n != was
+        && (was == 0 || n.ilog2() > was.ilog2())
     {
         let _ = writeln!(
             RunLog,
@@ -1145,6 +1148,26 @@ fn hosts_said() {
             rp_hal_pxa27x::hosts::grants_of(usize::from(who)),
             h.name()
         );
+    }
+    // P6b restarted (R847): a helper's unit of work a fault ended, the
+    // OS running on; said at the 1st, 2nd, 4th ...
+    for (k, (unit, ended)) in [
+        ("the storage worker's piece", crate::storage::faulted()),
+        ("the pen thread's sample", super::pen::faulted()),
+        ("the sound thread's wake", sound::faulted()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let (n, Some((kind, pc))) = ended
+            && HOSTS_ENDED.with(|s| core::mem::replace(&mut s[k], n)) != n
+            && n.is_power_of_two()
+        {
+            let _ = writeln!(
+                RunLog,
+                "hosts: {unit} ended by a fault ({kind:?} at pc {pc:#010x}), its device handed back, the OS running on ({n} so far)"
+            );
+        }
     }
     if more > 0 {
         HOSTS_MORE.with(|m| {
@@ -1158,6 +1181,9 @@ fn hosts_said() {
 
 static HOSTS_MORE: rt::Global<u32> = rt::Global::new(0);
 static HOSTS_OUTSIDE: rt::Global<u32> = rt::Global::new(0);
+static HOSTS_ENDED: rt::Global<[u32; 3]> = rt::Global::new([0; 3]);
+/// The wall check's one touch outside the storage worker's grants made.
+static WALL_STRAY: rt::Global<bool> = rt::Global::new(false);
 static HOSTS_GRANTS_SAID: rt::Global<bool> = rt::Global::new(false);
 
 /// R779 M2: storage's job in the loop's sleeps: a program's file pressed
@@ -1168,6 +1194,13 @@ pub(super) fn storage_job(
     ahead: &mut Option<crate::storage::Ahead>,
     left: u32,
 ) -> bool {
+    // R847's check (the wall check's build, hosts strict): the worker's
+    // first piece reads the LCD controller's first register, the display
+    // host's, outside its grants: refused, the piece ended by its guard,
+    // the card handed back, the OS running on (`emu-today-wall` checks)
+    if super::WALL_TEST && !WALL_STRAY.with(|w| core::mem::replace(w, true)) {
+        let _ = rp_hal_pxa27x::hosts::touch(0x4400_0000);
+    }
     // K9 (os-0037 on the X51v): a read started while the card still
     // programs the last card log sector (R795) waits out that programming
     // first, up to ~10 ms: a program piece estimated at ~1 ms held the
@@ -1551,6 +1584,18 @@ pub(super) mod sound {
     /// woken late past its own deadline, waiting for the parts' lock
     /// (ticks); read and cleared by the music's 10 s line.
     pub static WORST: rt::Global<[u32; 2]> = rt::Global::new([0; 2]);
+    /// R847: wakes a fault ended (the OS running on), and the last one's
+    /// kind and pc.
+    static FAULTED: rt::Global<(u32, Option<(rt::Fault, u32)>)> = rt::Global::new((0, None));
+    /// The wall check's one touch outside the thread's hosts (planted).
+    static WALL_STRAY: rt::Global<bool> = rt::Global::new(false);
+    /// The next wake after one a fault ended: 5 ms (3.25 ticks a us).
+    const AFTER_FAULT: u32 = 16_250;
+
+    /// Wakes a fault ended so far, and the last one's kind and pc.
+    pub fn faulted() -> (u32, Option<(rt::Fault, u32)>) {
+        FAULTED.with(|n| *n)
+    }
     pub fn count(k: usize) {
         STATS.with(|s| s[k] = s[k].wrapping_add(1));
     }
@@ -1657,18 +1702,33 @@ pub(super) mod sound {
             }
             count(0);
             let asked = rt::ticks();
-            let next = with(|p| {
+            // R847 (O5 P6b): the wake one guarded unit over the parts and
+            // Bluetooth's state (tried: only if the loop isn't in
+            // Bluetooth's work now, M1b-3, when it feeds the headset
+            // itself); a fault in it ends this wake alone, both handed
+            // back, the next wake a few ms on
+            let wake_work = SHARED.with_guarded_and(&BT, |p, b| {
                 let w = rt::ticks().wrapping_sub(asked);
                 WORST.with(|x| x[1] = x[1].max(w));
+                if super::super::WALL_TEST && !WALL_STRAY.with(|s| core::mem::replace(s, true)) {
+                    rp_hal_pxa27x::hosts::touch(0x4400_0000);
+                }
                 let spk = super::speaker_rescue(p);
-                // the headset (M1b-3): only if the loop isn't in
-                // Bluetooth's work now (it then feeds it itself)
-                let hs = BT.try_with(|b| super::headset_rescue(p, b));
+                let hs = b.map(|b| super::headset_rescue(p, b));
                 if hs.is_none() {
                     count(6);
                 }
                 spk.min(hs.unwrap_or(spk))
             });
+            let next = match wake_work {
+                Some(Some(n)) => n,
+                Some(None) => {
+                    let (kind, pc) = rt::guarded_fault();
+                    FAULTED.with(|f| *f = (f.0.wrapping_add(1), Some((kind, pc))));
+                    AFTER_FAULT
+                }
+                None => crash(format_args!("the sound's parts not put in")),
+            };
             // O5 P6: a wake's work done: its hosts closed
             rp_hal_pxa27x::hosts::close();
             let due = rt::ticks().wrapping_add(next);

@@ -507,3 +507,86 @@ fn a_frames_chain_from_one_buffer_asks_the_memory_once() {
     );
     assert_eq!(out[n - 1][0], STOP);
 }
+
+/// [`Sections`] with its device questions counted too.
+struct Counted {
+    inner: Sections,
+    devices: u32,
+}
+
+impl GameMemory for Counted {
+    fn phys(&mut self, va: u32, write: bool) -> Option<u32> {
+        self.inner.phys(va, write)
+    }
+    fn device(&mut self, va: u32) -> Option<(u32, u32)> {
+        self.devices += 1;
+        self.inner.device(va)
+    }
+    fn span(&mut self, va: u32, write: bool) -> Option<(u32, u32)> {
+        self.inner.span(va, write)
+    }
+}
+
+#[test]
+fn a_chain_alternating_between_buffers_asks_each_buffer_and_the_window_once() {
+    // The runner's frame chain: a strip's header and end from its table of
+    // constants, its corners from the frame's words, a third buffer now
+    // and then; every target the TA's window. One kept run asked the
+    // memory on every other descriptor and the grants on every one.
+    let mut m = Counted {
+        inner: Sections { asked: 0 },
+        devices: 0,
+    };
+    // (one kept run asked on every other descriptor: about 1,500 times)
+    let bufs = [0x7800_0000u32, 0x7840_0000, 0x7900_0000];
+    let chain: Vec<Desc> = (0..3000u32)
+        .map(|k| Desc {
+            src: bufs[(k % 2 + u32::from(k % 97 == 0)) as usize] + 32 * (k % 500),
+            dst: 0x0FFE_8000 + 4 * (k % 8),
+            cmd: dcmd::INC_SRC | 32,
+        })
+        .collect();
+    let mut out = vec![[0; 4]; chain.len()];
+    let n = translate_bulk(
+        &mut m,
+        chain.len(),
+        &mut |k| chain.get(k).copied(),
+        &mut out,
+        OUT,
+    )
+    .unwrap();
+    assert_eq!(n, chain.len(), "no descriptor split");
+    // A run is kept from the first address asked to its megabyte's end:
+    // the two that alternate asked at their first touch and once more at
+    // their lowest; the third, now and then, each time it comes (31
+    // times), and the run it pushed out once after it.
+    assert!(m.inner.asked <= 4 + 2 * 31, "{} questions", m.inner.asked);
+    assert_eq!(m.devices, 1, "one window, one question");
+    // Every descriptor as the plain walk gives it.
+    for (k, d) in chain.iter().enumerate() {
+        let mb = d.src & !0xF_FFFF;
+        let want_src = 0xA900_0000 + (mb - 0x7800_0000) + (d.src - mb);
+        assert_eq!(out[k][1..], [want_src, d.dst, d.cmd], "descriptor {k}");
+    }
+}
+
+#[test]
+fn a_kept_read_run_is_never_given_for_a_write() {
+    // world()'s fourth page is read only: kept as a source, then asked as
+    // a target, the kept run must not answer (refused as before).
+    let w = world();
+    let chain = [
+        Desc {
+            src: 0x7800_3000,
+            dst: 0x7800_0000,
+            cmd: MEM | 0x10,
+        },
+        Desc {
+            src: 0x7800_0000,
+            dst: 0x7800_3010,
+            cmd: MEM | 0x10,
+        },
+    ];
+    assert_eq!(bulk(&w, &chain, MAX_OUT), Err(DmaError::NotYours(1)));
+    assert_eq!(go(&w, &chain), Err(DmaError::NotYours(1)));
+}

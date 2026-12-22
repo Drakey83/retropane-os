@@ -2214,6 +2214,41 @@ impl<T> ShellShared<T> {
         m
     }
 
+    /// [`with`](Self::with) as a guarded unit of work (R847, O5 P6b: a
+    /// helper's piece): `Some(None)` when a fault ended `f`; the value and
+    /// its mutex given back either way ([`rt::Lend::with_guarded`]).
+    pub fn with_guarded<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<Option<R>> {
+        let m = self.enter();
+        let r = self.cell.with_guarded(f);
+        Self::leave(m);
+        r
+    }
+
+    /// [`with_guarded`](Self::with_guarded) with `other` lent too when no
+    /// other thread holds it now (its mutex tried, never waited for):
+    /// one guarded unit over both, each value and mutex given back
+    /// whatever ends it ([`rt::Lend::with_guarded_and`]; R847, the sound
+    /// thread's wake: a fault in the headset's part never leaves
+    /// Bluetooth held).
+    pub fn with_guarded_and<U, R>(
+        &self,
+        other: &ShellShared<U>,
+        f: impl FnOnce(&mut T, Option<&mut U>) -> R,
+    ) -> Option<Option<R>> {
+        let m = self.enter();
+        let o = other.lock.with(|l| *l);
+        let free = o.is_none_or(ShellMutex::try_lock);
+        let r = if free {
+            let r = self.cell.with_guarded_and(&other.cell, f);
+            Self::leave(o);
+            r
+        } else {
+            self.cell.with_guarded(|v| f(v, None))
+        };
+        Self::leave(m);
+        r
+    }
+
     /// The mutex given back.
     #[inline(never)]
     #[optimize(size)]
@@ -2948,11 +2983,12 @@ fn game_icache(op: u32, va: u32, len: u32) -> u32 {
 }
 
 #[inline(never)]
+#[optimize(size)]
 fn game_thread(entry: u32, arg: u32) -> u32 {
     if !is_game() {
         return ERR_NOT_YOURS;
     }
-    if entry >= layout::SLOT_SIZE || !entry.is_multiple_of(4) {
+    if !layout::game_entry(entry) {
         return ERR_BAD_CALL;
     }
     let free = RUN.with(|r| r.threads.iter().position(Option::is_none));

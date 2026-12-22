@@ -3389,7 +3389,12 @@ mod image {
         // program's next clock read): the tick runs the screen's pump every
         // millisecond (the sampler's tick when sampling, else its own).
         rt::set_tick_hook(Some(rp_hal_cabi::pump_screen));
-        if !sampling || sample_on.is_some() {
+        // (R959) Game Mode's sampler is the kernel's, which runs no hook:
+        // the pump's own beat there whether sampling or not (it never
+        // started under -rpsample, so a profile's renders began only at
+        // the clock reads)
+        let own_tick = !sampling || sample_on.is_some() || cfg!(feature = "os");
+        if own_tick {
             rt::start_tick(PUMP_HZ);
         }
         let ran = rp_hal_cabi::run_module(PROGRAM.as_bytes(), &args[..arg_count]);
@@ -3403,7 +3408,7 @@ mod image {
             );
         }
         rt::set_tick_hook(None);
-        if !sampling {
+        if !sampling || cfg!(feature = "os") {
             rt::stop_tick();
         }
         // C2: Dell's 624 MHz back whatever the program left (its screen's

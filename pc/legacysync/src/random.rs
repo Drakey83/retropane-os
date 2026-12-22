@@ -1,5 +1,5 @@
 //! The OS's random generator (Windows' system-preferred RNG through
-//! BCrypt), for the hub's keys.
+//! BCrypt; the kernel's elsewhere), for the hub's keys.
 #![allow(unsafe_code)]
 
 /// `b` filled from the OS's generator.
@@ -31,13 +31,17 @@ pub fn fill(b: &mut [u8]) -> Result<(), String> {
     }
 }
 
-/// See the Windows `fill`.
+/// `b` filled from the kernel's generator (`/dev/urandom`), so the hub's
+/// code and its tests run on Linux too (GitHub's CI).
 ///
 /// # Errors
-/// Always: the hub runs on Windows.
+/// The generator couldn't be read.
 #[cfg(not(windows))]
-pub fn fill(_b: &mut [u8]) -> Result<(), String> {
-    Err("the hub runs on Windows".into())
+pub fn fill(b: &mut [u8]) -> Result<(), String> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(b))
+        .map_err(|e| format!("/dev/urandom: {e}"))
 }
 
 /// A new key: 16 bytes from the OS's generator as 32 hex digits (the hub's

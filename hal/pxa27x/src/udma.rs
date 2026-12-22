@@ -113,7 +113,10 @@ impl Dma {
         }
         // The channel and the request line in r0 (bits 8-15 the line + 1).
         let ch = self.ch | request.map_or(0, |r| (u32::from(r) + 1) << 8);
-        if sys::is_err(sys::dma_chain(ch, at, n as u32)) {
+        let t0 = crate::rt::ticks();
+        let r = sys::dma_chain(ch, at, n as u32);
+        crate::rt::note_call(true, crate::rt::ticks().wrapping_sub(t0));
+        if sys::is_err(r) {
             return false;
         }
         self.armed = true;

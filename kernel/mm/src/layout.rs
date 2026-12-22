@@ -90,6 +90,19 @@ pub const fn mva(va: u32, pid: u32) -> u32 {
     if va < SLOT_SIZE { va | (pid << 25) } else { va }
 }
 
+/// Whether a game's thread may start at `va` (`SYS_THREAD`): a word in
+/// its own address space, its slot's bottom 32 MiB or its large region,
+/// where the runner is linked ([`LARGE_BASE`], so its modules reach it)
+/// and its modules follow. Code there is the game's own: an entry that
+/// isn't code faults the game's thread in user mode, which ends the game.
+/// R959: the first rule took the slot alone, so the runner's pump thread
+/// (an address in the large region) was refused in every Game Mode run
+/// and the 2700G's renders started only at the main thread's unmasks.
+#[must_use]
+pub const fn game_entry(va: u32) -> bool {
+    va.is_multiple_of(4) && (va < SLOT_SIZE || (va >= LARGE_BASE && va < LARGE_END))
+}
+
 /// Whether `slot` holds a process (CE or native).
 #[must_use]
 pub const fn is_process_slot(slot: u32) -> bool {
@@ -171,6 +184,30 @@ mod tests {
         }
         assert_eq!(slot_base(FIRST_PROCESS_SLOT), 0x0400_0000);
         assert_eq!(KERNEL_BASE, 0x8000_0000);
+    }
+
+    #[test]
+    fn a_game_thread_starts_in_its_slot_or_its_large_region_and_nowhere_else() {
+        // the runner's pump: linked at the large region's base (R959)
+        assert!(game_entry(LARGE_BASE));
+        assert!(game_entry(LARGE_BASE + 0x1_2344));
+        assert!(game_entry(LARGE_SECTIONS + 0x40_0000)); // a module's code
+        assert!(game_entry(LARGE_END - 4));
+        assert!(game_entry(PROCESS_IMAGE_BASE)); // a slot-linked game
+        assert!(game_entry(SLOT_SIZE - 4));
+        // not its own: another slot, the shared area, the kernel, unaligned
+        for va in [
+            SLOT_SIZE,
+            SHARED_BASE,
+            LARGE_BASE - 4,
+            LARGE_END,
+            KERNEL_BASE,
+            NATIVE_BASE,
+            !3,
+            LARGE_BASE + 2,
+        ] {
+            assert!(!game_entry(va), "{va:#x}");
+        }
     }
 
     #[test]

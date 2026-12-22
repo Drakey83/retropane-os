@@ -164,6 +164,80 @@ impl<T> Lend<T> {
         assert!(self.take(), "a lent value asked for while lent");
     }
 
+    // (kernel-side only: a user-mode build's `rt` is `urt.rs`, which has
+    // no `guarded`: the port runner, R964's emu-happy)
+    #[cfg(not(feature = "user"))]
+    /// `f` with the value as a guarded unit of work (R847, O5 P6b: a
+    /// helper's piece): `None`, nothing put in; `Some(None)`, a fault ended
+    /// `f` ([`crate::rt::guarded`]); either way the value is given back, as
+    /// the frames that held it are gone once the guarded call returns.
+    /// Inside another guarded call `f` runs unguarded (the outer one's),
+    /// and a fault there leaves the value taken.
+    ///
+    /// # Panics
+    /// As [`with`](Self::with).
+    pub fn with_guarded<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<Option<R>> {
+        self.enter();
+        // SAFETY: `held` taken just now: the only reference, until it is
+        // given back below, after the guarded call (and every frame that
+        // could hold the reference) has ended.
+        let r = unsafe { (*self.value.get()).as_mut() }.map(|v| {
+            let mut f = Some(f);
+            let mut out = None;
+            let ran = crate::rt::guarded(&mut || {
+                if let Some(f) = f.take() {
+                    out = Some(f(&mut *v));
+                }
+            });
+            out.filter(|_| ran)
+        });
+        self.held.set(false);
+        r
+    }
+
+    // (kernel-side only: a user-mode build's `rt` is `urt.rs`, which has
+    // no `guarded`: the port runner, R964's emu-happy)
+    #[cfg(not(feature = "user"))]
+    /// [`with_guarded`](Self::with_guarded) with a second value lent too
+    /// when `other` is free (`None` to `f` when it isn't, or holds
+    /// nothing): one guarded unit over both (R847: the sound thread's
+    /// wake, the player's and the headset's parts), both given back
+    /// whatever ends it. A guarded call inside another runs unguarded
+    /// (the outer one covers it), so a fault there would leave the inner
+    /// value taken: two values are lent by one call instead.
+    pub fn with_guarded_and<U, R>(
+        &self,
+        other: &Lend<U>,
+        f: impl FnOnce(&mut T, Option<&mut U>) -> R,
+    ) -> Option<Option<R>> {
+        self.enter();
+        let second = other.take();
+        // SAFETY: `held` taken on both (the second only if `second`):
+        // the only references, until each is given back below, after the
+        // guarded call (and every frame that could hold one) has ended.
+        let r = unsafe { (*self.value.get()).as_mut() }.map(|v| {
+            let u = if second {
+                unsafe { (*other.value.get()).as_mut() }
+            } else {
+                None
+            };
+            let mut f = Some(f);
+            let mut out = None;
+            let mut u = u;
+            let ran = crate::rt::guarded(&mut || {
+                if let Some(f) = f.take() {
+                    out = Some(f(&mut *v, u.take()));
+                }
+            });
+            out.filter(|_| ran)
+        });
+        if second {
+            other.held.set(false);
+        }
+        self.held.set(false);
+        r
+    }
+
     /// Takes the flag; whether it was free.
     fn take(&self) -> bool {
         let was = irq_save();

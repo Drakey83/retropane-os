@@ -1340,16 +1340,43 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
         return Err(format!("today wall: not passed ({})", keep.display()));
     }
     // O5 P6b: the helper threads held to their grants, strictly, and none
-    // touched a host outside them (a refused touch would also have crashed
-    // the run above)
+    // touched a host outside them but the check's own one (R847): the
+    // storage worker's first piece reads the display host's LCD controller,
+    // refused, and the piece ends by its guard, the OS running on (before,
+    // a refused touch crashed the run)
     if !log.contains("held to its grants (strict") {
         return Err(format!(
             "today wall: the hosts not strict ({})",
             keep.display()
         ));
     }
-    if let Some(l) = log.lines().find(|l| l.starts_with("hosts: OUTSIDE")) {
+    // (the storage worker's on the display host, the pen thread's on the
+    // storage host: the 1st and 2nd outside)
+    let planted = |l: &str| {
+        (l.contains("touched the display and input host") || l.contains("touched the storage host"))
+            && l.contains(" so far)")
+    };
+    if let Some(l) = log
+        .lines()
+        .find(|l| l.starts_with("hosts: OUTSIDE") && !planted(l))
+    {
         return Err(format!("today wall: {l} ({})", keep.display()));
+    }
+    let outside = log
+        .lines()
+        .filter(|l| l.starts_with("hosts: OUTSIDE") && planted(l))
+        .count();
+    // (the log says the count at its 1st, 2nd, 4th ...: two touches
+    // between two passes show as one line, "2 so far")
+    if outside == 0
+        || !log.contains("hosts: the storage worker's piece ended by a fault")
+        || !log.contains("hosts: the pen thread's sample ended by a fault")
+        || !log.contains("hosts: the sound thread's wake ended by a fault")
+    {
+        return Err(format!(
+            "today wall: the storage worker's, the pen thread's and the sound thread's touches outside their hosts didn't each end their unit with the OS running on (R847) ({})",
+            keep.display()
+        ));
     }
     // and the grants are kept under the number each thread runs by (the
     // scheduler's: the loop 1, idle 2, helpers from 3): none on the loop or

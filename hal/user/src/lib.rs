@@ -63,7 +63,8 @@ pub const SYS_SLEEP: u32 = 11;
 /// 1 unlocks them all. The kernel unlocks them on every way out.
 pub const SYS_ICACHE: u32 = 12;
 /// Game Mode's game only (G7a-2): start the game's second thread at `r0`
-/// (an address in its own code: `extern "C" fn(u32) -> !`), `r1` passed in
+/// (an address in its own code, in its slot or its large region:
+/// `extern "C" fn(u32) -> !`), `r1` passed in
 /// its `r0`. It runs one step more urgent than the game's first thread (a
 /// screen pump woken by [`SYS_SLEEP`] pre-empts the frame, as the bare
 /// image's timer interrupt did); a game has at most [`GAME_THREADS`]. The

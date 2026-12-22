@@ -141,13 +141,29 @@ pub trait GameMemory {
 /// runner's 192 KiB chain: 12,288).
 pub const BULK_MOST: usize = 12_288;
 
-/// A game's memory with the last contiguous run it was asked about kept:
-/// a frame's chain reads its sources from a few buffers, so nearly every
-/// side is answered by a compare and an add, not a table walk.
+/// A game's memory with the last two contiguous runs it was asked about
+/// kept, and the last device window: a frame's chain reads its sources
+/// from a few buffers, so nearly every side is answered by a compare and
+/// an add, not a table walk.
+///
+/// Iterate, don't imitate (rule 0): Linux's `dma_map_sg` walks the page
+/// tables for every entry, and our first form kept one run (one buffer).
+/// The runner's chain alternates between two buffers on almost every
+/// descriptor (a strip's header and end from its table of constants, its
+/// corners from the frame's words), and every descriptor's target is the
+/// TA's window: with one run kept, every other side was a table walk and
+/// every target a search of the grants (kit 0201's Game Mode frames: the
+/// CPU's feed 3.2-3.9 ms against the bare runner's 1.0-1.2). Two runs, the
+/// last used in front, and the window: the fewest bytes that answer the
+/// chain's alternation (rp-today sits at Game Mode's line: four runs with a
+/// general move-to-front cost 1,176 B).
 struct Spans<'a, M: GameMemory> {
     m: &'a mut M,
-    /// `(va, len, pa, writable)` of the last run, `len` 0 when none.
-    last: (u32, u32, u32, bool),
+    /// `(va, len, pa, writable)` of the kept runs, the last used first,
+    /// `len` 0 where none.
+    runs: [(u32, u32, u32, bool); 2],
+    /// `(va, room, pa)` of the last device answer, `room` 0 when none.
+    window: (u32, u32, u32),
 }
 
 impl<M: GameMemory> GameMemory for Spans<'_, M> {
@@ -155,18 +171,58 @@ impl<M: GameMemory> GameMemory for Spans<'_, M> {
         self.span(va, write).map(|(pa, _)| pa)
     }
     fn device(&mut self, va: u32) -> Option<(u32, u32)> {
-        self.m.device(va)
+        let (v, room, pa) = self.window;
+        let off = va.wrapping_sub(v);
+        if off >= room {
+            return self.ask_device(va);
+        }
+        Some((pa + off, room - off))
     }
     fn span(&mut self, va: u32, write: bool) -> Option<(u32, u32)> {
-        let (v, len, pa, w) = self.last;
-        let off = va.wrapping_sub(v);
-        if off < len && (w || !write) {
-            return Some((pa + off, len - off));
+        if !Self::fits(self.runs[0], va, write) {
+            if Self::fits(self.runs[1], va, write) {
+                self.runs.swap(0, 1);
+            } else {
+                self.ask_span(va, write)?;
+            }
         }
-        // Not in the kept run (or a read run asked for a write): asked.
+        let (v, len, pa, _) = self.runs[0];
+        let off = va - v;
+        Some((pa + off, len - off))
+    }
+}
+
+impl<'a, M: GameMemory> Spans<'a, M> {
+    /// `m` with nothing kept yet.
+    fn new(m: &'a mut M) -> Self {
+        Self {
+            m,
+            runs: [(0, 0, 0, false); 2],
+            window: (0, 0, 0),
+        }
+    }
+    /// Not kept (or a read run asked for a write): asked, kept in front,
+    /// the older one let go. Out of line: the rare path, so the kept
+    /// answers stay a few compares and the kernel's image stays inside
+    /// Game Mode's line.
+    #[inline(never)]
+    fn ask_span(&mut self, va: u32, write: bool) -> Option<()> {
         let (p, n) = self.m.span(va, write)?;
-        self.last = (va, n, p, write);
-        Some((p, n))
+        self.runs[1] = self.runs[0];
+        self.runs[0] = (va, n, p, write);
+        Some(())
+    }
+    /// A target outside the kept window: asked and kept (out of line, as
+    /// [`Self::ask_span`]).
+    #[inline(never)]
+    fn ask_device(&mut self, va: u32) -> Option<(u32, u32)> {
+        let (p, r) = self.m.device(va)?;
+        self.window = (va, r, p);
+        Some((p, r))
+    }
+    /// Whether run `r` answers `va` (for a write, only a writable run).
+    fn fits(r: (u32, u32, u32, bool), va: u32, write: bool) -> bool {
+        va.wrapping_sub(r.0) < r.1 && (r.3 || !write)
     }
 }
 
@@ -191,10 +247,7 @@ pub fn translate_bulk(
     if count == 0 || count > BULK_MOST {
         return Err(DmaError::Count);
     }
-    let mut spans = Spans {
-        m,
-        last: (0, 0, 0, false),
-    };
+    let mut spans = Spans::new(m);
     let mut n = 0;
     let mut over = false;
     for k in 0..count {
@@ -269,6 +322,8 @@ pub fn translate(
     if chain.is_empty() || chain.len() > MAX_IN {
         return Err(DmaError::Count);
     }
+    // The same kept runs as the bulk form: one checker compiled, not two.
+    let m = &mut Spans::new(m);
     // Pass 1: every descriptor checked and its pieces counted; nothing
     // written.
     let mut total = 0;

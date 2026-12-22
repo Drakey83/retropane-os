@@ -188,6 +188,8 @@ pub fn switch(from: usize, to: usize) {
     crate::rt::irq_disable();
     // Media-unit access follows its owner (lazy iWMMXt switching).
     crate::iwmmxt::on_switch(to);
+    // A guarded call is its thread's (R847): `from`'s kept, `to`'s back.
+    crate::rt::guard_switch(from, to);
     // SAFETY: the two slots are distinct and IRQs are masked, so these are
     // the only references; `rp_switch` pushes this call's callee-saved
     // registers and return address on this thread's stack, keeps sp in
