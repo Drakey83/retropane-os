@@ -2429,7 +2429,11 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
             },
         };
         // the way out his last point stands at (the nearest of those to `to`)
-        let last = r.legs.last().and_then(|g| g.path.last()).map(|p| nav.feet(p.0));
+        let last = r
+            .legs
+            .last()
+            .and_then(|g| g.path.last())
+            .map(|p| nav.feet(p.0));
         let by = last.filter(|_| r.reached).and_then(|q| {
             graph[map]
                 .out
@@ -3326,16 +3330,25 @@ mod tests {
             ]),
             ..Links::default()
         };
-        let g = BTreeMap::from([("w".to_string(), map("x", 448.0)), ("x".to_string(), map("w", -960.0))]);
+        let g = BTreeMap::from([
+            ("w".to_string(), map("x", 448.0)),
+            ("x".to_string(), map("w", -960.0)),
+        ]);
         let mid = |b: (V3, V3)| (b.0[0] + b.1[0]) / 2.0;
         // left by b: entered by b, not the first in the list
         let by_b = entry_via(&g, "x", Some("w"), Some("b")).unwrap();
         assert_eq!(mid(by_b), 640.0, "{by_b:?}");
         // by a, or not said (the first): a
-        assert_eq!(mid(entry_via(&g, "x", Some("w"), Some("a")).unwrap()), -896.0);
+        assert_eq!(
+            mid(entry_via(&g, "x", Some("w"), Some("a")).unwrap()),
+            -896.0
+        );
         assert_eq!(mid(entry_via(&g, "x", Some("w"), None).unwrap()), -896.0);
         // a landmark no way has: the first, never nothing
-        assert_eq!(mid(entry_via(&g, "x", Some("w"), Some("zz")).unwrap()), -896.0);
+        assert_eq!(
+            mid(entry_via(&g, "x", Some("w"), Some("zz")).unwrap()),
+            -896.0
+        );
         // how far a point is from a way's box
         let b = door("x", "b", 640.0, 0.0).bbox;
         assert_eq!(box_dist(b, [640.0, 0.0, 50.0]), 0.0);
