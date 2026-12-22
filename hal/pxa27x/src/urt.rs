@@ -564,7 +564,7 @@ fn beat_now() {
         f();
     }
     irq_restore(was);
-    // (R953) a beat run at the unmask: counted, and how long it waited,
+    // (R959) a beat run at the unmask: counted, and how long it waited,
     // by the thread that ran it
     UNMASK_RUN.set(UNMASK_RUN.get().wrapping_add(1));
     let waited = ticks().wrapping_sub(PENDED_AT.get());
@@ -603,7 +603,7 @@ extern "C" fn pump(_: u32) -> ! {
     }
 }
 
-// The pump's record (R953: Game Mode's renders started late)
+// The pump's record (R959: Game Mode's renders started late)
 // --------------------------------------------------------------------------
 //
 // Game Mode's card logs (today-0180 to today-0201) say the TA's done was
@@ -718,7 +718,7 @@ impl BeatRecord {
         let _ = core::fmt::Write::write_fmt(
             &mut line,
             format_args!(
-                "rt: R953 the pump's last {} ms: {} beats due, {} run, {} left for the unmask ({} run there, the longest wait {} us); {} woke over 2 ms late, the latest {} us; the longest between beats run {} us; the kernel's frame calls: {} chains ({} us each, the longest {} us), {} cache ({} us each, the longest {} us)",
+                "rt: R959 the pump's last {} ms: {} beats due, {} run, {} left for the unmask ({} run there, the longest wait {} us); {} woke over 2 ms late, the latest {} us; the longest between beats run {} us; the kernel's frame calls: {} chains ({} us each, the longest {} us), {} cache ({} us each, the longest {} us)",
                 us(now.wrapping_sub(self.from)) / 1000,
                 self.due,
                 self.ran,
