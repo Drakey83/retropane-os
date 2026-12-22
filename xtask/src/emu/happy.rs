@@ -133,12 +133,15 @@ impl Model {
         Ok(ins)
     }
 
-    /// The left soft key ("Done" on a picker), on the model.
+    /// The right soft key ("Done" on a picker), on the model. Back is on
+    /// every app's left soft key and the one main action on the right
+    /// since e736e8b3 (R865): the walk's left key was the picker's Back,
+    /// which put the old wallpaper back (R964).
     fn done(&mut self) -> [Input; 2] {
         self.app
-            .event(rp_app::Event::Key(rp_app::Key::SoftLeft), &self.cx);
+            .event(rp_app::Event::Key(rp_app::Key::SoftRight), &self.cx);
         self.draw();
-        tap(rp_draw::Rect::new(0, rp_today::H as u16 - 40, 160, 40))
+        tap(SOFT_RIGHT)
     }
 }
 
