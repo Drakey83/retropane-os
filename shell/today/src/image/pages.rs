@@ -667,7 +667,7 @@ impl Ring {
                 let (b, s1, h) = self.started;
                 let _ = writeln!(
                     RunLog,
-                    "carousel: closed ({}), {} frames, {} us apart (mean), longest {} us; behind the scan {}, via screen 1 {}, held {}, outran plan {}; last render {:?} us, band plan {:?} us, whole copy {:?} us",
+                    "carousel: closed ({}), {} frames, {} us apart (mean), longest {} us; behind the scan {}, via screen 1 {}, held {}, outran plan {}; last render {:?} us, band plan {} us, whole copy {} us",
                     if self.light { "light" } else { "dark" },
                     self.frames,
                     us(self.gaps) / n,
@@ -677,8 +677,8 @@ impl Ring {
                     st.held.wrapping_sub(h),
                     st.outran.wrapping_sub(self.outran),
                     st.last_render_us,
-                    gfx.render_times(),
-                    gfx.copy_times()
+                    super::OptPair(gfx.render_times()),
+                    super::OptPair(gfx.copy_times())
                 );
                 // K9: where the renders' time goes, on the die (screen 0
                 // behind the scan) against SDRAM (screen 1), the run so far
