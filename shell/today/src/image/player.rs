@@ -2851,9 +2851,15 @@ pub(super) fn music_pass_in(
         let air = b.svc.host.air;
         if AIR_SAID.with(|a| core::mem::replace(a, air)) != air {
             // (-1: not heard yet)
-            let (ps, pl, pt) = air.0.map_or((-1, -1, -1), |(a, b, c)| (i32::from(a), i32::from(b), i32::from(c)));
-            let (sl, sn) = air.1.map_or((-1, -1), |(a, b)| (i32::from(a), i32::from(b)));
-            let (rs, rr) = air.2.map_or((-1, -1), |(a, b)| (i32::from(a), i32::from(b)));
+            let (ps, pl, pt) = air.0.map_or((-1, -1, -1), |(a, b, c)| {
+                (i32::from(a), i32::from(b), i32::from(c))
+            });
+            let (sl, sn) = air
+                .1
+                .map_or((-1, -1), |(a, b)| (i32::from(a), i32::from(b)));
+            let (rs, rr) = air
+                .2
+                .map_or((-1, -1), |(a, b)| (i32::from(a), i32::from(b)));
             let _ = writeln!(
                 RunLog,
                 "bluetooth: the air: packet types status {ps} link {pl} types {pt:#x}; most slots link {sl} slots {sn}; role status {rs} role {rr} (0 master)"

@@ -1384,12 +1384,9 @@ pub mod level {
             return i as u8;
         }
         worst[i] = worst[i].max(window_behind_ms.min(u32::from(u16::MAX)) as u16);
-        let untried = (1..WAKES)
-            .map(|k| (i + k) % WAKES)
-            .find(|&k| worst[k] == 0);
-        let pick = untried.unwrap_or_else(|| {
-            (0..WAKES).min_by_key(|&k| (worst[k], k)).unwrap_or(0)
-        });
+        let untried = (1..WAKES).map(|k| (i + k) % WAKES).find(|&k| worst[k] == 0);
+        let pick =
+            untried.unwrap_or_else(|| (0..WAKES).min_by_key(|&k| (worst[k], k)).unwrap_or(0));
         pick as u8
     }
 
