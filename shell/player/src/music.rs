@@ -1540,6 +1540,7 @@ impl Player {
     /// in `udta`, the music in `mdat` when `moov` comes after it); `false`
     /// while the window needs more.
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn m4a_walk(&mut self) -> bool {
         use rp_aac::mp4;
         while let Some(w) = self.walk {
@@ -1755,6 +1756,7 @@ impl Player {
     /// The next MP4 sample decoded; its samples trimmed by the edit (the
     /// priming before the song, the padding after it).
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn m4a_frame(&mut self) -> bool {
         if !self.m4a_walk() {
             return false;
@@ -1908,6 +1910,7 @@ impl Player {
     /// file's last page read once for the song's length, a seek landed on
     /// a page's granule, the end cut at the last page's granule).
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn ogg_frame(&mut self) -> bool {
         loop {
             if self.fpos < self.flen {
@@ -2435,6 +2438,7 @@ impl Player {
     /// header names its length; junk is passed a byte at a time to the
     /// next header.
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn adts_frame(&mut self) -> bool {
         loop {
             // the last frame's samples, 1152 at a time (HE-AAC's 2048)
