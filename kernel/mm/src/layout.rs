@@ -203,7 +203,7 @@ mod tests {
             LARGE_END,
             KERNEL_BASE,
             NATIVE_BASE,
-            u32::MAX & !3,
+            !3,
             LARGE_BASE + 2,
         ] {
             assert!(!game_entry(va), "{va:#x}");
