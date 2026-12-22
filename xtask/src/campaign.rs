@@ -430,7 +430,7 @@ pub fn lay_out(
     }
     let _ = write!(
         list,
-        "{sums}  cargo xtask drive off\n\nThen: cargo xtask hl-campaign run [tape ...]\n"
+        "{sums}  cargo xtask drive off\n\nThen: cargo xtask hl-campaign run [tape ...], or the bot's whole game: cargo xtask hl-campaign bot [map]\n"
     );
     std::fs::write(dir.join("kit.txt"), &list).map_err(|e| format!("kit.txt: {e}"))?;
     eprint!("{list}");
