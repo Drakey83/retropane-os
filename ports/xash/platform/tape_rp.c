@@ -544,6 +544,33 @@ int RP_TapeEvents( void )
 					w.time, w.at[0], w.at[1], w.at[2], w.vel[0], w.vel[1], w.vel[2], w.health );
 				Con_Printf( "rp-tape:   now:   time %.4f at (%.2f %.2f %.2f) moving (%.2f %.2f %.2f) health %.1f\n",
 					m.time, m.at[0], m.at[1], m.at[2], m.vel[0], m.vel[1], m.vel[2], m.health );
+				/* the values that differ, to the bit: the X51v's replay of
+				   a PC tape drifted at c0a0's frame 608 with every value
+				   the same to two places (K13, 2026-12-22); how far apart
+				   in units in the last place says rounding from a real
+				   difference */
+				{
+					static const char *names[7] = { "x", "y", "z", "vx", "vy", "vz", "health" };
+					const float        tw[7] = { w.at[0], w.at[1], w.at[2], w.vel[0], w.vel[1], w.vel[2], w.health };
+					const float        tn[7] = { m.at[0], m.at[1], m.at[2], m.vel[0], m.vel[1], m.vel[2], m.health };
+					char               line[320];
+					size_t             o = 0;
+
+					line[0] = 0;
+					for( int k = 0; k < 7 && o < sizeof( line ) - 64; k++ )
+					{
+						int32_t bw, bn;
+
+						memcpy( &bw, &tw[k], 4 );
+						memcpy( &bn, &tn[k], 4 );
+						if( bw != bn )
+							o += Q_snprintf( line + o, sizeof( line ) - o, " %s %.9g/%.9g (%ld ulp)", names[k], tw[k],
+								tn[k], (long)bn - (long)bw );
+					}
+					if( w.time != m.time && o < sizeof( line ) - 64 )
+						o += Q_snprintf( line + o, sizeof( line ) - o, " time %.17g/%.17g", w.time, m.time );
+					Con_Printf( "rp-tape:   apart (taped/now):%s\n", o ? line : " nothing (padding?)" );
+				}
 				T_Drift( );
 			}
 		}
