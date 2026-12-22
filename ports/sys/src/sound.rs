@@ -448,6 +448,40 @@ pub(crate) mod tests {
         }
     }
 
+    /// R967 (today-0211 to 0213, Half-Life at 1.1 fps on any map): a game
+    /// a second behind its sound writes its catch-up in 512-frame pieces
+    /// (s_rp's copy at the test's volume). Each piece found the stream dry,
+    /// and the mixer had mixed the whole ring of silence ahead for it, so
+    /// each piece re-mixed ~10,800 frames: the mixer did ~40 times the
+    /// sound's own frames, which kept every frame a second long. Now a dry
+    /// game's silence is mixed only the short lead ahead.
+    #[test]
+    fn a_game_a_second_behind_its_sound_costs_the_mixer_little() {
+        let mut mem = memory(44_100, 2);
+        let mut s = Sound::new(&mut mem, Engine::new(), false).unwrap();
+        assert_eq!(s.open(44_100, 2, 0), Ok(()));
+        let piece = vec![3_000i16; 2 * 512];
+        let mut now = 0;
+        let mut written = 0u64;
+        // Each piece takes about as long as it plays (on the X51v, the
+        // re-mix it caused), so the stream is dry again at the next one
+        // while the engine plays on: 60 pieces, ~0.7 s, a frame.
+        for _ in 0..20 {
+            for _ in 0..60 {
+                s.dma().pass_ms(12);
+                now += 12;
+                written += u64::from(s.write(&piece, now).unwrap());
+            }
+        }
+        let st = s.stats();
+        assert!(written > 0);
+        assert!(
+            st.mixed <= 4 * written,
+            "the mixer mixed {} frames for {written} written: {st:?}",
+            st.mixed
+        );
+    }
+
     #[test]
     fn a_game_s_samples_come_out_of_the_engine_whole_at_30_and_at_12_frames_a_second() {
         for (frame_ms, ahead_ms) in [(33, 99), (80, 160)] {

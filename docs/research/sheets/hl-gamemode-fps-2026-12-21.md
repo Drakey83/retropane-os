@@ -145,7 +145,134 @@ RP_TODAY_AUTO_GAME_END=200` and `cargo xtask load rp-today`.
    today-0201, for the number he sees.
 
 The first unattended run tonight (00:14, HEAD 5f57f7cb's tree with the
-auto-game switch) did not come back to the loader by 01:25 (RP26-0001
-still listed, USB alive). Its card log is read when the X51v is next at
-the loader. That image's R959 line said nothing either way: it had no
+auto-game switch) was still up in the OS at 01:25 (RP26-0001 listed).
+Nothing crashed (the owner, morning): the step missing was
+`cargo xtask home` at the run's end, which Claude didn't send, so the
+night's further runs waited on a hand at the device. The run script now
+sends it itself (R962). Its card log says why the image's own return
+didn't come. That image's R959 line said nothing either way: it had no
 pump thread.
+
+## Item 5's design: the pump woken by the GPU's line (R960)
+
+- **Dell:** SYSINTR 27 is GPIO85. One kernel thread serves it and
+  dispatches status bits 2 (render done) and 4 (TA done) among others,
+  with `0x130` = `0x87F5`, so bit 15 is the master enable and bit 4 is
+  enabled (2700g.md "Interrupts (Dell's driver)", static (A)). On the
+  X51v, render done on GPIO85 is proven (T10). TA done is Dell's code
+  only, so it is a claim until a run shows it.
+- **Textbook:** an interrupt handler per device that does the work in
+  the interrupt (the render started in the ISR). Under Game Mode that
+  would mean kernel code touching the game's GPU state: a second owner
+  of the chip and a new security edge.
+- **Ours:** the kernel claims GPIO85's edges while a game runs and does
+  nothing in the interrupt except set one event. The game's pump thread
+  sleeps "until 1 ms or the GPU's line" (a flag on `SYS_SLEEP`), so it
+  wakes within microseconds of TA done or render done and does the look
+  it already does. The chip keeps one owner, the game's runner. A
+  missing edge (bit 4 not wired, or an enabled status bit held) costs
+  nothing: the 1 ms deadline is today's behavior. The kernel counts
+  edges, so the run's log says whether TA done reaches the line.
+- **Why ours wins:** after R959 the look comes 0-1 ms late (0.5 ms on
+  average); with the line it comes in microseconds, ~0.5 ms a frame.
+  Once edges are proven, the deadline can go from 1 ms to 4 ms, cutting
+  ~75% of the pump's 1,000 wakes a second (each a switch and a
+  syscall), which is CPU the game gets back. The device run's R959 line
+  gives the beats' real cost before that step.
+
+## Item 3's design: hot code on the SRAM in Game Mode (R484)
+
+- **Dell and WM:** Windows Mobile maps the SRAM and leaves it unused
+  (cpu-full-potential.md C3).
+- **Linux:** hands the SRAM out at run time (`sram_alloc`), not for code.
+- **Textbook:** leave the I-cache to replacement (GoldSrc, Xash).
+- **Bare RetroPane (kit 93):** the linker gathers the profile's hottest
+  functions into `.rp_hot` (whole 64 KiB pages), and 64 KiB large pages
+  point those addresses at the SRAM: +7% calm, +14% heavy.
+- **Why it's refused in Game Mode:** the kernel's first-level table
+  sits in the SRAM's first 32 KiB, so the user HAL refuses the whole
+  grant.
+- **Ours:** the kernel lends the game the SRAM that nothing uses during
+  a game: `KERNEL_LOW` 32 KiB, `KERNEL_MID` 48 KiB and `KERNEL_HIGH`
+  48 KiB, all marked "not built" in `sram_map.rs`, 128 KiB in all. It
+  never lends the tables, the kept log or the shell's staging. None of
+  those three pieces is 64 KiB-aligned, so the lending goes 4 KiB page
+  by page:
+  - The kernel's own `PageTable::split` turns the module's section into
+    large, then small, pages in place, never unmapping it.
+  - The kernel copies the page to its SRAM page and points the small
+    page there, at the same address: no veneers, nothing relinked.
+  - The game's space goes at its end, so nothing has to be put back.
+- **Which 128 KiB:** 246 KiB is hot, so the PC picks the hottest 128 KiB
+  by the profile's own rank (sram-hot.txt is in sample order across
+  both modules). That gives each module's prefix of `.rp_hot` in 4 KiB
+  pages, written to `sram.bin` for the OS card.
+- **Expected:** most of kit 93's gain, since the profile is steep (the
+  float and division routines are the first 16 KiB). A run measures it.
+- **Cost:** the kernel call's bytes against Game Mode's line: shrink
+  elsewhere to fit, never raise the budget.
+
+## 2026-12-22 morning: the 1 fps was the map, not the thread (WRONG: see below)
+
+- **What the X51v showed:** c1a0 (`+map c1a0`, the unattended test's map
+  since last night) runs at **1.1 fps in Game Mode with the pump thread
+  on (today-0211) and off (today-0212)**: about 850 ms of CPU a frame,
+  the GPU side ~11 ms feeding and ~23 ms TA.
+- **Every earlier Game Mode run played t0a0** (today-0162 to 0201, ~22-40
+  fps, 0201 ~26). c1a0 had never run in Game Mode. In the bare runner it
+  ran ~20 fps with 85 model meshes (port-runner-0040, Nov 16).
+- **c1a0 against t0a0, a frame:** 81 model meshes against 7, 54 physics
+  traces against 7, 942 entity tests against 81, 1,543 model vertices
+  against 199. Memory is not it (50 large sections both, no paging, the
+  heap reached 29 MiB in 0201 at full speed); the clocks and the command
+  line match; the card reads are the same totals.
+- **So:** the thread fix's test was on the wrong map. It is tested again
+  on t0a0 against 0201's ~26. Why c1a0 is 20x slower in Game Mode than
+  in the bare runner is worked from a sampled run (`-rpsample`), not
+  guessed.
+- **Found on the way (R968; R964 on its branch):** `target/ports-src` is shared by every
+  worktree (a junction), so one session's engine edits reach another's
+  kit; this worktree now has its own copy.
+
+## 2026-12-22, 09:45: the 1 fps was the sound mixer's rewrites (R967)
+
+- **The map premise above is wrong.** today-0213 played t0a0 on the same
+  build and ran at the same 1.1 fps, constant from the first frame, thread
+  on or off. A fixed ~850 ms a frame on any map: a fault, not a workload.
+- **The X51v's own counters named it.** Today-0211 to 0213: the mixer
+  mixed 113,121,120 frames, 106,038,656 of them re-mixed by 10,314
+  rewrites (~10,300 frames each, the whole ring). In today-0201 at ~26 fps
+  it was 1,771,520 frames and 47 rewrites. s_rp asked the OS ~90 times a
+  frame against ~5.
+- **The loop:**
+  - At the test's 5% (`-rpgamevol 22`, R912), s_rp copied the game's sound
+    in 512-frame pieces (11.6 ms), one write each.
+  - A piece shorter than the mixer's 35 ms short lead leaves the stream
+    dry at once.
+  - A dry stream has no data end (`Slot::data_end`), so the next wake
+    mixed the whole ring (~10,800 frames) of silence ahead for it.
+  - The next piece re-mixed all of it.
+  - Each piece then cost about as long as it plays, so the game never got
+    back ahead: ~86 pieces a frame times a whole ring is ~1 s a frame.
+  - It sustains itself. My runs fell in at the `+map` start: Game Mode had
+    never been started with `+map` before (every earlier `+map` run was on
+    the bare runner). The owner's runs stayed out of it (8-9 dry stretches
+    a session), but any long hitch could drop a game into it.
+- **Not the cause** (each checked against today-0201's log):
+  - the kernel's chain check (2cfeb05a)
+  - the R953 counters (5f57f7cb: compares a beat; run 0212 had no thread)
+  - the speaker against the headset (0201's speaker sessions ran ~25)
+  - SRAM (the same "no SRAM" line in 0201)
+  - the CF card (the same in 0201)
+- **Fixed (R967, one commit), two halves:**
+  - **services/audio mixer:** a game's own-pace stream that ran dry within
+    the last second is waited for at the short lead. Its return re-mixes
+    ~1,250 frames, not ~10,500. Programs fed by the wakes (music decoders)
+    keep the long lead: their refill comes on a later wake.
+  - **s_rp.c:** the test level goes on in place, once per sample, so a
+    frame goes in one write (two at the ring's wrap).
+  - Guard: `a_game_a_second_behind_its_sound_costs_the_mixer_little` takes
+    the device's case on the host: 21.6x the frames written before the
+    fix, 3.5x after.
+- **Next:** the X51v run on t0a0 with this fix (thread off) against 0201's
+  ~26, then the thread fix and R484 measured against it.
