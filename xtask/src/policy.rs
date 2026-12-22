@@ -114,8 +114,12 @@ pub fn check_conflict_markers(path: &str, text: &str) -> Option<String> {
 
 /// Where a crash path may be written (quality audit C38): `rp-image`, which
 /// every image's crashes go through; the loader, which receives them; and
-/// the HAL, which defines the hooks (and user programs' own, `hal/user`).
-pub const CRASH_PATH_HOMES: &[&str] = &["boot/image/", "boot/loader/", "hal/"];
+/// the HAL, which defines the hooks (and user programs' own, `hal/user`);
+/// and `ports/xash/pc/`, never an image: the X51v's own `sin` and `cos`
+/// built for the PC as a static library inside the PC game's Windows DLLs
+/// (K13: the PC's tapes replay exactly on the X51v), where `no_std` needs
+/// a panic handler of its own and rp-image's crash path doesn't exist.
+pub const CRASH_PATH_HOMES: &[&str] = &["boot/image/", "boot/loader/", "hal/", "ports/xash/pc/"];
 
 /// What only those homes may write: a hand-rolled fault handler, panic
 /// handler or fault-handler install, the crash flag's return, or the
