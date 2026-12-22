@@ -2278,13 +2278,9 @@ mod image {
         let (cloud_words, rest) = rest.split_at_mut(rp_shell::sky::CLOUD_BYTES.div_ceil(4));
         let (radar_px, rest) = rest.split_at_mut(rp_today::RADAR_WORDS);
         let (dial_px, rest) = rest.split_at_mut(rp_shell::station::DIAL_WORDS);
-        // The user's own wallpaper's decode (O3b, 1.2 MB): its sums, used
-        // only while a picture is made the wallpaper (zeros the rest of the
-        // time, which Game Mode's compression keeps for nothing).
-        let (own_words, rest) = rest.split_at_mut(rp_today::ownwall::WORK_WORDS);
-        let Some(own_work) = rp_today::ownwall::place(own_words) else {
-            crash(format_args!("no room for the wallpaper's decoder"))
-        };
+        // The user's own wallpaper's decode (O3b, 1.2 MB) has no room of
+        // its own: it borrows the kept pictures' (`snap_words`) for its one
+        // making (os-slim R2, R954; `system::own_pass`).
         let (map_words, rest) = rest.split_at_mut(rp_weather::maplayers::BYTES.div_ceil(4));
         // The plane path's page drawing: the CPU's layer (ARGB8888) and the
         // picture it is flushed into (ARGB4444), the tallest page's size.
@@ -3989,7 +3985,6 @@ mod image {
         let mut ls = Loop {
             t_image,
             wall,
-            own_work,
             stream_buf,
             snap_file,
             map_file,

@@ -28,6 +28,9 @@ pub(super) const STREAM_BUF: usize = 256 * 1024;
 /// every size the screens show at once, ~1 MB at most (the store's
 /// shell classes: 250 x2, 160 x6, 66 x8, 40 x16 and their table).
 pub(super) const SNAP_BUF: usize = 1280 * 1024;
+// The owner's own wallpaper is made in the kept pictures' room (os-slim
+// R2, R954: `system_own_wall`), so it must hold the decode's work.
+const _: () = assert!(SNAP_BUF >= rp_today::ownwall::WORK_WORDS * 4);
 /// The keeper's tag while no pack is in yet (apart from every pack).
 pub(super) const NOT_YET: u8 = 0xFE;
 

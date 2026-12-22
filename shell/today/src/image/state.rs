@@ -10,7 +10,6 @@ use super::*;
 pub(super) struct Loop<'a> {
     pub(super) t_image: u32,
     pub(super) wall: &'a mut WallScratch,
-    pub(super) own_work: rp_today::ownwall::Work<'a>,
     pub(super) stream_buf: &'a mut [u8],
     pub(super) snap_file: &'a mut [u8],
     pub(super) map_file: &'a mut [u8],
