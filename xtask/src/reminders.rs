@@ -202,7 +202,10 @@ mod tests {
         // A row whose only extra cell comes from " | " has nothing to point at.
         let t = table(&["| R1 | a | b | Claude | session | open |"]);
         let e = parse(&t).unwrap_err();
-        assert!(e.contains("6 cells") && !e.contains("without a space"), "{e}");
+        assert!(
+            e.contains("6 cells") && !e.contains("without a space"),
+            "{e}"
+        );
     }
 
     #[test]
