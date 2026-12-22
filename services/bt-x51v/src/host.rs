@@ -306,6 +306,12 @@ pub struct Host {
     /// service type, token rate in bytes/s, latency in us), once, for the
     /// run's log ([`QOS_TOKEN_RATE`]).
     pub qos: Option<(u8, u8, u32, u32)>,
+    /// R937: the radio's word on a link's air, for the run's log: the
+    /// packet types it changed to (status, handle, types; Connection
+    /// Packet Type Changed), the most slots a packet may take (handle,
+    /// slots; Max Slots Change) and the role this side took (status,
+    /// role, 0 master; Role Change), each the last one heard.
+    pub air: (Option<(u8, u16, u16)>, Option<(u16, u8)>, Option<(u8, u8)>),
     /// Sniff asked for while no sound plays (R745): the time the link was
     /// told to doze, `None` while it is kept awake for sound.
     dozing: Option<u32>,
@@ -397,6 +403,7 @@ impl Host {
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
             qos: None,
+            air: (None, None, None),
             dozing: None,
             waking: None,
             dozes: 0,
@@ -473,6 +480,7 @@ impl Host {
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
             qos: None,
+            air: (None, None, None),
             dozing: None,
             waking: None,
             dozes: 0,
@@ -916,6 +924,13 @@ impl Host {
     fn stay_active(&mut self, port: &mut Uart, h: u16) {
         let mut p = [0u8; 4];
         p[..2].copy_from_slice(&h.to_le_bytes());
+        // R937: no Change Connection Packet Type here. 4de50d25 asked DH5
+        // on every secure link: today-0218 showed the radio at 5 slots on
+        // both, the A50's room no different (592 pieces/s against
+        // today-0178's 596), and the game's headset at 10 buffers a second
+        // with the controller's link (93 reports a second) given 5 slots
+        // too, so it is taken out; the radio's own slots and role are
+        // still logged (`Host::air`).
         p[2..].copy_from_slice(&POLICY_ROLE_SWITCH.to_le_bytes());
         self.command(port, WRITE_LINK_POLICY, &p);
         p[2..].copy_from_slice(&FLUSH_SLOTS.to_le_bytes());
@@ -1253,6 +1268,23 @@ impl Host {
                         u32::from_le_bytes([t0, t1, t2, t3]),
                         u32::from_le_bytes([l0, l1, l2, l3]),
                     ));
+                }
+                // R937: the link's packet types, slots and role, for the log
+                match self.pkt[..n] {
+                    [0x04, 0x1D, _, status, h0, h1, t0, t1, ..] => {
+                        self.air.0 = Some((
+                            status,
+                            u16::from_le_bytes([h0, h1]) & 0x0FFF,
+                            u16::from_le_bytes([t0, t1]),
+                        ));
+                    }
+                    [0x04, 0x1B, _, h0, h1, slots, ..] => {
+                        self.air.1 = Some((u16::from_le_bytes([h0, h1]) & 0x0FFF, slots));
+                    }
+                    [0x04, 0x12, _, status, _, _, _, _, _, _, role, ..] => {
+                        self.air.2 = Some((status, role));
+                    }
+                    _ => {}
                 }
                 // the link's mode (R743): sniff on our link is left at once
                 if let Some((h, mode, interval)) = mode_change(&self.pkt[..n]) {

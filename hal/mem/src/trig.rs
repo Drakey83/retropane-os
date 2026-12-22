@@ -281,7 +281,18 @@ pub fn sin_cos_f64(x: u64) -> (u64, u64) {
 /// The game's calls, kept: the last argument and both results. The game
 /// modules run on one thread and no interrupt calls these (the sound and
 /// input handlers are the runner's, in Rust), so a plain cell does.
-#[cfg(all(target_arch = "arm", target_os = "none", feature = "float"))]
+///
+/// The PC's Half-Life build exports them too (`pc-trig`, K13 2026-12-22):
+/// with picolibc's sin and cos there, a tape made on the PC drifted on the
+/// X51v by 1 to 4 units in the last place of the tram's velocity at c0a0's
+/// frame 608; one sin and cos on both makes the two replays the same bits.
+#[cfg(all(
+    not(test),
+    any(
+        all(target_arch = "arm", target_os = "none", feature = "float"),
+        feature = "pc-trig"
+    )
+))]
 mod exports {
     use core::cell::UnsafeCell;
 

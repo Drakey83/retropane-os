@@ -110,7 +110,7 @@ mod image {
     struct Results {
         bench: [(&'static str, u32, u32); MAX_RESULTS],
         n: usize,
-        checks: [(&'static str, bool, [u8; 12]); 24],
+        checks: [(&'static str, bool, [u8; 12]); 32],
         nc: usize,
         /// Event counts (the performance monitor's, C8).
         counts: [(&'static str, u32); 32],
@@ -224,7 +224,7 @@ mod image {
         let mut results = Results {
             bench: [("", 0, 0); MAX_RESULTS],
             n: 0,
-            checks: [("", false, [b' '; 12]); 24],
+            checks: [("", false, [b' '; 12]); 32],
             nc: 0,
             counts: [("", 0); 32],
             ncount: 0,

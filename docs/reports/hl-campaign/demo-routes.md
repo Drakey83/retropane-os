@@ -38,8 +38,8 @@
 | c1a4k | c1a4 | c1a4b | the demo's, 78 points, 6452 units |
 | c1a4b | c1a4k | c1a4d | generated (the demo goes on to c1a4i (a shortcut)) |
 | c1a4d | c1a4b | c1a4e | generated (the demo goes on to c1a4b (a shortcut)) |
-| c1a4e | c1a4d | c1a4d | generated (the demo's path never meets the generated route (231 units from its entry)) |
-| c1a4d | c1a4e | c1a4b | the demo's, 27 points, 2901 units |
+| c1a4e | c1a4d | c1a4d | generated (the demo's path ends away from the exit and never comes back to the generated route) |
+| c1a4d | c1a4e | c1a4b | the demo's, 5 points, 697 units |
 | c1a4b | c1a4d | c1a4f | generated (the demo goes on to c1a4i (a shortcut)) |
 | c1a4f | c1a4b | c1a4b | the demo's, 129 points, 19379 units |
 | c1a4b | c1a4f | c1a4i | the demo's, 9 points, 1722 units, back on the generated route before the exit |

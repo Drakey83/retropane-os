@@ -466,6 +466,19 @@ pub fn bot_args(first: &str, clock: &str) -> String {
     )) + "\n"
 }
 
+/// The taped run's words on the X51v (K13, docs/research/hl-taped-run.md):
+/// the bot's, from c0a0, with the PC's tapes replayed (`-rptapeplay`) on
+/// the tape's own 1/32 s step (`-rpnoload`); `-rpbot` beside them finishes
+/// a map whose replay drifts, and the next map's tape takes over.
+#[must_use]
+pub fn taped_args(clock: &str) -> String {
+    format!(
+        "{} -rptapeplay {}\n",
+        bot_args("c0a0", clock).trim_end(),
+        crate::hltape::REPEAT
+    )
+}
+
 /// A map's name as the engine takes one (`c0a0`, `c2a5d`).
 #[must_use]
 pub fn map_ok(name: &str) -> bool {
@@ -481,6 +494,58 @@ pub fn map_ok(name: &str) -> bool {
 /// No bench kit, a bad map name, the card's routes not the PC's, or a
 /// device step failing.
 pub fn bot(root: &Path, first: &str, routes: &Path) -> Result<(), String> {
+    bot_with(
+        root,
+        &bot_args(first, &crate::xashkit::clock()),
+        first,
+        routes,
+    )
+}
+
+/// The taped run on the X51v (K13): [`taped_args`], the bench kit's
+/// routes and tapes checked on the card first (`hl-campaign build` lays
+/// the PC's tapes in the bot's game folder).
+///
+/// # Errors
+/// As [`bot`], or no tapes in the bench kit.
+pub fn taped(root: &Path, routes: &Path) -> Result<(), String> {
+    let tapes = root
+        .join(DIR)
+        .join("card")
+        .join(OWN)
+        .join(BOT_GAME)
+        .join("valve")
+        .join("tapes");
+    let mut names: Vec<String> = std::fs::read_dir(&tapes)
+        .map_err(|e| {
+            format!(
+                "{}: {e} (hl-campaign build, after hl-tape record)",
+                tapes.display()
+            )
+        })?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".rpt"))
+        .collect();
+    names.sort();
+    let (Some(first), Some(last)) = (names.first(), names.last()) else {
+        return Err(format!("{}: no tapes", tapes.display()));
+    };
+    eprintln!(
+        "==> hl-campaign taped: {} tapes, {first} to {last}",
+        names.len()
+    );
+    for n in [first, last] {
+        step(
+            root,
+            &["hash", &format!("{OWN}/{BOT_GAME}/valve/tapes/{n}")],
+            None,
+        )?;
+    }
+    bot_with(root, &taped_args(&crate::xashkit::clock()), "c0a0", routes)
+}
+
+fn bot_with(root: &Path, words: &str, first: &str, routes: &Path) -> Result<(), String> {
     let dir = root.join(DIR);
     let image = dir.join(IMAGE);
     if !image.exists() {
@@ -516,8 +581,7 @@ pub fn bot(root: &Path, first: &str, routes: &Path) -> Result<(), String> {
         None,
     )?;
     let a = dir.join("args.txt");
-    std::fs::write(&a, bot_args(first, &crate::xashkit::clock()))
-        .map_err(|e| format!("args.txt: {e}"))?;
+    std::fs::write(&a, words).map_err(|e| format!("args.txt: {e}"))?;
     let a = a.display().to_string();
     let img = image.display().to_string();
     step(root, &["put", &a, &format!("{OWN}/args.txt")], None)?;
@@ -765,5 +829,20 @@ mod tests {
         );
         assert!(tape_ok(BOT_TAPE));
         assert!(map_ok("c2a5d") && !map_ok("c0a0;quit") && !map_ok(""));
+    }
+
+    /// The taped run's words: the bot's from c0a0 with the tapes replayed
+    /// on their own step, the bot beside them for a drifted map, within the
+    /// runner's line.
+    #[test]
+    fn the_taped_runs_words_replay_with_the_bot_beside() {
+        let a = taped_args("1 2 3 4");
+        assert!(a.starts_with("+map c0a0 -rpbot "), "{a}");
+        assert!(
+            a.ends_with(" -rptapeplay -rpnoload -rpsearchwork 60\n"),
+            "{a}"
+        );
+        assert!(a.split_whitespace().count() <= 64, "{a}");
+        crate::xashkit::args_fit(a.trim_end()).unwrap();
     }
 }

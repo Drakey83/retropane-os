@@ -7254,9 +7254,28 @@ impl Shell {
         }
     }
 
+    /// Whether anything [`Self::overlays`] draws is up, Classic's own Start
+    /// menu too. A page on its layer is drawn over the 2D frame, so the
+    /// Weather page leaves its layer while one is ([`Self::layer_tab`]).
+    /// R976 (the owner 2026-12-22, photo at 11:51: the Wireless card's
+    /// tiles crossed by Now's temperature panel): the layer's own list had
+    /// missed the Wireless card and the recording's banner. One list now,
+    /// kept beside what draws them.
+    pub(crate) fn overlay_up(&self) -> bool {
+        self.menu_open
+            || self.desk_start
+            || self.shade
+            || self.volume_open()
+            || self.reminder_shown()
+            || self.wl_card_up()
+            || self.rec_banner_up()
+            // (drawn on the PC only: 0 on the device)
+            || self.radio_sheet != 0
+    }
+
     /// What goes over whatever is up: a reminder's banner (the
     /// notification centre's, docs/design/calendar-rule0.md) and the Start
-    /// menu over everything.
+    /// menu over everything. Each one is also in [`Self::overlay_up`].
     fn overlays(&self, f: &mut Frame) {
         // (No banner, card or menu over the lock's pad: it is modal.)
         if self.lock.is_some() {

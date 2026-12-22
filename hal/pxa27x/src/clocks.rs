@@ -107,6 +107,18 @@ impl Point {
         }
     }
 
+    /// R969: turbo off at a point whose PLL already holds one of Dell's
+    /// turbo multipliers (run 208 MHz, 2N 3-6: 312-624 MHz), as the
+    /// standby screen leaves it (R136). Turning turbo on there is the
+    /// standby screen's own wake: no PLL relock, the bus unchanged. An
+    /// image that starts (or goes home) at such a point turns it on: a trip
+    /// home from the standby screen left the loader, and every image after
+    /// it, at 208 MHz (today-0211 to 0215).
+    #[must_use]
+    pub const fn turbo_left_off(self) -> bool {
+        !self.turbo && !self.half && self.l == 16 && self.n2 >= 3 && self.n2 <= 6
+    }
+
     /// The system bus clock, kHz.
     #[must_use]
     pub const fn bus_khz(self) -> u32 {
@@ -798,6 +810,39 @@ mod tests {
         assert_eq!((p.l, p.n2, p.a), (8, 2, true));
         assert_eq!(p, Point::decode(raw.cccr, raw.ccsr, raw.clkcfg));
         assert_ne!(p, Point::decode(raw.cccr, raw.cccr, raw.clkcfg));
+    }
+
+    /// R969: Windows Mobile's own state (520 MHz turbo) with turbo cleared
+    /// is what the standby screen leaves: an image must turn turbo back on
+    /// there (to 520, Windows Mobile's own), and must not touch a running
+    /// turbo or a point whose PLL holds no turbo multiplier.
+    #[test]
+    fn an_image_turns_turbo_on_where_the_standby_screen_left_it_off() {
+        let wm = Point::decode(WM_CCCR, WM_CCSR, WM_CLKCFG);
+        assert!(!wm.turbo_left_off(), "turbo running: leave it");
+        let standby = Point::decode(WM_CCCR, WM_CCSR, WM_CLKCFG & !clkcfg::T);
+        assert_eq!(standby.core_khz(), 208_000);
+        assert!(standby.turbo_left_off(), "the standby screen's point");
+        let woken = Point::decode(WM_CCCR, WM_CCSR, (WM_CLKCFG & !clkcfg::T) | clkcfg::T);
+        assert_eq!(woken, wm);
+        assert_eq!(woken.core_khz(), 520_000);
+        // Every Dell turbo point with turbo off is caught; the run-only and
+        // half-turbo points are left alone.
+        for (name, p) in POINTS {
+            let off = Point { turbo: false, ..p };
+            assert_eq!(
+                off.turbo_left_off(),
+                p.turbo && p.l == 16,
+                "{name} MHz with turbo off"
+            );
+        }
+        assert!(
+            !Point {
+                half: true,
+                ..standby
+            }
+            .turbo_left_off()
+        );
     }
 
     #[test]

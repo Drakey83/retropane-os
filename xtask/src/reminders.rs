@@ -46,6 +46,23 @@ fn trigger_ok(t: &str) -> bool {
     false
 }
 
+/// Each `|` in a row that is not a cell edge (the row's two ends, or a
+/// `|` with a space each side), with the text around it, so a too-many-cells
+/// refusal shows where (R816's row: `record|check|play`).
+fn stray_pipes(row: &str) -> Vec<String> {
+    let chars: Vec<char> = row.chars().collect();
+    let last = chars.len().saturating_sub(1);
+    (0..chars.len())
+        .filter(|&i| chars[i] == '|' && i != 0 && i != last)
+        .filter(|&i| !(chars[i - 1] == ' ' && chars.get(i + 1) == Some(&' ')))
+        .map(|i| {
+            let from = i.saturating_sub(16);
+            let to = (i + 17).min(chars.len());
+            format!("`{}`", chars[from..to].iter().collect::<String>())
+        })
+        .collect()
+}
+
 /// Parses the table: each `| R<n> |` row checked (five cells, numbered in
 /// order from R1, a trigger of a known form, a known status with its
 /// reason). Returns each row's status.
@@ -69,8 +86,17 @@ fn parse(text: &str) -> Result<Vec<Status>, String> {
             continue; // prose that happens to start with "| R"
         }
         if cells.len() != 5 {
+            let stray = stray_pipes(trimmed);
+            let hint = if stray.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; a `|` without a space each side at {} (a table splits a cell there, inside backticks too: write it another way)",
+                    stray.join(", ")
+                )
+            };
             return Err(at(&format!(
-                "{} cells, want 5 (ID, What, Raised, Trigger, Status)",
+                "{} cells, want 5 (ID, What, Raised, Trigger, Status){hint}",
                 cells.len()
             )));
         }
@@ -164,6 +190,22 @@ mod tests {
 
     fn table(rows: &[&str]) -> String {
         format!("# Reminders\n\n{HEAD}{}\n", rows.join("\n"))
+    }
+
+    #[test]
+    fn a_pipe_inside_a_cell_is_named_where_it_is() {
+        let t = table(&["| R1 | run `hl-tape record|check|play` now | Claude | session | open |"]);
+        let e = parse(&t).unwrap_err();
+        assert!(e.contains("7 cells"), "{e}");
+        assert!(e.contains("record|check"), "{e}");
+        assert!(e.contains("check|play"), "{e}");
+        // A row whose only extra cell comes from " | " has nothing to point at.
+        let t = table(&["| R1 | a | b | Claude | session | open |"]);
+        let e = parse(&t).unwrap_err();
+        assert!(
+            e.contains("6 cells") && !e.contains("without a space"),
+            "{e}"
+        );
     }
 
     #[test]

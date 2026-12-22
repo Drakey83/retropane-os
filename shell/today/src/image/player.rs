@@ -2161,18 +2161,18 @@ static LATE_AT: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 /// When the OS's music last went to a headset ([`MUSIC_CLOCK`]'s ms).
 static HS_MUSIC_AT: rt::Global<Option<u32>> = rt::Global::new(None);
 
-/// R885: how Wi-Fi wakes while the headset plays card music, chosen by the
-/// air itself. today-0167 played clean with the chip awake; today-0180,
-/// waking every fifth beacon (R866), fell 150-980 ms behind 168 times and
-/// the headset's level sank to 17. No fixed setting is right on every
-/// network, so each 10 s of music under one setting counts the radio
-/// buffers the headset freed: three turns (every fifth beacon, every
-/// beacon, awake), then the best kept for 2 minutes and tried again; a
-/// tie (within 3%) keeps the one that sleeps the most.
-/// (the setting now: 0 every fifth, 1 every beacon, 2 awake; the turn,
-/// 0-2 trying, 3+ keeping; each setting's count; the freed count when the
-/// window began)
-static WAKE: rt::Global<(u8, u8, [u32; 3], Option<u32>)> = rt::Global::new((0, 0, [0; 3], None));
+/// R885, R937: how Wi-Fi wakes while the headset plays card music: the
+/// setting now (0 every fifth beacon, 1 every beacon, 2 awake), each
+/// setting's worst 10 s lag (ms; 0 not seen to lag), and this window's
+/// worst lag so far. The setting moves only when a window lags
+/// (`rp_bt::a2dp::level::wake_next`); R885's turns through all three
+/// every 2.5 minutes cut out under the worse ones (today-0216).
+/// R937: the link's air last said in the log (`Host::air`).
+#[allow(clippy::type_complexity)]
+static AIR_SAID: rt::Global<(Option<(u8, u16, u16)>, Option<(u16, u8)>, Option<(u8, u8)>)> =
+    rt::Global::new((None, None, None));
+
+static WAKE: rt::Global<(u8, [u16; 3], u32)> = rt::Global::new((0, [0; 3], 0));
 
 /// R898: what the recording last said of the music: the song (its
 /// number, 0x100 set for a stream; `u16::MAX` none), playing (1) or
@@ -2232,44 +2232,21 @@ pub(crate) fn wake_pick() -> u8 {
     WAKE.with(|w| w.0)
 }
 
-/// R885: a 10 s window of the headset's music ended with `freed` buffers
-/// freed so far: its count kept for the setting it ran under, the next
-/// setting chosen.
+/// R937: a 10 s window of the headset's music ended: the setting kept
+/// while it played clean, moved when it lagged.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-fn wake_window(freed: u32) {
-    let said = WAKE.with(|w| {
-        let Some(from) = w.3.replace(freed) else {
-            return None;
-        };
-        let got = freed.wrapping_sub(from);
-        if w.1 < 3 {
-            w.2[usize::from(w.0)] = got;
-            w.1 += 1;
-            if w.1 < 3 {
-                w.0 = w.1;
-                return None;
-            }
-            let best = w.2.iter().copied().max().unwrap_or(0);
-            w.0 = w.2.iter().position(|&n| n * 100 >= best * 97).unwrap_or(0) as u8;
-            return Some(*w);
-        }
-        w.1 += 1;
-        // 2 minutes kept (12 windows), then the turns again
-        if w.1 >= 15 {
-            w.1 = 0;
-            w.0 = 0;
-        }
-        None
+fn wake_window() {
+    let moved = WAKE.with(|w| {
+        let lag = core::mem::take(&mut w.2);
+        let next = rp_bt::a2dp::level::wake_next(w.0, &mut w.1, lag);
+        let from = core::mem::replace(&mut w.0, next);
+        (next != from).then_some((from, lag, next))
     });
-    if let Some(w) = said {
+    if let Some((from, lag, next)) = moved {
         let _ = rp_logln!(
             RunLog,
-            "wi-fi wake under the headset: every fifth beacon {}, every beacon {}, awake {} buffers in 10 s; kept {}",
-            w.2[0],
-            w.2[1],
-            w.2[2],
-            w.0
+            "wi-fi wake under the headset: setting {from} fell {lag} ms behind in 10 s; now {next} (0 every fifth beacon, 1 every beacon, 2 awake)"
         );
     }
 }
@@ -2823,6 +2800,8 @@ pub(super) fn music_pass_in(
     // (a stall past a second counted too: the pace starts again after
     // one and reads on time, which had hidden the headset check's hold)
     m.behind_max = m.behind_max.max(behind).max(stall);
+    // R937: this 10 s window's worst lag, for Wi-Fi's wake under it
+    WAKE.with(|w| w.2 = w.2.max(behind).max(stall));
     // R866: the moment the music falls behind by most of its lead (the
     // A50 holds 200 ms), what held the sound thread then, once a second
     // at most: the loop's gap since its last pass here, the thread's
@@ -2900,8 +2879,28 @@ pub(super) fn music_pass_in(
                 rp_bt_x51v::host::QOS_LATENCY_US,
             );
         }
+        // R937: the radio's word on the link's air (packet types up to
+        // DH5 asked on every link; the slots and role it took), when it
+        // changes
+        let air = b.svc.host.air;
+        if AIR_SAID.with(|a| core::mem::replace(a, air)) != air {
+            // (-1: not heard yet)
+            let (ps, pl, pt) = air.0.map_or((-1, -1, -1), |(a, b, c)| {
+                (i32::from(a), i32::from(b), i32::from(c))
+            });
+            let (sl, sn) = air
+                .1
+                .map_or((-1, -1), |(a, b)| (i32::from(a), i32::from(b)));
+            let (rs, rr) = air
+                .2
+                .map_or((-1, -1), |(a, b)| (i32::from(a), i32::from(b)));
+            let _ = rp_logln!(
+                RunLog,
+                "bluetooth: the air: packet types status {ps} link {pl} types {pt:#x}; most slots link {sl} slots {sn}; role status {rs} role {rr} (0 master)"
+            );
+        }
         if hs_music() {
-            wake_window(b.svc.host.freed);
+            wake_window();
         }
     }
     if m.player.ended() && m.fill == 0 {

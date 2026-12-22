@@ -253,6 +253,11 @@ impl Shell {
         }
     }
 
+    /// The saved recording's banner is up (DELETE, OK).
+    pub(crate) const fn rec_banner_up(&self) -> bool {
+        self.rec.saved.is_some()
+    }
+
     pub(crate) const fn rec_key_focused(&self) -> bool {
         self.rec.key_focus
     }

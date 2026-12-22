@@ -269,8 +269,24 @@ and ends by updating this section.
    resumed pieces; the third whole run held at c1a1c route point 81, a
    vent the bot met standing (fixed 18f021f1, proved on the PC: 200 s and
    12 assists there, 900 s and 85 before). The crates as c2a3e's floor were
-   in the routes already (96fd4aed). Next: one unbroken PC run (the fourth
-   started 2026-12-22), then the X51v.
+   in the routes already (96fd4aed). The fourth whole run reached c2a2e
+   (about 60 maps) and went round c2a2f's trigger back (fixed c3c2091c).
+   **New method (the owner, 2026-12-22): the play-through as a taped,
+   segmented run**, as Half-Life's TAS tools make a run repeat
+   (docs/research/hl-taped-run.md): the bot records each map once, the
+   tape replays it exactly, a failing map is retaped alone. Steps:
+   - [x] record from c2a2e and prove one tape replays exactly
+     (`cargo xtask hl-tape record c2a2e`, then `check`): c2a2e's 8,662
+     frames replayed with 270 of 270 sync marks equal (2026-12-22)
+   - [x] the tape compiled for the X51v (`cargo xtask xash-eval`: only the
+     two names the engine supplies at link, as before)
+   - [x] a map entered moving replays exactly too: the tape keeps the
+     player's frame-0 state (c2a2e, c2a2f, c2a2g: 3 of 3, 2026-12-22)
+   - [ ] every map taped from c0a0; every tape checked; failures retaped alone
+   - [ ] the whole game replayed from the tapes on the PC (`hl-tape play`)
+   - [ ] the same tapes on the X51v (a drifted map finished by the bot)
+   - [ ] first, the c0a0 tape on the X51v's own code in the emulator
+     (`cargo xtask hl-tape emu`): the ARM's arithmetic before the device
 6. **Half-Life's frame rate in Game Mode (2026-12-21 overnight, branch
    `claude/affectionate-mcclintock-483bb6`, sheet
    [hl-gamemode-fps-2026-12-21.md](research/sheets/hl-gamemode-fps-2026-12-21.md)):**

@@ -66,6 +66,9 @@ static struct
 	uint64_t opened_at;
 	qboolean handed;
 	int      gain; // of 32767: the test's start level until handed
+	/* R967: frames before this (as `sent` counts them) are at the test's
+	   level already, in the engine's ring */
+	int64_t  scaled;
 } s_rp;
 
 qboolean SNDDMA_Init( void )
@@ -97,6 +100,7 @@ qboolean SNDDMA_Init( void )
 	snd.initialized = true;
 
 	s_rp.sent = 0;
+	s_rp.scaled = 0;
 	s_rp.open = true;
 	s_rp.peak = Sys_CheckParm( "-rpsndpeak" ) != 0;
 
@@ -249,21 +253,23 @@ void SNDDMA_Submit( void )
 			}
 		}
 		s_rp.calls++;
-		if( s_rp.gain < 32767 )
+		if( s_rp.gain < 32767 && s_rp.scaled < s_rp.sent + frames )
 		{
-			/* R912: the test's level in the samples, through a copy (what
-			   the OS doesn't take is offered again next frame) */
-			static int16_t  quiet[512 * 2];
-			const int16_t  *p = (const int16_t *)snd.buffer + at * 2;
+			/* R912: the test's level in the samples. R967: in place, once
+			   each (the mark keeps what the OS doesn't take, offered again
+			   next frame, from being scaled twice), so the frame goes in
+			   one write. Through a 512-frame copy it went in ~60 writes a
+			   second of sound, and a game behind its sound had the OS
+			   mixer re-mix its ring at each: 1.1 fps (today-0211 to 0213). */
+			int64_t  from = s_rp.scaled > s_rp.sent ? s_rp.scaled : s_rp.sent;
+			int16_t *p = (int16_t *)snd.buffer + ( at + (int)( from - s_rp.sent )) * 2;
+			int      n = (int)( s_rp.sent + frames - from ) * 2;
 
-			if( frames > 512 )
-				frames = 512;
-			for( int i = 0; i < frames * 2; i++ )
-				quiet[i] = (int16_t)(( p[i] * s_rp.gain ) >> 15 );
-			took = rp_snd_write( quiet, (size_t)frames * 2 );
+			for( int i = 0; i < n; i++ )
+				p[i] = (int16_t)(( p[i] * s_rp.gain ) >> 15 );
+			s_rp.scaled = s_rp.sent + frames;
 		}
-		else
-			took = rp_snd_write((const int16_t *)snd.buffer + at * 2, (size_t)frames * 2 );
+		took = rp_snd_write((const int16_t *)snd.buffer + at * 2, (size_t)frames * 2 );
 		if( took <= 0 )
 			break;
 

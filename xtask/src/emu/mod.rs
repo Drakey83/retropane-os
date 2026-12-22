@@ -57,7 +57,12 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // rp-v0.54.0 (2026-12-15, R718, R790): an XScale LDRD or STRD off an
 // 8-byte boundary takes an alignment data abort, as the PXA27x does (the
 // class behind os-0031's crash; emu-crash, emu-happy, emu-apps passed on it).
-pub const QEMU_RELEASE: &str = "rp-v0.54.0";
+// rp-v0.55.0 (2026-12-22, R834): the BRF6150 model's bonded controller and
+// headset at once (chardev id `bthspad`), both calling in, and a headset
+// with absolute volume (R804, R812). Written 2026-12-15 (dd5e32d06e) and
+// never released, so `emu-today-two-links` met a radio that knew neither
+// bond: every authentication failed, and the OS rightly dropped the link.
+pub const QEMU_RELEASE: &str = "rp-v0.55.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
@@ -411,8 +416,12 @@ fn pick_emulator(root: &Path) -> Result<Emulator, String> {
                     "{e}; the load knob needs it in WSL: `cargo xtask qemu-pinned` builds it"
                 ));
             }
+            // Not a quiet note (R965, 2026-12-22: a morning went into
+            // emu-bthid's generator stopping on the Windows build, while
+            // the Linux build, GitHub's, passed it): the Windows build's
+            // answers can differ from CI's.
             Err(_) => eprintln!(
-                "    emulator: the WSL build isn't {QEMU_RELEASE}, so the downloaded release (`cargo xtask qemu-pinned` builds it in WSL)"
+                "    emulator: WARNING: the WSL build isn't {QEMU_RELEASE}, so the downloaded Windows release runs this check; its answers can differ from GitHub's Linux build (R965: emu-bthid fails on it and passes on Linux). Run `cargo xtask qemu-pinned` (about 10 minutes, once a pin) before trusting a failure"
             ),
         }
     }
@@ -1886,25 +1895,15 @@ fn check_xash_kit(log: &str) -> Result<Vec<String>, String> {
     ])
 }
 
-/// `cargo xtask emu-xash-kit`: the kit's own bytes run as the X51v runs
-/// them. The owner's game and the kit's `rp-xash` folder on an emulated
-/// SD card, the loader booted, the kit's image sent to it as `cargo
-/// xtask load` sends it, and the run left to its own end; then the run
-/// log the loader sent back is checked (the steps, the frame-rate lines,
-/// the clean return, no overflow), the last frame the engine wrote is
-/// turned into a picture, and the card is compared with what the PC put
-/// on it. With `cf`, a CompactFlash card is in as well (where the card
-/// log goes while the runner holds the SD controller). What was found.
-///
-/// # Errors
-/// The card could not be made, the run did not come back, or a check
-/// failed (the run log is in the error).
-pub fn boot_xash_kit(
+/// The emulated SD card for a kit's run: the owner's game as `Ports/valve`
+/// and the kit's own files, as the X51v's card holds them, in the scratch
+/// image `name` (each kind of run its own: two may run at once). Its path.
+fn xash_kit_card(
     root: &Path,
     kit: &crate::xashkit::Kit,
     game: &Path,
-    cf: bool,
-) -> Result<Vec<String>, String> {
+    name: &str,
+) -> Result<PathBuf, String> {
     let mut files = Vec::new();
     files_under(&game.join("valve"), "Ports/valve/", &mut files);
     if files.is_empty() {
@@ -1950,9 +1949,32 @@ pub fn boot_xash_kit(
         vol.put(name, bytes, &mut work)
             .map_err(|e| format!("{name} onto the card: {}", e.name()))?;
     }
-    let sd = scratch(root, "sd-xash-kit.img")?;
+    let sd = scratch(root, name)?;
     std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
     drop(vol);
+    Ok(sd)
+}
+
+/// `cargo xtask emu-xash-kit`: the kit's own bytes run as the X51v runs
+/// them. The owner's game and the kit's `rp-xash` folder on an emulated
+/// SD card, the loader booted, the kit's image sent to it as `cargo
+/// xtask load` sends it, and the run left to its own end; then the run
+/// log the loader sent back is checked (the steps, the frame-rate lines,
+/// the clean return, no overflow), the last frame the engine wrote is
+/// turned into a picture, and the card is compared with what the PC put
+/// on it. With `cf`, a CompactFlash card is in as well (where the card
+/// log goes while the runner holds the SD controller). What was found.
+///
+/// # Errors
+/// The card could not be made, the run did not come back, or a check
+/// failed (the run log is in the error).
+pub fn boot_xash_kit(
+    root: &Path,
+    kit: &crate::xashkit::Kit,
+    game: &Path,
+    cf: bool,
+) -> Result<Vec<String>, String> {
+    let sd = xash_kit_card(root, kit, game, "sd-xash-kit.img")?;
 
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
@@ -2089,6 +2111,49 @@ pub fn boot_xash_kit(
     ));
     found.push(xash_card_untouched(&sd, game)?);
     Ok(found)
+}
+
+/// `cargo xtask hl-tape emu` (K13): a kit whose line replays tapes made on
+/// the PC, run as the X51v runs it (the ARM's code, its software floats),
+/// to its own end; the engine's log read back from the card. Whether a
+/// tape replays exactly on the X51v's arithmetic, before the X51v is free.
+///
+/// # Errors
+/// The card could not be made or the run did not come back.
+pub fn boot_xash_tape(
+    root: &Path,
+    kit: &crate::xashkit::Kit,
+    game: &Path,
+) -> Result<String, String> {
+    let sd = xash_kit_card(root, kit, game, "sd-xash-tape.img")?;
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let payload = std::fs::read(&kit.image).map_err(|e| format!("{}: {e}", kit.image.display()))?;
+    let mut input = rp_loadproto::control_frame("name port-runner");
+    input.extend(rp_loadproto::frame(&payload));
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &[],
+            input: Some((&input, "RPL END")),
+            during: None,
+            then: None,
+            timeout: Duration::from_secs(u64::from(crate::xashkit::LIMIT_SECS) + 300),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map_or("", |(_, l)| l.split("RPL END").next().unwrap_or(l));
+    let engine = xash_card_file(&sd, &format!("/{}/game/engine.log", crate::xashkit::FOLDER))?
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    Ok(format!("{log}\n{engine}"))
 }
 
 /// The file at `path` on the card image `sd`, if it is there.

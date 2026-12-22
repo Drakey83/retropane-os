@@ -821,16 +821,17 @@ index 6d59164..1eb5bef 100644
  	Activity m_Activity;// what the monster is doing (animation)
  	Activity m_IdealActivity;// monster should switch to this activity
 diff --git a/dlls/client.cpp b/dlls/client.cpp
-index da2e9e1..7403e3c 100644
+index da2e9e1..97f41c6 100644
 --- a/dlls/client.cpp
 +++ b/dlls/client.cpp
-@@ -804,8 +804,32 @@ void ParmsChangeLevel( void )
+@@ -804,8 +804,34 @@ void ParmsChangeLevel( void )
  //
  // GLOBALS ASSUMED SET:  g_ulFrameCount
  //
 +#if XASH_RETROPANE
 +extern "C" unsigned long long rp_clock_us( void );
 +extern unsigned long long rp_frame_t0;
++extern unsigned rp_frame_w0, rp_walks;
 +extern unsigned rp_search_n[4];
 +extern unsigned rp_search_by[3];
 +#endif
@@ -839,6 +840,7 @@ index da2e9e1..7403e3c 100644
  {
 +#if XASH_RETROPANE
 +	rp_frame_t0 = rp_clock_us(); // R432: the frame's time for route searches starts (schedule.cpp)
++	rp_frame_w0 = rp_walks;      // K13: and its work, for a run that must repeat (-rpsearchwork)
 +	{
 +		static unsigned frames;
 +
@@ -857,7 +859,7 @@ index da2e9e1..7403e3c 100644
  	//ALERT( at_console, "SV_Physics( %g, frametime %g )\n", gpGlobals->time, gpGlobals->frametime );
  
  	if( g_pGameRules )
-@@ -1202,14 +1226,14 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
+@@ -1202,14 +1228,14 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
  	// Round animtime to nearest millisecond
  	state->animtime = (int)( 1000.0f * ent->v.animtime ) / 1000.0f;
  
@@ -879,7 +881,7 @@ index da2e9e1..7403e3c 100644
  
  	state->impacttime = ent->v.impacttime;
  	state->starttime = ent->v.starttime;
-@@ -1292,7 +1316,7 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
+@@ -1292,7 +1318,7 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
  	// Special stuff for players only
  	if( player )
  	{
@@ -1575,10 +1577,10 @@ index bbb68ea..789ddf1 100644
  			continue;
  		//if( pev->team > 0 && pEdict->v.team == pev->team )
 diff --git a/dlls/schedule.cpp b/dlls/schedule.cpp
-index 7512c9f..184689b 100644
+index 7512c9f..2c361cc 100644
 --- a/dlls/schedule.cpp
 +++ b/dlls/schedule.cpp
-@@ -204,10 +204,188 @@ BOOL CBaseMonster::FScheduleValid( void )
+@@ -204,10 +204,219 @@ BOOL CBaseMonster::FScheduleValid( void )
  // ensures that the monster leaves this function with a valid
  // schedule!
  //=========================================================
@@ -1639,7 +1641,45 @@ index 7512c9f..184689b 100644
 +unsigned rp_think_w0;           // rp_walks as this think began
 +int rp_search_paused;           // a search stopped in this think: what the monster keeps of it stays
 +unsigned rp_search_n[4];        // stopped inside a walk, stopped between walks, walks gone on with, walks answered from the kept ones
-+static int rp_search_mode = -2; // -2 not read; -1 the clock; 0.. steps a think (the test); -3 R318's count
++static int rp_search_mode = -2; // -2 not read; -1 the clock; 0.. steps a think (the test); -3 R318's count; -4 work
++/*
++K13 (2026-12-22): a run that must repeat counts work, not time. The taped
++Half-Life run (docs/research/hl-taped-run.md) replays a recording's moves
++and expects the same game back; the two windows above read the plain clock,
++so a search stopped at a different step on a busier moment, a monster
++chose otherwise and the replay drifted (c1a3a's first grunt: 286 trial
++walks recorded, 357 replayed; the player 60 units off by frame 512).
++-rpsearchwork N: both windows in trial steps, the frame's still one shared
++by every monster (N a frame), the think's N too. Given to every taping,
++check and replay, the X51v's included, so its monsters choose as the PC's
++did. 60: about 8 ms of the X51v at 0.13 ms a step, the middle of run 317's
++0.067 ms (open ground) and run 431b's 0.3 ms (a crowd); a frame's cost is
++now bounded by work on any machine, not by how fast it happened to run.
++*/
++#define RP_WORK_STEPS 60u
++static unsigned rp_work_steps;
++unsigned rp_frame_w0; // rp_walks as the server frame began (StartFrame, client.cpp)
++static int RP_SearchMode( void )
++{
++	if( rp_search_mode == -2 )
++	{
++		char *next = NULL;
++
++		rp_search_mode = -1;
++		if( g_engfuncs.CheckParm( (char *)"-rpnosearchtime", NULL ) )
++			rp_search_mode = -3;
++		else if( g_engfuncs.CheckParm( (char *)"-rpsearchsteps", &next ) && next )
++			rp_search_mode = atoi( next );
++		else if( g_engfuncs.CheckParm( (char *)"-rpsearchwork", &next ) )
++		{
++			int n = next ? atoi( next ) : 0;
++
++			rp_search_mode = -4;
++			rp_work_steps = n > 0 ? (unsigned)n : RP_WORK_STEPS;
++		}
++	}
++	return rp_search_mode;
++}
 +extern int rp_cover_budget, rp_cover_more, rp_tri_paused; // the think's budget of trial walks and what stopped for it (monsters.cpp)
 +extern unsigned rp_cover_w0;
 +#define RP_COVER_WALKS 300 // trial walks of a cover search a think: about 20 ms on the X51v by run 317's 221 ms for 3,300
@@ -1686,22 +1726,15 @@ index 7512c9f..184689b 100644
 +
 +	if( rp_cover_budget <= 0 )
 +		return 0;
-+	if( rp_search_mode == -2 )
-+	{
-+		char *next = NULL;
-+
-+		rp_search_mode = -1;
-+		if( g_engfuncs.CheckParm( (char *)"-rpnosearchtime", NULL ) )
-+			rp_search_mode = -3;
-+		else if( g_engfuncs.CheckParm( (char *)"-rpsearchsteps", &next ) && next )
-+			rp_search_mode = atoi( next );
-+	}
++	RP_SearchMode( );
 +	if( rp_search_mode == -3 )
 +		return rp_walks - rp_cover_w0 > (unsigned)rp_cover_budget;
 +	if( rp_search_mode >= 0 )
 +		return done >= (unsigned)rp_search_mode;
 +	if( done < RP_SEARCH_STEPS )
 +		return 0;
++	if( rp_search_mode == -4 )
++		return rp_walks - rp_frame_w0 > rp_work_steps;
 +	return (unsigned)( rp_clock_us() - rp_frame_t0 ) > RP_FRAME_SEARCH_US;
 +}
 +
@@ -1767,7 +1800,7 @@ index 7512c9f..184689b 100644
  
  	// UNDONE: Tune/fix this 10... This is just here so infinite loops are impossible
  	for( i = 0; i < 10; i++ )
-@@ -270,7 +448,36 @@ void CBaseMonster::MaintainSchedule( void )
+@@ -270,7 +479,36 @@ void CBaseMonster::MaintainSchedule( void )
  			Task_t *pTask = GetTask();
  			ASSERT( pTask != NULL );
  			TaskBegin();
@@ -1804,13 +1837,13 @@ index 7512c9f..184689b 100644
  		}
  
  		// UNDONE: Twice?!!!
-@@ -281,6 +488,16 @@ void CBaseMonster::MaintainSchedule( void )
+@@ -281,6 +519,16 @@ void CBaseMonster::MaintainSchedule( void )
  
  		if( !TaskIsComplete() && m_iTaskStatus != TASKSTATUS_NEW )
  			break;
 +#if XASH_RETROPANE
 +		// this think's time is up: the schedule goes on at the next think
-+		if( (unsigned)( rp_clock_us() - rp_t0 ) > RP_THINK_US )
++		if( RP_SearchMode( ) == -4 ? rp_walks - rp_w0 > rp_work_steps : (unsigned)( rp_clock_us() - rp_t0 ) > RP_THINK_US )
 +		{
 +			if(( ++rp_task_cuts & 31 ) == 1 )
 +				RP_Say( "rp-task: thinks ended early with their schedule to go on at the next: the latest %s at turn %d (%s, %u trial walks in it; %d so far)\n",
@@ -1821,7 +1854,7 @@ index 7512c9f..184689b 100644
  	}
  
  	if( TaskIsRunning() )
-@@ -288,6 +505,14 @@ void CBaseMonster::MaintainSchedule( void )
+@@ -288,6 +536,14 @@ void CBaseMonster::MaintainSchedule( void )
  		Task_t *pTask = GetTask();
  		ASSERT( pTask != NULL );
  		RunTask( pTask );
@@ -1836,7 +1869,7 @@ index 7512c9f..184689b 100644
  	}
  
  	// UNDONE: We have to do this so that we have an animation set to blend to if RunTask changes the animation
-@@ -306,6 +531,23 @@ void CBaseMonster::RunTask( Task_t *pTask )
+@@ -306,6 +562,23 @@ void CBaseMonster::RunTask( Task_t *pTask )
  {
  	switch( pTask->iTask )
  	{
@@ -1860,7 +1893,7 @@ index 7512c9f..184689b 100644
  	case TASK_TURN_RIGHT:
  	case TASK_TURN_LEFT:
  		{
-@@ -753,6 +995,23 @@ void CBaseMonster::StartTask( Task_t *pTask )
+@@ -753,6 +1026,23 @@ void CBaseMonster::StartTask( Task_t *pTask )
  				m_flMoveWaitFinished = gpGlobals->time + pTask->flData;
  				TaskComplete();
  			}
@@ -1884,7 +1917,7 @@ index 7512c9f..184689b 100644
  			else if( FindCover( pevCover->origin, pevCover->view_ofs, 0, CoverRadius() ) )
  			{
  				// then try for plain ole cover
-@@ -764,6 +1023,7 @@ void CBaseMonster::StartTask( Task_t *pTask )
+@@ -764,6 +1054,7 @@ void CBaseMonster::StartTask( Task_t *pTask )
  				// no coverwhatsoever.
  				TaskFail();
  			}

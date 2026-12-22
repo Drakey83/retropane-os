@@ -619,3 +619,53 @@ fn the_line_s_queue_moves_on_with_the_radio_s_buffers_all_in_use() {
         hs.line.started
     );
 }
+
+/// R980: the radio's completions counted per whole second, and how long it
+/// freed nothing while full: a radio that stops completing while the pump
+/// looks every 5 ms shows as stuck (the radio slow), not as a long gap
+/// between feeds (not looked at).
+#[test]
+fn a_radio_that_stops_completing_is_told_from_a_pump_that_stops_looking() {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let h = handed();
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    let mut radio = Radio {
+        frees: true,
+        ..Radio::default()
+    };
+    let mut hs = Headset::new(
+        sound,
+        &mut radio,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(44_100 * 5);
+    let mut fed = 0;
+    for ms in (0..=4_000u32).step_by(5) {
+        if ms == 2_000 {
+            hs.line_mut().frees = false;
+        }
+        let room = hs.room(ms).unwrap() as usize;
+        let n = room.min(pcm.len() / 2 - fed);
+        if n > 0 {
+            fed += hs.write(&pcm[2 * fed..2 * (fed + n)], ms).unwrap() as usize;
+        }
+        hs.pump(ms);
+    }
+    assert!(hs.seconds >= 3, "{}", hs.seconds);
+    assert_eq!(hs.freed_least_s, 0);
+    assert!(hs.stuck_most_ms >= 1_500, "{}", hs.stuck_most_ms);
+    assert!(hs.gap_most_ms <= 5, "{}", hs.gap_most_ms);
+    let mut out = std::string::String::new();
+    hs.report(&mut out);
+    assert!(
+        out.contains("R980 the radio's completions: 0 a second at the least"),
+        "{out}"
+    );
+}

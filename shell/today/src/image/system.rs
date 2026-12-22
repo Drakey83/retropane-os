@@ -366,6 +366,10 @@ pub(super) fn leave_pass(
             let _ = rp_logln!(RunLog, "clock: Windows Mobile's put back: {a:?}");
         }
         before.restore(&mut gfx.two_d().parts().0.regs);
+        // R969: the loader gets the core at full speed, whatever the
+        // standby screen left (a trip home from it left 208 MHz for every
+        // image after).
+        core_full_speed("on the way home");
         rp_image::finish()
     }
 }

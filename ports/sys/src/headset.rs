@@ -125,6 +125,19 @@ pub struct Headset<'a, L: Line> {
     /// Windows spent in the specification's cheaper stereo test.
     pub spec_windows: u32,
     last_feed_ms: u32,
+    /// R980: the radio's completions (buffers freed) in the fewest of any
+    /// whole second.
+    pub freed_least_s: u32,
+    /// R980: the whole seconds counted.
+    pub seconds: u32,
+    sec_from_ms: u32,
+    sec_freed: u32,
+    /// R980: the longest the radio had no room (or packets waited) and
+    /// freed nothing while the pump looked (ms): beside the longest wait
+    /// between two feeds, it tells "the radio slow" from "not looked at".
+    pub stuck_most_ms: u32,
+    stuck_from_ms: u32,
+    freed_seen: u32,
 }
 
 /// The rate control's window (the OS's [`rp_bt::a2dp::Rate`]'s).
@@ -190,6 +203,13 @@ impl<'a, L: Line> Headset<'a, L> {
             win_enc: 0,
             spec_windows: 0,
             last_feed_ms: 0,
+            freed_least_s: u32::MAX,
+            seconds: 0,
+            sec_from_ms: 0,
+            sec_freed: 0,
+            stuck_most_ms: 0,
+            stuck_from_ms: 0,
+            freed_seen: 0,
         })
     }
 
@@ -213,6 +233,30 @@ impl<'a, L: Line> Headset<'a, L> {
     #[must_use]
     pub const fn media(&self) -> &Media {
         &self.media
+    }
+
+    /// R980: the radio's completions counted per whole second, and how
+    /// long it freed nothing while it was full or packets waited.
+    fn completions(&mut self, now_ms: u32) {
+        let freed = self.media.freed;
+        if freed != self.freed_seen {
+            self.freed_seen = freed;
+            self.stuck_from_ms = now_ms;
+        } else if self.held_n > 0 || self.media.room() == 0 {
+            let stuck = now_ms.wrapping_sub(self.stuck_from_ms);
+            self.stuck_most_ms = self.stuck_most_ms.max(stuck);
+        } else {
+            self.stuck_from_ms = now_ms;
+        }
+        if self.feeds == 1 {
+            (self.sec_from_ms, self.sec_freed) = (now_ms, freed);
+        }
+        if now_ms.wrapping_sub(self.sec_from_ms) >= 1_000 {
+            let n = freed.wrapping_sub(self.sec_freed);
+            self.freed_least_s = self.freed_least_s.min(n);
+            self.seconds += 1;
+            (self.sec_from_ms, self.sec_freed) = (now_ms, freed);
+        }
     }
 
     /// The radio read, and what the engine passed by `now_ms` encoded and
@@ -242,6 +286,7 @@ impl<'a, L: Line> Headset<'a, L> {
             }
             self.media.heard(p);
         }
+        self.completions(now_ms);
         // what was held goes first, as the radio freed buffers
         while self.held_n > 0 {
             let k = usize::from(self.held_at);
@@ -471,6 +516,17 @@ impl<L: Line> Voice for Headset<'_, L> {
                 self.spec_windows
             );
         }
+        let _ = writeln!(
+            out,
+            "sound: R980 the radio's completions: {} a second at the least over {} whole seconds; the longest it freed nothing while full or holding {} ms",
+            if self.seconds == 0 {
+                0
+            } else {
+                self.freed_least_s
+            },
+            self.seconds,
+            self.stuck_most_ms
+        );
         self.line.note(out);
     }
 }

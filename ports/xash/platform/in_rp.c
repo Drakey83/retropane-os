@@ -258,6 +258,7 @@ once, where it cannot disturb a frame being timed.
 */
 void RP_LastShot( void );
 void RP_Bot( void ); // bot_rp.c (R737)
+int RP_TapePlaying( void ); // tape_rp.c (K13): a taped replay, its words its own
 /* ref_rp (the renderer's module, ref/soft r_emit.c), through two of its
    settings: `rp_gpu` is 1 while the 2700G draws the frames; the end shot
    is then one frame drawn both ways, the 2700G's picture and the software
@@ -627,7 +628,15 @@ static void RP_End( void )
 	static uint64_t played_from;
 	uint64_t        now;
 	const char      *why = NULL;
+	int             tape_may;
 
+	/* K13: the taped run (tape_rp.c) every frame, first: its clock, its
+	   segments' saves and loads, its commands; whether the bot may play */
+	{
+		int RP_TapeEvents( void );
+
+		tape_may = RP_TapeEvents( );
+	}
 	if( state < 0 )
 	{
 		end = RP_Seconds( "-rpend" );
@@ -683,7 +692,7 @@ static void RP_End( void )
 		}
 		if( state == 0 && CL_Active( ) && !warm && !RP_Parm( "-rpmenu" ) && !RP_Parm( "-rpnomenuwarm" )
 			&& !RP_Parm( "-rpwalk" ) && !RP_Parm( "-rpcascade" ) && !RP_Parm( "-rpfight" )
-			&& !RP_Parm( "-rpbot" ) && !RP_Parm( "-rpdemoshots" )) /* the scripted runs keep their frames (a demo's render
+			&& !RP_Parm( "-rpbot" ) && !RP_Parm( "-rpdemoshots" ) && !RP_TapePlaying( )) /* the scripted runs keep their frames (a demo's render
 			   too: the first, 2026-12-07, held the warmed menu over every frame) */
 		{
 			warm = 1;
@@ -866,7 +875,8 @@ static void RP_End( void )
 	}
 	/* R737: the campaign bot (bot_rp.c), every frame a map plays; it
 	   follows the maps' own level changes, so the run's state stays 1 */
-	if( RP_Parm( "-rpbot" ) && state >= 1 )
+	/* (the bot only inside a taped run's segment, tape_may above) */
+	if( RP_Parm( "-rpbot" ) && state >= 1 && tape_may )
 		RP_Bot( );
 	/*
 	R431's check (a test run's word): -rpautosave asks the game for its

@@ -179,6 +179,11 @@ pub fn build(root: &Path) -> Result<(), String> {
     engine.push(c_file(root, &tc, &libc, &out, &table, &[])?);
     let dlls = out.join("dll");
     std::fs::create_dir_all(&dlls).map_err(|e| format!("{}: {e}", dlls.display()))?;
+    // The X51v's own sin and cos in every game module, as the X51v's
+    // modules link them (K13): ahead of picolibc's, so a PC tape's numbers
+    // are the X51v's bits
+    let trig = trig_lib(root, &out)?;
+    engine.push(trig.clone());
     link_dll(&tc, &libc, &engine, &dlls.join("engine.dll"))?;
     // The client, the server and the menu: each its own module, as on the
     // X51v (R624: a tape's replay runs the whole game).
@@ -186,7 +191,7 @@ pub fn build(root: &Path) -> Result<(), String> {
         link_dll(
             &tc,
             &libc,
-            &[face.clone(), list_of(part)?],
+            &[face.clone(), list_of(part)?, trig.clone()],
             &dlls.join(format!("{part}.dll")),
         )?;
     }
@@ -349,6 +354,46 @@ fn c_file(
         return Err(format!("{}: didn't compile for the PC", src.display()));
     }
     Ok(obj)
+}
+
+/// The X51v's `sin` and `cos` (`hal/mem/src/trig.rs`) built for the PC
+/// as a static library (`ports/xash/pc/trig.rs`, K13 2026-12-22): picolibc's
+/// round differently in the last place, and a tape recorded on the PC
+/// drifted on the X51v by 1 to 4 ulps of the tram's velocity at c0a0's
+/// frame 608. Rust's own x86-64 target for Windows; lld takes its COFF
+/// archive as it takes the C objects.
+fn trig_lib(root: &Path, out: &Path) -> Result<PathBuf, String> {
+    let lib = out.join("rptrig.lib");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let o = Command::new(rustc)
+        .args([
+            "--edition",
+            "2024",
+            "--crate-type",
+            "staticlib",
+            "--crate-name",
+            "rptrig",
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "-C",
+            "opt-level=2",
+            "-C",
+            "panic=abort",
+            "--cfg",
+            "feature=\"pc-trig\"",
+            "-o",
+        ])
+        .arg(&lib)
+        .arg(root.join("ports/xash/pc/trig.rs"))
+        .output()
+        .map_err(|e| format!("rustc: {e}"))?;
+    if !o.status.success() {
+        return Err(format!(
+            "ports/xash/pc/trig.rs didn't build for the PC: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
+    }
+    Ok(lib)
 }
 
 /// A DLL linked by lld's MinGW mode: every function exported (the engine

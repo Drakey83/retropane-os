@@ -1398,10 +1398,11 @@ impl Wifi {
                 Doze::On => true,
                 Doze::Off => false,
             };
-        // R885: under a headset's card music the air chooses how Wi-Fi
-        // wakes (`image::wake_pick`): every fifth beacon (R866's guess,
-        // today-0180: 150-980 ms behind), every beacon, or awake
-        // (today-0167: clean), whichever let the headset take the most
+        // R885, R937: under a headset's card music, how Wi-Fi wakes
+        // (`image::wake_pick`): every fifth beacon, kept while the music
+        // plays clean, moved to every beacon or awake only after a 10 s
+        // window lagged (today-0180 lagged at every fifth; today-0216's
+        // trial of awake cut out)
         let pick = crate::image::wake_pick();
         let doze = if self.rx_ours && s.up() && !streaming {
             pick != 2

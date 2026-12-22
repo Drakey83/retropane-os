@@ -1,0 +1,416 @@
+# The Half-Life play-through as a taped, segmented run (K13, R816)
+
+The owner, 2026-12-22: "I want a full, fast as possibly, recreateable
+play-through ... we need to borrow from how they did it to get it to just
+work", and "don't just try to brute force your way to a solution".
+
+## Why the old way kept failing
+
+`cargo xtask hl-bot` plays the whole game live with a route-following bot.
+It is not repeatable:
+
+- The engine seeds its random numbers from the wall clock.
+- The frame time follows the PC's load.
+- Any change to the bot changes how every map plays.
+
+So each 6-hour run meets a new map where the bot loses its way (a
+crouch-only vent, a train ride, a trigger back), and the run is lost. Five
+whole runs, each ended by a different map. Nothing a run proved was kept
+for the next.
+
+## What others do (findings, not the answer)
+
+Half-Life's speedrun and TAS community solved this problem.
+
+- **Bunnymod XT and bxt-rs** ([BunnymodXT](https://www.github.com/YaLTeR/BunnymodXT),
+  [bxt-rs](https://github.com/YaLTeR/bxt-rs),
+  [features](https://github-wiki-see.page/m/YaLTeR/bxt-rs/wiki/Features)):
+  - A run is a script of inputs, frame by frame (`.hltas` "framebulks").
+  - It plays at a fixed frame time (`host_framerate`), so the game sees
+    the same step whatever the PC's speed.
+  - A segment starts from a save (`load tas-start`).
+  - It records live play into a script (`bxt_tas_recording_start`).
+  - They are open about its limits: "longer recordings, especially ones
+    that depend on the RNG, will eventually desync". The fix they name:
+    set `host_frametime` directly, because `host_framerate` loses precision
+    in the double-to-float-to-double round trip.
+  - They dump the RNG state for finding desyncs.
+- **Full-game TASes are segmented**, one script per stretch, joined
+  ([TASVideos, "segmented scripts 20:41"](https://tasvideos.org/Forum/Posts/372950)).
+- **[goldfork](https://github.com/sansblues/goldfork)** builds exact save
+  states because a Half-Life save and load is not exact.
+- **Not ours to run:** BXT hooks Valve's GoldSrc engine. Ours is Xash3D,
+  so the tool itself does not apply; its method does.
+
+## Our engine, read (target/ports-src/xash3d-fwgs)
+
+- **Random seed:** `COM_SetRandomSeed(0)` takes `time(NULL)`
+  (`engine/common/common.c:109`), so every run draws different numbers.
+- **Frame time:** `host_framerate` is applied only when no demo is being
+  recorded or played (`engine/common/host.c:645`), and it is a float.
+- **Shared seed:** each move's shared random seed (the weapons' spread)
+  is the network sequence number (`sv_client.c:3476`), which counts
+  every frame sent.
+- **Where moves are made:** one place, `CL_CreateCmd`
+  (`engine/client/cl_main.c:752`), after the client DLL's `CL_CreateMove`.
+  A move can be read there, or replaced.
+
+## The design: ours
+
+1. **The tape** is one file a map (`<map>.rpt`): the moves (angles,
+   movement, buttons, impulse, `msec`) as runs of identical frames, as in
+   hltas's framebulks, plus the bot's own commands at their frames (a
+   put-on's `rp_setpos`, a forced `changelevel`), so assists replay too.
+   It is a few KB a map, read as it plays, never whole in RAM (ADR-0039).
+2. **Exact steps:** while a tape records or plays, the engine's frame
+   time is set directly to 1/32 s, a double, exact in binary, with no cvar
+   round trip (bxt-rs's named fix, built in from the start). The random
+   seed is set at the segment's first frame from the map's name. The
+   network sequence the shared seed comes from is noted at that frame and
+   checked on replay.
+3. **Segments start from a load, not a transition:**
+   - On entering a map, the run saves and at once loads that save.
+   - The tape starts at the first frame after the load.
+   - A whole-game replay does the same at every map, so a segment played
+     alone and the same segment inside the whole game start from the
+     identical load. That removes goldfork's problem (save and load not
+     being exact) without building save states: both sides are always
+     after a load.
+4. **Sync marks:** every 32 frames the tape holds a short hash of the
+   player's position and the random state (bxt-rs's RNG dump, made
+   automatic). On replay a mismatch is caught at the exact frame, named
+   in the log.
+5. **A drift is repaired, not a failure:**
+   - On the PC a drift is a bug to find (the marks say where).
+   - On the X51v, whose processor may round its maths differently, a map
+     that drifts is finished by the bot from where it is, and the run goes
+     on. The log names the map and the frame.
+   - Before the X51v: `cargo xtask hl-tape emu` replays c0a0's tape on
+     the X51v's own kit in the emulator (the ARM's code, its software
+     floats), so a rounding difference shows on the PC first.
+   - On the X51v: `cargo xtask hl-campaign build` lays the tapes in the
+     bench kit, and `cargo xtask hl-campaign taped` runs the whole game
+     from c0a0 with them, the bot beside.
+6. **Making the tapes:**
+   - The bot plays each map once, recording.
+   - The first recording that reaches the map's exit is that map's tape,
+     and the bot is never needed for that map again.
+   - A map whose tape fails is re-recorded alone, from its entry save, in
+     minutes, never by a 6-hour run.
+7. **Checking:**
+   - `cargo xtask hl-tape check` plays every map's tape from its entry
+     save, without drawing (`r_norefresh`), at full speed, a few at once
+     at low priority.
+   - It names each map: passed, drifted at frame N, or no tape.
+   - The whole-game replay runs once at the end, as proof, and passes
+     because every segment did.
+
+## Why ours beats the original
+
+- **Repeatable:** a map once passed stays passed. A bot change or another
+  map's problem can never take it back.
+- **Fast:** fixed 1/32 s steps with nothing drawn run far faster than real
+  time on the PC. A failing map is redone alone, in minutes.
+- **Exact steps:** the frame time is exact from the start, where BXT
+  added it after desyncs.
+- **No save states needed:** every segment starts after a load, in both
+  the segment check and the whole run.
+- **Drift is caught and repaired:** sync marks name the frame; on the X51v
+  the bot finishes a drifted map instead of the run failing.
+- **Assists replay:** they are taped like any input, so even an assisted
+  map replays exactly. Assists can be removed later, map by map, without
+  risk to the rest.
+
+## What is measured before building on it
+
+These are measured, not assumed. Each is one short run on one map.
+
+1. **Do the same tape and the same load give the same play on the PC?**
+   - The test: c1a0 recorded once, replayed twice, each 32-frame sync mark
+     compared.
+   - Pass: every mark equal.
+   - If not, the first differing mark's frame names the cause.
+2. **Is a save identical on the same frame of a replay?** The entry-save
+   hash compared across two replays: the check that a whole replay's
+   segments start where they were recorded.
+3. **Does the shared seed (the network sequence) match after a load?**
+   It is logged at the segment's first frame in both.
+
+**Stop rule:** if test 1 fails three times after fixing what its first
+differing mark names, the design is wrong. Stop and write down why before
+anything else is built.
+
+## Status
+
+- 2026-12-22: designed. Nothing built yet. The bot fixes of the night
+  (c1a1c's vent 18f021f1; c2a2f's trigger back c3c2091c) stay, because the
+  bot is the tapes' recorder.
+- 2026-12-22, 08:06: built and test 1 passed. `tape_rp.c` (record, check,
+  play; driven by `cargo xtask hl-tape`), the engine's two hooks (the
+  frame step in `Host_Frame`, the taped move in `CL_CreateCmd`) and a
+  32 Hz shot clock. Recorded undrawn from c2a2e at about 4x real time:
+  c2a2e 8,662 frames (87 KB), c2a2f 418, c2a2g 4,854, c2a3 5,721.
+  Test 1 was run on c2a2e, the map in hand, instead of c1a0.
+  - The first replay drifted at frame 96, the mark the first differing
+    one named. Its cause was the tape's own word: `-rpplay` was also R425's
+    hand-play start in `in_rp.c`, which at 2 s put the player at the
+    fight's spot and gave god mode a second time (off). Renamed
+    `-rptapeplay`, and the test
+    `the_tapes_words_are_read_by_the_tape_alone` fails if any other
+    platform file reads a tape word. That counts as one of the stop rule's
+    three failures.
+  - The second replay matched every mark: 8,662 frames, 270 of 270 sync
+    marks (`local/runs/keep/k13-tape-check-0-exact.txt`).
+- 2026-12-22, 08:16: the other kept tapes checked. c2a2f replayed
+  exactly (418 frames, 13 marks); c2a2g and c2a3 drifted at their first
+  mark, frame 32, yet c2a2g still left at its taped frame (4,854) for the
+  taped map. Both maps are entered moving; c2a2e and c2a2f standing.
+  Marks now carry the values they hash (place, velocity, health, server
+  clock) and each segment logs its start, so a drift names the value.
+  - Measured on c2a2g: the server clock was equal (1.1000 at the start,
+    2.1006 at frame 32). The player was not: the recording began at
+    (-1926.75 -3694.66 -444.34) moving (0 144.68 -138.09), the replay at
+    (-1926.75 -3699.14 -440.06) at rest. The difference is exactly one
+    1/32 s frame of that velocity. The two ways into a segment differ:
+    the recording's save and load inside a running game moved him one
+    frame on; a replay's load from the command line stopped him.
+    (`local/runs/keep/k13-tape-check-2-cause.txt`.)
+  - Fix: the tape (RPT3) holds the player's state at frame 0 (place,
+    velocity, on-ground and ducking flags, and the server clock, which is
+    compared, never set). A replay puts him there and says when it had
+    to. The world's own state needs no such help: its clock is equal.
+    That is the second of the stop rule's three failures; each named its
+    cause.
+  - A tape cut off by its run's limit has no end record: it is no longer
+    kept, and a replay whose tape runs out says so and stops. A stopped
+    recording picks up with `hl-tape record from:N`, from the entry save
+    it made there.
+  - Proved, 08:21: c2a2g retaped with its start and replayed exactly,
+    4,854 frames, 151 of 151 marks; the replay said it put the player
+    (0.00 4.49 -4.28) on, at his taped velocity: the measured difference
+    (`local/runs/keep/k13-tape-check-2-exact.txt`).
+- 2026-12-22, 08:30: the whole game taping from c0a0 (27 maps in the
+  first 6 minutes). Built for the X51v while it runs, as section 5 says:
+  a replay given `-rpbot` as well hands a map to the bot at its first
+  drift (a sync mark, a move on the wrong frame, a missing move, a tape
+  for another map or one that ran out), and the next map's tape takes
+  over at its own start; the result line names the map and the frame
+  ("the bot finished it from frame N"). `-rptapedrift N` makes a drift at
+  frame N, to prove the hand-over on the PC. A check carries the bot's
+  routes for it. The tape's arithmetic matches the X51v's by
+  construction (R620's PC engine is the same C, picolibc and options;
+  no fast-math, no fused multiply-add on either, no `long double` in the
+  game's code), so the X51v run is expected to need the bot rarely.
+- 2026-12-22, 08:41: the first whole taping stopped itself at segment
+  29 (c1a2) and showed two faults, each fixed at its cause
+  (`local/runs/keep/k13-tape-whole-1-hang.log`):
+  - c1a0e to c1a0c went back and forth ten times. The bot's assist at
+    c1a0e's last point, the top of a lift he never rode, put him in mid
+    air inside the level change; he fell through it into c1a0c's way
+    back, then c1a0e's, until he fell clear. Fix (bot_rp.c): an assist at
+    the route's last point, its level change, takes the change itself,
+    as the bot's other forced changes do, and he lands standing where the
+    next map starts him.
+  - Those in-between maps never held him long enough to save ("Can't
+    savegame without a client!"), and ten segments began from nothing at
+    (0, 0, 0). Fix (tape_rp.c): a segment's save is asked only with him in
+    the game, the old file is deleted first, and a segment begins only
+    from its own save on the map it was made on; otherwise the save is
+    made again where he is now, and the log says so.
+  - The engine then went quiet on c1a2, busy, 4 minutes without a line,
+    after a state save. The same save, replayed alone, played past that
+    point (98 s, point 51 of 96): it does not repeat. The recording's
+    stall limit is now 3 minutes, so a repeat costs 3 minutes and resumes
+    from its segment with `from:N`.
+  - Retaping from c1a0e (`from:10`) with both fixes.
+- 2026-12-22, 08:53: the c1a2 stop repeated on the retaping at the same
+  moment, which made it provable. A sampler built for it (suspend the
+  thread, read its instruction pointer, name it from the DLL's symbols)
+  put the engine in `R_CreateDecalList` under `SaveGameState`, walking a
+  surface's decal chain that never ended. The engine's own memory, read
+  out while it spun, showed three decals pointing to themselves and
+  chains crossing from one surface to another.
+  - Cause: `Mod_LoadWorld` keeps the world when the same map loads again
+    ("already loaded?"), so its surfaces kept their decal chains, while
+    `R_NewMap` wiped the decal pool under them. The next decals were
+    appended to chains of reused pool entries and looped. Every segment
+    start (a save, then a load of the map he is on) does that, and so does
+    a player loading a quick save on the map he is on.
+  - Fix (the engine patch, ref_soft's `R_NewMap`): the world's surfaces
+    let go of their decals before the pool is wiped.
+  - Also: a stuck recording now keeps its finished tapes and entry saves
+    before the watcher ends it (it lost them before), and `from:N` takes
+    only its own entry save, so an older recording's saves, numbered
+    another way, are never mixed in.
+  - Retaping from c1a2 (`from:19`).
+  - Proved, 08:57: from c1a2's entry save the same autosave after the
+    headcrab fight finished ("Saving game to save/autosave.sav") and play
+    went on.
+- 2026-12-22, 09:09: taping since the decal fix, without a stop: c1a2
+  (segment 19, 7314 frames), c1a2a (2115), c1a2b (2702), the c1a2c side
+  trip (452) and back through c1a2b (2681), now c1a3. The new level-change
+  assist took c1a2b's last point straight into c1a3. One put-on landed in
+  a wall on c1a2b and the bot stepped back a point by itself, as built.
+- 2026-12-22, 09:23: segments 19 to 53 taped (c1a2 to c2a2f, On A Rail
+  nearly through), then c2a2g looped: point 50 assisted eleven times. He
+  stood right over it (3 units across) but 50 units above the route's
+  point, on a floor a lift parked up; each put-on raised him clear onto
+  it, 10 units outside the reach test's height. The three-in-a-row rule
+  had two ways out (a clear point within five ahead, or the level change
+  near the end) and neither held there, so it did nothing.
+  - Fix (bot_rp.c): the third way out: the point counts as reached and
+    he walks for the next (its leg's use made as a reached point makes it).
+  - The run held the engine in xtask's own process, so its tapes were
+    kept by hand as `keep` keeps them (000 to 053 and segment 54's entry
+    save); resumed `from:54` with the progress limit at 10 minutes, so a
+    loop like it ends in 10 minutes with the store kept, not 30.
+- 2026-12-22, 09:45: segments 54 to 71 taped (c2a2g, the c2a2g fix
+  proved, through c2a3, c2a4 and its c2a4f side trip, to c2a5 and c2a5w:
+  Questionable Ethics and the start of Surface Tension), then c2a5w and
+  c2a5x went round: c2a5w was played three times (segments 71, 73, 75)
+  and the loop guard skipped c2a5x with a forced level change to c2a5a
+  (segment 76, one frame). A skipped map isn't the whole game, so
+  segments 72 on are not kept.
+  - Cause (the route generator): c2a5w and c2a5x are joined twice
+    (landmarks `wtoxa` and `wtoxb`, 1,500 units apart). c2a5w's route
+    leaves by `wtoxb`, as the speedrun does, but c2a5x's route was worked
+    from the first trigger in c2a5w's list that leads there, `wtoxa`. He
+    came in 1,400 units from its first point; the put-on there stood him
+    in the `wtoxa` trigger back to c2a5w, whose one route sent him round
+    again.
+  - Fix, both ends of the class (any two maps joined more than once):
+    `hl-route` enters each visit through the level change the visit
+    before it really leaves by (the trigger its last point stands at),
+    and the bot, among the visits for the same way in, takes the one
+    starting nearest where he stands.
+  - Tapes 000 to 071 and entry saves to 072 kept by hand; the routes made
+    again, then `from:72`.
+- 2026-12-22, 10:40: segments 72 to 88 taped (c2a5x played across
+  properly with the c2a5w fix, then the rest of Surface Tension, Forget
+  About Freeman and the Lambda Core to c3a2d). Two faults, each fixed as
+  a class, and segments 85 on taped again:
+  - c4a1 (Xen) skipped. The map's arrival teleports the player from the
+    landmark at (0 2496) to "tele" at (96 1936) as it loads, before the
+    bot's first look; the route's first two points are the speedrunner's
+    at the landmark, so the bot walked back for them over the void, fell
+    into `deathfall` (a player_loadsaved) three times, and the loop guard
+    forced c4a2 after 15 s. Fix in the bot (`Bot_Rejoin`): on entry the
+    route starts at the nearest of its first 8 points within 160 units of
+    him, and mid-map, a move further in one look than 2,000 units a
+    second allows, with no load and no put-on of the bot's own, rejoins
+    the route at the nearest point ahead. Any map's teleport works with
+    no per-map script.
+  - c3a2a cut 5 points from its end: the 15-minute map limit ran out
+    while he was still making ground (points 348 to 365 in his last
+    minute, fighting alien grunts on a 370-point route). The limit now
+    counts from the last route point reached: 5 minutes with no new
+    point, or 45 minutes on one map in all.
+  - Tapes 000 to 088 and entry saves to 089 kept by hand (the c4a1 tape
+    and on discarded), then `from:85` so c3a2a is played whole.
+  - `from:85`: c3a2a played whole (31,126 frames, all 370 points, out by
+    its own level change). On c4a1 the rejoin worked (point 4, 40 units
+    from him), but the next point is the speedrun's: 1,500 units down
+    onto an island 1,840 across, crossed at strafed speed. Walked off, he
+    fell short into `deathfall` and the map was skipped again. Fix in the
+    bot: before a drop or a jump down, the gap is checked against the
+    engine's physics (a jump's 268 up, gravity 800, 320 across: about 770
+    units for that fall); a landing beyond it is put on, an assist. Tapes
+    085 to 088 and saves to 089 kept, then `from:89`.
+  - `from:89`: the long drop was put on as designed ("1,840 across and
+    1,496 down: a run off the edge reaches 767"), then he fell between
+    two islands (262 across, 37 down) and reloaded three times again. The
+    route tags that leg "walk", and its "jump" sits on the speedrunner's
+    takeoff (`hl-demo-routes` marks the takeoff, `hl-route` the landing;
+    the bot jumps 120 units before either), so he went over the edge in
+    the air. Two more general parts in the bot:
+    - an edge check: on the ground, the player's hull traced down from 20
+      units ahead to 72 below the point's height; no floor and no water
+      is a gap, jumped when the engine's jump reaches the point, else put
+      on;
+    - a fall net: in the air, falling, more than 200 units under both the
+      point left and the point walked for: put on the point (c4a1's
+      `deathfall` sheet lies at z -704, its islands near 150).
+  - With the three, c4a1 was crossed for the first time (the net caught
+    him three times between islands, the edge check jumped one gap), to
+    the route's end in 98 s. There the route grew: c4a1's level change is
+    use-only (spawnflags 2, fired by the map's own script), so standing in
+    its middle does nothing, and the bot appended the middle again each
+    time it was reached, 609 points in 30 s, each counted as progress (so
+    no limit started). Fix: the middle is appended once; reached again,
+    the level-change assist takes the change, sent once.
+- 2026-12-22, 11:02: **the whole game taped on the PC**, c0a0 to c5a1, in
+  100 segments (000 to 099; `from:89` taped the last eleven in 7.5 minutes of real time, engine build included,
+  29,821 frames). c4a1 played to its end with the three Xen fixes and left
+  by the level-change assist at once ("point 70 is the level change").
+  c4a2 to c4a1f were crossed with no stop: the fall net and the gap check
+  caught every Xen fall; c4a1b's 5,977 frames are mostly put-ons undone by
+  its arrival teleport (R972). c4a3 has no route: the Nihilanth's arena
+  needs the boss killed (the multi_manager `tele_exit_mm` fires
+  `change_to_c5a1`), so the bot's no-route assist changed level after
+  11 s. The tapes therefore cross the final boss, as they do the Gonarch,
+  by assist; a boss leg in the route format is R972's. Next: every tape
+  checked alone (`hl-tape check`), then the whole replay.
+- 2026-12-22, 11:20: three findings, and a retape of the whole game for them.
+  - **The checker loaded each segment twice.** A segment checked alone
+    starts from the save the command line loads, but the recorder's new
+    guard (a segment begins only from a save asked for on that map) saw
+    no map asked and made the save again, 0.1 s of server time later, so
+    every segment drifted at its first mark. Fixed (`tape_rp.c`): a save
+    the tape didn't ask for is taken as loaded. Checked again, segments
+    0 to 6 and 8 to 12 replayed exactly; 7 (c1a0d) drifted at frame 1,408,
+    still leaving at its taped frame, and 13 (c1a1a) at frame 32, 19 units
+    short a second in: the start state a check makes differs from the
+    recording's there in something the begin record doesn't hold (open).
+  - **PC tapes drift on the X51v by last-place rounding.** c0a0's tape,
+    replayed by the X51v's kit in the emulator, matched to frame 576 and
+    drifted at 608: x 1 ulp apart, the tram's velocity 2 and 4 ulps, the
+    level left at the same frame (the drift line now names each value
+    that differs, to the bit). Cause, by elimination: not picolibc's
+    float algorithms (`__OBSOLETE_MATH` the same on both), not its
+    machine folders (exactly rounded functions only), not the compiler
+    (no FMA, no fast-math, the same `-O2` and float literals), not the
+    fused dot (`rp_fdot.h`, proven bit-exact); the X51v's game modules
+    take our own integer `sin` and `cos` (`hal/mem/src/trig.rs`, R294),
+    the PC build picolibc's. Fix: the same `trig.rs` built for the PC
+    (`ports/xash/pc/trig.rs`, a static library each game DLL links before
+    picolibc). The tapes made before it are kept in
+    `target/hl-tape/store-old-picolibc-trig`.
+  - **The two bosses fought, not skipped** (`Bot_Boss`, R972): on a map
+    whose route reaches no exit, a live Nihilanth or Gonarch is fought.
+    From the game's source: the Gonarch is hurt only in hit group 1; the
+    Nihilanth's health stops at 1 until its crystals are broken (each
+    breakable's relay kills a recharger `n_rechargerN`) and a hit in group
+    2 opens the way to the killing shot. The bot shoots the crystal still
+    feeding it, then the boss at the middle of that hit box as the
+    engine's bullet trace builds it (`Mod_HullForStudio`), with the python,
+    letting go each quarter second so the gun reloads; out of sight 2 s,
+    he is put on the nearest world floor that sees the target (300 to
+    1,500 units, an assist); on its death the map's own ending plays for
+    30 s before any assist.
+  - **Proved, 11:28:** c0a0 taped on the PC with the X51v's `sin` and
+    `cos`, replayed by the X51v's kit in the emulator: exact, all 1,232
+    frames and 38 marks (`local/runs/keep/k13-tape-emu-3-trig-exact.log`;
+    before the fix it drifted at frame 608).
+  - **The load-frame drift (segments 7 and 13), found:** from a segment's
+    save asked to its first taped frame, the client's moves went to the
+    server untaped. Recording, those were the bot's held keys (+forward
+    and the like, which the tape never holds as commands: the moves carry
+    them); replaying, nobody's. So the same save left the player in a
+    different state each way, and the begin record put back only where he
+    was and how fast, not the ground, duck and step state the moves had
+    changed. Fix (`RP_TapeMove`): an empty move through those frames,
+    recording and replay alike, so what a load leaves is the save's alone.
+    The whole game is taped again with both fixes.
+  - **The clock-timed monster searches (segments 19, 24, 25, 26 of the
+    first retape), found and fixed:** the drift began in the monsters, not
+    the player (c1a3a's first grunt took 286 trial walks to start its task
+    recorded, 357 replayed). R432's two windows for route searches, a
+    frame's and a think's, read the wall clock, so a busier moment stopped
+    a search at another step and the monster chose otherwise. Now any run
+    that must repeat gives `-rpsearchwork 60` (`hltape::REPEAT`, beside
+    `-rpnoload`): both windows count trial steps, the frame's still one
+    shared by every monster. The X51v's replay gets the same words, so its
+    monsters choose as the PC's did; and a frame's cost is bounded by its
+    work on any machine. The count is a first value from the X51v's
+    measured step costs (R975 reads it on the device). Retaped again with
+    it.
