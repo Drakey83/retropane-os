@@ -710,17 +710,6 @@ pub mod link {
     /// headset's keys and the next sound's start answer within half a
     /// second; the radio is idle for ~98% of the time otherwise.
     pub const SNIFF_PARAMS: [u16; 4] = [800, 400, 4, 1];
-    /// R937: sniff for a game controller's link while a headset plays: its
-    /// anchors every 7.5-11.25 ms (12-18 slots, game controllers' usual
-    /// range, so no input lag a player feels), 4 slots listened, 2 more
-    /// after traffic. A controller kept awake (as the headset is) takes
-    /// air every slot pair it is polled; the owner heard the A50 worse
-    /// with the controller on, much worse with Wi-Fi streaming too
-    /// (2026-12-22). In sniff it is heard 89-133 times a second, more
-    /// than its reports (37-93 a second, today-0216 and 0218), at 11.25
-    /// ms of input delay at most; the log says its longest gap between
-    /// reports and the interval the radio agreed.
-    pub const PAD_SNIFF: [u16; 4] = [18, 12, 4, 2];
     /// HCI_Write_Link_Policy_Settings.
     pub const WRITE_LINK_POLICY: u16 = 0x080D;
     /// HCI_Flush: the link's pieces waiting in the radio thrown away now

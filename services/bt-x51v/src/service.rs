@@ -1447,10 +1447,11 @@ impl Service {
                         note(Event::Gone(was));
                     }
                     let kind = self.on_secure(a, h, just_paired == Some(a), now);
-                    // R937: a controller sniffs, so the headset keeps the air
-                    if kind == Kind::Controller {
-                        self.host.let_sniff(port, h);
-                    }
+                    // R937: no sniff for a controller: today-0221 put it in
+                    // sniff at 18 slots and the A50's room fell from ~50
+                    // pieces a second to 7, its link lost 15 s into the song
+                    // (the BRF6150 schedules a sniffing link badly beside a
+                    // streaming one); every link stays awake
                     note(Event::Connected(a, kind));
                 }
                 Note::Gone(h, _) => {

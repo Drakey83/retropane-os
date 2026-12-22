@@ -1336,7 +1336,7 @@ pub(super) fn bt_pass(
         if SAID.with(|s| (s.1, s.2, s.3, s.4)) != (r, f, ch, have) || r == 0 {
             let _ = writeln!(
                 RunLog,
-                "bluetooth: controller channels {ch:06b}, SDP open {sdp} with {have} bytes, radio pieces {} ({} refused), events {}; {} reports, {} full, {} refused, {} points, the last {} ms ago, the longest gap between two {} ms; sniff (mode, slots) {:?}; first full {:02x?}",
+                "bluetooth: controller channels {ch:06b}, SDP open {sdp} with {have} bytes, radio pieces {} ({} refused), events {}; {} reports, {} full, {} refused, {} points, the last {} ms ago, the longest gap between two {} ms; first full {:02x?}",
                 acl.0,
                 acl.1,
                 acl.2,
@@ -1346,7 +1346,6 @@ pub(super) fn bt_pass(
                 b.svc.points,
                 ms.wrapping_sub(b.svc.last_rep),
                 core::mem::take(&mut b.svc.rep_gap),
-                b.svc.host.pad_mode,
                 &b.svc.first_full[..usize::from(f)]
             );
         }
