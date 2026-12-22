@@ -93,3 +93,59 @@ Each with its expected gain on the Game Mode play above (~38 ms a frame,
 
 What's left beyond tonight: items 3-6, and the CPU side once the GPU path
 is no longer the limit (the float helpers, the models' path, sound).
+
+## Found overnight: Game Mode never had its pump thread (R959, 1bd2f2b9)
+
+The emulator's Game Mode run (`cargo xtask emu-game --xash`, c1a0) with
+item 1's lines said **"rt: R959 no thread for the pump: its beats run only
+at the main thread's unmasks"**. The runner is linked at the large
+region's base (0x78000000: its modules reach it with a plain branch,
+ADR-0039 rule 2), and `SYS_THREAD` refused any entry at or above the
+32 MiB slot. So the runner's pump thread was refused in every Game Mode
+run, and the runner fell back silently to beating at each unmask. Every
+TA done and every render end was then seen only when the main thread
+next unmasked or read the clock: the 7-10 ms late of the X51v's logs.
+None of item 4's three candidates (a long call, a more urgent thread,
+the mask) was the cause.
+
+The fix: `layout::game_entry` takes the game's slot and its large
+region, host-tested, and the runner logs both a refusal and the thread's
+start. In the emulator, after the fix: "the pump's thread runs", ~4,900
+beats per 5 s, 5 or fewer woken over 2 ms late, the TA's done seen at
+most 0.5 ms late (1.3-2.0 before), and 23.1 / 35.4 / 33.3 fps against
+22.7 / 34.3 / 32.5. The emulator gains little because its late look was
+small. On the X51v up to 7-10 ms a frame should come back: 38 -> ~29-31
+ms, 26 -> ~32-34 fps, to be measured. Also seen: ~80% of beats find the
+mask held (the main thread inside a system call into the runner) and run
+at its unmask, at most 0.3 ms later in the emulator. The X51v run says
+whether that holds there.
+
+Item 2 (the chain check's kept runs): the kernel's chain call took
+1.0-1.1 ms each in the emulator with it.
+
+Rule 0: a textbook kernel checks a thread's entry against the process's
+one code segment, and a silent fallback hid the refusal for weeks. Ours
+checks the game's whole own address space (as its memory checks already
+did) and says every refusal in the log.
+
+## The morning kit (one change each, unattended, 5% volume)
+
+The card must be staged again: the runner changed. `cargo xtask xash-os`
+with `RETROPANE_XASH_EXTRA='+map c1a0 -rpend 150'`, `os-build --stage I:`,
+then each image built with `RP_KIT_QUIET=1 RP_TODAY_AUTO_GAME=10
+RP_TODAY_AUTO_GAME_END=200` and `cargo xtask load rp-today`.
+
+1. **The pump's thread (1bd2f2b9), the change that matters:** the R959
+   lines and the frame rate, against today-0201's ~26 fps and 7-10 ms
+   late. Expected: the TA's done seen within ~1 ms, ~32-34 fps.
+2. **Before it, if time allows: the same image at 2cfeb05a's kernel**
+   (no pump thread, the chain check in), for the like-for-like
+   difference on the same map (the R959 line then says "no thread").
+3. **The owner's play**, with the controller and the headset off, as
+   today-0201, for the number he sees.
+
+The first unattended run tonight (00:14, HEAD 5f57f7cb's tree with the
+auto-game switch) did not come back to the loader by 01:25 (RP26-0001
+still listed, USB alive). Its card log is read when the X51v is next at
+the loader. That image's R959 line said nothing either way: it had no
+pump thread.
