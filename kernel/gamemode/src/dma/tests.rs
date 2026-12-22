@@ -560,11 +560,7 @@ fn a_chain_alternating_between_buffers_asks_each_buffer_and_the_window_once() {
     // the two that alternate asked at their first touch and once more at
     // their lowest; the third, now and then, each time it comes (31
     // times), and the run it pushed out once after it.
-    assert!(
-        m.inner.asked <= 4 + 2 * 31,
-        "{} questions",
-        m.inner.asked
-    );
+    assert!(m.inner.asked <= 4 + 2 * 31, "{} questions", m.inner.asked);
     assert_eq!(m.devices, 1, "one window, one question");
     // Every descriptor as the plain walk gives it.
     for (k, d) in chain.iter().enumerate() {
