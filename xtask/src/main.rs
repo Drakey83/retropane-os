@@ -331,7 +331,7 @@ commands:
             menu's background is made for the screen on the way
             (xtask/src/hlprep.rs) and the engine's 30th frame comes back
             as target/xash-modules/frame.png
-  hl-tape record [map|from:N] [secs] | check [N|N,M,..] | play [N]  the play-through taped
+  hl-tape record [map|from:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]  the play-through taped
             map by map and replayed exactly (docs/research/hl-taped-run.md)
   hl-bot [map] [secs] the campaign bot plays from a map on the PC build
             (R737; its lines in local/runs/hl-bot.txt)
@@ -2439,6 +2439,9 @@ fn hl_tape(rest: &[String]) -> Result {
     // two threads for the PC host's model, as hl-bot (the owner's PC runs
     // low priority, 2026-12-14): the command runs itself again with it set,
     // after the PC engine is built from the sources as they are
+    if what == "emu" {
+        return hl_tape_emu(rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(60));
+    }
     if std::env::var_os("LEGACYSYNC_THREADS").is_none() {
         xashpc::build(&root)?;
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -2532,7 +2535,7 @@ fn hl_tape(rest: &[String]) -> Result {
         "play" => vec![hltape::Mode::Play(number(1).unwrap_or(0))],
         _ => {
             return Err(
-                "usage: cargo xtask hl-tape record [first-map|from:N] [secs] | check [N|N,M,..] | play [N]"
+                "usage: cargo xtask hl-tape record [first-map|from:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]"
                     .into(),
             );
         }
@@ -2570,6 +2573,58 @@ fn hl_tape(rest: &[String]) -> Result {
     let (taped, exact, not) = hltape::counts(&all);
     println!(
         "    hl-tape {tag}: {taped} taped, {exact} replayed exactly, {not} not; lines in {}",
+        f.display()
+    );
+    Ok(())
+}
+
+/// `cargo xtask hl-tape emu [secs]` (K13): the first segment's tape (c0a0,
+/// taped on the PC) replayed by the X51v's own kit in the emulator, as the
+/// X51v's whole run starts: `+map c0a0`, then the segment's save and load
+/// made on the X51v itself (a PC save is never needed there). `secs` of
+/// play at most. Whether the PC's tapes replay exactly on the ARM's code
+/// and software floats, before the X51v is free; the lines in
+/// `local/runs/hl-tape-emu.txt`.
+fn hl_tape_emu(secs: u32) -> Result {
+    let root = workspace_root();
+    let game = hl_files()?;
+    let tape = hltape::store(&root).join("tapes").join("000.rpt");
+    let bytes = std::fs::read(&tape).map_err(|e| format!("{}: {e}", tape.display()))?;
+    // the loader and every other image first, as emu-xash-kit
+    cross()?;
+    let mut kit = xash_kit()?;
+    let line = xashkit::os_args(&format!(
+        "+map c0a0 -rptapeplay -rpnoload -rpend {secs} -rplimit {} -log +r_norefresh 1",
+        xashkit::LIMIT_SECS
+    ));
+    xashkit::args_fit(&line)?;
+    let folder = xashkit::FOLDER;
+    for f in &mut kit.card {
+        if f.0 == format!("{folder}/args.txt") {
+            f.1 = line.clone().into_bytes();
+        }
+    }
+    kit.card
+        .push((format!("{folder}/game/valve/tapes/000.rpt"), bytes));
+    eprintln!("    hl-tape emu: {line}");
+    let text = emu::boot_xash_tape(&root, &kit, &game)?;
+    let tape_lines: String = text
+        .lines()
+        .filter_map(|l| l.find("rp-tape:").map(|at| &l[at..]))
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    let f = root.join("local").join("runs").join("hl-tape-emu.txt");
+    std::fs::write(&f, &text).map_err(|e| format!("{}: {e}", f.display()))?;
+    eprint!(
+        "{}",
+        tape_lines
+            .lines()
+            .map(|l| format!("    {l}\n"))
+            .collect::<String>()
+    );
+    let (taped, exact, not) = hltape::counts(&tape_lines);
+    println!(
+        "    hl-tape emu: {taped} taped, {exact} replayed exactly, {not} not; the run's lines in {}",
         f.display()
     );
     Ok(())

@@ -183,3 +183,37 @@ anything else is built.
     4,854 frames, 151 of 151 marks; the replay said it put the player
     (0.00 4.49 -4.28) on, at his taped velocity: the measured difference
     (`local/runs/keep/k13-tape-check-2-exact.txt`).
+- 2026-12-22, 08:30: the whole game taping from c0a0 (27 maps in the
+  first 6 minutes). Built for the X51v while it runs, as section 5 says:
+  a replay given `-rpbot` as well hands a map to the bot at its first
+  drift (a sync mark, a move on the wrong frame, a missing move, a tape
+  for another map or one that ran out), and the next map's tape takes
+  over at its own start; the result line names the map and the frame
+  ("the bot finished it from frame N"). `-rptapedrift N` makes a drift at
+  frame N, to prove the hand-over on the PC. A check carries the bot's
+  routes for it. The tape's arithmetic matches the X51v's by
+  construction (R620's PC engine is the same C, picolibc and options;
+  no fast-math, no fused multiply-add on either, no `long double` in the
+  game's code), so the X51v run is expected to need the bot rarely.
+- 2026-12-22, 08:41: the first whole taping stopped itself at segment
+  29 (c1a2) and showed two faults, each fixed at its cause
+  (`local/runs/keep/k13-tape-whole-1-hang.log`):
+  - c1a0e to c1a0c went back and forth ten times. The bot's assist at
+    c1a0e's last point, the top of a lift he never rode, put him in mid
+    air inside the level change; he fell through it into c1a0c's way
+    back, then c1a0e's, until he fell clear. Fix (bot_rp.c): an assist at
+    the route's last point, its level change, takes the change itself,
+    as the bot's other forced changes do, and he lands standing where the
+    next map starts him.
+  - Those in-between maps never held him long enough to save ("Can't
+    savegame without a client!"), and ten segments began from nothing at
+    (0, 0, 0). Fix (tape_rp.c): a segment's save is asked only with him in
+    the game, the old file is deleted first, and a segment begins only
+    from its own save on the map it was made on; otherwise the save is
+    made again where he is now, and the log says so.
+  - The engine then went quiet on c1a2, busy, 4 minutes without a line,
+    after a state save. The same save, replayed alone, played past that
+    point (98 s, point 51 of 96): it does not repeat. The recording's
+    stall limit is now 3 minutes, so a repeat costs 3 minutes and resumes
+    from its segment with `from:N`.
+  - Retaping from c1a0e (`from:10`) with both fixes.

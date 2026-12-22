@@ -54,12 +54,17 @@ static struct
 	int     seg;      // the segment's number
 	uint32_t frame;   // frames since the segment's first
 	char    map[32];
+	char    saving[32];    // the map the segment's save was asked on
 	file_t  *f;
 	byte    buf[TAPE_BUF];
 	int     len, at;  // play: bytes in buf, read so far; record: bytes in buf
 	int     eof;
 	usercmd_t last;   // the last move written or read
 	int     drifted;
+	int     rescue;   // -rptapeplay with -rpbot (the X51v's run): a drift hands the map to the bot
+	int     bot;      // this segment's map is the bot's, from frame bot_at
+	uint32_t bot_at;
+	uint32_t drift_at; // -rptapedrift N: a drift made at frame N of each segment (the rescue's test)
 	uint32_t syncs, moves;
 	int     htype;    // play: the next record's type, read (-1: not yet)
 	uint32_t hframe;  // and its frame
@@ -195,6 +200,22 @@ static void T_Seed( void )
 	COM_SetRandomSeed( 0x5EED + tape.seg * 7919 + (int)tape.frame );
 }
 
+/* a drift: said once; in a rescued replay (the X51v's: `-rpbot` given
+   too) the bot finishes the map from where the player is, and the next
+   map's tape takes over at its own start (docs/research/hl-taped-run.md,
+   "A drift is repaired, not a failure") */
+static void T_Drift( void )
+{
+	tape.drifted = 1;
+	if( tape.mode == 2 && tape.rescue && !tape.bot )
+	{
+		tape.bot = 1;
+		tape.bot_at = tape.frame;
+		Con_Printf( "rp-tape: segment %d (%s): the bot finishes the map from frame %u\n", tape.seg, tape.map,
+			tape.frame );
+	}
+}
+
 static void T_Begin( void )
 {
 	char path[64];
@@ -205,12 +226,20 @@ static void T_Begin( void )
 	tape.len = tape.at = tape.eof = 0;
 	tape.htype = -1;
 	tape.drifted = 0;
+	tape.bot = 0;
+	tape.bot_at = 0;
 	tape.syncs = tape.moves = 0;
 	memset( &tape.last, 0, sizeof( tape.last ));
 	tape.f = FS_Open( path, tape.mode == 1 ? "wb" : "rb", tape.mode == 1 );
 	if( !tape.f )
 	{
 		Con_Printf( "rp-tape: segment %d (%s): %s can't be opened\n", tape.seg, tape.map, path );
+		if( tape.mode == 2 && tape.rescue )
+		{
+			tape.state = T_RUN;
+			T_Drift( );
+			return;
+		}
 		tape.state = T_DONE;
 		if( tape.mode == 2 )
 			Cbuf_AddText( "quit\n" );
@@ -252,7 +281,8 @@ static void T_Begin( void )
 		{
 			Con_Printf( "rp-tape: segment %d: %s is taped for %s, the game is on %s\n", tape.seg, path,
 				map, tape.map );
-			tape.drifted = 1;
+			tape.state = T_RUN;
+			T_Drift( );
 		}
 		else if( me )
 		{
@@ -306,7 +336,9 @@ static void T_End( void )
 		int      i;
 
 		/* anything but the end left: the replay left the map early */
-		if( T_Peek( ) != 'E' )
+		if( tape.bot )
+			;
+		else if( T_Peek( ) != 'E' )
 			tape.drifted = 1;
 		else
 		{
@@ -315,14 +347,18 @@ static void T_End( void )
 				next[i] = (char)T_GetU8( );
 			next[31] = 0;
 		}
-		if( !tape.drifted && at == tape.frame && !Q_stricmp( next, sv.name ))
+		if( tape.bot )
+			Con_Printf( "rp-tape: segment %d (%s) did not replay exactly: the bot finished it from frame %u, on to %s at frame %u\n",
+				tape.seg, tape.map, tape.bot_at, sv.name, tape.frame );
+		else if( !tape.drifted && at == tape.frame && !Q_stricmp( next, sv.name ))
 			Con_Printf( "rp-tape: segment %d (%s) replayed exactly: %u frames, %u sync marks, on to %s\n",
 				tape.seg, tape.map, tape.frame, tape.syncs, sv.name );
 		else
 			Con_Printf( "rp-tape: segment %d (%s) did not replay exactly: left at frame %u for %s, taped at %u for %s\n",
 				tape.seg, tape.map, tape.frame, sv.name, at, next );
 	}
-	FS_Close( tape.f );
+	if( tape.f )
+		FS_Close( tape.f );
 	tape.f = NULL;
 	tape.seg++;
 	tape.state = T_IDLE;
@@ -349,6 +385,9 @@ static int T_On( void )
 		if( !tape.mode )
 			return 0;
 		tape.only = Sys_CheckParm( "-rponly" ) ? 1 : 0;
+		tape.rescue = tape.mode == 2 && Sys_CheckParm( "-rpbot" ) ? 1 : 0;
+		if( Sys_GetParmFromCmdLine( "-rptapedrift", v ))
+			tape.drift_at = (uint32_t)Q_atoi( v );
 		if( Sys_GetParmFromCmdLine( "-rpfrom", v ))
 			tape.seg = bound( 0, Q_atoi( v ), 999 );
 		/* a segment played alone starts from its save, loaded by the
@@ -388,12 +427,20 @@ int RP_TapeEvents( void )
 	if( !T_On( ))
 		return 1;
 	RP_ShotClockStep( );
-	active = cls.state == ca_active && SV_Active( ) && sv.name[0];
+	/* with him in the game: K13's whole taping (2026-12-22) asked for a
+	   segment's save in a map he was falling out of again, "Can't
+	   savegame without a client!", and ten segments began from nothing at
+	   (0, 0, 0) */
+	active = cls.state == ca_active && SV_Active( ) && sv.name[0] && T_Player( );
 	switch( tape.state )
 	{
 	case T_IDLE:
 		if( active )
 		{
+			/* the old one gone first, so a save that didn't take is seen
+			   as one (below), never loaded in its place */
+			FS_Delete( va( "save/rpt-%03d.sav", tape.seg ));
+			Q_strncpy( tape.saving, sv.name, sizeof( tape.saving ));
 			Cbuf_AddText( va( "save rpt-%03d\nload rpt-%03d\n", tape.seg, tape.seg ));
 			tape.state = T_WAIT_GONE;
 		}
@@ -403,8 +450,18 @@ int RP_TapeEvents( void )
 			tape.state = T_WAIT_BACK;
 		return 0;
 	case T_WAIT_BACK:
-		if( active )
-			T_Begin( );
+		if( !active )
+			return 0;
+		/* a segment begins only from its own save, on the map it was
+		   made on: else the save is made again where he is now */
+		if( Q_stricmp( sv.name, tape.saving ) || !FS_FileExists( va( "save/rpt-%03d.sav", tape.seg ), true ))
+		{
+			Con_Printf( "rp-tape: segment %d's save on %s didn't take (on %s now): made again\n", tape.seg,
+				tape.saving, sv.name );
+			tape.state = T_IDLE;
+			return 0;
+		}
+		T_Begin( );
 		return tape.state == T_RUN;
 	case T_RUN:
 		if( Q_stricmp( sv.name, tape.map ))
@@ -415,7 +472,13 @@ int RP_TapeEvents( void )
 		/* a tape with nothing left and no end record (a recording cut off
 		   by its run's limit): said, and the replay stops there, never
 		   idling out the run's hours */
-		if( tape.mode == 2 && T_Peek( ) < 0 )
+		if( tape.mode == 2 && !tape.bot && tape.rescue && T_Peek( ) < 0 )
+		{
+			Con_Printf( "rp-tape: segment %d (%s): its tape ran out at frame %u, before the map's end\n", tape.seg,
+				tape.map, tape.frame );
+			T_Drift( );
+		}
+		else if( tape.mode == 2 && !tape.bot && T_Peek( ) < 0 )
 		{
 			Con_Printf( "rp-tape: segment %d (%s) did not replay exactly: its tape ran out at frame %u, before the map's end\n",
 				tape.seg, tape.map, tape.frame );
@@ -429,6 +492,17 @@ int RP_TapeEvents( void )
 	default:
 		return 0;
 	}
+
+	if( tape.mode == 2 && tape.drift_at && tape.frame == tape.drift_at && !tape.drifted )
+	{
+		Con_Printf( "rp-tape: segment %d (%s): a drift made at frame %u (-rptapedrift)\n", tape.seg, tape.map,
+			tape.frame );
+		T_Drift( );
+	}
+
+	/* the bot's map: nothing more read from its tape */
+	if( tape.bot )
+		return 1;
 
 	/* the sync mark */
 	if( tape.frame % TAPE_SYNC == 0 )
@@ -459,13 +533,13 @@ int RP_TapeEvents( void )
 			tape.syncs++;
 			if(( at != tape.frame || want != h ) && !tape.drifted )
 			{
-				tape.drifted = 1;
 				Con_Printf( "rp-tape: segment %d (%s) drifted at frame %u (mark of frame %u)\n",
 					tape.seg, tape.map, tape.frame, at );
 				Con_Printf( "rp-tape:   taped: time %.4f at (%.2f %.2f %.2f) moving (%.2f %.2f %.2f) health %.1f\n",
 					w.time, w.at[0], w.at[1], w.at[2], w.vel[0], w.vel[1], w.vel[2], w.health );
 				Con_Printf( "rp-tape:   now:   time %.4f at (%.2f %.2f %.2f) moving (%.2f %.2f %.2f) health %.1f\n",
 					m.time, m.at[0], m.at[1], m.at[2], m.vel[0], m.vel[1], m.vel[2], m.health );
+				T_Drift( );
 			}
 		}
 	}
@@ -536,7 +610,7 @@ void RP_TapeMove( usercmd_t *cmd )
 {
 	usercmd_t *l = &tape.last;
 
-	if( !T_On( ) || tape.state != T_RUN )
+	if( !T_On( ) || tape.state != T_RUN || tape.bot )
 		return;
 	if( tape.mode == 1 )
 	{
@@ -593,9 +667,9 @@ void RP_TapeMove( usercmd_t *cmd )
 		if( m & M_WEAPON ) l->weaponselect = (byte)T_GetU8( );
 		if( at != tape.frame && !tape.drifted )
 		{
-			tape.drifted = 1;
 			Con_Printf( "rp-tape: segment %d (%s): the move of frame %u came at frame %u\n", tape.seg,
 				tape.map, at, tape.frame );
+			T_Drift( );
 		}
 		cmd->lerp_msec = l->lerp_msec;
 		cmd->msec = l->msec;
@@ -616,8 +690,8 @@ void RP_TapeMove( usercmd_t *cmd )
 		memset( cmd, 0, sizeof( *cmd ));
 		if( !tape.drifted )
 		{
-			tape.drifted = 1;
 			Con_Printf( "rp-tape: segment %d (%s): no move taped for frame %u\n", tape.seg, tape.map, tape.frame );
+			T_Drift( );
 		}
 	}
 }

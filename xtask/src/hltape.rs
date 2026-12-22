@@ -189,6 +189,11 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
             }
         }
         Mode::Check(_) | Mode::Play(_) => {
+            // the bot's routes too: a replay given `-rpbot` (the X51v's)
+            // hands a drifted map to the bot
+            let routes = hlbot::routes(root).0;
+            std::fs::copy(&routes, bvalve.join("rpbot.txt"))
+                .map_err(|e| format!("{}: {e}", routes.display()))?;
             if segments(root).is_empty() {
                 return Err(format!(
                     "{}: no tapes yet (cargo xtask hl-tape record)",
@@ -288,7 +293,14 @@ mod tests {
     /// platform file reads too turns its run on as well (the first replay,
     /// 2026-12-22, used `-rpplay`, R425's hand-play start, which put the
     /// player at the fight's spot 3 s in and toggled god mode back off).
-    const TAPE_WORDS: [&str; 5] = ["-rptape", "-rptapeplay", "-rponly", "-rpfrom", "-rptapelog"];
+    const TAPE_WORDS: [&str; 6] = [
+        "-rptape",
+        "-rptapeplay",
+        "-rponly",
+        "-rpfrom",
+        "-rptapelog",
+        "-rptapedrift",
+    ];
 
     #[test]
     fn only_tapes_taped_to_their_end_are_kept_and_a_recording_picks_up_where_it_stopped() {

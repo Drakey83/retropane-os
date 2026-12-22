@@ -668,6 +668,24 @@ static void Bot_Assist( const botpoint_t *p, float d )
 		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 		return;
 	}
+
+	/* a put-on at the route's last point, its level change, takes the
+	   change itself (K13's whole taping, 2026-12-22: c1a0e's point 68, the
+	   top of a lift he never rode, put him in mid air in the trigger; he
+	   fell through it into c1a0c's way back, then c1a0e's, ten times
+	   before he fell clear, and the in-between maps never stood still
+	   long enough to save). The forced change, as the paths above make
+	   it, lands him where the next map starts him, standing. */
+	if( Bot_Next( ) && bot.at + 1 >= bot.n )
+	{
+		bot.assists++;
+		bot.total_assists++;
+		Bot_Say( "rp-bot: assist %d on %s: point %d is the level change: changed level to %s\n",
+			bot.assists, bot.map, bot.at + 1, bot.to );
+		bot.forced_t = sv.time;
+		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		return;
+	}
 	vec3_t  at;
 	int     lift = 0;
 

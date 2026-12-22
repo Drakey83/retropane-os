@@ -285,6 +285,8 @@ and ends by updating this section.
    - [ ] every map taped from c0a0; every tape checked; failures retaped alone
    - [ ] the whole game replayed from the tapes on the PC (`hl-tape play`)
    - [ ] the same tapes on the X51v (a drifted map finished by the bot)
+   - [ ] first, the c0a0 tape on the X51v's own code in the emulator
+     (`cargo xtask hl-tape emu`): the ARM's arithmetic before the device
 6. **Half-Life's frame rate in Game Mode (2026-12-21 overnight, branch
    `claude/affectionate-mcclintock-483bb6`, sheet
    [hl-gamemode-fps-2026-12-21.md](research/sheets/hl-gamemode-fps-2026-12-21.md)):**
