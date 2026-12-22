@@ -338,3 +338,15 @@ anything else is built.
     time it was reached, 609 points in 30 s, each counted as progress (so
     no limit started). Fix: the middle is appended once; reached again,
     the level-change assist takes the change, sent once.
+- 2026-12-22, 11:02: **the whole game taped on the PC**, c0a0 to c5a1, in
+  100 segments (000 to 099; `from:89` taped the last eleven in 19 minutes,
+  29,821 frames). c4a1 played to its end with the three Xen fixes and left
+  by the level-change assist at once ("point 70 is the level change").
+  c4a2 to c4a1f were crossed with no stop: the fall net and the gap check
+  caught every Xen fall; c4a1b's 5,977 frames are mostly put-ons undone by
+  its arrival teleport (R972). c4a3 has no route: the Nihilanth's arena
+  needs the boss killed (the multi_manager `tele_exit_mm` fires
+  `change_to_c5a1`), so the bot's no-route assist changed level after
+  11 s. The tapes therefore cross the final boss, as they do the Gonarch,
+  by assist; a boss leg in the route format is R972's. Next: every tape
+  checked alone (`hl-tape check`), then the whole replay.
