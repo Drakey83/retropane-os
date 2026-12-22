@@ -139,6 +139,15 @@ static struct
 	int         same_at;           // the point the last assist was made at (-1: none this map)
 	int         same_n;            // assists in a row made at it
 	double      moved_t;           // when the bot last put him somewhere itself (rp_setpos)
+	int         short_route;       // the route reaches no exit ("reached false", or none)
+	int         boss;              // the boss fought (edict number), or 0
+	int         boss_group;        // the hit group it is hurt in
+	int         boss_target;       // what is shot now: the boss or a crystal feeding it
+	double      boss_t;            // when the fight began (0: none yet this map)
+	double      boss_look_t;       // when a boss was last looked for
+	double      boss_seen_t;       // when the target was last in his sight
+	double      boss_ammo_t;       // when the ammo was last given
+	double      boss_dead_t;       // when the boss died (0: alive or none)
 } bot;
 
 /* whether the player's hull at `at` starts in something solid */
@@ -325,6 +334,9 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 	bot.n = bot.legs = bot.at = 0;
 	bot.have = 0;
 	bot.to[0] = 0;
+	bot.short_route = 0;
+	bot.boss = bot.boss_target = 0;
+	bot.boss_t = bot.boss_look_t = bot.boss_seen_t = bot.boss_ammo_t = bot.boss_dead_t = 0.0;
 	/* the points' room only in a bot run (32 KiB the kits' engine never
 	   holds otherwise) */
 	if( !bot.p )
@@ -410,7 +422,9 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 			}
 			if( pass == 0 || !in )
 				continue;
-			if( !Q_strncmp( buf, "  then ", 7 ))
+			if( !Q_strncmp( buf, "reached false", 13 ))
+				bot.short_route = 1;
+			else if( !Q_strncmp( buf, "  then ", 7 ))
 			{
 				botleg_t *l;
 				char     *at = Q_strstr( buf, " at " );
@@ -539,6 +553,311 @@ static int Bot_Enemy( const vec3_t eye )
 		best = i;
 	}
 	return best;
+}
+
+/* ---- the bosses (K13, R972) ----
+
+   Two maps' way out waits on a boss's death: c4a3's (the Nihilanth: its
+   death teleports him to the petal whose trigger changes level to c5a1)
+   and c4a2b's (the Gonarch: its last node breaks the floor to the level
+   change). The whole taping of 2026-12-22 crossed both by assists, the
+   end of the game unplayed. The game's own rules, read in its source
+   (hlsdk dlls/nihilanth.cpp, bigmomma.cpp), say how each dies: the
+   Gonarch is hurt only in hit group 1 (its sack); the Nihilanth's health
+   stops at 1 until its crystals are broken (each breakable's relay kills
+   one recharger, `n_recharger<N>`), its head opens, and a hit in group 2
+   (the brain) lets the next shot kill. So: a boss fought only where the
+   route reaches no exit, a crystal still feeding it shot first, the boss
+   then at the middle of the hit box it is hurt in, taken from the engine's
+   own boxes (Mod_HullForStudio, as the bullet's trace takes them); out of
+   sight 2 s, he is put on the nearest floor that sees it (an assist, as a
+   put-on on a route is). Rule 0: a TAS plays a boss with a script of
+   aims made by hand for one route; ours reads where the game hurts the
+   boss and finds its own place to shoot from, for any route into it. */
+
+/* the hit group a boss is hurt in, or 0 for no boss */
+static int Bot_BossGroup( const char *c )
+{
+	if( !Q_strcmp( c, "monster_nihilanth" ))
+		return 2;
+	if( !Q_strcmp( c, "monster_bigmomma" ))
+		return 1;
+	return 0;
+}
+
+/* the middle of the first hit box of `group` on a studio monster, as the
+   engine builds it for a bullet's trace (six planes a box, two to an axis
+   of its bone; the bone's axes are its normals) */
+static int Bot_HitboxMid( edict_t *e, int group, vec3_t out )
+{
+	model_t       *mod = SV_ModelHandle( e->v.modelindex );
+	studiohdr_t   *h;
+	mstudiobbox_t *bb;
+	hull_t        *hull;
+	vec3_t        size = { 0.0f, 0.0f, 0.0f };
+	int           n = 0;
+
+	if( !mod || mod->type != mod_studio || !( h = (studiohdr_t *)Mod_StudioExtradata( mod )))
+		return 0;
+	hull = Mod_HullForStudio( mod, e->v.frame, e->v.sequence, e->v.angles, e->v.origin, size, e->v.controller,
+		e->v.blending, &n, e );
+	if( !hull || n <= 0 || n > h->numhitboxes )
+		return 0;
+	bb = (mstudiobbox_t *)((byte *)h + h->hitboxindex );
+	for( int i = 0; i < n; i++ )
+	{
+		const mplane_t *pl = hull[i].planes;
+
+		if( bb[i].group != group )
+			continue;
+		VectorClear( out );
+		for( int k = 0; k < 3; k++ )
+			VectorMA( out, 0.5f * ( pl[2 * k].dist + pl[2 * k + 1].dist ), pl[2 * k].normal, out );
+		return 1;
+	}
+	return 0;
+}
+
+/* the crystal nearest him still feeding the Nihilanth: for each recharger
+   left (an info_target `n_recharger<N>`, killed by its crystal's relay),
+   the live breakable nearest it within 600 units; 0 when none is left */
+static int Bot_Feeder( const edict_t *boss, const vec3_t eye )
+{
+	int   best = 0;
+	float best_d = 1e18f;
+
+	if( Q_strcmp( SV_ClassName( boss ), "monster_nihilanth" ))
+		return 0;
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *r = &svgame.edicts[i];
+		int           crystal = 0;
+		float         cd = 600.0f * 600.0f;
+		vec3_t        mid;
+
+		if( r->free || Q_strncmp( SV_GetString( r->v.targetname ), "n_recharger", 11 ))
+			continue;
+		for( int j = 1; j < svgame.numEntities; j++ )
+		{
+			const edict_t *c = &svgame.edicts[j];
+			float         dd;
+
+			if( c->free || c->v.takedamage == DAMAGE_NO || c->v.health <= 0.0f || c->v.solid == SOLID_NOT
+				|| Q_strcmp( SV_ClassName( c ), "func_breakable" ))
+				continue;
+			VectorAverage( c->v.absmin, c->v.absmax, mid );
+			dd = VectorDistance2( mid, r->v.origin );
+			if( dd < cd )
+			{
+				cd = dd;
+				crystal = j;
+			}
+		}
+		if( crystal )
+		{
+			const edict_t *c = &svgame.edicts[crystal];
+			float         dd;
+
+			VectorAverage( c->v.absmin, c->v.absmax, mid );
+			dd = VectorDistance2( mid, eye );
+			if( dd < best_d )
+			{
+				best_d = dd;
+				best = crystal;
+			}
+		}
+	}
+	return best;
+}
+
+/* a floor in sight of `aim`, nearest it first and then nearest `from`:
+   the standing hull dropped onto world floor (no water, no slope steeper
+   than a ramp) at 300 to 1,500 units from it, and the line from its eye
+   to `aim` clear of the world */
+static int Bot_Vantage( const vec3_t aim, const vec3_t from, vec3_t spot )
+{
+	static const float radii[] = { 300.0f, 600.0f, 900.0f, 1200.0f, 1500.0f };
+	static const float heights[] = { 0.0f, -300.0f, 300.0f, -600.0f, -900.0f };
+
+	for( int ri = 0; ri < (int)ARRAYSIZE( radii ); ri++ )
+	{
+		float best_d = 1e18f;
+		int   found = 0;
+
+		for( int hi = 0; hi < (int)ARRAYSIZE( heights ); hi++ )
+			for( int a = 0; a < 16; a++ )
+			{
+				vec3_t    start, end, eye;
+				trace_t   tr;
+				pmtrace_t pt;
+				float     ang = (float)a * ( M_PI_F * 2.0f / 16.0f ), dd;
+				int       c;
+
+				VectorSet( start, aim[0] + radii[ri] * cosf( ang ), aim[1] + radii[ri] * sinf( ang ), aim[2] + heights[hi] );
+				VectorSet( end, start[0], start[1], start[2] - 400.0f );
+				tr = SV_MoveNoEnts( start, bot_stand_min, bot_stand_max, end, MOVE_NOMONSTERS, NULL );
+				if( tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.7f )
+					continue;
+				c = SV_PointContents( tr.endpos );
+				if( c == CONTENTS_SOLID || c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA )
+					continue;
+				VectorSet( eye, tr.endpos[0], tr.endpos[1], tr.endpos[2] + 28.0f );
+				pt = CL_TraceLine( eye, (float *)aim, PM_WORLD_ONLY );
+				if( pt.fraction < 0.98f )
+					continue;
+				dd = VectorDistance2( tr.endpos, from );
+				if( dd < best_d )
+				{
+					best_d = dd;
+					VectorCopy( tr.endpos, spot );
+					found = 1;
+				}
+			}
+		if( found )
+			return 1;
+	}
+	return 0;
+}
+
+/* The fight, each frame while a boss holds the way out: 1 while it goes
+   on (the route waits), 0 when there is none to fight */
+static int Bot_Boss( edict_t *me, double now )
+{
+	edict_t   *b;
+	vec3_t    eye, aim;
+	pmtrace_t pt;
+	int       t;
+	float     dist;
+
+	if( !bot.short_route )
+		return 0;
+	/* looked for once a second: the Gonarch comes in after him */
+	if( !bot.boss && !bot.boss_dead_t && now - bot.boss_look_t >= 1.0 )
+	{
+		bot.boss_look_t = now;
+		for( int i = 1 + svs.maxclients; i < svgame.numEntities; i++ )
+		{
+			edict_t *e = &svgame.edicts[i];
+			int     g;
+
+			if( e->free || !( e->v.flags & FL_MONSTER ) || e->v.deadflag != DEAD_NO || e->v.health <= 0.0f )
+				continue;
+			if(( g = Bot_BossGroup( SV_ClassName( e ))) == 0 )
+				continue;
+			bot.boss = i;
+			bot.boss_group = g;
+			bot.boss_t = bot.boss_seen_t = now;
+			bot.boss_ammo_t = 0.0;
+			bot.boss_target = 0;
+			Bot_Say( "rp-bot: a %s holds %s's way out: fought, shot where it is hurt (hit group %d)\n",
+				SV_ClassName( e ), bot.map, g );
+			break;
+		}
+	}
+	if( bot.boss_dead_t )
+	{
+		/* its death plays the map's own ending: 30 s for it, then the
+		   route's rules (the no-route assist) again */
+		if( now - bot.boss_dead_t >= 30.0 )
+			return 0;
+		bot.best_t = bot.point_t = now;
+		return 1;
+	}
+	if( !bot.boss )
+		return 0;
+	b = &svgame.edicts[bot.boss];
+	if( b->free || b->v.deadflag != DEAD_NO || b->v.health <= 0.0f )
+	{
+		Bot_Say( "rp-bot: the boss on %s is dead after %.0f s of fighting: the map's own ending plays\n", bot.map,
+			now - bot.boss_t );
+		bot.boss = 0;
+		bot.boss_dead_t = now;
+		Bot_Hold( "attack", &bot.attacking, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 );
+		bot.best_t = bot.point_t = now;
+		return 1;
+	}
+	/* 15 minutes at most: the assists then take him on as before */
+	if( now - bot.boss_t > 900.0 )
+	{
+		Bot_Say( "rp-bot: the boss on %s still alive after 15 minutes: left to the assists\n", bot.map );
+		bot.boss = 0;
+		bot.short_route = 0;
+		Bot_Hold( "attack", &bot.attacking, 0 );
+		return 0;
+	}
+	/* the python (hit-scan, 40 a shot, a narrow cone), its ammo given again
+	   every 20 s as the run's start gives it */
+	if( now - bot.boss_ammo_t >= 20.0 )
+	{
+		bot.boss_ammo_t = now;
+		Cbuf_AddText( "impulse 101\nweapon_357\n" );
+	}
+
+	VectorAdd( me->v.origin, me->v.view_ofs, eye );
+	t = Bot_Feeder( b, eye );
+	if( t )
+	{
+		const edict_t *c = &svgame.edicts[t];
+
+		VectorAverage( c->v.absmin, c->v.absmax, aim );
+	}
+	else
+	{
+		t = bot.boss;
+		if( !Bot_HitboxMid( b, bot.boss_group, aim ))
+			VectorAverage( b->v.absmin, b->v.absmax, aim );
+	}
+	if( t != bot.boss_target )
+	{
+		bot.boss_target = t;
+		bot.boss_seen_t = now;
+		Bot_Say( "rp-bot: on %s shooting %s at (%.0f %.0f %.0f)\n", bot.map,
+			t == bot.boss ? "the boss" : "a crystal that feeds it", aim[0], aim[1], aim[2] );
+	}
+	pt = CL_TraceLine( eye, aim, PM_WORLD_ONLY );
+	dist = VectorDistance( eye, aim );
+	Bot_Hold( "forward", &bot.forward, 0 );
+	if( pt.fraction >= 0.98f && dist < 1600.0f )
+	{
+		bot.boss_seen_t = now;
+		Bot_Face( eye, aim, 1 );
+		/* let go a quarter of each second: held through an empty clip,
+		   the game clicks and never reloads */
+		Bot_Hold( "attack", &bot.attacking, ((int)( now * 4.0 ) & 3 ) != 3 );
+	}
+	else
+	{
+		Bot_Hold( "attack", &bot.attacking, 0 );
+		if( now - bot.boss_seen_t > 2.0 && now - bot.moved_t > 2.0 )
+		{
+			vec3_t spot;
+
+			if( Bot_Vantage( aim, me->v.origin, spot ))
+			{
+				botpoint_t p;
+
+				memset( &p, 0, sizeof( p ));
+				p.x = spot[0];
+				p.y = spot[1];
+				p.z = spot[2];
+				bot.assists++;
+				bot.total_assists++;
+				Bot_Say( "rp-bot: assist %d on %s: the target out of sight: put on at (%.0f %.0f %.0f), %.0f units from it\n",
+					bot.assists, bot.map, spot[0], spot[1], spot[2], VectorDistance( spot, aim ));
+				Bot_PutOn( me, &p, spot );
+			}
+			else
+			{
+				Bot_Say( "rp-bot: on %s no floor in sight of the target at (%.0f %.0f %.0f)\n", bot.map, aim[0],
+					aim[1], aim[2] );
+			}
+			bot.boss_seen_t = now;
+		}
+	}
+	/* the fight is progress: no limit runs out on it */
+	bot.best_t = bot.point_t = now;
+	return 1;
 }
 
 /* A put-on (R791, c2a5d 2026-12-14: assist 4 put him 516 units on and
@@ -1217,6 +1536,9 @@ void RP_Bot( void )
 		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 		return;
 	}
+	/* a boss that holds the way out: fought before any route or assist */
+	if( Bot_Boss( me, now ))
+		return;
 	if( !bot.have || bot.at >= bot.n )
 	{
 		Bot_Hold( "forward", &bot.forward, 0 );
