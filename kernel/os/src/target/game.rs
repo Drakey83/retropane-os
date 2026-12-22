@@ -2988,7 +2988,7 @@ fn game_thread(entry: u32, arg: u32) -> u32 {
     if !is_game() {
         return ERR_NOT_YOURS;
     }
-    if entry >= layout::SLOT_SIZE || !entry.is_multiple_of(4) {
+    if !layout::game_entry(entry) {
         return ERR_BAD_CALL;
     }
     let free = RUN.with(|r| r.threads.iter().position(Option::is_none));
