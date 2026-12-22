@@ -7,11 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[dependencies]
-rp-decode-call = { path = "../../lib/decode-call" }
-
-# The program's runtime (entry, panic) only in the device build.
+# The program (the decoders, its runtime: entry, panic) only in the device
+# build: on the PC it is empty (the tests call the decoders in place).
 [target.'cfg(target_os = "none")'.dependencies]
+rp-decode-call = { path = "../../lib/decode-call" }
 rp-hal-user = { path = "../../hal/user", features = ["app"] }
 
 [lints]

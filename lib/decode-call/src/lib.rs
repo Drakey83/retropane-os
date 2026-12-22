@@ -337,15 +337,20 @@ impl Area {
 /// share the CPU).
 fn words<const N: usize>(a: &[u8], at: usize) -> [u32; N] {
     let mut w = [0; N];
-    for (k, q) in a[at..at + 4 * N].chunks_exact(4).enumerate() {
-        w[k] = u32::from_ne_bytes([q[0], q[1], q[2], q[3]]);
+    for (k, q) in a[at..at + 4 * N].as_chunks::<4>().0.iter().enumerate() {
+        w[k] = u32::from_ne_bytes(*q);
     }
     w
 }
 
 fn put_words(a: &mut [u8], at: usize, w: &[u32]) {
-    for (q, v) in a[at..at + 4 * w.len()].chunks_exact_mut(4).zip(w) {
-        q.copy_from_slice(&v.to_ne_bytes());
+    for (q, v) in a[at..at + 4 * w.len()]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(w)
+    {
+        *q = v.to_ne_bytes();
     }
 }
 
@@ -360,8 +365,13 @@ pub fn serve(a: &mut [u8], pcm: &mut Pcm, server: &mut Decoders) {
             server.serve(&mut c);
             let n = samples_made(&op, &c.reply).min(PCM);
             for (k, row) in c.pcm.iter().enumerate() {
-                for (q, s) in out[k * 2 * PCM..].chunks_exact_mut(2).zip(&row[..n]) {
-                    q.copy_from_slice(&s.to_ne_bytes());
+                for (q, s) in out[k * 2 * PCM..]
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(&row[..n])
+                {
+                    *q = s.to_ne_bytes();
                 }
             }
             (c.reply, c.state)
@@ -605,8 +615,8 @@ pub fn take(a: &mut (impl Reach + ?Sized), op: &Op, c: &mut Call<'_>) -> bool {
         if !a.read(area::PCM + k * 2 * PCM, &mut row[..2 * n]) {
             return false;
         }
-        for (s, q) in to[..n].iter_mut().zip(row.chunks_exact(2)) {
-            *s = i16::from_ne_bytes([q[0], q[1]]);
+        for (s, q) in to[..n].iter_mut().zip(row.as_chunks::<2>().0) {
+            *s = i16::from_ne_bytes(*q);
         }
     }
     (c.reply, c.state) = (reply, state);

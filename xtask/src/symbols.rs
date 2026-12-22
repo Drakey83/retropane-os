@@ -117,7 +117,7 @@ fn call_before(objdump: &str) -> Option<u32> {
             let insn = rest.split_whitespace().next()?;
             Some((at, insn))
         })
-        .last()?;
+        .next_back()?;
     let call = insn == "bl" || insn == "blx" || insn.starts_with("bl.") || insn.starts_with("blx");
     call.then_some(at)
 }

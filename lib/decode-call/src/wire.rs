@@ -68,8 +68,8 @@ impl Put<'_> {
             .wide(i.total)
             .u(u32::from(i.max_block))
             .u(i.max_frame);
-        for q in i.md5.chunks_exact(4) {
-            self.u(u32::from_le_bytes([q[0], q[1], q[2], q[3]]));
+        for q in i.md5.as_chunks::<4>().0 {
+            self.u(u32::from_le_bytes(*q));
         }
         self
     }
@@ -83,8 +83,8 @@ impl Put<'_> {
     /// is no config the format has).
     fn alac(&mut self, c: &rp_alac::Config) -> &mut Self {
         self.u(u32::from(*c != rp_alac::Config::EMPTY));
-        for q in c.bytes().chunks_exact(4) {
-            self.u(u32::from_le_bytes([q[0], q[1], q[2], q[3]]));
+        for q in c.bytes().as_chunks::<4>().0 {
+            self.u(u32::from_le_bytes(*q));
         }
         self
     }
@@ -144,8 +144,8 @@ impl Take<'_> {
             max_frame: self.u()?,
             md5: [0; 16],
         };
-        for q in i.md5.chunks_exact_mut(4) {
-            q.copy_from_slice(&self.u()?.to_le_bytes());
+        for q in i.md5.as_chunks_mut::<4>().0 {
+            *q = self.u()?.to_le_bytes();
         }
         Some(i)
     }
@@ -160,8 +160,8 @@ impl Take<'_> {
     fn alac(&mut self) -> Option<rp_alac::Config> {
         let present = self.flag()?;
         let mut b = [0u8; 24];
-        for q in b.chunks_exact_mut(4) {
-            q.copy_from_slice(&self.u()?.to_le_bytes());
+        for q in b.as_chunks_mut::<4>().0 {
+            *q = self.u()?.to_le_bytes();
         }
         if present {
             rp_alac::Config::parse(&b)
