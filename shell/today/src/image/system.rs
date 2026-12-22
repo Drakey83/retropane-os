@@ -275,19 +275,20 @@ pub(super) fn leave_pass(
         }
         let _ = writeln!(
             RunLog,
-            "gpu frames: worst queueing {queue_worst} us, worst wait {wait_worst} us, worst queue-to-flip {engine_worst} us, background rebuilt {rebuilds}, pictures not drawn {pics_missed}; flips waited for blanking {}, slipped {}; copied behind the scan {}, flipped large {}, no copy window {}; copy times {:?} us",
+            "gpu frames: worst queueing {queue_worst} us, worst wait {wait_worst} us, worst queue-to-flip {engine_worst} us, background rebuilt {rebuilds}, pictures not drawn {pics_missed}; flips waited for blanking {}, slipped {}; copied behind the scan {}, flipped large {}, no copy window {}; copy times {} us",
             gfx.starts().flips_waited,
             gfx.starts().flips_slipped,
             gfx.starts().two_d_behind,
             gfx.starts().flips_large,
             gfx.starts().flips_no_window,
-            gfx.copy_times()
+            super::OptPair(gfx.copy_times())
         );
         for (line, rects, n, band) in &ls.windowless[..ls.windowless_n] {
             let _ = writeln!(
                 RunLog,
-                "windowless copy: at line {line}, {n} rectangles (top, rows, pixels) {:?}, the copies' band {band:?} us",
-                &rects[..(*n).min(3)]
+                "windowless copy: at line {line}, {n} rectangles (top, rows, pixels) {}, the copies' band {} us",
+                super::Triples(&rects[..(*n).min(3)]),
+                super::OptPair(*band)
             );
         }
         // Typical values (medians) of each part of a tap's answer.

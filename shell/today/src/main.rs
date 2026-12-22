@@ -71,6 +71,36 @@ mod image {
         }
     }
 
+    /// An `Option` of a pair printed as `{:?}` printed it (`Some((1, 2))`,
+    /// `None`), by the parts' own printers and not the tuple's and the
+    /// option's (os-slim F3).
+    pub(crate) struct OptPair<A, B>(pub(crate) Option<(A, B)>);
+    impl<A: core::fmt::Display, B: core::fmt::Display> core::fmt::Display for OptPair<A, B> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            match &self.0 {
+                Some((a, b)) => write!(f, "Some(({a}, {b}))"),
+                None => f.write_str("None"),
+            }
+        }
+    }
+
+    /// Triples printed as `{:?}` printed a slice of them
+    /// (`[(1, 2, 3), (4, 5, 6)]`), without the tuple's and slice's own
+    /// printers (os-slim F3).
+    pub(crate) struct Triples<'a>(pub(crate) &'a [(u16, u16, u32)]);
+    impl core::fmt::Display for Triples<'_> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("[")?;
+            for (i, (a, b, c)) in self.0.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "({a}, {b}, {c})")?;
+            }
+            f.write_str("]")
+        }
+    }
+
     struct Seq<'a, T>(&'a [T]);
     impl<T: core::fmt::Debug> core::fmt::Debug for Seq<'_, T> {
         #[optimize(size)]
@@ -2709,8 +2739,12 @@ mod image {
             Some(w) => {
                 let _ = writeln!(
                     RunLog,
-                    "probe: the engine widens RGB565 to 32 bpp: by repeating the top bits {}, by zeros {}, either {}, neither {} (first: {:?})",
-                    w.replicated, w.zero_filled, w.either, w.other, w.first_other
+                    "probe: the engine widens RGB565 to 32 bpp: by repeating the top bits {}, by zeros {}, either {}, neither {} (first: {})",
+                    w.replicated,
+                    w.zero_filled,
+                    w.either,
+                    w.other,
+                    OptPair(w.first_other)
                 );
             }
             None => {
