@@ -2091,6 +2091,7 @@ mod image {
     // its own crate, at its own level): 73 KB at opt-level 3, room for the
     // 3D-composed lists (R414) inside the image area.
     #[optimize(size)]
+    #[instruction_set(arm::t32)]
     fn main() -> ! {
         rt::init_mmu();
         // The image's start, for the start-to-screen time (the sheet's
