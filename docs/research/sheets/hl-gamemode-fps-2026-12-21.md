@@ -179,3 +179,57 @@ pump thread.
   ~75% of the pump's 1,000 wakes a second (each a switch and a
   syscall), which is CPU the game gets back. The device run's R959 line
   gives the beats' real cost before that step.
+
+## Item 3's design: hot code on the SRAM in Game Mode (R484)
+
+- **Dell and WM:** Windows Mobile maps the SRAM and leaves it unused
+  (cpu-full-potential.md C3).
+- **Linux:** hands the SRAM out at run time (`sram_alloc`), not for code.
+- **Textbook:** leave the I-cache to replacement (GoldSrc, Xash).
+- **Bare RetroPane (kit 93):** the linker gathers the profile's hottest
+  functions into `.rp_hot` (whole 64 KiB pages), and 64 KiB large pages
+  point those addresses at the SRAM: +7% calm, +14% heavy.
+- **Why it's refused in Game Mode:** the kernel's first-level table
+  sits in the SRAM's first 32 KiB, so the user HAL refuses the whole
+  grant.
+- **Ours:** the kernel lends the game the SRAM that nothing uses during
+  a game: `KERNEL_LOW` 32 KiB, `KERNEL_MID` 48 KiB and `KERNEL_HIGH`
+  48 KiB, all marked "not built" in `sram_map.rs`, 128 KiB in all. It
+  never lends the tables, the kept log or the shell's staging. None of
+  those three pieces is 64 KiB-aligned, so the lending goes 4 KiB page
+  by page:
+  - The kernel's own `PageTable::split` turns the module's section into
+    large, then small, pages in place, never unmapping it.
+  - The kernel copies the page to its SRAM page and points the small
+    page there, at the same address: no veneers, nothing relinked.
+  - The game's space goes at its end, so nothing has to be put back.
+- **Which 128 KiB:** 246 KiB is hot, so the PC picks the hottest 128 KiB
+  by the profile's own rank (sram-hot.txt is in sample order across
+  both modules). That gives each module's prefix of `.rp_hot` in 4 KiB
+  pages, written to `sram.bin` for the OS card.
+- **Expected:** most of kit 93's gain, since the profile is steep (the
+  float and division routines are the first 16 KiB). A run measures it.
+- **Cost:** the kernel call's bytes against Game Mode's line: shrink
+  elsewhere to fit, never raise the budget.
+
+## 2026-12-22 morning: the 1 fps was the map, not the thread
+
+- **What the X51v showed:** c1a0 (`+map c1a0`, the unattended test's map
+  since last night) runs at **1.1 fps in Game Mode with the pump thread
+  on (today-0211) and off (today-0212)**: about 850 ms of CPU a frame,
+  the GPU side ~11 ms feeding and ~23 ms TA.
+- **Every earlier Game Mode run played t0a0** (today-0162 to 0201, ~22-40
+  fps, 0201 ~26). c1a0 had never run in Game Mode. In the bare runner it
+  ran ~20 fps with 85 model meshes (port-runner-0040, Nov 16).
+- **c1a0 against t0a0, a frame:** 81 model meshes against 7, 54 physics
+  traces against 7, 942 entity tests against 81, 1,543 model vertices
+  against 199. Memory is not it (50 large sections both, no paging, the
+  heap reached 29 MiB in 0201 at full speed); the clocks and the command
+  line match; the card reads are the same totals.
+- **So:** the thread fix's test was on the wrong map. It is tested again
+  on t0a0 against 0201's ~26. Why c1a0 is 20x slower in Game Mode than
+  in the bare runner is worked from a sampled run (`-rpsample`), not
+  guessed.
+- **Found on the way (R964):** `target/ports-src` is shared by every
+  worktree (a junction), so one session's engine edits reach another's
+  kit; this worktree now has its own copy.
