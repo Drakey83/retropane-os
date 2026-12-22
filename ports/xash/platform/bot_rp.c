@@ -104,6 +104,7 @@ static struct
 	int         have;              // a route for this visit
 	double      t0;                // the map's start (game time)
 	double      last_t;            // the server's time last seen (it restarts each map)
+	vec3_t      last_at;           // where he stood then: a level change logs it
 	double      best_t;            // when the best distance was last bettered
 	float       best_d;            // the best distance to the next point
 	int         started;           // the map's first commands sent
@@ -796,8 +797,8 @@ void RP_Bot( void )
 
 		if( bot.map[0] )
 		{
-			Bot_Say( "rp-bot: %s left for %s after %.1f s, %d assists\n", bot.map, sv.name, bot.last_t - bot.t0,
-				bot.assists );
+			Bot_Say( "rp-bot: %s left for %s after %.1f s, %d assists, from (%.0f %.0f %.0f)\n", bot.map, sv.name,
+				bot.last_t - bot.t0, bot.assists, bot.last_at[0], bot.last_at[1], bot.last_at[2] );
 			Q_strncpy( bot_prev, bot.map, sizeof( bot_prev ));
 		}
 		Q_strncpy( bot.map, sv.name, sizeof( bot.map ));
@@ -859,6 +860,7 @@ void RP_Bot( void )
 		}
 	}
 	bot.last_t = now;
+	VectorCopy( me->v.origin, bot.last_at );
 	/* a second in: god mode (only if off: it toggles), every weapon */
 	if( !bot.started )
 	{
@@ -940,7 +942,9 @@ void RP_Bot( void )
 	}
 	/* a heartbeat every 30 s of play: where he is, so a live log shows a
 	   stall's place, and its silence means the engine stopped (R782) */
-	if( now - bot.beat_t >= 30.0 )
+	/* every 2 s in a map's first 10 s, where a level change straight
+	   back shows its way (c2a2f to c2a2e in 5.5 s, the fourth whole run) */
+	if( now - bot.beat_t >= ( now - bot.t0 <= 10.0 ? 2.0 : 30.0 ))
 	{
 		bot.beat_t = now;
 		Bot_Say( "rp-bot: on %s %.0f s in, point %d of %d, at (%.0f %.0f %.0f), %d assists\n", bot.map, now - bot.t0,
