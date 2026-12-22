@@ -152,6 +152,15 @@ pub mod ll {
             }
         }
 
+        /// A whole packet from the radio (not a sleep byte): it sends only
+        /// awake, so the link is awake whatever byte was missed (R949,
+        /// today-0201's second game: 463,775 bytes of the controller's
+        /// reports heard while the game's line waited on a wake answer it
+        /// never read, 3 wakes lost, and the headset's sound stopped).
+        pub fn packet_heard(&mut self) {
+            self.state = State::Awake;
+        }
+
         /// The wake went unanswered (the caller's timeout): asleep again,
         /// so the next send wakes it afresh.
         pub fn wake_lost(&mut self) {

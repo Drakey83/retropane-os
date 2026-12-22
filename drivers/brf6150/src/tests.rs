@@ -344,6 +344,15 @@ fn the_sleep_bytes_are_framed_alone_and_answered_as_ti_lays_them() {
     l.before_send().unwrap_err();
     l.wake_lost();
     assert_eq!(l.before_send(), Err(Some(ll::WAKE_IND)));
+    // a packet heard while waiting on a wake's answer (or asleep): the
+    // radio sends only awake, so the link is awake (R949)
+    l.on_byte(ll::SLEEP_IND);
+    l.before_send().unwrap_err();
+    l.packet_heard();
+    assert_eq!(l.before_send(), Ok(()));
+    l.on_byte(ll::SLEEP_IND);
+    l.packet_heard();
+    assert_eq!(l.state(), State::Awake);
     // stray bytes change nothing: an ack of nothing while awake, a wake
     // while awake
     let mut l = Link::new();

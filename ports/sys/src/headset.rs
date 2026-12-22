@@ -442,10 +442,11 @@ impl<L: Line> Voice for Headset<'_, L> {
         let m = &self.media;
         let _ = writeln!(
             out,
-            "sound: to the headset: {} frames encoded, {} packets sent, {} dropped (the hold of {HELD} full), {} held at most for the radio, {} buffers freed, bitpool {} now (lowest {}), stopped: {:?}",
+            "sound: to the headset: {} frames encoded, {} packets sent, {} dropped (the hold of {HELD} full), {} not taken by the line (R949), {} held at most for the radio, {} buffers freed, bitpool {} now (lowest {}), stopped: {:?}",
             self.frames,
             m.sent,
             self.dropped,
+            m.unsent,
             self.held_most,
             m.freed,
             self.stream.bitpool(),

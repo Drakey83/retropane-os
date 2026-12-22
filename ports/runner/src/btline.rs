@@ -126,7 +126,11 @@ impl BtLine {
                         self.uart.write_byte(a);
                     }
                 }
-                Ok(Some(n)) => return Some(n),
+                Ok(Some(n)) => {
+                    // (R949: the radio sends only awake)
+                    self.link.packet_heard();
+                    return Some(n);
+                }
                 // a broken packet: the framer starts again by itself
                 Ok(None) | Err(_) => {}
             }

@@ -268,6 +268,7 @@ impl Uart {
                     }
                     continue;
                 }
+                self.link.packet_heard();
                 return Ok(Some(n));
             }
         }

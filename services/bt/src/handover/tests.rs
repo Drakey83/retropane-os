@@ -143,9 +143,17 @@ fn media_goes_in_the_radio_s_pieces_only_with_a_buffer_for_each() {
     m.heard(&completed(0x2010, 1));
     assert_eq!((m.room(), m.freed), (1, 1));
     assert!(m.send(&payload[..10], &mut out, &mut |_| true));
-    // the line refusing: the music stops
+    // the line taking nothing (a wake unanswered): that packet dropped,
+    // the stream going on (R949); the next goes
     m.heard(&completed(0x010, 4));
     assert!(!m.send(&payload[..10], &mut out, &mut |_| false));
+    assert_eq!((m.stop(), m.unsent), (None, 1));
+    assert!(m.send(&payload[..10], &mut out, &mut |_| true));
+    // the line refusing about 2 s on end: the music stops
+    m.heard(&completed(0x010, 4));
+    for _ in 0..super::UNSENT_MAX {
+        assert!(!m.send(&payload[..10], &mut out, &mut |_| false));
+    }
     assert_eq!(m.stop(), Some(Stop::Line));
     assert!(!m.send(&payload[..10], &mut out, &mut |_| panic!("stopped")));
     // a frame too big for the build room is dropped, not cut short

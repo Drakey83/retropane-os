@@ -211,7 +211,17 @@ pub struct Media {
     pub dropped: u32,
     /// Buffers the radio freed while the game ran.
     pub freed: u32,
+    /// Media packets the line took none of (the radio's wake unanswered):
+    /// dropped, the stream going on (R949).
+    pub unsent: u32,
+    /// Such packets in a row; [`UNSENT_MAX`] of them stop the stream.
+    streak: u16,
 }
+
+/// Packets in a row the line takes none of before the stream stops for
+/// the line (about 2 s of sound): R949, today-0201's second game lost its
+/// headset's sound for the whole game to one unanswered wake.
+pub const UNSENT_MAX: u16 = 150;
 
 impl Media {
     /// The pump for a handed stream.
@@ -222,6 +232,8 @@ impl Media {
             sent: 0,
             dropped: 0,
             freed: 0,
+            unsent: 0,
+            streak: 0,
         }
     }
 
@@ -338,6 +350,16 @@ impl Media {
         let mut k = 0;
         while let Some(n) = acl::piece(self.h.handle, self.h.media.0, payload, acl_max, k, out) {
             if !emit(&out[..n]) {
+                // nothing of it sent (the radio's wake unanswered): this
+                // packet dropped, the next tried; a packet half sent, or
+                // the line refusing ~2 s on end, stops the stream
+                if k == 0 {
+                    self.unsent = self.unsent.saturating_add(1);
+                    self.streak += 1;
+                    if self.streak < UNSENT_MAX {
+                        return false;
+                    }
+                }
                 self.line_failed();
                 return false;
             }
@@ -345,6 +367,7 @@ impl Media {
             k += 1;
         }
         self.sent = self.sent.saturating_add(1);
+        self.streak = 0;
         true
     }
 }
