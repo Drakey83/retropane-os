@@ -116,7 +116,7 @@ pub fn args() -> String {
 /// 0%".
 pub const TEST_LEVEL: u32 = 22;
 
-fn quiet_tests(line: String) -> String {
+pub(crate) fn quiet_tests(line: String) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
     if words.contains(&"-rpvol") || words.contains(&"-rpgamevol") {
         line
@@ -269,7 +269,7 @@ pub const CLOCK: &str = "29 3 0 1";
 /// 279). Anything but four whole numbers is ignored (the default kept).
 pub const CLOCK_VAR: &str = "RETROPANE_XASH_CLOCK";
 
-fn clock() -> String {
+pub(crate) fn clock() -> String {
     std::env::var(CLOCK_VAR)
         .ok()
         .filter(|v| {

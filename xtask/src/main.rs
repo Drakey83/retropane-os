@@ -340,7 +340,9 @@ commands:
   hl-campaign build | run <tape> [tape ...] | report  the whole-campaign
             test (R734): the bench runner and modules (its own files in
             rp-bench), the owner's taped play replayed and timed on the
-            X51v, the report into docs/reports/hl-campaign/<kit>.md
+            X51v, the report into docs/reports/hl-campaign/<kit>.md;
+            bot [map]: the campaign bot's whole game on the X51v (K13),
+            in rp-bench/game, taped as rp-xash/k13bot.rpin
   xash-profile [samples.bin] [elf folder]  where a run of the port
             runner spent its time: the samples it wrote with -rpsample
             (the kit's run does; `cargo xtask get rp-xash/samples.bin
@@ -2461,20 +2463,67 @@ fn hl_campaign(what: &str, rest: &[String]) -> Result {
             for line in &set.lines {
                 eprintln!("    {line}");
             }
-            campaign::lay_out(
-                &root,
-                &arm_release(&root).join("rp-port-runner"),
-                &set.files,
-            )
-            .map(|_| ())
+            // K13: the bot's own game folder beside them (the kit's
+            // settings and the routes the PC run plays), so its X51v run
+            // saves nothing into the owner's
+            let mut files = set.files.clone();
+            let kit_game = root.join("target/xash-kit/card/rp-xash/game");
+            for (rel, bytes) in files_under(&kit_game)? {
+                files.push((format!("{}/{rel}", campaign::BOT_GAME), bytes));
+            }
+            let routes = hlbot::routes(&root).0;
+            files.push((
+                format!("{}/valve/rpbot.txt", campaign::BOT_GAME),
+                std::fs::read(&routes).map_err(|e| format!("{}: {e} (cargo xtask hl-route)", routes.display()))?,
+            ));
+            campaign::lay_out(&root, &arm_release(&root).join("rp-port-runner"), &files).map(|_| ())
         }
         "run" => campaign::run(&root, rest),
+        "bot" => campaign::bot(
+            &root,
+            rest.first().map_or("c0a0", String::as_str),
+            &hlbot::routes(&root).0,
+        ),
         "report" => {
             let kit = git_short(&root)?;
             campaign::write_report(&root, &kit, &hl_files()?.join("valve")).map(|_| ())
         }
-        _ => Err("usage: cargo xtask hl-campaign build | run <tape> [tape ...] | report".into()),
+        _ => Err(
+            "usage: cargo xtask hl-campaign build | run <tape> [tape ...] | report | bot [first-map]"
+                .into(),
+        ),
     }
+}
+
+/// Every file under `dir`, by its path from there with `/` between
+/// folders (the kit's game folder: `cargo xtask xash-kit` makes it).
+fn files_under(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let rd = std::fs::read_dir(&d)
+            .map_err(|e| format!("{}: {e} (cargo xtask xash-kit)", d.display()))?;
+        for e in rd {
+            let p = e.map_err(|e| e.to_string())?.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                let rel = p
+                    .strip_prefix(dir)
+                    .map_err(|e| e.to_string())?
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                out.push((
+                    rel,
+                    std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?,
+                ));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// The checkout's commit, short.

@@ -14,6 +14,11 @@
 //!   `.rpin` the card's `rp-xash` holds.
 //! - `cargo xtask hl-campaign report`: the results added up into
 //!   `docs/reports/hl-campaign/<kit>.md`, beside the last kit's.
+//! - `cargo xtask hl-campaign bot [first-map]` (K13, the roadmap's 7h10):
+//!   the campaign bot plays the whole game on the X51v from the bench
+//!   build, in its own game folder (`rp-bench/game`, laid out by `build`
+//!   with the routes the PC run played), taped as it plays
+//!   (`rp-xash/k13bot.rpin`, R624's recorder) so every kit can replay it.
 //!
 //! Iterate: Xash's `timedemo` and reviewers' benchmarks time a demo of the
 //! server's messages (no AI, physics or scripted scenes) or one stretch of
@@ -408,6 +413,9 @@ pub fn lay_out(
     let mut sums = String::new();
     for (name, bytes) in modules {
         let path = card.join(OWN).join(name);
+        if let Some(up) = path.parent() {
+            std::fs::create_dir_all(up).map_err(|e| format!("{}: {e}", up.display()))?;
+        }
         std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let _ = writeln!(
             list,
@@ -434,6 +442,86 @@ pub fn lay_out(
 #[must_use]
 pub fn args(tape: &str) -> String {
     format!("-rpreplay {tape} -rplimit {LIMIT_SECS}\n")
+}
+
+/// The bot's tape on the card (`rp-xash/<name>.rpin`): its whole
+/// campaign as R624's recorder keeps any play, for every kit to replay.
+pub const BOT_TAPE: &str = "k13bot";
+/// The most the X51v's whole bot campaign may take before the runner ends
+/// it (s): the PC's whole runs took 2 to 8 hours of play.
+pub const BOT_LIMIT_SECS: u32 = 12 * 3600;
+/// The bot's own game folder on the card, beside the bench's files: its
+/// saves and settings never in the owner's `rp-xash/game`.
+pub const BOT_GAME: &str = "game";
+
+/// The words the bot's X51v run starts with (the bench's `args.txt`): the
+/// PC run's (`hlbot::args`) less its log file (the runner's card log keeps
+/// the bot's lines), with the kit's clock, layout and test volume, the
+/// frame rate every five seconds, and the tape.
+#[must_use]
+pub fn bot_args(first: &str, clock: &str) -> String {
+    crate::xashkit::quiet_tests(format!(
+        "+map {first} -rpbot -rpend {BOT_LIMIT_SECS} -rplimit {BOT_LIMIT_SECS} -rpnoholdend -rpfps -rpbase /{OWN}/{BOT_GAME} -rodir /Ports -rpclock {clock} -rpdemo {BOT_TAPE} -console +cl_nopred 0 +cl_lw 1 +rp_defaults {} +rp_emit 2",
+        crate::xashkit::LAYOUT
+    )) + "\n"
+}
+
+/// A map's name as the engine takes one (`c0a0`, `c2a5d`).
+#[must_use]
+pub fn map_ok(name: &str) -> bool {
+    (1..32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// The bot's whole campaign on the X51v from `first` (K13): the routes on
+/// the card checked against the PC's, the words put, the bench runner
+/// loaded and waited for to the end (the load pulls the card log, where
+/// the bot's lines are).
+///
+/// # Errors
+/// No bench kit, a bad map name, the card's routes not the PC's, or a
+/// device step failing.
+pub fn bot(root: &Path, first: &str, routes: &Path) -> Result<(), String> {
+    let dir = root.join(DIR);
+    let image = dir.join(IMAGE);
+    if !image.exists() {
+        return Err("no bench kit: cargo xtask hl-campaign build first".into());
+    }
+    if !map_ok(first) {
+        return Err(format!("{first}: not a map's name"));
+    }
+    let laid = dir
+        .join("card")
+        .join(OWN)
+        .join(BOT_GAME)
+        .join("valve")
+        .join("rpbot.txt");
+    let (want, have) = (
+        std::fs::read(routes).map_err(|e| format!("{}: {e}", routes.display()))?,
+        std::fs::read(&laid).map_err(|e| format!("{}: {e} (hl-campaign build)", laid.display()))?,
+    );
+    if want != have {
+        return Err(format!(
+            "the bench kit's routes ({}) are not the PC's ({}): cargo xtask hl-campaign build, then its card copies",
+            laid.display(),
+            routes.display()
+        ));
+    }
+    eprintln!(
+        "==> hl-campaign bot: routes {} (expect it on the card)",
+        String::from_utf8_lossy(&rp_crypto::hex(&rp_crypto::Sha256::digest(&want)))
+    );
+    step(
+        root,
+        &["hash", &format!("{OWN}/{BOT_GAME}/valve/rpbot.txt")],
+        None,
+    )?;
+    let a = dir.join("args.txt");
+    std::fs::write(&a, bot_args(first, &crate::xashkit::clock()))
+        .map_err(|e| format!("args.txt: {e}"))?;
+    let a = a.display().to_string();
+    let img = image.display().to_string();
+    step(root, &["put", &a, &format!("{OWN}/args.txt")], None)?;
+    step(root, &["load", &img], Some(BOT_LIMIT_SECS + 600))
 }
 
 /// A tape's name as the runner takes it (1 to 40 bytes, no folder, no
@@ -658,5 +746,24 @@ mod tests {
         );
         assert!(tape_ok("rec-20261211-225851"));
         assert!(!tape_ok("../x") && !tape_ok("a b") && !tape_ok("") && !tape_ok(&"a".repeat(41)));
+    }
+
+    #[test]
+    fn the_bots_x51v_words_keep_its_own_folder_tape_and_quiet() {
+        let a = bot_args("c0a0", "1 2 3 4");
+        assert!(a.starts_with("+map c0a0 -rpbot "), "{a}");
+        // its own game folder, never the owner's rp-xash/game
+        assert!(a.contains(" -rpbase /rp-bench/game "), "{a}");
+        assert!(a.contains(" -rpdemo k13bot "), "{a}");
+        assert!(a.contains(" -rpclock 1 2 3 4 "), "{a}");
+        assert!(a.contains(" -rpgamevol 22"), "{a}");
+        // the card log keeps the bot's lines: no engine.log written a line at a time
+        assert!(!a.contains(" -log"), "{a}");
+        assert!(
+            a.ends_with('\n') && a.split_whitespace().count() <= 64,
+            "{a}"
+        );
+        assert!(tape_ok(BOT_TAPE));
+        assert!(map_ok("c2a5d") && !map_ok("c0a0;quit") && !map_ok(""));
     }
 }
