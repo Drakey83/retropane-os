@@ -2365,7 +2365,10 @@ pub const BUDGETS: &[Budget] = &[
         // 208 KiB on 2026-12-19 (test image; Claude's call): the link's
         // QoS trial (R909, HCI QoS_Setup asked for and its answer read),
         // shared with the OS; 212,016 B measured.
-        max_load: 208 * 1024,
+        // 212 KiB on 2026-12-21 (test image; Claude's call): R945's link
+        // events, 8 channels a link and the authentication asked again,
+        // shared with the OS; 214,188 B measured.
+        max_load: 212 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
@@ -2408,7 +2411,10 @@ pub const BUDGETS: &[Budget] = &[
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
         // +3 KiB on 2026-12-16: the radio's bring-up a step at a time
         // (R805), shared with the OS.
-        max_load: 234 * 1024,
+        // 236 KiB on 2026-12-21 (test image; Claude's call): R945's link
+        // events, 8 channels a link and the authentication asked again,
+        // shared with the OS; 240,308 B measured.
+        max_load: 236 * 1024,
         // 33 KiB on 2026-12-11 (test image, R731): the radio's DMA sends
         // six 352-byte buffers deep (were two of 512), so a burst of a
         // sound packet's pieces never spins the CPU; 32,840 B measured.
