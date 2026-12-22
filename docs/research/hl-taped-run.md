@@ -246,3 +246,8 @@ anything else is built.
   - Proved, 08:57: from c1a2's entry save the same autosave after the
     headcrab fight finished ("Saving game to save/autosave.sav") and play
     went on.
+- 2026-12-22, 09:09: taping since the decal fix, without a stop: c1a2
+  (segment 19, 7314 frames), c1a2a (2115), c1a2b (2702), the c1a2c side
+  trip (452) and back through c1a2b (2681), now c1a3. The new level-change
+  assist took c1a2b's last point straight into c1a3. One put-on landed in
+  a wall on c1a2b and the bot stepped back a point by itself, as built.
