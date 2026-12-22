@@ -251,3 +251,16 @@ anything else is built.
   trip (452) and back through c1a2b (2681), now c1a3. The new level-change
   assist took c1a2b's last point straight into c1a3. One put-on landed in
   a wall on c1a2b and the bot stepped back a point by itself, as built.
+- 2026-12-22, 09:23: segments 19 to 53 taped (c1a2 to c2a2f, On A Rail
+  nearly through), then c2a2g looped: point 50 assisted eleven times. He
+  stood right over it (3 units across) but 50 units above the route's
+  point, on a floor a lift parked up; each put-on raised him clear onto
+  it, 10 units outside the reach test's height. The three-in-a-row rule
+  had two ways out (a clear point within five ahead, or the level change
+  near the end) and neither held there, so it did nothing.
+  - Fix (bot_rp.c): the third way out: the point counts as reached and
+    he walks for the next (its leg's use made as a reached point makes it).
+  - The run held the engine in xtask's own process, so its tapes were
+    kept by hand as `keep` keeps them (000 to 053 and segment 54's entry
+    save); resumed `from:54` with the progress limit at 10 minutes, so a
+    loop like it ends in 10 minutes with the store kept, not 30.

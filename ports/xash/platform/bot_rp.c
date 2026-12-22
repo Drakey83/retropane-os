@@ -654,6 +654,25 @@ static void Bot_Assist( const botpoint_t *p, float d )
 			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 			return;
 		}
+		else if( bot.at + 1 < bot.n )
+		{
+			/* nothing clear in the next five, the end too far to change
+			   level (K13's taping, 2026-12-22, c2a2g's point 50: the
+			   route's point 50 units under the floor he stands on now, a
+			   lift parked up, so every put-on raised him clear onto it,
+			   10 units outside the reach test's height, eleven times):
+			   another put-on is proven useless, so the point counts as
+			   reached and he walks for the next, its leg's use made as a
+			   reached point makes it */
+			if( p->last && bot.leg[p->leg].end == END_USE )
+				Cbuf_AddText( "+use\nwait\nwait\n-use\n" );
+			Bot_Say( "rp-bot: point %d of %d on %s assisted three times in a row, nothing clear past it: counted reached, on for point %d\n",
+				bot.at + 1, bot.n, bot.map, bot.at + 2 );
+			bot.at++;
+			bot.same_at = bot.at;
+			bot.same_n = 0;
+			return;
+		}
 	}
 
 	/* a put-on that stopped the engine before is never made again: on to
