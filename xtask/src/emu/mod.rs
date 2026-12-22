@@ -57,7 +57,12 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // rp-v0.54.0 (2026-12-15, R718, R790): an XScale LDRD or STRD off an
 // 8-byte boundary takes an alignment data abort, as the PXA27x does (the
 // class behind os-0031's crash; emu-crash, emu-happy, emu-apps passed on it).
-pub const QEMU_RELEASE: &str = "rp-v0.54.0";
+// rp-v0.55.0 (2026-12-22, R834): the BRF6150 model's bonded controller and
+// headset at once (chardev id `bthspad`), both calling in, and a headset
+// with absolute volume (R804, R812). Written 2026-12-15 (dd5e32d06e) and
+// never released, so `emu-today-two-links` met a radio that knew neither
+// bond: every authentication failed, and the OS rightly dropped the link.
+pub const QEMU_RELEASE: &str = "rp-v0.55.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
