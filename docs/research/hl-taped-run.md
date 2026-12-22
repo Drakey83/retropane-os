@@ -1,0 +1,141 @@
+# The Half-Life play-through as a taped, segmented run (K13, R816)
+
+The owner, 2026-12-22: "I want a full, fast as possibly, recreateable
+play-through ... we need to borrow from how they did it to get it to just
+work", and "don't just try to brute force your way to a solution".
+
+## Why the old way kept failing
+
+`cargo xtask hl-bot` plays the whole game live with a route-following bot.
+It is not repeatable:
+
+- The engine seeds its random numbers from the wall clock.
+- The frame time follows the PC's load.
+- Any change to the bot changes how every map plays.
+
+So each 6-hour run meets a new map where the bot loses its way (a
+crouch-only vent, a train ride, a trigger back), and the run is lost. Five
+whole runs, each ended by a different map. Nothing a run proved was kept
+for the next.
+
+## What others do (findings, not the answer)
+
+Half-Life's speedrun and TAS community solved this problem.
+
+- **Bunnymod XT and bxt-rs** ([BunnymodXT](https://www.github.com/YaLTeR/BunnymodXT),
+  [bxt-rs](https://github.com/YaLTeR/bxt-rs),
+  [features](https://github-wiki-see.page/m/YaLTeR/bxt-rs/wiki/Features)):
+  - A run is a script of inputs, frame by frame (`.hltas` "framebulks").
+  - It plays at a fixed frame time (`host_framerate`), so the game sees
+    the same step whatever the PC's speed.
+  - A segment starts from a save (`load tas-start`).
+  - It records live play into a script (`bxt_tas_recording_start`).
+  - They are open about its limits: "longer recordings, especially ones
+    that depend on the RNG, will eventually desync". The fix they name:
+    set `host_frametime` directly, because `host_framerate` loses precision
+    in the double-to-float-to-double round trip.
+  - They dump the RNG state for finding desyncs.
+- **Full-game TASes are segmented**, one script per stretch, joined
+  ([TASVideos, "segmented scripts 20:41"](https://tasvideos.org/Forum/Posts/372950)).
+- **[goldfork](https://github.com/sansblues/goldfork)** builds exact save
+  states because a Half-Life save and load is not exact.
+- **Not ours to run:** BXT hooks Valve's GoldSrc engine. Ours is Xash3D,
+  so the tool itself does not apply; its method does.
+
+## Our engine, read (target/ports-src/xash3d-fwgs)
+
+- **Random seed:** `COM_SetRandomSeed(0)` takes `time(NULL)`
+  (`engine/common/common.c:109`), so every run draws different numbers.
+- **Frame time:** `host_framerate` is applied only when no demo is being
+  recorded or played (`engine/common/host.c:645`), and it is a float.
+- **Shared seed:** each move's shared random seed (the weapons' spread)
+  is the network sequence number (`sv_client.c:3476`), which counts
+  every frame sent.
+- **Where moves are made:** one place, `CL_CreateCmd`
+  (`engine/client/cl_main.c:752`), after the client DLL's `CL_CreateMove`.
+  A move can be read there, or replaced.
+
+## The design: ours
+
+1. **The tape** is one file a map (`<map>.rpt`): the moves (angles,
+   movement, buttons, impulse, `msec`) as runs of identical frames, as in
+   hltas's framebulks, plus the bot's own commands at their frames (a
+   put-on's `rp_setpos`, a forced `changelevel`), so assists replay too.
+   It is a few KB a map, read as it plays, never whole in RAM (ADR-0039).
+2. **Exact steps:** while a tape records or plays, the engine's frame
+   time is set directly to 1/32 s, a double, exact in binary, with no cvar
+   round trip (bxt-rs's named fix, built in from the start). The random
+   seed is set at the segment's first frame from the map's name. The
+   network sequence the shared seed comes from is noted at that frame and
+   checked on replay.
+3. **Segments start from a load, not a transition:**
+   - On entering a map, the run saves and at once loads that save.
+   - The tape starts at the first frame after the load.
+   - A whole-game replay does the same at every map, so a segment played
+     alone and the same segment inside the whole game start from the
+     identical load. That removes goldfork's problem (save and load not
+     being exact) without building save states: both sides are always
+     after a load.
+4. **Sync marks:** every 32 frames the tape holds a short hash of the
+   player's position and the random state (bxt-rs's RNG dump, made
+   automatic). On replay a mismatch is caught at the exact frame, named
+   in the log.
+5. **A drift is repaired, not a failure:**
+   - On the PC a drift is a bug to find (the marks say where).
+   - On the X51v, whose processor may round its maths differently, a map
+     that drifts is finished by the bot from where it is, and the run goes
+     on. The log names the map and the frame.
+6. **Making the tapes:**
+   - The bot plays each map once, recording.
+   - The first recording that reaches the map's exit is that map's tape,
+     and the bot is never needed for that map again.
+   - A map whose tape fails is re-recorded alone, from its entry save, in
+     minutes, never by a 6-hour run.
+7. **Checking:**
+   - `cargo xtask hl-tape check` plays every map's tape from its entry
+     save, without drawing (`r_norefresh`), at full speed, a few at once
+     at low priority.
+   - It names each map: passed, drifted at frame N, or no tape.
+   - The whole-game replay runs once at the end, as proof, and passes
+     because every segment did.
+
+## Why ours beats the original
+
+- **Repeatable:** a map once passed stays passed. A bot change or another
+  map's problem can never take it back.
+- **Fast:** fixed 1/32 s steps with nothing drawn run far faster than real
+  time on the PC. A failing map is redone alone, in minutes.
+- **Exact steps:** the frame time is exact from the start, where BXT
+  added it after desyncs.
+- **No save states needed:** every segment starts after a load, in both
+  the segment check and the whole run.
+- **Drift is caught and repaired:** sync marks name the frame; on the X51v
+  the bot finishes a drifted map instead of the run failing.
+- **Assists replay:** they are taped like any input, so even an assisted
+  map replays exactly. Assists can be removed later, map by map, without
+  risk to the rest.
+
+## What is measured before building on it
+
+These are measured, not assumed. Each is one short run on one map.
+
+1. **Do the same tape and the same load give the same play on the PC?**
+   - The test: c1a0 recorded once, replayed twice, each 32-frame sync mark
+     compared.
+   - Pass: every mark equal.
+   - If not, the first differing mark's frame names the cause.
+2. **Is a save identical on the same frame of a replay?** The entry-save
+   hash compared across two replays: the check that a whole replay's
+   segments start where they were recorded.
+3. **Does the shared seed (the network sequence) match after a load?**
+   It is logged at the segment's first frame in both.
+
+**Stop rule:** if test 1 fails three times after fixing what its first
+differing mark names, the design is wrong. Stop and write down why before
+anything else is built.
+
+## Status
+
+- 2026-12-22: designed. Nothing built yet. The bot fixes of the night
+  (c1a1c's vent 18f021f1; c2a2f's trigger back c3c2091c) stay, because the
+  bot is the tapes' recorder.
