@@ -305,8 +305,8 @@ PC). 1,782,152 B loaded against 2,860,554 at the morning's merge
 (-1,078,402 B), 1,134,200 B under Game Mode's line. The RAM pool: the
 radar's 5.6 MB lent to the kernel whenever the radar has no use for it
 (R955, R3), and 120 KiB less carved at start (TLS's heap and half its
-stack). Device checks: R953, R954, R980 (the radar), R982 (the Thumb
-image's speed), R985 (TLS's program), R987 (the log's records); R986
+stack). Device checks: R953, R954, R982 (the radar), R984 (the Thumb
+image's speed), R987 (TLS's program), R989 (the log's records); R988
 moves `radios.rs`'s lines after the Bluetooth merge. The steps and each
 commit's bytes: research/os-slim-2026-12-21.md.
 
