@@ -850,15 +850,89 @@ fn drop_on<D: BlockDevice>(
 }
 
 /// R763: the song's ReplayGain from its tags (any format the library
-/// reads); none said, [`rp_mp3::id3::Gain::NONE`].
+/// reads); none said, its line in LegacySync's list ([`LEVELS`], R939);
+/// neither, [`rp_mp3::id3::Gain::NONE`].
 #[optimize(size)]
 pub fn gain_of<D: BlockDevice>(card: &mut D, start: u32, file: &Opened) -> rp_mp3::id3::Gain {
     // (through [`part`], straight to the song: each small read had looked
     // its name up again and followed the FAT from the song's start)
-    tags_of(file.size, &mut |at, out| {
+    let g = tags_of(file.size, &mut |at, out| {
         part(&mut *card, start, file, at, out).unwrap_or(0)
     })
-    .gain
+    .gain;
+    if g.track != rp_mp3::id3::Gain::NONE.track {
+        return g;
+    }
+    let path = &file.path[..file.len];
+    let name = path
+        .iter()
+        .rposition(|&c| c == b'/')
+        .map_or(path, |at| &path[at + 1..]);
+    listed_gain(&mut *card, start, name)
+}
+
+/// R939: LegacySync's list of the card's songs' loudness, beside them
+/// (the owner's files never rewritten; its dot keeps it out of the
+/// PC's copy of Music, as the mirror skips such names): a line a song, its file name, a
+/// tab, its gain to Spotify's level (-14 LUFS) in hundredths of a dB, a
+/// tab, its true peak in thousandths of full scale.
+pub const LEVELS: &str = "Music/.levels.txt";
+
+/// R939: song `name`'s line in [`LEVELS`] as its ReplayGain tags would say
+/// it (track and album alike), so the tags' own path plays it, capped at
+/// its peak; the list or the line missing, [`rp_mp3::id3::Gain::NONE`].
+/// Read a piece at a time: no buffer for the whole list.
+#[optimize(size)]
+#[inline(never)]
+pub fn listed_gain<D: BlockDevice>(card: D, start: u32, name: &[u8]) -> rp_mp3::id3::Gain {
+    let mut g = rp_mp3::id3::Gain::NONE;
+    let Ok(mut vol) = AnyVolume::mount(card, start) else {
+        return g;
+    };
+    let mut line = [0u8; 200];
+    let mut n = 0usize;
+    let _ = crate::cardread::with(|scratch| {
+        vol.read_range(LEVELS, 0, 256 * 1024, scratch, &mut |c| {
+            for &b in c {
+                if b == b'\n' {
+                    if let Some(x) = line.get(..n).and_then(|l| level_line(l, name)) {
+                        g = x;
+                    }
+                    n = 0;
+                } else {
+                    if let Some(at) = line.get_mut(n) {
+                        *at = b;
+                    }
+                    n += 1;
+                }
+            }
+        })
+    });
+    if let Some(x) = line.get(..n).and_then(|l| level_line(l, name)) {
+        g = x;
+    }
+    g
+}
+
+/// One line of [`LEVELS`]: its gain if it names `name` (case ignored, as
+/// FAT holds names).
+#[must_use]
+pub fn level_line(l: &[u8], name: &[u8]) -> Option<rp_mp3::id3::Gain> {
+    let l = l.strip_suffix(b"\r").unwrap_or(l);
+    let mut f = l.split(|&c| c == b'\t');
+    let (file, gain, peak) = (f.next()?, f.next()?, f.next()?);
+    if !file.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    let num = |s: &[u8]| core::str::from_utf8(s).ok()?.trim().parse::<i32>().ok();
+    let gain = num(gain)?.clamp(-2400, 1200) as i16;
+    let peak = num(peak)?.clamp(1, 65535) as u16;
+    Some(rp_mp3::id3::Gain {
+        track: gain,
+        album: gain,
+        track_peak: peak,
+        album_peak: peak,
+    })
 }
 
 /// The folder the card's games are in (the owner's ports folder,
@@ -4230,6 +4304,62 @@ mod tests {
         assert!(places.piece(&mut card, PLACES, 0, &mut buf).is_none());
         places.clear();
         assert!(places.piece(&mut card, 0, 0, &mut buf).is_none(), "cleared");
+    }
+
+    /// R939: a song without ReplayGain tags gets its line from
+    /// LegacySync's `Music/.levels.txt` (name matched case ignored, CRLF
+    /// read, a missing line or list leaving it as mastered), and plays at
+    /// that gain capped at its peak through the tags' own path.
+    #[test]
+    fn a_song_without_tags_takes_its_gain_from_the_levels_list() {
+        let flac = include_bytes!("../../../lib/flac/data/tone16.flac");
+        let wav = include_bytes!("../../../lib/flac/data/tone24-48k.wav");
+        let (mut card, start) = card_of(&[]);
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut piece = vec![0u8; 2048];
+        let none = rp_mp3::id3::Gain::NONE;
+        let put =
+            |card: &mut _, name: &str, data: &[u8], scratch: &mut Vec<u8>, piece: &mut Vec<u8>| {
+                put_as(
+                    card,
+                    start,
+                    "Music",
+                    name.as_bytes(),
+                    data.len(),
+                    scratch,
+                    piece,
+                    &mut |at, out| {
+                        let n = out.len().min(data.len() - at);
+                        out[..n].copy_from_slice(&data[at..at + n]);
+                        n
+                    },
+                )
+                .unwrap();
+            };
+        put(&mut card, "Tone.flac", &flac[..], &mut scratch, &mut piece);
+        put(&mut card, "Wave.wav", &wav[..], &mut scratch, &mut piece);
+        // no list: as mastered
+        let tone = open(&mut card, start, b"mus", 0).unwrap();
+        assert_eq!(gain_of(&mut card, start, &tone), none);
+        let list = b"tone.FLAC\t-310\t891\r\nbroken line\nOther.mp3\t500\t1000\n";
+        put(
+            &mut card,
+            ".levels.txt",
+            &list[..],
+            &mut scratch,
+            &mut piece,
+        );
+        let g = gain_of(&mut card, start, &tone);
+        assert_eq!((g.track, g.album, g.track_peak), (-310, -310, 891));
+        // -3.1 dB, under the peak's cap
+        assert!((2860..=2870).contains(&g.q12(false)), "{}", g.q12(false));
+        let wave = open(&mut card, start, b"mus", 1).unwrap();
+        assert_eq!(gain_of(&mut card, start, &wave), none, "not listed");
+        // a raise is capped where the peak would clip: +6 dB, peak 0.9
+        let g = level_line(b"a.mp3\t600\t900", b"A.MP3").unwrap();
+        assert_eq!(g.q12(false), 4096 * 1000 / 900);
+        assert!(level_line(b"a.mp3\tx\t900", b"a.mp3").is_none());
+        assert!(level_line(b"a.mp3\t600", b"a.mp3").is_none());
     }
 
     /// R763: the queue kept as an M3U8 (paths from `RetroPane`, a PC

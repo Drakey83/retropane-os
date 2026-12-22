@@ -727,7 +727,16 @@ impl Hand {
         let r = match (k.on_card(), k.ending()) {
             (Some(there), _) => {
                 let there = Folder(card.join(there));
-                sync::sync(&there, &here, &book, &kept, set.both, &mut said)?
+                let r = sync::sync(&there, &here, &book, &kept, set.both, &mut said)?;
+                if k == Sort::Music {
+                    // R939: each new song's loudness, so it plays at
+                    // Spotify's level; a failure leaves the songs as
+                    // mastered and the sync as it went
+                    let _ = crate::levels::refresh(&there.0, &mut |a, n| {
+                        said(a, n);
+                    });
+                }
+                r
             }
             (None, Some(_)) => {
                 return sync::organizer(card, &shell::east, |o| self.records(o, k, &one, set, i))?;
