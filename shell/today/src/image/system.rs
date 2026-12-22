@@ -264,6 +264,15 @@ pub(super) fn leave_pass(
             "plane path: {} commits (window moves and hand-offs), {} ending outside the plane window (lines 640-642), the last on line {:?}; {commits_busy} tried while the service was busy and tried again",
             cm.done, cm.late, cm.last_line
         );
+        // R951 (os-slim R1): the frozen store's high-water against the
+        // arena it was given, so the reserve can be sized by use
+        if let Some(z) = shell.frozen() {
+            let (peak, size) = z.high_water();
+            let _ = writeln!(
+                RunLog,
+                "ram: the frozen store's high-water {peak} bytes of its {size} (R951)"
+            );
+        }
         let _ = writeln!(
             RunLog,
             "gpu frames: worst queueing {queue_worst} us, worst wait {wait_worst} us, worst queue-to-flip {engine_worst} us, background rebuilt {rebuilds}, pictures not drawn {pics_missed}; flips waited for blanking {}, slipped {}; copied behind the scan {}, flipped large {}, no copy window {}; copy times {:?} us",
