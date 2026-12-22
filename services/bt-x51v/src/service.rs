@@ -328,6 +328,10 @@ pub struct Service {
     /// bytes as they came (0 kept: none yet), for the log.
     pub bad: u32,
     pub last_rep: u32,
+    /// R937: the longest gap (ms) between two reports a second or less
+    /// apart, since the run log last took it: the controller's
+    /// responsiveness under sniff.
+    pub rep_gap: u32,
     streams: bool,
     pub first_full: [u8; 16],
     pub first_full_n: u8,
@@ -395,6 +399,7 @@ impl Service {
             points: 0,
             bad: 0,
             last_rep: 0,
+            rep_gap: 0,
             streams: false,
             first_full: [0; 16],
             first_full_n: 0,
@@ -433,6 +438,7 @@ impl Service {
             points: 0,
             bad: 0,
             last_rep: 0,
+            rep_gap: 0,
             streams: false,
             first_full: [0; 16],
             first_full_n: 0,
@@ -1441,6 +1447,10 @@ impl Service {
                         note(Event::Gone(was));
                     }
                     let kind = self.on_secure(a, h, just_paired == Some(a), now);
+                    // R937: a controller sniffs, so the headset keeps the air
+                    if kind == Kind::Controller {
+                        self.host.let_sniff(port, h);
+                    }
                     note(Event::Connected(a, kind));
                 }
                 Note::Gone(h, _) => {
@@ -1967,7 +1977,11 @@ impl Service {
             }
         };
         self.reports += 1;
-        self.streams = now.wrapping_sub(self.last_rep) < 50;
+        let gap = now.wrapping_sub(self.last_rep);
+        if gap <= 1_000 {
+            self.rep_gap = self.rep_gap.max(gap);
+        }
+        self.streams = gap < 50;
         self.last_rep = now;
         // R938: a controller's first report: its full one asked for
         // (feature report 5 read: a PS4 controller's touchpad comes only in

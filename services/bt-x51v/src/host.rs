@@ -35,7 +35,7 @@ pub const PIN_NOTICE: &str = "Pair somewhere private. Anyone who recorded this p
 /// HCI_Read_Buffer_Size.
 const READ_BUFFER_SIZE: u16 = 0x1005;
 use rp_bt::conn::link::{
-    EXIT_SNIFF, FLUSH_SLOTS, POLICY_DOZE, POLICY_ROLE_SWITCH, SNIFF, SNIFF_PARAMS,
+    EXIT_SNIFF, FLUSH_SLOTS, PAD_SNIFF, POLICY_DOZE, POLICY_ROLE_SWITCH, SNIFF, SNIFF_PARAMS,
     WRITE_FLUSH_TIMEOUT, WRITE_LINK_POLICY, mode_change,
 };
 
@@ -312,6 +312,12 @@ pub struct Host {
     /// slots; Max Slots Change) and the role this side took (status,
     /// role, 0 master; Role Change), each the last one heard.
     pub air: (Option<(u8, u16, u16)>, Option<(u16, u8)>, Option<(u8, u8)>),
+    /// R937: the game controller's link, let to sniff ([`Host::let_sniff`]):
+    /// its sniff is kept, not left as every other link's is.
+    pad: Option<u16>,
+    /// R937: the controller's link's last mode change (mode, interval in
+    /// slots), for the run's log.
+    pub pad_mode: (u8, u16),
     /// Sniff asked for while no sound plays (R745): the time the link was
     /// told to doze, `None` while it is kept awake for sound.
     dozing: Option<u32>,
@@ -404,6 +410,8 @@ impl Host {
             frames_in: (0, [0; 8]),
             qos: None,
             air: (None, None, None),
+            pad: None,
+            pad_mode: (0, 0),
             dozing: None,
             waking: None,
             dozes: 0,
@@ -481,6 +489,8 @@ impl Host {
             frames_in: (0, [0; 8]),
             qos: None,
             air: (None, None, None),
+            pad: None,
+            pad_mode: (0, 0),
             dozing: None,
             waking: None,
             dozes: 0,
@@ -1020,6 +1030,24 @@ impl Host {
             .and_then(|l| l.handle)
     }
 
+    /// R937: a game controller's link `h` sniffs ([`PAD_SNIFF`]), so the
+    /// headset's music keeps the air between its anchors; every other
+    /// link stays awake (`stay_active`). Its sniff is kept when the radio
+    /// reports it, not left.
+    pub fn let_sniff(&mut self, port: &mut Uart, h: u16) {
+        self.pad = Some(h);
+        let mut p = [0u8; 4];
+        p[..2].copy_from_slice(&h.to_le_bytes());
+        p[2..].copy_from_slice(&POLICY_DOZE.to_le_bytes());
+        self.command(port, WRITE_LINK_POLICY, &p);
+        let mut q = [0u8; 10];
+        q[..2].copy_from_slice(&h.to_le_bytes());
+        for (k, v) in PAD_SNIFF.iter().enumerate() {
+            q[2 + 2 * k..4 + 2 * k].copy_from_slice(&v.to_le_bytes());
+        }
+        self.command(port, SNIFF, &q);
+    }
+
     /// Link `h` carries the sound: it dozes between sounds and is kept
     /// awake for them.
     pub fn set_sound(&mut self, h: u16) {
@@ -1054,6 +1082,9 @@ impl Host {
     /// Link `h` ended: its line empty, its waiting pieces' buffers (never
     /// reported by the radio) taken back.
     pub fn dropped(&mut self, h: u16) {
+        if self.pad == Some(h) {
+            self.pad = None;
+        }
         let was = self.room.idle();
         let _ = self.room.gone(h);
         if !was && self.room.idle() {
@@ -1289,6 +1320,9 @@ impl Host {
                 // the link's mode (R743): sniff on our link is left at once
                 if let Some((h, mode, interval)) = mode_change(&self.pkt[..n]) {
                     let sound = self.sound == Some(h);
+                    if self.pad == Some(h) {
+                        self.pad_mode = (mode, interval);
+                    }
                     self.modes = self.modes.saturating_add(1);
                     if sound {
                         self.mode = (mode, interval);
@@ -1297,7 +1331,7 @@ impl Host {
                         }
                     }
                     // sniff we asked for while silent is kept (R745)
-                    if mode == 2 && !(sound && self.dozing.is_some()) {
+                    if mode == 2 && !(sound && self.dozing.is_some()) && self.pad != Some(h) {
                         self.unsniffed = self.unsniffed.saturating_add(1);
                         self.command(port, EXIT_SNIFF, &h.to_le_bytes());
                     }
