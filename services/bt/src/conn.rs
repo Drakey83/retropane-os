@@ -49,6 +49,8 @@ pub mod ev {
     pub const CONN_COMPLETE: u8 = 0x03;
     /// Connection Request.
     pub const CONN_REQUEST: u8 = 0x04;
+    /// HCI_Role_Change.
+    pub const ROLE_CHANGE: u8 = 0x12;
     /// Disconnection Complete.
     pub const DISCONN_COMPLETE: u8 = 0x05;
     /// Authentication Complete.
@@ -142,6 +144,12 @@ struct Link {
     calls: u8,
     /// One of them is this host's page (never two at once).
     paged: bool,
+    /// R945: when this host last asked to authenticate the link (ms), how
+    /// many times, and whether the radio has asked for its key or PIN
+    /// since (the asking under way).
+    auth_at: u32,
+    auth_tries: u8,
+    key_heard: bool,
 }
 
 impl Link {
@@ -152,6 +160,9 @@ impl Link {
             state: State::Connecting,
             calls: 1,
             paged: false,
+            auth_at: 0,
+            auth_tries: 0,
+            key_heard: false,
         }
     }
 }
@@ -173,7 +184,19 @@ pub struct Pairing {
 pub struct Links<const N: usize> {
     links: [Option<Link>; N],
     pairing: Option<Pairing>,
+    /// The time as [`Links::stalled`] last gave it (ms).
+    now: u32,
 }
+
+/// R945: how long an authentication asked waits for the radio's key or PIN
+/// request before it is asked again (ms), and how many asks before the
+/// link is let go. Kit 89737dc4: the PS4 controller called, its link was
+/// made, the X51v asked to authenticate it and nothing more came; the link
+/// sat half-made and the owner's pairing was refused ("command
+/// disallowed") until he switched the radio off.
+pub const AUTH_WAIT_MS: u32 = 1_000;
+/// See [`AUTH_WAIT_MS`].
+pub const AUTH_TRIES: u8 = 3;
 
 struct Out<'a> {
     buf: &'a mut [u8],
@@ -221,6 +244,7 @@ impl<const N: usize> Links<N> {
         Self {
             links: [None; N],
             pairing: None,
+            now: 0,
         }
     }
 
@@ -246,6 +270,46 @@ impl<const N: usize> Links<N> {
     pub fn secure(&self, handle: u16) -> bool {
         self.find(handle)
             .is_some_and(|i| self.links[i].is_some_and(|l| l.state == State::Secure))
+    }
+
+    /// R945: a link whose authentication went unanswered asked again
+    /// ([`AUTH_WAIT_MS`] after the last ask, sooner after a refusal or a
+    /// role switch), and let go after [`AUTH_TRIES`] asks so the device can
+    /// call again. `ms` is the time now; the commands go in `out`.
+    ///
+    /// # Errors
+    /// `out` too small.
+    pub fn stalled(
+        &mut self,
+        ms: u32,
+        out: &mut [u8],
+        note: &mut dyn FnMut(Note),
+    ) -> Result<usize, Error> {
+        self.now = ms;
+        let mut o = Out { buf: out, n: 0 };
+        for l in self.links.iter_mut().flatten() {
+            if l.state != State::Authenticating
+                || l.handle == 0
+                || l.key_heard
+                || l.auth_tries == u8::MAX
+                || ms.wrapping_sub(l.auth_at) < AUTH_WAIT_MS
+            {
+                continue;
+            }
+            if l.auth_tries < AUTH_TRIES {
+                o.cmd(op::AUTHENTICATE, &[&l.handle.to_le_bytes()])?;
+                l.auth_tries += 1;
+                l.auth_at = ms;
+            } else {
+                o.cmd(
+                    op::DISCONNECT,
+                    &[&l.handle.to_le_bytes(), &[reason::AUTH_FAILED]],
+                )?;
+                l.auth_tries = u8::MAX;
+                note(Note::Refused(l.addr, reason::AUTH_FAILED));
+            }
+        }
+        Ok(o.n)
     }
 
     fn find(&self, handle: u16) -> Option<usize> {
@@ -282,6 +346,16 @@ impl<const N: usize> Links<N> {
     }
 
     /// One more call with `a` under way, in place `i`.
+    /// The radio asked for `a`'s key or PIN: its authentication is under
+    /// way (R945).
+    fn heard_key(&mut self, a: &Addr) {
+        if let Some(i) = self.by_addr(a)
+            && let Some(l) = self.links[i].as_mut()
+        {
+            l.key_heard = true;
+        }
+    }
+
     fn called(&mut self, i: usize, a: &Addr) {
         match self.links[i].as_mut() {
             Some(l) => l.calls = l.calls.saturating_add(1),
@@ -366,6 +440,35 @@ impl<const N: usize> Links<N> {
                         .position(|l| l.is_some_and(|l| l.paged && l.handle == 0))
                 {
                     self.page_over(i, status, note);
+                }
+                // R945: an authentication refused (a role switch under
+                // way): asked again soon, or at the switch's end
+                if let [status, _, o0, o1] = *d
+                    && status != 0
+                    && u16::from_le_bytes([o0, o1]) == op::AUTHENTICATE
+                {
+                    let soon = self.now.wrapping_sub(AUTH_WAIT_MS - AUTH_WAIT_MS / 4);
+                    for l in self.links.iter_mut().flatten() {
+                        if l.state == State::Authenticating && !l.key_heard && l.handle != 0 {
+                            l.auth_at = soon;
+                        }
+                    }
+                }
+            }
+            ev::ROLE_CHANGE => {
+                // R945: the role switch the accept asked for is over: an
+                // authentication not yet under way is asked at once
+                if let Some(a) = addr_at(d, 1)
+                    && let Some(i) = self.by_addr(&a)
+                    && let Some(l) = self.links[i].as_mut()
+                    && l.state == State::Authenticating
+                    && !l.key_heard
+                    && l.handle != 0
+                    && l.auth_tries < AUTH_TRIES
+                {
+                    o.cmd(op::AUTHENTICATE, &[&l.handle.to_le_bytes()])?;
+                    l.auth_tries += 1;
+                    l.auth_at = self.now;
                 }
             }
             ev::COMMAND_COMPLETE => {
@@ -460,6 +563,9 @@ impl<const N: usize> Links<N> {
                 }
                 l.handle = h;
                 l.state = State::Authenticating;
+                l.auth_at = self.now;
+                l.auth_tries = 1;
+                l.key_heard = false;
                 note(Note::Connected(h, a));
                 o.cmd(op::AUTHENTICATE, &[&h.to_le_bytes()])?;
             }
@@ -467,6 +573,7 @@ impl<const N: usize> Links<N> {
                 let Some(a) = addr_at(d, 0) else {
                     return Ok(0);
                 };
+                self.heard_key(&a);
                 // A device being paired again starts from a new key.
                 match bonds.key(&a) {
                     Some(k) if self.pairing.is_none_or(|p| p.addr != Some(a)) => {
@@ -479,6 +586,7 @@ impl<const N: usize> Links<N> {
                 let Some(a) = addr_at(d, 0) else {
                     return Ok(0);
                 };
+                self.heard_key(&a);
                 match self.pairing_with(&a) {
                     Some(p) if (1..=16).contains(&p.len) => {
                         o.cmd(op::PIN_REPLY, &[&a, &[p.len], &p.pin])?;

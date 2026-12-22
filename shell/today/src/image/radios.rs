@@ -1316,8 +1316,8 @@ pub(super) fn bt_pass(
     if LINKS_SAID.with(|s| core::mem::replace(s, n)) != n {
         let _ = writeln!(
             RunLog,
-            "bluetooth: link events {n} at {ms} ms (code << 8 | status or the call's kind; 04 call, 03 made, 05 lost, 17 key asked, 16 PIN asked, 18 key given, 06 authenticated, 08 encrypted): {:04x?}",
-            b.svc.host.link_log
+            "bluetooth: link events {n} at {ms} ms (code << 8 | status or the call's kind; 04 call, 03 made, 05 lost, 17 key asked, 16 PIN asked, 18 key given, 06 authenticated, 08 encrypted, 0f a command refused, 12 role switched): {:04x?}; authentications asked again {}",
+            b.svc.host.link_log, b.svc.host.auth_again
         );
     }
     static SAID: rt::Global<(u32, u32, u8, u8, usize)> = rt::Global::new((0, 0, 0, 0, 0));

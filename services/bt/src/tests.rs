@@ -667,6 +667,47 @@ mod links {
         assert!(l.connect(&KB, 1, None, &mut out).is_err());
     }
 
+    /// R945, kit 89737dc4: a bonded controller called, its link was made,
+    /// and the authentication this host asked went unanswered; the link
+    /// sat half-made. It is asked again at the role switch and after
+    /// crate::conn::AUTH_WAIT_MS, and let go after AUTH_TRIES asks; once the radio asks
+    /// for the key, nothing more is sent.
+    #[test]
+    fn an_unanswered_authentication_is_asked_again_then_the_link_let_go() {
+        let stall = |l: &mut Links<2>, ms| {
+            let mut out = [0u8; 64];
+            let mut notes = Vec::new();
+            let n = l.stalled(ms, &mut out, &mut |n| notes.push(n)).unwrap();
+            (out[..n].to_vec(), notes)
+        };
+        let auth = cmd(op::AUTHENTICATE, &[0x0C, 0]);
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        s.keep(&KB, &KEY);
+        let _ = stall(&mut l, 100);
+        let _ = run(&mut l, &mut s, &conn_req(&KB, 1));
+        let (sent, _) = run(&mut l, &mut s, &complete(0, 0x0C, &KB));
+        assert_eq!(sent, auth);
+        // nothing again before the wait is over
+        assert_eq!(stall(&mut l, 100 + crate::conn::AUTH_WAIT_MS - 1).0, []);
+        // the role switch's end: asked at once
+        let role = event(ev::ROLE_CHANGE, &[&[0][..], &KB, &[0]].concat());
+        assert_eq!(run(&mut l, &mut s, &role).0, auth);
+        // then the wait: the third and last ask, then the link let go
+        assert_eq!(stall(&mut l, 100 + 2 * crate::conn::AUTH_WAIT_MS).0, auth);
+        let (sent, notes) = stall(&mut l, 100 + 3 * crate::conn::AUTH_WAIT_MS);
+        assert_eq!(sent, cmd(op::DISCONNECT, &[0x0C, 0, reason::AUTH_FAILED]));
+        assert_eq!(notes, [Note::Refused(KB, reason::AUTH_FAILED)]);
+        assert_eq!(stall(&mut l, 100 + 9 * crate::conn::AUTH_WAIT_MS).0, []);
+        // with the key asked for, the authentication is under way
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        s.keep(&KB, &KEY);
+        let _ = run(&mut l, &mut s, &conn_req(&KB, 1));
+        let _ = run(&mut l, &mut s, &complete(0, 0x0C, &KB));
+        let (sent, _) = run(&mut l, &mut s, &event(ev::KEY_REQUEST, &KB));
+        assert_eq!(sent, cmd(op::KEY_REPLY, &[&KB[..], &KEY].concat()));
+        assert_eq!(stall(&mut l, 9 * crate::conn::AUTH_WAIT_MS).0, []);
+    }
+
     /// A headset switched on calls in while this host is calling it (the
     /// A50, os-0038): one link, whichever call wins, whatever the order the
     /// two answers come in, and the other place left for a controller.
