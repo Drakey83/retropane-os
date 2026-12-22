@@ -2326,6 +2326,12 @@ fn hl_bot(rest: &[String]) -> Result {
     // (LEGACYSYNC_THREADS set by hand wins).
     // The command runs itself again with it set (no unsafe env write).
     if std::env::var_os("LEGACYSYNC_THREADS").is_none() {
+        // The PC build made first, from the sources as they are (K13,
+        // 2026-12-21: a run after the bot's vent fix played the
+        // engine.dll of days before, the fix nowhere in it, and its log
+        // looked like the old failure; the build is incremental, a
+        // moment when nothing changed)
+        xashpc::build(&root)?;
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         // the bot's live log (R782): read while it plays, kept if it stops
         let live = root
