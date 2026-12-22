@@ -4118,7 +4118,19 @@ fn boot(root: &Path, cfg: &Boot<'_>) -> Result<String, String> {
             silent.display().to_string()
         }
     );
-    let extra = &silent_unless_recorded(extra, &throwaway);
+    let mut extra = silent_unless_recorded(extra, &throwaway);
+    // `RP_EMU_ASM=<file>` on any run (emu-happy reads it itself): QEMU's
+    // log there, `RP_EMU_D` its `-d` flags (default `int`: every exception
+    // entry with its address, the first undefined instruction or abort of
+    // a run that faults; os-slim F12 needed it for emu-today)
+    let asm_log = std::env::var("RP_EMU_ASM").ok();
+    let asm_flags = std::env::var("RP_EMU_D").unwrap_or_else(|_| "int".into());
+    if let Some(file) = asm_log.as_deref()
+        && !extra.contains(&"-D")
+    {
+        extra.extend(["-d", asm_flags.as_str(), "-D", file]);
+    }
+    let extra = &extra;
     let _load = match std::env::var_os(LOAD_ENV) {
         Some(_) if wsl => Some(start_load(port, timeout + Duration::from_secs(30))?),
         Some(_) => {

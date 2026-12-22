@@ -54,6 +54,7 @@ core::arch::global_asm!(
     .section .text.rp_user, "ax"
     .arm
     .global rp_swi_entry
+    .type   rp_swi_entry, %function
     @ SWI: SVC mode, lr = the user's next instruction, spsr = its CPSR.
 rp_swi_entry:
     sub     sp, sp, #68                 @ a Frame: 17 words
@@ -86,6 +87,7 @@ rp_user_return:
     @ call does, on the thread's kernel stack, and handle the fault there in
     @ the thread's own context, where it may block (ADR-0010 rule 5).
     .global rp_uabt_entry
+    .type   rp_uabt_entry, %function
 rp_uabt_entry:
     mrs     r1, spsr                    @ the user's CPSR
     mov     r2, sp                      @ the six saved words
@@ -116,6 +118,7 @@ rp_uabt_entry:
     @ stack stays 8-byte aligned) is pushed here and *link points at it;
     @ rp_resume_call returns from this function with a result.
     .global rp_call_user
+    .type   rp_call_user, %function
 rp_call_user:
     push    {{r4-r11, lr}}
     mrs     r4, cpsr
@@ -147,6 +150,7 @@ rp_call_user:
     @ kernel stack below the continuation (the callee's frames) and returns
     @ `result` from the rp_call_user that pushed it.
     .global rp_resume_call
+    .type   rp_resume_call, %function
 rp_resume_call:
     msr     cpsr_c, #0x93               @ IRQs off while the stack moves
     mov     sp, r0
@@ -159,6 +163,7 @@ rp_resume_call:
     @ rp_enter_user(pc, user_sp, r0, r1): first entry to user mode, never
     @ returns.
     .global rp_enter_user
+    .type   rp_enter_user, %function
 rp_enter_user:
     msr     cpsr_c, #0x9F               @ SYS mode (user registers), IRQs off
     mov     sp, r1

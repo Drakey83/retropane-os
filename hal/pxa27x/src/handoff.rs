@@ -94,6 +94,7 @@ core::arch::global_asm!(
     .section .text.rp_launch, "ax"
     .arm
     .global rp_mmu_off_jump
+    .type   rp_mmu_off_jump, %function
     @ rp_mmu_off_jump(entry, mach, tags, token): caches and MMU off, then
     @ jump with Linux boot registers, the start's token in r0 (C77). The control write, the CPWAIT and what follows
     @ share one aligned 32-byte line (the hazard rt::rp_mmu_on describes).

@@ -61,6 +61,7 @@ mod lazy {
         @ rp_iwmmxt_trap; a media instruction it switched in runs again,
         @ anything else goes to the normal entry (report and stop).
         .global rp_iwmmxt_undef
+        .type   rp_iwmmxt_undef, %function
     rp_iwmmxt_undef:
         stmfd   sp!, {{r0-r3, r12, lr}}
         sub     r0, lr, #4                  @ the instruction (ARM state)
@@ -72,6 +73,7 @@ mod lazy {
 
         @ rp_iwmmxt_save(state: *mut State)
         .global rp_iwmmxt_save
+        .type   rp_iwmmxt_save, %function
     rp_iwmmxt_save:
         mrrc    p0, #0, r2, r3, c0
         str     r2, [r0, #0]
@@ -137,6 +139,7 @@ mod lazy {
 
         @ rp_iwmmxt_load(state: *const State)
         .global rp_iwmmxt_load
+        .type   rp_iwmmxt_load, %function
     rp_iwmmxt_load:
         ldr     r2, [r0, #0]
         ldr     r3, [r0, #4]

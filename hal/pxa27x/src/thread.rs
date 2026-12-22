@@ -72,6 +72,7 @@ core::arch::global_asm!(
     r#"
     .section .text.rp_switch, "ax"
     .global rp_switch
+    .type   rp_switch, %function
     .arm
     @ rp_switch(from_sp: *mut u32, to_sp: *const u32)
 rp_switch:
@@ -83,6 +84,7 @@ rp_switch:
     @ A new thread's first "return": r4 = entry, r5 = argument. Interrupts on
     @ (FIQ stays masked), then the entry function, which never returns.
     .global rp_thread_start
+    .type   rp_thread_start, %function
 rp_thread_start:
     msr     cpsr_c, #0x13              @ IRQs on; FIQ open (run limit)
     mov     r0, r5

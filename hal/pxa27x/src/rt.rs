@@ -56,6 +56,7 @@ core::arch::global_asm!(
     r#"
     .section .text.start, "ax"
     .global _start
+    .type   _start, %function
     .arm
 _start:
     @ SVC mode, IRQ and FIQ masked. Whatever Windows Mobile (or QEMU) left
@@ -214,6 +215,7 @@ rp_irq_entry:
     @ Undefined instruction: report and stop. (Lazy iWMMXt switching patches
     @ its own entry into the vector page, iwmmxt.rs, and falls back here.)
     .global rp_undef_entry
+    .type   rp_undef_entry, %function
 rp_undef_entry:
     @ A probe's instruction registered in .rp_fixup (a coprocessor that
     @ may not exist, diag::coprocessor_survey) resumes at its fixup
@@ -231,6 +233,7 @@ rp_undef_entry:
     cmp     r1, #0
     bxne    r1
     .global rp_undef_report
+    .type   rp_undef_report, %function
 rp_undef_report:
 "#,
     fp_asm!(keep r1),
@@ -291,6 +294,7 @@ rp_dabt_entry:
     cmp     r3, #0
     bxne    r3
     .global rp_abort_report
+    .type   rp_abort_report, %function
 rp_abort_report:
     mrs     r2, spsr                    @ unresolved: the faulting mode and
     ldr     r3, =rp_fault_spsr          @ flags for the report (C44: only
@@ -2926,6 +2930,7 @@ core::arch::global_asm!(
     .section .text.rp_mmu, "ax"
     .arm
     .global rp_mmu_on
+    .type   rp_mmu_on, %function
     @ rp_mmu_on(control): writes CP15 control (MMU and caches on) and
     @ returns. The write, the CPWAIT and what follows it must share one
     @ 32-byte cache line: measured on the X51v, a build whose CPWAIT branch
@@ -2970,6 +2975,7 @@ core::arch::global_asm!(
     @ the exception entries test (so an image without guarded calls links
     @ none of this).
     .global rp_guard_call
+    .type   rp_guard_call, %function
 rp_guard_call:
     @ Ten words, not nine: the stack stays 8-byte aligned for the call
     @ (AAPCS). Nine left every guarded call 4 off, and the XScale faults
