@@ -1772,12 +1772,15 @@ impl Service {
     #[inline(never)]
     fn fill_layout(&mut self, a: &Addr, kind: Kind) {
         let Some(d) = self.dev.as_mut() else { return };
+        // (a descriptor cut at the bond's room: what it read before the
+        // cut is the layout, R945)
         if let Some(b) = self
             .host
             .bonds
             .get(a)
             .filter(|b| !b.descriptor().is_empty())
-            && d.layout.parse_into(b.descriptor()).is_ok()
+            && (d.layout.parse_into(b.descriptor()).is_ok()
+                || b.descriptor().len() == rp_bt::bonds::DESC_MAX && !d.layout.fields().is_empty())
         {
             return;
         }

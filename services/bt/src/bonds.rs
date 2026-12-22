@@ -21,8 +21,11 @@ use crate::conn::Bonds;
 /// The most devices kept (the radio holds at most three links; one spare
 /// so a fourth can be paired without first forgetting one).
 pub const MAX: usize = 4;
-/// The longest report descriptor kept (a PS4 controller's is 160 bytes;
-/// `rp-hid` reads at most this much).
+/// The longest report descriptor kept whole. A longer one keeps its first
+/// [`DESC_MAX`] bytes: a PS4 controller's is 356 (docs/hw/bluetooth.md),
+/// its report 1 (sticks, buttons, hat, triggers) in the first hundred, its
+/// vendor reports after (R945: until 2026-12-21 a longer one kept
+/// nothing, and a reconnected controller's buttons were read as keys).
 pub const DESC_MAX: usize = 256;
 /// The file's first bytes and version.
 /// Version 3 (R670) keeps a controller's vendor and product IDs (its
@@ -227,16 +230,15 @@ impl Bond {
         self.name_len = len as u8;
     }
 
-    /// Keeps `d` as its descriptor; `false` (nothing kept) if longer than
-    /// [`DESC_MAX`].
+    /// Keeps `d` as its descriptor; `false` if it was longer than
+    /// [`DESC_MAX`] and only its first [`DESC_MAX`] bytes are kept.
     pub fn set_descriptor(&mut self, d: &[u8]) -> bool {
-        if d.len() > DESC_MAX {
-            return false;
-        }
+        let whole = d.len() <= DESC_MAX;
+        let d = &d[..d.len().min(DESC_MAX)];
         self.desc[..d.len()].copy_from_slice(d);
         self.desc[d.len()..].fill(0);
         self.desc_len = d.len() as u16;
-        true
+        whole
     }
 }
 
@@ -1051,10 +1053,12 @@ mod tests {
     }
 
     #[test]
-    fn a_descriptor_too_long_is_not_kept() {
+    fn a_descriptor_too_long_keeps_its_start() {
         let mut b = Bond::new([1; 6], [2; 16], Kind::Controller);
-        assert!(!b.set_descriptor(&[0; DESC_MAX + 1]));
-        assert!(b.descriptor().is_empty());
+        let mut d = [7u8; DESC_MAX + 100];
+        d[0] = 5;
+        assert!(!b.set_descriptor(&d));
+        assert_eq!(b.descriptor(), &d[..DESC_MAX]);
     }
 
     #[test]

@@ -338,6 +338,41 @@ fn a_report_longer_than_we_read_is_skipped_not_the_descriptor() {
 }
 
 #[test]
+fn a_descriptor_cut_after_its_inputs_keeps_them() {
+    // R945: a bond keeps a descriptor's first 256 bytes; a PS4 controller's
+    // is 356, its report 1 first. Cut inside the vendor reports after it,
+    // the parse stops there and report 1 reads as from the whole one.
+    let mut d = [0u8; 356];
+    let head = [
+        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, // gamepad
+        0x85, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x02,
+        0x81, 0x02, // X, Y
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x0E, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0E, 0x81, 0x02, 0x75,
+        0x02, 0x95, 0x01, 0x81, 0x01, // buttons 1-14, pad
+    ];
+    d[..head.len()].copy_from_slice(&head);
+    // vendor feature reports to the end (ID, usage, 8-bit, count 1)
+    let mut at = head.len();
+    while at + 10 < d.len() {
+        d[at..at + 9].copy_from_slice(&[0x85, 0x20, 0x09, 0x21, 0x75, 0x08, 0x95, 0x01, 0xB1]);
+        d[at + 9] = 0x02;
+        at += 10;
+    }
+    d[at] = 0xC0;
+    let whole = Layout::parse(&d[..=at]).unwrap();
+    assert!(at + 1 > 256);
+    let mut cut = Layout::parse(&[]).unwrap();
+    let _ = cut.parse_into(&d[..256]);
+    assert!(!cut.fields().is_empty());
+    let report = [1, 0x80, 0x80, 0b10, 0];
+    assert_eq!(
+        read(&cut, &report).unwrap().buttons,
+        read(&whole, &report).unwrap().buttons
+    );
+    assert_eq!(read(&cut, &report).unwrap().buttons & 0b10, 0b10);
+}
+
+#[test]
 fn a_ps4_controllers_dpad_right_stick_and_triggers_are_read() {
     // report 1: X Y Z Rz (8 bits each), the hat (4 bits, 0-7, 8 released),
     // 14 buttons, 6 bits pad, Rx Ry (8 bits each): the PS4 controller's
