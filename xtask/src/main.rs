@@ -3055,7 +3055,82 @@ fn cross() -> Result {
         .collect();
     let release = crate::arm_release(&workspace_root());
     size::check(&release, &images)?;
-    frames::check(&release, &images)
+    frames::check(&release, &images)?;
+    check_game_build()
+}
+
+/// Game Mode's game as its crates are built for it: the runner's `os`
+/// feature list (ports/runner/Cargo.toml) turns on each crate's `user`
+/// build (`rt` from urt.rs, the crash path as a game has it), which no
+/// other build compiles. The runner itself needs the C toolchain and the
+/// engine's sources (`xash-os`), so `cross` checks the crates under it,
+/// with the runner's own list, read each time so a crate added there is
+/// checked too. Without it, a change to `rt` alone broke only `xash-os`,
+/// found at a kit (os-slim F4, 2026-12-22).
+fn check_game_build() -> Result {
+    let path = workspace_root().join("ports/runner/Cargo.toml");
+    let toml = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let features = feature_list(&toml, "os")
+        .ok_or_else(|| format!("{}: no `os` feature list", path.display()))?;
+    let mut args = vec![
+        "check",
+        "--release",
+        "--target",
+        TARGET_SPEC,
+        "-Zbuild-std=core,alloc,compiler_builtins",
+        "-Zjson-target-spec",
+    ];
+    let packages = game_packages(&features);
+    for p in &packages {
+        args.extend(["-p", p]);
+    }
+    let joined = features.join(",");
+    args.extend(["--features", &joined]);
+    cargo_with(&mut Command::new(""), &args)?;
+    println!(
+        "    Game Mode's game: {} crates checked in its user build ({joined})",
+        packages.len()
+    );
+    Ok(())
+}
+
+/// The quoted entries of `[features]`' list `name` in a Cargo.toml (one
+/// entry a line or several, comments skipped).
+fn feature_list(toml: &str, name: &str) -> Option<Vec<String>> {
+    let features = toml.split("\n[features]").nth(1)?;
+    let features = features.split("\n[").next()?;
+    let start = features
+        .lines()
+        .position(|l| l.trim_start().starts_with(&format!("{name} =")))?;
+    let mut list = String::new();
+    for line in features.lines().skip(start) {
+        let line = line.split('#').next().unwrap_or("");
+        list.push_str(line);
+        if line.contains(']') {
+            break;
+        }
+    }
+    let inside = list.split_once('[')?.1.split(']').next()?;
+    Some(
+        inside
+            .split(',')
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    )
+}
+
+/// The crates a feature list names (`crate/feature`), each once.
+fn game_packages(features: &[String]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for f in features {
+        if let Some((p, _)) = f.split_once('/')
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+    }
+    out
 }
 
 /// P6 (docs/design/weather-rule0.md): every image built again with the
@@ -3256,6 +3331,28 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    /// `cross` checks Game Mode's game with the runner's own `os` list: read
+    /// from the real Cargo.toml, every `user` build named, each crate once.
+    #[test]
+    fn the_game_build_check_reads_the_runners_own_feature_list() {
+        let toml = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../ports/runner/Cargo.toml"),
+        )
+        .unwrap();
+        let features = super::feature_list(&toml, "os").unwrap();
+        assert!(features.iter().any(|f| f == "rp-image/user"));
+        assert!(features.iter().any(|f| f == "rp-hal-pxa27x/user"));
+        let packages = super::game_packages(&features);
+        assert!(packages.contains(&"rp-image") && packages.contains(&"rp-port"));
+        // a list over lines with comments, a name that only starts alike, and
+        // a repeated crate
+        let made = "[package]\nname = \"x\"\n[features]\nosx = [\"no/no\"]\nos = [\n  # why\n  \"a/user\", \"b/user\", # more\n  \"a/os\",\n]\n[dependencies]\nc = 1\n";
+        let f = super::feature_list(made, "os").unwrap();
+        assert_eq!(f, ["a/user", "b/user", "a/os"]);
+        assert_eq!(super::game_packages(&f), ["a", "b"]);
+        assert!(super::feature_list(made, "none").is_none());
+    }
 
     #[test]
     fn the_put_on_before_an_engine_stop_is_named_for_the_resume() {

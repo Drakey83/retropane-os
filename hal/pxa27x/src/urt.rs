@@ -506,6 +506,27 @@ pub fn frame_pointer() -> u32 {
     fp
 }
 
+/// The stack pointer here: where a may-omit build's crash scans for its
+/// calls (backtrace.rs, os-slim F4), as `rt::stack_pointer` in an image.
+#[cfg(not(rp_frame_pointers))]
+#[inline(always)]
+#[must_use]
+pub fn stack_pointer() -> u32 {
+    let sp: u32;
+    // SAFETY: reads sp.
+    unsafe { core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack)) };
+    sp
+}
+
+/// The code the crash's scan of the stack matches return addresses
+/// against: none in a game, whose crash path reads nothing (`try_read`
+/// refuses every read), so its `CALLS` line is empty, as its frame-pointer
+/// walk was.
+#[must_use]
+pub fn code_and_constants() -> core::ops::Range<usize> {
+    0..0
+}
+
 /// A word read that can't fault: a game can't recover from a fault (the
 /// kernel ends it), so the crash path's reads of unknown addresses are
 /// refused.
