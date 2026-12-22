@@ -1002,7 +1002,9 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
     for want in [
         "wi-fi: asked WifiPower(true)",
         "wi-fi: the saved network \"RetroPane-WPA2\", a passphrase of 14 characters",
-        "(our sequence), the chip up in ",
+        // (the power-up's line since de61ec8c: "wi-fi: powered in N us
+        // (stepped, loop held N us), files N us, chip up N us")
+        ", chip up ",
         "wi-fi: a scan heard ",
         "the saved network heard: joining its strongest",
         "wi-fi: joining \"RetroPane-WPA2\" on channel 6 by WPA2 (PSK)",
