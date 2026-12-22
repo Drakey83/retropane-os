@@ -1135,6 +1135,18 @@ impl Host {
         }
     }
 
+    /// R945: an authentication the radio left unanswered asked again, or
+    /// the half-made link let go (its end comes as a Disconnection), at
+    /// `now` (ms, the clock: [`Host::poll`]'s `ms` is how long it waits).
+    pub fn stalled(&mut self, port: &mut Uart, now: u32) {
+        if let Ok(m) = self.links.stalled(now, &mut self.out, &mut |_| {})
+            && m > 0
+        {
+            let _ = port.send(&self.out[..m]);
+            self.auth_again = self.auth_again.wrapping_add(1);
+        }
+    }
+
     /// Reads one packet (waiting up to `ms`): events to the links (their
     /// answers sent), signalling to L2CAP once the link is secure, any
     /// other whole frame into `frame` for the caller. `None` when nothing
@@ -1142,14 +1154,6 @@ impl Host {
     #[inline(never)]
     pub fn poll(&mut self, port: &mut Uart, ms: u32, frame: &mut [u8; FRAME]) -> Option<Polled> {
         self.check_stall(port);
-        // R945: an authentication the radio left unanswered asked again,
-        // or the half-made link let go (its end comes as a Disconnection)
-        if let Ok(m) = self.links.stalled(ms, &mut self.out, &mut |_| {})
-            && m > 0
-        {
-            let _ = port.send(&self.out[..m]);
-            self.auth_again = self.auth_again.wrapping_add(1);
-        }
         let n = match self.unhold() {
             Some(n) => n,
             None => match port.framed(&mut self.pkt, ms) {
@@ -1169,7 +1173,9 @@ impl Host {
                     _,
                     d @ ..,
                 ] = &self.pkt[..n]
-                    && (*code != 0x0f || d.first().is_some_and(|s| *s != 0))
+                    && (*code != 0x0f
+                        || d.first().is_some_and(|s| *s != 0)
+                        || d.get(2..4) == Some(&[0x11, 0x04]))
                 {
                     let first = if *code == 0x04 { d.get(9) } else { d.first() };
                     self.link_log[self.link_n as usize % 8] =

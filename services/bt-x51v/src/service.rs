@@ -1338,6 +1338,7 @@ impl Service {
         {
             self.share_decide(port, false, files, note);
         }
+        self.host.stalled(port, now);
         let Some(got) = self.host.poll(port, 0, &mut self.frame) else {
             self.coex_step(port, now, None);
             self.signal_step(port, now);
