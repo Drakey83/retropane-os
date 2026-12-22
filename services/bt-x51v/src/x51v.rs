@@ -4,7 +4,7 @@
 
 use core::fmt::Write;
 
-use rp_drv_brf6150::{Error, Framer, Port, Script, Went, hci, script_numbers};
+use rp_drv_brf6150::{Error, Framer, Port, Script, Went, h4, hci, script_numbers};
 use rp_drv_cpld::Cpld;
 use rp_drv_pxa_gpio::Gpio;
 use rp_drv_pxa_mmc::PxaMmc;
@@ -150,7 +150,38 @@ pub struct Uart {
     pub held_ms: u32,
     /// The line's speed.
     baud: u32,
+    /// R945: HCI's command flow control (Vol 4 Part E 4.4): the commands
+    /// the radio takes now (Num_HCI_Command_Packets of its last Command
+    /// Complete or Status; the BRF6150 grants one), and the commands held
+    /// until it takes them, back to back as sent. Until 2026-12-21 every
+    /// part of the OS sent its commands at once: at a new link the
+    /// authentication, the link's settings, the signal read and Wi-Fi's
+    /// notices met in the radio, which answered none of them (today-0202
+    /// to today-0207: no bonded device reconnected).
+    pub(crate) credits: u8,
+    /// Kept from the radio's start on (`Service::start`): its bring-up
+    /// waits for each answer itself, and TI's script has answers that are
+    /// no Command Complete.
+    pub gated: bool,
+    held: [u8; HELD],
+    held_len: usize,
+    /// When the credit ran out (us): a radio that never answers a command
+    /// is given one again after [`CREDIT_WAIT_US`], so nothing waits for
+    /// good.
+    spent_at: u64,
+    /// Commands held for a credit, and credits given back by the wait.
+    pub cmd_held: u32,
+    /// See [`Self::cmd_held`].
+    pub cmd_forced: u32,
 }
+
+/// The held commands' room: the link-time ones (QoS Setup the longest,
+/// 24 bytes) back to back. A longer command (bring-up's, each of which
+/// waits for its own answer) goes straight out. Small: the test images
+/// make the port in a frame under 4 KiB.
+const HELD: usize = 64;
+/// How long a command waits for its answer before the next goes anyway.
+const CREDIT_WAIT_US: u64 = 1_500_000;
 
 impl Uart {
     /// The radio powered down again if [`bring_up`] powered it up (a
@@ -183,6 +214,7 @@ impl Uart {
         self.link = rp_drv_brf6150::ll::Link::new();
         self.framer = Framer::default();
         self.ready = None;
+        (self.credits, self.held_len, self.gated) = (1, 0, false);
     }
 
     /// The SD card's files for the bond store (`None` until TI's script
@@ -205,6 +237,7 @@ impl Uart {
         // send (kit os-0023: the stream waits for the radio to free
         // buffers, and it frees them only for pieces that reached it)
         self.pump_tx();
+        self.release();
         if let Some(n) = self.ready.take() {
             return Ok(Some(self.hand_on(n, out)));
         }
@@ -338,6 +371,11 @@ impl Uart {
     /// The packet in the framer copied out and noted.
     fn hand_on(&mut self, n: usize, out: &mut [u8]) -> usize {
         let p = self.framer.packet();
+        // the radio's credit for commands, from its every answer
+        match *p {
+            [0x04, 0x0E, _, c, ..] | [0x04, 0x0F, _, _, c, ..] => self.credits = c,
+            _ => {}
+        }
         let n = n.min(out.len()).min(p.len());
         out[..n].copy_from_slice(&p[..n]);
         self.last.rotate_left(1);
@@ -379,8 +417,33 @@ impl Uart {
     }
 }
 
-impl Port for Uart {
-    fn send(&mut self, bytes: &[u8]) -> Result<(), Error> {
+impl Uart {
+    /// Held commands sent while the radio has credit for them (or the
+    /// wait for its answer ran out).
+    fn release(&mut self) {
+        if self.held_len == 0 {
+            return;
+        }
+        if self.credits == 0 && now_us().wrapping_sub(self.spent_at) > CREDIT_WAIT_US {
+            self.credits = 1;
+            self.cmd_forced += 1;
+        }
+        while self.credits > 0 && self.held_len >= 4 {
+            let n = (4 + usize::from(self.held[3])).min(self.held_len);
+            let mut c = [0u8; HELD];
+            c[..n].copy_from_slice(&self.held[..n]);
+            self.held.copy_within(n..self.held_len, 0);
+            self.held_len -= n;
+            let _ = self.send_now(&c[..n]);
+        }
+    }
+
+    /// One packet on the line now (a command spends the credit).
+    fn send_now(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if bytes.first() == Some(&h4::COMMAND) {
+            self.credits = self.credits.saturating_sub(1);
+            self.spent_at = now_us();
+        }
         self.awake()?;
         if Tx::fits(bytes.len())
             && let Some(t) = self.tx.as_mut()
@@ -400,6 +463,29 @@ impl Port for Uart {
         } else {
             Err(Error::Port)
         }
+    }
+}
+
+impl Port for Uart {
+    /// A command waits its turn (the radio's credit, behind those held
+    /// already); anything else goes now.
+    fn send(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if self.gated
+            && bytes.first() == Some(&h4::COMMAND)
+            && (self.credits == 0 || self.held_len > 0)
+        {
+            self.cmd_held += 1;
+            if let Some(to) = self
+                .held
+                .get_mut(self.held_len..self.held_len + bytes.len())
+            {
+                to.copy_from_slice(bytes);
+                self.held_len += bytes.len();
+                self.release();
+                return Ok(());
+            }
+        }
+        self.send_now(bytes)
     }
 
     fn packet(&mut self, out: &mut [u8], ms: u32) -> Result<usize, Error> {
@@ -787,6 +873,13 @@ pub fn open_port_with(
         stuck: 0,
         held_ms: 0,
         baud: BAUD,
+        credits: 1,
+        gated: false,
+        held: [0; HELD],
+        held_len: 0,
+        spent_at: 0,
+        cmd_held: 0,
+        cmd_forced: 0,
     });
     let port = slot.as_mut()?;
     let _ = port.serial(BAUD, true);

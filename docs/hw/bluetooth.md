@@ -1209,3 +1209,35 @@ What it means for us:
 
 With hardware flow control on (MCR's AFE and RTS), the PXA27x UART drops RTS when its receive FIFO holds FCR's trigger level (ITL, bits 7:6). RetroPane's driver had ITL at its reset value, 1 byte, so the radio stopped after every byte until the OS's loop read it: the Bluetooth line carried about 400 bytes a second at 115,200 baud (today-0194 to today-0199: a PS4 controller's full reports 4 a second, its basic ones about 19, 176 in a 92 s Half-Life game; the loop read the line 190 times a second, the radio never slept). The FIFO now triggers at 32 bytes (FCR 0xC7), leaving 32 for what the radio sends after RTS drops. Source: measured on the X51v (line bytes per 5 s against passes); ITL's meaning is the PXA27x developer's manual's (FCR), not yet checked against a run at 32.
 
+
+## One command at a time, and the reconnect it broke (2026-12-21, R945)
+
+The BRF6150 grants one HCI command credit (Num_HCI_Command_Packets 1 in
+its Command Complete and Command Status events). From today-0182
+(2026-12-19, night) no bonded device reconnected at start-up or by its own
+call; the A50 had done so in every run to today-0180 (Connected 2 to 14 s
+after start-up). The change between them was R885 (f2cb7cd2, 2026-12-19
+21:09): HCI_QoS_Setup sent the moment a link was made, with the link
+policy and flush timeout, right behind the authentication ask. QoS Setup
+asks the device over the air; the radio answered nothing after the link
+was made (today-0202 to today-0207: 444 to 463 bytes heard and not one
+more for 3 s, the line itself proved fine: RTS and CTS pins both asserted,
+the radio's later searches answered), so the authentication, its retries
+and Wi-Fi's notices all waited. Pairing went through only because the OS
+was idle and its timing differed. Source: measured on the X51v
+(today-0180 to today-0207 and the git history).
+
+**Ours now:** the port keeps HCI's command flow control (Vol 4 Part E
+4.4) for every part of the OS: a command goes when the radio has credit,
+the rest are held back to back and sent as answers give credit back, a
+command never answered gives its credit back after 1.5 s. The link's
+sound settings (policy, flush timeout, QoS) are sent once the link is
+secure, not as it is made.
+
+The OS log's `link events` line: each entry is event << 8 | status (or
+the call's link kind for 04): 04 call, 03 made, 05 lost, 17 key asked,
+16 PIN asked, 18 key given, 06 authenticated, 08 encrypted, 0f a command
+refused or the authentication's answer, 12 role switched. "last link
+made": 0 taken, 1 bad length, 2 not a data link, 3 no call of ours, 4
+failed. "commands held": commands that waited for the radio's credit;
+"forced": credits given back by the 1.5 s wait.

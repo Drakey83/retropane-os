@@ -1299,6 +1299,8 @@ impl Service {
         } else {
             let _ = writeln!(out, "  page scan the radio's own (R941's off, R945)");
         }
+        // R945: one command a credit from here on (docs/hw/bluetooth.md)
+        (port.credits, port.gated) = (1, true);
         match ask_with(port, WRITE_SCAN_ENABLE, &[PAGE_SCAN], &mut buf) {
             Ok(_) => {
                 let _ = writeln!(

@@ -1315,34 +1315,15 @@ pub(super) fn bt_pass(
     let n = b.svc.host.link_n;
     // (and each ask again, with the line's state then)
     let key = n ^ b.svc.host.auth_again << 16;
-    // R945: an authentication asked again means the radio said nothing
-    // for a second after a link was made (today-0204 to 0206: not one byte
-    // from it after the link, every reconnect since the receive trigger
-    // went to 32, kit 7aacd6fc). The line's RTS and CTS pins read (GPLR1
-    // bits 13 and 12: GPIO45 our RTS, GPIO44 the radio's; low asserted),
-    // then hardware flow control set again, so an RTS the UART left
-    // dropped is raised and the radio can answer the ask.
-    static KICKED: rt::Global<u32> = rt::Global::new(0);
-    let again = b.svc.host.auth_again;
-    if again != KICKED.with(|k| core::mem::replace(k, again))
-        && let Some(port) = b.port.as_mut()
-    {
-        let pins = gpio.borrow_mut().levels()[1] >> 12 & 0b11;
-        port.uart.flow(false);
-        port.uart.flow(true);
-        let _ = writeln!(
-            RunLog,
-            "bluetooth: the line's flow control set again at ask {again}: pins before (bit 1 our RTS, bit 0 the radio's CTS; 1 = held) {pins:02b}"
-        );
-    }
     if LINKS_SAID.with(|s| core::mem::replace(s, key)) != key {
         let _ = writeln!(
             RunLog,
-            "bluetooth: link events {n} at {ms} ms (code << 8 | status or the call's kind; 04 call, 03 made, 05 lost, 17 key asked, 16 PIN asked, 18 key given, 06 authenticated, 08 encrypted, 0f a command refused or the authentication's answer, 12 role switched): {:04x?}; authentications asked again {}, the last link made {} (0 taken, 1 bad length, 2 not data, 3 no call of ours, 4 failed); the line at the last ask again (heard, sleep bytes, asleep, MSR, LSR, queued, sent) {:?}",
+            "bluetooth: link events {n} at {ms} ms (event << 8 | status, docs/hw/bluetooth.md R945): {:04x?}; auth asked again {}, last link made {}; commands held {}, forced {}",
             b.svc.host.link_log,
             b.svc.host.auth_again,
             b.svc.host.links.made,
-            b.svc.host.stall_line
+            b.port.as_ref().map_or(0, |p| p.cmd_held),
+            b.port.as_ref().map_or(0, |p| p.cmd_forced)
         );
     }
     static SAID: rt::Global<(u32, u32, u8, u8, usize)> = rt::Global::new((0, 0, 0, 0, 0));
