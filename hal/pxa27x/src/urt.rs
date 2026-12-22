@@ -564,25 +564,210 @@ fn beat_now() {
         f();
     }
     irq_restore(was);
+    // (R953) a beat run at the unmask: counted, and how long it waited,
+    // by the thread that ran it
+    UNMASK_RUN.set(UNMASK_RUN.get().wrapping_add(1));
+    let waited = ticks().wrapping_sub(PENDED_AT.get());
+    if waited > UNMASK_LONGEST.get() {
+        UNMASK_LONGEST.set(waited);
+    }
 }
 
 /// The pump's thread: a beat a period; one that finds the main thread
 /// masked is left for its unmask.
 extern "C" fn pump(_: u32) -> ! {
+    let mut rec = BeatRecord::new(ticks());
     loop {
         let period = PERIOD.get();
-        let _ = sys::sleep(if period == 0 { TICK_HZ / 100 } else { period });
+        let asked = if period == 0 { TICK_HZ / 100 } else { period };
+        let slept = ticks();
+        let _ = sys::sleep(asked);
+        let woke = ticks();
         if period == 0 {
             continue;
         }
-        if try_take() {
+        let ran = try_take();
+        if ran {
             if let Some(f) = TICK_HOOK.with(|h| *h) {
                 f();
             }
             give();
         } else {
+            PENDED_AT.set(woke);
             PENDING.set(1);
         }
+        rec.beat(woke.wrapping_sub(slept).saturating_sub(asked), woke, ran);
+        if woke.wrapping_sub(rec.from) >= BEAT_REPORT_TICKS {
+            rec.report(woke);
+        }
+    }
+}
+
+// The pump's record (R953: Game Mode's renders started late)
+// --------------------------------------------------------------------------
+//
+// Game Mode's card logs (today-0180 to today-0201) say the TA's done was
+// seen 7-10 ms late on average where the bare runner's 1 kHz interrupt
+// saw it within 1 ms, and the main thread pumps at its 34 clock reads a
+// frame too: for those milliseconds neither thread looked. This says
+// which of the three it is, before any fix (the owner's "prove the cause
+// first"): the pump thread woken late (the CPU elsewhere: a system call,
+// which the kernel never cuts, or a more urgent shell thread), the beat
+// left for the main thread's unmask (the mask held), or the kernel's
+// calls of the frame's feed themselves long. Log lines only: nothing the
+// game does changes.
+
+/// A report every 5 s of the OS timer.
+const BEAT_REPORT_TICKS: u32 = 5 * TICK_HZ;
+/// A wake this late counts as late (2 ms, twice the beat).
+const LATE_TICKS: u32 = 2 * TICK_HZ / 1000;
+
+/// Beats run at the main thread's unmask, a running count (the main
+/// thread writes it, the pump reads it: one word each).
+static UNMASK_RUN: Shared = Shared::new(0);
+/// When the last beat was left for the unmask, and the longest a beat
+/// waited there since the pump's last report (swapped to 0 by it).
+static PENDED_AT: Shared = Shared::new(0);
+static UNMASK_LONGEST: Shared = Shared::new(0);
+/// The kernel's frame-feed calls, running counts: `SYS_DMA_CHAIN` and
+/// `SYS_CACHE` calls and their ticks, and the longest of each since the
+/// pump's last report (the pump swaps it to 0; a longest written between
+/// its read and its swap is lost, a diagnostic's cost).
+static CHAIN_CALLS: Shared = Shared::new(0);
+static CHAIN_TICKS: Shared = Shared::new(0);
+static CHAIN_LONGEST: Shared = Shared::new(0);
+static CACHE_CALLS: Shared = Shared::new(0);
+static CACHE_TICKS: Shared = Shared::new(0);
+static CACHE_LONGEST: Shared = Shared::new(0);
+
+/// Notes a frame-feed call that took `took` ticks: `chain` for
+/// `SYS_DMA_CHAIN`, else `SYS_CACHE` (`udma`, `ucpu`).
+pub(crate) fn note_call(chain: bool, took: u32) {
+    let (n, t, most) = if chain {
+        (&CHAIN_CALLS, &CHAIN_TICKS, &CHAIN_LONGEST)
+    } else {
+        (&CACHE_CALLS, &CACHE_TICKS, &CACHE_LONGEST)
+    };
+    n.set(n.get().wrapping_add(1));
+    t.set(t.get().wrapping_add(took));
+    if took > most.get() {
+        most.set(took);
+    }
+}
+
+/// The pump thread's own counts for a report's window.
+struct BeatRecord {
+    from: u32,
+    due: u32,
+    ran: u32,
+    left: u32,
+    late: u32,
+    latest: u32,
+    last_ran: u32,
+    longest_gap: u32,
+    /// The running counts at the window's start.
+    seen: [u32; 5],
+}
+
+impl BeatRecord {
+    fn new(now: u32) -> Self {
+        Self {
+            from: now,
+            due: 0,
+            ran: 0,
+            left: 0,
+            late: 0,
+            latest: 0,
+            last_ran: now,
+            longest_gap: 0,
+            seen: Self::running(),
+        }
+    }
+
+    fn running() -> [u32; 5] {
+        [
+            UNMASK_RUN.get(),
+            CHAIN_CALLS.get(),
+            CHAIN_TICKS.get(),
+            CACHE_CALLS.get(),
+            CACHE_TICKS.get(),
+        ]
+    }
+
+    fn beat(&mut self, over: u32, at: u32, ran: bool) {
+        self.due += 1;
+        if over >= LATE_TICKS {
+            self.late += 1;
+        }
+        self.latest = self.latest.max(over);
+        if ran {
+            self.ran += 1;
+            self.longest_gap = self.longest_gap.max(at.wrapping_sub(self.last_ran));
+            self.last_ran = at;
+        } else {
+            self.left += 1;
+        }
+    }
+
+    fn report(&mut self, now: u32) {
+        let now_counts = Self::running();
+        let d = |k: usize| now_counts[k].wrapping_sub(self.seen[k]);
+        let us = |t: u32| (u64::from(t) * 4 / 13) as u32;
+        let each = |ticks: u32, n: u32| us(ticks).checked_div(n).unwrap_or(0);
+        let mut line = LineBuf::new();
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "rt: R953 the pump's last {} ms: {} beats due, {} run, {} left for the unmask ({} run there, the longest wait {} us); {} woke over 2 ms late, the latest {} us; the longest between beats run {} us; the kernel's frame calls: {} chains ({} us each, the longest {} us), {} cache ({} us each, the longest {} us)",
+                us(now.wrapping_sub(self.from)) / 1000,
+                self.due,
+                self.ran,
+                self.left,
+                d(0),
+                us(UNMASK_LONGEST.swap(0)),
+                self.late,
+                us(self.latest),
+                us(self.longest_gap),
+                d(1),
+                each(d(2), d(1)),
+                us(CHAIN_LONGEST.swap(0)),
+                d(3),
+                each(d(4), d(3)),
+                us(CACHE_LONGEST.swap(0)),
+            ),
+        );
+        log(line.bytes());
+        let last_ran = self.last_ran;
+        *self = Self::new(now);
+        self.last_ran = last_ran;
+    }
+}
+
+/// A log line built on the stack (cut at its room).
+struct LineBuf {
+    buf: [u8; 448],
+    n: usize,
+}
+
+impl LineBuf {
+    const fn new() -> Self {
+        Self {
+            buf: [0; 448],
+            n: 0,
+        }
+    }
+    fn bytes(&self) -> &[u8] {
+        &self.buf[..self.n]
+    }
+}
+
+impl core::fmt::Write for LineBuf {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let room = self.buf.len() - self.n;
+        let take = s.len().min(room);
+        self.buf[self.n..self.n + take].copy_from_slice(&s.as_bytes()[..take]);
+        self.n += take;
+        Ok(())
     }
 }
 

@@ -23,7 +23,9 @@ fn cache(op: u32, va: u32, len: u32) {
     let end = va.saturating_add(len);
     while at < end {
         let n = (end - at).min(CALL_MOST);
+        let t0 = crate::rt::ticks();
         let _ = sys::cache(op, at, n);
+        crate::rt::note_call(false, crate::rt::ticks().wrapping_sub(t0));
         at += n;
     }
 }
