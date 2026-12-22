@@ -339,7 +339,7 @@ anything else is built.
     no limit started). Fix: the middle is appended once; reached again,
     the level-change assist takes the change, sent once.
 - 2026-12-22, 11:02: **the whole game taped on the PC**, c0a0 to c5a1, in
-  100 segments (000 to 099; `from:89` taped the last eleven in 19 minutes,
+  100 segments (000 to 099; `from:89` taped the last eleven in 7.5 minutes of real time, engine build included,
   29,821 frames). c4a1 played to its end with the three Xen fixes and left
   by the level-change assist at once ("point 70 is the level change").
   c4a2 to c4a1f were crossed with no stop: the fall net and the gap check
