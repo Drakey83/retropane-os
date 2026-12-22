@@ -735,20 +735,28 @@ static int Bot_Vantage( edict_t *me, const vec3_t aim, const vec3_t lo, const ve
 	   heights, each looking 400 units down, found no floor in sight of the
 	   crystal set high in the wall (z 1,832; the arena's floor near -2,300)
 	   for 14 minutes. Of those that see it, the nearest to where he is */
-	float best_d = 1e18f;
-	int   found = 0;
+	/* Retape 5's c4a3 (2026-12-22): the Nihilanth at 1 health rose to
+	   2,100 units over him and stayed there 10 minutes, its head (group
+	   2, open on top) seen from no floor the search reached. It holds
+	   itself at his height plus up to 1,000 (more each think it can't see
+	   him), under its map's ceiling (m_flMaxZ): the floors that see into
+	   its head are the arena's high ones, above that ceiling, which a
+	   search from 1,000 over the target never met. Now from 3,000 over,
+	   2,600 across, twelve floors a column */
+	float best_d = 1e18f, top = -1e9f;
+	int   found = 0, tried = 0, seen = 0;
 
-	for( int gx = -15; gx <= 15; gx++ )
-		for( int gy = -15; gy <= 15; gy++ )
+	for( int gx = -20; gx <= 20; gx++ )
+		for( int gy = -20; gy <= 20; gy++ )
 		{
 			vec3_t start, end, eye;
 			float  dx = gx * 128.0f, dy = gy * 128.0f;
 			int    floors = 0;
 
-			if( dx * dx + dy * dy > 2000.0f * 2000.0f )
+			if( dx * dx + dy * dy > 2600.0f * 2600.0f )
 				continue;
-			VectorSet( start, aim[0] + dx, aim[1] + dy, aim[2] + 1000.0f );
-			while( floors++ < 6 && start[2] > aim[2] - 4500.0f )
+			VectorSet( start, aim[0] + dx, aim[1] + dy, aim[2] + 3000.0f );
+			while( floors++ < 12 && start[2] > aim[2] - 4500.0f )
 			{
 				trace_t tr;
 				int     c;
@@ -767,6 +775,11 @@ static int Bot_Vantage( edict_t *me, const vec3_t aim, const vec3_t lo, const ve
 				if( c == CONTENTS_SOLID || c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA )
 					continue;
 				VectorSet( eye, tr.endpos[0], tr.endpos[1], tr.endpos[2] + 28.0f );
+				tried++;
+				if( tr.endpos[2] > top )
+					top = tr.endpos[2];
+				if( b && Bot_Sees( eye, aim, lo, hi ))
+					seen++;
 				if( VectorDistance( eye, aim ) >= BOT_BOSS_RANGE || !Bot_Lands( me, eye, aim, lo, hi, b, group ))
 					continue;
 				dd = VectorDistance2( tr.endpos, from );
@@ -778,6 +791,9 @@ static int Bot_Vantage( edict_t *me, const vec3_t aim, const vec3_t lo, const ve
 				}
 			}
 		}
+	if( !found )
+		Bot_Say( "rp-bot: the search for a vantage: %d floors tried, the highest at z %.0f, %d in sight of the aim, none "
+			"landing in its group %d\n", tried, top, seen, group );
 	return found;
 }
 
