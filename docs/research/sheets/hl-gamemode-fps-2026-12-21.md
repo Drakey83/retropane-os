@@ -145,7 +145,10 @@ RP_TODAY_AUTO_GAME_END=200` and `cargo xtask load rp-today`.
    today-0201, for the number he sees.
 
 The first unattended run tonight (00:14, HEAD 5f57f7cb's tree with the
-auto-game switch) did not come back to the loader by 01:25 (RP26-0001
-still listed, USB alive). Its card log is read when the X51v is next at
-the loader. That image's R959 line said nothing either way: it had no
+auto-game switch) was still up in the OS at 01:25 (RP26-0001 listed).
+Nothing crashed (the owner, morning): the step missing was
+`cargo xtask home` at the run's end, which Claude didn't send, so the
+night's further runs waited on a hand at the device. The run script now
+sends it itself (R962). Its card log says why the image's own return
+didn't come. That image's R959 line said nothing either way: it had no
 pump thread.
