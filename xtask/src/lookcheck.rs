@@ -767,6 +767,13 @@ pub fn frame_budget(log: &str) -> Result<Worst, String> {
         let Some(t) = l.strip_prefix("slow frame ") else {
             continue;
         };
+        // "slow frame N's service, us (...)" (R813, 8d1a1ff2) is the 3D
+        // service's breakdown of a frame already timed on its own line, not
+        // that line: read as it, its "N's" failed the run (os-slim,
+        // 2026-12-21)
+        if t.split(' ').next().is_some_and(|w| w.ends_with("'s")) {
+            continue;
+        }
         let no: u64 = t
             .split(' ')
             .next()
@@ -840,6 +847,25 @@ slow frame 9 at 20000 ms (moving): 22368 us (queueing)
         assert!(frame_budget("slow frame 5 at 1 ms: 33001 us (x)").is_err());
         assert!(frame_budget("slow frame 6 at 1 ms (moving): 33001 us (x)").is_err());
         assert_eq!(frame_budget("nothing"), Ok(w(0, 0, 0)));
+    }
+
+    /// The 3D service's breakdown of a slow frame (R813) is not a frame's
+    /// time: skipped, and the frame's own line still judged (os-slim's
+    /// emu-today run, 2026-12-21, failed on it).
+    #[test]
+    fn a_slow_frames_service_breakdown_is_not_read_as_a_frame() {
+        let breakdown = "slow frame 38's service, us (keys, rows drawn, classes, into the ring, backdrop, the whole compose, objects placed, the 2D engine, the scene's lists): 0 0 0 0 0 0 0 0 0; the core set up 0 times so far, the list None\n";
+        let w = |still, moving, whole| Worst {
+            still,
+            moving,
+            whole,
+        };
+        assert_eq!(frame_budget(breakdown), Ok(w(0, 0, 0)));
+        let both = format!("slow frame 38 at 1 ms: 16460 us (x)\n{breakdown}");
+        assert_eq!(frame_budget(&both), Ok(w(16460, 0, 0)));
+        assert!(
+            frame_budget(&format!("slow frame 38 at 1 ms: 33001 us (x)\n{breakdown}")).is_err()
+        );
     }
 
     /// The owner's rule of 2026-11-10: 33 ms for frames that move, a single

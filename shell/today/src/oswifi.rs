@@ -1504,7 +1504,10 @@ impl Wifi {
                 });
                 note(Note::WifiPinged { replies, done });
                 if done {
-                    let _ = writeln!(RunLog, "wi-fi: the ping: {now_r:?}");
+                    // element by element: the array's own printer was 808 B
+                    // more (os-slim F3)
+                    let [a, b, c, d] = now_r;
+                    let _ = writeln!(RunLog, "wi-fi: the ping: [{a:?}, {b:?}, {c:?}, {d:?}]");
                     *ping = None;
                 }
             }

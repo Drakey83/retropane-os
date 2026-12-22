@@ -67,6 +67,24 @@ fn main() {
     std::fs::write(Path::new(&out).join("wallpaper.rppl"), packed).expect("OUT_DIR writable");
     std::fs::write(Path::new(&out).join("wallpaper.yuv"), wall).expect("OUT_DIR writable");
 
+    // The sky's clouds (docs/research/os-slim-2026-12-21.md F7): packed as
+    // the wallpaper is, the long ones as one 128 x 160 plane and the small
+    // ones as one 80 x 128 (`rp_shell::sky::CLOUD_PLANES`), unpacked at
+    // start into the RAM pool (`rp_today::unpack_clouds`). Raw they were
+    // 30,720 B of the image's span, Game Mode's line.
+    let clouds_src = Path::new(&dir).join("../core/src/sky-cloud.alpha");
+    println!("cargo:rerun-if-changed={}", clouds_src.display());
+    let clouds = std::fs::read(&clouds_src).expect("rp-shell's sky-cloud.alpha");
+    assert_eq!(clouds.len(), 128 * 160 + 80 * 128, "sky-cloud.alpha's size");
+    let (long, small) = clouds.split_at(128 * 160);
+    let packed = rp_inflate::plane::pack::pack_planes(&[(long, 128, 160), (small, 80, 128)]);
+    println!(
+        "cargo:warning=clouds packed {} -> {} bytes",
+        clouds.len(),
+        packed.len()
+    );
+    std::fs::write(Path::new(&out).join("clouds.rppl"), packed).expect("OUT_DIR writable");
+
     // The radar's built-in base map, as layers every look is coloured from
     // on the device (`RPML`, rp_weather::maplayers; R184): made by
     // `tools/maps/radar_layers.py local/maps <font> local/maps/radar-builtin.rpml

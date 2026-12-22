@@ -272,6 +272,18 @@ and ends by updating this section.
    in the routes already (96fd4aed). Next: one unbroken PC run (the fourth
    started 2026-12-22), then the X51v.
 
+**The OS made small (the owner, 2026-12-21: "make it as optimized and as
+sleek as possible ... fit in ROM and run with the limited RAM"):** one
+session's line, on `claude/os-slim-49f579`, measured in
+[research/os-slim-2026-12-21.md](research/os-slim-2026-12-21.md): flash is
+not the limit (~256 MB, not run in place), Game Mode's line and the RAM
+pool are. The lossless image shrinks are built there (each commit with its
+`cargo xtask cross` sizes); the RAM pool's reserves (R953-R955: ~5-9 MB
+held for worst cases never reached, the frozen store 5.4 MB against a
+210 KB peak) and the architecture moves (R956: the song decoders and TLS
+out of the resident image, panic places read on the PC) are designs to
+build next, R957 the next shrinks.
+
 **Set aside until 1-4 are done:** voice recording's rest and the Record
 button (R832; the driver layer 0422cebb and the encoder 01c5d542 are
 built); handwriting recognition, Pocket Notes' `.pwi`, the Pages mock-up

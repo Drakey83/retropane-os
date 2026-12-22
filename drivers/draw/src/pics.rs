@@ -1548,4 +1548,31 @@ mod tests {
         assert_eq!(b, noise);
         assert!(z.is_empty());
     }
+
+    /// R953: the frozen store's high-water mark is the most its arena held
+    /// at once, kept after the pictures are taken back, against the
+    /// arena's size.
+    #[test]
+    fn the_frozen_store_remembers_its_high_water() {
+        let z = frozen(70_000);
+        assert_eq!(z.high_water(), (0, 70_000));
+        let noise = |n: u32| -> Vec<u32> {
+            (0..3000u32)
+                .map(|i| i.wrapping_mul(0x9E37_79B9 ^ n) ^ (i << 7))
+                .collect()
+        };
+        assert!(z.put(18, 2, 9, false, &noise(1)));
+        let one = z.high_water().0;
+        assert!(one >= 12_000, "a raw piece held: {one}");
+        assert!(z.put(19, 3, 9, false, &noise(2)));
+        let two = z.high_water().0;
+        assert!(two >= one + 12_000, "both held: {two}");
+        for owner in [18, 19] {
+            let (i, ..) = z.of(owner).next().unwrap();
+            let mut b = vec![0u32; 3000];
+            assert!(z.take(i, &mut b));
+        }
+        assert!(z.is_empty());
+        assert_eq!(z.high_water(), (two, 70_000), "the mark stays");
+    }
 }

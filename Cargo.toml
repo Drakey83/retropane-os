@@ -1,3 +1,5 @@
+cargo-features = ["trim-paths"]
+
 [workspace]
 resolver = "3"
 members = [
@@ -181,6 +183,13 @@ lto = true
 codegen-units = 1
 panic = "abort"
 debug = true
+# The build machine's own folders out of the image (ADR-0005): a panic's
+# place names its file, and the language library's and the registry's files
+# were named by their full path on the PC that built it (C:\Users\..., 140
+# bytes a name), which the X51v carried for nothing and which told anyone
+# reading the image the builder's user name. Trimmed, a library file is named
+# from its crate's root and the image is the same from every checkout.
+trim-paths = "object"
 
 [profile.dev]
 panic = "abort"

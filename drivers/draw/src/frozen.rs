@@ -128,6 +128,10 @@ pub struct Frozen<'a> {
     entries: [Cell<Entry>; ENTRIES],
     /// The arena's end in use.
     top: Cell<usize>,
+    /// The highest [`Self::top`] reached this run: what the arena had to
+    /// hold, for sizing it by use (docs/research/os-slim-2026-12-21.md R1,
+    /// R953).
+    peak: Cell<usize>,
     clock: Cell<u32>,
     /// Counts for the run log: frozen, thawed, refused (no room).
     pub counts: Cell<(u32, u32, u32)>,
@@ -157,6 +161,7 @@ impl<'a> Frozen<'a> {
             piece: RefCell::new(piece),
             entries: [const { Cell::new(Entry::EMPTY) }; ENTRIES],
             top: Cell::new(0),
+            peak: Cell::new(0),
             clock: Cell::new(0),
             counts: Cell::new((0, 0, 0)),
             log: Cell::new(Log {
@@ -183,12 +188,26 @@ impl<'a> Frozen<'a> {
             piece: RefCell::new(piece),
             entries: @each Cell::new(Entry::EMPTY),
             top: Cell::new(0),
+            peak: Cell::new(0),
             clock: Cell::new(0),
             counts: Cell::new((0, 0, 0)),
             log: Cell::new(Log { blocks: 0, head: 0, copy: None }),
             gone: Cell::new(0),
             card_counts: Cell::new((0, 0, 0, 0)),
         })
+    }
+
+    /// The arena's end in use at its highest this run, and the arena's
+    /// size: what the store needed against what it was given (R953).
+    #[must_use]
+    pub fn high_water(&self) -> (usize, usize) {
+        (self.peak.get(), self.arena.borrow().len())
+    }
+
+    /// The arena's end in use moved to `top`.
+    fn set_top(&self, top: usize) {
+        self.top.set(top);
+        self.peak.set(self.peak.get().max(top));
     }
 
     /// Bytes the frozen pictures hold now.
@@ -362,7 +381,7 @@ impl<'a> Frozen<'a> {
             on_card: false,
             card: 0,
         });
-        self.top.set(start + len);
+        self.set_top(start + len);
         let (f, t, r) = self.counts.get();
         self.counts.set((f + 1, t, r));
         true
@@ -444,7 +463,7 @@ impl<'a> Frozen<'a> {
             self.entries[i].set(e);
             w += len;
         }
-        self.top.set(w);
+        self.set_top(w);
     }
 
     /// `owner`'s frozen pictures: (entry, slot, generation, sealed, words).
@@ -516,7 +535,7 @@ impl<'a> Frozen<'a> {
             .map(|e| (e.at + e.len) as usize)
             .max()
             .unwrap_or(0);
-        self.top.set(top);
+        self.set_top(top);
     }
 
     /// The oldest frozen picture's owner (what goes first when the store
@@ -751,7 +770,7 @@ impl<'a> Frozen<'a> {
             e.at = self.top.get() as u32;
             e.ram = true;
             self.entries[i].set(e);
-            self.top.set(e.at as usize + e.len as usize);
+            self.set_top(e.at as usize + e.len as usize);
             let (a, r, b, w) = self.card_counts.get();
             self.card_counts.set((a, r, b + 1, w));
         }

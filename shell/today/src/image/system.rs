@@ -211,10 +211,10 @@ pub(super) fn leave_pass(
             pen::counts()[1],
             pen::counts()[2]
         );
+        let (made, unsettled, off, checked, (ax, ay)) = pen::spread_counts();
         let _ = writeln!(
             RunLog,
-            "the pen's readings (R813): {:?} (spread, not settled, the spread way off, compared, the furthest apart on X and Y)",
-            pen::spread_counts()
+            "the pen's readings (R813): ({made}, {unsettled}, {off}, {checked}, ({ax}, {ay})) (spread, not settled, the spread way off, compared, the furthest apart on X and Y)"
         );
         let _ = writeln!(
             RunLog,
@@ -264,6 +264,15 @@ pub(super) fn leave_pass(
             "plane path: {} commits (window moves and hand-offs), {} ending outside the plane window (lines 640-642), the last on line {:?}; {commits_busy} tried while the service was busy and tried again",
             cm.done, cm.late, cm.last_line
         );
+        // R953 (os-slim R1): the frozen store's high-water against the
+        // arena it was given, so the reserve can be sized by use
+        if let Some(z) = shell.frozen() {
+            let (peak, size) = z.high_water();
+            let _ = writeln!(
+                RunLog,
+                "ram: the frozen store's high-water {peak} bytes of its {size} (R953)"
+            );
+        }
         let _ = writeln!(
             RunLog,
             "gpu frames: worst queueing {queue_worst} us, worst wait {wait_worst} us, worst queue-to-flip {engine_worst} us, background rebuilt {rebuilds}, pictures not drawn {pics_missed}; flips waited for blanking {}, slipped {}; copied behind the scan {}, flipped large {}, no copy window {}; copy times {:?} us",
@@ -750,7 +759,8 @@ fn system_desk(
                         let _ = writeln!(
                             RunLog,
                             "desktop: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
-                            opening.layout, opening.theirs
+                            super::Seq(&opening.layout),
+                            super::Seq(&opening.theirs)
                         );
                         shell.desktop_failed("Classic needs updating");
                     }

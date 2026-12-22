@@ -14,11 +14,16 @@ use alloc::vec::Vec;
 
 pub use rustls::ClientConfig;
 use rustls::RootCertStore;
-use rustls::client::UnbufferedClientConnection;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{
+    UnbufferedClientConnection, verify_server_cert_signed_by_trust_anchor, verify_server_name,
+};
 use rustls::crypto::SecureRandom;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::server::ParsedCertificate;
 use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, UnbufferedStatus};
+use rustls::{DigitallySignedStruct, SignatureScheme};
 
 /// The largest record on the wire (RFC 8446 5.2: 2^14 + 256, its head).
 pub const RECORD: usize = 16_384 + 256 + 5;
@@ -60,11 +65,75 @@ pub fn config(
     let mut c = ClientConfig::builder_with_details(Arc::new(crate::provider(random)), clock)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .ok()?
-        .with_root_certificates(store)
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Checker(store)))
         .with_no_client_auth();
     // one hub, asked now and then: no session kept between
     c.resumption = rustls::client::Resumption::disabled();
     Some(Arc::new(c))
+}
+
+/// The server's certificate checked by rustls's own steps, as its
+/// `WebPkiServerVerifier` takes them with no revocation lists (ours has
+/// none: `with_root_certificates` built it so): the chain to one of
+/// [`ROOTS`] (`verify_server_cert_signed_by_trust_anchor`, the same
+/// call `WebPkiServerVerifier` makes), the name
+/// (`verify_server_name`), the handshake's signature
+/// (`rustls::crypto::verify_tls13_signature`), each over [`crate::ALGORITHMS`].
+/// Not `WebPkiServerVerifier` itself: rustls asks every checker to print
+/// itself (`Debug`), and its printer brought the revocation lists', the
+/// roots' and the schemes' printers, 5-6 KB never printed
+/// (docs/research/os-slim-2026-12-21.md F9; docs/security.md).
+struct Checker(RootCertStore);
+
+impl core::fmt::Debug for Checker {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Checker")
+    }
+}
+
+impl ServerCertVerifier for Checker {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let cert = ParsedCertificate::try_from(end_entity)?;
+        verify_server_cert_signed_by_trust_anchor(
+            &cert,
+            &self.0,
+            intermediates,
+            now,
+            crate::ALGORITHMS.all,
+        )?;
+        verify_server_name(&cert, server_name)?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &crate::ALGORITHMS)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &crate::ALGORITHMS)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        crate::ALGORITHMS.supported_schemes()
+    }
 }
 
 /// A connection's arrays, made once (on the heap: no stack holds them).
