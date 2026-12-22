@@ -17,7 +17,7 @@ index 8784293..3f97e3f 100644
  
  #include "entity_state.h"
 diff --git a/common/com_model.h b/common/com_model.h
-index f907447..9ddfaec 100644
+index f907447..279c698 100644
 --- a/common/com_model.h
 +++ b/common/com_model.h
 @@ -250,7 +250,10 @@ typedef struct mextrasurf_s
@@ -32,6 +32,15 @@ index f907447..9ddfaec 100644
  } mextrasurf_t;
  
  #ifdef SUPPORT_HL25_EXTENDED_STRUCTS
+@@ -583,7 +586,7 @@ typedef struct
+ #define MAX_REQUESTS	64
+ 
+ STATIC_CHECK_SIZEOF( mnode_t, 52, 72 );
+-STATIC_CHECK_SIZEOF( mextrasurf_t, 324, 496 );
++STATIC_CHECK_SIZEOF( mextrasurf_t, 228, 304 ); // RetroPane R995: reserved[8]
+ STATIC_CHECK_SIZEOF( decal_t, 60, 88 );
+ STATIC_CHECK_SIZEOF( mfaceinfo_t, 176, 304 );
+ 
 diff --git a/common/port.h b/common/port.h
 index 9581a61..ed3529c 100644
 --- a/common/port.h
