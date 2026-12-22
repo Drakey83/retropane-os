@@ -2133,6 +2133,11 @@ static HS_MUSIC_AT: rt::Global<Option<u32>> = rt::Global::new(None);
 /// worst lag so far. The setting moves only when a window lags
 /// (`rp_bt::a2dp::level::wake_next`); R885's turns through all three
 /// every 2.5 minutes cut out under the worse ones (today-0216).
+/// R937: the link's air last said in the log (`Host::air`).
+#[allow(clippy::type_complexity)]
+static AIR_SAID: rt::Global<(Option<(u8, u16, u16)>, Option<(u16, u8)>, Option<(u8, u8)>)> =
+    rt::Global::new((None, None, None));
+
 static WAKE: rt::Global<(u8, [u16; 3], u32)> = rt::Global::new((0, [0; 3], 0));
 
 /// R898: what the recording last said of the music: the song (its
@@ -2838,6 +2843,20 @@ pub(super) fn music_pass_in(
                 "bluetooth: QoS asked (guaranteed, {} B/s, {} us): status {st}, service {svc}, {tok} B/s, latency {lat} us",
                 rp_bt_x51v::host::QOS_TOKEN_RATE,
                 rp_bt_x51v::host::QOS_LATENCY_US,
+            );
+        }
+        // R937: the radio's word on the link's air (packet types up to
+        // DH5 asked on every link; the slots and role it took), when it
+        // changes
+        let air = b.svc.host.air;
+        if AIR_SAID.with(|a| core::mem::replace(a, air)) != air {
+            // (-1: not heard yet)
+            let (ps, pl, pt) = air.0.map_or((-1, -1, -1), |(a, b, c)| (i32::from(a), i32::from(b), i32::from(c)));
+            let (sl, sn) = air.1.map_or((-1, -1), |(a, b)| (i32::from(a), i32::from(b)));
+            let (rs, rr) = air.2.map_or((-1, -1), |(a, b)| (i32::from(a), i32::from(b)));
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the air: packet types status {ps} link {pl} types {pt:#x}; most slots link {sl} slots {sn}; role status {rs} role {rr} (0 master)"
             );
         }
         if hs_music() {

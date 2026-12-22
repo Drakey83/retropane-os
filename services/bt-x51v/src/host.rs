@@ -41,6 +41,8 @@ use rp_bt::conn::link::{
 
 /// HCI_QoS_Setup (Bluetooth 1.2, Vol 2 Part E 7.2.6).
 const QOS_SETUP: u16 = 0x0807;
+/// HCI_Change_Connection_Packet_Type (Vol 2 Part E 7.1.14).
+const CHANGE_PACKET_TYPE: u16 = 0x040F;
 /// R885: the sound's rate asked for (bytes a second): SBC at bitpool 53,
 /// 44.1 kHz joint stereo, its headers counted, with room over it.
 pub const QOS_TOKEN_RATE: u32 = 48_000;
@@ -306,6 +308,12 @@ pub struct Host {
     /// service type, token rate in bytes/s, latency in us), once, for the
     /// run's log ([`QOS_TOKEN_RATE`]).
     pub qos: Option<(u8, u8, u32, u32)>,
+    /// R937: the radio's word on a link's air, for the run's log: the
+    /// packet types it changed to (status, handle, types; Connection
+    /// Packet Type Changed), the most slots a packet may take (handle,
+    /// slots; Max Slots Change) and the role this side took (status,
+    /// role, 0 master; Role Change), each the last one heard.
+    pub air: (Option<(u8, u16, u16)>, Option<(u16, u8)>, Option<(u8, u8)>),
     /// Sniff asked for while no sound plays (R745): the time the link was
     /// told to doze, `None` while it is kept awake for sound.
     dozing: Option<u32>,
@@ -397,6 +405,7 @@ impl Host {
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
             qos: None,
+            air: (None, None, None),
             dozing: None,
             waking: None,
             dozes: 0,
@@ -473,6 +482,7 @@ impl Host {
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
             qos: None,
+            air: (None, None, None),
             dozing: None,
             waking: None,
             dozes: 0,
@@ -916,6 +926,16 @@ impl Host {
     fn stay_active(&mut self, port: &mut Uart, h: u16) {
         let mut p = [0u8; 4];
         p[..2].copy_from_slice(&h.to_le_bytes());
+        // R937: every packet type up to DH5 on this link, whoever called.
+        // A link the device made (the A50 calling in at start-up) was
+        // never told: `conn::PACKET_TYPES` went only with our own page.
+        // A Bluetooth 1.2 radio (the BRF6150) may hold an incoming link
+        // to one-slot packets, about 21.6 KB/s; the OS's music measured
+        // 17-20 KB/s (today-0178 to 0216) where our own pages carried
+        // 270-309 kbps (bta2dp-0030). Linux's stack (a finding) sends this
+        // on every incoming link of a radio older than 2.0.
+        p[2..].copy_from_slice(&conn::PACKET_TYPES.to_le_bytes());
+        self.command(port, CHANGE_PACKET_TYPE, &p);
         p[2..].copy_from_slice(&POLICY_ROLE_SWITCH.to_le_bytes());
         self.command(port, WRITE_LINK_POLICY, &p);
         p[2..].copy_from_slice(&FLUSH_SLOTS.to_le_bytes());
@@ -1253,6 +1273,23 @@ impl Host {
                         u32::from_le_bytes([t0, t1, t2, t3]),
                         u32::from_le_bytes([l0, l1, l2, l3]),
                     ));
+                }
+                // R937: the link's packet types, slots and role, for the log
+                match self.pkt[..n] {
+                    [0x04, 0x1D, _, status, h0, h1, t0, t1, ..] => {
+                        self.air.0 = Some((
+                            status,
+                            u16::from_le_bytes([h0, h1]) & 0x0FFF,
+                            u16::from_le_bytes([t0, t1]),
+                        ));
+                    }
+                    [0x04, 0x1B, _, h0, h1, slots, ..] => {
+                        self.air.1 = Some((u16::from_le_bytes([h0, h1]) & 0x0FFF, slots));
+                    }
+                    [0x04, 0x12, _, status, _, _, _, _, _, _, role, ..] => {
+                        self.air.2 = Some((status, role));
+                    }
+                    _ => {}
                 }
                 // the link's mode (R743): sniff on our link is left at once
                 if let Some((h, mode, interval)) = mode_change(&self.pkt[..n]) {
