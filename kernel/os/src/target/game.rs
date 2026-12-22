@@ -2214,6 +2214,16 @@ impl<T> ShellShared<T> {
         m
     }
 
+    /// [`with`](Self::with) as a guarded unit of work (R847, O5 P6b: a
+    /// helper's piece): `Some(None)` when a fault ended `f`; the value and
+    /// its mutex given back either way ([`rt::Lend::with_guarded`]).
+    pub fn with_guarded<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<Option<R>> {
+        let m = self.enter();
+        let r = self.cell.with_guarded(f);
+        Self::leave(m);
+        r
+    }
+
     /// The mutex given back.
     #[inline(never)]
     #[optimize(size)]

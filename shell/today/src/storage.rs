@@ -63,6 +63,15 @@ static CLOCK: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 /// card lent (the loop had taken it back).
 static STATS: rt::Global<[u32; 7]> = rt::Global::new([0; 7]);
 
+/// Pieces a fault ended (R847, O5 P6b), and the last one's kind and pc.
+static FAULTED: rt::Global<(u32, Option<(rt::Fault, u32)>)> = rt::Global::new((0, None));
+
+/// Pieces a fault ended so far, and the last one's kind and pc (R847).
+#[must_use]
+pub fn faulted() -> (u32, Option<(rt::Fault, u32)>) {
+    FAULTED.with(|f| *f)
+}
+
 /// R779 M2 (O12b): the worker's pieces by class (a program's file, a song,
 /// the card log): how many, their ticks in all, the longest.
 static BY_CLASS: rt::Global<[[u32; 3]; 3]> = rt::Global::new([[0; 3]; 3]);
@@ -251,18 +260,28 @@ extern "C" fn worker(_: usize) -> ! {
             // sleep left, and a piece was sized to it, card log 0131)
             let left = (until.wrapping_sub(t0) as i32).max(0) as u32;
             PIECE.with(|p| *p = (0, left, est));
-            let more = LENT
-                .with(|l| match l.as_mut() {
-                    Some((slot, ahead)) => {
-                        STATS.with(|s| s[1] = s[1].wrapping_add(1));
-                        job(slot, ahead, left)
-                    }
-                    None => {
-                        STATS.with(|s| s[6] = s[6].wrapping_add(1));
-                        false
-                    }
-                })
-                .unwrap_or(false);
+            // O5 P6b (R847): a piece is a guarded unit of work: a fault in
+            // the card's driver (or, strict, a touch outside its host) ends
+            // the piece, never the OS; the card handed back to the loop,
+            // whose next read finds the error and sets the card up again
+            let more = match LENT.with_guarded(|l| match l.as_mut() {
+                Some((slot, ahead)) => {
+                    STATS.with(|s| s[1] = s[1].wrapping_add(1));
+                    job(slot, ahead, left)
+                }
+                None => {
+                    STATS.with(|s| s[6] = s[6].wrapping_add(1));
+                    false
+                }
+            }) {
+                Some(Some(more)) => more,
+                Some(None) => {
+                    let (kind, pc) = rt::guarded_fault();
+                    FAULTED.with(|f| *f = (f.0.wrapping_add(1), Some((kind, pc))));
+                    false
+                }
+                None => false,
+            };
             let took = rt::ticks().wrapping_sub(t0);
             CLOCK.with(|c| c.1 = took.max(c.1 - c.1 / 8));
             let kind = PIECE.with(|p| p.0);

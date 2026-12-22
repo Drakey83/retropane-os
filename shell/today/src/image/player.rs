@@ -1146,6 +1146,17 @@ fn hosts_said() {
             h.name()
         );
     }
+    // P6b restarted (R847): a piece of the card's work a fault ended,
+    // the OS running on; said at the 1st, 2nd, 4th ...
+    if let (n, Some((kind, pc))) = crate::storage::faulted()
+        && HOSTS_ENDED.with(|s| core::mem::replace(s, n)) != n
+        && n.is_power_of_two()
+    {
+        let _ = writeln!(
+            RunLog,
+            "hosts: the storage worker's piece ended by a fault ({kind:?} at pc {pc:#010x}), the card handed back, the OS running on ({n} so far)"
+        );
+    }
     if more > 0 {
         HOSTS_MORE.with(|m| {
             if *m != more {
@@ -1158,6 +1169,9 @@ fn hosts_said() {
 
 static HOSTS_MORE: rt::Global<u32> = rt::Global::new(0);
 static HOSTS_OUTSIDE: rt::Global<u32> = rt::Global::new(0);
+static HOSTS_ENDED: rt::Global<u32> = rt::Global::new(0);
+/// The wall check's one touch outside the storage worker's grants made.
+static WALL_STRAY: rt::Global<bool> = rt::Global::new(false);
 static HOSTS_GRANTS_SAID: rt::Global<bool> = rt::Global::new(false);
 
 /// R779 M2: storage's job in the loop's sleeps: a program's file pressed
@@ -1168,6 +1182,13 @@ pub(super) fn storage_job(
     ahead: &mut Option<crate::storage::Ahead>,
     left: u32,
 ) -> bool {
+    // R847's check (the wall check's build, hosts strict): the worker's
+    // first piece reads the LCD controller's first register, the display
+    // host's, outside its grants: refused, the piece ended by its guard,
+    // the card handed back, the OS running on (`emu-today-wall` checks)
+    if super::WALL_TEST && !WALL_STRAY.with(|w| core::mem::replace(w, true)) {
+        let _ = rp_hal_pxa27x::hosts::touch(0x4400_0000);
+    }
     // K9 (os-0037 on the X51v): a read started while the card still
     // programs the last card log sector (R795) waits out that programming
     // first, up to ~10 ms: a program piece estimated at ~1 ms held the

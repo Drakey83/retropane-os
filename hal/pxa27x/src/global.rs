@@ -164,6 +164,34 @@ impl<T> Lend<T> {
         assert!(self.take(), "a lent value asked for while lent");
     }
 
+    /// `f` with the value as a guarded unit of work (R847, O5 P6b: a
+    /// helper's piece): `None`, nothing put in; `Some(None)`, a fault ended
+    /// `f` ([`crate::rt::guarded`]); either way the value is given back, as
+    /// the frames that held it are gone once the guarded call returns.
+    /// Inside another guarded call `f` runs unguarded (the outer one's),
+    /// and a fault there leaves the value taken.
+    ///
+    /// # Panics
+    /// As [`with`](Self::with).
+    pub fn with_guarded<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<Option<R>> {
+        self.enter();
+        // SAFETY: `held` taken just now: the only reference, until it is
+        // given back below, after the guarded call (and every frame that
+        // could hold the reference) has ended.
+        let r = unsafe { (*self.value.get()).as_mut() }.map(|v| {
+            let mut f = Some(f);
+            let mut out = None;
+            let ran = crate::rt::guarded(&mut || {
+                if let Some(f) = f.take() {
+                    out = Some(f(&mut *v));
+                }
+            });
+            out.filter(|_| ran)
+        });
+        self.held.set(false);
+        r
+    }
+
     /// Takes the flag; whether it was free.
     fn take(&self) -> bool {
         let was = irq_save();

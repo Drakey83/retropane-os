@@ -1340,16 +1340,33 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
         return Err(format!("today wall: not passed ({})", keep.display()));
     }
     // O5 P6b: the helper threads held to their grants, strictly, and none
-    // touched a host outside them (a refused touch would also have crashed
-    // the run above)
+    // touched a host outside them but the check's own one (R847): the
+    // storage worker's first piece reads the display host's LCD controller,
+    // refused, and the piece ends by its guard, the OS running on (before,
+    // a refused touch crashed the run)
     if !log.contains("held to its grants (strict") {
         return Err(format!(
             "today wall: the hosts not strict ({})",
             keep.display()
         ));
     }
-    if let Some(l) = log.lines().find(|l| l.starts_with("hosts: OUTSIDE")) {
+    let planted =
+        |l: &str| l.contains("touched the display and input host") && l.ends_with("(1 so far)");
+    if let Some(l) = log
+        .lines()
+        .find(|l| l.starts_with("hosts: OUTSIDE") && !planted(l))
+    {
         return Err(format!("today wall: {l} ({})", keep.display()));
+    }
+    if !log
+        .lines()
+        .any(|l| l.starts_with("hosts: OUTSIDE") && planted(l))
+        || !log.contains("hosts: the storage worker's piece ended by a fault")
+    {
+        return Err(format!(
+            "today wall: the storage worker's touch outside its host didn't end its piece with the OS running on (R847) ({})",
+            keep.display()
+        ));
     }
     // and the grants are kept under the number each thread runs by (the
     // scheduler's: the loop 1, idle 2, helpers from 3): none on the loop or

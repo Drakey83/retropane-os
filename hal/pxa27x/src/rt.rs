@@ -3054,6 +3054,48 @@ unsafe extern "C" {
     fn rp_guard_call(call: extern "C" fn(*mut u8), context: *mut u8) -> u32;
 }
 
+/// Threads whose guarded calls are kept through a switch (R847): the
+/// shell's loop, idle and helpers, numbered from 0 (a game's threads call
+/// no guarded code of the shell's).
+pub const GUARD_THREADS: usize = 16;
+
+/// Each thread's guarded call while another runs (R847): its catchers,
+/// its way back and its last fault, [`GUARD_ARMED`] then [`GUARD`].
+static mut GUARDS: [[u32; 6]; GUARD_THREADS] = [[0; 6]; GUARD_THREADS];
+
+/// The guarded call is the running thread's alone (R847): at a switch
+/// from `from` to `to`, `from`'s kept and `to`'s put back. The record was
+/// one for the whole image, from before the shell had threads: a helper's
+/// fault while the loop's guarded app call was armed came back on the
+/// loop's stack in the helper's place. A thread past [`GUARD_THREADS`]
+/// keeps none (it never holds one); none of it ever leaks to the next.
+/// IRQs masked (the switch's).
+pub(crate) fn guard_switch(from: usize, to: usize) {
+    // SAFETY: IRQs masked and one core: the exception entries that read
+    // these words can't run now, and only the switch moves them.
+    unsafe {
+        let armed = core::ptr::addr_of_mut!(GUARD_ARMED);
+        let record = core::ptr::addr_of_mut!(GUARD);
+        let now = [
+            (*armed)[0],
+            (*armed)[1],
+            (*record)[0],
+            (*record)[1],
+            (*record)[2],
+            (*record)[3],
+        ];
+        if let Some(g) = (*core::ptr::addr_of_mut!(GUARDS)).get_mut(from) {
+            *g = now;
+        }
+        let next = (*core::ptr::addr_of!(GUARDS))
+            .get(to)
+            .copied()
+            .unwrap_or([0; 6]);
+        armed.write_volatile([next[0], next[1]]);
+        record.write_volatile([next[2], next[3], next[4], next[5]]);
+    }
+}
+
 /// Runs the closure `context` points at (a `&mut dyn FnMut()`).
 extern "C" fn guard_trampoline(context: *mut u8) {
     // SAFETY: `guarded` passes a pointer to its `&mut dyn FnMut()`, alive
