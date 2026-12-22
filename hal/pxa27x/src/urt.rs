@@ -547,8 +547,10 @@ pub fn start_tick(hz: u32) {
     PERIOD.set(TICK_HZ / hz.clamp(1, TICK_HZ));
     if PUMP_UP.swap(1) == 0 && sys::is_err(sys::thread(pump, 0)) {
         // No second thread: the beat runs at each unmask instead (the
-        // main thread's Global calls), late but never lost.
+        // main thread's Global calls), late but never lost; said, since
+        // every render then starts late (R959).
         PUMP_UP.set(0);
+        log(b"rt: R959 no thread for the pump: its beats run only at the main thread's unmasks\n");
     }
 }
 
@@ -576,6 +578,10 @@ fn beat_now() {
 /// The pump's thread: a beat a period; one that finds the main thread
 /// masked is left for its unmask.
 extern "C" fn pump(_: u32) -> ! {
+    // (R959) that the thread runs, and its first wake, said once each:
+    // a pump that never wakes leaves every look to the main thread
+    log(b"rt: R959 the pump's thread runs\n");
+    let mut first = true;
     let mut rec = BeatRecord::new(ticks());
     loop {
         let period = PERIOD.get();
@@ -583,6 +589,10 @@ extern "C" fn pump(_: u32) -> ! {
         let slept = ticks();
         let _ = sys::sleep(asked);
         let woke = ticks();
+        if first {
+            first = false;
+            log(b"rt: R959 the pump's first sleep returned\n");
+        }
         if period == 0 {
             continue;
         }
@@ -718,7 +728,7 @@ impl BeatRecord {
         let _ = core::fmt::Write::write_fmt(
             &mut line,
             format_args!(
-                "rt: R959 the pump's last {} ms: {} beats due, {} run, {} left for the unmask ({} run there, the longest wait {} us); {} woke over 2 ms late, the latest {} us; the longest between beats run {} us; the kernel's frame calls: {} chains ({} us each, the longest {} us), {} cache ({} us each, the longest {} us)",
+                "rt: R959 the pump's last {} ms: {} beats due, {} run, {} left for the unmask ({} run there, the longest wait {} us); {} woke over 2 ms late, the latest {} us; the longest between beats run {} us; the kernel's frame calls: {} chains ({} us each, the longest {} us), {} cache ({} us each, the longest {} us)\n",
                 us(now.wrapping_sub(self.from)) / 1000,
                 self.due,
                 self.ran,
