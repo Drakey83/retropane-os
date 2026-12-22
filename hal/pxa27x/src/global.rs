@@ -164,6 +164,9 @@ impl<T> Lend<T> {
         assert!(self.take(), "a lent value asked for while lent");
     }
 
+    // (kernel-side only: a user-mode build's `rt` is `urt.rs`, which has
+    // no `guarded`: the port runner, R964's emu-happy)
+    #[cfg(not(feature = "user"))]
     /// `f` with the value as a guarded unit of work (R847, O5 P6b: a
     /// helper's piece): `None`, nothing put in; `Some(None)`, a fault ended
     /// `f` ([`crate::rt::guarded`]); either way the value is given back, as
@@ -192,6 +195,9 @@ impl<T> Lend<T> {
         r
     }
 
+    // (kernel-side only: a user-mode build's `rt` is `urt.rs`, which has
+    // no `guarded`: the port runner, R964's emu-happy)
+    #[cfg(not(feature = "user"))]
     /// [`with_guarded`](Self::with_guarded) with a second value lent too
     /// when `other` is free (`None` to `f` when it isn't, or holds
     /// nothing): one guarded unit over both (R847: the sound thread's

@@ -2940,6 +2940,25 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     cargo_with(&mut env(None), &refs)?;
+    // The HAL as a game sees it (`user`: `urt.rs` for `rt`, no exception
+    // entry or threads): only the port runner links it, which this build
+    // doesn't, so a kernel-only call in a shared module (R964: the guarded
+    // lends, 9478bd25, broke the runner's build and reached main) is
+    // checked here, in seconds.
+    let mut game_hal = vec![
+        "check",
+        "--release",
+        "--target",
+        TARGET_SPEC,
+        "-Zbuild-std=core,alloc,compiler_builtins",
+        "-Zjson-target-spec",
+        "-p",
+        "rp-hal-pxa27x",
+        "--features",
+        "user",
+    ];
+    game_hal.extend(&dir_args);
+    cargo_with(&mut env(None), &game_hal)?;
     // ADR-0015: these images are built as Thumb code (the HAL's assembly
     // stays ARM, marked per function), then put where the ARM build put
     // them, so everything downstream (sizes, the emulator, the SD kit) uses
