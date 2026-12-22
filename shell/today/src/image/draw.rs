@@ -1150,9 +1150,9 @@ pub(super) fn frame_pass(
             }
             let _ = writeln!(
                 RunLog,
-                "; the core set up {} times so far, the list {:?}",
+                "; the core set up {} times so far, the list {}",
                 gfx.core_set_ups(),
-                frame.moving()
+                super::Moving(frame.moving())
             );
         }
         // Pictures drawn as nothing, by either renderer (R181).

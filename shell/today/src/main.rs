@@ -46,6 +46,31 @@ mod image {
     /// printed by one copy of the code an element type: `{:?}` of an array
     /// built a list printer for every length and tuple shape a log line
     /// printed (13 KB, docs/research/os-slim-2026-12-21.md F3).
+    /// Three registers as `{:X?}` printed an `Option` of them
+    /// (`Some((0, 0, 1AF))`), without that tuple's own printer (os-slim F3).
+    struct HexThree(Option<(u32, u32, u32)>);
+    impl core::fmt::Display for HexThree {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            match self.0 {
+                Some((a, b, c)) => write!(f, "Some(({a:X}, {b:X}, {c:X}))"),
+                None => f.write_str("None"),
+            }
+        }
+    }
+
+    /// A frame's moving list (`Frame::moving`) printed as `{:?}` printed
+    /// it, with the rectangle's own printer and not the tuple's (os-slim
+    /// F3).
+    struct Moving(Option<(rp_draw::Rect, i32)>);
+    impl core::fmt::Display for Moving {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            match &self.0 {
+                Some((r, n)) => write!(f, "Some(({r:?}, {n}))"),
+                None => f.write_str("None"),
+            }
+        }
+    }
+
     struct Seq<'a, T>(&'a [T]);
     impl<T: core::fmt::Debug> core::fmt::Debug for Seq<'_, T> {
         #[optimize(size)]
@@ -2126,7 +2151,7 @@ mod image {
                 .map(|p| (p.read32(0), p.read32(4), p.read32(8)));
             let _ = writeln!(
                 RunLog,
-                "look: {} (curve 1.75, saturation {}/{}); GSCTRL {gsctrl:08X}, gamma table {}; GFXGAM {}; backlight PWM0 (CR, DCR, PCR) {pwm:X?}",
+                "look: {} (curve 1.75, saturation {}/{}); GSCTRL {gsctrl:08X}, gamma table {}; GFXGAM {}; backlight PWM0 (CR, DCR, PCR) {}",
                 if rp_draw::look::ON {
                     "the default picture"
                 } else {
@@ -2136,6 +2161,7 @@ mod image {
                 rp_draw::look::SAT_DEN,
                 if gsctrl & 1 << 26 != 0 { "on" } else { "off" },
                 Hex(&gam),
+                HexThree(pwm),
             );
         }
 
