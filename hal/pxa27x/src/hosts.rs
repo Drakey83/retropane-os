@@ -32,10 +32,15 @@ pub enum Host {
     Radios = 3,
     /// The PWMs (the backlight) and I2C.
     Power = 4,
+    /// Not a device: the room of a program the shell calls (os-slim F5:
+    /// the music decoders, from its loop and its sound thread), open only
+    /// for the length of a call ([`open_for`], then [`shut`]), never by a
+    /// fault, so no app the shell calls meanwhile reaches its memory.
+    Program = 5,
 }
 
 /// How many hosts.
-pub const HOSTS: usize = 5;
+pub const HOSTS: usize = 6;
 
 /// The hosts, in order.
 pub const ALL: [Host; HOSTS] = [
@@ -44,10 +49,15 @@ pub const ALL: [Host; HOSTS] = [
     Host::Audio,
     Host::Radios,
     Host::Power,
+    Host::Program,
 ];
 
-/// The first host's domain (Game Mode's processes keep 2-9).
-pub const FIRST_DOMAIN: u32 = 10;
+/// The first host's domain (Game Mode's processes keep 2-8; 9-13 the
+/// devices' hosts, 14 [`Host::Program`]'s room, 15 parked). The hosts
+/// started at 10, with 2-9 the processes', until the program's room took
+/// a domain (os-slim F5): a port runs one or two processes, and the eighth
+/// would only be parked, as the 63rd always was.
+pub const FIRST_DOMAIN: u32 = 9;
 
 impl Host {
     /// Its ARM domain.
@@ -71,6 +81,7 @@ impl Host {
             Self::Audio => "audio",
             Self::Radios => "connectivity",
             Self::Power => "power",
+            Self::Program => "a program's room",
         }
     }
 }
@@ -172,6 +183,7 @@ pub const fn of_domain(domain: u32) -> Option<Host> {
         2 => Some(Host::Audio),
         3 => Some(Host::Radios),
         4 => Some(Host::Power),
+        5 => Some(Host::Program),
         _ => None,
     }
 }
@@ -192,6 +204,10 @@ pub const GRANTED_THREADS: usize = 16;
 /// handler's ([`IN_IRQ`]) never is: it runs under whichever thread it cut.
 #[must_use]
 pub const fn outside(who: u8, grants: u8, host: Host) -> bool {
+    if matches!(host, Host::Program) {
+        // never to an interrupt handler
+        return who == IN_IRQ || grants & (1 << host as u8) == 0;
+    }
     who != IN_IRQ && grants & (1 << host as u8) == 0
 }
 
@@ -364,6 +380,52 @@ mod target {
         unsafe { core::ptr::addr_of!(LIVE).read_volatile() != 0 }
     }
 
+    /// Host `h` opened for the running thread now, if it is given it
+    /// (os-slim F5: a program's room for the length of its call, which a
+    /// fault can't open: a user-mode fault ends the call). Whether it is
+    /// open; [`close`] shuts it with the unit of work.
+    pub fn open_for(h: super::Host) -> bool {
+        let was = crate::rt::irqs_enabled_now();
+        crate::rt::irq_disable();
+        // SAFETY: interrupts masked: the switch and the abort handler,
+        // these words' other users, can't run meanwhile.
+        let ok = unsafe {
+            let who = core::ptr::addr_of!(WHO).read_volatile();
+            let grants = if usize::from(who) < GRANTED_THREADS {
+                core::ptr::addr_of!(GRANTS[usize::from(who)]).read_volatile()
+            } else {
+                super::ALL_HOSTS
+            };
+            let ok = !super::outside(who, grants, h);
+            if ok {
+                core::ptr::addr_of_mut!(OPEN).write_volatile(open_now() | h.bits());
+                if live() {
+                    crate::cpu::set_dacr(crate::cpu::dacr() | h.bits());
+                }
+            }
+            ok
+        };
+        if was {
+            crate::rt::irq_enable();
+        }
+        ok
+    }
+
+    /// Host `h` shut for the running thread (a program's call over: its room
+    /// out of reach of what the thread runs next).
+    pub fn shut(h: super::Host) {
+        let was = crate::rt::irqs_enabled_now();
+        crate::rt::irq_disable();
+        // SAFETY: as in `open_now`, interrupts masked.
+        unsafe { core::ptr::addr_of_mut!(OPEN).write_volatile(open_now() & !h.bits()) };
+        if live() {
+            crate::cpu::set_dacr(crate::cpu::dacr() & !h.bits());
+        }
+        if was {
+            crate::rt::irq_enable();
+        }
+    }
+
     /// The running thread's unit of work ended: its hosts closed (the next
     /// touch of each opens it again, by [`fault`]).
     pub fn close() {
@@ -461,6 +523,12 @@ mod target {
         let Some(h) = super::of_domain((fsr >> 4) & 0xF).filter(|_| on) else {
             return false;
         };
+        // a program's room is opened by its call alone ([`open_for`]): a
+        // touch of it by anything else (an app, the shell) is a fault, even
+        // while touches of the devices are let through
+        if h == super::Host::Program {
+            return false;
+        }
         // SAFETY: abort mode with interrupts masked: nothing else runs, and
         // none of these is borrowed anywhere it could be re-entered.
         unsafe {
@@ -578,29 +646,35 @@ mod tests {
         }
         // every host's devices are in the map
         assert_eq!(seen, 21);
-        for h in ALL {
+        for h in ALL.into_iter().filter(|&h| h != Host::Program) {
             assert!(
                 KERNEL_WINDOWS
                     .iter()
                     .any(|w| { (0..w.len >> 20).any(|m| of_phys(w.phys + (m << 20)) == Some(h)) })
             );
             assert_eq!(h.bits() & HOST_MASK, h.bits());
-            assert!(h.domain() > 9 && h.domain() < 15);
+        }
+        for h in ALL {
+            assert_eq!(h.bits() & HOST_MASK, h.bits());
+            assert!(h.domain() > 8 && h.domain() < 15);
             assert_eq!(of_domain(h.domain()), Some(h));
             assert_eq!(unpack(pack(h.bits())), h.bits());
         }
+        // the program's room, the last before the parked domain, and no
+        // device in it
+        assert_eq!(Host::Program.domain(), 14);
         assert_eq!(bits_of(0x90A0_0010), 0);
         assert_eq!(bits_of(0x9110_0000), Host::Storage.bits());
         assert_eq!(bits_of(0x4020_0000), Host::Radios.bits());
-        // the domains don't reach the parked one (15) or the processes' (2-9)
+        // the domains don't reach the parked one (15) or the processes' (2-8)
         assert_eq!(HOST_MASK & (0b11 << 30), 0);
         let all = ALL.iter().fold(0, |m, h| m | h.bits());
-        assert_eq!(pack(all), 0x1F);
-        assert_eq!(unpack(0x1F), all);
-        for d in [0, 1, 9, 15] {
+        assert_eq!(pack(all), 0x3F);
+        assert_eq!(unpack(0x3F), all);
+        for d in [0, 1, 8, 15] {
             assert_eq!(of_domain(d), None);
         }
-        assert_eq!(HOST_MASK & ((1 << 20) - 1), 0);
+        assert_eq!(HOST_MASK & ((1 << 18) - 1), 0);
     }
 
     /// A thread's openings of a host are one row, counted, keeping the
@@ -614,13 +688,21 @@ mod tests {
         for h in [Host::Storage, Host::Audio, Host::Radios, Host::Power] {
             assert!(outside(6, pen, h), "{h:?}");
         }
-        // no grant: nothing; every host: everything; an interrupt handler
-        // never (it runs under whichever thread it cut)
-        for h in ALL {
+        // no grant: nothing; every host: every device's; an interrupt
+        // handler never (it runs under whichever thread it cut)
+        for h in ALL.into_iter().filter(|&h| h != Host::Program) {
             assert!(outside(3, 0, h));
             assert!(!outside(3, ALL_HOSTS, h));
             assert!(!outside(IN_IRQ, 0, h));
         }
+        // a program's room: to a thread given it (the shell's loop holds
+        // every host), never to an interrupt handler
+        let sound = 1 << Host::Audio as u8 | 1 << Host::Program as u8;
+        assert!(!outside(7, sound, Host::Program));
+        assert!(!outside(7, ALL_HOSTS, Host::Program));
+        assert!(outside(7, 1 << Host::Audio as u8, Host::Program));
+        assert!(outside(IN_IRQ, sound, Host::Program));
+        assert!(outside(IN_IRQ, ALL_HOSTS, Host::Program));
     }
 
     #[test]

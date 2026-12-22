@@ -196,11 +196,30 @@ unsafe extern "C" {
 }
 
 /// Copies user memory at `addr` into `to`, every byte read with the user's
-/// own rights (`LDRBT`: the MMU does the check, nothing here can miss it).
+/// own rights (`LDRT`, `LDRBT`: the MMU does the check, nothing here can
+/// miss it).
 /// A byte user code can't read aborts: check the range first.
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 pub fn copy_in(addr: u32, to: &mut [u8]) {
-    for (i, b) in to.iter_mut().enumerate() {
+    // a word at a time where the address is a word's (`LDRT`, the same
+    // check: a call area's samples and frames, os-slim F5), the rest by byte
+    let words = if addr.is_multiple_of(4) {
+        to.len() / 4
+    } else {
+        0
+    };
+    let (whole, rest) = to.split_at_mut(4 * words);
+    for (i, w) in whole.chunks_exact_mut(4).enumerate() {
+        let at = addr.wrapping_add(4 * i as u32);
+        let v: u32;
+        // SAFETY: as below, a word.
+        unsafe {
+            core::arch::asm!("ldrt {v}, [{a}], #0", v = out(reg) v, a = inout(reg) at => _, options(nostack, readonly));
+        }
+        w.copy_from_slice(&v.to_ne_bytes());
+    }
+    let addr = addr.wrapping_add(4 * words as u32);
+    for (i, b) in rest.iter_mut().enumerate() {
         let at = addr.wrapping_add(i as u32);
         let v: u32;
         // SAFETY: a load with user rights reads nothing user code can't,
@@ -212,10 +231,25 @@ pub fn copy_in(addr: u32, to: &mut [u8]) {
     }
 }
 
-/// [`copy_in`] the other way (`STRBT`).
+/// [`copy_in`] the other way (`STRT`, `STRBT`).
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 pub fn copy_out(from: &[u8], addr: u32) {
-    for (i, b) in from.iter().enumerate() {
+    let words = if addr.is_multiple_of(4) {
+        from.len() / 4
+    } else {
+        0
+    };
+    let (whole, rest) = from.split_at(4 * words);
+    for (i, w) in whole.chunks_exact(4).enumerate() {
+        let at = addr.wrapping_add(4 * i as u32);
+        let v = u32::from_ne_bytes([w[0], w[1], w[2], w[3]]);
+        // SAFETY: as below, a word.
+        unsafe {
+            core::arch::asm!("strt {v}, [{a}], #0", v = in(reg) v, a = inout(reg) at => _, options(nostack));
+        }
+    }
+    let addr = addr.wrapping_add(4 * words as u32);
+    for (i, b) in rest.iter().enumerate() {
         let at = addr.wrapping_add(i as u32);
         // SAFETY: a store with user rights writes only what user code
         // itself may write: never the kernel's memory.

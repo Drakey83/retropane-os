@@ -1999,13 +1999,19 @@ pub fn hosts_start(permissive: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The running thread, when it is the shell's loop and no game runs.
-pub(super) fn shell_running() -> Option<usize> {
+/// The running thread, if it is the shell's loop or one of the threads the
+/// shell spawned (its sound thread, its workers), and no game runs: the
+/// threads that may call an app's code (os-slim F5: the decoders as a
+/// program of their own, called from the sound thread).
+pub(super) fn shell_thread_running() -> Option<usize> {
     if IN_GAME.with(|g| *g) {
         return None;
     }
     let shell = RUN.with(|r| r.shell)?;
-    (SCHED.with(|s| s.running()) == Some(shell)).then(|| shell.index())
+    SCHED.with(|s| {
+        let t = s.running()?;
+        (t == shell || s.slot(t) == HELPERS).then(|| t.index())
+    })
 }
 
 /// Whether [`shell_threads_start`] ran.
