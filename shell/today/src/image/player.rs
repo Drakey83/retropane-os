@@ -2804,7 +2804,7 @@ pub(super) fn music_pass_in(
         let stage = u8::from(coex_trial().0);
         let _ = writeln!(
             RunLog,
-            "music: {} s: blk {}, rd {} ({} us), cw {}, full {}, behind {} ms ({}), drop {}, lead {}, bp {} lo {} now {} chg ({}); bufs {} ({}) freed {} end {}; chg {} unsn {}; recl {} flush {} lost {}; wifi out {} in {} doze {} coex {} room {}",
+            "music: {} s: blk {}, rd {} ({} us), cw {}, full {}, behind {} ms ({}), drop {}, lead {}, bp {} lo {} now {} chg ({}); bufs {} ({}) freed {} in {} reports end {}; chg {} unsn {}; recl {} flush {} lost {}; wifi out {} in {} doze {} coex {} room {}",
             m.player.played() / u64::from(m.player.rate().max(1)),
             m.blocks,
             m.reads,
@@ -2824,6 +2824,7 @@ pub(super) fn music_pass_in(
             b.svc.host.room.free(),
             b.svc.host.reserve,
             b.svc.host.freed,
+            b.svc.host.reports,
             b.svc.host.room.rescued,
             b.svc.host.modes,
             b.svc.host.unsniffed,
@@ -2837,6 +2838,18 @@ pub(super) fn music_pass_in(
             b.svc.level_room(),
         );
         m.air0 = (air.0, air.1);
+        // R937: the A50's hopping map as the radio has it now, asked each
+        // 10 s and said at the next (the fast rhythm came with the good
+        // channels only, bta2dp-0047 to -0049)
+        if let Some((st, on, used)) = b.svc.host.map.take() {
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the A50's hopping map: status {st}, AFH {on}, {used} of 79 channels in use"
+            );
+        }
+        if let Some(port) = b.port.as_mut() {
+            b.svc.host.ask_map(port);
+        }
         if let Some((st, svc, tok, lat)) = b.svc.host.qos.take() {
             let _ = writeln!(
                 RunLog,

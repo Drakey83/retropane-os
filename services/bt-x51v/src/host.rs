@@ -50,6 +50,8 @@ pub const QOS_LATENCY_US: u32 = 10_000;
 const CREATE_CONNECTION_CANCEL: u16 = 0x0408;
 /// HCI_Disconnect's reason: the user ended the connection.
 const USER_ENDED: u8 = 0x13;
+/// HCI_Read_AFH_Channel_Map (Bluetooth 1.2, Vol 2 Part E 7.5.8).
+const READ_AFH_MAP: u16 = 0x1406;
 
 /// A device found by [`Host::find`].
 #[derive(Clone, Copy, Debug)]
@@ -312,6 +314,11 @@ pub struct Host {
     /// slots; Max Slots Change) and the role this side took (status,
     /// role, 0 master; Role Change), each the last one heard.
     pub air: (Option<(u8, u16, u16)>, Option<(u16, u8)>, Option<(u8, u8)>),
+    /// R937: the sound link's hopping map as the radio last read it
+    /// (Read AFH Channel Map): status, AFH on (1), channels in use of 79.
+    /// The test images' fast rhythm came with the good channels only
+    /// (bta2dp-0047 to -0049).
+    pub map: Option<(u8, u8, u8)>,
     /// Sniff asked for while no sound plays (R745): the time the link was
     /// told to doze, `None` while it is kept awake for sound.
     dozing: Option<u32>,
@@ -404,6 +411,7 @@ impl Host {
             frames_in: (0, [0; 8]),
             qos: None,
             air: (None, None, None),
+            map: None,
             dozing: None,
             waking: None,
             dozes: 0,
@@ -481,6 +489,7 @@ impl Host {
             frames_in: (0, [0; 8]),
             qos: None,
             air: (None, None, None),
+            map: None,
             dozing: None,
             waking: None,
             dozes: 0,
@@ -905,6 +914,14 @@ impl Host {
 
     /// Sends an HCI command (its answer comes through [`poll`](Self::poll)
     /// and [`last_event`](Self::last_event)).
+    /// R937: the sound link's hopping map asked of the radio, for the log
+    /// ([`Host::map`]).
+    pub fn ask_map(&mut self, port: &mut Uart) {
+        if let Some(h) = self.sound {
+            self.command(port, READ_AFH_MAP, &h.to_le_bytes());
+        }
+    }
+
     pub fn command(&mut self, port: &mut Uart, opcode: u16, params: &[u8]) {
         if let Some(n) = rp_drv_brf6150::command(opcode, params, &mut self.out) {
             let _ = port.send(&self.out[..n]);
@@ -1277,6 +1294,23 @@ impl Host {
                             u16::from_le_bytes([h0, h1]) & 0x0FFF,
                             u16::from_le_bytes([t0, t1]),
                         ));
+                    }
+                    // Read AFH Channel Map's answer: the 79 channels' bits
+                    [
+                        0x04,
+                        0x0E,
+                        _,
+                        _,
+                        0x06,
+                        0x14,
+                        status,
+                        _,
+                        _,
+                        mode,
+                        ref bits @ ..,
+                    ] if bits.len() >= 10 => {
+                        let used = bits[..10].iter().map(|b| b.count_ones()).sum::<u32>();
+                        self.map = Some((status, mode, used as u8));
                     }
                     [0x04, 0x1B, _, h0, h1, slots, ..] => {
                         self.air.1 = Some((u16::from_le_bytes([h0, h1]) & 0x0FFF, slots));
