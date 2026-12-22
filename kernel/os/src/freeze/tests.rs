@@ -256,9 +256,9 @@ fn pages_lent_back_are_passed_over_both_ways() {
     let (mut frames, mut mem) = machine();
     fill(&mut mem);
     let lent = |p: usize| (4..8).contains(&p);
-    for p in 4..8 {
+    for (p, page) in mem.0.iter_mut().enumerate().take(8).skip(4) {
         assert!(frames.free(p).is_ok());
-        mem.0[p].fill(0x55);
+        page.fill(0x55);
     }
     let before: Vec<_> = mem.0[..SHELL].to_vec();
     let free0 = frames.free_frames();
