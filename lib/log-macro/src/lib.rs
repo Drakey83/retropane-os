@@ -22,6 +22,8 @@
 //! format string is read as it stands in the source (its `{}`s are never
 //! escaped by a backslash; a `\u{..}` is passed over).
 
+#![forbid(unsafe_code)]
+
 use proc_macro::{Delimiter, Group, Punct, Spacing, TokenStream, TokenTree};
 
 /// See the crate's docs. `rp_log!(sink, "literal", args...)`: `write!`.
