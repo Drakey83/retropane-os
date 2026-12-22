@@ -162,7 +162,9 @@ pub fn run(root: &Path, valve: &Path, first: &str, end_s: u32) -> Result<String,
         let named = std::env::var_os("RP_BOT_LOG").map(std::path::PathBuf::from);
         let limit = stall_limit();
         let progress = progress_limit();
-        std::thread::spawn(move || watch_live(&engine_log, named.as_deref(), limit, progress));
+        std::thread::spawn(move || {
+            watch_live(&engine_log, named.as_deref(), limit, progress, None)
+        });
     }
     let played = game::play(&play, &mut |n, _rgb| {
         if last.elapsed().as_secs() >= 30 {
@@ -301,6 +303,10 @@ pub(crate) fn watch_live(
     named: Option<&Path>,
     limit: std::time::Duration,
     progress: std::time::Duration,
+    // set when the run it watches is over: a process playing runs one
+    // after another (hl-tape check) ends each run's watcher with its run,
+    // never leaves it to call a finished log stuck
+    stop: Option<&std::sync::atomic::AtomicBool>,
 ) {
     let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let copy = || {
@@ -321,6 +327,9 @@ pub(crate) fn watch_live(
     let (mut far, mut new_at) = (0, std::time::Instant::now());
     loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
+        if stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
         let now = size(live);
         let m = std::fs::read_to_string(live).map_or(far, |t| ground(&t));
         if m > far {

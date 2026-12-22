@@ -73,6 +73,23 @@ pub fn args(mode: &Mode, secs: u32) -> String {
     }
 }
 
+/// A run's (taped, replayed exactly, not) counts from its lines: "not"
+/// is a replay that drifted, ran out or could not run.
+#[must_use]
+pub fn counts(lines: &str) -> (usize, usize, usize) {
+    let tape = |what: &str| {
+        lines
+            .lines()
+            .filter(|l| l.starts_with("rp-tape:") && l.contains(what))
+            .count()
+    };
+    (
+        tape(") taped: "),
+        tape(") replayed exactly"),
+        tape(") did not replay exactly") + tape(" check failed: "),
+    )
+}
+
 /// `from:N`'s segment, or None for a map name.
 #[must_use]
 pub fn resume_at(first: &str) -> Option<u32> {
@@ -198,16 +215,20 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
         tape: None,
         keep: Some("rp-tape:|rp-bot:|Error|ERROR|Couldn't|can't|Can't".into()),
     };
+    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let engine_log = base.join("engine.log");
         let named = std::env::var_os("RP_BOT_LOG").map(PathBuf::from);
         let (limit, progress) = (hlbot::stall_limit(), hlbot::progress_limit());
+        let over = over.clone();
         std::thread::spawn(move || {
-            hlbot::watch_live(&engine_log, named.as_deref(), limit, progress)
+            hlbot::watch_live(&engine_log, named.as_deref(), limit, progress, Some(&over));
         });
     }
     let started = std::time::Instant::now();
-    let played = game::play(&play, &mut |_, _| true)?;
+    let played = game::play(&play, &mut |_, _| true);
+    over.store(true, std::sync::atomic::Ordering::Relaxed);
+    let played = played?;
     let mut out = String::new();
     for l in &played.kept {
         let at = l
@@ -251,18 +272,7 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
             }
         }
     }
-    let exact = out
-        .lines()
-        .filter(|l| l.starts_with("rp-tape:") && l.contains(") replayed exactly"))
-        .count();
-    let not = out
-        .lines()
-        .filter(|l| l.starts_with("rp-tape:") && l.contains(") did not replay exactly"))
-        .count();
-    let taped = out
-        .lines()
-        .filter(|l| l.starts_with("rp-tape:") && l.contains(") taped: "))
-        .count();
+    let (taped, exact, not) = counts(&out);
     out.push_str(&format!(
         "hl-tape: {:.0} s of real time; {taped} segments taped, {exact} replayed exactly, {not} drifted\n",
         started.elapsed().as_secs_f64()
@@ -294,6 +304,16 @@ mod tests {
         assert!(a.starts_with("+load rpt-004 -rpbot "), "{a}");
         assert!(a.contains(" -rptape -rpfrom 4 "));
         assert!(!a.contains("+map"));
+    }
+
+    #[test]
+    fn a_check_that_could_not_run_counts_as_not_replayed() {
+        let lines = "rp-tape: segment 0 (c0a0) replayed exactly: 10 frames\n\
+                     rp-tape: segment 1 (c0a0a) did not replay exactly: its tape ran out\n\
+                     rp-tape: segment 2 check failed: no PC build\n\
+                     rp-tape: segment 3 (c1a0) taped: 5 frames, on to c1a0d\n\
+                     rp-bot: a line that says replayed exactly\n";
+        assert_eq!(counts(lines), (1, 1, 2));
     }
 
     #[test]
