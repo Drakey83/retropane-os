@@ -915,6 +915,7 @@ name = "rp-hal-user"
 version = "0.0.0"
 dependencies = [
  "rp-hal-api",
+ "rp-heap",
 ]
 
 [[package]]
@@ -1652,8 +1653,23 @@ name = "rp-tls"
 version = "0.0.0"
 dependencies = [
  "rp-crypto",
+ "rp-tls-relay",
  "rustls",
 ]
+
+[[package]]
+name = "rp-tls-program"
+version = "0.0.0"
+dependencies = [
+ "rp-crypto",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-tls",
+]
+
+[[package]]
+name = "rp-tls-relay"
+version = "0.0.0"
 
 [[package]]
 name = "rp-today"
@@ -1710,7 +1726,7 @@ dependencies = [
  "rp-player",
  "rp-ring",
  "rp-shell",
- "rp-tls",
+ "rp-tls-relay",
  "rp-touch-cal",
  "rp-vorbis",
  "rp-vram-map",

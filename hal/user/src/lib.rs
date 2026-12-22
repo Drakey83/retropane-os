@@ -21,6 +21,28 @@ use rp_hal_api::RegisterBus;
 
 pub mod app;
 pub mod grants;
+// The atomic operations LLVM calls on ARMv5 (no LDREX/STREX), for a
+// program whose crates need them: TLS's program (`heap`, os-slim F6;
+// rustls's `Arc`). The HAL's own file, shared, not copied: its "mask" is
+// [`rt`]'s, below.
+#[cfg(feature = "heap")]
+#[path = "../../pxa27x/src/atomics.rs"]
+pub mod atomics;
+
+/// What the shared `atomics` masks with in a program: nothing. User mode
+/// can't mask interrupts, and needs to: a program the shell calls is
+/// entered by one thread, one call at a time (its holder, the shell's
+/// `image::held`; TLS's by its one worker), so nothing else touches its
+/// memory between an operation's read and its write.
+#[cfg(all(feature = "heap", target_arch = "arm", target_os = "none"))]
+mod rt {
+    #[inline(always)]
+    pub(crate) fn irq_save() -> u32 {
+        0
+    }
+    #[inline(always)]
+    pub(crate) fn irq_restore(_: u32) {}
+}
 
 /// Call a port (`r0` handle, `r1`-`r3` arguments): the server's answer.
 pub const SYS_CALL: u32 = 1;

@@ -40,6 +40,9 @@ pub const IMAGES: &[&str] = &[
     // The music decoders (os-slim F5): loaded by the shell when music
     // first needs them, let go after a minute of none.
     "rp-decode",
+    // TLS (os-slim F6): loaded by the shell when a station first asks
+    // for https://, let go after a minute with none.
+    "rp-tls-program",
 ];
 
 const SHT_REL: u32 = 9;
@@ -230,6 +233,16 @@ pub fn package_at(elf: &[u8], base: u32) -> Result<Vec<u8>, String> {
             elf.get(s.offset..s.offset.checked_add(s.size).ok_or("overflow")?)
                 .ok_or_else(|| format!("{name} outside the file"))?
         };
+        // Its zeros at the end left to the loader, which zeroes a section
+        // past its bytes (the same memory): a `.data` with initialised
+        // words carries its `.bss` in the one section (user.x), and TLS's
+        // program's 104 KB heap was 106 KB of zeros in its file (os-slim
+        // F6). Whole words, so the file's next section stays aligned.
+        let end = bytes
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(0, |i| (i + 4) & !3);
+        let bytes = &bytes[..end.min(bytes.len())];
         kept.push((i, bytes, s.size as u32, rva, flags));
     }
     // Every absolute word in a kept section, by address.
@@ -490,6 +503,27 @@ mod tests {
             .collect();
         assert_eq!(entries, [0x3008, 0x3028]);
         assert!(!image.writable_code());
+    }
+
+    #[test]
+    fn a_sections_zeros_at_its_end_are_left_to_the_loader() {
+        // four bytes, then zeros to the section's end (os-slim F6: a
+        // program's heap after its initialised data)
+        let mut code = [0u8; 64];
+        code[..4].copy_from_slice(&[1, 2, 3, 4]);
+        let pe = package(&elf(&code, BASE + 0x1000, &[])).unwrap();
+        let image = Image::parse(&pe).ok().expect("the packed image parses");
+        let s = image.sections().find(|s| s.rva == 0x1000).unwrap();
+        // its memory whole; in the file only its words up to the last
+        // non-zero one, the rest zeroed by the loader
+        assert_eq!(s.mem_size(), 64);
+        assert_eq!(s.raw_size, 4);
+        assert_eq!(&pe[s.raw_offset as usize..][..4], &[1, 2, 3, 4]);
+        // all zeros: no bytes at all
+        let pe = package(&elf(&[0u8; 64], BASE + 0x1000, &[])).unwrap();
+        let image = Image::parse(&pe).ok().expect("the packed image parses");
+        let s = image.sections().find(|s| s.rva == 0x1000).unwrap();
+        assert_eq!((s.mem_size(), s.raw_size), (64, 0));
     }
 
     #[test]

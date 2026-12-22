@@ -597,6 +597,10 @@ pub(super) fn act_pass(
                     if !crate::ostls::park() {
                         let _ = writeln!(RunLog, "tls: its worker didn't park before the game");
                     }
+                    // TLS's program let go (os-slim F6): its worker is
+                    // between passes; a station's connection ends with it
+                    // and is made again after the game
+                    held::TLS.let_go("a game starts");
                     // R795: the card log's last sector programmed before the
                     // game's own card driver reaches the card
                     if let Some((c, _)) = card.as_mut() {

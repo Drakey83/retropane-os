@@ -1,6 +1,6 @@
 //! A program the shell holds only while something needs it (os-slim F5,
 //! F6, docs/research/os-slim-2026-12-21.md): the music decoders while
-//! music plays (F6 adds TLS while a station is on `https://`). Read from the card
+//! music plays, TLS while a station is on `https://`. Read from the card
 //! when first wanted, laid out in a room of its own mapped in the domain
 //! no app holds (`Host::Program`), opened only for the length of a call on
 //! the thread that makes it, let go after a minute unused, before a game,
@@ -44,12 +44,14 @@ enum Now {
     Broken,
 }
 
-/// An open program: its answering entry, its call area's address, the top
-/// of its stack, and its memory's parts as opened to it.
+/// An open program: its answering entry, its call area's address, its
+/// opening record's (an argument a call may want), the top of its stack,
+/// and its memory's parts as opened to it.
 #[derive(Clone, Copy)]
 pub(crate) struct Opened {
     pub(crate) serve: u32,
     pub(crate) area: u32,
+    pub(crate) record: u32,
     pub(crate) sp: u32,
     code: (usize, usize),
     data: (usize, usize),
@@ -58,6 +60,7 @@ pub(crate) struct Opened {
 const NONE: Opened = Opened {
     serve: 0,
     area: 0,
+    record: 0,
     sp: 0,
     code: (0, 0),
     data: (0, 0),
@@ -159,6 +162,11 @@ impl Held {
             }
             Now::Wanted | Now::Broken => false,
         })
+    }
+
+    /// Whether its last load or call failed (until it opens again).
+    pub(crate) fn failed(&self) -> bool {
+        self.state.with(|s| s.failed.is_some())
     }
 
     /// The loop's part, each pass: loaded when asked for, let go when
@@ -272,6 +280,7 @@ impl Held {
                         s.open = Opened {
                             serve: entry + rp_hal_user::app::SERVE,
                             area: area as u32,
+                            record: tail as u32,
                             sp: top as u32,
                             code,
                             data,
@@ -343,3 +352,24 @@ impl rp_decode_call::Reach for Copies {
         Self::read(self, at, b)
     }
 }
+
+impl rp_tls_relay::call::Reach for Copies {
+    fn write(&mut self, at: usize, b: &[u8]) -> bool {
+        Self::write(self, at, b)
+    }
+    fn read(&mut self, at: usize, b: &mut [u8]) -> bool {
+        Self::read(self, at, b)
+    }
+}
+
+/// TLS's program (os-slim F6): its card file (`TLSPRA.PAK`, ...), the
+/// room before the decoders', and the stack its passes run on (the
+/// worker's most was 15,688 B on the X51v with rustls in the shell,
+/// 2026-12-16; 24 KB); let go after a minute with no connection asked
+/// for.
+pub(crate) static TLS: Held = Held::new(
+    "tls",
+    (*b"TLSPR", rp_kernel_os::ROOMS - 3, 24 * 1024),
+    60_000,
+    (rp_tls_relay::call::opening(), rp_tls_relay::call::mail::LEN),
+);

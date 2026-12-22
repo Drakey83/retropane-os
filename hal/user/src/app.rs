@@ -99,6 +99,124 @@ macro_rules! app_entry {
     };
 }
 
+/// A request to the thread that called the program (a program the shell
+/// calls from its own threads: os-slim F5's decoders, F6's TLS): `op` and
+/// three words, the answer.
+#[cfg(target_os = "none")]
+#[must_use]
+pub fn ask(op: u32, a: u32, b: u32, c: u32) -> u32 {
+    super::arch::syscall(super::SYS_APP, op, a, b, c)
+}
+
+/// A value a program changes in place from one thread at a time (its
+/// calls come from one thread, one after another): [`AppCell::with`]
+/// refuses a second hold while one is out (a re-entry), never shares.
+pub struct AppCell<T> {
+    busy: Cell<bool>,
+    value: UnsafeCell<T>,
+}
+
+// SAFETY: the value is reached only inside `with`, one hold at a time (the
+// flag), and a program's calls come from one thread at a time.
+unsafe impl<T> Sync for AppCell<T> {}
+
+impl<T> AppCell<T> {
+    /// Holding `value`.
+    pub const fn new(value: T) -> Self {
+        Self {
+            busy: Cell::new(false),
+            value: UnsafeCell::new(value),
+        }
+    }
+
+    /// `f` with the value; `None` while another hold is out.
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        if self.busy.replace(true) {
+            return None;
+        }
+        // SAFETY: the flag was clear: no other reference to the value is
+        // live, and none is made until it is cleared below.
+        let r = f(unsafe { &mut *self.value.get() });
+        self.busy.set(false);
+        Some(r)
+    }
+}
+
+#[cfg(feature = "heap")]
+/// A program's heap (`#[global_allocator]`): `rp_heap` over `W` words of
+/// its own `.bss`, made on the first request (never a piece on a stack).
+pub struct AppArena<const W: usize> {
+    words: UnsafeCell<[u64; W]>,
+    heap: AppCell<Option<rp_heap::Heap<'static>>>,
+}
+
+#[cfg(feature = "heap")]
+// SAFETY: the words are lent once, to the heap, inside `AppCell`'s one
+// hold; a program's calls come from one thread at a time.
+unsafe impl<const W: usize> Sync for AppArena<W> {}
+
+#[cfg(feature = "heap")]
+impl<const W: usize> AppArena<W> {
+    /// Nothing taken yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            words: UnsafeCell::new([0; W]),
+            heap: AppCell::new(None),
+        }
+    }
+
+    /// Bytes held now, and the most ever.
+    #[must_use]
+    pub fn held(&self) -> (usize, usize) {
+        self.heap
+            .with(|h| h.as_ref().map_or((0, 0), rp_heap::Heap::held))
+            .unwrap_or((0, 0))
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut rp_heap::Heap<'static>) -> R) -> Option<R> {
+        self.heap.with(|h| {
+            // SAFETY: the words are lent here once (the heap is `None`
+            // only before), to the heap alone, for the program's life
+            // (an arena is a static: it lives as long).
+            let h = h.get_or_insert_with(|| rp_heap::Heap::new(unsafe { &mut *self.words.get() }));
+            f(h)
+        })
+    }
+}
+
+#[cfg(feature = "heap")]
+impl<const W: usize> Default for AppArena<W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "heap")]
+// SAFETY: as the image's `Arena`: a block is `take`'s, inside the one
+// piece, 8-aligned (larger alignments refused), as long as asked, no other
+// live block's until `give` has it back.
+unsafe impl<const W: usize> core::alloc::GlobalAlloc for AppArena<W> {
+    unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
+        if l.align() > 8 {
+            return core::ptr::null_mut();
+        }
+        self.with(|h| {
+            let at = h.take(l.size())?;
+            Some(h.words()[at..].as_mut_ptr().cast::<u8>())
+        })
+        .flatten()
+        .unwrap_or(core::ptr::null_mut())
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, _: core::alloc::Layout) {
+        let _ = self.with(|h| {
+            let base = h.words().as_ptr() as usize;
+            h.give((p as usize).wrapping_sub(base) / 8);
+        });
+    }
+}
+
 /// Where an app's answering entry lies after its opening one, in bytes
 /// (the second word of `_start`).
 pub const SERVE: u32 = 4;

@@ -27,7 +27,7 @@ const BODY_WORDS: usize = 8 * 1024;
 /// image must end a megabyte before the loader, where a game is read
 /// (`xtask/src/size.rs` IMAGE_TAIL), and TLS's code took it past that.
 pub const WORDS: usize = BODY_WORDS
-    + (core::mem::size_of::<Radio>() + core::mem::size_of::<rp_tls::relay::Relay>()) / 4
+    + (core::mem::size_of::<Radio>() + core::mem::size_of::<rp_tls_relay::relay::Relay>()) / 4
     + 8;
 /// The answers' room ([`give`]). Never locked but inside [`R`]'s lock.
 static BODY: rt::Global<&'static mut [u8]> = rt::Global::new(&mut []);

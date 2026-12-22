@@ -2328,9 +2328,9 @@ mod image {
         // frozen with the shell while a game runs (the thread parked).
         let (sound_stack, rest) = rest.split_at_mut(SOUND_STACK_WORDS);
         let (storage_stack, rest) = rest.split_at_mut(STORAGE_STACK_WORDS);
-        // K12b: TLS's worker, its stack and its heap (136 KB)
+        // K12b: TLS's worker's stack (its work and heap are its own
+        // program's, os-slim F6)
         let (tls_stack, rest) = rest.split_at_mut(crate::ostls::STACK_WORDS);
-        let (tls_heap, rest) = rest.split_at_mut(crate::ostls::HEAP);
         let (station_words, rest) = rest.split_at_mut(crate::osradio::WORDS);
         if !crate::osradio::give(station_words) {
             crash(format_args!("no room for the stations"))
@@ -3627,7 +3627,7 @@ mod image {
                 Err(e) => writeln!(RunLog, "sound: no thread ({e}): the loop refills alone"),
             };
             // K12b: TLS's worker, less urgent still
-            if let Err(e) = crate::ostls::start(tls_stack, tls_heap) {
+            if let Err(e) = crate::ostls::start(tls_stack) {
                 let _ = writeln!(RunLog, "tls: no worker ({e}): https stations refused");
             }
             // R779 M2: storage's worker, in the loop's sleeps
@@ -4570,6 +4570,15 @@ mod image {
             // let go after a minute of none (os-slim F5)
             let playing = sound::with(|p| p.music.as_ref().is_some_and(|m| m.song.is_some()));
             decode::serve(&mut *shell, &mut ls, &mut *card, playing, now_ms as u32);
+            // TLS's program held while a station's connection is asked for
+            // (os-slim F6)
+            held::TLS.serve(
+                &mut *shell,
+                &mut ls,
+                &mut *card,
+                crate::ostls::busy(),
+                now_ms as u32,
+            );
             music_loop_pass(
                 now_ms,
                 &mut *shell,

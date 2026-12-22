@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 rp-crypto = { path = "../crypto" }
+# The relay and the program's requests (os-slim F6).
+rp-tls-relay = { path = "../tls-relay" }
 rustls = { version = "0.23", default-features = false }
 
 [dev-dependencies]

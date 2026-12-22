@@ -31,9 +31,10 @@ pub const REVIEWED: &[&str] = &[
     "rp-bench: rp_bench_suite::target::frames",
     // TLS's hello (R642): core's stable sort keeps a 4 KiB work area in its
     // frame, and rustls sorts the server's key shares (two or three) with it
-    // once a connection, on the TLS worker's own 32 KB stack
-    // (shell/today/src/ostls.rs), never the loop's. Not ours to rewrite.
-    "rp-today: core::slice::sort::stable::driftsort_main::<rustls::msgs::handshake::KeyShareEntry, <[rustls::msgs::handshake::KeyShareEntry]>::sort_by_key<core::option::Option<usize>, <rustls::client::tls13::KeyShares>::entries::{closure#0}>::{closure#0}, alloc::vec::Vec<rustls::msgs::handshake::KeyShareEntry>>",
+    // once a connection, on TLS's program's own 24 KB stack (its room's,
+    // shell/today/src/image/held.rs; os-slim F6), never the shell's. Not
+    // ours to rewrite.
+    "rp-tls-program: core::slice::sort::stable::driftsort_main::<rustls::msgs::handshake::KeyShareEntry, <[rustls::msgs::handshake::KeyShareEntry]>::sort_by_key<core::option::Option<usize>, <rustls::client::tls13::KeyShares>::entries::{closure#0}>::{closure#0}, alloc::vec::Vec<rustls::msgs::handshake::KeyShareEntry>>",
     // The 3D renderer's set-up benchmark (R88): renderers (~5 KiB each)
     // made and held here; the timed frames run in the renderer's own
     // functions through `&mut self`, in their own small frames.

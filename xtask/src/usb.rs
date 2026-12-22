@@ -1727,6 +1727,10 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
     let pe = release.join("rp-decode.pe");
     let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
     files.push((bytes, DECODERS.to_string(), "Music's decoders"));
+    // TLS's program (os-slim F6), loaded when a station is on https://.
+    let pe = release.join("rp-tls-program.pe");
+    let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+    files.push((bytes, TLS.to_string(), "TLS"));
     files.extend(crate::deskicons::card_files(root)?);
     // The wallpaper pack and Settings' tiles of it (O3b), from the
     // owner's local copies when this checkout has them.
@@ -1739,6 +1743,9 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
 
 /// The music decoders' card file's stem (`rp_today`'s `image::decode`).
 pub const DECODERS: &str = "DCMUS";
+
+/// TLS's program's card file's stem (`rp_today`'s `image::held::TLS`).
+pub const TLS: &str = "TLSPR";
 
 /// A card file's parts (`<stem>A.PAK`, `B`, ..., [`PACK_PART`] each, an
 /// empty one closing it): the names and bytes, as the image joins them.

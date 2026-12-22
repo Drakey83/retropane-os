@@ -231,7 +231,7 @@ pub fn call_graph(disassembly: &str) -> HashMap<String, Calls> {
 /// the image's entry until the first secure station on the X51v overflowed
 /// its worker's, 2026-12-16).
 const THREADS: &[(&str, &str, u32)] = &[
-    ("rp-today", "rp_today::ostls::worker", 32 * 1024),
+    ("rp-today", "rp_today::ostls::worker", 16 * 1024),
     ("rp-today", "rp_today::storage::worker", 16 * 1024),
     ("rp-today", "rp_today::image::pen::thread", 4 * 1024),
     (

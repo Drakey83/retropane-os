@@ -444,11 +444,50 @@ impl Shared {
     }
 }
 
+/// What a request from the program reaches: the relay, the program's
+/// mail and the answering side (one worker thread's).
+type Asked = (
+    Shared,
+    &'static std::cell::RefCell<rp_tls::call::Mail>,
+    rp_tls::call::Answering,
+);
+
+thread_local! {
+    static ASKED: std::cell::RefCell<Option<Asked>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The worker thread's side of a request (as the X51v's shell answers the
+/// program's system call).
+fn ask(op: u32, a: u32, b: u32, c: u32) -> u32 {
+    ASKED.with(|x| {
+        let mut x = x.borrow_mut();
+        let (share, mail, answering) = x.as_mut().expect("a worker's requests");
+        let share = share.clone();
+        answering.answer(&share, None, &mut mail.borrow_mut()[..], op, [a, b, c])
+    })
+}
+
+fn fresh(s: [u8; 32]) {
+    assert_eq!(s, [9; 32]);
+}
+
 /// The music loop's side and the worker's on two threads, one connection
 /// after another: pages whole, a wrong signer said, a drop mid-handshake
 /// and the next connection none the worse.
 #[test]
 fn a_worker_does_the_arithmetic_and_the_caller_only_moves_bytes() {
+    caller_and_worker(false);
+}
+
+/// The same with the worker as the X51v runs it, a program of its own
+/// (os-slim F6): called once a pass, every touch of the relay a request
+/// its thread answers, the bytes through the program's own mail.
+#[test]
+fn a_worker_as_a_program_does_the_same() {
+    caller_and_worker(true);
+}
+
+fn caller_and_worker(through_requests: bool) {
     use rp_tls::client::{Bufs, Fault, config};
     use rp_tls::relay::{End, Relay, serve};
     let dir = certs();
@@ -464,10 +503,26 @@ fn a_worker_does_the_arithmetic_and_the_caller_only_moves_bytes() {
     let worker = {
         let (share, done) = (share.clone(), done.clone());
         std::thread::spawn(move || {
+            if through_requests {
+                let mail: &'static _ = Box::leak(Box::new(std::cell::RefCell::new(
+                    [0u8; rp_tls::call::mail::LEN],
+                )));
+                ASKED.with(|x| {
+                    *x.borrow_mut() = Some((share.clone(), mail, rp_tls::call::Answering::new()));
+                });
+                let roots: &'static [&'static [u8]] = Box::leak(Box::new([&*ca.leak()]));
+                let time = Arc::new(Clock(now()));
+                let mut p = rp_tls::call::Program::new(mail, ask, random(), time, roots, fresh);
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if p.pass(|| 0) != rp_tls::call::MOVED {
+                        share.rest();
+                    }
+                }
+                return;
+            }
             let c = config(random(), Arc::new(Clock(now())), &[&ca]).unwrap();
             let mut b = Box::new(Bufs::new());
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                let fresh = |s: [u8; 32]| assert_eq!(s, [9; 32]);
                 serve(&share, &c, &mut b, fresh, || share.rest());
                 share.rest();
             }

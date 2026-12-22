@@ -2675,6 +2675,16 @@ pub const BUDGETS: &[Budget] = &[
     // line, its state out of the RAM pool while none does). Never started
     // by the loader: a program the shell calls. Its zeroed data is the six
     // decoders' state, their 128 KB work block and the call area.
+    // OS component, set at its first build on 2026-12-22 (os-slim F6): TLS
+    // as its own program (rustls, the certificates' parser, the keys and
+    // their 104 KB heap in its own `.bss`), laid out in a room by the
+    // shell while a station is on https://. Never started by the loader.
+    Budget {
+        image: "rp-tls-program",
+        max_load: 320 * 1024,
+        max_zero: 128 * 1024,
+        device: OnDevice::NeverReturns,
+    },
     Budget {
         image: "rp-decode",
         max_load: 296 * 1024,
@@ -2841,6 +2851,17 @@ const SHT_SYMTAB: u32 = 2;
 
 /// Measures an ELF32 little-endian image by its section headers.
 pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
+    measure_as(elf, false)
+}
+
+/// [`measure`] of a program xtask packages (`userimg`): its file leaves
+/// the zeros at a section's end to the loader (os-slim F6), so they are
+/// zeroed RAM, not loaded bytes, as the X51v takes them.
+pub fn measure_packed(elf: &[u8]) -> Result<Sizes, String> {
+    measure_as(elf, true)
+}
+
+fn measure_as(elf: &[u8], packed: bool) -> Result<Sizes, String> {
     let u16_at = |o: usize| elf.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     let u32_at = |o: usize| {
         elf.get(o..o + 4)
@@ -2868,6 +2889,21 @@ pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
         if flags & SHF_ALLOC == 0 {
             continue;
         }
+        // a packaged program's section: its zeros at the end are zeroed
+        // RAM (the packager's own rule, `userimg::package_at`)
+        let zeros = if packed && kind != SHT_NOBITS {
+            let off = u32_at(sh + 16).ok_or("truncated section header")? as usize;
+            let bytes = elf
+                .get(off..off + size as usize)
+                .ok_or("a section outside the file")?;
+            let end = bytes
+                .iter()
+                .rposition(|&b| b != 0)
+                .map_or(0, |i| (i + 4) & !3);
+            size - (end as u64).min(size)
+        } else {
+            0
+        };
         if size > 0 {
             let grow = |span: &mut Option<(u64, u64)>| {
                 let (lo, hi) = span.unwrap_or((addr, addr + size));
@@ -2883,7 +2919,8 @@ pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
         if kind == SHT_NOBITS {
             sizes.zero += size;
         } else {
-            sizes.load += size;
+            sizes.load += size - zeros;
+            sizes.zero += zeros;
         }
     }
     Ok(sizes)
@@ -2990,7 +3027,11 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
     for b in BUDGETS {
         let path = release_dir.join(b.image);
         let elf = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let s = measure(&elf)?;
+        let s = if crate::userimg::IMAGES.contains(&b.image) {
+            measure_packed(&elf)?
+        } else {
+            measure(&elf)?
+        };
         if b.image == "rp-today" {
             crate::builds::keep(&crate::workspace_root(), &path);
         }
@@ -3201,6 +3242,21 @@ mod tests {
                 zero_span: Some((0, 500)),
             }
         );
+    }
+
+    #[test]
+    fn a_packaged_programs_zeros_at_a_sections_end_are_zeroed_ram() {
+        // one written section of 16 bytes at the file's start: the ELF's
+        // own first bytes, `7F 45 4C 46 01` then zeros, so its last word
+        // with a byte in it ends at 8
+        let d = elf(&[(1, SHF_ALLOC | 0x1, 16)]);
+        let s = measure_packed(&d).unwrap();
+        assert_eq!((s.load, s.zero), (8, 8));
+        // as the bare image's loader takes it: every byte loaded
+        let s = measure(&d).unwrap();
+        assert_eq!((s.load, s.zero), (16, 0));
+        // a section past the file's end is refused, not read
+        assert!(measure_packed(&elf(&[(1, SHF_ALLOC, 1 << 20)])).is_err());
     }
 
     #[test]
