@@ -293,15 +293,22 @@ pool are. The lossless image shrinks are built there (each commit with its
 held for worst cases never reached, the frozen store 5.4 MB against a
 210 KB peak) and the architecture moves (R956: the song decoders and TLS
 out of the resident image, panic places read on the PC) are designs to
-build next, R957 the next shrinks. Where it stands (2026-12-22 morning,
-merged into `switcher` through bcad39af, 6f8ee9fe waiting): rp-today
-61,616 B smaller than its 0f745e95 base; R953 step 1 (the frozen store's
-high-water logged) and R954 step 1 (the own wallpaper made in the kept
-pictures' room, -1.23 MB of the pool) built, each with a device check on
-the next kit; the Thumb image (R958, -674 KB) runs in the emulator since
-7cf28cb5 and waits for the owner's yes; R955 (the radar's 5.6 MB only
-while shown) needs the pool given back to the kernel at run time, a
-design first.
+build next, R957 the next shrinks. Where it stands (2026-12-22 day, the
+owner: "do them now"; branch `claude/os-slim-49f579`, not merged, not
+pushed): rp-today is a Thumb image with its hot crates ARM (R958, F12),
+carries no panic places (F4: a crash lists `CALLS`, named on the PC), and
+no longer links the song decoders (F5: `rp-decode`, a user-mode program
+the sound thread calls while a song plays), TLS (F6: `rp-tls-program`,
+loaded while a station is on https://, the image's last heap gone) or
+its run log's words (F10: records, the words kept in the ELF for the
+PC). 1,782,152 B loaded against 2,860,554 at the morning's merge
+(-1,078,402 B), 1,134,200 B under Game Mode's line. The RAM pool: the
+radar's 5.6 MB lent to the kernel whenever the radar has no use for it
+(R955, R3), and 120 KiB less carved at start (TLS's heap and half its
+stack). Device checks: R953, R954, R965 (the radar), R967 (the Thumb
+image's speed), R970 (TLS's program), R972 (the log's records); R971
+moves `radios.rs`'s lines after the Bluetooth merge. The steps and each
+commit's bytes: research/os-slim-2026-12-21.md.
 
 **Set aside until 1-4 are done:** voice recording's rest and the Record
 button (R832; the driver layer 0422cebb and the encoder 01c5d542 are
