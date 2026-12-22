@@ -820,7 +820,7 @@ mod tests {
         assert!(a.contains(" -rpbase /rp-bench/game "), "{a}");
         assert!(a.contains(" -rpdemo k13bot "), "{a}");
         assert!(a.contains(" -rpclock 1 2 3 4 "), "{a}");
-        assert!(a.contains(" -rpgamevol 22"), "{a}");
+        assert!(a.contains(" +volume 0.05"), "{a}");
         // the card log keeps the bot's lines: no engine.log written a line at a time
         assert!(!a.contains(" -log"), "{a}");
         assert!(

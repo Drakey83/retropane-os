@@ -116,15 +116,21 @@ pub fn args() -> String {
 /// 0%".
 pub const TEST_LEVEL: u32 = 22;
 
+/// R912 (the owner, 2026-12-22: "when you set it to 5% its supposed to be
+/// from the audio setting inside halflife itself, so that i am able to
+/// turn it up if i need to"): a test kit's 5% is Half-Life's own `volume`,
+/// the slider on its audio menu, set on the command line (run after
+/// config.cfg, so each kit sets it again; his own play keeps what he last
+/// set). The same loudness as [`TEST_LEVEL`] on the codec's taper: (22 /
+/// 100)^2 = 0.048. Nothing scales the samples under it.
+pub const TEST_VOLUME: &str = "0.05";
+
 pub(crate) fn quiet_tests(line: String) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
-    if words.contains(&"-rpvol") || words.contains(&"-rpgamevol") {
+    if words.contains(&"-rpvol") || words.contains(&"+volume") {
         line
     } else {
-        // R912 (the owner, 2026-12-19): the game starts at 5% and its own
-        // volume, once moved, sets the loudness: the level in the game's
-        // samples, not a cap on the codec
-        format!("{line} -rpgamevol {TEST_LEVEL}")
+        format!("{line} +volume {TEST_VOLUME}")
     }
 }
 
@@ -1175,7 +1181,7 @@ engine c
             assert!(!words.contains(&test), "{test} in {line}");
         }
         assert!(line.contains(&format!("-rpbase /{FOLDER}/game -rodir /Ports")));
-        assert!(line.ends_with(" -rpgamevol 22"), "{line}");
+        assert!(line.ends_with(" +volume 0.05"), "{line}");
         assert!(args_fit(&line).is_ok());
         let emu = os_args("+map c1a0 -rpend 15");
         assert!(emu.starts_with("+map c1a0 -rpend 15 -rpfps "), "{emu}");
@@ -1185,9 +1191,14 @@ engine c
     /// tests too; only a named level is kept.
     #[test]
     fn every_kit_is_quiet_unless_it_names_a_level() {
-        assert!(quiet_tests(base_for_test()).ends_with(" -rpgamevol 22"));
+        assert!(quiet_tests(base_for_test()).ends_with(" +volume 0.05"));
         let play = with_extra(base_for_test(), Some("+rp_emit 2 -rpplay"));
-        assert!(quiet_tests(play).ends_with(" -rpplay -rpgamevol 22"));
+        assert!(quiet_tests(play).ends_with(" -rpplay +volume 0.05"));
+        let own = with_extra(base_for_test(), Some("+volume 0.3"));
+        assert_eq!(quiet_tests(own.clone()), own);
+        // the game's 5% is the codec taper's 5%
+        let taper = (f64::from(TEST_LEVEL) / 100.0).powi(2);
+        assert!((TEST_VOLUME.parse::<f64>().unwrap() - taper).abs() < 0.005);
         let named = with_extra(base_for_test(), Some("-rpvol 40"));
         assert_eq!(quiet_tests(named.clone()), named);
     }
