@@ -2599,7 +2599,8 @@ fn hl_tape_emu(secs: u32) -> Result {
     cross()?;
     let mut kit = xash_kit()?;
     let line = xashkit::os_args(&format!(
-        "+map c0a0 -rptapeplay -rpnoload -rpend {secs} -rplimit {} -log +r_norefresh 1",
+        "+map c0a0 -rptapeplay {} -rpend {secs} -rplimit {} -log +r_norefresh 1",
+        hltape::REPEAT,
         xashkit::LIMIT_SECS
     ));
     xashkit::args_fit(&line)?;

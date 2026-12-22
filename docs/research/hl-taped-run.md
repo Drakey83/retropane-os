@@ -401,3 +401,16 @@ anything else is built.
     changed. Fix (`RP_TapeMove`): an empty move through those frames,
     recording and replay alike, so what a load leaves is the save's alone.
     The whole game is taped again with both fixes.
+  - **The clock-timed monster searches (segments 19, 24, 25, 26 of the
+    first retape), found and fixed:** the drift began in the monsters, not
+    the player (c1a3a's first grunt took 286 trial walks to start its task
+    recorded, 357 replayed). R432's two windows for route searches, a
+    frame's and a think's, read the wall clock, so a busier moment stopped
+    a search at another step and the monster chose otherwise. Now any run
+    that must repeat gives `-rpsearchwork 60` (`hltape::REPEAT`, beside
+    `-rpnoload`): both windows count trial steps, the frame's still one
+    shared by every monster. The X51v's replay gets the same words, so its
+    monsters choose as the PC's did; and a frame's cost is bounded by its
+    work on any machine. The count is a first value from the X51v's
+    measured step costs (R975 reads it on the device). Retaped again with
+    it.
