@@ -674,3 +674,41 @@ drifts still replays those put-ons. Worst first:
 The pass rule for a tape from now on: zero put-ons and zero forced level
 changes in its recording, and a replay with zero drifts, before any
 X51v run.
+
+### The bot made a player, and the tapes moved to the emulator (2026-12-23 afternoon)
+
+The old recording's 602 put-ons, by what came before each: 445 no progress
+for 10 s, 84 falling off the route, 32 forced level changes (about 30 of
+them "point N is the level change": he stood at the exit and the level
+didn't change), 17 gaps no jump reached, 11 ways into a level change back,
+10 drops too far, 3 rides.
+
+Done, each in bot_rp.c or hlroute.rs:
+
+- Rides: a moving ride is waited out (240 s), a no-control train
+  (spawnflag 2, the intro's tram) is a ride stopped or not, he stands on a
+  ride whose next point is far, and a map entered on a ride is routed from
+  where the ride ends (its path_track chain's last point). The intro's
+  first five maps now play with no put-on (25 before).
+- Blocked: after 1 s without progress he jumps what is low and clear above,
+  or side-steps the clearer 45-degree way, alternating.
+- The long jump, once he has it: reach worked out at 560 across and 299
+  up, made crouch-then-jump as pm_shared fires it.
+- Each forced change at a reached exit logs the nearest
+  trigger_changelevel: live or off, and whether he is inside it.
+
+Tools:
+
+- `cargo xtask hl-tape emu-record [first-map|from:N] [secs]`: the taped
+  recording on the emulated X51v (the ARM build, soft floats), its tapes and
+  entry saves copied off the card into the store, any assist fails it.
+  About real time (c0a0's 38.5 s of play in 37 s). Its first tapes replay
+  exactly on the emulator (`hl-tape emu`, now with every stored tape).
+- `cargo xtask hl-bot-map [log]`: each visited map from above with his
+  walk (a "walk" line each second), start, end and put-ons, in
+  local/runs/bot-map.
+
+Next, in order: the whole-campaign PC bot run with these, its put-ons map
+by map fixed until a run has none; then `hl-tape emu-record` of the whole
+game (zero put-ons, its replay exact); then the X51v replays it and the
+frame rate is measured while playing only.
