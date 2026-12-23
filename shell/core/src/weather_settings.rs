@@ -453,6 +453,8 @@ impl Shell {
         let before = self.kb;
         match self.kb.press(cap) {
             Cap::Char(c) => self.type_bytes(&[c]),
+            // a held DEL's lift: its deletes are made (R1026)
+            Cap::Delete if core::mem::take(&mut self.del_swallow) => {}
             Cap::Delete => self.typed_n = self.typed_n.saturating_sub(1),
             Cap::Done => return self.field_done(),
             Cap::Paste => self.show_notice("Clipboard empty"),

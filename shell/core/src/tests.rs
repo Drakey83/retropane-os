@@ -3525,7 +3525,10 @@ fn light_and_dark_change_every_screen_and_auto_follows_the_sun() {
     s.dirty(Rect::new(0, 0, W, H));
     let light = text_colors(&mut s);
     assert!(dark.contains(&TEXT) && !light.contains(&TEXT));
-    assert!(light.contains(&light_twin(TEXT)));
+    assert!(
+        light.contains(&light_text(TEXT)),
+        "the words mirrored darker than the glass (R1010)"
+    );
     assert_eq!(light_twin(FOCUS), FOCUS, "an accent keeps its colour");
     // Mirrored short of white (the owner's run, 2026-11-01: too bright):
     // the glass a light grey, the text near black.
@@ -4424,6 +4427,11 @@ fn every_word_reads_in_both_looks() {
     })));
     for (glass_at, tints, streaks) in [
         (None, [50, 50], 50),
+        // the owner's own (kit d91b8edc's card log, R1010), and two more
+        // of the glass slider's steps at the shade's ends
+        (Some(60), [50, 40], 50),
+        (Some(70), [0, 0], 0),
+        (Some(90), [50, 50], 50),
         (Some(80), [20, 10], 40),
         (Some(100), [100, 100], 100),
         (Some(100), [0, 0], 0),
@@ -10945,4 +10953,121 @@ fn a_settings_change_that_starts_motion_gets_its_frames() {
         s.tick(s.now + 16);
     }
     assert_eq!(TILES_LEFT.load(Relaxed), 0, "every tile made");
+}
+
+std::thread_local! {
+    static HELD: core::cell::RefCell<Vec<rp_app::Event>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// A program with a field of kind `field`, every event kept (R1026).
+struct Holder(rp_app::Field);
+
+impl rp_app::Program for Holder {
+    fn title(&self) -> &'static str {
+        "Holder"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "Done")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        HELD.with(|s| s.borrow_mut().push(e));
+        rp_app::Reply::Redraw
+    }
+    fn keyboard(&self) -> Option<rp_app::Field> {
+        Some(self.0)
+    }
+}
+
+/// The deletes the program saw since the last call (its ticks aside,
+/// nothing else).
+fn deletes() -> usize {
+    HELD.with(|s| {
+        let v = core::mem::take(&mut *s.borrow_mut());
+        let v: Vec<_> = v
+            .into_iter()
+            .filter(|e| *e != rp_app::Event::Tick)
+            .collect();
+        assert!(v.iter().all(|e| *e == rp_app::Event::Delete), "{v:?}");
+        v.len()
+    })
+}
+
+/// DEL held from `t0` for `ms`, the shell ticked every 10 ms; lifted on it
+/// when `lift`.
+fn hold_del(s: &mut Shell, t0: u32, ms: u32, lift: bool) {
+    let r = cap_rect(s, keyboard::Cap::Delete);
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    s.tick(t0);
+    s.input(Input::PenDown { x, y });
+    let mut t = t0;
+    while t < t0 + ms {
+        t += 10;
+        s.tick(t);
+    }
+    if lift {
+        s.input(Input::PenUp { x, y });
+    }
+}
+
+fn holder(field: rp_app::Field) -> Shell {
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(Holder(field))));
+    drawn(&mut s);
+    HELD.with(|v| v.borrow_mut().clear());
+    s
+}
+
+#[test]
+fn delete_held_repeats_then_clears_a_line_and_a_tap_deletes_one() {
+    // a tap: one letter, on the lift
+    let mut s = holder(rp_app::Field::Name);
+    assert!(s.prog_field.is_some(), "the keys up");
+    hold_del(&mut s, 1_000, 100, true);
+    assert_eq!(deletes(), 1, "a tap deletes one");
+    // held a second: the first after DEL_HOLD_MS, then one each
+    // DEL_SLOW_MS; the lift adds none
+    hold_del(&mut s, 5_000, 1_000, false);
+    let n = deletes();
+    let want = 1 + (1_000 - DEL_HOLD_MS) / DEL_SLOW_MS;
+    assert!(
+        n.abs_diff(want as usize) <= 1,
+        "{n} deletes in a second, {want} wanted"
+    );
+    assert!(s.animating(), "the device keeps ticking while it is held");
+    hold_del(&mut s, 6_000, 0, true);
+    let _ = deletes();
+    // held past DEL_CLEAR_AFTER in a one-line field: the field emptied
+    hold_del(&mut s, 10_000, DEL_CLEAR_AFTER + 100, true);
+    assert!(deletes() >= usize::from(DEL_CLEAR_MAX), "the line cleared");
+    assert!(!s.animating());
+    // in sentences: faster, never all at once
+    let mut s = holder(rp_app::Field::Sentence);
+    hold_del(&mut s, 1_000, 3_000, true);
+    let n = deletes();
+    assert!(n > 20 && n < 60, "{n}: a fast repeat, not the whole note");
+    // slid off DEL: it stops, and the lift elsewhere types nothing more
+    let mut s = holder(rp_app::Field::Name);
+    hold_del(&mut s, 1_000, 700, false);
+    let before = deletes();
+    assert!(before >= 2);
+    let r = cap_rect(&s, keyboard::Cap::Delete);
+    s.input(Input::PenMove {
+        x: r.x + r.w / 2,
+        y: r.y - 60,
+    });
+    for t in (1_710..3_000).step_by(10) {
+        s.tick(t);
+    }
+    s.input(Input::PenUp {
+        x: r.x + r.w / 2,
+        y: r.y - 60,
+    });
+    let after = HELD.with(|v| core::mem::take(&mut *v.borrow_mut()));
+    assert!(
+        !after.contains(&rp_app::Event::Delete),
+        "no delete after sliding off: {after:?}"
+    );
 }

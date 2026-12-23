@@ -1127,13 +1127,19 @@ pub fn glow_ring(font: &Font, color: Argb, text: &[u8]) -> Option<Argb> {
     if bot - top > GLOW_MAX_INK {
         return None;
     }
-    // the word's lightness (Rec. 601's weights in eighths)
-    let lum = (2 * (color >> 16 & 0xFF) + 5 * (color >> 8 & 0xFF) + (color & 0xFF)) / 8;
-    Some(if lum >= 0x80 {
+    Some(if glows_dark(color) {
         0xFF00_0000
     } else {
         0xFFFF_FFFF
     })
+}
+
+/// Whether a word in `color` glows black (a light word) rather than white
+/// ([`glow_ring`]): its lightness, Rec. 601's weights in eighths, half or
+/// over.
+#[must_use]
+pub const fn glows_dark(color: Argb) -> bool {
+    (2 * (color >> 16 & 0xFF) + 5 * (color >> 8 & 0xFF) + (color & 0xFF)) / 8 >= 0x80
 }
 
 /// A coverage to the nearest of 16 steps (`n * 17`): how the 2700G keeps

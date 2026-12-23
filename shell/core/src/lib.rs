@@ -490,6 +490,43 @@ pub const fn light_accent_fill(c: Argb) -> Argb {
     (c & 0xFF00_0000) | r << 16 | g << 8 | b
 }
 
+/// DEL held (R1026, the owner 2026-12-23: "hold del ... slowly erase and
+/// then quickly erase everything all at once, see how other modern
+/// keyboards handle this"). iOS waits ~0.5 s, repeats a letter ~10 times a
+/// second, then words; Gboard repeats letters and speeds up; Windows
+/// Mobile's SIP had the PC's fixed typematic rate. Ours: the first after
+/// [`DEL_HOLD_MS`], letters each [`DEL_SLOW_MS`], each [`DEL_FAST_MS`]
+/// from [`DEL_FAST_AFTER`], and at [`DEL_CLEAR_AFTER`] a one-line field
+/// (a name, an address, a search) emptied at once; sentences (a note, a
+/// message) keep the fast letters, never wiped whole by a held key.
+#[derive(Clone, Copy, Debug)]
+struct DelHold {
+    since: u32,
+    next: u32,
+    n: u16,
+    cleared: bool,
+}
+
+/// How long DEL is held before it repeats (ms).
+const DEL_HOLD_MS: u32 = 450;
+/// Its first repeats' spacing (ms).
+const DEL_SLOW_MS: u32 = 110;
+/// Its spacing from [`DEL_FAST_AFTER`] (ms).
+const DEL_FAST_MS: u32 = 60;
+/// When it speeds up (ms held).
+const DEL_FAST_AFTER: u32 = 1_500;
+/// When a one-line field is emptied (ms held).
+const DEL_CLEAR_AFTER: u32 = 2_200;
+/// Deletes that empty a one-line field (longer than any the apps keep).
+const DEL_CLEAR_MAX: u16 = 192;
+
+/// The light look's neutral words: the dark look's mirrored onto 0 to
+/// this (R1010: 196, the glass's own mirror, left the light look's default
+/// Today line "High 75 Low 52" at 4.44:1 without its halo, and 128 left
+/// Today's words at 4.47:1 at glass 70 and the darkest shade; at 64 every
+/// Today word of the shell's contrast test holds 4.5:1 on its glass alone).
+const TEXT_MIRROR: u32 = 64;
+
 /// Text's colour in the light look: a neutral one as [`light_twin`]; a
 /// light accent (the rain blue, the focus blue) darkened to 55% so it reads
 /// on the white glass (the first render: cyan "Add a place" and the rain
@@ -498,7 +535,14 @@ pub const fn light_accent_fill(c: Argb) -> Argb {
 pub const fn light_text(c: Argb) -> Argb {
     let t = light_twin(c);
     if t != c {
-        return t;
+        // A neutral word mirrored onto 0-TEXT_MIRROR, darker than the
+        // glass's 0-196: near-black for the white words, a dark gray for
+        // the dim ones, readable on the light glass without a halo (R1010)
+        let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+        return (c & 0xFF00_0000)
+            | ((255 - r) * TEXT_MIRROR / 255) << 16
+            | ((255 - g) * TEXT_MIRROR / 255) << 8
+            | ((255 - b) * TEXT_MIRROR / 255);
     }
     // An accent kept in its hue, darkened until it reads at 4.5:1 on the
     // frosted glass (a fixed 55% left the live green at 3.46:1: the light
@@ -506,9 +550,12 @@ pub const fn light_text(c: Argb) -> Argb {
     // under 0.012: the grey glass's darkest, its bottom at 93% over a
     // black wallpaper pixel, is ~0.27 (the owner, 2026-11-01: "a little
     // more transparent"; 0.05 held on the white glass before it, and at
-    // 0.05 the live green read 3.55:1 on the grey).
+    // 0.05 the live green read 3.55:1 on the grey). Under 0.0015 since
+    // R1010: without the white halo the live green at 0.012 read 4.39:1 on
+    // the default glass over a black wallpaper pixel, at 0.006 4.28:1 at
+    // glass 70 and the darkest shade, at 0.003 4.42:1.
     let (mut r, mut g, mut b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
-    while (2126 * r * r + 7152 * g * g + 722 * b * b) / (255 * 255) > 120 {
+    while (2126 * r * r + 7152 * g * g + 722 * b * b) / (255 * 255) > 15 {
         r = r * 9 / 10;
         g = g * 9 / 10;
         b = b * 9 / 10;
@@ -1379,6 +1426,11 @@ pub struct Shell {
     /// A touch that went down on the program's keyboard, and where (its
     /// key is typed on the lift: R416).
     kb_touch: Option<(u16, u16)>,
+    /// DEL held down (R1026): since when, the next delete's time, and how
+    /// many it has made; and whether a hold that deleted ended, so its
+    /// lift types nothing more.
+    del_hold: Option<DelHold>,
+    del_swallow: bool,
     /// Lines for the run log ([`Shell::take_log`]): each keyboard key a
     /// program was sent that ends a field, and what the program did.
     log: [u8; LOG_BYTES],
@@ -1863,6 +1915,8 @@ macro_rules! shell_start {
             weather_kept: None,
             prog_last: b' ',
             kb_touch: None,
+            del_hold: None,
+            del_swallow: false,
             log: [0; LOG_BYTES],
             log_n: 0,
             app_pics: None,
@@ -2255,6 +2309,7 @@ impl Shell {
             || self.scroll.moving()
             || (self.screen == Screen::Alert && self.alert_scroll.moving())
             || self.opening_app()
+            || self.del_hold.is_some_and(|h| !h.cleared)
     }
 
     /// Ends any movement at once, everything in place (pictures for the
@@ -3353,10 +3408,58 @@ impl Shell {
             self.stroke(s)
         });
         let a = self.tick_inner(now_ms);
+        let a = if self.del_tick(now_ms) && a == Action::Nothing {
+            Action::Redraw
+        } else {
+            a
+        };
         match lifted {
             Some(l) if !matches!(l, Action::Nothing | Action::Redraw) => l,
             Some(Action::Redraw) if a == Action::Nothing => Action::Redraw,
             _ => a,
+        }
+    }
+
+    /// DEL's hold at `now` (R1026): its next delete made when due, or a
+    /// one-line field emptied once it is held long enough. Whether it
+    /// deleted.
+    fn del_tick(&mut self, now: u32) -> bool {
+        let Some(mut h) = self.del_hold else {
+            return false;
+        };
+        if h.cleared || now.wrapping_sub(h.next) >= 1 << 31 {
+            return false;
+        }
+        let held = now.wrapping_sub(h.since);
+        let line = !matches!(self.prog_field, Some(rp_app::Field::Sentence));
+        let n = if line && held >= DEL_CLEAR_AFTER {
+            h.cleared = true;
+            DEL_CLEAR_MAX
+        } else {
+            1
+        };
+        for _ in 0..n {
+            self.del_once();
+        }
+        h.n = h.n.saturating_add(n);
+        h.next = now.wrapping_add(if held >= DEL_FAST_AFTER {
+            DEL_FAST_MS
+        } else {
+            DEL_SLOW_MS
+        });
+        self.del_hold = Some(h);
+        true
+    }
+
+    /// One delete into the field the keyboard types in: the program's, or
+    /// the shell's own (Weather settings' typed line).
+    fn del_once(&mut self) {
+        if self.prog_field.is_some() {
+            self.kb_event(rp_app::Event::Delete);
+        } else if self.typed_n > 0 {
+            self.typed_n -= 1;
+            self.typed[self.typed_n..].fill(0);
+            self.field_changed();
         }
     }
 
@@ -3574,6 +3677,20 @@ impl Shell {
     fn set_pressed(&mut self, p: Option<Target>) {
         if p == self.pressed {
             return;
+        }
+        // DEL down starts its hold; anything else ends it (R1026)
+        let del = matches!(p, Some(Target::Cap(i))
+            if self.kb.cap(i).is_some_and(|(c, _)| c == keyboard::Cap::Delete));
+        if del {
+            self.del_hold = Some(DelHold {
+                since: self.now,
+                next: self.now.wrapping_add(DEL_HOLD_MS),
+                n: 0,
+                cleared: false,
+            });
+            self.del_swallow = false;
+        } else if let Some(h) = self.del_hold.take() {
+            self.del_swallow = h.n > 0;
         }
         for t in [self.pressed, p].into_iter().flatten() {
             self.dirty(self.rect_of(t));
@@ -5536,6 +5653,8 @@ impl Shell {
                             Some(rp_app::Event::Char(text[text.len() - 1]))
                         }
                     }
+                    // a held DEL's lift: its deletes are made (R1026)
+                    keyboard::Cap::Delete if core::mem::take(&mut self.del_swallow) => None,
                     keyboard::Cap::Delete => Some(rp_app::Event::Delete),
                     keyboard::Cap::Done => Some(rp_app::Event::Done),
                     _ => None,
@@ -6571,11 +6690,24 @@ impl Shell {
     /// the sky's glyphs nor the weather's word shadows (they are the
     /// words' own glow already).
     fn glow_pass(&self, f: &mut Frame, start: usize) {
+        // R1010 (the owner, 2026-12-23, radio kit d91b8edc: "today screen
+        // text is still not dark like it should be, it is on every other
+        // card"; "it only looked bad on the today screen"; R914's probe,
+        // run today-0186, read those words back pure black): a dark word's
+        // glow is white, and on Today's light glass that ring round thin
+        // strokes is what the eye mixed to gray. Today's glass holds its
+        // words at 4.5:1 alone at every glass and shade (the shell's
+        // contrast test, the sliders' ends and the owner's), so its dark
+        // words draw crisp, as iOS's light look does; the windowed screens
+        // (whose glass darkens over their backdrop as it turns opaque) and
+        // a desktop theme's home (Classic's words on its own bars) keep it.
+        let halo = !self.light() || self.screen != Screen::Today || self.has_desk();
         f.glow_words(start, |font, c| {
             core::ptr::eq(font, &sky::SKY)
                 || core::ptr::eq(font, self.clouds)
                 || c == weather_app::SHADOW_LIGHT
                 || c == weather_app::SHADOW_DARK
+                || (!halo && !rp_draw::glows_dark(c))
         });
     }
 
