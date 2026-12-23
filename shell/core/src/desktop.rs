@@ -745,7 +745,14 @@ impl Shell {
             .borrow_mut()
             .as_mut()
             .map_or(rp_app::Reply::Nothing, |p| p.system(&s));
-        if reply != rp_app::Reply::Nothing {
+        // Motion the change started (Settings' App background tiles, made
+        // one a frame in the new lightness): its next step a frame later,
+        // as for an event's or an answer's (R1015: the reply was taken as
+        // a redraw alone, so one tile was made and nine waited for good).
+        if matches!(reply, rp_app::Reply::Animate | rp_app::Reply::Wait) {
+            self.prog_anim = Some(self.now.wrapping_add(self.program_step()));
+        }
+        if !matches!(reply, rp_app::Reply::Nothing | rp_app::Reply::Wait) {
             self.restate();
         }
     }

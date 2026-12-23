@@ -10857,3 +10857,63 @@ fn heavy_rain_plays_once_every_frame_is_in_though_not_all_fit() {
     s.set_radar_full(false);
     assert!(!s.radar_step(at + 5_000));
 }
+
+/// Tiles [`Tiler`] has still to make.
+static TILES_LEFT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// A program that, told of a settings change, makes its ten tiles one a
+/// frame (as Settings' App background), answering `Animate` until done.
+struct Tiler;
+
+impl rp_app::Program for Tiler {
+    fn title(&self) -> &'static str {
+        "Tiler"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        use core::sync::atomic::Ordering::Relaxed;
+        let left = TILES_LEFT.load(Relaxed).saturating_sub(1);
+        TILES_LEFT.store(left, Relaxed);
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 100 + u16::from(left) * 10, 40, 8),
+            color: 0xFF40_4040,
+        });
+    }
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        if TILES_LEFT.load(core::sync::atomic::Ordering::Relaxed) > 0 {
+            rp_app::Reply::Animate
+        } else {
+            rp_app::Reply::Nothing
+        }
+    }
+    fn system(&mut self, _s: &rp_app::system::System) -> rp_app::Reply {
+        TILES_LEFT.store(10, core::sync::atomic::Ordering::Relaxed);
+        rp_app::Reply::Animate
+    }
+}
+
+/// R1015 (the owner, os-slim kit: after a Lightness change only the first
+/// App background tile was made again, nine stand-ins left): a program's
+/// `Animate` answer to a settings change gets its frames, as an event's
+/// does, until it has made all it wanted.
+#[test]
+fn a_settings_change_that_starts_motion_gets_its_frames() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(Tiler)));
+    for _ in 0..40 {
+        drawn(&mut s);
+        s.tick(s.now + 16);
+    }
+    s.change_system(rp_app::system::Change::BackdropLightness(30));
+    for _ in 0..40 {
+        if s.needs_frame() {
+            drawn(&mut s);
+        }
+        s.tick(s.now + 16);
+    }
+    assert_eq!(TILES_LEFT.load(Relaxed), 0, "every tile made");
+}
