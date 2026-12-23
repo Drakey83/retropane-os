@@ -641,7 +641,7 @@ fn run_command() -> ExitCode {
     localart::link(&workspace_root(), local_input::DIRS);
     // ...and the folders the PC's own tools read while the OS runs (the
     // relay's map drawer, its font): without them a worktree's relay
-    // refused every place it had no map for (R993).
+    // refused every place it had no map for (R1009).
     localart::link(&workspace_root(), localart::RUN_DIRS);
     let cmd = args().nth(1).unwrap_or_default();
     let flag = args().nth(2).unwrap_or_default();

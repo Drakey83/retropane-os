@@ -59,7 +59,7 @@ fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 /// The `local/` folders the PC's tools read while the OS runs, not the
 /// build (not fingerprinted): the relay's map drawer opens its font there
 /// (xtask/src/usb.rs, `radar_layers.py`). Missing in a worktree, every
-/// place the map cache lacked was refused "no map drawn" (R993).
+/// place the map cache lacked was refused "no map drawn" (R1009).
 pub const RUN_DIRS: &[&str] = &["local/fonts"];
 
 /// In a worktree, links each of `dirs` (paths under the root, as
@@ -167,7 +167,7 @@ mod tests {
     /// Every `local/` folder the relay reads (xtask/src/usb.rs, which runs
     /// while the OS does) is linked into a worktree: a folder added there
     /// and to neither list fails here, not as a refused map on the X51v
-    /// (R993: `local/fonts`).
+    /// (R1009: `local/fonts`).
     #[test]
     fn every_local_folder_the_relay_reads_is_linked_into_a_worktree() {
         let usb = include_str!("usb.rs");
