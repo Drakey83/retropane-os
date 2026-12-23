@@ -923,7 +923,10 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         match self.files.close_all() {
             Ok(0) => {}
             Ok(n) => {
-                let _ = writeln!(Line(&mut self.console), "files: {n} left open by the program, closed at its end");
+                let _ = writeln!(
+                    Line(&mut self.console),
+                    "files: {n} left open by the program, closed at its end"
+                );
             }
             Err(e) => {
                 let _ = writeln!(

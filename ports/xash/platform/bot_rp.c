@@ -139,6 +139,10 @@ static struct
 	double      land_wait_t;       // waiting since for a landing to come (a platform)
 	double      use_t;             // stepping since toward a button out of reach
 	double      end_wait_t;        // waiting since at a route's end for the map to change level
+	double      drive_t;           // driving a train since (0: not)
+	double      tap_t;             // the next control tap no sooner than
+	float       drive_d;           // the nearest he has driven to the point
+	int         drive_try;         // stopped taps: forward, then use, in turn
 	int         land_said;
 	int         land_go;           // the point (+1) whose landing was judged coming: gone for, not judged again
 	double      lift_t;            // a lift point reached: waiting on it since
@@ -348,7 +352,7 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 	float       near_d = 0.0f;
 
 	bot.n = bot.legs = bot.at = bot.land_go = 0;
-	bot.end_wait_t = 0.0;
+	bot.end_wait_t = bot.drive_t = 0.0;
 	bot.have = 0;
 	bot.to[0] = 0;
 	bot.short_route = 0;
@@ -2233,6 +2237,76 @@ void RP_Bot( void )
 
 		/* progress, or riding something that moves (a lift, a train) */
 		riding = Bot_Riding( );
+
+		/* a train he drives (func_tracktrain without "no control": c1a4's
+		   ring, the rails of c2a2): a player takes its controls with use
+		   and moves its speed a notch with each press of forward or back
+		   (CBasePlayer's train controls, a quarter of its top speed a
+		   notch). He stops walking, faces the point, and taps: forward
+		   while it stands (use when a tap moves nothing: the controls
+		   taken), more while it brings him closer, back while it takes him
+		   away (slower, then reversed). The route's points along the track
+		   are passed as before (K13 PC: c1a4's runner drove the tram round
+		   the ring; the bot walked under its route, put on 18 times) */
+		{
+			const edict_t *g = me->v.groundentity;
+
+			if( g && !g->free && !( g->v.spawnflags & 2 ) && dxy > 128.0f
+				&& !Q_strcmp( SV_GetString( g->v.classname ), "func_tracktrain" ))
+			{
+				float sp = g->v.speed;
+
+				if( !bot.drive_t )
+				{
+					bot.drive_t = now;
+					bot.drive_d = d;
+					bot.drive_try = 0;
+					Bot_Say( "rp-bot: on %s driving %s toward point %d\n", bot.map,
+						SV_GetString( g->v.targetname ), bot.at + 1 );
+				}
+				Bot_Hold( "forward", &bot.forward, 0 );
+				Bot_RoundOff( );
+				Bot_Face( eye, to, 0 );
+				if( now >= bot.tap_t )
+				{
+					const char *tap = NULL;
+
+					if( fabsf( sp ) < 1.0f )
+						tap = ( bot.drive_try++ & 1 ) ? "+use\nwait\n-use\n" : "+forward\nwait\n-forward\n";
+					else if( d > bot.drive_d + 48.0f )
+					{
+						tap = sp > 0.0f ? "+back\nwait\n-back\n" : "+forward\nwait\n-forward\n";
+						bot.drive_d = d;
+					}
+					else if( sp > 0.0f && sp < 300.0f )
+						tap = "+forward\nwait\n-forward\n";
+					else if( sp < 0.0f && sp > -300.0f )
+						tap = "+back\nwait\n-back\n";
+					if( tap )
+					{
+						Cbuf_AddText( tap );
+						bot.tap_t = now + 0.6;
+					}
+				}
+				if( d < bot.drive_d )
+					bot.drive_d = d;
+				if( d < bot.best_d - 16.0f || fabsf( sp ) < 1.0f )
+				{
+					bot.best_d = Q_min( d, bot.best_d );
+					bot.best_t = now;
+				}
+				/* 120 s on a train that brings him no closer: as a ride */
+				if( now - bot.best_t > 120.0 )
+				{
+					Bot_Say( "rp-bot: on %s driving brought him no closer to point %d in 120 s\n", bot.map, bot.at + 1 );
+					Bot_Assist( p, d );
+					bot.best_t = now;
+					bot.best_d = 1e9f;
+				}
+				return;
+			}
+			bot.drive_t = 0.0;
+		}
 		/* a ride is progress only while it brings him closer; one that
 		   doesn't is given longer than a walk (a lift's or a train's way
 		   round), not forever: the full run stood 600 s and more on
