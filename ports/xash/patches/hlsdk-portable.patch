@@ -1613,10 +1613,33 @@ index dbd0ba1..eaf2113 100644
  			}
  		}
 diff --git a/dlls/player.cpp b/dlls/player.cpp
-index bbb68ea..789ddf1 100644
+index bbb68ea..2eb4948 100644
 --- a/dlls/player.cpp
 +++ b/dlls/player.cpp
-@@ -4439,6 +4439,46 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+@@ -1951,7 +1951,10 @@ void CBasePlayer::PreThink( void )
+ 				//ALERT( at_error, "In train mode with no train!\n" );
+ 				m_afPhysicsFlags &= ~PFLAG_ONTRAIN;
+ 				m_iTrain = TRAIN_NEW|TRAIN_OFF;
+-				if( pTrain )
++				// RetroPane R1003: only a vehicle has a driver; a func_tracktrain
++				// cast to one had 8 bytes (4 on the X51v) past its end zeroed,
++				// the next heap block's header (the PC replay's c1a3 train)
++				if( pTrain && pTrain->Classify() == CLASS_VEHICLE )
+ 					( (CFuncVehicle *)pTrain )->m_pDriver = NULL;
+ 				return;
+ 			}
+@@ -1962,7 +1965,9 @@ void CBasePlayer::PreThink( void )
+ 			// Turn off the train if you jump, strafe, or the train controls go dead
+ 			m_afPhysicsFlags &= ~PFLAG_ONTRAIN;
+ 			m_iTrain = TRAIN_NEW | TRAIN_OFF;
+-			( (CFuncVehicle *)pTrain )->m_pDriver = NULL;
++			// RetroPane R1003: as above, a vehicle's driver only
++			if( pTrain->Classify() == CLASS_VEHICLE )
++				( (CFuncVehicle *)pTrain )->m_pDriver = NULL;
+ 			return;
+ 		}
+ 
+@@ -4439,6 +4444,46 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
  		}
  	}
  
@@ -1663,12 +1686,12 @@ index bbb68ea..789ddf1 100644
  	for( int i = 1; i < gpGlobals->maxEntities; i++, pEdict++ )
  	{
  		Vector center;
-@@ -4447,9 +4487,24 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+@@ -4447,9 +4492,24 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
  
  		if( pEdict->free )	// Not in use
  			continue;
 +#endif
-+
+ 
 +#if defined( __retropane__ )
 +		// RetroPane R430 (run 428f: this scan of every edict slot a frame
 +		// made 89% of the server's float compares in a crowd): takedamage
@@ -1676,7 +1699,7 @@ index bbb68ea..789ddf1 100644
 +		// bits are compared as an integer, not by the soft float compare
 +		{
 +			unsigned int rp_bits;
- 
++
 +			__builtin_memcpy( &rp_bits, &pEdict->v.takedamage, sizeof( rp_bits ));
 +			if( rp_bits != 0x40000000u )
 +				continue;
