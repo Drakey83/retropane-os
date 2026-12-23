@@ -3360,7 +3360,7 @@ index ac16815..883f873 100644
  #endif
  
 diff --git a/engine/common/zone.c b/engine/common/zone.c
-index a0d9c23..1ef8760 100644
+index a0d9c23..2c1a891 100644
 --- a/engine/common/zone.c
 +++ b/engine/common/zone.c
 @@ -17,11 +17,16 @@ GNU General Public License for more details.
@@ -3475,7 +3475,35 @@ index a0d9c23..1ef8760 100644
  		Sys_Error( "%s: trashed header sentinel 1 (alloc at %s:%i, check at %s:%i)\n", func, memfilename, mem->fileline, filename, fileline );
  		return false;
  	}
-@@ -258,6 +344,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+@@ -236,6 +322,27 @@ static qboolean Mem_CheckAllocHeaderSmall( const char *func, const memheader_sma
+ 	return true;
+ }
+ 
++/* RetroPane R1003 diagnostic, `-rpmemwatch <hex address>`: every zone
++   block that covers the address, as it is allocated and freed (the replay
++   is deterministic: what lived at a trashed address before, whose stale
++   pointer wrote it) */
++static uintptr_t rp_memwatch = 1;
++
++static void Mem_Watch( const char *what, const void *block, size_t bytes, poolhandle_t pool, const char *file, int line )
++{
++	uintptr_t a = (uintptr_t)block;
++
++	if( rp_memwatch == 1 )
++	{
++		char v[32];
++
++		rp_memwatch = Sys_GetParmFromCmdLine( "-rpmemwatch", v ) ? (uintptr_t)strtoull( v, NULL, 16 ) : 0;
++	}
++	if( rp_memwatch && a <= rp_memwatch && rp_memwatch < a + bytes )
++		Con_Printf( "rp-memwatch: %s %p (%zu bytes, the watched at +%zu) pool %s, %s:%i, at %.3f\n", what, block, bytes, (size_t)( rp_memwatch - a ),
++			Mem_PoolName( pool ), Mem_CheckFilename( file ), line, host.realtime );
++}
++
+ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char *filename, int fileline )
+ {
+ 	if( size <= 0 )
+@@ -258,11 +365,13 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
  
  		if( mem == NULL )
  		{
@@ -3483,7 +3511,13 @@ index a0d9c23..1ef8760 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -278,6 +365,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+ 
+ 		Mem_InitAllocSmall( mem, size );
++		Mem_Watch( "alloc", mem, blocksize, poolptr, filename, fileline );
+ 		Mem_PoolAdd( pool, size, blocksize );
+ 		Mem_PoolLinkAllocSmall( pool, mem );
+ 
+@@ -278,11 +387,13 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
  
  		if( mem == NULL )
  		{
@@ -3491,7 +3525,29 @@ index a0d9c23..1ef8760 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -424,6 +512,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+ 
+ 		Mem_InitAllocBig( mem, size, filename, fileline );
++		Mem_Watch( "alloc", mem, blocksize, poolptr, filename, fileline );
+ 		Mem_PoolAdd( pool, size, blocksize );
+ 		Mem_PoolLinkAllocBig( pool, mem );
+ 
+@@ -308,6 +419,7 @@ static void Mem_FreeBlockBig( memheader_t *mem, const char *filename, int fileli
+ 		return;
+ 	}
+ 
++	Mem_Watch( "free", mem, sizeof( memheader_t ) + mem->size + sizeof( byte ), mem->poolptr, mem->filename, mem->fileline );
+ 	Mem_PoolSubtract( pool, mem->size, sizeof( memheader_t ) + mem->size + sizeof( byte ));
+ 	Mem_PoolUnlinkAllocBig( pool, mem );
+ 
+@@ -329,6 +441,7 @@ static void Mem_FreeBlockSmall( memheader_small_t *mem, const char *filename, in
+ 		return;
+ 	}
+ 
++	Mem_Watch( "free", mem, sizeof( memheader_small_t ) + mem->size + sizeof( byte ), mem->poolptr, "(small)", 0 );
+ 	Mem_PoolSubtract( pool, mem->size, sizeof( memheader_small_t ) + mem->size + sizeof( byte ));
+ 	Mem_PoolUnlinkAllocSmall( pool, mem );
+ 
+@@ -424,6 +537,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
  
  		if( mem == NULL )
  		{
@@ -3499,7 +3555,7 @@ index a0d9c23..1ef8760 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -467,6 +556,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+@@ -467,6 +581,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
  
  		if( mem == NULL )
  		{
@@ -3507,7 +3563,7 @@ index a0d9c23..1ef8760 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -625,6 +715,80 @@ void _Mem_Check( const char *filename, int fileline )
+@@ -625,6 +740,80 @@ void _Mem_Check( const char *filename, int fileline )
  	}
  }
  
@@ -3588,7 +3644,7 @@ index a0d9c23..1ef8760 100644
  void Mem_PrintStats( void )
  {
  	size_t count = 0, size = 0, realsize = 0;
-@@ -688,6 +852,84 @@ static void Mem_PrintList( size_t minallocationsize )
+@@ -688,6 +877,84 @@ static void Mem_PrintList( size_t minallocationsize )
  	}
  }
  
