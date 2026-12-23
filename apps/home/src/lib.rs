@@ -887,7 +887,14 @@ impl Pages {
         // The black-glass deck you picked (R708) once its baked pieces are
         // read; until then (or with an old card) the plain card.
         let glass = !video && !self.view().deck_failed();
-        let shift = if glass {
+        // R1014 (the owner, 2026-12-23 photo: a station playing, the card
+        // said the card's first song, "Ready: tap Play"): a station is on
+        // the deck as Music's Now page shows it
+        let station = self.lib.m.station.filter(|_| glass && playing.is_none());
+        let shift = if let Some(s) = station {
+            self.view().station_on_deck(f, cx, top, s);
+            DECK - 128
+        } else if glass {
             self.view().deck(f, cx, top, playing, said);
             DECK - 128
         } else {

@@ -589,7 +589,24 @@ impl Media {
         {
             return Some(Ask::Art(k as u8));
         }
-        if let (MUSIC, Some(p)) = (self.here, self.m.playing) {
+        // R1014 (the owner, 2026-12-23: a station's sleeve never showed;
+        // run today-0240: a card song still playing as the station was
+        // tuned, its words read again over the station's and the sleeve's
+        // pieces let go 45 times as "after its song"): a station tuned or
+        // up keeps the deck, its sleeve asked
+        let station = self.m.song.n == Some(RADIO_SONG)
+            && self.m.hub_song.is_empty()
+            && (self.m.station.is_some_and(|s| s.phase != b'f')
+                || self.m.radio_go
+                || matches!(
+                    self.m.tune.step,
+                    crate::tuner::Step::Sleeve | crate::tuner::Step::Play
+                ));
+        if self.here == MUSIC && station {
+            if let Some(a) = self.cover_next() {
+                return Some(a);
+            }
+        } else if let (MUSIC, Some(p)) = (self.here, self.m.playing) {
             // the song's own words, a found cover to the card, its cover
             if self.m.song.n != Some(p.n) {
                 return Some(Ask::Song(p.n));

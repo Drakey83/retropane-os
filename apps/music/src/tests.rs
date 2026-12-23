@@ -2009,12 +2009,17 @@ struct Pc {
     page: std::vec::Vec<u8>,
     asked: std::vec::Vec<std::string::String>,
     wait: u8,
+    /// A card song the OS's player plays (its number), none: nothing.
+    card: Option<u8>,
 }
 
 impl Pc {
     const LINK: &'static str = "https://pc.example.ts.net/link?k=0123";
 
     fn player(&self) -> std::string::String {
+        if let (true, Some(n)) = (self.plays.is_empty(), self.card) {
+            return std::format!("P {n} 3 10\nQ 0 \nV 40\n");
+        }
         if self.plays.is_empty() {
             return "S 0 0\nQ 0 \nV 40\n".into();
         }
@@ -2028,6 +2033,10 @@ impl Pc {
     /// The question's answer; `None`: refused.
     fn answer(&mut self, what: &[u8], words: &str) -> Option<std::vec::Vec<u8>> {
         let said = |t: &str| Some(t.as_bytes().to_vec());
+        if what == b"CARDSONG" {
+            // (looked for, not answered: the card's songs aren't here)
+            self.asked.push(std::format!("CARDSONG {words}"));
+        }
         if !matches!(what, b"CARDPLAY" | b"CARDHUB" | b"HUB" | b"CARDRADIO") {
             return None;
         }
@@ -2037,7 +2046,11 @@ impl Pc {
         ));
         match (what, words.split_once(' ').unwrap_or((words, ""))) {
             (b"HUB", _) => said(Self::LINK),
-            (b"CARDRADIO", _) => said("P 255 0 0 00000000 0 0 0\nQ 0 0102\nR c\nV 40\n"),
+            (b"CARDRADIO", _) => {
+                // (the station takes the player from a card song)
+                self.card = None;
+                said("P 255 0 0 00000000 0 0 0\nQ 0 0102\nR c\nV 40\n")
+            }
             (b"CARDHUB", ("open", _)) => {
                 self.open = true;
                 said("1")
@@ -2255,6 +2268,38 @@ fn the_tuner_turns_rests_and_plays_the_station_with_its_sleeve() {
     for w in ["Jazz Radio", "GENRES AND PLACES", "Genre"] {
         assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
     }
+}
+
+/// R1014 (the owner, radio kit: "Genres inside radio doesnt work, nothing
+/// shows up"): a band chosen while a station plays is read.
+#[test]
+fn genres_are_read_while_a_station_plays() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    key(&mut p, Key::Right);
+    pc.run(&mut p, &mut ms, 30);
+    assert!(
+        pc.asked.iter().any(|a| a.starts_with("CARDRADIO")),
+        "{:?}",
+        pc.asked
+    );
+    pc.asked.clear();
+    draw_in(&mut p, &ctx(ms));
+    let r = p.spot(Spot::Music(Target::Band(2))).expect("Genres");
+    tap(&mut p, r.x + 10, r.y + 10);
+    pc.run(&mut p, &mut ms, 40);
+    std::eprintln!("asked: {:?}", pc.asked);
+    assert!(
+        pc.asked.iter().any(|a| a.contains("r=genres")),
+        "{:?}",
+        pc.asked
+    );
 }
 
 /// K12: Spotify's lists stand in Lists once the dock gave the PC's address;
@@ -2943,4 +2988,56 @@ fn a_card_song_after_spotify_gets_its_own_cover() {
         Thumb::No,
         "the card song's cover still to be asked, never failed"
     );
+}
+
+/// R1014 (the owner, 2026-12-23 photo: a station playing with an empty
+/// sleeve; run today-0240: a card song still playing as the station was
+/// tuned, its words read again over the station's, and the sleeve's 45
+/// pieces let go as "in after its song"): the station tuned keeps the deck
+/// and its sleeve, the card song's words never asked over it.
+#[test]
+fn a_station_tuned_over_a_card_song_keeps_its_sleeve() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc {
+        card: Some(0),
+        ..Pc::default()
+    };
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 3 10\n", &ctx(ms));
+    assert!(p.lib.m.playing.is_some(), "the card song plays");
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    pc.asked.clear();
+    key(&mut p, Key::Right);
+    pc.run(&mut p, &mut ms, 34);
+    let cover = pc
+        .asked
+        .iter()
+        .position(|a| a == "CARDHUB ask cover radio:y2")
+        .expect("the sleeve asked");
+    let radio = pc
+        .asked
+        .iter()
+        .position(|a| a.starts_with("CARDRADIO "))
+        .expect("the station played");
+    assert!(
+        !pc.asked[cover..radio]
+            .iter()
+            .any(|a| a.starts_with("CARDSONG")),
+        "the card song's words read over the station's: {:?}",
+        pc.asked
+    );
+    assert_eq!(
+        p.lib.m.song.n,
+        Some(RADIO_SONG),
+        "{:?} {:?}",
+        pc.asked,
+        p.lib.m.tune.step
+    );
+    assert_ne!(p.lib.m.cover, Thumb::No, "{:?}", pc.asked);
+    assert!(!p.lib.m.said.get().starts_with(b"Spotify's cover: in after"));
 }

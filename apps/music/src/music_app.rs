@@ -3827,7 +3827,9 @@ impl<H: Host> View<'_, H> {
             if let Ok(ty) = u16::try_from(top + i32::from(seek + 14)) {
                 kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, &up[..k]);
             }
-            let groove = seek_groove();
+            // R1014 (the owner's photo: the bar ran through "96K MP3"): the
+            // groove ends a gap before the stream's words, however long
+            let groove = groove_before(card.right() - 16, cx.fonts.label.width(&up[..k]));
             for (r, color) in [
                 (groove, 0x8C00_0000),
                 (Rect::new(groove.x, groove.y + 3, groove.w, 1), 0x4CFF_FFFF),
@@ -3852,12 +3854,15 @@ impl<H: Host> View<'_, H> {
                 clock_of(p.secs, &mut t)
             };
             crate::shared::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
+            let mut words = 0;
             if let (true, Ok(ty)) = (total > 0, u16::try_from(top + i32::from(seek + 14))) {
                 let mut t = [0u8; 12];
                 let k = clock_of(total, &mut t);
                 kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, &t[..k]);
+                words = cx.fonts.label.width(&t[..k]);
             }
-            let groove = seek_groove();
+            // (an hour-long song's length is wider than the groove's room)
+            let groove = groove_before(card.right() - 16, words);
             // a tap, a drag or the D-pad moves the needle (R756)
             self.s.spot_at(
                 Rect::new(groove.x - 12, groove.y - 12, groove.w + 24, 32),
@@ -4396,6 +4401,15 @@ pub trait Host: Copy + PartialEq + core::fmt::Debug {
     const MENU: Self;
     /// A Bluetooth row (`n`: 0 the controller, 1 the sound).
     fn ready(n: u8) -> Self;
+}
+
+/// The seek groove, ended 12 px before words `w` wide right-aligned at
+/// `right` (never longer than its own).
+fn groove_before(right: u16, w: u16) -> Rect {
+    let mut g = seek_groove();
+    let end = right.saturating_sub(w + 12);
+    g.w = g.w.min(end.saturating_sub(g.x));
+    g
 }
 
 #[cfg(test)]

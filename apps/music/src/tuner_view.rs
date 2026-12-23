@@ -759,10 +759,11 @@ impl<H: Host> View<'_, H> {
     /// deck as a song has it (its sleeve the station's logo on black
     /// glass, the record turning, the meters), the song it names over the
     /// station's name, LIVE where the song's place is, and under it the
-    /// saved stations, as a song's next is.
+    /// saved stations, as a song's next is; [`Self::station_on_deck`] the
+    /// deck alone (Home's music card too, R1014).
     #[optimize(size)]
     #[inline(never)]
-    pub fn station_deck(&mut self, f: &mut Frame, cx: &Ctx, top: i32, s: super::Station) -> u16 {
+    pub fn station_on_deck(&mut self, f: &mut Frame, cx: &Ctx, top: i32, s: super::Station) {
         let t = self.m.tune.tuned;
         let tuned = Station::read(t.get());
         let ours = tuned.url == self.m.url.get() && !tuned.url.is_empty();
@@ -808,6 +809,13 @@ impl<H: Host> View<'_, H> {
             !ours || self.m.song.n != Some(super::RADIO_SONG) || !self.m.hub_song.is_empty();
         self.deck(f, cx, top, playing, Some(song));
         self.m.sleeve_off = false;
+    }
+
+    /// Music's Now page while a station plays: the station on the deck,
+    /// the saved stations under it.
+    #[optimize(size)]
+    pub fn station_deck(&mut self, f: &mut Frame, cx: &Ctx, top: i32, s: super::Station) -> u16 {
+        self.station_on_deck(f, cx, top, s);
         self.your_stations(f, cx, top, super::DECK + 2)
     }
 
