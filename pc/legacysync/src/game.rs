@@ -1609,15 +1609,34 @@ mod win {
         // SAFETY: the face's contract; the block is the DLL's until the
         // play ends, then freed here.
         let me = unsafe { me(ctx) };
-        // SAFETY: a fresh allocation of the process's own.
-        let p = unsafe {
+        // At the same address each play, the DLLs' first, second... heap
+        // at fixed 1 GiB steps from 64 GiB up (R1003: Windows' address
+        // randomization put a replay's heap elsewhere each run, so a
+        // trashed block's address couldn't be watched in the next; now a
+        // deterministic replay is deterministic to the address too). Where
+        // that place is taken, anywhere, as before.
+        let fixed = (64usize << 30).wrapping_add(me.heaps.len() << 30);
+        // SAFETY: a fresh allocation of the process's own; at `fixed` only
+        // if that range is free (VirtualAlloc fails otherwise).
+        let mut p = unsafe {
             VirtualAlloc(
-                std::ptr::null_mut(),
+                fixed as *mut c_void,
                 bytes,
                 MEM_COMMIT_RESERVE,
                 PAGE_READWRITE,
             )
         };
+        if p.is_null() {
+            // SAFETY: as above, anywhere.
+            p = unsafe {
+                VirtualAlloc(
+                    std::ptr::null_mut(),
+                    bytes,
+                    MEM_COMMIT_RESERVE,
+                    PAGE_READWRITE,
+                )
+            };
+        }
         if !p.is_null() {
             me.heaps.push((p as usize, bytes));
         }
