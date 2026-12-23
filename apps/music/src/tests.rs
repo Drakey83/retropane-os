@@ -1290,6 +1290,56 @@ fn play_after_a_restart_resumes_the_last_song() {
     assert_eq!(a.arg.get(), b"seek 491", "where it was");
 }
 
+/// R1030 (the owner: "it should always display whatever was last
+/// played ready to play again"): a station the last played is kept; after
+/// a restart the deck shows it, ready, and Play tunes it again.
+#[test]
+fn a_station_last_played_waits_on_the_deck_after_a_restart() {
+    use rp_pim::store::Store;
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = music_program(&cx, 1);
+    // a station tuned and played
+    p.lib.m.tune.pick =
+        crate::tuner::Rec::of(b"https://groove.example/live\tGroove FM\tJazz, US\t128K MP3\t");
+    p.lib.m.tune.go(crate::tuner::Step::Play, 0);
+    p.event(Event::Tick, &cx);
+    assert!(p.lib.m.radio_go, "it plays");
+    // the restart: nothing playing
+    let mut q = Box::new(MusicApp::new(System::DEFAULT));
+    q.lib.m.art = [Thumb::Failed; super::ART.len()];
+    draw_in(&mut q, &cx);
+    for _ in 0..10 {
+        let Some(a) = q.card_ask() else { break };
+        match a.what {
+            b"CARDPLAY" => q.net_answer(true, b"S 0 0\n", &cx),
+            b"CARDFILES" => q.net_answer(true, b"0|one.mp3\n1|two.mp3\n", &cx),
+            b"CARDLIB" => q.net_answer(true, &library(40), &cx),
+            _ => q.net_answer(false, b"", &cx),
+        };
+        draw_in(&mut q, &cx);
+    }
+    let cx = ctx_full(0, Some(pics()), Some(pim));
+    give_art(&mut q.lib, &cx);
+    let t = texts(&draw_in(&mut q, &cx));
+    for w in ["Groove FM", "Ready where you left off"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    assert!(!t.contains(&b"one.mp3".to_vec()), "{t:?}");
+    let r = q.spot(Spot::Music(Target::Player(1))).expect("Play");
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    q.ev(Event::PenDown { x, y }, &cx);
+    q.ev(Event::PenUp { x, y }, &cx);
+    assert_eq!(q.lib.m.tune.step, crate::tuner::Step::Page, "tuned again");
+    assert_eq!(
+        crate::tuner::Station::read(q.lib.m.tune.pick.get()).name,
+        b"Groove FM"
+    );
+}
+
 /// R763: Genres lists every genre named (ID3's numbers too), and a genre's
 /// list plays its songs as the queue.
 #[test]

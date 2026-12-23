@@ -198,6 +198,22 @@ impl<H: Host> View<'_, H> {
             }
             return Reply::Animate;
         }
+        // R1030: a station the last played: Play tunes it again, Back and
+        // Next the saved stations either side of it
+        if self.m.playing.is_none() && self.m.cued_station {
+            self.m.cued_station = false;
+            match t {
+                Target::Player(1) => {
+                    let now = self.m.tune.now;
+                    self.m.tune.band = crate::tuner::Band::Saved;
+                    self.m.tune.pick = self.m.tune.tuned;
+                    self.m.tune.go(crate::tuner::Step::Page, now);
+                }
+                Target::Player(k) => self.saved_step(k == 2),
+                _ => {}
+            }
+            return Reply::Animate;
+        }
         let songs = self.files[0].n;
         let now = self.m.playing;
         self.m.want = match (t, now) {

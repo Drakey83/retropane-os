@@ -182,6 +182,12 @@ impl MusicApp {
                 m.tune.tuned = m.tune.pick;
                 m.tune.on_at = ms;
                 m.tune.go(Step::Idle, ms);
+                // R1030: the station kept as the last played (a card song
+                // played after it takes its place)
+                if rp_app::menu::save(cx, b"Music station", m.tune.tuned.get()) {
+                    let _ = rp_app::menu::save(cx, b"Music resume", &[2, 0, 0, 0, 0, 0, 0]);
+                    (m.resume, m.resume_kept, m.cued_station) = (None, None, false);
+                }
             }
         }
     }

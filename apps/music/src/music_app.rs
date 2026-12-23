@@ -890,8 +890,10 @@ impl<H: Host> View<'_, H> {
                         num(usize::from(self.m.qlen.max(1)), &mut e),
                     ],
                 ),
-                // R1030: the last song cued, ready to play again
-                None if self.m.cued().is_some() => join(&mut b, &[b"Ready where you left off"]),
+                // R1030: the last song or station cued, ready to play again
+                None if self.m.cued().is_some() || self.m.cued_station => {
+                    join(&mut b, &[b"Ready where you left off"])
+                }
                 None => join(&mut b, &[b"Nothing playing"]),
             },
             (None, Some(t)) => self.count_of(t, &mut b),
@@ -1005,6 +1007,19 @@ impl<H: Host> View<'_, H> {
             if self.deck_failed() {
                 return self.station_card(f, cx, top, s);
             }
+            return self.station_deck(f, cx, top, s);
+        }
+        // R1030: a station the last played: on the deck, ready
+        if self.m.playing.is_none() && self.m.cued_station {
+            let name = crate::tuner::Station::read(self.m.tune.tuned.get()).name;
+            let s = super::Station {
+                phase: b'r',
+                held: true,
+                name: Text::of(name),
+                title: Text::EMPTY,
+                why: 0,
+                status: 0,
+            };
             return self.station_deck(f, cx, top, s);
         }
         // R1030: at rest, the last song played, held where it was
@@ -3041,6 +3056,19 @@ impl<H: Host> View<'_, H> {
                 let secs = u32::from_le_bytes([b[2], b[3], b[4], 0]);
                 self.m.resume = Some((b[1], secs, u16::from_le_bytes([b[5], b[6]])));
                 self.m.resume_kept = Some((b[1], secs));
+            } else if b[0] == 2 {
+                // R1030: a station was the last played: tuned again, ready
+                let mut r = [0u8; 320];
+                if rp_app::menu::load(cx, b"Music station", &mut r) {
+                    let n = r.iter().position(|&c| c == 0).unwrap_or(r.len());
+                    let rec = crate::tuner::Rec::of(&r[..n]);
+                    let st = crate::tuner::Station::read(rec.get());
+                    if !st.url.is_empty() && self.m.playing.is_none() && self.m.station.is_none() {
+                        self.m.tune.tuned = rec;
+                        self.m.url = Text::of(st.url);
+                        self.m.cued_station = true;
+                    }
+                }
             }
         }
         let Some(p) = self.m.playing else { return };
@@ -3064,6 +3092,7 @@ impl<H: Host> View<'_, H> {
         if rp_app::menu::save(cx, b"Music resume", &b) {
             self.m.resume_kept = Some((p.n, p.secs));
             self.m.resume = Some((p.n, p.secs, len));
+            self.m.cued_station = false;
         }
     }
 
@@ -3390,6 +3419,9 @@ pub struct Music {
     pub resume_read: bool,
     pub resume_kept: Option<(u8, u32)>,
     pub resume_seek: Option<(u8, u16)>,
+    /// R1030: the last thing played was a station (`tune.tuned`, kept in
+    /// the store as "Music station"): at rest the deck shows it, ready.
+    pub cued_station: bool,
     /// R763's ratings (Windows Media Player's stars): each rated song's
     /// key (its title and length, so a card's songs renumbered keep
     /// theirs) and its stars, kept in the store ("Music ratings"); read
@@ -3541,6 +3573,7 @@ impl Music {
             resume_read: false,
             resume_kept: None,
             resume_seek: None,
+            cued_station: false,
             ratings: [(0, 0); RATED],
             ratings_read: false,
             rating_row: None,

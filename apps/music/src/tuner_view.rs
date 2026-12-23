@@ -868,11 +868,17 @@ impl<H: Host> View<'_, H> {
                 why = super::station_why(&s);
                 (Text::of(name), Text::of(why), Text::EMPTY)
             }
+            // R1030: the last played, ready to play again
+            b'r' => (
+                Text::of(name),
+                Text::of(if ours { tuned.by } else { b"" }),
+                Text::EMPTY,
+            ),
             _ => (Text::of(name), Text::of(b"Connecting"), Text::EMPTY),
         };
         let playing = self.m.live().or(Some(super::Playing {
             n: super::RADIO_SONG,
-            held: false,
+            held: s.held,
             secs: 0,
             part: 1000,
             meters: [0; 8],
