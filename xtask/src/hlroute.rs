@@ -1457,6 +1457,13 @@ pub fn firers(ents: &[Ent]) -> HashMap<String, Vec<usize>> {
         {
             m.entry(t.to_string()).or_default().push(i);
         }
+        // a door fires its `netname` as it shuts (CBaseDoor's close
+        // target): c1a1c's lift doors set off the change to c1a2
+        if e.class().starts_with("func_door")
+            && let Some(t) = e.get("netname")
+        {
+            m.entry(t.to_string()).or_default().push(i);
+        }
         if e.class() == "multi_manager" {
             for (k, _) in &e.pairs {
                 if matches!(
@@ -1480,6 +1487,9 @@ pub fn opener(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, name: &str) -> O
     let mut seen = HashSet::new();
     let mut auto = false;
     let mut depth = 0;
+    // a button held by a `master` (a multisource) does nothing until that
+    // fires: one without is pressed first (c1a1c's lift has both)
+    let mut held: Option<usize> = None;
     while let Some(n) = q.pop_front() {
         if !seen.insert(n.clone()) {
             continue;
@@ -1492,7 +1502,10 @@ pub fn opener(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, name: &str) -> O
             let e = &ents[i];
             match e.class() {
                 "func_button" | "func_rot_button" | "momentary_rot_button" => {
-                    return Some(Opener::Press(i));
+                    if e.get("master").is_none() {
+                        return Some(Opener::Press(i));
+                    }
+                    held.get_or_insert(i);
                 }
                 "trigger_once" | "trigger_multiple" => return Some(Opener::Touch(i)),
                 "func_door" | "func_door_rotating" if e.flags() & 256 != 0 => {
@@ -1510,7 +1523,7 @@ pub fn opener(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, name: &str) -> O
             }
         }
     }
-    auto.then_some(Opener::Auto)
+    held.map(Opener::Press).or(auto.then_some(Opener::Auto))
 }
 
 /// What a door needs before it opens: nothing (touch), use at it, or the
@@ -1692,20 +1705,51 @@ pub fn route_from(
     };
     let mut exit_nodes = HashSet::new();
     let mut aim = [0.0; 3];
+    // a changelevel nobody walks into (its box out of reach: c1a1c's lift,
+    // a thin box at the roof) that the map fires: the player sets the
+    // chain going and waits where the game changes level from, inside the
+    // transition volume of its landmark (the engine changes level only with
+    // him in it; with none, anywhere) (K13 PC: c1a1c's route was "reached
+    // false", the bot never pressed the lift's button, the change was
+    // forced and c1a2 began with the lift's doors shut)
+    let mut fired_only = HashSet::new();
+    let mut say = "change level";
     for &e in exits {
         let b = s.ent_box(e);
-        exit_nodes.extend(nav.touching(reachable(b)));
+        let touch = nav.touching(reachable(b));
+        let fired = ents[e]
+            .get("targetname")
+            .is_some_and(|n| fire.contains_key(n));
+        if touch.is_empty() && fired {
+            fired_only.insert(e);
+            say = "wait for the level change";
+            let lm = ents[e].get("landmark").unwrap_or("");
+            let vol = (0..ents.len()).find(|&v| {
+                ents[v].class() == "trigger_transition" && ents[v].get("targetname") == Some(lm)
+            });
+            let room = vol.map_or_else(
+                || (sub(b.0, [128.0; 3]), add(b.1, [128.0; 3])),
+                |v| s.ent_box(v),
+            );
+            exit_nodes.extend(nav.touching(room).into_iter().filter(|&i| {
+                let f = nav.feet(i);
+                (0..3).all(|k| f[k] >= room.0[k] - 1.0 && f[k] <= room.1[k])
+            }));
+        } else {
+            exit_nodes.extend(touch);
+        }
         aim = centre(b);
     }
     let mut targets = VecDeque::from([Target {
         nodes: exit_nodes,
         aim,
-        say: "change level".into(),
+        say: say.into(),
         opens: None,
     }]);
-    // a changelevel that only fires by use (spawnflag 2): what fires it
+    // a changelevel that only fires by use (spawnflag 2), or that only the
+    // map fires: what fires it
     for &e in exits {
-        if ents[e].flags() & 2 != 0 {
+        if ents[e].flags() & 2 != 0 || fired_only.contains(&e) {
             let n = ents[e].get("targetname").unwrap_or("");
             match opener(ents, &fire, n) {
                 Some(o @ (Opener::Press(_) | Opener::Touch(_))) => {
@@ -3455,6 +3499,34 @@ mod tests {
         ];
         let f = firers(&ents);
         assert_eq!(opener(&ents, &f, "a"), None);
+    }
+
+    /// c1a1c's lift: its button shuts the doors, the doors' `netname`
+    /// fires a multi_manager, that fires the level change; a second button
+    /// is held by a master and does nothing yet.
+    #[test]
+    fn a_lift_s_level_change_goes_back_to_its_free_button() {
+        let ents = vec![
+            ent(&[("classname", "trigger_changelevel"), ("targetname", "go")]),
+            ent(&[
+                ("classname", "multi_manager"),
+                ("targetname", "delay"),
+                ("go", "1"),
+            ]),
+            ent(&[
+                ("classname", "func_door"),
+                ("targetname", "doors"),
+                ("netname", "delay"),
+            ]),
+            ent(&[
+                ("classname", "func_button"),
+                ("target", "doors"),
+                ("master", "lock"),
+            ]),
+            ent(&[("classname", "func_button"), ("target", "doors")]),
+        ];
+        let f = firers(&ents);
+        assert_eq!(opener(&ents, &f, "go"), Some(Opener::Press(4)));
     }
 
     #[test]

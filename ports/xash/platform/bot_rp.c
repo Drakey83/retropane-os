@@ -89,7 +89,7 @@ static void Bot_Say( const char *fmt, ... )
    he gains speed across, so the fall's reach doesn't hold (c1a1c's shaft) */
 enum { ACT_WALK, ACT_CROUCH, ACT_JUMP, ACT_DROP, ACT_CLIMB, ACT_SWIM, ACT_LIFT, ACT_DOOR, ACT_BREAK, ACT_SLIDE };
 /* a leg's end */
-enum { END_LEVEL, END_USE, END_TOUCH };
+enum { END_LEVEL, END_USE, END_TOUCH, END_WAIT };
 
 #define BOT_POINTS 2048
 #define BOT_LEGS   48
@@ -138,6 +138,7 @@ static struct
 	int         in_air;            // falling fast last frame (a landing rejoins ahead)
 	double      land_wait_t;       // waiting since for a landing to come (a platform)
 	double      use_t;             // stepping since toward a button out of reach
+	double      end_wait_t;        // waiting since at a route's end for the map to change level
 	int         land_said;
 	int         land_go;           // the point (+1) whose landing was judged coming: gone for, not judged again
 	double      lift_t;            // a lift point reached: waiting on it since
@@ -347,6 +348,7 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 	float       near_d = 0.0f;
 
 	bot.n = bot.legs = bot.at = bot.land_go = 0;
+	bot.end_wait_t = 0.0;
 	bot.have = 0;
 	bot.to[0] = 0;
 	bot.short_route = 0;
@@ -447,7 +449,9 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 				if( bot.legs >= BOT_LEGS )
 					continue;
 				l = &bot.leg[bot.legs];
-				l->end = !Q_strncmp( buf + 7, "use ", 4 ) ? END_USE : !Q_strncmp( buf + 7, "touch ", 6 ) ? END_TOUCH : END_LEVEL;
+				l->end = !Q_strncmp( buf + 7, "use ", 4 ) ? END_USE
+					: !Q_strncmp( buf + 7, "touch ", 6 ) ? END_TOUCH
+					: !Q_strncmp( buf + 7, "wait ", 5 ) ? END_WAIT : END_LEVEL;
 				l->aim[0] = l->aim[1] = l->aim[2] = 0.0f;
 				if( at )
 					sscanf( at + 4, "%f %f %f", &l->aim[0], &l->aim[1], &l->aim[2] );
@@ -2134,6 +2138,28 @@ void RP_Bot( void )
 				   or a trigger) */
 				const botleg_t *l = &bot.leg[bot.legs ? bot.legs - 1 : 0];
 				const botpoint_t *e = &bot.p[bot.n - 1];
+
+				/* a level change the map fires (the chain he set going:
+				   c1a1c's lift, its doors shut, then the change): he
+				   stands where the change takes him from, 30 s at most,
+				   then the level-change assist */
+				if( bot.legs && l->end == END_WAIT )
+				{
+					Bot_Hold( "forward", &bot.forward, 0 );
+					Bot_RoundOff( );
+					if( !bot.end_wait_t || now < bot.end_wait_t )
+					{
+						bot.end_wait_t = now;
+						Bot_Say( "rp-bot: on %s waiting for the level change\n", bot.map );
+					}
+					bot.best_t = now;
+					if( now - bot.end_wait_t > 30.0 && !bot.forced_t )
+					{
+						bot.at = bot.n - 1;
+						Bot_Assist( e, 0.0f );
+					}
+					return;
+				}
 
 				/* reached already and he is still here: the level change
 				   doesn't fire on a touch (c4a1's is use-only, spawnflags 2,
