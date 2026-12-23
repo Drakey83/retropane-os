@@ -3360,7 +3360,7 @@ index ac16815..883f873 100644
  #endif
  
 diff --git a/engine/common/zone.c b/engine/common/zone.c
-index a0d9c23..7683d8a 100644
+index a0d9c23..1ef8760 100644
 --- a/engine/common/zone.c
 +++ b/engine/common/zone.c
 @@ -17,11 +17,16 @@ GNU General Public License for more details.
@@ -3461,7 +3461,21 @@ index a0d9c23..7683d8a 100644
  #else
  #define Q_malloc malloc
  #define Q_free free
-@@ -258,6 +337,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+@@ -205,6 +284,13 @@ static qboolean Mem_CheckAllocHeaderBig( const char *func, const memheader_t *me
+ 	if( mem->sentinel1 != MEMHEADER_SENTINEL_BIG )
+ 	{
+ 		const char *memfilename = Mem_CheckFilename( mem->filename );
++		/* RetroPane R1003: where, and the header's bytes, to match against
++		   the buffers freed before it (r_image.c's -rptexlog lines) */
++		const byte *hb = (const byte *)mem;
++		Con_Printf( "rp-mem: trashed header at %p (data at %p, size %zu, pool %d):", (const void *)mem, (const void *)( mem + 1 ), mem->size, (int)mem->poolptr );
++		for( size_t k = 0; k < sizeof( *mem ); k++ )
++			Con_Printf( " %02x", hb[k] );
++		Con_Printf( "\n" );
+ 		Sys_Error( "%s: trashed header sentinel 1 (alloc at %s:%i, check at %s:%i)\n", func, memfilename, mem->fileline, filename, fileline );
+ 		return false;
+ 	}
+@@ -258,6 +344,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
  
  		if( mem == NULL )
  		{
@@ -3469,7 +3483,7 @@ index a0d9c23..7683d8a 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -278,6 +358,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+@@ -278,6 +365,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
  
  		if( mem == NULL )
  		{
@@ -3477,7 +3491,7 @@ index a0d9c23..7683d8a 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -424,6 +505,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+@@ -424,6 +512,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
  
  		if( mem == NULL )
  		{
@@ -3485,7 +3499,7 @@ index a0d9c23..7683d8a 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -467,6 +549,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+@@ -467,6 +556,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
  
  		if( mem == NULL )
  		{
@@ -3493,7 +3507,7 @@ index a0d9c23..7683d8a 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -625,6 +708,80 @@ void _Mem_Check( const char *filename, int fileline )
+@@ -625,6 +715,80 @@ void _Mem_Check( const char *filename, int fileline )
  	}
  }
  
@@ -3574,7 +3588,7 @@ index a0d9c23..7683d8a 100644
  void Mem_PrintStats( void )
  {
  	size_t count = 0, size = 0, realsize = 0;
-@@ -688,6 +845,84 @@ static void Mem_PrintList( size_t minallocationsize )
+@@ -688,6 +852,84 @@ static void Mem_PrintList( size_t minallocationsize )
  	}
  }
  
@@ -8941,7 +8955,7 @@ index 8b213a2..531e218 100644
  	R_RecursiveWorldNode( RI.currentmodel->nodes, 15 );
  }
 diff --git a/ref/soft/r_context.c b/ref/soft/r_context.c
-index 5d6dec1..f5d2608 100644
+index 5d6dec1..1a22533 100644
 --- a/ref/soft/r_context.c
 +++ b/ref/soft/r_context.c
 @@ -71,7 +71,13 @@ static void Mod_UnloadTextures( model_t *mod )
@@ -8955,7 +8969,7 @@ index 5d6dec1..f5d2608 100644
 +		   textures at c1a1b, the apache, loader, forklift and G-Man's
 +		   among them, their 64-128 KiB blocks strewn through the heap
 +		   until a 2.97 MiB map file found no room (the X51v, 2026-12-23). */
-+		Mod_StudioUnloadTextures( mod->cache.data );
++		Mod_StudioUnloadTextures( mod, mod->cache.data );
  		break;
  	case mod_alias:
  		// Mod_AliasUnloadTextures( mod->cache.data );
@@ -9191,10 +9205,10 @@ index 863d5b4..322f249 100644
  	// memset( vid.buffer, 10, vid.width * vid.height );
  
 diff --git a/ref/soft/r_image.c b/ref/soft/r_image.c
-index 8a82400..8b58eb3 100644
+index 8a82400..8b2c38e 100644
 --- a/ref/soft/r_image.c
 +++ b/ref/soft/r_image.c
-@@ -22,6 +22,496 @@ static image_t *r_imagesHashTable[TEXTURES_HASH_SIZE];
+@@ -22,6 +22,558 @@ static image_t *r_imagesHashTable[TEXTURES_HASH_SIZE];
  static uint    r_numImages;
  
  #define IsLightMap( tex ) ( FBitSet(( tex )->flags, TF_ATLAS_PAGE ))
@@ -9237,6 +9251,8 @@ index 8a82400..8b58eb3 100644
 +#define R_RING_BYTES ( 1024 * 1024 )
 +static byte      *r_ring;
 +static uint32_t  r_ring_size, r_ring_head, r_ring_frame = 2, r_texserial;
++static int       r_poison_n;
++static void      R_PoisonCheck( void );
 +static r_tent_t  *r_ring_heap;
 +static int       r_texpal_on = -1, r_texcheck;
 +static struct
@@ -9348,6 +9364,8 @@ index 8a82400..8b58eb3 100644
 +void R_TexRingFrame( void )
 +{
 +	r_ring_frame++;
++	if( r_poison_n )
++		R_PoisonCheck( );
 +	while( r_ring_heap )
 +	{
 +		r_tent_t *next = r_ring_heap->next_heap;
@@ -9579,10 +9597,68 @@ index 8a82400..8b58eb3 100644
 +	return r_affinetridesc.pskin;
 +}
 +
++/* RetroPane R1003 diagnostic, `-rptexpoison` (the PC): a released
++   texture's buffers filled with 0xA5 and held back, not freed, and checked
++   every frame; the first changed byte names the texture, the buffer and the
++   frame: who still writes to a texture after its release. */
++#define R_POISON_MAX 8192
++static struct { byte *p; uint32_t n; char what; char name[64]; } r_poison[R_POISON_MAX];
++static int r_poison_on = -1, r_poison_said;
++
++static qboolean R_PoisonKeep( void *p, size_t n, char what, const image_t *tex )
++{
++	static int log_on = -1;
++
++	if( r_poison_on < 0 )
++		r_poison_on = gEngfuncs.Sys_CheckParm( "-rptexpoison" ) ? 1 : 0;
++	if( log_on < 0 )
++		log_on = gEngfuncs.Sys_CheckParm( "-rptexlog" ) ? 1 : 0;
++	if( log_on && p )
++		gEngfuncs.Con_Printf( "rp-texfree: %s %c %p-%p (%zu bytes)\n", tex->name, what, p, (byte *)p + n, n );
++	if( !r_poison_on || !p || r_poison_n >= R_POISON_MAX )
++		return false;
++	memset( p, 0xA5, n );
++	r_poison[r_poison_n].p = p;
++	r_poison[r_poison_n].n = (uint32_t)n;
++	r_poison[r_poison_n].what = what;
++	Q_strncpy( r_poison[r_poison_n].name, tex->name, sizeof( r_poison[0].name ));
++	r_poison_n++;
++	return true;
++}
++
++static void R_PoisonCheck( void )
++{
++	for( int k = 0; k < r_poison_n && r_poison_said < 8; k++ )
++	{
++		for( uint32_t i = 0; i < r_poison[k].n; i++ )
++		{
++			if( r_poison[k].p[i] != 0xA5 )
++			{
++				gEngfuncs.Con_Printf( "rp-mem: POISON: %s's %c buffer (%u bytes) written after its release, at byte %u (0x%02x), frame %u\n",
++					r_poison[k].name, r_poison[k].what, r_poison[k].n, i, r_poison[k].p[i], r_ring_frame );
++				memset( r_poison[k].p, 0xA5, r_poison[k].n );
++				r_poison_said++;
++				break;
++			}
++		}
++	}
++}
++
 +/* A texture's storage freed (its slot and name kept). */
 +static void R_TexRelease( image_t *tex )
 +{
 +	r_tent_t *b = (r_tent_t *)tex->rp_ent;
++	uint w = Q_max( 1, tex->width ), h = Q_max( 1, tex->height );
++
++	for( int i = 0; i < 4; i++ )
++		if( R_PoisonKeep( tex->pixels[i], (size_t)Q_max( 1, w >> i ) * Q_max( 1, h >> i ) * sizeof( pixel_t ), '0' + i, tex ))
++			tex->pixels[i] = NULL;
++	if( R_PoisonKeep( tex->alpha_pixels, (size_t)w * h * sizeof( pixel_t ), 'a', tex ))
++		tex->alpha_pixels = NULL;
++	if( R_PoisonKeep( tex->rp_idx, (size_t)w * h, 'i', tex ))
++		tex->rp_idx = NULL;
++	if( R_PoisonKeep( tex->rp_pal, (size_t)tex->rp_npal * 4, 'p', tex ))
++		tex->rp_pal = NULL;
 +
 +	if( b )
 +	{
@@ -9691,7 +9767,7 @@ index 8a82400..8b58eb3 100644
  /*
  =================
  R_GetTexture
-@@ -44,31 +534,26 @@ void GAME_EXPORT GL_Bind( int tmu, unsigned int texnum )
+@@ -44,31 +596,26 @@ void GAME_EXPORT GL_Bind( int tmu, unsigned int texnum )
  {
  	image_t *image = &r_images[texnum];
  
@@ -9732,7 +9808,7 @@ index 8a82400..8b58eb3 100644
  
  	r_affinetridesc.skinwidth = image->width;
  	r_affinetridesc.skinheight = image->height;
-@@ -227,6 +712,10 @@ static qboolean GL_UploadTexture( image_t *tex, rgbdata_t *pic )
+@@ -227,6 +774,10 @@ static qboolean GL_UploadTexture( image_t *tex, rgbdata_t *pic )
  	Assert( pic != NULL );
  	Assert( tex != NULL );
  
@@ -9743,7 +9819,7 @@ index 8a82400..8b58eb3 100644
  	if( !pic->buffer )
  		return true;
  
-@@ -240,6 +729,44 @@ static qboolean GL_UploadTexture( image_t *tex, rgbdata_t *pic )
+@@ -240,6 +791,44 @@ static qboolean GL_UploadTexture( image_t *tex, rgbdata_t *pic )
  	else
  		data = buf;
  
@@ -9788,7 +9864,7 @@ index 8a82400..8b58eb3 100644
  	// mips will be auto-generated if desired
  	for( uint j = 0; j < mipCount; j++ )
  	{
-@@ -254,31 +781,7 @@ static qboolean GL_UploadTexture( image_t *tex, rgbdata_t *pic )
+@@ -254,31 +843,7 @@ static qboolean GL_UploadTexture( image_t *tex, rgbdata_t *pic )
  		if( j == 0 && tex->flags & TF_HAS_ALPHA )
  			tex->alpha_pixels = (pixel_t *)Mem_Calloc( r_temppool, width * height * sizeof( pixel_t ));
  
@@ -9821,7 +9897,7 @@ index 8a82400..8b58eb3 100644
  		if( mipCount > 1 )
  			GL_BuildMipMap( data, width, height, tex->depth, tex->flags );
  
-@@ -431,7 +934,7 @@ static void GL_DeleteTexture( image_t *tex )
+@@ -431,7 +996,7 @@ static void GL_DeleteTexture( image_t *tex )
  	ASSERT( tex != NULL );
  
  	// already freed?
@@ -9830,7 +9906,7 @@ index 8a82400..8b58eb3 100644
  		return;
  
  	// debug
-@@ -462,11 +965,7 @@ static void GL_DeleteTexture( image_t *tex )
+@@ -462,11 +1027,7 @@ static void GL_DeleteTexture( image_t *tex )
  	if( tex->original )
  		gEngfuncs.FS_FreeImage( tex->original );
  
@@ -9843,7 +9919,40 @@ index 8a82400..8b58eb3 100644
  
  	memset( tex, 0, sizeof( *tex ));
  }
-@@ -814,7 +1313,7 @@ void R_TextureList_f( void )
+@@ -690,6 +1251,32 @@ int GAME_EXPORT GL_FindTexture( const char *name )
+ GL_FreeTexture
+ ================
+ */
++/* RetroPane R1003: texture `texnum` freed only if it is one of `owner`'s
++   ("#models/x" for models/x.mdl: its skins are named "#models/x/..."), in
++   range and loaded; anything else kept and said, so a model's table that
++   names another's texture can never free a texture in use. 1: freed. */
++int R_FreeOwnedTexture( unsigned int texnum, const char *owner )
++{
++	image_t *tex;
++	size_t len = Q_strlen( owner );
++
++	if( texnum == 0 || texnum >= MAX_TEXTURES )
++	{
++		gEngfuncs.Con_Printf( "rp-mem: %s's skin table names texture %u, out of range: kept\n", owner, texnum );
++		return 0;
++	}
++	tex = &r_images[texnum];
++	if( !tex->name[0] )
++		return 0;
++	if( Q_strnicmp( tex->name, owner, len ) || tex->name[len] != '/' )
++	{
++		gEngfuncs.Con_Printf( "rp-mem: %s's skin table names texture %u, %s's: kept\n", owner, texnum, tex->name );
++		return 0;
++	}
++	GL_DeleteTexture( tex );
++	return 1;
++}
++
+ void GAME_EXPORT GL_FreeTexture( unsigned int texnum )
+ {
+ 	// number 0 it's already freed
+@@ -814,7 +1401,7 @@ void R_TextureList_f( void )
  
  	for( i = texCount = 0, image = r_images; i < r_numImages; i++, image++ )
  	{
@@ -9852,7 +9961,7 @@ index 8a82400..8b58eb3 100644
  			continue;
  
  		bytes += image->size;
-@@ -863,6 +1362,23 @@ void R_InitImages( void )
+@@ -863,6 +1450,23 @@ void R_InitImages( void )
  	r_imagesHashTable[r_images->hashValue] = r_images;
  	r_numImages = 1;
  
@@ -9876,7 +9985,7 @@ index 8a82400..8b58eb3 100644
  	// validate cvars
  
  	gEngfuncs.Cmd_AddCommand( "texturelist", R_TextureList_f, "display loaded textures list" );
-@@ -886,4 +1402,9 @@ void R_ShutdownImages( void )
+@@ -886,4 +1490,9 @@ void R_ShutdownImages( void )
  	memset( r_imagesHashTable, 0, sizeof( r_imagesHashTable ));
  	memset( r_images, 0, sizeof( r_images ));
  	r_numImages = 0;
@@ -9887,7 +9996,7 @@ index 8a82400..8b58eb3 100644
 +	r_ring_size = r_ring_head = 0;
  }
 diff --git a/ref/soft/r_local.h b/ref/soft/r_local.h
-index 1a7efd6..e0337bb 100644
+index 1a7efd6..6d2d444 100644
 --- a/ref/soft/r_local.h
 +++ b/ref/soft/r_local.h
 @@ -48,7 +48,16 @@ typedef int fixed16_t;
@@ -9949,7 +10058,17 @@ index 1a7efd6..e0337bb 100644
  #define GL_LoadTextureInternal( name, pic, flags )   GL_LoadTextureFromBuffer( name, pic, flags, false )
  #define GL_UpdateTextureInternal( name, pic, flags ) GL_LoadTextureFromBuffer( name, pic, flags, true )
  int GL_LoadTexture( const char *name, const byte *buf, size_t size, int flags );
-@@ -992,6 +1028,107 @@ typedef struct
+@@ -407,7 +443,8 @@ void R_StudioResetPlayerModels( void );
+ qboolean R_StudioFillAPI( struct engine_studio_api_s *api, struct r_studio_interface_s *pDefaultDraw );
+ void R_StudioSetDrawInterface( struct r_studio_interface_s *pDraw );
+ void Mod_StudioLoadTextures( model_t *mod, void *data );
+-void Mod_StudioUnloadTextures( void *data );
++void Mod_StudioUnloadTextures( model_t *mod, void *data );
++int R_FreeOwnedTexture( unsigned int texnum, const char *owner );
+ 
+ //
+ // r_polyse.c
+@@ -992,6 +1029,107 @@ typedef struct
  
  extern aliastriangleparms_t aliastriangleparms;
  
@@ -10625,7 +10744,7 @@ index 3d0f609..e7299f0 100644
  	VectorMA( org, frame->down * scale, v_up, point );
  	VectorMA( point, frame->left * scale, v_right, point );
 diff --git a/ref/soft/r_studio.c b/ref/soft/r_studio.c
-index 03790d8..4f79d8f 100644
+index 03790d8..faebf14 100644
 --- a/ref/soft/r_studio.c
 +++ b/ref/soft/r_studio.c
 @@ -618,6 +618,10 @@ StudioFxTransform
@@ -11197,6 +11316,42 @@ index 03790d8..4f79d8f 100644
 +		RP_ViewModelNear( 0 );
  		break;
  	}
+ 
+@@ -3114,12 +3477,24 @@ void GAME_EXPORT Mod_StudioLoadTextures( model_t *mod, void *data )
+ Mod_StudioUnloadTextures
+ =================
+ */
+-void Mod_StudioUnloadTextures( void *data )
++void Mod_StudioUnloadTextures( model_t *mod, void *data )
+ {
+ 	studiohdr_t *phdr = (studiohdr_t *)data;
++	char owner[128];
+ 
+-	if( !phdr )
++	if( !phdr || phdr->textureindex <= 0 || phdr->numtextures <= 0 )
+ 		return;
++	// the table must lie inside the model's copy (a cut copy's may not)
++	if( (size_t)phdr->textureindex + (size_t)phdr->numtextures * sizeof( mstudiotexture_t ) > (size_t)phdr->length )
++	{
++		gEngfuncs.Con_Printf( "rp-mem: %s's skin table lies past its data: its skins kept\n", mod->name );
++		return;
++	}
++
++	// "#models/x", the start of every skin's name R_StudioLoadTexture gave
++	owner[0] = '#';
++	Q_strncpy( owner + 1, mod->name, sizeof( owner ) - 1 );
++	COM_StripExtension( owner );
+ 
+ 	mstudiotexture_t *ptexture = (mstudiotexture_t *)(((byte *)phdr ) + phdr->textureindex );
+ 
+@@ -3128,7 +3503,7 @@ void Mod_StudioUnloadTextures( void *data )
+ 	{
+ 		if( ptexture[i].index == tr.defaultTexture )
+ 			continue;
+-		GL_FreeTexture( ptexture[i].index );
++		R_FreeOwnedTexture( ptexture[i].index, owner );
+ 	}
+ }
  
 diff --git a/ref/soft/r_surf.c b/ref/soft/r_surf.c
 index e47e115..b220a01 100644
