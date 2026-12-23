@@ -137,6 +137,7 @@ static struct
 	double      walk_t;            // his place last said (the walk line)
 	int         in_air;            // falling fast last frame (a landing rejoins ahead)
 	double      land_wait_t;       // waiting since for a landing to come (a platform)
+	double      use_t;             // stepping since toward a button out of reach
 	int         land_said;
 	double      lift_t;            // a lift point reached: waiting on it since
 	int         lift_moved;        // and the lift has carried him
@@ -702,7 +703,11 @@ static int Bot_LandingThere( edict_t *me, const botpoint_t *p )
 	trace_t tr;
 
 	VectorSet( a, p->x, p->y, p->z + 18.0f );
-	VectorSet( b, p->x, p->y, p->z - 40.0f );
+	/* 80 down: a taught landing is where the runner was in the air (a
+	   vent's mouth, ducked as he went in: c1a2's floor is 42 under it,
+	   and the 40 this first looked waited 30 s there, K13 PC); a platform
+	   that comes and goes spans a pit deeper than that */
+	VectorSet( b, p->x, p->y, p->z - 80.0f );
 	/* water catches him as well as a floor */
 	if( SV_PointContents( b ) == CONTENTS_WATER || SV_PointContents( a ) == CONTENTS_WATER )
 		return 1;
@@ -2049,7 +2054,29 @@ void RP_Bot( void )
 				if( l->end == END_USE )
 				{
 					vec3_t aim = { l->aim[0], l->aim[1], l->aim[2] };
+					vec3_t off;
 
+					/* within reach first: the game's use finds what is
+					   in 64 units of his middle (PlayerUse's sphere, its
+					   centre's distance); the route's last point can be
+					   further (a speedrun's point a stride short of the
+					   button: c1a2's lift button 79 units off, the doors
+					   never opened, put on at them, K13 PC). He steps
+					   toward it, 6 s at most */
+					VectorSubtract( aim, me->v.origin, off );
+					if( DotProduct( off, off ) > 56.0f * 56.0f )
+					{
+						if( !bot.use_t || now < bot.use_t )
+							bot.use_t = now;
+						if( now - bot.use_t < 6.0 )
+						{
+							Bot_Face( eye, aim, 1 );
+							Bot_Hold( "forward", &bot.forward, 1 );
+							bot.best_t = now;
+							return;
+						}
+					}
+					bot.use_t = 0.0;
 					Bot_Face( eye, aim, 1 );
 					Cbuf_AddText( "+use\nwait\nwait\n-use\n" );
 					Bot_Say( "rp-bot: used what leg %d ends at on %s\n", p->leg + 1, bot.map );
@@ -2400,7 +2427,19 @@ void RP_Bot( void )
 			   more (63 against 45); jumped ducked he rose 45 and fell back
 			   under c1a2's 42-unit vents, put on six times (K13, the
 			   emulator) */
-			if( p->low )
+			/* the low mark on the jump or on the point at its landing (a
+			   taught route writes the landing, then the runner's crouch
+			   there: c1a2's vents, put on five times, K13 PC) */
+			int low = p->low;
+
+			if( !low && bot.at + 1 < bot.n && bot.p[bot.at + 1].low )
+			{
+				const botpoint_t *q = &bot.p[bot.at + 1];
+				float qx = q->x - p->x, qy = q->y - p->y, qz = q->z - p->z;
+
+				low = qx * qx + qy * qy + qz * qz < 48.0f * 48.0f;
+			}
+			if( low )
 			{
 				Cbuf_AddText( "-duck\nwait\nwait\n+jump\nwait\nwait\nwait\n+duck\nwait\n-jump\n" );
 				bot.ducking = 1;
