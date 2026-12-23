@@ -2387,6 +2387,16 @@ void RP_Bot( void )
 									bot.map, bot.at + 1, dxy, h );
 							}
 						}
+						/* seen 20 units before the edge, his middle can go 16
+						   past it before he falls: he runs on to the lip, as a
+						   player does, and jumps once it reaches (K13 PC,
+						   c1a3a: 209 across, the jump 195 from where he saw
+						   the gap, put on; the route's jump is from the edge) */
+						else if( dxy <= reach + 48.0f )
+						{
+							Bot_Face( eye, to, 0 );
+							Bot_Hold( "forward", &bot.forward, 1 );
+						}
 						else
 						{
 							Bot_Say( "rp-bot: on %s a gap before point %d (%.0f across, %.0f down) no jump reaches (%.0f): put on\n",
