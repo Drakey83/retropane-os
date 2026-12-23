@@ -10802,3 +10802,58 @@ fn after_a_full_frame_the_next_is_drawn_whole() {
     s.dirty(Rect::new(10, 130, 20, 20));
     assert_ne!(drawn(&mut s).dirty(), &[Rect::new(0, 0, W, H)]);
 }
+
+/// R1009 (the owner, os-slim kit: Seattle's radar didn't animate; run
+/// today-0239: every frame rain in all 11 bands, 143 band slots wanted of
+/// the 36 the device has, "no band slot for frame 9: it waits", and the
+/// loop waited for every frame composed): with the device full, the loop
+/// plays once every frame is in, each composed as the loop comes to it,
+/// and the timeline counts every frame in.
+#[test]
+fn heavy_rain_plays_once_every_frame_is_in_though_not_all_fit() {
+    let mut s = weather(0);
+    while s.next_ask().is_some() {
+        s.net_answer(false, b"");
+    }
+    s.wset.places[0].lat = 47_606;
+    s.wset.places[0].lon = -122_332;
+    s.set_tab(weather_app::RADAR);
+    s.tick(s.now + 10);
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Frames));
+    let list: Vec<u8> = (0..13u32)
+        .map(|k| (1_793_450_000 + 600 * k).to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .into_bytes();
+    s.net_answer(true, &list);
+    let layers = s.next_ask().expect("the map");
+    assert!(layers.line().starts_with(b"RPNET LAYERS "));
+    s.net_answer(true, b"");
+    while let Some(_q) = s.next_ask() {
+        s.net_answer(true, b"");
+    }
+    assert!(s.radar_complete());
+    // The device composed the three newest, then ran out of room.
+    s.set_radar_ready(0b1_1100_0000_0000);
+    let t = s.now;
+    assert!(!s.radar_step(t + 5_000), "not full: it waits for room");
+    s.set_radar_full(true);
+    let f = drawn(&mut s);
+    assert!(
+        texts(&f).contains(&b"past 2 hours".to_vec()),
+        "every frame in counts: {:?}",
+        texts(&f)
+    );
+    let mut shown = std::collections::BTreeSet::new();
+    let mut at = t + 6_000;
+    for _ in 0..40 {
+        at += 1_300;
+        if s.radar_step(at) {
+            shown.insert(s.radar_frame);
+        }
+    }
+    assert_eq!(shown.len(), 13, "the loop comes to every frame: {shown:?}");
+    // Room again (a lighter refresh): back to waiting for every frame.
+    s.set_radar_full(false);
+    assert!(!s.radar_step(at + 5_000));
+}

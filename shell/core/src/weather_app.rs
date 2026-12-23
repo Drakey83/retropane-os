@@ -1986,9 +1986,7 @@ impl Shell {
         // (R177: the loop played what had come, the bare map between).
         // No real radar yet: nothing loops (the sample's rain is gone: the
         // owner, run today-0055).
-        let held = self.radar_real().is_none()
-            || !self.radar_complete()
-            || self.radar_shown_ready() != self.radar_have();
+        let held = self.radar_real().is_none() || self.radar_waiting();
         if self.screen != super::Screen::Weather || self.tab != RADAR || !self.radar_play || held {
             self.radar_at = now;
             return false;
@@ -2133,8 +2131,7 @@ impl Shell {
         // While the frames come the loop waits; the control stays as it is
         // (a box over it read as a square: the owner, 2026-11-06) and the
         // timeline's ticks show the progress.
-        let waiting =
-            real && (!self.radar_complete() || self.radar_shown_ready() != self.radar_have());
+        let waiting = self.radar_waiting();
         // Real frames: how long ago each was taken; before they are in, a
         // word (no sample's times: the sample is gone).
         let when = if real {
@@ -2155,7 +2152,7 @@ impl Shell {
         // The span the frames cover (two hours from RainViewer: R184 step
         // 2), or how many are in while they come.
         let span = if real {
-            let have = self.radar_shown_ready().count_ones();
+            let have = self.radar_counted().count_ones();
             if waiting {
                 Line::new()
                     .num(have as i32)
@@ -2193,7 +2190,7 @@ impl Shell {
         // A tick per frame; on the real radar a frame not yet in is a
         // short stub, so the ticks fill in as they land.
         for i in (0..n).filter(|_| real) {
-            let missing = self.radar_shown_ready() & 1 << i == 0;
+            let missing = self.radar_counted() & 1 << i == 0;
             let h = match (i == now_frame, missing) {
                 (_, true) => 2,
                 (true, false) => 12,

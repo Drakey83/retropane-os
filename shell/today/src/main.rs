@@ -2756,6 +2756,7 @@ mod image {
         let banded: Option<usize> = None;
         let band_pool = Bands::new();
         let bands_tried = false;
+        let gave_way = 0;
         // The frame being composed, a step a pass; whether the background
         // composing waits for room; the pages whose pictures Radar holds.
         let mut radar_job: Option<Job> = None;
@@ -4073,6 +4074,7 @@ mod image {
             banded,
             band_pool,
             bands_tried,
+            gave_way,
             sky_logged,
             sky_log_gap,
             sky_log_pace,

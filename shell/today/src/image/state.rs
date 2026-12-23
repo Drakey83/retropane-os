@@ -31,6 +31,9 @@ pub(super) struct Loop<'a> {
     pub(super) banded: Option<usize>,
     pub(super) band_pool: rp_today::rain::BandPool<rp_graphics::Handle>,
     pub(super) bands_tried: bool,
+    /// Composed frames that gave way to the loop's frame since the radar
+    /// opened (R1009: heavy rain composes as the loop comes round).
+    pub(super) gave_way: u32,
     pub(super) sky_logged: Option<((bool, &'static str, u8, bool, u8, u8), u64, u32, u32)>,
     pub(super) sky_log_gap: u64,
     pub(super) sky_log_pace: u32,

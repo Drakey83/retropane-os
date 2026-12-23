@@ -1593,6 +1593,11 @@ pub struct Shell {
     radar_lost: u16,
     radar_retried: u16,
     radar_ready: u16,
+    /// The device holds no more composed frames than it has (heavy rain:
+    /// run today-0239's 13 frames wanted 143 band slots of its 36): the
+    /// loop plays once every frame is in, each composed as it comes round
+    /// (R1009).
+    radar_full: bool,
     /// The device has no 2700G memory to compose the frame shown (audit
     /// C97): the radar says the rain is unavailable, never a dry map.
     radar_no_room: bool,
@@ -1971,6 +1976,7 @@ macro_rules! shell_start {
             radar_lost: 0,
             radar_retried: 0,
             radar_ready: 0,
+            radar_full: false,
             radar_no_room: false,
             radar_offline: false,
             radar_refresh: false,

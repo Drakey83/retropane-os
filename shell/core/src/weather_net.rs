@@ -1245,6 +1245,35 @@ impl Shell {
         self.radar_have & self.radar_ready
     }
 
+    /// Whether the device can hold every frame in composed at once (false:
+    /// heavy rain, more bands than its room; R1009). Full, the loop no
+    /// longer waits for every frame composed: each is composed as the loop
+    /// comes to it, a frame passed giving way.
+    pub fn set_radar_full(&mut self, full: bool) {
+        if full != self.radar_full {
+            self.radar_full = full;
+            self.dirty(super::weather_app::TIME_PANEL);
+        }
+    }
+
+    /// Frames counted in on the timeline: those ready to show, or, with the
+    /// device full, every frame in (each composed as the loop comes to it).
+    pub(crate) fn radar_counted(&self) -> u16 {
+        if self.radar_full {
+            self.radar_have
+        } else {
+            self.radar_shown_ready()
+        }
+    }
+
+    /// Whether the real radar's loop waits: frames still coming, or not yet
+    /// composed while the device still has room for them all (R177; R1009:
+    /// waiting for every frame composed stalled heavy rain for good).
+    pub(crate) fn radar_waiting(&self) -> bool {
+        self.radar_real().is_some()
+            && (!self.radar_complete() || self.radar_counted() != self.radar_have())
+    }
+
     /// The device couldn't keep or read frame `f` (the rain's store full,
     /// its answer damaged, or composing it refused): asked again once,
     /// after the frames still missing newer than it; failed again, the
@@ -1362,6 +1391,7 @@ impl Shell {
         self.radar_frame = 0;
         self.radar_have = 0;
         self.radar_ready = 0;
+        self.radar_full = false;
         self.radar_tile = None;
         self.radar_lost = 0;
         self.radar_retried = 0;

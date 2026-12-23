@@ -311,6 +311,7 @@ pub(super) fn radar_release(
         ls.radar_lent = RadarMem::lend(m.into_words());
         ls.banded = None;
         ls.bands_tried = false;
+        ls.gave_way = 0;
         ls.no_band_room = false;
         ls.filling = None;
         ls.layers_of = None;
@@ -1750,6 +1751,18 @@ pub(super) fn radar_pass(
         // slots 83 times).
         let want = real.flatten().map(usize::from);
         let needed = |f: usize| have & 1 << f != 0 && rain_store.composed(f).is_none();
+        // R1009 (heavy rain: 13 frames wanted 143 band slots of 36): with
+        // no room for every frame, the loop's next frame is composed ahead
+        // while the one shown plays, a frame the loop comes to last giving
+        // way (the frames in loop order from the one shown: optimal for a
+        // fixed cycle, Belady's rule).
+        let frames_in = 16 - have.leading_zeros() as usize;
+        let after = |w: usize| {
+            (1..frames_in.max(1))
+                .map(|k| (w + k) % frames_in.max(1))
+                .find(|&f| have & 1 << f != 0)
+        };
+        let ahead = want.and_then(after).filter(|_| ls.no_band_room);
         if let Some(w) = want.filter(|&w| needed(w))
             && radar_job.is_some_and(|j| j.f != w)
             && let Some(j) = radar_job.take()
@@ -1757,12 +1770,16 @@ pub(super) fn radar_pass(
             j.give_back(&mut ls.band_pool);
         }
         if radar_job.is_none() {
-            *radar_job = want.filter(|&w| needed(w)).map(Job::new).or_else(|| {
-                (0..rp_weather::radar::PAST)
-                    .rev()
-                    .find(|&f| needed(f) && !ls.no_band_room && ls.band_pool.free() > 0)
-                    .map(Job::new)
-            });
+            *radar_job = want
+                .filter(|&w| needed(w))
+                .or_else(|| ahead.filter(|&f| needed(f)))
+                .map(Job::new)
+                .or_else(|| {
+                    (0..rp_weather::radar::PAST)
+                        .rev()
+                        .find(|&f| needed(f) && !ls.no_band_room && ls.band_pool.free() > 0)
+                        .map(Job::new)
+                });
         }
         if let (Some(mut job), Some(l)) = (*radar_job, look) {
             while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
@@ -1780,21 +1797,38 @@ pub(super) fn radar_pass(
             // not shown gives way (one, then the next pass tries
             // again); for one behind it, it waits for room.
             if matches!(got, Err(rp_graphics::Error::NoMemory)) {
-                let victim = (Some(job.f) == want)
+                let victim = (Some(job.f) == want || Some(job.f) == ahead)
                     .then(|| {
-                        (0..rp_weather::radar::PAST).find(|&j| {
-                            Some(j) != ls.banded
-                                && rain_store
-                                    .composed(j)
-                                    .is_some_and(|c| c.slots.iter().any(Option::is_some))
-                        })
+                        let from = want.unwrap_or(job.f);
+                        (0..rp_weather::radar::PAST)
+                            .filter(|&j| {
+                                Some(j) != ls.banded
+                                    && Some(j) != want
+                                    && Some(j) != ahead
+                                    && rain_store
+                                        .composed(j)
+                                        .is_some_and(|c| c.slots.iter().any(Option::is_some))
+                            })
+                            // the one the loop comes to last
+                            .max_by_key(|&j| {
+                                (j + rp_weather::radar::PAST - from) % rp_weather::radar::PAST
+                            })
                     })
                     .flatten();
                 match victim {
                     Some(j) => {
                         give_back(&mut ls.band_pool, &mut rain_store.take_composed(j));
-                        let _ =
-                            rp_logln!(RunLog, "radar: frame {j}'s bands given way for {}", job.f);
+                        // the first of an opening, then each 64th (each
+                        // step of a heavy loop gives way)
+                        if ls.gave_way % 64 == 0 {
+                            let _ = rp_logln!(
+                                RunLog,
+                                "radar: frame {j}'s bands given way for {} ({} so far)",
+                                job.f,
+                                ls.gave_way + 1
+                            );
+                        }
+                        ls.gave_way += 1;
                         got = Ok(false);
                     }
                     None => {
@@ -1853,7 +1887,17 @@ pub(super) fn radar_pass(
             }
             // The frame shown with no room to compose it (audit
             // C97): the radar says the rain is unavailable.
+            // (R1009: not while a passed frame can give way for it: that
+            // is the loop composing as it comes round, not "unavailable")
+            let can_give_way = (0..rp_weather::radar::PAST).any(|j| {
+                Some(j) != ls.banded
+                    && Some(j) != want
+                    && rain_store
+                        .composed(j)
+                        .is_some_and(|c| c.slots.iter().any(Option::is_some))
+            });
             let shown_waits = ls.no_band_room
+                && !can_give_way
                 && want.is_some_and(|w| {
                     have & 1 << w != 0
                         && rain_store.composed(w).is_none()
@@ -1865,6 +1909,7 @@ pub(super) fn radar_pass(
             .filter(|&f| rain_store.composed(f).is_some())
             .fold(0u16, |m, f| m | 1 << f);
         shell.set_radar_ready(ready);
+        shell.set_radar_full(ls.no_band_room);
         // A loop step: the bands switched to the frame shown.
         let target = want.filter(|&f| rain_store.composed(f).is_some());
         if target != ls.banded {
@@ -1894,6 +1939,7 @@ pub(super) fn radar_pass(
         }
     } else {
         ls.bands_tried = false;
+        ls.gave_way = 0;
         ls.no_band_room = false;
         // The radar's frames given back while it isn't shown (the
         // pages have the pool to themselves again); their PNGs kept;
