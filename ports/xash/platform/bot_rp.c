@@ -132,6 +132,9 @@ static struct
 	double      forced_t;          // when a level change was last forced (0: none)
 	double      pressed_until;     // a use or jump being held
 	double      walk_t;            // his place last said (the walk line)
+	double      lift_t;            // a lift point reached: waiting on it since
+	int         lift_moved;        // and the lift has carried him
+	double      lift_use_t;        // its use last pressed
 	int         assists, maps;
 	int         total_assists;
 	int         untaken;           // forced level changes in a row that didn't take
@@ -1953,6 +1956,12 @@ void RP_Bot( void )
 					Bot_Say( "rp-bot: used what leg %d ends at on %s\n", p->leg + 1, bot.map );
 				}
 			}
+			if( p->act == ACT_LIFT )
+			{
+				bot.lift_t = now;
+				bot.lift_moved = 0;
+				bot.lift_use_t = 0.0;
+			}
 			bot.at++;
 			bot.best_d = 1e9f;
 			bot.best_t = now;
@@ -2156,6 +2165,33 @@ void RP_Bot( void )
 						}
 					}
 				}
+			}
+		}
+
+		/* at a lift's point he waits for the lift as a player does (K13:
+		   c1a0e's zap3 point reached, he walked straight on toward the
+		   level change 550 units above and fell into the pit under it):
+		   standing still until it has carried him and stopped, its use
+		   pressed every 2 s while it hasn't moved (many lifts start so),
+		   30 s at most, then on as before */
+		if( bot.lift_t > 0.0 )
+		{
+			int r = Bot_Riding( );
+
+			if( now - bot.lift_t > 30.0 || now < bot.lift_t || ( bot.lift_moved && r != 2 ))
+				bot.lift_t = 0.0;
+			else
+			{
+				if( r == 2 )
+					bot.lift_moved = 1;
+				else if( now - bot.lift_use_t > 2.0 )
+				{
+					bot.lift_use_t = now;
+					Cbuf_AddText( "+use\nwait\nwait\n-use\n" );
+				}
+				bot.best_t = now;
+				Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+				return;
 			}
 		}
 
