@@ -136,6 +136,8 @@ static struct
 	double      pressed_until;     // a use or jump being held
 	double      walk_t;            // his place last said (the walk line)
 	int         in_air;            // falling fast last frame (a landing rejoins ahead)
+	double      land_wait_t;       // waiting since for a landing to come (a platform)
+	int         land_said;
 	double      lift_t;            // a lift point reached: waiting on it since
 	int         lift_moved;        // and the lift has carried him
 	double      lift_use_t;        // its use last pressed
@@ -686,6 +688,26 @@ static int Bot_DoorAt( edict_t *me, const botpoint_t *p )
 		return Bot_SolidFor( me, p, at ) ? 1 : 0;
 	}
 	return 0;
+}
+
+/* Something to land on at point `p` now: a trace down from 18 over it to
+   40 under it, moving things counted (a train, a platform). A jump or a
+   drop onto a moving platform is made when the platform is there, as a
+   player times it (K13, the emulator's c1a0e: zap1 to zap3 carry him over
+   a pit, the speedrunner jumped as each came; the bot jumped whenever,
+   fell into the pit three times and was put on) */
+static int Bot_LandingThere( edict_t *me, const botpoint_t *p )
+{
+	vec3_t  a, b, lo = { -8.0f, -8.0f, 0.0f }, hi = { 8.0f, 8.0f, 8.0f };
+	trace_t tr;
+
+	VectorSet( a, p->x, p->y, p->z + 18.0f );
+	VectorSet( b, p->x, p->y, p->z - 40.0f );
+	/* water catches him as well as a floor */
+	if( SV_PointContents( b ) == CONTENTS_WATER || SV_PointContents( a ) == CONTENTS_WATER )
+		return 1;
+	tr = SV_Move( a, lo, hi, b, MOVE_NOMONSTERS, me, false );
+	return tr.startsolid || tr.fraction < 1.0f;
 }
 
 /* A climb's way onto its ladder: on the ground, the nearest place of the
@@ -2290,6 +2312,29 @@ void RP_Bot( void )
 				Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
 				return;
 			}
+		}
+
+		/* a jump or a drop whose landing isn't there now (a platform
+		   that comes and goes): he waits at the edge, 30 s at most */
+		if(( p->act == ACT_JUMP || p->act == ACT_DROP || p->act == ACT_SLIDE || p->act == ACT_LIFT ) && dxy > 48.0f
+			&& dxy < 256.0f && ( me->v.flags & FL_ONGROUND ) && !Bot_LandingThere( me, p ))
+		{
+			if( !bot.land_wait_t || now < bot.land_wait_t )
+				bot.land_wait_t = now;
+			if( now - bot.land_wait_t < 30.0 )
+			{
+				if( !bot.land_said )
+					Bot_Say( "rp-bot: on %s point %d's landing isn't there: waiting for it\n", bot.map, bot.at + 1 );
+				bot.land_said = 1;
+				bot.best_t = now;
+				Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+				return;
+			}
+		}
+		else
+		{
+			bot.land_wait_t = 0.0;
+			bot.land_said = 0;
 		}
 
 		/* a door opening ahead, near: he waits still for it, not
