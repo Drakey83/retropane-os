@@ -578,16 +578,23 @@ pub(super) fn frame_pass(
             // Commands past the frame's room are dropped: never
             // quietly (the tests walk every screen with the device's
             // pictures; this names one they missed).
+            // Each time a run of full frames begins (R1011: once a run
+            // hid which screen and whose commands filled it), with the
+            // program's share; the frame after is drawn whole by the shell.
             if frame.overflowed() && !ls.overflow_logged {
-                ls.overflow_logged = true;
+                let (from, to) = shell.program_span();
                 let _ = rp_logln!(
                     RunLog,
-                    "frame {}: full ({} commands), the rest dropped on {:?}",
+                    "frame {}: full ({} commands), the rest dropped on {:?} {:?}: the shell's first {}, the program's {} from there",
                     ls.frames + 1,
                     rp_draw::MAX_CMDS,
-                    shell.screen()
+                    shell.screen(),
+                    shell.title(),
+                    from,
+                    to.saturating_sub(from)
                 );
             }
+            ls.overflow_logged = frame.overflowed();
         } else {
             frame.clear();
         }

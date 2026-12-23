@@ -34,6 +34,9 @@ rp-app-classic = { path = "../../apps/classic" }
 # Test-only: the real Music behind the shell's keyboard button (R868:
 # the owner's "the keyboard button does nothing", over and over).
 rp-app-music = { path = "../../apps/music" }
+# Test-only: the real Calendar behind the shell (R1011: its Agenda filled
+# the shell's frame on the device and its foot tabs were dropped).
+rp-app-calendar = { path = "../../apps/calendar" }
 
 [lints]
 workspace = true

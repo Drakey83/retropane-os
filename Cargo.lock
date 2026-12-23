@@ -1593,6 +1593,7 @@ name = "rp-shell"
 version = "0.0.0"
 dependencies = [
  "rp-app",
+ "rp-app-calendar",
  "rp-app-classic",
  "rp-app-contacts",
  "rp-app-music",

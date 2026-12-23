@@ -10667,3 +10667,138 @@ fn weather_has_the_minimize_and_x_every_full_screen_app_has() {
     assert_eq!(s.screen(), Screen::Weather, "opened fresh");
     assert!(!s.targets().any(|t| t == Target::Minimize) || s.screen() != Screen::Today);
 }
+
+/// R1011 (the owner, os-slim kit, photo: Calendar's Agenda showed Today
+/// and Agenda along its foot, Day, Week and Month gone; the run's log:
+/// "frame 3562: full (256 commands), the rest dropped on Program"): the
+/// real Calendar on a busy Agenda, hosted by the shell in both looks,
+/// fits the shell's frame and keeps every foot tab's word.
+#[test]
+fn calendar_agenda_keeps_its_foot_tabs_in_both_looks() {
+    use rp_weather::settings::Appearance;
+    let (mut s, day) = reminders_shell();
+    for d in 0..14 {
+        for (h, m) in [(8, 0), (9, 30), (12, 0), (15, 0)] {
+            appointment(&mut s, day + d, h, m, &[], None);
+        }
+    }
+    s.use_programs(true);
+    let mut c = Box::new(rp_app_calendar::opened(day));
+    c.show(rp_app_calendar::View::Agenda);
+    s.open_program(Box::leak(c));
+    for look in [Appearance::Dark, Appearance::Light] {
+        s.wset.appearance = look;
+        s.dirty(Rect::new(0, 0, W, H));
+        let f = drawn(&mut s);
+        std::eprintln!(
+            "{look:?} at rest: {} commands, {:?}",
+            f.cmds().count(),
+            s.screen()
+        );
+        s.input(Input::PenDown { x: 240, y: 450 });
+        s.input(Input::PenMove { x: 240, y: 380 });
+        let g = drawn(&mut s);
+        std::eprintln!(
+            "{look:?} dragging: {} commands, overflowed {}",
+            g.cmds().count(),
+            g.overflowed()
+        );
+        s.input(Input::PenMove { x: 240, y: 300 });
+        let g = drawn(&mut s);
+        std::eprintln!(
+            "{look:?} dragging more: {} commands, overflowed {}",
+            g.cmds().count(),
+            g.overflowed()
+        );
+        s.input(Input::PenUp { x: 240, y: 300 });
+        for _ in 0..40 {
+            s.tick(s.now + 16);
+        }
+        let g = drawn(&mut s);
+        std::eprintln!(
+            "{look:?} after: {} commands, overflowed {}",
+            g.cmds().count(),
+            g.overflowed()
+        );
+        let words: std::vec::Vec<&[u8]> = f
+            .cmds()
+            .filter_map(|c| match *c {
+                Cmd::Text { text, .. } => Some(f.text_of(text)),
+                _ => None,
+            })
+            .collect();
+        for tab in [&b"Today"[..], b"Agenda", b"Day", b"Week", b"Month"] {
+            assert!(
+                words.contains(&tab),
+                "{look:?}: the foot tab {:?} dropped ({} commands)",
+                core::str::from_utf8(tab),
+                f.cmds().count()
+            );
+        }
+        assert!(!f.overflowed(), "{look:?}: {} commands", f.cmds().count());
+    }
+}
+
+/// How many cards [`Crowd`] draws.
+static CROWD: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// A program that draws [`CROWD`] cards, then its foot last (as every
+/// app's tabs): more than a frame holds while the count is big (R1011).
+struct Crowd;
+
+impl rp_app::Program for Crowd {
+    fn title(&self) -> &'static str {
+        "Crowd"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        for k in 0..CROWD.load(core::sync::atomic::Ordering::Relaxed) {
+            f.push(Cmd::Fill {
+                r: Rect::new((k % 40) as u16 * 12, 120 + (k / 40) as u16 * 4, 10, 3),
+                color: 0xFF40_4040,
+            });
+        }
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 560, W, 30),
+            color: 0xFF20_6080,
+        });
+    }
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+}
+
+/// R1011 (the owner, os-slim kit: Calendar's Day, Week and Month tabs
+/// gone; its log: "frame 3562: full (256 commands), the rest dropped on
+/// Program"): a full frame dropped the app's last commands, its foot, and
+/// the frames after it redrew only what changed, so the foot stayed
+/// missing. The frame after a full one is drawn whole.
+#[test]
+fn after_a_full_frame_the_next_is_drawn_whole() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let mut s = shell(true);
+    s.use_programs(true);
+    CROWD.store(MAX_CMDS, Relaxed);
+    s.open_program(Box::leak(Box::new(Crowd)));
+    for _ in 0..40 {
+        drawn(&mut s);
+        s.tick(s.now + 16);
+    }
+    s.dirty(Rect::new(0, 0, W, H));
+    assert!(drawn(&mut s).overflowed(), "the crowd fills the frame");
+    // It fits again; only a corner changes.
+    CROWD.store(8, Relaxed);
+    s.dirty(Rect::new(10, 130, 20, 20));
+    let next = drawn(&mut s);
+    assert!(!next.overflowed());
+    assert_eq!(
+        next.dirty(),
+        &[Rect::new(0, 0, W, H)],
+        "drawn whole after a full frame"
+    );
+    // A frame that fitted asks nothing more of the next.
+    s.dirty(Rect::new(10, 130, 20, 20));
+    assert_ne!(drawn(&mut s).dirty(), &[Rect::new(0, 0, W, H)]);
+}

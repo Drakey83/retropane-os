@@ -1650,6 +1650,14 @@ pub struct Shell {
     window_body: WindowBody,
     /// The floor of the last frame made ([`Self::floor`]).
     floor_was: Option<(Rect, Argb, Argb)>,
+    /// The last frame was full and dropped its last commands (R1011): the
+    /// next one is drawn whole, so what was dropped can't stay missing
+    /// behind redraws of only what changed (Calendar's Day, Week and Month
+    /// tabs, gone until the app closed).
+    dropped: bool,
+    /// Where the open program's commands began and ended in the last frame
+    /// (for the run log's line on a full frame, R1011).
+    prog_span: core::cell::Cell<(u16, u16)>,
     /// The host paints window backdrops ([`Self::use_backdrops`]).
     backdrops: bool,
     /// The previews' panels left out (mock-ups composite their own).
@@ -1991,6 +1999,8 @@ macro_rules! shell_start {
             notice_style: NoticeStyle::Toast,
             window_body: WindowBody::Tinted,
             floor_was: None,
+            dropped: false,
+            prog_span: core::cell::Cell::new((0, 0)),
             backdrops: false,
             panels_off: false,
             preview_home: NO_PREVIEW_HOME,
@@ -2730,7 +2740,7 @@ impl Shell {
     }
 
     /// The app's name in the title bar.
-    fn title(&self) -> &'static str {
+    pub fn title(&self) -> &'static str {
         if let Some(l) = &self.lock {
             return if l.mode == lock::Mode::Unlock {
                 "Locked"
@@ -4925,6 +4935,8 @@ impl Shell {
         let start = f.len();
         f.clip(Some(area));
         self.owning(|| p.draw(f, &cx));
+        self.prog_span
+            .set((start as u16, f.len().min(usize::from(u16::MAX)) as u16));
         f.clip(None);
         if light {
             f.map_colors_from(start, |c, text| look_color(c, text, style));
@@ -6193,6 +6205,13 @@ impl Shell {
         }
     }
 
+    /// Where the open program's commands began and ended in the last frame
+    /// drawn: what the shell drew before it, and the program's own share.
+    #[must_use]
+    pub fn program_span(&self) -> (u16, u16) {
+        self.prog_span.get()
+    }
+
     /// Fills `f` with the changed rectangles and the whole scene, and
     /// forgets the changes.
     pub fn frame(&mut self, f: &mut Frame) {
@@ -6231,6 +6250,9 @@ impl Shell {
             }
         }
         self.damaged = 0;
+        if core::mem::take(&mut self.dropped) {
+            f.damage(Rect::new(0, 0, W, H));
+        }
         // An app's own window under it (R201), carried by the frame; where
         // it came, went or changed, everything under it is new (not on the
         // way back to Today's kept picture, already right).
@@ -6283,6 +6305,7 @@ impl Shell {
             self.glow_pass(f, start);
         }
         self.contrast_pass(f, 0);
+        self.dropped = f.overflowed();
         // The list kept for the next frame, and a restatement's areas:
         // where this list differs from the last one drawn.
         let restated = core::mem::take(&mut self.restated);
