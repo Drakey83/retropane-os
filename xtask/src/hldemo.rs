@@ -426,6 +426,10 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
     let mut pts: Vec<Pt> = Vec::new();
     let mut forced: Vec<bool> = Vec::new();
     let mut takeoff: Option<(usize, [f32; 3])> = None;
+    // the fall's slope touches: its downward speed cut by more than 150
+    // units a second in a frame, which gravity never does (c1a1c's shaft:
+    // 805 to 243, then 1,475 to 380, the runner sliding 2,264 down unhurt)
+    let mut slid = false;
     let mut used: Option<[f32; 3]> = None;
     for (i, x) in s.iter().enumerate() {
         let next = s.get(i + 1);
@@ -445,6 +449,10 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
             "walk"
         } else {
             // in the air: where it left the ground is kept
+            if takeoff.is_some() && i > 0 && !s[i - 1].ground && x.vel[2] - s[i - 1].vel[2] > 150.0
+            {
+                slid = true;
+            }
             if takeoff.is_none() && pts.last().is_some() && x.buttons & IN_JUMP != 0 {
                 takeoff = Some((pts.len() - 1, pts[pts.len() - 1].at));
             } else if takeoff.is_none() && pts.last().is_some() {
@@ -461,11 +469,12 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
                 pts[k].act = "jump";
                 forced[k] = true;
             }
+            let slide = std::mem::take(&mut slid);
             if at[2] < from[2] - 64.0 {
                 this_forced = true;
                 pts.push(Pt {
                     at,
-                    act: "drop",
+                    act: if slide { "slide" } else { "drop" },
                     use_at: None,
                 });
                 forced.push(true);
@@ -543,7 +552,10 @@ fn cut_loops(p: Vec<Pt>) -> Vec<Pt> {
             if !stretch.is_empty()
                 && stretch.iter().all(|q| {
                     q.use_at.is_none()
-                        && matches!(q.act, "walk" | "crouch" | "climb" | "drop" | "jump")
+                        && matches!(
+                            q.act,
+                            "walk" | "crouch" | "climb" | "drop" | "slide" | "jump"
+                        )
                 })
                 && stretch.iter().any(|q| dist(q.at, out[k].at) > 96.0)
             {
@@ -962,8 +974,17 @@ mod tests {
     /// on the ground unless `air`, the buttons given; `msg` the frame's
     /// message.
     fn demo(frames: &[([f32; 3], bool, u16, &[u8])]) -> Vec<u8> {
+        let v: Vec<_> = frames
+            .iter()
+            .map(|&(o, a, b, m)| (o, a, b, m, 0.0))
+            .collect();
+        demo_v(&v)
+    }
+
+    /// As [`demo`], each frame with its downward speed.
+    fn demo_v(frames: &[([f32; 3], bool, u16, &[u8], f32)]) -> Vec<u8> {
         let mut seg = Vec::new();
-        for &(org, air, buttons, msg) in frames {
+        for &(org, air, buttons, msg, vz) in frames {
             seg.push(1u8);
             seg.extend_from_slice(&0f32.to_le_bytes());
             seg.extend_from_slice(&0u32.to_le_bytes());
@@ -973,6 +994,7 @@ mod tests {
             for (k, v) in org.iter().enumerate() {
                 info[SIMORG + 4 * k..SIMORG + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
             }
+            info[SIMVEL + 8..SIMVEL + 12].copy_from_slice(&vz.to_le_bytes());
             info[VIEW_Z..VIEW_Z + 4].copy_from_slice(&28f32.to_le_bytes());
             info[CMD_BUTTONS..CMD_BUTTONS + 2].copy_from_slice(&buttons.to_le_bytes());
             seg.extend_from_slice(&info);
@@ -1151,6 +1173,45 @@ mod tests {
         let acts: Vec<(&str, f32)> = p.iter().map(|q| (q.act, q.at[0])).collect();
         assert!(acts.contains(&("jump", 290.0)), "the takeoff: {acts:?}");
         assert!(acts.contains(&("drop", 700.0)), "the landing: {acts:?}");
+    }
+
+    /// c1a1c's shaft: a fall whose speed is cut mid-air (a slope touched)
+    /// is a slide; one gravity alone sets is a drop.
+    #[test]
+    fn a_fall_cut_short_by_slopes_is_a_slide() {
+        let run = |cut: bool| {
+            let mut f: Vec<([f32; 3], bool, u16, &[u8], f32)> = Vec::new();
+            for i in 0..30u8 {
+                f.push(([f32::from(i) * 10.0, 0.0, 36.0], false, 0, b"", 0.0));
+            }
+            for i in 0..20u8 {
+                let vz = if cut && i == 10 {
+                    -100.0
+                } else {
+                    -8.0 * f32::from(i) - 400.0
+                };
+                f.push((
+                    [300.0 + f32::from(i) * 10.0, 0.0, 36.0 - f32::from(i) * 50.0],
+                    true,
+                    0,
+                    b"",
+                    vz,
+                ));
+            }
+            for i in 0..30u8 {
+                f.push((
+                    [500.0 + f32::from(i) * 10.0, 0.0, -1000.0],
+                    false,
+                    0,
+                    b"",
+                    0.0,
+                ));
+            }
+            let p = path(&parse(&demo_v(&f)).unwrap()[0]).unwrap();
+            p.iter().find(|q| q.at[0] == 500.0).map(|q| q.act)
+        };
+        assert_eq!(run(true), Some("slide"));
+        assert_eq!(run(false), Some("drop"));
     }
 
     #[test]

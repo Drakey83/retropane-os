@@ -84,7 +84,10 @@ static void Bot_Say( const char *fmt, ... )
 }
 
 /* a route point: where the feet go, and how */
-enum { ACT_WALK, ACT_CROUCH, ACT_JUMP, ACT_DROP, ACT_CLIMB, ACT_SWIM, ACT_LIFT, ACT_DOOR, ACT_BREAK };
+/* ACT_SLIDE: a taught drop down slopes (the runner's fall cut short by
+   each touch), followed as a drop with no free-fall gap check: on a slope
+   he gains speed across, so the fall's reach doesn't hold (c1a1c's shaft) */
+enum { ACT_WALK, ACT_CROUCH, ACT_JUMP, ACT_DROP, ACT_CLIMB, ACT_SWIM, ACT_LIFT, ACT_DOOR, ACT_BREAK, ACT_SLIDE };
 /* a leg's end */
 enum { END_LEVEL, END_USE, END_TOUCH };
 
@@ -309,7 +312,7 @@ static int Bot_Way( const char *map, const char *from )
 
 static int Bot_Act( const char *w )
 {
-	static const char *names[] = { "walk", "crouch", "jump", "drop", "climb", "swim", "lift", "door", "break" };
+	static const char *names[] = { "walk", "crouch", "jump", "drop", "climb", "swim", "lift", "door", "break", "slide" };
 
 	for( int i = 0; i < (int)ARRAYSIZE( names ); i++ )
 		if( !Q_strcmp( w, names[i] ))
@@ -1940,7 +1943,7 @@ void RP_Bot( void )
 		   water: 40 up or down) */
 		/* (a drop: reached once over it and below where it starts; the
 		   route's feet and the hull's can differ by a step) */
-		if(( p->act == ACT_DROP && dxy < 48.0f && dz > -40.0f )
+		if((( p->act == ACT_DROP || p->act == ACT_SLIDE ) && dxy < 48.0f && dz > -40.0f )
 			|| ( dxy < 32.0f && fabsf( dz ) < (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? 48.0f : 40.0f )))
 		{
 			if( p->last )
