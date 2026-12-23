@@ -685,15 +685,23 @@ int RP_TapeEvents( void )
 		   (1.0500 against the taped 1.1000, his first falling step not yet
 		   run: -24.80 against -49.60), and every such segment drifted at
 		   its first mark (K13's fourth X51v run, 2026-12-22) */
+		/* the load puts the game one server step on from its save (K13's
+		   fifth X51v run, 2026-12-23: every save held to the taped time
+		   began a step late, 1.1500 against 1.1000), so the save waits
+		   until a step on reaches the taped start, the server's own step
+		   (sv.frametime; a frame spent measuring it put the PC's save a
+		   step late too) */
 		if( active && tape.mode == 2 && !tape.only )
 		{
 			double want = T_TapedTime( tape.seg, sv.name );
 
-			if( want > 0.0 && sv.time + 0.0001 < want )
+			if( want > 0.0 && sv.time + sv.frametime + 0.0001 < want )
 				return 0;
 		}
 		if( active )
 		{
+			if( tape.mode == 2 )
+				Con_Printf( "rp-tape: segment %d's save at server time %.4f\n", tape.seg, sv.time );
 			/* the old one gone first, so a save that didn't take is seen
 			   as one (below), never loaded in its place */
 			FS_Delete( va( "save/rpt-%03d.sav", tape.seg ));
@@ -722,6 +730,20 @@ int RP_TapeEvents( void )
 				tape.saving, sv.name );
 			tape.state = T_IDLE;
 			return 0;
+		}
+		/* a played segment begins at the server time its tape began at:
+		   from c1a1 on the X51v's client came back from the load one
+		   server frame sooner than the PC's (1.0500 against 1.1000, the
+		   saves both at 1.0500), at the same place and speed; each such
+		   segment drifted at its first mark on the clock alone (K13's
+		   sixth X51v run, 2026-12-23). The server runs on to the taped
+		   time with no moves, and T_Begin puts him at his taped start */
+		if( tape.mode == 2 )
+		{
+			double want = T_TapedTime( tape.seg, sv.name );
+
+			if( want > 0.0 && sv.time + 0.0001 < want )
+				return 0;
 		}
 		T_Begin( );
 		return tape.state == T_RUN;
