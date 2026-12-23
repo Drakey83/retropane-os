@@ -426,8 +426,12 @@ fn a_map_that_does_not_hold_together_is_refused() {
     put(&mut b, 12, w.map.parked.counts[0] + 1); // frames disagree with the set
     cases.push(b);
     let mut b = good.clone();
-    let last = b.len() - 4;
+    let last = b.len() - 8; // (the whole set's count after it: none)
     put(&mut b, last, 0); // the set's last word gone: frames disagree
+    cases.push(b);
+    let mut b = good.clone();
+    let n = b.len();
+    put(&mut b, n - 4, FrameSet::WORDS as u32 + 1); // too many whole words
     cases.push(b);
     let mut b = good.clone();
     let c = (1..=CLASSES)
@@ -467,4 +471,80 @@ fn a_run_hash_sees_order_place_and_every_byte() {
     assert_ne!(h, run_hash(&mut mem, 0, &[0, 1]), "a frame short");
     mem.page(2)[4095] ^= 1;
     assert_ne!(h, run_hash(&mut mem, 0, &[0, 1, 2]), "the last byte");
+}
+
+/// R995: `count` pages kept whole, each a frame of its own with its own
+/// bytes (the freeze's incompressible pages).
+fn whole_pages(w: &mut World, count: usize) -> Vec<(usize, u8)> {
+    (0..count)
+        .map(|i| {
+            let f = w.frames.alloc(0).unwrap();
+            let v = (i * 13 + 1) as u8;
+            w.mem.page(f).fill(v);
+            w.map.whole.insert(f);
+            (f, v)
+        })
+        .collect()
+}
+
+#[test]
+fn whole_pages_go_out_after_the_store_in_runs_of_their_own_and_come_back() {
+    let mut w = World::new();
+    let objects = w.fill(300);
+    let zframes = w.zpool.stats().0;
+    let kept = whole_pages(&mut w, 300);
+    let free0 = w.frames.free_frames();
+    let out = w.out().unwrap();
+    let runs = zframes.div_ceil(RUN_FRAMES) + 300usize.div_ceil(RUN_FRAMES);
+    assert_eq!((out.frames, out.runs), ((zframes + 300) as u32, runs as u32));
+    assert_eq!(w.frames.free_frames(), free0 + zframes + 300, "the game gets them too");
+    // the record carries them
+    let mut rec = vec![0u8; w.map.encoded_len()];
+    w.map.encode(&mut rec);
+    let mut again = Box::new(TierMap::new());
+    again.decode(&rec).unwrap();
+    assert!(*again == *w.map);
+    w.game();
+    let back = w.back().unwrap();
+    assert_eq!((back.frames, back.moved), ((zframes + 300) as u32, 0));
+    for &(f, v) in &kept {
+        assert!(!w.frames.is_free(f), "taken back");
+        assert!(w.mem.page(f).iter().all(|&b| b == v), "frame {f} as it was");
+    }
+    w.check(&objects);
+}
+
+#[test]
+fn a_whole_page_taken_meanwhile_comes_back_elsewhere_and_is_named_in_the_moves() {
+    let mut w = World::new();
+    let objects = w.fill(100);
+    let kept = whole_pages(&mut w, 20);
+    w.out().unwrap();
+    let (f, v) = kept[7];
+    assert!(w.frames.take(f));
+    w.game();
+    let back = w.back().unwrap();
+    assert_eq!(back.moved, 1);
+    let to = w.moves.get(f).unwrap();
+    assert_ne!(to, f);
+    assert!(w.mem.page(to).iter().all(|&b| b == v), "its bytes at the new frame");
+    w.check(&objects);
+}
+
+#[test]
+fn a_whole_frame_also_in_the_store_is_a_broken_map() {
+    let mut w = World::new();
+    w.fill(50);
+    let _ = whole_pages(&mut w, 3);
+    w.out().unwrap();
+    let mut rec = vec![0u8; w.map.encoded_len()];
+    let store_frame = w.map.parked.set.iter().next().unwrap();
+    let mut bad = w.map.clone();
+    bad.whole.insert(store_frame);
+    let mut rec2 = vec![0u8; bad.encoded_len()];
+    bad.encode(&mut rec2);
+    w.map.encode(&mut rec);
+    let mut m = Box::new(TierMap::new());
+    assert_eq!(m.decode(&rec2), Err(TierError::BadMap));
+    m.decode(&rec).unwrap();
 }

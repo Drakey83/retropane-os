@@ -744,7 +744,7 @@ impl rp_mode::Steps for Steps<'_, '_> {
                     && let Some(swap) = self.game.swap
                 {
                     let t1 = rt::ticks();
-                    match tier_out(&swap) {
+                    match tier_out(&swap, self.shell_pages) {
                         Ok(m) => {
                             self.costs.tier.frames = m.frames;
                             self.costs.tier.runs = m.runs;
@@ -1337,7 +1337,7 @@ static SWAP_ID: Global<Option<Identity>> = Global::new(None);
 /// store as it was; the key forgotten).
 #[inline(never)]
 #[optimize(size)]
-fn tier_out(swap: &Swap) -> Result<gtier::Moved, &'static str> {
+fn tier_out(swap: &Swap, shell_pages: usize) -> Result<gtier::Moved, &'static str> {
     let n = SWAPS.with(|s| {
         *s = s.wrapping_add(1);
         *s
@@ -1346,8 +1346,10 @@ fn tier_out(swap: &Swap) -> Result<gtier::Moved, &'static str> {
     SWAP_ID.with(|i| *i = Some(swap.card));
     SWAP_CF.with(|c| *c = swap.cf);
     SWAP_CIPHER.with(|c| *c = Some(swap_cipher(n)));
+    let file_runs = (swap.blocks / RUN_BLOCKS) as usize;
     let out = if swap.cf != 0 {
         with_cf_swap(swap.cf, &mut |card, frames, mem, store, map| {
+            whole_out(map, store.frame_set().len(), file_runs, shell_pages);
             map.swap_out(store, frames, &mut StorePages(mem), card)
                 .map_err(tier_error)
         })
@@ -1358,6 +1360,7 @@ fn tier_out(swap: &Swap) -> Result<gtier::Moved, &'static str> {
                 None => Err(("no card", host)),
             },
             &mut |card, frames, mem, store, map| {
+                whole_out(map, store.frame_set().len(), file_runs, shell_pages);
                 map.swap_out(store, frames, &mut StorePages(mem), card)
                     .map_err(tier_error)
             },
@@ -1368,6 +1371,30 @@ fn tier_out(swap: &Swap) -> Result<gtier::Moved, &'static str> {
         forget_cipher();
     }
     out
+}
+
+/// R995: the freeze's whole pages (incompressible, a frame each) named
+/// for the tier to write after the store, as many as the swap file has
+/// runs left for (an older 8 MiB file takes what fits; the rest stay in
+/// RAM as before). Rule 0: Linux's zswap writes back what it could not
+/// compress to the swap device too; ours writes them once, in whole runs,
+/// beside the store, so the game's heap no longer swings by what the
+/// shell happened to hold (runs today-0223 and -0227: 1,013 and 1,295 such
+/// pages, a 1 MiB swing, and c2a5f's heap out by 270 KiB).
+fn whole_out(map: &mut gtier::TierMap, stored: usize, file_runs: usize, shell_pages: usize) {
+    map.whole.clear();
+    let room = file_runs.saturating_sub(stored.div_ceil(RUN_FRAMES)) * RUN_FRAMES;
+    TABLE.with(|t| {
+        if let Some(table) = t.as_deref().and_then(|t| t.get(..shell_pages)) {
+            for e in table
+                .iter()
+                .filter(|e| **e & freeze::WHOLE != 0)
+                .take(room)
+            {
+                map.whole.insert((*e & !freeze::WHOLE) as usize);
+            }
+        }
+    });
 }
 
 /// The full tier back: the card started afresh (the game may have started
@@ -1403,11 +1430,13 @@ fn tier_in(shell_pages: usize) -> Result<(gtier::Moved, Option<Identity>), &'sta
     };
     TABLE.with(|t| {
         if let Some(table) = t.as_deref_mut().and_then(|t| t.get_mut(..shell_pages)) {
-            for e in table
-                .iter_mut()
-                .filter(|e| **e != freeze::ZERO && **e & freeze::WHOLE == 0)
-            {
-                if let Some(q) = moves.rehome(*e) {
+            for e in table.iter_mut().filter(|e| **e != freeze::ZERO) {
+                if *e & freeze::WHOLE != 0 {
+                    // R995: a whole page's frame that came back elsewhere
+                    if let Some(to) = moves.get((*e & !freeze::WHOLE) as usize) {
+                        *e = freeze::WHOLE | to as u32;
+                    }
+                } else if let Some(q) = moves.rehome(*e) {
                     *e = q;
                 }
             }

@@ -95,6 +95,13 @@ pub enum TierError {
 pub struct TierMap {
     /// The store as it went out.
     pub parked: Parked,
+    /// R995: the frozen pages kept whole (incompressible: LZ4 left them
+    /// over [`rp_kernel_mm::zpool::MAX_OBJECT`]), filled by the caller
+    /// before [`swap_out`](Self::swap_out) and written after the store's
+    /// frames in runs of their own, so the game gets their frames too
+    /// (runs today-0223 and today-0227: 1,013 and 1,295 of them, 4-5 MiB,
+    /// had stayed in RAM, and c2a5f's heap ran out by 270 KiB).
+    pub whole: FrameSet,
     /// Runs written.
     pub runs: u32,
     /// Each run's hash.
@@ -149,6 +156,7 @@ impl TierMap {
     pub const fn new() -> Self {
         Self {
             parked: Parked::new(),
+            whole: FrameSet::new(),
             runs: 0,
             hashes: [0; MAX_RUNS],
             out: false,
@@ -169,13 +177,23 @@ impl TierMap {
         if self.out {
             return Err(TierError::State);
         }
-        let count = zpool.frame_set().len();
-        let runs = count.div_ceil(RUN_FRAMES);
+        let stored = zpool.frame_set().len();
+        let whole = self.whole.len();
+        let store_runs = stored.div_ceil(RUN_FRAMES);
+        let runs = store_runs + whole.div_ceil(RUN_FRAMES);
+        if runs > MAX_RUNS {
+            return Err(TierError::BadMap);
+        }
         {
             let mut buf = [0u16; RUN_FRAMES];
-            let mut all = zpool.frame_set().iter();
+            let mut store = zpool.frame_set().iter();
+            let mut kept = self.whole.iter();
             for (run, hash) in self.hashes[..runs].iter_mut().enumerate() {
-                let n = next_run(&mut all, &mut buf);
+                let n = if run < store_runs {
+                    next_run(&mut store, &mut buf)
+                } else {
+                    next_run(&mut kept, &mut buf)
+                };
                 let r = run as u32;
                 *hash = run_hash(mem, r, &buf[..n]);
                 card.write_run(mem, r, &buf[..n])
@@ -183,9 +201,10 @@ impl TierMap {
             }
         }
         zpool.detach(&mut self.parked);
-        for f in self.parked.set.iter() {
+        for f in self.parked.set.iter().chain(self.whole.iter()) {
             frames.free(f);
         }
+        let count = stored + whole;
         self.runs = runs as u32;
         self.out = true;
         Ok(Moved {
@@ -216,29 +235,37 @@ impl TierMap {
         if stored != 0 || held != 0 {
             return Err(TierError::Busy);
         }
-        let set = &self.parked.set;
+        let (set, whole) = (&self.parked.set, &self.whole);
         // Before anything changes: how many must move (no room for them is
         // found below, and every take given back).
-        let taken = set.iter().filter(|&f| !frames.is_free(f)).count();
+        let taken = set
+            .iter()
+            .chain(whole.iter())
+            .filter(|&f| !frames.is_free(f))
+            .count();
         if taken > MAX_MOVES {
             return Err(TierError::Occupied(taken as u32));
         }
         *moves = Moves::new();
         // Every free one taken back first; only then are the rest moved, so
         // a frame handed out for a move is never one the set still needs.
-        for f in set.iter() {
+        for f in set.iter().chain(whole.iter()) {
             if !frames.take(f) {
                 let _ = moves.push(f, usize::MAX >> 1);
             }
         }
         let mut placed = Moves::new();
-        for f in set.iter().filter(|&f| moves.get(f).is_some()) {
+        for f in set
+            .iter()
+            .chain(whole.iter())
+            .filter(|&f| moves.get(f).is_some())
+        {
             match FrameAlloc::alloc(frames, 0) {
                 Some(to) => {
                     let _ = placed.push(f, to);
                 }
                 None => {
-                    give_back(frames, set, &placed, moves);
+                    give_back(frames, set, whole, &placed, moves);
                     return Err(TierError::Occupied(taken as u32));
                 }
             }
@@ -246,14 +273,20 @@ impl TierMap {
         *moves = placed;
         let mut buf = [0u16; RUN_FRAMES];
         let mut done = Moved {
-            frames: set.len() as u32,
+            frames: (set.len() + whole.len()) as u32,
             runs: self.runs,
             moved: moves.len() as u32,
             retried: 0,
         };
-        let mut all = set.iter();
+        let store_runs = set.len().div_ceil(RUN_FRAMES);
+        let mut store = set.iter();
+        let mut kept = whole.iter();
         for (run, &want) in self.hashes[..self.runs as usize].iter().enumerate() {
-            let n = next_run(&mut all, &mut buf);
+            let n = if run < store_runs {
+                next_run(&mut store, &mut buf)
+            } else {
+                next_run(&mut kept, &mut buf)
+            };
             for f in &mut buf[..n] {
                 *f = moves.map(usize::from(*f)) as u16;
             }
@@ -261,7 +294,7 @@ impl TierMap {
             let mut ok = false;
             for attempt in 0..2 {
                 if card.read_run(mem, r, &buf[..n]).is_err() {
-                    give_back(frames, set, moves, moves);
+                    give_back(frames, set, whole, moves, moves);
                     return Err(TierError::Card(r));
                 }
                 if run_hash(mem, r, &buf[..n]) == want {
@@ -271,12 +304,12 @@ impl TierMap {
                 }
             }
             if !ok {
-                give_back(frames, set, moves, moves);
+                give_back(frames, set, whole, moves, moves);
                 return Err(TierError::Damaged(r));
             }
         }
         if let Err(e) = zpool.attach(mem, &self.parked, moves) {
-            give_back(frames, set, moves, moves);
+            give_back(frames, set, whole, moves, moves);
             return Err(match e {
                 AttachError::Busy => TierError::Busy,
                 AttachError::Broken => TierError::BadMap,
@@ -289,20 +322,17 @@ impl TierMap {
     /// Bytes [`encode`](Self::encode) writes.
     #[must_use]
     pub fn encoded_len(&self) -> usize {
-        let words = self.used_words();
-        FIXED + 4 * self.runs as usize + 4 * words
-    }
-
-    fn used_words(&self) -> usize {
-        let w = self.parked.set.words();
-        w.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1)
+        let words = used_words(&self.parked.set);
+        let whole = used_words(&self.whole);
+        FIXED + 4 * self.runs as usize + 4 * words + 4 + 4 * whole
     }
 
     /// Writes the map into a return-record section (`out` is
     /// [`encoded_len`](Self::encoded_len) bytes): counts, list heads, run
     /// hashes, then the set's words up to its last frame.
     pub fn encode(&self, out: &mut [u8]) {
-        let words = self.used_words();
+        let words = used_words(&self.parked.set);
+        let whole = used_words(&self.whole);
         let mut at = 0;
         let mut put = |b: &[u8]| {
             out[at..at + b.len()].copy_from_slice(b);
@@ -324,6 +354,10 @@ impl TierMap {
         for w in &self.parked.set.words()[..words] {
             put(&w.to_le_bytes());
         }
+        put(&(whole as u32).to_le_bytes());
+        for w in &self.whole.words()[..whole] {
+            put(&w.to_le_bytes());
+        }
     }
 
     /// Reads a map back from a record section, checking that it holds
@@ -340,7 +374,12 @@ impl TierMap {
         if out > 1 || runs > MAX_RUNS || words > FrameSet::WORDS {
             return Err(TierError::BadMap);
         }
-        if b.len() != FIXED + 4 * runs + 4 * words {
+        let whole_at = FIXED + 4 * runs + 4 * words;
+        if b.len() < whole_at + 4 {
+            return Err(TierError::BadMap);
+        }
+        let whole_words = word(whole_at) as usize;
+        if whole_words > FrameSet::WORDS || b.len() != whole_at + 4 + 4 * whole_words {
             return Err(TierError::BadMap);
         }
         let mut m = Parked::new();
@@ -355,9 +394,14 @@ impl TierMap {
         for (i, w) in m.set.words_mut()[..words].iter_mut().enumerate() {
             *w = word(set_at + 4 * i);
         }
+        let mut kept = FrameSet::new();
+        for (i, w) in kept.words_mut()[..whole_words].iter_mut().enumerate() {
+            *w = word(whole_at + 4 + 4 * i);
+        }
         let n = m.set.len();
         if m.counts[0] as usize != n
-            || n.div_ceil(RUN_FRAMES) != runs
+            || n.div_ceil(RUN_FRAMES) + kept.len().div_ceil(RUN_FRAMES) != runs
+            || kept.iter().any(|f| m.set.contains(f))
             || m.partial[0] != 0
             || m.partial[1..]
                 .iter()
@@ -366,6 +410,7 @@ impl TierMap {
             return Err(TierError::BadMap);
         }
         self.parked = m;
+        self.whole = kept;
         self.runs = runs as u32;
         self.hashes = [0; MAX_RUNS];
         for (i, h) in self.hashes[..runs].iter_mut().enumerate() {
@@ -387,10 +432,11 @@ const FIXED: usize = 24 + 2 * (CLASSES + 1) + PARTIAL_PAD;
 fn give_back<const N: usize>(
     frames: &mut Frames<N>,
     set: &FrameSet,
+    whole: &FrameSet,
     placed: &Moves,
     pending: &Moves,
 ) {
-    for f in set.iter() {
+    for f in set.iter().chain(whole.iter()) {
         let at = match (pending.get(f), placed.get(f)) {
             (None, _) => f,
             (Some(_), Some(to)) => to,
@@ -398,6 +444,11 @@ fn give_back<const N: usize>(
         };
         let _ = frames.free(at);
     }
+}
+
+/// A set's words up to its last frame.
+fn used_words(set: &FrameSet) -> usize {
+    set.words().iter().rposition(|&x| x != 0).map_or(0, |i| i + 1)
 }
 
 const _: () = assert!(PAGE * RUN_FRAMES == 1 << 20);
