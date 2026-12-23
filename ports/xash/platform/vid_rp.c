@@ -172,6 +172,12 @@ static void RP_FrameRate( void )
 	static int      asked = -1;
 	static uint64_t since;
 	static uint     counted;
+	/* the owner, 2026-12-22: frame time first, the worst frame never
+	   under 30 a second: each frame's own time, the slowest and those
+	   over 33.3 ms (30 a second) and 22.2 ms (45), in the five seconds
+	   and over the whole run */
+	static uint64_t last_at;
+	static uint     last_frame, worst_us, over30, over45, run_worst_us, run_over30, run_frames;
 	uint64_t        now, span;
 
 	if( asked < 0 )
@@ -180,6 +186,19 @@ static void RP_FrameRate( void )
 		return;
 
 	now = rp_time_us();
+	if( vid_rp.frames != last_frame )
+	{
+		if( last_at && vid_rp.frames == last_frame + 1 )
+		{
+			uint us = (uint)( now - last_at );
+
+			worst_us = us > worst_us ? us : worst_us;
+			over30 += us > 33333u;
+			over45 += us > 22222u;
+		}
+		last_frame = vid_rp.frames;
+		last_at = now;
+	}
 	if( !since )
 	{
 		since = now;
@@ -200,6 +219,12 @@ static void RP_FrameRate( void )
 		// line there)
 		fprintf( stderr, "rp-note: frame rate:|%u.%u a second|%u.%u ms a frame|(%u frames in %u ms)\n",
 			tenths / 10, tenths % 10, mean_us / 1000, ( mean_us % 1000 ) / 100, n, (uint)( span / 1000 ));
+		run_worst_us = worst_us > run_worst_us ? worst_us : run_worst_us;
+		run_over30 += over30;
+		run_frames += n;
+		fprintf( stderr, "rp-frametime: the slowest frame %u.%u ms; %u of %u over 33.3 ms (under 30 a second), %u over 22.2 ms (under 45); the run so far: the slowest %u.%u ms, %u of %u over 33.3 ms\n",
+			worst_us / 1000, ( worst_us % 1000 ) / 100, over30, n, over45, run_worst_us / 1000, ( run_worst_us % 1000 ) / 100, run_over30, run_frames );
+		worst_us = over30 = over45 = 0;
 	}
 	since = now;
 	counted = vid_rp.frames;
