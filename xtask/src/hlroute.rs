@@ -1585,6 +1585,44 @@ fn target_for(s: &dyn Space, nav: &Nav, o: Opener) -> Option<Target> {
     }
 }
 
+/// Where a ride that carries the player into the map ends (K13: c0a0e's
+/// arrival is in the intro's tram, a func_tracktrain, so the entry box has
+/// no floor of the map's own and the map had no route; the bot sat in the
+/// stopped tram): the train whose track starts nearest the entry, its
+/// path_track chain followed from that start to its last point (no next,
+/// or one already seen), and a box round that point tall enough for the
+/// train's floor whatever its height key. None without such a train.
+fn ride_end(ents: &[Ent], at: V3) -> Option<(V3, V3)> {
+    let named = |n: &str| {
+        ents.iter()
+            .find(|e| e.class() == "path_track" && e.get("targetname") == Some(n))
+    };
+    let mut best: Option<(f32, &Ent)> = None;
+    for t in ents.iter().filter(|e| e.class() == "func_tracktrain") {
+        let Some(first) = t.get("target").and_then(named) else {
+            continue;
+        };
+        let o = first.origin();
+        let d = (o[0] - at[0]).hypot(o[1] - at[1]).hypot(o[2] - at[2]);
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, first));
+        }
+    }
+    let (_, mut p) = best?;
+    let mut seen = HashSet::new();
+    while let Some(next) = p.get("target").and_then(named) {
+        if !seen.insert(next.get("targetname")?.to_string()) {
+            break;
+        }
+        p = next;
+    }
+    let o = p.origin();
+    Some((
+        [o[0] - 96.0, o[1] - 96.0, o[2] - 256.0],
+        [o[0] + 96.0, o[1] + 96.0, o[2] + 256.0],
+    ))
+}
+
 /// A trigger's box grown by what the player reaches without a floor
 /// under him there: a jump up, a dive or a duck down.
 fn reachable(b: (V3, V3)) -> (V3, V3) {
@@ -1601,7 +1639,13 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
     let ents = s.ents();
     let fire = firers(ents);
     let mut notes = Vec::new();
-    let start = match start_in(s, nav, entry) {
+    let start = match start_in(s, nav, entry).or_else(|| {
+        ride_end(s.ents(), centre(entry))
+            .and_then(|b| start_in(s, nav, b))
+            .inspect(|_| {
+                notes.push("the entry is a ride's: the route starts where it ends".to_string())
+            })
+    }) {
         Some(n) => n,
         None => {
             return Route {
@@ -2757,6 +2801,51 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         }
+    }
+
+    /// The intro's tram: the ride's end is its track's last point, found
+    /// from the train whose track starts nearest the entry; a looping
+    /// track stops at the point that comes round again.
+    #[test]
+    fn ride_end_follows_the_nearest_trains_track() {
+        let ents = vec![
+            ent(&[("classname", "func_tracktrain"), ("target", "a1")]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "a1"),
+                ("origin", "0 0 0"),
+                ("target", "a2"),
+            ]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "a2"),
+                ("origin", "500 0 -100"),
+                ("target", "a3"),
+            ]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "a3"),
+                ("origin", "900 0 -200"),
+            ]),
+            ent(&[("classname", "func_tracktrain"), ("target", "b1")]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "b1"),
+                ("origin", "5000 0 0"),
+                ("target", "b2"),
+            ]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "b2"),
+                ("origin", "6000 0 0"),
+                ("target", "b1"),
+            ]),
+        ];
+        let (lo, hi) = ride_end(&ents, [10.0, 0.0, 40.0]).unwrap();
+        assert_eq!(centre((lo, hi)), [900.0, 0.0, -200.0]);
+        let (lo, hi) = ride_end(&ents, [5100.0, 0.0, 40.0]).unwrap();
+        assert_eq!(centre((lo, hi)), [5000.0, 0.0, 0.0]);
+        assert!(ride_end(&ents[1..4], [0.0; 3]).is_none());
     }
 
     /// A room 1024 x 512, floor at 0, ceiling 256, a wall across x = 480..544

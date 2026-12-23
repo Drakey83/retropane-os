@@ -585,13 +585,21 @@ static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dx
 }
 
 /* Gordon stands on something that moves by itself (a lift, a train, the
-   intro's tram): its velocity or its turning */
+   intro's tram): its velocity or its turning; or on a train no player
+   drives (func_tracktrain's "no control", spawnflag 2: the intro's tram),
+   stopped or not: its stops are the ride's, not the way's end (K13: at
+   c0a0c's start the tram waited, the route ran along its track, and he
+   was put 6,430 units out of the tram onto the rails after 8 s) */
 static int Bot_Riding( void )
 {
 	const edict_t *me = Bot_Player( );
 	const edict_t *g = me ? me->v.groundentity : NULL;
 
-	return g && !g->free && ( VectorLength( g->v.velocity ) > 1.0f || VectorLength( g->v.avelocity ) > 1.0f );
+	if( !g || g->free )
+		return 0;
+	if( VectorLength( g->v.velocity ) > 1.0f || VectorLength( g->v.avelocity ) > 1.0f )
+		return 2; // under way
+	return ( g->v.spawnflags & 2 ) && !Q_strcmp( SV_GetString( g->v.classname ), "func_tracktrain" );
 }
 
 static void Bot_Hold( const char *what, int *held, int want )
@@ -1764,7 +1772,9 @@ void RP_Bot( void )
 		   no route and ends the map itself): the ride is the way on, so
 		   no level change is forced while it moves (K13: the taped run
 		   forced c0a0e's at 10 s and skipped the ride's end) */
-		if( Bot_Riding( ))
+		/* (only while it moves: the intro's tram, stopped at c0a0e's end,
+		   held a map with no route for 30 minutes) */
+		if( Bot_Riding( ) == 2 )
 			bot.best_t = now;
 		/* no route here, or a route walked to its end without the level
 		   changing (a generated route that stops short: c1a1d's two
@@ -2068,6 +2078,15 @@ void RP_Bot( void )
 					}
 				}
 			}
+		}
+
+		/* a ride under way, its next point far across: he stands and rides
+		   (walking on inside the tram, as a person wouldn't, took him to
+		   its walls and doors) */
+		if( riding && dxy > 256.0f )
+		{
+			Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+			return;
 		}
 
 		/* how */
