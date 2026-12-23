@@ -1542,6 +1542,19 @@ fn door_needs(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, e: usize) -> Opt
     }
 }
 
+/// What a lift needs before it carries him: the chain that starts it,
+/// when it is named and something fires that name (K13 PC, c1a3a: the
+/// lift to c1a3b goes when its button inside is pressed, through a
+/// multi_manager; the route rode it with nothing pressed and the bot
+/// stood 240 s outside its shut doors). None: it goes by itself or on
+/// his weight (a func_plat).
+fn lift_needs(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, e: usize) -> Option<Opener> {
+    let n = ents[e]
+        .get("targetname")
+        .filter(|n| fire.contains_key(*n))?;
+    opener(ents, fire, n)
+}
+
 // ---- a map's route ----
 
 /// One leg: the nodes walked, then what is done at its end.
@@ -1774,6 +1787,7 @@ pub fn route_from(
         }
         let locked = |a: Act| match a {
             Act::Door(d) if !opened.contains(&d) && door_needs(ents, &fire, d).is_some() => 5000.0,
+            Act::Lift(e) if !opened.contains(&e) && lift_needs(ents, &fire, e).is_some() => 5000.0,
             _ => 0.0,
         };
         let goal = |n: u32| t.nodes.contains(&n);
@@ -1853,11 +1867,15 @@ pub fn route_from(
         // the first locked door on it: its opener goes first
         let mut inserted = false;
         for &(_, act) in &path {
-            let Act::Door(d) = act else { continue };
+            let (d, needs) = match act {
+                Act::Door(d) => (d, door_needs(ents, &fire, d)),
+                Act::Lift(e) => (e, lift_needs(ents, &fire, e)),
+                _ => continue,
+            };
             if opened.contains(&d) {
                 continue;
             }
-            match door_needs(ents, &fire, d) {
+            match needs {
                 None => {
                     opened.insert(d);
                 }
@@ -3406,6 +3424,26 @@ mod tests {
         let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
         assert!(r.reached, "{r:?}");
         assert!(r.legs[0].path.iter().any(|p| p.1 == Act::Lift(2)));
+        // named and started by a button (c1a3a's lift): the button first
+        b.ents[2] = ent(&[
+            ("classname", "func_train"),
+            ("target", "p1"),
+            ("targetname", "lift"),
+        ]);
+        b.ents.push(ent(&[
+            ("classname", "func_button"),
+            ("target", "lift"),
+            ("mins", "300 100 40"),
+            ("maxs", "304 108 48"),
+        ]));
+        let nav = Nav::build(&b);
+        let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
+        assert!(r.reached, "{r:?}");
+        assert!(
+            r.legs.len() == 2 && r.legs[0].end.starts_with("use func_button"),
+            "{r:?}"
+        );
+        assert!(r.legs[1].path.iter().any(|p| p.1 == Act::Lift(2)));
     }
 
     #[test]
