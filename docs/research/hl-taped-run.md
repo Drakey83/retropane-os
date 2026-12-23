@@ -559,3 +559,45 @@ anything else is built.
     did. Retaped so (3,878 frames, the boss dead in 91 s, on to c5a1) and
     `hl-tape play 98`: c4a1f into c4a3 replayed exactly (434 frames, 13
     marks; 3,878 frames, 121 marks).
+- 2026-12-22, 22:40: **the first taped runs on the X51v** (the bench kit,
+  retape 5's 100 tapes, the owner's "ready" at 21:30).
+  - Run 1 (switcher 9a3079d4) faulted 6 s in, twice (with and without
+    `-rpnoholdend`): a `strd` to the stack in the 1 ms pump, the IRQ's
+    own mode (spsr 0x93). `rp_irq_entry` called its handler on the
+    interrupted sp, which may be 4 mod 8 between two pushes; R999's u64
+    division and the mixer's tick then stored misaligned. Fixed in the
+    entry (R1002, 9865f576: sp rounded down to 8 for the call).
+  - Run 2 played segments 0 to 9, 8 exactly. Three faults, each a finding:
+    - "the move of frame 3 came at frame 6" on c0a0c and c1a0d: `-rpdemo`
+      starts a demo each time the client comes back, and a segment's
+      in-game load brings it back, so each segment spooled a demo header
+      (~40 s on the card) while the server ran frames with no moves. The
+      PC replay records no demo; the taped run now doesn't either.
+    - c1a0e left for c1a0a on frame 1 (a move missing the same way), the
+      bot went back a map, and every later tape was for another map than
+      the game's. Now a tape for another map hands over to the tape of
+      the map the game is on, the nearest number within 16 whose start
+      is within 64 units of the player (`T_Resync`).
+    - Out of memory on c1a1f, 17 maps in (`_Mem_Alloc` of 45 KiB, 36,676
+      KiB in use): the heap's lines say only its high water. Each played
+      segment's start now lists the engine's pools with their change, so
+      a pool that grows at every load shows itself.
+  - Run 3 (no demo, the resync, the pools listed): c0a0 and c0a0a exact,
+    then c0a0b "left at frame 1 for c1a1". The bot's clock watch (R791:
+    20 s of real time with the game's clock still, then the last autosave
+    loaded at 40 s) counted a taped map's two loads, the level change's
+    and the segment's own, over 40 s on the X51v, and loaded the card's
+    autosave, an earlier run's c1a1. Now the watch stands down while the
+    tape owns the game (`RP_TapeOwns`: every segment's save, load and
+    reconnect, and a played segment the bot hasn't taken).
+  - The pools on the X51v: 20 to 26 MiB live at each segment's start,
+    with no pool growing at every load (the PC's 46 segments the same),
+    but 35.3 MiB of heap in use when c1a2a's 1.66 MiB block was refused:
+    2 MiB free in 722 holes of the C heap, 3.5 MiB in the large blocks'
+    holes, none whole. Fragmentation over many maps, not a leak; Game
+    Mode's smaller heap meets it sooner (a reminder row for the owner's
+    long play). For the taped run: `hl-campaign taped` loads the runner
+    again, fresh, from the last segment begun (`+load rpt-NNN -rpfrom
+    N`, the X51v's own save at its start) when a leg ends short of the
+    game's end, as every segment was proven cold on the PC; a segment
+    that ends two legs stops the run.

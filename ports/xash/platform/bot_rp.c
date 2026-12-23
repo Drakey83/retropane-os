@@ -1276,12 +1276,23 @@ static void Bot_Assist( const botpoint_t *p, float d )
    whether in something solid) and the pause lifted; 40 s, the last
    autosave loaded; 80 s, on to the next map; 120 s, the run ends with
    its report. Each a counted assist. */
+int RP_TapeOwns( void );
+
 static void Bot_Watch( edict_t *me )
 {
 	static double seen = -1.0, since;
 	static int    stage;
 	double        still;
 
+	/* a taped run's segment, and its save and load, are the tape's: the
+	   watch starts again when the bot has the game (RP_TapeOwns) */
+	if( RP_TapeOwns( ))
+	{
+		seen = sv.time;
+		since = host.realtime;
+		stage = 0;
+		return;
+	}
 	if( sv.time != seen )
 	{
 		if( stage )

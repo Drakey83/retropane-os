@@ -301,10 +301,90 @@ static void T_Drift( void )
 	}
 }
 
+/* a played tape's header read alone: 1 when segment `seg` was taped on
+   `map` from within 64 units of `at` (the X51v's bot may finish a map by
+   another way than the taping did, or go back a map: the numbers then no
+   longer follow the game, and the tape of the map it is on is found) */
+static int T_Fits( int seg, const char *map, const float *at )
+{
+	char    path[64];
+	byte    h[4 + 32 + sizeof( begin_t )];
+	begin_t b;
+	file_t *f;
+	int     ok;
+	vec3_t  d;
+
+	if( seg < 0 || seg > 999 )
+		return 0;
+	Q_snprintf( path, sizeof( path ), "tapes/%03d.rpt", seg );
+	f = FS_Open( path, "rb", true );
+	if( !f )
+		return 0;
+	ok = FS_Read( f, h, sizeof( h )) == (fs_offset_t)sizeof( h );
+	FS_Close( f );
+	if( !ok || memcmp( h, "RPT3", 4 ))
+		return 0;
+	h[4 + 31] = 0;
+	if( Q_stricmp( (const char *)h + 4, map ))
+		return 0;
+	memcpy( &b, h + 4 + 32, sizeof( b ));
+	VectorSubtract( b.at, at, d );
+	return VectorLength( d ) <= 64.0f;
+}
+
+/* the server time segment `seg` was taped from, when it was taped on
+   `map`; -1 otherwise */
+static double T_TapedTime( int seg, const char *map )
+{
+	char    path[64];
+	byte    h[4 + 32 + sizeof( begin_t )];
+	begin_t b;
+	file_t *f;
+	int     ok;
+
+	Q_snprintf( path, sizeof( path ), "tapes/%03d.rpt", seg );
+	f = FS_Open( path, "rb", true );
+	if( !f )
+		return -1.0;
+	ok = FS_Read( f, h, sizeof( h )) == (fs_offset_t)sizeof( h );
+	FS_Close( f );
+	h[4 + 31] = 0;
+	if( !ok || memcmp( h, "RPT3", 4 ) || Q_stricmp( (const char *)h + 4, map ))
+		return -1.0;
+	memcpy( &b, h + 4 + 32, sizeof( b ));
+	return b.time;
+}
+
+/* the tape for the map the game is on, when segment `tape.seg`'s is for
+   another: the nearest number either way within 16 whose map and start
+   fit (T_Fits), or tape.seg as it was */
+static void T_Resync( void )
+{
+	edict_t *me = T_Player( );
+	int      k;
+
+	if( tape.mode != 2 || !tape.rescue || !me || T_Fits( tape.seg, sv.name, me->v.origin ))
+		return;
+	for( k = 1; k <= 16; k++ )
+	{
+		int seg = T_Fits( tape.seg + k, sv.name, me->v.origin ) ? tape.seg + k
+			: T_Fits( tape.seg - k, sv.name, me->v.origin ) ? tape.seg - k : -1;
+
+		if( seg >= 0 )
+		{
+			Con_Printf( "rp-tape: segment %d is taped for another map: %s's own, segment %d, takes over\n",
+				tape.seg, sv.name, seg );
+			tape.seg = seg;
+			return;
+		}
+	}
+}
+
 static void T_Begin( void )
 {
 	char path[64];
 
+	T_Resync( );
 	Q_strncpy( tape.map, sv.name, sizeof( tape.map ));
 	Q_snprintf( path, sizeof( path ), "tapes/%03d.rpt", tape.seg );
 	tape.frame = 0;
@@ -391,6 +471,14 @@ static void T_Begin( void )
 	tape.state = T_RUN;
 	T_Seed( );
 	Con_Printf( "rp-tape: segment %d (%s) %s\n", tape.seg, tape.map, tape.mode == 1 ? "taping" : "playing" );
+	/* a played segment's start lists the engine's pools, each with its
+	   change since the last segment's: the first X51v taped run ran out
+	   of memory 17 maps in (c1a1f, 36,676 KiB in use), and the heap's own
+	   lines say only its high water; a pool that grows at every load is
+	   the leak, one that comes and goes is a map's own size. A console
+	   command between frames: nothing the game computes */
+	if( tape.mode == 2 )
+		Cbuf_AddText( "memlist\n" );
 	{
 		mark_t m;
 
@@ -554,6 +642,16 @@ void RP_TapeSpawn( void )
    retape, 2026-12-22, a second check of c1a3 the same as the first, both
    apart from the recording, where the bot fought from 2 s in. While taped
    or played: from the segment and the frame, the same everywhere */
+/* the tape, not the bot, owns the game: a played segment the bot hasn't
+   taken over, and every segment's save, load and reconnect between them
+   (bot_rp.c's clock watch stands down: the first X51v taped runs' two
+   loads a map took over 40 s, and the watch loaded the card's last
+   autosave, an earlier run's c1a1, at c0a0b's start) */
+int RP_TapeOwns( void )
+{
+	return T_On( ) && tape.mode == 2 && ( tape.state != T_RUN || !tape.bot );
+}
+
 int RP_TapeCmdSeed( int seed )
 {
 	if( !T_On( ))
@@ -580,6 +678,20 @@ int RP_TapeEvents( void )
 	switch( tape.state )
 	{
 	case T_IDLE:
+		/* a played segment's save waits for the server's clock to reach
+		   the time its tape began from: the first frame with the client
+		   back comes after however many server frames the device's load
+		   took. The X51v's came one frame before the PC's from c1a1 on
+		   (1.0500 against the taped 1.1000, his first falling step not yet
+		   run: -24.80 against -49.60), and every such segment drifted at
+		   its first mark (K13's fourth X51v run, 2026-12-22) */
+		if( active && tape.mode == 2 && !tape.only )
+		{
+			double want = T_TapedTime( tape.seg, sv.name );
+
+			if( want > 0.0 && sv.time + 0.0001 < want )
+				return 0;
+		}
 		if( active )
 		{
 			/* the old one gone first, so a save that didn't take is seen
