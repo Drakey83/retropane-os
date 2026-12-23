@@ -2466,7 +2466,7 @@ fn hl_bot(rest: &[String]) -> Result {
 /// `check` with no number checks every kept segment, two processes side by
 /// side, and names each.
 /// How `cargo xtask hl-tape` is used.
-const HL_TAPE_USAGE: &str = "usage: cargo xtask hl-tape record [first-map|from:N|only:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]";
+const HL_TAPE_USAGE: &str = "usage: cargo xtask hl-tape record [first-map|from:N|only:N] [secs] | check [N|N,M,..] | play [N] | emu [secs] | emu-record [first-map|from:N] [secs]";
 
 fn hl_tape(rest: &[String]) -> Result {
     let root = workspace_root();
@@ -2477,6 +2477,12 @@ fn hl_tape(rest: &[String]) -> Result {
     // after the PC engine is built from the sources as they are
     if what == "emu" {
         return hl_tape_emu(rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(60));
+    }
+    if what == "emu-record" {
+        return hl_tape_emu_record(
+            rest.get(1).map_or("c0a0", String::as_str),
+            rest.get(2).and_then(|s| s.parse().ok()).unwrap_or(3600),
+        );
     }
     // the words first: a bare `hl-tape` built the PC engine under a
     // running recording before it said how to use it (2026-12-22)
@@ -2666,6 +2672,95 @@ fn hl_tape_emu(secs: u32) -> Result {
         "    hl-tape emu: {taped} taped, {exact} replayed exactly, {not} not; the run's lines in {}",
         f.display()
     );
+    Ok(())
+}
+
+/// `hl-tape emu-record [first-map|from:N] [secs]` (K13): the taped
+/// recording made on the emulated X51v, the ARM build on the emulated CPU,
+/// so its tapes replay on the X51v with the X51v's own soft floats (the
+/// PC's, made with hardware floats, drifted there from c1a1 on). The bot
+/// and the taping words as `hl-tape record`'s, through the X51v kit's own
+/// (`os_args`); the routes on the card; from a stopped recording's segment
+/// N its entry save from the store. After the run every tape and entry
+/// save it made is copied from the card image into the store
+/// (`hltape::store`, `RP_TAPE_HOME` as for the PC's).
+fn hl_tape_emu_record(first: &str, secs: u32) -> Result {
+    let root = workspace_root();
+    let game = hl_files()?;
+    let from = hltape::resume_at(first);
+    if from.is_none() && !campaign::map_ok(first) {
+        return Err(format!("{first}: not a map name or from:N"));
+    }
+    let store = hltape::store(&root);
+    for d in ["tapes", "save"] {
+        std::fs::create_dir_all(store.join(d)).map_err(|e| format!("{}: {e}", store.display()))?;
+    }
+    let (routes, _) = hlbot::routes(&root);
+    let routes = std::fs::read(&routes).map_err(|e| format!("{}: {e}", routes.display()))?;
+    cross()?;
+    let mut kit = xash_kit()?;
+    let start = match from {
+        Some(n) => format!("+load rpt-{n:03} -rpfrom {n}"),
+        None => format!("+map {first}"),
+    };
+    let line = xashkit::os_args(&format!(
+        "{start} -rpbot -rpnoholdend -rptape {} -rpend {secs} -rplimit {secs} -log +r_norefresh 1",
+        hltape::REPEAT
+    ));
+    xashkit::args_fit(&line)?;
+    let folder = xashkit::FOLDER;
+    let valve = format!("{folder}/game/valve");
+    for f in &mut kit.card {
+        if f.0 == format!("{folder}/args.txt") {
+            f.1 = line.clone().into_bytes();
+        }
+    }
+    kit.card.push((format!("{valve}/rpbot.txt"), routes));
+    if let Some(n) = from {
+        let save = store.join("save").join(format!("rpt-{n:03}.sav"));
+        let bytes = std::fs::read(&save).map_err(|e| format!("{}: {e}", save.display()))?;
+        kit.card
+            .push((format!("{valve}/save/rpt-{n:03}.sav"), bytes));
+    }
+    eprintln!("    hl-tape emu-record: {line}");
+    let (text, sd) = emu::record_xash_tape(&root, &kit, &game, 256 << 20, secs)?;
+    let f = root
+        .join("local")
+        .join("runs")
+        .join("hl-tape-emu-record.txt");
+    std::fs::write(&f, &text).map_err(|e| format!("{}: {e}", f.display()))?;
+    let mut kept = 0;
+    for n in from.unwrap_or(0)..400 {
+        let tape = emu::xash_card_read(&sd, &format!("/{valve}/tapes/{n:03}.rpt"))?;
+        let save = emu::xash_card_read(&sd, &format!("/{valve}/save/rpt-{n:03}.sav"))?;
+        if tape.is_none() && save.is_none() {
+            break;
+        }
+        for (what, bytes) in [
+            ("tapes", (tape, format!("{n:03}.rpt"))),
+            ("save", (save, format!("rpt-{n:03}.sav"))),
+        ] {
+            if let (Some(b), name) = bytes {
+                let to = store.join(what).join(name);
+                std::fs::write(&to, b).map_err(|e| format!("{}: {e}", to.display()))?;
+            }
+        }
+        kept += 1;
+    }
+    let assists = text
+        .lines()
+        .filter(|l| l.contains("rp-bot: assist"))
+        .count();
+    println!(
+        "    hl-tape emu-record: {kept} segments kept in {}, {assists} assists; the run's lines in {}",
+        store.display(),
+        f.display()
+    );
+    if assists > 0 {
+        return Err(format!(
+            "{assists} assists: not a playthrough (the pass rule is none)"
+        ));
+    }
     Ok(())
 }
 
