@@ -411,6 +411,8 @@ commands:
             store out to it and back for both games
             --xash: the real game (O4c-8), built by xash-os, on a card with
             RETROPANE_HL_FILES' valve: its first map played, its clean end
+            --xash --maps a,b,c: each map in turn in Game Mode's own heap
+            (R995), its peak use against the heap said; a refusal fails it
             --xash --rec: the recorder on through the game (R570): Power
             held 3 s asks the game to end, its demo closed whole, the
             recording replayed and matched with the screens around it
@@ -1334,12 +1336,38 @@ fn run_step(step: &str) -> Result {
             .and_then(|f| emu::replay(&workspace_root(), std::path::Path::new(&f))),
         "emu-game" if args().nth(2).as_deref() == Some("--xash") => {
             cross().and_then(|()| xash_os()).and_then(|set| {
-                emu::game_xash(
-                    &workspace_root(),
-                    &set.files,
-                    args().skip(3).any(|a| a == "--rec"),
-                    args().skip(3).any(|a| a == "--headset"),
-                )
+                // R995: `--maps a,b,c` runs each map in Game Mode's heap and
+                // says how much of it each took (default: the kit's map)
+                let maps = args()
+                    .skip(3)
+                    .skip_while(|a| a != "--maps")
+                    .nth(1)
+                    .unwrap_or_else(|| xashkit::MAP.to_string());
+                let mut failed = Vec::new();
+                let mut fits = Vec::new();
+                for map in maps.split(',').filter(|m| !m.is_empty()) {
+                    match emu::game_xash(
+                        &workspace_root(),
+                        &set.files,
+                        args().skip(3).any(|a| a == "--rec"),
+                        args().skip(3).any(|a| a == "--headset"),
+                        map,
+                    ) {
+                        Ok(f) => fits.push(format!("{map}: {f}")),
+                        Err(e) => {
+                            eprintln!("{e}");
+                            failed.push(map.to_string());
+                        }
+                    }
+                }
+                for f in &fits {
+                    eprintln!("    {f}");
+                }
+                if failed.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!("emu-game --xash: failed on {}", failed.join(", ")))
+                }
             })
         }
         "emu-game" if args().nth(2).as_deref() == Some("--cf") => {

@@ -100,6 +100,9 @@ pub(super) struct Loop<'a> {
     pub(super) def_load: Option<FileLoad>,
     pub(super) def_index: Option<rp_today::PackIndex>,
     pub(super) def_failed: bool,
+    /// R995: the default pack in RAM was read from a card (not the dock's
+    /// relay), so a game may drop it and the loop read it again.
+    pub(super) def_on_card: bool,
     pub(super) relay_got: Option<usize>,
     pub(super) relay_failed: bool,
     pub(super) chosen: Option<(u8, rp_today::PackIndex)>,

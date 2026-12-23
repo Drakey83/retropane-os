@@ -392,7 +392,8 @@ pub fn game_xash(
     modules: &[(String, Vec<u8>)],
     rec: bool,
     headset: bool,
-) -> Result<(), String> {
+    map: &str,
+) -> Result<HeapFit, String> {
     if headset && !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
         return Err(format!(
             "emu-game --xash --headset: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
@@ -411,12 +412,9 @@ pub fn game_xash(
         &game,
         &if rec {
             // No end of its own: Power held ends it, as the owner does.
-            format!("+map {} -rplimit {XASH_LIMIT}", crate::xashkit::MAP)
+            format!("+map {map} -rplimit {XASH_LIMIT}")
         } else {
-            format!(
-                "+map {} -rpend {XASH_PLAY} -rplimit {XASH_LIMIT}",
-                crate::xashkit::MAP
-            )
+            format!("+map {map} -rpend {XASH_PLAY} -rplimit {XASH_LIMIT}")
         },
     )?;
     folder.sort();
@@ -441,6 +439,17 @@ pub fn game_xash(
         XASH_LIMIT + 300,
         u64::from(XASH_LIMIT) + 900,
     )?;
+    // R995: the heap the X51v's Game Mode gives the game, the same build
+    // and allocator: a map that runs out there runs out here
+    let fit = heap_fit(&log).ok_or_else(|| {
+        format!("emu-game --xash {map}: no `the C heap is` line in the run log:{log}")
+    })?;
+    eprintln!("    {map}: {fit}");
+    if let Some(by) = fit.refused {
+        return Err(format!(
+            "emu-game --xash {map}: the heap refused a request for {by} bytes ({fit})"
+        ));
+    }
     for bad in [
         "[run log full",
         "out of memory",
@@ -520,9 +529,113 @@ pub fn game_xash(
         rates.len()
     );
     eprintln!(
-        "    game --xash OK: Half-Life's icon ran the game under Game Mode (its first map played, a clean end), the shell's store out to the card and back, the 2700G given back, the shell came back as it was (within one RGB565 step)"
+        "    game --xash OK ({map}): Half-Life's icon ran the game under Game Mode (the map played, a clean end), the shell's store out to the card and back, the 2700G given back, the shell came back as it was (within one RGB565 step)"
     );
-    Ok(())
+    Ok(fit)
+}
+
+/// R995: a map's use of Game Mode's C heap, from a run's log (the
+/// runner's `the C heap is the N KiB after` and the port layer's `heap:`
+/// lines, which pass each MiB and say every refusal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeapFit {
+    /// The heap the game had (KiB).
+    pub cap_kib: u64,
+    /// The most in use, to the MiB the log says (the use was below the
+    /// next MiB).
+    pub peak_mib: u64,
+    /// The first request refused, in bytes.
+    pub refused: Option<u64>,
+}
+
+impl HeapFit {
+    /// The room left at the peak, the least it can be (KiB).
+    #[must_use]
+    pub fn spare_kib(&self) -> i64 {
+        self.cap_kib as i64 - ((self.peak_mib as i64 + 1) << 10)
+    }
+}
+
+impl std::fmt::Display for HeapFit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the heap at most {} MiB in use of {} KiB, at least {} KiB spare",
+            self.peak_mib,
+            self.cap_kib,
+            self.spare_kib().max(0)
+        )?;
+        if let Some(by) = self.refused {
+            write!(f, "; a request for {by} bytes refused")?;
+        }
+        Ok(())
+    }
+}
+
+/// The fit read from a run's log (`None`: no heap line).
+#[must_use]
+pub fn heap_fit(log: &str) -> Option<HeapFit> {
+    let num = |s: &str| -> Option<u64> {
+        s.trim_start()
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    };
+    let cap_kib = log
+        .lines()
+        .find_map(|l| l.split("the C heap is the ").nth(1).and_then(num))?;
+    let mut peak_mib = 0;
+    let mut refused = None;
+    for l in log.lines() {
+        if let Some(r) = l.split("heap: a request for ").nth(1) {
+            refused = refused.or_else(|| num(r));
+            if let Some(k) = r.split(" refused with ").nth(1).and_then(num) {
+                peak_mib = peak_mib.max(k >> 10);
+            }
+        } else if let Some(r) = l.split("heap: ").nth(1)
+            && r.contains(" MiB in use")
+            && let Some(m) = num(r)
+        {
+            peak_mib = peak_mib.max(m);
+        }
+    }
+    Some(HeapFit {
+        cap_kib,
+        peak_mib,
+        refused,
+    })
+}
+
+#[cfg(test)]
+mod heap_fit_tests {
+    use super::*;
+
+    #[test]
+    fn c2a5fs_run_today_0225_is_read_as_refused() {
+        let log = "runner: modules to 0x79629000, the C heap is the 32604 KiB after\n\
+                   heap: 29 MiB in use at 20742 ms (large blocks 372 KiB free in their holes)\n\
+                   heap: 30 MiB in use at 21044 ms\n\
+                   heap: a request for 1048608 bytes refused with 31624 KiB in use at 22338 ms\n";
+        let f = heap_fit(log).unwrap();
+        assert_eq!(f.cap_kib, 32_604);
+        assert_eq!(f.peak_mib, 30);
+        assert_eq!(f.refused, Some(1_048_608));
+    }
+
+    #[test]
+    fn a_map_that_fits_says_its_spare_room() {
+        let log = "runner: modules to 0x79629000, the C heap is the 32604 KiB after\n\
+                   heap: 28 MiB in use at 1 ms\nheap: 29 MiB in use at 2 ms\n";
+        let f = heap_fit(log).unwrap();
+        assert_eq!((f.peak_mib, f.refused), (29, None));
+        assert_eq!(f.spare_kib(), 32_604 - 30 * 1024);
+    }
+
+    #[test]
+    fn no_heap_line_is_no_fit() {
+        assert_eq!(heap_fit("heap: 3 MiB in use at 0 ms\n"), None);
+    }
 }
 
 /// The emulator check's play, in seconds on the run's clock, and its limit.
@@ -828,6 +941,10 @@ game: the run log so far:
     };
     let ended = want(end_line)?;
     let costs = want("game: Game Mode out")?;
+    // R995: where the frozen shell's whole pages lie, MiB by MiB
+    for l in log.lines().filter(|l| l.contains("game: R995")) {
+        eprintln!("    {}", l.trim());
+    }
     // The game's own lines through `SYS_LOG` (ports/game-probe LOG_LINE;
     // the runner's banner).
     let logged = want(match which {

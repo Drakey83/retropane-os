@@ -102,6 +102,7 @@ pub(super) fn act_pass(
     radar_job: &mut Option<crate::image::weather::Job>,
     rain_store: &mut rp_today::rain::Store<'_>,
     audio: &mut Option<rp_audio_x51v::Service<'_>>,
+    def_file: &mut [u8],
 ) -> bool {
     match *act {
         Action::BackToLoader => *back = true,
@@ -477,6 +478,13 @@ pub(super) fn act_pass(
                     ls.pack_ahead = None;
                     ls.prog_file.fill(0);
                     ls.prog_scratch.fill(0);
+                    // R995: the default pack's packed file (~1.41 MB, its
+                    // pictures already compressed: ~390 of the freeze's
+                    // 676 whole pages in emu-game, 1.5 MiB the game's heap
+                    // went without) dropped for the game. Zero pages cost
+                    // the freeze nothing; the loop reads it again from the
+                    // card after, in its pieces between frames, as at boot.
+                    drop_default_pack(ls, def_file);
                     let _ = writeln!(
                         RunLog,
                         "game: the warm programs let go for it ({} of them, bits {dropped:#b}), the open one and the desktop put away (bits {away:#b}), the pictures' free room zeroed, {} pages free",
@@ -739,4 +747,20 @@ pub(super) fn act_pass(
         Action::Nothing => {}
     }
     false
+}
+
+/// R995: the default pack out of RAM for a game, its load started afresh
+/// (`pack_file_pass` reads it again in pieces once the shell is back).
+/// Rule 0: Dell's and the textbook way keep a resident cache through a
+/// suspend; ours drops what the card already holds, so the freeze keeps
+/// no copy of it and the game's heap no longer swings with it.
+fn drop_default_pack(ls: &mut Loop<'static>, def_file: &mut [u8]) {
+    if !ls.def_on_card || ls.def_index.is_none() {
+        return;
+    }
+    def_file.fill(0);
+    ls.def_index = None;
+    ls.def_load = None;
+    ls.def_failed = false;
+    ls.def_on_card = false;
 }
