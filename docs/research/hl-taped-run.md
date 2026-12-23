@@ -626,3 +626,51 @@ allocation now also frees, at once, the models the last map used that the
 new map hasn't asked for (the engine frees exactly those once the map is
 in: `Mod_FreeUnused`), so the old map's models and the new map's file never
 have to fit at the same time, GoldSrc's flushable cache brought back.
+
+### Run 11 and the PC replay (2026-12-23): the skins fix held, a game bug found
+
+Run 11 on the X51v (card log 0020) went past c1a1b's change with the skins
+fix, 47 minutes into c1a2: the leak was gone (88 models freed early at map
+changes, the sound purges 2.33 and 3.98 MiB). The tape replayed exactly
+through segment 11 and drifted on every map from c1a1 on, the bot finishing
+each one with rescues: 45 in 8 maps, the wall-walking the owner watched and
+stopped the run for.
+
+The PC replay of the same tape from c0a0 then stopped in c1a4k (segment 31)
+on a trashed heap header, the same block every run. To find the writer:
+the PC game host now gives the game's heap a fixed address (Windows'
+randomization had moved it each run), so the trashed header's address
+could be watched in the next run; a tripwire walked down the frame
+(host stages, server stages, client messages, the player command's
+steps) named `pfnPlayerPreThink` in c1a3, three minutes before the check.
+There `CBasePlayer::PreThink` cast the train Gordon steps off to a
+`CFuncVehicle` and cleared its `m_pDriver`: a plain `func_tracktrain` has
+no such field, so 8 bytes past the train's object (4 on the X51v) were
+zeroed, the next block's header. The SDK's other two driver writes check
+`Classify() == CLASS_VEHICLE`; these two didn't. Fixed at the source
+(hlsdk-portable.patch, 4ed0cbba); the replay from c0a0 passes c1a4k with
+the watch armed and nothing trips.
+
+### The tapes themselves were not a playthrough (2026-12-23)
+
+The third retape's own log ends "after 101 maps and 602 assists": the
+recording bot was put on 602 times in 87 of the 101 maps (114 nudges
+under 64 units, 317 of 64-255, 133 of 256 and more). A replay that never
+drifts still replays those put-ons. Worst first:
+
+- The intro's tram (c0a0b-c0a0d): a ride was progress only for 45 s while
+  it took him no closer to the route's next point; the tram's loops took
+  him away, so he was put off it 25 times, the first 7,581 units ahead;
+  c0a0e, with no route, forced its level change at 10 s and skipped the
+  ride's end. Fixed in bot_rp.c: a ride that moves is waited out (240 s,
+  longer than any in the game), and a map with no route waits while he
+  rides.
+- The rest: 63 of 104 visits follow the speedrun's path as waypoints
+  (R782), the others the generated routes; both still needed put-ons. The
+  speedrun's demos hold every frame's buttons, aim and place, not only the
+  path, so the next step is to follow the runner's own moves where the
+  waypoints lose them (the jumps, duck-jumps and uses at their places).
+
+The pass rule for a tape from now on: zero put-ons and zero forced level
+changes in its recording, and a replay with zero drifts, before any
+X51v run.
