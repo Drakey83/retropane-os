@@ -2207,8 +2207,16 @@ void RP_Bot( void )
 			return;
 		}
 
-		/* how */
-		Bot_Face( eye, to, p->act == ACT_CLIMB || p->act == ACT_SWIM );
+		/* how: a climb or a swim aimed from his feet, as its point is a
+		   place for his feet (K13, the emulator's c1a1d: aimed from his
+		   eyes at a ladder's top, 64 units above his feet, the eyes came
+		   level with it while the feet were still 30 under, and on a
+		   ladder looking down climbs down: he hung there until put on,
+		   three ladders in the one map) */
+		if( p->act == ACT_CLIMB || p->act == ACT_SWIM )
+			Bot_Face( feet, to, 1 );
+		else
+			Bot_Face( eye, to, 0 );
 		Bot_Hold( "duck", &bot.ducking, p->low );
 		Bot_Hold( "forward", &bot.forward, 1 );
 		Bot_Round( me, feet, to, dxy, riding, p, now );
