@@ -1045,6 +1045,30 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
         }
     }
 
+    /// Every handle still open closed, as a program's end does it: a
+    /// written file is put on the card whole, a streamed one gets its
+    /// folder entry (until then its clusters are taken but no file holds
+    /// them). The first error is the result; every handle is closed
+    /// regardless. K13: the run's time limit ended the game with its tape
+    /// streaming, and the card it left read back as corrupt.
+    ///
+    /// # Errors
+    /// The first close that failed (no room on the card, or the card).
+    pub fn close_all(&mut self) -> Result<usize, Error> {
+        let (mut closed, mut first) = (0, Ok(()));
+        for fd in 0..N {
+            if matches!(self.slots[fd], Slot::Free) {
+                continue;
+            }
+            let r = self.close(fd as Fd);
+            closed += 1;
+            if first.is_ok() {
+                first = r;
+            }
+        }
+        first.map(|()| closed)
+    }
+
     /// Writes into the streamed file where it is ([`Self::stream`]).
     fn stream_write(&mut self, i: usize, data: &[u8]) -> Result<usize, Error> {
         let (Some(mut st), Some(buf)) = (self.stream[i].take(), self.stream_buf[i].take()) else {
