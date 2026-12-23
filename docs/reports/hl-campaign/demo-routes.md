@@ -97,7 +97,7 @@
 | c4a2 | c4a1 | c4a2a | the demo's, 35 points, 7324 units |
 | c4a2a | c4a2 | c4a2b | the demo's, 11 points, 1855 units, back on the generated route before the exit |
 | c4a2b | c4a2a | c4a1a | the demo's, 28 points, 3658 units |
-| c4a1a | c4a2b | c4a1b | generated (the demo's path meets the generated route only at one place) |
+| c4a1a | c4a2b | c4a1b | generated (the demo's path ends away from the exit and never comes back to the generated route) |
 | c4a1b | c4a1a | c4a1c | generated (the demo's path never meets the generated route (1367 units from its entry)) |
 | c4a1c | c4a1b | c4a1d | generated (the demo's path never meets the generated route (799 units from its entry)) |
 | c4a1d | c4a1c | c4a1e | the demo's, 7 points, 609 units |

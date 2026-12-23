@@ -1551,6 +1551,9 @@ pub struct Route {
     pub reach: Option<(Vec<bool>, V3, u32)>,
     /// How near the reachable floor came to the goal (units), if it didn't.
     pub short_by: Option<f32>,
+    /// Where his feet were carried in from (the last map's route's end), if
+    /// the start was chosen by it ([`route_from`]).
+    pub came: Option<V3>,
 }
 
 /// A target on the way: the nodes that satisfy it, its aim, its words,
@@ -1650,13 +1653,27 @@ fn reachable(b: (V3, V3)) -> (V3, V3) {
 /// Route a map from `entry` (a point: the landmark's carried position or
 /// the player start) to any of `exits` (the changelevel triggers' entity
 /// numbers).
+#[cfg(test)]
 pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Route {
+    route_from(s, nav, entry, None, exits)
+}
+
+/// [`route`], `came` where his feet will be when he arrives (the last
+/// map's route's end carried by the landmark), when that is known: the
+/// start is the place of the entry box nearest it.
+pub fn route_from(
+    s: &dyn Space,
+    nav: &Nav,
+    entry: (V3, V3),
+    came: Option<V3>,
+    exits: &[usize],
+) -> Route {
     let ents = s.ents();
     let fire = firers(ents);
     let mut notes = Vec::new();
-    let start = match start_in(s, nav, entry).or_else(|| {
+    let start = match start_in(s, nav, entry, came).or_else(|| {
         ride_end(s.ents(), centre(entry))
-            .and_then(|b| start_in(s, nav, b))
+            .and_then(|b| start_in(s, nav, b, None))
             .inspect(|_| {
                 notes.push("the entry is a ride's: the route starts where it ends".to_string())
             })
@@ -1668,6 +1685,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
                 reached: false,
                 notes: vec![format!("no floor in the entry box {entry:?}")],
                 short_by: None,
+                came: None,
                 reach: None,
             };
         }
@@ -1784,6 +1802,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
                 reached: false,
                 notes,
                 short_by: Some(short),
+                came: None,
                 reach: Some((r, t.aim, at)),
             };
         };
@@ -1842,6 +1861,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
         legs,
         notes,
         short_by: None,
+        came: None,
         reach: None,
     }
 }
@@ -2067,6 +2087,34 @@ pub fn entry_via(
     Some(scene.map_or(b, |s| around(s.1)))
 }
 
+/// Where a point of `from` (the end of its route, his feet) lands in
+/// `map` across the level change into it: shifted by the landmark both
+/// share, as the engine shifts him. None where a ride or a scene places
+/// him instead.
+pub fn carried(
+    graph: &BTreeMap<String, Links>,
+    map: &str,
+    from: Option<&str>,
+    via: Option<&str>,
+    q: V3,
+) -> Option<V3> {
+    let here = graph.get(map)?;
+    let there = graph.get(from?)?;
+    let link = there
+        .out
+        .iter()
+        .find(|l| l.to == map && via.is_none_or(|v| l.landmark == v))
+        .or_else(|| there.out.iter().find(|l| l.to == map))?;
+    if link.use_only {
+        return None;
+    }
+    let d = sub(
+        *here.landmarks.get(&link.landmark)?,
+        *there.landmarks.get(&link.landmark)?,
+    );
+    Some(add(q, d))
+}
+
 /// How far a point is from a box (0 inside).
 fn box_dist(b: (V3, V3), q: V3) -> f32 {
     let d: f32 = (0..3)
@@ -2147,7 +2195,15 @@ fn arrival(
 /// stands, and may reach a roof or the floor below), its place nearest
 /// the box's middle. His standing hull, 72 high, touches the box from a
 /// floor up to 72 under it.
-fn start_in(s: &dyn Space, nav: &Nav, b: (V3, V3)) -> Option<u32> {
+///
+/// `came`: where his feet will be, when the last map's route is known
+/// (its end carried by the landmark, as the engine carries him): the
+/// place of the box nearest that, whatever floor has the most room (K13:
+/// c2a1b's route left by the floor under the vent its trigger also
+/// holds; c2a1a's route was worked from the vent, the floor that reaches
+/// furthest, and the bot arrived under it, 82 units down, put on three
+/// times).
+fn start_in(s: &dyn Space, nav: &Nav, b: (V3, V3), came: Option<V3>) -> Option<u32> {
     let c = centre(b);
     let reach_box = ([b.0[0], b.0[1], b.0[2] - 72.0], b.1);
     let inside: Vec<u32> = nav
@@ -2158,6 +2214,19 @@ fn start_in(s: &dyn Space, nav: &Nav, b: (V3, V3)) -> Option<u32> {
             f >= b.0[2] - 72.0 && f <= b.1[2]
         })
         .collect();
+    if let Some(q) = came {
+        let d = |i: u32| {
+            let f = nav.feet(i);
+            (f[0] - q[0]).hypot(f[1] - q[1]).hypot((f[2] - q[2]) * 2.0)
+        };
+        if let Some(i) = inside
+            .iter()
+            .copied()
+            .min_by(|&a, &b| d(a).total_cmp(&d(b)))
+        {
+            return Some(i);
+        }
+    }
     let mut by_floor: BTreeMap<i32, Vec<u32>> = BTreeMap::new();
     for &i in &inside {
         by_floor
@@ -2552,61 +2621,75 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
     // a visit's route by its map, where from, where to and the landmark
     // it was entered by (none: the first way in)
     type Key = (String, Option<String>, String, Option<String>);
-    let mut routes: HashMap<Key, (Route, Option<String>)> = HashMap::new();
-    // the route, and the landmark of the level change it leaves by
-    let mut solve = |map: &str, from: Option<&str>, to: &str, via: Option<&str>| {
-        let key = (
-            map.to_string(),
-            from.map(str::to_string),
-            to.to_string(),
-            via.map(str::to_string),
-        );
-        if let Some((r, by)) = routes.get(&key) {
-            return (r.reached, by.clone());
-        }
-        let l = &levels[map];
-        let t0 = std::time::Instant::now();
-        let nav = navs.entry(map.to_string()).or_insert_with(|| Nav::build(l));
-        nav.long_jump = lj_chapter
-            .as_deref()
-            .is_some_and(|c| map.get(..2).is_some_and(|m| m > c));
-        built_in
-            .entry(map.to_string())
-            .or_insert(t0.elapsed().as_secs_f32());
-        let exits: Vec<usize> = graph[map]
-            .out
-            .iter()
-            .filter(|x| x.to == to)
-            .map(|x| x.ent)
-            .collect();
-        let r = match entry_via(&graph, map, from, via) {
-            Some(p) => route(l, nav, p, &exits),
-            None => Route {
-                legs: Vec::new(),
-                reached: false,
-                notes: vec!["no entry point (no shared landmark)".into()],
-                short_by: None,
-                reach: None,
-            },
-        };
-        // the way out his last point stands at (the nearest of those to `to`)
-        let last = r
-            .legs
-            .last()
-            .and_then(|g| g.path.last())
-            .map(|p| nav.feet(p.0));
-        let by = last.filter(|_| r.reached).and_then(|q| {
-            graph[map]
+    let mut routes: HashMap<Key, (Route, Option<String>, Option<V3>)> = HashMap::new();
+    // the route, the landmark of the level change it leaves by and his
+    // feet at its end; `came` the last visit's end, carried here
+    let mut solve =
+        |map: &str, from: Option<&str>, to: &str, via: Option<&str>, came: Option<V3>| {
+            let key = (
+                map.to_string(),
+                from.map(str::to_string),
+                to.to_string(),
+                via.map(str::to_string),
+            );
+            if let Some((r, by, end)) = routes.get(&key)
+                && (came.is_none() || r.came == came)
+            {
+                return (r.reached, by.clone(), *end);
+            }
+            let l = &levels[map];
+            let t0 = std::time::Instant::now();
+            let nav = navs.entry(map.to_string()).or_insert_with(|| Nav::build(l));
+            nav.long_jump = lj_chapter
+                .as_deref()
+                .is_some_and(|c| map.get(..2).is_some_and(|m| m > c));
+            built_in
+                .entry(map.to_string())
+                .or_insert(t0.elapsed().as_secs_f32());
+            let exits: Vec<usize> = graph[map]
                 .out
                 .iter()
                 .filter(|x| x.to == to)
-                .min_by(|a, b| box_dist(a.bbox, q).total_cmp(&box_dist(b.bbox, q)))
-                .map(|x| x.landmark.clone())
-        });
-        let ok = r.reached;
-        routes.insert(key, (r, by.clone()));
-        (ok, by)
-    };
+                .map(|x| x.ent)
+                .collect();
+            let came = came.filter(|_| {
+                // a scene or a ride places him elsewhere than the carry
+                entry_via(&graph, map, from, via) == arrival(&graph, map, from, via)
+            });
+            let r = match entry_via(&graph, map, from, via) {
+                Some(p) => {
+                    let mut r = route_from(l, nav, p, came, &exits);
+                    r.came = came;
+                    r
+                }
+                None => Route {
+                    legs: Vec::new(),
+                    reached: false,
+                    notes: vec!["no entry point (no shared landmark)".into()],
+                    short_by: None,
+                    came: None,
+                    reach: None,
+                },
+            };
+            // the way out his last point stands at (the nearest of those to `to`)
+            let last = r
+                .legs
+                .last()
+                .and_then(|g| g.path.last())
+                .map(|p| nav.feet(p.0));
+            let by = last.filter(|_| r.reached).and_then(|q| {
+                graph[map]
+                    .out
+                    .iter()
+                    .filter(|x| x.to == to)
+                    .min_by(|a, b| box_dist(a.bbox, q).total_cmp(&box_dist(b.bbox, q)))
+                    .map(|x| x.landmark.clone())
+            });
+            let ok = r.reached;
+            let end = last.filter(|_| ok);
+            routes.insert(key, (r, by.clone(), end));
+            (ok, by, end)
+        };
     // RP_ROUTE_PROBE="map x y": what each hull meets down that column
     if let Some(pr) = std::env::var_os("RP_ROUTE_PROBE") {
         let pr = pr.to_string_lossy().to_string();
@@ -2630,7 +2713,7 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         }
     }
     let visits = if only.is_empty() {
-        let mut v = walk("c0a0", &graph, &mut |m, f, t| solve(m, f, t, None).0);
+        let mut v = walk("c0a0", &graph, &mut |m, f, t| solve(m, f, t, None, None).0);
         // a map the walk never entered (its way in was a route that
         // failed, and going back for it was too far) still gets its own
         // visit: from each map that leads in, to each way out, the first
@@ -2660,7 +2743,7 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
             }
             let pick = pairs
                 .iter()
-                .find(|(f, t)| solve(m, Some(f), t, None).0)
+                .find(|(f, t)| solve(m, Some(f), t, None, None).0)
                 .or(pairs.first())
                 .cloned();
             if let Some((f, t)) = pick {
@@ -2682,13 +2765,17 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
     // each visit entered where the one before it left (R816, K13)
     let mut vias: Vec<Option<String>> = Vec::new();
     let mut left: Option<String> = None;
+    let mut end: Option<V3> = None;
     for (k, v) in visits.iter().enumerate() {
         let chained = k > 0 && {
             let p = &visits[k - 1];
             v.from.as_deref() == Some(p.map.as_str()) && p.to == v.map
         };
         let via = if chained { left.clone() } else { None };
-        left = solve(&v.map, v.from.as_deref(), &v.to, via.as_deref()).1;
+        let came = end
+            .filter(|_| chained)
+            .and_then(|q| carried(&graph, &v.map, v.from.as_deref(), via.as_deref(), q));
+        (_, left, end) = solve(&v.map, v.from.as_deref(), &v.to, via.as_deref(), came);
         vias.push(via);
     }
     let out_dir = root.join("target").join("hl-route");
@@ -3070,6 +3157,21 @@ mod tests {
         let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
         assert!(r.reached, "{r:?}");
         assert!(r.legs[0].path.iter().any(|p| p.1 == Act::Crouch));
+    }
+
+    /// K13, c2a1b to c2a1a: an entry box holding two floors (a ledge 80
+    /// up and the floor beside it) starts the route where the last map's
+    /// route really left him, carried across, not on the floor that has
+    /// the most room.
+    #[test]
+    fn a_two_floor_entry_starts_where_he_was_carried() {
+        let mut b = room(false);
+        b.solid.push(([0.0, 0.0, 0.0], [200.0, 512.0, 80.0]));
+        let nav = Nav::build(&b);
+        let entry = ([150.0, 100.0, 0.0], [260.0, 200.0, 160.0]);
+        let feet = |c| start_in(&b, &nav, entry, c).map(|i| nav.feet(i)[2]);
+        assert_eq!(feet(Some([240.0, 150.0, 0.0])), Some(0.0));
+        assert_eq!(feet(Some([170.0, 150.0, 80.0])), Some(80.0));
     }
 
     #[test]
