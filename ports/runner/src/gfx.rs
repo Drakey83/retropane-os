@@ -1469,6 +1469,13 @@ pub struct HoldEnd {
     /// put off, strict order costs the CPU nothing (it builds the next
     /// frame meanwhile), so ours takes the order that is certain.
     pub beside_ok: bool,
+    /// R1000's test (`-rpbesideat US`, 0 off): a TA armed beside a render
+    /// once the render is this old, by the frame or the pump. Run
+    /// today-0235: every scene lost beside a render (19 of 19 logged) fell
+    /// 10.8-13.4 ms into a 16-22 ms render, while 298 TAs that outlasted
+    /// their render's end lost 22: the hazard looks like a point inside
+    /// the render, not its end. A lost scene still backs off 4 s.
+    pub beside_at: u32,
     /// Frames whose TA waited for the render to end, and the time waited
     /// (from the frame call to the arm).
     held: u32,
@@ -1494,6 +1501,7 @@ pub static HOLD_END: rt::Global<HoldEnd> = rt::Global::new(HoldEnd {
     on: true,
     defer: true,
     beside_ok: false,
+    beside_at: 0,
     held: 0,
     held_us: 0,
     in_call: 0,
@@ -1725,6 +1733,15 @@ fn reads() -> (u32, u32) {
 /// R340: the 3D core's status word, or `None` if the read was ended by
 /// the bus time-out (the chip did not answer: the word is no answer, and
 /// the waits' own limits decide the hang).
+/// R1000 (`-rpbesideat`): the render in flight is old enough for a TA
+/// beside it, and no lost scene has the order strict.
+fn beside_at_now(o: &Open) -> bool {
+    let at = HOLD_END.with(|h| h.beside_at);
+    at > 0
+        && o.rendering.is_some_and(|t0| us_since(t0) >= at)
+        && !BESIDE.with(|b| b.backing(rt::ticks()))
+}
+
 fn status_word(regs: &mut Mmio) -> (u32, bool) {
     let t0 = rt::ticks();
     let v = regs.read32(MBX + reg::STATUS);
@@ -2119,6 +2136,8 @@ pub struct Chip {
     /// R346: the last frame's call (OS timer ticks), for the sampler's
     /// slow frames.
     last_frame: u32,
+    /// R999: the last frame's words (the beside bound's report).
+    last_words: u32,
     /// R344's test (`-rprebuild S`): one full reset and rebuild forced S
     /// seconds after the screen opened, on a healthy chip, so the cure is
     /// proven (the emulator, the X51v) without waiting for a stall.
@@ -2139,6 +2158,7 @@ impl Chip {
             regs,
             open: None,
             log,
+            last_words: 0,
             counts: Counts {
                 frames: 0,
                 words: 0,
@@ -2299,7 +2319,7 @@ impl Chip {
                 h.in_call += 1;
                 h.in_call_us = h.in_call_us.wrapping_add(us_since(t0));
             });
-        } else if !o.render_done_now(regs) {
+        } else if !o.render_done_now(regs) && !beside_at_now(o) {
             return;
         }
         let d = o.defer_t0.take().map_or(0, us_since);
@@ -2681,9 +2701,10 @@ impl Chip {
             self.open.as_ref().map_or(0, |o| o.ta_us)
         ));
         let bs = BESIDE.with(|b| *b);
-        let (floor, ta_hi) = bs.bound().unwrap_or((0, 0));
+        let words = self.last_words;
+        let (floor, ta_hi) = bs.bound(words).unwrap_or((0, 0));
         (self.log)(format_args!(
-            "rp-gfx: R993 beside: {}; {} frames armed beside a render, {} scenes lost with a chain in flight (each a {} s strict spell); the bound now: the render at least {} us, the TA at most {} us",
+            "rp-gfx: R993 beside: {}; {} frames armed beside a render, {} scenes lost with a chain in flight (each a {} s strict spell); the bound now (R999, the frame's own words, {words}): the render at least {} us, the TA at most {} us",
             if he.beside_ok {
                 "on (-rpbeside)"
             } else {
@@ -4296,6 +4317,10 @@ impl Screen for Chip {
                 return Ok(());
             }
             // R340 (run 310): a render must not end under a running TA.
+            // R999: the TA's bound from this frame's own words.
+            let words = parts.iter().map(|p| p.len() as u32).sum::<u32>();
+            self.last_words = words;
+            BESIDE.with(|b| b.armed(words));
             let mut defer = false;
             if o.overlap
                 && HOLD_END.with(|h| h.on)
@@ -4303,7 +4328,25 @@ impl Screen for Chip {
                 && !o.render_done_now(regs)
             {
                 let elapsed = us_since(t0);
-                if !HOLD_END.with(|h| h.beside_ok) || !BESIDE.with(|b| b.safe(elapsed, rt::ticks()))
+                let at = HOLD_END.with(|h| h.beside_at);
+                if at > 0 {
+                    if beside_at_now(o) {
+                        HOLD_END.with(|h| h.beside += 1);
+                    } else if HOLD_END.with(|h| h.defer) && o.pending.is_none() {
+                        defer = true;
+                    } else {
+                        let t1 = rt::ticks();
+                        let _ = o.wait_render(regs);
+                        if o.pending.is_some() {
+                            o.start_pending(regs);
+                        }
+                        HOLD_END.with(|h| {
+                            h.held += 1;
+                            h.held_us = h.held_us.wrapping_add(us_since(t1));
+                        });
+                    }
+                } else if !HOLD_END.with(|h| h.beside_ok)
+                    || !BESIDE.with(|b| b.safe(words, elapsed, rt::ticks()))
                 {
                     if HOLD_END.with(|h| h.defer) && o.pending.is_none() {
                         // the arm put off to the pump, the program let go
