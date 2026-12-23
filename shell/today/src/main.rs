@@ -1718,7 +1718,10 @@ mod image {
         );
         // R995: where the whole pages lie, MiB by MiB of the frozen run
         {
-            let _ = write!(RunLog, "game: R995 the whole pages by MiB of the shell's RAM:");
+            let _ = write!(
+                RunLog,
+                "game: R995 the whole pages by MiB of the shell's RAM:"
+            );
             for (m, n) in f.whole_mib.iter().enumerate().filter(|(_, n)| **n > 0) {
                 let _ = write!(RunLog, " {m}:{n}");
             }
