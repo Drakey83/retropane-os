@@ -2864,6 +2864,12 @@ pub(super) fn music_pass_in(
                 Hex10(&given),
                 rp_bt::a2dp::channels::count(&given),
             );
+            if b.svc.refresh_channels(used, now) {
+                let _ = writeln!(
+                    RunLog,
+                    "bluetooth: the hopping map at {used}: every channel outside Wi-Fi's offered again, the radio's checks reset (R1032)"
+                );
+            }
         }
         if let Some(port) = b.port.as_mut() {
             b.svc.host.ask_map(port);

@@ -1380,6 +1380,114 @@ pub mod level {
         }
     }
 
+    /// R1032: behind this far (ms) mid-play, one step down the staircase
+    /// ([`step_down`]) before [`DROP_MS`]'s drop to the floor, at most one
+    /// a [`STEP_GAP_MS`].
+    pub const EARLY_MS: u32 = 80;
+    /// R1032: the least time between two mid-play steps down.
+    pub const STEP_GAP_MS: u32 = 10_000;
+    /// R1032: music this long under [`CALM_MS`] behind earns a step back up,
+    /// never past the level the play was held at, and never sooner than
+    /// this after the last change (the A50 glitches at each change,
+    /// bta2dp-0039: one in 30 s at most, where a song left at the floor
+    /// sounded tinny to its end, today-0241).
+    pub const CLIMB_CLEAN_MS: u32 = 30_000;
+    /// R1032: behind under this counts as clean for a climb.
+    pub const CALM_MS: u32 = 40;
+
+    /// R1032: the top of the staircase step under `level`'s (the level
+    /// a step that saves the radio pieces lands on), never under `lo`.
+    #[must_use]
+    pub fn step_down(level: u8, lo: u8) -> u8 {
+        let p = pieces_x10(level);
+        let mut b = level;
+        while b > lo && pieces_x10(b) >= p {
+            b -= 1;
+        }
+        b
+    }
+
+    /// R1032: the top of the staircase step over `level`'s, never past
+    /// `hi`.
+    #[must_use]
+    pub fn step_up(level: u8, hi: u8) -> u8 {
+        let p = pieces_x10(level);
+        let mut b = level;
+        while b < hi && pieces_x10(b) <= p {
+            b += 1;
+        }
+        while b < hi && pieces_x10(b + 1) == pieces_x10(b) {
+            b += 1;
+        }
+        b
+    }
+
+    /// R1032: a play's mid-song steering state ([`steer_level`]).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Steer {
+        /// When the level last changed mid-play (ms).
+        changed: Option<u32>,
+        /// Since when the music has been calm (ms).
+        calm_since: Option<u32>,
+    }
+
+    impl Steer {
+        /// A play begins: nothing changed, nothing calm yet.
+        pub const NEW: Self = Self {
+            changed: None,
+            calm_since: None,
+        };
+    }
+
+    /// R1032 (the owner 2026-12-23, today-0241: the first 1:30 "sound
+    /// really good", then "quality is dropping"; the drop at 209 s went
+    /// to the floor and the song stayed there, the next one "tinny"):
+    /// the OS's music's level mid-play. Behind past [`DROP_MS`]: the floor
+    /// at once, as [`hold_or_drop`]. Behind past [`EARLY_MS`]: one step
+    /// down, at most one a [`STEP_GAP_MS`]. Calm for [`CLIMB_CLEAN_MS`]:
+    /// one step back up, never past `held` (where the play started).
+    ///
+    /// Rule 0: Bluedroid and Windows Mobile hold one level and drop
+    /// packets (the "CD skip"); today-0163's game-style steering probed up
+    /// and down and the A50 glitched at each change. Ours moves only on
+    /// the music's own lag, by whole staircase steps (each one saves the
+    /// radio pieces, [`pieces_x10`]), a change at most each 10-30 s, and
+    /// climbs back only to what the play earned at its start.
+    #[must_use]
+    pub fn steer_level(
+        now: u8,
+        held: u8,
+        lo: u8,
+        hi: u8,
+        behind_ms: u32,
+        ms: u32,
+        st: &mut Steer,
+    ) -> u8 {
+        let floor = lo.max(FLOOR.min(hi));
+        let since = |t: Option<u32>| t.map_or(u32::MAX, |t| ms.wrapping_sub(t));
+        let mut next = now;
+        if behind_ms > DROP_MS && now > floor {
+            next = floor;
+        } else if behind_ms > EARLY_MS && now > floor && since(st.changed) >= STEP_GAP_MS {
+            next = step_down(now, floor).max(floor);
+        } else if behind_ms < CALM_MS {
+            let calm = *st.calm_since.get_or_insert(ms);
+            if now < held.min(hi)
+                && ms.wrapping_sub(calm) >= CLIMB_CLEAN_MS
+                && since(st.changed) >= CLIMB_CLEAN_MS
+            {
+                next = step_up(now, held.min(hi));
+            }
+        } else {
+            st.calm_since = None;
+        }
+        if next != now {
+            st.changed = Some(ms);
+            st.calm_since = (next > now).then_some(ms);
+        }
+        next
+    }
+
     /// Wi-Fi's wake settings under a headset's music, in the order tried:
     /// every fifth beacon, every beacon, awake.
     pub const WAKES: usize = 3;
@@ -1607,6 +1715,36 @@ pub mod level {
             // and clamps into the range
             st.hold(80);
             assert_eq!(st.bitpool(), 53);
+        }
+
+        /// R1032: a lag past 80 ms steps down a staircase step, past 150
+        /// the floor; calm for 30 s climbs a step back, never past where
+        /// the play was held; one change each 10 s down, 30 s up.
+        #[test]
+        fn mid_play_steps_down_early_and_climbs_back_to_the_held_level() {
+            let mut st = Steer::NEW;
+            // calm at the held level: nothing
+            assert_eq!(steer_level(23, 23, 2, 53, 0, 1_000, &mut st), 23);
+            // 90 ms behind: one step down (fewer pieces a second)
+            let d = steer_level(23, 23, 2, 53, 90, 2_000, &mut st);
+            assert!(d < 23 && pieces_x10(d) < pieces_x10(23), "{d}");
+            // again within 10 s: held
+            assert_eq!(steer_level(d, 23, 2, 53, 90, 5_000, &mut st), d);
+            // calm, but not 30 s since the change: held
+            assert_eq!(steer_level(d, 23, 2, 53, 0, 20_000, &mut st), d);
+            // calm 30 s and 30 s since the change: back up to 23
+            assert_eq!(steer_level(d, 23, 2, 53, 0, 50_000, &mut st), 23);
+            // never past the held level
+            assert_eq!(steer_level(23, 23, 2, 53, 0, 200_000, &mut st), 23);
+            // past 150 ms: the floor at once
+            assert_eq!(steer_level(23, 23, 2, 53, 151, 201_000, &mut st), FLOOR);
+            // and climbs back one step at a time, once calm 30 s
+            assert_eq!(steer_level(FLOOR, 23, 2, 53, 0, 205_000, &mut st), FLOOR);
+            let u = steer_level(FLOOR, 23, 2, 53, 0, 240_000, &mut st);
+            assert!(
+                u > FLOOR && u <= 23 && pieces_x10(u) > pieces_x10(FLOOR),
+                "{u}"
+            );
         }
 
         #[test]

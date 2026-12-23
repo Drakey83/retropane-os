@@ -59,6 +59,9 @@ static SILENCE: [i16; 32] = [0; 32];
 
 /// No link's handle (HCI's are 12 bits): an open on it is refused.
 const NO_LINK: u16 = 0xFFFF;
+/// R1032: music played clean this long (ms) before its first step down
+/// keeps the next play's level near where this one was held.
+const LATE_LAG_MS: u32 = 60_000;
 
 /// One headset's session.
 pub struct Sink {
@@ -137,6 +140,12 @@ pub struct Sink {
     steer: rp_bt::a2dp::Window,
     /// The lowest level this play reached (what [`Sink::learned`] judges).
     low: u8,
+    /// R1032: the level the play was held at (where a climb stops), the
+    /// mid-play steering's state, and the music played (ms) before its
+    /// first step down.
+    held: u8,
+    steer_lvl: rp_bt::a2dp::level::Steer,
+    lag_after: Option<u32>,
     /// Changes of level mid-play (the run's log: each one the A50 hears).
     pub changes: u16,
     /// Why the play is at its level (the run's log).
@@ -205,6 +214,9 @@ impl Sink {
             rescued: None,
             steer: rp_bt::a2dp::Window::new(),
             low: 0,
+            held: 0,
+            steer_lvl: rp_bt::a2dp::level::Steer::NEW,
+            lag_after: None,
             changes: 0,
             why_level: "",
             volume: 50,
@@ -234,6 +246,8 @@ impl Sink {
             }
             self.level_at = st.bitpool();
             self.low = self.level_at;
+            (self.held, self.steer_lvl, self.lag_after) =
+                (self.level_at, rp_bt::a2dp::level::Steer::NEW, None);
             self.why_level = if self.busy {
                 "held for the play, Wi-Fi on the air"
             } else {
@@ -346,21 +360,28 @@ impl Sink {
         self.steer(ms, full, behind);
     }
 
-    /// The level held for the play, dropped once to the floor if the
-    /// music falls behind (`rp_bt::a2dp::level::hold_or_drop`); never a
-    /// climb mid-play: the A50 glitches at each change (bta2dp-0039), and
-    /// today-0163's game-style steering climbed to 43 mid-song.
+    /// The level held for the play, stepped down early and to the floor
+    /// as the music falls behind, and back up when it has been calm
+    /// (`rp_bt::a2dp::level::steer_level`, R1032; before it, a drop to the
+    /// floor held to the song's end: today-0241's "tinny").
     fn steer(&mut self, ms: u32, _full: bool, behind: u32) {
         let Some(st) = self.stream.as_mut() else {
             return;
         };
         let (now_b, (lo, hi)) = (st.bitpool(), st.range());
-        let b = rp_bt::a2dp::level::hold_or_drop(now_b, lo, hi, behind);
+        let held = if self.held == 0 { now_b } else { self.held };
+        let b =
+            rp_bt::a2dp::level::steer_level(now_b, held, lo, hi, behind, ms, &mut self.steer_lvl);
         if b != now_b {
             st.hold_bitpool(b);
             self.changes = self.changes.saturating_add(1);
-            self.rescued = Some(ms);
-            self.why_level = "behind: dropped";
+            if b < now_b {
+                self.rescued = Some(ms);
+                self.lag_after.get_or_insert(self.judge.played_ms());
+                self.why_level = "behind: stepped down";
+            } else {
+                self.why_level = "calm: climbed back";
+            }
         }
         let b = st.bitpool();
         self.low = if self.low == 0 { b } else { self.low.min(b) };
@@ -408,6 +429,16 @@ impl Sink {
             let fit =
                 (room.measured_ms() >= 2_000).then(|| rp_bt::a2dp::level::fits(room.x10(), lo, hi));
             n.0 = rp_bt::a2dp::level::settle(n.0, play, fit, lo, hi);
+            // R1032 (today-0241: 3 min clean at 23, a lag at 209 s, and the
+            // next song started at 18, tinny): a play clean for its first
+            // minute or more keeps no less than a step under where it was
+            // held; its late lag says the air turned, not the level
+            if self.lag_after.is_some_and(|t| t >= LATE_LAG_MS) {
+                let floor = lo.max(rp_bt::a2dp::level::FLOOR.min(hi));
+                n.0 =
+                    n.0.max(rp_bt::a2dp::level::step_down(self.held, floor).max(floor))
+                        .min(hi);
+            }
             *kept = n;
             next = Some((n, busy));
         }
