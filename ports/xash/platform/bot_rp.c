@@ -658,6 +658,35 @@ static void Bot_Jump( void )
 		Cbuf_AddText( "+jump\nwait\n-jump\n" );
 }
 
+/* A door the route goes through at point `p` (a func_door or a rotating
+   one whose box, 16 units wider, holds the point's hull middle): 2 while
+   it moves, 1 still and shut (his hull doesn't fit at the point: an open
+   door is as solid as a shut one), 0 none. A player at a door that a button,
+   a lift or the story opens waits at it (K13, PC from c2a1: c2a1b's
+   shaft_door_1, the button pressed, he side-stepped at the shut door 10 s
+   and was put through it) */
+static int Bot_DoorAt( edict_t *me, const botpoint_t *p )
+{
+	const float m[3] = { p->x, p->y, p->z + 36.0f };
+	vec3_t      at;
+
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+
+		if( e->free || Q_strncmp( SV_GetString( e->v.classname ), "func_door", 9 ))
+			continue;
+		if( m[0] < e->v.absmin[0] - 16.0f || m[0] > e->v.absmax[0] + 16.0f || m[1] < e->v.absmin[1] - 16.0f
+			|| m[1] > e->v.absmax[1] + 16.0f || m[2] < e->v.absmin[2] - 16.0f || m[2] > e->v.absmax[2] + 16.0f )
+			continue;
+		if( VectorLength( e->v.velocity ) > 1.0f || VectorLength( e->v.avelocity ) > 1.0f )
+			return 2;
+		Bot_Centre( p, 0.0f, at );
+		return Bot_SolidFor( me, p, at ) ? 1 : 0;
+	}
+	return 0;
+}
+
 /* A climb's way onto its ladder: on the ground, the nearest place of the
    nearest func_ladder that runs up toward the point (its box within 96
    units of the point across, reaching from his feet to the point's
@@ -1969,7 +1998,7 @@ void RP_Bot( void )
 	{
 		const botpoint_t *p = &bot.p[bot.at];
 		float            dxy, dz, d;
-		int              riding = 0;
+		int              riding = 0, door = 0;
 
 		to[0] = p->x;
 		to[1] = p->y;
@@ -2056,12 +2085,19 @@ void RP_Bot( void )
 			bot.best_d = Q_min( d, bot.best_d );
 			bot.best_t = now;
 		}
+		/* a door on the way that moves is progress; one shut and still
+		   is given 30 s, use pressed at it (below), as a player waits for
+		   what a button sent for */
+		if( p->act == ACT_DOOR || now - bot.best_t > 1.0 )
+			door = Bot_DoorAt( me, p );
+		if( door == 2 )
+			bot.best_t = now;
 		/* a ride, while it moves, is waited out (K13: the c0a0 trams
 		   carried him away from the route's next point for over 45 s, and
 		   he was put off the tram 25 times in the intro): 240 s, longer than
 		   any ride in the game, then as before (c3a1a's mover that went
 		   nowhere for 600 s still ends) */
-		else if( now - bot.best_t > ( riding ? 240.0 : 10.0 ))
+		if( now - bot.best_t > ( riding ? 240.0 : door ? 30.0 : 10.0 ))
 		{
 			if( riding )
 				Bot_Say( "rp-bot: on %s a ride brought him no closer to point %d in 240 s\n", bot.map, bot.at );
@@ -2237,6 +2273,14 @@ void RP_Bot( void )
 			}
 		}
 
+		/* a door opening ahead, near: he waits still for it, not
+		   side-stepping off the way */
+		if( door == 2 && dxy < 128.0f )
+		{
+			Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+			return;
+		}
+
 		/* a ride under way, its next point far across: he stands and rides
 		   (walking on inside the tram, as a person wouldn't, took him to
 		   its walls and doors) */
@@ -2285,7 +2329,7 @@ void RP_Bot( void )
 		if( p->act == ACT_BREAK && now - bot.best_t > 2.0 )
 			Cbuf_AddText( "+attack\nwait\n-attack\n" );
 		/* a door or anything close ahead: use, once a second */
-		if(( p->act == ACT_DOOR || now - bot.best_t > 3.0 ) && now >= bot.pressed_until )
+		if(( p->act == ACT_DOOR || door == 1 || now - bot.best_t > 3.0 ) && now >= bot.pressed_until )
 		{
 			bot.pressed_until = now + 1.0;
 			Cbuf_AddText( "+use\nwait\n-use\n" );
