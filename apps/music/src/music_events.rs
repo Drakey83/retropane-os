@@ -41,6 +41,8 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The target a tap takes: [`Self::hit`], else [`Self::near_hit`].
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn pick(&self, x: u16, y: u16) -> Option<H> {
         self.hit(x, y).or_else(|| self.near_hit(x, y))
     }

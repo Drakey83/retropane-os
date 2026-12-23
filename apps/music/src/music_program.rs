@@ -522,6 +522,8 @@ impl Program for MusicApp {
         self.lib.net_ask()
     }
 
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     fn net_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
         if let Some(Ask::Hub(q)) = self.lib.asking
             && !matches!(q, Hub::Cover | Hub::CoverTaken | Hub::Row | Hub::RowTaken)

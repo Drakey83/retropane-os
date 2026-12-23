@@ -1497,6 +1497,8 @@ impl Media {
     }
 
     /// The cover's questions of LegacySync, in its words: how many.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     fn hub_words(&self, a: Ask, out: &mut [u8; 200]) -> usize {
         use crate::cloud::Hub;
         match a {

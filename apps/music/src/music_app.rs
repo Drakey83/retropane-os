@@ -894,6 +894,11 @@ impl<H: Host> View<'_, H> {
     /// page drew under it is covered), its head (the
     /// tabs, or an opened list's band), the tab's page in the scrolling
     /// window, the dock or Now Playing's foot tabs. Returns the page's height.
+    // (built small: it only lays the page's commands, every page's
+    // inlined here; the pixels are rp-draw's, built for ARM, and the
+    // deck's motion and the album flow are their own functions at full
+    // speed: R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn app_draw(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
         let tab = self.m.app().unwrap_or(Tab::Now);
         // black glass (A2, the owner's pick): the wallpaper dimmed
@@ -1566,6 +1571,8 @@ impl<H: Host> View<'_, H> {
     /// The order a list plays in, from song `s` of it: Songs by title, an
     /// album by track, an artist album by album; each with its artist for
     /// the shuffle's spread. Sent to the OS's queue (`CARDQUEUE`).
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn queue_from(&mut self, s: u8) {
         let mut songs = [0u8; FILES];
         let n = match self.m.detail {
@@ -1783,6 +1790,8 @@ impl<H: Host> View<'_, H> {
 
     /// Whether the D-pad's left and right step the needle (the seek bar
     /// focused) or a letter (Songs).
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn app_side_key(&mut self, right: bool, ms: u32) -> bool {
         // the volume a step at a time (R764): 4 of the codec's 1 dB steps
         if self.s.fsel == Some(H::of(Target::Volume)) {

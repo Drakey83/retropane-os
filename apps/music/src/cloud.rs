@@ -544,6 +544,8 @@ impl Cloud {
 
     /// Row `i` tapped: a song or a whole playlist played (`true`), an album
     /// or a playlist opened.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn tap(&mut self, i: usize) -> bool {
         let Some(r) = self.page.row(i).filter(|_| self.shown()) else {
             return false;

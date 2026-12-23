@@ -642,6 +642,8 @@ pub fn queue_of(body: &[u8], out: &mut [u8; FILES]) -> (u8, u8) {
 }
 
 /// The player's answer read: `P n secs part`, `H n secs part` or `S`.
+// per event, not per frame: built small (R1014 made room, ADR-0005)
+#[optimize(size)]
 pub fn playing_of(body: &[u8]) -> Option<Playing> {
     let mut w = body.split(|c| c.is_ascii_whitespace());
     let held = match w.next()? {
