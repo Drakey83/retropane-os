@@ -792,6 +792,28 @@ index d5323aa..a66849e 100644
  #define HISTORY_MASK	( HISTORY_MAX - 1 )
  
  #include "entity_state.h"
+diff --git a/dlls/apache.cpp b/dlls/apache.cpp
+index 988e164..93d0334 100644
+--- a/dlls/apache.cpp
++++ b/dlls/apache.cpp
+@@ -735,9 +735,17 @@ void CApache::Flight( void )
+ 	}
+ }
+ 
++#if XASH_RETROPANE
++float rp_apache_side = 1.0f; // K13: the next rocket's side, its cold value at a taped segment's start (world.cpp)
++#endif
++
+ void CApache::FireRocket( void )
+ {
++#if XASH_RETROPANE
++	float &side = rp_apache_side;
++#else
+ 	static float side = 1.0f;
++#endif
+ 
+ 	if( m_iRockets <= 0 )
+ 		return;
 diff --git a/dlls/basemonster.h b/dlls/basemonster.h
 index 6d59164..1eb5bef 100644
 --- a/dlls/basemonster.h
@@ -890,6 +912,40 @@ index da2e9e1..97f41c6 100644
  
  		state->weaponmodel	= MODEL_INDEX( STRING( ent->v.weaponmodel ) );
  		state->gaitsequence	= ent->v.gaitsequence;
+diff --git a/dlls/combat.cpp b/dlls/combat.cpp
+index 6fb1929..308cb00 100644
+--- a/dlls/combat.cpp
++++ b/dlls/combat.cpp
+@@ -1333,9 +1333,17 @@ Go to the trouble of combining multiple pellets into a single damage call.
+ This version is used by Monsters.
+ ================
+ */
++#if XASH_RETROPANE
++int rp_tracer_n[2]; // K13: FireBullets' and FireBulletsPlayer's tracer counts, cold at a taped segment's start (world.cpp)
++#endif
++
+ void CBaseEntity::FireBullets( ULONG cShots, Vector vecSrc, Vector vecDirShooting, Vector vecSpread, float flDistance, int iBulletType, int iTracerFreq, int iDamage, entvars_t *pevAttacker )
+ {
++#if XASH_RETROPANE
++	int &tracerCount = rp_tracer_n[0];
++#else
+ 	static int tracerCount;
++#endif
+ 	int tracer;
+ 	TraceResult tr;
+ 	Vector vecRight = gpGlobals->v_right;
+@@ -1466,7 +1474,11 @@ This version is used by Players, uses the random seed generator to sync client a
+ */
+ Vector CBaseEntity::FireBulletsPlayer( ULONG cShots, Vector vecSrc, Vector vecDirShooting, Vector vecSpread, float flDistance, int iBulletType, int iTracerFreq, int iDamage, entvars_t *pevAttacker, int shared_rand )
+ {
++#if XASH_RETROPANE
++	int &tracerCount = rp_tracer_n[1];
++#else
+ 	static int tracerCount;
++#endif
+ 	TraceResult tr;
+ 	Vector vecRight = gpGlobals->v_right;
+ 	Vector vecUp = gpGlobals->v_up;
 diff --git a/dlls/enginecallback.h b/dlls/enginecallback.h
 index d9d709d..2276fcf 100644
 --- a/dlls/enginecallback.h
@@ -908,6 +964,62 @@ index d9d709d..2276fcf 100644
  #define SET_ORIGIN		(*g_engfuncs.pfnSetOrigin)
  #define EMIT_SOUND_DYN2 (*g_engfuncs.pfnEmitSound)
  #define BUILD_SOUND_MSG (*g_engfuncs.pfnBuildSoundMsg)
+diff --git a/dlls/hassassin.cpp b/dlls/hassassin.cpp
+index 36672d5..3a1fbe1 100644
+--- a/dlls/hassassin.cpp
++++ b/dlls/hassassin.cpp
+@@ -681,6 +681,10 @@ BOOL CHAssassin::CheckRangeAttack2( float flDot, float flDist )
+ //=========================================================
+ // RunAI
+ //=========================================================
++#if XASH_RETROPANE
++int rp_hassassin_step;
++#endif
++
+ void CHAssassin::RunAI( void )
+ {
+ 	CBaseMonster::RunAI();
+@@ -711,7 +715,12 @@ void CHAssassin::RunAI( void )
+ 
+ 	if( m_Activity == ACT_RUN || m_Activity == ACT_WALK )
+ 	{
++#if XASH_RETROPANE
++		extern int rp_hassassin_step; // K13: cold at a taped segment's start (world.cpp)
++		int &iStep = rp_hassassin_step;
++#else
+ 		static int iStep = 0;
++#endif
+ 		iStep = !iStep;
+ 		if( iStep )
+ 		{
+diff --git a/dlls/ichthyosaur.cpp b/dlls/ichthyosaur.cpp
+index 2abecc5..3e6e4ac 100644
+--- a/dlls/ichthyosaur.cpp
++++ b/dlls/ichthyosaur.cpp
+@@ -898,6 +898,10 @@ void CIchthyosaur::Stop( void )
+ 		m_flightSpeed = 80.0;
+ }
+ 
++#if XASH_RETROPANE
++float rp_ichthyosaur_yaw;
++#endif
++
+ void CIchthyosaur::Swim()
+ {
+ 	//int retValue = 0;
+@@ -1035,7 +1039,12 @@ void CIchthyosaur::Swim()
+ 	pev->angles.z -= turn;
+ 	pev->angles.y = fmod( ( pev->angles.y + 360.0f ), 360.0f );
+ 
++#if XASH_RETROPANE
++	extern float rp_ichthyosaur_yaw; // K13: cold at a taped segment's start (world.cpp)
++	float &yaw_adj = rp_ichthyosaur_yaw;
++#else
+ 	static float yaw_adj;
++#endif
+ 
+ 	yaw_adj = yaw_adj * 0.8f + turn;
+ 
 diff --git a/dlls/monsters.cpp b/dlls/monsters.cpp
 index dbd0ba1..eaf2113 100644
 --- a/dlls/monsters.cpp
@@ -1501,10 +1613,33 @@ index dbd0ba1..eaf2113 100644
  			}
  		}
 diff --git a/dlls/player.cpp b/dlls/player.cpp
-index bbb68ea..789ddf1 100644
+index bbb68ea..2eb4948 100644
 --- a/dlls/player.cpp
 +++ b/dlls/player.cpp
-@@ -4439,6 +4439,46 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+@@ -1951,7 +1951,10 @@ void CBasePlayer::PreThink( void )
+ 				//ALERT( at_error, "In train mode with no train!\n" );
+ 				m_afPhysicsFlags &= ~PFLAG_ONTRAIN;
+ 				m_iTrain = TRAIN_NEW|TRAIN_OFF;
+-				if( pTrain )
++				// RetroPane R1003: only a vehicle has a driver; a func_tracktrain
++				// cast to one had 8 bytes (4 on the X51v) past its end zeroed,
++				// the next heap block's header (the PC replay's c1a3 train)
++				if( pTrain && pTrain->Classify() == CLASS_VEHICLE )
+ 					( (CFuncVehicle *)pTrain )->m_pDriver = NULL;
+ 				return;
+ 			}
+@@ -1962,7 +1965,9 @@ void CBasePlayer::PreThink( void )
+ 			// Turn off the train if you jump, strafe, or the train controls go dead
+ 			m_afPhysicsFlags &= ~PFLAG_ONTRAIN;
+ 			m_iTrain = TRAIN_NEW | TRAIN_OFF;
+-			( (CFuncVehicle *)pTrain )->m_pDriver = NULL;
++			// RetroPane R1003: as above, a vehicle's driver only
++			if( pTrain->Classify() == CLASS_VEHICLE )
++				( (CFuncVehicle *)pTrain )->m_pDriver = NULL;
+ 			return;
+ 		}
+ 
+@@ -4439,6 +4444,46 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
  		}
  	}
  
@@ -1551,12 +1686,12 @@ index bbb68ea..789ddf1 100644
  	for( int i = 1; i < gpGlobals->maxEntities; i++, pEdict++ )
  	{
  		Vector center;
-@@ -4447,9 +4487,24 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+@@ -4447,9 +4492,24 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
  
  		if( pEdict->free )	// Not in use
  			continue;
 +#endif
-+
+ 
 +#if defined( __retropane__ )
 +		// RetroPane R430 (run 428f: this scan of every edict slot a frame
 +		// made 89% of the server's float compares in a crowd): takedamage
@@ -1564,7 +1699,7 @@ index bbb68ea..789ddf1 100644
 +		// bits are compared as an integer, not by the soft float compare
 +		{
 +			unsigned int rp_bits;
- 
++
 +			__builtin_memcpy( &rp_bits, &pEdict->v.takedamage, sizeof( rp_bits ));
 +			if( rp_bits != 0x40000000u )
 +				continue;
@@ -1925,6 +2060,88 @@ index 7512c9f..2c361cc 100644
  			break;
  		}
  	case TASK_FIND_COVER_FROM_ORIGIN:
+diff --git a/dlls/sound.cpp b/dlls/sound.cpp
+index 29e6ab9..6245fd4 100644
+--- a/dlls/sound.cpp
++++ b/dlls/sound.cpp
+@@ -1002,6 +1002,25 @@ int fSentencesInit = FALSE;
+ char gszallsentencenames[CVOXFILESENTENCEMAX][CBSENTENCENAME_MAX];
+ int gcallsentences = 0;
+ 
++#if XASH_RETROPANE
++void USENTENCEG_InitLRU( unsigned char *plru, int count );
++
++int RP_Taped( void );
++
++/* K13: in a taped run every load deals each group's least-recently-used
++   order again, here where a fresh process deals it the first time (the
++   world's Precache, the first entity a load restores), so the random
++   numbers every later entity draws are the same in a game already running
++   and in a fresh one. Dealt once per process, a recording's reload drew
++   none here and its check (a fresh process) a few thousand: c1a3's speaker
++   drew its first think from another place in the stream (world.cpp) */
++static void RP_DealSentences( void )
++{
++	for( int i = 0; i < CSENTENCEG_MAX && rgsentenceg[i].count; i++ )
++		USENTENCEG_InitLRU( &( rgsentenceg[i].rgblru[0] ), rgsentenceg[i].count );
++}
++#endif
++
+ // randomize list of sentence name indices
+ 
+ void USENTENCEG_InitLRU( unsigned char *plru, int count )
+@@ -1244,7 +1263,13 @@ void SENTENCEG_Init()
+ 	int isentencegs;
+ 
+ 	if( fSentencesInit )
++	{
++#if XASH_RETROPANE
++		if( RP_Taped( ))
++			RP_DealSentences( );
++#endif
+ 		return;
++	}
+ 
+ 	memset( gszallsentencenames, 0, CVOXFILESENTENCEMAX * CBSENTENCENAME_MAX );
+ 	gcallsentences = 0;
+diff --git a/dlls/squeakgrenade.cpp b/dlls/squeakgrenade.cpp
+index f9e7747..1871645 100644
+--- a/dlls/squeakgrenade.cpp
++++ b/dlls/squeakgrenade.cpp
+@@ -60,6 +60,9 @@ class CSqueakGrenade : public CGrenade
+ 	static TYPEDESCRIPTION m_SaveData[];
+ 
+ 	static float m_flNextBounceSoundTime;
++#if XASH_RETROPANE
++	friend void RP_ColdSqueak( void );
++#endif
+ 
+ 	// CBaseEntity *m_pTarget;
+ 	float m_flDie;
+@@ -72,6 +75,9 @@ class CSqueakGrenade : public CGrenade
+ };
+ 
+ float CSqueakGrenade::m_flNextBounceSoundTime = 0;
++#if XASH_RETROPANE
++void RP_ColdSqueak( void ) { CSqueakGrenade::m_flNextBounceSoundTime = 0; } // K13 (world.cpp)
++#endif
+ 
+ LINK_ENTITY_TO_CLASS( monster_snark, CSqueakGrenade )
+ 
+diff --git a/dlls/tentacle.cpp b/dlls/tentacle.cpp
+index 685540d..c288ec6 100644
+--- a/dlls/tentacle.cpp
++++ b/dlls/tentacle.cpp
+@@ -109,6 +109,9 @@ public:
+ 
+ int CTentacle::g_fFlySound;
+ int CTentacle::g_fSquirmSound;
++#if XASH_RETROPANE
++void RP_ColdTentacle( void ) { CTentacle::g_fFlySound = CTentacle::g_fSquirmSound = 0; } // K13 (world.cpp)
++#endif
+ 
+ LINK_ENTITY_TO_CLASS( monster_tentacle, CTentacle )
+ 
 diff --git a/dlls/util.cpp b/dlls/util.cpp
 index 27c7ffe..bd54792 100644
 --- a/dlls/util.cpp
@@ -2110,6 +2327,76 @@ index 0aa6480..4f634c7 100644
  #else
  static inline int MAKE_STRING(const char *szValue)
  {
+diff --git a/dlls/world.cpp b/dlls/world.cpp
+index 02b1dfb..1918c4e 100644
+--- a/dlls/world.cpp
++++ b/dlls/world.cpp
+@@ -30,6 +30,10 @@
+ #include "skill.h"
+ #include "effects.h"
+ #include "player.h"
++#if XASH_RETROPANE
++#include "monsters.h"
++#include "talkmonster.h"
++#endif
+ #include "weapons.h"
+ #include "gamerules.h"
+ #include "teamplay_gamerules.h"
+@@ -423,8 +427,54 @@ void SaveGlobalState( SAVERESTOREDATA *pSaveData )
+ 	gGlobalState.Save( saveHelper );
+ }
+ 
++#if XASH_RETROPANE
++/*
++K13 (2026-12-22): a taped segment begins from its save alone. Its
++recording loads the save in a game already running, its check and a
++resumed taping in a fresh one, and what the game keeps outside the save for
++the whole process (when someone may speak next, the sentence groups'
++order, a few monsters' memories in function statics) came along in the
++first and not the second: c1a3's speaker took the "someone is still
++talking" path in the recording and not in its check, and the world parted
++at frame 1. Here, the first of a load's calls into the game, before any
++entity is restored: each set to a fresh process's value, in a taped run
++only (a player's game keeps Half-Life's ways).
++*/
++extern int g_fGruntQuestion, rp_tracer_n[2], rp_hassassin_step;
++extern float rp_apache_side, rp_ichthyosaur_yaw;
++void RP_ColdSqueak( void ), RP_ColdTentacle( void );
++
++// a taped run (docs/research/hl-taped-run.md): taping or replaying
++int RP_Taped( void )
++{
++	static int taped = -1;
++
++	if( taped < 0 )
++		taped = g_engfuncs.CheckParm( (char *)"-rptape", NULL ) || g_engfuncs.CheckParm( (char *)"-rptapeplay", NULL );
++	return taped;
++}
++
++// (the sentence groups' order: dealt again in SENTENCEG_Init, sound.cpp)
++static void RP_ColdStatics( void )
++{
++	if( !RP_Taped( ))
++		return;
++	CTalkMonster::g_talkWaitTime = 0;
++	g_fGruntQuestion = 0;
++	rp_tracer_n[0] = rp_tracer_n[1] = 0;
++	rp_hassassin_step = 0;
++	rp_apache_side = 1.0f;
++	rp_ichthyosaur_yaw = 0.0f;
++	RP_ColdSqueak( );
++	RP_ColdTentacle( );
++}
++#endif
++
+ void RestoreGlobalState( SAVERESTOREDATA *pSaveData )
+ {
++#if XASH_RETROPANE
++	RP_ColdStatics( );
++#endif
+ 	CRestore restoreHelper( pSaveData );
+ 	gGlobalState.Restore( restoreHelper );
+ }
 diff --git a/public/build.h b/public/build.h
 index 5f4d861..4c70960 100644
 --- a/public/build.h

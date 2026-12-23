@@ -334,6 +334,7 @@ pub(super) fn relay_pass(
                     ls.def_index = rp_today::PackIndex::read(&def_file[..got])
                         .filter(|i| ok && i.file_len() as usize <= got);
                     ls.relay_failed = ls.def_index.is_none();
+                    ls.def_on_card = false;
                     ls.relay_got = None;
                     maker.forget();
                     let _ = rp_logln!(

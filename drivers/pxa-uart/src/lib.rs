@@ -46,6 +46,8 @@ pub const LCR_WLS: Field = Field::new(0, 2);
 pub const LSR_DR: Field = Field::bit(0);
 /// LSR: transmit holding register empty.
 pub const LSR_TDRQ: Field = Field::bit(5);
+/// LSR: the transmitter empty, its shift register too.
+pub const LSR_TEMT: Field = Field::bit(6);
 
 /// UART input clock.
 pub const UART_CLOCK_HZ: u32 = 14_745_600;
@@ -172,6 +174,23 @@ impl<B: RegisterBus> PxaUart<B> {
             .write32(reg::MCR, if on { 1 << 5 | 1 << 1 } else { 0 });
     }
 
+    /// One byte sent past a CTS the other end holds low: hardware flow
+    /// control (MCR's AFE) taken off for it, RTS kept up so the other end
+    /// still talks, the byte waited out of the transmitter (LSR's TEMT,
+    /// bit 6, bounded), then flow control on again. For TI's HCILL wake
+    /// (0x32): a sleeping BRF6150 may hold CTS low, and its wake byte held
+    /// behind that CTS never leaves (R937: the search test's radio, CTS 0,
+    /// every send refused until it was powered down).
+    pub fn write_past_cts(&mut self, byte: u8) {
+        self.bus.write32(reg::MCR, 1 << 1);
+        self.write_byte(byte);
+        let mut polls = 0;
+        while self.bus.read_field(reg::LSR, LSR_TEMT) == 0 && polls < TX_POLL_LIMIT {
+            polls += 1;
+        }
+        self.bus.write32(reg::MCR, 1 << 5 | 1 << 1);
+    }
+
     /// Gives the register bank back.
     pub fn into_inner(self) -> B {
         self.bus
@@ -287,6 +306,24 @@ mod tests {
             .count();
         assert_eq!(lsr_reads, 3);
         assert_eq!(bus.writes(), vec![(reg::THR, u32::from(b'A'))]);
+    }
+
+    /// R937: a byte the other end's CTS would hold back still leaves:
+    /// flow control off (RTS kept), the byte, then flow control back on.
+    #[test]
+    fn a_wake_byte_leaves_past_a_cts_held_low() {
+        let mut bus = ready_bus();
+        bus.preset(reg::LSR, 1 << 5 | 1 << 6);
+        let mut uart = PxaUart::new(bus);
+        uart.write_past_cts(0x32);
+        assert_eq!(
+            uart.into_inner().writes(),
+            vec![
+                (reg::MCR, 1 << 1),
+                (reg::THR, 0x32),
+                (reg::MCR, 1 << 5 | 1 << 1)
+            ]
+        );
     }
 
     #[test]

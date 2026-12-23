@@ -956,6 +956,39 @@ mod links {
         assert_eq!(out, cmd(op::PIN_NONE, &KB), "no PIN outside pairing");
     }
 
+    /// R1018 (today-0239): the A50, paired since under another program,
+    /// refused the OS's kept key at every call; told apart from a wrong
+    /// PIN, so the service can pair it again. A pairing's own failure
+    /// stays a refusal.
+    #[test]
+    fn a_kept_key_refused_is_told_apart_from_a_failed_pairing() {
+        for status in [0x05, 0x06] {
+            let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+            s.keep(&KB, &KEY);
+            run(&mut l, &mut s, &conn_req(&KB, 1));
+            run(&mut l, &mut s, &complete(0, 0x0E, &KB));
+            let (out, notes) = run(
+                &mut l,
+                &mut s,
+                &event(ev::AUTH_COMPLETE, &[status, 0x0E, 0]),
+            );
+            assert_eq!(out, cmd(op::DISCONNECT, &[0x0E, 0, reason::AUTH_FAILED]));
+            assert_eq!(notes, [Note::Refused(KB, reason::KEY_REFUSED)]);
+            assert_eq!(s.key(&KB), Some(KEY), "the old key stays until a new one");
+        }
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        s.keep(&KB, &KEY);
+        l.pair(Some(Pairing {
+            addr: Some(KB),
+            pin: [b'0'; 16],
+            len: 4,
+        }));
+        run(&mut l, &mut s, &conn_req(&KB, 1));
+        run(&mut l, &mut s, &complete(0, 0x0E, &KB));
+        let (_, notes) = run(&mut l, &mut s, &event(ev::AUTH_COMPLETE, &[0x05, 0x0E, 0]));
+        assert_eq!(notes, [Note::Refused(KB, reason::AUTH_FAILED)]);
+    }
+
     #[test]
     fn a_unit_key_a_failed_check_and_encryption_turned_off_each_close_the_link() {
         let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
@@ -3925,4 +3958,28 @@ fn the_devices_being_paged_are_known_for_a_search_to_stop() {
     let mut out = [0u8; 64];
     l.connect(&a, 1, None, &mut out).unwrap();
     assert_eq!(l.paging().collect::<std::vec::Vec<_>>(), [a]);
+}
+
+#[test]
+fn a_search_ended_early_takes_back_what_the_radio_has_under_way() {
+    let mut out = [0u8; 64];
+    let mut q = Inquiry::new();
+    q.start(&mut out);
+    q.on_event(&ev(0x0E, &[1, 0x45, 0x0C, 0]), 0, &mut out);
+    // inquiring: Inquiry Cancel
+    let mut c = [0u8; 16];
+    let mut q2 = Inquiry::new();
+    q2.start(&mut out);
+    q2.on_event(&ev(0x0E, &[1, 0x45, 0x0C, 0]), 0, &mut out);
+    let n = q2.cancel(&mut c).expect("an inquiry under way");
+    assert_eq!(c[..n], [1, 0x02, 0x04, 0]);
+    assert_eq!(q2.cancel(&mut c), None, "nothing left after");
+    // naming: Remote Name Request Cancel for the device asked
+    q.on_event(&results(&[(2, 0x24_0404, 0x0ABC, -38)]), 200, &mut out);
+    let _ = q.on_event(&ev(0x01, &[0]), 5200, &mut out);
+    let n = q.cancel(&mut c).expect("a name under way");
+    assert_eq!(c[..4], [1, 0x1A, 0x04, 6]);
+    assert_eq!(c[4], 2);
+    assert_eq!(n, 10);
+    assert_eq!(q.cancel(&mut c), None);
 }

@@ -94,6 +94,9 @@ pub struct Sink {
     pub quirks: u32,
     /// Pages sent.
     pub pages: u32,
+    /// Its kept key refused (R1018): 1 its link going, 2 paged to pair
+    /// again (once only).
+    pub rekeyed: u8,
     /// The air this call gives Wi-Fi while it joins (R815).
     pub air: rp_bt::airtime::Airtime,
     /// When the session's step began (ms).
@@ -185,6 +188,7 @@ impl Sink {
             stream: None,
             quirks: 0,
             pages: 1,
+            rekeyed: 0,
             air: rp_bt::airtime::Airtime::new(),
             since: now,
             kept: (0, 0),
@@ -400,15 +404,10 @@ impl Sink {
             };
             let mut n = rp_bt::a2dp::level::learn(*kept, self.level_at, play, lo, hi);
             // the link's measured room, 2 s or more of it, sets the level
-            // (never past it after a lag)
-            if room.measured_ms() >= 2_000 {
-                let fit = rp_bt::a2dp::level::fits(room.x10(), lo, hi);
-                n.0 = if play.skipped_ms > 0 {
-                    fit.min(n.0)
-                } else {
-                    fit
-                };
-            }
+            // (never past it after a lag); a lag unmeasured, the floor
+            let fit =
+                (room.measured_ms() >= 2_000).then(|| rp_bt::a2dp::level::fits(room.x10(), lo, hi));
+            n.0 = rp_bt::a2dp::level::settle(n.0, play, fit, lo, hi);
             *kept = n;
             next = Some((n, busy));
         }

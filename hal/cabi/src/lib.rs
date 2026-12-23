@@ -812,13 +812,6 @@ pub const fn split_us(us: u64) -> (i64, i32) {
     ((us / 1_000_000) as i64, (us % 1_000_000) as i32)
 }
 
-/// R912 (the owner, 2026-12-19: Half-Life "should start out at 5% but be
-/// able to manually overide it", to whatever he sets): the sample gain
-/// (of 32767) a test starts the program's sound at, set by its runner
-/// (`-rpgamevol`); 32767 none. The program lifts it itself when its player
-/// moves its own volume (ports/xash/platform/s_rp.c).
-pub static TEST_GAIN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(32767);
-
 #[cfg(target_os = "none")]
 mod face {
     use super::{CStat, Dirent, Errno, Event, Gfx, Module, NAME_MAX, Sys};
@@ -1270,14 +1263,6 @@ mod face {
             Ok(frames) => i64::try_from(frames).unwrap_or(i64::MAX),
             Err(e) => fail(e) as i64,
         }
-    }
-
-    /// `rp_snd_test_gain` (R912): [`super::TEST_GAIN`].
-    #[unsafe(no_mangle)]
-    pub extern "C" fn rp_snd_test_gain() -> c_int {
-        super::TEST_GAIN
-            .load(core::sync::atomic::Ordering::Relaxed)
-            .cast_signed()
     }
 
     /// `rp_snd_close`: 0, or -1 with `errno`.

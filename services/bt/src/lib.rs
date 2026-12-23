@@ -96,6 +96,8 @@ pub mod op {
     pub const INQUIRY_CANCEL: u16 = 0x0402;
     /// HCI_Remote_Name_Request.
     pub const REMOTE_NAME: u16 = 0x0419;
+    /// HCI_Remote_Name_Request_Cancel.
+    pub const REMOTE_NAME_CANCEL: u16 = 0x041A;
     /// HCI_Write_Inquiry_Mode.
     pub const WRITE_INQUIRY_MODE: u16 = 0x0C45;
 }

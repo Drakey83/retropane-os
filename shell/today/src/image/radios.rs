@@ -1149,13 +1149,45 @@ pub(super) fn bt_events(
                     s.kind,
                     core::str::from_utf8(&s.name[..usize::from(s.len)]).unwrap_or("")
                 );
-                let paired = b.svc.host.bonds.get(&s.found.addr).is_some();
+                // R1018 (today-0239: the A50 twice in the Bluetooth list): a
+                // bonded device the search finds is its bond's row, under
+                // the bond's number. Under the search's number its first
+                // note, unnamed, matched no row and came as a second one,
+                // which took the name a moment later.
+                let bond = b
+                    .svc
+                    .host
+                    .bonds
+                    .slots()
+                    .find(|(_, d)| d.addr == s.found.addr)
+                    .map(|(i, d)| (0x80 + i as u8, d.kind));
+                if let Some((bid, kind)) = bond {
+                    let mut name = s.name;
+                    let mut len = s.len;
+                    if len == 0
+                        && let Some(d) = b.svc.host.bonds.get(&s.found.addr)
+                    {
+                        let n = d.name().len().min(32);
+                        name = [0u8; 32];
+                        name[..n].copy_from_slice(&d.name()[..n]);
+                        len = n as u8;
+                    }
+                    shell.radio_note(Note::Found {
+                        id: bid,
+                        name,
+                        len,
+                        kind: radio_kind(Some(kind)),
+                        paired: true,
+                        connected: bt_linked(b, &s.found.addr),
+                    });
+                    continue;
+                }
                 shell.radio_note(Note::Found {
                     id,
                     name: s.name,
                     len: s.len,
                     kind: radio_kind(s.kind),
-                    paired,
+                    paired: false,
                     connected: false,
                 });
             }
@@ -1172,6 +1204,10 @@ pub(super) fn bt_events(
             // a controller's descriptor and IDs kept in its bond: saved
             // again, so it reconnects with its layout and no SDP; its
             // map found in the controller list
+            // paired again, its old key refused (R1018): the new key saved
+            Event::Rekeyed(_) => {
+                bt_save_soon(b, ms);
+            }
             Event::Described(a) => {
                 bt_save_soon(b, ms);
                 bt_map(b, card, a);
@@ -1336,7 +1372,7 @@ pub(super) fn bt_pass(
         if SAID.with(|s| (s.1, s.2, s.3, s.4)) != (r, f, ch, have) || r == 0 {
             let _ = writeln!(
                 RunLog,
-                "bluetooth: controller channels {ch:06b}, SDP open {sdp} with {have} bytes, radio pieces {} ({} refused), events {}; {} reports, {} full, {} refused, {} points, the last {} ms ago; first full {:02x?}",
+                "bluetooth: controller channels {ch:06b}, SDP open {sdp} with {have} bytes, radio pieces {} ({} refused), events {}; {} reports, {} full, {} refused, {} points, the last {} ms ago, the longest gap between two {} ms; first full {:02x?}",
                 acl.0,
                 acl.1,
                 acl.2,
@@ -1345,6 +1381,7 @@ pub(super) fn bt_pass(
                 b.svc.bad,
                 b.svc.points,
                 ms.wrapping_sub(b.svc.last_rep),
+                core::mem::take(&mut b.svc.rep_gap),
                 &b.svc.first_full[..usize::from(f)]
             );
         }
@@ -1828,31 +1865,31 @@ pub(super) fn radios_pass(
 pub(super) fn radios_now(w: Option<&crate::oswifi::Wifi>, b: Option<&Bt>) -> rp_app::radio::Now {
     use rp_app::radio::{BtNow, Now, WifiNow};
     let bt = match b {
-        // (the headset's name before a controller's: it has the sound)
-        Some(b) if b.port.is_some() => match b
-            .svc
-            .sink()
-            .map(|s| s.addr)
-            .filter(|a| bt_linked(b, a))
-            .or(b.svc.connected().map(|c| c.0))
-        {
-            Some(addr) => {
-                let mut name = [0u8; 32];
-                let n = b
-                    .svc
-                    .host
-                    .bonds
-                    .iter()
-                    .find(|k| k.addr == addr)
-                    .map_or(0, |k| {
-                        let n = k.name().len().min(32);
-                        name[..n].copy_from_slice(&k.name()[..n]);
-                        n
-                    });
-                BtNow::Connected { name, len: n as u8 }
+        // every connected device, the headset's name first (it has the
+        // sound), then a controller's: "A50, Wireless Controller" (the
+        // owner, 2026-12-22: the card named the A50 alone with the
+        // controller on)
+        Some(b) if b.port.is_some() => {
+            let head = b.svc.sink().map(|s| s.addr).filter(|a| bt_linked(b, a));
+            let pad = b.svc.connected().map(|c| c.0).filter(|a| Some(*a) != head);
+            let (mut name, mut n) = ([0u8; 32], 0usize);
+            for addr in [head, pad].into_iter().flatten() {
+                let Some(k) = b.svc.host.bonds.iter().find(|k| k.addr == addr) else {
+                    continue;
+                };
+                if n > 0 && n + 2 < name.len() {
+                    name[n..n + 2].copy_from_slice(b", ");
+                    n += 2;
+                }
+                let m = k.name().len().min(name.len() - n);
+                name[n..n + m].copy_from_slice(&k.name()[..m]);
+                n += m;
             }
-            None => BtNow::On,
-        },
+            match (head, pad) {
+                (None, None) => BtNow::On,
+                _ => BtNow::Connected { name, len: n as u8 },
+            }
+        }
         _ => BtNow::Off,
     };
     Now {

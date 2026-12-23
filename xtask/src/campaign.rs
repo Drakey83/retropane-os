@@ -469,12 +469,19 @@ pub fn bot_args(first: &str, clock: &str) -> String {
 /// The taped run's words on the X51v (K13, docs/research/hl-taped-run.md):
 /// the bot's, from c0a0, with the PC's tapes replayed (`-rptapeplay`) on
 /// the tape's own 1/32 s step (`-rpnoload`); `-rpbot` beside them finishes
-/// a map whose replay drifts, and the next map's tape takes over.
+/// a map whose replay drifts, and the next map's tape takes over. No
+/// `-rpdemo`: the tapes are the run's recording, and a demo restarts at
+/// every segment's in-game load (the client back, `record` again), its
+/// header spooled to the card for ~40 s while the server ran on without
+/// the client's moves (the first X51v taped run, 2026-12-22: "the move of
+/// frame 3 came at frame 6" on c0a0c and c1a0d, 38 demo parts in 18 maps).
 #[must_use]
 pub fn taped_args(clock: &str) -> String {
+    let bot = bot_args("c0a0", clock);
+    let demo = format!(" -rpdemo {BOT_TAPE}");
     format!(
         "{} -rptapeplay {}\n",
-        bot_args("c0a0", clock).trim_end(),
+        bot.trim_end().replacen(&demo, "", 1),
         crate::hltape::REPEAT
     )
 }
@@ -542,7 +549,110 @@ pub fn taped(root: &Path, routes: &Path) -> Result<(), String> {
             None,
         )?;
     }
-    bot_with(root, &taped_args(&crate::xashkit::clock()), "c0a0", routes)
+    // K13: the run goes on past a leg that ends short of the game's end
+    // (out of memory, a crash): the runner loaded again, fresh, from the
+    // last segment that began, at the save the X51v made at its start,
+    // `+load rpt-NNN -rpfrom N`, as every segment was proven cold on the
+    // PC (`hl-tape check`). The first X51v taped runs ran out of memory 17
+    // and 19 maps in, 1.8 to 3.5 MiB free in holes too small for the next
+    // map's block; a fresh process replays the same moves from the same
+    // state, so the play is the tape's either way.
+    let clock = crate::xashkit::clock();
+    let mut from: Option<u32> = None;
+    let mut failed_at: Option<u32> = None;
+    for leg in 1..=LEGS {
+        let words = leg_args(&taped_args(&clock), from);
+        eprintln!(
+            "==> hl-campaign taped: leg {leg} from {}",
+            from.map_or("c0a0".to_string(), |n| format!("segment {n}"))
+        );
+        let began = std::time::SystemTime::now();
+        let ran = bot_with(root, &words, "c0a0", routes);
+        // the leg's own log, never an older leg's (K13's eighth run read
+        // the leg before's when this one's wasn't saved, and began its
+        // next leg 22 segments on)
+        let log = newest_cardlog(root).filter(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t >= began)
+        });
+        if log.is_none() {
+            return Err(format!(
+                "leg {leg}: its card log wasn't saved (cargo xtask cardlog, then the run again from its last segment)"
+            ));
+        }
+        let text = log
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        if text.contains("the game's end reached") {
+            eprintln!("==> hl-campaign taped: the game's end reached in leg {leg}");
+            return Ok(());
+        }
+        let Some(n) = last_segment(&text) else {
+            return ran.and(Err(format!("leg {leg} began no segment")));
+        };
+        eprintln!(
+            "==> hl-campaign taped: leg {leg} ended in segment {n} ({}): again from its save",
+            match &ran {
+                Ok(()) => "the program returned",
+                Err(e) => e.as_str(),
+            }
+        );
+        if failed_at == Some(n) {
+            return Err(format!("segment {n} ended two legs: the run stops"));
+        }
+        failed_at = Some(n);
+        from = Some(n);
+    }
+    Err(format!("{LEGS} legs without the game's end"))
+}
+
+/// The most legs a taped run loads (each a fresh process from a segment).
+const LEGS: u32 = 16;
+
+/// A leg's words: the run's from c0a0, or from segment `n`'s save.
+#[must_use]
+pub fn leg_args(words: &str, from: Option<u32>) -> String {
+    match from {
+        None => words.to_string(),
+        Some(n) => {
+            let w = words
+                .trim_end()
+                .replacen("+map c0a0", &format!("+load rpt-{n:03}"), 1);
+            format!("{w} -rpfrom {n}\n")
+        }
+    }
+}
+
+/// The last segment a leg's log says began ("rp-tape: segment N (map) playing").
+#[must_use]
+pub fn last_segment(log: &str) -> Option<u32> {
+    log.lines()
+        .filter_map(|l| {
+            let at = l.find("rp-tape: segment ")?;
+            let rest = &l[at + "rp-tape: segment ".len()..];
+            if !rest.trim_end().ends_with(" playing") {
+                return None;
+            }
+            rest.split(' ').next()?.parse().ok()
+        })
+        .next_back()
+}
+
+/// The newest card log `load` saved (local/cardlog).
+fn newest_cardlog(root: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(root.join("local").join("cardlog"))
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("port-runner-bench-")
+        })
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
 }
 
 fn bot_with(root: &Path, words: &str, first: &str, routes: &Path) -> Result<(), String> {
@@ -820,7 +930,7 @@ mod tests {
         assert!(a.contains(" -rpbase /rp-bench/game "), "{a}");
         assert!(a.contains(" -rpdemo k13bot "), "{a}");
         assert!(a.contains(" -rpclock 1 2 3 4 "), "{a}");
-        assert!(a.contains(" -rpgamevol 22"), "{a}");
+        assert!(a.contains(" +volume 0.05"), "{a}");
         // the card log keeps the bot's lines: no engine.log written a line at a time
         assert!(!a.contains(" -log"), "{a}");
         assert!(
@@ -842,6 +952,15 @@ mod tests {
             a.ends_with(" -rptapeplay -rpnoload -rpsearchwork 60\n"),
             "{a}"
         );
+        assert!(!a.contains("-rpdemo"), "{a}");
+        let b = leg_args(&a, Some(19));
+        assert!(b.starts_with("+load rpt-019 -rpbot "), "{b}");
+        assert!(b.ends_with(" -rpfrom 19\n"), "{b}");
+        crate::xashkit::args_fit(b.trim_end()).unwrap();
+        assert_eq!(leg_args(&a, None), a);
+        let log = "[00:01] rp-tape: segment 3 (c0a0c) playing\nrp-tape: segment 3 begins\n[00:02] rp-tape: segment 12 (c1a1) playing\n";
+        assert_eq!(last_segment(log), Some(12));
+        assert_eq!(last_segment("nothing"), None);
         assert!(a.split_whitespace().count() <= 64, "{a}");
         crate::xashkit::args_fit(a.trim_end()).unwrap();
     }

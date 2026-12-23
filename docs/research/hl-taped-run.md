@@ -414,3 +414,263 @@ anything else is built.
     work on any machine. The count is a first value from the X51v's
     measured step costs (R975 reads it on the device). Retaped again with
     it.
+- 2026-12-22, 12:57: **the third retape taped the whole game again**, c0a0
+  to c5a1 in 100 segments ("the game's end reached: c5a1, the campaign's
+  last map, after 101 maps and 602 assists"; runner's log kept,
+  `local/runs/keep/k13-retape3-whole-game.log`), with the trig, load and
+  work-window fixes. Checked as it went: 0 to 18, 20 to 23, 25, 27 to 45,
+  47, 48, 50 to 53 exact; 19, 24, 26, 46, 49, 54 to 56 drifted.
+  - **Two more causes found in those drifts, both fixed:** (1) the
+    weapons' spread seed was the netchan's sequence number, untaped and
+    counted by the wall clock through a load's reconnect (two checks of
+    c1a3 matched each other exactly and both parted from the recording;
+    every drifting segment had the bot fighting first, 8 to 18 times):
+    now from the segment and frame while taped or played (8ecba3a9);
+    (2) the bot's low put-on wrote the duck on the player itself, untaped:
+    now `rp_setpos`'s sixth word (44c7453a). c2a1's early drift (frame
+    96, no fight yet) is still to be traced if it stays.
+  - **The Nihilanth:** two of its three crystals broken; the third's box
+    centre lies inside the rock it is set in, so no trace ever reached it
+    and every place was "out of sight" for 14 minutes, then the
+    no-route assist ended the map. Fixed, and c4a3 taped alone
+    (`record from:99`) until it ended (log kept,
+    `local/runs/keep/k13-nihilanth-beaten.log`): all three crystals
+    broken in 30 s, the boss dead after 90 s of fighting, the map's own
+    ending on to c5a1, 3,883 frames and 4 assists. Four steps, each from
+    the last test's log:
+    1. A target is in sight when the world's trace reaches it or ends
+       inside its box (`Bot_Sees`): a bullet stops at the crystal first.
+    2. Still "no floor in sight": the floor search dropped only 400 units
+       and the shot reach was my own 1,600, but the arena floor is ~4,000
+       below the high crystal. The reach is now 6,000 (the python is
+       hit-scan to 8,192), and floors come from a grid of columns 128
+       units apart, 2,000 across, each traced down through up to six
+       floors to 4,500 below the target; the nearest floor with the shot
+       wins.
+    3. The boss then fell from 833 to 1 health in 40 s and stayed at 1
+       for 120 s: the game keeps the Nihilanth at 1 until a shot lands in
+       hit group 2 (the brain, in its opened head), and the shots aimed at
+       that box's middle hit the head around it.
+    4. At that floor, a shot is fired, and a floor chosen, only where the
+       engine's own bullet trace (`SV_Move`, the studio hit boxes, as the
+       python's shot is traced) puts it into group 2 (`Bot_HitsGroup`).
+       A log line every 10 s of the fight gives its health, place and the
+       aim, so a run's log shows whether the shots tell.
+    The other way, the textbook way: a speedrun's route or a scripted
+    aim at fixed points from a human's run. Ours is found from the map's
+    own geometry and the engine's own traces, so it holds for any
+    crystal or boss the bot meets and needs no recorded route.
+- 2026-12-22, 13:35: **the fourth retape (every fix to then) and a fifth
+  cause found.** Retape 4's checks as it went: 0 to 18 and 20 to 23
+  exact, then 19 (c1a2, frame 1472) and 24 (c1a3, frame 640) drifted, as
+  in retape 3. Found, not guessed, with two new tools:
+  - `RP_TAPE_HOME` (a run's own home under `target/`) and
+    `RP_XASHPC_DIR` (a PC engine built in its own folder) let one segment
+    be retaped and checked, traced, beside a whole recording without
+    wiping its folder or writing over the engine DLL it has loaded.
+  - `-rptapetrace` now names what the player stands on, when not the
+    world, and hashes the whole world at each traced frame (every live
+    entity's place, motion, think time, solidity, health;
+    `rp-tape-world`); `-rptapedump N` lists each entity's hash from frame
+    N, so two runs' logs name the first frame and the entity that parts.
+  - c1a2 retaped alone drifted too (frame 1504). The player trace parted
+    at frame 1473: the recording stood on entity 320, 2 units up, the
+    replay on the floor. 320 was freed that frame, its last box 4 by 4
+    by 4 on the floor, moving by steps: a cockroach (its box (-1,-1,0) to
+    (1,1,2), padded 1), squashed by the recording's player; the replay's
+    had wandered elsewhere. The world hash then parted at **frame 1**, in
+    one entity: an `env_spark`'s think time, a random draw.
+  - **The cause:** the numbers were reseeded every frame from the
+    segment's first frame, but not while its save loads. The engine
+    spawns or restores the world and runs its settle frames there, and
+    anything that thinks then (a spark, a cockroach) drew from whatever
+    the process had drawn before: a fresh check's state, or the last
+    map's in a whole run. **Fixed:** `SV_SpawnServer` reseeds from the
+    segment's number once the engine's own salts are drawn
+    (`RP_TapeSpawn`), and every frame while the save loads reseeds from
+    the segment and the server's time, which a recording and its replay
+    share there (`T_LoadSeed`).
+  - That alone did not make c1a2 exact (now frame 1536), nor c1a3
+    (672). Traced again: c1a2's world now equal for 48 frames, then two
+    `env_beam`s' think times parted at frame 49 (the frame after the bot
+    used its leg's end); c1a3's world parted at frame 1 in a `speaker`'s,
+    each a random draw with the rest of the world equal. **The second
+    cause:** the reseed ran at the host frame's start, and the client
+    ran before the server in that frame (the bot, the console's
+    commands, the client's update and its move; after a load its whole
+    reconnect), so whatever it drew went into the world, and a
+    recording's client and a fresh replay's do not draw alike.
+    **Fixed:** `Host_ServerFrame` reseeds before the moves are read
+    (`RP_TapeServer`): from the segment and frame while one runs, from
+    the segment and server time while its save loads. The server's
+    numbers now come from the server's own count.
+  - Result: c1a2 **replayed exactly** (6,872 frames, 214 marks), the
+    segment that drifted in every retape. c1a3 still parted at frame 1
+    in a `speaker`'s think. A count of the draws between reseeds
+    (`rp-tape-seed` lines, the engine's `rp_rand_draws`) showed the
+    recording's reload drawing 39 after the world's spawn and the cold
+    check 6,071. **The third cause:** every restored entity is
+    precached, the world first, and the world's `SENTENCEG_Init` deals
+    every sentence group's order (thousands of draws) once per process:
+    a cold check dealt it, a recording's reload in a running game did
+    not, so the speaker's own draw came from another place in the
+    stream. Beside it, a few statics the game keeps outside the save
+    for the whole process (`g_talkWaitTime`, the grunts' question, the
+    squeak's and tentacle's sounds, and function statics in the apache,
+    hassassin, ichthyosaur and the tracer counts). **Fixed:** in a taped
+    run `SENTENCEG_Init` deals again on every load, where a cold start
+    deals, and `RestoreGlobalState` (a load's first call into the game)
+    gives the rest a fresh process's values: a segment begins from its
+    save alone, in a running game or a fresh one. Proven on c1a3 by the
+    path a whole taping takes (saved and loaded in the running game,
+    checked in a fresh one): world hashes equal for all 199 traced
+    frames (before: parted at frame 1), and the replay held every sync
+    mark to the tape's end at frame 1,145 (before: drifted at 768).
+  - `record only:N` tapes one segment alone from its entry save and
+    stops at its map's end, for a retape of one map.
+  - Two candidates ruled out by reading: the server's tick rule under a
+    slow PC (`RP_Load`, the wall clock) and the monsters' think budget
+    (the clock unless `-rpsearchwork`): every taping, check and replay
+    already passes both (`REPEAT`: `-rpnoload -rpsearchwork 60`).
+  - The other way: TAS tools for Half-Life fix the shared random seed
+    at a run's start and replay from the first frame, so they never meet
+    a mid-run load or a client that differs between taping and playing;
+    a segmented run must make each load a start of its own and keep the
+    client's draws out of the world, and this does both, from the
+    segment's own numbers.
+- 2026-12-22, 19:00: **retape 5, the whole game, every segment exact.**
+  Taped from c0a0 on the engine with the three fixes above (home
+  `target/hl-tape-r5`, engine `xash-pc-r21`), each segment checked alone
+  as it finished: 0 to 98 replayed exactly, c1a2, c1a3 and c1a3a
+  included (the drifts of every earlier retape). Then the whole game's
+  replay in one process from c0a0 (`hl-tape play`): 0 to 98 exact
+  (about 390,000 frames), 99 drifted at its first mark.
+  - c4a3 first stalled: the Nihilanth at 1 health rose to 2,100 units
+    over him and stayed. It holds itself at his height plus up to 1,000
+    (more each think it can't see him), under its map's ceiling, and its
+    head (group 2) opens on top; the bot's vantage search began 1,000
+    over the target and never met the arena's high floors. Now from
+    3,000 over, 2,600 across, twelve floors a column: the boss died 91 s
+    into the fight (a put-on to a floor at z 2,296).
+  - Segment 99 was taped on from its save (`record from:99`), which saved
+    and loaded it again before taping and began a server tick on (1.1501);
+    the replay reached c4a3 by its level change and began at 1.1000. Now
+    a run from segment N starts from N's save as loaded, as a lone check
+    did. Retaped so (3,878 frames, the boss dead in 91 s, on to c5a1) and
+    `hl-tape play 98`: c4a1f into c4a3 replayed exactly (434 frames, 13
+    marks; 3,878 frames, 121 marks).
+- 2026-12-22, 22:40: **the first taped runs on the X51v** (the bench kit,
+  retape 5's 100 tapes, the owner's "ready" at 21:30).
+  - Run 1 (switcher 9a3079d4) faulted 6 s in, twice (with and without
+    `-rpnoholdend`): a `strd` to the stack in the 1 ms pump, the IRQ's
+    own mode (spsr 0x93). `rp_irq_entry` called its handler on the
+    interrupted sp, which may be 4 mod 8 between two pushes; R999's u64
+    division and the mixer's tick then stored misaligned. Fixed in the
+    entry (R1002, 9865f576: sp rounded down to 8 for the call).
+  - Run 2 played segments 0 to 9, 8 exactly. Three faults, each a finding:
+    - "the move of frame 3 came at frame 6" on c0a0c and c1a0d: `-rpdemo`
+      starts a demo each time the client comes back, and a segment's
+      in-game load brings it back, so each segment spooled a demo header
+      (~40 s on the card) while the server ran frames with no moves. The
+      PC replay records no demo; the taped run now doesn't either.
+    - c1a0e left for c1a0a on frame 1 (a move missing the same way), the
+      bot went back a map, and every later tape was for another map than
+      the game's. Now a tape for another map hands over to the tape of
+      the map the game is on, the nearest number within 16 whose start
+      is within 64 units of the player (`T_Resync`).
+    - Out of memory on c1a1f, 17 maps in (`_Mem_Alloc` of 45 KiB, 36,676
+      KiB in use): the heap's lines say only its high water. Each played
+      segment's start now lists the engine's pools with their change, so
+      a pool that grows at every load shows itself.
+  - Run 3 (no demo, the resync, the pools listed): c0a0 and c0a0a exact,
+    then c0a0b "left at frame 1 for c1a1". The bot's clock watch (R791:
+    20 s of real time with the game's clock still, then the last autosave
+    loaded at 40 s) counted a taped map's two loads, the level change's
+    and the segment's own, over 40 s on the X51v, and loaded the card's
+    autosave, an earlier run's c1a1. Now the watch stands down while the
+    tape owns the game (`RP_TapeOwns`: every segment's save, load and
+    reconnect, and a played segment the bot hasn't taken).
+  - The pools on the X51v: 20 to 26 MiB live at each segment's start,
+    with no pool growing at every load (the PC's 46 segments the same),
+    but 35.3 MiB of heap in use when c1a2a's 1.66 MiB block was refused:
+    2 MiB free in 722 holes of the C heap, 3.5 MiB in the large blocks'
+    holes, none whole. Fragmentation over many maps, not a leak; Game
+    Mode's smaller heap meets it sooner (a reminder row for the owner's
+    long play). For the taped run: `hl-campaign taped` loads the runner
+    again, fresh, from the last segment begun (`+load rpt-NNN -rpfrom
+    N`, the X51v's own save at its start) when a leg ends short of the
+    game's end, as every segment was proven cold on the PC; a segment
+    that ends two legs stops the run.
+
+### Run 10 (2026-12-23): the first unbroken run, and the leak found
+
+One run from c0a0 with no reloads (card log 0019), on the engine with the
+surface trim and the sound purge. Segments 0-11 replayed exactly, c1a1 to
+c1a1f were finished by the bot; at the change into c1a1b (26 minutes in)
+the map's 2.97 MiB file was refused with 5.2 MiB free in the large-block
+region: its largest hole was 2.3 MiB, the rest cut up by long-lived 64-128
+KiB texture blocks and models.
+
+The texture list at each segment's start (new in this kit) named the
+cause: the renderer's textures climbed from 815 (segment 8) to 1,059
+(segment 14), 652 of them model skins, the apache's, loader's, forklift's
+and G-Man's among them, though their maps were long gone. Only the current
+map's world textures were held: world textures were freed, model skins
+never. ref_soft's `Mod_UnloadTextures` has the studio case commented out
+(`// Mod_StudioUnloadTextures( mod->cache.data );`), where ref_gl calls it:
+every model a map change freed left its skins behind for the whole game.
+A leak a player would hit, not a test artifact.
+
+Fixes (R1003): the call restored, as ref_gl has it; and a refused
+allocation now also frees, at once, the models the last map used that the
+new map hasn't asked for (the engine frees exactly those once the map is
+in: `Mod_FreeUnused`), so the old map's models and the new map's file never
+have to fit at the same time, GoldSrc's flushable cache brought back.
+
+### Run 11 and the PC replay (2026-12-23): the skins fix held, a game bug found
+
+Run 11 on the X51v (card log 0020) went past c1a1b's change with the skins
+fix, 47 minutes into c1a2: the leak was gone (88 models freed early at map
+changes, the sound purges 2.33 and 3.98 MiB). The tape replayed exactly
+through segment 11 and drifted on every map from c1a1 on, the bot finishing
+each one with rescues: 45 in 8 maps, the wall-walking the owner watched and
+stopped the run for.
+
+The PC replay of the same tape from c0a0 then stopped in c1a4k (segment 31)
+on a trashed heap header, the same block every run. To find the writer:
+the PC game host now gives the game's heap a fixed address (Windows'
+randomization had moved it each run), so the trashed header's address
+could be watched in the next run; a tripwire walked down the frame
+(host stages, server stages, client messages, the player command's
+steps) named `pfnPlayerPreThink` in c1a3, three minutes before the check.
+There `CBasePlayer::PreThink` cast the train Gordon steps off to a
+`CFuncVehicle` and cleared its `m_pDriver`: a plain `func_tracktrain` has
+no such field, so 8 bytes past the train's object (4 on the X51v) were
+zeroed, the next block's header. The SDK's other two driver writes check
+`Classify() == CLASS_VEHICLE`; these two didn't. Fixed at the source
+(hlsdk-portable.patch, 4ed0cbba); the replay from c0a0 passes c1a4k with
+the watch armed and nothing trips.
+
+### The tapes themselves were not a playthrough (2026-12-23)
+
+The third retape's own log ends "after 101 maps and 602 assists": the
+recording bot was put on 602 times in 87 of the 101 maps (114 nudges
+under 64 units, 317 of 64-255, 133 of 256 and more). A replay that never
+drifts still replays those put-ons. Worst first:
+
+- The intro's tram (c0a0b-c0a0d): a ride was progress only for 45 s while
+  it took him no closer to the route's next point; the tram's loops took
+  him away, so he was put off it 25 times, the first 7,581 units ahead;
+  c0a0e, with no route, forced its level change at 10 s and skipped the
+  ride's end. Fixed in bot_rp.c: a ride that moves is waited out (240 s,
+  longer than any in the game), and a map with no route waits while he
+  rides.
+- The rest: 63 of 104 visits follow the speedrun's path as waypoints
+  (R782), the others the generated routes; both still needed put-ons. The
+  speedrun's demos hold every frame's buttons, aim and place, not only the
+  path, so the next step is to follow the runner's own moves where the
+  waypoints lose them (the jumps, duck-jumps and uses at their places).
+
+The pass rule for a tape from now on: zero put-ons and zero forced level
+changes in its recording, and a replay with zero drifts, before any
+X51v run.

@@ -597,6 +597,18 @@ enum Part {
     /// The models' strips holding a sliver (a triangle of under a quarter
     /// of a pixel's area) left out.
     ThinModelStrips,
+    /// R994's measure: the world's see-through faces drawn opaque (the
+    /// punch-through kind, TSP bit 14, cleared and the alpha test made
+    /// "always"): how much of the render the TSP's shading behind them
+    /// costs, the upper bound of any cure (the picture wrong: a probe only).
+    WorldOpaque,
+    /// R994's cure measured: the world's see-through faces drawn as
+    /// blended (source alpha over one minus it, TSP bits 13 and 7) in
+    /// place of punch-through: their texels' alpha is 0 or 1 and point
+    /// sampled, so each pixel comes out the same; whether the TSP's
+    /// blending costs less than the punch-through's alpha feedback (run
+    /// today-0228: 34.6 ms a render with them, 12.6 ms with them opaque).
+    WorldBlend,
 }
 
 /// The most words a strip holds (255 corners of 7 words).
@@ -635,6 +647,8 @@ fn leave_out(part: Part, c: &[u32]) -> bool {
 
 /// TSP bit 22: Gouraud, which only the models' states carry.
 const TSP_GOURAUD: u32 = 1 << 22;
+/// The punch-through object kind (the alpha test acts only on it: R321).
+const TSP_PUNCH: u32 = 1 << 14;
 
 /// The words of a checked frame with `part` applied, to `put` (`send`'s
 /// pieces: a state block's eight words, a primitive's words and its end).
@@ -700,11 +714,23 @@ impl<F: FnMut(Piece) -> bool> Split<F> {
                             };
                             if model && self.part == Part::ModelsFlat {
                                 w & !TSP_GOURAUD
+                            } else if !model && self.part == Part::WorldOpaque {
+                                w & !TSP_PUNCH
+                            } else if !model && self.part == Part::WorldBlend && w & TSP_PUNCH != 0
+                            {
+                                (w & 0x03FF_FFFF & !TSP_PUNCH)
+                                    | 4 << 29
+                                    | 5 << 26
+                                    | 1 << 13
+                                    | 1 << 7
                             } else {
                                 w
                             }
                         }
                         (2, Part::ModelsNoAlphaTest) if self.model => {
+                            (w & 0x001F_FFFF) | 0xE000_0000
+                        }
+                        (2, Part::WorldOpaque | Part::WorldBlend) if !self.model => {
                             (w & 0x001F_FFFF) | 0xE000_0000
                         }
                         (3, Part::TinyTextures) => w & !(0xFF << 20),
@@ -907,7 +933,32 @@ const WAIT_4: &[(usize, u32)] = &[(0x664, 4)];
 const P121: (u32, u32, u32) = (28, 3, 0);
 const P125: (u32, u32, u32) = (29, 3, 0);
 const P130: (u32, u32, u32) = (40, 4, 0);
-const CELLS: [Cell; 6] = [
+/// R994 (2026-12-22): the see-through world faces' cost at the game's own
+/// rung, every other frame (run 32's fine ladder before it: git).
+const CELLS: [Cell; 2] = [
+    split(
+        cell(
+            P125,
+            &LAY_SDRAM,
+            NONE,
+            "R994: the see-through world faces blended, not punch-through, every other frame",
+            800,
+        ),
+        Part::WorldBlend,
+    ),
+    split(
+        cell(
+            P125,
+            &LAY_SDRAM,
+            NONE,
+            "R994: the see-through world faces drawn opaque every other frame",
+            800,
+        ),
+        Part::WorldOpaque,
+    ),
+];
+#[allow(dead_code, reason = "run 32's cells")]
+const CELLS_RUN32: [Cell; 6] = [
     cell(P108, &LAY_SDRAM, NONE, "control", 40),
     warmed(cell(P117, &LAY_SDRAM, NONE, "fine ladder", 1200)),
     warmed(cell(P121, &LAY_SDRAM, NONE, "fine ladder", 1200)),
@@ -957,6 +1008,9 @@ struct Ladder {
     marks: [u16; 32],
     /// Hangs on the frames that had the cell's change (every other one).
     hangs_b: u32,
+    /// R994: the good renders with the change, and their time.
+    ok_b: u32,
+    render_b_us: u32,
     /// Strips the change left out, all its frames together.
     left_out: u32,
 }
@@ -976,6 +1030,8 @@ impl Ladder {
             hang_block: None,
             marks: [0; 32],
             hangs_b: 0,
+            ok_b: 0,
+            render_b_us: 0,
             left_out: 0,
         }
     }
@@ -1413,6 +1469,13 @@ pub struct HoldEnd {
     /// put off, strict order costs the CPU nothing (it builds the next
     /// frame meanwhile), so ours takes the order that is certain.
     pub beside_ok: bool,
+    /// R1000's test (`-rpbesideat US`, 0 off): a TA armed beside a render
+    /// once the render is this old, by the frame or the pump. Run
+    /// today-0235: every scene lost beside a render (19 of 19 logged) fell
+    /// 10.8-13.4 ms into a 16-22 ms render, while 298 TAs that outlasted
+    /// their render's end lost 22: the hazard looks like a point inside
+    /// the render, not its end. A lost scene still backs off 4 s.
+    pub beside_at: u32,
     /// Frames whose TA waited for the render to end, and the time waited
     /// (from the frame call to the arm).
     held: u32,
@@ -1438,6 +1501,7 @@ pub static HOLD_END: rt::Global<HoldEnd> = rt::Global::new(HoldEnd {
     on: true,
     defer: true,
     beside_ok: false,
+    beside_at: 0,
     held: 0,
     held_us: 0,
     in_call: 0,
@@ -1448,9 +1512,13 @@ pub static HOLD_END: rt::Global<HoldEnd> = rt::Global::new(HoldEnd {
     needless: 0,
     needless_us: 0,
 });
-/// The margin on the estimate: the pump sees a render's end up to 1 ms
-/// late, and a frame's TA may run a little longer than the last one's.
-const END_MARGIN_US: u32 = 2_500;
+/// R993 (`-rpbeside`): the bound a TA is armed beside a render on
+/// (`rp_port::beside`: the window's quickest render against its slowest
+/// TA), in place of run 314's guess from the last frame.
+pub static BESIDE: rt::Global<rp_port::beside::Beside> =
+    rt::Global::new(rp_port::beside::Beside::new());
+/// The OS timer's ticks a ms (13 ticks are 4 us).
+const TICKS_MS: u32 = 3_250;
 
 /// R340 (run 305): a frame's primitives fed by class, solid first, then
 /// blended ([`chain::Chain`]'s build); `-rpnosort` the program's order.
@@ -1665,6 +1733,15 @@ fn reads() -> (u32, u32) {
 /// R340: the 3D core's status word, or `None` if the read was ended by
 /// the bus time-out (the chip did not answer: the word is no answer, and
 /// the waits' own limits decide the hang).
+/// R1000 (`-rpbesideat`): the render in flight is old enough for a TA
+/// beside it, and no lost scene has the order strict.
+fn beside_at_now(o: &Open) -> bool {
+    let at = HOLD_END.with(|h| h.beside_at);
+    at > 0
+        && o.rendering.is_some_and(|t0| us_since(t0) >= at)
+        && !BESIDE.with(|b| b.backing(rt::ticks()))
+}
+
 fn status_word(regs: &mut Mmio) -> (u32, bool) {
     let t0 = rt::ticks();
     let v = regs.read32(MBX + reg::STATUS);
@@ -2059,6 +2136,8 @@ pub struct Chip {
     /// R346: the last frame's call (OS timer ticks), for the sampler's
     /// slow frames.
     last_frame: u32,
+    /// R999: the last frame's words (the beside bound's report).
+    last_words: u32,
     /// R344's test (`-rprebuild S`): one full reset and rebuild forced S
     /// seconds after the screen opened, on a healthy chip, so the cure is
     /// proven (the emulator, the X51v) without waiting for a stall.
@@ -2079,6 +2158,7 @@ impl Chip {
             regs,
             open: None,
             log,
+            last_words: 0,
             counts: Counts {
                 frames: 0,
                 words: 0,
@@ -2239,7 +2319,7 @@ impl Chip {
                 h.in_call += 1;
                 h.in_call_us = h.in_call_us.wrapping_add(us_since(t0));
             });
-        } else if !o.render_done_now(regs) {
+        } else if !o.render_done_now(regs) && !beside_at_now(o) {
             return;
         }
         let d = o.defer_t0.take().map_or(0, us_since);
@@ -2282,6 +2362,7 @@ impl Chip {
                     b.ta_n += 1;
                 });
                 o.ta_us = us;
+                BESIDE.with(|b| b.note_ta(us));
                 frame_ev(
                     FrameKind::TaDone,
                     o.pm_frame,
@@ -2618,6 +2699,22 @@ impl Chip {
             he.needless_us / 1000,
             self.open.as_ref().map_or(0, |o| o.render_us),
             self.open.as_ref().map_or(0, |o| o.ta_us)
+        ));
+        let bs = BESIDE.with(|b| *b);
+        let words = self.last_words;
+        let (floor, ta_hi) = bs.bound(words).unwrap_or((0, 0));
+        (self.log)(format_args!(
+            "rp-gfx: R993 beside: {}; {} frames armed beside a render, {} scenes lost with a chain in flight (each a {} s strict spell); the bound now (R999, the frame's own words, {words}): the render at least {} us, the TA at most {} us",
+            if he.beside_ok {
+                "on (-rpbeside)"
+            } else {
+                "off"
+            },
+            he.beside,
+            bs.misses,
+            rp_port::beside::BACK_OFF_MS / 1000,
+            floor,
+            ta_hi
         ));
         let e9 = EV9.with(|e| *e);
         if e9.idle + e9.early + e9.late > 0 || e9.answer {
@@ -2967,6 +3064,16 @@ impl Chip {
                 l.n - l.n / 2,
                 l.left_out
             ));
+            let with = l.render_b_us / l.ok_b.max(1);
+            let without = (l.render_us - l.render_b_us) / (l.ok - l.ok_b).max(1);
+            (self.log)(format_args!(
+                "rp-gfx ladder {}: R994 a good render with the change {} us ({} renders), without it {} us ({} renders)",
+                l.cell + 1,
+                with,
+                l.ok_b,
+                without,
+                l.ok - l.ok_b
+            ));
         }
         for (mask, &n) in l.marks.iter().enumerate() {
             if n > 0 {
@@ -3190,6 +3297,13 @@ impl Open {
                         }
                     ));
                 }
+                if at.is_some() {
+                    // R993: a scene lost with a chain in flight: strict
+                    // order for a while
+                    BESIDE.with(|b| {
+                        b.miss(rt::ticks().wrapping_add(rp_port::beside::BACK_OFF_MS * TICKS_MS))
+                    });
+                }
                 EV9.with(|e| {
                     match at {
                         None => e.idle += 1,
@@ -3243,6 +3357,7 @@ impl Open {
         regs.write32(MBX + reg::ENABLE, self.en);
         if ok {
             self.render_us = us;
+            BESIDE.with(|b| b.note_render(us));
             frame_ev(FrameKind::RenderDone, self.pm_frame, us, 1);
             mem_back(regs, self.overlap);
             Ok(us)
@@ -3516,6 +3631,7 @@ impl Open {
         }
         if let Some(t0) = self.rendering.take() {
             self.render_us = us_since(t0);
+            BESIDE.with(|b| b.note_render(self.render_us));
             frame_ev(FrameKind::RenderDone, self.pm_frame, self.render_us, 0);
         }
         regs.write32(MBX + reg::CLEAR, m3::RENDER_DONE);
@@ -4201,14 +4317,37 @@ impl Screen for Chip {
                 return Ok(());
             }
             // R340 (run 310): a render must not end under a running TA.
+            // R999: the TA's bound from this frame's own words.
+            let words = parts.iter().map(|p| p.len() as u32).sum::<u32>();
+            self.last_words = words;
+            BESIDE.with(|b| b.armed(words));
             let mut defer = false;
             if o.overlap
                 && HOLD_END.with(|h| h.on)
                 && let Some(t0) = o.rendering
                 && !o.render_done_now(regs)
             {
-                let left = o.render_us.saturating_sub(us_since(t0));
-                if !HOLD_END.with(|h| h.beside_ok) || left < o.ta_us + END_MARGIN_US {
+                let elapsed = us_since(t0);
+                let at = HOLD_END.with(|h| h.beside_at);
+                if at > 0 {
+                    if beside_at_now(o) {
+                        HOLD_END.with(|h| h.beside += 1);
+                    } else if HOLD_END.with(|h| h.defer) && o.pending.is_none() {
+                        defer = true;
+                    } else {
+                        let t1 = rt::ticks();
+                        let _ = o.wait_render(regs);
+                        if o.pending.is_some() {
+                            o.start_pending(regs);
+                        }
+                        HOLD_END.with(|h| {
+                            h.held += 1;
+                            h.held_us = h.held_us.wrapping_add(us_since(t1));
+                        });
+                    }
+                } else if !HOLD_END.with(|h| h.beside_ok)
+                    || !BESIDE.with(|b| b.safe(words, elapsed, rt::ticks()))
+                {
                     if HOLD_END.with(|h| h.defer) && o.pending.is_none() {
                         // the arm put off to the pump, the program let go
                         defer = true;
@@ -4463,6 +4602,10 @@ impl Screen for Chip {
                 Ok(us) => {
                     l.ok += 1;
                     l.render_us += us;
+                    if variant {
+                        l.ok_b += 1;
+                        l.render_b_us += us;
+                    }
                     l.max_us = l.max_us.max(us);
                     l.ok_block = Some(read_block(regs));
                     l.mark(if variant { b',' } else { b'.' });

@@ -66,8 +66,10 @@ static struct
 	uint32_t bot_at;
 	uint32_t drift_at; // -rptapedrift N: a drift made at frame N of each segment (the rescue's test)
 	uint32_t trace_n;  // -rptapetrace N: the player's state at each of a segment's first N frames
+	uint32_t dump_at;  // -rptapedump N: every entity's state at each traced frame from N on
 	uint32_t cmds;     // moves run this frame (RP_TapeCmdSeed)
 	uint32_t syncs, moves;
+	uint32_t fixes;    // sync marks reconciled to the tape (T_Near)
 	int     htype;    // play: the next record's type, read (-1: not yet)
 	uint32_t hframe;  // and its frame
 } tape;
@@ -156,6 +158,25 @@ typedef struct
 	double time;
 } mark_t;
 
+/* a played mark near enough the tape's to be the same moment taken
+   another way: the same frame and health, the player within a unit and
+   2 units/s of it, the clock within 0.1 s. The X51v's eighth taped run
+   (2026-12-23) drifted on 1-2 ulp of speed (ARM's float rounding against
+   the PC's, c2a2d), half a unit of place (c1a1), and 0.03 s of clock on
+   maps it went back to (c2a1b, c2a1), each the rest of its map left to
+   the bot; c1a1a's 78 units and 85 units/s apart stay a drift */
+static int T_Near( const mark_t *w, const mark_t *m )
+{
+	int k;
+
+	if( w->health != m->health || fabs( w->time - m->time ) > 0.1 )
+		return 0;
+	for( k = 0; k < 3; k++ )
+		if( fabsf( w->at[k] - m->at[k] ) > 1.0f || fabsf( w->vel[k] - m->vel[k] ) > 2.0f )
+			return 0;
+	return 1;
+}
+
 static void T_Mark( mark_t *m )
 {
 	edict_t *me = T_Player( );
@@ -197,9 +218,91 @@ static uint32_t T_Hash( const mark_t *m )
 	return h;
 }
 
+/* the world's state as one number: every live entity's place, motion,
+   think time, solidity and health, so two runs' traces name the first
+   frame where anything in the world parts, not only the player (K13, c1a2:
+   the player parted where the recording stepped on a cockroach the replay
+   had elsewhere) */
+static uint32_t T_Fnv( uint32_t h, const void *p, size_t n )
+{
+	const byte *b = (const byte *)p;
+
+	for( size_t i = 0; i < n; i++ )
+		h = ( h ^ b[i] ) * 16777619u;
+	return h;
+}
+
+static uint32_t T_EntHash( const edict_t *e )
+{
+	uint32_t h = 2166136261u;
+
+	h = T_Fnv( h, e->v.origin, sizeof( e->v.origin ));
+	h = T_Fnv( h, e->v.velocity, sizeof( e->v.velocity ));
+	h = T_Fnv( h, e->v.angles, sizeof( e->v.angles ));
+	h = T_Fnv( h, &e->v.nextthink, sizeof( e->v.nextthink ));
+	h = T_Fnv( h, &e->v.solid, sizeof( e->v.solid ));
+	h = T_Fnv( h, &e->v.movetype, sizeof( e->v.movetype ));
+	h = T_Fnv( h, &e->v.health, sizeof( e->v.health ));
+	return h;
+}
+
+static void T_World( void )
+{
+	uint32_t h = 2166136261u;
+	int      n = 0;
+
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+		uint32_t      eh;
+
+		if( e->free )
+			continue;
+		eh = T_EntHash( e );
+		h = T_Fnv( h, &i, sizeof( i ));
+		h = T_Fnv( h, &eh, sizeof( eh ));
+		n++;
+		if( tape.dump_at && tape.frame >= tape.dump_at )
+			Con_Printf( "rp-tape-dump: %u %d %s %08x at %.9g %.9g %.9g think %.9g\n", tape.frame, i,
+				SV_ClassName( e ), eh, e->v.origin[0], e->v.origin[1], e->v.origin[2], e->v.nextthink );
+	}
+	Con_Printf( "rp-tape-world: %u hash %08x of %d\n", tape.frame, h, n );
+}
+
+/* the frames a segment's save loads in: the numbers reseeded too, from
+   the segment and the server's time, which a recording and its replay
+   share there (a segment begins at the same server time in both). Before
+   (K13, 2026-12-22), they went on from whatever the process had drawn: a
+   fresh check's state, or the last map's in a whole run, so what thought
+   while the save loaded drew differently. c1a2 found it: the world's hash
+   parted at frame 1 in one env_spark's think time, and at frame 1473 the
+   recording stepped on a cockroach the replay had wandered elsewhere */
+/* every reseed through here: with -rptapetrace, the ones around a
+   segment's start said (where, its state, the server's time, and the
+   draws since the last), so two runs' logs name the first one that
+   differs */
+extern int rp_rand_draws;
+
+static void T_Reseed( const char *where, uint32_t seed )
+{
+	if( tape.trace_n && ( tape.state != T_RUN || tape.frame < 3u ))
+		Con_Printf( "rp-tape-seed: %s state %d seg %d frame %u time %.6f sim %d draws %d seed %08x\n", where,
+			(int)tape.state, tape.seg, tape.frame, SV_Active( ) ? sv.time : -1.0, SV_Active( ) ? sv.simulating : -1,
+			rp_rand_draws, seed );
+	rp_rand_draws = 0;
+	COM_SetRandomSeed( (int)seed );
+}
+
+static void T_LoadSeed( void )
+{
+	uint32_t t = SV_Active( ) ? (uint32_t)( sv.time * 1000.0 + 0.5 ) : 0u;
+
+	T_Reseed( "load", 0x10ADu + (uint32_t)tape.seg * 7919u + t * 31u );
+}
+
 static void T_Seed( void )
 {
-	COM_SetRandomSeed( 0x5EED + tape.seg * 7919 + (int)tape.frame );
+	T_Reseed( "host", (uint32_t)( 0x5EED + tape.seg * 7919 + (int)tape.frame ));
 }
 
 /* a drift: said once; in a rescued replay (the X51v's: `-rpbot` given
@@ -218,10 +321,90 @@ static void T_Drift( void )
 	}
 }
 
+/* a played tape's header read alone: 1 when segment `seg` was taped on
+   `map` from within 64 units of `at` (the X51v's bot may finish a map by
+   another way than the taping did, or go back a map: the numbers then no
+   longer follow the game, and the tape of the map it is on is found) */
+static int T_Fits( int seg, const char *map, const float *at )
+{
+	char    path[64];
+	byte    h[4 + 32 + sizeof( begin_t )];
+	begin_t b;
+	file_t *f;
+	int     ok;
+	vec3_t  d;
+
+	if( seg < 0 || seg > 999 )
+		return 0;
+	Q_snprintf( path, sizeof( path ), "tapes/%03d.rpt", seg );
+	f = FS_Open( path, "rb", true );
+	if( !f )
+		return 0;
+	ok = FS_Read( f, h, sizeof( h )) == (fs_offset_t)sizeof( h );
+	FS_Close( f );
+	if( !ok || memcmp( h, "RPT3", 4 ))
+		return 0;
+	h[4 + 31] = 0;
+	if( Q_stricmp( (const char *)h + 4, map ))
+		return 0;
+	memcpy( &b, h + 4 + 32, sizeof( b ));
+	VectorSubtract( b.at, at, d );
+	return VectorLength( d ) <= 64.0f;
+}
+
+/* the server time segment `seg` was taped from, when it was taped on
+   `map`; -1 otherwise */
+static double T_TapedTime( int seg, const char *map )
+{
+	char    path[64];
+	byte    h[4 + 32 + sizeof( begin_t )];
+	begin_t b;
+	file_t *f;
+	int     ok;
+
+	Q_snprintf( path, sizeof( path ), "tapes/%03d.rpt", seg );
+	f = FS_Open( path, "rb", true );
+	if( !f )
+		return -1.0;
+	ok = FS_Read( f, h, sizeof( h )) == (fs_offset_t)sizeof( h );
+	FS_Close( f );
+	h[4 + 31] = 0;
+	if( !ok || memcmp( h, "RPT3", 4 ) || Q_stricmp( (const char *)h + 4, map ))
+		return -1.0;
+	memcpy( &b, h + 4 + 32, sizeof( b ));
+	return b.time;
+}
+
+/* the tape for the map the game is on, when segment `tape.seg`'s is for
+   another: the nearest number either way within 16 whose map and start
+   fit (T_Fits), or tape.seg as it was */
+static void T_Resync( void )
+{
+	edict_t *me = T_Player( );
+	int      k;
+
+	if( tape.mode != 2 || !tape.rescue || !me || T_Fits( tape.seg, sv.name, me->v.origin ))
+		return;
+	for( k = 1; k <= 16; k++ )
+	{
+		int seg = T_Fits( tape.seg + k, sv.name, me->v.origin ) ? tape.seg + k
+			: T_Fits( tape.seg - k, sv.name, me->v.origin ) ? tape.seg - k : -1;
+
+		if( seg >= 0 )
+		{
+			Con_Printf( "rp-tape: segment %d is taped for another map: %s's own, segment %d, takes over\n",
+				tape.seg, sv.name, seg );
+			tape.seg = seg;
+			return;
+		}
+	}
+}
+
 static void T_Begin( void )
 {
 	char path[64];
 
+	T_Resync( );
 	Q_strncpy( tape.map, sv.name, sizeof( tape.map ));
 	Q_snprintf( path, sizeof( path ), "tapes/%03d.rpt", tape.seg );
 	tape.frame = 0;
@@ -230,7 +413,7 @@ static void T_Begin( void )
 	tape.drifted = 0;
 	tape.bot = 0;
 	tape.bot_at = 0;
-	tape.syncs = tape.moves = 0;
+	tape.syncs = tape.moves = tape.fixes = 0;
 	memset( &tape.last, 0, sizeof( tape.last ));
 	tape.f = FS_Open( path, tape.mode == 1 ? "wb" : "rb", tape.mode == 1 );
 	if( !tape.f )
@@ -303,11 +486,29 @@ static void T_Begin( void )
 			if( b.time != sv.time )
 				Con_Printf( "rp-tape: segment %d begins at server time %.4f, taped at %.4f\n", tape.seg, sv.time,
 					b.time );
+			/* the clock to the tape's own to the last bit, within a
+			   millisecond: the X51v's held start reached 1.1000 by a
+			   step summed another way, 2.7e-8 s off the PC's, at the
+			   same place and speed, and its first mark failed on that
+			   alone (K13's seventh X51v run, 2026-12-23) */
+			if( fabs( b.time - sv.time ) < 0.001 )
+				sv.time = b.time;
 		}
 	}
 	tape.state = T_RUN;
 	T_Seed( );
 	Con_Printf( "rp-tape: segment %d (%s) %s\n", tape.seg, tape.map, tape.mode == 1 ? "taping" : "playing" );
+	/* a played segment's start lists the engine's pools, each with its
+	   change since the last segment's: the first X51v taped run ran out
+	   of memory 17 maps in (c1a1f, 36,676 KiB in use), and the heap's own
+	   lines say only its high water; a pool that grows at every load is
+	   the leak, one that comes and goes is a map's own size. A console
+	   command between frames: nothing the game computes */
+	/* and the renderer's textures, each with its size (R1003: its pool
+	   held 6.5 MiB at c0a0 and 9.8 MiB ten maps on: the names say which
+	   maps' textures stay) */
+	if( tape.mode == 2 )
+		Cbuf_AddText( "memlist\ntexturelist\n" );
 	{
 		mark_t m;
 
@@ -352,6 +553,9 @@ static void T_End( void )
 		if( tape.bot )
 			Con_Printf( "rp-tape: segment %d (%s) did not replay exactly: the bot finished it from frame %u, on to %s at frame %u\n",
 				tape.seg, tape.map, tape.bot_at, sv.name, tape.frame );
+		else if( !tape.drifted && at == tape.frame && !Q_stricmp( next, sv.name ) && tape.fixes )
+			Con_Printf( "rp-tape: segment %d (%s) replayed to the tape: %u frames, %u sync marks, %u of them reconciled, on to %s\n",
+				tape.seg, tape.map, tape.frame, tape.syncs, tape.fixes, sv.name );
 		else if( !tape.drifted && at == tape.frame && !Q_stricmp( next, sv.name ))
 			Con_Printf( "rp-tape: segment %d (%s) replayed exactly: %u frames, %u sync marks, on to %s\n",
 				tape.seg, tape.map, tape.frame, tape.syncs, sv.name );
@@ -364,7 +568,9 @@ static void T_End( void )
 	tape.f = NULL;
 	tape.seg++;
 	tape.state = T_IDLE;
-	if( tape.mode == 2 && tape.only )
+	/* one segment alone, played or taped (`record only:N`): done at its
+	   map's end */
+	if( tape.only )
 	{
 		tape.state = T_DONE;
 		Cbuf_AddText( "quit\n" );
@@ -392,11 +598,22 @@ static int T_On( void )
 			tape.drift_at = (uint32_t)Q_atoi( v );
 		if( Sys_GetParmFromCmdLine( "-rptapetrace", v ))
 			tape.trace_n = (uint32_t)Q_atoi( v );
+		if( Sys_GetParmFromCmdLine( "-rptapedump", v ))
+			tape.dump_at = (uint32_t)Q_atoi( v );
+		/* a run from segment N (taped on, played on or played alone)
+		   starts from N's save as the command line loaded it: the
+		   segment begins when the client is back, never from a save of
+		   that save. Retape 5's c4a3, taped on from its save, began from
+		   one made again after a load, a server tick on (time 1.1501);
+		   the whole game's replay, from the save its level change made,
+		   at 1.1000, and drifted at its first mark */
 		if( Sys_GetParmFromCmdLine( "-rpfrom", v ))
+		{
 			tape.seg = bound( 0, Q_atoi( v ), 999 );
-		/* a segment played alone starts from its save, loaded by the
-		   command line: the segment begins when the client is back */
-		tape.state = tape.only ? T_WAIT_BACK : T_IDLE;
+			tape.state = T_WAIT_BACK;
+		}
+		else
+			tape.state = tape.only ? T_WAIT_BACK : T_IDLE;
 		RP_ShotClockStartAt( TAPE_HZ );
 		Cvar_Set( "fps_max", "0" );
 		Cvar_Set( "host_framerate", "0" );
@@ -419,6 +636,36 @@ void RP_TapeHost( double *frametime )
 		tape.frame++;
 		T_Seed( );
 	}
+	else if( tape.state == T_WAIT_GONE || tape.state == T_WAIT_BACK )
+		T_LoadSeed( );
+}
+
+/* Host_ServerFrame, before the moves are read: the server's numbers from
+   the server's own count (K13, 2026-12-22). With the reseed only at the
+   host frame's start, what the client drew before the server ran went
+   into the world: c1a2's world hash parted at frame 49 in two env_beams'
+   think times, c1a3's at frame 1 in a speaker's, each a random draw, the
+   rest of the world equal. The client's reconnect after a load and its
+   frame's work differ between a recording and a fresh replay; the
+   server's frames don't */
+void RP_TapeServer( void )
+{
+	if( !T_On( ))
+		return;
+	if( tape.state == T_RUN )
+		T_Reseed( "server", 0x5E7Fu + (uint32_t)tape.seg * 7919u + tape.frame * 2654435761u );
+	else if( tape.state == T_WAIT_GONE || tape.state == T_WAIT_BACK )
+		T_LoadSeed( );
+}
+
+/* SV_SpawnServer, after the engine's own salts: the world spawned or
+   restored, then its settle frames, from the segment's seed */
+void RP_TapeSpawn( void )
+{
+	/* the segment's number alone: here a recording's old map may still
+	   count as running and a fresh check's has none, so not the time */
+	if( T_On( ))
+		T_Reseed( "spawn", 0x5BA4u + (uint32_t)tape.seg * 7919u );
 }
 
 /* SV_RunCmd: the seed a move's weapons draw their spread from (the game's
@@ -428,6 +675,16 @@ void RP_TapeHost( double *frametime )
    retape, 2026-12-22, a second check of c1a3 the same as the first, both
    apart from the recording, where the bot fought from 2 s in. While taped
    or played: from the segment and the frame, the same everywhere */
+/* the tape, not the bot, owns the game: a played segment the bot hasn't
+   taken over, and every segment's save, load and reconnect between them
+   (bot_rp.c's clock watch stands down: the first X51v taped runs' two
+   loads a map took over 40 s, and the watch loaded the card's last
+   autosave, an earlier run's c1a1, at c0a0b's start) */
+int RP_TapeOwns( void )
+{
+	return T_On( ) && tape.mode == 2 && ( tape.state != T_RUN || !tape.bot );
+}
+
 int RP_TapeCmdSeed( int seed )
 {
 	if( !T_On( ))
@@ -454,8 +711,30 @@ int RP_TapeEvents( void )
 	switch( tape.state )
 	{
 	case T_IDLE:
+		/* a played segment's save waits for the server's clock to reach
+		   the time its tape began from: the first frame with the client
+		   back comes after however many server frames the device's load
+		   took. The X51v's came one frame before the PC's from c1a1 on
+		   (1.0500 against the taped 1.1000, his first falling step not yet
+		   run: -24.80 against -49.60), and every such segment drifted at
+		   its first mark (K13's fourth X51v run, 2026-12-22) */
+		/* the load puts the game one server step on from its save (K13's
+		   fifth X51v run, 2026-12-23: every save held to the taped time
+		   began a step late, 1.1500 against 1.1000), so the save waits
+		   until a step on reaches the taped start, the server's own step
+		   (sv.frametime; a frame spent measuring it put the PC's save a
+		   step late too) */
+		if( active && tape.mode == 2 && !tape.only )
+		{
+			double want = T_TapedTime( tape.seg, sv.name );
+
+			if( want > 0.0 && sv.time + sv.frametime + 0.0001 < want )
+				return 0;
+		}
 		if( active )
 		{
+			if( tape.mode == 2 )
+				Con_Printf( "rp-tape: segment %d's save at server time %.4f\n", tape.seg, sv.time );
 			/* the old one gone first, so a save that didn't take is seen
 			   as one (below), never loaded in its place */
 			FS_Delete( va( "save/rpt-%03d.sav", tape.seg ));
@@ -484,6 +763,20 @@ int RP_TapeEvents( void )
 				tape.saving, sv.name );
 			tape.state = T_IDLE;
 			return 0;
+		}
+		/* a played segment begins at the server time its tape began at:
+		   from c1a1 on the X51v's client came back from the load one
+		   server frame sooner than the PC's (1.0500 against 1.1000, the
+		   saves both at 1.0500), at the same place and speed; each such
+		   segment drifted at its first mark on the clock alone (K13's
+		   sixth X51v run, 2026-12-23). The server runs on to the taped
+		   time with no moves, and T_Begin puts him at his taped start */
+		if( tape.mode == 2 )
+		{
+			double want = T_TapedTime( tape.seg, sv.name );
+
+			if( want > 0.0 && sv.time + 0.0001 < want )
+				return 0;
 		}
 		T_Begin( );
 		return tape.state == T_RUN;
@@ -525,6 +818,8 @@ int RP_TapeEvents( void )
 	{
 		edict_t *me = T_Player( );
 
+		T_World( );
+
 		if( me )
 			Con_Printf( "rp-tape-trace: %u at %.9g %.9g %.9g v %.9g %.9g %.9g bv %.9g %.9g %.9g fl %d ground %d "
 				"fr %.9g max %.9g grav %.9g water %d move %d\n", tape.frame, me->v.origin[0], me->v.origin[1],
@@ -532,6 +827,19 @@ int RP_TapeEvents( void )
 				me->v.basevelocity[1], me->v.basevelocity[2], me->v.flags & ( FL_ONGROUND | FL_DUCKING | FL_ONTRAIN ),
 				me->v.groundentity ? NUM_FOR_EDICT( me->v.groundentity ) : -1, me->v.friction, me->v.maxspeed,
 				me->v.gravity, me->v.waterlevel, me->v.movetype );
+		/* what it stands on, when not the world: a corpse or a crate the
+		   recording had and the replay hasn't is named here (K13, c1a2:
+		   the recording stood on entity 320 at frame 1473, the replay on
+		   the floor) */
+		if( me && me->v.groundentity && NUM_FOR_EDICT( me->v.groundentity ) > 0 )
+		{
+			const edict_t *g = me->v.groundentity;
+
+			Con_Printf( "rp-tape-trace: %u on %d %s at %.9g %.9g %.9g box %.9g %.9g %.9g to %.9g %.9g %.9g solid %d "
+				"move %d dead %d\n", tape.frame, NUM_FOR_EDICT( g ), SV_ClassName( g ), g->v.origin[0],
+				g->v.origin[1], g->v.origin[2], g->v.absmin[0], g->v.absmin[1], g->v.absmin[2], g->v.absmax[0],
+				g->v.absmax[1], g->v.absmax[2], g->v.solid, g->v.movetype, g->v.deadflag );
+		}
 	}
 	if( tape.mode == 2 && tape.drift_at && tape.frame == tape.drift_at && !tape.drifted )
 	{
@@ -571,6 +879,26 @@ int RP_TapeEvents( void )
 			for( i = 0; i < sizeof( w ); i++ )
 				wb[i] = (byte)T_GetU8( );
 			tape.syncs++;
+			/* near the tape (T_Near): put back on it, as a game's server
+			   puts its client back on the server's state, and played on */
+			if( at == tape.frame && want != h && !tape.drifted && !tape.bot && T_Near( &w, &m ))
+			{
+				edict_t *me = T_Player( );
+
+				if( me )
+				{
+					if( tape.fixes < 3 )
+						Con_Printf( "rp-tape: segment %d (%s) reconciled at frame %u: (%.3f %.3f %.3f) apart, moving (%.3f %.3f %.3f) apart, clock %.4f s\n",
+							tape.seg, tape.map, tape.frame, w.at[0] - m.at[0], w.at[1] - m.at[1], w.at[2] - m.at[2],
+							w.vel[0] - m.vel[0], w.vel[1] - m.vel[1], w.vel[2] - m.vel[2], w.time - m.time );
+					VectorCopy( w.at, me->v.origin );
+					VectorCopy( w.vel, me->v.velocity );
+					SV_LinkEdict( me, false );
+					sv.time = w.time;
+					tape.fixes++;
+					h = want;
+				}
+			}
 			if(( at != tape.frame || want != h ) && !tape.drifted )
 			{
 				Con_Printf( "rp-tape: segment %d (%s) drifted at frame %u (mark of frame %u)\n",

@@ -41,7 +41,18 @@ pub const REPEAT: &str = "-rpnoload -rpsearchwork 60";
 /// Where the tapes and their entry saves are kept between runs.
 #[must_use]
 pub fn store(root: &Path) -> PathBuf {
-    root.join("target").join("hl-tape").join("store")
+    home(root).join("store")
+}
+
+/// The runs' home: `target/hl-tape`, or `target/<RP_TAPE_HOME>` so a run
+/// (a segment retaped alone with `-rptapetrace`, to find a drift) can go
+/// on beside a whole recording without wiping its folder or its store
+fn home(root: &Path) -> PathBuf {
+    let name = std::env::var("RP_TAPE_HOME")
+        .ok()
+        .filter(|n| !n.is_empty() && !n.contains(['/', '\\', '.']))
+        .unwrap_or_else(|| "hl-tape".into());
+    root.join("target").join(name)
 }
 
 /// The engine's words for a mode (`secs`: the run's limit in seconds of
@@ -62,8 +73,9 @@ pub fn args(mode: &Mode, secs: u32) -> String {
         // entry save it made there (the finished tapes before it kept)
         Mode::Record(first) => match resume_at(first) {
             Some(n) => format!(
-                "{} -rptape -rpfrom {n} {REPEAT} +r_norefresh 1",
-                hlbot::args("c0a0", secs).replacen("+map c0a0", &format!("+load rpt-{n:03}"), 1)
+                "{} -rptape{} -rpfrom {n} {REPEAT} +r_norefresh 1",
+                hlbot::args("c0a0", secs).replacen("+map c0a0", &format!("+load rpt-{n:03}"), 1),
+                if only(first) { " -rponly" } else { "" }
             ),
             None => format!(
                 "{} -rptape {REPEAT} +r_norefresh 1",
@@ -100,7 +112,17 @@ pub fn counts(lines: &str) -> (usize, usize, usize) {
 /// `from:N`'s segment, or None for a map name.
 #[must_use]
 pub fn resume_at(first: &str) -> Option<u32> {
-    first.strip_prefix("from:")?.parse().ok()
+    first
+        .strip_prefix("from:")
+        .or_else(|| first.strip_prefix("only:"))?
+        .parse()
+        .ok()
+}
+
+/// `only:N`: segment N retaped alone, from its entry save as its check
+/// loads it (the save not made again), and the run ends at its map's end
+fn only(first: &str) -> bool {
+    first.starts_with("only:")
 }
 
 /// The segments a run's lines say were taped to their end (a tape cut off
@@ -145,7 +167,7 @@ pub fn segments(root: &Path) -> Vec<u32> {
 /// failed.
 pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, String> {
     use rp_legacysync::game;
-    let dlls = root.join("target").join("xash-pc").join("dll");
+    let dlls = crate::xashpc::out_dir(root).join("dll");
     if !dlls.join("engine.dll").is_file() {
         return Err(format!(
             "{}: no PC build (cargo xtask xash-pc)",
@@ -170,7 +192,7 @@ pub fn run(root: &Path, valve: &Path, mode: &Mode, secs: u32) -> Result<String, 
     let kept = store(root);
     // a base of its own per run (a check per segment, so checks may run
     // side by side)
-    let base = root.join("target").join("hl-tape").join(match mode {
+    let base = home(root).join(match mode {
         Mode::Record(_) => "game-record".to_string(),
         Mode::Check(n) => format!("game-check-{n:03}"),
         Mode::Play(_) => "game-play".to_string(),

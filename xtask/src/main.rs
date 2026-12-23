@@ -64,6 +64,7 @@ mod stacks;
 mod switcher_mockups;
 mod symbols;
 mod sync_mockups;
+mod taframe;
 #[cfg(test)]
 mod taglines;
 mod trace;
@@ -412,6 +413,8 @@ commands:
             store out to it and back for both games
             --xash: the real game (O4c-8), built by xash-os, on a card with
             RETROPANE_HL_FILES' valve: its first map played, its clean end
+            --xash --maps a,b,c: each map in turn in Game Mode's own heap
+            (R995), its peak use against the heap said; a refusal fails it
             --xash --rec: the recorder on through the game (R570): Power
             held 3 s asks the game to end, its demo closed whole, the
             recording replayed and matched with the screens around it
@@ -570,6 +573,8 @@ commands:
   mutants   the deliberate bugs each test suite must catch (docs/testing.md);
             --emu adds the slow emulator ones; RETROPANE_MUTANT=<text> only those
             whose name holds it
+  taframe   R991: a Half-Life frame's render work from its dump (`-rptadump`'s
+            shot-N.ta): `taframe <shot-N.ta>...`
   size-diff what grew and shrank, by function, between two kept OS builds
             (local/builds, one per build): `size-diff [<old> [<new>]]`,
             a commit or a path; the two newest when left out
@@ -947,9 +952,10 @@ fn run_command() -> ExitCode {
         "drive" => {
             eprintln!("==> drive {flag}");
             match flag.as_str() {
-                "rw" | "ro" | "on" | "off" | "status" | "mtp" | "msc" | "auto" => {
-                    usb::command(&workspace_root(), &format!("drive {flag}"))
-                }
+                "rw" | "on" | "status" => usb::command(&workspace_root(), &format!("drive {flag}")),
+                // Taken from Windows only after Windows has let go (R1005).
+                "ro" | "off" | "mtp" | "msc" | "auto" => usb::eject_cards()
+                    .and_then(|()| usb::command(&workspace_root(), &format!("drive {flag}"))),
                 // MTP's counters and the layout (ADR-0037).
                 "mtp-status" => usb::command(&workspace_root(), "drive mtp status"),
                 _ => Err(
@@ -1205,6 +1211,7 @@ fn run_command() -> ExitCode {
                 }
             })
         }
+        "taframe" => taframe::run(&args().skip(2).collect::<Vec<_>>()),
         "size-diff" => builds::diff(
             &workspace_root(),
             args().nth(2).as_deref(),
@@ -1336,12 +1343,38 @@ fn run_step(step: &str) -> Result {
             .and_then(|f| emu::replay(&workspace_root(), std::path::Path::new(&f))),
         "emu-game" if args().nth(2).as_deref() == Some("--xash") => {
             cross().and_then(|()| xash_os()).and_then(|set| {
-                emu::game_xash(
-                    &workspace_root(),
-                    &set.files,
-                    args().skip(3).any(|a| a == "--rec"),
-                    args().skip(3).any(|a| a == "--headset"),
-                )
+                // R995: `--maps a,b,c` runs each map in Game Mode's heap and
+                // says how much of it each took (default: the kit's map)
+                let maps = args()
+                    .skip(3)
+                    .skip_while(|a| a != "--maps")
+                    .nth(1)
+                    .unwrap_or_else(|| xashkit::MAP.to_string());
+                let mut failed = Vec::new();
+                let mut fits = Vec::new();
+                for map in maps.split(',').filter(|m| !m.is_empty()) {
+                    match emu::game_xash(
+                        &workspace_root(),
+                        &set.files,
+                        args().skip(3).any(|a| a == "--rec"),
+                        args().skip(3).any(|a| a == "--headset"),
+                        map,
+                    ) {
+                        Ok(f) => fits.push(format!("{map}: {f}")),
+                        Err(e) => {
+                            eprintln!("{e}");
+                            failed.push(map.to_string());
+                        }
+                    }
+                }
+                for f in &fits {
+                    eprintln!("    {f}");
+                }
+                if failed.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!("emu-game --xash: failed on {}", failed.join(", ")))
+                }
             })
         }
         "emu-game" if args().nth(2).as_deref() == Some("--cf") => {
@@ -2435,13 +2468,13 @@ fn hl_bot(rest: &[String]) -> Result {
     Ok(())
 }
 
-/// `cargo xtask hl-tape record [first-map|from:N] [secs] | check [N|N,M,..] | play [N]`
+/// `cargo xtask hl-tape record [first-map|from:N|only:N] [secs] | check [N|N,M,..] | play [N]`
 /// (K13, R816; hltape.rs, docs/research/hl-taped-run.md): the play-through
 /// as a taped, segmented run. Each run's lines to `local/runs/hl-tape-*.txt`;
 /// `check` with no number checks every kept segment, two processes side by
 /// side, and names each.
 /// How `cargo xtask hl-tape` is used.
-const HL_TAPE_USAGE: &str = "usage: cargo xtask hl-tape record [first-map|from:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]";
+const HL_TAPE_USAGE: &str = "usage: cargo xtask hl-tape record [first-map|from:N|only:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]";
 
 fn hl_tape(rest: &[String]) -> Result {
     let root = workspace_root();

@@ -59,16 +59,6 @@ static struct
 	int calls, saved; // calls made and not made (the run log's line)
 	uint64_t since;
 	qboolean peak; // kit 73: the output's peak measured only with -rpsndpeak
-	/* R912: the volume as the game settled it (the first 5 s after the
-	   sound opened: its config's own value read in), and whether the
-	   player has moved it since (the device's level then given back) */
-	float    volume;
-	uint64_t opened_at;
-	qboolean handed;
-	int      gain; // of 32767: the test's start level until handed
-	/* R967: frames before this (as `sent` counts them) are at the test's
-	   level already, in the engine's ring */
-	int64_t  scaled;
 } s_rp;
 
 qboolean SNDDMA_Init( void )
@@ -86,9 +76,6 @@ qboolean SNDDMA_Init( void )
 		return false;
 	}
 
-	s_rp.gain = rp_snd_test_gain();
-	if( s_rp.gain < 0 || s_rp.gain > 32767 )
-		s_rp.gain = 32767;
 	snd.format.speed = rate;
 	Con_Printf( "sound: the engine mixes at %d Hz\n", rate );
 	snd.format.channels = 2;
@@ -100,7 +87,6 @@ qboolean SNDDMA_Init( void )
 	snd.initialized = true;
 
 	s_rp.sent = 0;
-	s_rp.scaled = 0;
 	s_rp.open = true;
 	s_rp.peak = Sys_CheckParm( "-rpsndpeak" ) != 0;
 
@@ -166,29 +152,12 @@ void SNDDMA_Submit( void )
 	if( !s_rp.open || !snd.buffer )
 		return;
 
-	/* R912 (the owner, 2026-12-19): the game starts at the test's level
-	   (-rpgamevol 22, 5%); once the player moves the game's own volume, the
-	   test's gain comes off and that volume alone sets how loud it is,
-	   whatever it is set to (the codec is at full: -rpgamevol). Windows Mobile's games had the one
-	   system volume; here the game's slider is the one control, as on a
-	   PC, without a second hidden cap under it. */
-	if( !s_rp.handed && s_rp.gain < 32767 )
-	{
-		float    v = Cvar_VariableValue( "volume" );
-		uint64_t now = rp_time_us();
-
-		if( !s_rp.opened_at )
-			s_rp.opened_at = now ? now : 1;
-		if( now - s_rp.opened_at < 5000000u )
-			s_rp.volume = v;
-		else if( v != s_rp.volume )
-		{
-			s_rp.handed = true;
-			s_rp.gain = 32767;
-			fprintf( stderr, "s_rp: R912: the game's volume moved by hand (%.2f to %.2f): the test's 5% off, the game's volume sets the loudness\n", s_rp.volume, v );
-		}
-	}
-
+	/* R912 (the owner, 2026-12-22: "when you set it to 5% its supposed to
+	   be from the audio setting inside halflife itself, so that i am able
+	   to turn it up"): a test kit's 5% is the game's own volume
+	   (`+volume 0.05` on its command line, xashkit::quiet_tests), shown on
+	   the game's audio menu and raised there; nothing scales the samples
+	   under it. */
 	if( end - s_rp.sent > RING_FRAMES )
 		s_rp.sent = end - RING_FRAMES;
 
@@ -253,22 +222,6 @@ void SNDDMA_Submit( void )
 			}
 		}
 		s_rp.calls++;
-		if( s_rp.gain < 32767 && s_rp.scaled < s_rp.sent + frames )
-		{
-			/* R912: the test's level in the samples. R967: in place, once
-			   each (the mark keeps what the OS doesn't take, offered again
-			   next frame, from being scaled twice), so the frame goes in
-			   one write. Through a 512-frame copy it went in ~60 writes a
-			   second of sound, and a game behind its sound had the OS
-			   mixer re-mix its ring at each: 1.1 fps (today-0211 to 0213). */
-			int64_t  from = s_rp.scaled > s_rp.sent ? s_rp.scaled : s_rp.sent;
-			int16_t *p = (int16_t *)snd.buffer + ( at + (int)( from - s_rp.sent )) * 2;
-			int      n = (int)( s_rp.sent + frames - from ) * 2;
-
-			for( int i = 0; i < n; i++ )
-				p[i] = (int16_t)(( p[i] * s_rp.gain ) >> 15 );
-			s_rp.scaled = s_rp.sent + frames;
-		}
 		took = rp_snd_write((const int16_t *)snd.buffer + at * 2, (size_t)frames * 2 );
 		if( took <= 0 )
 			break;

@@ -120,6 +120,10 @@ static struct
 	float       best_d;            // the best distance to the next point
 	int         started;           // the map's first commands sent
 	int         ducking, forward, attacking;
+	int         left, right;           // a side-step round what blocks him held
+	int         round_side;            // the side tried: -1 left, 1 right
+	double      round_t;               // when that side was chosen
+	int         blocked_said;          // the blocked line said for this stall
 	int         enemy;             // edict number fought, or 0
 	double      enemy_since;
 	int         ignored[8], ignored_at;
@@ -148,6 +152,7 @@ static struct
 	double      boss_seen_t;       // when the target was last in his sight
 	double      boss_ammo_t;       // when the ammo was last given
 	double      boss_dead_t;       // when the boss died (0: alive or none)
+	double      boss_say_t;        // the fight's last health line
 } bot;
 
 /* whether the player's hull at `at` starts in something solid */
@@ -334,7 +339,7 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 	bot.to[0] = 0;
 	bot.short_route = 0;
 	bot.boss = bot.boss_target = 0;
-	bot.boss_t = bot.boss_look_t = bot.boss_seen_t = bot.boss_ammo_t = bot.boss_dead_t = 0.0;
+	bot.boss_t = bot.boss_look_t = bot.boss_seen_t = bot.boss_ammo_t = bot.boss_dead_t = bot.boss_say_t = 0.0;
 	/* the points' room only in a bot run (32 KiB the kits' engine never
 	   holds otherwise) */
 	if( !bot.p )
@@ -479,6 +484,114 @@ static edict_t *Bot_Player( void )
 	if( !svs.clients || !svs.clients[0].edict || svs.clients[0].state != cs_spawned )
 		return NULL;
 	return svs.clients[0].edict;
+}
+
+/* A player's way round what blocks him, before any put-on (K13: the
+   taped run's recording was put on 602 times in 87 maps, 317 of them
+   64-255 units: walking straight at the next point into a crate, a door's
+   frame, a scientist or a step too tall, for 10 s). Rule 0: Valve's own
+   bots (NextBot's stuck monitor) and every waypoint bot since PODBot do
+   the same ladder; ours reads the truth from the server's own hull traces
+   rather than guessing from what was drawn. After 1 s with no progress,
+   on the ground: the player's hull traced 24 units on toward the point;
+   blocked there but clear 40 units up (a step, a crate's top, a low
+   rail): jump; blocked both ways: side-step, the side whose 45-degree way
+   is clearer first, the other after 1.5 s more, alternating. The put-on
+   after 10 s stays, the last resort, and counts against the run. */
+static void Bot_Hold( const char *what, int *held, int want );
+
+/* the side-step let go wherever the walk is (a fight, a wait, no route) */
+static void Bot_RoundOff( void )
+{
+	Bot_Hold( "moveleft", &bot.left, 0 );
+	Bot_Hold( "moveright", &bot.right, 0 );
+	bot.round_side = 0;
+	bot.blocked_said = 0;
+}
+
+static int Bot_Clear( edict_t *me, const vec3_t from, float yaw_off, const vec3_t dir, float up, float len )
+{
+	vec3_t  a0, a1;
+	trace_t tr;
+	float   c = cosf( yaw_off ), s = sinf( yaw_off );
+	float   dx = dir[0] * c - dir[1] * s, dy = dir[0] * s + dir[1] * c;
+
+	VectorCopy( from, a0 );
+	a0[2] += up;
+	a1[0] = a0[0] + dx * len;
+	a1[1] = a0[1] + dy * len;
+	a1[2] = a0[2];
+	tr = SV_Move( a0, me->v.mins, me->v.maxs, a1, MOVE_NORMAL, me, false );
+	return tr.startsolid ? 0 : (int)( tr.fraction * 100.0f );
+}
+
+static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dxy, int riding, const botpoint_t *p, double now )
+{
+	int    want_l = 0, want_r = 0;
+	double stalled = now - bot.best_t;
+
+	if( stalled > 1.0 && !riding && dxy > 8.0f && ( me->v.flags & FL_ONGROUND ) && me->v.waterlevel < 2
+		&& p->act != ACT_CLIMB && p->act != ACT_SWIM && p->act != ACT_LIFT )
+	{
+		vec3_t dir;
+
+		dir[0] = ( to[0] - feet[0] ) / dxy;
+		dir[1] = ( to[1] - feet[1] ) / dxy;
+		dir[2] = 0.0f;
+		if( Bot_Clear( me, me->v.origin, 0.0f, dir, 0.0f, 24.0f ) < 100 )
+		{
+			if( Bot_Clear( me, me->v.origin, 0.0f, dir, 40.0f, 24.0f ) >= 100 )
+			{
+				if( now >= bot.pressed_until )
+				{
+					bot.pressed_until = now + 0.6;
+					Cbuf_AddText( "+jump\nwait\n-jump\n" );
+					if( bot.blocked_said != 1 )
+						Bot_Say( "rp-bot: on %s blocked before point %d: jumped it\n", bot.map, bot.at + 1 );
+					bot.blocked_said = 1;
+				}
+			}
+			else
+			{
+				if( !bot.round_side )
+				{
+					int l = Bot_Clear( me, me->v.origin, (float)M_PI_F / 4.0f, dir, 0.0f, 64.0f );
+					int r = Bot_Clear( me, me->v.origin, -(float)M_PI_F / 4.0f, dir, 0.0f, 64.0f );
+
+					bot.round_side = l >= r ? -1 : 1;
+					bot.round_t = now;
+				}
+				else if( now - bot.round_t > 1.5 )
+				{
+					bot.round_side = -bot.round_side;
+					bot.round_t = now;
+				}
+				if( bot.blocked_said != 2 )
+					Bot_Say( "rp-bot: on %s blocked before point %d: round it to the %s\n", bot.map, bot.at + 1,
+						bot.round_side < 0 ? "left" : "right" );
+				bot.blocked_said = 2;
+				want_l = bot.round_side < 0;
+				want_r = bot.round_side > 0;
+			}
+		}
+	}
+	else if( stalled <= 1.0 )
+	{
+		bot.round_side = 0;
+		bot.blocked_said = 0;
+	}
+	Bot_Hold( "moveleft", &bot.left, want_l );
+	Bot_Hold( "moveright", &bot.right, want_r );
+}
+
+/* Gordon stands on something that moves by itself (a lift, a train, the
+   intro's tram): its velocity or its turning */
+static int Bot_Riding( void )
+{
+	const edict_t *me = Bot_Player( );
+	const edict_t *g = me ? me->v.groundentity : NULL;
+
+	return g && !g->free && ( VectorLength( g->v.velocity ) > 1.0f || VectorLength( g->v.avelocity ) > 1.0f );
 }
 
 static void Bot_Hold( const char *what, int *held, int want )
@@ -672,36 +785,114 @@ static int Bot_Feeder( const edict_t *boss, const vec3_t eye )
    the standing hull dropped onto world floor (no water, no slope steeper
    than a ramp) at 300 to 1,500 units from it, and the line from its eye
    to `aim` clear of the world */
-static int Bot_Vantage( const vec3_t aim, const vec3_t from, vec3_t spot )
+/* a shot from `eye` at `aim` reaches the target: the world's trace gets
+   there, or ends inside the target's box [lo, hi] (a bullet traces the
+   entities too and stops at the target first). Retape 3's c4a3: the third
+   crystal's box centre lay inside the rock it is set in, no trace ever
+   reached it, and 14 minutes went by with "no floor in sight" */
+static int Bot_Sees( const vec3_t eye, const vec3_t aim, const vec3_t lo, const vec3_t hi )
 {
-	static const float radii[] = { 300.0f, 600.0f, 900.0f, 1200.0f, 1500.0f };
-	static const float heights[] = { 0.0f, -300.0f, 300.0f, -600.0f, -900.0f };
+	pmtrace_t pt = CL_TraceLine( (float *)eye, (float *)aim, PM_WORLD_ONLY );
+	int       k;
 
-	for( int ri = 0; ri < (int)ARRAYSIZE( radii ); ri++ )
-	{
-		float best_d = 1e18f;
-		int   found = 0;
+	if( pt.fraction >= 0.98f )
+		return 1;
+	for( k = 0; k < 3; k++ )
+		if( pt.endpos[k] < lo[k] - 4.0f || pt.endpos[k] > hi[k] + 4.0f )
+			return 0;
+	return 1;
+}
 
-		for( int hi = 0; hi < (int)ARRAYSIZE( heights ); hi++ )
-			for( int a = 0; a < 16; a++ )
+/* how far a shot at a boss is taken from: the python is hit-scan, 8,192
+   units, little spread; 6,000 keeps a margin (retape 3's c4a3 at 1,600:
+   the crystal set high in the wall was in reach of no floor) */
+#define BOT_BOSS_RANGE 6000.0f
+
+/* the shot from `eye` at the boss `b` hits it in hit group `group`: the
+   engine's own bullet trace (the world and every entity, the studio hit
+   boxes), as the python's shot is traced. Retape 3's c4a3, fourth test:
+   from 60 s to 100 s the shots took the Nihilanth from 833 to 1, then 120
+   s more at 1: its health stays at 1 until a shot lands in group 2 (the
+   brain, in the opened head), and the shots aimed at that box's middle hit
+   the head around it first */
+static int Bot_HitsGroup( edict_t *me, const vec3_t eye, const vec3_t aim, edict_t *b, int group )
+{
+	vec3_t  dir, end;
+	trace_t tr;
+
+	VectorSubtract( aim, eye, dir );
+	VectorNormalize( dir );
+	VectorMA( eye, 8192.0f, dir, end );
+	tr = SV_Move( eye, vec3_origin, vec3_origin, end, MOVE_NORMAL, me, false );
+	return tr.ent == b && tr.hitgroup == group;
+}
+
+/* a shot at the target lands where it must: for a boss whose health is
+   at its floor, in its group (Bot_HitsGroup); else the world lets it through */
+static int Bot_Lands( edict_t *me, const vec3_t eye, const vec3_t aim, const vec3_t lo, const vec3_t hi, edict_t *b,
+	int group )
+{
+	if( b )
+		return Bot_HitsGroup( me, eye, aim, b, group );
+	return Bot_Sees( eye, aim, lo, hi );
+}
+
+static int Bot_Vantage( edict_t *me, const vec3_t aim, const vec3_t lo, const vec3_t hi, edict_t *b, int group,
+	const vec3_t from, vec3_t spot )
+{
+	/* every floor in a 128-unit grid of columns within 2,000 units of the
+	   target across, each column followed down through every floor it
+	   passes, 1,000 units above the target to 4,500 below, within a shot's
+	   reach (BOT_BOSS_RANGE). Retape 3's c4a3: rings at five radii and five
+	   heights, each looking 400 units down, found no floor in sight of the
+	   crystal set high in the wall (z 1,832; the arena's floor near -2,300)
+	   for 14 minutes. Of those that see it, the nearest to where he is */
+	/* Retape 5's c4a3 (2026-12-22): the Nihilanth at 1 health rose to
+	   2,100 units over him and stayed there 10 minutes, its head (group
+	   2, open on top) seen from no floor the search reached. It holds
+	   itself at his height plus up to 1,000 (more each think it can't see
+	   him), under its map's ceiling (m_flMaxZ): the floors that see into
+	   its head are the arena's high ones, above that ceiling, which a
+	   search from 1,000 over the target never met. Now from 3,000 over,
+	   2,600 across, twelve floors a column */
+	float best_d = 1e18f, top = -1e9f;
+	int   found = 0, tried = 0, seen = 0;
+
+	for( int gx = -20; gx <= 20; gx++ )
+		for( int gy = -20; gy <= 20; gy++ )
+		{
+			vec3_t start, end, eye;
+			float  dx = gx * 128.0f, dy = gy * 128.0f;
+			int    floors = 0;
+
+			if( dx * dx + dy * dy > 2600.0f * 2600.0f )
+				continue;
+			VectorSet( start, aim[0] + dx, aim[1] + dy, aim[2] + 3000.0f );
+			while( floors++ < 12 && start[2] > aim[2] - 4500.0f )
 			{
-				vec3_t    start, end, eye;
-				trace_t   tr;
-				pmtrace_t pt;
-				float     ang = (float)a * ( M_PI_F * 2.0f / 16.0f ), dd;
-				int       c;
+				trace_t tr;
+				int     c;
+				float   dd;
 
-				VectorSet( start, aim[0] + radii[ri] * cosf( ang ), aim[1] + radii[ri] * sinf( ang ), aim[2] + heights[hi] );
-				VectorSet( end, start[0], start[1], start[2] - 400.0f );
+				VectorSet( end, start[0], start[1], aim[2] - 4500.0f );
 				tr = SV_MoveNoEnts( start, bot_stand_min, bot_stand_max, end, MOVE_NOMONSTERS, NULL );
-				if( tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.7f )
+				if( tr.allsolid || tr.fraction >= 1.0f )
+					break;
+				/* the next floor below: on from under this one */
+				VectorCopy( tr.endpos, start );
+				start[2] -= 80.0f;
+				if( tr.startsolid || tr.plane.normal[2] < 0.7f )
 					continue;
 				c = SV_PointContents( tr.endpos );
 				if( c == CONTENTS_SOLID || c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA )
 					continue;
 				VectorSet( eye, tr.endpos[0], tr.endpos[1], tr.endpos[2] + 28.0f );
-				pt = CL_TraceLine( eye, (float *)aim, PM_WORLD_ONLY );
-				if( pt.fraction < 0.98f )
+				tried++;
+				if( tr.endpos[2] > top )
+					top = tr.endpos[2];
+				if( b && Bot_Sees( eye, aim, lo, hi ))
+					seen++;
+				if( VectorDistance( eye, aim ) >= BOT_BOSS_RANGE || !Bot_Lands( me, eye, aim, lo, hi, b, group ))
 					continue;
 				dd = VectorDistance2( tr.endpos, from );
 				if( dd < best_d )
@@ -711,10 +902,11 @@ static int Bot_Vantage( const vec3_t aim, const vec3_t from, vec3_t spot )
 					found = 1;
 				}
 			}
-		if( found )
-			return 1;
-	}
-	return 0;
+		}
+	if( !found )
+		Bot_Say( "rp-bot: the search for a vantage: %d floors tried, the highest at z %.0f, %d in sight of the aim, none "
+			"landing in its group %d\n", tried, top, seen, group );
+	return found;
 }
 
 /* The fight, each frame while a boss holds the way out: 1 while it goes
@@ -722,8 +914,7 @@ static int Bot_Vantage( const vec3_t aim, const vec3_t from, vec3_t spot )
 static int Bot_Boss( edict_t *me, double now )
 {
 	edict_t   *b;
-	vec3_t    eye, aim;
-	pmtrace_t pt;
+	vec3_t    eye, aim, lo, hi;
 	int       t;
 	float     dist;
 
@@ -771,7 +962,7 @@ static int Bot_Boss( edict_t *me, double now )
 		bot.boss = 0;
 		bot.boss_dead_t = now;
 		Bot_Hold( "attack", &bot.attacking, 0 );
-		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
 		bot.best_t = bot.point_t = now;
 		return 1;
 	}
@@ -799,12 +990,18 @@ static int Bot_Boss( edict_t *me, double now )
 		const edict_t *c = &svgame.edicts[t];
 
 		VectorAverage( c->v.absmin, c->v.absmax, aim );
+		VectorCopy( c->v.absmin, lo );
+		VectorCopy( c->v.absmax, hi );
 	}
 	else
 	{
 		t = bot.boss;
 		if( !Bot_HitboxMid( b, bot.boss_group, aim ))
 			VectorAverage( b->v.absmin, b->v.absmax, aim );
+		/* the hit box's middle, give or take: a shot that gets within 24
+		   units of it is at the boss itself */
+		VectorSet( lo, aim[0] - 24.0f, aim[1] - 24.0f, aim[2] - 24.0f );
+		VectorSet( hi, aim[0] + 24.0f, aim[1] + 24.0f, aim[2] + 24.0f );
 	}
 	if( t != bot.boss_target )
 	{
@@ -813,10 +1010,22 @@ static int Bot_Boss( edict_t *me, double now )
 		Bot_Say( "rp-bot: on %s shooting %s at (%.0f %.0f %.0f)\n", bot.map,
 			t == bot.boss ? "the boss" : "a crystal that feeds it", aim[0], aim[1], aim[2] );
 	}
-	pt = CL_TraceLine( eye, aim, PM_WORLD_ONLY );
 	dist = VectorDistance( eye, aim );
-	Bot_Hold( "forward", &bot.forward, 0 );
-	if( pt.fraction >= 0.98f && dist < 1600.0f )
+	/* its health at the floor (1: the Nihilanth's until a shot lands in
+	   group 2): only a shot the engine traces into the group counts */
+	edict_t *exact = t == bot.boss && b->v.health <= 1.0f ? b : NULL;
+	/* its health every 10 s of the fight, so a run's log says whether the
+	   shots tell */
+	if( now - bot.boss_say_t >= 10.0 )
+	{
+		bot.boss_say_t = now;
+		Bot_Say( "rp-bot: on %s the boss at %.0f health after %.0f s, %s, %.0f units off; it at (%.0f %.0f %.0f), "
+			"aimed at (%.0f %.0f %.0f)\n", bot.map, b->v.health, now - bot.boss_t,
+			Bot_Lands( me, eye, aim, lo, hi, exact, bot.boss_group ) ? "in sight" : "out of sight", dist, b->v.origin[0], b->v.origin[1],
+			b->v.origin[2], aim[0], aim[1], aim[2] );
+	}
+	Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+	if( Bot_Lands( me, eye, aim, lo, hi, exact, bot.boss_group ) && dist < BOT_BOSS_RANGE )
 	{
 		bot.boss_seen_t = now;
 		Bot_Face( eye, aim, 1 );
@@ -831,7 +1040,7 @@ static int Bot_Boss( edict_t *me, double now )
 		{
 			vec3_t spot;
 
-			if( Bot_Vantage( aim, me->v.origin, spot ))
+			if( Bot_Vantage( me, aim, lo, hi, exact, bot.boss_group, me->v.origin, spot ))
 			{
 				botpoint_t p;
 
@@ -1179,12 +1388,23 @@ static void Bot_Assist( const botpoint_t *p, float d )
    whether in something solid) and the pause lifted; 40 s, the last
    autosave loaded; 80 s, on to the next map; 120 s, the run ends with
    its report. Each a counted assist. */
+int RP_TapeOwns( void );
+
 static void Bot_Watch( edict_t *me )
 {
 	static double seen = -1.0, since;
 	static int    stage;
 	double        still;
 
+	/* a taped run's segment, and its save and load, are the tape's: the
+	   watch starts again when the bot has the game (RP_TapeOwns) */
+	if( RP_TapeOwns( ))
+	{
+		seen = sv.time;
+		since = host.realtime;
+		stage = 0;
+		return;
+	}
 	if( sv.time != seen )
 	{
 		if( stage )
@@ -1364,7 +1584,7 @@ void RP_Bot( void )
 		bot.loads = 0;
 		bot.best_t = now;
 		bot.best_d = 1e9f;
-		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
 		Bot_Hold( "duck", &bot.ducking, 0 );
 		Bot_Hold( "attack", &bot.attacking, 0 );
 		/* the campaign's last map: the game ends here (its ending plays
@@ -1539,7 +1759,13 @@ void RP_Bot( void )
 		return;
 	if( !bot.have || bot.at >= bot.n )
 	{
-		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+		/* riding something that moves by itself (c0a0e's tram, which has
+		   no route and ends the map itself): the ride is the way on, so
+		   no level change is forced while it moves (K13: the taped run
+		   forced c0a0e's at 10 s and skipped the ride's end) */
+		if( Bot_Riding( ))
+			bot.best_t = now;
 		/* no route here, or a route walked to its end without the level
 		   changing (a generated route that stops short: c1a1d's two
 		   points, run 1 of the whole campaign): the maps' exception files
@@ -1599,7 +1825,7 @@ void RP_Bot( void )
 
 		VectorAverage( e->v.absmin, e->v.absmax, mid );
 		Bot_Face( eye, mid, 1 );
-		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
 		Bot_Hold( "attack", &bot.attacking, 1 );
 		/* a fight is progress of its own: the stuck clock waits */
 		bot.best_t = now;
@@ -1681,9 +1907,7 @@ void RP_Bot( void )
 		}
 
 		/* progress, or riding something that moves (a lift, a train) */
-		if( me->v.groundentity && !me->v.groundentity->free
-			&& VectorLength( me->v.groundentity->v.velocity ) > 1.0f )
-			riding = 1;
+		riding = Bot_Riding( );
 		/* a ride is progress only while it brings him closer; one that
 		   doesn't is given longer than a walk (a lift's or a train's way
 		   round), not forever: the full run stood 600 s and more on
@@ -1694,10 +1918,15 @@ void RP_Bot( void )
 			bot.best_d = Q_min( d, bot.best_d );
 			bot.best_t = now;
 		}
-		else if( now - bot.best_t > ( riding ? 45.0 : 10.0 ))
+		/* a ride, while it moves, is waited out (K13: the c0a0 trams
+		   carried him away from the route's next point for over 45 s, and
+		   he was put off the tram 25 times in the intro): 240 s, longer than
+		   any ride in the game, then as before (c3a1a's mover that went
+		   nowhere for 600 s still ends) */
+		else if( now - bot.best_t > ( riding ? 240.0 : 10.0 ))
 		{
 			if( riding )
-				Bot_Say( "rp-bot: on %s a ride brought him no closer to point %d in 45 s\n", bot.map, bot.at );
+				Bot_Say( "rp-bot: on %s a ride brought him no closer to point %d in 240 s\n", bot.map, bot.at );
 			Bot_Assist( p, d );
 			bot.best_t = now;
 			bot.best_d = 1e9f;
@@ -1845,6 +2074,7 @@ void RP_Bot( void )
 		Bot_Face( eye, to, p->act == ACT_CLIMB || p->act == ACT_SWIM );
 		Bot_Hold( "duck", &bot.ducking, p->low );
 		Bot_Hold( "forward", &bot.forward, 1 );
+		Bot_Round( me, feet, to, dxy, riding, p, now );
 		if( p->act == ACT_JUMP && dxy < 120.0f && ( me->v.flags & FL_ONGROUND ) && now >= bot.pressed_until )
 		{
 			bot.pressed_until = now + 0.5;

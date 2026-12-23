@@ -857,8 +857,29 @@ pub fn samples_taken() -> u32 {
 /// is kept (a reminder: G7d's measurement decides whether it moves).
 pub fn sample_keep(_: u32, _: u32) {}
 
-/// See [`sample_keep`].
-pub fn sample_frame(_: u32, _: bool) {}
+/// When [`sample_frame`] last drained the kernel's page.
+static DRAINED_AT: Shared = Shared::new(0);
+/// A drain's spacing in OS timer ticks (3.25 MHz): 250 ms, half the time
+/// the kernel's one page (512 samples) takes to fill at 1 kHz.
+const DRAIN_TICKS: u32 = 3_250_000 / 4;
+
+/// R970: the kernel samples into one page and drops what finds it full, so
+/// the steps' drains alone kept each step's first 512 samples (run
+/// today-0233: 2,048 in all, "the play" its first half-second of texture
+/// loads). Called each frame: the page drained into the buffer every
+/// 250 ms while sampling (one system call), so the whole play is sampled
+/// up to the buffer's room, as the bare runner's sampler does.
+pub fn sample_frame(_: u32, _: bool) {
+    if SAMPLES.with(|s| s.is_none()) {
+        return;
+    }
+    let now = ticks();
+    if now.wrapping_sub(DRAINED_AT.get()) < DRAIN_TICKS {
+        return;
+    }
+    DRAINED_AT.set(now);
+    let _ = samples_taken();
+}
 
 /// See [`sample_keep`].
 #[must_use]
