@@ -69,6 +69,7 @@ static struct
 	uint32_t dump_at;  // -rptapedump N: every entity's state at each traced frame from N on
 	uint32_t cmds;     // moves run this frame (RP_TapeCmdSeed)
 	uint32_t syncs, moves;
+	uint32_t fixes;    // sync marks reconciled to the tape (T_Near)
 	int     htype;    // play: the next record's type, read (-1: not yet)
 	uint32_t hframe;  // and its frame
 } tape;
@@ -156,6 +157,25 @@ typedef struct
 	float  at[3], vel[3], health;
 	double time;
 } mark_t;
+
+/* a played mark near enough the tape's to be the same moment taken
+   another way: the same frame and health, the player within a unit and
+   2 units/s of it, the clock within 0.1 s. The X51v's eighth taped run
+   (2026-12-23) drifted on 1-2 ulp of speed (ARM's float rounding against
+   the PC's, c2a2d), half a unit of place (c1a1), and 0.03 s of clock on
+   maps it went back to (c2a1b, c2a1), each the rest of its map left to
+   the bot; c1a1a's 78 units and 85 units/s apart stay a drift */
+static int T_Near( const mark_t *w, const mark_t *m )
+{
+	int k;
+
+	if( w->health != m->health || fabs( w->time - m->time ) > 0.1 )
+		return 0;
+	for( k = 0; k < 3; k++ )
+		if( fabsf( w->at[k] - m->at[k] ) > 1.0f || fabsf( w->vel[k] - m->vel[k] ) > 2.0f )
+			return 0;
+	return 1;
+}
 
 static void T_Mark( mark_t *m )
 {
@@ -393,7 +413,7 @@ static void T_Begin( void )
 	tape.drifted = 0;
 	tape.bot = 0;
 	tape.bot_at = 0;
-	tape.syncs = tape.moves = 0;
+	tape.syncs = tape.moves = tape.fixes = 0;
 	memset( &tape.last, 0, sizeof( tape.last ));
 	tape.f = FS_Open( path, tape.mode == 1 ? "wb" : "rb", tape.mode == 1 );
 	if( !tape.f )
@@ -484,8 +504,11 @@ static void T_Begin( void )
 	   lines say only its high water; a pool that grows at every load is
 	   the leak, one that comes and goes is a map's own size. A console
 	   command between frames: nothing the game computes */
+	/* and the renderer's textures, each with its size (R1003: its pool
+	   held 6.5 MiB at c0a0 and 9.8 MiB ten maps on: the names say which
+	   maps' textures stay) */
 	if( tape.mode == 2 )
-		Cbuf_AddText( "memlist\n" );
+		Cbuf_AddText( "memlist\ntexturelist\n" );
 	{
 		mark_t m;
 
@@ -530,6 +553,9 @@ static void T_End( void )
 		if( tape.bot )
 			Con_Printf( "rp-tape: segment %d (%s) did not replay exactly: the bot finished it from frame %u, on to %s at frame %u\n",
 				tape.seg, tape.map, tape.bot_at, sv.name, tape.frame );
+		else if( !tape.drifted && at == tape.frame && !Q_stricmp( next, sv.name ) && tape.fixes )
+			Con_Printf( "rp-tape: segment %d (%s) replayed to the tape: %u frames, %u sync marks, %u of them reconciled, on to %s\n",
+				tape.seg, tape.map, tape.frame, tape.syncs, tape.fixes, sv.name );
 		else if( !tape.drifted && at == tape.frame && !Q_stricmp( next, sv.name ))
 			Con_Printf( "rp-tape: segment %d (%s) replayed exactly: %u frames, %u sync marks, on to %s\n",
 				tape.seg, tape.map, tape.frame, tape.syncs, sv.name );
@@ -853,6 +879,26 @@ int RP_TapeEvents( void )
 			for( i = 0; i < sizeof( w ); i++ )
 				wb[i] = (byte)T_GetU8( );
 			tape.syncs++;
+			/* near the tape (T_Near): put back on it, as a game's server
+			   puts its client back on the server's state, and played on */
+			if( at == tape.frame && want != h && !tape.drifted && !tape.bot && T_Near( &w, &m ))
+			{
+				edict_t *me = T_Player( );
+
+				if( me )
+				{
+					if( tape.fixes < 3 )
+						Con_Printf( "rp-tape: segment %d (%s) reconciled at frame %u: (%.3f %.3f %.3f) apart, moving (%.3f %.3f %.3f) apart, clock %.4f s\n",
+							tape.seg, tape.map, tape.frame, w.at[0] - m.at[0], w.at[1] - m.at[1], w.at[2] - m.at[2],
+							w.vel[0] - m.vel[0], w.vel[1] - m.vel[1], w.vel[2] - m.vel[2], w.time - m.time );
+					VectorCopy( w.at, me->v.origin );
+					VectorCopy( w.vel, me->v.velocity );
+					SV_LinkEdict( me, false );
+					sv.time = w.time;
+					tape.fixes++;
+					h = want;
+				}
+			}
 			if(( at != tape.frame || want != h ) && !tape.drifted )
 			{
 				Con_Printf( "rp-tape: segment %d (%s) drifted at frame %u (mark of frame %u)\n",

@@ -17,12 +17,48 @@ index 8784293..3f97e3f 100644
  
  #include "entity_state.h"
 diff --git a/common/com_model.h b/common/com_model.h
-index f907447..279c698 100644
+index f907447..8b1166a 100644
 --- a/common/com_model.h
 +++ b/common/com_model.h
-@@ -250,7 +250,10 @@ typedef struct mextrasurf_s
+@@ -226,8 +226,10 @@ typedef struct mextrasurf_s
+ 	vec3_t		origin;		// surface origin
+ 	struct msurface_s	*surf;		// upcast to surface
+ 
++#if !defined( __retropane__ )
+ 	// extended light info
+ 	int		dlight_s, dlight_t;	// gl lightmap coordinates for dynamic lightmaps
++#endif
+ 
+ 	short		lightmapmins[2];	// lightmatrix
+ 	short		lightextents[2];
+@@ -236,12 +238,22 @@ typedef struct mextrasurf_s
+ 	color24		*deluxemap;	// note: this is the actual deluxemap data for this surface
+ 	byte		*shadowmap;	// note: occlusion map for this surface
+ // begin userdata
++	/* RetroPane R1003: the GL renderers' fields left out (mirrors, grass,
++	   the light, detail and luma chains, dynamic lightmap places: nothing
++	   in the engine, ref_soft or ref_rp reads them), 100 of the 228 bytes
++	   a surface: the map's largest block, 1.72 MiB of c2a2e's 7,900
++	   surfaces, the one K13's X51v runs were refused at a map change */
++#if !defined( __retropane__ )
+ 	struct msurface_s	*lightmapchain;	// lightmapped polys
+ 	struct mextrasurf_s	*detailchain;	// for detail textures drawing
++#endif
+ 	mfacebevel_t	*bevel;		// for exact face traceline
++#if !defined( __retropane__ )
+ 	struct mextrasurf_s	*lumachain;	// draw fullbrights
++#endif
+ 	struct cl_entity_s	*parent;		// upcast to owner entity
+ 
++#if !defined( __retropane__ )
+ 	int		mirrortexturenum;	// gl texnum
+ 	float		mirrormatrix[4][4];
+ 
+@@ -249,8 +261,12 @@ typedef struct mextrasurf_s
+ 	unsigned short	grasscount;	// number of bushes per polygon (used to determine total VBO size)
  	unsigned short	numverts;		// world->vertexes[]
  	int		firstvertex;	// fisrt look up in tr.tbn_vectors[], then acess to world->vertexes[]
++#endif
  
 -	intptr_t	reserved[32];	// just for future expansions or mod-makers
 +	// RetroPane R995: 8 of the 32 words kept (ref_soft's CACHESPOT uses
@@ -32,12 +68,16 @@ index f907447..279c698 100644
  } mextrasurf_t;
  
  #ifdef SUPPORT_HL25_EXTENDED_STRUCTS
-@@ -583,7 +586,7 @@ typedef struct
+@@ -583,7 +599,11 @@ typedef struct
  #define MAX_REQUESTS	64
  
  STATIC_CHECK_SIZEOF( mnode_t, 52, 72 );
 -STATIC_CHECK_SIZEOF( mextrasurf_t, 324, 496 );
++#if defined( __retropane__ )
++STATIC_CHECK_SIZEOF( mextrasurf_t, 128, 304 ); // RetroPane R1003: the GL renderers' fields out
++#else
 +STATIC_CHECK_SIZEOF( mextrasurf_t, 228, 304 ); // RetroPane R995: reserved[8]
++#endif
  STATIC_CHECK_SIZEOF( decal_t, 60, 88 );
  STATIC_CHECK_SIZEOF( mfaceinfo_t, 176, 304 );
  
@@ -1357,10 +1397,72 @@ index 4a8e2c5..91398ed 100644
  	sxmod1cur = sxmod1 = 350 * ( idsp_dma_speed / SOUND_11k );
  	sxmod2cur = sxmod2 = 450 * ( idsp_dma_speed / SOUND_11k );
 diff --git a/engine/client/sound/s_load.c b/engine/client/sound/s_load.c
-index 25e1e88..4efa2a9 100644
+index 25e1e88..0fe193b 100644
 --- a/engine/client/sound/s_load.c
 +++ b/engine/client/sound/s_load.c
-@@ -287,6 +287,11 @@ void S_EndRegistration( void )
+@@ -239,6 +239,61 @@ void S_FreeSound( sfx_t *sfx )
+ 	memset( sfx, 0, sizeof( *sfx ));
+ }
+ 
++#if defined( __retropane__ )
++/*
++==================
++S_PurgeUnusedSounds
++
++RetroPane R1003: an allocation the heap refused (zone.c) first drops the
++cached samples of every sound no channel is playing, as GoldSrc's cache
++did before it ran out (its sounds lived in a cache the allocator could
++flush; this engine keeps them until the map changes). S_LoadSound reads
++a dropped sound from the card again when it next plays. The mixer runs
++on the main thread (s_rp.c hands the OS only the mix), so no sample is
++read while this frees it. Returns the bytes freed.
++==================
++*/
++size_t S_PurgeUnusedSounds( void )
++{
++	static qboolean busy;
++	size_t          freed = 0;
++	int             dropped = 0;
++
++	if( busy || clgame.soundFuncs.pfnS_FreeSound )
++		return 0;
++	busy = true;
++	for( int i = 0; i < s_numSfx; i++ )
++	{
++		sfx_t   *sfx = &s_knownSfx[i];
++		qboolean used = false;
++
++		if( !sfx->name[0] || !sfx->cache )
++			continue;
++		for( int j = 0; j < snd.max_channels && !used; j++ )
++		{
++			const channel_t *ch = &snd.channels[j];
++
++			if( ch->sfx == sfx )
++				used = true;
++			for( const voxword_t *w = ch->words; w && w->sfx && !used; w++ )
++				if( w->sfx == sfx )
++					used = true;
++		}
++		if( used )
++			continue;
++		freed += sfx->cache->size;
++		FS_FreeSound( sfx->cache );
++		sfx->cache = NULL;
++		dropped++;
++	}
++	busy = false;
++	if( dropped )
++		Con_Printf( "rp-mem: %d unplayed sounds dropped, %s freed (read again when they play)\n", dropped,
++			Q_memprint( freed ));
++	return freed;
++}
++#endif
++
+ /*
+ =====================
+ S_BeginRegistration
+@@ -287,6 +342,11 @@ void S_EndRegistration( void )
  			S_FreeSound( sfx ); // don't need this sound
  	}
  
@@ -3223,7 +3325,7 @@ index ac16815..883f873 100644
  #endif
  
 diff --git a/engine/common/zone.c b/engine/common/zone.c
-index a0d9c23..e2e4ed3 100644
+index a0d9c23..f00bd05 100644
 --- a/engine/common/zone.c
 +++ b/engine/common/zone.c
 @@ -17,11 +17,16 @@ GNU General Public License for more details.
@@ -3243,7 +3345,7 @@ index a0d9c23..e2e4ed3 100644
  #define MEM_SMALL_MAX UINT8_MAX
  
  #ifdef XASH_CUSTOM_SWAP
-@@ -46,6 +51,55 @@ static void *Q_realloc( void *mem, size_t size )
+@@ -46,6 +51,68 @@ static void *Q_realloc( void *mem, size_t size )
  
  	return newmem;
  }
@@ -3260,11 +3362,24 @@ index a0d9c23..e2e4ed3 100644
 +#include <malloc.h>
 +#define RP_BIG ( 64 << 10 )
 +
-+static void *Q_malloc( size_t size )
++size_t S_PurgeUnusedSounds( void );
++
++static void *Q_malloc_once( size_t size )
 +{
 +	void *p = size >= RP_BIG ? rp_big_alloc( size ) : NULL;
 +
 +	return p ? p : malloc( size );
++}
++
++/* R1003: refused, then the sounds no channel plays dropped (they come
++   back from the card when they next play) and asked once more */
++static void *Q_malloc( size_t size )
++{
++	void *p = Q_malloc_once( size );
++
++	if( !p && S_PurgeUnusedSounds( ) > 0 )
++		p = Q_malloc_once( size );
++	return p;
 +}
 +
 +static void Q_free( void *p )
@@ -3299,7 +3414,7 @@ index a0d9c23..e2e4ed3 100644
  #else
  #define Q_malloc malloc
  #define Q_free free
-@@ -258,6 +312,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+@@ -258,6 +325,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
  
  		if( mem == NULL )
  		{
@@ -3307,7 +3422,7 @@ index a0d9c23..e2e4ed3 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -278,6 +333,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+@@ -278,6 +346,7 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
  
  		if( mem == NULL )
  		{
@@ -3315,7 +3430,7 @@ index a0d9c23..e2e4ed3 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -424,6 +480,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+@@ -424,6 +493,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
  
  		if( mem == NULL )
  		{
@@ -3323,7 +3438,7 @@ index a0d9c23..e2e4ed3 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -467,6 +524,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+@@ -467,6 +537,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
  
  		if( mem == NULL )
  		{
@@ -3331,7 +3446,7 @@ index a0d9c23..e2e4ed3 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -625,6 +683,33 @@ void _Mem_Check( const char *filename, int fileline )
+@@ -625,6 +696,80 @@ void _Mem_Check( const char *filename, int fileline )
  	}
  }
  
@@ -3360,12 +3475,59 @@ index a0d9c23..e2e4ed3 100644
 +#endif
 +	Mem_PrintList( 256 << 10 );
 +	Mem_PrintStats();
++#if defined( __retropane__ )
++	{
++		/* RetroPane R1003: the large blocks in address order, each with the
++		   hole before it, so a long-lived block splitting the region's free
++		   room shows by its pool and place (K13's X51v taped runs: a map's
++		   1.7 MiB refused with 3.2 MiB free in the region's holes) */
++		static struct { uintptr_t at; size_t size; const char *pool, *file; int line; } b[512];
++		int n = 0;
++
++		for( size_t i = 0; i < poolcount; i++ )
++		{
++			mempool_t *pool = &poolchain[i];
++
++			if( !pool->filename )
++				continue;
++			for( memheader_t *m = pool->chain; m && n < 512; m = m->next )
++			{
++				size_t real = sizeof( memheader_t ) + m->size + 1;
++
++				if( real < RP_BIG )
++					continue;
++				b[n].at = (uintptr_t)m;
++				b[n].size = real;
++				b[n].pool = pool->name;
++				b[n].file = m->filename;
++				b[n].line = m->fileline;
++				n++;
++			}
++		}
++		for( int i = 1; i < n; i++ )
++			for( int j = i; j > 0 && b[j - 1].at > b[j].at; j-- )
++			{
++				__typeof__( b[0] ) t = b[j];
++				b[j] = b[j - 1];
++				b[j - 1] = t;
++			}
++		Con_Printf( "the large blocks by address (%d): hole before, size, pool, where\n", n );
++		for( int i = 0; i < n; i++ )
++		{
++			uintptr_t end = i ? b[i - 1].at + b[i - 1].size : b[i].at;
++			long      hole = (long)( b[i].at - end );
++
++			Con_Printf( "  %08lx %6ld KiB hole, %6lu KiB %s %s:%d\n", (unsigned long)b[i].at, hole / 1024,
++				(unsigned long)( b[i].size >> 10 ), b[i].pool, b[i].file ? b[i].file : "?", b[i].line );
++		}
++	}
++#endif
 +}
 +
  void Mem_PrintStats( void )
  {
  	size_t count = 0, size = 0, realsize = 0;
-@@ -688,6 +773,84 @@ static void Mem_PrintList( size_t minallocationsize )
+@@ -688,6 +833,84 @@ static void Mem_PrintList( size_t minallocationsize )
  	}
  }
  
