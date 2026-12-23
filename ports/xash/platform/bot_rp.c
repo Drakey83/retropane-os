@@ -139,6 +139,7 @@ static struct
 	double      land_wait_t;       // waiting since for a landing to come (a platform)
 	double      use_t;             // stepping since toward a button out of reach
 	int         land_said;
+	int         land_go;           // the point (+1) whose landing was judged coming: gone for, not judged again
 	double      lift_t;            // a lift point reached: waiting on it since
 	int         lift_moved;        // and the lift has carried him
 	double      lift_use_t;        // its use last pressed
@@ -345,7 +346,7 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 	int         pick = -1, visit = -1, first = -1, near = -1, cand = 0;
 	float       near_d = 0.0f;
 
-	bot.n = bot.legs = bot.at = 0;
+	bot.n = bot.legs = bot.at = bot.land_go = 0;
 	bot.have = 0;
 	bot.to[0] = 0;
 	bot.short_route = 0;
@@ -697,10 +698,39 @@ static int Bot_DoorAt( edict_t *me, const botpoint_t *p )
    player times it (K13, the emulator's c1a0e: zap1 to zap3 carry him over
    a pit, the speedrunner jumped as each came; the bot jumped whenever,
    fell into the pit three times and was put on) */
-static int Bot_LandingThere( edict_t *me, const botpoint_t *p )
+static int Bot_LandingThere( edict_t *me, const botpoint_t *p, float t )
 {
 	vec3_t  a, b, lo = { -8.0f, -8.0f, 0.0f }, hi = { 8.0f, 8.0f, 8.0f };
 	trace_t tr;
+	int     near = 0;
+
+	/* a moving brush (a train, a platform) near the landing: where it
+	   will be when he gets there, `t` s from now (its box moved on by its
+	   velocity), as a player leads it; c1a0e's platforms circle the pit
+	   and the landing is on one's edge, covered a moment at a time, so
+	   the platform there at take-off has gone by the landing (K13 PC:
+	   30 s waited, then fallen) */
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+		vec3_t         mn, mx;
+
+		if( e->free || e->v.movetype != MOVETYPE_PUSH || e->v.solid != SOLID_BSP )
+			continue;
+		if( p->x < e->v.absmin[0] - 256.0f || p->x > e->v.absmax[0] + 256.0f || p->y < e->v.absmin[1] - 256.0f
+			|| p->y > e->v.absmax[1] + 256.0f || p->z < e->v.absmin[2] - 128.0f || p->z > e->v.absmax[2] + 128.0f )
+			continue;
+		if( VectorLength( e->v.velocity ) < 1.0f )
+			continue; // standing still: the trace below sees it
+		near = 1;
+		VectorMA( e->v.absmin, t, e->v.velocity, mn );
+		VectorMA( e->v.absmax, t, e->v.velocity, mx );
+		if( p->x > mn[0] + 8.0f && p->x < mx[0] - 8.0f && p->y > mn[1] + 8.0f && p->y < mx[1] - 8.0f
+			&& p->z > mx[2] - 80.0f && p->z < mx[2] + 24.0f )
+			return 1;
+	}
+	if( near )
+		return 0;
 
 	VectorSet( a, p->x, p->y, p->z + 18.0f );
 	/* 80 down: a taught landing is where the runner was in the air (a
@@ -2349,7 +2379,8 @@ void RP_Bot( void )
 		/* a jump or a drop whose landing isn't there now (a platform
 		   that comes and goes): he waits at the edge, 30 s at most */
 		if(( p->act == ACT_JUMP || p->act == ACT_DROP || p->act == ACT_SLIDE || p->act == ACT_LIFT ) && dxy > 48.0f
-			&& dxy < 256.0f && ( me->v.flags & FL_ONGROUND ) && !Bot_LandingThere( me, p ))
+			&& dxy < 256.0f && ( me->v.flags & FL_ONGROUND ) && bot.land_go != bot.at + 1
+			&& !( Bot_LandingThere( me, p, dxy / 250.0f + 0.3f ) && ( bot.land_go = bot.at + 1 )))
 		{
 			if( !bot.land_wait_t || now < bot.land_wait_t )
 				bot.land_wait_t = now;
