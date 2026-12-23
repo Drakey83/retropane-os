@@ -40,6 +40,20 @@
 //! a big frame's TA is still held back, a small one goes beside, and a
 //! turn of the view has to beat eight renders' best, not one guess.
 
+//!
+//! R1001 (2026-12-22): the frame logs of runs today-0236 and today-0237
+//! (`gfx-frames.bin`) place every lost scene: a beside TA armed 3.2-4.2 ms
+//! into a render lost it 7.4-8.2 ms later (16 of 237 beside arms, the
+//! render 10.7-11.8 ms old), and one armed 14 ms in lost it where the
+//! render ended (20 of 20); none of the ~150 armed in a render's first
+//! 3.1 ms lost one. Each loss also cost 4 s of strict order, so only 237
+//! frames of ~3,000 went beside. A TA now goes beside only in the
+//! render's first [`EARLY_US`] (the measured 3.1 ms less a margin), and
+//! only when its bound says it ends first. Why it wins: the window is the
+//! hardware's own answer in this game, not a guess at the chip's insides.
+
+/// A TA beside a render only this early in the render (us).
+pub const EARLY_US: u32 = 2_500;
 /// TAs remembered (their rates); renders' ring.
 pub const WINDOW: usize = 32;
 /// Renders the render in flight is bounded by: the last ones.
@@ -153,7 +167,7 @@ impl Beside {
             self.back_until = None;
         }
         match self.bound(words) {
-            Some((floor, ta)) => elapsed_us.saturating_add(ta) < floor,
+            Some((floor, ta)) => elapsed_us <= EARLY_US && elapsed_us.saturating_add(ta) < floor,
             None => false,
         }
     }
@@ -180,15 +194,16 @@ mod tests {
         let mut b = filled(22_000, 12_900, 26_000);
         // TA 12.9 + 1.6 + 2.5 = 17.0 ms against a 22 ms floor
         assert!(b.safe(26_000, 0, 0));
-        assert!(b.safe(26_000, 4_500, 0));
-        assert!(!b.safe(26_000, 5_500, 0));
+        assert!(b.safe(26_000, 2_500, 0));
+        assert!(!b.safe(26_000, 3_200, 0), "today-0237: lost from 3.2 ms in");
     }
 
     #[test]
     fn a_bigger_frame_is_held_back_by_its_own_words() {
         let mut b = filled(22_000, 12_900, 26_000);
         assert!(!b.safe(40_000, 0, 0), "40k words: ~22.3 ms of TA");
-        assert!(b.safe(10_000, 10_000, 0), "10k words: ~8.7 ms");
+        assert!(b.safe(10_000, 2_000, 0), "10k words: ~8.7 ms");
+        assert!(!b.safe(10_000, 10_000, 0), "past the early window");
     }
 
     #[test]
