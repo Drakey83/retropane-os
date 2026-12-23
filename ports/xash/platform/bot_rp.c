@@ -2044,8 +2044,13 @@ void RP_Bot( void )
 		   water: 40 up or down) */
 		/* (a drop: reached once over it and below where it starts; the
 		   route's feet and the hull's can differ by a step) */
+		/* a point more than 24 over his feet is not reached from under
+		   it: c1a2's crouch-jump through a window 33 up (the runner's
+		   jump, then his crouch on the sill) was taken as reached from
+		   the floor below, never jumped, and he walked into the wall
+		   under it, put on twice (K13 PC). Ladders and water keep 48 */
 		if((( p->act == ACT_DROP || p->act == ACT_SLIDE ) && dxy < 48.0f && dz > -40.0f )
-			|| ( dxy < 32.0f && fabsf( dz ) < (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? 48.0f : 40.0f )))
+			|| ( dxy < 32.0f && (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? fabsf( dz ) < 48.0f : ( dz < 24.0f && dz > -40.0f ))))
 		{
 			if( p->last )
 			{
