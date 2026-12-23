@@ -587,8 +587,19 @@ static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dx
 					bot.round_t = now;
 				}
 				if( bot.blocked_said != 2 )
-					Bot_Say( "rp-bot: on %s blocked before point %d: round it to the %s\n", bot.map, bot.at + 1,
+				{
+					/* what holds him, said once: the next fix is chosen by it */
+					vec3_t  b0, b1;
+					trace_t th;
+
+					VectorCopy( me->v.origin, b0 );
+					VectorMA( b0, 24.0f, dir, b1 );
+					th = SV_Move( b0, me->v.mins, me->v.maxs, b1, MOVE_NORMAL, me, false );
+					Bot_Say( "rp-bot: on %s blocked before point %d by %s %s: round it to the %s\n", bot.map, bot.at + 1,
+						th.ent ? SV_GetString( th.ent->v.classname ) : "the world",
+						th.ent ? SV_GetString( th.ent->v.targetname ) : "",
 						bot.round_side < 0 ? "left" : "right" );
+				}
 				bot.blocked_said = 2;
 				want_l = bot.round_side < 0;
 				want_r = bot.round_side > 0;
