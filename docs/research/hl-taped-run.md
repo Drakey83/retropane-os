@@ -736,3 +736,29 @@ in, not exits that don't work.
 
 Open: c2a1a's vent (82 units over the floor, a floor in the route that
 isn't there to stand on; the old recording failed it the same way).
+
+## 2026-12-23 evening: the PC as the bot's test bed
+
+The PC build plays a taped run on the frame-count clock, about 1.5 times
+real time beside the emulator, so every bot fix is now checked there
+(`RP_TAPE_HOME=hl-tape-pciter cargo xtask hl-tape record from:N`); the
+final tapes still come from the emulator. Each kind of put-on seen on the
+PC and its fix:
+
+| Where | What held him | Fix |
+|---|---|---|
+| c1a2 lift doors | use pressed 79 units from the button; the game's use reaches 64 | steps within 56 of the button first |
+| c1a2 vents, c1a4 | crouch jump only when the jump point itself was low; the taught route puts the crouch on the next point | the next point's low mark within 48 counts |
+| c1a2 window, c1a2a ledge | a point up to 40 over his feet counted reached from under it, so he never jumped | a point over 24 up is reached only up there |
+| c1a4 ring | the runner rode the tram, his points 40 over the floor | a walk point over empty air is reached from under it; the bot drives trains |
+| c1a2 soda room | doors between two points, opened by a scripted scientist | a door straight ahead is waited for 30 s |
+| c1a0e pit | platforms circling a pit; the landing covered a moment at a time | the platform led by its velocity to his arrival |
+| c1a1c lift to c1a2 | level change fired by the lift doors' netname, nobody walks into it | the route presses the free button and waits in the transition volume |
+| c1a3a lift | the lift needs its inside button; the route rode it unpressed | a named lift's opener is planned like a door's |
+| c2a1a vent, c1a3d, c1a2b | the next map's route began on another floor of the entry box | each visit starts where the last route left him, carried by the landmark |
+| c1a3a gap | jump judged 20 units short of the edge | he runs to the lip and jumps once in reach |
+
+Ruled out: the deeper entry-floor search (changed no route). The emulator's
+chunk 1 left a corrupt tape (the run's time limit stopped the game mid
+segment); a program's end now closes its open files, and chunk 2's card
+checked clean with `cargo xtask card-check`.
