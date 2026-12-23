@@ -53,10 +53,10 @@ const INK: Argb = kit::keep(0xFFF0_F2F4);
 const FAINT: Argb = kit::keep(0xFFCC_D3DA);
 
 /// The looking glass's side.
-const SIGN: usize = 26;
+pub(crate) const SIGN: usize = 26;
 /// The search key's looking glass, a ring and its handle, 16 samples a
 /// pixel: drawn into the picture store as the tabs first show.
-fn sign(px: &mut [Argb]) {
+pub(crate) fn sign(px: &mut [Argb]) {
     for (i, p) in px.iter_mut().enumerate().take(SIGN * SIGN) {
         // eighths of a pixel
         let (x, y) = ((i % SIGN) as i32 * 8, (i / SIGN) as i32 * 8);
@@ -79,7 +79,7 @@ fn sign(px: &mut [Argb]) {
 }
 
 /// A slab of the deck's black glass on the screen.
-fn black_glass(f: &mut Frame, cx: &Ctx, r: Rect) {
+pub(crate) fn black_glass(f: &mut Frame, cx: &Ctx, r: Rect) {
     kit::panel(f, cx, r);
     let (x, y, w) = (r.x + 2, r.y + 2, r.w - 4);
     for (h, color) in [(r.h - 4, 0xC806_080C), (r.h / 2 - 4, 0x18FF_FFFF)] {
@@ -98,7 +98,7 @@ pub const fn tab_rect(k: usize) -> Rect {
 }
 
 /// The lit part of a key that fills the bar.
-const fn lit_in(r: Rect) -> Rect {
+pub(crate) const fn lit_in(r: Rect) -> Rect {
     Rect::new(r.x + 2, r.y + 4, r.w - 4, r.h - 8)
 }
 

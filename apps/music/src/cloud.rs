@@ -57,6 +57,23 @@ pub enum List {
     Queue,
     /// The owner's own playlists, one to be chosen for [`Cloud::put`].
     Mine,
+    /// Internet radio's dial (R1014, the owner's pick F3): the stations
+    /// most listened to, by genre, by country, and what a search found.
+    Popular,
+    Genres,
+    Places,
+    Stations,
+}
+
+impl List {
+    /// Whether it is the radio's (its rows stations, its words `r=`).
+    #[must_use]
+    pub const fn radio(self) -> bool {
+        matches!(
+            self,
+            Self::Popular | Self::Genres | Self::Places | Self::Stations
+        )
+    }
 }
 
 /// What a search looks for: its key's word, and LegacySync's.
@@ -152,6 +169,11 @@ pub struct Cloud {
     pub said: Text<96>,
     /// Counts the pages read: the rows' pictures are one page's.
     pub epoch: u8,
+    /// The radio's dial asked to start at this genre or place (R1014).
+    pub jump: Text<40>,
+    /// The connection wanted open with nothing to ask of it yet (R1013: a
+    /// station's sleeve is asked for over it).
+    wake: bool,
     from: u32,
     pub page: Page,
     pub load: Load,
@@ -200,6 +222,8 @@ impl Cloud {
             typed: None,
             said: Text::EMPTY,
             epoch: 0,
+            jump: Text::EMPTY,
+            wake: false,
             from: 0,
             page: @with Page::make,
             load: Load::Idle,
@@ -242,6 +266,8 @@ impl Cloud {
             typed: None,
             said: Text::EMPTY,
             epoch: 0,
+            jump: Text::EMPTY,
+            wake: false,
             from: 0,
             page: Page::new(),
             load: Load::Idle,
@@ -305,6 +331,28 @@ impl Cloud {
             self.link = Text::of(body);
             (self.keep, self.open) = (true, false);
         }
+    }
+
+    /// The radio's `list` from row `from` (R1014): the dial turned past its
+    /// page, or its key pressed; `jump` a genre or place to start at
+    /// instead (the PC puts the needle on its first station).
+    pub fn dial(&mut self, list: List, from: u32, jump: &[u8]) {
+        (self.typing, self.typed) = (false, None);
+        (self.put, self.adding) = (None, false);
+        (self.list, self.from, self.jump) = (list, from, Text::of(jump));
+        self.load();
+    }
+
+    /// The connection opened afresh (a station had it), [`Cloud::linked`]
+    /// once it is.
+    pub fn connect(&mut self) {
+        (self.wake, self.open) = (true, false);
+    }
+
+    /// Whether the connection is open and nothing waits to open it.
+    #[must_use]
+    pub const fn linked(&self) -> bool {
+        self.open && !self.wake
     }
 
     /// `list` shown from its start.
@@ -512,6 +560,8 @@ impl Cloud {
             Kind::Album => List::Album,
             Kind::Playlist => List::Playlist,
             Kind::Artist => List::Artist,
+            // (the radio's: its own page plays and jumps, `crate::tuner`)
+            Kind::Station | Kind::Jump => return false,
         };
         // (cut where a letter begins: an artist's is asked for by name)
         let cut = r.name.floor_char_boundary(64);
@@ -589,7 +639,12 @@ impl Cloud {
     /// A line for the card log: the list's title, then `what` and `more`.
     fn say(&mut self, what: &[u8], more: &[u8]) {
         let mut b = [0u8; 96];
-        let n = join(&mut b, &[b"Spotify's ", self.title(), b": ", what, more]);
+        let whose: &[u8] = if self.list.radio() {
+            b"Radio's "
+        } else {
+            b"Spotify's "
+        };
+        let n = join(&mut b, &[whose, self.title(), b": ", what, more]);
         self.said = Text::of(&b[..n]);
     }
 
@@ -607,6 +662,9 @@ impl Cloud {
         if self.tell.is_some() && self.load != Load::Asked && self.there() {
             return Some(if self.open { Hub::Tell } else { Hub::Open });
         }
+        if self.wake && self.there() && self.load != Load::Asked {
+            return Some(Hub::Open);
+        }
         match self.load {
             Load::Due if !self.there() => None,
             Load::Due if self.open => Some(Hub::Page),
@@ -617,6 +675,8 @@ impl Cloud {
     }
 
     /// `q`'s words into `out`: how many (0: they can't be said).
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn words(&self, q: Hub, out: &mut [u8; WORDS]) -> usize {
         match q {
             Hub::Open => join(out, &[b"open ", self.link.get()]),
@@ -637,6 +697,40 @@ impl Cloud {
                 let song = self.put.as_ref().map_or(&b""[..], |t| t.get());
                 join(out, &[b"ask add ", song, b" ", self.of.get()])
             }
+            Hub::Page if self.list.radio() => {
+                let mut q = [0u8; 3 * 64];
+                let word: &[u8] = match self.list {
+                    List::Popular => b"popular",
+                    List::Genres => b"genres",
+                    List::Places => b"places",
+                    _ => b"find&q=",
+                };
+                let n = if self.list == List::Stations {
+                    percent(self.find.get(), &mut q)
+                } else {
+                    0
+                };
+                let mut d = [0u8; 20];
+                let mut j = [0u8; 3 * 64];
+                let k = percent(self.jump.get(), &mut j);
+                let (at, jump): (&[u8], &[u8]) = if k > 0 {
+                    (b"&at=", &j[..k])
+                } else {
+                    (b"", b"")
+                };
+                join(
+                    out,
+                    &[
+                        b"ask page r=",
+                        word,
+                        &q[..n],
+                        b"&from=",
+                        digits(u64::from(self.from), &mut d),
+                        at,
+                        jump,
+                    ],
+                )
+            }
             Hub::Page => {
                 let mut q = [0u8; 3 * 64];
                 let word: &[u8] = match self.list {
@@ -650,6 +744,8 @@ impl Cloud {
                     List::Found => b"search&t=",
                     List::Queue => b"queue",
                     List::Mine => b"mine",
+                    // (said above)
+                    List::Popular | List::Genres | List::Places | List::Stations => b"",
                 };
                 let n = match self.list {
                     // (its address's last part is its id)
@@ -690,7 +786,8 @@ impl Cloud {
     pub fn answer(&mut self, q: Hub, ok: bool, body: &[u8], ms: u32) {
         let yes = ok && body.first() == Some(&b'1');
         match q {
-            Hub::Open if yes => self.open = true,
+            Hub::Open if yes => (self.open, self.wake) = (true, false),
+            Hub::Open if core::mem::take(&mut self.wake) => self.note = Text::EMPTY,
             Hub::Open if self.tell.take().is_some() => self.note = Text::of(NOT_ADDED),
             Hub::Tell if yes => {
                 self.tell = None;
@@ -727,6 +824,8 @@ impl Cloud {
                         self.holds = self.list;
                         // (a song added is on its playlist's last page)
                         self.from = self.page.from;
+                        // (the dial's jump done: its page holds it now)
+                        self.jump = Text::EMPTY;
                         self.epoch = self.epoch.wrapping_add(1);
                     }
                     Some((b'!', why)) if ok && !why.is_empty() => self.fail(why),
@@ -748,6 +847,10 @@ impl Cloud {
             List::Found => b"Search Spotify",
             List::Queue => b"Up Next",
             List::Mine => b"Add to a playlist",
+            List::Popular => b"Popular stations",
+            List::Genres => b"Stations by genre",
+            List::Places => b"Stations by place",
+            List::Stations => b"Search stations",
             l => LISTS.iter().find(|x| x.0 == l).map_or(b"", |x| x.1),
         }
     }

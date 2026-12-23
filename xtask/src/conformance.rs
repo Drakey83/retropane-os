@@ -235,15 +235,15 @@ fn tap(p: &mut dyn Program, cx: &Ctx, r: rp_draw::Rect) {
     p.event(Event::PenUp { x, y }, cx);
 }
 
-/// Music taken from a page with no band to one with it, by its menu: Open
-/// URL.
+/// Music taken from a page with no band to one with it, by its menu: Radio
+/// (Open URL until R1014; an address is typed in its search).
 fn music_band(p: &mut dyn Program, cx: &Ctx) {
     frame(p, cx);
     // (the ⋯: R867 made the right softkey Play or Pause)
     tap(p, cx, rp_app::menu::MORE);
     let (texts, _) = frame(p, cx);
-    let row = texts.iter().find(|t| t.0 == "Open URL");
-    let (_, x, y) = row.expect("Music's menu has Open URL");
+    let row = texts.iter().find(|t| t.0 == "Radio");
+    let (_, x, y) = row.expect("Music's menu has Radio");
     tap(p, cx, rp_draw::Rect::new(*x, *y - 4, 4, 4));
     frame(p, cx);
 }

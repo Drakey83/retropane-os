@@ -23,6 +23,7 @@ pub mod desk;
 pub mod game;
 pub mod ini;
 pub mod levels;
+pub mod radio;
 pub mod random;
 pub mod recordings;
 pub mod registration;

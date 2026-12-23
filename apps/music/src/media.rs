@@ -422,6 +422,32 @@ impl Media {
         (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
     }
 
+    /// R1013: a station's words on the deck and its sleeve (`radio:<id>`,
+    /// made by LegacySync) asked for the way a Spotify song's cover is,
+    /// before the station plays (once it does, the one connection is its).
+    #[optimize(size)]
+    #[inline(never)]
+    pub fn tune_sleeve(&mut self, st: &crate::tuner::Station<'_>, cx: &Ctx) {
+        let whole = !st.cover.is_empty() && st.cover.len() <= 160;
+        self.m.song = Song {
+            n: Some(RADIO_SONG),
+            title: Text::of(st.name),
+            artist: Text::of(st.by),
+            album: Text::of(st.how),
+            kind: if whole { b'J' } else { b'-' },
+        };
+        self.m.hub_song = Text::EMPTY;
+        if let (Thumb::Made(old), Some(pics)) = (self.m.cover, cx.pics) {
+            pics.free(old);
+        }
+        // (none to ask for: as good as read)
+        self.m.cover = if whole { Thumb::No } else { Thumb::Failed };
+        self.cover_at = Text::of(if whole { st.cover } else { b"" });
+        (self.reading, self.started) = (0, false);
+        (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
+        self.cover_ms = None;
+    }
+
     /// The next step of that cover, if it is its turn: no other picture half
     /// read (one reader), no other answer on the connection.
     fn cover_next(&self) -> Option<Ask> {
@@ -523,6 +549,12 @@ impl Media {
         // a word for the player first: a key pressed is answered at once
         if let Some(w) = self.m.want {
             return Some(Ask::Player(w));
+        }
+        // R1013: a station's sleeve, while the tuner waits on it
+        if self.m.tune.step == crate::tuner::Step::Sleeve
+            && let Some(a) = self.cover_next()
+        {
+            return Some(a);
         }
         if self.icons_got == Got::No {
             return Some(Ask::Icons);
@@ -1673,8 +1705,9 @@ impl Media {
     /// where the song wants it, the needle not, the record turning, or a
     /// meter or its cap still falling.
     pub fn deck_unsettled(&self) -> bool {
-        let turning = self.m.playing.is_some_and(|p| !p.held);
-        let out = if self.m.playing.is_some() { 100 } else { 0 };
+        let playing = self.m.deck_playing();
+        let turning = playing.is_some_and(|p| !p.held);
+        let out = if playing.is_some() { 100 } else { 0 };
         let land = if self.m.out == 100 && turning { 100 } else { 0 };
         self.m.out != out
             || self.m.land != land
@@ -1707,6 +1740,10 @@ impl Media {
         if let (Some(v), Some(p)) = (levels, self.m.playing.as_mut()) {
             p.meters = core::array::from_fn(|k| (v >> (4 * k) & 15) as u8);
         }
+        // R1013: a station's meters, its record turning on the deck
+        if let Some(v) = levels.filter(|_| self.m.live().is_some()) {
+            self.m.live_meters = core::array::from_fn(|k| (v >> (4 * k) & 15) as u8);
+        }
         if !self.deck_wants() {
             self.m.moved_at = None;
             return false;
@@ -1736,7 +1773,8 @@ impl Media {
 
     /// One [`STEP_MS`] of the deck's motion.
     fn deck_step(&mut self) {
-        let want = if self.m.playing.is_some() { 100 } else { 0 };
+        let playing = self.m.deck_playing();
+        let want = if playing.is_some() { 100 } else { 0 };
         // a sixth of the way left each step, at least two: eased in and out
         let ease = |at: &mut u8, want: u8| {
             let gap = i16::from(want) - i16::from(*at);
@@ -1748,7 +1786,7 @@ impl Media {
         ease(&mut self.m.out, want);
         // the needle lowers once the record is out and turning, and lifts
         // when the song is held or ends
-        let down = self.m.out == 100 && self.m.playing.is_some_and(|p| !p.held);
+        let down = self.m.out == 100 && playing.is_some_and(|p| !p.held);
         ease(&mut self.m.land, if down { 100 } else { 0 });
         self.step_meters();
     }
@@ -1759,7 +1797,7 @@ impl Media {
     pub fn step_meters(&mut self) {
         let want = self
             .m
-            .playing
+            .deck_playing()
             .filter(|p| !p.held)
             .map_or([0; 8], |p| p.meters.map(|m| m * 16));
         for k in 0..8 {

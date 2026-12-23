@@ -15,6 +15,8 @@
 //! never ran, alive only in the previews).
 
 #![no_std]
+// R1014: the radio's cold pages built small (ADR-0005)
+#![feature(optimize_attribute)]
 #![forbid(unsafe_code)]
 
 use rp_app::kit::{self, FOCUS, KeyState, TEXT};
@@ -42,6 +44,8 @@ mod music_program;
 pub mod pclib;
 #[doc(hidden)]
 pub mod shared;
+pub mod tuner;
+mod tuner_view;
 
 pub use music_app::{Tab, Target};
 pub use music_program::{MusicApp, Spot};

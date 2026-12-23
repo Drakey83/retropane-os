@@ -59,6 +59,11 @@ is no longer cut to ASCII. A font for other scripts is its own line
 
 ## Open
 
-- His pick: H1, H2 or H3; F1, F2 or F3.
+- His pick, 2026-12-23: **H3 + F3**, built the same day (R1013, R1014):
+  the build's screens are the previews `music-radio-tuner` and
+  `music-radio-live`. The dial's page holds the Music app's own title
+  band over it (every page of the app has it); the search key is
+  the library's looking glass.
+- Away from the PC the directory itself: R1020.
 - R1012's fix (a gateway's 502 waited out, 36239442) is proven on the PC
   only.

@@ -34,6 +34,22 @@ pub fn ask(
     headers: &str,
     body: &str,
 ) -> Result<(u32, Vec<u8>), String> {
+    ask_on(method, (host, 443, true), path, headers, body)
+}
+
+/// [`ask`] on `host` at `port`, over TLS or not (`secure`): a station's
+/// logo is often on plain HTTP and its own port (R1014).
+///
+/// # Errors
+/// As [`ask`]'s.
+#[cfg(windows)]
+pub fn ask_on(
+    method: &str,
+    (host, port, secure): (&str, u16, bool),
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> Result<(u32, Vec<u8>), String> {
     use crate::capture::mp4::wide;
     use std::ffi::c_void;
     type H = *mut c_void;
@@ -118,7 +134,7 @@ pub fn ask(
             WinHttpSetTimeouts(s.0, 10_000, 10_000, 10_000, 20_000),
             "its time limits",
         )?;
-        let c = open(WinHttpConnect(s.0, whost.as_ptr(), 443, 0), "its name")?;
+        let c = open(WinHttpConnect(s.0, whost.as_ptr(), port, 0), "its name")?;
         let r = open(
             WinHttpOpenRequest(
                 c.0,
@@ -127,7 +143,7 @@ pub fn ask(
                 no,
                 no,
                 std::ptr::null(),
-                SECURE,
+                if secure { SECURE } else { 0 },
             ),
             "the request",
         )?;
@@ -184,5 +200,20 @@ pub fn ask(
 /// Always: the hub runs on Windows.
 #[cfg(not(windows))]
 pub fn ask(_: &str, _: &str, _: &str, _: &str, _: &str) -> Result<(u32, Vec<u8>), String> {
+    Err("the hub runs on Windows".into())
+}
+
+/// See the Windows `ask_on`.
+///
+/// # Errors
+/// Always: the hub runs on Windows.
+#[cfg(not(windows))]
+pub fn ask_on(
+    _: &str,
+    _: (&str, u16, bool),
+    _: &str,
+    _: &str,
+    _: &str,
+) -> Result<(u32, Vec<u8>), String> {
     Err("the hub runs on Windows".into())
 }

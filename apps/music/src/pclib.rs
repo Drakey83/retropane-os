@@ -24,6 +24,13 @@ pub enum Kind {
     Whole,
     /// An artist.
     Artist,
+    /// An internet radio station (R1014): its address is its stream's,
+    /// played by the X51v itself; its cover is `radio:<id>`, its sleeve
+    /// made by LegacySync.
+    Station,
+    /// A genre or a place a search found: its address is the dial's page
+    /// that starts there (`r=genres&at=Jazz`).
+    Jump,
 }
 
 /// One row, its words where they lie.
@@ -56,6 +63,8 @@ impl<'a> Row<'a> {
             "P" => Kind::Playlist,
             "p" => Kind::Whole,
             "R" => Kind::Artist,
+            "Z" => Kind::Station,
+            "Q" => Kind::Jump,
             _ => return None,
         };
         let r = Self {
@@ -67,9 +76,17 @@ impl<'a> Row<'a> {
             size: f.next()?.parse().ok()?,
             cover: f.next()?,
         };
-        let ours = |u: &str| {
-            let safe = |b: u8| b.is_ascii_alphanumeric() || b == b':';
-            u.starts_with("spotify:") && u.bytes().all(safe)
+        let ours = |u: &str| match r.kind {
+            // (a stream's address: printable, no spaces, http or https)
+            Kind::Station => {
+                (u.starts_with("http://") || u.starts_with("https://"))
+                    && u.bytes().all(|b| b.is_ascii_graphic())
+            }
+            Kind::Jump => u.starts_with("r=") && u.bytes().all(|b| b.is_ascii_graphic()),
+            _ => {
+                let safe = |b: u8| b.is_ascii_alphanumeric() || b == b':';
+                u.starts_with("spotify:") && u.bytes().all(safe)
+            }
         };
         (f.next().is_none() && ours(r.uri)).then_some(r)
     }
@@ -87,6 +104,9 @@ pub struct Page {
     pub from: u32,
     /// Where the page after this one begins (none: the list ends here).
     next: Option<u32>,
+    /// The radio dial's needle, where the PC put it (R1014: a genre's first
+    /// station, with half a page before it).
+    pub needle: Option<u32>,
 }
 
 impl Default for Page {
@@ -105,6 +125,7 @@ impl Page {
             total: 0,
             from: 0,
             next: None,
+            needle: None,
         })
     }
 
@@ -118,13 +139,16 @@ impl Page {
             total: 0,
             from: 0,
             next: None,
+            needle: None,
         }
     }
 
     /// LegacySync's answer taken in place of the page before; `false` (and
     /// no rows) if it isn't a page. A row that doesn't read is left out.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn take(&mut self, body: &[u8]) -> bool {
-        (self.n, self.total, self.from, self.next) = (0, 0, 0, None);
+        (self.n, self.total, self.from, self.next, self.needle) = (0, 0, 0, None, None);
         // (cut to the last whole line that fits)
         let room = &body[..body.len().min(BYTES)];
         let Some(end) = room.iter().rposition(|&c| c == b'\n') else {
@@ -144,6 +168,7 @@ impl Page {
         // (only ever on: never a page that leads back to itself)
         let next = head.next().and_then(|n| n.parse().ok());
         self.next = next.filter(|&n: &u32| n > from);
+        self.needle = head.next().and_then(|n| n.parse().ok());
         let mut at = 0;
         for (i, line) in text.split_inclusive('\n').enumerate() {
             let to = at + line.len();

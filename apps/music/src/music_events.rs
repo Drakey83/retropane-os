@@ -100,8 +100,18 @@ impl<H: Host> View<'_, H> {
                 }
                 Event::Done => {
                     self.m.typing_url = false;
-                    self.play_url();
-                    Reply::Redraw
+                    // R1014: an address plays (Open URL's way); any other
+                    // words are a search, its stations on the dial
+                    let u = self.m.url.get();
+                    let address = u.windows(3).any(|w| w == b"://") || u.starts_with(b"www.");
+                    if address || u.is_empty() {
+                        self.play_url();
+                    } else if let Some(c) = self.cloud.as_deref_mut() {
+                        c.find = Text::of(u);
+                        c.dial(crate::cloud::List::Stations, 0, b"");
+                        self.m.tune.set(crate::tuner::Band::Found, 0);
+                    }
+                    Reply::Animate
                 }
                 Event::Key(Key::SoftLeft) => {
                     self.m.typing_url = false;
@@ -172,6 +182,16 @@ impl<H: Host> View<'_, H> {
     /// A key of the player, the word for the OS's player. Back and next
     /// stay inside the card's list.
     pub fn play(&mut self, t: Target) -> Reply {
+        // R1013: a station on the deck: Play or Pause holds it, Back and
+        // Next the saved stations either side of it
+        if self.m.playing.is_none() && self.m.station.is_some() {
+            match t {
+                Target::Player(1) => self.m.want = Some(Want::Pause),
+                Target::Player(k) => self.saved_step(k == 2),
+                _ => {}
+            }
+            return Reply::Animate;
+        }
         let songs = self.files[0].n;
         let now = self.m.playing;
         self.m.want = match (t, now) {
@@ -200,6 +220,8 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The app's target acted on: the player's keys, else the app's own.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn act(&mut self, h: H) -> Reply {
         match h.music() {
             Some(t @ Target::Player(_)) => self.play(t),
@@ -211,7 +233,17 @@ impl<H: Host> View<'_, H> {
     /// the D-pad through its targets, its left and right the needle (the
     /// seek bar focused) or a letter (Songs), else past the last target
     /// the tab beside.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn app_key(&mut self, k: Key, ms: u32) -> Reply {
+        self.m.tune.now = ms;
+        // R1014: the tuner's dial turns a station a press
+        if self.m.detail == Some(crate::music_app::Detail::Radio)
+            && matches!(k, Key::Left | Key::Right)
+            && self.tune_turn(if k == Key::Right { 1 } else { -1 }, ms)
+        {
+            return Reply::Animate;
+        }
         match k {
             // its own program's Now Playing: back to the Music page, as
             // an app closes (R763)
@@ -328,6 +360,7 @@ impl<H: Host> View<'_, H> {
     /// down and came up.
     pub fn app_pen(&mut self, e: Event, cx: &Ctx, stroke: &mut Option<Stroke>) -> Reply {
         let ms = cx.ms;
+        self.m.tune.now = ms;
         let view = self.s.view;
         if self.flowing()
             && let Some(r) = self.flow_pen(e, ms)
@@ -353,6 +386,11 @@ impl<H: Host> View<'_, H> {
                         self.set_volume(volume_at(x));
                         return Reply::Redraw;
                     }
+                    // R1014: the dial held, to turn
+                    Some(Target::Dial) => {
+                        self.m.tune.grab = Some((x, self.m.tune.needle));
+                        return Reply::Redraw;
+                    }
                     _ => {}
                 }
                 let _ = self.s.list.event(e, view, ms);
@@ -370,6 +408,18 @@ impl<H: Host> View<'_, H> {
                 Reply::Redraw
             }
             Event::PenMove { x, y } => {
+                if let Some((gx, from)) = self.m.tune.grab {
+                    // (the scale follows the pen: drawn left, the stations
+                    // to the right come under the needle)
+                    let to = i64::from(from)
+                        + (i64::from(gx) - i64::from(x)) / i64::from(crate::tuner::TICK);
+                    let by = (to - i64::from(self.m.tune.needle)) as i32;
+                    return if by != 0 && self.tune_turn(by, ms) {
+                        Reply::Redraw
+                    } else {
+                        Reply::Nothing
+                    };
+                }
                 if self.m.seeking {
                     self.m.want = Some(Want::Seek(self.seek_part(x)));
                     return Reply::Redraw;
@@ -398,6 +448,11 @@ impl<H: Host> View<'_, H> {
                 }
             }
             Event::PenUp { x, y } => {
+                if self.m.tune.grab.take().is_some() {
+                    *stroke = None;
+                    self.s.down = None;
+                    return Reply::Animate;
+                }
                 if core::mem::take(&mut self.m.voluming) {
                     *stroke = None;
                     self.s.down = None;

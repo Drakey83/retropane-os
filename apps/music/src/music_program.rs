@@ -67,6 +67,110 @@ pub struct MusicApp {
 }
 
 impl MusicApp {
+    /// R1014's tuner, a step at a tick (`crate::tuner`): the dial rested,
+    /// the station playing let go, the page and the sleeve read over the
+    /// one connection, then the station played.
+    #[optimize(size)]
+    #[inline(never)]
+    fn tune(&mut self, cx: &Ctx) {
+        use crate::Want;
+        use crate::cloud::Load;
+        use crate::tuner::{Station, Step};
+        use crate::tuner_view::station_at;
+        let ms = cx.ms;
+        let m = &mut self.lib.m;
+        if m.tune.due(ms) {
+            m.tune.turned = None;
+            let here =
+                station_at(m, Some(&self.cloud), m.tune.band, m.tune.needle).map(|s| s.record());
+            let same = here.is_some_and(|h| {
+                Station::read(h.get()).url == Station::read(m.tune.tuned.get()).url
+                    && m.station.is_some_and(|s| s.phase != b'f')
+            });
+            if !same {
+                m.tune.pick = here.unwrap_or(crate::tuner::Rec::EMPTY);
+                if m.station.is_some() {
+                    m.want = Some(Want::Stop);
+                    m.tune.go(Step::Stop, ms);
+                } else {
+                    m.tune.go(Step::Page, ms);
+                }
+            }
+        }
+        let waited = m.tune.waited(ms);
+        match m.tune.step {
+            Step::Idle => {}
+            Step::Stop => {
+                if (m.want.is_none() && m.station.is_none_or(|s| s.phase == b'f')) || waited > 4_000
+                {
+                    m.tune.go(Step::Page, ms);
+                }
+            }
+            Step::Page => {
+                let band = m.tune.band;
+                let needle = m.tune.needle;
+                match band.list() {
+                    Some(list) => {
+                        let c = &mut self.cloud;
+                        let (from, n) = (c.page.from, c.page.len() as u32);
+                        let read = c.list == list && c.load == Load::Ready;
+                        if read && needle >= from && needle < from + n {
+                            let here =
+                                station_at(m, Some(&self.cloud), band, needle).map(|s| s.record());
+                            match here {
+                                Some(h) => {
+                                    m.tune.pick = h;
+                                    self.lib.tune_sleeve(&Station::read(h.get()), cx);
+                                    self.lib.m.tune.go(Step::Sleeve, ms);
+                                }
+                                None => m.tune.go(Step::Idle, ms),
+                            }
+                        } else if c.list == list && c.load == Load::Failed || waited > 20_000 {
+                            m.tune.go(Step::Idle, ms);
+                        } else if !matches!(c.load, Load::Due | Load::Asked) || c.list != list {
+                            // (the page with the needle at its middle; read
+                            // again where a station had the connection)
+                            c.dial(list, needle.saturating_sub(25), b"");
+                        }
+                    }
+                    None => {
+                        let st = Station::read(m.tune.pick.get());
+                        if st.url.is_empty() {
+                            m.tune.go(Step::Idle, ms);
+                        } else if st.cover.is_empty() || !self.cloud.there() || waited > 8_000 {
+                            m.tune.go(Step::Play, ms);
+                        } else if !m.tune.opened {
+                            // (opened afresh: a station may have had it)
+                            m.tune.opened = true;
+                            self.cloud.connect();
+                        } else if self.cloud.linked() {
+                            let pick = m.tune.pick;
+                            self.lib.tune_sleeve(&Station::read(pick.get()), cx);
+                            self.lib.m.tune.go(Step::Sleeve, ms);
+                        } else if self.cloud.next(false).is_none() {
+                            // (it didn't open: once more, until the wait ends)
+                            self.cloud.connect();
+                        }
+                    }
+                }
+            }
+            Step::Sleeve => {
+                if self.lib.m.cover != crate::Thumb::No || waited > 6_000 {
+                    self.lib.m.tune.go(Step::Play, ms);
+                }
+            }
+            Step::Play => {
+                let m = &mut self.lib.m;
+                let st = Station::read(m.tune.pick.get());
+                m.url = Text::of(st.url);
+                m.radio_go = true;
+                m.tune.tuned = m.tune.pick;
+                m.tune.on_at = ms;
+                m.tune.go(Step::Idle, ms);
+            }
+        }
+    }
+
     /// An event to what it is for ([`Program::event`] without its DONE
     /// guard).
     fn routed(&mut self, e: Event, cx: &Ctx) -> Reply {
@@ -104,6 +208,7 @@ impl MusicApp {
                     self.lib.ticked(cx.ms);
                     self.lib.heal(cx);
                     self.cloud.step(cx.ms);
+                    self.tune(cx);
                 }
                 let r = {
                     let MusicApp {
@@ -124,8 +229,11 @@ impl MusicApp {
                     };
                     v.app_pen(e, cx, stroke)
                 };
-                // (an answer on its way is looked for at each step)
-                let waits = self.cloud.waiting() || self.lib.waits();
+                // (an answer on its way is looked for at each step; the
+                // tuner's steps, and its dial resting, are timed by them)
+                let t = &self.lib.m.tune;
+                let tuning = t.turned.is_some() || t.step != crate::tuner::Step::Idle;
+                let waits = self.cloud.waiting() || self.lib.waits() || tuning;
                 // R883: waiting with nothing moving draws nothing, only
                 // the next tick (its whole page every 30 ms, today-0179)
                 let moves = self.lib.deck_moves(cx.ms, cx.levels);
@@ -304,6 +412,8 @@ impl Program for MusicApp {
         self.lib.quick()
     }
 
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         let typing = self.keyboard().is_some();
         let r = self.routed(e, cx);
@@ -331,6 +441,8 @@ impl Program for MusicApp {
 
     /// Spotify's questions after a key's and the cover's under way (the
     /// connection keeps one answer), before the rest of the card's.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     fn card_ask(&mut self) -> Option<NetAsk> {
         self.lib.hub_busy = self.cloud.asking();
         // what Spotify plays next, where it is in view: read as the song
@@ -384,6 +496,8 @@ impl Program for MusicApp {
         self.lib.card_ask()
     }
 
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         match self.lib.asking {
             Some(Ask::Hub(q)) => self.cloud.answer(q, ok, body, self.ms),

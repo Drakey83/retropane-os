@@ -113,9 +113,9 @@ const _: () = assert!(kit::PHOTO.0 as usize == rp_pim::jpeg::SIDE);
 /// The song number the OS plays a station as (R763).
 pub const RADIO_SONG: u8 = 255;
 
-/// Stations kept in Open URL's history (Windows Media Player kept its
-/// last URLs the same way).
-pub const STATIONS: usize = 8;
+/// Stations saved (R1014: the tuner's Saved; an address typed in Open
+/// URL is kept among them, as Windows Media Player kept its last URLs).
+pub const STATIONS: usize = crate::tuner::SAVED;
 
 /// A station as the player's answer tells it (its `R` line, R763).
 #[derive(Clone, Copy, Debug)]

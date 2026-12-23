@@ -396,6 +396,42 @@ fn backdrop_mocks() -> Vec<Mock> {
                 open(s, p);
             }),
         });
+        // R1013, R1014 (the owner's picks H3 + F3): the build, beside the
+        // mock-ups' sheets (docs/design/mockups/music/radio-*.jpg)
+        const DIAL: &[u8] = b"T\t1760\t1700\t1750\t\n\
+            Z\thttp://a.example/1\tMetal Mayhem\tMetal, Germany\t128K MP3\t40\tradio:a\n\
+            Z\thttp://a.example/2\tSteel FM\tMetal, Finland\t192K MP3\t30\tradio:b\n\
+            Z\thttp://a.example/3\tDoom Radio\tMetal, United States\t128K AAC\t20\tradio:c\n\
+            Z\thttps://radio.plaza.one/ogg\tNightwave Plaza\tVaporwave, Russia\t96K OGG\t2\tradio:n\n\
+            Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y\n\
+            Z\thttp://b.example/6\tChillwave Caprice\tVaporwave, Russia\t320K AAC+\t0\tradio:z\n\
+            Z\thttp://b.example/7\tXRaydio\tVaporwave, Bulgaria\t160K AAC\t0\tradio:x\n";
+        const YUMI: &[u8] =
+            b"https://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\tradio:y";
+        const NIGHT: &[u8] =
+            b"https://radio.plaza.one/ogg\tNightwave Plaza\tVaporwave, Russia\t96K OGG\tradio:n";
+        all.push(Mock {
+            name: "music-radio-tuner",
+            what: "R1014 (F3): the tuner, the needle on a station",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                p.show_music_tuner(DIAL, 1704, &[NIGHT]);
+                open(s, p);
+            }),
+        });
+        all.push(Mock {
+            name: "music-radio-live",
+            what: "R1013 (H3): a station on the deck, LIVE, the song it names",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                p.show_music_live(
+                    YUMI,
+                    b"P 255 9 0\nR p Yumi\tLucid Dreams - Neon Arcade\nQ 0 \n",
+                    &[NIGHT, YUMI],
+                );
+                open(s, p);
+            }),
+        });
         all.push(Mock {
             name: "music-open-url",
             what: "R772: Open URL: the typed address over the STATIONS kept",

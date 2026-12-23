@@ -52,6 +52,8 @@ pub struct Service {
     battery: Mutex<Option<(u8, bool)>>,
     /// The X51v's screen recordings coming over the link (R842).
     incoming: Mutex<crate::recordings::Incoming>,
+    /// Internet radio's stations and their sleeves (R1013, R1014).
+    radio: crate::radio::Directory,
 }
 
 /// Pages remembered.
@@ -104,6 +106,7 @@ impl Service {
             live: Arc::default(),
             battery: Mutex::new(None),
             incoming: Mutex::new(crate::recordings::Incoming::new(videos)),
+            radio: crate::radio::Directory::default(),
         }
     }
 
@@ -216,6 +219,10 @@ impl Service {
     /// # Errors
     /// No such list, not signed in, or Spotify refused.
     pub fn page(&self, query: &str) -> Result<String, String> {
+        // the radio's (R1014): no Spotify sign-in needed
+        if query.starts_with("r=") {
+            return self.radio.page(query);
+        }
         let (list, from) = List::asked(query).ok_or("no such list")?;
         self.list(&list, from)
     }
@@ -298,7 +305,11 @@ impl Service {
     pub fn answer(&self, ask: &Do<'_>) -> Said {
         let said = match *ask {
             Do::Page(q) => self.page(q).map(|t| Some((Kind::Page, t.into_bytes()))),
-            Do::Cover(u) => Self::cover(u).map(|b| Some((Kind::Cover, b))),
+            Do::Cover(u) => match u.strip_prefix("radio:") {
+                Some(id) => self.radio.sleeve(id),
+                None => Self::cover(u),
+            }
+            .map(|b| Some((Kind::Cover, b))),
             Do::Play { uri, of } => self.play(uri, of).map(|()| None),
             Do::Add { uri, to } => self
                 .add(uri, to)
@@ -633,11 +644,18 @@ pub fn fitted_cover(jpeg: &[u8]) -> Result<Vec<u8>, String> {
     // 10-16 KB (measured on the decoder's test pictures), under a quarter
     // of the X51v's 16-bit panel step (8 levels red and blue, 4 green);
     // 4:2:0, the encoder's video way, stayed 5 off even at quality 100
+    Ok(jpeg_of(&rgb, n))
+}
+
+/// `rgb`, `n` by `n`, as the JPEG Music takes: the best quality that fits
+/// [`COVER_SENT`] (a station's sleeve too, R1013).
+#[must_use]
+pub fn jpeg_of(rgb: &[u8], n: usize) -> Vec<u8> {
     let mut q = 92u8;
     loop {
-        let out = crate::capture::jpeg::encode_full(&rgb, n, n, q);
+        let out = crate::capture::jpeg::encode_full(rgb, n, n, q);
         if out.len() <= COVER_SENT || q <= 40 {
-            return Ok(out);
+            return out;
         }
         q -= 8;
     }

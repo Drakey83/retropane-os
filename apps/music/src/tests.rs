@@ -1666,12 +1666,13 @@ fn open_url_plays_a_station_and_keeps_it() {
     open_menu(&mut p);
     let r = rp_app::menu::Menu::row(7, 5);
     tap(&mut p, r.x + 20, r.y + 20);
-    assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
+    // R1014: the tuner, its search the address's field (a tap types)
+    assert_eq!(p.keyboard(), None);
     let t = texts(&draw_in(&mut p, &cx));
-    assert!(
-        t.contains(&b"Stations you play are kept here".to_vec()),
-        "{t:?}"
-    );
+    assert!(t.contains(&b"Popular".to_vec()), "{t:?}");
+    let r = p.spot(Spot::Music(Target::Url)).expect("the search");
+    tap(&mut p, r.x + 20, r.y + 20);
+    assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
     let url = b"http://ice.example.org:8000/groove";
     for &c in url {
         p.event(Event::Char(c), &cx);
@@ -2072,6 +2073,12 @@ impl Pc {
                     }
                     "page l=playlist&id=pL&from=0" => PLAYLIST50.as_str(),
                     "page l=search&t=track&q=road&from=0" => "T\t0\t0\t\n",
+                    // R1014: the radio's dial
+                    q if q.starts_with("page r=popular") => RADIO_PAGE,
+                    q if q.starts_with("page r=find&q=jazz") => {
+                        "T\t2\t0\t\nZ\thttp://j.example/live\tJazz Radio\tJazz, France\t128K MP3\t9\tradio:j\n\
+                         Q\tr=genres&at=Jazz\tJazz\tGenre\t\t0\t\n"
+                    }
                     "page l=search&t=playlist&q=road&from=0" => {
                         "T\t30\t0\t10\nP\tspotify:playlist:m\tRoad trip\tMe\t\t40\thttps://i.scdn.co/image/r\n\
                          p\tspotify:playlist:x\tRoad songs\tSomeone\t\t0\t\n"
@@ -2079,7 +2086,7 @@ impl Pc {
                     _ => "",
                 };
                 (self.page, self.wait) = (t.into(), 1);
-                if q == "cover https://i.scdn.co/image/r" {
+                if q == "cover https://i.scdn.co/image/r" || q.starts_with("cover radio:") {
                     self.page = COVER_JPEG.to_vec();
                 }
                 said(if self.open { "1" } else { "0" })
@@ -2138,6 +2145,115 @@ impl Pc {
                 p.net_answer(r.is_some(), r.as_deref().unwrap_or(b""), &cx);
             }
         }
+    }
+}
+
+/// R1014's dial's first page: three stations, two genres.
+const RADIO_PAGE: &str = "T\t3\t0\t\t\n\
+    Z\thttps://radio.plaza.one/ogg\tNightwave Plaza\tVaporwave, Russia\t96K OGG\t2\tradio:n1\n\
+    Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y2\n\
+    Z\thttp://jazz.example:8000/live\tHarbor Jazz FM\tJazz, United States\t192K MP3\t9\tradio:h3\n";
+
+/// R1013, R1014 (the owner's picks H3 + F3): the tuner reads its dial's
+/// page from LegacySync, the D-pad turns it, and once it rests the station
+/// under the needle plays with its sleeve asked for first, over the one
+/// connection the station then takes; on the deck it is LIVE, the song it
+/// names over the station's name; a search's stations and genres come on
+/// the dial; a station saved is kept with its name and sleeve.
+#[test]
+fn the_tuner_turns_rests_and_plays_the_station_with_its_sleeve() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    assert_eq!(p.lib.m.detail, Some(crate::music_app::Detail::Radio));
+    pc.run(&mut p, &mut ms, 10);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask page r=popular&from=0"),
+        "{:?}",
+        pc.asked
+    );
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    for w in [
+        "Popular",
+        "Nightwave Plaza",
+        "VAPORWAVE",
+        "JAZZ",
+        "Yumi Co. Radio",
+        "+ SAVE",
+    ] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    // turned by a station, and let rest: the sleeve, then the station
+    pc.asked.clear();
+    key(&mut p, Key::Right);
+    pc.run(&mut p, &mut ms, 4);
+    assert!(
+        !pc.asked.iter().any(|a| a.starts_with("CARDRADIO")),
+        "not before it rests"
+    );
+    pc.run(&mut p, &mut ms, 30);
+    let cover = pc
+        .asked
+        .iter()
+        .position(|a| a == "CARDHUB ask cover radio:y2");
+    let radio = pc
+        .asked
+        .iter()
+        .position(|a| a == "CARDRADIO https://yumicoradio.net/stream");
+    assert!(cover.is_some() && cover < radio, "{:?}", pc.asked);
+    assert!(matches!(p.lib.m.cover, Thumb::Made(_) | Thumb::Failed));
+    // saved, with its name, line and sleeve's address
+    let r = p.spot(Spot::Music(Target::TuneSave)).expect("save");
+    tap(&mut p, r.x + 10, r.y + 10);
+    let saved = crate::tuner::Station::read(p.lib.m.stations[0].get());
+    assert_eq!(
+        (saved.name, saved.cover),
+        (&b"Yumi Co. Radio"[..], &b"radio:y2"[..])
+    );
+    // on the deck: LIVE, the song over the station
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"S 0 0\nR p Yumi\tLucid Dreams - Neon Arcade\nQ 0 \n",
+        &ctx(ms),
+    );
+    p.lib.m.detail = None;
+    p.view().app_tab(Tab::Now);
+    let cx = ctx_full(ms, Some(pics()), None);
+    give_art(&mut p.lib, &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    for w in ["Neon Arcade", "LIVE", "STATIONS", "SAVED", "YOUR STATIONS"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    // a search: its stations on the dial, its genre a jump
+    assert!(
+        p.spot(Spot::Music(Target::Tuner)).is_some(),
+        "STATIONS on the deck"
+    );
+    // (its press, as the deck's pictures drawn it: the test's tap draws
+    // without them)
+    p.view().act(Spot::Music(Target::Tuner));
+    assert_eq!(p.lib.m.detail, Some(crate::music_app::Detail::Radio));
+    p.lib.m.typing_url = true;
+    p.lib.m.url = rp_app::Text::of(b"jazz");
+    p.event(Event::Done, &ctx(ms));
+    pc.run(&mut p, &mut ms, 10);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask page r=find&q=jazz&from=0"),
+        "{:?}",
+        pc.asked
+    );
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    for w in ["Jazz Radio", "GENRES AND PLACES", "Genre"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
     }
 }
 
