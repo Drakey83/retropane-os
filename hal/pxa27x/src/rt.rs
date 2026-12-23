@@ -200,7 +200,17 @@ rp_irq_entry:
     stmia   r0, {{sp, lr}}^             @ user sp and lr
     nop
     mov     r0, sp
+    @ R1002: the handler's code is called with sp 8-aligned, as the AAPCS
+    @ asks at every call. An interrupt may land between two pushes with
+    @ sp 4 mod 8, and the frame sits just below it; the pump's code then
+    @ ran misaligned and its first strd to the stack faulted (K13's bench
+    @ kit on the X51v: __udivmoddi4's remainder, then the mixer's tick).
+    @ r4 keeps the frame's address across the call (callee-saved, and the
+    @ frame restores it below); a thread switch inside returns with it.
+    mov     r4, sp
+    bic     sp, sp, #7
     bl      rp_irq_frame
+    mov     sp, r4
     ldr     r0, [sp, #68]
     msr     spsr_cxsf, r0
     add     r0, sp, #52
