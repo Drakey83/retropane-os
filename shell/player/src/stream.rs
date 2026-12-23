@@ -463,7 +463,7 @@ impl Icy {
         w
     }
 
-    /// `StreamTitle='...';` from the block just read, printable only.
+    /// `StreamTitle='...';` from the block just read, whole characters.
     fn read_block(&mut self) {
         let b = &self.block[..usize::from(self.block_n)];
         let key = b"StreamTitle='";
@@ -476,13 +476,24 @@ impl Icy {
             .position(|w| w == b"';")
             .or_else(|| v.iter().rposition(|&c| c == b'\''))
             .unwrap_or(v.len());
+        // its own script kept (R1013: Nightwave Plaza's Japanese titles
+        // were cut to ASCII and read as "tapes -  $"): whole UTF-8
+        // characters that fit, controls left out
+        let v = &v[..end];
+        let ok = match core::str::from_utf8(v) {
+            Ok(s) => s,
+            Err(e) => core::str::from_utf8(&v[..e.valid_up_to()]).unwrap_or(""),
+        };
         let mut t = [0u8; TITLE_MAX];
         let mut n = 0;
-        for &c in &v[..end] {
-            if n < TITLE_MAX && (c.is_ascii_graphic() || c == b' ') {
-                t[n] = c;
-                n += 1;
+        for c in ok.chars().filter(|c| !c.is_control()) {
+            let mut four = [0u8; 4];
+            let b = c.encode_utf8(&mut four).as_bytes();
+            if n + b.len() > TITLE_MAX {
+                break;
             }
+            t[n..n + b.len()].copy_from_slice(b);
+            n += b.len();
         }
         if t[..n] != self.title[..usize::from(self.title_n)] {
             (self.title, self.title_n, self.changed) = (t, n as u8, true);
@@ -1547,6 +1558,31 @@ mod tests {
         let mut icy = Icy::new(0);
         let mut b = *b"abc";
         assert_eq!(icy.strip(&mut b), 3);
+    }
+
+    /// R1013 (run today-0239, Nightwave Plaza): a title in its own script
+    /// kept whole, as the station sent it (it was cut to ASCII: "tapes -
+    /// $"); one too long cut between characters, never inside one.
+    #[test]
+    fn a_station_s_title_keeps_its_own_script() {
+        let title = |t: &[u8]| {
+            let mut m = b"StreamTitle='".to_vec();
+            m.extend_from_slice(t);
+            m.extend_from_slice(b"';");
+            m.resize(m.len().div_ceil(16) * 16, 0);
+            let mut wire = std::vec![0u8; 8];
+            wire.push((m.len() / 16) as u8);
+            wire.extend_from_slice(&m);
+            let mut icy = Icy::new(8);
+            icy.strip(&mut wire);
+            icy.title().to_vec()
+        };
+        let plaza = "Mercury.wmv - MERCURY BUBBLES BLAST/返品不可";
+        assert_eq!(title(plaza.as_bytes()), plaza.as_bytes());
+        let long = "テープ".repeat(40);
+        let got = title(long.as_bytes());
+        assert!(got.len() <= TITLE_MAX && got.len() > TITLE_MAX - 3);
+        assert!(core::str::from_utf8(&got).is_ok(), "whole characters");
     }
 
     // ---- the station end to end, against a hand-made network --------
