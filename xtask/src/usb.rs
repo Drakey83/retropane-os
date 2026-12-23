@@ -964,6 +964,72 @@ fn parse(output: &str) -> Outcome {
 /// Runs a script on the device's port. The one way xtask reaches the Axim,
 /// so it takes the machine-wide lock first and keeps it until the process
 /// ends (crate::devlock; a test keeps this the only way).
+/// Before the cards are taken from Windows (`drive off`, `ro`, `mtp`,
+/// `msc`, `auto`): every volume on the X51v's cards has its write cache
+/// flushed and is ejected as Explorer's Eject does, which clears the FAT
+/// volume's dirty flag; the drive is switched only once Windows has let
+/// go. R1005 (the owner, 2026-12-23): K13's stagings switched the drive
+/// off under a mounted volume ~15 times, Windows kept the card's dirty
+/// flag set, asked him ~50 times to scan and fix it, and the SD stuck at
+/// "No Media"; "do things the correct way and put in the proper safeguard
+/// ... in the very beginning". Refused, said, if Windows won't let go.
+pub fn eject_cards() -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let out = powershell(EJECT_SCRIPT)?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    match eject_said(&text) {
+        Ok(Some(letters)) => {
+            eprintln!("    ejected from Windows first: {letters} (flushed, dirty flag cleared)");
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The eject script's last word: `Ok(Some(letters))` ejected, `Ok(None)`
+/// none mounted, `Err` Windows still holds one (or the script failed).
+fn eject_said(text: &str) -> Result<Option<String>, String> {
+    let Some(line) = text.lines().rev().find(|l| l.starts_with("RPEJECT ")) else {
+        return Err(format!(
+            "the cards' eject said nothing; the drive left as it was: {}",
+            text.trim()
+        ));
+    };
+    let rest = &line["RPEJECT ".len()..];
+    if rest == "none" {
+        Ok(None)
+    } else if let Some(l) = rest.strip_prefix("ok ") {
+        Ok(Some(l.to_string()))
+    } else if let Some(l) = rest.strip_prefix("held ") {
+        Err(format!(
+            "Windows still has {l} in use after 20 s (a window or file open on it?): the drive left as it was, never pulled from under it; close it and ask again"
+        ))
+    } else {
+        Err(format!("the cards' eject: {rest}"))
+    }
+}
+
+const EJECT_SCRIPT: &str = r#"
+$vols = @(Get-Disk | Where-Object { $_.FriendlyName -like 'RetroPan*' -and $_.Size -gt 0 } |
+    Get-Partition | Where-Object { $_.DriveLetter } | ForEach-Object { [string]$_.DriveLetter })
+if ($vols.Count -eq 0) { 'RPEJECT none'; exit 0 }
+$shell = New-Object -ComObject Shell.Application
+foreach ($l in $vols) {
+    try { Write-VolumeCache -DriveLetter $l -ErrorAction Stop } catch { }
+    $item = $shell.Namespace(17).ParseName("$($l):")
+    if ($item) { $item.InvokeVerb('Eject') }
+}
+$deadline = (Get-Date).AddSeconds(20)
+do {
+    Start-Sleep -Milliseconds 500
+    $left = @($vols | Where-Object { (Get-Volume -DriveLetter $_ -ErrorAction SilentlyContinue).Size -gt 0 })
+} while ($left.Count -gt 0 -and (Get-Date) -lt $deadline)
+if ($left.Count) { "RPEJECT held $($left -join ',')" } else { "RPEJECT ok $($vols -join ',')" }
+"#;
+
 pub(crate) fn powershell(script: &str) -> Result<std::process::Output, String> {
     crate::devlock::ensure_held()?;
     powershell_beside(script, false)
@@ -4330,5 +4396,22 @@ mod newest_run_tests {
         }
         assert_eq!(super::newer_run(&ix, 2064).as_deref(), Some("os-0042-0001"));
         assert_eq!(super::newer_run(&ix, 2066), None);
+    }
+}
+
+#[cfg(test)]
+mod eject_tests {
+    use super::eject_said;
+
+    #[test]
+    fn the_eject_is_read_from_its_last_word() {
+        assert_eq!(eject_said("RPEJECT none\n"), Ok(None));
+        assert_eq!(eject_said("x\nRPEJECT ok I,J\n"), Ok(Some("I,J".into())));
+        assert!(
+            eject_said("RPEJECT held I\n")
+                .unwrap_err()
+                .contains("never pulled")
+        );
+        assert!(eject_said("").is_err());
     }
 }

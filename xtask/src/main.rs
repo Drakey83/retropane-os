@@ -946,9 +946,10 @@ fn run_command() -> ExitCode {
         "drive" => {
             eprintln!("==> drive {flag}");
             match flag.as_str() {
-                "rw" | "ro" | "on" | "off" | "status" | "mtp" | "msc" | "auto" => {
-                    usb::command(&workspace_root(), &format!("drive {flag}"))
-                }
+                "rw" | "on" | "status" => usb::command(&workspace_root(), &format!("drive {flag}")),
+                // Taken from Windows only after Windows has let go (R1005).
+                "ro" | "off" | "mtp" | "msc" | "auto" => usb::eject_cards()
+                    .and_then(|()| usb::command(&workspace_root(), &format!("drive {flag}"))),
                 // MTP's counters and the layout (ADR-0037).
                 "mtp-status" => usb::command(&workspace_root(), "drive mtp status"),
                 _ => Err(
