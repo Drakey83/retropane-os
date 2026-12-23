@@ -623,7 +623,9 @@ impl Media {
             if let Some(a) = self.cover_next() {
                 return Some(a);
             }
-        } else if let (MUSIC, Some(p)) = (self.here, self.m.playing) {
+        } else if let (MUSIC, Some(p)) = (self.here, self.m.playing.or_else(|| self.m.cued())) {
+            // (R1030: at rest, the last song played, its words and cover
+            // as when it plays)
             // the song's own words, a found cover to the card, its cover
             if self.m.song.n != Some(p.n) {
                 return Some(Ask::Song(p.n));

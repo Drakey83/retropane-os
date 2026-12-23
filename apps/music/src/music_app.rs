@@ -890,6 +890,8 @@ impl<H: Host> View<'_, H> {
                         num(usize::from(self.m.qlen.max(1)), &mut e),
                     ],
                 ),
+                // R1030: the last song cued, ready to play again
+                None if self.m.cued().is_some() => join(&mut b, &[b"Ready where you left off"]),
                 None => join(&mut b, &[b"Nothing playing"]),
             },
             (None, Some(t)) => self.count_of(t, &mut b),
@@ -1005,7 +1007,8 @@ impl<H: Host> View<'_, H> {
             }
             return self.station_deck(f, cx, top, s);
         }
-        let playing = self.m.playing;
+        // R1030: at rest, the last song played, held where it was
+        let playing = self.m.playing.or_else(|| self.m.cued());
         let said = playing.and_then(|p| Some(self.m.song).filter(|s| s.n == Some(p.n)));
         // the black-glass deck, or the plain card on an old card
         let y = if self.deck_failed() {
@@ -3068,15 +3071,7 @@ impl<H: Host> View<'_, H> {
     /// song of that number the same length (so the same song), its place
     /// short of its last 5 s.
     pub fn resume_ok(&self) -> Option<(u8, u16)> {
-        let (n, secs, len) = self.m.resume?;
-        let s = self
-            .m
-            .lib
-            .songs
-            .get(usize::from(n))
-            .filter(|_| n < self.m.lib.n)?;
-        (s.secs == len && len > 0 && secs + 5 < u32::from(len))
-            .then(|| (n, (secs * 1000 / u32::from(len)) as u16))
+        self.m.cued().map(|p| (p.n, p.part))
     }
 
     /// Now Playing's volume (R764: the owner, kit os-0028, "there is no
@@ -3459,6 +3454,28 @@ pub struct Music {
 }
 
 impl Music {
+    /// R1030 (the owner, 2026-12-23 photo: Music opened on the card's first
+    /// song, "Ready: tap Play"): with nothing playing, the last song played
+    /// (R763's resume), held at its second, as the deck shows it ready to
+    /// play again: the card's song of that number the same length (so the
+    /// same song), short of its last 5 s.
+    #[must_use]
+    pub fn cued(&self) -> Option<Playing> {
+        let (n, secs, len) = self.resume?;
+        let s = self
+            .lib
+            .songs
+            .get(usize::from(n))
+            .filter(|_| n < self.lib.n)?;
+        (s.secs == len && len > 0 && secs + 5 < u32::from(len)).then(|| Playing {
+            n,
+            held: true,
+            secs,
+            part: (secs * 1000 / u32::from(len)) as u16,
+            meters: [0; 8],
+        })
+    }
+
     /// Nothing open or read, made in place.
     pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(m, Music {

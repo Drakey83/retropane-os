@@ -220,7 +220,8 @@ impl<H: Host> View<'_, H> {
             Thumb::Made(p) => Some(p),
             _ => None,
         };
-        let playing = self.m.playing;
+        // (R1030: at rest, the last song played, ready to play again)
+        let playing = self.m.playing.or_else(|| self.m.cued());
         let station = self.m.station.filter(|_| playing.is_none());
         let live = playing.is_some() || station.is_some();
         if let (true, Some(pic)) = (live, art(super::DOCK_DISC)) {

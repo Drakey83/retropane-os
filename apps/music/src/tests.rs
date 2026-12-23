@@ -873,6 +873,52 @@ fn the_record_keeps_turning_once_the_app_is_open() {
     );
 }
 
+/// R1029 (the owner, 2026-12-23 A50 kit: "The progress bar count for
+/// music play doesnt update in real time"): a song playing keeps the app
+/// ticked wherever it is (a library tab under the dock, the plain card of
+/// an old card), so its state is asked each second and its time moves.
+/// The shell ticks a program only while it answers Animate or Wait: an
+/// answer of Nothing stopped the ticks until a tap.
+#[test]
+fn a_playing_song_keeps_the_ticks_coming_on_every_page() {
+    for (tab, art) in [(Tab::Songs, true), (Tab::Now, false), (Tab::Albums, true)] {
+        let cx = ctx_full(0, Some(pics()), None);
+        let mut p = music_program(&cx, 0);
+        if art {
+            give_art(&mut p.lib, &cx);
+        }
+        p.lib.m.playing = p.lib.m.playing.map(|mut q| {
+            q.held = false;
+            q
+        });
+        p.view().app_tab(tab);
+        draw_in(&mut p, &cx);
+        let mut ms = 1000;
+        for _ in 0..40 {
+            ms += 50;
+            let r = p.event(Event::Tick, &ctx(ms));
+            assert!(
+                matches!(r, Reply::Animate | Reply::Wait),
+                "{tab:?} (art {art}) at {ms} ms: {r:?}: the ticks would stop"
+            );
+            // the state asked again each second, answered a second on
+            while let Some(a) = p.card_ask() {
+                let body = if a.what == b"CARDPLAY" {
+                    std::format!("P 0 {} 10\n", ms / 1000)
+                } else {
+                    std::string::String::new()
+                };
+                p.net_answer(a.what == b"CARDPLAY", body.as_bytes(), &ctx(ms));
+            }
+        }
+        assert!(
+            p.lib.m.playing.is_some_and(|q| q.secs >= 2),
+            "{tab:?}: the time moved: {:?}",
+            p.lib.m.playing
+        );
+    }
+}
+
 /// The Music app's own program (R763) playing song `n` with its library
 /// read, as the shell opens it.
 fn music_program(cx: &Ctx, n: u8) -> Box<MusicApp> {
@@ -1047,7 +1093,8 @@ fn a_held_song_s_menu_queues_it_up() {
         let (x, y) = (r.x + 30, r.y + r.h / 2);
         assert_eq!(p.event(Event::PenDown { x, y }, &ctx(1000)), Reply::Animate);
         assert_eq!(p.event(Event::Tick, &ctx(1300)), Reply::Animate);
-        assert_eq!(p.event(Event::Tick, &ctx(1520)), Reply::Redraw);
+        // (drawn, and ticked on: a song plays, R1029)
+        assert_eq!(p.event(Event::Tick, &ctx(1520)), Reply::Animate);
         p.event(Event::PenUp { x, y }, &ctx(1600));
     };
     hold(&mut p, r);
@@ -1111,7 +1158,8 @@ fn next_held_scrubs_and_a_tap_still_skips() {
     let a = p.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"seek 200");
     p.net_answer(true, b"P 0 20 200\n", &cx);
-    assert_eq!(p.event(Event::PenUp { x, y }, &ctx(1800)), Reply::Redraw);
+    // (drawn, and ticked on: a song plays, R1029)
+    assert_eq!(p.event(Event::PenUp { x, y }, &ctx(1800)), Reply::Animate);
     let a = p.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"state", "no skip on the lift");
     p.net_answer(true, b"P 0 20 200\n", &cx);
@@ -1203,12 +1251,38 @@ fn play_after_a_restart_resumes_the_last_song() {
             b"CARDPLAY" => q.net_answer(true, b"S 0 0\n", &cx),
             b"CARDFILES" => q.net_answer(true, b"0|one.mp3\n1|two.mp3\n", &cx),
             b"CARDLIB" => q.net_answer(true, &library(40), &cx),
+            b"CARDSONG" if a.arg.get() == b"1" => {
+                q.net_answer(true, b"Second Song\nThe Band\nThe Album\n", &cx)
+            }
             _ => q.net_answer(false, b"", &cx),
         };
         draw_in(&mut q, &cx);
     }
+    // R1030 (the owner's photo: "01 Test tones.mp3, Ready: tap Play" after
+    // a restart): the deck shows the last song played, where it was, ready
+    // to play again, never the card's first file
+    let cx = ctx_full(0, Some(pics()), Some(pim));
+    give_art(&mut q.lib, &cx);
+    let t = texts(&draw_in(&mut q, &cx));
+    for w in ["Second Song", "0:30", "1:01", "Ready where you left off"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    assert!(
+        t.iter().any(|l| l.starts_with(b"Paused: The Band")),
+        "{t:?}"
+    );
+    assert!(!t.contains(&b"one.mp3".to_vec()), "{t:?}");
+    // and the library's dock the same (the song as the library names it)
+    q.view().app_tab(Tab::Songs);
+    let t = texts(&draw_in(&mut q, &cx));
+    assert_eq!(t.last().map(Vec::as_slice), Some(&b"Artist 1"[..]), "{t:?}");
+    assert!(t.contains(&b"B song 1".to_vec()), "{t:?}");
+    q.view().app_tab(Tab::Now);
+    draw_in(&mut q, &cx);
     let r = q.spot(Spot::Music(Target::Player(1))).expect("Play");
-    tap(&mut q, r.x + r.w / 2, r.y + r.h / 2);
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    q.ev(Event::PenDown { x, y }, &cx);
+    q.ev(Event::PenUp { x, y }, &cx);
     let a = q.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"1", "the last song");
     q.net_answer(true, b"P 1 0 0\n", &cx);

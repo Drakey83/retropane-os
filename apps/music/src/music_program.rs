@@ -248,7 +248,14 @@ impl MusicApp {
                 // tuner's steps, and its dial resting, are timed by them)
                 let t = &self.lib.m.tune;
                 let tuning = t.turned.is_some() || t.step != crate::tuner::Step::Idle;
-                let waits = self.cloud.waiting() || self.lib.waits() || tuning;
+                // R1029 (the owner, 2026-12-23: "The progress bar count
+                // for music play doesnt update in real time"): a song
+                // playing waits on its next second wherever the app is (the
+                // plain card, a page where nothing moves): the shell ticks
+                // a program only while it answers Animate or Wait, so an
+                // answer of Nothing left its state unasked until a tap
+                let sounding = self.lib.m.playing.is_some_and(|p| !p.held);
+                let waits = self.cloud.waiting() || self.lib.waits() || tuning || sounding;
                 // R883: waiting with nothing moving draws nothing, only
                 // the next tick (its whole page every 30 ms, today-0179)
                 let moves = self.lib.deck_moves(cx.ms, cx.levels);
