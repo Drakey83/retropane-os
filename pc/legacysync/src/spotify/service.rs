@@ -54,6 +54,8 @@ pub struct Service {
     incoming: Mutex<crate::recordings::Incoming>,
     /// Internet radio's stations and their sleeves (R1013, R1014).
     radio: crate::radio::Directory,
+    /// R1022: the station played here for the X51v, if one is.
+    station: Arc<crate::radio::play::Radio>,
 }
 
 /// Pages remembered.
@@ -107,6 +109,7 @@ impl Service {
             battery: Mutex::new(None),
             incoming: Mutex::new(crate::recordings::Incoming::new(videos)),
             radio: crate::radio::Directory::default(),
+            station: Arc::default(),
         }
     }
 
@@ -310,7 +313,27 @@ impl Service {
                 None => Self::cover(u),
             }
             .map(|b| Some((Kind::Cover, b))),
-            Do::Play { uri, of } => self.play(uri, of).map(|()| None),
+            // R1022: a station of the dial's, played here down the link
+            Do::Play { uri, .. } if uri.starts_with("radio:") => {
+                self.play_station(&uri["radio:".len()..]).map(|()| None)
+            }
+            Do::Play { uri, of } => {
+                self.station.tune(None);
+                self.play(uri, of).map(|()| None)
+            }
+            // (a station is live: no next, back, seek or modes; held and
+            // let go by the X51v's own sound, which the link follows)
+            Do::Pause
+            | Do::Resume
+            | Do::Next
+            | Do::Prev
+            | Do::Seek(_)
+            | Do::Shuffle(_)
+            | Do::Repeat(_)
+                if self.station.on() =>
+            {
+                Ok(None)
+            }
             Do::Add { uri, to } => self
                 .add(uri, to)
                 .map(|t| Some((Kind::Page, t.into_bytes()))),
@@ -336,6 +359,32 @@ impl Service {
             }
         };
         said.unwrap_or_else(|why| Some((Kind::No, why.into_bytes())))
+    }
+
+    /// R1022: station `id` played here for the X51v, Spotify paused.
+    fn play_station(&self, id: &str) -> Result<(), String> {
+        let s = self.radio.station(id)?;
+        lock(&self.to).extend(commands(&Do::Pause));
+        log(&format!("radio: {} played here for the X51v", s.name));
+        self.station.tune(Some(crate::radio::play::Tuned {
+            id: s.id,
+            url: s.url,
+            name: s.name,
+            ..crate::radio::play::Tuned::default()
+        }));
+        Ok(())
+    }
+
+    /// The station's sound for the link, if one is asked for (R1022).
+    #[must_use]
+    pub fn station_sound(&self) -> Option<crate::radio::play::Stream> {
+        self.station.sound()
+    }
+
+    /// A count that moves when the link's sound is to come from elsewhere.
+    #[must_use]
+    pub fn sound_turn(&self) -> u32 {
+        self.station.turn()
     }
 
     /// `uri` played, then on through `of` (an album's or a playlist's URI),
@@ -434,7 +483,12 @@ impl Service {
     #[must_use]
     pub fn state(&self) -> (String, u32) {
         let p = lock(&self.playing);
-        (p.0.line(now_ms()), p.1)
+        // R1022: a station played here is what plays
+        let moved = p.1.wrapping_add(self.station.changes());
+        match self.station.line() {
+            Some(line) => (line, moved),
+            None => (p.0.line(now_ms()), moved),
+        }
     }
 
     fn set(&self, f: impl FnOnce(&mut Playing) -> bool) {

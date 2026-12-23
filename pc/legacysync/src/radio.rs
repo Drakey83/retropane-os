@@ -479,6 +479,34 @@ impl Directory {
     /// # Errors
     /// No station of that id was handed over.
     pub fn sleeve(&self, id: &str) -> Result<Vec<u8>, String> {
+        self.sleeve_of(id)
+    }
+
+    /// Station `id` (R1022: played here for the X51v): as it was handed
+    /// over, else asked of the directory (a station saved on the X51v
+    /// before this LegacySync started).
+    ///
+    /// # Errors
+    /// The directory has no playable station of that id.
+    pub fn station(&self, id: &str) -> Result<Station, String> {
+        if let Some(s) = lock(&self.known).get(id) {
+            return Ok(s.clone());
+        }
+        let safe = !id.is_empty()
+            && id.len() <= 64
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !safe {
+            return Err("not a station's id".into());
+        }
+        let s = self
+            .stations(&format!("/json/stations/byuuid/{id}"), None, 1)?
+            .pop()
+            .ok_or("no such station")?;
+        lock(&self.known).insert(s.id.clone(), s.clone());
+        Ok(s)
+    }
+
+    fn sleeve_of(&self, id: &str) -> Result<Vec<u8>, String> {
         if let Some((_, b)) = lock(&self.sleeves).iter().find(|(k, _)| k == id) {
             return Ok(b.clone());
         }
@@ -687,6 +715,7 @@ pub fn decode(b: &[u8]) -> Result<Logo, String> {
     Err("its logo is neither PNG nor JPEG".into())
 }
 
+pub mod play;
 pub mod sleeve;
 
 #[cfg(test)]

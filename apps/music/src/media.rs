@@ -359,7 +359,24 @@ impl Media {
             part: (u64::from(s.at.min(s.long)) * 1000 / u64::from(s.long.max(1))) as u16,
             ..p
         });
-        self.m.station = None;
+        // R1022: a station LegacySync plays is a station here too (its
+        // card, the tuner's needle): the station its artist, the song its
+        // stream named the title
+        self.m.station = s.uri.starts_with("radio:").then(|| {
+            let title: &[u8] = if s.name == s.by {
+                b""
+            } else {
+                s.name.as_bytes()
+            };
+            Station {
+                phase: b'p',
+                held: p.held || !s.playing,
+                name: Text::of(s.by.as_bytes()),
+                title: Text::of(title),
+                why: 0,
+                status: 0,
+            }
+        });
         self.m.hub_secs = s.long / 1000;
         self.m.modes = (s.shuffle, s.repeat);
         // (what comes next is the PC's player's to know)

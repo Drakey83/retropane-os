@@ -89,7 +89,10 @@ impl MusicApp {
             });
             if !same {
                 m.tune.pick = here.unwrap_or(crate::tuner::Rec::EMPTY);
-                if m.station.is_some() {
+                // (R1022: a station LegacySync plays is changed there, its
+                // link kept: nothing to stop first)
+                let on_pc = m.hub_song.get().starts_with(b"radio:");
+                if m.station.is_some() && !on_pc {
                     m.want = Some(Want::Stop);
                     m.tune.go(Step::Stop, ms);
                 } else {
@@ -162,8 +165,20 @@ impl MusicApp {
             Step::Play => {
                 let m = &mut self.lib.m;
                 let st = Station::read(m.tune.pick.get());
+                // R1022 (the owner, 2026-12-23: "Genres inside radio doesnt
+                // work", "popular just stopped working"): a station played
+                // by the X51v held its one connection, and the dial's pages
+                // had none. With LegacySync there the PC plays a dial's
+                // station down its link, as Spotify's sound comes, so the
+                // pages and sleeves still come; away from it (or an address
+                // typed) the X51v plays it itself.
+                // (its address kept either way: the deck's SAVE keeps it)
                 m.url = Text::of(st.url);
-                m.radio_go = true;
+                if st.cover.starts_with(b"radio:") && self.cloud.there() {
+                    self.cloud.play_station(st.cover);
+                } else {
+                    m.radio_go = true;
+                }
                 m.tune.tuned = m.tune.pick;
                 m.tune.on_at = ms;
                 m.tune.go(Step::Idle, ms);

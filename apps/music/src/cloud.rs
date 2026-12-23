@@ -392,6 +392,12 @@ impl Cloud {
         true
     }
 
+    /// A dial's station (`radio:<id>`) played by LegacySync down its link
+    /// (R1022).
+    pub fn play_station(&mut self, uri: &[u8]) {
+        self.play = Some((Text::of(uri), Text::EMPTY));
+    }
+
     /// The held song played, from its place in the list.
     pub fn play_held(&mut self) {
         self.play = Some((self.held, self.within()));

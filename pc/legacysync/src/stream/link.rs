@@ -34,6 +34,11 @@ pub trait Hub: Sync {
     fn kbps(&self) -> Option<u32> {
         None
     }
+    /// A count that moves when the sound is to come from elsewhere (R1022:
+    /// a station asked for, or Spotify again): the sound opened afresh.
+    fn turn(&self) -> u32 {
+        0
+    }
 }
 
 impl Hub for crate::spotify::service::Service {
@@ -51,6 +56,9 @@ impl Hub for crate::spotify::service::Service {
     }
     fn more(&self) -> Option<(Kind, Vec<u8>)> {
         self.live().more()
+    }
+    fn turn(&self) -> u32 {
+        Self::sound_turn(self)
     }
 }
 
@@ -311,10 +319,11 @@ pub fn run<S: Source>(
         let (mut said, mut when) = (None, Instant::now());
         let (mut pcm, mut frames) = (Vec::new(), Vec::new());
         let mut burst = Burst::default();
-        let mut at = 0;
+        let (mut at, mut from) = (0, hub.turn());
         let mut down = || -> Result<(), String> {
             while on.load(Ordering::SeqCst) {
                 let want = hub.kbps().unwrap_or(kbps);
+                let turn_now = hub.turn();
                 if !sound.load(Ordering::SeqCst) {
                     // (the sound held for a burst goes before it stops)
                     if playing.is_some() && !burst.held.is_empty() {
@@ -325,8 +334,9 @@ pub fn run<S: Source>(
                     if let Some(h) = health.take() {
                         h.end();
                     }
-                } else if playing.is_none() || at != want {
-                    // (another quality chosen: the sound goes on in it)
+                } else if playing.is_none() || at != want || from != turn_now {
+                    // (another quality chosen: the sound goes on in it;
+                    // R1022: another source, the station's or Spotify's)
                     if playing.is_some() && !burst.held.is_empty() {
                         conn.write_all(&burst.take()).map_err(e)?;
                     }
@@ -335,7 +345,7 @@ pub fn run<S: Source>(
                     if let Some(h) = health.replace(Health::new(rate)) {
                         h.end();
                     }
-                    at = want;
+                    (at, from) = (want, turn_now);
                     match open().and_then(|s| Ok((s, AacStream::new(rate, channels, at)?))) {
                         Ok((s, a)) => {
                             // R898: what the X51v hears, kept for its videos

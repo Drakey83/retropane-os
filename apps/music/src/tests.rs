@@ -2235,15 +2235,18 @@ fn the_tuner_turns_rests_and_plays_the_station_with_its_sleeve() {
         "not before it rests"
     );
     pc.run(&mut p, &mut ms, 30);
-    let cover = pc
-        .asked
-        .iter()
-        .position(|a| a == "CARDHUB ask cover radio:y2");
-    let radio = pc
-        .asked
-        .iter()
-        .position(|a| a == "CARDRADIO https://yumicoradio.net/stream");
-    assert!(cover.is_some() && cover < radio, "{:?}", pc.asked);
+    // R1022: LegacySync there, the station plays down its link: its
+    // sound asked for, then the station (never the X51v's own connection)
+    let at = |w: &str| pc.asked.iter().position(|a| a == w);
+    let cover = at("CARDHUB ask cover radio:y2");
+    let sound = at(&std::format!("CARDRADIO {}", Pc::LINK));
+    let play = at("CARDHUB ask play radio:y2");
+    assert!(
+        cover.is_some() && cover < sound && sound < play,
+        "{:?}",
+        pc.asked
+    );
+    assert!(at("CARDRADIO https://yumicoradio.net/stream").is_none());
     assert!(matches!(p.lib.m.cover, Thumb::Made(_) | Thumb::Failed));
     // saved, with its name, line and sleeve's address
     let r = p.spot(Spot::Music(Target::TuneSave)).expect("save");
@@ -2309,7 +2312,26 @@ fn genres_are_read_while_a_station_plays() {
     key(&mut p, Key::Right);
     pc.run(&mut p, &mut ms, 30);
     assert!(
-        pc.asked.iter().any(|a| a.starts_with("CARDRADIO")),
+        pc.asked.iter().any(|a| a == "CARDHUB ask play radio:y2"),
+        "{:?}",
+        pc.asked
+    );
+    // R1022: what plays is the station, from the PC: its card and the
+    // needle know it
+    let s = p.lib.m.station.expect("a station plays");
+    assert_eq!(s.name.get(), b"Band");
+    assert_eq!(p.lib.m.hub_song.get(), b"radio:y2");
+    // the next station played down the same link: nothing stopped first
+    pc.asked.clear();
+    key(&mut p, Key::Right);
+    pc.run(&mut p, &mut ms, 30);
+    assert!(
+        pc.asked.iter().any(|a| a == "CARDHUB ask play radio:h3"),
+        "{:?}",
+        pc.asked
+    );
+    assert!(
+        !pc.asked.iter().any(|a| a == "CARDPLAY stop"),
         "{:?}",
         pc.asked
     );
@@ -2318,7 +2340,6 @@ fn genres_are_read_while_a_station_plays() {
     let r = p.spot(Spot::Music(Target::Band(2))).expect("Genres");
     tap(&mut p, r.x + 10, r.y + 10);
     pc.run(&mut p, &mut ms, 40);
-    std::eprintln!("asked: {:?}", pc.asked);
     assert!(
         pc.asked.iter().any(|a| a.contains("r=genres")),
         "{:?}",
