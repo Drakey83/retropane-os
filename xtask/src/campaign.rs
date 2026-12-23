@@ -605,7 +605,9 @@ pub fn leg_args(words: &str, from: Option<u32>) -> String {
     match from {
         None => words.to_string(),
         Some(n) => {
-            let w = words.trim_end().replacen("+map c0a0", &format!("+load rpt-{n:03}"), 1);
+            let w = words
+                .trim_end()
+                .replacen("+map c0a0", &format!("+load rpt-{n:03}"), 1);
             format!("{w} -rpfrom {n}\n")
         }
     }
@@ -623,7 +625,7 @@ pub fn last_segment(log: &str) -> Option<u32> {
             }
             rest.split(' ').next()?.parse().ok()
         })
-        .last()
+        .next_back()
 }
 
 /// The newest card log `load` saved (local/cardlog).
@@ -631,7 +633,11 @@ fn newest_cardlog(root: &Path) -> Option<PathBuf> {
     std::fs::read_dir(root.join("local").join("cardlog"))
         .ok()?
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("port-runner-bench-"))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("port-runner-bench-")
+        })
         .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
         .map(|e| e.path())
 }
