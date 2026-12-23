@@ -2130,7 +2130,11 @@ void RP_Bot( void )
 		   under it, put on twice (K13 PC). Ladders and water keep 48 */
 		if((( p->act == ACT_DROP || p->act == ACT_SLIDE ) && dxy < 48.0f && dz > -40.0f )
 			|| ( dxy < 32.0f && (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? fabsf( dz ) < 48.0f : ( dz < 24.0f && dz > -40.0f )))
-			|| ( dxy < 32.0f && dz >= 24.0f && dz < 80.0f && p->act != ACT_JUMP && Bot_InAirOver( me, p, feet )))
+			|| ( dxy < 32.0f && dz >= 24.0f && dz < 80.0f && p->act != ACT_JUMP && Bot_InAirOver( me, p, feet ))
+			/* driving a train: its track, not he, decides how near it
+			   passes (c1a4's ring 28 off the runner's point 52; missed,
+			   the tram went on round, put back 5,285 units, K13 PC) */
+			|| ( bot.drive_t && dxy < 96.0f && fabsf( dz ) < 48.0f ))
 		{
 			if( p->last )
 			{
