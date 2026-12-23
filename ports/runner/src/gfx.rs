@@ -602,6 +602,13 @@ enum Part {
     /// "always"): how much of the render the TSP's shading behind them
     /// costs, the upper bound of any cure (the picture wrong: a probe only).
     WorldOpaque,
+    /// R994's cure measured: the world's see-through faces drawn as
+    /// blended (source alpha over one minus it, TSP bits 13 and 7) in
+    /// place of punch-through: their texels' alpha is 0 or 1 and point
+    /// sampled, so each pixel comes out the same; whether the TSP's
+    /// blending costs less than the punch-through's alpha feedback (run
+    /// today-0228: 34.6 ms a render with them, 12.6 ms with them opaque).
+    WorldBlend,
 }
 
 /// The most words a strip holds (255 corners of 7 words).
@@ -709,6 +716,8 @@ impl<F: FnMut(Piece) -> bool> Split<F> {
                                 w & !TSP_GOURAUD
                             } else if !model && self.part == Part::WorldOpaque {
                                 w & !TSP_PUNCH
+                            } else if !model && self.part == Part::WorldBlend && w & TSP_PUNCH != 0 {
+                                (w & 0x03FF_FFFF & !TSP_PUNCH) | 4 << 29 | 5 << 26 | 1 << 13 | 1 << 7
                             } else {
                                 w
                             }
@@ -716,7 +725,9 @@ impl<F: FnMut(Piece) -> bool> Split<F> {
                         (2, Part::ModelsNoAlphaTest) if self.model => {
                             (w & 0x001F_FFFF) | 0xE000_0000
                         }
-                        (2, Part::WorldOpaque) if !self.model => (w & 0x001F_FFFF) | 0xE000_0000,
+                        (2, Part::WorldOpaque | Part::WorldBlend) if !self.model => {
+                            (w & 0x001F_FFFF) | 0xE000_0000
+                        }
                         (3, Part::TinyTextures) => w & !(0xFF << 20),
                         _ => w,
                     };
@@ -919,16 +930,28 @@ const P125: (u32, u32, u32) = (29, 3, 0);
 const P130: (u32, u32, u32) = (40, 4, 0);
 /// R994 (2026-12-22): the see-through world faces' cost at the game's own
 /// rung, every other frame (run 32's fine ladder before it: git).
-const CELLS: [Cell; 1] = [split(
-    cell(
-        P125,
-        &LAY_SDRAM,
-        NONE,
-        "R994: the see-through world faces drawn opaque every other frame",
-        1200,
+const CELLS: [Cell; 2] = [
+    split(
+        cell(
+            P125,
+            &LAY_SDRAM,
+            NONE,
+            "R994: the see-through world faces blended, not punch-through, every other frame",
+            800,
+        ),
+        Part::WorldBlend,
     ),
-    Part::WorldOpaque,
-)];
+    split(
+        cell(
+            P125,
+            &LAY_SDRAM,
+            NONE,
+            "R994: the see-through world faces drawn opaque every other frame",
+            800,
+        ),
+        Part::WorldOpaque,
+    ),
+];
 #[allow(dead_code, reason = "run 32's cells")]
 const CELLS_RUN32: [Cell; 6] = [
     cell(P108, &LAY_SDRAM, NONE, "control", 40),
