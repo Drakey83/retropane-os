@@ -2860,11 +2860,13 @@ fn an_appointment_s_row_shows_its_alert_repeat_note_people_and_privacy() {
     assert!(all.repeats);
     assert_eq!(find(b"Plain").marks, 0);
     let mut f = Box::new(Frame::new());
-    assert_eq!(marks_draw(&mut f, &all, 400, 10, DIM), 5 * 14);
-    assert_eq!(marks_draw(&mut f, &find(b"Plain"), 400, 10, DIM), 0);
-    // Drawn as runs only, inside each mark's 11 x 11, laid over (tints).
+    let none = [None; 5];
+    assert_eq!(marks_draw(&mut f, &none, &all, 400, 10, DIM), 5 * 14);
+    assert_eq!(marks_draw(&mut f, &none, &find(b"Plain"), 400, 10, DIM), 0);
+    // Without pictures: runs only, inside each mark's 11 x 11, laid over
+    // (tints).
     let mut g = Box::new(Frame::new());
-    mark(&mut g, 100, 50, &MARK_BELL, DIM);
+    mark(&mut g, 100, 50, (&MARK_BELL, None), DIM);
     assert!(g.cmds().all(|cmd| match cmd {
         rp_app::Cmd::Tint { r, .. } =>
             r.x >= 100 && !r.is_empty() && r.right() <= 111 && r.y >= 50 && r.y < 61,
@@ -3239,4 +3241,103 @@ fn lunar_dates_show_beside_the_days_in_the_calendar_chosen() {
     assert_ne!(c.lunar(jan21_1985).map(|l| l.month), Some(1));
     c.prefs[P_LUNAR] = 3;
     assert_eq!(c.lunar(jan21_1985).map(|l| (l.month, l.day)), Some((1, 1)));
+}
+
+/// R1011 (the owner, 2026-12-23, photo: Agenda's foot tabs and its last
+/// card gone; run today-0240: "frame 9512: full (256 commands), the rest
+/// dropped on Program "Calendar": the shell's first 69, the program's 187
+/// from there"): Agenda with weekly stand-ups (a place, an alert, a
+/// repeat) fits the program's share of the frame, not the whole frame.
+#[test]
+fn agenda_full_of_weekly_standups_fits_the_programs_share() {
+    use rp_pim::repeat::{Every, Rule};
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        let mut b = [0u8; 4 * rp_pim::remind::LEADS_MAX];
+        let n = rp_pim::remind::pack(&[15], &mut b);
+        for d in [19_723i32, 19_725] {
+            let at = (date::start_of(d) + 8 * 60).to_le_bytes();
+            let mins = 30u32.to_le_bytes();
+            let rule = Rule {
+                every: Every::Week,
+                n: 1,
+                days: 0,
+                until: None,
+                after: false,
+            }
+            .pack(d)
+            .to_le_bytes();
+            s.put(
+                Kind::Appointment,
+                None,
+                &[
+                    (tag::TITLE, b"Kit stand-up (New York)"),
+                    (tag::PLACE, b"Video call"),
+                    (tag::START, &at),
+                    (tag::MINUTES, &mins),
+                    (tag::REPEAT, &rule),
+                    (tag::REMIND, &b[..n]),
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let words = rp_app::Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [Argb] = Box::leak(vec![0; words].into_boxed_slice());
+    let pics = Box::leak(Box::new(rp_app::Pics::new(
+        block,
+        &rp_app::kit::PIC_CLASSES,
+    )));
+    let cx = Ctx {
+        pics: Some(pics),
+        ..ctx(pim)
+    };
+    let mut c = opened(19_723);
+    c.show(View::Agenda);
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut c, &mut f, &cx);
+    // each card's bell and repeat one picture each
+    let covers = f
+        .cmds()
+        .filter(|k| matches!(k, rp_app::Cmd::Cover { .. }))
+        .count();
+    assert!(covers >= 6, "{covers} marks as pictures");
+    for k in f.cmds() {
+        std::eprintln!("{:.90}", std::format!("{k:?}"));
+    }
+    // the shell's own commands come first (69-71 on the X51v)
+    assert!(f.len() <= rp_draw::MAX_CMDS - 72, "{} commands", f.len());
+}
+
+/// R1011: each mark's coverage picture holds exactly its runs' pixels,
+/// fully covered, and nothing else; drawn, it is one command.
+#[test]
+fn a_marks_picture_is_its_runs() {
+    let words = rp_app::Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [Argb] = Box::leak(vec![0; words].into_boxed_slice());
+    let pics = Box::leak(Box::new(rp_app::Pics::new(
+        block,
+        &rp_app::kit::PIC_CLASSES,
+    )));
+    for rows in MARKS {
+        let p = mark_pic(pics, rows).expect("room for a mark");
+        assert_eq!((p.w, p.h), (2, 11));
+        pics.read(p, |px| {
+            for (k, &bits) in rows.iter().enumerate() {
+                for col in 0..16usize {
+                    let i = col % 8;
+                    let shift = 8 * (i / 2) + if i % 2 == 0 { 4 } else { 0 };
+                    let cover = (px[k * 2 + col / 8] >> shift) & 0xF;
+                    let on = col < 11 && bits & (1 << (10 - col)) != 0;
+                    assert_eq!(cover, if on { 0xF } else { 0 }, "row {k} col {col}");
+                }
+            }
+        })
+        .expect("readable");
+        let mut f = Box::new(Frame::new());
+        mark(&mut f, 100, 50, (rows, Some(p)), DIM);
+        assert_eq!(f.len(), 1);
+    }
 }

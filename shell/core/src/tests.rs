@@ -10680,11 +10680,31 @@ fn weather_has_the_minimize_and_x_every_full_screen_app_has() {
 fn calendar_agenda_keeps_its_foot_tabs_in_both_looks() {
     use rp_weather::settings::Appearance;
     let (mut s, day) = reminders_shell();
+    // (R1011, run today-0240: the owner's weekly stand-ups, each with its
+    // alert and its repeat marks, filled 187 of the program's commands)
+    let weekly = |d: i32| {
+        rp_pim::repeat::Rule {
+            every: rp_pim::repeat::Every::Week,
+            n: 1,
+            days: 0,
+            until: None,
+            after: false,
+        }
+        .pack(d)
+    };
     for d in 0..14 {
         for (h, m) in [(8, 0), (9, 30), (12, 0), (15, 0)] {
-            appointment(&mut s, day + d, h, m, &[], None);
+            appointment(&mut s, day + d, h, m, &[15], Some(weekly(day + d)));
         }
     }
+    // (the apps' picture store, as the X51v gives it: the marks are
+    // pictures there)
+    let words = rp_draw::pics::Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [u32] = Box::leak(std::vec![0; words].into_boxed_slice());
+    s.give_pics(Box::leak(Box::new(rp_draw::pics::Pics::new(
+        block,
+        &rp_app::kit::PIC_CLASSES,
+    ))));
     s.use_programs(true);
     let mut c = Box::new(rp_app_calendar::opened(day));
     c.show(rp_app_calendar::View::Agenda);
@@ -10722,6 +10742,12 @@ fn calendar_agenda_keeps_its_foot_tabs_in_both_looks() {
             "{look:?} after: {} commands, overflowed {}",
             g.cmds().count(),
             g.overflowed()
+        );
+        // a quarter of the frame spare, as the shell keeps its own
+        assert!(
+            f.cmds().count() * 4 <= MAX_CMDS * 3,
+            "{look:?}: {} commands",
+            f.cmds().count()
         );
         let words: std::vec::Vec<&[u8]> = f
             .cmds()

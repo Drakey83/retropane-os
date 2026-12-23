@@ -135,10 +135,43 @@ const MARK_LOCK: [u16; 11] = [
     0x0F8, 0x18C, 0x104, 0x104, 0x3FE, 0x3FE, 0x3DE, 0x3DE, 0x3FE, 0x3FE, 0x000,
 ];
 
-/// One mark drawn at (`x`, `y`), its top left, in `c`: each row's runs,
-/// laid over what is drawn (`Cmd::Tint`, R755: a translucent mark set as a
-/// fill showed the wallpaper through the row under it).
-fn mark(f: &mut Frame, x: u16, y: u16, rows: &[u16; 11], c: Argb) {
+/// The marks in [`Calendar::marks`]' order.
+const MARKS: [&[u16; 11]; 5] = [&MARK_LOCK, &MARK_PERSON, &MARK_PAGE, &MARK_LOOP, &MARK_BELL];
+
+/// A mark as a coverage picture (`Cmd::Cover`, four bits a pixel, eight a
+/// word: 16 x 11, 88 bytes): one command where its runs were about 13
+/// (R1011: Agenda's stand-ups drew 130 runs, and the frame dropped its foot
+/// tabs and its last card).
+fn mark_pic(pics: &rp_app::Pics, rows: &[u16; 11]) -> Option<Pic> {
+    let p = pics.alloc(2, 11)?;
+    pics.write(p, |px| {
+        for (k, &bits) in rows.iter().enumerate() {
+            for col in 0..11usize {
+                if bits & (1 << (10 - col)) != 0 {
+                    // the first pixel in the high half of the first byte
+                    let i = col % 8;
+                    px[k * 2 + col / 8] |= 0xF << (8 * (i / 2) + if i % 2 == 0 { 4 } else { 0 });
+                }
+            }
+        }
+    });
+    Some(p)
+}
+
+/// One mark drawn at (`x`, `y`), its top left, in `c`: its picture in one
+/// command, else (no picture store) each row's runs, laid over what is
+/// drawn (`Cmd::Tint`, R755: a translucent mark set as a fill showed the
+/// wallpaper through the row under it).
+fn mark(f: &mut Frame, x: u16, y: u16, (rows, pic): (&[u16; 11], Option<Pic>), c: Argb) {
+    if let (Some(pic), Ok(y)) = (pic, i16::try_from(y)) {
+        f.push(rp_app::Cmd::Cover {
+            x,
+            y,
+            pic,
+            color: c,
+        });
+        return;
+    }
     for (k, &bits) in rows.iter().enumerate() {
         let mut col = 0u16;
         while col < 11 {
@@ -160,18 +193,26 @@ fn mark(f: &mut Frame, x: u16, y: u16, rows: &[u16; 11], c: Argb) {
 
 /// An appointment's marks drawn right to left from `right` (the alert,
 /// the repeat, a note, people, private): the width they took.
-fn marks_draw(f: &mut Frame, a: &Appt, right: u16, y: u16, c: Argb) -> u16 {
+fn marks_draw(
+    f: &mut Frame,
+    pics: &[Option<Pic>; 5],
+    a: &Appt,
+    right: u16,
+    y: u16,
+    c: Argb,
+) -> u16 {
     let mut x = right;
-    for (on, rows) in [
-        (a.marks & MARK_PRIVATE != 0, &MARK_LOCK),
-        (a.marks & MARK_PEOPLE != 0, &MARK_PERSON),
-        (a.marks & MARK_NOTE != 0, &MARK_PAGE),
-        (a.repeats && !a.task, &MARK_LOOP),
-        (a.marks & MARK_ALERT != 0, &MARK_BELL),
-    ] {
-        if on {
+    let on = [
+        a.marks & MARK_PRIVATE != 0,
+        a.marks & MARK_PEOPLE != 0,
+        a.marks & MARK_NOTE != 0,
+        a.repeats && !a.task,
+        a.marks & MARK_ALERT != 0,
+    ];
+    for k in 0..MARKS.len() {
+        if on[k] {
             x -= 14;
-            mark(f, x, y, rows, c);
+            mark(f, x, y, (MARKS[k], pics[k]), c);
         }
     }
     right - x
@@ -622,6 +663,8 @@ pub struct Calendar {
     /// Today's ring as four 10 px slices, painted the first time the ring
     /// is partly left of the screen in a sliding strip (motion.rs).
     ring_slices: [Option<Pic>; 4],
+    /// The marks' coverage pictures, painted once ([`MARKS`]' order).
+    marks: [Option<Pic>; 5],
     /// The files' and zones' screens, and the device's zone.
     io: files::Io,
     /// A status line made at run time (an import's counts): shown when
@@ -1159,6 +1202,7 @@ macro_rules! calendar_start {
             drag: None,
             strip_at: None,
             ring_slices: [None; 4],
+            marks: [None; 5],
             io: @with files::Io::new_in,
             status_text: Text::EMPTY,
             only: [rp_app::Text::EMPTY; 4],
@@ -3530,6 +3574,7 @@ impl Calendar {
         if let Some(p) = cx.pics {
             self.ring = kit::disc(p, 40, 0x0000_0000, Some(tint::CALENDAR));
             self.chosen = kit::disc(p, 40, tint::CALENDAR, None);
+            self.marks = MARKS.map(|rows| mark_pic(p, rows));
         }
         self.painted = true;
     }
@@ -4357,7 +4402,7 @@ impl Calendar {
                     }
                     // Its marks at the right of the title's line, the
                     // title cut short of them.
-                    let mw = marks_draw(f, a, MARGIN + WIDE - 10, y + 12, DIM);
+                    let mw = marks_draw(f, &self.marks, a, MARGIN + WIDE - 10, y + 12, DIM);
                     kit::fitted(
                         f,
                         MARGIN + 122,
@@ -4488,7 +4533,7 @@ impl Calendar {
             // Its marks at the block's top right, when the block is wide
             // enough to keep its title readable beside them.
             let mw = if r.w >= 150 {
-                marks_draw(f, a, r.right() - 6, r.y + 10, DIM)
+                marks_draw(f, &self.marks, a, r.right() - 6, r.y + 10, DIM)
             } else {
                 0
             };
