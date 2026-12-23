@@ -822,6 +822,9 @@ pub fn song_ahead<O: Os>(m: &mut Music<O>, c: &mut O::Card, start: u32, most: us
 pub fn radio_read<O: Os>(m: &mut Music<O>) {
     if let Now::Failed(w) = m.os.radio_now() {
         m.radio_why = Some(w);
+        // why, in the log too (R1012: a stream that reconnected, proved
+        // its name and then stopped said nothing of the reason)
+        let _ = writeln!(m.os, "music: the station failed: {w:?}");
         m.stop("the station stopped");
         return;
     }
