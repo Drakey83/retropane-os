@@ -201,6 +201,7 @@ static struct
 	uint32_t bfixed; /* brush entities' faces by the tables */
 	uint32_t pics, pics_skipped, masked; /* the 2D layer's quads, tiles not drawn (no room); R303's see-through faces */
 	uint32_t mask_texels, mask_keys; /* R321: see-through faces' texels uploaded, the key among them */
+	uint32_t mask_blended; /* R994: see-through states drawn blended, not punch-through */
 	uint32_t beams_fixed, beams_culled, beams_off; /* kit 78: beams walked in 16.16, out of the visible set, off the screen */
 	uint32_t hwcull; /* kit 116: model commands sent whole for the TA to cull */
 	uint32_t fx_fixed, fx_cut, fx_off, fx_behind; /* kit 114: fx_behind, wholly behind the near plane, dropped in integers; kit 77: the effects' triangles by the fixed-point corners, across the near plane (the software's way), off the screen */
@@ -335,6 +336,8 @@ void RP_EmitInit( void )
 		rp_coplanar_off = 1;
 	if( gEngfuncs.Sys_CheckParm( "-rptadump" ))
 		rp_tadump = 1;
+	if( gEngfuncs.Sys_CheckParm( "-rpmaskpunch" )) /* R994: see-through faces as punch-through */
+		rp_mask_blend = 0;
 	if( gEngfuncs.Sys_CheckParm( "-rpdecalsoft" )) /* R352: decals baked into the lit surface, the old way */
 		rp_decal_on = 0;
 	if( gEngfuncs.Sys_CheckParm( "-rpdecalunlit" ))
@@ -559,8 +562,8 @@ static void RP_EmitReport( void )
 		fprintf( stderr, "rp-emit: bones in integers: %u model parts a frame, %u bones joined with the view, %u normals lit\n",
 			rp_count.bparts / f, rp_count.bones / f, rp_count.lit / f );
 	if( rp_emit_on == 2 )
-		fprintf( stderr, "rp-emit: 2D: %u quads a frame (the HUD, text, fills), %u tiles not drawn (no room); %u see-through faces a frame (R303)\n",
-			rp_count.pics / f, rp_count.pics_skipped / f, rp_count.masked / f );
+		fprintf( stderr, "rp-emit: 2D: %u quads a frame (the HUD, text, fills), %u tiles not drawn (no room); %u see-through faces a frame (R303), %u see-through states blended (R994)\n",
+			rp_count.pics / f, rp_count.pics_skipped / f, rp_count.masked / f, rp_count.mask_blended / f );
 	if( rp_emit_on == 2 )
 		fprintf( stderr, "rp-emit: kit 74's effects (sprites, beams, particles): %u triangles a frame, %u of them plain (no picture), %u not drawn (no room)\n",
 			rp_count.fx_tris / f, rp_count.fx_plain / f, rp_count.fx_skipped / f );
@@ -1827,6 +1830,18 @@ same pass. Texels past the surface's edge repeat its last row and column.
    ARGB1555 with that texel's alpha 0, drawn with the alpha test (the
    models' masked skins' words, proven). Set per face by RP_ChipFace. */
 static int rp_face_masked;
+/* R994: a see-through face of a brush entity drawn as the alpha test
+   (kRenderTransAlpha: the engine's translucent pass, after every opaque
+   thing, entities sorted back to front) drawn blended instead of as a
+   punch-through object: its texels' alpha is 0 or 1 (ARGB1555) and point
+   sampled, so source alpha over one minus it gives each pixel the alpha
+   test's colour, and depth isn't written, as nothing after it in that
+   pass is behind it. Run today-0229 (t0a0, 400 renders each): 34.4 ms a
+   render punch-through, 25.1 ms blended (the ISP's alpha feedback the
+   cost). The world's own see-through faces stay punch-through (opaque
+   models are drawn after them). `-rpmaskpunch`: the old way. */
+static int rp_mask_blend = 1;
+static int rp_face_trans; /* the face's entity is kRenderTransAlpha */
 
 static inline uint32_t RP_FaceTexel( pixel_t p )
 {
@@ -2008,6 +2023,7 @@ static void RP_FaceBlend( void )
 
 	rp_face_blend = 0;
 	rp_face_colour = 0xFFFFFFFFu;
+	rp_face_trans = mode == kRenderTransAlpha;
 	if( mode == kRenderNormal || mode == kRenderTransAlpha )
 		return;
 	a = rp_fixq( tr.blend, 8 );
@@ -2027,13 +2043,19 @@ static void RP_FaceBlend( void )
 static void RP_PageState( int pg )
 {
 	/* each blend its own key on the page (models use +1 to +6) */
-	const void *what = (const uint8_t *)&rp_page[pg] + ( rp_face_blend ? 8 + rp_face_blend : 0 ) + ( rp_face_masked ? 16 : 0 );
+	const int   mblend = rp_face_masked && rp_face_trans && rp_mask_blend; /* R994 */
+	const void *what = (const uint8_t *)&rp_page[pg] + ( rp_face_blend ? 8 + rp_face_blend : 0 ) + ( rp_face_masked ? 16 : 0 ) + ( mblend ? 8 : 0 );
 	uint32_t    tsp = RP_TSP_WORLD;
 
 	if( what == rp_state )
 		return;
-	if( rp_face_blend )
+	if( rp_face_blend || mblend )
 		RP_LmFlush(); /* the lit walls before what blends over them */
+	if( mblend )
+	{
+		tsp = ( tsp & 0x03FFFFFFu ) | 4u << 29 | 5u << 26 | 1u << 13 | 1u << 7;
+		rp_count.mask_blended++;
+	}
 	if( rp_face_blend )
 	{
 		tsp = ( tsp & 0x03FFFFFFu ) | ( rp_face_blend == 2 ? 1u << 29 | 1u << 26 : 4u << 29 | 5u << 26 )
@@ -2043,13 +2065,13 @@ static void RP_PageState( int pg )
 	/* R321 (c1a0e's ladder drawn as a black strip): the alpha test works
 	   only on a punch-through object, TSP bit 14 (2700g.md: Dell's GLES
 	   sets it with GL_ALPHA_TEST); without it the holes drew black */
-	if( rp_face_masked )
+	if( rp_face_masked && !mblend )
 		tsp |= RP_TSP_PUNCH;
 	rp_state = what;
 	rp_count.states++;
 	RP_Put( RP_GFX_STATE );
 	RP_Put( tsp );
-	RP_Put( rp_face_masked ? RP_ISP_ALPHA : RP_ISP_ALWAYS );
+	RP_Put( rp_face_masked && !mblend ? RP_ISP_ALPHA : RP_ISP_ALWAYS );
 	RP_Put( rp_face_masked ? RP_TEX0_PAGE_1555 : RP_TEX0_PAGE );
 	RP_Put( RP_TEX1( rp_g.tex_at + (uint32_t)pg * RP_PAGE_BYTES ));
 	RP_Put( RP_TEX2 );
