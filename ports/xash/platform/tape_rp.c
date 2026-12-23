@@ -479,11 +479,20 @@ static int T_On( void )
 			tape.trace_n = (uint32_t)Q_atoi( v );
 		if( Sys_GetParmFromCmdLine( "-rptapedump", v ))
 			tape.dump_at = (uint32_t)Q_atoi( v );
+		/* a run from segment N (taped on, played on or played alone)
+		   starts from N's save as the command line loaded it: the
+		   segment begins when the client is back, never from a save of
+		   that save. Retape 5's c4a3, taped on from its save, began from
+		   one made again after a load, a server tick on (time 1.1501);
+		   the whole game's replay, from the save its level change made,
+		   at 1.1000, and drifted at its first mark */
 		if( Sys_GetParmFromCmdLine( "-rpfrom", v ))
+		{
 			tape.seg = bound( 0, Q_atoi( v ), 999 );
-		/* a segment played alone starts from its save, loaded by the
-		   command line: the segment begins when the client is back */
-		tape.state = tape.only ? T_WAIT_BACK : T_IDLE;
+			tape.state = T_WAIT_BACK;
+		}
+		else
+			tape.state = tape.only ? T_WAIT_BACK : T_IDLE;
 		RP_ShotClockStartAt( TAPE_HZ );
 		Cvar_Set( "fps_max", "0" );
 		Cvar_Set( "host_framerate", "0" );
