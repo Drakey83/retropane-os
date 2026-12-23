@@ -4944,6 +4944,8 @@ mod image {
                 &mut rain_store,
                 &mut audio,
                 &mut *def_file,
+                &mut *radar_view_map,
+                &mut *scratch.view,
             ) {
                 continue;
             }

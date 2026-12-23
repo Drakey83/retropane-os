@@ -103,6 +103,8 @@ pub(super) fn act_pass(
     rain_store: &mut rp_today::rain::Store<'_>,
     audio: &mut Option<rp_audio_x51v::Service<'_>>,
     def_file: &mut [u8],
+    radar_view: &mut [u32],
+    rain_view: &mut [u32],
 ) -> bool {
     match *act {
         Action::BackToLoader => *back = true,
@@ -485,6 +487,15 @@ pub(super) fn act_pass(
                     // the freeze nothing; the loop reads it again from the
                     // card after, in its pieces between frames, as at boot.
                     drop_default_pack(ls, def_file);
+                    // R995 (run today-0231: c2a5f still 1 MiB short, the
+                    // radar's two views ~290 of the freeze's 979 whole
+                    // pages): the map's view coloured again from its
+                    // layers when next shown (`recolour`, keyed on
+                    // `coloured`), and the rain frame's scratch, whose
+                    // job is dropped after every game anyway.
+                    radar_view.fill(0);
+                    ls.coloured = None;
+                    rain_view.fill(0);
                     let _ = writeln!(
                         RunLog,
                         "game: the warm programs let go for it ({} of them, bits {dropped:#b}), the open one and the desktop put away (bits {away:#b}), the pictures' free room zeroed, {} pages free",
