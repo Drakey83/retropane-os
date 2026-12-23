@@ -461,13 +461,20 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
             continue;
         };
         let at = x.feet();
+        let mut act = act;
         let mut this_forced = pts.last().is_none_or(|p| p.act != act);
         if let Some((k, from)) = takeoff.take() {
             let climbs = at[2] > from[2] + 20.0;
             let gap = dist_h(at, from) > 140.0 && at[2] > from[2] - 40.0;
+            // a jump is its landing, as the generated routes write it and
+            // the bot reads it (jumping as it nears the point, the gap
+            // measured from the point before): written at the takeoff,
+            // the bot jumped 120 units short of the takeoff and met the
+            // ledge with none (K13, c1a1's vent, 38 units up)
             if k != usize::MAX && (climbs || gap) {
-                pts[k].act = "jump";
                 forced[k] = true;
+                act = "jump";
+                this_forced = true;
             }
             let slide = std::mem::take(&mut slid);
             if at[2] < from[2] - 64.0 {
@@ -1171,7 +1178,11 @@ mod tests {
         let v = parse(&demo(&f)).unwrap();
         let p = path(&v[0]).unwrap();
         let acts: Vec<(&str, f32)> = p.iter().map(|q| (q.act, q.at[0])).collect();
-        assert!(acts.contains(&("jump", 290.0)), "the takeoff: {acts:?}");
+        assert!(acts.contains(&("walk", 290.0)), "the takeoff: {acts:?}");
+        assert!(
+            acts.contains(&("jump", 350.0)),
+            "the jump's landing: {acts:?}"
+        );
         assert!(acts.contains(&("drop", 700.0)), "the landing: {acts:?}");
     }
 
