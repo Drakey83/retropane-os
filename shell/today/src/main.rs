@@ -4082,6 +4082,7 @@ mod image {
             def_load,
             def_index,
             def_failed,
+            def_on_card: false,
             relay_got,
             relay_failed,
             chosen,
@@ -4939,6 +4940,7 @@ mod image {
                 &mut radar_job,
                 &mut rain_store,
                 &mut audio,
+                &mut *def_file,
             ) {
                 continue;
             }
