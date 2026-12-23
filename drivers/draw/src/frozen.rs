@@ -48,8 +48,9 @@ pub const BLOCK: usize = 16 * 1024;
 /// Pictures held frozen at most: the image's worst case, every other
 /// program's pictures frozen at once (its programs' picture slots times
 /// the programs but one, held to it by a build check in the image), and
-/// sixteen programs' own memory.
-pub const ENTRIES: usize = 1808;
+/// sixteen programs' own memory (R1023: Music's radio dial's three
+/// layers, 24 more for the eight programs).
+pub const ENTRIES: usize = 1832;
 
 /// The slot number of a program's own memory ([`Frozen::put_memory`]): no
 /// picture's (the store has fewer).
