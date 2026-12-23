@@ -68,7 +68,13 @@ pub struct Frozen {
     pub whole: usize,
     /// Frames the compressed store holds for the rest.
     pub store_frames: usize,
+    /// R995: the whole pages by MiB of the frozen run (page `k` in
+    /// `k / 256`): whose they are, read against the shell's own map.
+    pub whole_mib: [u16; WHOLE_MIBS],
 }
+
+/// MiBs [`Frozen::whole_mib`] tells apart (the last holds the rest).
+pub const WHOLE_MIBS: usize = 32;
 
 impl Frozen {
     /// Frames the frozen pages cost while frozen.
@@ -150,6 +156,8 @@ pub fn freeze<const N: usize, M: Pages>(
             pack(&work.page, *frames, *mem, store, &mut work.z).inspect(|e| {
                 if e & WHOLE != 0 {
                     out.whole += 1;
+                    let m = (k / 256).min(WHOLE_MIBS - 1);
+                    out.whole_mib[m] = out.whole_mib[m].saturating_add(1);
                 }
             })
         };

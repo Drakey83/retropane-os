@@ -1405,6 +1405,7 @@ pub(super) fn pack_file_pass(
             ls.def_index = rp_today::PackIndex::read(&def_file[..got])
                 .filter(|i| i.file_len() as usize <= got);
             ls.def_failed = ls.def_index.is_none();
+            ls.def_on_card = !ls.def_failed;
             maker.forget();
             let _ = writeln!(
                 RunLog,

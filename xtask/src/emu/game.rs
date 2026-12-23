@@ -941,6 +941,10 @@ game: the run log so far:
     };
     let ended = want(end_line)?;
     let costs = want("game: Game Mode out")?;
+    // R995: where the frozen shell's whole pages lie, MiB by MiB
+    for l in log.lines().filter(|l| l.contains("game: R995")) {
+        eprintln!("    {}", l.trim());
+    }
     // The game's own lines through `SYS_LOG` (ports/game-probe LOG_LINE;
     // the runner's banner).
     let logged = want(match which {

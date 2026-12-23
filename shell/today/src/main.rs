@@ -1716,6 +1716,14 @@ mod image {
             c.sections,
             c.stack_free
         );
+        // R995: where the whole pages lie, MiB by MiB of the frozen run
+        {
+            let _ = write!(RunLog, "game: R995 the whole pages by MiB of the shell's RAM:");
+            for (m, n) in f.whole_mib.iter().enumerate().filter(|(_, n)| **n > 0) {
+                let _ = write!(RunLog, " {m}:{n}");
+            }
+            let _ = writeln!(RunLog);
+        }
         let t = &c.tier;
         let _ = if t.frames > 0 {
             writeln!(
@@ -4074,6 +4082,7 @@ mod image {
             def_load,
             def_index,
             def_failed,
+            def_on_card: false,
             relay_got,
             relay_failed,
             chosen,
@@ -4931,6 +4940,7 @@ mod image {
                 &mut radar_job,
                 &mut rain_store,
                 &mut audio,
+                &mut *def_file,
             ) {
                 continue;
             }
