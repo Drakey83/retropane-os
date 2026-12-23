@@ -658,6 +658,45 @@ static void Bot_Jump( void )
 		Cbuf_AddText( "+jump\nwait\n-jump\n" );
 }
 
+/* A climb's way onto its ladder: on the ground, the nearest place of the
+   nearest func_ladder that runs up toward the point (its box within 96
+   units of the point across, reaching from his feet to the point's
+   height), for him to walk into, as a player does before climbing (K13,
+   PC from c2a1: c2a1b's shaft ladders, the climb's point straight over
+   the shaft's middle and the ladder on its wall; he stood under the point
+   10 s, twice, never touching the ladder). 1 and `at` set, else 0. */
+static int Bot_LadderFoot( const botpoint_t *p, const vec3_t feet, vec3_t at )
+{
+	float best = 96.0f * 96.0f;
+	int   found = 0;
+
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+		float         x, y, dx, dy, d;
+
+		if( e->free || Q_strcmp( SV_GetString( e->v.classname ), "func_ladder" ))
+			continue;
+		if( e->v.absmax[2] < p->z - 8.0f || e->v.absmin[2] > feet[2] + 72.0f )
+			continue;
+		x = Q_max( e->v.absmin[0], Q_min( p->x, e->v.absmax[0] ));
+		y = Q_max( e->v.absmin[1], Q_min( p->y, e->v.absmax[1] ));
+		dx = x - p->x;
+		dy = y - p->y;
+		d = dx * dx + dy * dy;
+		if( d < best )
+		{
+			best = d;
+			/* his own nearest place of it, the point's height */
+			at[0] = Q_max( e->v.absmin[0], Q_min( feet[0], e->v.absmax[0] ));
+			at[1] = Q_max( e->v.absmin[1], Q_min( feet[1], e->v.absmax[1] ));
+			at[2] = p->z;
+			found = 1;
+		}
+	}
+	return found;
+}
+
 /* Gordon stands on something that moves by itself (a lift, a train, the
    intro's tram): its velocity or its turning; or on a train no player
    drives (func_tracktrain's "no control", spawnflag 2: the intro's tram),
@@ -2213,7 +2252,20 @@ void RP_Bot( void )
 		   level with it while the feet were still 30 under, and on a
 		   ladder looking down climbs down: he hung there until put on,
 		   three ladders in the one map) */
-		if( p->act == ACT_CLIMB || p->act == ACT_SWIM )
+		if( p->act == ACT_CLIMB && me->v.movetype != MOVETYPE_FLY && ( me->v.flags & FL_ONGROUND ))
+		{
+			vec3_t lad;
+
+			float lx, ly;
+
+			/* on the ground for a climb: into the ladder first (over its
+			   box already, at the point as before) */
+			if( Bot_LadderFoot( p, feet, lad ) && ( lx = lad[0] - feet[0], ly = lad[1] - feet[1], lx * lx + ly * ly >= 1.0f ))
+				Bot_Face( feet, lad, 1 );
+			else
+				Bot_Face( feet, to, 1 );
+		}
+		else if( p->act == ACT_CLIMB || p->act == ACT_SWIM )
 			Bot_Face( feet, to, 1 );
 		else
 			Bot_Face( eye, to, 0 );
