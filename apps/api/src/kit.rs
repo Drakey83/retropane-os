@@ -241,7 +241,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 27] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 28] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -313,6 +313,10 @@ pub const PIC_CLASSES: [(u16, u16, u8); 27] = [
     (88, 220, 4),
     // The Music card's four albums (R813), 77 KB.
     (49, 98, 4),
+    // The radio's dial (R1023, the owner's F3 mock-up as it paints it):
+    // its glass, lamp and pane as three 4-bit coverage layers of 464 x 150
+    // (`Cmd::Cover`), 104 KB while the tuner is up.
+    (58, 150, 3),
 ];
 
 /// The black-glass Music page's transport bar, in pixels.

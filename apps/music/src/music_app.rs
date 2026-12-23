@@ -159,8 +159,11 @@ pub enum Target {
     ShuffleAll,
     /// Now Playing's volume slider (R764).
     Volume,
-    /// Open URL's line, typed again (R763).
+    /// The tuner's looking glass: a search by name (R763's Open URL line
+    /// until R1025).
     Url,
+    /// The tuner's URL key: a station's address typed and played (R1025).
+    Address,
     /// Open URL's station `k` of the history.
     Station(u8),
     /// The station card's keys: 0 pause or play, 1 stop.
@@ -1506,6 +1509,12 @@ impl<H: Host> View<'_, H> {
     /// An album's or an artist's songs: Play and Shuffle, then the songs
     /// (an album's by track, numbered).
     fn detail_page(&mut self, f: &mut Frame, cx: &Ctx, d: Detail) -> u16 {
+        // the dial's 104 KB let go off the tuner (R1023)
+        if d != Detail::Radio
+            && let (Some(dial), Some(pics)) = (self.m.dial.take(), cx.pics)
+        {
+            dial.iter().for_each(|&p| pics.free(p));
+        }
         let mut songs = [0u8; FILES];
         let n = match d {
             Detail::Album(a) => self.m.lib.album_songs(a, &mut songs),
@@ -1707,8 +1716,13 @@ impl<H: Host> View<'_, H> {
             }
             // R763's Open URL: the line typed again, a kept station
             // played, the station card's pause and stop
-            Target::Url => {
-                self.m.typing_url = true;
+            // R1025: the search and the address each their own line
+            Target::Url | Target::Address => {
+                let address = t == Target::Address;
+                if address != self.m.address {
+                    self.m.url = Text::EMPTY;
+                }
+                (self.m.typing_url, self.m.address) = (true, address);
                 Reply::Redraw
             }
             // (a saved station tuned: its sleeve first, its place kept)
@@ -3287,6 +3301,8 @@ pub struct Music {
     pub dock_pic: Option<(Pic, Pic)>,
     /// The search key's looking glass.
     pub sign: Option<Pic>,
+    /// The tuner's dial: its three layers (R1023, [`crate::dial_art`]).
+    pub dial: Option<[Pic; 3]>,
     /// The meters as drawn (sixteenths of a step: they fall smoothly) and
     /// their peak caps, which hold and then fall slower.
     pub bars: [u8; 8],
@@ -3410,6 +3426,9 @@ pub struct Music {
     pub station: Option<Station>,
     pub url: Text<200>,
     pub typing_url: bool,
+    /// What the line is typed for (R1025): a station's address (played),
+    /// else a search by name (never played).
+    pub address: bool,
     pub stations: [crate::tuner::Rec; STATIONS],
     /// R1014's tuner: the dial and where its tuning stands.
     pub tune: crate::tuner::Tuner,
@@ -3457,6 +3476,7 @@ impl Music {
             label: None,
             dock_pic: None,
             sign: None,
+            dial: None,
             sweep: None,
             lately: [0; LATELY],
             lately_of: None,
@@ -3524,6 +3544,7 @@ impl Music {
             station: None,
             url: Text::EMPTY,
             typing_url: false,
+            address: false,
             stations: [Text::EMPTY; STATIONS],
             tune: crate::tuner::Tuner::NEW,
             live_meters: [0; 8],

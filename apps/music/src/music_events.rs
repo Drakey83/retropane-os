@@ -102,13 +102,17 @@ impl<H: Host> View<'_, H> {
                 }
                 Event::Done => {
                     self.m.typing_url = false;
-                    // R1014: an address plays (Open URL's way); any other
-                    // words are a search, its stations on the dial
+                    // R1025 (the owner: "url needs to be its own radio
+                    // button and then serach ... by name"): the URL key's
+                    // line plays (Open URL's way); the looking glass's is a
+                    // search by name, its stations, genres and places on
+                    // the dial, never played
                     let u = self.m.url.get();
-                    let address = u.windows(3).any(|w| w == b"://") || u.starts_with(b"www.");
-                    if address || u.is_empty() {
+                    if self.m.address {
                         self.play_url();
-                    } else if let Some(c) = self.cloud.as_deref_mut() {
+                    } else if !u.is_empty()
+                        && let Some(c) = self.cloud.as_deref_mut()
+                    {
                         c.find = Text::of(u);
                         c.dial(crate::cloud::List::Stations, 0, b"");
                         self.m.tune.set(crate::tuner::Band::Found, 0);

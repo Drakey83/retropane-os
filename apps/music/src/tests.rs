@@ -1666,14 +1666,38 @@ fn open_url_plays_a_station_and_keeps_it() {
     open_menu(&mut p);
     let r = rp_app::menu::Menu::row(7, 5);
     tap(&mut p, r.x + 20, r.y + 20);
-    // R1014: the tuner, its search the address's field (a tap types)
+    // R1014: the tuner; R1025: its URL key the address's own field, the
+    // looking glass a search by name only (an address typed there is
+    // searched for, never played)
     assert_eq!(p.keyboard(), None);
     let t = texts(&draw_in(&mut p, &cx));
     assert!(t.contains(&b"Popular".to_vec()), "{t:?}");
+    assert!(t.contains(&b"URL".to_vec()), "{t:?}");
+    let url = b"http://ice.example.org:8000/groove";
     let r = p.spot(Spot::Music(Target::Url)).expect("the search");
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
-    let url = b"http://ice.example.org:8000/groove";
+    for &c in url {
+        p.event(Event::Char(c), &cx);
+    }
+    p.event(Event::Done, &cx);
+    assert!(
+        p.card_ask().is_none_or(|a| a.what != b"CARDRADIO"),
+        "a search never plays"
+    );
+    assert!(p.lib.m.station.is_none() && !p.lib.m.radio_go);
+    // (the search's line up with its X: the X lets it go, the bands and
+    // the URL key back)
+    draw_in(&mut p, &cx);
+    let r = p
+        .spot(Spot::Music(Target::Band(255)))
+        .expect("the search's X");
+    tap(&mut p, r.x + 10, r.y + 20);
+    draw_in(&mut p, &cx);
+    let r = p.spot(Spot::Music(Target::Address)).expect("the URL key");
+    tap(&mut p, r.x + 10, r.y + 20);
+    assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
+    assert!(p.lib.m.url.get().is_empty(), "its own line");
     for &c in url {
         p.event(Event::Char(c), &cx);
     }

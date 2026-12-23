@@ -441,8 +441,10 @@ impl Directory {
         }
         let low = w.to_lowercase();
         let mut jumps = Vec::new();
+        // a genre anywhere in its name, as places (R1025: "hop" finds
+        // Hip-hop, "fi" Lo-fi)
         for (g, _) in GENRES {
-            if g.to_lowercase().starts_with(&low) {
+            if g.to_lowercase().contains(&low) {
                 jumps.push(format!(
                     "Q\tr=genres&at={}\t{g}\tGenre\t\t0\t\n",
                     escaped(g)

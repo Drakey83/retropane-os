@@ -29,6 +29,7 @@ use shared::*;
 #[doc(hidden)]
 pub mod cloud;
 mod cloud_view;
+mod dial_art;
 #[doc(hidden)]
 pub mod flow;
 #[doc(hidden)]

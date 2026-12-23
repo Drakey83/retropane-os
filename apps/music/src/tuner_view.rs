@@ -17,6 +17,8 @@ use rp_app::MARGIN;
 const AMBER: Argb = kit::keep(0xFFFF_C878);
 const DUSK: Argb = kit::keep(0xFFB8_A890);
 const NEEDLE: u32 = 0xFFF8_3329;
+/// The URL key's width beside the bands (R1025).
+const URL_W: u16 = 56;
 
 /// The genres in LegacySync's order (`radio::GENRES`), for a station's
 /// colors where it has no sleeve here.
@@ -122,7 +124,11 @@ impl<H: Host> View<'_, H> {
         let ink = kit::keep(0xFFF0_F2F4);
         if self.m.typing_url || band == Band::Found {
             let field = Rect::new(b.x + 4, b.y + 4, b.w - 56, b.h - 8);
-            let h = H::of(Target::Url);
+            let h = H::of(if self.m.address {
+                Target::Address
+            } else {
+                Target::Url
+            });
             self.s.spot_at(field, h);
             if let Some(s) = self.s.screen(field) {
                 let st = match self.s.state(h) {
@@ -141,7 +147,11 @@ impl<H: Host> View<'_, H> {
             }
             let (line, ink) = if k == 0 {
                 (
-                    &b"A station, a place, or an address"[..],
+                    if self.m.address {
+                        &b"A station's address: http://..."[..]
+                    } else {
+                        &b"A station, a genre or a place"[..]
+                    },
                     kit::keep(0xFFCC_D3DA),
                 )
             } else {
@@ -167,7 +177,17 @@ impl<H: Host> View<'_, H> {
                 kit::centred(f, s, s.y + 27, cx.fonts.ui, ink, b"X");
             }
         } else {
-            let kw = (b.w - 48) / BANDS.len() as u16;
+            // R1025: the bands, then the URL key, then the looking glass
+            let kw = (b.w - 48 - URL_W) / BANDS.len() as u16;
+            let url = Rect::new(find.x - URL_W, b.y, URL_W, b.h);
+            let h = H::of(Target::Address);
+            self.s.spot_at(url, h);
+            if let Some(s) = self.s.screen(url) {
+                if self.s.state(h) != KeyState::Rest {
+                    kit::key(f, cx, crate::library::lit_in(s), self.s.state(h));
+                }
+                kit::centred(f, s, s.y + 27, cx.fonts.ui, ink, b"URL");
+            }
             for (i, (which, word)) in BANDS.iter().enumerate() {
                 let key = Rect::new(b.x + 2 + i as u16 * kw, b.y, kw, b.h);
                 let h = H::of(Target::Band(i as u8));
@@ -209,7 +229,13 @@ impl<H: Host> View<'_, H> {
         let cloud = self.cloud.as_deref();
         let n = total(self.m, cloud, band);
         // the dial
-        let g = Rect::new(MARGIN, b.bottom() + 6, WIDE, 104);
+        // the mock's (R1023): the page's width less 8 a side, 150 tall
+        let g = Rect::new(
+            8,
+            b.bottom() + 6,
+            crate::dial_art::DIAL_W,
+            crate::dial_art::DIAL_H,
+        );
         self.s.spot_at(g, H::of(Target::Dial));
         self.dial(f, cx, g, band, n);
         // the station under the needle
@@ -400,6 +426,37 @@ impl<H: Host> View<'_, H> {
         }
     }
 
+    /// The dial's three layers, painted once into the pictures' store
+    /// (again if the store let them go); `None` with no room.
+    #[optimize(size)]
+    #[inline(never)]
+    fn dial_layers(&mut self, cx: &Ctx) -> Option<[Pic; 3]> {
+        use crate::dial_art::{DIAL_H, DIAL_WORDS, paint};
+        let pics = cx.pics?;
+        if let Some(d) = self.m.dial {
+            if d.iter().all(|&p| pics.is_live(p)) {
+                return Some(d);
+            }
+            d.iter().for_each(|&p| pics.free(p));
+            self.m.dial = None;
+        }
+        let mut got = [None; 3];
+        for (k, slot) in got.iter_mut().enumerate() {
+            let p = pics.alloc_exact(DIAL_WORDS, DIAL_H);
+            if let Some(p) = p {
+                pics.write(p, |px| paint(k, px));
+            }
+            *slot = p;
+        }
+        let [Some(a), Some(b), Some(c)] = got else {
+            got.into_iter().flatten().for_each(|p| pics.free(p));
+            return None;
+        };
+        let d = [a, b, c];
+        self.m.dial = Some(d);
+        Some(d)
+    }
+
     /// The dial in `g`: the lamp-lit glass, a tick a station (taller where
     /// a genre or a place begins, its name over it), the needle.
     #[optimize(size)]
@@ -407,18 +464,32 @@ impl<H: Host> View<'_, H> {
     fn dial(&mut self, f: &mut Frame, cx: &Ctx, g: Rect, band: Band, n: u32) {
         let top = i32::from(self.s.view.y) - self.s.list.offset();
         let Some(s) = self.s.screen(g) else { return };
-        // (tints over the glass: a fill would show the wallpaper under it)
-        for (r, color) in [
-            (s, 0xF00C_0D10),
-            (Rect::new(s.x, s.y, s.w, s.h * 2 / 5), 0x14FF_FFFF),
-            (Rect::new(s.x + 6, s.y + 44, s.w - 12, 40), 0x30F2_8C1F),
-            (Rect::new(s.x + 6, s.y + 54, s.w - 12, 20), 0x24F2_8C1F),
-            (Rect::new(s.x, s.y, s.w, 1), 0x66FF_FFFF),
-        ] {
-            f.push(Cmd::Tint {
-                r,
-                color: kit::keep(color),
-            });
+        // the mock's glass, lamp and pane (R1023): its three layers, else
+        // (no room for them) their flat tints
+        if let Some(layers) = self.dial_layers(cx)
+            && let Ok(y) = i16::try_from(top + i32::from(g.y))
+        {
+            for (pic, ink) in layers.into_iter().zip(crate::dial_art::DIAL_INKS) {
+                f.push(Cmd::Cover {
+                    x: g.x,
+                    y,
+                    pic,
+                    color: kit::keep(ink),
+                });
+            }
+        } else {
+            for (r, color) in [
+                (s, 0xF00E_0C0F),
+                (Rect::new(s.x, s.y, s.w, s.h / 3), 0x18FF_FFFF),
+                (Rect::new(s.x + 2, s.y + 66, s.w - 4, 52), 0x28F2_8C1F),
+                (Rect::new(s.x + 2, s.y + 80, s.w - 4, 26), 0x20F2_8C1F),
+                (Rect::new(s.x, s.y, s.w, 1), 0x99B3_BDCC),
+            ] {
+                f.push(Cmd::Tint {
+                    r,
+                    color: kit::keep(color),
+                });
+            }
         }
         let mid = g.x + g.w / 2;
         let needle = self.m.tune.needle;
@@ -437,7 +508,8 @@ impl<H: Host> View<'_, H> {
                 i == 0
                     || station_at(self.m, cloud, band, i - 1).is_none_or(|p| p.group() != s.group())
             });
-            let (y0, h) = if begins { (48, 30) } else { (54, 18) };
+            // (the mock's: 52-70% down, a genre's first 44-78%)
+            let (y0, h) = if begins { (66, 51) } else { (78, 27) };
             // (a station not read yet: a faint tick)
             let color = if st.is_some() {
                 0xF2FF_BC52
@@ -456,7 +528,7 @@ impl<H: Host> View<'_, H> {
         // edge (the dial's left edge names what it is in)
         let mut placed = [(0u16, 0u16); 8];
         let mut np = 0;
-        let ty = u16::try_from(top + i32::from(g.y + 30)).ok();
+        let ty = u16::try_from(top + i32::from(g.y + 34)).ok();
         // (where the needle's own group begins, or the left edge)
         let here = station_at(self.m, cloud, band, needle).map(|s| s.record());
         let here = here.as_ref().map(|r| Station::read(r.get()));
@@ -506,13 +578,14 @@ impl<H: Host> View<'_, H> {
                 np += 1;
             }
         }
-        if let Some(r) = self.s.screen(Rect::new(mid - 1, g.y + 14, 3, g.h - 26)) {
+        // (the mock's needle: 20-92% down)
+        if let Some(r) = self.s.screen(Rect::new(mid - 1, g.y + 30, 3, 108)) {
             f.push(Cmd::Tint {
                 r,
                 color: kit::keep(NEEDLE),
             });
         }
-        if let Ok(ty) = u16::try_from(top + i32::from(g.y + g.h - 8)) {
+        if let Ok(ty) = u16::try_from(top + i32::from(g.y + g.h - 14)) {
             kit::text(f, g.x + 14, ty, cx.fonts.label, DUSK, b"< TURN");
             kit::right(f, g.right() - 14, ty, cx.fonts.label, DUSK, b"TURN >");
         }
