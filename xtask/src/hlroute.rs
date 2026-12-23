@@ -572,7 +572,15 @@ pub struct Nav {
     extra: HashMap<u32, Vec<(u32, Act)>>,
     /// `trigger_gravity` zones: the box and the gravity's scale in it.
     gravity: Vec<((V3, V3), f32)>,
+    /// He has the long jump module here (a chapter after the one it is
+    /// picked up in): gap jumps are long jumps.
+    pub long_jump: bool,
 }
+
+/// The long jump as the movement code makes it (pm_shared, physinfo "slj"
+/// 1, ducking just begun): 560 units a second across, 299 up.
+const LONG_RUN: f32 = 560.0;
+const LONG_JUMP_V: f32 = 299.0;
 
 /// Whether the player passes `h` when doors and breakables are counted
 /// open (they are crossed on the route, not walked round).
@@ -638,6 +646,7 @@ impl Nav {
             nodes,
             cols,
             extra: HashMap::new(),
+            long_jump: false,
             gravity: (0..s.ents().len())
                 .filter(|&e| s.ents()[e].class() == "trigger_gravity")
                 .filter_map(|e| {
@@ -1021,8 +1030,14 @@ impl Nav {
     /// Running jumps over a gap: where the next column holds no floor near
     /// his height, the nearest floor further on that his jump's arc
     /// reaches (run 320 units/s, jump 268 up, gravity 800, as the game's
-    /// defaults), the arc checked clear in his hull.
+    /// defaults; with the long jump module 560 and 299), the arc checked
+    /// clear in his hull.
     fn gap_jumps(&self, s: &dyn Space, a: u32, out: &mut Vec<(u32, Act, f32)>) {
+        let (run, jump_v) = if self.long_jump {
+            (LONG_RUN, LONG_JUMP_V)
+        } else {
+            (RUN, JUMP_V)
+        };
         let na = self.nodes[a as usize];
         if na.crouch {
             return;
@@ -1055,19 +1070,19 @@ impl Nav {
             // him higher and further (the jump's speed is fixed; his
             // gravity is scaled)
             let g = GRAVITY * self.gravity_at(self.at(a, 1));
-            let reach = (RUN * 2.0 * JUMP_V / g).clamp(208.0, 1200.0);
+            let reach = (run * 2.0 * jump_v / g).clamp(208.0, 2400.0);
             let (k0, k1) = ((48.0 / unit).ceil() as i32, (reach / unit).floor() as i32);
             'out: for k in k0..=k1 {
                 let d = unit * k as f32;
-                let t_end = d / RUN;
-                let rise = |t: f32| JUMP_V * t - g / 2.0 * t * t;
+                let t_end = d / run;
+                let rise = |t: f32| jump_v * t - g / 2.0 * t * t;
                 let Some(col) = self.cols.get(&(na.cx + dx * k, na.cy + dy * k)) else {
                     continue;
                 };
                 for &b in col {
                     let nb = self.nodes[b as usize];
                     let up = nb.feet - na.feet;
-                    let top = JUMP_V * JUMP_V / (2.0 * g);
+                    let top = jump_v * jump_v / (2.0 * g);
                     if nb.crouch || up > rise(t_end).min(top) || up < -200.0 {
                         continue;
                     }
@@ -2523,6 +2538,15 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         graph.insert(n.clone(), links(&l));
         levels.insert(n.clone(), l);
     }
+    // the chapter the long jump module is picked up in (c3a2d's c3): every
+    // later chapter's gaps are long jumps (K13: Xen's c4a1b, c4a1c and
+    // c4a1f reached 196 to 280 places of hundreds of thousands, islands a
+    // plain jump doesn't cross)
+    let lj_chapter: Option<String> = levels
+        .iter()
+        .filter(|(n, _)| n.starts_with('c'))
+        .find(|(_, l)| l.bsp.ents.iter().any(|e| e.class() == "item_longjump"))
+        .and_then(|(n, _)| n.get(..2).map(str::to_string));
     let mut navs: HashMap<String, Nav> = HashMap::new();
     let mut built_in: HashMap<String, f32> = HashMap::new();
     // a visit's route by its map, where from, where to and the landmark
@@ -2543,6 +2567,9 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         let l = &levels[map];
         let t0 = std::time::Instant::now();
         let nav = navs.entry(map.to_string()).or_insert_with(|| Nav::build(l));
+        nav.long_jump = lj_chapter
+            .as_deref()
+            .is_some_and(|c| map.get(..2).is_some_and(|m| m > c));
         built_in
             .entry(map.to_string())
             .or_insert(t0.elapsed().as_secs_f32());
