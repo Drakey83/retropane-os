@@ -712,3 +712,27 @@ Next, in order: the whole-campaign PC bot run with these, its put-ons map
 by map fixed until a run has none; then `hl-tape emu-record` of the whole
 game (zero put-ons, its replay exact); then the X51v replays it and the
 frame rate is measured while playing only.
+
+### What the walk pictures and the emulator's first 18 maps found (2026-12-23, late afternoon)
+
+The emulator recording through c1a1d: 50 put-ons (36 no progress, 9 falls,
+4 forced level changes, 1 gap). Each worst map was read from its walk
+picture and its lines, and each cause fixed at its root:
+
+| Map | What he did | The cause | The fix |
+|---|---|---|---|
+| c1a0e | climbed the same ladder up, down, up | the speedrunner's own hesitations copied into the taught route | movement-only loops back to a place cut from taught routes (318 points of doubling back across the game) |
+| c1a0e | walked off the lift's top into the pit | a lift point had no behaviour of its own | at a lift point he waits until it has carried him and stopped, use pressed while it's still |
+| c1a1c | refused a 2,264-unit "drop" | the runner slid down sloped walls; the route kept only the ends | a fall cut mid-air by slope touches is a "slide", followed without the free-fall check (15 in 12 maps) |
+| c1a1d | hung 30 units under three ladder tops | aimed from his eyes, looking down at the top, which on a ladder climbs down | climbs and swims aimed from his feet |
+| c1a1, c1a0b, c1a0d | stuck under vents and ledges, put on ducked | taught jumps were written at the takeoff; the bot jumps on its approach to a jump point, so it jumped 120 units early and met the ledge with none | taught jumps written at their landing, as the map-made routes and the bot already meant |
+| c2a1b (PC) | stood under a shaft ladder's top point | the ladder is on the shaft's wall, never touched | before a climb he walks into the nearest func_ladder |
+| c2a1b (PC) | side-stepped at a shut door 10 s | no wait for a door a button opens | a moving door is waited for; a shut one gets 30 s with use |
+| c1a1b and 39 other unreached map-made routes | route began on a ledge, 10 places of 35,756 reachable | the entry floor was looked for only inside the exit trigger's box | the floor may be a hull's height (72) under the box |
+
+The exits that "didn't fire": all five explained so far were live, and he
+was 26 to 780 units from them when forced, so they were stalls on the way
+in, not exits that don't work.
+
+Open: c2a1a's vent (82 units over the floor, a floor in the route that
+isn't there to stand on; the old recording failed it the same way).
