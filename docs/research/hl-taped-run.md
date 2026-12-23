@@ -728,7 +728,7 @@ picture and its lines, and each cause fixed at its root:
 | c1a1, c1a0b, c1a0d | stuck under vents and ledges, put on ducked | taught jumps were written at the takeoff; the bot jumps on its approach to a jump point, so it jumped 120 units early and met the ledge with none | taught jumps written at their landing, as the map-made routes and the bot already meant |
 | c2a1b (PC) | stood under a shaft ladder's top point | the ladder is on the shaft's wall, never touched | before a climb he walks into the nearest func_ladder |
 | c2a1b (PC) | side-stepped at a shut door 10 s | no wait for a door a button opens | a moving door is waited for; a shut one gets 30 s with use |
-| c1a1b and 39 other unreached map-made routes | route began on a ledge, 10 places of 35,756 reachable | the entry floor was looked for only inside the exit trigger's box | the floor may be a hull's height (72) under the box |
+| c1a1b's unreached map-made route | route began on a ledge, 10 places of 35,756 reachable | two `info_landmark`s share c1a1b's name and the route took the last; the engine (`CChangeLevel::FindLandmark`) takes the first in entity order | landmarks stored first-wins: the route reaches (2,802 units) and the taught route takes the demo's path. The entry floor searched down to 72 under the arrival box is kept but changed no route: the other 39 unreached stayed unreached |
 
 The exits that "didn't fire": all five explained so far were live, and he
 was 26 to 780 units from them when forced, so they were stalls on the way
