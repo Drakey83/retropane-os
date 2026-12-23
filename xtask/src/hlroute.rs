@@ -1880,8 +1880,12 @@ pub fn links(l: &Level) -> Links {
                 }
             }
             "info_landmark" => {
+                // the first of a name, as the game finds it
+                // (CChangeLevel::FindLandmark walks the entities in order):
+                // c1a1f has two "c1a1b", 98 units apart; the last one kept
+                // put c1a1b's route on a ledge 134 over where he arrives
                 if let Some(n) = e.get("targetname") {
-                    out.landmarks.insert(n.to_string(), e.origin());
+                    out.landmarks.entry(n.to_string()).or_insert(e.origin());
                 }
             }
             "info_player_start" => out.starts.push(e.origin()),
@@ -2126,15 +2130,17 @@ fn arrival(
 /// Where in the entry box the player stands: the floor with the most
 /// room inside it (a trigger's box is drawn round the place the player
 /// stands, and may reach a roof or the floor below), its place nearest
-/// the box's middle.
+/// the box's middle. His standing hull, 72 high, touches the box from a
+/// floor up to 72 under it.
 fn start_in(s: &dyn Space, nav: &Nav, b: (V3, V3)) -> Option<u32> {
     let c = centre(b);
+    let reach_box = ([b.0[0], b.0[1], b.0[2] - 72.0], b.1);
     let inside: Vec<u32> = nav
-        .touching(b)
+        .touching(reach_box)
         .into_iter()
         .filter(|&i| {
             let f = nav.nodes[i as usize].feet;
-            f >= b.0[2] - 2.0 && f <= b.1[2]
+            f >= b.0[2] - 72.0 && f <= b.1[2]
         })
         .collect();
     let mut by_floor: BTreeMap<i32, Vec<u32>> = BTreeMap::new();

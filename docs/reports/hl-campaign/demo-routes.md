@@ -1,6 +1,6 @@
 # The campaign bot's routes taught by a speedrun (R782)
 
-`cargo xtask hl-demo-routes` (xtask/src/hldemo.rs): 90 demos, 69 minutes of play, 122 map visits in the run; 63 of the generated routes' 105 visits take the demo's path, the rest keep their own (why, per visit, below). The bot reads them from `target/hl-route/rpbot-demo.txt` (`cargo xtask hl-bot` takes it when it is newer than `rpbot.txt`).
+`cargo xtask hl-demo-routes` (xtask/src/hldemo.rs): 90 demos, 69 minutes of play, 122 map visits in the run; 64 of the generated routes' 105 visits take the demo's path, the rest keep their own (why, per visit, below). The bot reads them from `target/hl-route/rpbot-demo.txt` (`cargo xtask hl-bot` takes it when it is newer than `rpbot.txt`).
 
 | map | from | to | route |
 |---|---|---|---|
@@ -19,7 +19,7 @@
 | c1a1 | c1a0c | c1a1a | the demo's, 57 points, 7102 units |
 | c1a1a | c1a1 | c1a1f | the demo's, 13 points, 2334 units, back on the generated route before the exit |
 | c1a1f | c1a1a | c1a1b | the demo's, 48 points, 4546 units |
-| c1a1b | c1a1f | c1a1c | generated (the demo's path never meets the generated route (118 units from its entry)) |
+| c1a1b | c1a1f | c1a1c | the demo's, 64 points, 5384 units |
 | c1a1c | c1a1b | c1a1d | the demo's, 60 points, 9117 units, back on the generated route before the exit |
 | c1a1d | c1a1c | c1a1c | the demo's, 54 points, 5790 units |
 | c1a1c | c1a1d | c1a2 | generated (the demo's path never meets the generated route (310 units from its entry)) |
@@ -44,7 +44,7 @@
 | c1a4f | c1a4b | c1a4b | the demo's, 134 points, 19116 units |
 | c1a4b | c1a4f | c1a4i | the demo's, 10 points, 1722 units, back on the generated route before the exit |
 | c1a4i | c1a4b | c1a4g | the demo's, 93 points, 10721 units |
-| c1a4g | c1a4i | c1a4j | the demo's, 81 points, 12910 units |
+| c1a4g | c1a4i | c1a4j | the demo's, 61 points, 9928 units |
 | c1a4j | c1a4g | c2a1 | the demo's, 29 points, 3755 units, back on the generated route before the exit |
 | c2a1 | c1a4j | c2a1b | generated (the demo goes on to c2a2 (a shortcut)) |
 | c2a1b | c2a1 | c2a1a | generated (no demo visit) |
@@ -56,7 +56,7 @@
 | c2a2b1 | c2a2a | c2a2c | the demo's, 72 points, 7673 units, back on the generated route before the exit |
 | c2a2c | c2a2b1 | c2a2d | generated (the demo's path never meets the generated route (2096 units from its entry)) |
 | c2a2d | c2a2c | c2a2e | the demo's, 102 points, 11074 units |
-| c2a2e | c2a2d | c2a2f | the demo's, 133 points, 23295 units |
+| c2a2e | c2a2d | c2a2f | the demo's, 78 points, 12309 units |
 | c2a2f | c2a2e | c2a2g | the demo's, 15 points, 2053 units, back on the generated route before the exit |
 | c2a2g | c2a2f | c2a3 | the demo's, 32 points, 1908 units |
 | c2a3 | c2a2g | c2a3a | the demo's, 28 points, 6008 units |
@@ -80,7 +80,7 @@
 | c2a5a | c2a5x | c2a5b | the demo's, 103 points, 10720 units |
 | c2a5b | c2a5a | c2a5c | the demo's, 61 points, 7288 units, back on the generated route before the exit |
 | c2a5c | c2a5b | c2a5d | the demo's, 57 points, 5197 units |
-| c2a5d | c2a5c | c2a5e | the demo's, 57 points, 5408 units |
+| c2a5d | c2a5c | c2a5e | the demo's, 54 points, 5068 units |
 | c2a5e | c2a5d | c2a5f | the demo's, 198 points, 23396 units |
 | c2a5f | c2a5e | c2a5g | the demo's, 84 points, 11282 units |
 | c2a5g | c2a5f | c3a1 | the demo's, 91 points, 13483 units |
