@@ -710,16 +710,11 @@ impl<H: Host> View<'_, H> {
                     let url = Station::read(rec.get()).url;
                     match self.saved_at(url) {
                         // saved: let go (the saved dial keeps its place)
+                        // (in place: a copy of all sixteen passed the stack
+                        // rule's 4 KB)
                         Some(k) => {
-                            let mut kept = [crate::tuner::Rec::EMPTY; STATIONS];
-                            let mut n = 0;
-                            for (i, s) in self.m.stations.iter().enumerate() {
-                                if i != k && !s.is_empty() {
-                                    kept[n] = *s;
-                                    n += 1;
-                                }
-                            }
-                            self.m.stations = kept;
+                            self.m.stations.copy_within(k + 1.., k);
+                            self.m.stations[STATIONS - 1] = crate::tuner::Rec::EMPTY;
                         }
                         None => {
                             // (the newest last: the dial's order is the

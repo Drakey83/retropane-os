@@ -187,6 +187,11 @@ pub enum Target {
     CloudKind(u8),
 }
 
+/// The saved stations' two records (R1014: eight a record, see
+/// [`View::read_stations`]); the first is the history's own from R763.
+const RADIO_RECORDS: [&[u8]; 2] = [b"Music radio", b"Music radio 2"];
+const HALF: usize = super::STATIONS / 2;
+
 impl LibSong {
     const EMPTY: Self = Self {
         title: Text::EMPTY,
@@ -3125,16 +3130,22 @@ impl<H: Host> View<'_, H> {
 impl<H: Host> View<'_, H> {
     /// The history read from the store once ("Music radio": a URL a line,
     /// newest first).
+    #[inline(never)]
     pub fn read_stations(&mut self, cx: &Ctx) {
         if self.m.stations_read {
             return;
         }
         self.m.stations_read = true;
-        let mut b = [0u8; super::STATIONS * 321];
-        if rp_app::menu::load(cx, b"Music radio", &mut b) {
-            let lines = b.split(|&c| c == b'\n' || c == 0).filter(|l| !l.is_empty());
-            for (slot, l) in self.m.stations.iter_mut().zip(lines) {
-                *slot = Text::of(l);
+        // (two records of eight, one buffer: a station kept whole is up to
+        // 321 bytes, and sixteen in one frame passed the stack rule's 4 KB)
+        let mut b = [0u8; HALF * 321];
+        for (k, name) in RADIO_RECORDS.iter().enumerate() {
+            b.fill(0);
+            if rp_app::menu::load(cx, name, &mut b) {
+                let lines = b.split(|&c| c == b'\n' || c == 0).filter(|l| !l.is_empty());
+                for (slot, l) in self.m.stations[k * HALF..].iter_mut().take(HALF).zip(lines) {
+                    *slot = Text::of(l);
+                }
             }
         }
     }
@@ -3147,25 +3158,20 @@ impl<H: Host> View<'_, H> {
         if url.get().is_empty() {
             return;
         }
-        let mut kept = [crate::tuner::Rec::EMPTY; super::STATIONS];
-        // (one already saved keeps its name and sleeve)
-        let had = self
+        // moved first in place (one already saved keeps its name and
+        // sleeve; a copy of all sixteen passed the stack rule's 4 KB)
+        let at = self
             .m
             .stations
             .iter()
-            .find(|s| crate::tuner::Station::read(s.get()).url == url.get());
-        kept[0] = had.copied().unwrap_or_else(|| Text::of(url.get()));
-        let mut k = 1;
-        for s in self.m.stations {
-            if k < kept.len()
-                && !s.get().is_empty()
-                && crate::tuner::Station::read(s.get()).url != url.get()
-            {
-                kept[k] = s;
-                k += 1;
+            .position(|s| crate::tuner::Station::read(s.get()).url == url.get());
+        match at {
+            Some(i) => self.m.stations[..=i].rotate_right(1),
+            None => {
+                self.m.stations.copy_within(..super::STATIONS - 1, 1);
+                self.m.stations[0] = Text::of(url.get());
             }
         }
-        self.m.stations = kept;
         self.m.stations_dirty = true;
         self.m.radio_go = true;
         // Now Playing shows the station as it connects
@@ -3174,19 +3180,23 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The history kept in the store ("Music radio"), if it changed.
+    #[inline(never)]
     pub fn keep_stations(&mut self, cx: &Ctx) {
         if !core::mem::take(&mut self.m.stations_dirty) {
             return;
         }
-        let mut b = [0u8; super::STATIONS * 321];
-        let mut n = 0;
-        for s in self.m.stations.iter().filter(|s| !s.get().is_empty()) {
-            let l = s.get();
-            b[n..n + l.len()].copy_from_slice(l);
-            b[n + l.len()] = b'\n';
-            n += l.len() + 1;
+        let mut b = [0u8; HALF * 321];
+        let mut kept = self.m.stations.iter().filter(|s| !s.get().is_empty());
+        for name in RADIO_RECORDS {
+            let mut n = 0;
+            for s in kept.by_ref().take(HALF) {
+                let l = s.get();
+                b[n..n + l.len()].copy_from_slice(l);
+                b[n + l.len()] = b'\n';
+                n += l.len() + 1;
+            }
+            let _ = rp_app::menu::save(cx, name, &b[..n]);
         }
-        let _ = rp_app::menu::save(cx, b"Music radio", &b[..n]);
     }
 
     /// Now Playing while a station plays: its card in the deck's place
