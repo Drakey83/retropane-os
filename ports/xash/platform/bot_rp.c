@@ -120,6 +120,10 @@ static struct
 	float       best_d;            // the best distance to the next point
 	int         started;           // the map's first commands sent
 	int         ducking, forward, attacking;
+	int         left, right;           // a side-step round what blocks him held
+	int         round_side;            // the side tried: -1 left, 1 right
+	double      round_t;               // when that side was chosen
+	int         blocked_said;          // the blocked line said for this stall
 	int         enemy;             // edict number fought, or 0
 	double      enemy_since;
 	int         ignored[8], ignored_at;
@@ -480,6 +484,114 @@ static edict_t *Bot_Player( void )
 	if( !svs.clients || !svs.clients[0].edict || svs.clients[0].state != cs_spawned )
 		return NULL;
 	return svs.clients[0].edict;
+}
+
+/* A player's way round what blocks him, before any put-on (K13: the
+   taped run's recording was put on 602 times in 87 maps, 317 of them
+   64-255 units: walking straight at the next point into a crate, a door's
+   frame, a scientist or a step too tall, for 10 s). Rule 0: Valve's own
+   bots (NextBot's stuck monitor) and every waypoint bot since PODBot do
+   the same ladder; ours reads the truth from the server's own hull traces
+   rather than guessing from what was drawn. After 1 s with no progress,
+   on the ground: the player's hull traced 24 units on toward the point;
+   blocked there but clear 40 units up (a step, a crate's top, a low
+   rail): jump; blocked both ways: side-step, the side whose 45-degree way
+   is clearer first, the other after 1.5 s more, alternating. The put-on
+   after 10 s stays, the last resort, and counts against the run. */
+static void Bot_Hold( const char *what, int *held, int want );
+
+/* the side-step let go wherever the walk is (a fight, a wait, no route) */
+static void Bot_RoundOff( void )
+{
+	Bot_Hold( "moveleft", &bot.left, 0 );
+	Bot_Hold( "moveright", &bot.right, 0 );
+	bot.round_side = 0;
+	bot.blocked_said = 0;
+}
+
+static int Bot_Clear( edict_t *me, const vec3_t from, float yaw_off, const vec3_t dir, float up, float len )
+{
+	vec3_t  a0, a1;
+	trace_t tr;
+	float   c = cosf( yaw_off ), s = sinf( yaw_off );
+	float   dx = dir[0] * c - dir[1] * s, dy = dir[0] * s + dir[1] * c;
+
+	VectorCopy( from, a0 );
+	a0[2] += up;
+	a1[0] = a0[0] + dx * len;
+	a1[1] = a0[1] + dy * len;
+	a1[2] = a0[2];
+	tr = SV_Move( a0, me->v.mins, me->v.maxs, a1, MOVE_NORMAL, me, false );
+	return tr.startsolid ? 0 : (int)( tr.fraction * 100.0f );
+}
+
+static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dxy, int riding, const botpoint_t *p, double now )
+{
+	int    want_l = 0, want_r = 0;
+	double stalled = now - bot.best_t;
+
+	if( stalled > 1.0 && !riding && dxy > 8.0f && ( me->v.flags & FL_ONGROUND ) && me->v.waterlevel < 2
+		&& p->act != ACT_CLIMB && p->act != ACT_SWIM && p->act != ACT_LIFT )
+	{
+		vec3_t dir;
+
+		dir[0] = ( to[0] - feet[0] ) / dxy;
+		dir[1] = ( to[1] - feet[1] ) / dxy;
+		dir[2] = 0.0f;
+		if( Bot_Clear( me, me->v.origin, 0.0f, dir, 0.0f, 24.0f ) < 100 )
+		{
+			if( Bot_Clear( me, me->v.origin, 0.0f, dir, 40.0f, 24.0f ) >= 100 )
+			{
+				if( now >= bot.pressed_until )
+				{
+					bot.pressed_until = now + 0.6;
+					Cbuf_AddText( "+jump\nwait\n-jump\n" );
+					if( bot.blocked_said != 1 )
+						Bot_Say( "rp-bot: on %s blocked before point %d: jumped it\n", bot.map, bot.at + 1 );
+					bot.blocked_said = 1;
+				}
+			}
+			else
+			{
+				if( !bot.round_side )
+				{
+					int l = Bot_Clear( me, me->v.origin, (float)M_PI_F / 4.0f, dir, 0.0f, 64.0f );
+					int r = Bot_Clear( me, me->v.origin, -(float)M_PI_F / 4.0f, dir, 0.0f, 64.0f );
+
+					bot.round_side = l >= r ? -1 : 1;
+					bot.round_t = now;
+				}
+				else if( now - bot.round_t > 1.5 )
+				{
+					bot.round_side = -bot.round_side;
+					bot.round_t = now;
+				}
+				if( bot.blocked_said != 2 )
+					Bot_Say( "rp-bot: on %s blocked before point %d: round it to the %s\n", bot.map, bot.at + 1,
+						bot.round_side < 0 ? "left" : "right" );
+				bot.blocked_said = 2;
+				want_l = bot.round_side < 0;
+				want_r = bot.round_side > 0;
+			}
+		}
+	}
+	else if( stalled <= 1.0 )
+	{
+		bot.round_side = 0;
+		bot.blocked_said = 0;
+	}
+	Bot_Hold( "moveleft", &bot.left, want_l );
+	Bot_Hold( "moveright", &bot.right, want_r );
+}
+
+/* Gordon stands on something that moves by itself (a lift, a train, the
+   intro's tram): its velocity or its turning */
+static int Bot_Riding( void )
+{
+	const edict_t *me = Bot_Player( );
+	const edict_t *g = me ? me->v.groundentity : NULL;
+
+	return g && !g->free && ( VectorLength( g->v.velocity ) > 1.0f || VectorLength( g->v.avelocity ) > 1.0f );
 }
 
 static void Bot_Hold( const char *what, int *held, int want )
@@ -850,7 +962,7 @@ static int Bot_Boss( edict_t *me, double now )
 		bot.boss = 0;
 		bot.boss_dead_t = now;
 		Bot_Hold( "attack", &bot.attacking, 0 );
-		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
 		bot.best_t = bot.point_t = now;
 		return 1;
 	}
@@ -912,7 +1024,7 @@ static int Bot_Boss( edict_t *me, double now )
 			Bot_Lands( me, eye, aim, lo, hi, exact, bot.boss_group ) ? "in sight" : "out of sight", dist, b->v.origin[0], b->v.origin[1],
 			b->v.origin[2], aim[0], aim[1], aim[2] );
 	}
-	Bot_Hold( "forward", &bot.forward, 0 );
+	Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
 	if( Bot_Lands( me, eye, aim, lo, hi, exact, bot.boss_group ) && dist < BOT_BOSS_RANGE )
 	{
 		bot.boss_seen_t = now;
@@ -1472,7 +1584,7 @@ void RP_Bot( void )
 		bot.loads = 0;
 		bot.best_t = now;
 		bot.best_d = 1e9f;
-		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
 		Bot_Hold( "duck", &bot.ducking, 0 );
 		Bot_Hold( "attack", &bot.attacking, 0 );
 		/* the campaign's last map: the game ends here (its ending plays
@@ -1647,7 +1759,13 @@ void RP_Bot( void )
 		return;
 	if( !bot.have || bot.at >= bot.n )
 	{
-		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+		/* riding something that moves by itself (c0a0e's tram, which has
+		   no route and ends the map itself): the ride is the way on, so
+		   no level change is forced while it moves (K13: the taped run
+		   forced c0a0e's at 10 s and skipped the ride's end) */
+		if( Bot_Riding( ))
+			bot.best_t = now;
 		/* no route here, or a route walked to its end without the level
 		   changing (a generated route that stops short: c1a1d's two
 		   points, run 1 of the whole campaign): the maps' exception files
@@ -1707,7 +1825,7 @@ void RP_Bot( void )
 
 		VectorAverage( e->v.absmin, e->v.absmax, mid );
 		Bot_Face( eye, mid, 1 );
-		Bot_Hold( "forward", &bot.forward, 0 );
+		Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
 		Bot_Hold( "attack", &bot.attacking, 1 );
 		/* a fight is progress of its own: the stuck clock waits */
 		bot.best_t = now;
@@ -1789,9 +1907,7 @@ void RP_Bot( void )
 		}
 
 		/* progress, or riding something that moves (a lift, a train) */
-		if( me->v.groundentity && !me->v.groundentity->free
-			&& VectorLength( me->v.groundentity->v.velocity ) > 1.0f )
-			riding = 1;
+		riding = Bot_Riding( );
 		/* a ride is progress only while it brings him closer; one that
 		   doesn't is given longer than a walk (a lift's or a train's way
 		   round), not forever: the full run stood 600 s and more on
@@ -1802,10 +1918,15 @@ void RP_Bot( void )
 			bot.best_d = Q_min( d, bot.best_d );
 			bot.best_t = now;
 		}
-		else if( now - bot.best_t > ( riding ? 45.0 : 10.0 ))
+		/* a ride, while it moves, is waited out (K13: the c0a0 trams
+		   carried him away from the route's next point for over 45 s, and
+		   he was put off the tram 25 times in the intro): 240 s, longer than
+		   any ride in the game, then as before (c3a1a's mover that went
+		   nowhere for 600 s still ends) */
+		else if( now - bot.best_t > ( riding ? 240.0 : 10.0 ))
 		{
 			if( riding )
-				Bot_Say( "rp-bot: on %s a ride brought him no closer to point %d in 45 s\n", bot.map, bot.at );
+				Bot_Say( "rp-bot: on %s a ride brought him no closer to point %d in 240 s\n", bot.map, bot.at );
 			Bot_Assist( p, d );
 			bot.best_t = now;
 			bot.best_d = 1e9f;
@@ -1953,6 +2074,7 @@ void RP_Bot( void )
 		Bot_Face( eye, to, p->act == ACT_CLIMB || p->act == ACT_SWIM );
 		Bot_Hold( "duck", &bot.ducking, p->low );
 		Bot_Hold( "forward", &bot.forward, 1 );
+		Bot_Round( me, feet, to, dxy, riding, p, now );
 		if( p->act == ACT_JUMP && dxy < 120.0f && ( me->v.flags & FL_ONGROUND ) && now >= bot.pressed_until )
 		{
 			bot.pressed_until = now + 0.5;
