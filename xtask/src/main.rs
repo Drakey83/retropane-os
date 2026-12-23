@@ -2336,7 +2336,9 @@ fn build_runner_bench(libs: &Path) -> Result<PathBuf> {
 fn hl_route(only: &[String]) -> Result {
     let root = workspace_root();
     let md = hlroute::run(&root, &hl_files()?.join("valve"), only)?;
-    if only.is_empty() {
+    if md.is_empty() {
+        // RP_ROUTE_PROBE: printed, nothing written
+    } else if only.is_empty() {
         let dir = root.join("docs").join("reports").join("hl-campaign");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let f = dir.join("routes.md");

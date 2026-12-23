@@ -2755,6 +2755,10 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
                 z -= 2.0;
             }
         }
+        // a probe only looks: the routes and their files are left as they
+        // are (K13: a probe of one map rewrote rpbot.txt with that map
+        // alone, and the next run would have copied it to the card)
+        return Ok(String::new());
     }
     let visits = if only.is_empty() {
         let mut v = walk("c0a0", &graph, &mut |m, f, t| solve(m, f, t, None, None).0);
