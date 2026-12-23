@@ -319,6 +319,14 @@ pub struct Host {
     /// The test images' fast rhythm came with the good channels only
     /// (bta2dp-0047 to -0049).
     pub map: Option<(u8, u8, u8)>,
+    /// R937: the radio's completion reports since the log last took them:
+    /// how many freed 1, 2 and 3 or more pieces, and the longest gap
+    /// between two (us) while pieces waited. One a report every ~6 ms is
+    /// the link's fast rhythm; two every ~33 ms its slow one
+    /// (bta2dp-0032 to -0049), the A50's first tries lost and resent.
+    pub per_report: [u32; 3],
+    pub report_gap_us: u32,
+    report_at: u32,
     /// Sniff asked for while no sound plays (R745): the time the link was
     /// told to doze, `None` while it is kept awake for sound.
     dozing: Option<u32>,
@@ -412,6 +420,9 @@ impl Host {
             qos: None,
             air: (None, None, None),
             map: None,
+            per_report: [0; 3],
+            report_gap_us: 0,
+            report_at: 0,
             dozing: None,
             waking: None,
             dozes: 0,
@@ -490,6 +501,9 @@ impl Host {
             qos: None,
             air: (None, None, None),
             map: None,
+            per_report: [0; 3],
+            report_gap_us: 0,
+            report_at: 0,
             dozing: None,
             waking: None,
             dozes: 0,
@@ -1484,6 +1498,14 @@ impl Host {
             n = n.saturating_add(count);
         }
         if n > 0 {
+            // R937: the report's size and its gap since the last, while
+            // pieces waited (an idle radio's gaps are the sender's)
+            if !was && self.report_at != 0 {
+                let gap = u32::try_from(us_since(self.report_at)).unwrap_or(u32::MAX);
+                self.report_gap_us = self.report_gap_us.max(gap);
+            }
+            self.report_at = rt::ticks() | 1;
+            self.per_report[usize::from(n.min(3) - 1)] += 1;
             self.landed_at = rt::ticks();
             self.flush_asked = false;
             self.reports = self.reports.saturating_add(1);

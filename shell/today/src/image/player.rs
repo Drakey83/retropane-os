@@ -2841,6 +2841,17 @@ pub(super) fn music_pass_in(
         // R937: the A50's hopping map as the radio has it now, asked each
         // 10 s and said at the next (the fast rhythm came with the good
         // channels only, bta2dp-0047 to -0049)
+        // R937: the radio's rhythm these 10 s: pieces each report freed,
+        // and the longest wait between reports while pieces waited
+        let pr = core::mem::take(&mut b.svc.host.per_report);
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: the radio's reports: {} freed 1, {} freed 2, {} freed 3 or more; the longest gap between two while pieces waited {} us",
+            pr[0],
+            pr[1],
+            pr[2],
+            core::mem::take(&mut b.svc.host.report_gap_us)
+        );
         if let Some((st, on, used)) = b.svc.host.map.take() {
             let _ = writeln!(
                 RunLog,
