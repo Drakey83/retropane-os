@@ -6404,8 +6404,9 @@ impl Shell {
             self.drawn_screen = was;
             return self.frame(f);
         }
-        if self.screen == Screen::Program {
-            // Over the app: its overlays, in the look's colours.
+        if self.screen == Screen::Program || self.desk_home() {
+            // Over the app or a desktop's home: its overlays, in the look's
+            // colours (R1027).
             let start = f.len();
             self.overlays(f);
             if self.light() {
@@ -7431,8 +7432,10 @@ impl Shell {
         // Over an app the overlays are drawn after its content
         // ([`Self::frame`]): the app's own window would cover them (the
         // owner, 2026-11-14: "the full screen app is covering the start
-        // menu").
-        if self.screen != Screen::Program {
+        // menu"). Over a desktop's home too (R1027, the owner's photo of
+        // 2026-12-23: Classic's home, drawn after, covered the drop-down):
+        // [`Self::frame`] draws them after it.
+        if self.screen != Screen::Program && !self.desk_home() {
             self.overlays(f);
         }
     }

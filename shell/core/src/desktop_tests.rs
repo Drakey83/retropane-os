@@ -433,3 +433,50 @@ fn every_word_on_classic_reads_in_both_looks() {
         bad.join("\n")
     );
 }
+
+/// R1027 (the owner's photo, 2026-12-23: in Classic the top right's
+/// drop-down opened behind the widgets, their words over it): the shade
+/// comes after the desktop's home in the frame, in both looks: every word
+/// the home draws on the sheet's rows is drawn before the sheet's glass.
+#[test]
+fn the_drop_down_opens_over_classic_s_home() {
+    let mut s = classic();
+    let sheet_rows = |b: u16| b > crate::shade::SHEET.y && b < crate::shade::SHEET.bottom();
+    for light in [rp_app::system::Light::Dark, rp_app::system::Light::Light] {
+        let mut sys = s.system();
+        sys.light = light;
+        s.set_system(sys);
+        s.set_shade(false);
+        drawn(&mut s);
+        let f = drawn(&mut s);
+        let home: std::vec::Vec<std::vec::Vec<u8>> = f
+            .cmds()
+            .filter_map(|c| match *c {
+                rp_draw::Cmd::Text { baseline, text, .. } if sheet_rows(baseline) => {
+                    Some(f.text_of(text).to_vec())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(home.len() >= 3, "{light:?}: the home's words {home:?}");
+        s.set_shade(true);
+        let f = drawn(&mut s);
+        let all: std::vec::Vec<&rp_draw::Cmd> = f.cmds().collect();
+        let sheet = all
+            .iter()
+            .position(|c| {
+                matches!(c, rp_draw::Cmd::Tint { r, .. } if r.x == crate::shade::SHEET.x && r.y == crate::shade::SHEET.y)
+            })
+            .expect("the shade's glass");
+        for (k, c) in all.iter().enumerate().skip(sheet) {
+            if let rp_draw::Cmd::Text { baseline, text, .. } = **c {
+                let w = f.text_of(text);
+                assert!(
+                    !(sheet_rows(baseline) && home.iter().any(|h| h == w)) || k < sheet,
+                    "{light:?}: the home's {:?} over the shade",
+                    std::string::String::from_utf8_lossy(w)
+                );
+            }
+        }
+    }
+}
