@@ -514,8 +514,14 @@ const QUIET_MS: u64 = 15_000;
 /// How long LegacySync's answer on the home network is waited for (its call
 /// goes out three times in it).
 const FIND_MS: u64 = 500;
-/// Times a dropped station is asked again.
-const RETRIES: u8 = 3;
+/// Times a dropped station is asked again, each after [`BACK_MS`] doubled
+/// from the second (0, 1, 2, 4, 8, 16 s: ~31 s for it to come back). It was
+/// 3 at once: R1012 (run today-0239, Nightwave Plaza behind nginx) went
+/// quiet 3.2 s, reconnected, proved its name and was refused at once, the
+/// gateway's answer while the station behind it starts again.
+const RETRIES: u8 = 6;
+/// The wait before the second try, doubled each try after.
+const BACK_MS: u64 = 1_000;
 /// Station names kept.
 const NAME_MAX: usize = 48;
 
@@ -694,6 +700,8 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     name_n: usize,
     redirects: u8,
     retries: u8,
+    /// No try before this (ms; [`BACK_MS`]).
+    not_before: u64,
     /// Whether the link has an address.
     up: bool,
     /// Sound read since the last step (its time kept there).
@@ -762,6 +770,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             name_n: 0,
             redirects: 0,
             retries: 0,
+            not_before: 0,
             up: false,
             fresh: false,
             held: false,
@@ -900,6 +909,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         let s = s.trim().as_bytes();
         self.url[..s.len()].copy_from_slice(s);
         (self.url_n, self.redirects, self.retries, self.name_n) = (s.len(), 0, 0, 0);
+        self.not_before = 0;
         self.icy = Icy::new(0);
         (self.held, self.far, self.aired) = (false, false, false);
         self.phase = Phase::Want { since: None };
@@ -1057,6 +1067,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         self.drop_sock();
         if self.retries < RETRIES {
+            self.not_before = match self.retries {
+                0 => now,
+                n => now + (BACK_MS << (n - 1)),
+            };
             self.retries += 1;
             self.phase = Phase::Want { since: Some(now) };
         } else {
@@ -1071,6 +1085,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     pub fn step(&mut self, now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
         match self.phase {
             Phase::Idle | Phase::Failed(_) => {}
+            Phase::Want { .. } if now < self.not_before => {}
             Phase::Want { since } => {
                 let since = since.unwrap_or(now);
                 self.phase = Phase::Want { since: Some(since) };
@@ -1380,6 +1395,11 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 _ => self.fail(Why::NoAnswer),
             };
         }
+        // "try again shortly": a gateway whose station is starting again,
+        // a busy or slow server (RFC 9110 15.5.9, 15.5.21 / RFC 6585 4)
+        if matches!(h.status, 408 | 429 | 500 | 502 | 503 | 504) {
+            return self.again(Why::Refused(h.status), now);
+        }
         if h.status != 200 {
             return self.fail(Why::Refused(h.status));
         }
@@ -1584,6 +1604,8 @@ mod tests {
         connect_reply: usize,
         /// The port dialed.
         dialed: u16,
+        /// Connections made.
+        syns: usize,
     }
 
     std::thread_local! {
@@ -1872,6 +1894,7 @@ mod tests {
                 called: 0,
                 connect_reply: 0,
                 dialed: 0,
+                syns: 0,
             }
         }
 
@@ -1971,6 +1994,7 @@ mod tests {
                 assert_eq!(p.dst, FAR);
                 let t = tcp::parse(&p).unwrap();
                 if t.flags & flag::SYN != 0 {
+                    self.syns += 1;
                     self.dialed = t.dport;
                     FROM.with(|f| f.set(t.dport));
                     self.port = t.sport;
@@ -2386,6 +2410,73 @@ mod tests {
         }
         assert!(again, "the dropped station asked again");
         assert_ne!(st.now(), Now::Failed(Why::Lost));
+    }
+
+    /// R1012 (run today-0239): a station that went quiet, came back
+    /// through its gateway and was answered "502 Bad Gateway" while it
+    /// starts again is asked again after a wait, not stopped; a station
+    /// that keeps refusing stops in the end, with the gateway's answer.
+    #[test]
+    fn a_gateway_s_refusal_while_the_station_starts_again_is_waited_out() {
+        let sound: Vec<u8> = (0..3000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let mut good = b"HTTP/1.1 200 OK\r\nicy-name: Plaza\r\n\r\n".to_vec();
+        good.extend_from_slice(&sound);
+        let bad = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+        let mut net = Net::new(&good);
+        net.fin = true;
+        let mut st = Station::<8192>::new();
+        st.link(MAC, Some(lease()));
+        st.open(b"http://radio.example.org/mp3").unwrap();
+        let (mut buf, mut t) = ([0u8; 700], 0u64);
+        let mut heard = 0;
+        while heard < sound.len() && t < 4_000 {
+            net.round(&mut st, t);
+            heard += st.read(&mut buf);
+            t += 10;
+        }
+        assert_eq!(heard, sound.len());
+        // the station drops; its gateway refuses twice, then it is back
+        net.reply = bad.to_vec();
+        let mut refused = 0;
+        let mut was = net.syns;
+        let mut back = 0;
+        for _ in 0..4_000 {
+            net.round(&mut st, t);
+            t += 10;
+            if net.syns != was && net.sent > 0 {
+                was = net.syns;
+                refused += 1;
+                if refused == 2 {
+                    net.reply = good.clone();
+                }
+            }
+            back += st.read(&mut buf);
+            assert!(
+                !matches!(st.now(), Now::Failed(_)),
+                "stopped at {refused}: {:?} t {t}",
+                st.now()
+            );
+            if back > 0 {
+                break;
+            }
+        }
+        assert!(refused >= 2 && back > 0, "refused {refused}, heard {back}");
+        // one that never comes back: stopped, the gateway's word kept
+        net.reply = bad.to_vec();
+        net.fin = true;
+        let mut end = None;
+        for _ in 0..10_000 {
+            net.round(&mut st, t);
+            t += 10;
+            st.read(&mut buf);
+            if let Now::Failed(w) = st.now() {
+                end = Some((w, t));
+                break;
+            }
+        }
+        let (w, at) = end.expect("stopped in the end");
+        assert_eq!(w, Why::Refused(502));
+        assert!(at > 30_000, "waited it out first: {at} ms");
     }
 
     /// The name not found, the station's refusal, a redirect to https,
