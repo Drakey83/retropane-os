@@ -2656,7 +2656,11 @@ impl Chip {
         let (floor, ta_hi) = bs.bound().unwrap_or((0, 0));
         (self.log)(format_args!(
             "rp-gfx: R993 beside: {}; {} frames armed beside a render, {} scenes lost with a chain in flight (each a {} s strict spell); the bound now: the render at least {} us, the TA at most {} us",
-            if he.beside_ok { "on (-rpbeside)" } else { "off" },
+            if he.beside_ok {
+                "on (-rpbeside)"
+            } else {
+                "off"
+            },
             he.beside,
             bs.misses,
             rp_port::beside::BACK_OFF_MS / 1000,
@@ -3248,10 +3252,7 @@ impl Open {
                     // R993: a scene lost with a chain in flight: strict
                     // order for a while
                     BESIDE.with(|b| {
-                        b.miss(
-                            rt::ticks()
-                                .wrapping_add(rp_port::beside::BACK_OFF_MS * TICKS_MS),
-                        )
+                        b.miss(rt::ticks().wrapping_add(rp_port::beside::BACK_OFF_MS * TICKS_MS))
                     });
                 }
                 EV9.with(|e| {
@@ -4274,8 +4275,7 @@ impl Screen for Chip {
                 && !o.render_done_now(regs)
             {
                 let elapsed = us_since(t0);
-                if !HOLD_END.with(|h| h.beside_ok)
-                    || !BESIDE.with(|b| b.safe(elapsed, rt::ticks()))
+                if !HOLD_END.with(|h| h.beside_ok) || !BESIDE.with(|b| b.safe(elapsed, rt::ticks()))
                 {
                     if HOLD_END.with(|h| h.defer) && o.pending.is_none() {
                         // the arm put off to the pump, the program let go
