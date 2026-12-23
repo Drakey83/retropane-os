@@ -891,8 +891,10 @@ impl Sink {
         self.start_at = Some(now);
         // every fourth try after three refused: SUSPEND first, so a
         // headset that thinks the stream still runs comes back to open
-        // (R850, today-0164: 629 STARTs refused after a game)
-        if again && self.restarts % 4 == 3 {
+        // (R850, today-0164: 629 STARTs refused after a game); at once
+        // after a START refused as BAD_STATE (R1021, today-0240: the game
+        // gave up at 1.5 s, three refusals in, before the fourth try)
+        if again && (self.restarts % 4 == 3 || self.source.start_refused_as_bad_state()) {
             self.source.resync(&mut |b| host.send_on(port, c, b));
         } else {
             self.source.start(&mut |b| host.send_on(port, c, b));

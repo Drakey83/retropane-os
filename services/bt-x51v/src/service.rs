@@ -40,11 +40,13 @@ const WRITE_SCAN_ENABLE: u16 = 0x0C1A;
 /// 7.3.52).
 const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0C1C;
 /// R945: R941's interlaced page scan every 640 ms asked of the radio.
-/// Off: since c0329fe5 set it, no bonded device has reconnected (the A50
-/// last did in today-0189, before it); in today-0204 the radio made the
-/// A50's link and then answered none of the four commands sent on it
-/// (three authentications and a disconnect) nor ended a search.
-const INTERLACED_SCAN: bool = false;
+/// Off from R945: since c0329fe5 set it, no bonded device had reconnected;
+/// today-0208 cleared it (the hang was R945's QoS command, both bonds
+/// came back with the scan off). R1031: on again. today-0241: the
+/// controller turned on while the A50 streamed never got a Connection
+/// Request through (none in the link events until 252 s), the radio's
+/// own scan (11.25 ms each 1.28 s) leaving a 5 s call few windows.
+const INTERLACED_SCAN: bool = true;
 const WRITE_PAGE_SCAN_TYPE: u16 = 0x0C47;
 /// R941 (the owner 2026-12-21, kit c8a72c78: "controller still wont auto
 /// connect"): the chip's default page scan (11.25 ms each 1.28 s,

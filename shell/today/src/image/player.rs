@@ -2852,10 +2852,17 @@ pub(super) fn music_pass_in(
             pr[2],
             core::mem::take(&mut b.svc.host.report_gap_us)
         );
-        if let Some((st, on, used)) = b.svc.host.map.take() {
+        if let Some((st, on, used, bits)) = b.svc.host.map.take() {
+            // R1032: the map's channels, and the host's given map, as hex
+            // (bit n = 2402 + n MHz): whether a song's lost channels are
+            // Wi-Fi's neighbours, the radio's own checks or the headset's
+            let given = b.svc.channel_map();
             let _ = writeln!(
                 RunLog,
-                "bluetooth: the A50's hopping map: status {st}, AFH {on}, {used} of 79 channels in use"
+                "bluetooth: the A50's hopping map: status {st}, AFH {on}, {used} of 79 channels in use; map {} given {} ({})",
+                Hex10(&bits),
+                Hex10(&given),
+                rp_bt::a2dp::channels::count(&given),
             );
         }
         if let Some(port) = b.port.as_mut() {
@@ -3291,4 +3298,15 @@ fn picture_piece(
         }
     }
     read(out)
+}
+
+/// R1032: a 10-byte channel map as hex, channel 0's byte first.
+struct Hex10<'a>(&'a [u8; 10]);
+impl core::fmt::Display for Hex10<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for b in self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
 }

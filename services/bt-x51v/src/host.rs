@@ -315,10 +315,11 @@ pub struct Host {
     /// role, 0 master; Role Change), each the last one heard.
     pub air: (Option<(u8, u16, u16)>, Option<(u16, u8)>, Option<(u8, u8)>),
     /// R937: the sound link's hopping map as the radio last read it
-    /// (Read AFH Channel Map): status, AFH on (1), channels in use of 79.
-    /// The test images' fast rhythm came with the good channels only
-    /// (bta2dp-0047 to -0049).
-    pub map: Option<(u8, u8, u8)>,
+    /// (Read AFH Channel Map): status, AFH on (1), channels in use of 79,
+    /// and the map's bits (R1032: which channels a song loses, against
+    /// the map the host gave). The test images' fast rhythm came with the
+    /// good channels only (bta2dp-0047 to -0049).
+    pub map: Option<(u8, u8, u8, [u8; 10])>,
     /// R937: the radio's completion reports since the log last took them:
     /// how many freed 1, 2 and 3 or more pieces, and the longest gap
     /// between two (us) while pieces waited. One a report every ~6 ms is
@@ -1355,7 +1356,9 @@ impl Host {
                         ref bits @ ..,
                     ] if bits.len() >= 10 => {
                         let used = bits[..10].iter().map(|b| b.count_ones()).sum::<u32>();
-                        self.map = Some((status, mode, used as u8));
+                        let mut m = [0u8; 10];
+                        m.copy_from_slice(&bits[..10]);
+                        self.map = Some((status, mode, used as u8, m));
                     }
                     [0x04, 0x1B, _, h0, h1, slots, ..] => {
                         self.air.1 = Some((u16::from_le_bytes([h0, h1]) & 0x0FFF, slots));
