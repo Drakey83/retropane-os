@@ -3926,3 +3926,27 @@ fn the_devices_being_paged_are_known_for_a_search_to_stop() {
     l.connect(&a, 1, None, &mut out).unwrap();
     assert_eq!(l.paging().collect::<std::vec::Vec<_>>(), [a]);
 }
+
+#[test]
+fn a_search_ended_early_takes_back_what_the_radio_has_under_way() {
+    let mut out = [0u8; 64];
+    let mut q = Inquiry::new();
+    q.start(&mut out);
+    q.on_event(&ev(0x0E, &[1, 0x45, 0x0C, 0]), 0, &mut out);
+    // inquiring: Inquiry Cancel
+    let mut c = [0u8; 16];
+    let mut q2 = Inquiry::new();
+    q2.start(&mut out);
+    q2.on_event(&ev(0x0E, &[1, 0x45, 0x0C, 0]), 0, &mut out);
+    let n = q2.cancel(&mut c).expect("an inquiry under way");
+    assert_eq!(c[..n], [1, 0x02, 0x04, 0]);
+    assert_eq!(q2.cancel(&mut c), None, "nothing left after");
+    // naming: Remote Name Request Cancel for the device asked
+    q.on_event(&results(&[(2, 0x24_0404, 0x0ABC, -38)]), 200, &mut out);
+    let _ = q.on_event(&ev(0x01, &[0]), 5200, &mut out);
+    let n = q.cancel(&mut c).expect("a name under way");
+    assert_eq!(c[..4], [1, 0x1A, 0x04, 6]);
+    assert_eq!(c[4], 2);
+    assert_eq!(n, 10);
+    assert_eq!(q.cancel(&mut c), None);
+}

@@ -607,9 +607,12 @@ impl Host {
                             // ready line (CTS) then
                             let _ = writeln!(
                                 out,
-                                "  the radio is gone: {e:?}, CTS {}, {} bytes heard in all",
+                                "  the radio is gone: {e:?}, CTS {}, {} bytes heard in all, sleep bytes {}, its sleep state {:?}, wakes past CTS {}",
                                 u8::from(port.uart.modem_status() & (1 << 4) != 0),
-                                port.heard
+                                port.heard,
+                                port.slept,
+                                port.link.state(),
+                                port.cts_wakes
                             );
                             return None;
                         }
@@ -622,6 +625,17 @@ impl Host {
                     Do::Changed | Do::Wait => {}
                 }
                 if ms() > 20_000 {
+                    // R937: what the radio still has under way taken back,
+                    // its answer read, before the next look
+                    if let Some(n) = q.cancel(&mut cmd) {
+                        let _ = port.send(&cmd[..n]);
+                        let t1 = rt::ticks();
+                        while us_since(t1) < 1_000_000 {
+                            if port.packet(&mut buf, 50).is_ok() {
+                                events += 1;
+                            }
+                        }
+                    }
                     break;
                 }
                 d = match port.packet(&mut buf, 50) {

@@ -116,6 +116,8 @@ pub struct Uart {
     pub link: rp_drv_brf6150::ll::Link,
     /// Sleep bytes seen.
     pub slept: u32,
+    /// R937: wake bytes sent past a CTS held low.
+    pub cts_wakes: u32,
     /// Every byte read from the line.
     pub heard: u32,
     /// The last packets handed on (their first 12 bytes and length), for
@@ -395,7 +397,14 @@ impl Uart {
                 Ok(()) => return Ok(()),
                 Err(Some(b)) => {
                     self.flush_tx();
-                    self.uart.write_byte(b);
+                    // R937: a sleeping radio holding CTS low would keep
+                    // its own wake byte behind flow control for good
+                    if self.uart.modem_status() & (1 << 4) == 0 {
+                        self.cts_wakes += 1;
+                        self.uart.write_past_cts(b);
+                    } else {
+                        self.uart.write_byte(b);
+                    }
                 }
                 Err(None) => {}
             }
@@ -856,6 +865,7 @@ pub fn open_port_with(
         framer: Framer::default(),
         link: rp_drv_brf6150::ll::Link::new(),
         slept: 0,
+        cts_wakes: 0,
         heard: 0,
         last: [([0; 12], 0); 4],
         ready: None,

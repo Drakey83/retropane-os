@@ -228,9 +228,6 @@ pub const SEEN: usize = 16;
 /// included.
 pub const PAIR_MS: u32 = 60_000;
 
-/// HCI_Inquiry_Cancel.
-const INQUIRY_CANCEL: u16 = 0x0402;
-
 /// The pairing under way.
 #[derive(Clone, Copy)]
 struct Paging {
@@ -1042,6 +1039,11 @@ impl Service {
             self.host.stop_page(port, a);
         }
         self.stopped_pages = stopped.iter().flatten().count() as u8;
+        // R937: a search still under way (a name being asked) taken back
+        // before the new one
+        if let Some(n) = self.inq.cancel(&mut self.cmd) {
+            let _ = port.send(&self.cmd[..n]);
+        }
         self.inq = Inquiry::new();
         self.seen = [None; SEEN];
         self.searching = true;
@@ -1055,7 +1057,9 @@ impl Service {
     pub fn stop(&mut self, out: &mut dyn core::fmt::Write, port: &mut Uart) {
         if self.searching {
             self.searching = false;
-            if let Some(n) = rp_bt::command(INQUIRY_CANCEL, &[], &mut self.cmd) {
+            // R937: the inquiry or the name asked taken back (an Inquiry
+            // Cancel alone left a name request paging under what came next)
+            if let Some(n) = self.inq.cancel(&mut self.cmd) {
                 let _ = port.send(&self.cmd[..n]);
             }
         }
@@ -1095,7 +1099,9 @@ impl Service {
         }
         if self.searching {
             self.searching = false;
-            if let Some(n) = rp_bt::command(INQUIRY_CANCEL, &[], &mut self.cmd) {
+            // R937: the inquiry or the name asked taken back (an Inquiry
+            // Cancel alone left a name request paging under what came next)
+            if let Some(n) = self.inq.cancel(&mut self.cmd) {
                 let _ = port.send(&self.cmd[..n]);
             }
         }

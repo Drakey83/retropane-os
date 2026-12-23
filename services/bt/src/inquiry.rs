@@ -203,6 +203,34 @@ impl Inquiry {
     }
 
     /// The next name to ask, nearest first; or done.
+    /// The search ended early (its caller's deadline, the app's Cancel, a
+    /// new search): what the radio still has under way taken back, the
+    /// inquiry (Inquiry Cancel) or the name asked (Remote Name Request
+    /// Cancel), its command in `out`; `None` with nothing under way. A
+    /// name request left running is a page the radio still makes: the next
+    /// inquiry on top of it, again and again, left the BRF6150 silent with
+    /// its CTS held low (bta2dp 2026-12-22: ten 20 s looks, each cut off
+    /// mid-naming, then no events at all and every send refused; the
+    /// owner's Bluetooth app "looking but not finding anything" until the
+    /// radio was turned off and on).
+    pub fn cancel(&mut self, out: &mut [u8]) -> Option<usize> {
+        let stage = core::mem::replace(&mut self.stage, Stage::Done);
+        match stage {
+            Stage::Inquiring { .. } => command(op::INQUIRY_CANCEL, &[], out),
+            Stage::Naming { .. } => {
+                let d = self
+                    .list
+                    .iter_mut()
+                    .flatten()
+                    .find(|d| d.named == Named::Asked)?;
+                d.named = Named::NoAnswer;
+                let addr = d.found.addr;
+                command(op::REMOTE_NAME_CANCEL, &addr, out)
+            }
+            _ => None,
+        }
+    }
+
     fn next_name(&mut self, now: u32, out: &mut [u8]) -> Do {
         let Some(d) = self
             .list
