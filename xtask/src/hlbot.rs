@@ -470,11 +470,18 @@ fn place(line: &str) -> Option<[f32; 3]> {
 #[must_use]
 pub fn walks(lines: &str) -> Vec<Walk> {
     let mut out: Vec<Walk> = Vec::new();
+    // the emulator's lines come twice, the serial log's (with its time)
+    // then the engine's: a line the same as the one before is the same
+    let mut prev = "";
     for l in lines.lines() {
         let Some(at) = l.find("rp-bot: ") else {
             continue;
         };
         let l = &l[at + 8..];
+        if l == prev {
+            continue;
+        }
+        prev = l;
         if let Some((map, _)) = l.split_once(" entered from") {
             out.push(Walk {
                 map: map.to_string(),
@@ -527,6 +534,7 @@ mod walk_tests {
                    rp-bot: on c0a0 2 s in, point 2 of 156, at (2858 2807 496), 0 assists\n\
                    [00:01] rp-bot: on c0a0 4 s in, point 3 of 156, at (2668 2811 496), 0 assists\n\
                    rp-bot: walk c0a0 2700 2810 496\n\
+                   [00:00:18] rp-bot: walk c0a0 2700 2810 496\n\
                    rp-bot: on c0a0 blocked before point 4: round it to the left\n\
                    rp-bot: assist 1 on c0a0: put 180 units on, at point 5 of 156 (-2452 3156 -481)\n\
                    rp-bot: c0a0 left for c0a0a after 38.5 s, 0 assists, from (-2307 -2272 496)\n\

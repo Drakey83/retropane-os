@@ -508,6 +508,7 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
             .filter(|(_, k)| **k)
             .map(|(p, _)| p.clone())
             .collect();
+        let mut out = cut_loops(out);
         // the bot's legs: at most its room, the presses after dropped
         let mut legs = 0;
         for p in &mut out {
@@ -523,6 +524,35 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
         }
         tol *= 2.0;
     }
+}
+
+/// The runner's hesitations taken out (K13: c1a0e's taught route climbed
+/// the ladder at 2168 730 three times, up, down and up again, as the
+/// speedrunner did, and the bot followed every climb down, put on six
+/// times): when the path comes back within 48 units of a place it left,
+/// and the stretch between went more than 96 units away doing nothing but
+/// move (walk, crouch, climb, drop, jump: no use, lift or door, which a
+/// round trip to a button needs), the stretch is cut and the path goes on
+/// from the place.
+fn cut_loops(p: Vec<Pt>) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::with_capacity(p.len());
+    for x in p {
+        let back = out.iter().position(|q| dist(q.at, x.at) < 48.0);
+        if let Some(k) = back {
+            let stretch = &out[k + 1..];
+            if !stretch.is_empty()
+                && stretch.iter().all(|q| {
+                    q.use_at.is_none()
+                        && matches!(q.act, "walk" | "crouch" | "climb" | "drop" | "jump")
+                })
+                && stretch.iter().any(|q| dist(q.at, out[k].at) > 96.0)
+            {
+                out.truncate(k + 1);
+            }
+        }
+        out.push(x);
+    }
+    out
 }
 
 /// One visit of the generated routes, as written.
@@ -886,6 +916,46 @@ pub fn run(root: &Path, dir: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    fn pt(x: f32, z: f32, act: &'static str) -> super::Pt {
+        super::Pt {
+            at: [x, 0.0, z],
+            act,
+            use_at: None,
+        }
+    }
+
+    /// c1a0e's ladder: up, down, up again is cut to one climb; a round trip
+    /// to a button (a use in it) is kept.
+    #[test]
+    fn hesitation_loops_are_cut_but_not_a_trip_to_a_button() {
+        let ladder = vec![
+            pt(0.0, 0.0, "walk"),
+            pt(0.0, 200.0, "climb"),
+            pt(0.0, 400.0, "climb"),
+            pt(0.0, 200.0, "climb"),
+            pt(0.0, 20.0, "climb"),
+            pt(0.0, 400.0, "climb"),
+            pt(300.0, 400.0, "walk"),
+        ];
+        let got: Vec<[f32; 3]> = super::cut_loops(ladder).iter().map(|p| p.at).collect();
+        assert_eq!(
+            got,
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 20.0],
+                [0.0, 0.0, 400.0],
+                [300.0, 0.0, 400.0]
+            ]
+        );
+        let mut button = vec![
+            pt(0.0, 0.0, "walk"),
+            pt(300.0, 0.0, "walk"),
+            pt(10.0, 0.0, "walk"),
+        ];
+        button[1].use_at = Some([320.0, 0.0, 40.0]);
+        assert_eq!(super::cut_loops(button.clone()), button);
+    }
+
     use super::*;
 
     /// A demo of one playback segment: each frame the player at `org`,
