@@ -597,6 +597,11 @@ enum Part {
     /// The models' strips holding a sliver (a triangle of under a quarter
     /// of a pixel's area) left out.
     ThinModelStrips,
+    /// R994's measure: the world's see-through faces drawn opaque (the
+    /// punch-through kind, TSP bit 14, cleared and the alpha test made
+    /// "always"): how much of the render the TSP's shading behind them
+    /// costs, the upper bound of any cure (the picture wrong: a probe only).
+    WorldOpaque,
 }
 
 /// The most words a strip holds (255 corners of 7 words).
@@ -635,6 +640,8 @@ fn leave_out(part: Part, c: &[u32]) -> bool {
 
 /// TSP bit 22: Gouraud, which only the models' states carry.
 const TSP_GOURAUD: u32 = 1 << 22;
+/// The punch-through object kind (the alpha test acts only on it: R321).
+const TSP_PUNCH: u32 = 1 << 14;
 
 /// The words of a checked frame with `part` applied, to `put` (`send`'s
 /// pieces: a state block's eight words, a primitive's words and its end).
@@ -700,6 +707,8 @@ impl<F: FnMut(Piece) -> bool> Split<F> {
                             };
                             if model && self.part == Part::ModelsFlat {
                                 w & !TSP_GOURAUD
+                            } else if !model && self.part == Part::WorldOpaque {
+                                w & !TSP_PUNCH
                             } else {
                                 w
                             }
@@ -707,6 +716,7 @@ impl<F: FnMut(Piece) -> bool> Split<F> {
                         (2, Part::ModelsNoAlphaTest) if self.model => {
                             (w & 0x001F_FFFF) | 0xE000_0000
                         }
+                        (2, Part::WorldOpaque) if !self.model => (w & 0x001F_FFFF) | 0xE000_0000,
                         (3, Part::TinyTextures) => w & !(0xFF << 20),
                         _ => w,
                     };
@@ -907,7 +917,20 @@ const WAIT_4: &[(usize, u32)] = &[(0x664, 4)];
 const P121: (u32, u32, u32) = (28, 3, 0);
 const P125: (u32, u32, u32) = (29, 3, 0);
 const P130: (u32, u32, u32) = (40, 4, 0);
-const CELLS: [Cell; 6] = [
+/// R994 (2026-12-22): the see-through world faces' cost at the game's own
+/// rung, every other frame (run 32's fine ladder before it: git).
+const CELLS: [Cell; 1] = [split(
+    cell(
+        P125,
+        &LAY_SDRAM,
+        NONE,
+        "R994: the see-through world faces drawn opaque every other frame",
+        1200,
+    ),
+    Part::WorldOpaque,
+)];
+#[allow(dead_code, reason = "run 32's cells")]
+const CELLS_RUN32: [Cell; 6] = [
     cell(P108, &LAY_SDRAM, NONE, "control", 40),
     warmed(cell(P117, &LAY_SDRAM, NONE, "fine ladder", 1200)),
     warmed(cell(P121, &LAY_SDRAM, NONE, "fine ladder", 1200)),
@@ -957,6 +980,9 @@ struct Ladder {
     marks: [u16; 32],
     /// Hangs on the frames that had the cell's change (every other one).
     hangs_b: u32,
+    /// R994: the good renders with the change, and their time.
+    ok_b: u32,
+    render_b_us: u32,
     /// Strips the change left out, all its frames together.
     left_out: u32,
 }
@@ -976,6 +1002,8 @@ impl Ladder {
             hang_block: None,
             marks: [0; 32],
             hangs_b: 0,
+            ok_b: 0,
+            render_b_us: 0,
             left_out: 0,
         }
     }
@@ -1448,9 +1476,13 @@ pub static HOLD_END: rt::Global<HoldEnd> = rt::Global::new(HoldEnd {
     needless: 0,
     needless_us: 0,
 });
-/// The margin on the estimate: the pump sees a render's end up to 1 ms
-/// late, and a frame's TA may run a little longer than the last one's.
-const END_MARGIN_US: u32 = 2_500;
+/// R993 (`-rpbeside`): the bound a TA is armed beside a render on
+/// (`rp_port::beside`: the window's quickest render against its slowest
+/// TA), in place of run 314's guess from the last frame.
+pub static BESIDE: rt::Global<rp_port::beside::Beside> =
+    rt::Global::new(rp_port::beside::Beside::new());
+/// The OS timer's ticks a ms (13 ticks are 4 us).
+const TICKS_MS: u32 = 3_250;
 
 /// R340 (run 305): a frame's primitives fed by class, solid first, then
 /// blended ([`chain::Chain`]'s build); `-rpnosort` the program's order.
@@ -2282,6 +2314,7 @@ impl Chip {
                     b.ta_n += 1;
                 });
                 o.ta_us = us;
+                BESIDE.with(|b| b.note_ta(us));
                 frame_ev(
                     FrameKind::TaDone,
                     o.pm_frame,
@@ -2618,6 +2651,17 @@ impl Chip {
             he.needless_us / 1000,
             self.open.as_ref().map_or(0, |o| o.render_us),
             self.open.as_ref().map_or(0, |o| o.ta_us)
+        ));
+        let bs = BESIDE.with(|b| *b);
+        let (floor, ta_hi) = bs.bound().unwrap_or((0, 0));
+        (self.log)(format_args!(
+            "rp-gfx: R993 beside: {}; {} frames armed beside a render, {} scenes lost with a chain in flight (each a {} s strict spell); the bound now: the render at least {} us, the TA at most {} us",
+            if he.beside_ok { "on (-rpbeside)" } else { "off" },
+            he.beside,
+            bs.misses,
+            rp_port::beside::BACK_OFF_MS / 1000,
+            floor,
+            ta_hi
         ));
         let e9 = EV9.with(|e| *e);
         if e9.idle + e9.early + e9.late > 0 || e9.answer {
@@ -2967,6 +3011,16 @@ impl Chip {
                 l.n - l.n / 2,
                 l.left_out
             ));
+            let with = l.render_b_us / l.ok_b.max(1);
+            let without = (l.render_us - l.render_b_us) / (l.ok - l.ok_b).max(1);
+            (self.log)(format_args!(
+                "rp-gfx ladder {}: R994 a good render with the change {} us ({} renders), without it {} us ({} renders)",
+                l.cell + 1,
+                with,
+                l.ok_b,
+                without,
+                l.ok - l.ok_b
+            ));
         }
         for (mask, &n) in l.marks.iter().enumerate() {
             if n > 0 {
@@ -3190,6 +3244,16 @@ impl Open {
                         }
                     ));
                 }
+                if at.is_some() {
+                    // R993: a scene lost with a chain in flight: strict
+                    // order for a while
+                    BESIDE.with(|b| {
+                        b.miss(
+                            rt::ticks()
+                                .wrapping_add(rp_port::beside::BACK_OFF_MS * TICKS_MS),
+                        )
+                    });
+                }
                 EV9.with(|e| {
                     match at {
                         None => e.idle += 1,
@@ -3243,6 +3307,7 @@ impl Open {
         regs.write32(MBX + reg::ENABLE, self.en);
         if ok {
             self.render_us = us;
+            BESIDE.with(|b| b.note_render(us));
             frame_ev(FrameKind::RenderDone, self.pm_frame, us, 1);
             mem_back(regs, self.overlap);
             Ok(us)
@@ -3516,6 +3581,7 @@ impl Open {
         }
         if let Some(t0) = self.rendering.take() {
             self.render_us = us_since(t0);
+            BESIDE.with(|b| b.note_render(self.render_us));
             frame_ev(FrameKind::RenderDone, self.pm_frame, self.render_us, 0);
         }
         regs.write32(MBX + reg::CLEAR, m3::RENDER_DONE);
@@ -4207,8 +4273,10 @@ impl Screen for Chip {
                 && let Some(t0) = o.rendering
                 && !o.render_done_now(regs)
             {
-                let left = o.render_us.saturating_sub(us_since(t0));
-                if !HOLD_END.with(|h| h.beside_ok) || left < o.ta_us + END_MARGIN_US {
+                let elapsed = us_since(t0);
+                if !HOLD_END.with(|h| h.beside_ok)
+                    || !BESIDE.with(|b| b.safe(elapsed, rt::ticks()))
+                {
                     if HOLD_END.with(|h| h.defer) && o.pending.is_none() {
                         // the arm put off to the pump, the program let go
                         defer = true;
@@ -4463,6 +4531,10 @@ impl Screen for Chip {
                 Ok(us) => {
                     l.ok += 1;
                     l.render_us += us;
+                    if variant {
+                        l.ok_b += 1;
+                        l.render_b_us += us;
+                    }
                     l.max_us = l.max_us.max(us);
                     l.ok_block = Some(read_block(regs));
                     l.mark(if variant { b',' } else { b'.' });

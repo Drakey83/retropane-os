@@ -3149,7 +3149,7 @@ mod image {
             super::gfx::HOLD_END.with(|h| h.beside_ok = true);
             let _ = writeln!(
                 uart,
-                "runner: R340 -rpbeside: a TA armed beside a render the estimate says will outlast it (run 314's way)"
+                "runner: R993 -rpbeside: a TA armed beside a render only when the window's quickest render outlasts its slowest TA (rp_port::beside)"
             );
         }
         if args[..arg_count]
