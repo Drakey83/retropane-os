@@ -216,6 +216,19 @@ static struct
 	uint32_t coplanar; /* R352 after run 333: brush entities' faces in a world face's plane, drawn just behind it */
 	uint64_t upload_us;
 } rp_count;
+
+/* R994: a see-through face of a brush entity drawn as the alpha test
+   (kRenderTransAlpha: the engine's translucent pass, after every opaque
+   thing, entities sorted back to front) drawn blended instead of as a
+   punch-through object: its texels' alpha is 0 or 1 (ARGB1555) and point
+   sampled, so source alpha over one minus it gives each pixel the alpha
+   test's colour, and depth isn't written, as nothing after it in that
+   pass is behind it. Run today-0229 (t0a0, 400 renders each): 34.4 ms a
+   render punch-through, 25.1 ms blended (the ISP's alpha feedback the
+   cost). The world's own see-through faces stay punch-through (opaque
+   models are drawn after them). `-rpmaskpunch`: the old way. */
+static int rp_mask_blend = 1;
+static int rp_face_trans; /* the face's entity is kRenderTransAlpha */
 /* R428 (RP_StudioLod): the card's models with detail levels; parts a frame
    at levels 1-4+, drawn whole (too near), whole (no level for the part),
    refused; the models' chunks read */
@@ -1830,18 +1843,6 @@ same pass. Texels past the surface's edge repeat its last row and column.
    ARGB1555 with that texel's alpha 0, drawn with the alpha test (the
    models' masked skins' words, proven). Set per face by RP_ChipFace. */
 static int rp_face_masked;
-/* R994: a see-through face of a brush entity drawn as the alpha test
-   (kRenderTransAlpha: the engine's translucent pass, after every opaque
-   thing, entities sorted back to front) drawn blended instead of as a
-   punch-through object: its texels' alpha is 0 or 1 (ARGB1555) and point
-   sampled, so source alpha over one minus it gives each pixel the alpha
-   test's colour, and depth isn't written, as nothing after it in that
-   pass is behind it. Run today-0229 (t0a0, 400 renders each): 34.4 ms a
-   render punch-through, 25.1 ms blended (the ISP's alpha feedback the
-   cost). The world's own see-through faces stay punch-through (opaque
-   models are drawn after them). `-rpmaskpunch`: the old way. */
-static int rp_mask_blend = 1;
-static int rp_face_trans; /* the face's entity is kRenderTransAlpha */
 
 static inline uint32_t RP_FaceTexel( pixel_t p )
 {
