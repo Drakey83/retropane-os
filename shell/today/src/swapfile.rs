@@ -17,16 +17,12 @@ use rp_hal_api::BlockDevice;
 
 /// The file (beside the settings' record).
 pub const PATH: &str = "RPSYS/GAMEMODE.SWP";
-/// Its size: 16 MiB, sixteen 1 MiB runs (8 before R995). The shell's store measured 3.6 MiB
+/// Its size: 8 MiB, eight 1 MiB runs. The shell's store measured 3.6 MiB
 /// (O4b, emu-game); a store larger than the file isn't written (the game
 /// then runs with it in RAM). Claude's call (the owner's delegation
 /// 2026-11-30): twice the measured store, against the card's room and the
 /// one-time making (~2.4 s at the X51v's 3.4 MB/s over fresh blocks).
-/// R995 (2026-12-22): 16 MiB, the frozen pages kept whole now going out
-/// too (runs today-0223/-0227: a store of 962-1,054 frames and 1,013-1,295
-/// whole pages, ten runs); an 8 MiB file found is made again at this size
-/// once (~4.8 s), and the kernel writes what fits of a larger freeze.
-pub const MIB: u32 = 16;
+pub const MIB: u32 = 8;
 const BYTES: usize = (MIB as usize) << 20;
 const BLOCKS: u32 = MIB * 2048;
 
@@ -171,7 +167,7 @@ mod tests {
     #[test]
     fn made_once_then_found_where_it_lies() {
         let (mut c, start) = card(
-            48,
+            32,
             &[rp_fat::format::Entry {
                 name: "RPIC0A.PAK",
                 data: b"the icon pack",
@@ -180,10 +176,10 @@ mod tests {
         let mut scratch = [0xAAu8; 8192];
         let first = open(&mut c, start, &mut scratch).unwrap();
         assert!(first.made);
-        assert_eq!(first.blocks, BLOCKS);
+        assert_eq!(first.blocks, 16_384);
         let at = first.lba as usize * 512;
-        assert!(at + (BYTES) <= c.0.len(), "inside the card");
-        assert!(c.0[at..at + BYTES].iter().all(|&b| b == 0), "zeros");
+        assert!(at + (8 << 20) <= c.0.len(), "inside the card");
+        assert!(c.0[at..at + (8 << 20)].iter().all(|&b| b == 0), "zeros");
         let before = c.0.clone();
         let again = open(&mut c, start, &mut scratch).unwrap();
         assert_eq!(
@@ -201,7 +197,7 @@ mod tests {
     fn a_short_file_is_made_again() {
         let short = [7u8; 4096];
         let (mut c, start) = card(
-            48,
+            32,
             &[rp_fat::format::Entry {
                 name: PATH,
                 data: &short,
@@ -213,11 +209,10 @@ mod tests {
         assert_eq!(open(&mut c, start, &mut scratch).unwrap().lba, p.lba);
     }
 
-    /// A card with no run of the file's size free says so, and leaves no
-    /// file.
+    /// A card with no run of 8 MiB free says so, and leaves no file.
     #[test]
     fn no_room_is_said_and_leaves_nothing() {
-        let (mut c, start) = card(MIB as usize, &[]);
+        let (mut c, start) = card(8, &[]);
         let mut scratch = [0u8; 4096];
         assert_eq!(
             open(&mut c, start, &mut scratch),
