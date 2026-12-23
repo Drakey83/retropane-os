@@ -1266,6 +1266,27 @@ impl Shell {
         }
     }
 
+    /// The loop's state for the device's log (R1009: a heavy-rain loop
+    /// showed one frame for 40 s with every frame composed, and nothing
+    /// said why): whether it waits, and why it may, packed so a change is
+    /// seen at a glance: the frames in, ready and lost (13 bits each), then
+    /// full, complete, playing, on the radar's tab, and the frame shown.
+    #[must_use]
+    pub fn radar_loop_state(&self) -> (bool, [u16; 3], [bool; 4], u8) {
+        let shown = self.screen == super::Screen::Weather && self.tab == super::weather_app::RADAR;
+        (
+            self.radar_waiting(),
+            [self.radar_have, self.radar_ready, self.radar_lost],
+            [
+                self.radar_full,
+                self.radar_complete(),
+                self.radar_play,
+                shown,
+            ],
+            self.radar_frame,
+        )
+    }
+
     /// Whether the real radar's loop waits: frames still coming, or not yet
     /// composed while the device still has room for them all (R177; R1009:
     /// waiting for every frame composed stalled heavy rain for good).

@@ -1910,6 +1910,26 @@ pub(super) fn radar_pass(
             .fold(0u16, |m, f| m | 1 << f);
         shell.set_radar_ready(ready);
         shell.set_radar_full(ls.no_band_room);
+        // R1009: the loop's state each time it changes (the frame shown
+        // aside: that is the loop playing), so a loop held is told why
+        let (waits, [have, ready, lost], [full, complete, play, on], _) = shell.radar_loop_state();
+        let key = u64::from(have)
+            | u64::from(ready) << 16
+            | u64::from(lost) << 32
+            | u64::from(waits) << 48
+            | u64::from(full) << 49
+            | u64::from(complete) << 50
+            | u64::from(play) << 51
+            | u64::from(on) << 52
+            | u64::from(ls.no_band_room) << 53;
+        if ls.loop_said != Some(key) {
+            ls.loop_said = Some(key);
+            let _ = rp_logln!(
+                RunLog,
+                "radar loop: waits {waits} (frames in {have:#06x}, ready {ready:#06x}, lost {lost:#06x}; full {full}, complete {complete}, playing {play}, on the tab {on}; no band room {})",
+                ls.no_band_room
+            );
+        }
         // A loop step: the bands switched to the frame shown.
         let target = want.filter(|&f| rain_store.composed(f).is_some());
         if target != ls.banded {

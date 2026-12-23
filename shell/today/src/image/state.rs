@@ -34,6 +34,8 @@ pub(super) struct Loop<'a> {
     /// Composed frames that gave way to the loop's frame since the radar
     /// opened (R1009: heavy rain composes as the loop comes round).
     pub(super) gave_way: u32,
+    /// The radar loop's state last logged (R1009).
+    pub(super) loop_said: Option<u64>,
     pub(super) sky_logged: Option<((bool, &'static str, u8, bool, u8, u8), u64, u32, u32)>,
     pub(super) sky_log_gap: u64,
     pub(super) sky_log_pace: u32,

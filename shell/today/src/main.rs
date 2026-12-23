@@ -4088,6 +4088,7 @@ mod image {
             band_pool,
             bands_tried,
             gave_way,
+            loop_said: None,
             sky_logged,
             sky_log_gap,
             sky_log_pace,
