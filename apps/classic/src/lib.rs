@@ -2197,7 +2197,8 @@ impl Classic {
             HomeHit::Widget => Reply::Open(Place::Weather),
             HomeHit::Gadget(p) => Reply::Open(p),
             // the line opens the Music page; its keys are the player's
-            HomeHit::Now(3) => Reply::Open(Place::Ring(2)),
+            // (R1008: `Ring` lifts the carousel since R701; the page is `Page`)
+            HomeHit::Now(3) => Reply::Open(Place::Page(rp_app::system::PAGE_MUSIC)),
             HomeHit::Now(k) => {
                 self.now.press(k);
                 Reply::Redraw

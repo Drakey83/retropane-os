@@ -197,6 +197,15 @@ pub const RING_PAGES: [&str; 7] = [
     "System",
 ];
 
+/// [`RING_PAGES`]' index of the Music page (`Place::Page(PAGE_MUSIC)`; a
+/// named page, never a bare number: R1008's Classic music line asked for
+/// `Place::Ring(2)`, which R701 had made the carousel).
+pub const PAGE_MUSIC: u8 = 2;
+const _: () = assert!(matches!(
+    RING_PAGES[PAGE_MUSIC as usize].as_bytes(),
+    b"Music"
+));
+
 /// [`APPS`]' index of `name`, if it is an app program.
 #[must_use]
 pub fn app(name: &[u8]) -> Option<u8> {

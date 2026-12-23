@@ -971,7 +971,11 @@ fn the_music_line_stays_when_its_song_ends_and_edit_today_puts_it_on_and_off() {
     let a = d.card_ask().unwrap();
     assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"pause"[..]));
     d.card_answer(true, b"H 4 102 230 00000000\n", &cx);
-    assert_eq!(d.tap(HomeHit::Now(3)), Reply::Open(Place::Ring(2)));
+    // R1008: the Music page itself, never the carousel
+    assert_eq!(
+        d.tap(HomeHit::Now(3)),
+        Reply::Open(Place::Page(rp_app::system::PAGE_MUSIC))
+    );
     // a game stops the song: the line stays where it was
     d.now.refresh();
     answer(&mut d, b"S\n");
