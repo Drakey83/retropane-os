@@ -696,6 +696,23 @@ static int Bot_DoorAt( edict_t *me, const botpoint_t *p )
 	return 0;
 }
 
+/* A route point hanging in the air over the floor he stands on: nothing
+   to stand on at its height down to his feet. A runner riding something
+   (c1a4's ring, 40 over the floor all the way round) leaves such points;
+   under one, he is where it says (K13 PC: put on 18 times round the ring,
+   each time already under the point). A ledge's point has its floor at
+   its height and is not this. */
+static int Bot_InAirOver( edict_t *me, const botpoint_t *p, const vec3_t feet )
+{
+	vec3_t  a, b;
+	trace_t tr;
+
+	VectorSet( a, p->x, p->y, p->z + 1.0f );
+	VectorSet( b, p->x, p->y, feet[2] - 4.0f );
+	tr = SV_Move( a, vec3_origin, vec3_origin, b, MOVE_NOMONSTERS, me, false );
+	return !tr.startsolid && tr.endpos[2] < feet[2] + 8.0f;
+}
+
 /* A door straight ahead on his way to `to`, 48 units of his hull's walk:
    2 while it moves, 1 shut and still, else 0. A door between two points
    is not at either (K13 PC, c1a2: the soda room's doors, opened from
@@ -2108,7 +2125,8 @@ void RP_Bot( void )
 		   the floor below, never jumped, and he walked into the wall
 		   under it, put on twice (K13 PC). Ladders and water keep 48 */
 		if((( p->act == ACT_DROP || p->act == ACT_SLIDE ) && dxy < 48.0f && dz > -40.0f )
-			|| ( dxy < 32.0f && (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? fabsf( dz ) < 48.0f : ( dz < 24.0f && dz > -40.0f ))))
+			|| ( dxy < 32.0f && (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? fabsf( dz ) < 48.0f : ( dz < 24.0f && dz > -40.0f )))
+			|| ( dxy < 32.0f && dz >= 24.0f && dz < 80.0f && p->act != ACT_JUMP && Bot_InAirOver( me, p, feet )))
 		{
 			if( p->last )
 			{
