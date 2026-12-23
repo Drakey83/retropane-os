@@ -3152,6 +3152,13 @@ mod image {
                 "runner: R993 -rpbeside: a TA armed beside a render only when the window's quickest render outlasts its slowest TA (rp_port::beside)"
             );
         }
+        if let Some(us) = seconds_after(&args[..arg_count], b"-rpbesideat") {
+            super::gfx::HOLD_END.with(|h| h.beside_at = us);
+            let _ = writeln!(
+                uart,
+                "runner: R1000 -rpbesideat {us}: a TA armed beside a render once the render is {us} us old"
+            );
+        }
         if args[..arg_count]
             .iter()
             .any(|a| a.to_bytes() == b"-rpbisect")

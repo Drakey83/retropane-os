@@ -115,6 +115,17 @@ impl Beside {
         self.tn = 0;
     }
 
+    /// Strict order still (a miss's spell not over at `now`).
+    pub fn backing(&mut self, now: u32) -> bool {
+        if let Some(t) = self.back_until {
+            if (t.wrapping_sub(now) as i32) > 0 {
+                return true;
+            }
+            self.back_until = None;
+        }
+        false
+    }
+
     /// The bound's two sides (us) for a TA of `words`: the render's floor
     /// (the quickest of the last [`RECENT`]) and the TA's ceiling with its
     /// eighth and margin; `None` until both windows are full.

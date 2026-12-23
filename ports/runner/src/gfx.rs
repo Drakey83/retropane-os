@@ -1469,6 +1469,13 @@ pub struct HoldEnd {
     /// put off, strict order costs the CPU nothing (it builds the next
     /// frame meanwhile), so ours takes the order that is certain.
     pub beside_ok: bool,
+    /// R1000's test (`-rpbesideat US`, 0 off): a TA armed beside a render
+    /// once the render is this old, by the frame or the pump. Run
+    /// today-0235: every scene lost beside a render (19 of 19 logged) fell
+    /// 10.8-13.4 ms into a 16-22 ms render, while 298 TAs that outlasted
+    /// their render's end lost 22: the hazard looks like a point inside
+    /// the render, not its end. A lost scene still backs off 4 s.
+    pub beside_at: u32,
     /// Frames whose TA waited for the render to end, and the time waited
     /// (from the frame call to the arm).
     held: u32,
@@ -1494,6 +1501,7 @@ pub static HOLD_END: rt::Global<HoldEnd> = rt::Global::new(HoldEnd {
     on: true,
     defer: true,
     beside_ok: false,
+    beside_at: 0,
     held: 0,
     held_us: 0,
     in_call: 0,
@@ -1725,6 +1733,15 @@ fn reads() -> (u32, u32) {
 /// R340: the 3D core's status word, or `None` if the read was ended by
 /// the bus time-out (the chip did not answer: the word is no answer, and
 /// the waits' own limits decide the hang).
+/// R1000 (`-rpbesideat`): the render in flight is old enough for a TA
+/// beside it, and no lost scene has the order strict.
+fn beside_at_now(o: &Open) -> bool {
+    let at = HOLD_END.with(|h| h.beside_at);
+    at > 0
+        && o.rendering.is_some_and(|t0| us_since(t0) >= at)
+        && !BESIDE.with(|b| b.backing(rt::ticks()))
+}
+
 fn status_word(regs: &mut Mmio) -> (u32, bool) {
     let t0 = rt::ticks();
     let v = regs.read32(MBX + reg::STATUS);
@@ -2302,7 +2319,7 @@ impl Chip {
                 h.in_call += 1;
                 h.in_call_us = h.in_call_us.wrapping_add(us_since(t0));
             });
-        } else if !o.render_done_now(regs) {
+        } else if !o.render_done_now(regs) && !beside_at_now(o) {
             return;
         }
         let d = o.defer_t0.take().map_or(0, us_since);
@@ -4311,7 +4328,24 @@ impl Screen for Chip {
                 && !o.render_done_now(regs)
             {
                 let elapsed = us_since(t0);
-                if !HOLD_END.with(|h| h.beside_ok)
+                let at = HOLD_END.with(|h| h.beside_at);
+                if at > 0 {
+                    if beside_at_now(o) {
+                        HOLD_END.with(|h| h.beside += 1);
+                    } else if HOLD_END.with(|h| h.defer) && o.pending.is_none() {
+                        defer = true;
+                    } else {
+                        let t1 = rt::ticks();
+                        let _ = o.wait_render(regs);
+                        if o.pending.is_some() {
+                            o.start_pending(regs);
+                        }
+                        HOLD_END.with(|h| {
+                            h.held += 1;
+                            h.held_us = h.held_us.wrapping_add(us_since(t1));
+                        });
+                    }
+                } else if !HOLD_END.with(|h| h.beside_ok)
                     || !BESIDE.with(|b| b.safe(words, elapsed, rt::ticks()))
                 {
                     if HOLD_END.with(|h| h.defer) && o.pending.is_none() {
