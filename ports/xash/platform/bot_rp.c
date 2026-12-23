@@ -135,6 +135,7 @@ static struct
 	double      forced_t;          // when a level change was last forced (0: none)
 	double      pressed_until;     // a use or jump being held
 	double      walk_t;            // his place last said (the walk line)
+	int         in_air;            // falling fast last frame (a landing rejoins ahead)
 	double      lift_t;            // a lift point reached: waiting on it since
 	int         lift_moved;        // and the lift has carried him
 	double      lift_use_t;        // its use last pressed
@@ -1784,6 +1785,11 @@ void RP_Bot( void )
 		if( VectorDistance( me->v.origin, bot.last_at ) > far )
 			Bot_Rejoin( me, bot.at, bot.n, "teleported" );
 	}
+	/* landed from a fall: on from the route's point he landed by, if it
+	   is ahead (a fall that took him past points, c1a1c's shaft) */
+	if(( me->v.flags & FL_ONGROUND ) && bot.in_air && bot.have )
+		Bot_Rejoin( me, bot.at + 1, bot.at + 9, "landed ahead" );
+	bot.in_air = !( me->v.flags & FL_ONGROUND ) && me->v.waterlevel == 0 && me->v.velocity[2] < -300.0f;
 	bot.last_t = now;
 	VectorCopy( me->v.origin, bot.last_at );
 	/* a second in: god mode (only if off: it toggles), every weapon */
@@ -2170,11 +2176,24 @@ void RP_Bot( void )
 		   "deathfall" sheet lies at z -704, its islands near 150; three
 		   reloads skipped the map, K13 2026-12-22). A safety net under
 		   every route, not a fix per gap. */
+		/* ...unless the route itself goes down there: one of its next 8
+		   points, within 768 across, no higher than 64 over his feet. He
+		   fell ahead, not off (K13, the emulator's c1a1c: down the shaft's
+		   slide he missed the ladder the speedrunner caught halfway and
+		   fell to the floor the route walks next; 223 under the ladder's
+		   point, he was put back up onto it) */
 		{
 			float below = Q_min( p->z, bot.at > 0 ? bot.p[bot.at - 1].z : p->z ) - 200.0f;
+			int   ahead = 0;
 
+			for( int k = bot.at + 1; k < bot.n && k <= bot.at + 8 && !ahead; k++ )
+			{
+				float kx = bot.p[k].x - feet[0], ky = bot.p[k].y - feet[1];
+
+				ahead = bot.p[k].z <= feet[2] + 64.0f && kx * kx + ky * ky < 768.0f * 768.0f;
+			}
 			if( !( me->v.flags & FL_ONGROUND ) && me->v.waterlevel == 0 && me->v.velocity[2] < -200.0f
-				&& feet[2] < below && now - bot.moved_t > 1.0 )
+				&& feet[2] < below && !ahead && now - bot.moved_t > 1.0 )
 			{
 				Bot_Say( "rp-bot: on %s falling off the route at (%.0f %.0f %.0f), %.0f under point %d: put on\n",
 					bot.map, feet[0], feet[1], feet[2], below + 200.0f - feet[2], bot.at + 1 );
@@ -2309,7 +2328,19 @@ void RP_Bot( void )
 			else
 				Bot_Face( feet, to, 1 );
 		}
-		else if( p->act == ACT_CLIMB || p->act == ACT_SWIM )
+		else if( me->v.movetype == MOVETYPE_FLY && p->z > feet[2] - 8.0f )
+		{
+			/* on a ladder, the point up or level with him (its top's
+			   point reached, the floor beyond it next): aimed from his
+			   feet, 32 over it, so he climbs on and over the lip. A floor
+			   point's level look on a ladder does nothing; he slid down
+			   it a unit a second (K13, the emulator's c1a1d, put on at
+			   its second ladder's top after 10 s) */
+			vec3_t over = { to[0], to[1], to[2] + 32.0f };
+
+			Bot_Face( feet, over, 1 );
+		}
+		else if( p->act == ACT_CLIMB || p->act == ACT_SWIM || me->v.movetype == MOVETYPE_FLY )
 			Bot_Face( feet, to, 1 );
 		else
 			Bot_Face( eye, to, 0 );
