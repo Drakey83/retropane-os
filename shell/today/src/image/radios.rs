@@ -1149,13 +1149,45 @@ pub(super) fn bt_events(
                     s.kind,
                     core::str::from_utf8(&s.name[..usize::from(s.len)]).unwrap_or("")
                 );
-                let paired = b.svc.host.bonds.get(&s.found.addr).is_some();
+                // R1018 (today-0239: the A50 twice in the Bluetooth list): a
+                // bonded device the search finds is its bond's row, under
+                // the bond's number. Under the search's number its first
+                // note, unnamed, matched no row and came as a second one,
+                // which took the name a moment later.
+                let bond = b
+                    .svc
+                    .host
+                    .bonds
+                    .slots()
+                    .find(|(_, d)| d.addr == s.found.addr)
+                    .map(|(i, d)| (0x80 + i as u8, d.kind));
+                if let Some((bid, kind)) = bond {
+                    let mut name = s.name;
+                    let mut len = s.len;
+                    if len == 0
+                        && let Some(d) = b.svc.host.bonds.get(&s.found.addr)
+                    {
+                        let n = d.name().len().min(32);
+                        name = [0u8; 32];
+                        name[..n].copy_from_slice(&d.name()[..n]);
+                        len = n as u8;
+                    }
+                    shell.radio_note(Note::Found {
+                        id: bid,
+                        name,
+                        len,
+                        kind: radio_kind(Some(kind)),
+                        paired: true,
+                        connected: bt_linked(b, &s.found.addr),
+                    });
+                    continue;
+                }
                 shell.radio_note(Note::Found {
                     id,
                     name: s.name,
                     len: s.len,
                     kind: radio_kind(s.kind),
-                    paired,
+                    paired: false,
                     connected: false,
                 });
             }
@@ -1172,6 +1204,10 @@ pub(super) fn bt_events(
             // a controller's descriptor and IDs kept in its bond: saved
             // again, so it reconnects with its layout and no SDP; its
             // map found in the controller list
+            // paired again, its old key refused (R1018): the new key saved
+            Event::Rekeyed(_) => {
+                bt_save_soon(b, ms);
+            }
             Event::Described(a) => {
                 bt_save_soon(b, ms);
                 bt_map(b, card, a);

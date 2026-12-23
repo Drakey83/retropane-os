@@ -73,6 +73,13 @@ pub mod ev {
 pub mod reason {
     /// Authentication failure.
     pub const AUTH_FAILED: u8 = 0x05;
+    /// The device refused the key kept for it (its authentication failed,
+    /// 0x05, or it said "PIN or key missing", 0x06) when this host
+    /// answered with its bond's key: it has paired since with another
+    /// host, or with this X51v under another program, and holds another
+    /// key (R1018, today-0239: the A50 refused the OS's key at every
+    /// call). Noted as HCI's "PIN or key missing".
+    pub const KEY_REFUSED: u8 = 0x06;
     /// Connection timeout (the device went without a word).
     pub const TIMED_OUT: u8 = 0x08;
     /// Rejected: limited resources (no free link, or a voice link before
@@ -647,8 +654,18 @@ impl<const N: usize> Links<N> {
                     o.cmd(op::ENCRYPT, &[&h.to_le_bytes(), &[1]])?;
                 } else {
                     let a = l.addr;
+                    // its kept key refused, outside a pairing of it: told
+                    // apart, so the caller can pair it again (R1018)
+                    let why = if matches!(status, 0x05 | 0x06)
+                        && bonds.key(&a).is_some()
+                        && self.pairing.is_none_or(|p| p.addr != Some(a))
+                    {
+                        reason::KEY_REFUSED
+                    } else {
+                        reason::AUTH_FAILED
+                    };
                     o.cmd(op::DISCONNECT, &[&h.to_le_bytes(), &[reason::AUTH_FAILED]])?;
-                    note(Note::Refused(a, reason::AUTH_FAILED));
+                    note(Note::Refused(a, why));
                 }
             }
             ev::ENCRYPTION_CHANGE => {

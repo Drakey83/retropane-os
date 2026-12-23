@@ -956,6 +956,39 @@ mod links {
         assert_eq!(out, cmd(op::PIN_NONE, &KB), "no PIN outside pairing");
     }
 
+    /// R1018 (today-0239): the A50, paired since under another program,
+    /// refused the OS's kept key at every call; told apart from a wrong
+    /// PIN, so the service can pair it again. A pairing's own failure
+    /// stays a refusal.
+    #[test]
+    fn a_kept_key_refused_is_told_apart_from_a_failed_pairing() {
+        for status in [0x05, 0x06] {
+            let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+            s.keep(&KB, &KEY);
+            run(&mut l, &mut s, &conn_req(&KB, 1));
+            run(&mut l, &mut s, &complete(0, 0x0E, &KB));
+            let (out, notes) = run(
+                &mut l,
+                &mut s,
+                &event(ev::AUTH_COMPLETE, &[status, 0x0E, 0]),
+            );
+            assert_eq!(out, cmd(op::DISCONNECT, &[0x0E, 0, reason::AUTH_FAILED]));
+            assert_eq!(notes, [Note::Refused(KB, reason::KEY_REFUSED)]);
+            assert_eq!(s.key(&KB), Some(KEY), "the old key stays until a new one");
+        }
+        let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());
+        s.keep(&KB, &KEY);
+        l.pair(Some(Pairing {
+            addr: Some(KB),
+            pin: [b'0'; 16],
+            len: 4,
+        }));
+        run(&mut l, &mut s, &conn_req(&KB, 1));
+        run(&mut l, &mut s, &complete(0, 0x0E, &KB));
+        let (_, notes) = run(&mut l, &mut s, &event(ev::AUTH_COMPLETE, &[0x05, 0x0E, 0]));
+        assert_eq!(notes, [Note::Refused(KB, reason::AUTH_FAILED)]);
+    }
+
     #[test]
     fn a_unit_key_a_failed_check_and_encryption_turned_off_each_close_the_link() {
         let (mut l, mut s): (Links<2>, Store) = (Links::new(), Store::default());

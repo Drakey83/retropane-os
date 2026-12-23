@@ -102,6 +102,9 @@ pub enum Event {
     /// A controller paired just now: its report descriptor read by SDP
     /// and kept in its bond (the caller saves the store again).
     Described(Addr),
+    /// A headset that refused its kept key paired again with a new one
+    /// (R1018): the caller saves the store.
+    Rekeyed(Addr),
     /// A headset's stream runs: the OS's sound goes to it (M6).
     Streaming(Addr),
     /// A headset's session ended: why, in words.
@@ -147,6 +150,7 @@ impl core::fmt::Debug for Event {
             Event::Paired(a) => ("Paired", Some(a)),
             Event::PairFailed(why) => return write!(f, "PairFailed({why:?})"),
             Event::Described(a) => ("Described", Some(a)),
+            Event::Rekeyed(a) => ("Rekeyed", Some(a)),
             Event::Streaming(a) => ("Streaming", Some(a)),
             Event::SinkOver(a, why) => return write!(f, "SinkOver({}, {why})", Hex(a)),
             Event::Offered(a, len) => return write!(f, "Offered({}, {len:?})", Hex(a)),
@@ -356,6 +360,9 @@ pub struct Service {
     map: Option<Mapped>,
     /// The headset the OS plays to (M6), from its page to its stream.
     sink: Option<crate::sink::Sink>,
+    /// A headset paired again just now, its key refused (R1018): told
+    /// as [`Event::Rekeyed`] once the notes are read.
+    rekeyed: Option<Addr>,
     /// The headset's stream reported running (once per start).
     told_streaming: bool,
     /// A headset's learned level changed in its bond (M6c): the caller
@@ -412,6 +419,7 @@ impl Service {
             map: None,
             sink: None,
             told_streaming: false,
+            rekeyed: None,
             levels_changed: false,
             busy_air: false,
             share: None,
@@ -451,6 +459,7 @@ impl Service {
             map: None,
             sink: None,
             told_streaming: false,
+            rekeyed: None,
             levels_changed: false,
             busy_air: false,
             share: None,
@@ -1412,6 +1421,9 @@ impl Service {
                 just_paired = Some(a);
             }
             self.pair_note(port, &n, note);
+            if let Some(a) = self.rekeyed.take() {
+                note(Event::Rekeyed(a));
+            }
             match n {
                 // a headset (paged by the OS, connecting to us, or paired
                 // just now): its session, not HID's device
@@ -1604,6 +1616,42 @@ impl Service {
         match *n {
             // stopped for Wi-Fi (R815): called again when it has joined
             Note::Refused(a, _) if a == s.addr && s.air.waiting() => true,
+            // R1018 (today-0239: the A50 refused the OS's kept key at every
+            // call, paired since under the A2DP test, and the OS called it
+            // again and again as one that "didn't answer"): its key refused,
+            // it is paired again once, with the headsets' fixed PIN, as the
+            // owner would by hand; the old key stays until a new one is made
+            // (paged once its refused link has gone: the radio holds one
+            // link to a device)
+            Note::Refused(a, reason::KEY_REFUSED) if a == s.addr && s.rekeyed == 0 => {
+                s.rekeyed = 1;
+                true
+            }
+            Note::Refused(a, reason::KEY_REFUSED) if a == s.addr => {
+                self.host.end_pairing();
+                s.give_up("it refused this X51v's key: pair it again");
+                true
+            }
+            Note::Gone(h, _) if s.link == Some(h) && s.rekeyed == 1 => {
+                s.rekeyed = 2;
+                s.link = None;
+                let a = s.addr;
+                if self
+                    .host
+                    .page_to_pair(port, &a, 1, 0, crate::FIXED_PINS[0])
+                    .is_err()
+                {
+                    self.host.end_pairing();
+                    s.give_up("the radio refused the page");
+                }
+                true
+            }
+            // paired again: pairing closed, the new key saved by the caller
+            Note::Bonded(a) if a == s.addr && s.rekeyed == 2 => {
+                self.host.end_pairing();
+                self.rekeyed = Some(a);
+                false
+            }
             // no answer: paged again, as a pairing is (the A50 missed its
             // first page, bta2dp-0023)
             Note::Refused(a, why)
