@@ -494,6 +494,22 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 
 		for( k = 0; k < bot.n; k++ )
 			lows += bot.p[k].low = (byte)Bot_Low( &bot.p[k] );
+		/* a jump up into a low place: low too (2), its landing point within
+		   48 being low, so everything asking where he fits there asks the
+		   ducked hull: the solid test, the put-on, the crouch jump. One
+		   rule for all of them: c1a4's point 8, a jump into a crouch-only
+		   gap, was tested with the standing hull, "inside something
+		   solid", put back three times (K13 PC). The walk up to it stays
+		   standing (2 is not 1 there). */
+		for( k = 0; k + 1 < bot.n; k++ )
+		{
+			const botpoint_t *q = &bot.p[k + 1];
+			float qx = q->x - bot.p[k].x, qy = q->y - bot.p[k].y, qz = q->z - bot.p[k].z;
+
+			if( bot.p[k].act == ACT_JUMP && !bot.p[k].low && q->low == 1
+				&& qx * qx + qy * qy + qz * qz < 48.0f * 48.0f )
+				bot.p[k].low = 2;
+		}
 		Bot_Say( "rp-bot: %s entered from %s: %s (%d points, %d legs, %d low)\n", map, from,
 			bot.have ? "its route" : "no route", bot.n, bot.legs, lows );
 	}
@@ -2621,7 +2637,7 @@ void RP_Bot( void )
 			Bot_Face( feet, to, 1 );
 		else
 			Bot_Face( eye, to, 0 );
-		Bot_Hold( "duck", &bot.ducking, p->low );
+		Bot_Hold( "duck", &bot.ducking, p->low == 1 );
 		Bot_Hold( "forward", &bot.forward, 1 );
 		Bot_Round( me, feet, to, dxy, riding, p, now );
 		if( p->act == ACT_JUMP && dxy < 120.0f && ( me->v.flags & FL_ONGROUND ) && now >= bot.pressed_until )
