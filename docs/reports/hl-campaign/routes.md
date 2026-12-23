@@ -13,7 +13,7 @@ The campaign bot's routes (R737, the roadmap's 7h7; design/hl-campaign-test.md "
 | 2 | c0a0b | c0a0a | c0a0c | **no** | 16134 | 0 | door 6, drop 5, jump 7 | at the edge: func_door mountain1, func_door mountain1, func_wall, func_wall; no way to: change level (aim -192 -2366 -1540; from -2388 3164 -481, 243707 of 324675 places reachable, nearest 780 -2204 -2000); nearest 1087 units |
 | 3 | c0a0c | c0a0b | c0a0d | **no** | 12323 | 0 | door 12, drop 2, jump 5 | at the edge: func_door doors2, func_wall, func_door doors2, func_door doors2; no way to: change level (aim 1674 212 1490; from -116 252 1569, 239748 of 284073 places reachable, nearest 1676 308 1347); nearest 172 units |
 | 4 | c0a0d | c0a0c | c0a0e | **no** | 9746 | 0 | crouch 371, drop 2, jump 1 | at the edge: func_pushable, func_wall, func_trackautochange goingdown, func_wall; no way to: change level (aim -530 -620 76; from 3492 2164 1569, 162728 of 195418 places reachable, nearest -1084 -620 -13); nearest 561 units |
-| 5 | c0a0e | c0a0d | c1a0 | **no** | 0 | 0 |  | no floor in the entry box ([-580.0, -640.0, 37.0], [-548.0, -608.0, 113.0]) |
+| 5 | c0a0e | c0a0d | c1a0 | **no** | 1781 | 0 | door 9, drop 1, jump 2 | the entry is a ride's: the route starts where it ends; at the edge: func_wall, func_wall, func_door_rotating, func_wall; no way to: change level (aim -2491 -587 -108; from -1124 -612 -13, 57729 of 79032 places reachable, nearest -2572 -588 -227); nearest 144 units |
 | 6 | c1a0 | c0a0e | c1a0d | yes | 2454 | 0 | door 9, jump 1 | door doors opens by itself or a scene: wait; door doorbars opens by itself or a scene: wait |
 | 7 | c1a0d | c1a0 | c1a0a | yes | 2650 | 2 | door 15, drop 1 |  |
 | 8 | c1a0a | c1a0d | c1a0b | yes | 6201 | 6 | door 31, drop 2 |  |
