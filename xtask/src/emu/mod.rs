@@ -2203,6 +2203,32 @@ fn boot_xash_card(
     Ok((format!("{log}\n{engine}"), sd))
 }
 
+/// `cargo xtask card-check <image>`: the image's first partition (or the
+/// whole image) checked read-only by the OS's own checker (K13: a tape on
+/// the emulator's card read back as corrupt after a run ended by its time
+/// limit with the tape still open).
+pub fn card_check(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("card-check <image>".into());
+    }
+    let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let start = if data.len() > 512 && data[510] == 0x55 && data[511] == 0xAA && data[450] != 0 {
+        u32::from_le_bytes([data[454], data[455], data[456], data[457]])
+    } else {
+        0
+    };
+    let mut v = rp_fat::AnyVolume::mount(card::Disk(data), start)
+        .map_err(|e| format!("{path}: {}", e.name()))?;
+    let h = v
+        .check(&mut vec![0u8; 4 << 20], &mut vec![0u8; 64 * 1024])
+        .map_err(|e| e.name().to_string())?;
+    println!(
+        "    card-check {path}: {}: {h:?}",
+        if h.clean() { "clean" } else { "NOT clean" }
+    );
+    Ok(())
+}
+
 /// The file at `path` on the card image `sd`, if it is there.
 fn xash_card_file(sd: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
     let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;

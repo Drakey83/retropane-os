@@ -518,7 +518,7 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
         for w in marks.windows(2) {
             simplify(&pts, w[0], w[1], tol, &mut keep);
         }
-        let mut out: Vec<Pt> = pts
+        let out: Vec<Pt> = pts
             .iter()
             .zip(&keep)
             .filter(|(_, k)| **k)

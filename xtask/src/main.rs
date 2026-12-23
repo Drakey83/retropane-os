@@ -336,6 +336,9 @@ commands:
             map by map and replayed exactly (docs/research/hl-taped-run.md)
   hl-bot [map] [secs] the campaign bot plays from a map on the PC build
             (R737; its lines in local/runs/hl-bot.txt)
+  card-check <image>  a card image's file system checked read-only by
+            the OS's own checker (rp_fat): files, lost clusters, chains
+            cross-linked or broken, sizes that don't match their chains
   hl-bot-map [log]  the bot's walk drawn on each map it visited, from
             above (K13): floors grey, his places white, put-ons red;
             from a bot or tape run's lines (default the live hl-bot log)
@@ -698,6 +701,7 @@ fn run_command() -> ExitCode {
         | "hl-route"
         | "hl-demo-routes"
         | "hl-bot-map"
+        | "card-check"
         | "motion-replay"
         | "fix-replay"
         | "hl-bot"
@@ -1416,6 +1420,7 @@ fn run_step(step: &str) -> Result {
         "hl-tape" => hl_tape(&args().skip(2).collect::<Vec<_>>()),
         "hl-demo-routes" => hl_demo_routes(args().nth(2)),
         "hl-bot-map" => hl_bot_map(args().nth(2)),
+        "card-check" => emu::card_check(&args().nth(2).unwrap_or_default()),
         "emu-xash-kit" => emu_xash_kit(args().nth(2).as_deref() == Some("--cf")),
         "xash-profile" => {
             let root = workspace_root();
