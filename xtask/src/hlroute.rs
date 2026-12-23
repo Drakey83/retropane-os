@@ -2409,6 +2409,90 @@ fn picture(nav: &Nav, reach: &[bool], aim: V3, from: u32) -> Vec<u8> {
     crate::ui_preview::png_rgb(w as u32, h as u32, &rgb)
 }
 
+/// One map's top-down picture with the bot's walk drawn on it (K13, the
+/// owner 2026-12-23: "you should be able to see what gordon is doing
+/// throughout a playthrough, to determine if he is getting stuck on a wall
+/// over and over"): the floors he can stand on grey (brighter higher), his
+/// places joined in white, his start green, his last place blue, each
+/// put-on a red cross. A pixel a 2x2 grid cell, as [`picture`].
+///
+/// # Errors
+/// The map's file can't be read or parsed.
+pub fn walk_picture(
+    valve: &Path,
+    map: &str,
+    walk: &[V3],
+    put_ons: &[V3],
+) -> Result<Vec<u8>, String> {
+    let p = valve.join("maps").join(format!("{map}.bsp"));
+    let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let bsp = Bsp::parse(&b).map_err(|e| format!("{map}: {e}"))?;
+    let nav = Nav::build(&Level::new(bsp));
+    let (mut x1, mut y1) = (1, 1);
+    let (mut z0, mut z1) = (f32::INFINITY, f32::NEG_INFINITY);
+    for n in &nav.nodes {
+        x1 = x1.max(n.cx + 1);
+        y1 = y1.max(n.cy + 1);
+        z0 = z0.min(n.feet);
+        z1 = z1.max(n.feet);
+    }
+    let (w, h) = (x1 as usize * 2, y1 as usize * 2);
+    let mut rgb = vec![16u8; w * h * 3];
+    let mut put = |cx: i32, cy: i32, c: [u8; 3]| {
+        if cx < 0 || cy < 0 || cx >= x1 || cy >= y1 {
+            return;
+        }
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let (x, y) = (cx as usize * 2 + dx, (y1 - 1 - cy) as usize * 2 + dy);
+                rgb[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&c);
+            }
+        }
+    };
+    for n in &nav.nodes {
+        let t = ((n.feet - z0) / (z1 - z0).max(1.0) * 140.0) as u8;
+        put(n.cx, n.cy, [40 + t / 2, 40 + t / 2, 40 + t / 2]);
+    }
+    let cell = |p: V3| {
+        (
+            ((p[0] - nav.min[0]) / CELL).floor() as i32,
+            ((p[1] - nav.min[1]) / CELL).floor() as i32,
+        )
+    };
+    for pair in walk.windows(2) {
+        let (a, b) = (cell(pair[0]), cell(pair[1]));
+        let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).max(1);
+        for k in 0..=steps {
+            put(
+                a.0 + (b.0 - a.0) * k / steps,
+                a.1 + (b.1 - a.1) * k / steps,
+                [255, 255, 255],
+            );
+        }
+    }
+    let mut mark = |p: V3, c: [u8; 3], cross: bool| {
+        let (x, y) = cell(p);
+        for d in -4..=4 {
+            if cross {
+                put(x + d, y + d, c);
+                put(x + d, y - d, c);
+            } else {
+                for e in -3..=3 {
+                    put(x + d.clamp(-3, 3), y + e, c);
+                }
+            }
+        }
+    };
+    if let (Some(&a), Some(&z)) = (walk.first(), walk.last()) {
+        mark(a, [40, 220, 60], false);
+        mark(z, [60, 120, 255], false);
+    }
+    for &p in put_ons {
+        mark(p, [255, 40, 40], true);
+    }
+    Ok(crate::ui_preview::png_rgb(w as u32, h as u32, &rgb))
+}
+
 /// `cargo xtask hl-route`: every campaign map routed, the routes in
 /// `target/hl-route`, the summary in `docs/reports/hl-campaign/routes.md`.
 pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String> {

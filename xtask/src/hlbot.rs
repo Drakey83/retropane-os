@@ -445,3 +445,107 @@ mod tests {
         assert!(a.contains("-rpbase /rp-xash/game -rodir /Ports"));
     }
 }
+
+/// One map visit in a bot's lines: the map, his places in order (each
+/// "on MAP n s in ... at (x y z)" and the place he left from) and where
+/// each put-on set him (K13: [`crate::hlroute::walk_picture`] draws them).
+#[derive(Debug, Default, PartialEq)]
+pub struct Walk {
+    pub map: String,
+    pub at: Vec<[f32; 3]>,
+    pub put_ons: Vec<[f32; 3]>,
+}
+
+/// The last "(x y z)" in a line.
+fn place(line: &str) -> Option<[f32; 3]> {
+    let open = line.rfind('(')?;
+    let close = open + line[open..].find(')')?;
+    let mut it = line[open + 1..close]
+        .split_whitespace()
+        .map(str::parse::<f32>);
+    Some([it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?])
+}
+
+/// A bot run's lines split into its map visits, in order.
+#[must_use]
+pub fn walks(lines: &str) -> Vec<Walk> {
+    let mut out: Vec<Walk> = Vec::new();
+    for l in lines.lines() {
+        let Some(at) = l.find("rp-bot: ") else {
+            continue;
+        };
+        let l = &l[at + 8..];
+        if let Some((map, _)) = l.split_once(" entered from") {
+            out.push(Walk {
+                map: map.to_string(),
+                ..Walk::default()
+            });
+        } else if let Some(rest) = l.strip_prefix("walk ") {
+            let mut it = rest.split_whitespace();
+            let map = it.next().unwrap_or("");
+            let v: Vec<f32> = it.filter_map(|x| x.parse().ok()).collect();
+            if v.len() == 3 && out.last().is_some_and(|w| w.map == map) {
+                out.last_mut().unwrap().at.push([v[0], v[1], v[2]]);
+            }
+        } else if let Some(rest) = l.strip_prefix("on ") {
+            let map = rest.split([' ', ':']).next().unwrap_or("");
+            if rest.contains(" s in, point ") && out.last().is_some_and(|w| w.map == map) {
+                if let Some(p) = place(l) {
+                    out.last_mut().unwrap().at.push(p);
+                }
+            }
+        } else if let Some(rest) = l.strip_prefix("assist ") {
+            let map = rest
+                .split(" on ")
+                .nth(1)
+                .and_then(|r| r.split(':').next())
+                .unwrap_or("");
+            if rest.contains(": put ") && out.last().is_some_and(|w| w.map == map) {
+                if let Some(p) = place(l) {
+                    out.last_mut().unwrap().put_ons.push(p);
+                }
+            }
+        } else if l.contains(" left for ") {
+            let map = l.split(' ').next().unwrap_or("");
+            if out.last().is_some_and(|w| w.map == map) {
+                if let Some(p) = place(l) {
+                    out.last_mut().unwrap().at.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    #[test]
+    fn walks_split_by_map_with_places_and_put_ons() {
+        let log = "rp-bot: c0a0 entered from (start): its route (156 points, 1 legs, 0 low)\n\
+                   rp-bot: on c0a0 2 s in, point 2 of 156, at (2858 2807 496), 0 assists\n\
+                   [00:01] rp-bot: on c0a0 4 s in, point 3 of 156, at (2668 2811 496), 0 assists\n\
+                   rp-bot: walk c0a0 2700 2810 496\n\
+                   rp-bot: on c0a0 blocked before point 4: round it to the left\n\
+                   rp-bot: assist 1 on c0a0: put 180 units on, at point 5 of 156 (-2452 3156 -481)\n\
+                   rp-bot: c0a0 left for c0a0a after 38.5 s, 0 assists, from (-2307 -2272 496)\n\
+                   rp-bot: c0a0a entered from c0a0: its route (212 points, 1 legs, 0 low)\n\
+                   rp-bot: on c0a0a 2 s in, point 1 of 212, at (-1758 -1491 47), 0 assists\n";
+        let w = walks(log);
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0].map, "c0a0");
+        assert_eq!(
+            w[0].at,
+            vec![
+                [2858.0, 2807.0, 496.0],
+                [2668.0, 2811.0, 496.0],
+                [2700.0, 2810.0, 496.0],
+                [-2307.0, -2272.0, 496.0]
+            ]
+        );
+        assert_eq!(w[0].put_ons, vec![[-2452.0, 3156.0, -481.0]]);
+        assert_eq!(w[1].map, "c0a0a");
+        assert_eq!(w[1].at.len(), 1);
+    }
+}

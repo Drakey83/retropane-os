@@ -131,6 +131,7 @@ static struct
 	int         no_fights;         // fights held the route too long: none till the next point
 	double      forced_t;          // when a level change was last forced (0: none)
 	double      pressed_until;     // a use or jump being held
+	double      walk_t;            // his place last said (the walk line)
 	int         assists, maps;
 	int         total_assists;
 	int         untaken;           // forced level changes in a row that didn't take
@@ -1794,6 +1795,14 @@ void RP_Bot( void )
 	   stall's place, and its silence means the engine stopped (R782) */
 	/* every 2 s in a map's first 10 s, where a level change straight
 	   back shows its way (c2a2f to c2a2e in 5.5 s, the fourth whole run) */
+	/* his place each second of play, short (K13: `cargo xtask hl-bot-map`
+	   draws the walk on the map from above, so a run is looked at map by
+	   map for a wall walked into again and again) */
+	if( now - bot.walk_t >= 1.0 || now < bot.walk_t )
+	{
+		bot.walk_t = now;
+		Bot_Say( "rp-bot: walk %s %.0f %.0f %.0f\n", bot.map, me->v.origin[0], me->v.origin[1], me->v.origin[2] );
+	}
 	if( now - bot.beat_t >= ( now - bot.t0 <= 10.0 ? 2.0 : 30.0 ))
 	{
 		bot.beat_t = now;
