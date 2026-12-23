@@ -696,6 +696,30 @@ static int Bot_DoorAt( edict_t *me, const botpoint_t *p )
 	return 0;
 }
 
+/* A door straight ahead on his way to `to`, 48 units of his hull's walk:
+   2 while it moves, 1 shut and still, else 0. A door between two points
+   is not at either (K13 PC, c1a2: the soda room's doors, opened from
+   inside as a scripted scientist runs out through their trigger once the
+   player steps up; the bot was put on through them twice) */
+static int Bot_DoorAhead( edict_t *me, const vec3_t to )
+{
+	vec3_t  dir, a1;
+	trace_t tr;
+	float   l;
+
+	VectorSubtract( to, me->v.origin, dir );
+	dir[2] = 0.0f;
+	l = VectorLength( dir );
+	if( l < 1.0f )
+		return 0;
+	VectorMA( me->v.origin, 48.0f / l, dir, a1 );
+	tr = SV_Move( me->v.origin, me->v.mins, me->v.maxs, a1, MOVE_NOMONSTERS, me, false );
+	if( tr.fraction >= 1.0f || !tr.ent || tr.ent == svgame.edicts
+		|| Q_strncmp( SV_GetString( tr.ent->v.classname ), "func_door", 9 ))
+		return 0;
+	return VectorLength( tr.ent->v.velocity ) > 1.0f || VectorLength( tr.ent->v.avelocity ) > 1.0f ? 2 : 1;
+}
+
 /* Something to land on at point `p` now: a trace down from 18 over it to
    40 under it, moving things counted (a train, a platform). A jump or a
    drop onto a moving platform is made when the platform is there, as a
@@ -2206,6 +2230,8 @@ void RP_Bot( void )
 		   what a button sent for */
 		if( p->act == ACT_DOOR || now - bot.best_t > 1.0 )
 			door = Bot_DoorAt( me, p );
+		if( !door && now - bot.best_t > 1.0 )
+			door = Bot_DoorAhead( me, to );
 		if( door == 2 )
 			bot.best_t = now;
 		/* a ride, while it moves, is waited out (K13: the c0a0 trams
