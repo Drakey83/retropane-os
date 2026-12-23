@@ -584,6 +584,73 @@ static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dx
 	Bot_Hold( "moveright", &bot.right, want_r );
 }
 
+/* Why a level change he stands at didn't fire (K13: about 30 of the
+   recording's maps were left by a forced change at the route's last
+   point): the nearest trigger_changelevel, whether it is live (a solid
+   trigger) or off till something turns it on, and whether his box
+   overlaps it, said once per forced change */
+static void Bot_WhyNoChange( void )
+{
+	const edict_t *me = Bot_Player( );
+	const edict_t *best = NULL;
+	float         best_d = 1e9f;
+	int           i;
+
+	if( !me )
+		return;
+	for( i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+		vec3_t        c;
+		float         d;
+
+		if( e->free || Q_strcmp( SV_GetString( e->v.classname ), "trigger_changelevel" ))
+			continue;
+		VectorAverage( e->v.absmin, e->v.absmax, c );
+		d = VectorDistance( c, me->v.origin );
+		if( d < best_d )
+		{
+			best_d = d;
+			best = e;
+		}
+	}
+	if( !best )
+	{
+		Bot_Say( "rp-bot: on %s no trigger_changelevel at all\n", bot.map );
+		return;
+	}
+	Bot_Say( "rp-bot: on %s the nearest level change is %.0f away, solid %d (%s), box (%.0f %.0f %.0f)-(%.0f %.0f %.0f), his (%.0f %.0f %.0f)-(%.0f %.0f %.0f): %s\n",
+		bot.map, best_d, best->v.solid, best->v.solid == SOLID_TRIGGER ? "live" : "off",
+		best->v.absmin[0], best->v.absmin[1], best->v.absmin[2], best->v.absmax[0], best->v.absmax[1], best->v.absmax[2],
+		me->v.absmin[0], me->v.absmin[1], me->v.absmin[2], me->v.absmax[0], me->v.absmax[1], me->v.absmax[2],
+		( me->v.absmin[0] <= best->v.absmax[0] && me->v.absmax[0] >= best->v.absmin[0]
+		&& me->v.absmin[1] <= best->v.absmax[1] && me->v.absmax[1] >= best->v.absmin[1]
+		&& me->v.absmin[2] <= best->v.absmax[2] && me->v.absmax[2] >= best->v.absmin[2] ) ? "inside it" : "not inside it" );
+}
+
+/* The long jump module, once he has it (Xen's start): the movement code's
+   own test (pm_shared: physinfo "slj" 1; ducking just begun, moving):
+   560 units a second across and 299 up, where a plain jump gives 320 and
+   268. A player crosses Xen's islands with it (K13: the recording fell
+   off c4a1e's route 14 times, a plain jump's reach assumed) */
+static int Bot_LongJump( void )
+{
+	return svs.clients && Info_ValueForKey( svs.clients[0].physinfo, "slj" )[0] == '1';
+}
+
+/* the jump itself: the long one as a player makes it, crouch then jump
+   in the next frame while running, else a plain jump */
+static void Bot_Jump( void )
+{
+	if( Bot_LongJump( ))
+	{
+		Cbuf_AddText( "+duck\nwait\n+jump\nwait\n-jump\nwait\n-duck\n" );
+		bot.ducking = 0;
+	}
+	else
+		Cbuf_AddText( "+jump\nwait\n-jump\n" );
+}
+
 /* Gordon stands on something that moves by itself (a lift, a train, the
    intro's tram): its velocity or its turning; or on a train no player
    drives (func_tracktrain's "no control", spawnflag 2: the intro's tram),
@@ -1305,6 +1372,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 		bot.total_assists++;
 		Bot_Say( "rp-bot: assist %d on %s: point %d is the level change: changed level to %s\n",
 			bot.assists, bot.map, bot.at + 1, bot.to );
+		Bot_WhyNoChange( );
 		bot.forced_t = sv.time;
 		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 		return;
@@ -1980,8 +2048,9 @@ void RP_Bot( void )
 
 			if( h > 64.0f && ox * ox + oy * oy < 64.0f * 64.0f )
 			{
-				float t = ( 268.0f + sqrtf( 268.0f * 268.0f + 2.0f * 800.0f * h )) / 800.0f;
-				float reach = 320.0f * t + 32.0f;
+				float up = Bot_LongJump( ) ? 299.0f : 268.0f, across = Bot_LongJump( ) ? 560.0f : 320.0f;
+				float t = ( up + sqrtf( up * up + 2.0f * 800.0f * h )) / 800.0f;
+				float reach = across * t + 32.0f;
 				float gap = sqrtf( gx * gx + gy * gy );
 
 				if( gap > reach )
@@ -2051,8 +2120,9 @@ void RP_Bot( void )
 
 					if( c != CONTENTS_WATER && c != CONTENTS_SLIME && c != CONTENTS_LAVA )
 					{
-						float t = ( 268.0f + sqrtf( 268.0f * 268.0f + 1600.0f * Q_max( h, -44.0f ))) / 800.0f;
-						float reach = 320.0f * t;
+						float up = Bot_LongJump( ) ? 299.0f : 268.0f, across = Bot_LongJump( ) ? 560.0f : 320.0f;
+						float t = ( up + sqrtf( up * up + 1600.0f * Q_max( h, -44.0f ))) / 800.0f;
+						float reach = across * t;
 
 						if( dxy <= reach )
 						{
@@ -2061,7 +2131,7 @@ void RP_Bot( void )
 								bot.pressed_until = now + 0.5;
 								Bot_Face( eye, to, 0 );
 								Bot_Hold( "forward", &bot.forward, 1 );
-								Cbuf_AddText( "+jump\nwait\n-jump\n" );
+								Bot_Jump( );
 								Bot_Say( "rp-bot: on %s a gap before point %d (%.0f across, %.0f down): jumped\n",
 									bot.map, bot.at + 1, dxy, h );
 							}
@@ -2097,7 +2167,12 @@ void RP_Bot( void )
 		if( p->act == ACT_JUMP && dxy < 120.0f && ( me->v.flags & FL_ONGROUND ) && now >= bot.pressed_until )
 		{
 			bot.pressed_until = now + 0.5;
-			Cbuf_AddText( "+jump\nwait\n-jump\n" );
+			/* a short hop stays a plain jump: the long one would carry him
+			   560 units a second past a near landing */
+			if( dxy > 96.0f )
+				Bot_Jump( );
+			else
+				Cbuf_AddText( "+jump\nwait\n-jump\n" );
 		}
 		if( p->act == ACT_BREAK && now - bot.best_t > 2.0 )
 			Cbuf_AddText( "+attack\nwait\n-attack\n" );
