@@ -6689,6 +6689,22 @@ impl Shell {
     /// look's light words, light under the light look's dark ones). Not
     /// the sky's glyphs nor the weather's word shadows (they are the
     /// words' own glow already).
+    /// The bar's words and marks from `start` kept light over a desktop
+    /// theme's own bars in the light look (R1028: Classic's blue bars read
+    /// black words at 3.16:1, lifted only by the white halo; XP and
+    /// Windows Mobile drew white words on their blue bars).
+    fn desk_bar_ink(&self, f: &mut Frame, start: usize) {
+        if self.light() && self.desk_bars_drawn.get() {
+            f.map_colors_from(start, |c, _| {
+                if c == TEXT || c == DIM || c == EDGE_LIGHT {
+                    rp_app::kit::keep(c)
+                } else {
+                    c
+                }
+            });
+        }
+    }
+
     fn glow_pass(&self, f: &mut Frame, start: usize) {
         // R1010 (the owner, 2026-12-23, radio kit d91b8edc: "today screen
         // text is still not dark like it should be, it is on every other
@@ -6699,9 +6715,11 @@ impl Shell {
         // words at 4.5:1 alone at every glass and shade (the shell's
         // contrast test, the sliders' ends and the owner's), so its dark
         // words draw crisp, as iOS's light look does; the windowed screens
-        // (whose glass darkens over their backdrop as it turns opaque) and
-        // a desktop theme's home (Classic's words on its own bars) keep it.
-        let halo = !self.light() || self.screen != Screen::Today || self.has_desk();
+        // (whose glass darkens over their backdrop as it turns opaque) keep
+        // it
+        // (R1028: Classic's bar words kept white on its blue bars, its home
+        // too).
+        let halo = !self.light() || self.screen != Screen::Today;
         f.glow_words(start, |font, c| {
             core::ptr::eq(font, &sky::SKY)
                 || core::ptr::eq(font, self.clouds)
@@ -7202,6 +7220,7 @@ impl Shell {
         // shell's.
         let desk_bars = self.desk_bars(f);
         self.desk_bars_drawn.set(desk_bars);
+        let bar_ink = f.len();
         if !desk_bars {
             f.push(Cmd::HGradient {
                 r: TITLE,
@@ -7314,6 +7333,7 @@ impl Shell {
         // on its speaker (R778).
         self.decorate(f, Target::Bar);
         self.decorate(f, Target::Volume);
+        self.desk_bar_ink(f, bar_ink);
 
         // On the planes too (R470): screen 0 draws the app's part inside
         // the window, Today kept round it.
@@ -7380,7 +7400,9 @@ impl Shell {
         }
 
         // Softkeys and the notice between them.
+        let keys_ink = f.len();
         self.softkey_bar(f, self.softkeys());
+        self.desk_bar_ink(f, keys_ink);
         if reveal.is_some() {
             f.clip(None);
         }
