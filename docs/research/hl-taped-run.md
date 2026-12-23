@@ -538,3 +538,24 @@ anything else is built.
     a segmented run must make each load a start of its own and keep the
     client's draws out of the world, and this does both, from the
     segment's own numbers.
+- 2026-12-22, 19:00: **retape 5, the whole game, every segment exact.**
+  Taped from c0a0 on the engine with the three fixes above (home
+  `target/hl-tape-r5`, engine `xash-pc-r21`), each segment checked alone
+  as it finished: 0 to 98 replayed exactly, c1a2, c1a3 and c1a3a
+  included (the drifts of every earlier retape). Then the whole game's
+  replay in one process from c0a0 (`hl-tape play`): 0 to 98 exact
+  (about 390,000 frames), 99 drifted at its first mark.
+  - c4a3 first stalled: the Nihilanth at 1 health rose to 2,100 units
+    over him and stayed. It holds itself at his height plus up to 1,000
+    (more each think it can't see him), under its map's ceiling, and its
+    head (group 2) opens on top; the bot's vantage search began 1,000
+    over the target and never met the arena's high floors. Now from
+    3,000 over, 2,600 across, twelve floors a column: the boss died 91 s
+    into the fight (a put-on to a floor at z 2,296).
+  - Segment 99 was taped on from its save (`record from:99`), which saved
+    and loaded it again before taping and began a server tick on (1.1501);
+    the replay reached c4a3 by its level change and began at 1.1000. Now
+    a run from segment N starts from N's save as loaded, as a lone check
+    did. Retaped so (3,878 frames, the boss dead in 91 s, on to c5a1) and
+    `hl-tape play 98`: c4a1f into c4a3 replayed exactly (434 frames, 13
+    marks; 3,878 frames, 121 marks).
