@@ -601,3 +601,28 @@ anything else is built.
     N`, the X51v's own save at its start) when a leg ends short of the
     game's end, as every segment was proven cold on the PC; a segment
     that ends two legs stops the run.
+
+### Run 10 (2026-12-23): the first unbroken run, and the leak found
+
+One run from c0a0 with no reloads (card log 0019), on the engine with the
+surface trim and the sound purge. Segments 0-11 replayed exactly, c1a1 to
+c1a1f were finished by the bot; at the change into c1a1b (26 minutes in)
+the map's 2.97 MiB file was refused with 5.2 MiB free in the large-block
+region: its largest hole was 2.3 MiB, the rest cut up by long-lived 64-128
+KiB texture blocks and models.
+
+The texture list at each segment's start (new in this kit) named the
+cause: the renderer's textures climbed from 815 (segment 8) to 1,059
+(segment 14), 652 of them model skins, the apache's, loader's, forklift's
+and G-Man's among them, though their maps were long gone. Only the current
+map's world textures were held: world textures were freed, model skins
+never. ref_soft's `Mod_UnloadTextures` has the studio case commented out
+(`// Mod_StudioUnloadTextures( mod->cache.data );`), where ref_gl calls it:
+every model a map change freed left its skins behind for the whole game.
+A leak a player would hit, not a test artifact.
+
+Fixes (R1003): the call restored, as ref_gl has it; and a refused
+allocation now also frees, at once, the models the last map used that the
+new map hasn't asked for (the engine frees exactly those once the map is
+in: `Mod_FreeUnused`), so the old map's models and the new map's file never
+have to fit at the same time, GoldSrc's flushable cache brought back.
