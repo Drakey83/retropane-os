@@ -466,6 +466,13 @@ static void T_Begin( void )
 			if( b.time != sv.time )
 				Con_Printf( "rp-tape: segment %d begins at server time %.4f, taped at %.4f\n", tape.seg, sv.time,
 					b.time );
+			/* the clock to the tape's own to the last bit, within a
+			   millisecond: the X51v's held start reached 1.1000 by a
+			   step summed another way, 2.7e-8 s off the PC's, at the
+			   same place and speed, and its first mark failed on that
+			   alone (K13's seventh X51v run, 2026-12-23) */
+			if( fabs( b.time - sv.time ) < 0.001 )
+				sv.time = b.time;
 		}
 	}
 	tape.state = T_RUN;

@@ -566,8 +566,21 @@ pub fn taped(root: &Path, routes: &Path) -> Result<(), String> {
             "==> hl-campaign taped: leg {leg} from {}",
             from.map_or("c0a0".to_string(), |n| format!("segment {n}"))
         );
+        let began = std::time::SystemTime::now();
         let ran = bot_with(root, &words, "c0a0", routes);
-        let log = newest_cardlog(root);
+        // the leg's own log, never an older leg's (K13's eighth run read
+        // the leg before's when this one's wasn't saved, and began its
+        // next leg 22 segments on)
+        let log = newest_cardlog(root).filter(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t >= began)
+        });
+        if log.is_none() {
+            return Err(format!(
+                "leg {leg}: its card log wasn't saved (cargo xtask cardlog, then the run again from its last segment)"
+            ));
+        }
         let text = log
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())

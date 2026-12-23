@@ -1465,8 +1465,22 @@ fn whole_from_card(root: &Path, lines: &[String]) {
         return;
     }
     eprintln!("    the loader's copy is cut short: the whole run from the cards");
-    if let Err(e) = cardlog(root, None, None) {
-        eprintln!("    the card log: {e}");
+    // K13's eighth X51v run (2026-12-23): the loader refused the read
+    // "card busy: the PC is writing" the moment the run came back (Windows
+    // taking the drive back), and the leg's log was never saved; the
+    // refusal is a time window, so the read is asked again until it ends
+    for n in 1..=12 {
+        match cardlog(root, None, None) {
+            Err(e) if e.contains("card busy") && n < 12 => {
+                eprintln!("    the card log: {e}: asked again in 10 s");
+                std::thread::sleep(std::time::Duration::from_secs(10));
+            }
+            Err(e) => {
+                eprintln!("    the card log: {e}");
+                break;
+            }
+            Ok(()) => break,
+        }
     }
     // R951 (today-0208): read the moment the run came back, the log showed
     // 6,382 B with no closing line; read again later, all 148,643 B and
