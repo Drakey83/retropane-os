@@ -2350,9 +2350,19 @@ void RP_Bot( void )
 		if( p->act == ACT_JUMP && dxy < 120.0f && ( me->v.flags & FL_ONGROUND ) && now >= bot.pressed_until )
 		{
 			bot.pressed_until = now + 0.5;
+			/* up into a low place (a vent, under a pipe): the crouch jump,
+			   up standing, then ducked in the air, which lifts his feet 18
+			   more (63 against 45); jumped ducked he rose 45 and fell back
+			   under c1a2's 42-unit vents, put on six times (K13, the
+			   emulator) */
+			if( p->low )
+			{
+				Cbuf_AddText( "-duck\nwait\nwait\n+jump\nwait\nwait\nwait\n+duck\nwait\n-jump\n" );
+				bot.ducking = 1;
+			}
 			/* a short hop stays a plain jump: the long one would carry him
 			   560 units a second past a near landing */
-			if( dxy > 96.0f )
+			else if( dxy > 96.0f )
 				Bot_Jump( );
 			else
 				Cbuf_AddText( "+jump\nwait\n-jump\n" );
