@@ -1716,6 +1716,21 @@ pub(super) fn wifi_pass(
             told = true;
         }
     }
+    // R1046 (today-0263: docked, Wi-Fi off, the radio never moved): the
+    // station's connection needs the generator (ports, sequence, TLS)
+    // over the dock as over the air, and it was seeded only when Wi-Fi
+    // switched on: seeded as soon as a station or a list is wanted
+    if crate::osradio::active()
+        && let Some(b) = bt.as_deref_mut()
+        && b.rng.is_none()
+        && b.seeding.is_none()
+    {
+        let _ = writeln!(
+            RunLog,
+            "radio: the generator seeded for the station (R1046)"
+        );
+        b.seeding = rp_wifi_x51v::Seeding::start(&mut RunLog);
+    }
     let mut files = OsFiles(card);
     let mut g = bt.and_then(|b| b.rng.as_mut());
     // the join waits for the generator (seeded beside the scan)

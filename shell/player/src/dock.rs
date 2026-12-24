@@ -23,6 +23,9 @@ use rp_net::tcp::Heard;
 /// Bytes held each way: a question's worth to the PC, an answer's from it.
 pub const ROOM: usize = 4096;
 
+/// The longest host the dock's relay dials (R1046).
+pub const HOST_MAX: usize = 128;
+
 /// The dock's socket's handle (never one of the stack's: it has one).
 const DOCK_SOCK: usize = usize::MAX;
 
@@ -56,6 +59,10 @@ pub struct Pipe {
     inb: [u8; ROOM],
     in_at: usize,
     in_n: usize,
+    /// R1046: the internet host the relay dials for an open (none: the
+    /// open is LegacySync's, on the relay's own PC).
+    host: [u8; HOST_MAX],
+    host_n: usize,
 }
 
 impl Pipe {
@@ -73,6 +80,8 @@ impl Pipe {
             inb: [0; ROOM],
             in_at: 0,
             in_n: 0,
+            host: [0; HOST_MAX],
+            host_n: 0,
         }
     }
 
@@ -93,6 +102,13 @@ impl Pipe {
                 self.state = State::Call(true);
                 line.put(b"RPNET PIPE CALL ", &[self.call_n]);
                 &self.call[..self.call_n]
+            }
+            // R1046: an internet host dialed by the relay (the X51v's own
+            // connection, its TLS end to end: the relay only carries bytes)
+            State::Open(port, false) if self.host_n > 0 => {
+                self.state = State::Open(port, true);
+                line.put(b"RPNET PIPE DIAL ", &[usize::from(port), self.host_n]);
+                &self.host[..self.host_n]
             }
             State::Open(port, false) => {
                 self.state = State::Open(port, true);
@@ -256,7 +272,9 @@ impl<const RX: usize> Conn<'_, RX> {
         match self {
             Self::Air(t) => t.write(b),
             Self::Dock(p) => {
-                if !matches!(p.state, State::Up(_)) {
+                // (R1046: queued while it opens too, a plain request
+                // written at once; sent once the relay has it open)
+                if !matches!(p.state, State::Up(_) | State::Open(..)) {
                     return 0;
                 }
                 let k = (ROOM - p.out_n).min(b.len());
@@ -271,7 +289,7 @@ impl<const RX: usize> Conn<'_, RX> {
     pub fn room(&mut self) -> usize {
         match self {
             Self::Air(t) => t.room(),
-            Self::Dock(p) if matches!(p.state, State::Up(_)) => ROOM - p.out_n,
+            Self::Dock(p) if matches!(p.state, State::Up(_) | State::Open(..)) => ROOM - p.out_n,
             Self::Dock(_) => 0,
         }
     }
@@ -376,6 +394,7 @@ impl<const RX: usize> Net<RX> {
         if self.dock {
             let n = msg.len().min(CALL_MAX);
             self.pipe.clear();
+            self.pipe.host_n = 0;
             self.pipe.call[..n].copy_from_slice(&msg[..n]);
             self.pipe.call_n = n;
             self.pipe.state = State::Call(false);
@@ -401,8 +420,22 @@ impl<const RX: usize> Net<RX> {
         self.pipe.heard = None;
     }
 
+    /// R1046 (the owner, 2026-12-24: radio on the dock with no LegacySync):
+    /// the next [`Self::connect`] over the dock dials `host` on the
+    /// internet (the relay connects; nothing looked up here), not
+    /// LegacySync. False: too long for the relay's line.
+    pub fn dial(&mut self, host: &[u8]) -> bool {
+        let n = host.len();
+        if n == 0 || n > HOST_MAX {
+            return false;
+        }
+        self.pipe.host[..n].copy_from_slice(host);
+        self.pipe.host_n = n;
+        true
+    }
+
     /// A connection opened to `remote` (over the dock: LegacySync's port
-    /// on the PC the relay runs on, whatever the address).
+    /// on the PC the relay runs on, or the host [`Self::dial`] named).
     pub fn connect(&mut self, remote: (rp_net::Ip, u16), port: u16, iss: u32) -> Option<Sock> {
         if self.dock {
             self.pipe.clear();
@@ -427,6 +460,7 @@ impl<const RX: usize> Net<RX> {
                 self.pipe.state = State::Idle;
             }
             self.pipe.clear();
+            self.pipe.host_n = 0;
             self.dock = false;
         } else {
             self.stack.release(s);
@@ -441,6 +475,27 @@ mod tests {
     fn ask(p: &mut Pipe, poll: bool) -> Option<std::vec::Vec<u8>> {
         let mut out = [0u8; 600];
         p.ask(&mut out, poll).map(|n| out[..n].to_vec())
+    }
+
+    /// R1046: an internet host dialed over the dock (no lookup, no call):
+    /// the relay is told the host and port, then bytes flow as LegacySync's.
+    #[test]
+    fn a_dock_connection_dials_an_internet_host() {
+        let mut net = Net::<1024>::new([0; 6]);
+        net.dock = true;
+        assert!(net.dial(b"de1.api.radio-browser.info"));
+        let s = net.connect(([0; 4], 443), 1, 2).unwrap();
+        assert_eq!(
+            ask(&mut net.pipe, false).unwrap(),
+            b"RPNET PIPE DIAL 443 26\nde1.api.radio-browser.info"
+        );
+        net.pipe.answered(true, b"");
+        assert!(net.pipe.streaming());
+        assert_eq!(net.tcp(s).unwrap().write(b"hi"), 2);
+        // a near call after it is LegacySync's again
+        net.call(b"hello", 1, 2);
+        assert_eq!(net.pipe.host_n, 0);
+        assert!(!net.dial(&[b'a'; HOST_MAX + 1]));
     }
 
     /// The near call, the open, bytes both ways and the close, as the
@@ -463,9 +518,11 @@ mod tests {
             ask(&mut net.pipe, false).unwrap(),
             b"RPNET PIPE OPEN 50123\n"
         );
-        assert_eq!(net.tcp(s).unwrap().write(b"x"), 0, "not open yet");
+        // (R1046: queued while it opens, sent once it is)
+        assert_eq!(net.tcp(s).unwrap().write(b"a"), 1, "queued while it opens");
+        assert_eq!(ask(&mut net.pipe, true), None, "the open still awaited");
         net.pipe.answered(true, b"");
-        assert_eq!(net.tcp(s).unwrap().write(b"ask"), 3);
+        assert_eq!(net.tcp(s).unwrap().write(b"sk"), 2);
         assert_eq!(
             ask(&mut net.pipe, false).unwrap(),
             b"RPNET PIPE DATA 3 4096\nask"

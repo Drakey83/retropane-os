@@ -146,12 +146,11 @@ impl MusicApp {
                         let st = Station::read(m.tune.pick.get());
                         if st.url.is_empty() {
                             m.tune.go(Step::Idle, ms);
-                        } else if st.cover.is_empty() || !self.cloud.there() || waited > 8_000 {
+                        } else if st.cover.is_empty() || !self.cloud.linked() || waited > 8_000 {
+                            // R1046: the station never waits on LegacySync:
+                            // its sleeve only when LegacySync's connection
+                            // is already open
                             m.tune.go(Step::Play, ms);
-                        } else if !m.tune.opened {
-                            // (opened afresh: a station may have had it)
-                            m.tune.opened = true;
-                            self.cloud.connect();
                         } else if self.cloud.linked() {
                             let pick = m.tune.pick;
                             self.lib.tune_sleeve(&Station::read(pick.get()), cx);
@@ -180,11 +179,12 @@ impl MusicApp {
                 // typed) the X51v plays it itself.
                 // (its address kept either way: the deck's SAVE keeps it)
                 m.url = Text::of(st.url);
-                if st.cover.starts_with(b"radio:") && self.cloud.there() {
-                    self.cloud.play_station(st.cover);
-                } else {
-                    m.radio_go = true;
-                }
+                // R1046 (the owner, 2026-12-24: "I told you to NOT make radio
+                // working dependent on Legacysync"): the X51v plays every
+                // station itself; the dial's pages come from its own
+                // directory, kept on the card, so a playing station never
+                // takes them away.
+                m.radio_go = true;
                 m.tune.tuned = m.tune.pick;
                 m.tune.on_at = ms;
                 m.tune.go(Step::Idle, ms);

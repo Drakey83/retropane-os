@@ -411,6 +411,9 @@ impl<H: Host> View<'_, H> {
                     // R1014: the dial held, to turn
                     Some(Target::Dial) => {
                         self.m.tune.grab = Some((x, self.m.tune.needle));
+                        // R1047: a finger on a spinning dial catches it
+                        self.m.tune.spin = None;
+                        (self.m.tune.pen, self.m.tune.vel) = ((x, ms), 0);
                         return Reply::Redraw;
                     }
                     _ => {}
@@ -431,6 +434,7 @@ impl<H: Host> View<'_, H> {
             }
             Event::PenMove { x, y } => {
                 if let Some((gx, from)) = self.m.tune.grab {
+                    self.m.tune.pen_moved(x, ms);
                     // (the scale follows the pen: drawn left, the stations
                     // to the right come under the needle)
                     let to = i64::from(from)
@@ -473,6 +477,11 @@ impl<H: Host> View<'_, H> {
                 if let Some((gx, from)) = self.m.tune.grab.take() {
                     *stroke = None;
                     self.s.down = None;
+                    // R1047: a flick spins on, slowed by friction (the
+                    // dial's frames turn it: `Event::Tick`)
+                    if self.m.tune.needle != from && self.m.tune.release(ms) {
+                        return Reply::Animate;
+                    }
                     // R1033 (the owner: the dial "does nothing when clicked
                     // on"): a tap, not a turn, tunes the tick tapped, as a
                     // finger set on a radio's scale does; on the needle, it
@@ -533,6 +542,19 @@ impl<H: Host> View<'_, H> {
                 }
             }
             Event::Tick => {
+                // R1047: the dial spinning on after a flick, a station a
+                // tick at a time, stopped at its ends
+                if self.m.tune.spin.is_some() {
+                    let (by, on) = self.m.tune.spin_step(ms);
+                    if by != 0 && !self.tune_turn(by, ms) {
+                        self.m.tune.spin = None;
+                    }
+                    return if on || by != 0 {
+                        Reply::Animate
+                    } else {
+                        Reply::Redraw
+                    };
+                }
                 // Back or Next held: the needle scrubs (R763)
                 if let Some((ahead, last, steps)) = self.m.scrub {
                     if ms.wrapping_sub(last) >= SCRUB_MS {

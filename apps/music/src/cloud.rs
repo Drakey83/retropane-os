@@ -179,6 +179,10 @@ pub struct Cloud {
     pub load: Load,
     pub why: Text<64>,
     open: bool,
+    /// R1046 (the owner, 2026-12-24: "I told you to NOT make radio working
+    /// dependent on Legacysync"): the open connection is the X51v's own
+    /// station directory (every radio page is), not LegacySync's.
+    own: bool,
     again: bool,
     /// When the page was asked for, and last looked for.
     since: u32,
@@ -229,6 +233,7 @@ impl Cloud {
             load: Load::Idle,
             why: Text::EMPTY,
             open: false,
+            own: false,
             again: false,
             since: 0,
             looked: 0,
@@ -273,6 +278,7 @@ impl Cloud {
             load: Load::Idle,
             why: Text::EMPTY,
             open: false,
+            own: false,
             again: false,
             since: 0,
             looked: 0,
@@ -293,6 +299,17 @@ impl Cloud {
     #[must_use]
     pub fn there(&self) -> bool {
         !self.link.is_empty()
+    }
+
+    /// R1046: whether the next open is the X51v's own directory's: a radio
+    /// page due, nothing of LegacySync's (a song to play or to queue, a
+    /// station's sleeve) waiting on it.
+    fn want_own(&self) -> bool {
+        self.load == Load::Due
+            && self.list.radio()
+            && self.play.is_none()
+            && self.tell.is_none()
+            && !self.wake
     }
 
     /// The address read from the store once, and kept there when it changed.
@@ -352,7 +369,7 @@ impl Cloud {
     /// Whether the connection is open and nothing waits to open it.
     #[must_use]
     pub const fn linked(&self) -> bool {
-        self.open && !self.wake
+        self.open && !self.wake && !self.own
     }
 
     /// `list` shown from its start.
@@ -639,7 +656,12 @@ impl Cloud {
         }
         if self.load == Load::Asked {
             if ms.wrapping_sub(self.since) >= WAIT_MS {
-                self.fail(b"Your PC didn't answer");
+                let why: &[u8] = if self.own {
+                    b"No answer: check Wi-Fi or the dock"
+                } else {
+                    b"Your PC didn't answer"
+                };
+                self.fail(why);
             } else if ms.wrapping_sub(self.looked) >= POLL_MS {
                 (self.looked, self.look) = (ms, true);
             }
@@ -667,6 +689,11 @@ impl Cloud {
     #[must_use]
     pub fn next(&self, playing: bool) -> Option<Hub> {
         if self.play.is_some() {
+            // R1046: LegacySync's song over LegacySync's connection, never
+            // the X51v's directory's
+            if self.open && self.own {
+                return Some(Hub::Open);
+            }
             return Some(if playing || self.sound {
                 Hub::Play
             } else {
@@ -675,7 +702,11 @@ impl Cloud {
         }
         // (not over an answer on its way: the connection keeps one)
         if self.tell.is_some() && self.load != Load::Asked && self.there() {
-            return Some(if self.open { Hub::Tell } else { Hub::Open });
+            return Some(if self.open && !self.own {
+                Hub::Tell
+            } else {
+                Hub::Open
+            });
         }
         if self.wake && self.there() && self.load != Load::Asked {
             return Some(Hub::Open);
@@ -684,7 +715,9 @@ impl Cloud {
             // R1020: the radio's lists come from the X51v itself without
             // LegacySync (its open with no address: the OS's directory)
             Load::Due if !self.there() && !self.list.radio() => None,
-            Load::Due if self.open => Some(Hub::Page),
+            // R1046: a radio page over the X51v's own directory, any
+            // other over LegacySync's: opened again when it is the other
+            Load::Due if self.open && self.own == self.list.radio() => Some(Hub::Page),
             Load::Due => Some(Hub::Open),
             Load::Asked if self.look => Some(Hub::Taken),
             _ => None,
@@ -696,6 +729,9 @@ impl Cloud {
     #[optimize(size)]
     pub fn words(&self, q: Hub, out: &mut [u8; WORDS]) -> usize {
         match q {
+            // R1046: the radio's pages never LegacySync's (its open with no
+            // address: the X51v's own directory)
+            Hub::Open if self.want_own() => join(out, &[b"open "]),
             Hub::Open => join(out, &[b"open ", self.link.get()]),
             Hub::Sound => join(out, &[self.link.get()]),
             Hub::Taken => join(out, &[b"take 0"]),
@@ -803,7 +839,7 @@ impl Cloud {
     pub fn answer(&mut self, q: Hub, ok: bool, body: &[u8], ms: u32) {
         let yes = ok && body.first() == Some(&b'1');
         match q {
-            Hub::Open if yes => (self.open, self.wake) = (true, false),
+            Hub::Open if yes => (self.open, self.own, self.wake) = (true, self.want_own(), false),
             Hub::Open if core::mem::take(&mut self.wake) => self.note = Text::EMPTY,
             Hub::Open if self.tell.take().is_some() => self.note = Text::of(NOT_ADDED),
             Hub::Tell if yes => {
@@ -816,7 +852,12 @@ impl Cloud {
             Hub::Tell => (self.tell, self.note) = (None, Text::of(NOT_ADDED)),
             Hub::Open => self.fail(b"Wi-Fi isn't connected, or a station is playing"),
             Hub::Page if yes => {
-                self.say(b"asked of LegacySync", b"");
+                let of: &[u8] = if self.own {
+                    b"asked of the X51v's directory"
+                } else {
+                    b"asked of LegacySync"
+                };
+                self.say(of, b"");
                 (self.since, self.looked, self.look) = (ms, ms, false);
                 self.load = Load::Asked;
                 // (asked for once: a page that fails is only read again)

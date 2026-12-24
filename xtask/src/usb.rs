@@ -3857,6 +3857,11 @@ while ($true) {{
                 # bytes that never came, and no pipe ever opened).
                 $len = $n
                 if ($verb -eq 'OPEN') {{ $len = 0 }}
+                # R1046: DIAL's port, then its host's length (the body)
+                if ($verb -eq 'DIAL') {{
+                    $len = 0
+                    if ($w.Length -gt 4 -and $w[4] -match '^[0-9]{{1,3}}$') {{ $len = [int]$w[4] }}
+                }}
                 $b = New-Object byte[] $len
                 $got = 0
                 $sp.ReadTimeout = 5000
@@ -3884,6 +3889,25 @@ while ($true) {{
                         "PIPE: open to LegacySync (port $n) over the dock"
                         Answer @()
                     }} catch {{ Refuse 502 'LegacySync refused the connection' }}
+                }} elseif ($verb -eq 'DIAL') {{
+                    # R1046 (the owner, 2026-12-24: the radio dead on the dock
+                    # with Wi-Fi off, "I told you to NOT make radio working
+                    # dependent on Legacysync"): the X51v's own connection to
+                    # an internet host (a station, the station list, a cover)
+                    # dialed from this PC; its TLS stays end to end, the relay
+                    # only carries the bytes
+                    if ($script:pipe) {{ $script:pipe.Close() }}
+                    $script:pipe = $null
+                    $hostName = [Text.Encoding]::ASCII.GetString($b)
+                    if ($hostName -notmatch '^[A-Za-z0-9.-]{{1,128}}$' -or $n -lt 1) {{ Refuse 400 'not a host'; continue }}
+                    try {{
+                        $c = New-Object Net.Sockets.TcpClient
+                        $c.NoDelay = $true
+                        $c.Connect($hostName, $n)
+                        $script:pipe = $c
+                        "PIPE: $hostName port $n dialed for the X51v over the dock"
+                        Answer @()
+                    }} catch {{ Refuse 502 "could not reach $hostName" }}
                 }} elseif ($verb -eq 'DATA') {{
                     $c = $script:pipe
                     $room = 0

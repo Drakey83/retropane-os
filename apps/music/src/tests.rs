@@ -2351,6 +2351,36 @@ fn the_radio_finds_stations_without_legacysync() {
     assert!(t.iter().any(|l| l.starts_with(b"Not connected")), "{t:?}");
 }
 
+/// R1046 (the owner, 2026-12-24, today-0263: "radio isnt working", "I told
+/// you to NOT make radio working dependent on Legacysync"): LegacySync's
+/// address known, its pages still never asked of it: the radio opens the
+/// X51v's own directory (no address) and reads its stations there.
+#[test]
+fn the_radio_never_asks_legacysync_even_when_its_address_is_known() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    assert!(p.cloud.there(), "LegacySync known");
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    let open = pc.asked.iter().position(|a| a == "CARDHUB open ");
+    let page = pc
+        .asked
+        .iter()
+        .position(|a| a == "CARDHUB ask page r=popular&from=0");
+    assert!(open.is_some() && open < page, "{:?}", pc.asked);
+    assert!(
+        !pc.asked.iter().any(|a| a.starts_with("CARDHUB open http")),
+        "{:?}",
+        pc.asked
+    );
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(t.contains(&b"Nightwave Plaza".to_vec()), "{t:?}");
+}
+
 /// R1033 (the owner, 2026-12-23: the dial "does nothing when clicked on or
 /// with the dpad usage"): a tap on the scale tunes the tick tapped, a drag
 /// turns it a station a tick, Enter on it tunes the station under the
@@ -2372,11 +2402,15 @@ fn the_dial_tunes_where_it_is_tapped_dragged_or_entered() {
     tap(&mut p, mid + 2 * crate::tuner::TICK + 1, g.y + 70);
     assert_eq!(p.lib.m.tune.needle, 2);
     pc.run(&mut p, &mut ms, 30);
+    // R1046: the X51v plays it itself, LegacySync there or not
     assert!(
-        pc.asked.iter().any(|a| a == "CARDHUB ask play radio:h3"),
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDRADIO http://jazz.example:8000/live"),
         "{:?}",
         pc.asked
     );
+    assert!(!pc.asked.iter().any(|a| a.starts_with("CARDHUB ask play")));
     // a drag a tick and a half to the right: the scale follows the pen,
     // the station to its left comes under the needle
     p.ev(
@@ -2386,30 +2420,89 @@ fn the_dial_tunes_where_it_is_tapped_dragged_or_entered() {
         },
         &ctx(0),
     );
+    // (slow, and held before it lifts: a turn, not a flick, R1047)
     p.ev(
         Event::PenMove {
             x: mid + 9,
             y: g.y + 70,
         },
-        &ctx(5),
+        &ctx(300),
     );
     p.ev(
         Event::PenUp {
             x: mid + 9,
             y: g.y + 70,
         },
-        &ctx(10),
+        &ctx(500),
     );
     assert_eq!(p.lib.m.tune.needle, 1);
+    assert!(p.lib.m.tune.spin.is_none());
     // Enter on the dial: the station under the needle, at once
     pc.asked.clear();
     p.view().act(Spot::Music(Target::Dial));
     pc.run(&mut p, &mut ms, 30);
     assert!(
-        pc.asked.iter().any(|a| a == "CARDHUB ask play radio:y2"),
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDRADIO https://yumicoradio.net/stream"),
         "{:?}",
         pc.asked
     );
+}
+
+/// R1047 (the owner, 2026-12-24: "if a quick flip is gestured onto it it
+/// should move quickly and then slowly stop spinning, like its an actual
+/// dial, right now it just suddenly stopps"): a flick spins the dial on past
+/// where the pen lifted, slower each frame, until it rests on a station; a
+/// finger on it catches it.
+#[test]
+fn a_flicked_dial_spins_on_and_slows_to_a_station() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    // (no stations: the dial turns freely over its whole span, R1033)
+    let mut pc = Pc {
+        no_radio: true,
+        ..Pc::default()
+    };
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    let g = p.spot(Spot::Music(Target::Dial)).expect("the dial");
+    let y = g.y + 70;
+    let x0 = g.x + 200;
+    p.ev(Event::PenDown { x: x0, y }, &ctx(ms));
+    for i in 1..=3u16 {
+        p.ev(
+            Event::PenMove { x: x0 - 12 * i, y },
+            &ctx(ms + u32::from(i) * 10),
+        );
+    }
+    p.ev(Event::PenUp { x: x0 - 36, y }, &ctx(ms + 35));
+    let lifted = p.lib.m.tune.needle;
+    assert!(p.lib.m.tune.spin.is_some(), "it spins on");
+    let mut t = ms + 35;
+    let mut steps = std::vec::Vec::new();
+    while p.lib.m.tune.spin.is_some() && steps.len() < 300 {
+        t += 33;
+        let before = p.lib.m.tune.needle;
+        p.ev(Event::Tick, &ctx(t));
+        steps.push(p.lib.m.tune.needle - before);
+    }
+    assert!(p.lib.m.tune.spin.is_none(), "it comes to rest");
+    assert!(p.lib.m.tune.needle > lifted + 5, "it went on: {steps:?}");
+    let first = steps[0];
+    let last_moves: u32 = steps.iter().rev().take(5).sum();
+    assert!(
+        first > last_moves.min(first),
+        "slower at the end: {steps:?}"
+    );
+    // a finger on it catches it
+    p.ev(Event::PenDown { x: x0, y }, &ctx(t));
+    p.ev(Event::PenUp { x: x0, y }, &ctx(t + 200));
+    p.lib.m.tune.spin = Some((3000, t, 0));
+    p.ev(Event::PenDown { x: x0, y }, &ctx(t + 210));
+    assert!(p.lib.m.tune.spin.is_none(), "caught");
 }
 
 /// R1033 (today-0246: Music reopened straight on Radio asked LegacySync
@@ -2548,19 +2641,22 @@ fn the_tuner_turns_rests_and_plays_the_station_with_its_sleeve() {
         "not before it rests"
     );
     pc.run(&mut p, &mut ms, 30);
-    // R1022: LegacySync there, the station plays down its link: its
-    // sound asked for, then the station (never the X51v's own connection)
+    // R1046 (the owner, 2026-12-24: "I told you to NOT make radio working
+    // dependent on Legacysync"): LegacySync there or not, the dial's page
+    // is the X51v's own directory's and the X51v plays the station itself,
+    // never waiting on LegacySync (R1022's play down its link gone)
     let at = |w: &str| pc.asked.iter().position(|a| a == w);
-    let cover = at("CARDHUB ask cover radio:y2");
-    let sound = at(&std::format!("CARDRADIO {}", Pc::LINK));
-    let play = at("CARDHUB ask play radio:y2");
     assert!(
-        cover.is_some() && cover < sound && sound < play,
+        at("CARDRADIO https://yumicoradio.net/stream").is_some(),
         "{:?}",
         pc.asked
     );
-    assert!(at("CARDRADIO https://yumicoradio.net/stream").is_none());
-    assert!(matches!(p.lib.m.cover, Thumb::Made(_) | Thumb::Failed));
+    assert!(at("CARDHUB ask play radio:y2").is_none(), "{:?}", pc.asked);
+    assert!(
+        !pc.asked.iter().any(|a| a.starts_with("CARDHUB open http")),
+        "LegacySync never opened for the radio: {:?}",
+        pc.asked
+    );
     // saved, with its name, line and sleeve's address
     let r = p.spot(Spot::Music(Target::TuneSave)).expect("save");
     tap(&mut p, r.x + 10, r.y + 10);
@@ -2624,27 +2720,22 @@ fn genres_are_read_while_a_station_plays() {
     pc.run(&mut p, &mut ms, 10);
     key(&mut p, Key::Right);
     pc.run(&mut p, &mut ms, 30);
+    // R1046: the X51v plays it itself, LegacySync there or not
     assert!(
-        pc.asked.iter().any(|a| a == "CARDHUB ask play radio:y2"),
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDRADIO https://yumicoradio.net/stream"),
         "{:?}",
         pc.asked
     );
-    // R1022: what plays is the station, from the PC: its card and the
-    // needle know it
-    let s = p.lib.m.station.expect("a station plays");
-    assert_eq!(s.name.get(), b"Band");
-    assert_eq!(p.lib.m.hub_song.get(), b"radio:y2");
-    // the next station played down the same link: nothing stopped first
+    // the next station tuned the same way
     pc.asked.clear();
     key(&mut p, Key::Right);
     pc.run(&mut p, &mut ms, 30);
     assert!(
-        pc.asked.iter().any(|a| a == "CARDHUB ask play radio:h3"),
-        "{:?}",
         pc.asked
-    );
-    assert!(
-        !pc.asked.iter().any(|a| a == "CARDPLAY stop"),
+            .iter()
+            .any(|a| a == "CARDRADIO http://jazz.example:8000/live"),
         "{:?}",
         pc.asked
     );

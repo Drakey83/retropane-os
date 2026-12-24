@@ -1122,8 +1122,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 // near call first, as on the home network); Wi-Fi away
                 let dock =
                     self.net.pipe.docked && !self.far && !self.aired && self.home_key().is_some();
-                self.net.dock = dock;
-                if !self.up && !dock {
+                // R1046 (the owner, 2026-12-24, today-0263: the radio dead
+                // on the dock, Wi-Fi off): an internet address with no
+                // Wi-Fi goes over the dock, the relay dialing its host
+                let dial = self.net.pipe.docked && !self.up && self.home_key().is_none();
+                self.net.dock = dock || dial;
+                if !self.up && !dock && !dial {
                     if now.saturating_sub(since) > LINK_MS {
                         self.fail(Why::NoWifi);
                     }
@@ -1162,6 +1166,13 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     if !secure {
                         return self.fail(Why::NoAnswer);
                     }
+                }
+                if dial {
+                    self.via = false;
+                    if !self.net.dial(&host[..hl]) {
+                        return self.fail(Why::BadUrl);
+                    }
+                    return self.connect([0; 4], port, tport, iss, now);
                 }
                 // through the network's proxy, unless it's a host near by
                 let direct = never_proxied(core::str::from_utf8(&host[..hl]).unwrap_or(""));
@@ -1826,6 +1837,29 @@ mod tests {
         assert_eq!(net.asked, HELLO, "nothing asked of it");
         let away = b"HTTP/1.0 302 Found\r\nLocation: http://hub.example.org/\r\n\r\n";
         assert_eq!(run(PROOF, away, 300).1.now(), Now::Failed(Why::Secure));
+    }
+
+    /// R1046 (the owner, 2026-12-24, today-0263: the radio dead on the dock
+    /// with Wi-Fi off): an internet station with no Wi-Fi is dialed over
+    /// the dock (the relay connects to its host), never waiting on
+    /// LegacySync.
+    #[test]
+    fn an_internet_station_with_no_wifi_is_dialed_over_the_dock() {
+        let mut st = Station::<8192, Toy>::with(Toy::default());
+        st.pipe().docked = true;
+        st.open(b"http://radio.example:8000/live").unwrap();
+        let mut d = || [7u8; 32];
+        st.step(0, Some(&mut d));
+        let mut q = [0u8; 600];
+        let n = st.pipe().ask(&mut q, false).expect("the dial goes");
+        assert_eq!(&q[..n], b"RPNET PIPE DIAL 8000 13\nradio.example");
+        assert!(!matches!(st.now(), Now::Failed(_)), "{:?}", st.now());
+        // opened: the request queued meanwhile goes next
+        st.pipe().answered(true, b"");
+        let n = st.pipe().ask(&mut q, false).expect("the request goes");
+        let sent = &q[..n];
+        assert!(sent.starts_with(b"RPNET PIPE DATA "), "{:?}", sent);
+        assert!(sent.windows(9).any(|w| w == b"GET /live"), "{:?}", sent);
     }
 
     /// R932 (the owner, 2026-12-21: Spotify said "your PC can't be reached"

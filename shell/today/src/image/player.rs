@@ -673,6 +673,11 @@ pub(super) fn card_asked_in(
         let (tag, body) = out.split_first_mut().ok_or("no room")?;
         // R1020: Music's radio with no LegacySync (its open with no
         // address): its pages are the X51v's own directory's
+        // R1046: LegacySync opened (an address): the directory let go, its
+        // asks LegacySync's from here
+        if verb == "open" && !rest.is_empty() {
+            crate::osdir::shut();
+        }
         if (verb == "open" && rest.is_empty()) || crate::osdir::local() {
             let (t, n) = match verb {
                 "open" => {

@@ -26,6 +26,26 @@ pub const EMPTY_SPAN: u32 = 200;
 /// A station's width on the dial (px).
 pub const TICK: u16 = 6;
 
+/// R1047 (the owner, 2026-12-24: a flick "should move quickly and then
+/// slowly stop spinning, like its an actual dial"): the slowest release
+/// that spins on (px a second), the fastest spin, the friction's time
+/// constant (ms: the speed falls to 37% in it) and the speed it stops at.
+///
+/// Iterate: iOS decays a flick by a fixed 0.998 a millisecond, Android by a
+/// fitted spline, both stepped per frame; ours is the same exponential
+/// worked from each frame's own elapsed time (so 30 or 60 fps spin alike),
+/// and it always ends on a station (the needle moves a whole one at a time),
+/// a finger on the dial catching it.
+pub const FLING_MIN: i32 = 250;
+/// See [`FLING_MIN`].
+pub const FLING_MAX: i32 = 4_000;
+/// See [`FLING_MIN`].
+pub const FRICTION_MS: i32 = 450;
+/// See [`FLING_MIN`].
+pub const SPIN_STOP: i32 = 40;
+/// See [`FLING_MIN`]: a pen still this long before it lifts flicks nothing.
+pub const FLING_STILL_MS: u32 = 80;
+
 /// Stations saved.
 pub const SAVED: usize = 16;
 
@@ -180,6 +200,14 @@ pub struct Tuner {
     pub now: u32,
     /// The connection asked to open, this step.
     pub opened: bool,
+    /// R1047: the pen's last place and time on the dial, and its speed
+    /// (px a second, the needle's way: drawn left is positive).
+    pub pen: (u16, u32),
+    /// See `pen`.
+    pub vel: i32,
+    /// R1047: the dial spinning on after a flick: its speed (px a second),
+    /// the last frame's time, and the part of a tick turned (px x 1000).
+    pub spin: Option<(i32, u32, i32)>,
 }
 
 impl Tuner {
@@ -196,6 +224,9 @@ impl Tuner {
         on_at: 0,
         now: 0,
         opened: false,
+        pen: (0, 0),
+        vel: 0,
+        spin: None,
     };
 
     /// The needle moved `by` stations of `total` at `ms` (it stops at the
@@ -214,6 +245,58 @@ impl Tuner {
             self.step = Step::Idle;
         }
         moved
+    }
+
+    /// R1047: the pen moved to `x` at `ms` on the dial: its speed kept
+    /// (the latest moves weigh most).
+    pub fn pen_moved(&mut self, x: u16, ms: u32) {
+        let (px, pms) = self.pen;
+        let dt = ms.wrapping_sub(pms);
+        if dt > 0 && dt < 200 {
+            let now = (i32::from(px) - i32::from(x)) * 1000 / dt as i32;
+            self.vel = (self.vel + 3 * now) / 4;
+        } else {
+            self.vel = 0;
+        }
+        self.pen = (x, ms);
+    }
+
+    /// R1047: the pen lifted at `ms`: whether the dial spins on.
+    pub fn release(&mut self, ms: u32) -> bool {
+        let fresh = ms.wrapping_sub(self.pen.1) <= FLING_STILL_MS;
+        let v = core::mem::take(&mut self.vel);
+        self.spin =
+            (fresh && v.abs() >= FLING_MIN).then(|| (v.clamp(-FLING_MAX, FLING_MAX), ms, 0));
+        self.spin.is_some()
+    }
+
+    /// R1047: the spin's step at `ms`: the whole stations it turned this
+    /// frame (the friction applied), and whether it still spins.
+    pub fn spin_step(&mut self, ms: u32) -> (i32, bool) {
+        let Some((v, at, frac)) = self.spin else {
+            return (0, false);
+        };
+        // (a frame's time, held to 100 ms: a stall never throws it far)
+        let dt = ms.wrapping_sub(at).min(100) as i32;
+        // the speed after dt: v e^(-dt/T), to second order (dt <= T/4)
+        let x = dt * 1000 / FRICTION_MS;
+        let k = 1000 - x + x * x / 2000;
+        let after = v * k / 1000;
+        // the distance: the mean speed over the frame (px x 1000)
+        let mut frac = frac + (v + after) / 2 * dt;
+        let tick = i32::from(TICK) * 1000;
+        let mut by = 0;
+        while frac >= tick {
+            frac -= tick;
+            by += 1;
+        }
+        while frac <= -tick {
+            frac += tick;
+            by -= 1;
+        }
+        let on = after.abs() >= SPIN_STOP;
+        self.spin = on.then_some((after, ms, frac));
+        (by, on)
     }
 
     /// The dial set to `band` with the needle at `at`.
@@ -263,6 +346,66 @@ mod tests {
             (old.name, old.cover),
             (&b"ice.example.com:8000"[..], &b""[..])
         );
+    }
+
+    #[test]
+    fn a_flick_spins_the_dial_on_and_friction_brings_it_to_rest() {
+        let mut t = Tuner::NEW;
+        // drawn left 60 px in 30 ms: 2,000 px a second the needle's way
+        t.pen = (200, 0);
+        for (i, x) in [180u16, 160, 140].into_iter().enumerate() {
+            t.pen_moved(x, (i as u32 + 1) * 10);
+        }
+        assert!(t.vel > 1_500, "{}", t.vel);
+        assert!(t.release(35), "a flick spins on");
+        // frames at 30 fps: fast first, slower, then it stops
+        let (mut ms, mut turned, mut firsts) = (35, 0, [0i32; 2]);
+        let mut frames = 0;
+        loop {
+            ms += 33;
+            let (by, on) = t.spin_step(ms);
+            if frames < 2 {
+                firsts[frames] = by;
+            }
+            turned += by;
+            frames += 1;
+            if !on {
+                break;
+            }
+            assert!(frames < 200, "it stops");
+        }
+        assert!(firsts[0] >= 8, "fast at first: {firsts:?}");
+        assert!(t.spin.is_none());
+        // v T / tick: 2,000 x 0.45 / 6 ~ 150 stations
+        assert!((100..200).contains(&turned), "{turned}");
+        // the same flick at 60 fps travels the same
+        let mut u = Tuner::NEW;
+        u.spin = Some((2_000, 0, 0));
+        let (mut ms, mut turned60) = (0, 0);
+        loop {
+            ms += 16;
+            let (by, on) = u.spin_step(ms);
+            turned60 += by;
+            if !on {
+                break;
+            }
+        }
+        let mut w = Tuner::NEW;
+        w.spin = Some((2_000, 0, 0));
+        let (mut ms, mut turned30) = (0, 0);
+        loop {
+            ms += 33;
+            let (by, on) = w.spin_step(ms);
+            turned30 += by;
+            if !on {
+                break;
+            }
+        }
+        assert!((turned60 - turned30).abs() <= 4, "{turned60} {turned30}");
+        // a pen held still before it lifts: no spin
+        t.pen = (100, 0);
+        t.pen_moved(90, 10);
+        assert!(!t.release(200));
     }
 
     #[test]

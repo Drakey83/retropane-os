@@ -98,7 +98,8 @@ pub fn step(shell: &mut Shell, now: u64) {
     let mut answer: Option<Result<usize, &'static [u8]>> = None;
     F.with(idle, |f| {
         if !f.on {
-            if !crate::oswifi::is_on() {
+            // (R1046: Wi-Fi, or the dock's relay dialing for it)
+            if !(crate::oswifi::is_on() || crate::osradio::is_docked()) {
                 // (as the relay's absence: Music's sweep stops and says so)
                 answer = Some(Err(rp_app::NO_LINK));
                 return;
