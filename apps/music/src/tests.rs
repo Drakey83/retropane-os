@@ -1343,6 +1343,23 @@ fn a_playing_station_is_on_the_bar_not_the_last_card_song() {
         "the station's song on the bar: {t:?}"
     );
     assert!(!t.contains(&card), "the card song gone from the bar: {t:?}");
+    // the hero's cover of the station's song on the bar too, made small
+    // (the owner 2026-12-24: the bar "still has no album art")
+    // (on Radio's page, as in his photo: the bar is under every page but
+    // Now Playing)
+    assert!(
+        matches!(p.lib.m.cover, Thumb::Made(_)),
+        "the station song's cover in"
+    );
+    p.lib.m.detail = Some(super::music_app::Detail::Radio);
+    let f = draw_in(&mut p, &full(ms));
+    let d = p.view().dock_rect();
+    let (dx, dy) = (d.x + 8, d.y + 7);
+    assert!(
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Pic16 { x, y, .. } if *x == dx && *y == dy as i16)),
+        "the station song's cover on the bar"
+    );
     // the soft key the same: Pause, and it pauses the station
     assert_eq!(p.lib.m.app_softkeys().1, "Pause", "{:?}", p.lib.m.station);
     p.event(Event::Key(Key::SoftRight), &full(ms));

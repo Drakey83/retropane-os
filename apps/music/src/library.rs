@@ -234,8 +234,12 @@ impl<H: Host> View<'_, H> {
             f.push(Cmd::Pic { x, y, pic });
         }
         let small = Rect::new(r.x + 8, r.y + 7, DOCK_COVER, DOCK_COVER);
+        // R1060 (the owner, 2026-12-24: the bar under a playing station
+        // "still has no album art" while the hero had it): the hero's
+        // cover, the station song's too, made small; a card song's only
+        // when one plays
         match self.m.dock_pic {
-            Some((pic, _)) if playing.is_some() => f.push(Cmd::Pic16 {
+            Some((pic, _)) if live => f.push(Cmd::Pic16 {
                 x: small.x,
                 y: small.y as i16,
                 pic,
