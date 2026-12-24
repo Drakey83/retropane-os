@@ -2056,10 +2056,6 @@ pub(super) fn bt_input_pass(
     });
 }
 
-/// Wi-Fi (R681): its asks, the scan's channel, the session; and the two
-/// radios on one band (R673), each told of the other once per change.
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
 /// The board's CPLD: the audio service's, or the spare one when it didn't
 /// take it (one copy of the choice for every pass that powers a part).
 #[inline(never)]
@@ -2074,6 +2070,10 @@ pub(super) fn cpld_of<'a>(
     }
 }
 
+/// Wi-Fi (R681): its asks, the scan's channel, the session; and the two
+/// radios on one band (R673), each told of the other once per change.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn wifi_loop_pass(
     wifi: &mut Option<&mut crate::oswifi::Wifi>,
     audio: &mut Option<rp_audio_x51v::Service<'_>>,
