@@ -140,6 +140,7 @@ static struct
 	double      use_t;             // stepping since toward a button out of reach
 	double      end_wait_t;        // waiting since at a route's end for the map to change level
 	double      drive_t;           // driving a train since (0: not)
+	double      break_t;           // hitting a breakable in the way since (0: not)
 	double      tap_t;             // the next control tap no sooner than
 	float       drive_d;           // the nearest he has driven to the point
 	int         drive_try;         // stopped taps: forward, then use, in turn
@@ -543,6 +544,7 @@ static void Bot_RoundOff( void )
 	Bot_Hold( "moveright", &bot.right, 0 );
 	bot.round_side = 0;
 	bot.blocked_said = 0;
+	bot.break_t = 0.0;
 }
 
 static int Bot_Clear( edict_t *me, const vec3_t from, float yaw_off, const vec3_t dir, float up, float len )
@@ -559,6 +561,50 @@ static int Bot_Clear( edict_t *me, const vec3_t from, float yaw_off, const vec3_
 	a1[2] = a0[2];
 	tr = SV_Move( a0, me->v.mins, me->v.maxs, a1, MOVE_NORMAL, me, false );
 	return tr.startsolid ? 0 : (int)( tr.fraction * 100.0f );
+}
+
+static void Bot_Face( const vec3_t eye, const vec3_t to, int pitch );
+
+/* Blocked by something breakable (a crate, a pane, a grate the
+   speedrunner smashed on his way): he aims at its middle and hits it, a
+   tap each 0.3 s, until it breaks: from a second stalled to the put-on's
+   10, the stall clock untouched, so a thing that won't break still ends
+   in the put-on. Only what takes
+   damage and isn't "only by trigger" (spawnflag 1). The route maker's
+   "break" marks only grates it planned (K13 PC: c3a2's and c3a2e's taught
+   routes walked into crates, rounded and put on) */
+static int Bot_BreakAhead( edict_t *me, const vec3_t dir, double now )
+{
+	vec3_t   a, b, mid, eye;
+	trace_t  tr;
+	edict_t *e;
+
+	VectorCopy( me->v.origin, a );
+	VectorMA( a, 24.0f, dir, b );
+	tr = SV_Move( a, me->v.mins, me->v.maxs, b, MOVE_NORMAL, me, false );
+	e = tr.ent;
+	if( !e || e->free || e == svgame.edicts || e->v.takedamage == DAMAGE_NO || e->v.health <= 0.0f
+		|| ( e->v.spawnflags & 1 ) || Q_strcmp( SV_ClassName( e ), "func_breakable" ))
+	{
+		bot.break_t = 0.0;
+		return 0;
+	}
+	if( !bot.break_t )
+	{
+		bot.break_t = now;
+		bot.blocked_said = 3;
+		Bot_Say( "rp-bot: on %s %s in the way before point %d: breaking it\n", bot.map,
+			SV_ClassName( e ), bot.at + 1 );
+	}
+	VectorAverage( e->v.absmin, e->v.absmax, mid );
+	VectorAdd( me->v.origin, me->v.view_ofs, eye );
+	Bot_Face( eye, mid, 1 );
+	if( now >= bot.pressed_until )
+	{
+		bot.pressed_until = now + 0.3;
+		Cbuf_AddText( "+attack\nwait\n-attack\n" );
+	}
+	return 1;
 }
 
 static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dxy, int riding, const botpoint_t *p, double now )
@@ -587,6 +633,8 @@ static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dx
 					bot.blocked_said = 1;
 				}
 			}
+			else if( Bot_BreakAhead( me, dir, now ))
+				;
 			else
 			{
 				if( !bot.round_side )
@@ -626,6 +674,7 @@ static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dx
 	{
 		bot.round_side = 0;
 		bot.blocked_said = 0;
+		bot.break_t = 0.0;
 	}
 	Bot_Hold( "moveleft", &bot.left, want_l );
 	Bot_Hold( "moveright", &bot.right, want_r );
