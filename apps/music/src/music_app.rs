@@ -1141,7 +1141,11 @@ impl<H: Host> View<'_, H> {
         self.s.panel(f, cx, g);
         let (after, left) = self.left();
         let head = Rect::new(g.x, g.y, g.w, 24);
-        let far = !self.m.hub_song.is_empty() && self.m.playing.is_some();
+        // R1039 (the owner, 2026-12-24: "in now playing radio stations say
+        // that they are spotify"): a station LegacySync plays is live, no
+        // Spotify queue after it
+        let radio = self.m.hub_song.get().starts_with(b"radio:");
+        let far = !self.m.hub_song.is_empty() && self.m.playing.is_some() && !radio;
         if left > 0 || far {
             let h = H::of(Target::UpNext);
             self.s.spot_at(head, h);
@@ -1168,7 +1172,9 @@ impl<H: Host> View<'_, H> {
                 y + 52,
                 cx.fonts.ui,
                 DIM,
-                if playing && !self.m.hub_song.is_empty() {
+                if playing && radio {
+                    b"Live radio: the station picks what plays"
+                } else if playing && !self.m.hub_song.is_empty() {
                     b"Spotify on your PC picks the next song"
                 } else if playing && self.m.modes.1 != 1 {
                     b"Nothing after this song"
@@ -3356,6 +3362,9 @@ pub struct Music {
     pub sign: Option<Pic>,
     /// The tuner's dial: its three layers (R1023, [`crate::dial_art`]).
     pub dial: Option<[Pic; 3]>,
+    /// R1038: the layers found no room (tried again on the next band shown,
+    /// never each frame).
+    pub dial_none: bool,
     /// The meters as drawn (sixteenths of a step: they fall smoothly) and
     /// their peak caps, which hold and then fall slower.
     pub bars: [u8; 8],
@@ -3555,6 +3564,7 @@ impl Music {
             dock_pic: None,
             sign: None,
             dial: None,
+            dial_none: false,
             sweep: None,
             lately: [0; LATELY],
             lately_of: None,

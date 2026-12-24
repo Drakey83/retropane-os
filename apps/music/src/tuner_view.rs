@@ -442,19 +442,24 @@ impl<H: Host> View<'_, H> {
             d.iter().for_each(|&p| pics.free(p));
             self.m.dial = None;
         }
-        let mut got = [None; 3];
-        for (k, slot) in got.iter_mut().enumerate() {
-            let p = pics.alloc_exact(DIAL_WORDS, DIAL_H);
-            if let Some(p) = p {
-                pics.write(p, |px| paint(k, px));
-            }
-            *slot = p;
+        // R1038 (the owner, 2026-12-24: "the dial fps is very slow";
+        // today-0248: Music's draws 23 ms a frame): all three placed before
+        // any is painted, and none tried again each frame, so a store
+        // without their room never paints two of them a frame to let go
+        if self.m.dial_none {
+            return None;
         }
+        let got = [(); 3].map(|()| pics.alloc_exact(DIAL_WORDS, DIAL_H));
         let [Some(a), Some(b), Some(c)] = got else {
             got.into_iter().flatten().for_each(|p| pics.free(p));
+            self.m.dial_none = true;
+            self.m.said = Text::of(b"dial: no picture room");
             return None;
         };
         let d = [a, b, c];
+        for (k, &p) in d.iter().enumerate() {
+            pics.write(p, |px| paint(k, px));
+        }
         self.m.dial = Some(d);
         Some(d)
     }
@@ -976,6 +981,7 @@ impl<H: Host> View<'_, H> {
     #[optimize(size)]
     #[inline(never)]
     pub fn show_band(&mut self, band: Band, at: u32) {
+        self.m.dial_none = false;
         self.m.tune.set(band, at);
         if let (Some(c), Some(l)) = (self.cloud.as_deref_mut(), band.list())
             && !(c.list == l && c.load == Load::Ready && c.jump.is_empty())

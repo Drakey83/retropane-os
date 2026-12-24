@@ -486,7 +486,8 @@ impl Program for MusicApp {
             Some(crate::music_app::Detail::Cloud) => self.cloud.list == crate::cloud::List::Queue,
             _ => false,
         };
-        if near && !self.lib.m.hub_song.is_empty() && self.cloud.there() {
+        let song = self.lib.m.hub_song.get();
+        if near && !song.is_empty() && !song.starts_with(b"radio:") && self.cloud.there() {
             self.cloud.queue(self.lib.m.hub_song.get());
         }
         // the rows' covers: the page shown's alone, and after everything

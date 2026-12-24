@@ -797,9 +797,17 @@ impl<'a> Pics<'a> {
     }
 
     /// Whether `pic` is still a picture in the store.
+    ///
+    /// In a program's own process (the store asks the OS, [`Self::ask`]) it
+    /// holds no slots to look in: a handle it was given stays its own while
+    /// it runs, and a picture the OS takes back reopens the program fresh
+    /// (R779 M5c), so it is live. R1038 (the owner, 2026-12-24: "the dial
+    /// fps is very slow"; today-0248: Music's draws 23 ms a frame): read
+    /// in the empty table it said no every frame, and Music let go of the
+    /// dial's three layers and painted them again each frame.
     #[must_use]
     pub fn is_live(&self, pic: Pic) -> bool {
-        self.live(pic).is_some()
+        self.afar.get().is_some() || self.live(pic).is_some()
     }
 
     /// Why `pic` can't be read now: its slot freed or reused, or being
@@ -1028,6 +1036,25 @@ mod tests {
         assert!(s.write(r, |px| px[0] = 3), "a new picture is open again");
         s.free(p);
         assert!(s.is_live(q), "freeing a stale handle leaves the new one");
+    }
+
+    /// R1038: a program's store asks the OS and holds no slots: a handle
+    /// the OS gave it stays live (today-0248: said dead every frame, Music
+    /// painted its dial's layers again each frame).
+    #[test]
+    fn a_store_that_asks_the_os_keeps_its_handles_live() {
+        let s = store();
+        let p = s.alloc(3, 2).unwrap();
+        s.ask(Afar {
+            alloc: |_, _, _| None,
+            free: |_| {},
+            renew: |_| None,
+            rows: |_, _, _| {},
+            recipe: |_, _, _| {},
+            write: |_, _| false,
+            read: |_, _| false,
+        });
+        assert!(s.is_live(Pic { slot: 200, ..p }), "a handle the OS holds");
     }
 
     /// Kit os-0031: before a game, every free slot's pixels are zero (Game
