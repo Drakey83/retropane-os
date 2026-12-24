@@ -141,6 +141,9 @@ static struct
 	double      end_wait_t;        // waiting since at a route's end for the map to change level
 	double      drive_t;           // driving a train since (0: not)
 	double      break_t;           // hitting a breakable in the way since (0: not)
+	int         grab;              // the weapon he is walking to pick up (0: none)
+	double      grab_since, grab_look_t;
+	int         grab_left[8], grab_left_at; // given up on (6 s each)
 	double      tap_t;             // the next control tap no sooner than
 	float       drive_d;           // the nearest he has driven to the point
 	int         drive_try;         // stopped taps: forward, then use, in turn
@@ -361,6 +364,8 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 
 	bot.n = bot.legs = bot.at = bot.land_go = 0;
 	bot.end_wait_t = bot.drive_t = 0.0;
+	bot.grab = 0;
+	memset( bot.grab_left, 0, sizeof( bot.grab_left ));
 	bot.have = 0;
 	bot.to[0] = 0;
 	bot.short_route = 0;
@@ -611,6 +616,88 @@ static int Bot_BreakAhead( edict_t *me, const vec3_t dir, double now )
 		bot.pressed_until = now + 0.3;
 		Cbuf_AddText( "+attack\nwait\n-attack\n" );
 	}
+	return 1;
+}
+
+/* A weapon on the floor near his way (lying: a trigger, drawn; one
+   carried is neither), as a player picks up what he passes and a
+   deathmatch bot detours for items: within 192 across, on his floor (24
+   up to 40 down), a clear walk to it with floor halfway. Looked for each
+   0.25 s; 6 s at most each, then left. A route passing 56 units from
+   c1a1's crowbar never touched it, and c1a2's vent grates took his
+   swings with nothing in his hands (K13 PC: put on in the vents, the
+   grates "breaking" and whole) */
+static int Bot_GrabOk( edict_t *me, const vec3_t feet, const edict_t *w )
+{
+	vec3_t  a, b, mid;
+	trace_t tr;
+	float   dx = w->v.origin[0] - feet[0], dy = w->v.origin[1] - feet[1];
+	float   up = w->v.origin[2] - feet[2];
+
+	if( w->free || w->v.solid != SOLID_TRIGGER || ( w->v.effects & EF_NODRAW )
+		|| Q_strncmp( SV_ClassName( w ), "weapon_", 7 ) || dx * dx + dy * dy > 192.0f * 192.0f
+		|| up > 24.0f || up < -40.0f )
+		return 0;
+	VectorCopy( me->v.origin, a );
+	VectorSet( b, w->v.origin[0], w->v.origin[1], me->v.origin[2] + Q_max( up, 0.0f ));
+	tr = SV_Move( a, me->v.mins, me->v.maxs, b, MOVE_NOMONSTERS, me, false );
+	if( tr.startsolid || ( tr.fraction < 1.0f && tr.ent != w ))
+		return 0;
+	VectorAverage( a, b, mid );
+	VectorCopy( mid, b );
+	b[2] -= 36.0f + 64.0f;
+	tr = SV_Move( mid, vec3_origin, vec3_origin, b, MOVE_NOMONSTERS, me, false );
+	return tr.fraction < 1.0f;
+}
+
+static int Bot_Grab( edict_t *me, const vec3_t feet, const vec3_t eye, double now )
+{
+	edict_t *w;
+
+	if( bot.grab && ( now - bot.grab_since > 6.0 || !Bot_GrabOk( me, feet, &svgame.edicts[bot.grab] )))
+	{
+		if( now - bot.grab_since > 6.0 )
+			bot.grab_left[bot.grab_left_at++ % ARRAYSIZE( bot.grab_left )] = bot.grab;
+		bot.grab = 0;
+		Bot_RoundOff( );
+		bot.best_t = now;
+	}
+	if( !bot.grab && now >= bot.grab_look_t )
+	{
+		float bd = 1e9f;
+
+		bot.grab_look_t = now + 0.25;
+		for( int i = 1; i < svgame.numEntities; i++ )
+		{
+			edict_t *c = &svgame.edicts[i];
+			float    dd;
+			int      k, left = 0;
+
+			for( k = 0; k < (int)ARRAYSIZE( bot.grab_left ); k++ )
+				left |= bot.grab_left[k] == i;
+			if( left || !Bot_GrabOk( me, feet, c ))
+				continue;
+			dd = VectorDistance2( c->v.origin, me->v.origin );
+			if( dd < bd )
+			{
+				bd = dd;
+				bot.grab = i;
+			}
+		}
+		if( bot.grab )
+		{
+			bot.grab_since = now;
+			Bot_Say( "rp-bot: on %s picking up the %s by point %d\n", bot.map,
+				SV_ClassName( &svgame.edicts[bot.grab] ), bot.at + 1 );
+		}
+	}
+	if( !bot.grab )
+		return 0;
+	w = &svgame.edicts[bot.grab];
+	Bot_Face( eye, w->v.origin, 0 );
+	Bot_Hold( "duck", &bot.ducking, 0 );
+	Bot_Hold( "forward", &bot.forward, 1 );
+	bot.best_t = now;
 	return 1;
 }
 
@@ -2188,6 +2275,10 @@ void RP_Bot( void )
 		return;
 	}
 	Bot_Hold( "attack", &bot.attacking, 0 );
+
+	/* a weapon lying near his way, as a player picks up what he passes */
+	if( Bot_Grab( me, feet, eye, now ))
+		return;
 
 	/* the next point */
 	{
