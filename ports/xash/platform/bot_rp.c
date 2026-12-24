@@ -946,9 +946,9 @@ static int Bot_StandIn( const vec3_t mn, const vec3_t mx, vec3_t out, int *ducke
 	/* from its bottom, its middle and its top: a tall trigger's middle
 	   can be in the wall over the door it fills (c1a4b's to c1a4f, 318
 	   high, its door the lowest 110, K13 PC) */
-	for( int k = 0; k < 15; k++ )
+	for( int k = 0; k < 20; k++ )
 	{
-		float hz = k < 5 ? mn[2] + 37.0f : k < 10 ? c[2] : mx[2] - 37.0f;
+		float hz = k < 5 ? mn[2] + 37.0f : k < 10 ? mn[2] + 55.0f : k < 15 ? c[2] : mx[2] - 37.0f;
 
 		VectorSet( from, c[0] + off[k % 5][0], c[1] + off[k % 5][1], Q_max( hz, mn[2] + 37.0f ));
 		VectorCopy( from, down );
@@ -1065,7 +1065,10 @@ static void Bot_ForceChange( void )
 				Cbuf_AddText( va( "ent_fire %d use\n", NUM_FOR_EDICT( e )));
 				return;
 			}
-			if( Bot_StandIn( e->v.absmin, e->v.absmax, at, &dk ))
+			if( !Bot_StandIn( e->v.absmin, e->v.absmax, at, &dk ))
+				Bot_Say( "rp-bot: on %s the level change to %s at (%.0f %.0f %.0f)-(%.0f %.0f %.0f) has no place to stand, duck or fall in\n",
+					bot.map, bot.to, e->v.absmin[0], e->v.absmin[1], e->v.absmin[2], e->v.absmax[0], e->v.absmax[1], e->v.absmax[2] );
+			else
 			{
 				Bot_Say( "rp-bot: on %s put inside the level change to %s at (%.0f %.0f %.0f)%s\n", bot.map, bot.to,
 					at[0], at[1], at[2], dk ? ", ducked" : "" );
