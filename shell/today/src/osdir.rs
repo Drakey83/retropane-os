@@ -326,25 +326,35 @@ fn load(d: &mut Dir, what: What, card: &mut Card, start: u32) -> bool {
     let k = what.slot();
     if !core::mem::replace(&mut d.looked[k], true) {
         let mut b = [0u8; dir::HEAD];
-        let mut at = 0;
-        let ok = AnyVolume::mount(&mut *card, start).is_ok_and(|mut v| {
-            rp_today::cardread::with(|scratch| {
-                v.read_range(what.path(), 0, dir::HEAD as u64, scratch, &mut |c| {
-                    let k = c.len().min(b.len() - at);
-                    b[at..at + k].copy_from_slice(&c[..k]);
-                    at += k;
-                })
-                .is_ok()
-            })
-        });
+        let at = read_head(what, card, start, &mut b);
         // (none read, or not one: the head stays empty, `Head::new`)
-        if !ok || !d.heads[k].read_into(&b[..at]) {
+        if !d.heads[k].read_into(&b[..at]) {
             d.heads[k] = Head::new();
         }
         // (the search's words aren't kept on the card: its file is the
         // last search's, asked again when it is another's)
     }
     d.heads[k].total > 0
+}
+
+/// List `what`'s file's first bytes into `b`: how many (0: none). Its
+/// own frame, the mounted volume's, apart from the 1 KB `b` (the stack
+/// rule's 4 KB).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn read_head(what: What, card: &mut Card, start: u32, b: &mut [u8; dir::HEAD]) -> usize {
+    let mut at = 0;
+    let ok = AnyVolume::mount(&mut *card, start).is_ok_and(|mut v| {
+        rp_today::cardread::with(|scratch| {
+            v.read_range(what.path(), 0, dir::HEAD as u64, scratch, &mut |c| {
+                let k = c.len().min(b.len() - at);
+                b[at..at + k].copy_from_slice(&c[..k]);
+                at += k;
+            })
+            .is_ok()
+        })
+    });
+    if ok { at } else { 0 }
 }
 
 /// A read of `what` begun (a search's `words`), if there is a way to the
