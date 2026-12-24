@@ -3540,6 +3540,7 @@ function Degrees($v, $max) {{
     $v
 }}
 $homeReq = Join-Path $root 'target\load\home-request'
+$homeLooked = [Diagnostics.Stopwatch]::StartNew()
 while ($true) {{
     try {{ $line = $sp.ReadLine().Trim() }}
     catch [System.TimeoutException] {{
@@ -3565,6 +3566,20 @@ while ($true) {{
     if ($line -eq 'RPL LOG' -or $line -like 'RPLOAD1*') {{ "LOADER BACK: $line"; break }}
     $w = $line.Split(' ')
     if ($w[0] -ne 'RPNET') {{ continue }}
+    # R1037 (today-0247, today-0248: "no relay took it" while the pipe and
+    # the pings kept the port busy, the owner pressing Back to loader
+    # himself): a request waiting goes in place of this question's answer
+    # (the device reads it as its answer's first line), looked for every
+    # half second, not only once the port has been quiet
+    if ($homeLooked.ElapsedMilliseconds -ge 500) {{
+        $homeLooked.Restart()
+        if (Test-Path $homeReq) {{
+            Remove-Item $homeReq -ErrorAction SilentlyContinue
+            Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPCMD HOME`n"))
+            'SENT HOME'
+            continue
+        }}
+    }}
     # The device's link check (R406): answered at once and not logged
     # (it comes every 1.5 s while nothing else is asked).
     # It carries the PC's time (R564): UTC seconds and the local offset,

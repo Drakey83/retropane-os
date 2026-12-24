@@ -179,7 +179,10 @@ pub(super) fn relay_pass(
                 // port, say, is dropped).
                 // While a ping waits too (with no relay the device
                 // pings nearly all the time): any line answers it.
-                if !n.waiting || n.ping {
+                // R1037: and in place of an answer's first line (a busy
+                // relay sends it there: between answers it never found a
+                // quiet half second)
+                if !n.waiting || n.ping || n.len.is_none() {
                     n.home |= n.cmd.feed(b);
                     if !n.waiting {
                         continue;
