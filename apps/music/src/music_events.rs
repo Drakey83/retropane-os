@@ -284,6 +284,12 @@ impl<H: Host> View<'_, H> {
                 Reply::Redraw
             }
             // R867: the main action, play or pause (the menu is the ⋯)
+            // (R1060: a station playing is paused as the bar's key does)
+            Key::SoftRight
+                if self.m.playing.is_none() && self.m.station.is_some_and(|s| s.phase == b'p') =>
+            {
+                self.act(H::of(super::Target::Radio(0)))
+            }
             Key::SoftRight => self.act(H::of(super::Target::Player(1))),
             Key::Enter => {
                 let facing = self.facing().filter(|_| self.flowing());

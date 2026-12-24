@@ -1343,6 +1343,10 @@ fn a_playing_station_is_on_the_bar_not_the_last_card_song() {
         "the station's song on the bar: {t:?}"
     );
     assert!(!t.contains(&card), "the card song gone from the bar: {t:?}");
+    // the soft key the same: Pause, and it pauses the station
+    assert_eq!(p.lib.m.app_softkeys().1, "Pause", "{:?}", p.lib.m.station);
+    p.event(Event::Key(Key::SoftRight), &full(ms));
+    assert_eq!(p.lib.m.want, Some(Want::Pause));
     // the station stopped: the card song is ready again
     pc.radio_title = "".into();
     p.lib.m.station = None;

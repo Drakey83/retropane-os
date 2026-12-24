@@ -433,6 +433,22 @@ fn backdrop_mocks() -> Vec<Mock> {
                 open(s, p);
             }),
         });
+        // R1060: the owner's sequence (a card song played, then a station):
+        // the station on the bar, never the card song kept to play again
+        all.push(Mock {
+            name: "music-radio-over-card-song",
+            what: "R1060: a station playing after a card song, the bar the station's",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                p.show_music_tuner(DIAL, 1704, &[NIGHT]);
+                p.show_music_cued(LIB, 6);
+                p.show_music_tuned_playing(
+                    YUMI,
+                    b"P 255 9 0\nR p Yumi Co. Radio\tLucid Dreams - Neon Arcade\nQ 0 \n",
+                );
+                open(s, p);
+            }),
+        });
         // R1024 (the owner's pick 1, 2026-12-23): Radio the last foot tab,
         // on Now Playing and on the library's bar, the deck drawn whole
         for (name, what, tab) in [

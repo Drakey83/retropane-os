@@ -827,16 +827,27 @@ impl<H: Host> View<'_, H> {
                     ],
                 )
             }
-            // the stations kept, counted as a playlist's songs are (R663:
-            // a live line, not a tagline)
+            // the dial's stations, counted as a playlist's songs are (R663:
+            // a live line, not a tagline); R1060 (the owner's photo: "0
+            // stations" over a dial of 1760): the band's own, the saved
+            // ones only on Saved
             (Some(Detail::Radio), _) => {
-                let n = self.m.stations.iter().filter(|s| !s.is_empty()).count() as u8;
+                let n = crate::tuner_view::total(&self.m, self.cloud.as_deref(), self.m.tune.band);
+                // (any count: num's four digits stop at 9999)
+                let mut w = [0u8; 10];
+                let mut at = w.len();
+                let mut v = n;
+                loop {
+                    at -= 1;
+                    w[at] = b'0' + (v % 10) as u8;
+                    v /= 10;
+                    if v == 0 {
+                        break;
+                    }
+                }
                 join(
                     &mut b,
-                    &[
-                        num(usize::from(n), &mut d),
-                        plural(n, b" station", b" stations"),
-                    ],
+                    &[&w[at..], if n == 1 { b" station" } else { b" stations" }],
                 )
             }
             (Some(Detail::Queue), _) => self.ahead(&mut b, false),
@@ -4392,7 +4403,11 @@ impl Music {
         // up (from Now Playing the app goes, kept); the main action right,
         // Play or Pause; the menu is the ⋯ at the top right, as every
         // full-screen app's (R864: "there isnt even a 3 dot setting menu")
-        let playing = self.playing.is_some_and(|p| !p.held);
+        // R1060 (the owner's photo: "Play" while a station played): a
+        // station playing is what Pause pauses
+        let station =
+            self.playing.is_none() && self.station.is_some_and(|s| s.phase == b'p' && !s.held);
+        let playing = self.playing.is_some_and(|p| !p.held) || station;
         ("Back", if playing { "Pause" } else { "Play" })
     }
     /// The Music app's tab up, if it is open (never, in the ring's own
@@ -4534,6 +4549,23 @@ impl super::MusicApp {
     /// with its `R` line (previews, R772).
     pub fn show_music_station(&mut self, player: &[u8]) {
         self.view().show_music_station(player)
+    }
+    /// R1060 (the owner's photo: a station playing, the bar still the last
+    /// card song): `library` read and its song `n` kept to play again, as
+    /// after it was paused, a station shown over it (previews).
+    pub fn show_music_cued(&mut self, library: &[u8], n: u8) {
+        self.lib.m.lib.add(0, library);
+        let len = self.lib.m.lib.songs[usize::from(n)].secs;
+        self.lib.m.resume = Some((n, 30, len));
+    }
+    /// R1060: the page as it is (Radio's tuner, say), `tuned` (as saved)
+    /// playing with the player's answer `player` (previews).
+    pub fn show_music_tuned_playing(&mut self, tuned: &[u8], player: &[u8]) {
+        self.lib.m.playing = None;
+        self.lib.m.station = crate::shared::station_of(player);
+        self.lib.m.tune.tuned = Text::of(tuned);
+        self.lib.m.url = Text::of(crate::tuner::Station::read(tuned).url);
+        self.lib.m.song.n = Some(crate::shared::RADIO_SONG);
     }
     /// Open URL's page with `history` kept (previews, R772).
     pub fn show_music_open_url(&mut self, history: &[&[u8]]) {
