@@ -226,6 +226,17 @@ The tapes above need a human to play all 96 maps; he won't, so the
 campaign is played by our own bot instead, and its play is what every
 kit replays.
 
+**What he carries (2026-12-23):** god mode, as asked, and nothing else
+given. Until K13 the bot sent `give item_suit` and `impulse 101` on
+every map: the suit, every weapon and a battery from the tram ride on.
+With a suit on, c1a0d's locker suit can't be taken, the trigger chain it
+starts (Barney's retinal scan) never ran and the airlock never opened;
+and the intro was drawn with a HUD and weapons it has none of, so the
+frames timed on the X51v weren't the game's. Now he takes the suit where
+the game hands it over (the route maker plans it first, the speedrun's
+path joins after it) and every weapon lying in reach of his way, as a
+player does. Claude's call (the owner's delegation 2026-11-30).
+
 ### What others do (findings, not the answer)
 
 - **No bot plays Half-Life's single-player campaign** (searched
