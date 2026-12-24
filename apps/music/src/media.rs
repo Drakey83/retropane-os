@@ -1292,13 +1292,17 @@ impl Media {
                     // until the next (today-0179: an answer without the
                     // line slid the record into its sleeve every second
                     // or two), held or not and its meters as now
-                    self.m.playing =
-                        was.filter(|_| self.m.song.n == Some(RADIO_SONG))
-                            .map(|q| Playing {
-                                held: p.held,
-                                meters: p.meters,
-                                ..q
-                            });
+                    // R1059 (today-0267: a card song playing as a station was
+                    // tuned stayed on the deck in the station's place, its
+                    // record never the station's): only a station's own
+                    // line is kept, never a card song's
+                    self.m.playing = was
+                        .filter(|q| q.n == RADIO_SONG && self.m.song.n == Some(RADIO_SONG))
+                        .map(|q| Playing {
+                            held: p.held,
+                            meters: p.meters,
+                            ..q
+                        });
                 } else if self.m.playing.is_some() {
                     self.m.station = None;
                 }

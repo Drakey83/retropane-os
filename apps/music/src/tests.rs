@@ -3577,3 +3577,42 @@ fn a_station_tuned_over_a_card_song_keeps_its_sleeve() {
     assert_ne!(p.lib.m.cover, Thumb::No, "{:?}", pc.asked);
     assert!(!p.lib.m.said.get().starts_with(b"Spotify's cover: in after"));
 }
+
+/// R1059 (the owner, 2026-12-24: the hero "isnt animating for radio";
+/// today-0267's own lines: `station on the deck: c>p, a song playing too`):
+/// the player's real answer while a station plays (`P 255 ...` and the
+/// station's `R p` line) brings the record out and turns it on the hero.
+#[test]
+fn a_playing_station_turns_the_record_on_the_hero() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_program(&cx, 0);
+    give_art(&mut p.lib, &cx);
+    // today-0267: a card song (6) still playing as the station is tuned
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 6 21 300 11111111 0 0 60\nQ 0 06\nV 40\n",
+        &ctx(900),
+    );
+    assert_eq!(p.lib.m.playing.map(|q| q.n), Some(6));
+    p.lib.m.song.n = Some(RADIO_SONG);
+    let body = b"P 255 12 0 35a7c2e1 0 0 0\nQ 0 \nR p Groove FM\tThe Artist - The Song\nV 40\n";
+    let mut ms = 1000;
+    let mut turned = 0;
+    for _ in 0..60 {
+        p.lib.asking = Some(Ask::Player(Want::State));
+        p.net_answer(true, body, &ctx(ms));
+        ms += 50;
+        let r = p.event(Event::Tick, &ctx(ms));
+        if matches!(r, Reply::Animate) {
+            turned += 1;
+        }
+    }
+    assert_eq!(
+        p.lib.m.deck_playing().map(|q| q.n),
+        Some(RADIO_SONG),
+        "the station on the deck, not the card song before it"
+    );
+    assert_eq!(p.lib.m.out, 100, "the record out of its sleeve");
+    assert!(turned > 50, "the record turns every tick: {turned} of 60");
+}
