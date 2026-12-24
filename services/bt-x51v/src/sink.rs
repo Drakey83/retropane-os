@@ -843,7 +843,10 @@ impl Sink {
                     hi,
                 );
                 st.hold_bitpool(b);
-                (self.level_at, self.low) = (b, b);
+                // R1032 (today-0242): the probe's level is where the play
+                // is held, so a climb stops there; held at the probe's top
+                // (53), the song climbed 26 to 34 and fell to the floor
+                (self.level_at, self.low, self.held) = (b, b, b);
                 let kept = if self.busy {
                     &mut self.kept_busy
                 } else {
