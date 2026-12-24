@@ -681,6 +681,9 @@ pub(super) fn card_asked_in(
         if (verb == "open" && rest.is_empty()) || crate::osdir::local() {
             let (t, n) = match verb {
                 "open" => {
+                    // R1046: Music's LegacySync connection let go: the
+                    // directory's read never waits behind it
+                    let _ = hub::hub_open(None);
                     crate::osdir::open();
                     (b'1', 0)
                 }

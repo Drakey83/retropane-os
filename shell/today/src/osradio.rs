@@ -404,6 +404,9 @@ pub fn organizer(
                 settled: o.live.settled() && o.up.sending().is_none(),
                 changes: store.changes(),
             });
+            // R1046: the radio's station list first: the organizer gives
+            // way while it is read (its records keep: it opens after)
+            let open = open && !crate::osdir::wants();
             if open && !r.live() {
                 let _ = r.live_open(url);
             } else if !open && r.live() {

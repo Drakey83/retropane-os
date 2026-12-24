@@ -635,8 +635,23 @@ fn part_done(f: &Fetch) -> bool {
 
 /// Whether a list is being read, noted after a pass.
 fn note_reading() {
-    let r = D.with(idle, |d| d.on && d.fetch.links.is_some());
-    READING.with(|x| *x = r.unwrap_or(false));
+    let r = D.with(idle, |d| (d.on && d.fetch.links.is_some(), d.on));
+    let (reading, wants) = r.unwrap_or((false, false));
+    READING.with(|x| *x = reading);
+    WANTS.with(|x| *x = wants);
+}
+
+/// R1046: a read under way, between its parts too (the connection let go
+/// meanwhile): see [`wants`].
+static WANTS: rt::Global<bool> = rt::Global::new(false);
+
+/// R1046 (today-0263's kit again: the list began over the dock, then the
+/// organizer opened LegacySync between its parts and held the one
+/// connection, "Finding stations..." for good): whether a read wants the
+/// connection; the organizer gives way to it.
+#[must_use]
+pub fn wants() -> bool {
+    WANTS.with(|x| *x)
 }
 
 /// The loop's pass while nothing moves: a read under way moved on.
