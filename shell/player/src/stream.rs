@@ -525,6 +525,11 @@ const QUIET_MS: u64 = 15_000;
 /// How long LegacySync's answer on the home network is waited for (its call
 /// goes out three times in it).
 const FIND_MS: u64 = 500;
+/// The same over the dock, counted from the call's going (R1033): the
+/// relay waits 1.5 s for LegacySync's answer before it says none.
+const DOCK_FIND_MS: u64 = 2_000;
+/// How long the dock's call may wait for the relay pass to take it.
+const DOCK_HOLD_MS: u64 = 8_000;
 /// Times a dropped station is asked again, each after [`BACK_MS`] doubled
 /// from the second (0, 1, 2, 4, 8, 16 s: ~31 s for it to come back). It was
 /// 3 at once: R1012 (run today-0239, Nightwave Plaza behind nginx) went
@@ -692,6 +697,9 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     /// R932: the dock's way failed (its call unanswered, its stream broken):
     /// the near call over Wi-Fi next, before the far way.
     aired: bool,
+    /// R1033: when the dock's call was queued (a relay that never takes it
+    /// is given up after [`DOCK_HOLD_MS`]).
+    queued: u64,
     /// The next tunnel's seed.
     seed: [u8; 32],
     /// The request is still to be sent (it waits for the server's proof).
@@ -767,6 +775,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             called: [0; rp_hublink::near::NONCE],
             far: false,
             aired: false,
+            queued: 0,
             seed: [0; 32],
             unasked: false,
             broken: None,
@@ -840,6 +849,15 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.net
             .tcp(sock)
             .is_some_and(|mut t| t.room() >= b.len() && t.write(b) == b.len())
+    }
+
+    /// A station that failed asked afresh, as when it was opened (R1033:
+    /// today-0245's failed for good, Music's asks after it unheard).
+    pub fn revive(&mut self) {
+        if let Phase::Failed(_) = self.phase {
+            (self.retries, self.not_before, self.far, self.aired) = (0, 0, false, false);
+            self.phase = Phase::Want { since: None };
+        }
     }
 
     /// The connection dropped and asked again (what came wasn't what it
@@ -1133,6 +1151,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                         self.called.copy_from_slice(&d()[..16]);
                         let call = rp_hublink::near::call(&self.called);
                         self.net.call(&call, dport, rp_hublink::near::PORT);
+                        self.queued = now;
                         self.phase = Phase::Find {
                             since: now,
                             port: tport,
@@ -1176,6 +1195,21 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     }
                 }
             }
+            // R1033 (today-0245): the dock's call waits for the relay pass
+            // to take it (a question in flight, a forecast owed: seconds);
+            // its clock starts when it goes, so a busy relay is not a
+            // LegacySync that didn't answer
+            Phase::Find { port, iss, .. }
+                if self.net.dock
+                    && self.net.pipe.unsent()
+                    && now.saturating_sub(self.queued) < DOCK_HOLD_MS =>
+            {
+                self.phase = Phase::Find {
+                    since: now,
+                    port,
+                    iss,
+                };
+            }
             Phase::Find { since, port, iss } => {
                 if let Some((ip, m, n)) = self.net.heard()
                     && let Some(key) = self.home_key()
@@ -1184,7 +1218,9 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     self.net.hush();
                     self.near_by = true;
                     self.connect(ip, to, port, iss, now);
-                } else if now.saturating_sub(since) > FIND_MS {
+                } else if now.saturating_sub(since)
+                    > if self.net.dock { DOCK_FIND_MS } else { FIND_MS }
+                {
                     self.net.hush();
                     // R932 (the owner, 2026-12-21: "its also connected to
                     // the WIFI so why does that not work on the dock??"):
@@ -1811,7 +1847,8 @@ mod tests {
             net.round(&mut st, t * 10);
         }
         assert_eq!(net.called, 0, "the call went to the dock");
-        for t in 40..120 {
+        // (a relay that never takes the call: given up after the hold and its 2 s)
+        for t in 40..1300 {
             net.round(&mut st, t * 10);
         }
         assert!(net.called >= 1, "then over Wi-Fi");
@@ -1820,6 +1857,37 @@ mod tests {
             "not given up: {:?}",
             st.now()
         );
+    }
+
+    /// R1033 (today-0245: the radio's pages never came on the dock): the
+    /// dock's call held seconds by a busy relay pass is not a LegacySync
+    /// that didn't answer, so it stays the dock's; and a station that
+    /// failed is made again when asked.
+    #[test]
+    fn a_dock_call_held_by_a_busy_relay_stays_on_the_dock_and_a_failed_one_revives() {
+        const K: &str = "0123456789abcdef0123456789abcdef";
+        let home = std::format!("http://legacysync/link?k={K}");
+        let mut net = Net::new(b"");
+        net.home = Some(K.into());
+        let mut st = Station::<8192, Toy>::with(Toy::default());
+        st.link(MAC, Some(lease()));
+        st.pipe().docked = true;
+        st.open(home.as_bytes()).unwrap();
+        for t in 0..300 {
+            net.round(&mut st, t * 10);
+        }
+        assert_eq!(net.called, 0, "3 s held by the relay: still the dock's");
+        // the relay takes it at last, and LegacySync answers in time
+        let mut q = [0u8; 600];
+        assert!(st.pipe().ask(&mut q, false).is_some(), "the call goes");
+        for t in 300..450 {
+            net.round(&mut st, t * 10);
+        }
+        assert_eq!(net.called, 0, "1.5 s after it went: still waited for");
+        // failed for good, then asked: made again
+        st.fail(Why::NoWifi);
+        st.revive();
+        assert_eq!(st.now(), Now::Connecting);
     }
 
     /// The owner, 2026-12-16: "have local play, not needing the tailscale, if

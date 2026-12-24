@@ -570,6 +570,10 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     pub fn ask(&mut self, words: &str) -> bool {
         let mut b = [0u8; LINE];
         self.asked = self.hub.now;
+        if self.on {
+            // R1033: an ask to a connection that failed makes it again
+            self.station.revive();
+        }
         self.on
             && numbered(words, &mut b)
                 .and_then(Do::read)

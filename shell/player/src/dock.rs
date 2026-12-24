@@ -168,6 +168,13 @@ impl Pipe {
         matches!(self.state, State::Up(false))
     }
 
+    /// The near call queued and not yet taken by the relay pass (R1033:
+    /// a busy relay holds it, and that wait is not LegacySync's).
+    #[must_use]
+    pub const fn unsent(&self) -> bool {
+        matches!(self.state, State::Call(false))
+    }
+
     /// The dock went (the relay's link down): an open stream is lost.
     pub fn gone(&mut self) {
         self.docked = false;
