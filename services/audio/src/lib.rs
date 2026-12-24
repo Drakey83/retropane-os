@@ -130,6 +130,10 @@ pub trait Link {
     fn record(&mut self, on: bool) {
         let _ = on;
     }
+    /// Whether it ran out of sound to send since the last look (R1066).
+    fn ran_dry(&mut self) -> bool {
+        false
+    }
     /// Whether taking it found it on and switched it off (R301: a crashed
     /// run's link, reset at take): that switch-off counts for the guard.
     fn found_on(&self) -> bool {
@@ -148,6 +152,10 @@ impl<B: RegisterBus> Link for PxaI2s<B> {
 
     fn record(&mut self, on: bool) {
         PxaI2s::record(self, on);
+    }
+
+    fn ran_dry(&mut self) -> bool {
+        PxaI2s::ran_dry(self)
     }
 
     fn found_on(&self) -> bool {
@@ -307,6 +315,11 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     #[must_use]
     pub fn is_up(&self) -> bool {
         matches!(self.codec, Codec::Up(_))
+    }
+
+    /// Whether the sound chip ran out of sound since the last look (R1066).
+    pub fn ran_dry(&mut self) -> bool {
+        self.link.ran_dry()
     }
 
     /// Where sound goes while up.
