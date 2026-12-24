@@ -336,6 +336,23 @@ never made again (fixed, 6e4819ff, not yet on the device). Next: the kit
 of 6e4819ff once the loader is up, Radio's stations in, then tap, drag
 and D-pad on the dial; R1032 (A50 lag after a reconnect) and R1034 (the
 controller's nameless bond) are the Bluetooth line's.
+2026-12-24 night (the owner: "keep working all night ... dont park
+anything"; nothing pushed, no device run): the X51v needs no PC for the
+radio or its covers. R1020 (6d315c2f): Popular, Genres, Places and
+search read from radio-browser.info by the X51v itself, streamed onto the
+card behind a 1 KB index, pages answered from the card (offline too),
+refreshed daily; the dial moves with no connection and says why. R1040
+(6d315c2f): "Find missing covers" with no relay asks MusicBrainz and the
+Cover Art Archive from the X51v; covers on the card go before
+LegacySync's asks (51ee6865); the picture store's one dyn path made
+Music 8.7 KB smaller (aaf4799e). R1037 (a166d987): `xtask home` reaches
+the X51v past a running relay. R1036 (85e6f9cc): a build after a build
+compiles nothing, so a load after a stage starts at once. rp-today
+1,814,540 B loaded, 206,888 B zeroed. Next: `cargo xtask install`
+(the Bluetooth session wrote switcher's boot files), then the kit on
+the owner's "ready", motion verdict first (the dial must clear 30 fps,
+R1038), then with no LegacySync running: the radio's lists, a search,
+the dial's picks, and Find missing covers.
 
 **Set aside until 1-4 are done:** voice recording's rest and the Record
 button (R832; the driver layer 0422cebb and the encoder 01c5d542 are
