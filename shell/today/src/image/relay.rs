@@ -4,11 +4,19 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-/// H1: a stream's bytes asked for this often with none to send (ms).
+/// H1: a stream's bytes asked for this often with none to send (ms),
+/// while bytes come (R1033, today-0247: polled every 8 ms with nothing
+/// coming, 9,000 asks held the dock's one link from pause, covers and
+/// pages, and the loop from the dial: 15 fps under the finger).
 const PIPE_POLL_MS: u64 = 8;
+/// The gap doubles with each empty answer up to this (ms): a page or a
+/// cover after its ask still comes within a few polls.
+const PIPE_POLL_MAX_MS: u64 = 128;
 
 /// H1: when the pipe's stream was last asked.
 static PIPE_POLLED: rt::Global<u64> = rt::Global::new(0);
+/// H1: the poll's gap now (ms).
+static PIPE_GAP: rt::Global<u64> = rt::Global::new(PIPE_POLL_MS);
 
 /// The dock's dev relay: the port polled each pass; the shell's next
 /// question sent when none is waiting, its answer read into the RAM pool
@@ -109,8 +117,12 @@ pub(super) fn relay_pass(
         let up = n.udc.configured() && n.udc.host_open() && n.heard(now_ms);
         crate::osradio::docked(up);
         if up && !n.waiting && ls.forecast_owed.is_none() {
-            let poll = now_ms.wrapping_sub(PIPE_POLLED.with(|p| *p)) >= PIPE_POLL_MS;
+            let poll = now_ms.wrapping_sub(PIPE_POLLED.with(|p| *p)) >= PIPE_GAP.with(|g| *g);
             if let Some(k) = crate::osradio::pipe_ask(&mut n.out, poll) {
+                if !poll {
+                    // (bytes of ours went: its answer polled for at once)
+                    PIPE_GAP.with(|g| *g = PIPE_POLL_MS);
+                }
                 PIPE_POLLED.with(|p| *p = now_ms);
                 n.out_n = k;
                 n.out_at = 0;
@@ -224,6 +236,13 @@ pub(super) fn relay_pass(
             && n.got == l
         {
             crate::osradio::pipe_answered(true, &ls.net_buf[..l]);
+            PIPE_GAP.with(|g| {
+                *g = if l > 0 {
+                    PIPE_POLL_MS
+                } else {
+                    (*g * 2).min(PIPE_POLL_MAX_MS)
+                };
+            });
             n.reset();
         }
         if let Some(l) = n.len

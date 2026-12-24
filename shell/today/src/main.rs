@@ -5170,8 +5170,12 @@ mod image {
                 &mut *gfx,
                 &mut *maker,
             );
+            // R1035 (the owner, today-0246/0247: "icons are not loading
+            // again"): a frame redrawn (the radar's loop never stops now,
+            // R1009) is not motion under the finger; only a touch, a
+            // movement or an opening holds the pack back (it waited 41 s)
             pack_file_pass(
-                still,
+                !pen_down && !shell.animating() && !gfx.busy(),
                 &mut ls,
                 &mut *shell,
                 &mut *card,
