@@ -45,8 +45,11 @@ pub const GENRES: [(&str, &str); 16] = [
 /// Stations a genre keeps on the dial, the countries' places and theirs,
 /// the popular list's (as LegacySync's).
 pub const PER_GENRE: usize = 120;
+/// The countries read, the most stations first.
 pub const PLACES: usize = 20;
+/// Each country's stations kept.
 pub const PER_PLACE: usize = 40;
+/// The popular list's stations kept.
 pub const POPULAR: usize = 500;
 /// A search's stations (a page).
 pub const FOUND: usize = PAGE;
@@ -79,20 +82,32 @@ const KEYS: [(&[u8], u16, u16); 14] = [
     (b"score", 860, 4),
 ];
 const ROOM: usize = 864;
-/// The fields, by their place in [`KEYS`].
+/// The fields, by their place in [`KEYS`]: the stream's address after
+/// its playlist is followed.
 pub const URL_RESOLVED: usize = 0;
+/// The stream's address as listed.
 pub const URL: usize = 1;
+/// The station's name (and a country's, in the countries' list).
 pub const NAME: usize = 2;
+/// Its genres, comma-separated.
 pub const TAGS: usize = 3;
+/// Its country's name.
 pub const COUNTRY: usize = 4;
+/// Its stream's codec.
 pub const CODEC: usize = 5;
+/// Its stream's bit rate (kb/s).
 pub const BITRATE: usize = 6;
+/// Whether its stream is HLS (not played).
 pub const HLS: usize = 7;
+/// Its listeners' votes.
 pub const VOTES: usize = 8;
+/// Its directory id.
 pub const UUID: usize = 9;
+/// Its country's two-letter code.
 pub const ISO: usize = 10;
 /// A MusicBrainz answer's (R1040: covers found by the X51v).
 pub const ID: usize = 12;
+/// How sure MusicBrainz is of a match (0-100).
 pub const SCORE: usize = 13;
 /// A key longer than any kept is no key of ours.
 const KEY_MAX: usize = 16;
@@ -543,8 +558,11 @@ pub fn line(r: &Reader, kind: Kind<'_>, out: &mut [u8]) -> Option<(usize, (usize
 /// The lists kept on the card.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum List {
+    /// The most voted stations.
     Popular,
+    /// The stations by genre.
     Genres,
+    /// The stations by country.
     Places,
 }
 
@@ -702,6 +720,7 @@ const MAGIC: &[u8; 5] = b"RPRD1";
 pub struct Head {
     /// The day it was read (days since 1970), and its lines.
     pub day: u32,
+    /// Its lines (stations).
     pub total: u32,
     offs: [u32; OFFS],
     groups: [(u16, u8, [u8; GROUP_NAME]); GROUPS],
@@ -756,8 +775,8 @@ impl Head {
         if h.total as usize > OFFS * PAGE {
             return None;
         }
-        for k in 0..OFFS {
-            h.offs[k] = w(16 + 4 * k);
+        for (k, o) in h.offs.iter_mut().enumerate() {
+            *o = w(16 + 4 * k);
         }
         for k in 0..usize::from(h.n_groups) {
             let o = 16 + 4 * OFFS + 32 * k;
@@ -793,6 +812,7 @@ const LINES_AT: u32 = (HEAD / 512) as u32;
 /// A list's file written as its lines come: whole sectors handed to `put`
 /// (its sector in the file, 512 bytes) as they fill, the index last.
 pub struct Writer {
+    /// The index as it is built.
     pub head: Head,
     /// Bytes of lines so far.
     at: u32,
@@ -1158,7 +1178,7 @@ fn phrase(s: &[u8], out: &mut [u8], n: &mut usize) -> bool {
 pub fn cover_search(artist: &[u8], album: &[u8], out: &mut [u8; 200]) -> usize {
     for with_artist in [true, false] {
         let mut n = 0;
-        let mut put = |x: &[u8], n: &mut usize, out: &mut [u8; 200]| {
+        let put = |x: &[u8], n: &mut usize, out: &mut [u8; 200]| {
             out.get_mut(*n..*n + x.len()).is_some_and(|o| {
                 o.copy_from_slice(x);
                 *n += x.len();
@@ -1364,10 +1384,7 @@ mod tests {
             "the group the reach opens in: {p}"
         );
         assert!(p.contains("\nG\t840\tJazz\n"), "{p}");
-        assert!(
-            p.contains("\nG\t960\tClassical\n") == false,
-            "past the reach: {p}"
-        );
+        assert!(!p.contains("\nG\t960\tClassical\n"), "past the reach: {p}");
         let p = page_of(&f, &h, "r=genres&at=lo-fi");
         assert!(p.starts_with("T\t1920\t1535\t1585\t1560\n"), "{p}");
     }

@@ -594,7 +594,7 @@ fn row(s: &Station) -> String {
     // and a longer stream's address played nothing, R1020)
     format!(
         "Z\t{}\t{}\t{}\t{}\t{}\tradio:{}\n",
-        &s.url,
+        s.url,
         clean(&s.name),
         clean(&by),
         clean(&s.how),

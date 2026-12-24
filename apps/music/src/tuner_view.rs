@@ -564,7 +564,7 @@ impl<H: Host> View<'_, H> {
         let mut np = 0;
         let own = names.iter().filter(|m| m.0 <= 0).max_by_key(|m| m.0);
         let rest = names.iter().filter(|m| m.0 > 0 || Some(*m) != own);
-        if let Some(ty) = u16::try_from(top + i32::from(g.y + 34)).ok() {
+        if let Ok(ty) = u16::try_from(top + i32::from(g.y + 34)) {
             for m in own.into_iter().chain(rest) {
                 let w = cx.fonts.label.width(&m.1[..m.2]);
                 let x = (i32::from(mid) + m.0 * i32::from(TICK)).max(i32::from(g.x + 14));
