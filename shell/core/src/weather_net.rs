@@ -489,7 +489,12 @@ impl Shell {
         if up {
             // (a search the OS held goes to the relay now)
             (self.offline_told, self.cover_os) = (false, false);
-            if !core::mem::replace(&mut self.hub_asked, true) {
+            // R1053 (today-0265: 1,705 asks in 16 s at start): only once
+            // the organizer is read, as the answer is kept in it. Asked
+            // before, each answer was thrown away and asked for again at
+            // once, the dock's one link taken from the forecast and covers
+            if !self.hub_asked && self.pim().is_some_and(|s| s.loaded()) {
+                self.hub_asked = true;
                 self.want(Ask::Hub);
             }
             return;
@@ -712,7 +717,8 @@ impl Shell {
             return;
         }
         let Some(store) = self.pim().filter(|s| s.loaded()) else {
-            // (the organizer not read yet: asked again)
+            // (the organizer let go since it was asked: asked once more
+            // when it is read again, [`Self::net_link`])
             self.hub_asked = false;
             return;
         };

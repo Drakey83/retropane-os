@@ -10563,6 +10563,39 @@ fn the_dock_is_asked_for_legacysync_s_address_once_a_docking() {
     assert_eq!(s.pim().unwrap().changes(), was);
 }
 
+/// R1053 (today-0265: `RPNET HUB` asked 1,705 times in the 16 s before the
+/// organizer was read): nothing asked while the answer has nowhere to be
+/// kept, then once.
+#[test]
+fn legacysync_s_address_waits_for_the_organizer_and_is_asked_once() {
+    const LINK: &[u8] = b"http://pc:8443/link?k=00112233445566778899aabbccddeeff";
+    let mut s = shell(true);
+    let passes = |s: &mut Shell| {
+        let mut n = 0;
+        for _ in 0..200 {
+            s.net_link(true);
+            if let Some(q) = s.next_ask() {
+                let hub = q.ask == Ask::Hub;
+                n += u32::from(hub);
+                s.net_answer(hub, if hub { LINK } else { b"" });
+            }
+        }
+        n
+    };
+    assert_eq!(passes(&mut s), 0, "no organizer lent");
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    assert_eq!(passes(&mut s), 0, "lent, not read yet");
+    s.pim().expect("lent").load_start(None);
+    assert_eq!(passes(&mut s), 1, "read: once");
+    let mut b = [0u8; 200];
+    assert!(rp_app::menu::load_from(
+        s.pim().unwrap(),
+        b"Music link",
+        &mut b
+    ));
+    assert!(b.starts_with(LINK));
+}
+
 /// Windows Mobile's BTTray, ours in the title bar: Bluetooth's rune shows
 /// only while it is on (dim with nothing connected; in full ink with a dot
 /// at each side with a device), a change redraws the bar's status, and
