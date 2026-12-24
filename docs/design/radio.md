@@ -44,7 +44,14 @@ Mock-ups (drawn by the image's own 2D renderer code, both looks):
   each station's 64 px logo already converted for the 2700G; without it
   the station's own icon where the X51v can show it, else the made sleeve.
   (It was planned the other way, the PC first and the X51v's own ask only
-  away from home: a few KB saved made the radio need the PC, R1020.) The phone apps above
+  away from home: a few KB saved made the radio need the PC, R1020.)
+  **Kept on the card (the owner, 2026-12-23: "offload the list to sd or
+  cf card"):** the directory's playable stations fetched in the
+  background into one compact file on the card the OS is installed on
+  (about 100 bytes a station: 20,000 is ~2 MB), by genre and by place,
+  refreshed about once a day on Wi-Fi or the dock; the dial's pages, jumps
+  and turns read from it in milliseconds, browsing works with no
+  connection, and each logo is kept in it once first shown. The phone apps above
   download the full JSON and every favicon on the device.
 - **Three ways to browse it, for his pick:** F1 lists (Saved, Popular,
   Genres, Places: what the Android apps do), F2 a genre as sleeves on
