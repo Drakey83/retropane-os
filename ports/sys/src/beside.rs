@@ -69,7 +69,9 @@ pub struct Beside {
     /// The last renders (us) and TAs' rates (us per 1024 words), a ring
     /// each.
     renders: [u32; WINDOW],
+    /// The TAs' times (us) and their words.
     rates: [u32; WINDOW],
+    words: [u32; WINDOW],
     rn: u32,
     tn: u32,
     /// The words of the TA armed last (its rate once it is done).
@@ -92,6 +94,7 @@ impl Beside {
         Self {
             renders: [0; WINDOW],
             rates: [0; WINDOW],
+            words: [1; WINDOW],
             rn: 0,
             tn: 0,
             armed_words: 0,
@@ -111,11 +114,14 @@ impl Beside {
         self.armed_words = words;
     }
 
-    /// A TA's time (us), once it is done: its rate over the words armed.
+    /// A TA's time (us), once it is done, kept with the words armed (no
+    /// division here: this runs in the 1 ms pump, K13's bench crash in
+    /// `__udivmoddi4`, 2026-12-22; the rate is worked in [`Beside::bound`],
+    /// on the frame's own path).
     pub fn note_ta(&mut self, us: u32) {
-        let words = self.armed_words.max(1);
-        let rate = (u64::from(us) * 1024 / u64::from(words)).min(u64::from(u32::MAX)) as u32;
-        self.rates[self.tn as usize % WINDOW] = rate;
+        let i = self.tn as usize % WINDOW;
+        self.rates[i] = us;
+        self.words[i] = self.armed_words.max(1);
         self.tn = self.tn.wrapping_add(1);
     }
 
@@ -152,7 +158,14 @@ impl Beside {
             .map(|k| self.renders[(last - k) % WINDOW])
             .min()
             .unwrap_or(0);
-        let rate = u64::from(self.rates.iter().copied().max().unwrap_or(u32::MAX));
+        // the slowest rate (us per 1024 words) of the window
+        let rate = self
+            .rates
+            .iter()
+            .zip(self.words.iter())
+            .map(|(&us, &w)| u64::from(us) * 1024 / u64::from(w.max(1)))
+            .max()
+            .unwrap_or(u64::from(u32::MAX));
         let ta = (u64::from(words) * rate / 1024).min(u64::from(u32::MAX / 2)) as u32;
         Some((floor, ta.saturating_add(ta / 8).saturating_add(MARGIN_US)))
     }
