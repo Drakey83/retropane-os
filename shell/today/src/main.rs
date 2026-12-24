@@ -15,8 +15,11 @@ mod oswifi;
 
 #[cfg(target_os = "none")]
 mod lent;
+#[cfg(target_os = "none")]
 mod oscover;
+#[cfg(target_os = "none")]
 mod osdir;
+#[cfg(target_os = "none")]
 mod osradio;
 #[cfg(target_os = "none")]
 mod ostls;
