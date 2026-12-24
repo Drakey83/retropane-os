@@ -19,16 +19,27 @@ use crate::ostls::Line;
 /// (the Wi-Fi's pass may come late by a loop's longest pass and the
 /// stream plays on).
 type Radio = Source<16384, Line>;
+/// R1051: the side connection beside the station's (a cover, a list while
+/// a station plays): the same client, a smaller window, the dock's second
+/// pipe. It has TLS only while the station doesn't want it (one session).
+type Side = Station<4096, Line>;
 /// The room for one answer of LegacySync's (K12): a library page (about 8
 /// KB), or a cover at the size the X51v shows.
 const BODY_WORDS: usize = 8 * 1024;
+/// R1051: the side connection's answer room (a song's cover: Deezer's
+/// 250-pixel JPEGs are 8 to 20 KB).
+const SIDE_BODY_WORDS: usize = 6 * 1024;
 /// The words of the RAM pool [`give`] takes: the station, the answers' room
 /// and TLS's relay (69 KB). In the pool, not the image's zeroed RAM: the
 /// image must end a megabyte before the loader, where a game is read
 /// (`xtask/src/size.rs` IMAGE_TAIL), and TLS's code took it past that.
 pub const WORDS: usize = BODY_WORDS
-    + (core::mem::size_of::<Radio>() + core::mem::size_of::<rp_tls_relay::relay::Relay>()) / 4
-    + 8;
+    + SIDE_BODY_WORDS
+    + (core::mem::size_of::<Radio>()
+        + core::mem::size_of::<Side>()
+        + core::mem::size_of::<rp_tls_relay::relay::Relay>())
+        / 4
+    + 12;
 /// The answers' room ([`give`]). Never locked but inside [`R`]'s lock.
 static BODY: rt::Global<&'static mut [u8]> = rt::Global::new(&mut []);
 static R: Rad = Rad(rt::Global::new(None));
@@ -39,8 +50,15 @@ pub fn give(words: &'static mut [u32]) -> bool {
     let Some((body, rest)) = words.split_at_mut_checked(BODY_WORDS) else {
         return false;
     };
+    let Some((side_body, rest)) = rest.split_at_mut_checked(SIDE_BODY_WORDS) else {
+        return false;
+    };
+    SIDE_BODY.with(|b| *b = rp_hal_mem::words_as_bytes_mut(side_body));
     let rest = rp_hal_mem::words_as_bytes_mut(rest);
     let Some((radio, rest)) = rp_hal_mem::uninit_in::<Radio>(rest) else {
+        return false;
+    };
+    let Some((side, rest)) = rp_hal_mem::uninit_in::<Side>(rest) else {
         return false;
     };
     let Some((relay, _)) = rp_hal_mem::uninit_in(rest) else {
@@ -50,7 +68,66 @@ pub fn give(words: &'static mut [u32]) -> bool {
     BODY.with(|b| *b = rp_hal_mem::words_as_bytes_mut(body));
     let radio = radio.write(Source::with(Station::with(Line::new())));
     R.0.with(|r| *r = Some(radio));
+    let side = side.write(Station::side(Line::new()));
+    S.with(|s| *s = Some(side));
     true
+}
+
+/// R1051: the side connection's answer room ([`give`]).
+static SIDE_BODY: rt::Global<&'static mut [u8]> = rt::Global::new(&mut []);
+
+/// R1051: the side's answer room lent to `f` (a song's cover read into it
+/// and handed out from it); taken out for `f`, put back after.
+pub fn with_side_body<T>(f: impl FnOnce(&mut [u8]) -> T) -> T {
+    let b = SIDE_BODY.with(core::mem::take);
+    let r = f(b);
+    SIDE_BODY.with(|x| *x = b);
+    r
+}
+
+/// R1051: the side connection ([`Side`]), made with the station's.
+static S: rt::Global<Option<&'static mut Side>> = rt::Global::new(None);
+/// R1051: which pipe the relay's answer in flight is for (the side's).
+static SIDE_ASKED: rt::Global<bool> = rt::Global::new(false);
+
+fn side<T>(f: impl FnOnce(&mut Side) -> T) -> Option<T> {
+    S.with(|s| s.as_deref_mut().map(f))
+}
+
+/// R1051: `url` read over the side connection, beside whatever the
+/// station's has: the side's count as it opened ([`side_fetched`] reads
+/// only that one), or `None` (it is busy, or `url` wants TLS while the
+/// station has it).
+#[must_use]
+pub fn side_fetch(url: &[u8]) -> Option<u32> {
+    let tls = url.starts_with(b"https:");
+    if tls && R.with(|r| r.station.wants_tls()) {
+        return None;
+    }
+    side(|s| (!s.active() && s.open(url).is_ok()).then(|| s.connections())).flatten()
+}
+
+/// R1051: the side read's next bytes into `out` while it is still the one
+/// [`side_fetch`] opened (`links`): how many, and where it stands; `None`:
+/// let go, or taken by another.
+pub fn side_fetched(links: u32, out: &mut [u8]) -> Option<(usize, Now)> {
+    side(|s| {
+        let now = s.now();
+        let ours = s.connections() <= links.wrapping_add(1);
+        (ours && now != Now::Idle).then(|| (s.read(out), now))
+    })
+    .flatten()
+}
+
+/// R1051: the side read let go of.
+pub fn side_done() {
+    let _ = side(Station::close);
+}
+
+/// R1051: whether the side connection is reading something.
+#[must_use]
+pub fn side_busy() -> bool {
+    side(|s| s.active()).unwrap_or(false)
 }
 
 /// The station's one owner, lent under the lock.
@@ -72,12 +149,14 @@ pub fn link(mac: [u8; 6], lease: Option<rp_net::dhcp::Lease>) {
         CHECK.with(|c| c.linked = lease.is_some());
     }
     R.with(|r| r.station.link(mac, lease));
+    let _ = side(|s| s.link(mac, lease));
 }
 
 /// The joined network's web proxy (`None`: none), for the connections
 /// after this one.
 pub fn proxy(p: Option<rp_player::stream::Proxy>) {
     R.with(|r| r.station.set_proxy(p));
+    let _ = side(|s| s.set_proxy(p));
 }
 
 /// A payload from the link into the stack. Never inlined: the stack's
@@ -85,12 +164,15 @@ pub fn proxy(p: Option<rp_player::stream::Proxy>) {
 #[inline(never)]
 pub fn input(et: u16, p: &[u8], now: u64) {
     R.with(|r| r.station.input(et, p, now));
+    // (each stack drops what isn't its own connection's: no reset sent)
+    let _ = side(|s| s.input(et, p, now));
 }
 
 /// The stack's next packet into `pkt`: its link address, type, length.
 #[inline(never)]
 pub fn poll(now: u64, pkt: &mut [u8]) -> Option<([u8; 6], u16, usize)> {
     R.with(|r| r.station.poll(now, pkt))
+        .or_else(|| side(|s| s.poll(now, pkt)).flatten())
 }
 
 /// What the stream's connection heard (R873/R875; `afresh`: counted
@@ -102,14 +184,15 @@ pub fn heard(afresh: bool) -> Option<rp_net::tcp::Heard> {
 /// H1: the dock's relay link up or down: LegacySync's connection goes over
 /// the cable while it is up (one open over it ends when it goes).
 pub fn docked(up: bool) {
-    R.with(|r| {
-        let p = r.station.pipe();
+    let set = |p: &mut rp_player::dock::Pipe| {
         if up {
             p.docked = true;
         } else if p.docked {
             p.gone();
         }
-    });
+    };
+    R.with(|r| set(r.station.pipe()));
+    let _ = side(|s| set(s.pipe()));
 }
 
 /// H1: whether the dock's link is up (LegacySync reachable without Wi-Fi).
@@ -122,13 +205,24 @@ pub fn is_docked() -> bool {
 /// stream's bytes asked for with none to send): its length.
 #[cfg_attr(target_os = "none", optimize(size))]
 pub fn pipe_ask(out: &mut [u8], poll: bool) -> Option<usize> {
-    R.with(|r| r.station.pipe().ask(out, poll))
+    // the station's first; the side's (R1051) when the station has none
+    if let Some(n) = R.with(|r| r.station.pipe().ask(out, poll)) {
+        SIDE_ASKED.with(|a| *a = false);
+        return Some(n);
+    }
+    let n = side(|s| s.pipe().ask(out, poll)).flatten()?;
+    SIDE_ASKED.with(|a| *a = true);
+    Some(n)
 }
 
 /// H1: the relay's answer to the pipe's question.
 #[cfg_attr(target_os = "none", optimize(size))]
 pub fn pipe_answered(ok: bool, body: &[u8]) {
-    R.with(|r| r.station.pipe().answered(ok, body));
+    if SIDE_ASKED.with(|a| core::mem::take(a)) {
+        let _ = side(|s| s.pipe().answered(ok, body));
+    } else {
+        R.with(|r| r.station.pipe().answered(ok, body));
+    }
 }
 
 /// Whether a station is wanted or playing.
@@ -525,9 +619,31 @@ pub fn read(out: &mut [u8]) -> usize {
 /// The station moved on (the Wi-Fi's pass, each time round).
 #[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
-pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
+pub fn step(now: u64, mut draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     crate::ostls::tick(now);
-    R.with(|r| BODY.with(|b| r.step(now, draw, b)));
+    // R1051: the one TLS session is the station's when it wants it: a
+    // side read over TLS gives way (asked again by its owner later)
+    if R.with(|r| r.station.wants_tls()) && side(|s| s.wants_tls()).unwrap_or(false) {
+        let _ = rp_logln!(
+            rp_hal_x51v::devices::RunLog,
+            "radio: the side read gave TLS to the station at {now} ms (R1051)"
+        );
+        side_done();
+    }
+    R.with(|r| {
+        BODY.with(|b| {
+            let d = draw
+                .as_mut()
+                .map(|f| &mut **f as &mut dyn FnMut() -> [u8; 32]);
+            r.step(now, d, b);
+        });
+    });
+    let _ = side(|s| {
+        let d = draw
+            .as_mut()
+            .map(|f| &mut **f as &mut dyn FnMut() -> [u8; 32]);
+        s.step(now, d);
+    });
     // R943: an ask to LegacySync gone unanswered and its connection made
     // again, said (today-0189's failed search said only "didn't answer")
     // (the dock and Wi-Fi said by their own lines around it)

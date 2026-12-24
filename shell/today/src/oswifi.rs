@@ -1389,6 +1389,7 @@ impl Wifi {
         let streaming = crate::osradio::playing()
             || crate::osdir::fetching()
             || crate::oscover::fetching()
+            || crate::ossong::fetching()
             || (!self.rx_ours && crate::osradio::sending());
         if self.check.is_some() || self.ping.is_some() || streaming {
             self.busy_at = now;

@@ -49,6 +49,10 @@ pub struct Media {
     pub cover_look: bool,
     pub cover_in: bool,
     pub cover_ms: Option<(u32, u32)>,
+    /// R1051: a radio song's cover on its way while the last picture
+    /// (the station's sleeve, or the song before's) stays on the hero
+    /// until it is in.
+    pub song_swap: bool,
     /// R923: when the deck's and the cover's pictures were last looked
     /// at ([`Self::heal`]); a piece refused for want of room, retried.
     pub healed_at: u32,
@@ -106,7 +110,9 @@ impl Media {
     /// A tick at `ms` while a song plays: its state asked again once
     /// [`STATE_EVERY_MS`] has passed since the last.
     pub fn ticked(&mut self, ms: u32) {
-        if (self.m.playing.is_some() || self.connecting())
+        // R1051: a station playing alone (no card song: `live`) asked
+        // after too, its song's title and cover following each song
+        if (self.m.deck_playing().is_some() || self.connecting())
             && ms.wrapping_sub(self.m.state_at) >= STATE_EVERY_MS
         {
             self.m.state_at = ms;
@@ -116,7 +122,8 @@ impl Media {
         if self.cover_waits() && !self.cover_in {
             let (asked, looked) = *self.cover_ms.get_or_insert((ms, ms));
             if ms.wrapping_sub(asked) >= crate::cloud::WAIT_MS {
-                (self.m.cover, self.cover_told) = (Thumb::Failed, false);
+                self.cover_lost();
+                self.cover_told = false;
                 // R902 (the owner, 2026-12-19: Spotify's Now Playing with
                 // an empty case, nothing in the card log): the wait's end
                 // was the one loss that said nothing
@@ -323,7 +330,57 @@ impl Media {
     /// Whether the playing song's cover is on its way from LegacySync.
     #[must_use]
     pub fn cover_waits(&self) -> bool {
-        self.cover_told && self.m.cover == Thumb::No
+        self.cover_told && (self.m.cover == Thumb::No || self.song_swap)
+    }
+
+    /// A cover lost: the hero's picture kept where a radio song's was
+    /// swapping in for it, else none.
+    fn cover_lost(&mut self) {
+        if core::mem::take(&mut self.song_swap) && matches!(self.m.cover, Thumb::Made(_)) {
+            return;
+        }
+        self.m.cover = Thumb::Failed;
+    }
+
+    /// R1051 (the owner, 2026-12-24: "albums need to work on the hero
+    /// too", "that is huge for me", "and fast"): a station's new song
+    /// (its title, `Artist - Song` as stations say it) has its own cover
+    /// asked for, found by the X51v itself (`ask cover song:`), LegacySync
+    /// or not; the hero's picture stays until it is in.
+    #[optimize(size)]
+    #[inline(never)]
+    pub fn song_cover(&mut self, title: &[u8]) {
+        let title = title.trim_ascii();
+        if title.is_empty() || self.m.song.n != Some(RADIO_SONG) {
+            return;
+        }
+        let (artist, song) = match title.windows(3).position(|w| w == b" - ") {
+            Some(i) => (title[..i].trim_ascii(), title[i + 3..].trim_ascii()),
+            None => (&b""[..], title),
+        };
+        if song.is_empty() {
+            return;
+        }
+        let mut at = Text::of(b"song:");
+        at.push(artist);
+        at.push(b"\t");
+        at.push(song);
+        self.cover_at = at;
+        self.m.song.kind = b'J';
+        self.song_swap = matches!(self.m.cover, Thumb::Made(_));
+        if !self.song_swap {
+            self.m.cover = Thumb::No;
+        }
+        (self.reading, self.started) = (0, false);
+        (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
+        self.cover_ms = None;
+        let mut t = Text::of(b"radio: the song's cover asked for, ");
+        t.push(if self.song_swap {
+            b"the picture before kept till it comes"
+        } else {
+            b"none shown till it comes"
+        });
+        self.m.said = t;
     }
 
     /// Whether a step of the clock has something to look for.
@@ -454,13 +511,14 @@ impl Media {
         (self.reading, self.started) = (0, false);
         (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
         self.cover_ms = None;
+        self.song_swap = false;
     }
 
     /// The next step of that cover, if it is its turn: no other picture half
     /// read (one reader), no other answer on the connection.
     fn cover_next(&self) -> Option<Ask> {
         use crate::cloud::Hub;
-        if self.m.cover != Thumb::No || self.m.song.kind != b'J' {
+        if (self.m.cover != Thumb::No && !self.song_swap) || self.m.song.kind != b'J' {
             return None;
         }
         if self.cover_in {
@@ -500,6 +558,7 @@ impl Media {
             cover_look: false,
             cover_in: false,
             cover_ms: None,
+            song_swap: false,
             healed_at: 0,
             roomless: false,
             hub_busy: false,
@@ -750,7 +809,11 @@ impl Media {
             if let Some(a) = this.acc.take() {
                 pics.free(a);
             }
-            *this.slot(n) = Thumb::Failed;
+            if n == COVER {
+                this.cover_lost();
+            } else {
+                *this.slot(n) = Thumb::Failed;
+            }
             this.reading = 0;
             this.started = false;
         };
@@ -836,6 +899,15 @@ impl Media {
                         }
                     });
                 });
+                // R1051: the picture it swaps in for let go now
+                if n == COVER
+                    && let Thumb::Made(old) = self.m.cover
+                {
+                    pics.free(old);
+                }
+                if n == COVER {
+                    self.song_swap = false;
+                }
                 *self.slot(n) = Thumb::Made(out);
                 // R902: the playing song's cover in, at its side (the deck
                 // draws only one the sleeve's size)
@@ -1204,7 +1276,7 @@ impl Media {
                 if ok && body.first() == Some(&b'1') {
                     (self.cover_told, self.cover_look, self.cover_ms) = (true, false, None);
                 } else {
-                    self.m.cover = Thumb::Failed;
+                    self.cover_lost();
                     // R871 (the owner: Spotify's covers "dont always show
                     // up"): each lost cover in the card log, and where
                     self.m.said = Text::of(if ok {
@@ -1263,6 +1335,7 @@ impl Media {
                 };
                 let was = self.m.playing;
                 let phase_was = self.m.station.map_or(b'-', |s| s.phase);
+                let title_was = self.m.station.map(|s| s.title);
                 self.m.playing = if ok { playing_of(body) } else { None };
                 // R763: a station is no card song: kept apart, every song
                 // path left alone
@@ -1272,6 +1345,12 @@ impl Media {
                 // change of the station's phase in the log, with what the
                 // deck turns by
                 let phase = self.m.station.map_or(b'-', |s| s.phase);
+                // R1051: the station's new song, its cover asked for
+                if let Some(st) = self.m.station.filter(|s| s.phase == b'p')
+                    && title_was.is_none_or(|t| t.get() != st.title.get())
+                {
+                    self.song_cover(st.title.get());
+                }
                 if phase != phase_was {
                     let mut t = Text::of(b"station on the deck: ");
                     t.push(&[phase_was, b'>', phase]);

@@ -2195,12 +2195,20 @@ struct Pc {
     card: Option<u8>,
     /// The radio's pages not read (R1033: the dial left empty).
     no_radio: bool,
+    /// R1051: a station playing alone (no LegacySync), the song it says.
+    radio_title: std::string::String,
 }
 
 impl Pc {
     const LINK: &'static str = "https://pc.example.ts.net/link?k=0123";
 
     fn player(&self) -> std::string::String {
+        if !self.radio_title.is_empty() {
+            return std::format!(
+                "P 255 12 0 35a7c2e1 0 0 0\nQ 0 \nR p Groove FM\t{}\nV 40\n",
+                self.radio_title
+            );
+        }
         if let (true, Some(n)) = (self.plays.is_empty(), self.card) {
             return std::format!("P {n} 3 10\nQ 0 \nV 40\n");
         }
@@ -2285,6 +2293,12 @@ impl Pc {
                 (self.page, self.wait) = (t.into(), 1);
                 if q == "cover https://i.scdn.co/image/r" || q.starts_with("cover radio:") {
                     self.page = COVER_JPEG.to_vec();
+                }
+                // R1051: a radio song's cover is the X51v's own finder's,
+                // LegacySync or not
+                if q.starts_with("cover song:") {
+                    self.page = COVER_JPEG.to_vec();
+                    return said("1");
                 }
                 said(if self.open { "1" } else { "0" })
             }
@@ -3615,4 +3629,73 @@ fn a_playing_station_turns_the_record_on_the_hero() {
     );
     assert_eq!(p.lib.m.out, 100, "the record out of its sleeve");
     assert!(turned > 50, "the record turns every tick: {turned} of 60");
+}
+
+/// R1051 (the owner, 2026-12-24: "albums need to work on the hero too",
+/// "that is huge for me", "and fast"): a station's song, as its title
+/// says it, has its own cover found by the X51v (no LegacySync), on the
+/// hero in a few steps; the next song's swaps in with the picture before
+/// kept on the hero until it does.
+#[test]
+fn a_stations_song_has_its_cover_on_the_hero_without_legacysync() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc::default();
+    pc.run_in(&mut p, &mut ms, 10, &full, true);
+    // tuned, and its sleeve not found (LegacySync absent)
+    p.lib.m.song.n = Some(RADIO_SONG);
+    p.lib.m.cover = Thumb::Failed;
+    p.lib.m.station = crate::shared::station_of(b"P 255 0 0 00000000 0 0 0\nR c\n");
+    pc.radio_title = "Daft Punk - Get Lucky".into();
+    pc.run_in(&mut p, &mut ms, 40, &full, true);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask cover song:Daft Punk\tGet Lucky"),
+        "{:?}",
+        pc.asked
+    );
+    assert!(!pc.open, "LegacySync never opened");
+    let Thumb::Made(first) = p.lib.m.cover else {
+        panic!("the song's cover on the hero: {:?}", p.lib.m.cover)
+    };
+    assert!(p.lib.m.deck_playing().is_some(), "the record turning");
+    // the next song: the picture before stays until its own is in
+    pc.radio_title = "Coldplay - Yellow".into();
+    let mut kept = true;
+    for _ in 0..40 {
+        pc.run_in(&mut p, &mut ms, 1, &full, true);
+        kept &= matches!(p.lib.m.cover, Thumb::Made(_));
+    }
+    assert!(kept, "never an empty sleeve between songs");
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask cover song:Coldplay\tYellow")
+    );
+    let Thumb::Made(second) = p.lib.m.cover else {
+        panic!("the next song's cover: {:?}", p.lib.m.cover)
+    };
+    assert!(!p.lib.song_swap, "the new song's picture in");
+    assert_eq!(
+        pc.asked
+            .iter()
+            .filter(|a| a.starts_with("CARDHUB take"))
+            .count()
+            >= 2,
+        true,
+        "each song's picture read: {:?}",
+        pc.asked
+    );
+    assert!(
+        pool.is_live(second),
+        "the hero's new picture is held, never freed"
+    );
+    assert!(
+        first == second || !pool.is_live(first),
+        "the picture before let go once the new one is in"
+    );
 }

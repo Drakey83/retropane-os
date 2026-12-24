@@ -63,6 +63,9 @@ pub struct Pipe {
     /// open is LegacySync's, on the relay's own PC).
     host: [u8; HOST_MAX],
     host_n: usize,
+    /// R1051: the dock's second pipe (`RPNET PIPE2`), the side connection
+    /// beside the station's (covers and lists while a station plays).
+    pub lane2: bool,
 }
 
 impl Pipe {
@@ -82,7 +85,16 @@ impl Pipe {
             in_n: 0,
             host: [0; HOST_MAX],
             host_n: 0,
+            lane2: false,
         }
+    }
+
+    /// The second pipe's: nothing over the dock yet.
+    #[must_use]
+    pub const fn second() -> Self {
+        let mut p = Self::new();
+        p.lane2 = true;
+        p
     }
 
     fn clear(&mut self) {
@@ -96,7 +108,11 @@ impl Pipe {
     #[inline(never)]
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn ask(&mut self, out: &mut [u8], poll: bool) -> Option<usize> {
-        let mut line = Line { b: out, n: 0 };
+        let mut line = Line {
+            b: out,
+            n: 0,
+            lane2: self.lane2,
+        };
         let body: &[u8] = match self.state {
             State::Call(false) => {
                 self.state = State::Call(true);
@@ -210,13 +226,21 @@ impl Default for Pipe {
 struct Line<'a> {
     b: &'a mut [u8],
     n: usize,
+    /// R1051: the second pipe's lines say `PIPE2`.
+    lane2: bool,
 }
 
 impl Line<'_> {
     /// `head`, then `nums` in decimal with a space between, then the line's
     /// end (no `core::fmt`: its machinery is a kilobyte in the image).
     fn put(&mut self, head: &[u8], nums: &[usize]) {
-        self.bytes(head);
+        match head.strip_prefix(b"RPNET PIPE ") {
+            Some(verb) if self.lane2 => {
+                self.bytes(b"RPNET PIPE2 ");
+                self.bytes(verb);
+            }
+            _ => self.bytes(head),
+        }
         for (i, &v) in nums.iter().enumerate() {
             if i > 0 {
                 self.bytes(b" ");
@@ -349,6 +373,15 @@ impl<const RX: usize> Net<RX> {
             pipe: Pipe::new(),
             dock: false,
         }
+    }
+
+    /// R1051: the side connection's network, its dock pipe the second
+    /// (`RPNET PIPE2`).
+    #[must_use]
+    pub const fn second(mac: rp_net::Mac) -> Self {
+        let mut n = Self::new(mac);
+        n.pipe = Pipe::second();
+        n
     }
 
     /// The link's address.
@@ -496,6 +529,26 @@ mod tests {
         net.call(b"hello", 1, 2);
         assert_eq!(net.pipe.host_n, 0);
         assert!(!net.dial(&[b'a'; HOST_MAX + 1]));
+    }
+
+    /// R1051: the side connection's pipe says `PIPE2` in every line, so
+    /// the relay keeps it apart from the station's.
+    #[test]
+    fn the_second_pipe_says_so_in_each_line() {
+        let mut net = Net::<1024>::second([0; 6]);
+        net.dock = true;
+        assert!(net.dial(b"musicbrainz.org"));
+        let s = net.connect(([0; 4], 80), 1, 2).unwrap();
+        assert_eq!(
+            ask(&mut net.pipe, false).unwrap(),
+            b"RPNET PIPE2 DIAL 80 15\nmusicbrainz.org"
+        );
+        net.pipe.answered(true, b"");
+        assert_eq!(net.tcp(s).unwrap().write(b"GET"), 3);
+        assert_eq!(
+            ask(&mut net.pipe, false).unwrap(),
+            b"RPNET PIPE2 DATA 3 4096\nGET"
+        );
     }
 
     /// The near call, the open, bytes both ways and the close, as the

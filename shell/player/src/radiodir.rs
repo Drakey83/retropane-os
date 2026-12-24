@@ -1266,6 +1266,81 @@ pub fn cover_picture(id: &[u8; 36], out: &mut [u8; 200]) -> usize {
     n
 }
 
+/// R1051: a radio song's cover search's address (Deezer, plain http:
+/// `crate::ossong` in the shell says why) for `words` (`<artist>\t<song>`) into `out`: its
+/// length, 0 if it doesn't fit.
+pub fn song_search(words: &[u8], out: &mut [u8; 240]) -> usize {
+    const HEAD: &[u8] = b"http://api.deezer.com/search?q=";
+    const TAIL: &[u8] = b"&limit=1";
+    let mut n = HEAD.len();
+    out[..n].copy_from_slice(HEAD);
+    for &c in words.trim_ascii() {
+        let c = if c == b'\t' { b' ' } else { c };
+        let room = out.len() - TAIL.len();
+        if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'~') {
+            if n + 1 > room {
+                return 0;
+            }
+            out[n] = c;
+            n += 1;
+        } else {
+            if n + 3 > room {
+                return 0;
+            }
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out[n..n + 3].copy_from_slice(&[
+                b'%',
+                HEX[usize::from(c >> 4)],
+                HEX[usize::from(c & 15)],
+            ]);
+            n += 3;
+        }
+    }
+    out[n..n + TAIL.len()].copy_from_slice(TAIL);
+    n + TAIL.len()
+}
+
+/// R1051: the first match's cover address in the search's answer, as plain http,
+/// into `out`: its length, 0 if there is none.
+pub fn song_cover_url(answer: &[u8], out: &mut [u8; 240]) -> usize {
+    const KEY: &[u8] = b"\"cover_medium\":\"";
+    let Some(at) = answer.windows(KEY.len()).position(|w| w == KEY) else {
+        return 0;
+    };
+    let rest = &answer[at + KEY.len()..];
+    let Some(end) = rest.iter().position(|&c| c == b'"') else {
+        return 0;
+    };
+    let mut n = 0;
+    let mut v = &rest[..end];
+    if let Some(r) = v.strip_prefix(b"https:") {
+        out[..5].copy_from_slice(b"http:");
+        n = 5;
+        v = r;
+    }
+    let mut i = 0;
+    while i < v.len() {
+        // JSON's "\/" is "/"
+        let c = if v[i] == b'\\' && v.get(i + 1) == Some(&b'/') {
+            i += 1;
+            b'/'
+        } else {
+            v[i]
+        };
+        if n >= out.len() {
+            return 0;
+        }
+        out[n] = c;
+        n += 1;
+        i += 1;
+    }
+    if out[..n].starts_with(b"http://") {
+        n
+    } else {
+        0
+    }
+}
+
 /// R1055: the whole station catalog, kept where the OS lives (the owner,
 /// 2026-12-24: "why cant the whole station catalog live on device from the
 /// very beginning"): every station the X51v plays as its list line, the
@@ -1497,6 +1572,29 @@ pub fn search(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_search_asks_by_the_songs_words() {
+        let mut u = [0u8; 240];
+        let n = song_search(b"Daft Punk\tGet Lucky (Radio Edit)", &mut u);
+        assert_eq!(
+            &u[..n],
+            b"http://api.deezer.com/search?q=Daft%20Punk%20Get%20Lucky%20%28Radio%20Edit%29&limit=1"
+        );
+    }
+
+    #[test]
+    fn the_cover_is_read_from_the_answer_as_plain_http() {
+        let a = br#"{"data":[{"id":1,"album":{"cover":"x","cover_medium":"https:\/\/cdn-images.dzcdn.net\/images\/cover\/97\/250x250-000000-80-0-0.jpg","cover_big":"y"}}]}"#;
+        let mut u = [0u8; 240];
+        let n = song_cover_url(a, &mut u);
+        assert_eq!(
+            &u[..n],
+            b"http://cdn-images.dzcdn.net/images/cover/97/250x250-000000-80-0-0.jpg"
+        );
+        assert_eq!(song_cover_url(br#"{"data":[],"total":0}"#, &mut u), 0);
+    }
+
     use super::*;
     use std::string::String;
     use std::vec::Vec;

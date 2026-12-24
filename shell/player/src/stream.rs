@@ -801,6 +801,24 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
     }
 
+    /// R1051: the side connection (covers and lists beside a playing
+    /// station): the same client, its dock pipe the second.
+    #[must_use]
+    pub const fn side(tls: T) -> Self {
+        let mut s = Self::with(tls);
+        s.net = crate::dock::Net::second([0; 6]);
+        s
+    }
+
+    /// R1051: whether this connection has TLS, or will once it connects
+    /// (the device has one TLS session: the side connection waits for it,
+    /// and gives it up to a station that wants it).
+    #[must_use]
+    pub fn wants_tls(&self) -> bool {
+        !matches!(self.phase, Phase::Idle | Phase::Failed(_))
+            && (self.near_by || self.url().is_some_and(|u| u.secure))
+    }
+
     /// Connections answered so far: one more each time the stream starts
     /// afresh ([`crate::hub`]).
     #[must_use]

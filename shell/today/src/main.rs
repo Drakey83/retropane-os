@@ -22,6 +22,8 @@ mod osdir;
 #[cfg(target_os = "none")]
 mod osradio;
 #[cfg(target_os = "none")]
+mod ossong;
+#[cfg(target_os = "none")]
 mod ostls;
 
 #[cfg(target_os = "none")]
@@ -5334,6 +5336,7 @@ mod image {
             }
             // R1040: a cover search with no relay, found by the X51v itself
             crate::oscover::step(shell, now_ms);
+            crate::ossong::step(now_ms);
 
             // A look change (Settings' Appearance, or Auto at sunrise or
             // sunset): every page and the app's pictures are made again

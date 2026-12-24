@@ -2333,6 +2333,21 @@ mod tests {
         assert_eq!(whole, "a\nb\n");
     }
 
+    /// R1051: the relay keeps the X51v's second connection (`PIPE2`) apart
+    /// from the first: its own pipe, counts and log lines (parsed by
+    /// `the_relay_script_parses_and_waits_out_the_cradle`).
+    #[test]
+    fn the_relay_keeps_the_second_pipe_apart() {
+        let p = std::path::Path::new("x");
+        let s = super::relay_script(p, false, p, p, p);
+        assert!(s.contains("$_ -eq 'PIPE2'"), "the second lane routed");
+        assert!(s.contains("$script:pipes[$ln]"), "a pipe each");
+        assert!(
+            !s.contains("$script:pipe.") && !s.contains("$script:pipe "),
+            "no shared pipe left"
+        );
+    }
+
     use super::of_image;
 
     /// 2026-12-18: `cardlog today` must take today-e6f4914a's run, the
@@ -3843,7 +3858,12 @@ while ($true) {{
                 "COVER found: $($pic.Length) bytes"
                 Answer ([byte[]]$pic)
             }}
-            'PIPE' {{
+            {{ $_ -eq 'PIPE' -or $_ -eq 'PIPE2' }} {{
+                # R1051: PIPE2 is the X51v's second connection (covers and
+                # lists beside a playing station), kept apart from the
+                # first in every variable and log line
+                $ln = [int]($w[1] -eq 'PIPE2')
+                if ($null -eq $script:pipes) {{ $script:pipes = @($null, $null); $script:pipeOuts = @(0, 0); $script:pipeIns = @(0, 0) }}
                 # H1 (R894): LegacySync's connection over the dock's cable.
                 # The X51v's near call goes to LegacySync on this PC, then
                 # its stream's bytes both ways; LegacySync's seal proves
@@ -3875,18 +3895,18 @@ while ($true) {{
                         $null = $script:pipeUdp.Send($b, $b.Length, '127.0.0.1', 8443)
                         $ep = New-Object Net.IPEndPoint ([Net.IPAddress]::Any), 0
                         $a = $script:pipeUdp.Receive([ref]$ep)
-                        "PIPE: LegacySync answered the X51v's call over the dock"
+                        "PIPE$(if ($ln) {{ '2' }}): LegacySync answered the X51v's call over the dock"
                         Answer $a
                     }} catch {{ Refuse 504 'LegacySync did not answer on this PC' }}
                 }} elseif ($verb -eq 'OPEN') {{
-                    if ($script:pipe) {{ $script:pipe.Close() }}
-                    $script:pipe = $null
+                    if ($script:pipes[$ln]) {{ $script:pipes[$ln].Close() }}
+                    $script:pipes[$ln] = $null
                     try {{
                         $c = New-Object Net.Sockets.TcpClient
                         $c.NoDelay = $true
                         $c.Connect('127.0.0.1', $n)
-                        $script:pipe = $c
-                        "PIPE: open to LegacySync (port $n) over the dock"
+                        $script:pipes[$ln] = $c
+                        "PIPE$(if ($ln) {{ '2' }}): open to LegacySync (port $n) over the dock"
                         Answer @()
                     }} catch {{ Refuse 502 'LegacySync refused the connection' }}
                 }} elseif ($verb -eq 'DIAL') {{
@@ -3896,21 +3916,21 @@ while ($true) {{
                     # an internet host (a station, the station list, a cover)
                     # dialed from this PC; its TLS stays end to end, the relay
                     # only carries the bytes
-                    if ($script:pipe) {{ $script:pipe.Close() }}
-                    $script:pipe = $null
+                    if ($script:pipes[$ln]) {{ $script:pipes[$ln].Close() }}
+                    $script:pipes[$ln] = $null
                     $hostName = [Text.Encoding]::ASCII.GetString($b)
                     if ($hostName -notmatch '^[A-Za-z0-9.-]{{1,128}}$' -or $n -lt 1) {{ Refuse 400 'not a host'; continue }}
                     try {{
                         $c = New-Object Net.Sockets.TcpClient
                         $c.NoDelay = $true
                         $c.Connect($hostName, $n)
-                        $script:pipe = $c
-                        $script:pipeOut = 0; $script:pipeIn = 0
-                        "PIPE: $hostName port $n dialed for the X51v over the dock"
+                        $script:pipes[$ln] = $c
+                        $script:pipeOuts[$ln] = 0; $script:pipeIns[$ln] = 0
+                        "PIPE$(if ($ln) {{ '2' }}): $hostName port $n dialed for the X51v over the dock"
                         Answer @()
                     }} catch {{ Refuse 502 "could not reach $hostName" }}
                 }} elseif ($verb -eq 'DATA') {{
-                    $c = $script:pipe
+                    $c = $script:pipes[$ln]
                     $room = 0
                     if ($w.Length -gt 4 -and $w[4] -match '^[0-9]{{1,5}}$') {{ $room = [int]$w[4] }}
                     if ($null -eq $c -or -not $c.Connected) {{
@@ -3918,27 +3938,27 @@ while ($true) {{
                     }} else {{
                         try {{
                             $s = $c.GetStream()
-                            if ($n -gt 0) {{ $s.Write($b, 0, $n); $script:pipeOut += $n }}
+                            if ($n -gt 0) {{ $s.Write($b, 0, $n); $script:pipeOuts[$ln] += $n }}
                             $k = [Math]::Min($c.Available, $room)
                             if ($k -eq 0 -and $c.Client.Poll(0, [Net.Sockets.SelectMode]::SelectRead) -and $c.Available -eq 0) {{
                                 # readable with nothing to read: LegacySync closed it
-                                $c.Close(); $script:pipe = $null
+                                $c.Close(); $script:pipes[$ln] = $null
                                 # R1054: how far it got, each way
-                                "PIPE: the far end closed after $($script:pipeOut) bytes sent and $($script:pipeIn) received"
+                                "PIPE$(if ($ln) {{ '2' }}): the far end closed after $($script:pipeOuts[$ln]) bytes sent and $($script:pipeIns[$ln]) received"
                                 Refuse 410 'LegacySync closed the pipe'
                             }} else {{
                                 $o = New-Object byte[] $k
                                 $r = 0
                                 while ($r -lt $k) {{ $r += $s.Read($o, $r, $k - $r) }}
-                                $script:pipeIn += $k
+                                $script:pipeIns[$ln] += $k
                                 Answer $o
                             }}
-                        }} catch {{ $c.Close(); $script:pipe = $null; Refuse 410 'the pipe was lost' }}
+                        }} catch {{ $c.Close(); $script:pipes[$ln] = $null; Refuse 410 'the pipe was lost' }}
                     }}
                 }} elseif ($verb -eq 'SHUT') {{
-                    if ($script:pipe) {{ $script:pipe.Close() }}
-                    $script:pipe = $null
-                    "PIPE: closed by the X51v"
+                    if ($script:pipes[$ln]) {{ $script:pipes[$ln].Close() }}
+                    $script:pipes[$ln] = $null
+                    "PIPE$(if ($ln) {{ '2' }}): closed by the X51v"
                     Answer @()
                 }} else {{ Refuse 400 'what pipe?' }}
             }}

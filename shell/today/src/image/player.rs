@@ -677,6 +677,34 @@ pub(super) fn card_asked_in(
         // LegacySync's open never cutting a list being read (today-0264: a
         // song's cover opened LegacySync at 72 s and broke the list off)
         static OWN_TAKE: rt::Global<bool> = rt::Global::new(false);
+        // R1051: a radio song's cover is the X51v's own finder's, always
+        // (LegacySync or not): its take from it too
+        static SONG_TAKE: rt::Global<bool> = rt::Global::new(false);
+        let song = match verb {
+            "ask" => rest.starts_with("cover song:"),
+            "take" => SONG_TAKE.with(|o| *o),
+            _ => false,
+        };
+        if verb == "ask" {
+            SONG_TAKE.with(|o| *o = song);
+        }
+        if song {
+            let (t, n) = if verb == "ask" {
+                let words = rest.trim_start_matches("cover song:").as_bytes();
+                (
+                    b'0' + u8::from(crate::ossong::ask(words, u64::from(now))),
+                    0,
+                )
+            } else {
+                match crate::ossong::take(rest.parse().unwrap_or(0), body) {
+                    None => (b'-', 0),
+                    Some(Ok(n)) => (b'+', n),
+                    Some(Err(n)) => (b'!', n),
+                }
+            };
+            *tag = t;
+            return Ok(1 + n);
+        }
         let own = match verb {
             "open" => rest.is_empty(),
             "ask" => rest.starts_with("page r="),
