@@ -55,11 +55,14 @@
 //! the render 10.7-12.0 ms old, as in today-0237), with 17 losses in all
 //! costing ~68 s of strict order of 150 (661 frames beside, 29.8 fps; R1001's
 //! run had 1,072 and 1). The window is now 2.0 ms: ~25 of 403 good arms
-//! fell after it, every loss after it. Why it wins: the window is the
+//! fell after it, every loss after it. Run today-0253 at 2.0 ms: 972
+//! beside, 6 lost, 30.3 fps; two of its logged losses were checked under
+//! 2.0 ms and armed ~100 us later (2.10 ms), so the check is now 1.8 ms
+//! (~15 of 613 good arms fell in 1.8-2.0 ms). Why it wins: the window is the
 //! hardware's own answer in this game, not a guess at the chip's insides.
 
 /// A TA beside a render only this early in the render (us).
-pub const EARLY_US: u32 = 2_000;
+pub const EARLY_US: u32 = 1_800;
 /// TAs remembered (their rates); renders' ring.
 pub const WINDOW: usize = 32;
 /// Renders the render in flight is bounded by: the last ones.
@@ -213,7 +216,11 @@ mod tests {
         let mut b = filled(22_000, 12_900, 26_000);
         // TA 12.9 + 1.6 + 2.5 = 17.0 ms against a 22 ms floor
         assert!(b.safe(26_000, 0, 0));
-        assert!(b.safe(26_000, 2_000, 0));
+        assert!(b.safe(26_000, 1_800, 0));
+        assert!(
+            !b.safe(26_000, 2_000, 0),
+            "today-0253: checked at 2.0, armed at 2.1, lost"
+        );
         assert!(
             !b.safe(26_000, 2_169, 0),
             "today-0252: lost from 2.17 ms in"
