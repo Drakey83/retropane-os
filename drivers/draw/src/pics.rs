@@ -460,13 +460,21 @@ impl<'a> Pics<'a> {
     /// been read (a renderer may keep a copy by the handle: a changed
     /// picture is a new one, `free` then `alloc`).
     pub fn write(&self, pic: Pic, f: impl FnOnce(&mut [Argb])) -> bool {
+        // (os-slim R1040: the caller's closure behind one `dyn` for both
+        // kinds of store, so it is built once, not once for each: every
+        // closure was two copies in every program, a few KB in Music)
+        let mut f = Some(f);
+        self.write_dyn(pic, &mut |px| {
+            if let Some(f) = f.take() {
+                f(px);
+            }
+        })
+    }
+
+    #[inline(never)]
+    fn write_dyn(&self, pic: Pic, f: &mut dyn FnMut(&mut [Argb])) -> bool {
         if let Some(a) = self.afar.get() {
-            let mut f = Some(f);
-            return (a.write)(pic, &mut |px| {
-                if let Some(f) = f.take() {
-                    f(px);
-                }
-            });
+            return (a.write)(pic, f);
         }
         let Some(s) = self.live(pic) else {
             return false;
@@ -490,16 +498,31 @@ impl<'a> Pics<'a> {
     /// Reads `pic`'s pixels (`w * h`, rows `w` apart) with `f`; `None` for
     /// a stale handle or while they are being written.
     pub fn read<R>(&self, pic: Pic, f: impl FnOnce(&[Argb]) -> R) -> Option<R> {
+        let (mut f, mut r) = (Some(f), None);
+        let ok = self.read_dyn(pic, &mut |px| r = f.take().map(|f| f(px)));
+        r.filter(|_| ok)
+    }
+
+    #[inline(never)]
+    fn read_dyn(&self, pic: Pic, f: &mut dyn FnMut(&[Argb])) -> bool {
         if let Some(a) = self.afar.get() {
-            let (mut f, mut r) = (Some(f), None);
-            let ok = (a.read)(pic, &mut |px| r = f.take().map(|f| f(px)));
-            return r.filter(|_| ok);
+            return (a.read)(pic, f);
         }
-        let s = self.live(pic)?;
-        let px = s.px.try_borrow().ok()?;
+        let Some(s) = self.live(pic) else {
+            return false;
+        };
+        let Ok(px) = s.px.try_borrow() else {
+            return false;
+        };
         s.sealed.set(true);
         let n = usize::from(pic.w) * usize::from(pic.h);
-        px.get(..n).map(f)
+        match px.get(..n) {
+            Some(p) => {
+                f(p);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Gives `pic`'s slot back: the handle (and every copy of it) is stale
