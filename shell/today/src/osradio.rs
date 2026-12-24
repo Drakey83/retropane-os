@@ -46,6 +46,10 @@ static R: Rad = Rad(rt::Global::new(None));
 
 /// The station made in `words`, once, before the Wi-Fi's first pass.
 /// `false`: too few of them.
+// R1051 (kit 8's stack check: 78% of rp-today's stack, main's frame
+// holding the side's station as it was made): its own frame, used once at
+// the start and never under the loop's deepest path
+#[inline(never)]
 pub fn give(words: &'static mut [u32]) -> bool {
     let Some((body, rest)) = words.split_at_mut_checked(BODY_WORDS) else {
         return false;
@@ -66,11 +70,24 @@ pub fn give(words: &'static mut [u32]) -> bool {
     };
     crate::ostls::give(relay);
     BODY.with(|b| *b = rp_hal_mem::words_as_bytes_mut(body));
+    make_radio(radio);
+    make_side(side);
+    true
+}
+
+/// The station's connection made in its room ([`give`]): a frame of its
+/// own, apart from the side's, so the two are never on the stack at once.
+#[inline(never)]
+fn make_radio(radio: &'static mut core::mem::MaybeUninit<Radio>) {
     let radio = radio.write(Source::with(Station::with(Line::new())));
     R.0.with(|r| *r = Some(radio));
+}
+
+/// R1051: the side connection made in its room ([`give`]).
+#[inline(never)]
+fn make_side(side: &'static mut core::mem::MaybeUninit<Side>) {
     let side = side.write(Station::side(Line::new()));
     S.with(|s| *s = Some(side));
-    true
 }
 
 /// R1051: the side connection's answer room ([`give`]).
