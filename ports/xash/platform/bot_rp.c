@@ -145,6 +145,8 @@ static struct
 	double      grab_since, grab_look_t;
 	int         grab_left[8], grab_left_at; // given up on (6 s each)
 	int         grab_said;         // the last weapon whose pass was said
+	unsigned    carry;             // his weapons bits on the last frame played (bit 31 the suit)
+	float       carry_hp, carry_ap;
 	double      tap_t;             // the next control tap no sooner than
 	float       drive_d;           // the nearest he has driven to the point
 	int         drive_try;         // stopped taps: forward, then use, in turn
@@ -2012,16 +2014,18 @@ void RP_Bot( void )
 			Bot_Say( "rp-bot: %s left for %s after %.1f s, %d assists, from (%.0f %.0f %.0f)\n", bot.map, sv.name,
 				bot.last_t - bot.t0, bot.assists, bot.last_at[0], bot.last_at[1], bot.last_at[2] );
 			{
-				/* what he carries, each map: the suit (WEAPON_SUIT, bit 31)
+				/* what he carried, each map: the suit (WEAPON_SUIT, bit 31)
 				   and how many weapons, so a run shows he plays the game a
-				   player does (K13 PC: suitless for a whole run unseen) */
-				unsigned w = (unsigned)me->v.weapons;
+				   player does (K13 PC: suitless for a whole run unseen); as
+				   on his last frame in the map he left (the new map's player
+				   isn't restored yet here) */
+				unsigned w = bot.carry;
 				int      n = 0;
 
 				for( int b = 1; b < 31; b++ )
 					n += ( w >> b ) & 1;
 				Bot_Say( "rp-bot: carrying into %s: suit %s, %d weapons, health %.0f, armor %.0f\n", sv.name,
-					( w >> 31 ) & 1 ? "yes" : "no", n, me->v.health, me->v.armorvalue );
+					( w >> 31 ) & 1 ? "yes" : "no", n, bot.carry_hp, bot.carry_ap );
 			}
 			Q_strncpy( bot_prev, bot.map, sizeof( bot_prev ));
 		}
@@ -2108,8 +2112,21 @@ void RP_Bot( void )
 		Bot_Rejoin( me, bot.at + 1, bot.at + 9, "landed ahead" );
 	bot.in_air = !( me->v.flags & FL_ONGROUND ) && me->v.waterlevel == 0 && me->v.velocity[2] < -300.0f;
 	bot.last_t = now;
+	bot.carry = (unsigned)me->v.weapons;
+	bot.carry_hp = me->v.health;
+	bot.carry_ap = me->v.armorvalue;
 	VectorCopy( me->v.origin, bot.last_at );
-	/* a second in: god mode (only if off: it toggles), every weapon */
+	/* a second in: god mode (only if off: it toggles; the owner,
+	   2026-12-12). Nothing given: the suit and the weapons are picked up
+	   as a player picks them up (Bot_Grab, the route's suit leg). Given
+	   every map ("give item_suit", "impulse 101": the suit, every weapon,
+	   a battery), c1a0d's locker suit couldn't be taken by a player who
+	   wore one, so the multisource it fires never fired and Barney's
+	   airlock stayed shut (a forced level change every run), and the
+	   intro was drawn with a HUD and weapons the game has none of there:
+	   the X51v would have been timed on another game (K13 PC, armor up 15
+	   a map from c0a0). Claude's call (the owner's delegation 2026-11-30):
+	   a real playthrough's inventory, god mode kept as he asked */
 	if( !bot.started )
 	{
 		if( now - bot.t0 < 1.0 )
@@ -2118,7 +2135,6 @@ void RP_Bot( void )
 		Cbuf_AddText( "sv_cheats 1\nvolume 0.05\nMP3Volume 0\n" );
 		if( !( me->v.flags & FL_GODMODE ))
 			Cbuf_AddText( "god\n" );
-		Cbuf_AddText( "give item_suit\nimpulse 101\n" );
 		bot.best_t = now;
 	}
 	/* a second after a put-on: in something solid anyway (a moving wall,
