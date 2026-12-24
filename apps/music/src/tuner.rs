@@ -20,6 +20,8 @@ use rp_app::Text;
 /// How long the dial rests before the station under the needle plays (ms):
 /// past a pen lifted or a key let go, short of a pause to listen.
 pub const SETTLE_MS: u32 = 700;
+/// How far an empty dial turns (R1033): a scale to move, nothing to tune.
+pub const EMPTY_SPAN: u32 = 200;
 
 /// A station's width on the dial (px).
 pub const TICK: u16 = 6;
@@ -199,11 +201,14 @@ impl Tuner {
     /// The needle moved `by` stations of `total` at `ms` (it stops at the
     /// dial's ends); `true` if it moved.
     pub fn turn(&mut self, by: i32, total: u32, ms: u32) -> bool {
-        let to =
-            (i64::from(self.needle) + i64::from(by)).clamp(0, i64::from(total.max(1) - 1)) as u32;
+        // R1033 (the owner: "shoulnt the animation work even without the
+        // internet"): an empty dial turns as freely, tuning nothing, while
+        // its card says why it has no stations
+        let span = if total == 0 { EMPTY_SPAN } else { total };
+        let to = (i64::from(self.needle) + i64::from(by)).clamp(0, i64::from(span - 1)) as u32;
         let moved = to != self.needle;
         self.needle = to;
-        if moved {
+        if moved && total > 0 {
             self.turned = Some(ms);
             // (a dial turned in the middle starts over where it rests)
             self.step = Step::Idle;

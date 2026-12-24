@@ -2432,6 +2432,18 @@ fn an_empty_dial_touched_asks_for_its_stations_again() {
     p.view().act(Spot::Music(Target::Dial));
     pc.run(&mut p, &mut ms, 30);
     assert_eq!(asked(&pc), 1, "{:?}", pc.asked);
+    // R1033 (the owner: "shoulnt the animation work even without the
+    // internet"): the empty dial still turns, by the D-pad and the pen,
+    // tuning nothing
+    let at = p.lib.m.tune.needle;
+    key(&mut p, Key::Right);
+    assert_eq!(p.lib.m.tune.needle, at + 1);
+    assert!(p.lib.m.tune.turned.is_none(), "nothing to tune");
+    let y = g.y + 70;
+    p.ev(Event::PenDown { x: g.x + 200, y }, &ctx(0));
+    p.ev(Event::PenMove { x: g.x + 140, y }, &ctx(5));
+    p.ev(Event::PenUp { x: g.x + 140, y }, &ctx(10));
+    assert!(p.lib.m.tune.needle > at + 1, "the pen turned it");
 }
 
 /// R1013, R1014 (the owner's picks H3 + F3): the tuner reads its dial's

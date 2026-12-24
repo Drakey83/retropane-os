@@ -79,6 +79,12 @@ impl MusicApp {
         use crate::tuner_view::station_at;
         let ms = cx.ms;
         let m = &mut self.lib.m;
+        // (R1033: turned while empty, then read: the needle back on the
+        // scale)
+        let n = crate::tuner_view::total(m, Some(&self.cloud), m.tune.band);
+        if n > 0 {
+            m.tune.needle = m.tune.needle.min(n - 1);
+        }
         if m.tune.due(ms) {
             m.tune.turned = None;
             let here =

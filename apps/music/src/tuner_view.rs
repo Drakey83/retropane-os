@@ -413,16 +413,18 @@ impl<H: Host> View<'_, H> {
         let c = self.cloud.as_deref();
         match (band.list(), c) {
             (None, _) if n == 0 => b"Stations you save are kept here",
-            (Some(_), None) => b"Set up LegacySync on your PC to find stations",
-            (Some(_), Some(c)) if !c.there() => b"Set up LegacySync on your PC to find stations",
+            (Some(_), None) => b"Not connected: dock it or join Wi-Fi to find stations",
+            (Some(_), Some(c)) if !c.there() => {
+                b"Not connected: dock it or join Wi-Fi to find stations"
+            }
             (Some(l), Some(c)) if c.list == l && c.load == Load::Failed => {
-                b"Your PC couldn't read the stations"
+                b"The stations didn't come: touch the dial to try again"
             }
             (Some(_), Some(c)) if c.load == Load::Ready && n == 0 => b"No stations found",
             (Some(_), _) if self.m.station.is_some() => {
                 b"Turn the dial: the station stops while it tunes"
             }
-            _ => b"Reading the stations",
+            _ => b"Finding stations...",
         }
     }
 
