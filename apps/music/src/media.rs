@@ -1262,10 +1262,31 @@ impl Media {
                     _ => Want::State,
                 };
                 let was = self.m.playing;
+                let phase_was = self.m.station.map_or(b'-', |s| s.phase);
                 self.m.playing = if ok { playing_of(body) } else { None };
                 // R763: a station is no card song: kept apart, every song
                 // path left alone
                 self.m.station = if ok { station_of(body) } else { self.m.station };
+                // R1059 (the owner, 2026-12-24: the hero "isnt animating
+                // for radio"; today-0266 had no line to tell why): each
+                // change of the station's phase in the log, with what the
+                // deck turns by
+                let phase = self.m.station.map_or(b'-', |s| s.phase);
+                if phase != phase_was {
+                    let mut t = Text::of(b"station on the deck: ");
+                    t.push(&[phase_was, b'>', phase]);
+                    t.push(if playing_of(body).is_some() {
+                        b", a song playing too"
+                    } else {
+                        b", no song playing"
+                    });
+                    t.push(if self.m.song.n == Some(RADIO_SONG) {
+                        b", the station's words"
+                    } else {
+                        b", another's words"
+                    });
+                    self.m.said = t;
+                }
                 if let Some(p) = self.m.playing.filter(|p| p.n == RADIO_SONG) {
                     // R889: LegacySync's song stays as its last line said
                     // until the next (today-0179: an answer without the

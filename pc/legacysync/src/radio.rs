@@ -481,7 +481,7 @@ impl Directory {
     /// Station `id`'s sleeve, as a JPEG at the deck's size.
     ///
     /// # Errors
-    /// No station of that id was handed over.
+    /// The directory has no playable station of that id.
     pub fn sleeve(&self, id: &str) -> Result<Vec<u8>, String> {
         self.sleeve_of(id)
     }
@@ -514,10 +514,11 @@ impl Directory {
         if let Some((_, b)) = lock(&self.sleeves).iter().find(|(k, _)| k == id) {
             return Ok(b.clone());
         }
-        let s = lock(&self.known)
-            .get(id)
-            .cloned()
-            .ok_or("not a station handed over")?;
+        // R1050 (today-0266: 14 sleeves refused "not a station handed
+        // over"): the X51v reads its own station lists now (R1055), so a
+        // station it plays may never have passed through here: asked of
+        // the directory by its id, as `station` does for a saved one
+        let s = self.station(id)?;
         let logo = if s.logo.is_empty() {
             None
         } else {
