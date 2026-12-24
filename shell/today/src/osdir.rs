@@ -191,10 +191,16 @@ pub fn fetching() -> bool {
     READING.with(|r| *r)
 }
 
-/// Music asked, in LegacySync's words: a page (`page r=genres&from=50`)
-/// is answered by [`take`]; anything else is refused there.
+/// R1046: a radio page asked (`page r=genres&from=50`), the directory
+/// Music's for it whatever was opened last; answered by [`take`].
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
+pub fn open_ask(words: &str) -> bool {
+    open();
+    ask(words)
+}
+
+/// Music asked, in LegacySync's words: see [`open_ask`].
 pub fn ask(words: &str) -> bool {
     D.with(idle, |d| {
         let page = words.strip_prefix("page ").map(str::as_bytes);
@@ -662,7 +668,29 @@ pub fn step(card: &mut Card, start: u32, now: u64) {
         if d.on {
             rp_hal_x51v::cardsink::settle_sd();
             pump(d, card, start, now);
+        } else if d.local && d.failed.is_none() && !crate::osradio::active() {
+            ahead(d, card, start);
         }
     });
     note_reading();
+}
+
+/// R1046 (today-0264: a station played, then Genres said "A station has
+/// the connection" for good): with the radio open and no station on the
+/// connection, the three lists not yet kept today are read ahead, one at a
+/// time, so a list picked while a station plays is the card's.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn ahead(d: &mut Dir, card: &mut Card, start: u32) {
+    let t = today();
+    for l in [List::Popular, List::Genres, List::Places] {
+        let what = What::List(l);
+        rp_hal_x51v::cardsink::settle_sd();
+        let has = load(d, what, card, start);
+        let fresh = has && (t == 0 || d.heads[what.slot()].day + 1 > t);
+        if !fresh {
+            start_read(d, what, &[]);
+            return;
+        }
+    }
 }

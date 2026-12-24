@@ -671,14 +671,25 @@ pub(super) fn card_asked_in(
         let words = core::str::from_utf8(&words[..got]).map_err(|_| "not text")?;
         let (verb, rest) = words.split_once(' ').unwrap_or((words, ""));
         let (tag, body) = out.split_first_mut().ok_or("no room")?;
-        // R1020: Music's radio with no LegacySync (its open with no
-        // address): its pages are the X51v's own directory's
-        // R1046: LegacySync opened (an address): the directory let go, its
-        // asks LegacySync's from here
-        if verb == "open" && !rest.is_empty() {
+        // R1020, R1046: each ask to whom it belongs, by what it is: the
+        // radio's pages (and the open with no address) the X51v's own
+        // directory's, always; an answer taken from whoever was asked last;
+        // LegacySync's open never cutting a list being read (today-0264: a
+        // song's cover opened LegacySync at 72 s and broke the list off)
+        static OWN_TAKE: rt::Global<bool> = rt::Global::new(false);
+        let own = match verb {
+            "open" => rest.is_empty(),
+            "ask" => rest.starts_with("page r="),
+            "take" => OWN_TAKE.with(|o| *o),
+            _ => crate::osdir::local(),
+        };
+        if verb == "ask" {
+            OWN_TAKE.with(|o| *o = own);
+        }
+        if verb == "shut" {
             crate::osdir::shut();
         }
-        if (verb == "open" && rest.is_empty()) || crate::osdir::local() {
+        if own {
             let (t, n) = match verb {
                 "open" => {
                     // R1046: Music's LegacySync connection let go: the
@@ -687,11 +698,8 @@ pub(super) fn card_asked_in(
                     crate::osdir::open();
                     (b'1', 0)
                 }
-                "shut" => {
-                    crate::osdir::shut();
-                    (b'1', 0)
-                }
-                "ask" => (b'0' + u8::from(crate::osdir::ask(rest)), 0),
+                "shut" => (b'1', 0),
+                "ask" => (b'0' + u8::from(crate::osdir::open_ask(rest)), 0),
                 "state" => (b'S', 0),
                 "take" => {
                     let card = card.as_mut().map(|(c, s)| (c, *s));
@@ -706,6 +714,11 @@ pub(super) fn card_asked_in(
             };
             *tag = t;
             return Ok(1 + n);
+        }
+        if verb == "open" && crate::osdir::wants() {
+            // (LegacySync's turn comes once the list is in: Music asks again)
+            *tag = b'0';
+            return Ok(1);
         }
         let (t, n) = match verb {
             "open" | "shut" => {
