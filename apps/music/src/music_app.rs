@@ -3478,6 +3478,9 @@ pub struct Music {
     pub flow: super::flow::Flow,
     /// The dock's small cover, and the cover it was made from (R813).
     pub dock_pic: Option<(Pic, Pic)>,
+    /// R1060: the station song's cover on Radio's tuned card, and the
+    /// cover it is made from.
+    pub tuned_pic: Option<(Pic, Pic)>,
     /// The search key's looking glass.
     pub sign: Option<Pic>,
     /// The tuner's dial: its three layers (R1023, [`crate::dial_art`]).
@@ -3624,6 +3627,9 @@ pub struct Music {
     /// R1013: a station's meters as the decoder gives them, and the cover
     /// held not its (an address typed, after a song's).
     pub live_meters: [u8; 8],
+    /// R1060: a station's seconds played, as the player says them (the
+    /// same to Today's card and the app, whichever tuned it).
+    pub live_secs: u32,
     pub sleeve_off: bool,
     /// R1051: the hero's cover is the playing station song's own (found
     /// by its title), shown whatever the station's sleeve would be.
@@ -3707,6 +3713,7 @@ impl Music {
             art: [Thumb::No; ART.len()],
             label: None,
             dock_pic: None,
+            tuned_pic: None,
             sign: None,
             dial: None,
             dial_none: false,
@@ -3783,6 +3790,7 @@ impl Music {
             stations: [Text::EMPTY; STATIONS],
             tune: crate::tuner::Tuner::NEW,
             live_meters: [0; 8],
+            live_secs: 0,
             sleeve_off: false,
             song_art: false,
             lyrics: crate::lyrics::Lyrics::EMPTY,
@@ -4082,10 +4090,15 @@ impl<H: Host> View<'_, H> {
         if let Some(p) = playing.filter(|_| live) {
             // how long it has been on, and its stream
             let mut t = [0u8; 12];
+            // R1060 (the owner's photos, 2026-12-24: Today's card said
+            // 104:30 for a station the app said 1:23): the player's own
+            // count, run on from its last answer, never the time since
+            // this copy of the app tuned (Today's card never had: its count
+            // ran from the X51v's start)
             let on = if p.held {
-                0
+                self.m.live_secs
             } else {
-                cx.ms.wrapping_sub(self.m.tune.on_at) / 1000
+                (self.m.live_secs * 1000 + cx.ms.wrapping_sub(self.m.state_at).min(1500)) / 1000
             };
             let k = clock_of(on, &mut t);
             crate::shared::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);

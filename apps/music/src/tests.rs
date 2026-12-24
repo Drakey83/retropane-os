@@ -3938,3 +3938,110 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     draw_in(&mut p, &ctx_full(1_200, Some(pics()), None));
     assert_eq!(p.lib.m.lyrics.shown, Some(1));
 }
+
+/// R1060 (the owner's photos, 2026-12-24: the same station 104:30 on
+/// Today's card, 1:23 in the app): a station's time is the player's count,
+/// the same to a copy of the app that never tuned it.
+#[test]
+fn a_stations_time_is_the_players_count_wherever_it_was_tuned() {
+    let ms = 6_270_000; // 104 min 30 s after the X51v started
+    let cx = ctx_full(ms, Some(pics()), None);
+    let mut p = music_app(&cx);
+    give_art(&mut p.lib, &cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 83 0 00000000 0 0 0\nQ 0 \nR p CHILLOUT ANTENNE\tAVIRA - The Day After\n",
+        &cx,
+    );
+    p.lib.m.state_at = ms;
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"1:23".to_vec()), "{t:?}");
+    assert!(!t.iter().any(|s| s.starts_with(b"104:")), "{t:?}");
+    // run on between answers: 1.2 s later, 1:24
+    let t = texts(&draw_in(&mut p, &ctx_full(ms + 1_200, Some(pics()), None)));
+    assert!(t.contains(&b"1:24".to_vec()), "{t:?}");
+}
+
+/// R1060 (the owner, 2026-12-24: the bar's square, "no album art ever
+/// appears here"; today-0269: Music back warm with only part of its frozen
+/// pictures put back): the bar's small cover, gone behind the program's
+/// back, is made again from the song's.
+#[test]
+fn the_bars_cover_gone_while_away_is_made_again() {
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let mut p = music_app(&cx);
+    let cover = pool
+        .alloc_exact(kit::MUSIC_SLEEVE / 2, kit::MUSIC_SLEEVE)
+        .unwrap();
+    p.lib.m.cover = Thumb::Made(cover);
+    p.lib.dock_cover(&cx);
+    let (small, from) = p.lib.m.dock_pic.expect("made");
+    assert_eq!(from, cover);
+    // taken back while the program was away; the song's cover kept
+    pool.free(small);
+    p.lib.dock_cover(&cx);
+    let (again, _) = p.lib.m.dock_pic.expect("made again");
+    assert!(pool.read(again, |_: &[u32]| ()).is_some(), "alive");
+}
+
+/// R1060 (the owner, 2026-12-24: "stations button on music card does
+/// nothing"): on Today's card STATIONS opens the Music app on the dial, and
+/// the app opened so (warm or new) is on Radio's page.
+#[test]
+fn the_cards_stations_key_opens_the_app_on_the_dial() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    p.lib.m.app = None; // as on Today's card
+    assert_eq!(
+        p.view().act(Spot::Music(Target::Tuner)),
+        Reply::Open(rp_app::system::Place::MusicRadio)
+    );
+    let mut app = music_app(&cx);
+    assert!(app.reopen(rp_app::INTENT_RADIO));
+    assert_eq!(app.lib.m.detail, Some(super::music_app::Detail::Radio));
+    let mut fresh = music_app(&cx);
+    fresh.show_radio();
+    draw_in(&mut fresh, &cx);
+    assert_eq!(fresh.lib.m.detail, Some(super::music_app::Detail::Radio));
+}
+
+/// R1060 (the owner, 2026-12-24, his finger on Radio's tuned card: "no
+/// album art here either"): the station tuned and playing a song whose
+/// cover came shows that cover there, as the hero does; its own tile else.
+#[test]
+fn radios_tuned_card_shows_the_playing_songs_cover() {
+    const DIAL: &[u8] = b"T\t1760\t1700\t1750\t\n\
+        Z\thttp://a.example/1\tLow Tide Lo-fi\tLo-fi, United Kingdom\t96K AAC\t40\tradio:a\n\
+        Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y\n\
+        G\t1703\tVaporwave\n";
+    const YUMI: &[u8] =
+        b"https://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\tradio:y";
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let mut p = music_app(&cx);
+    p.show_music_tuner(DIAL, 1701, &[]);
+    p.show_music_tuned_playing(
+        YUMI,
+        b"P 255 9 0\nR p Yumi Co. Radio\tNeon Arcade - Lucid Dreams\nQ 0 \n",
+    );
+    let cover = pool
+        .alloc_exact(kit::MUSIC_SLEEVE / 2, kit::MUSIC_SLEEVE)
+        .unwrap();
+    p.lib.m.cover = Thumb::Made(cover);
+    let tuned_card = |p: &mut MusicApp, cx: &Ctx| {
+        let f = draw_in(p, cx);
+        let pic = p.lib.m.tuned_pic.map(|(k, _)| k);
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Pic16 { pic: k, .. } if Some(*k) == pic))
+    };
+    // the station's own sleeve, not the song's: its tile
+    p.lib.m.song_art = false;
+    assert!(!tuned_card(&mut p, &cx));
+    p.lib.m.song_art = true;
+    assert!(
+        tuned_card(&mut p, &cx),
+        "the song's cover on the tuned card"
+    );
+}

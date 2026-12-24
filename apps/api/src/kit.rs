@@ -241,7 +241,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 28] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 29] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -305,6 +305,9 @@ pub const PIC_CLASSES: [(u16, u16, u8); 28] = [
     // The covers on the rows of Spotify's lists (K12), 39 KB.
     (MUSIC_ROW / 2, MUSIC_ROW, 10),
     (MUSIC_DOCK / 2, MUSIC_DOCK, 1),
+    // R1060: the playing station's song's cover on Radio's tuned card,
+    // 25 KB.
+    (MUSIC_TUNED / 2, MUSIC_TUNED, 1),
     (52, 52, 3),
     // Albums' row of sleeves (R813), each with its reflection: those turned
     // away and the ones facing or turning (264 and 303 KB, the facing one
@@ -342,6 +345,8 @@ pub const MUSIC_ROW: u16 = 44;
 pub const MUSIC_CARD: u16 = 98;
 /// The playing song's cover in the Music app's dock (R813).
 pub const MUSIC_DOCK: u16 = 56;
+/// The playing station's song's cover on Radio's tuned card (R1060).
+pub const MUSIC_TUNED: u16 = 112;
 
 /// An App background style's tile in pixels ([`PIC_CLASSES`]: a 16-bit
 /// picture, its handle `STYLE_TILE.0 / 2` words wide): the screen's 3:4.

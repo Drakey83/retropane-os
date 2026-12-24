@@ -599,7 +599,11 @@ impl Shell {
                 self.intent = rp_app::INTENT_LIBRARY;
                 Action::OpenProgram(rp_app::system::MUSIC)
             }
-            Place::MusicLibrary => {
+            Place::MusicRadio if self.programs => {
+                self.intent = rp_app::INTENT_RADIO;
+                Action::OpenProgram(rp_app::system::MUSIC)
+            }
+            Place::MusicLibrary | Place::MusicRadio => {
                 self.tell_not_yet(b"Music");
                 Action::Redraw
             }

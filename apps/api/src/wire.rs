@@ -279,7 +279,7 @@ cases!(Reply { 0 Nothing, 1 Redraw, 2 Animate, 3 Close, 4 Open(p), 5 Stop(n), 6 
 cases!(Place {
     0 Home, 1 Weather, 2 App(n), 3 Wallpaper, 4 AppSettings(n), 5 WeatherSettings, 6 Tool(n),
     7 Game(n), 8 Page(n), 9 Ring(n), 10 Sounds, 11 Bluetooth, 12 PageBack(n), 13 NotYet(n),
-    14 Lock(n), 15 MusicLibrary,
+    14 Lock(n), 15 MusicLibrary, 16 MusicRadio,
 });
 cases!(system::Desktop { 0 Modern, 1 Classic });
 cases!(system::Motion { 0 Full, 1 Calm, 2 None });

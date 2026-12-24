@@ -592,6 +592,9 @@ pub const INTENT_SOUNDS: u8 = 5;
 /// [`Opening::intent`]: Music opened on its library
 /// ([`system::Place::MusicLibrary`]: the Music card's LIBRARY, R813).
 pub const INTENT_LIBRARY: u8 = 6;
+/// [`Opening::intent`]: Music opened on Radio's dial
+/// ([`system::Place::MusicRadio`]: the Music card's STATIONS, R1060).
+pub const INTENT_RADIO: u8 = 7;
 /// [`Opening::intent`]: the ring's pages program opened on page `n`
 /// (`INTENT_PAGE + n`: 0 Games ..= 6 System, docs/design/spb-pages.md
 /// SPB-7f).

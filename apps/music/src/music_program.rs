@@ -335,6 +335,15 @@ impl MusicApp {
         self.view().app_tab(Tab::Albums);
     }
 
+    /// R1060 (the owner, 2026-12-24: "stations button on music card does
+    /// nothing"): the app on Radio's dial, as its foot's Radio tab opens it.
+    pub fn show_radio(&mut self) {
+        self.lib.m.mpage = None;
+        self.lib.m.library_first = true;
+        self.view().app_tab(Tab::Now);
+        let _ = self.view().act(Spot::Music(Target::Tuner));
+    }
+
     /// The tab shown.
     #[must_use]
     pub fn tab(&self) -> Option<Tab> {
@@ -355,6 +364,10 @@ impl Program for MusicApp {
             rp_app::INTENT_LIBRARY => {
                 self.lib.m.lately_read = false;
                 self.show_library();
+                true
+            }
+            rp_app::INTENT_RADIO => {
+                self.show_radio();
                 true
             }
             rp_app::INTENT_SETTINGS => {

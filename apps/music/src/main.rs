@@ -35,6 +35,10 @@ mod program {
                 if intent == rp_app::INTENT_LIBRARY {
                     a.show_library();
                 }
+                // the card's STATIONS (R1060)
+                if intent == rp_app::INTENT_RADIO {
+                    a.show_radio();
+                }
                 a
             })
             .map(|p| p as &mut dyn rp_app::Program);

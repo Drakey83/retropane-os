@@ -253,7 +253,24 @@ impl<H: Host> View<'_, H> {
         match here {
             Some(st) => {
                 let tuned = crate::tuner::Station::read(self.m.tune.tuned.get()).url == st.url;
-                self.tile(f, Rect::new(c.x + 12, c.y + 11, 112, 112), st.group());
+                // R1060 (the owner, 2026-12-24, his finger on this square:
+                // "no album art here either"): the station tuned and playing
+                // a song whose cover came, that cover, as on the hero
+                let art = Rect::new(c.x + 12, c.y + 11, 112, 112);
+                let song = self.m.tuned_pic.filter(|&(_, from)| {
+                    tuned
+                        && self.m.song_art
+                        && self.m.station.is_some_and(|s| s.phase == b'p')
+                        && self.m.cover == crate::Thumb::Made(from)
+                });
+                match (song, self.s.screen(art)) {
+                    (Some((pic, _)), Some(s)) if s.h == art.h => f.push(Cmd::Pic16 {
+                        x: s.x,
+                        y: s.y as i16,
+                        pic,
+                    }),
+                    _ => self.tile(f, art, st.group()),
+                }
                 let x = c.x + 136;
                 let mut d = [0u8; 4];
                 let mut e = [0u8; 4];
@@ -773,6 +790,12 @@ impl<H: Host> View<'_, H> {
                         c.dial(l, 0, &g[..gn]);
                     }
                 }
+            }
+            // R1060 (the owner, 2026-12-24: "stations button on music card
+            // does nothing"): on Today's card the app opens on the dial (the
+            // card shows no dial of its own; set here, it went unseen)
+            Target::Tuner if self.m.app().is_none() => {
+                return Reply::Open(rp_app::system::Place::MusicRadio);
             }
             Target::Tuner => {
                 self.m.detail = Some(crate::music_app::Detail::Radio);

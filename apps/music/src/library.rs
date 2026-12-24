@@ -661,27 +661,50 @@ impl<H: Host> View<'_, H> {
 
 impl Media {
     /// The dock's small cover made from the song's once it is read, and
-    /// let go with it.
+    /// let go with it; and Radio's tuned card's (R1060), the same way.
     pub fn dock_cover(&mut self, cx: &Ctx) {
         let Some(pics) = cx.pics else { return };
         let cover = match self.m.cover {
             Thumb::Made(p) if p.h == kit::MUSIC_SLEEVE => Some(p),
             _ => None,
         };
-        if self.m.dock_pic.map(|(_, from)| from) == cover {
-            return;
+        let a = small_of(pics, &mut self.m.dock_pic, cover, DOCK_COVER);
+        let b = small_of(pics, &mut self.m.tuned_pic, cover, kit::MUSIC_TUNED);
+        let roomless = !(a && b);
+        if roomless && !self.dock_roomless {
+            self.m.said = rp_app::Text::of(b"a small cover: no room in the picture store (R1060)");
         }
-        if let Some((old, _)) = self.m.dock_pic.take() {
-            pics.free(old);
-        }
-        let Some(c) = cover else { return };
-        self.m.dock_pic = pics.alloc_exact(DOCK_COVER / 2, DOCK_COVER).map(|pic| {
-            pics.read(c, |from: &[u32]| {
-                pics.write(pic, |out| shrink(from, kit::MUSIC_SLEEVE, out, DOCK_COVER));
-            });
-            (pic, c)
-        });
+        self.dock_roomless = roomless;
     }
+}
+
+/// `slot`'s small copy (`side` a side) of `cover`, made once and made again
+/// when the song's cover changes or the copy is gone (R1060, the owner
+/// 2026-12-24, his finger on the bar's square: "no album art ever appears
+/// here"; today-0269: Music back warm with "pictures frozen 54, put back
+/// 28", R923's heal had the deck's pictures, not these). False: no room.
+fn small_of(
+    pics: &rp_app::Pics<'static>,
+    slot: &mut Option<(rp_app::Pic, rp_app::Pic)>,
+    cover: Option<rp_app::Pic>,
+    side: u16,
+) -> bool {
+    let alive = slot.is_some_and(|(p, _)| pics.read(p, |_: &[u32]| ()).is_some());
+    if alive && slot.map(|(_, from)| from) == cover {
+        return true;
+    }
+    match slot.take() {
+        Some((old, _)) if alive => pics.free(old),
+        _ => {}
+    }
+    let Some(c) = cover else { return true };
+    *slot = pics.alloc_exact(side / 2, side).map(|pic| {
+        pics.read(c, |from: &[u32]| {
+            pics.write(pic, |out| shrink(from, kit::MUSIC_SLEEVE, out, side));
+        });
+        (pic, c)
+    });
+    slot.is_some()
 }
 
 /// A 16-bit picture `a` a side made `b` a side, each pixel the mean of the

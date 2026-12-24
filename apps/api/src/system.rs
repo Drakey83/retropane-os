@@ -53,6 +53,9 @@ pub enum Place {
     Ring(u8),
     /// The Music app on its library (the Music card's LIBRARY, R813).
     MusicLibrary,
+    /// The Music app on Radio's dial (the Music card's STATIONS while a
+    /// station plays, R1060).
+    MusicRadio,
     /// Settings on its Sounds & notifications page (the title bar's volume
     /// sheet's SETTINGS, R781).
     Sounds,

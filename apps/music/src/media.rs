@@ -63,6 +63,8 @@ pub struct Media {
     pub row: Option<RowCover>,
     /// The page shown (the host's, set before each question or answer).
     pub here: u8,
+    /// R1060: the bar's small cover found no room (said once).
+    pub dock_roomless: bool,
     /// Which of the card's icons the host draws (only those are cut).
     pub wanted: fn(u8) -> bool,
 }
@@ -602,6 +604,7 @@ impl Media {
             row: None,
             m: @with music_app::Music::make,
             here: 0,
+            dock_roomless: false,
             wanted: music_icons,
         })
     }
@@ -716,16 +719,18 @@ impl Media {
             if self.m.song.n != Some(p.n) {
                 return Some(Ask::Song(p.n));
             }
-            // R1062: its synced lyrics, once a song (none: asked no more)
-            if p.n != RADIO_SONG && self.m.lyrics.of != Some(p.n) {
-                return Some(Ask::Lyrics(p.n));
-            }
             if p.n == RADIO_SONG {
                 if let Some(a) = self.cover_next() {
                     return Some(a);
                 }
             } else if self.m.song.kind == b'J' && self.m.cover == Thumb::No {
                 return Some(Ask::Cover(p.n));
+            }
+            // R1062: its synced lyrics, once a song (none: asked no more),
+            // after its cover; the Music app's alone (Today's card shows
+            // none: no card read spent on them)
+            if p.n != RADIO_SONG && self.m.app().is_some() && self.m.lyrics.of != Some(p.n) {
+                return Some(Ask::Lyrics(p.n));
             }
         }
         if self.here == MUSIC && !self.m.asked_player {
@@ -1384,6 +1389,10 @@ impl Media {
                 let phase_was = self.m.station.map_or(b'-', |s| s.phase);
                 let title_was = self.m.station.map(|s| s.title);
                 self.m.playing = if ok { playing_of(body) } else { None };
+                // R1060: a station's seconds as the player counts them
+                if let Some(p) = self.m.playing.filter(|p| p.n == RADIO_SONG) {
+                    self.m.live_secs = p.secs;
+                }
                 // R763: a station is no card song: kept apart, every song
                 // path left alone
                 self.m.station = if ok { station_of(body) } else { self.m.station };
