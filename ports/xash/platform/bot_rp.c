@@ -276,7 +276,14 @@ static int Bot_Rejoin( const edict_t *me, int first, int last, const char *why )
 		float dy = bot.p[i].y - me->v.origin[1];
 		float dz = bot.p[i].z - me->v.origin[2];
 		float d = dx * dx + dy * dy + dz * dz;
+		/* on his floor, as a point is reached (dz under 24, over -40 from
+		   his feet): the nearest in 3D could be a floor up (K13 PC: c3a2,
+		   fallen from 164 to 36, rejoined at point 33 108 over his feet,
+		   walked into the wall under it and was put on) */
+		float up = bot.p[i].z - ( me->v.origin[2] + me->v.mins[2] );
 
+		if( up >= 24.0f || up <= -40.0f )
+			continue;
 		if( d < bd )
 		{
 			bd = d;
