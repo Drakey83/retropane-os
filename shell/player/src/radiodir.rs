@@ -620,7 +620,33 @@ impl List {
             Self::Places => PER_PLACE,
         }
     }
+
+    /// R1052: a part's stations in its first, short read (none kept yet):
+    /// the dial's first page at once, the whole list read after it.
+    #[must_use]
+    pub const fn short_part(self) -> usize {
+        match self {
+            Self::Popular => SHORT_POPULAR,
+            Self::Genres => SHORT_GENRE,
+            Self::Places => SHORT_PLACE,
+        }
+    }
 }
+
+/// R1052 (the owner, 2026-12-24: "spotify works faster then this and it
+/// relies on Legacysync and the same internet connection"; today-0265:
+/// Popular 6.6 s, Genres 67 s, all of each list read before its first row
+/// showed): a list never kept is read short first (a page's worth), shown,
+/// then read whole behind it.
+pub const SHORT_POPULAR: usize = 60;
+/// A genre's stations in a short read.
+pub const SHORT_GENRE: usize = 12;
+/// A place's stations in a short read.
+pub const SHORT_PLACE: usize = 8;
+/// The places read in a short read (the most stations first).
+pub const SHORT_PLACES: u8 = 6;
+/// A short list's day in its index: never fresh, read whole once it can.
+pub const SHORT_DAY: u32 = 1;
 
 /// A line at its longest: four fields of 64 bytes, a URL of 160 and the
 /// rest.
@@ -648,7 +674,14 @@ fn escape(s: &[u8], out: &mut Out<'_>) {
 /// (`place`: the country's code, for a place's part): its length.
 #[must_use]
 #[cfg_attr(target_os = "none", optimize(size))]
-pub fn address(list: List, part: u8, mirror: usize, place: &[u8], out: &mut [u8]) -> usize {
+pub fn address(
+    list: List,
+    part: u8,
+    mirror: usize,
+    place: &[u8],
+    short: bool,
+    out: &mut [u8],
+) -> usize {
     let mut o = Out {
         b: out,
         n: 0,
@@ -662,7 +695,7 @@ pub fn address(list: List, part: u8, mirror: usize, place: &[u8], out: &mut [u8]
             o.put(b"/json/stations/search?");
             o.put(ORDER.as_bytes());
             // (some are left out as unplayable: more asked than kept)
-            o.put(b"&limit=600");
+            o.put(if short { b"&limit=80" } else { b"&limit=600" });
         }
         (List::Genres, k) => {
             o.put(b"/json/stations/bytagexact/");
@@ -670,7 +703,8 @@ pub fn address(list: List, part: u8, mirror: usize, place: &[u8], out: &mut [u8]
             o.put(b"?");
             o.put(ORDER.as_bytes());
             o.put(b"&limit=");
-            o.put(digits(PER_GENRE as u32 * 5 / 4, &mut d));
+            let n = if short { SHORT_GENRE } else { PER_GENRE };
+            o.put(digits(n as u32 * 5 / 4, &mut d));
         }
         (List::Places, 0) => {
             o.put(b"/json/countries?order=stationcount&reverse=true&hidebroken=true");
@@ -681,7 +715,8 @@ pub fn address(list: List, part: u8, mirror: usize, place: &[u8], out: &mut [u8]
             o.put(b"?");
             o.put(ORDER.as_bytes());
             o.put(b"&limit=");
-            o.put(digits(PER_PLACE as u32 * 3 / 2, &mut d));
+            let n = if short { SHORT_PLACE } else { PER_PLACE };
+            o.put(digits(n as u32 * 3 / 2, &mut d));
         }
     }
     if o.over { 0 } else { o.n }
@@ -1255,6 +1290,30 @@ mod tests {
         (lines, r.done())
     }
 
+    /// R1052: a list never kept is asked short first (its first page).
+    #[test]
+    fn a_short_read_asks_a_pages_worth() {
+        let mut b = [0u8; 200];
+        let n = address(List::Popular, 0, 0, b"", true, &mut b);
+        assert!(
+            core::str::from_utf8(&b[..n])
+                .unwrap()
+                .ends_with("&limit=80")
+        );
+        let n = address(List::Genres, 0, 0, b"", true, &mut b);
+        assert!(
+            core::str::from_utf8(&b[..n])
+                .unwrap()
+                .ends_with("&limit=15")
+        );
+        let n = address(List::Popular, 0, 0, b"", false, &mut b);
+        assert!(
+            core::str::from_utf8(&b[..n])
+                .unwrap()
+                .ends_with("&limit=600")
+        );
+    }
+
     #[test]
     fn the_directorys_answer_reads_as_legacysyncs_lines_in_any_pieces() {
         for chunk in [1, 2, 7, 64, 4096] {
@@ -1432,7 +1491,7 @@ mod tests {
         let mut b = [0u8; 256];
         for list in [List::Popular, List::Genres, List::Places] {
             for part in 0..list.parts() {
-                let n = address(list, part, usize::from(part), b"JP", &mut b);
+                let n = address(list, part, usize::from(part), b"JP", false, &mut b);
                 let u = core::str::from_utf8(&b[..n]).unwrap();
                 assert!(crate::stream::Url::parse(u).is_ok(), "{u}");
             }
@@ -1450,12 +1509,12 @@ mod tests {
     #[test]
     fn the_addresses_ask_the_directory_for_what_is_kept() {
         let mut b = [0u8; 256];
-        let n = address(List::Genres, 5, 1, b"", &mut b);
+        let n = address(List::Genres, 5, 1, b"", false, &mut b);
         assert_eq!(
             &b[..n],
             &b"http://de2.api.radio-browser.info/json/stations/bytagexact/hip%20hop?hidebroken=true&order=votes&reverse=true&limit=150"[..]
         );
-        let n = address(List::Places, 3, 0, b"JP", &mut b);
+        let n = address(List::Places, 3, 0, b"JP", false, &mut b);
         assert!(b[..n].ends_with(
             b"/bycountrycodeexact/JP?hidebroken=true&order=votes&reverse=true&limit=60"
         ));

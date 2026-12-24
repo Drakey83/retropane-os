@@ -1771,10 +1771,9 @@ impl<H: Host> View<'_, H> {
             // played, the station card's pause and stop
             // R1025: the search and the address each their own line
             Target::Url | Target::Address => {
+                // (each its own line: the address the station's, the
+                // search the last one typed)
                 let address = t == Target::Address;
-                if address != self.m.address {
-                    self.m.url = Text::EMPTY;
-                }
                 (self.m.typing_url, self.m.address) = (true, address);
                 Reply::Redraw
             }
@@ -3490,6 +3489,10 @@ pub struct Music {
     /// history (newest first, read from the store once) and a play asked.
     pub station: Option<Station>,
     pub url: Text<200>,
+    /// R1025: the search's own line (the owner, 2026-12-24: "Search
+    /// magnifying glass is filled in with a url by default"): never the
+    /// station's address.
+    pub find: Text<200>,
     pub typing_url: bool,
     /// What the line is typed for (R1025): a station's address (played),
     /// else a search by name (never played).
@@ -3524,6 +3527,15 @@ pub struct Music {
 }
 
 impl Music {
+    /// The line being typed: the station's address, or the search's.
+    pub fn line(&mut self) -> &mut Text<200> {
+        if self.address {
+            &mut self.url
+        } else {
+            &mut self.find
+        }
+    }
+
     /// R1030 (the owner, 2026-12-23 photo: Music opened on the card's first
     /// song, "Ready: tap Play"): with nothing playing, the last song played
     /// (R763's resume), held at its second, as the deck shows it ready to
@@ -3632,6 +3644,7 @@ impl Music {
             pls_save: false,
             station: None,
             url: Text::EMPTY,
+            find: Text::EMPTY,
             typing_url: false,
             address: false,
             stations: [Text::EMPTY; STATIONS],

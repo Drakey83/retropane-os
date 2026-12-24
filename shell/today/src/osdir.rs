@@ -93,6 +93,8 @@ struct Fetch {
     n_places: u8,
     /// A search's words.
     words: ([u8; 64], u8),
+    /// R1052: the list's first, short read (none kept yet).
+    short: bool,
 }
 
 impl Fetch {
@@ -101,6 +103,7 @@ impl Fetch {
     const fn idle() -> Self {
         Self {
             what: What::List(List::Popular),
+            short: false,
             part: 0,
             tries: 0,
             links: None,
@@ -259,8 +262,24 @@ pub fn take(
         let fresh =
             has && {
                 let (t, h) = (today(), &d.heads[what.slot()]);
-                t == 0 || h.day + 1 > t
+                h.day != dir::SHORT_DAY && (t == 0 || h.day + 1 > t)
             } && (what != What::Find || &d.found.0[..usize::from(d.found.1)] == words);
+        // R1052 (today-0265: a search waited 22 s behind the Genres read
+        // ahead): what Music asks now goes first; the other read is let go
+        // (its file never linked, read again later)
+        if !fresh
+            && d.on
+            && (d.fetch.what != what || &d.fetch.words.0[..usize::from(d.fetch.words.1)] != words)
+        {
+            let _ = rp_logln!(
+                RunLog,
+                "radio: {} let go for {} at {now} ms (R1052)",
+                d.fetch.what.path(),
+                what.path()
+            );
+            d.on = false;
+            crate::osradio::fetch_done();
+        }
         if !fresh && !d.on {
             let at = core::mem::take(&mut d.failed_at);
             match d.failed.take() {
@@ -268,7 +287,7 @@ pub fn take(
                 Some(said) if usize::from(at) == what.slot() + 1 && !has => {
                     return why(out, said);
                 }
-                _ => start_read(d, what, words),
+                _ => start_read(d, what, words, !has),
             }
         }
         if !has || !(fresh || what != What::Find) {
@@ -367,7 +386,7 @@ fn read_head(what: What, card: &mut Card, start: u32, b: &mut [u8; dir::HEAD]) -
 /// directory; else why not, said by the next take.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-fn start_read(d: &mut Dir, what: What, words: &[u8]) {
+fn start_read(d: &mut Dir, what: What, words: &[u8], short: bool) {
     if !(crate::oswifi::is_on() || crate::osradio::is_docked()) {
         (d.failed, d.failed_at) = (Some(NOT_CONNECTED), what.slot() as u8 + 1);
         return;
@@ -390,6 +409,7 @@ fn start_read(d: &mut Dir, what: What, words: &[u8]) {
         places: [([0; 2], [0; 32], 0); dir::PLACES],
         n_places: 0,
         words: (w, n as u8),
+        short: short && what != What::Find,
     };
 }
 
@@ -420,8 +440,13 @@ fn end(d: &mut Dir, why: Option<&'static [u8]>, now: u64) {
             }
             let _ = rp_logln!(
                 RunLog,
-                "radio: {name} read from the directory, {} stations, at {now} ms (R1020)",
-                f.writer.lines()
+                "radio: {name} read from the directory, {} stations{}, at {now} ms (R1020)",
+                f.writer.lines(),
+                if f.short {
+                    " (its first page: the whole list next, R1052)"
+                } else {
+                    ""
+                }
             );
         }
     }
@@ -454,7 +479,9 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
             .get(usize::from(f.part).wrapping_sub(1))
             .map_or(&[][..], |p| &p.0[..]);
         let n = match f.what {
-            What::List(l) => dir::address(l, f.part, usize::from(d.mirror), place, &mut url),
+            What::List(l) => {
+                dir::address(l, f.part, usize::from(d.mirror), place, f.short, &mut url)
+            }
             What::Find => dir::find_address(
                 &f.words.0[..usize::from(f.words.1)],
                 usize::from(d.mirror),
@@ -602,7 +629,11 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
     }
     (f.part, f.links, f.tries, f.since) = (f.part + 1, None, 0, now);
     let last = if f.what == What::List(List::Places) {
-        1 + f.n_places
+        1 + if f.short {
+            f.n_places.min(dir::SHORT_PLACES)
+        } else {
+            f.n_places
+        }
     } else {
         f.what.parts()
     };
@@ -610,7 +641,7 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
         return;
     }
     // every part read: the index, the file cut to its length and linked
-    let day = today();
+    let day = if f.short { dir::SHORT_DAY } else { today() };
     let staged = f.staged.take();
     let len = f.writer.finish(day, &mut |sector, b| {
         staged
@@ -636,7 +667,11 @@ fn part_done(f: &Fetch) -> bool {
     if f.what == What::List(List::Places) && f.part == 0 {
         return f.reader.done() || usize::from(f.n_places) >= dir::PLACES;
     }
-    f.reader.done() || f.kept >= f.what.per_part()
+    let most = match f.what {
+        What::List(l) if f.short => l.short_part(),
+        w => w.per_part(),
+    };
+    f.reader.done() || f.kept >= most
 }
 
 /// Whether a list is being read, noted after a pass.
@@ -687,9 +722,10 @@ fn ahead(d: &mut Dir, card: &mut Card, start: u32) {
         let what = What::List(l);
         rp_hal_x51v::cardsink::settle_sd();
         let has = load(d, what, card, start);
-        let fresh = has && (t == 0 || d.heads[what.slot()].day + 1 > t);
+        let day = d.heads[what.slot()].day;
+        let fresh = has && day != dir::SHORT_DAY && (t == 0 || day + 1 > t);
         if !fresh {
-            start_read(d, what, &[]);
+            start_read(d, what, &[], !has);
             return;
         }
     }

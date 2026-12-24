@@ -83,21 +83,24 @@ impl<H: Host> View<'_, H> {
                 return None;
             }
             return Some(match e {
-                Event::Char(c) if c.is_ascii_graphic() => {
+                // (a search's words may have spaces; an address none)
+                Event::Char(c) if c.is_ascii_graphic() || (c == b' ' && !self.m.address) => {
+                    let line = self.m.line();
                     let mut t = [0u8; 200];
-                    let n = self.m.url.get().len();
+                    let n = line.get().len();
                     if n < t.len() {
-                        t[..n].copy_from_slice(self.m.url.get());
+                        t[..n].copy_from_slice(line.get());
                         t[n] = c;
-                        self.m.url = Text::of(&t[..=n]);
+                        *line = Text::of(&t[..=n]);
                     }
                     Reply::Redraw
                 }
                 Event::Delete => {
-                    let n = self.m.url.get().len().saturating_sub(1);
+                    let line = self.m.line();
+                    let n = line.get().len().saturating_sub(1);
                     let mut t = [0u8; 200];
-                    t[..n].copy_from_slice(&self.m.url.get()[..n]);
-                    self.m.url = Text::of(&t[..n]);
+                    t[..n].copy_from_slice(&line.get()[..n]);
+                    *line = Text::of(&t[..n]);
                     Reply::Redraw
                 }
                 Event::Done => {
@@ -107,7 +110,7 @@ impl<H: Host> View<'_, H> {
                     // line plays (Open URL's way); the looking glass's is a
                     // search by name, its stations, genres and places on
                     // the dial, never played
-                    let u = self.m.url.get();
+                    let u = self.m.find.get();
                     if self.m.address {
                         self.play_url();
                     } else if !u.is_empty()

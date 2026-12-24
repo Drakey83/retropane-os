@@ -313,13 +313,35 @@ fn music_app(cx: &Ctx) -> Box<MusicApp> {
     p
 }
 
+/// R1025 (the owner, 2026-12-24: "Search magnifying glass is filled in
+/// with a url by default, this is confusing"; "url have their own
+/// search"): the search's line is its own, never the station's address,
+/// and takes spaces.
+#[test]
+fn the_search_line_is_its_own_never_the_stations_address() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    p.lib.m.url = rp_app::Text::of(b"http://radio.example/stream");
+    p.view().act(Spot::Music(Target::Url));
+    assert!(p.lib.m.typing_url && !p.lib.m.address);
+    for &c in b"smooth jazz" {
+        p.event(Event::Char(c), &cx);
+    }
+    assert_eq!(p.lib.m.find.get(), b"smooth jazz");
+    assert_eq!(
+        p.lib.m.url.get(),
+        b"http://radio.example/stream",
+        "the address kept"
+    );
+}
+
 #[test]
 fn a_touch_or_an_arrow_while_an_address_is_typed_puts_the_keyboard_away_and_acts() {
     let cx = ctx(0);
     let typing = || {
         let mut p = music_app(&cx);
         p.view().show_music_open_url(&[b"http://a.b/c"]);
-        p.lib.m.typing_url = true;
+        (p.lib.m.typing_url, p.lib.m.address) = (true, true);
         p.event(Event::Char(b'h'), &cx);
         draw(&mut p);
         p
@@ -2690,7 +2712,7 @@ fn the_tuner_turns_rests_and_plays_the_station_with_its_sleeve() {
     p.view().act(Spot::Music(Target::Tuner));
     assert_eq!(p.lib.m.detail, Some(crate::music_app::Detail::Radio));
     p.lib.m.typing_url = true;
-    p.lib.m.url = rp_app::Text::of(b"jazz");
+    p.lib.m.find = rp_app::Text::of(b"jazz");
     p.event(Event::Done, &ctx(ms));
     pc.run(&mut p, &mut ms, 10);
     assert!(

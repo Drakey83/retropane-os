@@ -3905,6 +3905,7 @@ while ($true) {{
                         $c.NoDelay = $true
                         $c.Connect($hostName, $n)
                         $script:pipe = $c
+                        $script:pipeOut = 0; $script:pipeIn = 0
                         "PIPE: $hostName port $n dialed for the X51v over the dock"
                         Answer @()
                     }} catch {{ Refuse 502 "could not reach $hostName" }}
@@ -3917,16 +3918,19 @@ while ($true) {{
                     }} else {{
                         try {{
                             $s = $c.GetStream()
-                            if ($n -gt 0) {{ $s.Write($b, 0, $n) }}
+                            if ($n -gt 0) {{ $s.Write($b, 0, $n); $script:pipeOut += $n }}
                             $k = [Math]::Min($c.Available, $room)
                             if ($k -eq 0 -and $c.Client.Poll(0, [Net.Sockets.SelectMode]::SelectRead) -and $c.Available -eq 0) {{
                                 # readable with nothing to read: LegacySync closed it
                                 $c.Close(); $script:pipe = $null
+                                # R1054: how far it got, each way
+                                "PIPE: the far end closed after $($script:pipeOut) bytes sent and $($script:pipeIn) received"
                                 Refuse 410 'LegacySync closed the pipe'
                             }} else {{
                                 $o = New-Object byte[] $k
                                 $r = 0
                                 while ($r -lt $k) {{ $r += $s.Read($o, $r, $k - $r) }}
+                                $script:pipeIn += $k
                                 Answer $o
                             }}
                         }} catch {{ $c.Close(); $script:pipe = $null; Refuse 410 'the pipe was lost' }}

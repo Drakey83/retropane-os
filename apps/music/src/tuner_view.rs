@@ -138,7 +138,11 @@ impl<H: Host> View<'_, H> {
                 kit::key(f, cx, s, st);
             }
             let mut shown = [0u8; 201];
-            let u = self.m.url.get();
+            let u = if self.m.address {
+                self.m.url.get()
+            } else {
+                self.m.find.get()
+            };
             shown[..u.len()].copy_from_slice(u);
             let mut k = u.len();
             if self.m.typing_url {
