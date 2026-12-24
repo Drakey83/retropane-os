@@ -16,6 +16,7 @@ pub mod bignum;
 pub mod chacha;
 pub mod drbg;
 pub mod ecdsa;
+pub mod gcm;
 pub mod hkdf;
 pub mod p256;
 pub mod poly1305;

@@ -58,7 +58,8 @@ pub fn config(
     // checked like a browser checks it
     store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut c = ClientConfig::builder_with_details(Arc::new(crate::provider(random)), clock)
-        .with_protocol_versions(&[&rustls::version::TLS13])
+        // TLS 1.2 too (R1056: stations whose servers speak nothing newer)
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .ok()?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Checker(store)))

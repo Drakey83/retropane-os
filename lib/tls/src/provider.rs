@@ -5,35 +5,52 @@ pub use rustls::pki_types::UnixTime;
 pub use rustls::time_provider::TimeProvider;
 
 use alloc::boxed::Box;
-use rp_crypto::{HmacSha256, Sha256, aead, ecdsa, rsa, x25519};
+use rp_crypto::{HmacSha256, Sha256, aead, aes::Aes128, ecdsa, gcm, p256, rsa, x25519};
 use rustls::crypto::cipher::{
-    AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
-    Nonce, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm,
-    UnsupportedOperationError, make_tls13_aad,
+    AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, KeyBlockShape, MessageDecrypter,
+    MessageEncrypter, Nonce, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload,
+    Tls12AeadAlgorithm, Tls13AeadAlgorithm, UnsupportedOperationError, make_tls12_aad,
+    make_tls13_aad,
 };
+use rustls::crypto::tls12::PrfUsingHmac;
 use rustls::crypto::tls13::HkdfUsingHmac;
 
 /// Poly1305's tag.
 const TAG: usize = 16;
 use rustls::crypto::{
-    ActiveKeyExchange, CipherSuiteCommon, CryptoProvider, KeyProvider, SharedSecret,
-    SupportedKxGroup, WebPkiSupportedAlgorithms, hash, hmac,
+    ActiveKeyExchange, CipherSuiteCommon, CryptoProvider, KeyExchangeAlgorithm, KeyProvider,
+    SharedSecret, SupportedKxGroup, WebPkiSupportedAlgorithms, hash, hmac,
 };
 use rustls::pki_types::{
     AlgorithmIdentifier, InvalidSignature, SignatureVerificationAlgorithm, alg_id,
 };
 use rustls::{
     CipherSuite, ConnectionTrafficSecrets, ContentType, Error, NamedGroup, ProtocolVersion,
-    SignatureScheme, SupportedCipherSuite, Tls13CipherSuite,
+    SignatureScheme, SupportedCipherSuite, Tls12CipherSuite, Tls13CipherSuite,
 };
 
 /// The provider, its randomness from `random` (the OS's generator).
 #[must_use]
 pub fn provider(random: &'static dyn SecureRandom) -> CryptoProvider {
     CryptoProvider {
-        cipher_suites: alloc::vec![TLS13_CHACHA20_POLY1305_SHA256],
+        // ChaCha20 first (no AES or carry-less multiply on the XScale),
+        // TLS 1.3 before 1.2; AES-128-GCM only for the servers (R1056:
+        // stations on TLS 1.2 with nothing else) that offer no ChaCha20
+        cipher_suites: alloc::vec![
+            TLS13_CHACHA20_POLY1305_SHA256,
+            TLS12_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256,
+            TLS12_ECDHE_RSA_CHACHA20_POLY1305_SHA256,
+            TLS12_ECDHE_ECDSA_AES_128_GCM_SHA256,
+            TLS12_ECDHE_RSA_AES_128_GCM_SHA256,
+        ],
         // made once at setup (the generator is the OS's, known at run time)
-        kx_groups: alloc::vec![Box::leak(Box::new(X25519Group(random))) as &dyn SupportedKxGroup],
+        // X25519 first; P-256 for the servers without it (R1056: every
+        // TLS 1.2 station seen asked for P-256)
+        kx_groups: alloc::vec![
+            Box::leak(Box::new(X25519Group(random))) as &dyn SupportedKxGroup,
+            Box::leak(Box::new(P256Group(random))) as &dyn SupportedKxGroup,
+            &P384Listed,
+        ],
         signature_verification_algorithms: ALGORITHMS,
         secure_random: random,
         key_provider: &NoKeys,
@@ -256,6 +273,337 @@ impl Drop for X25519Kx {
     }
 }
 
+// ---- TLS 1.2 (R1056) ----------------------------------------------------------
+
+/// The schemes a TLS 1.2 server's key exchange may be signed with, by its
+/// certificate's key.
+static ECDSA_SCHEMES: &[SignatureScheme] = &[
+    SignatureScheme::ECDSA_NISTP384_SHA384,
+    SignatureScheme::ECDSA_NISTP256_SHA256,
+];
+static RSA_SCHEMES: &[SignatureScheme] = &[
+    SignatureScheme::RSA_PSS_SHA512,
+    SignatureScheme::RSA_PSS_SHA384,
+    SignatureScheme::RSA_PSS_SHA256,
+    SignatureScheme::RSA_PKCS1_SHA512,
+    SignatureScheme::RSA_PKCS1_SHA384,
+    SignatureScheme::RSA_PKCS1_SHA256,
+];
+
+const fn tls12(
+    suite: CipherSuite,
+    sign: &'static [SignatureScheme],
+    aead_alg: &'static dyn Tls12AeadAlgorithm,
+) -> Tls12CipherSuite {
+    Tls12CipherSuite {
+        common: CipherSuiteCommon {
+            suite,
+            hash_provider: &Sha256Hash,
+            confidentiality_limit: u64::MAX,
+        },
+        prf_provider: &PrfUsingHmac(&Hmac256),
+        kx: KeyExchangeAlgorithm::ECDHE,
+        sign,
+        aead_alg,
+    }
+}
+
+static ECDSA_CHACHA: Tls12CipherSuite = tls12(
+    CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    ECDSA_SCHEMES,
+    &ChaCha12,
+);
+static RSA_CHACHA: Tls12CipherSuite = tls12(
+    CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    RSA_SCHEMES,
+    &ChaCha12,
+);
+static ECDSA_GCM: Tls12CipherSuite = tls12(
+    CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    ECDSA_SCHEMES,
+    &Gcm,
+);
+static RSA_GCM: Tls12CipherSuite = tls12(
+    CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    RSA_SCHEMES,
+    &Gcm,
+);
+
+/// TLS 1.2's ECDHE-ECDSA with ChaCha20-Poly1305 (RFC 7905).
+pub static TLS12_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256: SupportedCipherSuite =
+    SupportedCipherSuite::Tls12(&ECDSA_CHACHA);
+/// TLS 1.2's ECDHE-RSA with ChaCha20-Poly1305 (RFC 7905).
+pub static TLS12_ECDHE_RSA_CHACHA20_POLY1305_SHA256: SupportedCipherSuite =
+    SupportedCipherSuite::Tls12(&RSA_CHACHA);
+/// TLS 1.2's ECDHE-ECDSA with AES-128-GCM (RFC 5289).
+pub static TLS12_ECDHE_ECDSA_AES_128_GCM_SHA256: SupportedCipherSuite =
+    SupportedCipherSuite::Tls12(&ECDSA_GCM);
+/// TLS 1.2's ECDHE-RSA with AES-128-GCM (RFC 5289).
+pub static TLS12_ECDHE_RSA_AES_128_GCM_SHA256: SupportedCipherSuite =
+    SupportedCipherSuite::Tls12(&RSA_GCM);
+
+/// ChaCha20-Poly1305 in TLS 1.2's records (RFC 7905: the 12-byte IV XORed
+/// with the sequence number, nothing sent with it, the AAD TLS 1.2's).
+struct ChaCha12;
+
+impl Tls12AeadAlgorithm for ChaCha12 {
+    fn encrypter(&self, key: AeadKey, iv: &[u8], _: &[u8]) -> Box<dyn MessageEncrypter> {
+        Box::new(Sealer12(key32(&key), Iv::copy(iv)))
+    }
+    fn decrypter(&self, key: AeadKey, iv: &[u8]) -> Box<dyn MessageDecrypter> {
+        Box::new(Opener12(key32(&key), Iv::copy(iv)))
+    }
+    fn key_block_shape(&self) -> KeyBlockShape {
+        KeyBlockShape {
+            enc_key_len: aead::KEY,
+            fixed_iv_len: aead::NONCE,
+            explicit_nonce_len: 0,
+        }
+    }
+    fn extract_keys(
+        &self,
+        key: AeadKey,
+        iv: &[u8],
+        _: &[u8],
+    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
+        Ok(ConnectionTrafficSecrets::Chacha20Poly1305 {
+            key,
+            iv: Iv::copy(iv),
+        })
+    }
+}
+
+struct Sealer12([u8; 32], Iv);
+struct Opener12([u8; 32], Iv);
+
+impl MessageEncrypter for Sealer12 {
+    fn encrypt(
+        &mut self,
+        msg: OutboundPlainMessage<'_>,
+        seq: u64,
+    ) -> Result<OutboundOpaqueMessage, Error> {
+        let mut payload =
+            PrefixedPayload::with_capacity(self.encrypted_payload_len(msg.payload.len()));
+        payload.extend_from_chunks(&msg.payload);
+        let nonce = Nonce::new(&self.1, seq).0;
+        let aad = make_tls12_aad(seq, msg.typ, msg.version, msg.payload.len());
+        let tag = aead::seal(&self.0, &nonce, &aad, payload.as_mut());
+        payload.extend_from_slice(&tag);
+        Ok(OutboundOpaqueMessage::new(msg.typ, msg.version, payload))
+    }
+    fn encrypted_payload_len(&self, payload_len: usize) -> usize {
+        payload_len + TAG
+    }
+}
+
+impl MessageDecrypter for Opener12 {
+    fn decrypt<'a>(
+        &mut self,
+        mut msg: InboundOpaqueMessage<'a>,
+        seq: u64,
+    ) -> Result<InboundPlainMessage<'a>, Error> {
+        let len = msg.payload.len();
+        if len < TAG {
+            return Err(Error::DecryptError);
+        }
+        let nonce = Nonce::new(&self.1, seq).0;
+        let aad = make_tls12_aad(seq, msg.typ, msg.version, len - TAG);
+        let payload = &mut msg.payload;
+        let (data, tag) = payload.split_at_mut(len - TAG);
+        let mut t = [0u8; TAG];
+        t.copy_from_slice(tag);
+        if !aead::open(&self.0, &nonce, &aad, data, &t) {
+            return Err(Error::DecryptError);
+        }
+        payload.truncate(len - TAG);
+        Ok(msg.into_plain_message())
+    }
+}
+
+impl Drop for Sealer12 {
+    fn drop(&mut self) {
+        self.0 = [0; 32];
+    }
+}
+impl Drop for Opener12 {
+    fn drop(&mut self) {
+        self.0 = [0; 32];
+    }
+}
+
+/// AES-128-GCM in TLS 1.2's records (RFC 5288: 4 bytes of salt from the
+/// key block, 8 sent before each record, here the sequence number).
+struct Gcm;
+
+/// The 8 bytes sent before each GCM record, and its whole overhead.
+const EXPLICIT: usize = 8;
+
+impl Tls12AeadAlgorithm for Gcm {
+    fn encrypter(&self, key: AeadKey, iv: &[u8], explicit: &[u8]) -> Box<dyn MessageEncrypter> {
+        let mut n = [0u8; gcm::NONCE];
+        n[..4].copy_from_slice(iv);
+        n[4..].copy_from_slice(explicit);
+        Box::new(GcmSealer(aes(&key), Iv::new(n)))
+    }
+    fn decrypter(&self, key: AeadKey, iv: &[u8]) -> Box<dyn MessageDecrypter> {
+        let mut salt = [0u8; 4];
+        salt.copy_from_slice(iv);
+        Box::new(GcmOpener(aes(&key), salt))
+    }
+    fn key_block_shape(&self) -> KeyBlockShape {
+        KeyBlockShape {
+            enc_key_len: 16,
+            fixed_iv_len: 4,
+            explicit_nonce_len: EXPLICIT,
+        }
+    }
+    fn extract_keys(
+        &self,
+        key: AeadKey,
+        iv: &[u8],
+        explicit: &[u8],
+    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
+        let mut n = [0u8; gcm::NONCE];
+        n[..4].copy_from_slice(iv);
+        n[4..].copy_from_slice(explicit);
+        Ok(ConnectionTrafficSecrets::Aes128Gcm {
+            key,
+            iv: Iv::new(n),
+        })
+    }
+}
+
+fn aes(k: &AeadKey) -> Aes128 {
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&k.as_ref()[..16]);
+    let a = Aes128::new(&key);
+    key.fill(0);
+    core::hint::black_box(&key);
+    a
+}
+
+struct GcmSealer(Aes128, Iv);
+struct GcmOpener(Aes128, [u8; 4]);
+
+impl MessageEncrypter for GcmSealer {
+    fn encrypt(
+        &mut self,
+        msg: OutboundPlainMessage<'_>,
+        seq: u64,
+    ) -> Result<OutboundOpaqueMessage, Error> {
+        let mut payload =
+            PrefixedPayload::with_capacity(self.encrypted_payload_len(msg.payload.len()));
+        let nonce = Nonce::new(&self.1, seq).0;
+        let aad = make_tls12_aad(seq, msg.typ, msg.version, msg.payload.len());
+        payload.extend_from_slice(&nonce[4..]);
+        payload.extend_from_chunks(&msg.payload);
+        let tag = gcm::seal(&self.0, &nonce, &aad, &mut payload.as_mut()[EXPLICIT..]);
+        payload.extend_from_slice(&tag);
+        Ok(OutboundOpaqueMessage::new(msg.typ, msg.version, payload))
+    }
+    fn encrypted_payload_len(&self, payload_len: usize) -> usize {
+        payload_len + EXPLICIT + gcm::TAG
+    }
+}
+
+impl MessageDecrypter for GcmOpener {
+    fn decrypt<'a>(
+        &mut self,
+        mut msg: InboundOpaqueMessage<'a>,
+        seq: u64,
+    ) -> Result<InboundPlainMessage<'a>, Error> {
+        let len = msg.payload.len();
+        if len < EXPLICIT + gcm::TAG {
+            return Err(Error::DecryptError);
+        }
+        let plain = len - EXPLICIT - gcm::TAG;
+        let mut nonce = [0u8; gcm::NONCE];
+        nonce[..4].copy_from_slice(&self.1);
+        nonce[4..].copy_from_slice(&msg.payload[..EXPLICIT]);
+        let aad = make_tls12_aad(seq, msg.typ, msg.version, plain);
+        let payload = &mut msg.payload;
+        let (data, tag) = payload[EXPLICIT..].split_at_mut(plain);
+        let mut t = [0u8; gcm::TAG];
+        t.copy_from_slice(tag);
+        if !gcm::open(&self.0, &nonce, &aad, data, &t) {
+            return Err(Error::DecryptError);
+        }
+        payload.copy_within(EXPLICIT..EXPLICIT + plain, 0);
+        payload.truncate(plain);
+        Ok(msg.into_plain_message())
+    }
+}
+
+/// P-256's key exchange (constant time, `rp_crypto::p256`), for servers
+/// without X25519.
+#[derive(Debug)]
+struct P256Group(&'static dyn SecureRandom);
+
+impl SupportedKxGroup for P256Group {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        let mut k = [0u8; 32];
+        // (a scalar out of range is drawn again: once in 2^32 draws)
+        let public = loop {
+            self.0
+                .fill(&mut k)
+                .map_err(|_| Error::FailedToGetRandomBytes)?;
+            if let Some(p) = p256::public(&k) {
+                break p;
+            }
+        };
+        Ok(Box::new(P256Kx { k, public }))
+    }
+    fn name(&self) -> NamedGroup {
+        NamedGroup::secp256r1
+    }
+}
+
+struct P256Kx {
+    k: [u8; 32],
+    public: [u8; 65],
+}
+
+impl ActiveKeyExchange for P256Kx {
+    fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
+        let s = p256::ecdh(&self.k, peer)
+            .ok_or(Error::from(rustls::PeerMisbehaved::InvalidKeyShare))?;
+        Ok(SharedSecret::from(&s[..]))
+    }
+    fn pub_key(&self) -> &[u8] {
+        &self.public
+    }
+    fn group(&self) -> NamedGroup {
+        NamedGroup::secp256r1
+    }
+}
+
+/// P-384, listed last for its certificates only. TLS 1.2 lets a server
+/// use an ECDSA certificate only on a curve the client lists (RFC 8422
+/// §5.1.1; R1056: dc5.serverse.com's is P-384 and it refused a hello
+/// without it, though it then exchanges keys on P-256, X25519 and P-256
+/// coming first). Its signatures are checked (`ECDSA_P384_SHA384`); a
+/// server that picks it for the key exchange itself is refused here
+/// (none seen: a constant-time P-384 exchange waits for one, R1058).
+#[derive(Debug)]
+struct P384Listed;
+
+impl SupportedKxGroup for P384Listed {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        Err(Error::General(
+            "no P-384 key exchange on this device".into(),
+        ))
+    }
+    fn name(&self) -> NamedGroup {
+        NamedGroup::secp384r1
+    }
+}
+
+impl Drop for P256Kx {
+    fn drop(&mut self) {
+        self.k = [0; 32];
+    }
+}
+
 // ---- Keys: a client with no certificate of its own --------------------------
 
 #[derive(Debug)]
@@ -279,6 +627,9 @@ enum Verify {
     Ecdsa256,
     Ecdsa384,
     EcdsaP256Sha384,
+    /// A P-384 key signing SHA-256 (R1056: a certificate on
+    /// dc5.serverse.com's path; webpki's own table has it too).
+    EcdsaP384Sha256,
     Pkcs1(rsa::Hash),
     Pss(rsa::Hash),
 }
@@ -286,6 +637,7 @@ enum Verify {
 static ECDSA_P256_SHA256: Verify = Verify::Ecdsa256;
 static ECDSA_P384_SHA384: Verify = Verify::Ecdsa384;
 static ECDSA_P256_SHA384: Verify = Verify::EcdsaP256Sha384;
+static ECDSA_P384_SHA256: Verify = Verify::EcdsaP384Sha256;
 static RSA_PKCS1_SHA256: Verify = Verify::Pkcs1(rsa::Hash::Sha256);
 static RSA_PKCS1_SHA384: Verify = Verify::Pkcs1(rsa::Hash::Sha384);
 static RSA_PKCS1_SHA512: Verify = Verify::Pkcs1(rsa::Hash::Sha512);
@@ -299,6 +651,7 @@ pub static ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
         &ECDSA_P256_SHA256,
         &ECDSA_P384_SHA384,
         &ECDSA_P256_SHA384,
+        &ECDSA_P384_SHA256,
         &RSA_PKCS1_SHA256,
         &RSA_PKCS1_SHA384,
         &RSA_PKCS1_SHA512,
@@ -309,11 +662,11 @@ pub static ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     mapping: &[
         (
             SignatureScheme::ECDSA_NISTP256_SHA256,
-            &[&ECDSA_P256_SHA256],
+            &[&ECDSA_P256_SHA256, &ECDSA_P384_SHA256],
         ),
         (
             SignatureScheme::ECDSA_NISTP384_SHA384,
-            &[&ECDSA_P384_SHA384],
+            &[&ECDSA_P384_SHA384, &ECDSA_P256_SHA384],
         ),
         (SignatureScheme::RSA_PSS_SHA256, &[&RSA_PSS_SHA256]),
         (SignatureScheme::RSA_PSS_SHA384, &[&RSA_PSS_SHA384]),
@@ -350,6 +703,10 @@ impl SignatureVerificationAlgorithm for Verify {
                 let n = digest(rsa::Hash::Sha384, message, &mut d);
                 ecdsa::P256.verify_der(key, &d[..n], sig)
             }
+            Self::EcdsaP384Sha256 => {
+                let n = digest(rsa::Hash::Sha256, message, &mut d);
+                ecdsa::P384.verify_der(key, &d[..n], sig)
+            }
             Self::Ecdsa384 => {
                 let n = digest(rsa::Hash::Sha384, message, &mut d);
                 ecdsa::P384.verify_der(key, &d[..n], sig)
@@ -372,14 +729,14 @@ impl SignatureVerificationAlgorithm for Verify {
     fn public_key_alg_id(&self) -> AlgorithmIdentifier {
         match self {
             Self::Ecdsa256 | Self::EcdsaP256Sha384 => alg_id::ECDSA_P256,
-            Self::Ecdsa384 => alg_id::ECDSA_P384,
+            Self::Ecdsa384 | Self::EcdsaP384Sha256 => alg_id::ECDSA_P384,
             Self::Pkcs1(_) | Self::Pss(_) => alg_id::RSA_ENCRYPTION,
         }
     }
 
     fn signature_alg_id(&self) -> AlgorithmIdentifier {
         match self {
-            Self::Ecdsa256 => alg_id::ECDSA_SHA256,
+            Self::Ecdsa256 | Self::EcdsaP384Sha256 => alg_id::ECDSA_SHA256,
             Self::Ecdsa384 | Self::EcdsaP256Sha384 => alg_id::ECDSA_SHA384,
             Self::Pkcs1(rsa::Hash::Sha256) => alg_id::RSA_PKCS1_SHA256,
             Self::Pkcs1(rsa::Hash::Sha384) => alg_id::RSA_PKCS1_SHA384,

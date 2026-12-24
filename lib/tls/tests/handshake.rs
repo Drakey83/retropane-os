@@ -207,18 +207,28 @@ fn port() -> u16 {
 /// OpenSSL's TLS 1.3 server with `kind`'s key, ChaCha20-Poly1305 and X25519
 /// only, once it accepts.
 fn server(dir: &Path, kind: &str) -> (Server, u16) {
-    let port = port();
-    let child = Command::new(openssl())
-        .current_dir(dir)
-        .args([
-            "s_server",
-            "-quiet",
-            "-www",
+    server_with(
+        dir,
+        kind,
+        &[
             "-tls1_3",
             "-ciphersuites",
             "TLS_CHACHA20_POLY1305_SHA256",
-        ])
-        .args(["-groups", "X25519", "-accept", &format!("127.0.0.1:{port}")])
+            "-groups",
+            "X25519",
+        ],
+    )
+}
+
+/// openssl's server on `kind`'s certificate, speaking only what `only`
+/// allows.
+fn server_with(dir: &Path, kind: &str, only: &[&str]) -> (Server, u16) {
+    let port = port();
+    let child = Command::new(openssl())
+        .current_dir(dir)
+        .args(["s_server", "-quiet", "-www"])
+        .args(only)
+        .args(["-accept", &format!("127.0.0.1:{port}")])
         .args([
             "-cert",
             &format!("{kind}.pem"),
@@ -380,6 +390,40 @@ fn the_devices_connection_gets_the_same_page_whatever_the_pieces() {
             let page = String::from_utf8_lossy(&page);
             assert!(page.starts_with("HTTP/1.0 200 ok"), "{kind} {step}");
             assert!(page.trim_end().ends_with("</HTML>"), "{kind} {step}: whole");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R1056: TLS 1.2 by the device's own client, each suite and group it
+/// offers, as the one the server allows: ChaCha20 and AES-128-GCM records
+/// under ECDSA and RSA certificates, P-256 and X25519 exchanges.
+#[test]
+fn the_devices_connection_speaks_tls_1_2_each_suite_and_group() {
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    for (kind, cipher) in [
+        ("ec", "ECDHE-ECDSA-CHACHA20-POLY1305"),
+        ("ec", "ECDHE-ECDSA-AES128-GCM-SHA256"),
+        ("rsa", "ECDHE-RSA-CHACHA20-POLY1305"),
+        ("rsa", "ECDHE-RSA-AES128-GCM-SHA256"),
+    ] {
+        for group in ["P-256", "X25519"] {
+            let (_s, port) = server_with(
+                &dir,
+                kind,
+                &["-tls1_2", "-cipher", cipher, "-groups", group],
+            );
+            // a record at a time and the whole page at once
+            for step in [1, 20_000] {
+                let page = get_unbuffered(&ca, "localhost", now(), port, step).unwrap();
+                let page = String::from_utf8_lossy(&page);
+                assert!(
+                    page.starts_with("HTTP/1.0 200 ok"),
+                    "{cipher} {group} {step}"
+                );
+                assert!(page.contains(cipher), "{cipher} {group}: the suite asked");
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
