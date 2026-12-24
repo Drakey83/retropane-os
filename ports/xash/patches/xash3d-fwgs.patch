@@ -3360,7 +3360,7 @@ index ac16815..883f873 100644
  #endif
  
 diff --git a/engine/common/zone.c b/engine/common/zone.c
-index a0d9c23..cb6d0f1 100644
+index a0d9c23..9e0600b 100644
 --- a/engine/common/zone.c
 +++ b/engine/common/zone.c
 @@ -17,11 +17,16 @@ GNU General Public License for more details.
@@ -3507,7 +3507,7 @@ index a0d9c23..cb6d0f1 100644
  	if( !pool )
  		return NULL;
  
-+	// R1040: every request of 64 KiB or more named (its pool and its place),
++	// R1043: every request of 64 KiB or more named (its pool and its place),
 +	// so a map's heap peak is read from its log, not guessed
 +	if( size >= 65536 )
 +		Con_Printf( "rp-mem: %u bytes in %s at %s:%i\n", (unsigned)size, pool->name, filename, fileline );
@@ -3938,7 +3938,7 @@ index 3ff8edb..ceceaf1 100644
  	// always send servertime at new frame
  	MSG_BeginServerCmd( &msg, svc_time );
 diff --git a/engine/server/sv_game.c b/engine/server/sv_game.c
-index 37e79df..a5aaaf4 100644
+index 37e79df..bd9efb5 100644
 --- a/engine/server/sv_game.c
 +++ b/engine/server/sv_game.c
 @@ -1050,6 +1050,18 @@ edict_t *GAME_EXPORT SV_AllocEdict( void )
@@ -3947,7 +3947,7 @@ index 37e79df..a5aaaf4 100644
  	svgame.numEntities++;
 +	SV_RpEdicts();
 +	{
-+		// RetroPane R1040: each 25 more edicts than ever before in this
++		// RetroPane R1043: each 25 more edicts than ever before in this
 +		// run said, so a sweep reads every map's need against the limit
 +		static int rp_edict_peak;
 +		if( svgame.numEntities > rp_edict_peak )

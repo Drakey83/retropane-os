@@ -44,7 +44,7 @@ pub struct Samples {
     /// a mark ([`SLOW_MARK`]).
     pub keep: u32,
     pub slow_us: u32,
-    /// R1041 (`RPFRAME1` after the samples): each frame's end, as (the
+    /// R1044 (`RPFRAME1` after the samples): each frame's end, as (the
     /// samples taken when it ended, its microseconds).
     pub frames: Vec<(u32, u32)>,
 }
@@ -56,7 +56,7 @@ const HEAD2: usize = 8 + 4 * 10;
 /// A slow frame's mark (`rt::SAMPLE_SLOW_MARK`): its second word the
 /// frame's samples (low 16 bits) and milliseconds (high 16).
 const SLOW_MARK: u32 = 0xFFFF_FFFF;
-/// R1041: the frames' table after the samples (`gfx::SampleFrames`).
+/// R1044: the frames' table after the samples (`gfx::SampleFrames`).
 const FRAMES_MAGIC: &[u8; 8] = b"RPFRAME1";
 /// The owner's floor: a frame over this is under 30 fps (2026-12-22).
 const FLOOR_US: u32 = 33_333;
@@ -344,7 +344,7 @@ pub fn report(s: &Samples, code: &Code, top: usize) -> String {
     out
 }
 
-/// R1041: the play's frames, each with its own samples (the samples taken
+/// R1044: the play's frames, each with its own samples (the samples taken
 /// between its start and its end): the frames over the floor against the
 /// rest, each function's milliseconds a frame in both, sorted by what the
 /// slow frames spend more; then the slowest frames one by one.
@@ -371,7 +371,7 @@ fn by_frame(out: &mut String, s: &Samples, code: &Code, from: u32, to: u32, top:
     let worst = frames.iter().map(|f| f.2).max().unwrap_or(0);
     let _ = writeln!(
         out,
-        "\n== the play by frame (R1041): {} frames, {} over {:.1} ms ({:.0}%), the slowest {:.1} ms; a slow frame {:.1} ms on average, the others {:.1} ms",
+        "\n== the play by frame (R1044): {} frames, {} over {:.1} ms ({:.0}%), the slowest {:.1} ms; a slow frame {:.1} ms on average, the others {:.1} ms",
         frames.len(),
         slow.len(),
         f64::from(FLOOR_US) / 1000.0,
@@ -391,7 +391,22 @@ fn by_frame(out: &mut String, s: &Samples, code: &Code, from: u32, to: u32, top:
         m
     };
     let (cs, cf) = (count(&slow), count(&fast));
-    let per = |k: u64, n: usize| (k * each_us) as f64 / 1000.0 / (n.max(1) as f64);
+    // the sampler's real rate, from the frames themselves (Game Mode's
+    // kernel sampler ran ~1,750 a second when asked for 1,000, run
+    // today-0250): each function's share of the frames' own time
+    let sampled: usize = frames.iter().map(|f| f.1 - f.0).sum();
+    let timed: u64 = frames.iter().map(|f| u64::from(f.2)).sum();
+    let each_us = if sampled > 0 {
+        timed as f64 / sampled as f64
+    } else {
+        each_us as f64
+    };
+    let _ = writeln!(
+        out,
+        "the sampler's rate in these frames: {:.0} a second",
+        1e6 / each_us
+    );
+    let per = |k: u64, n: usize| k as f64 * each_us / 1000.0 / (n.max(1) as f64);
     let mut names: Vec<&String> = cs.keys().chain(cf.keys()).collect();
     names.sort();
     names.dedup();
@@ -615,8 +630,10 @@ mod tests {
             r.contains("2 frames, 1 over 33.3 ms (50%), the slowest 40.0 ms"),
             "{r}"
         );
-        assert!(r.contains("3.00   0.00  +3.00  engine: SV_Physics"), "{r}");
-        assert!(r.contains("2.00   2.00  +0.00  engine: R_Draw"), "{r}");
+        // 7 samples in 70 ms of frames: one each 10 ms
+        assert!(r.contains("the sampler's rate in these frames: 100 a second"), "{r}");
+        assert!(r.contains("30.00   0.00 +30.00  engine: SV_Physics"), "{r}");
+        assert!(r.contains("20.00  20.00  +0.00  engine: R_Draw"), "{r}");
         let mut short = b.clone();
         short.pop();
         assert!(parse(&short).is_err(), "a frames' table cut short");

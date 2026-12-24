@@ -98,7 +98,7 @@ const ENGINE_DEFINES: &[&str] = &[
     "-DXASH_GAMEDIR=\"valve\"",
     "-DXASH_REF_SOFT_ENABLED=1",
     "-DXASH_MINIZ=1",
-    // R1040: the edict tables for Half-Life's own 900 (its campaign shipped
+    // R1043: the edict tables for Half-Life's own 900 (its campaign shipped
     // and ran on 900; HL25's 1,200 is for mods): 1,200 cost 1.99 MB of
     // client entities, 0.96 MB of edicts and their baselines on every
     // map, ~0.8 MB of it never used; each map's peak is logged

@@ -443,14 +443,14 @@ pub fn game_xash(
         format!("emu-game --xash {map}: no `the C heap is` line in the run log:{log}")
     })?;
     eprintln!("    {map}: {fit}");
-    // R1040: the map's edict peak against the limit (each 25 said)
+    // R1043: the map's edict peak against the limit (each 25 said)
     if let Some(l) = log.lines().filter(|l| l.contains("rp-edicts: ")).last() {
         eprintln!("      {}", &l[l.find("rp-edicts: ").unwrap_or(0)..]);
     }
-    // R1040: the whole run log kept, for the order of the heap's growth
+    // R1043: the whole run log kept, for the order of the heap's growth
     let kept = root.join("target").join(format!("emu-game-{map}.log"));
     let _ = std::fs::write(&kept, &log);
-    // R1040: the map's largest engine requests, named by the engine
+    // R1043: the map's largest engine requests, named by the engine
     let mut big: Vec<(u64, &str)> = log
         .lines()
         .filter_map(|l| {
@@ -464,7 +464,7 @@ pub fn game_xash(
         eprintln!("      {l}");
     }
     if let Some(by) = fit.refused {
-        // R1040: what asked, from the engine's own words around it
+        // R1043: what asked, from the engine's own words around it
         let why: Vec<&str> = log
             .lines()
             .filter(|l| {
@@ -577,7 +577,7 @@ pub struct HeapFit {
     pub peak_mib: u64,
     /// The first request refused, in bytes.
     pub refused: Option<u64>,
-    /// R1040: the peak to the KiB, when the run said it at its end.
+    /// R1043: the peak to the KiB, when the run said it at its end.
     pub peak_kib: Option<u64>,
 }
 

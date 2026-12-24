@@ -63,7 +63,7 @@ pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     heap: Break,
     /// The most MiB of heap said so far (the large blocks' lines: new highs only).
     heap_peak: usize,
-    /// R1040: the most bytes of heap ever in use (said whole at the end).
+    /// R1043: the most bytes of heap ever in use (said whole at the end).
     heap_peak_bytes: usize,
     /// Reads the OS timer's counter (3.25 MHz).
     ticks: fn() -> u32,
@@ -940,7 +940,7 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
                 );
             }
         }
-        // R1040: the heap's peak to the KiB (the MiB lines only bound it)
+        // R1043: the heap's peak to the KiB (the MiB lines only bound it)
         let _ = writeln!(
             Line(&mut self.console),
             "heap: the peak {} KiB",

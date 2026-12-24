@@ -1,12 +1,12 @@
 diff --git a/BaseMenu.cpp b/BaseMenu.cpp
-index 7b727eb..3e7e560 100755
+index 7b727eb..a207ce1 100755
 --- a/BaseMenu.cpp
 +++ b/BaseMenu.cpp
 @@ -589,9 +589,12 @@ bool UI_StartBackGroundMap( void )
  UI_CloseMenu
  =================
  */
-+void UI_AnimatedBannerRelease( void ); // RetroPane R1040 (AnimatedBanner.cpp)
++void UI_AnimatedBannerRelease( void ); // RetroPane R1043 (AnimatedBanner.cpp)
 +
  void UI_CloseMenu( void )
  {
@@ -112,7 +112,7 @@ index ae05457..3a959c7 100755
  void UI_EnableAlphaFactor( float a );
  void UI_DisableAlphaFactor();
 diff --git a/controls/AnimatedBanner.cpp b/controls/AnimatedBanner.cpp
-index e335956..34fc807 100644
+index e335956..55f2e48 100644
 --- a/controls/AnimatedBanner.cpp
 +++ b/controls/AnimatedBanner.cpp
 @@ -46,7 +46,60 @@ static bool UI_GetTargaImageDimensions( const char *path, Size &sz )
@@ -155,7 +155,7 @@ index e335956..34fc807 100644
  bool CMenuAnimatedBanner::TryLoad()
 +{
 +	s_rpBanner = this;
-+	// RetroPane R1040: only whether the pictures are there; they are read
++	// RetroPane R1043: only whether the pictures are there; they are read
 +	// by LoadPictures at the first draw that shows them
 +	char name[256];
 +	if( !EngFuncs::FileExists( ART_LOGO ) || !EngFuncs::FileExists( ART_BLIP1 ) || !EngFuncs::FileExists( ART_BLIP2 ))
@@ -180,7 +180,7 @@ index e335956..34fc807 100644
  	if( EngFuncs::ClientInGame() && EngFuncs::GetCvarFloat( "ui_renderworld" ) != 0.0f )
  		return;
  
-+	// RetroPane R1040: the pictures read now, the first time they show
++	// RetroPane R1043: the pictures read now, the first time they show
 +	if( !loaded )
 +	{
 +		if( failed )
@@ -198,20 +198,20 @@ index e335956..34fc807 100644
  	Size logoSz = trueLogoSz * scale;
  
 diff --git a/controls/AnimatedBanner.h b/controls/AnimatedBanner.h
-index d24a1a1..8ef3e85 100644
+index d24a1a1..9b80184 100644
 --- a/controls/AnimatedBanner.h
 +++ b/controls/AnimatedBanner.h
 @@ -36,6 +36,19 @@ public:
  
  	virtual bool TryLoad();
  private:
-+	// RetroPane R1040: the eleven pictures (~1.2 MB kept, ~1.1 MB more while
++	// RetroPane R1043: the eleven pictures (~1.2 MB kept, ~1.1 MB more while
 +	// one loads) read at the first draw that shows them, not at the menu's
 +	// set-up: in a game the banner is never drawn (ui_renderworld), and at
 +	// a map's start it was the heap's peak (c2a5e refused 547,592 bytes)
 +	bool LoadPictures();
 +public:
-+	// RetroPane R1040: the pictures given back when the menu closes (they
++	// RetroPane R1043: the pictures given back when the menu closes (they
 +	// come back at the next draw that shows them)
 +	void ReleasePictures();
 +private:

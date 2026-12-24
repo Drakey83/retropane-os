@@ -138,7 +138,7 @@ mod image {
     const SAMPLE_ROOM: usize = 512 * 1024;
     /// Samples a second.
     const SAMPLE_HZ: u32 = 1000;
-    /// R1041: the frames' table ([`super::gfx::SampleFrames`]): 3,072
+    /// R1044: the frames' table ([`super::gfx::SampleFrames`]): 3,072
     /// frames, the ~62 s the samples cover at 20 fps or faster.
     const SAMPLE_FRAMES_ROOM: usize = 3072 * super::gfx::SampleFrames::ENTRY;
     /// R346: free play keeps one sample in this many (a 15-minute play's
@@ -1428,7 +1428,7 @@ mod image {
             head[8 + 4 * k..12 + 4 * k].copy_from_slice(&w.to_le_bytes());
         }
         let body = &buf[..taken as usize * rt::SAMPLE_BYTES];
-        // R1041: then each frame's end in them (`RPFRAME1`, frames, 0,
+        // R1044: then each frame's end in them (`RPFRAME1`, frames, 0,
         // then the table), when the run kept them
         let frames = super::gfx::SAMPLE_FRAMES.with(Option::take);
         let mut fhead = [0u8; 16];
@@ -2964,7 +2964,7 @@ mod image {
             }
             None => (samples, None),
         };
-        // R1041: each frame's end in the samples, from the room's end
+        // R1044: each frame's end in the samples, from the room's end
         // (the samples then cover ~3% less of the run)
         let (samples, frame_marks) = samples.split_at_mut(samples.len() - SAMPLE_FRAMES_ROOM);
         // ADR-0040 step 7g6's probe of the strip header's bits.
@@ -3378,7 +3378,7 @@ mod image {
                 }
                 None => rt::start_sampling(samples, SAMPLE_HZ),
             }
-            // R1041: by frame, unless free play thins the samples by frame
+            // R1044: by frame, unless free play thins the samples by frame
             // (R346 moves them, so a count taken at a frame's end would
             // not stay where it pointed)
             if !args[..arg_count].iter().any(|a| a.to_bytes() == b"-rpplay") {

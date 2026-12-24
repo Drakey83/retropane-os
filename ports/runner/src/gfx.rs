@@ -99,7 +99,7 @@ pub use pmwatch::{FILE as PM_WATCH_FILE, PmWatch, ROOM as PM_WATCH_ROOM};
 /// frame, put in by the runner and taken back for the card.
 pub static FRAME_LOG: rt::Global<Option<FrameLog>> = rt::Global::new(None);
 
-/// R1041: where each frame ended in the sampler's samples, so the PC can
+/// R1044: where each frame ended in the sampler's samples, so the PC can
 /// split a `-rpsample` run's samples by frame and say what the slow frames
 /// (over 33.3 ms, the owner's floor) do that the others don't. Iterate,
 /// don't imitate (rule 0): a sampling profiler's usual picture (`perf`,
@@ -4124,7 +4124,7 @@ impl Screen for Chip {
         let dt = us_since(self.last_frame);
         self.last_frame = rt::ticks();
         rt::sample_frame(dt, self.frame > 0);
-        // R1041: the frame's end in the samples (a drain each frame under
+        // R1044: the frame's end in the samples (a drain each frame under
         // the kernel; nothing when not sampling)
         SAMPLE_FRAMES.with(|f| {
             if let Some(f) = f {
