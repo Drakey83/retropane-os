@@ -23,6 +23,14 @@ pub const REVIEWED: &[&str] = &[
     "rp-app-wireless: rp_app_entry",
     "rp-app-contacts: rp_app_entry",
     "rp-app-calendar: rp_app_entry",
+    // The radio's two connections made once at the start (R1051, 2026-12-24,
+    // Claude's call, the owner's delegation 2026-11-30): each in a frame of
+    // its own, so the station's (17 KB) and the side's (5 KB) are never on
+    // the stack together and never under the loop (inlined into the image's
+    // main they took rp-today's deepest path to 78%; apart, 62%); run once,
+    // before the Wi-Fi's first pass.
+    "rp-today: rp_today::osradio::make_radio",
+    "rp-today: rp_today::osradio::make_side",
     // The benchmark that calls `rp_lz4::compress`: the 8 KiB table lives
     // here on purpose, out of the loop's frame.
     "rp-probe: rp_bench_suite::target::lz4::{closure#0}",
