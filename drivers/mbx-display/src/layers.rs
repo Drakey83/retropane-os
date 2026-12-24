@@ -685,7 +685,18 @@ pub struct CursorPic {
 /// height 2-0 in 8 pixels less one, the rows as long as the width (step
 /// 17); `HCPOS` x 23-12, y 11-0; `HCBADR` the plane alpha in 31-24 (step
 /// 18). Dell's driver and Windows Mobile never use the cursor plane.
-pub fn cursor_show<B: RegisterBus>(regs: &mut B, pic: CursorPic, x: u16, y: u16, alpha: u8) {
+///
+/// R952 (the owner, three times: "the screen glitches for like a half a
+/// second right before the pointer icon displays"): the plane switched on
+/// mid-scan starts its fetch part way down a frame; a plane whose fetch
+/// falls short flags its underrun (`DINTRS` bit 6 for the cursor) and the
+/// display sends no good picture until the flag is cleared (docs/hw/2700g.md,
+/// runs S and U: the graphics stream's bit 4 held the screen dark). So the
+/// plane is switched on in the vertical blanking (as the graphics plane's
+/// flips are, R113), and the cursor's underrun flag cleared after (Dell's
+/// way, [`crate::ack_events`]). Returns `DINTRS`'s underrun bits (4-6) as
+/// they stood just after the plane went on, for the log: the cause shown.
+pub fn cursor_show<B: RegisterBus>(regs: &mut B, pic: CursorPic, x: u16, y: u16, alpha: u8) -> u32 {
     let code = u32::from(pic.side / 8).clamp(1, 8) - 1;
     // the slot neither the graphics plane nor the video plane holds, the
     // top one first: a shared slot garbles a plane (R606)
@@ -698,11 +709,25 @@ pub fn cursor_show<B: RegisterBus>(regs: &mut B, pic: CursorPic, x: u16, y: u16,
         .unwrap_or(Slot::Top as u32);
     regs.write32(reg::HCSIZE, slot << 29 | code << 16 | code);
     cursor_move(regs, x, y, alpha);
+    // the blanking: at most a frame's worth of line reads (a refresh is
+    // ~16.7 ms; each read of `DVLNUM` well over 0.5 us), then on anyway
+    for _ in 0..40_000 {
+        if crate::in_blanking(regs) {
+            break;
+        }
+    }
     regs.write32(
         reg::HCCTRL,
         1 << 31 | 3 << 26 | 4 << 23 | (pic.at / 16) & 0x7F_FFFF,
     );
+    let under = regs.read32(crate::reg::DINTRS) & CURSOR_UNDERRUN_BITS;
+    crate::ack_events(regs, 1 << 6);
+    under
 }
+
+/// `DINTRS`'s underrun bits: the graphics stream (4), the video stream
+/// (5) and the cursor (6) (docs/hw/2700g.md, the mbxfb header).
+pub const CURSOR_UNDERRUN_BITS: u32 = 0b111 << 4;
 
 /// The three planes' slot registers as they stand (`GSCADR`, `VSCADR`,
 /// `HCSIZE`), for the log (R952: the screen flashed as the pointer was
@@ -1472,6 +1497,30 @@ mod tests {
         let mut v = VideoPlane::new(VideoFormat::Uyvy, 480, 640, 0x40_0000);
         v.offset += 8;
         let _ = v.registers(Layer::SOLO, false);
+    }
+
+    /// R952: the plane goes on in the vertical blanking, and the cursor's
+    /// underrun flag is cleared after (the graphics stream's left alone);
+    /// the underrun bits as found are returned for the log.
+    #[test]
+    fn the_cursor_goes_on_in_the_blanking_and_its_underrun_is_cleared() {
+        let mut bus = MockBus::new();
+        bus.preset(crate::reg::GSCADR, 0x8000_0000);
+        bus.preset(reg::VSCADR, 0x0100_0000);
+        bus.preset(crate::reg::DVLNUM, 641);
+        bus.preset(crate::reg::DINTRS, 1 << 6 | 1 << 4 | 1);
+        let pic = CursorPic { at: 0x40, side: 32 };
+        let under = cursor_show(&mut bus, pic, 5, 5, 0xFF);
+        assert_eq!(under, 1 << 6 | 1 << 4);
+        // the enable written, then DINTRS written back without bit 6
+        let w = bus.writes();
+        let on = w.iter().position(|&(r, _)| r == reg::HCCTRL).unwrap();
+        let ack = w
+            .iter()
+            .rposition(|&(r, _)| r == crate::reg::DINTRS)
+            .unwrap();
+        assert!(ack > on);
+        assert_eq!(w[ack].1, 1 << 4 | 1);
     }
 
     #[test]
