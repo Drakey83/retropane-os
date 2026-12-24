@@ -550,6 +550,19 @@ impl Program for MusicApp {
     // per event, not per frame: built small (R1014 made room, ADR-0005)
     #[optimize(size)]
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        // R1051: LegacySync's open refused while one of the X51v's own
+        // stations holds the connection: the station stopped, Spotify's
+        // open asked again (the radio gives way to Spotify)
+        let refused = !(ok && body.first() == Some(&b'1'));
+        if self.lib.asking == Some(Ask::Hub(Hub::Open))
+            && refused
+            && self.lib.station_holds_link()
+            && self.cloud.open_after_station()
+        {
+            self.lib.asking = None;
+            self.lib.m.want = Some(crate::shared::Want::Stop);
+            return Reply::Animate;
+        }
         match self.lib.asking {
             Some(Ask::Hub(q)) => self.cloud.answer(q, ok, body, self.ms),
             Some(Ask::Dock) => self.cloud.dock(ok, body),

@@ -342,6 +342,17 @@ impl Media {
         self.m.cover = Thumb::Failed;
     }
 
+    /// R1051: one of the X51v's own stations is up (connecting or
+    /// playing), holding the one connection LegacySync's would take.
+    #[must_use]
+    pub fn station_holds_link(&self) -> bool {
+        self.m.hub_song.is_empty()
+            && self
+                .m
+                .station
+                .is_some_and(|s| matches!(s.phase, b'c' | b'p'))
+    }
+
     /// R1051: a station found on the deck with another song's words (tuned
     /// elsewhere, or as a card song played on): its own words, no cover
     /// yet (its song's asked for by its title), the card song's let go.

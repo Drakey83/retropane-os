@@ -133,6 +133,10 @@ pub enum Load {
     Failed,
 }
 
+/// R1051: how often a station is stopped for LegacySync's open in a row
+/// before the open is given up.
+const STATION_STOPS: u8 = 3;
+
 /// Said when a song couldn't be put in what plays next.
 const NOT_ADDED: &[u8] = b"Not added: your PC can't be reached";
 
@@ -174,6 +178,9 @@ pub struct Cloud {
     /// The connection wanted open with nothing to ask of it yet (R1013: a
     /// station's sleeve is asked for over it).
     wake: bool,
+    /// R1051: opens refused while a station held the one connection, the
+    /// station stopped for each (at most [`STATION_STOPS`]).
+    stops: u8,
     from: u32,
     pub page: Page,
     pub load: Load,
@@ -228,6 +235,7 @@ impl Cloud {
             epoch: 0,
             jump: Text::EMPTY,
             wake: false,
+            stops: 0,
             from: 0,
             page: @with Page::make,
             load: Load::Idle,
@@ -273,6 +281,7 @@ impl Cloud {
             epoch: 0,
             jump: Text::EMPTY,
             wake: false,
+            stops: 0,
             from: 0,
             page: Page::new(),
             load: Load::Idle,
@@ -685,6 +694,20 @@ impl Cloud {
         self.said = Text::of(&b[..n]);
     }
 
+    /// R1051 (the owner, 2026-12-24: "a radio station playing shouldnt
+    /// stop spotify from playing, it should stop the radio station and
+    /// switch to spotify"): LegacySync's open refused while a station holds
+    /// the X51v's one connection to it: whether to stop the station and
+    /// open again (the ask kept as it was), or give up (tried enough).
+    pub fn open_after_station(&mut self) -> bool {
+        if self.stops >= STATION_STOPS {
+            return false;
+        }
+        self.stops += 1;
+        self.say(b"the station stopped for LegacySync, opened again", b"");
+        true
+    }
+
     /// The next question; `playing`: the player has LegacySync's sound.
     #[must_use]
     pub fn next(&self, playing: bool) -> Option<Hub> {
@@ -839,7 +862,10 @@ impl Cloud {
     pub fn answer(&mut self, q: Hub, ok: bool, body: &[u8], ms: u32) {
         let yes = ok && body.first() == Some(&b'1');
         match q {
-            Hub::Open if yes => (self.open, self.own, self.wake) = (true, self.want_own(), false),
+            Hub::Open if yes => {
+                (self.open, self.own, self.wake) = (true, self.want_own(), false);
+                self.stops = 0;
+            }
             Hub::Open if core::mem::take(&mut self.wake) => self.note = Text::EMPTY,
             Hub::Open if self.tell.take().is_some() => self.note = Text::of(NOT_ADDED),
             Hub::Tell if yes => {
@@ -850,7 +876,7 @@ impl Cloud {
             }
             Hub::Tell if !self.again => (self.open, self.again) = (false, true),
             Hub::Tell => (self.tell, self.note) = (None, Text::of(NOT_ADDED)),
-            Hub::Open => self.fail(b"Wi-Fi isn't connected, or a station is playing"),
+            Hub::Open => self.fail(b"Your PC's LegacySync can't be reached (no Wi-Fi or dock)"),
             Hub::Page if yes => {
                 let of: &[u8] = if self.own {
                     b"asked of the X51v's directory"

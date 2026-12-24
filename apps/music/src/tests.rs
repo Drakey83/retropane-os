@@ -2243,9 +2243,17 @@ impl Pc {
                 self.card = None;
                 said("P 255 0 0 00000000 0 0 0\nQ 0 0102\nR c\nV 40\n")
             }
+            // R1051: the X51v's one connection held by a station of its
+            // own: LegacySync's open refused until it stops
+            (b"CARDHUB", ("open", u)) if !u.is_empty() && !self.radio_title.is_empty() => said("0"),
             (b"CARDHUB", ("open", _)) => {
                 self.open = true;
                 said("1")
+            }
+            (b"CARDPLAY", ("stop", _)) => {
+                self.radio_title.clear();
+                self.card = None;
+                Some(self.player().into_bytes())
             }
             (b"CARDHUB", ("ask", q)) => {
                 if let Some(u) = q.strip_prefix("play ") {
@@ -3745,5 +3753,58 @@ fn a_station_tuned_over_a_card_songs_words_still_has_its_songs_cover() {
     assert!(
         p.lib.m.deck_playing().is_some_and(|d| !d.held),
         "the record turning"
+    );
+}
+
+/// R1051 (the owner, 2026-12-24, Search Spotify on the dock showing "Wi-Fi
+/// isn't connected, or a station is playing": "a radio station playing
+/// shouldnt stop spotify from playing, it should stop the radio station
+/// and switch to spotify"): with a station of the X51v's own playing,
+/// Spotify's page stops the station and opens LegacySync, its list read.
+#[test]
+fn spotify_stops_a_playing_station_and_opens() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc::default();
+    pc.run_in(&mut p, &mut ms, 10, &full, true);
+    p.lib.m.song.n = Some(RADIO_SONG);
+    p.lib.m.station = crate::shared::station_of(b"P 255 0 0 00000000 0 0 0\nR c\n");
+    pc.radio_title = "Daft Punk - Get Lucky".into();
+    pc.run_in(&mut p, &mut ms, 30, &full, true);
+    assert!(p.lib.station_holds_link(), "the station plays");
+    // Search Spotify, as the owner's photo: songs named "road"
+    p.view().app_tab(Tab::Lists);
+    p.cloud.search(b"road");
+    pc.run_in(&mut p, &mut ms, 60, &full, true);
+    let at = |w: &str| pc.asked.iter().position(|a| a.starts_with(w));
+    let stop = at("CARDPLAY stop").unwrap_or_else(|| {
+        panic!(
+            "the station stopped: {:?} cloud {:?} link {:?}",
+            pc.asked,
+            p.cloud.load,
+            p.cloud.link.get().len()
+        )
+    });
+    let opened = pc
+        .asked
+        .iter()
+        .rposition(|a| a.starts_with("CARDHUB open https://"))
+        .expect("LegacySync opened");
+    assert!(stop < opened, "{:?}", pc.asked);
+    assert!(pc.open, "LegacySync's connection open");
+    assert!(pc.radio_title.is_empty(), "the radio gave way");
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a.starts_with("CARDHUB ask page l=")),
+        "Spotify's list asked: {:?}",
+        pc.asked
+    );
+    assert!(
+        !p.cloud.why.get().starts_with(b"Your PC"),
+        "no refusal shown"
     );
 }
