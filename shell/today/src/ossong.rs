@@ -47,6 +47,10 @@ struct Song {
     got: usize,
     url: [u8; 240],
     url_n: usize,
+    /// The search last asked for (`url` turns into the picture's): the
+    /// same song asked again is the one in or on its way.
+    asked: [u8; 240],
+    asked_n: usize,
 }
 
 const IDLE: Song = Song {
@@ -57,6 +61,8 @@ const IDLE: Song = Song {
     got: 0,
     url: [0; 240],
     url_n: 0,
+    asked: [0; 240],
+    asked_n: 0,
 };
 
 static F: Lent<Song> = Lent::new();
@@ -78,15 +84,27 @@ pub fn ask(words: &[u8], now: u64) -> bool {
     if !(crate::oswifi::is_on() || crate::osradio::is_docked()) {
         return false;
     }
+    let mut search = [0u8; 240];
+    let n = song_search(words, &mut search);
+    if n == 0 {
+        return false;
+    }
     F.with(idle, |f| {
+        // R1060 (today-0269: each song's cover fetched twice, Today's card
+        // and the Music app asking apart): the same song's cover, in or on
+        // its way, is kept, never fetched again
+        if f.asked[..f.asked_n] == search[..n]
+            && matches!(f.stage, Stage::Search | Stage::Picture | Stage::Ready(_))
+        {
+            return true;
+        }
         if f.links.is_some() {
             crate::osradio::side_done();
         }
         *f = IDLE;
-        f.url_n = song_search(words, &mut f.url);
-        if f.url_n == 0 {
-            return false;
-        }
+        f.url[..n].copy_from_slice(&search[..n]);
+        f.asked[..n].copy_from_slice(&search[..n]);
+        (f.url_n, f.asked_n) = (n, n);
         (f.stage, f.since) = (Stage::Search, now);
         true
     })
