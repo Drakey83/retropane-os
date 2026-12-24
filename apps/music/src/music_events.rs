@@ -477,7 +477,10 @@ impl<H: Host> View<'_, H> {
                     // on"): a tap, not a turn, tunes the tick tapped, as a
                     // finger set on a radio's scale does; on the needle, it
                     // tunes at once
-                    if self.m.tune.needle == from && x.abs_diff(gx) < crate::tuner::TICK {
+                    if !self.dial_holds() {
+                        // R1033: an empty dial touched asks for its stations again
+                        self.show_band(self.m.tune.band, 0);
+                    } else if self.m.tune.needle == from && x.abs_diff(gx) < crate::tuner::TICK {
                         let mid = 8 + crate::dial_art::DIAL_W / 2;
                         let by = (i32::from(x) - i32::from(mid)) / i32::from(crate::tuner::TICK);
                         if self.tune_turn(by, ms) || by == 0 && self.dial_holds() {

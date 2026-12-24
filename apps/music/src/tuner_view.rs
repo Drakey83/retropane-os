@@ -711,6 +711,9 @@ impl<H: Host> View<'_, H> {
             Target::Dial if self.dial_holds() => {
                 self.m.tune.turned = Some(ms.wrapping_sub(crate::tuner::SETTLE_MS));
             }
+            // R1033 (the owner: the empty dial "doesnt work at all"): an
+            // empty dial touched asks the PC for its stations again
+            Target::Dial => self.show_band(self.m.tune.band, 0),
             Target::Near(k) => {
                 let n = total(self.m, self.cloud.as_deref(), self.m.tune.band);
                 self.m.tune.turn(if k == 0 { -1 } else { 1 }, n, ms);

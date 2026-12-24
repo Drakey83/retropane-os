@@ -2159,6 +2159,8 @@ struct Pc {
     wait: u8,
     /// A card song the OS's player plays (its number), none: nothing.
     card: Option<u8>,
+    /// The radio's pages not read (R1033: the dial left empty).
+    no_radio: bool,
 }
 
 impl Pc {
@@ -2235,7 +2237,7 @@ impl Pc {
                     "page l=playlist&id=pL&from=0" => PLAYLIST50.as_str(),
                     "page l=search&t=track&q=road&from=0" => "T\t0\t0\t\n",
                     // R1014: the radio's dial
-                    q if q.starts_with("page r=popular") => RADIO_PAGE,
+                    q if q.starts_with("page r=popular") && !self.no_radio => RADIO_PAGE,
                     q if q.starts_with("page r=find&q=jazz") => {
                         "T\t2\t0\t\nZ\thttp://j.example/live\tJazz Radio\tJazz, France\t128K MP3\t9\tradio:j\n\
                          Q\tr=genres&at=Jazz\tJazz\tGenre\t\t0\t\n"
@@ -2374,6 +2376,40 @@ fn the_dial_tunes_where_it_is_tapped_dragged_or_entered() {
         "{:?}",
         pc.asked
     );
+}
+
+/// R1033 (the owner, today-0244: tap and drag on the dial "doesnt work at
+/// all", with no stations come): an empty dial touched asks the PC for its
+/// stations again, by the pen and by Enter.
+#[test]
+fn an_empty_dial_touched_asks_for_its_stations_again() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc {
+        no_radio: true,
+        ..Pc::default()
+    };
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 30);
+    assert!(!p.view().dial_holds());
+    let g = p.spot(Spot::Music(Target::Dial)).expect("the dial");
+    let asked = |pc: &Pc| {
+        pc.asked
+            .iter()
+            .filter(|a| a.starts_with("CARDHUB ask page r=popular"))
+            .count()
+    };
+    pc.asked.clear();
+    tap(&mut p, g.x + 40, g.y + 70);
+    pc.run(&mut p, &mut ms, 30);
+    assert_eq!(asked(&pc), 1, "{:?}", pc.asked);
+    pc.asked.clear();
+    p.view().act(Spot::Music(Target::Dial));
+    pc.run(&mut p, &mut ms, 30);
+    assert_eq!(asked(&pc), 1, "{:?}", pc.asked);
 }
 
 /// R1013, R1014 (the owner's picks H3 + F3): the tuner reads its dial's

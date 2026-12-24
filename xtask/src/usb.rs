@@ -3837,10 +3837,15 @@ while ($true) {{
                 $verb = $w[2]
                 $n = 0
                 if ($w.Length -gt 3 -and $w[3] -match '^[0-9]{{1,5}}$') {{ $n = [int]$w[3] }}
-                $b = New-Object byte[] $n
+                # OPEN's number is LegacySync's port, not a body's length
+                # (R1033: read as a length it waited 5 s for 50,000-odd
+                # bytes that never came, and no pipe ever opened).
+                $len = $n
+                if ($verb -eq 'OPEN') {{ $len = 0 }}
+                $b = New-Object byte[] $len
                 $got = 0
                 $sp.ReadTimeout = 5000
-                try {{ while ($got -lt $n) {{ $got += $sp.Read($b, $got, $n - $got) }} }} finally {{ $sp.ReadTimeout = 500 }}
+                try {{ while ($got -lt $len) {{ $got += $sp.Read($b, $got, $len - $got) }} }} finally {{ $sp.ReadTimeout = 500 }}
                 if ($verb -eq 'CALL') {{
                     if ($null -eq $script:pipeUdp) {{
                         $script:pipeUdp = New-Object Net.Sockets.UdpClient 0

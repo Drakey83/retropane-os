@@ -1881,8 +1881,15 @@ pub(super) fn radios_now(w: Option<&crate::oswifi::Wifi>, b: Option<&Bt>) -> rp_
                     name[n..n + 2].copy_from_slice(b", ");
                     n += 2;
                 }
-                let m = k.name().len().min(name.len() - n);
-                name[n..n + m].copy_from_slice(&k.name()[..m]);
+                // R1034 (the owner, today-0244: the card said "A50," with
+                // the controller on): a bond kept with no name says its kind
+                let nm = match k.name() {
+                    [] if Some(addr) == head => &b"Headset"[..],
+                    [] => b"Controller",
+                    nm => nm,
+                };
+                let m = nm.len().min(name.len() - n);
+                name[n..n + m].copy_from_slice(&nm[..m]);
                 n += m;
             }
             match (head, pad) {
