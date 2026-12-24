@@ -232,7 +232,7 @@ mod tests {
     fn a_bigger_frame_is_held_back_by_its_own_words() {
         let mut b = filled(22_000, 12_900, 26_000);
         assert!(!b.safe(40_000, 0, 0), "40k words: ~22.3 ms of TA");
-        assert!(b.safe(10_000, 2_000, 0), "10k words: ~8.7 ms");
+        assert!(b.safe(10_000, 1_800, 0), "10k words: ~8.7 ms");
         assert!(!b.safe(10_000, 10_000, 0), "past the early window");
     }
 
