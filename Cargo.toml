@@ -240,6 +240,22 @@ rustflags = ["-Ctarget-feature=-thumb-mode"]
 rustflags = ["-Ctarget-feature=-thumb-mode"]
 [profile.release.package.rp-audio]
 rustflags = ["-Ctarget-feature=-thumb-mode"]
+# R1044 (the Half-Life bisect, runs today-0255 to 0259): Game Mode's game
+# runs ARM, but every system call, interrupt, DMA start and cache clean it
+# makes runs in rp-today's kernel and HAL, Thumb since F12 (c61c6bf8): the
+# 2700G's TA measured ~8% slower beside a render (524 -> 568 us a 1,024
+# words) and t0a0 ~1.3 fps slower. rp-today's kernel crates are Game
+# Mode's hot path: ARM (run today-0260: the TA 540 us beside, 483 alone,
+# t0a0 32.1 fps after 50 s; +26 KB loaded). The HAL stays Thumb: ARM, its
+# card reads' panic paths took rp-today's deepest stack past the rule.
+[profile.release.package.rp-kernel-mm]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-kernel-os]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-kernel-gamemode]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-kernel-sched]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
 
 [profile.dev]
 panic = "abort"
