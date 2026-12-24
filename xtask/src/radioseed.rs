@@ -13,8 +13,8 @@
 //! with the catalog in the device's own format and only refreshes it.
 
 use rp_player::radiodir::{
-    self as dir, GENRES, HEAD, ISO, Kind, List, NAME, PER_GENRE, PER_PLACE, PLACES, POPULAR,
-    Reader, Writer,
+    self as dir, Catalog, GENRES, HEAD, ISO, Kind, List, NAME, PER_GENRE, PER_PLACE, PLACES,
+    POPULAR, Reader, Writer,
 };
 use std::path::Path;
 
@@ -109,6 +109,102 @@ fn build(list: List, day: u32) -> Result<Vec<u8>, String> {
     Ok(file)
 }
 
+/// A URL read whole on this PC (compressed on the wire), the mirrors in
+/// turn (`path` after the host).
+fn fetch_path(path: &str, secs: u32) -> Result<Vec<u8>, String> {
+    let mut last = String::new();
+    for host in dir::MIRRORS {
+        let url = format!("https://{host}{path}");
+        let out = std::process::Command::new("curl.exe")
+            .args([
+                "-s",
+                "-f",
+                "--compressed",
+                "--max-time",
+                &secs.to_string(),
+                "-A",
+                "RetroPane/1.0",
+                &url,
+            ])
+            .output()
+            .map_err(|e| format!("curl: {e}"))?;
+        if out.status.success() && !out.stdout.is_empty() {
+            return Ok(out.stdout);
+        }
+        last = format!("{url}: curl {}", out.status);
+    }
+    Err(last)
+}
+
+/// R1055 stage B: the whole catalog's file (see [`dir::CATALOG`]) from the
+/// directory's every station: each one the X51v plays as its list line,
+/// the most voted first, its name's, first tags' and country's words
+/// indexed.
+fn catalog(day: u32) -> Result<Vec<u8>, String> {
+    let body = fetch_path("/json/stations?hidebroken=true&limit=200000", 600)?;
+    let mut st: Vec<(u32, Vec<u8>, Vec<[u8; dir::KEY]>)> = Vec::new();
+    let mut r = Reader::new();
+    r.feed(&body, &mut |r| {
+        let mut lb = [0u8; dir::LINE_MAX];
+        let Some((n, _)) = dir::line(r, Kind::Popular, &mut lb) else {
+            return;
+        };
+        let mut keys = Vec::new();
+        let mut add = |w: &[u8]| {
+            let k = dir::key_of(w);
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        };
+        dir::words_of(r.get(NAME), &mut add);
+        for t in r.get(dir::TAGS).split(|&c| c == b',').take(3) {
+            dir::words_of(t, &mut add);
+        }
+        dir::words_of(dir::country(r.get(dir::COUNTRY)), &mut add);
+        st.push((r.count(dir::VOTES), lb[..n].to_vec(), keys));
+    });
+    if st.is_empty() {
+        return Err("the directory gave no stations".into());
+    }
+    st.sort_by(|a, b| b.0.cmp(&a.0));
+    // the last change it holds: the next update asks from there
+    let changed = fetch_path("/json/stations/changed?limit=1&reverse=true", 60).unwrap_or_default();
+    let mut change = [b'0'; 36];
+    let tag = b"\"changeuuid\":\"";
+    if let Some(i) = changed.windows(tag.len()).position(|w| w == tag) {
+        let v = &changed[i + tag.len()..];
+        if v.len() >= 36 {
+            change.copy_from_slice(&v[..36]);
+        }
+    }
+    let mut lines = Vec::new();
+    let mut entries: Vec<([u8; dir::KEY], u32)> = Vec::new();
+    for (_, line, keys) in &st {
+        let off = lines.len() as u32;
+        entries.extend(keys.iter().map(|k| (*k, off)));
+        lines.extend_from_slice(line);
+    }
+    entries.sort();
+    let lines_at = 512u32;
+    let index_at = lines_at + lines.len() as u32;
+    let c = Catalog {
+        day,
+        total: st.len() as u32,
+        lines_at,
+        lines_len: lines.len() as u32,
+        index_at,
+        index_n: entries.len() as u32,
+        change,
+    };
+    let mut file = c.write().to_vec();
+    file.extend_from_slice(&lines);
+    for (k, o) in entries {
+        file.extend_from_slice(&k);
+        file.extend_from_slice(&o.to_le_bytes());
+    }
+    Ok(file)
+}
+
 /// The lists written onto `card` where it has none, or one more than a
 /// day old (the X51v's own newer copy is never replaced). A list the
 /// directory doesn't give now is left as it is: the X51v reads it itself.
@@ -144,6 +240,32 @@ pub fn stage(card: &Path) {
                 "    radio: {} not read on this PC ({e}): the X51v reads it",
                 list.path()
             ),
+        }
+    }
+    let to = card.join(dir::CATALOG);
+    let kept = std::fs::read(&to)
+        .ok()
+        .and_then(|b| Catalog::read(&b))
+        .filter(|c| c.total > 0 && c.day + 1 > day);
+    if kept.is_some() {
+        eprintln!("    radio: {} on the card is today's: kept", dir::CATALOG);
+        return;
+    }
+    match catalog(day) {
+        Ok(b) => {
+            let ok = std::fs::write(&to, &b).is_ok();
+            let c = Catalog::read(&b).expect("just written");
+            eprintln!(
+                "    radio: {} {} ({} stations, {} index words, {} KB: searched offline, R1055)",
+                dir::CATALOG,
+                if ok { "written" } else { "NOT written" },
+                c.total,
+                c.index_n,
+                b.len() >> 10
+            );
+        }
+        Err(e) => {
+            eprintln!("    radio: the catalog not read on this PC ({e}): the X51v searches online");
         }
     }
 }
@@ -188,6 +310,29 @@ mod tests {
             let h = dir::Head::read(&b[..HEAD]).unwrap();
             eprintln!("{}: {} stations, {} bytes", l.path(), h.total, b.len());
             assert!(h.total > 0);
+        }
+        let b = std::fs::read(Path::new(&to).join(dir::CATALOG)).unwrap();
+        let c = Catalog::read(&b).unwrap();
+        let mut read = |at: u32, out: &mut [u8]| {
+            let at = at as usize;
+            let n = out.len().min(b.len().saturating_sub(at));
+            out[..n].copy_from_slice(&b[at..at + n]);
+            n
+        };
+        for q in [&b"jazz"[..], b"bbc radio", b"lofi", b"france", b"kexp"] {
+            let mut first = Vec::new();
+            let n = dir::search(&c, q, &mut read, &mut |l| {
+                if first.is_empty() {
+                    first = l.to_vec();
+                }
+                true
+            });
+            eprintln!(
+                "{:?}: {n} found, first {:?}",
+                String::from_utf8_lossy(q),
+                String::from_utf8_lossy(&first[..first.len().min(90)])
+            );
+            assert!(n > 0);
         }
     }
 }

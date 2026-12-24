@@ -1874,10 +1874,19 @@ fn open_url_plays_a_station_and_keeps_it() {
     assert!(t.contains(&b"STOP".to_vec()), "{t:?}");
     // a refusal said in words
     p.lib.asking = Some(Ask::Player(Want::State));
-    p.net_answer(true, b"S 0 0\nR f 5 404\nQ 0 \n", &cx);
+    p.net_answer(true, b"S 0 0\nR f 5 503\nQ 0 \n", &cx);
     let t = texts(&draw_in(&mut p, &cx));
     assert!(t.contains(&b"The station refused".to_vec()), "{t:?}");
-    assert!(t.contains(&b"HTTP 404".to_vec()), "{t:?}");
+    assert!(t.contains(&b"HTTP 503".to_vec()), "{t:?}");
+    // R1055: a station gone said so, not as a refusal
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"S 0 0\nR f 5 404\nQ 0 \n", &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(
+        t.iter()
+            .any(|x| x.starts_with(b"This station has closed or moved")),
+        "{t:?}"
+    );
     // kept: a second program reads the history from the store
     p.event(Event::Tick, &cx);
     let mut q = music_program(&cx, 0);

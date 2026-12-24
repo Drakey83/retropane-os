@@ -173,7 +173,12 @@ pub fn station_why(s: &Station) -> &'static [u8] {
         0 => b"Wi-Fi isn't connected",
         1 => b"That station can't be played securely",
         2 => b"That isn't a station's address",
-        3 => b"The station's name wasn't found",
+        // R1055 (the owner, 2026-12-24: a station out of date gives "an
+        // appropriate error code"): its server gone, or saying it is
+        // gone, never mistaken for no network (that is 0 or 4)
+        3 | 5 if s.why == 3 || matches!(s.status, 404 | 410) => {
+            b"This station has closed or moved: its list is being updated"
+        }
         5 => b"The station refused",
         6 => b"The station stopped and didn't come back",
         7 => b"The station couldn't prove its name",

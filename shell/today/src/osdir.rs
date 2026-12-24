@@ -142,6 +142,9 @@ struct Dir {
     /// The words the search's file holds.
     found: ([u8; 64], u8),
     mirror: u8,
+    /// R1055: the catalog's header, once looked for this run.
+    cat: Option<dir::Catalog>,
+    cat_looked: bool,
 }
 
 const IDLE: Dir = Dir {
@@ -157,6 +160,8 @@ const IDLE: Dir = Dir {
     failed_at: 0,
     found: ([0; 64], 0),
     mirror: 0,
+    cat: None,
+    cat_looked: false,
 };
 
 /// The directory's state, used with interrupts on (its passes read the
@@ -258,6 +263,10 @@ pub fn take(
             _ => return why(out, b"No such list"),
         };
         let words = &words[..wn];
+        // R1055: a search answered from the catalog kept here, offline
+        if what == What::Find && &d.found.0[..usize::from(d.found.1)] != words {
+            find_local(d, card, start, words);
+        }
         let has = load(d, what, card, start);
         let fresh =
             has && {
@@ -342,6 +351,103 @@ fn answer(
             }
         }
     })
+}
+
+/// R1055: `words` searched in the catalog kept where the OS lives, its
+/// stations written as the search's file (as the directory's search
+/// answer is): `false` with no catalog, or nothing found in it (the
+/// directory asked then, as before).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn find_local(d: &mut Dir, card: &mut Card, start: u32, words: &[u8]) -> bool {
+    let t0 = rt::ticks();
+    let Ok(mut v) = AnyVolume::mount(&mut *card, start) else {
+        return false;
+    };
+    if !core::mem::replace(&mut d.cat_looked, true) {
+        let mut b = [0u8; 512];
+        let mut at = 0;
+        let _ = rp_today::cardread::with(|scratch| {
+            v.read_range(dir::CATALOG, 0, 512, scratch, &mut |c| {
+                let k = c.len().min(512 - at);
+                b[at..at + k].copy_from_slice(&c[..k]);
+                at += k;
+            })
+        });
+        d.cat = dir::Catalog::read(&b[..at]);
+    }
+    let Some(c) = d.cat else {
+        return false;
+    };
+    let path = What::Find.path();
+    let Ok(staged) = rp_today::cardread::with(|scratch| v.stage(path, What::Find.most(), scratch))
+    else {
+        return false;
+    };
+    let mut w = Writer::new(false);
+    let (mut reads, mut ok) = (0u32, true);
+    let n = rp_today::cardread::with(|scratch| {
+        // (the catalog's reads and the file's writes take turns on the
+        // one volume: never at once)
+        let vol = core::cell::RefCell::new((&mut v, scratch));
+        let mut read = |off: u32, b: &mut [u8]| {
+            reads += 1;
+            let mut at = 0;
+            let (v, scratch) = &mut *vol.borrow_mut();
+            let _ = v.read_range(
+                dir::CATALOG,
+                u64::from(off),
+                b.len() as u64,
+                scratch,
+                &mut |ch| {
+                    let k = ch.len().min(b.len() - at);
+                    b[at..at + k].copy_from_slice(&ch[..k]);
+                    at += k;
+                },
+            );
+            at
+        };
+        dir::search(&c, words, &mut read, &mut |line| {
+            let g = {
+                let mut f = line.split(|&x| x == b'\t');
+                let _ = (f.next(), f.next(), f.next());
+                f.next().unwrap_or(&[])
+            };
+            ok &= w.add(line, g, &mut |sector, b| {
+                vol.borrow_mut().0.stage_write(&staged, sector, b).is_ok()
+            });
+            ok
+        })
+    });
+    let day = today();
+    let len = ok
+        .then(|| {
+            w.finish(day, &mut |sector, b| {
+                v.stage_write(&staged, sector, b).is_ok()
+            })
+        })
+        .flatten();
+    let mut s = staged;
+    let linked = len.is_some_and(|len| {
+        s.shorten(len).is_ok()
+            && rp_today::cardread::with(|scratch| v.commit(path, s, scratch).is_ok())
+    });
+    let ms = rt::ticks().wrapping_sub(t0) / 3_250;
+    let _ = rp_logln!(
+        RunLog,
+        "radio: \"{}\" searched in the catalog kept here: {n} stations in {ms} ms, {reads} reads (R1055){}",
+        core::str::from_utf8(words).unwrap_or("?"),
+        if linked || n == 0 { "" } else { ", NOT kept" }
+    );
+    if !linked {
+        return false;
+    }
+    let k = What::Find.slot();
+    (d.heads[k], d.looked[k]) = (w.head, true);
+    let m = words.len().min(64);
+    d.found.0[..m].copy_from_slice(&words[..m]);
+    d.found.1 = m as u8;
+    true
 }
 
 /// List `what`'s index off the card, read once a run (and kept as written).
@@ -695,11 +801,31 @@ pub fn wants() -> bool {
     WANTS.with(|x| *x)
 }
 
+/// R1055: the last pass's station was gone (said once a failure).
+static GONE: rt::Global<bool> = rt::Global::new(false);
+
 /// The loop's pass while nothing moves: a read under way moved on.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 pub fn step(card: &mut Card, start: u32, now: u64) {
+    // R1055: a station gone (its name no more, or its server saying so):
+    // the lists read again at once, never on "no network"
+    let gone = matches!(
+        crate::osradio::now(),
+        Now::Failed(rp_today::stream::Why::Lookup | rp_today::stream::Why::Refused(404 | 410))
+    );
+    let fresh_gone = GONE.with(|g| !core::mem::replace(g, gone) && gone);
     D.with(idle, |d| {
+        if fresh_gone {
+            for h in &mut d.heads[..3] {
+                h.day = 0;
+            }
+            d.failed = None;
+            let _ = rp_logln!(
+                RunLog,
+                "radio: a station has closed or moved at {now} ms: its lists read again (R1055)"
+            );
+        }
         if d.on {
             rp_hal_x51v::cardsink::settle_sd();
             pump(d, card, start, now);

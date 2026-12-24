@@ -1266,6 +1266,234 @@ pub fn cover_picture(id: &[u8; 36], out: &mut [u8; 200]) -> usize {
     n
 }
 
+/// R1055: the whole station catalog, kept where the OS lives (the owner,
+/// 2026-12-24: "why cant the whole station catalog live on device from the
+/// very beginning"): every station the X51v plays as its list line, the
+/// most voted first, then a word index (a word's first [`KEY`] bytes and
+/// its station's line), sorted, so a search is a binary search of a few
+/// card reads, never the network.
+pub const CATALOG: &str = "RetroPane/Radio/catalog.rpc";
+/// An index word's bytes kept (a longer word checked on its line).
+pub const KEY: usize = 8;
+/// An index entry: its key, then its line's place (little-endian).
+pub const ENTRY: usize = KEY + 4;
+/// A search's stations at most (as the directory's search answer).
+pub const FOUND_MAX: usize = 120;
+/// Candidates read for a search of more than one word.
+const TRIED_MAX: usize = 400;
+const CAT_MAGIC: &[u8; 8] = b"RPCAT1\0\0";
+
+/// The catalog's header (its first 512 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Catalog {
+    /// The day it was read (days since 1970).
+    pub day: u32,
+    /// Its stations.
+    pub total: u32,
+    /// Where its lines begin and how long they run.
+    pub lines_at: u32,
+    /// Its lines' bytes.
+    pub lines_len: u32,
+    /// Where its index begins, and its entries.
+    pub index_at: u32,
+    /// Its index's entries.
+    pub index_n: u32,
+    /// The directory's last change it holds (`stations/changed`'s
+    /// `lastchangeuuid`): the next update asks from there.
+    pub change: [u8; 36],
+}
+
+impl Catalog {
+    /// Its header's bytes.
+    #[must_use]
+    pub fn write(&self) -> [u8; 512] {
+        let mut b = [0u8; 512];
+        b[..8].copy_from_slice(CAT_MAGIC);
+        for (k, v) in [
+            self.day,
+            self.total,
+            self.lines_at,
+            self.lines_len,
+            self.index_at,
+            self.index_n,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            b[8 + k * 4..12 + k * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b[32..68].copy_from_slice(&self.change);
+        b
+    }
+
+    /// A header read back, if it is one.
+    #[must_use]
+    pub fn read(b: &[u8]) -> Option<Self> {
+        if b.len() < 68 || &b[..8] != CAT_MAGIC {
+            return None;
+        }
+        let w = |k: usize| {
+            u32::from_le_bytes([b[8 + k * 4], b[9 + k * 4], b[10 + k * 4], b[11 + k * 4]])
+        };
+        let mut change = [0u8; 36];
+        change.copy_from_slice(&b[32..68]);
+        Some(Self {
+            day: w(0),
+            total: w(1),
+            lines_at: w(2),
+            lines_len: w(3),
+            index_at: w(4),
+            index_n: w(5),
+            change,
+        })
+    }
+}
+
+/// A byte folded for matching: ASCII letters small; other bytes as
+/// they are (a UTF-8 name's own bytes).
+const fn fold(c: u8) -> u8 {
+    c.to_ascii_lowercase()
+}
+
+/// Whether `c` is part of a word (letters, digits, any non-ASCII byte).
+const fn wordy(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c >= 0x80
+}
+
+/// `text`'s words, two bytes or more, each handed to `each` folded.
+pub fn words_of(text: &[u8], each: &mut dyn FnMut(&[u8])) {
+    for w in text.split(|&c| !wordy(c)) {
+        if w.len() >= 2 {
+            let mut f = [0u8; 64];
+            let n = w.len().min(f.len());
+            for (o, &c) in f.iter_mut().zip(&w[..n]) {
+                *o = fold(c);
+            }
+            each(&f[..n]);
+        }
+    }
+}
+
+/// A word's index key (its first [`KEY`] bytes folded, zeros after).
+#[must_use]
+pub fn key_of(word: &[u8]) -> [u8; KEY] {
+    let mut k = [0u8; KEY];
+    for (o, &c) in k.iter_mut().zip(word) {
+        *o = fold(c);
+    }
+    k
+}
+
+/// Whether `line`'s name or what it is by holds `word` (folded) at a
+/// word's start.
+fn line_has(line: &[u8], word: &[u8]) -> bool {
+    let mut f = line.split(|&c| c == b'\t');
+    let _ = (f.next(), f.next());
+    let (name, by) = (f.next().unwrap_or(&[]), f.next().unwrap_or(&[]));
+    [name, by].iter().any(|t| {
+        t.split(|&c| !wordy(c))
+            .any(|w| w.len() >= word.len() && w.iter().zip(word).all(|(&a, &b)| fold(a) == b))
+    })
+}
+
+/// R1055: `query`'s stations in the catalog `c`, the most voted first,
+/// each line handed to `each` (`false`: enough). `read(at, out)` reads the
+/// catalog's bytes at `at`: how many came. The first word is looked up in
+/// the index; the others checked on each line. Its count.
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn search(
+    c: &Catalog,
+    query: &[u8],
+    read: &mut dyn FnMut(u32, &mut [u8]) -> usize,
+    each: &mut dyn FnMut(&[u8]) -> bool,
+) -> usize {
+    let mut ws = [([0u8; 64], 0usize); 6];
+    let mut n_ws = 0;
+    words_of(query, &mut |w| {
+        if n_ws < ws.len() {
+            ws[n_ws].0[..w.len()].copy_from_slice(w);
+            ws[n_ws].1 = w.len();
+            n_ws += 1;
+        }
+    });
+    if n_ws == 0 || c.index_n == 0 {
+        return 0;
+    }
+    let entry = |i: u32, read: &mut dyn FnMut(u32, &mut [u8]) -> usize| {
+        let mut e = [0u8; ENTRY];
+        (read(c.index_at + i * ENTRY as u32, &mut e) == ENTRY).then_some(e)
+    };
+    // the first entry whose key's first `p` bytes are past `k`'s
+    // (`over`), or not below them
+    let bound =
+        |k: &[u8; KEY], p: usize, over: bool, read: &mut dyn FnMut(u32, &mut [u8]) -> usize| {
+            let (mut lo, mut hi) = (0u32, c.index_n);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                match entry(mid, read) {
+                    Some(e) if e[..p] < k[..p] || (over && e[..p] == k[..p]) => lo = mid + 1,
+                    Some(_) => hi = mid,
+                    None => return None,
+                }
+            }
+            Some(lo)
+        };
+    // the rarest word looked up (\"bbc radio\": BBC's few, not radio's
+    // thousands), the others checked on each line
+    let mut best: Option<(u32, u32, usize)> = None;
+    for (w, n) in &ws[..n_ws] {
+        let (k, p) = (key_of(&w[..*n]), (*n).min(KEY));
+        let (Some(lo), Some(hi)) = (bound(&k, p, false, read), bound(&k, p, true, read)) else {
+            return 0;
+        };
+        if best.is_none_or(|(l, h, _)| hi - lo < h - l) {
+            best = Some((lo, hi, p));
+        }
+    }
+    let Some((lo, hi, _)) = best else { return 0 };
+    let mut at = [0u32; TRIED_MAX];
+    let mut n_at = 0;
+    // (the candidates' entries read 64 at a time: a few card reads)
+    let end = hi.min(lo + TRIED_MAX as u32);
+    let mut i = lo;
+    while i < end {
+        let mut chunk = [0u8; ENTRY * 64];
+        let k = ((end - i) as usize).min(64);
+        let got = read(c.index_at + i * ENTRY as u32, &mut chunk[..k * ENTRY]) / ENTRY;
+        if got == 0 {
+            break;
+        }
+        for e in chunk[..got * ENTRY].chunks_exact(ENTRY) {
+            at[n_at] = u32::from_le_bytes([e[KEY], e[KEY + 1], e[KEY + 2], e[KEY + 3]]);
+            n_at += 1;
+        }
+        i += got as u32;
+    }
+    // (lines lie most voted first: their places so ordered)
+    at[..n_at].sort_unstable();
+    let mut kept = 0;
+    let mut last = u32::MAX;
+    for &off in &at[..n_at] {
+        if off == last {
+            continue;
+        }
+        last = off;
+        let mut b = [0u8; LINE_MAX];
+        let got = read(c.lines_at + off, &mut b);
+        let Some(end) = b[..got].iter().position(|&x| x == b'\n') else {
+            continue;
+        };
+        let line = &b[..=end];
+        if ws[..n_ws].iter().all(|(w, n)| line_has(line, &w[..*n])) {
+            kept += 1;
+            if !each(line) || kept >= FOUND_MAX {
+                break;
+            }
+        }
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1291,6 +1519,78 @@ mod tests {
     }
 
     /// R1052: a list never kept is asked short first (its first page).
+    /// R1055: a catalog built as the PC builds it, searched as the X51v
+    /// searches it: the most voted first, every word on the line.
+    #[test]
+    fn the_catalog_finds_by_any_word_most_voted_first() {
+        let lines: [&[u8]; 3] = [
+            b"Z\thttp://a/1\tSmooth Jazz Global\tJazz, USA\t128K MP3\t900\tradio:a\n",
+            b"Z\thttp://a/2\tJazz Radio\tJazz, France\t128K MP3\t500\tradio:b\n",
+            b"Z\thttp://a/3\tRock Antenne\tRock, Germany\t128K MP3\t300\tradio:c\n",
+        ];
+        let mut file = vec![0u8; 512];
+        let mut entries = Vec::new();
+        let lines_at = 512u32;
+        let mut off = 0u32;
+        for l in lines {
+            let mut f = l.split(|&c| c == b'\t');
+            let _ = (f.next(), f.next());
+            for t in [f.next().unwrap(), f.next().unwrap()] {
+                words_of(t, &mut |w| entries.push((key_of(w), off)));
+            }
+            file.extend_from_slice(l);
+            off += l.len() as u32;
+        }
+        entries.sort();
+        let index_at = file.len() as u32;
+        for (k, o) in &entries {
+            file.extend_from_slice(k);
+            file.extend_from_slice(&o.to_le_bytes());
+        }
+        let c = Catalog {
+            day: 1,
+            total: 3,
+            lines_at,
+            lines_len: off,
+            index_at,
+            index_n: entries.len() as u32,
+            change: [b'0'; 36],
+        };
+        file[..512].copy_from_slice(&c.write());
+        assert_eq!(Catalog::read(&file), Some(c));
+        let mut read = |at: u32, out: &mut [u8]| {
+            let at = at as usize;
+            let n = out.len().min(file.len().saturating_sub(at));
+            out[..n].copy_from_slice(&file[at..at + n]);
+            n
+        };
+        let mut got = Vec::new();
+        let n = search(&c, b"JAZZ", &mut read, &mut |l| {
+            got.push(l.to_vec());
+            true
+        });
+        assert_eq!(n, 2);
+        assert!(
+            got[0].windows(6).any(|w| w == b"Smooth"),
+            "most voted first"
+        );
+        got.clear();
+        assert_eq!(
+            search(&c, b"jazz france", &mut read, &mut |l| {
+                got.push(l.to_vec());
+                true
+            }),
+            1
+        );
+        assert!(got[0].windows(10).any(|w| w == b"Jazz Radio"));
+        assert_eq!(
+            search(&c, b"germ", &mut read, &mut |_| true),
+            1,
+            "a word's start"
+        );
+        assert_eq!(search(&c, b"polka", &mut read, &mut |_| true), 0);
+    }
+
     #[test]
     fn a_short_read_asks_a_pages_worth() {
         let mut b = [0u8; 200];
