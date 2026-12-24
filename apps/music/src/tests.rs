@@ -2378,6 +2378,28 @@ fn the_dial_tunes_where_it_is_tapped_dragged_or_entered() {
     );
 }
 
+/// R1033 (today-0246: Music reopened straight on Radio asked LegacySync
+/// nothing): with no address known, the radio asks the dock for it, then
+/// its stations.
+#[test]
+fn the_radio_with_no_address_asks_the_dock_then_its_stations() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 30);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a.starts_with("CARDHUB ask page r=popular")),
+        "{:?}",
+        pc.asked
+    );
+    assert!(p.view().dial_holds());
+}
+
 /// R1033 (the owner, today-0244: tap and drag on the dial "doesnt work at
 /// all", with no stations come): an empty dial touched asks the PC for its
 /// stations again, by the pen and by Enter.

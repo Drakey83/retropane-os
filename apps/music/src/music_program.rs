@@ -539,8 +539,13 @@ impl Program for MusicApp {
     }
 
     fn net_ask(&mut self) -> Option<NetAsk> {
-        // the PC's address, once an opening, when its lists are in view
-        if self.lib.asking.is_none() && self.tab() == Some(Tab::Lists) && self.cloud.ask_dock() {
+        // the PC's address, once an opening, when its lists are in view or
+        // a page of LegacySync's waits with none known (R1033, today-0246:
+        // Music reopened on Radio never learned it, and asked nothing)
+        if self.lib.asking.is_none()
+            && (self.tab() == Some(Tab::Lists) || !self.cloud.there() && self.cloud.waiting())
+            && self.cloud.ask_dock()
+        {
             self.lib.asking = Some(Ask::Dock);
             return Some(NetAsk {
                 what: b"HUB",
