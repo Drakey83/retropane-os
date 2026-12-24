@@ -585,9 +585,10 @@ fn caller_and_worker(through_requests: bool) {
 }
 
 /// Real stations over the internet, by the device's own client and its own
-/// two roots: three signed by Let's Encrypt (its 2026 families, EC and RSA)
-/// connect, send a stream and say so; one signed by others is refused. Run
-/// by hand: CI needs no internet.
+/// roots: three signed by Let's Encrypt (its 2026 families, EC and RSA) and
+/// one by another public authority (R1056: Mozilla's roots, so SomaFM's,
+/// refused under Let's Encrypt's two alone, now connects) send a stream
+/// and say so. Run by hand: CI needs no internet.
 #[test]
 #[ignore = "needs the internet"]
 fn real_stations_by_our_own_roots() {
@@ -597,7 +598,7 @@ fn real_stations_by_our_own_roots() {
         ("radio.plaza.one", "/mp3", true),
         ("stream.nightride.fm", "/nightride.mp3", true),
         ("icecast.radiofrance.fr", "/fip-midfi.mp3", true),
-        ("ice1.somafm.com", "/groovesalad-128-mp3", false),
+        ("ice1.somafm.com", "/groovesalad-128-mp3", true),
     ] {
         let t0 = std::time::Instant::now();
         let mut sock = TcpStream::connect((host, 443)).unwrap();
@@ -661,4 +662,58 @@ fn real_stations_by_our_own_roots() {
             assert!(out.is_empty());
         }
     }
+}
+
+/// R1056: the device's own client (its suites, groups and roots) against
+/// the station servers today-0266 found silent, over the real internet:
+/// which connect, and why the others don't (`cargo test -p rp-tls --test
+/// handshake real_stations -- --ignored --nocapture`).
+#[test]
+#[ignore = "reads the internet"]
+fn real_stations() {
+    use rp_tls::client::{Bufs, Client, ROOTS, config};
+    let hosts = [
+        "dc5.serverse.com",
+        "eatv.radioca.st",
+        "ice8.securenetsystems.net",
+        "chantefrance.ice.infomaniak.ch",
+        "icecast-qmusicnl-cdp.triple-it.nl",
+        "xmas-node1.zip.wf",
+        "kexp.streamguys1.com",
+        "icecast.radiofrance.fr",
+    ];
+    let mut up = 0;
+    for host in hosts {
+        let c = config(random(), Arc::new(Clock(now())), &ROOTS).unwrap();
+        let mut b = Box::new(Bufs::new());
+        let mut t = Client::new(c, host, &mut b).unwrap();
+        let mut sock = TcpStream::connect((host, 443)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut part = vec![0u8; 4096];
+        let got = loop {
+            let n = t.to_send().len();
+            if n > 0 {
+                sock.write_all(&t.to_send()[..n]).unwrap();
+                t.sent(n);
+                continue;
+            }
+            if t.up() {
+                break Ok(());
+            }
+            let n = match sock.read(&mut part) {
+                Ok(0) | Err(_) => break Err("the server closed".to_string()),
+                Ok(n) => n,
+            };
+            let room = t.room();
+            let k = n.min(room.len());
+            room[..k].copy_from_slice(&part[..k]);
+            if let Err(f) = t.received(k) {
+                break Err(format!("{f:?}"));
+            }
+        };
+        eprintln!("{host}: {got:?}");
+        up += usize::from(got.is_ok());
+    }
+    eprintln!("{up} of {} connected", hosts.len());
 }

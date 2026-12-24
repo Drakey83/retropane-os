@@ -12,6 +12,9 @@ rp-crypto = { path = "../crypto" }
 # The relay and the program's requests (os-slim F6).
 rp-tls-relay = { path = "../tls-relay" }
 rustls = { version = "0.23", default-features = false }
+# R1056: Mozilla's roots, so a station's certificate from any public
+# authority is checked (not only Let's Encrypt's, the hub's).
+webpki-roots = { version = "1", default-features = false }
 
 [dev-dependencies]
 rustls = { version = "0.23", default-features = false, features = ["std"] }

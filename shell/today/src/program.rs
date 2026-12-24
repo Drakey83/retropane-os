@@ -81,8 +81,11 @@ pub const GAMES: [GamePort; 1] = [GamePort {
 pub const ROOM: usize = 1 << 20;
 /// The largest program's file: the buffer a file is read into, the press's
 /// read ahead too, before it is laid out in the program's own memory.
-/// (The largest of the nine, 2026-12-16: Music's, 172 KB.)
-pub const FILE: usize = 320 * 1024;
+/// (The largest of the nine, 2026-12-16: Music's, 172 KB. R1056,
+/// 2026-12-24: TLS's, 364 KB with Mozilla's roots, and TLS 1.2 to come:
+/// 448 KiB, 128 KiB more of the pool's 60.8 MB, until TLS is read into
+/// its own pages as the apps are (R1057).)
+pub const FILE: usize = 448 * 1024;
 /// The buffer Game Mode's start keeps: the zeros written when the swap
 /// file is first made, and a small game's file when the kernel lends no
 /// megabytes for it (the probe game is 5,632 bytes). The apps and the

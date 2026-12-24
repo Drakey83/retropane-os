@@ -52,6 +52,11 @@ pub fn config(
     for r in roots {
         store.add(CertificateDer::from(*r)).ok()?;
     }
+    // R1056 (today-0266: four stations `Untrusted`, chained to USERTrust,
+    // Sectigo and Google Trust Services): Mozilla's public roots beside
+    // the hub's, so a station's certificate from any public authority is
+    // checked like a browser checks it
+    store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut c = ClientConfig::builder_with_details(Arc::new(crate::provider(random)), clock)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .ok()?

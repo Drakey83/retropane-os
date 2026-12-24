@@ -2682,9 +2682,12 @@ pub const BUDGETS: &[Budget] = &[
     // as its own program (rustls, the certificates' parser, the keys and
     // their 104 KB heap in its own `.bss`), laid out in a room by the
     // shell while a station is on https://. Never started by the loader.
+    // R1056 (2026-12-24, today-0266: half the https stations silent):
+    // Mozilla's roots (about 55 KB) and TLS 1.2's suites to come: 448 KiB,
+    // the shell's program file buffer (`rp_today::program::FILE`) the same.
     Budget {
         image: "rp-tls-program",
-        max_load: 320 * 1024,
+        max_load: 448 * 1024,
         max_zero: 128 * 1024,
         device: OnDevice::NeverReturns,
     },
