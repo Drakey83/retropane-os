@@ -7156,6 +7156,57 @@ fn with_no_link_a_cover_search_is_held_for_the_x51vs_own_finder() {
     );
 }
 
+/// R1067: a program whose body is a picture of its own: the store's owner
+/// is the program while its body is taken, as in every other call (kit
+/// 38243dec's covers "read back empty": on the X51v the store refuses an
+/// app a picture that isn't the owner's).
+struct OwnBody(
+    std::rc::Rc<core::cell::Cell<bool>>,
+    core::cell::Cell<Option<rp_draw::pics::Pic>>,
+);
+
+impl rp_app::Program for OwnBody {
+    fn title(&self) -> &'static str {
+        "Music"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, cx: &rp_app::Ctx) {
+        if self.1.get().is_none() {
+            self.1.set(cx.pics.and_then(|p| p.alloc(8, 8)));
+        }
+    }
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn net_body(&mut self, _at: usize, _out: &mut [u8], cx: &rp_app::Ctx) -> usize {
+        let mine = cx.pics.zip(self.1.get()).is_some_and(|(s, p)| s.is_mine(p));
+        self.0.set(mine);
+        0
+    }
+}
+
+#[test]
+fn a_programs_body_is_taken_with_its_pictures_its_own() {
+    let mut s = shell(true);
+    let words = rp_draw::pics::Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [u32] = Box::leak(std::vec![0; words].into_boxed_slice());
+    s.give_pics(Box::leak(Box::new(rp_draw::pics::Pics::new(
+        block,
+        &rp_app::kit::PIC_CLASSES,
+    ))));
+    let mine = std::rc::Rc::new(core::cell::Cell::new(false));
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(OwnBody(
+        mine.clone(),
+        core::cell::Cell::new(None),
+    ))));
+    drawn(&mut s);
+    s.program_body(0, &mut [0; 8]);
+    assert!(mine.get());
+}
+
 /// The real Contacts behind the shell, its store on.
 fn contacts_shell() -> Shell {
     let mut s = shell(true);

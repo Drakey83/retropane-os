@@ -26,6 +26,7 @@
 pub mod bell;
 pub mod cardfiles;
 pub mod cardread;
+pub mod coverart;
 pub mod dock;
 pub mod engine;
 pub mod hub;

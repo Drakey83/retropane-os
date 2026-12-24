@@ -309,8 +309,11 @@ impl<H: Host> View<'_, H> {
         let k = join(&mut b, &words);
         let most = r.w - 40;
         for (font, word, y, ink) in [
-            (cx.fonts.ui, a.name.get(), 210, ink),
-            (cx.fonts.label, &b[..k], 232, kit::keep(DIM)),
+            // R1060 (the owner, 2026-12-24: "Garth brooks text is getting
+            // clipped through with the line"): both lines inside the stage
+            // (its foot at 228 from here), the second 8 px clear of it
+            (cx.fonts.ui, a.name.get(), 195, ink),
+            (cx.fonts.label, &b[..k], 216, kit::keep(DIM)),
         ] {
             let w = font.width(word).min(most);
             kit::fitted(f, W / 2 - w / 2, TOP + y, font, ink, word, most);

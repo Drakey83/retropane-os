@@ -145,6 +145,15 @@ pub(crate) fn today_screens(
                 within
             ));
         }
+        // R1060: a frame past its room draws without its last commands (a
+        // key's marks, the softkeys), with no other word of it here
+        let n = frame.cmds().count();
+        if frame.overflowed() || n > rp_draw::MAX_CMDS * 15 / 16 {
+            CLIPPED.lock().unwrap().push(format!(
+                "the page: {n} commands of the {} a frame holds, some may be missing",
+                rp_draw::MAX_CMDS
+            ));
+        }
         // R726: a word a key drawn after it partly covers
         if let Some((ink, key, text)) = rp_app::kit::covered_text(&frame) {
             CLIPPED.lock().unwrap().push(format!(

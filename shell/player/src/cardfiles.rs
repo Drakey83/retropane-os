@@ -1488,7 +1488,10 @@ pub struct Places {
     at: [Place; PLACES],
 }
 
-const PLACES: usize = 64;
+/// One for each song a card's list can name ([`LIST_MAX`]): at 64, two
+/// albums whose first songs lay 64 apart took each other's (R1067).
+const PLACES: usize = 256;
+const _: () = assert!(PLACES >= LIST_MAX);
 
 impl Places {
     /// Nothing known.
@@ -1506,6 +1509,34 @@ impl Places {
     /// The card's songs or covers changed: nothing known of them any more.
     pub fn clear(&mut self) {
         self.at.fill(Place::NONE);
+    }
+
+    /// R1067: song `n`'s place forgotten if it is a big cover's
+    /// ([`BIG_COVER`]) from its tag, so the small copy kept for its album is
+    /// looked for; `true` if it was. Once a listing: it is found then.
+    pub fn big_forgotten(&mut self, n: usize) -> bool {
+        let p = &mut self.at[n % PLACES];
+        let big = usize::from(p.song) == n + 1 && p.len > BIG_COVER;
+        if big {
+            *p = Place::NONE;
+        }
+        big
+    }
+
+    /// R1067: song `n`'s album has another cover now: `n`'s place, every
+    /// song's that shared it (the kept picture replaced), and those found
+    /// to have none, looked for again. The rest lie where they lay.
+    pub fn album_changed(&mut self, n: usize) {
+        let p = self.at[n % PLACES];
+        // (not known: any kept picture may be the one replaced)
+        if usize::from(p.song) != n + 1 {
+            return self.clear();
+        }
+        for q in &mut self.at {
+            if q.len == 0 || (p.len != 0 && q.lba == p.lba) {
+                *q = Place::NONE;
+            }
+        }
     }
 
     fn put(&mut self, song: usize, place: Option<(u32, u64, u32)>) {
@@ -4464,6 +4495,15 @@ mod tests {
         );
         // another song in the same slot is never answered with this one's
         assert!(places.piece(&mut card, PLACES, 0, &mut buf).is_none());
+        // R1067: a cover kept for one album: the songs with none looked for
+        // again, another album's place still known (today-0270: one kept,
+        // and the next five covers found all over again)
+        places.album_changed(1);
+        assert!(places.piece(&mut card, 1, 0, &mut buf).is_none());
+        assert!(places.piece(&mut card, 0, 0, &mut buf).is_some());
+        places.album_changed(0);
+        assert!(places.piece(&mut card, 0, 0, &mut buf).is_none());
+        library(&mut card, start, 0, &mut buf, &mut places).unwrap();
         places.clear();
         assert!(places.piece(&mut card, 0, 0, &mut buf).is_none(), "cleared");
     }

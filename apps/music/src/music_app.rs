@@ -3631,6 +3631,9 @@ pub struct Music {
     /// same to Today's card and the app, whichever tuned it).
     pub live_secs: u32,
     pub sleeve_off: bool,
+    /// R1013 H3: the deck shows a station (its made sleeve where no cover
+    /// came), only while the station's deck is drawn.
+    pub on_station: bool,
     /// R1051: the hero's cover is the playing station song's own (found
     /// by its title), shown whatever the station's sleeve would be.
     pub song_art: bool,
@@ -3792,6 +3795,7 @@ impl Music {
             live_meters: [0; 8],
             live_secs: 0,
             sleeve_off: false,
+            on_station: false,
             song_art: false,
             lyrics: crate::lyrics::Lyrics::EMPTY,
             stations_read: false,
@@ -3920,6 +3924,12 @@ impl<H: Host> View<'_, H> {
         }
         match (cover, sy(y)) {
             (Some(pic), Some(cy)) => f.push(Cmd::Pic16 { x, y: cy, pic }),
+            // R1013 H3 (the owner, 2026-12-24: "if it doesnt have one why
+            // doesnt it display the default radio icon we made?"): a station
+            // with no cover, its made sleeve as he picked it
+            (None, _) if self.m.on_station => {
+                self.station_sleeve(f, cx, Rect::new(x, y, size, size));
+            }
             (None, _) => {
                 if let Some(r) = self.s.screen(Rect::new(x, y, size, size)) {
                     f.push(Cmd::Fill { r, color: SLEEVE });

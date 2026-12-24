@@ -5218,6 +5218,20 @@ impl Shell {
     /// PC or a `CARDPUT`): its bytes from `at` into `out`, how many (0: no
     /// more).
     pub fn program_body(&mut self, at: usize, out: &mut [u8]) -> usize {
+        // (asked by the page behind Today: its own body, R1067)
+        if self.behind_asking {
+            return self
+                .with_behind(|s| s.body_of_program(at, out))
+                .unwrap_or(0);
+        }
+        self.body_of_program(at, out)
+    }
+
+    /// Its pictures its own while it is asked, as in every other call
+    /// (R1067: they weren't, so the store refused a body read from a
+    /// picture: kit 38243dec's small covers "read back empty", and what
+    /// "Find all missing covers" found was never kept).
+    fn body_of_program(&mut self, at: usize, out: &mut [u8]) -> usize {
         let (fonts, look) = (self.program_fonts(), self.program_look());
         let cx = rp_app::Ctx {
             fonts: &fonts,
@@ -5236,7 +5250,8 @@ impl Shell {
             levels: self.levels,
         };
         let mut p = self.program.borrow_mut();
-        p.as_mut().map_or(0, |p| p.net_body(at, out, &cx))
+        p.as_mut()
+            .map_or(0, |p| self.owning(|| p.net_body(at, out, &cx)))
     }
 
     /// The open program's question for the device's own card

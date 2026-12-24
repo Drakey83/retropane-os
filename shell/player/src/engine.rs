@@ -156,6 +156,10 @@ pub struct Music<O: Os> {
     pub spk_looks: u32,
     /// The most parts the sound thread saw stale.
     pub spk_stalest: u8,
+    /// R1066: the looks that found the sound chip had run dry since the
+    /// one before (its engine held off the memory: heard as a skip, and
+    /// counted nowhere else).
+    pub spk_dry: u32,
     /// R779 M1b-3: blocks the sound thread sent to the headset with
     /// the loop away, this song
     pub hs_rescued: u32,
@@ -264,6 +268,7 @@ impl<O: Os> Music<O> {
             spk_rescued: 0,
             spk_looks: 0,
             spk_stalest: 0,
+            spk_dry: 0,
             hs_rescued: 0,
             idle_reads: 0,
             spk_fed: 0,
@@ -409,7 +414,7 @@ impl<O: Os> Music<O> {
             );
             let _ = writeln!(
                 self.os,
-                "music: song {n} {why}: {} s played from {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped; the speaker's longest gap between looks {} us, {} looks after its ring had lapped, {} parts refilled by the sound thread ({} looks, {} parts stale at most), {} headset blocks sent by it; {} of the card reads in the loop's sleeps (storage's worker)",
+                "music: song {n} {why}: {} s played from {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped; the speaker's longest gap between looks {} us, {} looks after its ring had lapped, {} parts refilled by the sound thread ({} looks, {} parts stale at most), the sound chip ran dry in {} looks (R1066), {} headset blocks sent by it; {} of the card reads in the loop's sleeps (storage's worker)",
                 self.player.played() / u64::from(self.player.rate().max(1)),
                 self.player.source_rate(),
                 self.blocks,
@@ -424,6 +429,7 @@ impl<O: Os> Music<O> {
                 self.spk_rescued,
                 self.spk_looks,
                 self.spk_stalest,
+                self.spk_dry,
                 self.hs_rescued,
                 self.idle_reads
             );

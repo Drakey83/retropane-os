@@ -511,7 +511,7 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     says_nothing(&mut p, b"1");
     // (then the card's other album's cover, K1: none here)
     while let Some(a) = p.card_ask() {
-        assert_eq!(a.what, b"CARDCOVER");
+        assert_eq!(a.what, b"CARDART");
         p.net_answer(false, b"", &cx);
     }
     let f = draw_in(&mut p, &cx);
@@ -595,6 +595,11 @@ fn give_arm(p: &mut super::media::Media, cx: &Ctx) {
 fn feed(p: &mut Pages, cx: &Ctx, what: &[u8], file: &[u8], piece: usize) -> usize {
     let mut pieces = 0;
     while let Some(a) = p.card_ask() {
+        // R1067: none kept finished yet; then this one is
+        if matches!(a.what, b"CARDART" | b"CARDARTPUT") {
+            p.net_answer(true, if a.what == b"CARDART" { &[7; 8] } else { b"" }, cx);
+            continue;
+        }
         assert_eq!(a.what, what);
         let arg = a.arg.get();
         let at: usize = core::str::from_utf8(arg.rsplit(|c| *c == b' ').next().unwrap())
@@ -781,6 +786,8 @@ fn the_cards_covers_come_while_a_song_plays() {
             match a.what {
                 b"CARDPLAY" => p.net_answer(true, b"P 0 30 100 f0804c21\n", &cx),
                 b"CARDSONG" => p.net_answer(true, b"\n\n\n0 - -\n", &cx),
+                b"CARDART" => p.net_answer(true, &[7; 8], &cx),
+                b"CARDARTPUT" => p.net_answer(true, b"", &cx),
                 b"CARDCOVER" => {
                     // a piece of the album's cover at the place asked
                     covers += 1;
@@ -1365,7 +1372,7 @@ fn the_song_s_cover_is_asked_before_the_state_s_refresh() {
     p.net_answer(true, says.as_bytes(), &cx);
     p.event(Event::Tick, &cx);
     let a = p.card_ask().unwrap();
-    assert_eq!(a.what, b"CARDCOVER", "the cover before the refresh");
+    assert_eq!(a.what, b"CARDART", "the cover before the refresh");
 }
 
 /// R763 (the owner, kit os-0028: "the music app is not launching into our

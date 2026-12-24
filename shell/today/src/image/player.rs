@@ -906,6 +906,9 @@ pub(super) fn card_asked_in(
         // The Music app's library (R756): "from", a page of songs' words.
         (b"CARDLIB", _) => {
             rp_hal_x51v::cardsink::settle_sd();
+            if number.unwrap_or(0) == 0 {
+                ART_AT.with(|l| *l = None);
+            }
             library_page(&mut *c, start, number.unwrap_or(0), out)
         }
         (b"CARDFILE", Some(k)) => {
@@ -971,6 +974,13 @@ pub(super) fn card_asked_in(
         (b"CARDSONG" | b"CARDCOVER" | b"CARDKEEP" | b"CARDPICK" | b"CARDLYRICS", Some(k)) => {
             song_ask(info, c, start, what, k, rest, out, body)
         }
+        // R1067: "side song" or "side xNAME" (16 hex digits of a cover known
+        // by a name: a radio song's title): its finished picture, else the
+        // 8 bytes of its key, by which ("side xKEY") it is then kept, its
+        // pixels the body
+        (b"CARDART" | b"CARDARTPUT", Some(side)) => {
+            art_ask(info, c, start, what == b"CARDARTPUT", side, rest, out, body)
+        }
         (b"CARDPACK", _) => {
             // One of the system's own picture files (O3b: Settings'
             // wallpaper tiles, a desktop's icons), by stem; any other
@@ -1002,6 +1012,101 @@ pub(super) fn card_asked_in(
 }
 
 /// The page's asks about a song (R749), out of the loop's own body:
+/// A piece of song `k`'s cover, its place known or found (and then known).
+fn cover_bytes(
+    info: &mut SongInfo,
+    card: &mut Card,
+    at: u32,
+    k: usize,
+    offset: u32,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    if let Some(said) = COVERS_AT.with(|p| {
+        p.as_deref()
+            .and_then(|p| p.piece(&mut *card, k, offset, out))
+    }) {
+        return said;
+    }
+    let s = song_of(info, card, at, k)?;
+    COVERS_AT.with(|p| p.as_deref_mut().map(|p| p.keep(k, s)));
+    rp_today::cardfiles::cover_piece(&mut *card, at, s, offset, out)
+}
+
+/// R1067: a cover's finished picture read from the card's kept ones
+/// ([`rp_today::coverart`]), or kept there. Where the file lies is
+/// remembered for reads (its list names the cover by its own bytes, so
+/// another card's answers "not kept yet"); a write finds it on this card
+/// again.
+#[inline(never)]
+#[optimize(size)]
+#[allow(clippy::too_many_arguments)]
+fn art_ask(
+    info: &mut SongInfo,
+    card: &mut Card,
+    at: u32,
+    keep: bool,
+    side: usize,
+    which: &[u8],
+    out: &mut [u8],
+    body: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+) -> Result<usize, &'static str> {
+    use rp_today::coverart as art;
+    let side = u16::try_from(side).map_err(|_| "not a size kept")?;
+    rp_hal_x51v::cardsink::settle_sd();
+    if keep {
+        let key = which
+            .split_first()
+            .and_then(|(_, k)| art::key_from(k))
+            .ok_or("no such cover")?;
+        art::put(&mut *card, at, side, key, out, body)?;
+        ART_AT.with(|l| *l = None);
+        return Ok(0);
+    }
+    let mut song = None;
+    let key = match which.split_first() {
+        Some((b'x', name)) if name.len() == 16 => art::key_named(name),
+        _ => {
+            let k = core::str::from_utf8(which)
+                .ok()
+                .and_then(|w| w.parse::<usize>().ok())
+                .ok_or("no such song")?;
+            song = Some(k);
+            art::key_of(&mut |o, b| cover_bytes(info, card, at, k, o, b))?
+        }
+    };
+    let lies = ART_AT.with(|l| *l).or_else(|| {
+        let l = art::find(&mut *card, at);
+        ART_AT.with(|s| *s = l);
+        l
+    });
+    let mut had = |card: &mut Card, key, out: &mut [u8]| art::get(card, lies?, side, key, out).ok();
+    if let Some(n) = had(card, key, out) {
+        return Ok(n);
+    }
+    // (a big one in the song itself, at a size not made yet: its small copy
+    // is its cover once it has one, and the card's list knows the big one)
+    let mut small = key;
+    if let Some(k) = song
+        && COVERS_AT.with(|p| p.as_deref_mut().is_some_and(|p| p.big_forgotten(k)))
+    {
+        small = art::key_of(&mut |o, b| cover_bytes(info, card, at, k, o, b))?;
+        if small != key
+            && let Some(n) = had(card, small, out)
+        {
+            return Ok(n);
+        }
+    }
+    // (then both keys: kept by each, the next start finds it by the big one)
+    let said = out.get_mut(..16).ok_or("no room")?;
+    said[..8].copy_from_slice(&small.to_le_bytes());
+    said[8..].copy_from_slice(&key.to_le_bytes());
+    Ok(if small == key { 8 } else { 16 })
+}
+
+/// Where the kept covers' file lies on the card, once found: looked for
+/// again as the card's list is (another card, or one back from the PC).
+static ART_AT: rt::Global<Option<u32>> = rt::Global::new(None);
+
 /// `CARDSONG n` (its words), `CARDCOVER n offset` (a piece of its
 /// cover), `CARDKEEP length n` (a found cover kept for its album, its
 /// bytes from the page through `body`). `k` is the ask's first number,
@@ -1034,15 +1139,7 @@ pub(super) fn song_ask(
             rp_hal_x51v::cardsink::settle_sd();
             let offset = second.unwrap_or(0);
             picture_piece(offset > 0, out, &mut |out| {
-                if let Some(said) = COVERS_AT.with(|p| {
-                    p.as_deref()
-                        .and_then(|p| p.piece(&mut *card, k, offset, out))
-                }) {
-                    return said;
-                }
-                let s = song_of(info, card, at, k)?;
-                COVERS_AT.with(|p| p.as_deref_mut().map(|p| p.keep(k, s)));
-                rp_today::cardfiles::cover_piece(&mut *card, at, s, offset, out)
+                cover_bytes(info, card, at, k, offset, out)
             })
         }
         _ => {
@@ -1052,14 +1149,19 @@ pub(super) fn song_ask(
             let song = *song_of(info, card, at, n)?;
             // The album has a cover now (or the try failed): the song
             // is found again when next asked about.
+            // (R1067: its album's alone. Every place known was forgotten
+            // here, and today-0270 shows the next five covers found all
+            // over again, 23 to 83 ms each.)
             *info = None;
-            covers_clear();
             if what == b"CARDPICK" {
+                // (chosen by hand: over its songs' own covers too)
+                covers_clear();
                 return rp_today::cardfiles::keep_cover_from(
                     &mut *card, at, &song, k, scratch, piece,
                 )
                 .map(|()| 0);
             }
+            COVERS_AT.with(|p| p.as_deref_mut().map(|p| p.album_changed(n)));
             rp_today::cardfiles::keep_cover(&mut *card, at, &song, k, scratch, piece, body)
                 .map(|()| 0)
         }
@@ -2643,6 +2745,9 @@ pub(super) fn music_speaker_in(
             m.spk_fed = fed_at(speaker::PRE, 0, part_ticks);
             (m.spk_pos, m.spk_moved) = (usize::MAX, m.spk_seen);
             (m.spk_looks, m.spk_stalest) = (0, 0);
+            // (what it ran dry before this song isn't this song's)
+            let _ = a.ran_dry();
+            m.spk_dry = 0;
             let _ = rp_logln!(RunLog, "music: song {n} to the speaker");
         }
         Some(next) => {
@@ -2698,6 +2803,19 @@ pub(super) fn music_speaker_in(
                     m.spk_rescued,
                     t / 3250
                 );
+            }
+            // R1066: the first ones said with their time, all counted (the
+            // very start's own is the ring's, not a skip)
+            if a.ran_dry() {
+                m.spk_dry += 1;
+                if m.spk_dry <= 8 {
+                    let _ = rp_logln!(
+                        RunLog,
+                        "music: the sound chip ran dry at {} ms, the loop away {} ms (R1066)",
+                        t / 3250,
+                        gap / 1000
+                    );
+                }
             }
             // the parts the engine has left, refilled in order, a few a pass
             let cur = (pos / part_len).min(SPK_PARTS - 1);

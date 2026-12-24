@@ -28,6 +28,9 @@ const BUSY_MS: u64 = 10_000;
 /// The search's answer kept to read (one match: about 2 KB).
 const SEARCH_MAX: usize = 6 * 1024;
 
+/// The search answered, with none.
+const NO_COVER: &[u8] = b"no cover for that song";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Idle,
@@ -67,6 +70,20 @@ const IDLE: Song = Song {
 
 static F: Lent<Song> = Lent::new();
 
+/// R1067: the last searches the finder has no cover for, each by its hash
+/// (0: none), the oldest given up first: today-0270 has the same song
+/// looked for again by each program that shows it and at each return. Only
+/// "no cover for that song" is remembered, never a connection's failure.
+static MISSED: rp_hal_pxa27x::rt::Global<([u32; 32], u8)> =
+    rp_hal_pxa27x::rt::Global::new(([0; 32], 0));
+
+fn named(search: &[u8]) -> u32 {
+    let h = search.iter().fold(0x811C_9DC5u32, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    h.max(1)
+}
+
 fn idle() -> Song {
     IDLE
 }
@@ -105,6 +122,12 @@ pub fn ask(words: &[u8], now: u64) -> bool {
         f.url[..n].copy_from_slice(&search[..n]);
         f.asked[..n].copy_from_slice(&search[..n]);
         (f.url_n, f.asked_n) = (n, n);
+        let h = named(&search[..n]);
+        if MISSED.with(|m| m.0.contains(&h)) {
+            // (its line is in the log already)
+            (f.stage, f.since) = (Stage::Failed(NO_COVER), u64::MAX);
+            return true;
+        }
         (f.stage, f.since) = (Stage::Search, now);
         true
     })
@@ -227,7 +250,12 @@ pub fn step(now: u64) {
             let mut url = [0u8; 240];
             let n = crate::osradio::with_side_body(|b| song_cover_url(&b[..got], &mut url));
             if n == 0 {
-                f.stage = Stage::Failed(b"no cover for that song");
+                f.stage = Stage::Failed(NO_COVER);
+                let h = named(&f.asked[..f.asked_n]);
+                MISSED.with(|m| {
+                    m.0[usize::from(m.1) % 32] = h;
+                    m.1 = (m.1 + 1) % 32;
+                });
                 return;
             }
             (f.url, f.url_n, f.stage, f.since) = (url, n, Stage::Picture, now);

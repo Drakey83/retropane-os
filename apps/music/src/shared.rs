@@ -227,6 +227,12 @@ pub enum Ask {
     /// An album's cover into the Music app's slot `k` (R756: `CARDCOVER`
     /// of the album's first song).
     Sleeve(u8, u8),
+    /// R1067: slot `n`'s cover (song's or album's `id`, as [`Ask::Cover`]
+    /// and [`Ask::Sleeve`]; [`RADIO_SONG`]: the deck's, by its name) as the
+    /// card keeps it finished (`CARDART`), asked before its JPEG is read;
+    /// and one just decoded, kept there (`CARDARTPUT`).
+    Kept(u8, u8),
+    KeepArt,
     /// One of the black-glass page's baked layers ([`ART`], `CARDPACK`).
     Art(u8),
     /// The tonearm's layer `k` (0 black, 1 light) at place `p`, into the

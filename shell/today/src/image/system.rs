@@ -434,6 +434,9 @@ pub(super) fn card_asks_pass(
     card: &mut Option<(crate::image::Card, u32)>,
     now_ms: u64,
 ) {
+    // 12 ms: under a frame at 60 a second, with what is left drawn in it
+    const ART_PASS: u32 = 12 * (rt::TICK_HZ / 1000);
+    let pass = rt::ticks();
     loop {
         let asked = if card_free || serve_now {
             shell.card_ask()
@@ -549,7 +552,10 @@ pub(super) fn card_asks_pass(
                 (Ok(n), _) if rp_today::askcache::AskCache::keeps(what) => {
                     ask_cache.put(what, words, &ls.net_buf[..n]);
                 }
-                (Ok(_), b"CARDPUT" | b"CARDKEEP" | b"CARDPICK") => ask_cache.clear(),
+                // (a cover kept is in no list: R1067)
+                (Ok(_), b"CARDPUT" | b"CARDDEL" | b"CARDPLSSAVE" | b"CARDPLSDROP") => {
+                    ask_cache.written();
+                }
                 _ => {}
             }
             // A refusal's reason as its body (an app may say it).
@@ -561,6 +567,13 @@ pub(super) fn card_asks_pass(
             let app_us = rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us;
             if app_us > 10_000 {
                 let _ = rp_logln!(RunLog, "card files: its answer took the app {app_us} us");
+            }
+            // R1067: a finished cover is one short read and a copy, so
+            // the next is asked in the same pass while the pass is short: a
+            // page's covers come together, not one a frame
+            if what == b"CARDART" && *serve > 1 && rt::ticks().wrapping_sub(pass) < ART_PASS {
+                *serve -= 1;
+                continue;
             }
         }
         break;

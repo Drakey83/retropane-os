@@ -1410,6 +1410,123 @@ fn differ_share(a: &[u8], b: &[u8]) -> (usize, usize) {
 /// Modern's Start menu row of Programs (`shell/core` MENU).
 const PROGRAMS_ROW: &str = "Programs";
 
+/// A song of `album` with `jpeg` in its tag (ID3v2.3), a tone its sound.
+fn song_with(album: &str, track: usize, jpeg: &[u8]) -> Vec<u8> {
+    let mut tag = Vec::new();
+    let mut frame = |id: &[u8; 4], body: &[u8]| {
+        tag.extend_from_slice(id);
+        tag.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        tag.extend_from_slice(&[0, 0]);
+        tag.extend_from_slice(body);
+    };
+    let words = |w: &str| [&[0u8], w.as_bytes()].concat();
+    frame(b"TIT2", &words(&format!("{album} {track}")));
+    frame(b"TPE1", &words("Northwind"));
+    frame(b"TALB", &words(album));
+    frame(b"APIC", &[b"\0image/jpeg\0\x03\0", jpeg].concat());
+    let n = tag.len();
+    let mut out = b"ID3\x03\0\0".to_vec();
+    out.extend([21, 14, 7, 0].map(|s| (n >> s) as u8 & 0x7F));
+    out.extend_from_slice(&tag);
+    out.extend_from_slice(include_bytes!("../../../lib/mp3/data/tone-48k.mp3"));
+    out
+}
+
+/// R1067 (the owner, 2026-12-24: "it should need to load once and then
+/// never need to be loaded agin"; "you need to look for this stuff before
+/// it gets to me"): the OS started twice on one card of songs with covers,
+/// Music's page drawn behind Today and the Music app opened each time. The
+/// first start reads each cover, decodes it and keeps it; the second reads
+/// no cover's JPEG at all, and shows the same screen.
+pub fn covers(root: &Path) -> Result<(), String> {
+    crate::osbuild::build(root)?;
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let sd = scratch(root, "covers-card.img")?;
+    let arts: [&[u8]; 2] = [
+        include_bytes!("../../../shell/pim/src/jpeg_fixtures/base420.jpg"),
+        include_bytes!("../../../shell/pim/src/jpeg_fixtures/base444.jpg"),
+    ];
+    let songs: Vec<(&str, Vec<u8>)> = vec![
+        ("Music/A1.mp3", song_with("Blue Hour", 1, arts[0])),
+        ("Music/A2.mp3", song_with("Blue Hour", 2, arts[0])),
+        ("Music/B1.mp3", song_with("Harbor", 1, arts[1])),
+        ("Music/B2.mp3", song_with("Harbor", 2, arts[1])),
+    ];
+    card(root, &sd, &songs)?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let start = |name: &str| -> Result<(String, Vec<u8>), String> {
+        let got = std::cell::RefCell::new((String::new(), Vec::new()));
+        let run = || -> Result<(), String> {
+            at_rest(&hands, &format!("covers-{name}-today"))?;
+            let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+            let px = music_app(&hands, &mut qmp, &format!("covers-{name}-music"))?;
+            *got.borrow_mut() = (ram_log(root, hands.wsl)?, px);
+            Ok(())
+        };
+        boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: "OS: starting from the card",
+                screenshot: None,
+                sd_image: Some(&sd),
+                steps: &[],
+                extra: &["-icount", "shift=0"],
+                input: None,
+                during: Some(&run),
+                then: None,
+                timeout: Duration::from_secs(900),
+            },
+        )?;
+        let (log, px) = got.into_inner();
+        let kept = dir.join(format!("covers-{name}-runlog.txt"));
+        std::fs::write(&kept, &log).map_err(|e| format!("{}: {e}", kept.display()))?;
+        if crashed(&log) {
+            return Err(format!("covers: the image crashed:{log}"));
+        }
+        Ok((log, px))
+    };
+    let count = |log: &str, what: &str| {
+        log.lines()
+            .filter(|l| l.contains(what) && l.contains(" asked"))
+            .count()
+    };
+    let (log, first) = start("first")?;
+    let (read, kept) = (count(&log, "CARDCOVER"), count(&log, "CARDARTPUT"));
+    if read == 0
+        || kept == 0
+        || log
+            .lines()
+            .any(|l| l.contains("CARDARTPUT") && l.contains("->") && !l.contains("-> done"))
+    {
+        return Err(format!(
+            "covers: the first start read {read} covers and kept {kept} (each to be kept):\n{log}"
+        ));
+    }
+    let (log, again) = start("again")?;
+    let (asked, reread) = (count(&log, "CARDART "), count(&log, "CARDCOVER"));
+    if asked == 0 || reread > 0 {
+        return Err(format!(
+            "covers: the second start asked {asked} kept covers and read {reread} again (none may be):\n{log}"
+        ));
+    }
+    let (d, n) = differ_share(&first, &again);
+    if d * 100 > n {
+        return Err(format!(
+            "covers: Music from the kept covers unlike its first showing: {d} of {n} pixels (target/emulator/apps-covers-*.ppm)"
+        ));
+    }
+    eprintln!(
+        "    covers OK: the first start read and decoded {read} covers and kept {kept}; the second asked {asked} and read none again; Music's screen the same but {d} of {n} pixels"
+    );
+    Ok(())
+}
+
 pub fn happy(root: &Path) -> Result<(), String> {
     crate::osbuild::build(root)?;
     let release = crate::arm_release(root);

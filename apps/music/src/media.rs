@@ -58,6 +58,17 @@ pub struct Media {
     pub healed_at: u32,
     pub roomless: bool,
     pub hub_busy: bool,
+    /// R1067: the cover last asked of the card's kept ones and not there
+    /// (its slot, its song or album, its name's hash), and the key it is
+    /// kept by once decoded; that picture waiting to be kept; and the card
+    /// refusing them (no room), so no more are offered.
+    pub art_key: Option<((u8, u8, u64), u64)>,
+    pub art_put: Option<(Pic, u64)>,
+    /// A big cover's own key while its small copy is read in its place:
+    /// the finished picture is kept by both, or each start found the big
+    /// one, made it small and kept it again (emu-covers, 2026-12-24).
+    pub art_big: Option<((u8, u8, u64), u64)>,
+    pub art_full: bool,
     /// The row of Spotify's page whose cover is on its way (one at a time:
     /// the connection keeps one answer).
     pub row: Option<RowCover>,
@@ -563,6 +574,12 @@ impl Media {
         if self.cover_in {
             return Some(Ask::Hub(Hub::CoverTaken));
         }
+        // R1067: one seen before is on the card, finished
+        if !self.cover_told
+            && let Some(a) = self.kept_first(COVER, RADIO_SONG)
+        {
+            return Some(a);
+        }
         if self.started || self.hub_busy || self.row.is_some() {
             return None;
         }
@@ -570,6 +587,100 @@ impl Media {
             return Some(Ask::Hub(Hub::Cover));
         }
         self.cover_look.then_some(Ask::Hub(Hub::CoverTaken))
+    }
+
+    /// R1067: what slot `n`'s cover of `id` is known by, or `None` if it is
+    /// no picture kept: a size not kept, or a station's logo LegacySync
+    /// draws (it may draw a better one another day).
+    fn art_name(&self, n: u8, id: u8) -> Option<(u8, u8, u64)> {
+        const SIDES: [u16; 4] = [
+            kit::MUSIC_SLEEVE,
+            kit::MUSIC_ALBUM,
+            kit::MUSIC_CARD,
+            kit::MUSIC_BESIDE,
+        ];
+        let named = n == COVER && id == RADIO_SONG;
+        let at = if named { self.cover_at.get() } else { b"" };
+        if !SIDES.contains(&self.slot_side(n))
+            || (named && (at.is_empty() || at.starts_with(b"radio:")))
+        {
+            return None;
+        }
+        let h = at.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
+        });
+        Some((n, id, h))
+    }
+
+    /// The card's kept picture asked for before slot `n`'s cover is read,
+    /// once.
+    fn kept_first(&self, n: u8, id: u8) -> Option<Ask> {
+        let name = self.art_name(n, id)?;
+        let asked = self.art_key.is_some_and(|(a, _)| a == name);
+        (!asked && self.reading == 0 && !self.started).then_some(Ask::Kept(n, id))
+    }
+
+    /// The card's answer: the finished picture, shown as it is; its key (8
+    /// bytes), to be read and decoded this once; or no cover at all.
+    #[inline(never)]
+    fn kept_answer(&mut self, n: u8, id: u8, ok: bool, body: &[u8], cx: &Ctx) {
+        let side = self.slot_side(n);
+        let whole = usize::from(side) * usize::from(side) * 2;
+        let named = id == RADIO_SONG && n == COVER;
+        if ok && body.len() == whole {
+            let made = cx.pics.and_then(|pics| {
+                let out = pics.alloc_exact(side / 2, side)?;
+                pics.write(out, |px| {
+                    for (p, b) in px.iter_mut().zip(body.as_chunks::<4>().0) {
+                        *p = u32::from_le_bytes(*b);
+                    }
+                });
+                Some((out, pics))
+            });
+            match made {
+                Some((out, pics)) => self.cover_made(n, out, pics),
+                None => {
+                    self.no_room(b"a cover: no room for it, asked again (R923)");
+                    *self.slot(n) = Thumb::Failed;
+                }
+            }
+        } else if let (true, 8 | 16, ([k, big @ ..], _)) = (ok, body.len(), body.as_chunks::<8>()) {
+            let name = self.art_name(n, id);
+            self.art_key = name.map(|a| (a, u64::from_le_bytes(*k)));
+            // (its big cover's too: kept by both)
+            if let Some(b) = big.first() {
+                self.art_big = name.map(|a| (a, u64::from_le_bytes(*b)));
+            }
+            return;
+        } else if named {
+            // (nothing read of the card: it comes over the connection)
+            self.art_key = self.art_name(n, id).map(|a| (a, 0));
+            return;
+        } else {
+            self.thumb_piece(n, false, b"", cx);
+        }
+        self.art_key = None;
+        if n >= music_app::SLEEVE0 && n != COVER {
+            self.m.sleeve_read(false, n - music_app::SLEEVE0, id);
+        }
+    }
+
+    /// Slot `n`'s picture in, whole.
+    fn cover_made(&mut self, n: u8, out: Pic, pics: &rp_app::Pics<'static>) {
+        // R1051: the picture it swaps in for let go now
+        if n == COVER {
+            if let Thumb::Made(old) = self.m.cover {
+                pics.free(old);
+            }
+            self.song_swap = false;
+            self.m.song_art = self.cover_at.get().starts_with(b"song:");
+        }
+        *self.slot(n) = Thumb::Made(out);
+        // R902: the playing song's cover in, at its side (the deck
+        // draws only one the sleeve's size)
+        if n == COVER {
+            self.cover_said(out.w, out.h);
+        }
     }
 
     /// Made in its place (the Music state is large: never on the stack).
@@ -601,6 +712,10 @@ impl Media {
             healed_at: 0,
             roomless: false,
             hub_busy: false,
+            art_key: None,
+            art_put: None,
+            art_big: None,
+            art_full: false,
             row: None,
             m: @with music_app::Music::make,
             here: 0,
@@ -724,7 +839,7 @@ impl Media {
                     return Some(a);
                 }
             } else if self.m.song.kind == b'J' && self.m.cover == Thumb::No {
-                return Some(Ask::Cover(p.n));
+                return self.kept_first(COVER, p.n).or(Some(Ask::Cover(p.n)));
             }
             // R1062: its synced lyrics, once a song (none: asked no more),
             // after its cover; the Music app's alone (Today's card shows
@@ -794,11 +909,19 @@ impl Media {
         if let Some(n) = self.shrunk_wait {
             return Some(Ask::Shrink(n));
         }
+        // R1067: a cover just decoded, kept finished
+        if self.art_put.is_some() {
+            return Some(Ask::KeepArt);
+        }
         // the album covers on the screen, the app's and the card's
         if self.here == MUSIC
             && let Some(a) = self.m.sleeve_ask()
         {
-            return Some(a);
+            return match a {
+                Ask::Sleeve(k, al) => self.kept_first(music_app::SLEEVE0 + k, al),
+                _ => None,
+            }
+            .or(Some(a));
         }
         // "Find all missing covers": after the playing song's own asks
         if self.here == MUSIC
@@ -922,6 +1045,9 @@ impl Media {
                     // read at the sleeve's size for its keeping: a slot
                     // shown smaller reads the small one once it is kept
                     if acc.w != self.slot_side(n) {
+                        // (R1067: the small one is another file, known by
+                        // its own bytes)
+                        self.art_big = self.art_key.take();
                         *self.slot(n) = Thumb::No;
                         return;
                     }
@@ -945,22 +1071,17 @@ impl Media {
                         }
                     });
                 });
-                // R1051: the picture it swaps in for let go now
-                if n == COVER
-                    && let Thumb::Made(old) = self.m.cover
+                // R1067: kept finished on the card, by the key it was
+                // asked by (one still waiting is only decoded again)
+                let big = self.art_big.take();
+                if let Some((name, key)) = self.art_key.take_if(|((slot, ..), _)| *slot == n)
+                    && key != 0
+                    && !self.art_full
                 {
-                    pics.free(old);
+                    self.art_put = Some((out, key));
+                    self.art_big = big.filter(|(b, _)| *b == name);
                 }
-                if n == COVER {
-                    self.song_swap = false;
-                    self.m.song_art = self.cover_at.get().starts_with(b"song:");
-                }
-                *self.slot(n) = Thumb::Made(out);
-                // R902: the playing song's cover in, at its side (the deck
-                // draws only one the sleeve's size)
-                if n == COVER {
-                    self.cover_said(out.w, out.h);
-                }
+                self.cover_made(n, out, pics);
             }
             _ => {
                 if n == COVER {
@@ -1026,6 +1147,11 @@ impl Media {
                 self.m.sleeve_of[usize::from(k)] = al;
                 self.m.sleeving = Some(k);
             }
+            Ask::Kept(n, al) if n != COVER => {
+                let k = n - music_app::SLEEVE0;
+                self.m.sleeve_of[usize::from(k)] = al;
+                self.m.sleeving = Some(k);
+            }
             Ask::Pls => self.m.pls_got = Got::Asking,
             Ask::PlsOpen(_) => self.m.pls_read = Got::Asking,
             Ask::PlsSave => self.m.pls_save = false,
@@ -1037,6 +1163,8 @@ impl Media {
             | Ask::Song(_)
             | Ask::Lyrics(_)
             | Ask::Cover(_)
+            | Ask::Kept(..)
+            | Ask::KeepArt
             | Ask::Art(_)
             | Ask::ArmIn(..)
             | Ask::SweepSong(_)
@@ -1109,6 +1237,7 @@ impl Media {
                     arg: Text::of(&words[..k]),
                 }
             }
+            Ask::Kept(..) | Ask::KeepArt => self.art_ask(a),
             Ask::KeepAll(n) | Ask::Shrink(n) => {
                 let len = if matches!(a, Ask::Shrink(_)) {
                     self.small_len as u64
@@ -1295,6 +1424,50 @@ impl Media {
         })
     }
 
+    /// R1067's two questions in their words: "side song" or "side xNAME";
+    /// "side xKEY".
+    #[inline(never)]
+    #[optimize(size)]
+    fn art_ask(&self, a: Ask) -> NetAsk {
+        let hex = |v: u64| {
+            let mut b = [b'x'; 17];
+            for (i, c) in b[1..].iter_mut().enumerate() {
+                *c = b"0123456789abcdef"[(v >> (60 - 4 * i)) as usize & 15];
+            }
+            b
+        };
+        let (mut a4, mut b4, mut words) = ([0u8; 4], [0u8; 4], [0u8; 32]);
+        let name;
+        let (what, side, which): (&'static [u8], u16, &[u8]) = match a {
+            Ask::Kept(COVER, RADIO_SONG) => {
+                name = hex(self.art_name(COVER, RADIO_SONG).map_or(0, |(.., h)| h));
+                (b"CARDART", self.slot_side(COVER), &name)
+            }
+            Ask::Kept(n, id) => {
+                let song = if n == COVER {
+                    id
+                } else {
+                    self.m.lib.album_first(id)
+                };
+                (
+                    b"CARDART",
+                    self.slot_side(n),
+                    num(usize::from(song), &mut b4),
+                )
+            }
+            _ => {
+                let (pic, key) = self.art_put.map_or((0, 0), |(p, k)| (p.h, k));
+                name = hex(key);
+                (b"CARDARTPUT", pic, &name)
+            }
+        };
+        let k = join(&mut words, &[num(usize::from(side), &mut a4), b" ", which]);
+        NetAsk {
+            what,
+            arg: Text::of(&words[..k]),
+        }
+    }
+
     pub fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         let Some(a) = self.asking.take() else {
             return Reply::Nothing;
@@ -1347,6 +1520,19 @@ impl Media {
                         self.cover_in = self.started;
                     }
                     other => {
+                        // R1060 (the owner, 2026-12-24: "same song different
+                        // album art somehow, on music card and music player";
+                        // today-0270: "the picture before kept till it
+                        // comes", then "no cover for that song"): the finder
+                        // said this song has none, so the song before's
+                        // picture, kept only while it was looked for, goes;
+                        // the station's sleeve shows, never another song's
+                        if ok && core::mem::take(&mut self.song_swap) {
+                            if let (Thumb::Made(old), Some(pics)) = (self.m.cover, cx.pics) {
+                                pics.free(old);
+                            }
+                            self.m.cover = Thumb::No;
+                        }
                         self.thumb_piece(COVER, false, b"", cx);
                         self.cover_in = false;
                         // R871: a cover lost, and LegacySync's why ("!" and
@@ -1584,6 +1770,13 @@ impl Media {
                 ) = (false, false, false, None);
                 self.m.said = Text::of(b"the card song: Spotify's cover wait ended (R944)");
             }
+            Ask::Kept(n, id) => self.kept_answer(n, id, ok, body, cx),
+            // (refused: no room on the card, so none is offered again)
+            Ask::KeepArt => {
+                let big = self.art_big.take().filter(|_| ok);
+                self.art_put = self.art_put.zip(big).map(|((p, _), (_, k))| (p, k));
+                self.art_full |= !ok;
+            }
             Ask::Cover(n) => {
                 self.card_song = Some(n);
                 self.thumb_piece(COVER, ok, body, cx);
@@ -1654,10 +1847,22 @@ impl Media {
                 if let Some(s) = self.m.sweep.as_mut() {
                     match got {
                         Find::Keeping | Find::NoLink => s.find = got,
-                        // none for this album: on to the next song
+                        // none for this album: on to the next one's (R1067:
+                        // each of its songs asked the network the same
+                        // words again, six in today-0270)
                         _ => {
                             s.last = got;
+                            let songs = &self.m.lib.songs[..usize::from(self.m.lib.n)];
+                            let al = |n: u8| songs.get(usize::from(n)).map(|x| x.album);
+                            let was = al(s.at);
                             s.at += 1;
+                            while got == Find::NotFound
+                                && s.at < s.of
+                                && was.is_some()
+                                && al(s.at) == was
+                            {
+                                s.at += 1;
+                            }
                             s.find = Find::Idle;
                         }
                     }
@@ -1776,6 +1981,20 @@ impl Media {
                 let k = from.len().min(out.len());
                 out[..k].copy_from_slice(&from[..k]);
                 k
+            }
+            // R1067: the finished picture's pixels
+            Some(Ask::KeepArt) => {
+                let (Some((pic, _)), Some(pics)) = (self.art_put, cx.pics) else {
+                    return 0;
+                };
+                let got = pics.read(pic, |px| {
+                    let k = (px.len() * 4).saturating_sub(at).min(out.len());
+                    for (i, o) in out[..k].iter_mut().enumerate() {
+                        *o = (px[(at + i) / 4] >> (8 * ((at + i) % 4))) as u8;
+                    }
+                    k
+                });
+                got.unwrap_or(0)
             }
             Some(Ask::Shrink(_)) => {
                 let from = self.small[..self.small_len].get(at..).unwrap_or(&[]);

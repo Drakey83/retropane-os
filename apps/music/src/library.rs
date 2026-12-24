@@ -668,8 +668,23 @@ impl Media {
             Thumb::Made(p) if p.h == kit::MUSIC_SLEEVE => Some(p),
             _ => None,
         };
-        let a = small_of(pics, &mut self.m.dock_pic, cover, DOCK_COVER);
-        let b = small_of(pics, &mut self.m.tuned_pic, cover, kit::MUSIC_TUNED);
+        // R1060: a station with no cover, the tile its card has, painted
+        // once (its ten tints a frame overran the Radio page's 256
+        // commands: the ⋯ lost its dots)
+        let station = self.m.station.is_some_and(|s| s.phase != b'f')
+            && self.m.playing.or_else(|| self.m.cued()).is_none();
+        let from = cover.or_else(|| {
+            let k = crate::tuner_view::tile_of(crate::tuner_view::playing_group(&self.m));
+            station.then(|| rp_app::Pic::of_key(k, 0, 0))
+        });
+        let a = small_of(pics, &mut self.m.dock_pic, from, DOCK_COVER);
+        // (the tuned card's own tile the same way, when no song's cover is)
+        let tuned = crate::tuner::Station::read(self.m.tune.tuned.get());
+        let from = cover.filter(|_| self.m.song_art).or_else(|| {
+            (!tuned.url.is_empty())
+                .then(|| rp_app::Pic::of_key(crate::tuner_view::tile_of(tuned.group()), 0, 0))
+        });
+        let b = small_of(pics, &mut self.m.tuned_pic, from, kit::MUSIC_TUNED);
         let roomless = !(a && b);
         if roomless && !self.dock_roomless {
             self.m.said = rp_app::Text::of(b"a small cover: no room in the picture store (R1060)");
@@ -699,6 +714,11 @@ fn small_of(
     }
     let Some(c) = cover else { return true };
     *slot = pics.alloc_exact(side / 2, side).map(|pic| {
+        if c.w == 0 {
+            pics.write(pic, |out| {
+                crate::tuner_view::paint_tile(c.key(), out, usize::from(side));
+            });
+        }
         pics.read(c, |from: &[u32]| {
             pics.write(pic, |out| shrink(from, kit::MUSIC_SLEEVE, out, side));
         });

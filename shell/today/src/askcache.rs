@@ -15,7 +15,8 @@
 //! of RAM, and answers the same question from it at once, even while the
 //! screen moves (the card is asked only when it is still). The warm-up
 //! behind Today runs every page, so the pages' answers are kept before the
-//! user first swipes to them. A write to the card forgets everything.
+//! user first swipes to them. A write to the card forgets its lists and
+//! files, never the system's packs.
 //! Host-tested; no allocation.
 
 /// The picture packs read ahead while the OS stands still, so the first
@@ -149,7 +150,15 @@ impl<'a> AskCache<'a> {
         self.next = to;
     }
 
-    /// Forgets every answer (the card was written).
+    /// A file written or taken away: the lists and files kept are read
+    /// again. The system's picture packs stay: no app's write reaches them
+    /// (R1067: every write forgot them too, and today-0270 has one album's
+    /// cover kept, then all of Music's packs read from the card again).
+    pub fn written(&mut self) {
+        self.forget(|e| !e.key[..usize::from(e.key_len)].starts_with(b"CARDPACK "));
+    }
+
+    /// Forgets every answer.
     pub fn clear(&mut self) {
         (self.n, self.next, self.tried) = (0, 0, 0);
     }
@@ -201,7 +210,12 @@ mod tests {
         }
         assert_eq!(seen.len(), AHEAD.len() - 1);
         assert!(!seen.contains(&AHEAD[1]));
-        // the card written: read again
+        // a file written: the packs kept, never read again; the lists are
+        c.put(b"CARDFILES", b"mus", b"songs");
+        c.written();
+        assert_eq!(c.get(b"CARDPACK", AHEAD[1]), Some(&b"kept already"[..]));
+        assert!(c.get(b"CARDFILES", b"mus").is_none());
+        assert_eq!(c.ahead(), None);
         c.clear();
         assert_eq!(c.ahead(), Some(AHEAD[0]));
     }

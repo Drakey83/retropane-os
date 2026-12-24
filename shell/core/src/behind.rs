@@ -89,7 +89,7 @@ impl Shell {
     /// `f` run with the program behind as the open one on its own screen
     /// (nothing else changed: menus, focus, the press, the opening),
     /// then put back behind.
-    fn with_behind<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+    pub(crate) fn with_behind<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let p = self.behind.take()?;
         let (p, r) = self.as_open(p, rp_app::system::PAGES, f);
         self.behind = p;

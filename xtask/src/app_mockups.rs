@@ -392,8 +392,12 @@ fn backdrop_mocks() -> Vec<Mock> {
             what: "R772: a station playing: the station card in the deck's place",
             prepare: Box::new(|s| {
                 let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
-                p.show_music_station(b"P 255 9 0\nR p Groove Radio\tNorthwind - Blue Hour\nQ 0 \n");
-                open(s, p);
+                p.show_music_live(
+                    b"http://g.example/1\tChristmas Vinyl\tHolidays, United States\t128K MP3\t",
+                    b"P 255 9 0\nR p Christmas Vinyl\tNorthwind - Blue Hour\nQ 0 \n",
+                    &[],
+                );
+                open_music(s, p);
             }),
         });
         // R1013, R1014 (the owner's picks H3 + F3): the build, beside the

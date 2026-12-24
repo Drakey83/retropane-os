@@ -667,15 +667,19 @@ fn albums_read_their_covers_from_their_first_songs() {
     // the first album on the screen: its cover from its track 1
     let al = p.lib.m.lib.album_order[0];
     let a = p.card_ask().unwrap();
-    assert_eq!(a.what, b"CARDCOVER");
+    assert_eq!(a.what, b"CARDART");
     let first = p.lib.m.lib.album_first(al);
     assert_eq!(p.lib.m.lib.songs[usize::from(first)].track, 1);
-    assert_eq!(a.arg.get(), format!("{first} 0").as_bytes());
+    assert_eq!(a.arg.get(), format!("128 {first}").as_bytes());
     // it has none: the made sleeve stays, and it is not asked again
     p.net_answer(false, b"", &cx);
     draw_in(&mut p, &cx);
     let a = p.card_ask().unwrap();
-    assert_ne!(a.arg.get(), format!("{first} 0").as_bytes());
+    assert_eq!(a.what, b"CARDART");
+    assert_ne!(a.arg.get(), format!("128 {first}").as_bytes());
+    // (the next not kept finished yet)
+    p.net_answer(true, &[7; 8], &cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDCOVER");
     // the next has one: read whole, drawn as its picture
     let al2 = p.lib.asking.map(|a| match a {
         Ask::Sleeve(_, al) => al,
@@ -713,7 +717,7 @@ fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
     assert!(big.len() > 64 * 1024, "{}", big.len());
     let al = p.lib.m.lib.album_order[0];
     let first = p.lib.m.lib.album_first(al);
-    let a = p.card_ask().unwrap();
+    let a = read_after_miss(&mut p, &cx);
     assert_eq!(
         (a.what, a.arg.get()),
         (&b"CARDCOVER"[..], format!("{first} 0").as_bytes())
@@ -754,12 +758,19 @@ fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
     assert_eq!(p.lib.small_len, 0, "the copy let go");
     // the sleeve read again, now from the small one; once read, it shows
     draw_in(&mut p, &cx);
-    let a = p.card_ask().unwrap();
+    let a = read_after_miss(&mut p, &cx);
     assert_eq!(
         (a.what, a.arg.get()),
         (&b"CARDCOVER"[..], format!("{first} 0").as_bytes())
     );
     feed_answer(&mut p.lib, &cx, &kept);
+    // (R1067: its finished picture kept by the small one's key, and by the
+    // big one's, which the next start asks by: then neither is read again)
+    for key in [&b"128 x0707070707070707"[..]; 2] {
+        assert_eq!(card(&mut p), Some((b"CARDARTPUT".to_vec(), key.to_vec())));
+        assert!(p.net_body(0, &mut [0; 64], &cx) > 0);
+        p.net_answer(true, b"", &cx);
+    }
     assert!(
         card(&mut p).is_none_or(|(w, _)| w != b"CARDKEEP"),
         "a small one is never kept again"
@@ -856,6 +867,163 @@ fn albums_turn_by_pen_and_d_pad() {
 
 /// The pieces of `file` answered for the cover ask in flight, from the
 /// offsets the page asks, until it is read.
+/// R1067: the next cover asked of the card's kept ones, not there: the ask
+/// that reads it.
+fn read_after_miss(p: &mut MusicApp, cx: &Ctx) -> rp_app::NetAsk {
+    assert_eq!(p.card_ask().unwrap().what, b"CARDART");
+    p.net_answer(true, &[7; 8], cx);
+    p.card_ask().unwrap()
+}
+
+/// R1067 (the owner, 2026-12-24: "it should need to load once and then
+/// never need to be loaded agin"): an album's cover is read and decoded
+/// once; its finished pixels go to the card by the key the card gave, and
+/// the next time, in a program just started, they are shown as they are.
+#[test]
+fn a_cover_is_decoded_once_and_shown_from_the_card_ever_after() {
+    let open = |cx: &Ctx| {
+        let mut p = music_app(cx);
+        while p.card_ask().is_some() {
+            p.net_answer(false, b"", cx);
+        }
+        let r = p.spot(key_of(Tab::Albums)).unwrap();
+        tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+        draw_in(&mut p, cx);
+        p
+    };
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = open(&cx);
+    let al = p.lib.m.lib.album_order[0];
+    let a = read_after_miss(&mut p, &cx);
+    assert_eq!(a.what, b"CARDCOVER");
+    feed_answer(&mut p.lib, &cx, COVER_JPEG);
+    // kept before the next is asked, by its key, whole
+    let a = p.card_ask().unwrap();
+    assert_eq!(
+        (a.what, a.arg.get()),
+        (&b"CARDARTPUT"[..], &b"128 x0707070707070707"[..])
+    );
+    let mut kept = Vec::new();
+    let mut piece = [0u8; 777];
+    loop {
+        let k = p.net_body(kept.len(), &mut piece, &cx);
+        if k == 0 {
+            break;
+        }
+        kept.extend_from_slice(&piece[..k]);
+    }
+    assert_eq!(kept.len(), 128 * 128 * 2);
+    p.net_answer(true, b"", &cx);
+    // the page's next: never this one again
+    draw_in(&mut p, &cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDART");
+    // another start: its pixels shown, nothing read or decoded
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = open(&cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDART");
+    p.net_answer(true, &kept, &cx);
+    let pic = p.view().sleeve_pic_for(al).expect("shown");
+    let same = cx.pics.unwrap().read(pic, |px| {
+        px.iter()
+            .flat_map(|w| w.to_le_bytes())
+            .eq(kept.iter().copied())
+    });
+    assert_eq!(same, Some(true));
+    draw_in(&mut p, &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDART", "the next album's, no decode");
+    // a big cover the card keeps small: kept by both the keys it gave
+    let mut both = [9u8; 16];
+    both[8..].fill(8);
+    p.net_answer(true, &both, &cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDCOVER");
+    feed_answer(&mut p.lib, &cx, COVER_JPEG);
+    for key in [&b"128 x0909090909090909"[..], b"128 x0808080808080808"] {
+        let a = p.card_ask().unwrap();
+        assert_eq!((a.what, a.arg.get()), (&b"CARDARTPUT"[..], key));
+        p.net_answer(true, b"", &cx);
+    }
+    draw_in(&mut p, &cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDART");
+    // a card with no room: this session offers it no more
+    p.net_answer(true, &[9; 8], &cx);
+    p.card_ask().unwrap();
+    feed_answer(&mut p.lib, &cx, COVER_JPEG);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDARTPUT");
+    p.net_answer(false, b"no room on the card for the kept covers", &cx);
+    draw_in(&mut p, &cx);
+    if p.card_ask().is_some_and(|a| a.what == b"CARDART") {
+        p.net_answer(true, &[5; 8], &cx);
+        p.card_ask().unwrap();
+        feed_answer(&mut p.lib, &cx, COVER_JPEG);
+        assert!(p.lib.art_put.is_none());
+    }
+}
+
+/// R1067: a radio song's cover heard before is on the card by its title:
+/// shown without the network, and one not kept still goes to the finder.
+#[test]
+fn a_radio_songs_cover_seen_before_comes_from_the_card() {
+    use crate::cloud::Hub;
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 9 0\nR p Yumi Co. Radio\tNeon Arcade - Lucid Dreams\nQ 0 \n",
+        &cx,
+    );
+    let first = p.lib.next_ask();
+    assert_eq!(first, Some(Ask::Kept(COVER, RADIO_SONG)), "the card first");
+    let a = p.card_ask().unwrap();
+    let word = a.arg.get().to_vec();
+    assert!(word.starts_with(b"176 x") && word.len() == 21, "{word:?}");
+    // not kept: the finder's, as before
+    p.net_answer(true, &[7; 8], &cx);
+    assert_eq!(p.lib.next_ask(), Some(Ask::Hub(Hub::Cover)));
+    // another song: its own name asked; kept, so shown at once
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 9 0\nR p Yumi Co. Radio\tNeon Arcade - Night Drive\nQ 0 \n",
+        &cx,
+    );
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDART");
+    assert_ne!(a.arg.get(), &word[..]);
+    p.net_answer(true, &[0x11; 176 * 176 * 2], &cx);
+    assert!(matches!(p.lib.m.cover, Thumb::Made(_)));
+    assert!(
+        p.lib.m.song_art,
+        "the song's, so the tuned card shows it too"
+    );
+    assert_ne!(p.lib.next_ask(), Some(Ask::Hub(Hub::Cover)));
+}
+
+/// R1067 (today-0270: one album of six songs with no cover to be found
+/// asked the network six times): "Find all missing covers" asks for an
+/// album once.
+#[test]
+fn an_album_with_no_cover_to_be_found_is_looked_up_once() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = details(&cx);
+    let songs = b"0|One|A|Album A|1|60\n1|Two|A|Album A|2|60\n2|Three|A|Album A|3|60\n3|Four|B|Album B|1|60\n";
+    p.lib.m.lib.add(0, songs);
+    let words = super::Song::of(0, b"One\nA\nAlbum A\n0 - -\n");
+    p.lib.m.sweep = Some(crate::shared::Sweep {
+        at: 0,
+        of: 4,
+        found: 0,
+        words,
+        find: Find::Asking,
+        last: Find::Idle,
+        one: None,
+    });
+    assert_eq!(p.net_ask().unwrap().what, b"COVER");
+    p.net_answer(false, b"no cover for that album", &cx);
+    assert_eq!(p.lib.m.sweep.unwrap().at, 3, "on to the next album");
+}
+
 fn feed_answer(p: &mut super::media::Media, cx: &Ctx, file: &[u8]) {
     let mut at = 0usize;
     loop {
@@ -2657,7 +2825,7 @@ fn the_cards_reads_go_before_the_pcs() {
     draw_in(&mut p, &cx);
     let a = p.card_ask().expect("an ask");
     assert_eq!(
-        a.what, b"CARDCOVER",
+        a.what, b"CARDART",
         "the album's cover first, not the PC's page"
     );
 }
@@ -4032,10 +4200,26 @@ fn radios_tuned_card_shows_the_playing_songs_cover() {
     p.lib.m.cover = Thumb::Made(cover);
     let tuned_card = |p: &mut MusicApp, cx: &Ctx| {
         let f = draw_in(p, cx);
-        let pic = p.lib.m.tuned_pic.map(|(k, _)| k);
+        let pic = p
+            .lib
+            .m
+            .tuned_pic
+            .filter(|(_, from)| from.w > 0)
+            .map(|(k, _)| k);
         f.cmds()
             .any(|c| matches!(c, Cmd::Pic16 { pic: k, .. } if Some(*k) == pic))
     };
+    // R1060: with no cover, the bar has the tile the card has, and the
+    // page fits its frame with room for the shell's own (its bar, the
+    // clock, the softkeys)
+    p.lib.m.cover = Thumb::No;
+    draw_in(&mut p, &cx);
+    p.lib.dock_cover(&cx);
+    let f = draw_in(&mut p, &cx);
+    assert!(p.lib.m.dock_pic.is_some(), "the station's tile on the bar");
+    let n = f.cmds().count();
+    assert!(!f.overflowed() && n <= 216, "{n} commands");
+    p.lib.m.cover = Thumb::Made(cover);
     // the station's own sleeve, not the song's: its tile
     p.lib.m.song_art = false;
     assert!(!tuned_card(&mut p, &cx));
@@ -4043,5 +4227,81 @@ fn radios_tuned_card_shows_the_playing_songs_cover() {
     assert!(
         tuned_card(&mut p, &cx),
         "the song's cover on the tuned card"
+    );
+}
+
+/// R1013 H3 (the owner, 2026-12-24: "no album art for this channel, if it
+/// doesnt have one why doesnt it display the default radio icon we
+/// made?"): a station with no cover shows its made sleeve on the deck,
+/// its name on it, never the plain color.
+#[test]
+fn a_station_with_no_cover_shows_its_made_sleeve() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    give_art(&mut p.lib, &cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 87 0 00000000 0 0 0\nQ 0 \nR p Christmas Vinyl\tSilent Night by George Beverly Shea\n",
+        &cx,
+    );
+    assert_eq!(p.lib.m.cover, Thumb::No);
+    let f = draw_in(&mut p, &cx);
+    let t = texts(&f);
+    assert!(
+        t.contains(&b"Christmas Vinyl".to_vec()),
+        "its name on the sleeve: {t:?}"
+    );
+    let (x, y) = (
+        super::shared::MARGIN + super::shared::STAGE.0,
+        super::shared::STAGE.1,
+    );
+    let plain = f.cmds().any(|c| {
+        matches!(c, Cmd::Fill { r, color } if *color == super::shared::SLEEVE && r.x == x
+            && r.w == rp_app::kit::MUSIC_SLEEVE && r.h == rp_app::kit::MUSIC_SLEEVE && r.y >= y)
+    });
+    assert!(!plain, "never the plain sleeve's color");
+    // the bar under the library shows that tile too, never the plain color
+    let r = p.spot(key_of(Tab::Albums)).unwrap();
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    let f = draw_in(&mut p, &cx);
+    let kept = kit::keep(super::shared::SLEEVE);
+    assert!(
+        !f.cmds()
+            .any(|c| matches!(c, Cmd::Tint { r, color } if *color == kept && r.w == super::library::DOCK_COVER)),
+        "the bar's plain color for a station"
+    );
+}
+
+/// R1060 (the owner, 2026-12-24: "same song different album art somehow,
+/// on music card and music player"; today-0270: "the picture before kept
+/// till it comes", then "no cover for that song"): a station's next song
+/// with no cover never shows the song before's; its picture is let go.
+#[test]
+fn a_station_song_with_no_cover_never_shows_the_song_befores() {
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let mut p = music_app(&cx);
+    p.lib.m.song.n = Some(RADIO_SONG);
+    let before = pool
+        .alloc_exact(kit::MUSIC_SLEEVE / 2, kit::MUSIC_SLEEVE)
+        .unwrap();
+    p.lib.m.cover = Thumb::Made(before);
+    p.lib.song_cover(b"Walm - Silent Night");
+    assert_eq!(
+        p.lib.m.cover,
+        Thumb::Made(before),
+        "kept while it is looked for"
+    );
+    p.lib.asking = Some(Ask::Hub(crate::cloud::Hub::CoverTaken));
+    p.net_answer(true, b"!no cover for that song", &cx);
+    assert!(
+        !matches!(p.lib.m.cover, Thumb::Made(_)),
+        "{:?}",
+        p.lib.m.cover
+    );
+    assert!(
+        pool.read(before, |_: &[u32]| ()).is_none(),
+        "the song before's picture let go"
     );
 }

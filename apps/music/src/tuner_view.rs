@@ -41,8 +41,8 @@ const GENRES: [&[u8]; 16] = [
     b"Vaporwave",
 ];
 
-/// A genre's two colors (LegacySync's sleeve's, `radio::sleeve::colors`).
-fn colors(group: &[u8]) -> (u32, u32) {
+/// Which of the eight tiles `group` has.
+pub fn tile_of(group: &[u8]) -> u32 {
     let k = GENRES
         .iter()
         .position(|g| g.eq_ignore_ascii_case(group))
@@ -52,7 +52,57 @@ fn colors(group: &[u8]) -> (u32, u32) {
                 a.wrapping_mul(31).wrapping_add(usize::from(c))
             })
         });
-    match k % 8 {
+    k as u32 % 8
+}
+
+/// The station playing's genre, if it was tuned here (its tile's colors,
+/// the same wherever it shows).
+pub fn playing_group(m: &Music) -> &[u8] {
+    let tuned = Station::read(m.tune.tuned.get());
+    if !tuned.url.is_empty() && tuned.url == m.url.get() {
+        tuned.group()
+    } else {
+        b""
+    }
+}
+
+/// Tile `k`'s band `t` of eight.
+fn band(k: u32, t: u32) -> u32 {
+    let (a, b) = tile_colors(k);
+    let c = |s: u32| {
+        let (x, y) = ((a >> s) & 0xFF, (b >> s) & 0xFF);
+        (x * (7 - t) + y * t) / 7
+    };
+    0xFF00_0000 | c(16) << 16 | c(8) << 8 | c(0)
+}
+
+/// Tile `k` painted `side` a side at 16 bits (two pixels a word), its
+/// bands, sheen and rim as [`tile_on`] draws them.
+#[optimize(size)]
+#[inline(never)]
+pub fn paint_tile(k: u32, out: &mut [u32], side: usize) {
+    for (i, w) in out.iter_mut().enumerate().take(side * side / 2) {
+        let (x, y) = (i * 2 % side, i * 2 / side);
+        let c = band(k, (y * 8 / side) as u32);
+        let light = match y {
+            0 => 0x80,
+            y if y < side / 3 => 0x22,
+            _ => 0,
+        };
+        let px = |x: usize| {
+            let l = |s: u32| {
+                let v = c >> s & 0xFF;
+                (v + (255 - v) * light / 255) as u8
+            };
+            u32::from(super::to565(l(16), l(8), l(0), x, y))
+        };
+        *w = px(x) | px(x + 1) << 16;
+    }
+}
+
+/// A tile's two colors (LegacySync's sleeve's, `radio::sleeve::colors`).
+fn tile_colors(k: u32) -> (u32, u32) {
+    match k {
         0 => (0xFFDB_42A8, 0xFF29_9EDB),
         1 => (0xFF1A_295C, 0xFFDB_9433),
         2 => (0xFF1F_334D, 0xFF9E_BDDB),
@@ -104,6 +154,36 @@ pub fn station_at<'a>(
                 cover: r.cover.as_bytes(),
             })
         }
+    }
+}
+
+/// A station's tile at `r`, each part put on the screen by `on` (the page's
+/// scroll, or as it is on the bar).
+#[optimize(size)]
+#[inline(never)]
+pub fn tile_on(f: &mut Frame, r: Rect, group: &[u8], on: &dyn Fn(Rect) -> Option<Rect>) {
+    let mix = |t: u32| kit::keep(band(tile_of(group), t));
+    for k in 0..8u16 {
+        let band = Rect::new(r.x, r.y + k * r.h / 8, r.w, r.h / 8 + 1);
+        if let Some(s) = on(band) {
+            f.push(Cmd::Tint {
+                r: s,
+                color: mix(u32::from(k)),
+            });
+        }
+    }
+    // the glass's sheen and rim
+    if let Some(s) = on(Rect::new(r.x, r.y, r.w, r.h / 3)) {
+        f.push(Cmd::Tint {
+            r: s,
+            color: kit::keep(0x22FF_FFFF),
+        });
+    }
+    if let Some(s) = on(Rect::new(r.x, r.y, r.w, 1)) {
+        f.push(Cmd::Tint {
+            r: s,
+            color: kit::keep(0x80FF_FFFF),
+        });
     }
 }
 
@@ -257,11 +337,13 @@ impl<H: Host> View<'_, H> {
                 // "no album art here either"): the station tuned and playing
                 // a song whose cover came, that cover, as on the hero
                 let art = Rect::new(c.x + 12, c.y + 11, 112, 112);
+                let tile = tile_of(st.group());
                 let song = self.m.tuned_pic.filter(|&(_, from)| {
-                    tuned
-                        && self.m.song_art
-                        && self.m.station.is_some_and(|s| s.phase == b'p')
-                        && self.m.cover == crate::Thumb::Made(from)
+                    (from.w == 0 && from.key() == tile)
+                        || tuned
+                            && self.m.song_art
+                            && self.m.station.is_some_and(|s| s.phase == b'p')
+                            && self.m.cover == crate::Thumb::Made(from)
                 });
                 match (song, self.s.screen(art)) {
                     (Some((pic, _)), Some(s)) if s.h == art.h => f.push(Cmd::Pic16 {
@@ -615,40 +697,59 @@ impl<H: Host> View<'_, H> {
         }
     }
 
-    /// A station's tile in its genre's colors (its sleeve is the deck's).
+    /// R1013 H3, the owner's pick (2026-12-23): a station's sleeve with no
+    /// cover: black glass, the station's tile in its genre's colors where
+    /// its logo would be, its name along the foot.
     #[optimize(size)]
     #[inline(never)]
-    fn tile(&mut self, f: &mut Frame, r: Rect, group: &[u8]) {
-        let (a, b) = colors(group);
-        let mix = |t: u32| {
-            let c = |s: u32| {
-                let (x, y) = ((a >> s) & 0xFF, (b >> s) & 0xFF);
-                (x * (7 - t) + y * t) / 7
-            };
-            kit::keep(0xFF00_0000 | c(16) << 16 | c(8) << 8 | c(0))
+    pub fn station_sleeve(&self, f: &mut Frame, cx: &Ctx, r: Rect) {
+        let st = self.m.station;
+        let tuned = Station::read(self.m.tune.tuned.get());
+        let ours = !tuned.url.is_empty() && tuned.url == self.m.url.get();
+        let name: &[u8] = match (ours, &st) {
+            (true, _) => tuned.name,
+            (false, Some(s)) if !s.name.is_empty() => s.name.get(),
+            _ => Station::read(self.m.url.get()).name,
         };
-        for k in 0..8u16 {
-            let band = Rect::new(r.x, r.y + k * r.h / 8, r.w, r.h / 8 + 1);
+        // black glass, lit a little at its top
+        for k in 0..4u16 {
+            let band = Rect::new(r.x, r.y + k * r.h / 4, r.w, r.h / 4 + 1);
             if let Some(s) = self.s.screen(band) {
-                f.push(Cmd::Tint {
+                let c = 0x1A - 0x05 * u32::from(k);
+                f.push(Cmd::Fill {
                     r: s,
-                    color: mix(u32::from(k)),
+                    // (black in the light look too: its name is light)
+                    color: kit::keep(0xFF00_0000 | c << 16 | c << 8 | (c + 4)),
                 });
             }
         }
-        // the glass's sheen and rim
-        if let Some(s) = self.s.screen(Rect::new(r.x, r.y, r.w, r.h / 3)) {
-            f.push(Cmd::Tint {
-                r: s,
-                color: kit::keep(0x22FF_FFFF),
-            });
+        // the tile where its logo would be (the mock-up's place: 22%, 14%,
+        // 56% a side)
+        let side = r.w * 56 / 100;
+        self.tile(
+            f,
+            Rect::new(r.x + r.w * 22 / 100, r.y + r.h * 14 / 100, side, side),
+            playing_group(self.m),
+        );
+        if let Some(s) = self.s.screen(r)
+            && s.h == r.h
+        {
+            let w = cx.fonts.label.width(name).min(r.w - 16);
+            kit::fitted(
+                f,
+                r.x + (r.w - w) / 2,
+                s.y + r.h - 16,
+                cx.fonts.label,
+                kit::keep(0xFFE8_ECF0),
+                name,
+                r.w - 16,
+            );
         }
-        if let Some(s) = self.s.screen(Rect::new(r.x, r.y, r.w, 1)) {
-            f.push(Cmd::Tint {
-                r: s,
-                color: kit::keep(0x80FF_FFFF),
-            });
-        }
+    }
+
+    /// A station's tile in its genre's colors (its sleeve is the deck's).
+    fn tile(&self, f: &mut Frame, r: Rect, group: &[u8]) {
+        tile_on(f, r, group, &|r| self.s.screen(r));
     }
 
     /// The saved station at `url`, if it is.
@@ -925,8 +1026,9 @@ impl<H: Host> View<'_, H> {
         // wherever the station was tuned)
         self.m.sleeve_off = !self.m.song_art
             && (!ours || self.m.song.n != Some(super::RADIO_SONG) || !self.m.hub_song.is_empty());
+        self.m.on_station = true;
         self.deck(f, cx, top, playing, Some(song));
-        self.m.sleeve_off = false;
+        (self.m.sleeve_off, self.m.on_station) = (false, false);
     }
 
     /// Music's Now page while a station plays: the station on the deck,
