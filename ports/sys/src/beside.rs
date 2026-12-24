@@ -48,12 +48,18 @@
 //! render ended (20 of 20); none of the ~150 armed in a render's first
 //! 3.1 ms lost one. Each loss also cost 4 s of strict order, so only 237
 //! frames of ~3,000 went beside. A TA now goes beside only in the
-//! render's first [`EARLY_US`] (the measured 3.1 ms less a margin), and
-//! only when its bound says it ends first. Why it wins: the window is the
+//! render's first [`EARLY_US`], and only when its bound says it ends
+//! first. R1044 (run today-0252, the os-slim build): the window measured
+//! again, narrower: all 10 lost scenes of its frame log were armed
+//! 2.17-2.57 ms into the render (each again 8.4-9.7 ms before the loss,
+//! the render 10.7-12.0 ms old, as in today-0237), with 17 losses in all
+//! costing ~68 s of strict order of 150 (661 frames beside, 29.8 fps; R1001's
+//! run had 1,072 and 1). The window is now 2.0 ms: ~25 of 403 good arms
+//! fell after it, every loss after it. Why it wins: the window is the
 //! hardware's own answer in this game, not a guess at the chip's insides.
 
 /// A TA beside a render only this early in the render (us).
-pub const EARLY_US: u32 = 2_500;
+pub const EARLY_US: u32 = 2_000;
 /// TAs remembered (their rates); renders' ring.
 pub const WINDOW: usize = 32;
 /// Renders the render in flight is bounded by: the last ones.
@@ -207,7 +213,11 @@ mod tests {
         let mut b = filled(22_000, 12_900, 26_000);
         // TA 12.9 + 1.6 + 2.5 = 17.0 ms against a 22 ms floor
         assert!(b.safe(26_000, 0, 0));
-        assert!(b.safe(26_000, 2_500, 0));
+        assert!(b.safe(26_000, 2_000, 0));
+        assert!(
+            !b.safe(26_000, 2_169, 0),
+            "today-0252: lost from 2.17 ms in"
+        );
         assert!(!b.safe(26_000, 3_200, 0), "today-0237: lost from 3.2 ms in");
     }
 
