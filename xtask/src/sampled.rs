@@ -631,7 +631,10 @@ mod tests {
             "{r}"
         );
         // 7 samples in 70 ms of frames: one each 10 ms
-        assert!(r.contains("the sampler's rate in these frames: 100 a second"), "{r}");
+        assert!(
+            r.contains("the sampler's rate in these frames: 100 a second"),
+            "{r}"
+        );
         assert!(r.contains("30.00   0.00 +30.00  engine: SV_Physics"), "{r}");
         assert!(r.contains("20.00  20.00  +0.00  engine: R_Draw"), "{r}");
         let mut short = b.clone();
