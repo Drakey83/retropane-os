@@ -683,14 +683,27 @@ struct Splice {
 
 /// The splice of `p` into the generated route `v`, or why none.
 fn splice(v: &Ours, p: &[Pt]) -> Result<Splice, String> {
+    // what the game needs and a speedrun may skip (the HEV suit: runners
+    // glitch past c1a0d's airlock without it): the generated route is kept
+    // to it, and the demo's path joins only after (K13 PC: the taught
+    // c1a0d ran past the suit, the airlock stayed shut)
+    let kept = v
+        .body
+        .iter()
+        .rposition(|l| l.trim_start().starts_with("then touch the HEV suit"))
+        .map_or(0, |i| i + 1);
     let pts: Vec<(usize, [f32; 3])> = v
         .body
         .iter()
         .enumerate()
+        .skip(kept)
         .filter(|(_, l)| !l.trim_start().starts_with("then"))
         .filter_map(|(i, l)| point(l).map(|g| (i, g)))
         .collect();
     let Some(&(_, start)) = pts.first() else {
+        if kept > 0 {
+            return Err("the HEV suit is the generated route's last stop".into());
+        }
         // no generated route: the path whole, unchecked
         return Ok(Splice {
             head: 0,

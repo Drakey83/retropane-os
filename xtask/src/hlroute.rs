@@ -1687,6 +1687,12 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
 /// [`route`], `came` where his feet will be when he arrives (the last
 /// map's route's end carried by the landmark), when that is known: the
 /// start is the place of the entry box nearest it.
+/// The HEV suit: `item_suit`, or the `world_items` that is one (type 45,
+/// Valve's maps: c1a0d's locker).
+fn is_suit(e: &Ent) -> bool {
+    e.class() == "item_suit" || (e.class() == "world_items" && e.get("type") == Some("45"))
+}
+
 pub fn route_from(
     s: &dyn Space,
     nav: &Nav,
@@ -1772,6 +1778,31 @@ pub fn route_from(
                 }
                 _ => notes.push("the level change is fired by the map itself: wait".into()),
             }
+        }
+    }
+    // the HEV suit, first: the game needs it (Barney opens c1a0d's
+    // airlock only to a player wearing it, "!BA_hevno"; without it no HUD,
+    // so the X51v would draw and be timed on a different game). A pickup
+    // is a touch: his feet within 32 across and a step up or down of where
+    // it lies (K13 PC: the taught route ran past c1a0d's suit locker, the
+    // airlock stayed shut and the level change was forced)
+    for e in ents.iter().filter(|e| is_suit(e)) {
+        let o = e.origin();
+        let nodes: HashSet<u32> = nav
+            .near(o, 48.0)
+            .into_iter()
+            .filter(|&i| {
+                let f = nav.feet(i);
+                (f[0] - o[0]).hypot(f[1] - o[1]) <= 32.0 && (f[2] - o[2]).abs() <= 48.0
+            })
+            .collect();
+        if !nodes.is_empty() {
+            targets.push_front(Target {
+                nodes,
+                aim: o,
+                say: "touch the HEV suit".into(),
+                opens: None,
+            });
         }
     }
     let mut opened: HashSet<usize> = HashSet::new();

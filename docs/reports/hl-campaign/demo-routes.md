@@ -11,7 +11,7 @@
 | c0a0d | c0a0c | c0a0e | generated (no demo visit) |
 | c0a0e | c0a0d | c1a0 | generated (no demo visit) |
 | c1a0 | c0a0e | c1a0d | the demo's, 16 points, 2396 units, back on the generated route before the exit |
-| c1a0d | c1a0 | c1a0a | the demo's, 23 points, 4814 units |
+| c1a0d | c1a0 | c1a0a | the demo's, 16 points, 3547 units |
 | c1a0a | c1a0d | c1a0b | the demo's, 41 points, 6662 units |
 | c1a0b | c1a0a | c1a0e | the demo's, 48 points, 4920 units |
 | c1a0e | c1a0b | c1a0c | the demo's, 33 points, 3051 units, back on the generated route before the exit |
