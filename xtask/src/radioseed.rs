@@ -166,7 +166,7 @@ fn catalog(day: u32) -> Result<Vec<u8>, String> {
     if st.is_empty() {
         return Err("the directory gave no stations".into());
     }
-    st.sort_by(|a, b| b.0.cmp(&a.0));
+    st.sort_by_key(|s| std::cmp::Reverse(s.0));
     // the last change it holds: the next update asks from there
     let changed = fetch_path("/json/stations/changed?limit=1&reverse=true", 60).unwrap_or_default();
     let mut change = [b'0'; 36];

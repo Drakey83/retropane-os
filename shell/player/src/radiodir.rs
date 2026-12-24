@@ -1464,7 +1464,7 @@ pub fn search(
         if got == 0 {
             break;
         }
-        for e in chunk[..got * ENTRY].chunks_exact(ENTRY) {
+        for e in chunk[..got * ENTRY].as_chunks::<ENTRY>().0 {
             at[n_at] = u32::from_le_bytes([e[KEY], e[KEY + 1], e[KEY + 2], e[KEY + 3]]);
             n_at += 1;
         }
