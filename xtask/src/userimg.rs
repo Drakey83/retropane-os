@@ -369,7 +369,14 @@ pub fn package_all(release: &Path) -> Result<(), String> {
         )
         .map_err(|why| format!("{name}.pe doesn't load in an app's own memory ({why:?})"))?;
         let out = release.join(format!("{name}.pe"));
-        std::fs::write(&out, &pe).map_err(|e| format!("{}: {e}", out.display()))?;
+        // R1036, R1041 (the owner, 2026-12-24: "this is taking too long";
+        // the kit's stage and load each compiled the kernel and rp-today
+        // again, ten minutes): the kernel's build watches these files, so
+        // one written again with the same bytes, a new time, rebuilt it
+        // and the OS on every packaging. Its time kept when nothing changed.
+        if std::fs::read(&out).ok().as_deref() != Some(&pe[..]) {
+            std::fs::write(&out, &pe).map_err(|e| format!("{}: {e}", out.display()))?;
+        }
         // the file, and what it takes open, its zeroed RAM too
         eprintln!(
             "    {name}.pe: {} bytes, {} laid out ({pages} pages, its own from {})",
