@@ -932,9 +932,14 @@ static int Bot_StandIn( const vec3_t mn, const vec3_t mx, vec3_t out, int *ducke
 
 	VectorAverage( mn, mx, c );
 	*ducked = 0;
-	for( int k = 0; k < 5; k++ )
+	/* from its bottom, its middle and its top: a tall trigger's middle
+	   can be in the wall over the door it fills (c1a4b's to c1a4f, 318
+	   high, its door the lowest 110, K13 PC) */
+	for( int k = 0; k < 15; k++ )
 	{
-		VectorSet( from, c[0] + off[k][0], c[1] + off[k][1], Q_max( c[2], mn[2] + 37.0f ));
+		float hz = k < 5 ? mn[2] + 37.0f : k < 10 ? c[2] : mx[2] - 37.0f;
+
+		VectorSet( from, c[0] + off[k % 5][0], c[1] + off[k % 5][1], Q_max( hz, mn[2] + 37.0f ));
 		VectorCopy( from, down );
 		down[2] = mn[2] - 72.0f;
 		tr = SV_MoveNoEnts( from, bot_stand_min, bot_stand_max, down, MOVE_NOMONSTERS, NULL );
@@ -949,9 +954,11 @@ static int Bot_StandIn( const vec3_t mn, const vec3_t mx, vec3_t out, int *ducke
 	}
 	/* ducked, on a floor in it (c1a2b's change to c1a2c is in a vent,
 	   44 high: the standing hull never fits, K13 PC) */
-	for( int k = 0; k < 5; k++ )
+	for( int k = 0; k < 10; k++ )
 	{
-		VectorSet( from, c[0] + off[k][0], c[1] + off[k][1], Q_max( c[2], mn[2] + 19.0f ));
+		float hz = k < 5 ? mn[2] + 19.0f : c[2];
+
+		VectorSet( from, c[0] + off[k % 5][0], c[1] + off[k % 5][1], Q_max( hz, mn[2] + 19.0f ));
 		VectorCopy( from, down );
 		down[2] = mn[2] - 54.0f;
 		tr = SV_MoveNoEnts( from, bot_duck_min, bot_duck_max, down, MOVE_NOMONSTERS, NULL );
