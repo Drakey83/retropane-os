@@ -384,7 +384,9 @@ fn find_local(d: &mut Dir, card: &mut Card, start: u32, words: &[u8]) -> bool {
     else {
         return false;
     };
-    let mut w = Writer::new(false);
+    // (the writer's sector buffer in its own static: the stack rule's
+    // 4 KB a frame, the search's own working room beside it)
+    FIND_W.with(|w| *w = Writer::new(false));
     let (mut reads, mut ok) = (0u32, true);
     let n = rp_today::cardread::with(|scratch| {
         // (the catalog's reads and the file's writes take turns on the
@@ -413,8 +415,10 @@ fn find_local(d: &mut Dir, card: &mut Card, start: u32, words: &[u8]) -> bool {
                 let _ = (f.next(), f.next(), f.next());
                 f.next().unwrap_or(&[])
             };
-            ok &= w.add(line, g, &mut |sector, b| {
-                vol.borrow_mut().0.stage_write(&staged, sector, b).is_ok()
+            ok &= FIND_W.with(|w| {
+                w.add(line, g, &mut |sector, b| {
+                    vol.borrow_mut().0.stage_write(&staged, sector, b).is_ok()
+                })
             });
             ok
         })
@@ -422,8 +426,10 @@ fn find_local(d: &mut Dir, card: &mut Card, start: u32, words: &[u8]) -> bool {
     let day = today();
     let len = ok
         .then(|| {
-            w.finish(day, &mut |sector, b| {
-                v.stage_write(&staged, sector, b).is_ok()
+            FIND_W.with(|w| {
+                w.finish(day, &mut |sector, b| {
+                    v.stage_write(&staged, sector, b).is_ok()
+                })
             })
         })
         .flatten();
@@ -443,12 +449,16 @@ fn find_local(d: &mut Dir, card: &mut Card, start: u32, words: &[u8]) -> bool {
         return false;
     }
     let k = What::Find.slot();
-    (d.heads[k], d.looked[k]) = (w.head, true);
+    (d.heads[k], d.looked[k]) = (FIND_W.with(|w| w.head), true);
     let m = words.len().min(64);
     d.found.0[..m].copy_from_slice(&words[..m]);
     d.found.1 = m as u8;
     true
 }
+
+/// R1055: the offline search's file writer (its sector buffer kept off
+/// the stack).
+static FIND_W: rt::Global<Writer> = rt::Global::new(Writer::new(false));
 
 /// List `what`'s index off the card, read once a run (and kept as written).
 #[inline(never)]

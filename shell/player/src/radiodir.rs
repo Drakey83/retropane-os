@@ -1400,6 +1400,7 @@ fn line_has(line: &[u8], word: &[u8]) -> bool {
 /// each line handed to `each` (`false`: enough). `read(at, out)` reads the
 /// catalog's bytes at `at`: how many came. The first word is looked up in
 /// the index; the others checked on each line. Its count.
+#[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 pub fn search(
     c: &Catalog,
