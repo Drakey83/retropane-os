@@ -11137,3 +11137,41 @@ fn delete_held_repeats_then_clears_a_line_and_a_tap_deletes_one() {
         "no delete after sliding off: {after:?}"
     );
 }
+
+/// The owner, 2026-12-24: "I would like the low power mode to say the
+/// weather location above there it shows the weather icon": the face's
+/// weather has its place's name over the glyph, once a forecast is known.
+#[test]
+fn the_low_power_face_names_the_weathers_place_over_its_icon() {
+    let mut s = shell(false);
+    drawn(&mut s);
+    let mut fc = rp_weather::sample();
+    fc.place = rp_weather::Name::new("Perryville");
+    s.set_forecast(fc);
+    s.set_battery(Battery {
+        mv: 3_800,
+        docked: false,
+        level: 64,
+    });
+    s.input(Input::Key(Key::Down));
+    let t = s.now;
+    s.tick(t + IDLE_BATTERY_MS + 10);
+    assert!(s.on_standby());
+    let f = drawn(&mut s);
+    let place = f.cmds().find_map(|c| match c {
+        Cmd::Text { text, baseline, .. } if f.text_of(*text) == b"Perryville" => Some(*baseline),
+        _ => None,
+    });
+    let place_y = place.expect("the place named on the face");
+    let icon_y = f
+        .cmds()
+        .find_map(|c| match c {
+            Cmd::Pic { y, .. } => Some(*y),
+            _ => None,
+        })
+        .unwrap_or(72);
+    assert!(
+        i32::from(place_y) < i32::from(icon_y),
+        "over the icon: {place_y} {icon_y}"
+    );
+}

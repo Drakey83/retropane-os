@@ -220,6 +220,24 @@ impl Shell {
         // the glyph large, the degrees centred under it, the pair over the
         // time (the owner, 2026-12-11: "the temperaure undeneath the icon")
         let top = 72;
+        // the owner, 2026-12-24: "the low power mode to say the weather
+        // location above there it shows the weather icon": the place's
+        // name centred over the glyph, cut to the face's width
+        let place = self.wx.place.as_bytes();
+        let ui = self.fonts.ui;
+        let mut k = place.len();
+        while k > 0 && ui.width(&place[..k]) > W - 32 {
+            k -= 1;
+        }
+        let all = Rect::new(0, 0, W, H);
+        self.centred(
+            f,
+            all,
+            top as u16 - 14,
+            ui,
+            DIM,
+            place[..k].trim_ascii_end(),
+        );
         if let Some(p) = pic {
             f.push(Cmd::Pic {
                 x: (W - side) / 2,
