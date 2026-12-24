@@ -29,7 +29,7 @@ pub(crate) const BAR: Rect = Rect::new(8, DOCK.y + DOCK.h - 42, W - 16, 42);
 pub const DOCK_OVER_TABS: Rect = Rect::new(DOCK.x, BAR.y - 4 - DOCK.h, DOCK.w, DOCK.h);
 /// The band's foot: the list starts under it.
 pub(crate) const BAND_FOOT: u16 = kit::BAND_TOP + kit::TITLE_BAND;
-const TAB_W: u16 = (BAR.w - 48) / 5;
+const TAB_W: u16 = (BAR.w - 48) / WORDS.len() as u16;
 pub const FIND: Rect = Rect::new(BAR.right() - 46, BAR.y, 44, BAR.h);
 /// The player's dock.
 pub const DOCK: Rect = Rect::new(8, 526, W - 16, 70);
@@ -91,7 +91,11 @@ pub(crate) fn black_glass(f: &mut Frame, cx: &Ctx, r: Rect) {
 }
 
 /// The tabs' words along the top ([`TABS`] but Now Playing).
-const WORDS: [&[u8]; 5] = [b"Albums", b"Songs", b"Artists", b"Genres", b"Lists"];
+/// Radio the last (R1024, the owner's pick 1, 2026-12-23): it opens the
+/// tuner, not a tab.
+const WORDS: [&[u8]; 6] = [
+    b"Albums", b"Songs", b"Artists", b"Genres", b"Lists", b"Radio",
+];
 
 pub const fn tab_rect(k: usize) -> Rect {
     Rect::new(BAR.x + 2 + k as u16 * TAB_W, BAR.y, TAB_W, BAR.h)
@@ -123,12 +127,13 @@ impl<H: Host> View<'_, H> {
             self.find_bar(f, cx);
             return;
         }
-        for (k, (word, t)) in WORDS.iter().zip(&TABS[1..]).enumerate() {
+        for (k, word) in WORDS.iter().enumerate() {
             let r = tab_rect(k);
-            let h = H::of(Target::Tab(k as u8 + 1));
+            let t = TABS.get(k + 1).copied();
+            let h = t.map_or(H::of(Target::Tuner), |_| H::of(Target::Tab(k as u8 + 1)));
             self.s.dots.add(r, h);
             let st = match self.s.state(h) {
-                KeyState::Rest if self.m.app() == Some(*t) => KeyState::On,
+                KeyState::Rest if t.is_some() && self.m.app() == t => KeyState::On,
                 st => st,
             };
             if st != KeyState::Rest {

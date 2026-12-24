@@ -156,7 +156,7 @@ impl Media {
         self.healed_at = cx.ms;
         let gone = |t: Thumb| matches!(t, Thumb::Made(p) if pics.read(p, |_| ()).is_none());
         // (a tonearm piece is read again at the place the arm is at)
-        let mut lost = 0;
+        let mut lost = 0u32;
         for a in &mut self.m.art {
             if gone(*a) {
                 *a = Thumb::No;
@@ -198,14 +198,11 @@ impl Media {
             }
         }
         if lost > 0 {
-            let mut said = [0u8; 64];
-            let mut line = rp_app::Bytes::new(&mut said);
-            let _ = core::fmt::Write::write_fmt(
-                &mut line,
-                format_args!("the deck's pictures: {lost} gone, read again (R923)"),
-            );
-            let k = line.len();
-            self.m.said = Text::of(&said[..k]);
+            self.say(&[
+                Bit::T(b"the deck's pictures: "),
+                Bit::N(u64::from(lost)),
+                Bit::T(b" gone, read again (R923)"),
+            ]);
         }
     }
 
@@ -406,24 +403,18 @@ impl Media {
         self.cover_at = Text::of(if whole { cover } else { b"" });
         // in the card log: what came with it (kit os-0041: no cover and no
         // length, and nothing said where they were lost)
-        let mut said = [0u8; 96];
-        let mut line = rp_app::Bytes::new(&mut said);
-        let _ = core::fmt::Write::write_fmt(
-            &mut line,
-            format_args!(
-                "Spotify's song, {} s long, {}",
-                s.long / 1000,
-                if whole {
-                    "its cover named"
-                } else if cover.is_empty() {
-                    "no cover named"
-                } else {
-                    "its cover's address too long"
-                }
-            ),
-        );
-        let n = line.len();
-        self.m.said = Text::of(&said[..n]);
+        self.say(&[
+            Bit::T(b"Spotify's song, "),
+            Bit::N(u64::from(s.long / 1000)),
+            Bit::T(b" s long, "),
+            Bit::T(if whole {
+                b"its cover named"
+            } else if cover.is_empty() {
+                b"no cover named"
+            } else {
+                b"its cover's address too long"
+            }),
+        ]);
         self.m.song = Song {
             n: Some(RADIO_SONG),
             title: Text::of(s.name.as_bytes()),
@@ -738,21 +729,17 @@ impl Media {
             self.m.said = Text::of(b"Spotify's cover: its JPEG not read");
             return;
         }
-        let mut said = [0u8; 48];
-        let mut line = rp_app::Bytes::new(&mut said);
-        let _ = core::fmt::Write::write_fmt(
-            &mut line,
-            format_args!(
-                "{}'s cover: in, {w} x {h}",
-                if self.m.song.n == Some(RADIO_SONG) {
-                    "Spotify"
-                } else {
-                    "the card song"
-                }
-            ),
-        );
-        let k = line.len();
-        self.m.said = Text::of(&said[..k]);
+        self.say(&[
+            Bit::T(if self.m.song.n == Some(RADIO_SONG) {
+                b"Spotify"
+            } else {
+                b"the card song"
+            }),
+            Bit::T(b"'s cover: in, "),
+            Bit::N(u64::from(w)),
+            Bit::T(b" x "),
+            Bit::N(u64::from(h)),
+        ]);
     }
 
     pub fn thumb_piece(&mut self, n: u8, ok: bool, body: &[u8], cx: &Ctx) {
@@ -895,17 +882,12 @@ impl Media {
                 rp_pim::jpeg_out::encode_side(side, &|x, y| dec.rgb(sums, x, y), q, &mut small[..])
             });
         });
-        let mut said = [0u8; 96];
-        let mut line = rp_app::Bytes::new(&mut said);
-        let _ = core::fmt::Write::write_fmt(
-            &mut line,
-            format_args!(
-                "a cover of {from} bytes kept small for its album: {}",
-                len.unwrap_or(0)
-            ),
-        );
-        let k = line.len();
-        self.m.said = Text::of(&said[..k]);
+        self.say(&[
+            Bit::T(b"a cover of "),
+            Bit::N(from),
+            Bit::T(b" bytes kept small for its album: "),
+            Bit::N(len.unwrap_or(0) as u64),
+        ]);
         if let Some(n) = len.filter(|&n| n as u64 * 2 < from) {
             self.small_len = n;
             self.shrunk_wait = Some(song);
@@ -1848,5 +1830,46 @@ impl Media {
             let p = &mut self.m.peaks[k];
             *p = if *b >= *p { *b } else { p.saturating_sub(3) };
         }
+    }
+}
+
+/// A piece of a line [`Media::say`] writes: words, or a number in decimal.
+pub(crate) enum Bit<'a> {
+    T(&'a [u8]),
+    N(u64),
+}
+
+impl Media {
+    /// The line `bits` said (`m.said`), its numbers in decimal. Written by
+    /// hand: `format_args!` brought in `core::fmt`, about 4.5 KB of Music's
+    /// 320 KB file, for these four lines (R1024 needed the room).
+    pub(crate) fn say(&mut self, bits: &[Bit]) {
+        let mut out = [0u8; 96];
+        let mut k = 0;
+        let mut put = |c: u8| {
+            if let Some(o) = out.get_mut(k) {
+                *o = c;
+                k += 1;
+            }
+        };
+        for b in bits {
+            match *b {
+                Bit::T(t) => t.iter().for_each(|&c| put(c)),
+                Bit::N(n) => {
+                    let mut d = [0u8; 20];
+                    let (mut i, mut v) = (d.len(), n);
+                    loop {
+                        i -= 1;
+                        d[i] = b'0' + (v % 10) as u8;
+                        v /= 10;
+                        if v == 0 {
+                            break;
+                        }
+                    }
+                    d[i..].iter().for_each(|&c| put(c));
+                }
+            }
+        }
+        self.m.said = Text::of(&out[..k]);
     }
 }

@@ -2814,6 +2814,62 @@ fn now_playing_s_foot_has_lists_and_every_word_fits() {
     }
 }
 
+/// R1024 (the owner's pick 1, 2026-12-23: "radio needs to have a more
+/// promenent button"): Radio is the last tab of Now Playing's foot and of
+/// the library's bar, each word in its tab with room for the lit key, and
+/// a tap there, or the D-pad's Enter on it, opens the tuner.
+#[test]
+fn radio_is_a_foot_tab_on_now_playing_and_the_library() {
+    let cx = ctx(1000);
+    for tab in [Tab::Now, Tab::Songs] {
+        let mut p = music_program(&cx, 0);
+        p.view().app_tab(tab);
+        let f = draw(&mut p);
+        let r = p.spot(Spot::Music(Target::Tuner)).expect("a Radio tab");
+        assert!(
+            r.y >= rp_app::kit::FOOT.y - 50,
+            "{tab:?}: at the foot, {r:?}"
+        );
+        assert!(r.right() <= 480 - 8, "{tab:?}: on the page, {r:?}");
+        let t = texts(&f);
+        assert!(t.contains(&b"Radio".to_vec()), "{tab:?}: {t:?}");
+        // every tab's word with 4 px each side of it inside the tab
+        let words = if tab == Tab::Now { 7 } else { 6 };
+        for k in 0..words {
+            let h = if k == words - 1 {
+                Target::Tuner
+            } else {
+                Target::Tab((k + usize::from(tab != Tab::Now)) as u8)
+            };
+            let r = p.spot(Spot::Music(h)).unwrap();
+            let w = cx.fonts.ui.width(match (tab, k) {
+                (Tab::Now, 0) => b"Playing",
+                (_, k) if k == words - 1 => b"Radio",
+                (Tab::Now, k) => crate::music_app::TAB_WORDS[k],
+                (_, k) => crate::music_app::TAB_WORDS[k + 1],
+            });
+            assert!(w + 8 <= r.w, "{tab:?} tab {k}: {w} px in a {} px tab", r.w);
+        }
+        tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+        assert_eq!(
+            p.lib.m.detail,
+            Some(crate::music_app::Detail::Radio),
+            "{tab:?}"
+        );
+        // the D-pad: Enter on the Radio tab opens it too
+        let mut p = music_program(&cx, 0);
+        p.view().app_tab(tab);
+        draw(&mut p);
+        p.s.fsel = Some(Spot::Music(Target::Tuner));
+        p.event(Event::Key(Key::Enter), &cx);
+        assert_eq!(
+            p.lib.m.detail,
+            Some(crate::music_app::Detail::Radio),
+            "{tab:?} by the D-pad"
+        );
+    }
+}
+
 /// Kit os-0041 (R839): "they keyboard close button isnt working"; the card
 /// log has three DONEs to Music that it said nothing to. A library search
 /// left standing (`searching`) took every DONE, though the keys up were

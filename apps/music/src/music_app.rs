@@ -74,6 +74,10 @@ pub const TABS: [Tab; 6] = [
 pub(crate) const TAB_WORDS: [&[u8]; 6] = [
     b"Playing", b"Albums", b"Songs", b"Artists", b"Genres", b"Lists",
 ];
+/// Now Playing's foot: the six, then Radio (R1024, the owner's pick 1).
+const FOOT_WORDS: [&[u8]; 7] = [
+    b"Playing", b"Albums", b"Songs", b"Artists", b"Genres", b"Lists", b"Radio",
+];
 /// Settings' "Opens on": its choices' order as first kept.
 const OPENS: [Tab; 6] = [
     Tab::Now,
@@ -965,10 +969,30 @@ impl<H: Host> View<'_, H> {
             color: 0x9000_0000,
         });
         let on = TABS.iter().position(|&x| x == tab).unwrap_or(0);
-        kit::foot_keys(f, cx, &TAB_WORDS, on);
-        for k in 0..TAB_WORDS.len() {
-            let r = kit::foot_tab(TAB_WORDS.len(), k);
-            self.s.dots.add(r, H::of(Target::Tab(k as u8)));
+        // R1024 (the owner's pick 1, 2026-12-23): Radio the seventh tab,
+        // after Lists. Seven even tabs left "Playing" 2 px from its lit
+        // key's edge; each tab here is its word's width plus an even share
+        // of what's left, so the long words get the room they need.
+        let spare = WIDE - FOOT_WORDS.iter().map(|w| cx.fonts.ui.width(w)).sum::<u16>();
+        let mut x = MARGIN;
+        for (k, word) in FOOT_WORDS.iter().enumerate() {
+            let w = cx.fonts.ui.width(word) + spare / FOOT_WORDS.len() as u16;
+            let r = Rect::new(x, kit::FOOT.y + 2, w, kit::FOOT.h - 2);
+            x += w;
+            let h = if k == FOOT_WORDS.len() - 1 {
+                H::of(Target::Tuner)
+            } else {
+                H::of(Target::Tab(k as u8))
+            };
+            self.s.dots.add(r, h);
+            let st = match self.s.state(h) {
+                KeyState::Rest if k == on => KeyState::On,
+                st => st,
+            };
+            if st != KeyState::Rest {
+                kit::key(f, cx, Rect::new(r.x + 1, r.y, r.w - 2, r.h - 2), st);
+            }
+            kit::centred(f, r, r.y + 24, cx.fonts.ui, TEXT, word);
         }
         tall
     }
@@ -4346,6 +4370,33 @@ impl Music {
 /// The Music app's calls the previews and Settings' YOUR APPS make
 /// (R787c: the work is the view's).
 impl super::MusicApp {
+    /// The deck's baked pieces handed in as the card gives them
+    /// (`CARDPACK`): `piece` the file of each stem, so a preview draws the
+    /// deck whole as the X51v does (the previews' shell asks no card).
+    pub fn show_deck_art(&mut self, cx: &Ctx, piece: &dyn Fn(&[u8]) -> &'static [u8]) {
+        use crate::shared::Ask;
+        for k in 0..crate::shared::ART.len() {
+            let mut stem = *crate::shared::ART[k].0;
+            if crate::shared::ARM.contains(&k) {
+                stem[3] = crate::shared::ARM_PLACES[usize::from(self.lib.m.arm_at)];
+            }
+            let b = piece(&stem);
+            self.lib.asking = Some(Ask::Art(k as u8));
+            let _ = self.lib.net_answer(!b.is_empty(), b, cx);
+        }
+        // the tonearm's next place, read ahead (both layers)
+        for k in 0..2u8 {
+            let at = self.lib.m.arm_in_at;
+            if at == crate::shared::ARM_NONE {
+                break;
+            }
+            let mut stem = *crate::shared::ART[crate::shared::ARM[usize::from(k)]].0;
+            stem[3] = crate::shared::ARM_PLACES[usize::from(at) % crate::shared::ARM_PLACES.len()];
+            let b = piece(&stem);
+            self.lib.asking = Some(Ask::ArmIn(k, at));
+            let _ = self.lib.net_answer(!b.is_empty(), b, cx);
+        }
+    }
     /// The app shown whole on tab `t` with `library` read (`CARDLIB`'s
     /// lines) and the player's answer `player` (previews, the PC's
     /// compose tests).

@@ -432,6 +432,30 @@ fn backdrop_mocks() -> Vec<Mock> {
                 open(s, p);
             }),
         });
+        // R1024 (the owner's pick 1, 2026-12-23): Radio the last foot tab,
+        // on Now Playing and on the library's bar, the deck drawn whole
+        for (name, what, tab) in [
+            (
+                "music-radio-tab-now",
+                "R1024: Radio the seventh tab of Now Playing's foot",
+                rp_app_music::Tab::Now,
+            ),
+            (
+                "music-radio-tab-songs",
+                "R1024: Radio the last tab of the library's bar",
+                rp_app_music::Tab::Songs,
+            ),
+        ] {
+            all.push(Mock {
+                name,
+                what,
+                prepare: Box::new(move |s| {
+                    let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                    p.show_music_app(tab, LIB, PLAYER);
+                    open_music(s, p);
+                }),
+            });
+        }
         all.push(Mock {
             name: "music-open-url",
             what: "R772: Open URL: the typed address over the STATIONS kept",
@@ -1593,6 +1617,64 @@ fn r865_mocks() -> Vec<Mock> {
             open(s, p);
         }),
     }]
+}
+
+/// R1024: Music as the shell opens it, its deck's baked pieces handed in
+/// at its first draw as the card gives them (`CARDPACK`,
+/// `music_mockups::card_files`): only then is the picture store's wall
+/// open to it, as on the X51v (the previews had shown the plain card).
+struct MusicWithDeck {
+    app: rp_app_music::MusicApp,
+    given: bool,
+}
+
+impl rp_app::Program for MusicWithDeck {
+    fn title(&self) -> &'static str {
+        self.app.title()
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        self.app.softkeys()
+    }
+    fn accent(&self) -> Option<rp_app::Argb> {
+        self.app.accent()
+    }
+    fn over_wallpaper(&self) -> bool {
+        self.app.over_wallpaper()
+    }
+    fn quick(&self) -> bool {
+        self.app.quick()
+    }
+    fn shows_radios(&self) -> bool {
+        self.app.shows_radios()
+    }
+    fn system(&mut self, s: &rp_app::system::System) -> rp_app::Reply {
+        self.app.system(s)
+    }
+    fn radio(&mut self, n: rp_app::radio::Note, cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.app.radio(n, cx)
+    }
+    fn draw(&mut self, f: &mut rp_draw::Frame, cx: &rp_app::Ctx) {
+        if !self.given && cx.pics.is_some() {
+            self.given = true;
+            let files: &'static [crate::usb::CardFile] =
+                Box::leak(crate::music_mockups::card_files().into_boxed_slice());
+            self.app.show_deck_art(cx, &|stem| {
+                files
+                    .iter()
+                    .find(|f| f.1.as_bytes() == stem)
+                    .map_or(&[][..], |f| f.0.as_slice())
+            });
+        }
+        self.app.draw(f, cx);
+    }
+    fn event(&mut self, e: rp_app::Event, cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.app.event(e, cx)
+    }
+}
+
+/// [`MusicWithDeck`] opened.
+fn open_music(s: &mut rp_shell::Shell, app: rp_app_music::MusicApp) {
+    open(s, MusicWithDeck { app, given: false });
 }
 
 /// What the card and the player say in R809's mock-ups: a few songs, one
