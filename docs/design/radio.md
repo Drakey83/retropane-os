@@ -36,11 +36,15 @@ Mock-ups (drawn by the image's own 2D renderer code, both looks):
   through his saved stations as they do through an album.
 - **The directory:** radio-browser.info (CC0 data, no key, ~50,000 checked
   stations, mirrors). Measured 2026-12-23: 1.3 KB a station as JSON, 330
-  bytes as CSV. Ours asks it through LegacySync on the PC while docked or
-  on home Wi-Fi. The PC answers about 100 bytes a station and a 64 px logo
-  already converted for the 2700G. It offers only what the X51v plays (MP3,
-  AAC, Ogg; no HLS, `hidebroken`). Away from home it asks the directory
-  over Wi-Fi itself, with names only and no logos. The phone apps above
+  bytes as CSV. **Direct first (the owner, 2026-12-23: "what if users
+  never download legacysync?"):** the X51v asks the directory itself, over
+  Wi-Fi or the dock's internet, as CSV with only the fields it uses and
+  only what it plays (MP3, AAC, Ogg; no HLS, `hidebroken`): about 16 KB a
+  page of 50, well under a second. LegacySync, when it is there, only adds
+  each station's 64 px logo already converted for the 2700G; without it
+  the station's own icon where the X51v can show it, else the made sleeve.
+  (It was planned the other way, the PC first and the X51v's own ask only
+  away from home: a few KB saved made the radio need the PC, R1020.) The phone apps above
   download the full JSON and every favicon on the device.
 - **Three ways to browse it, for his pick:** F1 lists (Saved, Popular,
   Genres, Places: what the Android apps do), F2 a genre as sleeves on
