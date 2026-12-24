@@ -86,6 +86,15 @@ const BETWEEN: usize = 2;
 const BURST: Duration = Duration::from_millis(250);
 /// Sound sent as it comes at a stream's start, before the bursts.
 const BURST_AFTER: Duration = Duration::from_secs(1);
+/// R1033 (the owner, 2026-12-24, a station over the dock: "cant change
+/// stations until the stations finally pause, and thats when the albums
+/// finally load"): the most sound sent ahead of the clock. A station's
+/// server bursts many seconds at its start and the link sent them all at
+/// once; over the dock's cable (about 47 KB/s) they queued in the sockets
+/// ahead of every answer, pause, page and sleeve behind them until the
+/// sound stopped. Held to the X51v's cushion and a burst, an answer waits
+/// behind at most that.
+const LEAD: Duration = Duration::from_millis(1500);
 
 /// The sound's pieces held for the next burst.
 #[derive(Default)]
@@ -96,6 +105,8 @@ struct Burst {
     held_ms: u64,
     /// The sound sent so far (ms).
     sent_ms: u64,
+    /// When its first sound went.
+    from: Option<Instant>,
 }
 
 impl Burst {
@@ -115,9 +126,19 @@ impl Burst {
 
     /// Everything held, sent now.
     fn take(&mut self) -> Vec<u8> {
+        self.from.get_or_insert_with(Instant::now);
         self.sent_ms += self.held_ms;
         self.held_ms = 0;
         core::mem::take(&mut self.held)
+    }
+}
+
+impl Burst {
+    /// Whether the sound sent is past [`LEAD`] ahead of the clock at `now`.
+    fn ahead(&self, now: Instant) -> bool {
+        self.from.is_some_and(|f| {
+            self.sent_ms > now.duration_since(f).as_millis() as u64 + LEAD.as_millis() as u64
+        })
     }
 }
 
@@ -378,6 +399,14 @@ pub fn run<S: Source>(
                             conn.write_all(&b).map_err(e)?;
                         }
                     }
+                    // (R1033: ahead of the clock, the answers go while the
+                    // sound waits; the station's read held meanwhile)
+                    while burst.ahead(Instant::now()) && on.load(Ordering::SeqCst) {
+                        while let Some(p) = out.piece() {
+                            conn.write_all(&p).map_err(e)?;
+                        }
+                        out.wait(20);
+                    }
                     if let Some(h) = health.as_mut() {
                         h.got(got);
                         h.sent(went.elapsed());
@@ -492,6 +521,30 @@ mod burst_tests {
 
     /// R875: the first second goes as it comes; then the sound goes a
     /// burst at a time, every byte of it, in order.
+    #[test]
+    fn a_station_bursting_its_start_is_held_to_the_lead() {
+        use std::time::{Duration, Instant};
+        // R1033: a station's server sends 10 s at once; the link sends
+        // no more than LEAD ahead of the clock
+        let mut b = Burst::default();
+        let now = Instant::now();
+        assert!(!b.ahead(now), "nothing sent");
+        for _ in 0..50 {
+            let _ = b.put(&[0; 300], 21);
+        }
+        let _ = b.take();
+        assert!(!b.ahead(now), "about a second sent");
+        for _ in 0..100 {
+            let _ = b.put(&[0; 300], 21);
+        }
+        let _ = b.take();
+        assert!(b.ahead(now), "three seconds sent at once");
+        assert!(
+            !b.ahead(now + Duration::from_secs(2)),
+            "the clock caught up"
+        );
+    }
+
     #[test]
     fn the_sound_goes_in_bursts_after_its_first_second() {
         let mut b = Burst::default();
