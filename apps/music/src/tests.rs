@@ -2400,6 +2400,30 @@ fn the_radio_with_no_address_asks_the_dock_then_its_stations() {
     assert!(p.view().dial_holds());
 }
 
+/// R896 (the owner, 2026-12-24: album covers should work without
+/// LegacySync): with a page of the PC's waiting to be asked, the card's
+/// own reads (the library, the songs) still go first.
+#[test]
+fn the_cards_reads_go_before_the_pcs() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&ctx(0));
+    while p.card_ask().is_some() {
+        p.net_answer(false, b"", &cx);
+    }
+    // a page of the PC's stations wanted, then the albums shown
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    p.view().show_band(crate::tuner::Band::Popular, 0);
+    assert!(p.cloud.waiting(), "the PC's page waits");
+    let r = p.spot(key_of(Tab::Albums)).unwrap();
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    draw_in(&mut p, &cx);
+    let a = p.card_ask().expect("an ask");
+    assert_eq!(
+        a.what, b"CARDCOVER",
+        "the album's cover first, not the PC's page"
+    );
+}
+
 /// R1033 (the owner, today-0244: tap and drag on the dial "doesnt work at
 /// all", with no stations come): an empty dial touched asks the PC for its
 /// stations again, by the pen and by Enter.

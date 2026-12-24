@@ -392,6 +392,13 @@ impl Cloud {
         true
     }
 
+    /// Whether a play asked here waits to be told to the PC (R896: the
+    /// owner's own act goes before the card's reads).
+    #[must_use]
+    pub const fn play_waits(&self) -> bool {
+        self.play.is_some()
+    }
+
     /// A dial's station (`radio:<id>`) played by LegacySync down its link
     /// (R1022).
     pub fn play_station(&mut self, uri: &[u8]) {

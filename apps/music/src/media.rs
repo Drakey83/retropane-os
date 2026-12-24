@@ -606,10 +606,9 @@ impl Media {
             && self.m.hub_song.is_empty()
             && (self.m.station.is_some_and(|s| s.phase != b'f')
                 || self.m.radio_go
-                || matches!(
-                    self.m.tune.step,
-                    crate::tuner::Step::Sleeve | crate::tuner::Step::Play
-                ));
+                // (any step of a tuning: with the card's asks first, R896,
+                // a card song's words came between its sleeve and its play)
+                || self.m.tune.step != crate::tuner::Step::Idle);
         if self.here == MUSIC && station {
             if let Some(a) = self.cover_next() {
                 return Some(a);

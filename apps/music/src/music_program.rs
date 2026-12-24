@@ -510,11 +510,27 @@ impl Program for MusicApp {
                 self.lib.row_begin(k, n, epoch, at.as_bytes());
             }
         }
-        if self.lib.asking.is_none()
-            && self.lib.m.want.is_none()
-            && !self.lib.cover_waits()
-            && let Some(q) = self.cloud.next(!self.lib.m.hub_song.is_empty())
-        {
+        // R896 (the owner, 2026-12-24: "albums and the music app rely WAY
+        // too much on LegacySync ... simple things like album covers
+        // should" work without it): the card's asks go first, so a cover,
+        // a page of the library or a song's words never waits in line
+        // behind LegacySync's (today-0248: 4 card covers read in the whole
+        // run, the album grid's held behind asks of the PC's)
+        // (a play asked here, the owner's own act, goes before them; one
+        // call of the card's ask, the image's room kept)
+        let hub =
+            if self.lib.asking.is_none() && self.lib.m.want.is_none() && !self.lib.cover_waits() {
+                self.cloud.next(!self.lib.m.hub_song.is_empty())
+            } else {
+                None
+            };
+        if hub.is_none() || !self.cloud.play_waits() {
+            let a = self.lib.card_ask();
+            if a.is_some() || hub.is_none() {
+                return a;
+            }
+        }
+        if let Some(q) = hub {
             let n = self.cloud.words(q, &mut [0; WORDS]);
             let what: &'static [u8] = if q == Hub::Sound {
                 b"CARDRADIO"
@@ -527,7 +543,7 @@ impl Program for MusicApp {
                 arg: Text::of(num(n, &mut [0; 4])),
             });
         }
-        self.lib.card_ask()
+        None
     }
 
     // per event, not per frame: built small (R1014 made room, ADR-0005)
