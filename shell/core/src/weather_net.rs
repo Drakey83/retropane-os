@@ -487,7 +487,8 @@ impl Shell {
     /// outage tells it again.
     pub fn net_link(&mut self, up: bool) {
         if up {
-            self.offline_told = false;
+            // (a search the OS held goes to the relay now)
+            (self.offline_told, self.cover_os) = (false, false);
             if !core::mem::replace(&mut self.hub_asked, true) {
                 self.want(Ask::Hub);
             }
@@ -500,9 +501,44 @@ impl Shell {
         if self.prog_held.is_none() {
             self.prog_held = self.take_program_ask();
         }
+        // R1040 (the owner, 2026-12-24: the album stuff should work "even
+        // if people dont ever download the companion app"): a cover's
+        // search is the OS's own to answer ([`Self::cover_wanted`])
+        if self
+            .prog_held
+            .as_ref()
+            .is_some_and(|h| h.line.starts_with(b"RPNET COVER "))
+        {
+            self.cover_os = true;
+            return;
+        }
         if self.prog_held.take().is_some() {
             self.offline_told = true;
             self.program_net(false, rp_app::NO_LINK);
+        }
+    }
+
+    /// R1040: the cover search held for the OS's own finder, with no relay:
+    /// its words' length (the artist and the album, a line each, read with
+    /// [`Shell::program_body`]).
+    #[must_use]
+    pub fn cover_wanted(&self) -> Option<usize> {
+        self.prog_held
+            .as_ref()
+            .filter(|h| self.cover_os && h.line.starts_with(b"RPNET COVER "))
+            .map(|h| h.stream)
+    }
+
+    /// R1040: the OS's finder's answer to [`Self::cover_wanted`]'s search:
+    /// the cover's JPEG, or why there is none (said as the relay says it).
+    pub fn cover_found(&mut self, jpeg: Result<&[u8], &[u8]>) {
+        if self.cover_wanted().is_none() {
+            return;
+        }
+        (self.prog_held, self.cover_os) = (None, false);
+        match jpeg {
+            Ok(b) => self.program_net(true, b),
+            Err(why) => self.program_net(false, why),
         }
     }
 

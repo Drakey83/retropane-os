@@ -1386,7 +1386,10 @@ impl Wifi {
         // Wi-Fi lock in a photo backup: dozing, each bite waited for a
         // beacon and a recording came at 6 KB/s), but never under a
         // headset's music (`rx_ours`: R866's shared air)
-        let streaming = crate::osradio::playing() || (!self.rx_ours && crate::osradio::sending());
+        let streaming = crate::osradio::playing()
+            || crate::osdir::fetching()
+            || crate::oscover::fetching()
+            || (!self.rx_ours && crate::osradio::sending());
         if self.check.is_some() || self.ping.is_some() || streaming {
             self.busy_at = now;
         }

@@ -160,6 +160,55 @@ pub fn open(url: &[u8]) -> Result<(), Why> {
     R.with(|r| r.open(url))
 }
 
+/// R1020: the directory's address `url` read over the connection, if
+/// nobody has it (no station, no LegacySync): the connection's count as it
+/// opened ([`fetched`] reads only that one), or `None`.
+#[must_use]
+pub fn fetch(url: &[u8]) -> Option<u32> {
+    R.with(|r| {
+        (r.free() && !r.station.active() && r.station.open(url).is_ok())
+            .then(|| r.station.connections())
+    })
+}
+
+/// R1020: the directory's next bytes into `out` while the connection is
+/// still the one [`fetch`] opened (`links`) and nobody else took it: how
+/// many (0 while none came), and where it stands; `None`: it was taken,
+/// dropped and asked again, or let go.
+pub fn fetched(links: u32, out: &mut [u8]) -> Option<(usize, Now)> {
+    R.with(|r| {
+        let now = r.station.now();
+        // (a second connection answered is a retry: the answer from its
+        // start again, not ours to read on)
+        let ours = r.free() && r.station.connections() <= links.wrapping_add(1);
+        if !ours || now == Now::Idle {
+            return None;
+        }
+        Some((r.station.read(out), now))
+    })
+}
+
+/// R1040: the answers' room lent while nobody has the connection (no
+/// LegacySync answers into it then): the cover the OS's finder reads.
+/// Taken out for `f` (interrupts on meanwhile: Music's answer is read
+/// in it), put back after.
+pub fn with_body<T>(f: impl FnOnce(&mut [u8]) -> T) -> T {
+    let b = BODY.with(core::mem::take);
+    let r = f(b);
+    BODY.with(|x| *x = b);
+    r
+}
+
+/// R1020: the directory's read let go of (only while nobody else took
+/// the connection).
+pub fn fetch_done() {
+    R.with(|r| {
+        if r.free() {
+            r.station.close();
+        }
+    });
+}
+
 /// The station stopped.
 pub fn close() {
     R.with(Source::close);

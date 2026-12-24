@@ -33,6 +33,7 @@ pub mod live;
 pub mod music;
 pub mod near;
 pub mod queue;
+pub mod radiodir;
 pub mod songcache;
 pub mod speaker;
 pub mod stream;

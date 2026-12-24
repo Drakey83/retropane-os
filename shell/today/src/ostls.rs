@@ -120,7 +120,7 @@ pub fn tick(now: u64) {
 }
 
 /// UTC now (seconds), once the date is known.
-fn utc_now() -> Option<u64> {
+pub(crate) fn utc_now() -> Option<u64> {
     let (zero, now) = TIME.with(|t| *t);
     u64::try_from(zero? + (now / 1000) as i64).ok()
 }

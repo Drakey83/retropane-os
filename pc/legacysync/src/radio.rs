@@ -589,10 +589,12 @@ fn row(s: &Station) -> String {
         (false, true) => s.group.clone(),
         _ => s.more.clone(),
     };
-    // (every field cleaned again: a tab or a line's end in one would end it)
+    // (every field cleaned again: a tab or a line's end in one would end it;
+    // the URL whole, as `safe_url` let it in: `clean` cut it at 64 bytes,
+    // and a longer stream's address played nothing, R1020)
     format!(
         "Z\t{}\t{}\t{}\t{}\t{}\tradio:{}\n",
-        clean(&s.url),
+        &s.url,
         clean(&s.name),
         clean(&by),
         clean(&s.how),

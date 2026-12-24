@@ -14,6 +14,9 @@ extern crate rp_log_macro;
 mod oswifi;
 
 #[cfg(target_os = "none")]
+mod lent;
+mod oscover;
+mod osdir;
 mod osradio;
 #[cfg(target_os = "none")]
 mod ostls;
@@ -5326,6 +5329,8 @@ mod image {
                 }
                 shell.net_link(false);
             }
+            // R1040: a cover search with no relay, found by the X51v itself
+            crate::oscover::step(shell, now_ms);
 
             // A look change (Settings' Appearance, or Auto at sunrise or
             // sunset): every page and the app's pictures are made again

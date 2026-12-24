@@ -681,7 +681,9 @@ impl Cloud {
             return Some(Hub::Open);
         }
         match self.load {
-            Load::Due if !self.there() => None,
+            // R1020: the radio's lists come from the X51v itself without
+            // LegacySync (its open with no address: the OS's directory)
+            Load::Due if !self.there() && !self.list.radio() => None,
             Load::Due if self.open => Some(Hub::Page),
             Load::Due => Some(Hub::Open),
             Load::Asked if self.look => Some(Hub::Taken),

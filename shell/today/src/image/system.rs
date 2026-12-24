@@ -32,6 +32,10 @@ pub(super) fn organiser_pass(
 ) {
     let battery = shell.battery().map(|b| (b.level, b.docked));
     let awake = !shell.on_standby();
+    // R1020: the radio directory's read moved on while nothing moves
+    if still && let Some((c, start)) = card.as_mut() {
+        crate::osdir::step(c, *start, now_ms);
+    }
     // The organiser's store (docs/design/pim-store.md), while
     // nothing moves: its load a piece a pass (32 KiB), then each
     // change's sectors one a pass, written in place. A save isn't

@@ -508,6 +508,13 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
         self.play && self.station.active()
     }
 
+    /// Whether nobody has it: no station, no LegacySync (R1020: the X51v's
+    /// own directory is read over it only then, and given way to at once).
+    #[must_use]
+    pub const fn free(&self) -> bool {
+        !self.on && !self.play && !self.app && !self.live
+    }
+
     /// Music is done with it.
     pub fn app_close(&mut self) {
         self.app = false;

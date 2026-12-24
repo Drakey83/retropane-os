@@ -1805,10 +1805,13 @@ fn open_url_plays_a_station_and_keeps_it() {
         p.event(Event::Char(c), &cx);
     }
     p.event(Event::Done, &cx);
-    assert!(
-        p.card_ask().is_none_or(|a| a.what != b"CARDRADIO"),
-        "a search never plays"
-    );
+    // (R1020: the dial's lists asked of the X51v's own directory, with no
+    // LegacySync: answered here as not there, as nothing serves them)
+    for _ in 0..8 {
+        let Some(a) = p.card_ask() else { break };
+        assert_ne!(a.what, b"CARDRADIO", "a search never plays");
+        p.net_answer(false, b"", &cx);
+    }
     assert!(p.lib.m.station.is_none() && !p.lib.m.radio_go);
     // (the search's line up with its X: the X lets it go, the bands and
     // the URL key back)
@@ -2316,6 +2319,37 @@ const RADIO_PAGE: &str = "T\t3\t0\t\t\n\
     Z\thttps://radio.plaza.one/ogg\tNightwave Plaza\tVaporwave, Russia\t96K OGG\t2\tradio:n1\n\
     Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y2\n\
     Z\thttp://jazz.example:8000/live\tHarbor Jazz FM\tJazz, United States\t192K MP3\t9\tradio:h3\n";
+
+/// R1020 (the owner, 2026-12-24: "why does the radio need LegacySync? we
+/// have internet directly from the Axim"): with no LegacySync the dial's
+/// lists are asked of the X51v's own directory (an open with no address)
+/// and shown as LegacySync's are; its reason shown when they can't come.
+#[test]
+fn the_radio_finds_stations_without_legacysync() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    assert!(!p.cloud.there(), "no LegacySync");
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    let open = pc.asked.iter().position(|a| a == "CARDHUB open ");
+    let page = pc
+        .asked
+        .iter()
+        .position(|a| a == "CARDHUB ask page r=popular&from=0");
+    assert!(open.is_some() && open < page, "{:?}", pc.asked);
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(t.contains(&b"Nightwave Plaza".to_vec()), "{t:?}");
+    // the directory's own reason on the dial
+    p.cloud.load = crate::cloud::Load::Failed;
+    p.cloud.why = Text::of(b"Not connected: dock it or join Wi-Fi to find stations");
+    p.cloud.list = crate::cloud::List::Popular;
+    p.lib.m.tune.needle = 99;
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(t.iter().any(|l| l.starts_with(b"Not connected")), "{t:?}");
+}
 
 /// R1033 (the owner, 2026-12-23: the dial "does nothing when clicked on or
 /// with the dpad usage"): a tap on the scale tunes the tick tapped, a drag

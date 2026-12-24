@@ -671,6 +671,34 @@ pub(super) fn card_asked_in(
         let words = core::str::from_utf8(&words[..got]).map_err(|_| "not text")?;
         let (verb, rest) = words.split_once(' ').unwrap_or((words, ""));
         let (tag, body) = out.split_first_mut().ok_or("no room")?;
+        // R1020: Music's radio with no LegacySync (its open with no
+        // address): its pages are the X51v's own directory's
+        if (verb == "open" && rest.is_empty()) || crate::osdir::local() {
+            let (t, n) = match verb {
+                "open" => {
+                    crate::osdir::open();
+                    (b'1', 0)
+                }
+                "shut" => {
+                    crate::osdir::shut();
+                    (b'1', 0)
+                }
+                "ask" => (b'0' + u8::from(crate::osdir::ask(rest)), 0),
+                "state" => (b'S', 0),
+                "take" => {
+                    let card = card.as_mut().map(|(c, s)| (c, *s));
+                    match crate::osdir::take(card, u64::from(now), rest.parse().unwrap_or(0), body)
+                    {
+                        None => (b'-', 0),
+                        Some(Ok(n)) => (b'+', n),
+                        Some(Err(n)) => (b'!', n),
+                    }
+                }
+                _ => return Err("not an ask"),
+            };
+            *tag = t;
+            return Ok(1 + n);
+        }
         let (t, n) = match verb {
             "open" | "shut" => {
                 let url = (verb == "open").then_some(rest.as_bytes());

@@ -1598,6 +1598,9 @@ pub struct Shell {
     /// The program was told this link outage that there is no link (once
     /// an outage: its later questions are held for the link).
     offline_told: bool,
+    /// R1040: the program's cover search held for the X51v's own finder
+    /// (no relay: the OS reads MusicBrainz and the Cover Art Archive).
+    cover_os: bool,
     /// The dock's PC was asked for LegacySync's address.
     hub_asked: bool,
     /// The hour Hourly's card shows.
@@ -2007,6 +2010,7 @@ macro_rules! shell_start {
             prog_held: None,
             prog_turn: false,
             offline_told: false,
+            cover_os: false,
             hub_asked: false,
             hour_pick: 0,
             graph_press: false,

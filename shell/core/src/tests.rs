@@ -7090,6 +7090,72 @@ fn with_no_link_the_program_hears_so_once_and_is_answered_when_it_comes() {
     assert_eq!(asks.get(), 2);
 }
 
+/// A program asking for an album's cover, as Music's "Find all missing
+/// covers" does (R749): `COVER <length>`, the artist and album its body.
+struct CoverAsker {
+    pending: bool,
+    heard: Heard,
+}
+
+impl rp_app::Program for CoverAsker {
+    fn title(&self) -> &'static str {
+        "Music"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
+        core::mem::replace(&mut self.pending, false).then(|| rp_app::NetAsk {
+            what: b"COVER",
+            arg: rp_app::Text::of(b"19"),
+        })
+    }
+    fn net_body(&mut self, at: usize, out: &mut [u8], _cx: &rp_app::Ctx) -> usize {
+        let b = &b"Daft Punk\nDiscovery"[at.min(19)..];
+        let n = b.len().min(out.len());
+        out[..n].copy_from_slice(&b[..n]);
+        n
+    }
+    fn net_answer(&mut self, ok: bool, body: &[u8], _cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.heard.borrow_mut().push((ok, body.to_vec()));
+        rp_app::Reply::Redraw
+    }
+}
+
+#[test]
+fn with_no_link_a_cover_search_is_held_for_the_x51vs_own_finder() {
+    // R1040 (the owner, 2026-12-24: the album stuff should work "even if
+    // people dont ever download the companion app"): with no relay a
+    // cover's search isn't answered "no link": the OS's finder takes it
+    // (its words read as the relay reads them), and its answer goes to the
+    // program; the link back first, the relay takes it.
+    let mut s = shell(true);
+    let heard = Heard::default();
+    s.open_program(Box::leak(Box::new(CoverAsker {
+        pending: true,
+        heard: heard.clone(),
+    })));
+    s.net_link(false);
+    assert!(heard.borrow().is_empty(), "not answered no link");
+    assert_eq!(s.cover_wanted(), Some(19));
+    let mut w = [0u8; 32];
+    let n = s.program_body(0, &mut w);
+    assert_eq!(&w[..n], b"Daft Punk\nDiscovery");
+    s.cover_found(Ok(&[0xFF, 0xD8, 0xFF, 0xD9]));
+    assert_eq!(*heard.borrow(), [(true, std::vec![0xFF, 0xD8, 0xFF, 0xD9])]);
+    assert_eq!(s.cover_wanted(), None, "answered once");
+    s.cover_found(Err(b"late"));
+    assert_eq!(
+        heard.borrow().len(),
+        1,
+        "an answer with none held does nothing"
+    );
+}
+
 /// The real Contacts behind the shell, its store on.
 fn contacts_shell() -> Shell {
     let mut s = shell(true);
