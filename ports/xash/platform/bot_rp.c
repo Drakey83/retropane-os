@@ -147,6 +147,7 @@ static struct
 	int         grab_said;         // the last weapon whose pass was said
 	unsigned    carry;             // his weapons bits on the last frame played (bit 31 the suit)
 	double      chg_t;             // a level change forced through its trigger at (0: none)
+	int         carry_said;        // this map's carry line said
 	float       carry_hp, carry_ap;
 	double      tap_t;             // the next control tap no sooner than
 	float       drive_d;           // the nearest he has driven to the point
@@ -368,6 +369,7 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 
 	bot.n = bot.legs = bot.at = bot.land_go = 0;
 	bot.end_wait_t = bot.drive_t = bot.chg_t = 0.0;
+	bot.carry_said = 0;
 	bot.grab = 0;
 	memset( bot.grab_left, 0, sizeof( bot.grab_left ));
 	bot.have = 0;
@@ -2116,20 +2118,6 @@ void RP_Bot( void )
 		{
 			Bot_Say( "rp-bot: %s left for %s after %.1f s, %d assists, from (%.0f %.0f %.0f)\n", bot.map, sv.name,
 				bot.last_t - bot.t0, bot.assists, bot.last_at[0], bot.last_at[1], bot.last_at[2] );
-			{
-				/* what he carried, each map: the suit (WEAPON_SUIT, bit 31)
-				   and how many weapons, so a run shows he plays the game a
-				   player does (K13 PC: suitless for a whole run unseen); as
-				   on his last frame in the map he left (the new map's player
-				   isn't restored yet here) */
-				unsigned w = bot.carry;
-				int      n = 0;
-
-				for( int b = 1; b < 31; b++ )
-					n += ( w >> b ) & 1;
-				Bot_Say( "rp-bot: carrying into %s: suit %s, %d weapons, health %.0f, armor %.0f\n", sv.name,
-					( w >> 31 ) & 1 ? "yes" : "no", n, bot.carry_hp, bot.carry_ap );
-			}
 			Q_strncpy( bot_prev, bot.map, sizeof( bot_prev ));
 		}
 		Q_strncpy( bot.map, sv.name, sizeof( bot.map ));
@@ -2220,6 +2208,22 @@ void RP_Bot( void )
 		bot.chg_t = 0.0;
 		Bot_Say( "rp-bot: on %s the level change's trigger didn't take: changed level to %s\n", bot.map, bot.to );
 		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+	}
+	/* what he carries, 3 s into each map (the transition restores the
+	   player a few frames after the map spawns him: read sooner, the suit
+	   and weapons looked lost and found again, K13 PC): the suit
+	   (WEAPON_SUIT, bit 31) and how many weapons, so a run shows he plays
+	   the game a player does (suitless for a whole run unseen before) */
+	if( !bot.carry_said && now - bot.t0 > 3.0 )
+	{
+		unsigned w = (unsigned)me->v.weapons;
+		int      n = 0;
+
+		bot.carry_said = 1;
+		for( int b = 1; b < 31; b++ )
+			n += ( w >> b ) & 1;
+		Bot_Say( "rp-bot: carrying on %s: suit %s, %d weapons, health %.0f, armor %.0f\n", bot.map,
+			( w >> 31 ) & 1 ? "yes" : "no", n, me->v.health, me->v.armorvalue );
 	}
 	bot.last_t = now;
 	bot.carry = (unsigned)me->v.weapons;
