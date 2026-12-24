@@ -562,6 +562,8 @@ static void Bot_RoundOff( void )
 	Bot_Hold( "moveright", &bot.right, 0 );
 	bot.round_side = 0;
 	bot.blocked_said = 0;
+	if( bot.break_t )
+		Bot_Hold( "attack", &bot.attacking, 0 );
 	bot.break_t = 0.0;
 }
 
@@ -604,6 +606,8 @@ static int Bot_BreakAhead( edict_t *me, const vec3_t dir, double now )
 	if( !e || e->free || e == svgame.edicts || e->v.takedamage == DAMAGE_NO || e->v.health <= 0.0f
 		|| ( e->v.spawnflags & 1 ) || Q_strcmp( SV_ClassName( e ), "func_breakable" ))
 	{
+		if( bot.break_t )
+			Bot_Hold( "attack", &bot.attacking, 0 );
 		bot.break_t = 0.0;
 		return 0;
 	}
@@ -628,11 +632,10 @@ static int Bot_BreakAhead( edict_t *me, const vec3_t dir, double now )
 		Bot_Say( "rp-bot: on %s the %s still whole after 3 s (health %.0f), holding %s\n", bot.map,
 			SV_ClassName( e ), e->v.health, SV_GetString( me->v.weaponmodel )[0] ? SV_GetString( me->v.weaponmodel ) : "nothing" );
 	}
-	if( now >= bot.pressed_until )
-	{
-		bot.pressed_until = now + 0.3;
-		Cbuf_AddText( "+attack\nwait\n-attack\n" );
-	}
+	/* held as the fights hold it, let go a quarter of each half second
+	   (a one-frame press each 0.3 s: health unchanged after 3 s, with the
+	   crowbar and with the pistol, c1a1's and c1a2's grates, K13 PC pc13) */
+	Bot_Hold( "attack", &bot.attacking, ((int)( now * 8.0 ) & 3 ) != 3 );
 	return 1;
 }
 
@@ -813,6 +816,8 @@ static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dx
 	{
 		bot.round_side = 0;
 		bot.blocked_said = 0;
+		if( bot.break_t )
+			Bot_Hold( "attack", &bot.attacking, 0 );
 		bot.break_t = 0.0;
 	}
 	Bot_Hold( "moveleft", &bot.left, want_l );
