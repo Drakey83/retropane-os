@@ -353,6 +353,20 @@ compiles nothing, so a load after a stage starts at once. rp-today
 the owner's "ready", motion verdict first (the dial must clear 30 fps,
 R1038), then with no LegacySync running: the radio's lists, a search,
 the dial's picks, and Find missing covers.
+2026-12-24 day (kits today-0264 to -0266; nothing pushed): the radio's
+lists read a page first, asks preempt (86387233); the whole station
+catalog (64,876 stations, 13.2 MB, a word index) staged with the kit and
+searched on the X51v in a few card reads (R1055, c6a23e45, 603b5407:
+"this is working well, the searching for stations"). Half the stations
+silent (today-0266: 4 `Untrusted`, 2 `Broken`, all https): Mozilla's
+roots (7da05d1b) and TLS 1.2 with AES-128-GCM and P-256 (c294d8e8,
+R1056): the device's own client reaches 8 of 8 of those servers from the
+PC (were 2). LegacySync paints any station's sleeve by its id; Music logs
+the deck's station phase (901d6ebf, R1050, R1059). `cargo xtask ci`
+passed on 901d6ebf. Next: the radio kit on the owner's "ready" (after
+the Bluetooth session's A50 kit): those stations play, R1059's line read
+for the hero; then R1051 (a second connection for covers and logos with
+no LegacySync), R1057 (TLS read into its own pages).
 
 **Set aside until 1-4 are done:** voice recording's rest and the Record
 button (R832; the driver layer 0422cebb and the encoder 01c5d542 are
