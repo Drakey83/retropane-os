@@ -242,7 +242,9 @@ fn music_band(p: &mut dyn Program, cx: &Ctx) {
     // (the ⋯: R867 made the right softkey Play or Pause)
     tap(p, cx, rp_app::menu::MORE);
     let (texts, _) = frame(p, cx);
-    let row = texts.iter().find(|t| t.0 == "Radio");
+    // the menu's row: drawn last, over the page (R1024's Radio foot tab,
+    // under the menu, reads the same and sits where About's row is)
+    let row = texts.iter().rfind(|t| t.0 == "Radio");
     let (_, x, y) = row.expect("Music's menu has Radio");
     tap(p, cx, rp_draw::Rect::new(*x, *y - 4, 4, 4));
     frame(p, cx);
