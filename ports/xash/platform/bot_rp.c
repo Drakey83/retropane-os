@@ -146,6 +146,7 @@ static struct
 	int         grab_left[8], grab_left_at; // given up on (6 s each)
 	int         grab_said;         // the last weapon whose pass was said
 	unsigned    carry;             // his weapons bits on the last frame played (bit 31 the suit)
+	double      chg_t;             // a level change forced through its trigger at (0: none)
 	float       carry_hp, carry_ap;
 	double      tap_t;             // the next control tap no sooner than
 	float       drive_d;           // the nearest he has driven to the point
@@ -366,7 +367,7 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 	float       near_d = 0.0f;
 
 	bot.n = bot.legs = bot.at = bot.land_go = 0;
-	bot.end_wait_t = bot.drive_t = 0.0;
+	bot.end_wait_t = bot.drive_t = bot.chg_t = 0.0;
 	bot.grab = 0;
 	memset( bot.grab_left, 0, sizeof( bot.grab_left ));
 	bot.have = 0;
@@ -847,6 +848,62 @@ static void Bot_WhyNoChange( void )
 		( me->v.absmin[0] <= best->v.absmax[0] && me->v.absmax[0] >= best->v.absmin[0]
 		&& me->v.absmin[1] <= best->v.absmax[1] && me->v.absmax[1] >= best->v.absmin[1]
 		&& me->v.absmin[2] <= best->v.absmax[2] && me->v.absmax[2] >= best->v.absmin[2] ) ? "inside it" : "not inside it" );
+}
+
+/* A forced level change made as the game makes one: he is put standing
+   inside the live trigger_changelevel nearest the route's last point
+   (rp_setpos, taped like every put-on), so the game's own transition
+   runs, with its landmark and everything he carries. The console's
+   "changelevel" loads the next map new: the suit he had taken and every
+   weapon were gone (K13 PC: "suit yes" into c1a0a, "suit no" out of it,
+   its change forced). 3 s on the same map after (a use-only trigger, one
+   switched off, no floor in it) and the console's change, as before. */
+static void Bot_ForceChange( void )
+{
+	const edict_t *me = Bot_Player( );
+	const edict_t *best = NULL;
+	float         best_d = 1e9f;
+	vec3_t        last, c, down;
+	trace_t       tr;
+
+	bot.chg_t = sv.time;
+	if( me && bot.n > 0 )
+	{
+		VectorSet( last, bot.p[bot.n - 1].x, bot.p[bot.n - 1].y, bot.p[bot.n - 1].z );
+		for( int i = 1; i < svgame.numEntities; i++ )
+		{
+			const edict_t *e = &svgame.edicts[i];
+			float         d;
+
+			if( e->free || e->v.solid != SOLID_TRIGGER || Q_strcmp( SV_GetString( e->v.classname ), "trigger_changelevel" ))
+				continue;
+			VectorAverage( e->v.absmin, e->v.absmax, c );
+			d = VectorDistance( c, last );
+			if( d < best_d && d < 1024.0f )
+			{
+				best_d = d;
+				best = e;
+			}
+		}
+	}
+	if( best )
+	{
+		VectorAverage( best->v.absmin, best->v.absmax, c );
+		VectorCopy( c, down );
+		down[2] = best->v.absmin[2] - 72.0f;
+		tr = SV_MoveNoEnts( c, bot_stand_min, bot_stand_max, down, MOVE_NOMONSTERS, NULL );
+		if( !tr.startsolid && !tr.allsolid && tr.fraction < 1.0f
+			&& tr.endpos[2] + bot_stand_min[2] <= best->v.absmax[2] && tr.endpos[2] + bot_stand_max[2] >= best->v.absmin[2] )
+		{
+			Bot_Say( "rp-bot: on %s put inside the level change to %s at (%.0f %.0f %.0f)\n", bot.map, bot.to,
+				tr.endpos[0], tr.endpos[1], tr.endpos[2] );
+			bot.moved_t = sv.time;
+			Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f 0\n", tr.endpos[0], tr.endpos[1], tr.endpos[2], cl.viewangles[YAW] ));
+			return;
+		}
+	}
+	bot.chg_t = 0.0;
+	Cbuf_AddText( va( "changelevel %s\n", bot.to ));
 }
 
 /* The long jump module, once he has it (Xen's start): the movement code's
@@ -1705,7 +1762,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 				bot.assists, bot.map, bot.at + 1, bot.to );
 			bot.forced_t = sv.time;
 			bot.same_n = 0;
-			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			Bot_ForceChange( );
 			return;
 		}
 		else if( bot.at + 1 < bot.n )
@@ -1738,7 +1795,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 		Bot_Say( "rp-bot: assist %d on %s: point %d's put-on stopped the engine before: changed level to %s\n",
 			bot.assists, bot.map, bot.at + 1, bot.to );
 		bot.forced_t = sv.time;
-		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		Bot_ForceChange( );
 		return;
 	}
 
@@ -1757,7 +1814,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 			bot.assists, bot.map, bot.at + 1, bot.to );
 		Bot_WhyNoChange( );
 		bot.forced_t = sv.time;
-		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		Bot_ForceChange( );
 		return;
 	}
 	vec3_t  at;
@@ -1815,7 +1872,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 				Bot_Say( "rp-bot: assist %d on %s: the route's end is inside something solid: changed level to %s\n",
 					bot.assists, bot.map, bot.to );
 				bot.forced_t = sv.time;
-				Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+				Bot_ForceChange( );
 				return;
 			}
 			else if( bot.at > 0 )
@@ -1899,7 +1956,7 @@ static void Bot_Watch( edict_t *me )
 		bot.total_assists++;
 		Bot_Say( "rp-bot: assist %d on %s: the game's clock still for 80 s: changed level to %s\n", bot.assists,
 			bot.map, bot.to );
-		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		Bot_ForceChange( );
 	}
 	else if( stage >= 2 && still > 120.0 )
 	{
@@ -1992,7 +2049,7 @@ void RP_Bot( void )
 			bot.forced_t = now;
 			Bot_Say( "rp-bot: assist %d on %s: the map reloaded %d times (a trap on the route), changed level to %s\n",
 				bot.assists, bot.map, bot.loads, bot.to );
-			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			Bot_ForceChange( );
 			return;
 		}
 	}
@@ -2092,7 +2149,7 @@ void RP_Bot( void )
 			bot.forced_t = now; // again in 30 s if it doesn't take
 			Bot_Say( "rp-bot: assist %d on %s: entered from %s a third time (a loop), changed level to %s\n",
 				bot.assists, bot.map, bot.from, bot.to );
-			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			Bot_ForceChange( );
 			return;
 		}
 	}
@@ -2111,6 +2168,13 @@ void RP_Bot( void )
 	if(( me->v.flags & FL_ONGROUND ) && bot.in_air && bot.have )
 		Bot_Rejoin( me, bot.at + 1, bot.at + 9, "landed ahead" );
 	bot.in_air = !( me->v.flags & FL_ONGROUND ) && me->v.waterlevel == 0 && me->v.velocity[2] < -300.0f;
+	/* a change made by putting him in its trigger that didn't take */
+	if( bot.chg_t > 0.0 && now - bot.chg_t > 3.0 )
+	{
+		bot.chg_t = 0.0;
+		Bot_Say( "rp-bot: on %s the level change's trigger didn't take: changed level to %s\n", bot.map, bot.to );
+		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+	}
 	bot.last_t = now;
 	bot.carry = (unsigned)me->v.weapons;
 	bot.carry_hp = me->v.health;
@@ -2189,7 +2253,7 @@ void RP_Bot( void )
 				bot.forced_t = now;
 				Bot_Say( "rp-bot: assist %d on %s: the put-on ended in something solid three times and nothing ahead is clear: changed level to %s\n",
 					bot.assists, bot.map, bot.to );
-				Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+				Bot_ForceChange( );
 			}
 		}
 		else if( Bot_Solid( me, me->v.origin ) && bot.assist_from < bot.n )
@@ -2249,7 +2313,7 @@ void RP_Bot( void )
 			bot.map, bot.forced_t ? "the level change didn't take" : "the map held him too long", now - bot.t0,
 			bot.at + 1, bot.n, bot.to );
 		bot.forced_t = now;
-		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		Bot_ForceChange( );
 		return;
 	}
 	/* a boss that holds the way out: fought before any route or assist */
@@ -2278,7 +2342,7 @@ void RP_Bot( void )
 			bot.total_assists++;
 			Bot_Say( "rp-bot: assist %d on %s: %s, changed level to %s\n", bot.assists, bot.map,
 				bot.have ? "the route ended short" : "no route", bot.to );
-			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			Bot_ForceChange( );
 		}
 		return;
 	}
@@ -2449,7 +2513,7 @@ void RP_Bot( void )
 				   route grew to 609 points in 30 s and every one counted as
 				   progress (K13, 2026-12-22) */
 				if( bot.legs && l->end != END_USE && fabsf( e->x - l->aim[0] ) < 1.0f
-					&& fabsf( e->y - l->aim[1] ) < 1.0f && fabsf( e->z - l->aim[2] ) < 1.0f )
+					&& fabsf( e->y - l->aim[1] ) < 1.0f ) // across only: it is appended at the floor
 				{
 					bot.at = bot.n - 1;
 					if( !bot.forced_t ) // once: a change in flight is waited for
@@ -2459,9 +2523,14 @@ void RP_Bot( void )
 				{
 					botpoint_t *q = &bot.p[bot.n++];
 
+					/* its middle across, at the floor of the route's last
+					   point: the middle's height (c1a0d's airlock, 42 over
+					   his feet) is not reached from the floor under it, and
+					   he stood a unit short of the trigger till the change
+					   was forced (K13 PC) */
 					q->x = l->aim[0];
 					q->y = l->aim[1];
-					q->z = l->aim[2];
+					q->z = Q_min( l->aim[2], e->z );
 					q->act = ACT_WALK;
 					q->leg = (byte)( bot.legs - 1 );
 					q->last = 0;
