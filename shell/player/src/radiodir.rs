@@ -764,16 +764,24 @@ impl Head {
     #[must_use]
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn read(b: &[u8]) -> Option<Self> {
-        let b = b.get(..HEAD)?;
-        if &b[..5] != MAGIC {
-            return None;
-        }
-        let w = |k: usize| u32::from_le_bytes([b[k], b[k + 1], b[k + 2], b[k + 3]]);
         let mut h = Self::new();
+        h.read_into(b).then_some(h)
+    }
+
+    /// [`Self::read`] into this head, in place (no 1 KB copies on the
+    /// X51v's stack): whether `b` is one; if not, this head is left empty.
+    pub fn read_into(&mut self, b: &[u8]) -> bool {
+        *self = Self::new();
+        let Some(b) = b.get(..HEAD).filter(|b| &b[..5] == MAGIC) else {
+            return false;
+        };
+        let w = |k: usize| u32::from_le_bytes([b[k], b[k + 1], b[k + 2], b[k + 3]]);
+        let h = self;
         h.n_groups = b[5].min(GROUPS as u8);
         (h.day, h.total) = (w(8), w(12));
         if h.total as usize > OFFS * PAGE {
-            return None;
+            *h = Self::new();
+            return false;
         }
         for (k, o) in h.offs.iter_mut().enumerate() {
             *o = w(16 + 4 * k);
@@ -786,7 +794,7 @@ impl Head {
             name.copy_from_slice(&b[o + 3..o + 32]);
             h.groups[k] = (at, n, name);
         }
-        Some(h)
+        true
     }
 
     fn group(&self, k: usize) -> (u32, &[u8]) {

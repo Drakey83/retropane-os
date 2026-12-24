@@ -249,25 +249,28 @@ pub fn take(
             _ => return why(out, b"No such list"),
         };
         let words = &words[..wn];
-        let head = load(d, what, card, start);
-        let fresh = head.is_some_and(|h| {
-            let t = today();
-            t == 0 || h.day + 1 > t
-        }) && (what != What::Find || &d.found.0[..usize::from(d.found.1)] == words);
+        let has = load(d, what, card, start);
+        let fresh =
+            has && {
+                let (t, h) = (today(), &d.heads[what.slot()]);
+                t == 0 || h.day + 1 > t
+            } && (what != What::Find || &d.found.0[..usize::from(d.found.1)] == words);
         if !fresh && !d.on {
             let at = core::mem::take(&mut d.failed_at);
             match d.failed.take() {
                 // (said once: the next touch asks again)
-                Some(said) if usize::from(at) == what.slot() + 1 && head.is_none() => {
+                Some(said) if usize::from(at) == what.slot() + 1 && !has => {
                     return why(out, said);
                 }
                 _ => start_read(d, what, words),
             }
         }
-        let h = head.filter(|_| fresh || what != What::Find)?;
+        if !has || !(fresh || what != What::Find) {
+            return None;
+        }
         // (stale, the list kept is shown while the new one is read)
         let (len_at, body) = out.split_at_mut(4);
-        let n = answer(d, what, &h, q, words, card, start, body)?;
+        let n = answer(d, what, q, words, card, start, body)?;
         let from = from.min(n);
         body.copy_within(from..n, 0);
         len_at.copy_from_slice(&(n as u32).to_le_bytes());
@@ -285,7 +288,6 @@ pub fn take(
 fn answer(
     d: &Dir,
     what: What,
-    h: &Head,
     q: &[u8],
     words: &[u8],
     card: &mut Card,
@@ -293,7 +295,7 @@ fn answer(
     out: &mut [u8],
 ) -> Option<usize> {
     let mut v = AnyVolume::mount(&mut *card, start).ok()?;
-    let path = what.path();
+    let (path, h) = (what.path(), &d.heads[what.slot()]);
     rp_today::cardread::with(|scratch| {
         let mut read = |off: u32, b: &mut [u8]| {
             let mut at = 0;
@@ -320,7 +322,7 @@ fn answer(
 /// List `what`'s index off the card, read once a run (and kept as written).
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-fn load(d: &mut Dir, what: What, card: &mut Card, start: u32) -> Option<Head> {
+fn load(d: &mut Dir, what: What, card: &mut Card, start: u32) -> bool {
     let k = what.slot();
     if !core::mem::replace(&mut d.looked[k], true) {
         let mut b = [0u8; dir::HEAD];
@@ -335,15 +337,14 @@ fn load(d: &mut Dir, what: What, card: &mut Card, start: u32) -> Option<Head> {
                 .is_ok()
             })
         });
-        d.heads[k] = if ok && at == dir::HEAD {
-            Head::read(&b).unwrap_or(Head::new())
-        } else {
-            Head::new()
-        };
+        // (none read, or not one: the head stays empty, `Head::new`)
+        if !ok || !d.heads[k].read_into(&b[..at]) {
+            d.heads[k] = Head::new();
+        }
         // (the search's words aren't kept on the card: its file is the
         // last search's, asked again when it is another's)
     }
-    Some(d.heads[k]).filter(|h| h.total > 0)
+    d.heads[k].total > 0
 }
 
 /// A read of `what` begun (a search's `words`), if there is a way to the
@@ -470,7 +471,8 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
             .as_ref()
             .is_some_and(|s| v.stage_write(s, sector, b).is_ok())
     };
-    let mut buf = [0u8; 2048];
+    // (1 KB a read, so the pass's frame keeps under the stack rule's 4 KB)
+    let mut buf = [0u8; 1024];
     let mut read = 0;
     let (mut full, mut retry) = (false, false);
     while read < PASS {
