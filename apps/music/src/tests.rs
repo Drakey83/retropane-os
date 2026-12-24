@@ -3698,3 +3698,52 @@ fn a_stations_song_has_its_cover_on_the_hero_without_legacysync() {
         "the picture before let go once the new one is in"
     );
 }
+
+/// R1051 (today-0268: the first station played with "another's words",
+/// a card song's still held, so its song's cover was never asked for and
+/// the record turned a blank label): a station tuned anywhere, over a
+/// card song's words, takes the deck's words, and its song's cover is
+/// found and shown (never hidden as a sleeve of another station's).
+#[test]
+fn a_station_tuned_over_a_card_songs_words_still_has_its_songs_cover() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc {
+        card: Some(6),
+        ..Pc::default()
+    };
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    assert_eq!(p.lib.m.song.n, Some(6), "the card song's words held");
+    // a station started elsewhere (not this app's dial)
+    pc.card = None;
+    pc.radio_title = "Daft Punk - Get Lucky".into();
+    pc.run_in(&mut p, &mut ms, 60, &full, true);
+    assert_eq!(
+        p.lib.m.song.n,
+        Some(RADIO_SONG),
+        "the station's words now: {:?} {:?} {:?}",
+        p.lib.m.station.map(|s| s.phase),
+        p.lib.m.playing,
+        pc.asked.iter().rev().take(8).collect::<std::vec::Vec<_>>()
+    );
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask cover song:Daft Punk\tGet Lucky"),
+        "{:?}",
+        pc.asked
+    );
+    assert!(
+        matches!(p.lib.m.cover, Thumb::Made(_)),
+        "{:?}",
+        p.lib.m.cover
+    );
+    assert!(p.lib.m.song_art, "shown as the song's own, never hidden");
+    assert!(
+        p.lib.m.deck_playing().is_some_and(|d| !d.held),
+        "the record turning"
+    );
+}

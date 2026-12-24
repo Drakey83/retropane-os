@@ -222,15 +222,23 @@ pub fn is_docked() -> bool {
 /// stream's bytes asked for with none to send): its length.
 #[cfg_attr(target_os = "none", optimize(size))]
 pub fn pipe_ask(out: &mut [u8], poll: bool) -> Option<usize> {
-    // the station's first; the side's (R1051) when the station has none
-    if let Some(n) = R.with(|r| r.station.pipe().ask(out, poll)) {
-        SIDE_ASKED.with(|a| *a = false);
-        return Some(n);
-    }
-    let n = side(|s| s.pipe().ask(out, poll)).flatten()?;
-    SIDE_ASKED.with(|a| *a = true);
+    // R1051: the two take turns (`rp_player::dock::take_turns`)
+    let mut last = LAST_SIDE.with(|l| *l);
+    let got = rp_player::dock::take_turns(
+        &mut last,
+        out,
+        |o| R.with(|r| r.station.pipe().ask(o, poll)),
+        |o| side(|s| s.pipe().ask(o, poll)).flatten(),
+    );
+    LAST_SIDE.with(|l| *l = last);
+    let (n, was_side) = got?;
+    SIDE_ASKED.with(|a| *a = was_side);
     Some(n)
 }
+
+/// R1051: which lane the relay's last question was from (the next turn
+/// the other's first); [`SIDE_ASKED`] says whose answer is awaited.
+static LAST_SIDE: rt::Global<bool> = rt::Global::new(false);
 
 /// H1: the relay's answer to the pipe's question.
 #[cfg_attr(target_os = "none", optimize(size))]

@@ -501,8 +501,57 @@ impl<const RX: usize> Net<RX> {
     }
 }
 
+/// R1051 (kit 8's relay log: the side's search sent once, then never
+/// asked for its answer while a playing station had a question every
+/// turn): the relay's turn between the station's pipe and the side's, the
+/// one asked last going second; a pipe with nothing to ask gives its turn
+/// to the other. `last_side`: whose question went last, kept between
+/// turns; the answer: the question's length, and whether it is the side's.
+pub fn take_turns(
+    last_side: &mut bool,
+    out: &mut [u8],
+    station: impl FnOnce(&mut [u8]) -> Option<usize>,
+    side: impl FnOnce(&mut [u8]) -> Option<usize>,
+) -> Option<(usize, bool)> {
+    let got = if *last_side {
+        match station(out) {
+            Some(n) => Some((n, false)),
+            None => side(out).map(|n| (n, true)),
+        }
+    } else {
+        match side(out) {
+            Some(n) => Some((n, true)),
+            None => station(out).map(|n| (n, false)),
+        }
+    };
+    if let Some((_, s)) = got {
+        *last_side = s;
+    }
+    got
+}
+
 #[cfg(test)]
 mod tests {
+    /// R1051: a station with a question every turn still lets the side's
+    /// through every other turn; an idle side never costs the station one.
+    #[test]
+    fn the_two_pipes_take_turns() {
+        let mut last = false;
+        let mut out = [0u8; 4];
+        let mut seen = std::vec::Vec::new();
+        for _ in 0..6 {
+            let (_, side) =
+                super::take_turns(&mut last, &mut out, |_| Some(1), |_| Some(2)).unwrap();
+            seen.push(side);
+        }
+        assert_eq!(seen, [true, false, true, false, true, false]);
+        for _ in 0..4 {
+            let (_, side) = super::take_turns(&mut last, &mut out, |_| Some(1), |_| None).unwrap();
+            assert!(!side, "an idle side gives every turn to the station");
+        }
+        assert!(super::take_turns(&mut last, &mut out, |_| None, |_| None).is_none());
+    }
+
     use super::*;
 
     fn ask(p: &mut Pipe, poll: bool) -> Option<std::vec::Vec<u8>> {

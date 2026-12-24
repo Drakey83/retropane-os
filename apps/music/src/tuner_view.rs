@@ -898,8 +898,10 @@ impl<H: Host> View<'_, H> {
             meters: [0; 8],
         }));
         // (the sleeve held is this station's only once it was tuned here)
-        self.m.sleeve_off =
-            !ours || self.m.song.n != Some(super::RADIO_SONG) || !self.m.hub_song.is_empty();
+        // (R1051: a song's own cover, found by its title, is this song's
+        // wherever the station was tuned)
+        self.m.sleeve_off = !self.m.song_art
+            && (!ours || self.m.song.n != Some(super::RADIO_SONG) || !self.m.hub_song.is_empty());
         self.deck(f, cx, top, playing, Some(song));
         self.m.sleeve_off = false;
     }

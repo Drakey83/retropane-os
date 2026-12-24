@@ -3504,6 +3504,9 @@ pub struct Music {
     /// held not its (an address typed, after a song's).
     pub live_meters: [u8; 8],
     pub sleeve_off: bool,
+    /// R1051: the hero's cover is the playing station song's own (found
+    /// by its title), shown whatever the station's sleeve would be.
+    pub song_art: bool,
     pub stations_read: bool,
     pub stations_dirty: bool,
     pub radio_go: bool,
@@ -3651,6 +3654,7 @@ impl Music {
             tune: crate::tuner::Tuner::NEW,
             live_meters: [0; 8],
             sleeve_off: false,
+            song_art: false,
             stations_read: false,
             stations_dirty: false,
             radio_go: false,

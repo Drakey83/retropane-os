@@ -342,6 +342,30 @@ impl Media {
         self.m.cover = Thumb::Failed;
     }
 
+    /// R1051: a station found on the deck with another song's words (tuned
+    /// elsewhere, or as a card song played on): its own words, no cover
+    /// yet (its song's asked for by its title), the card song's let go.
+    #[optimize(size)]
+    #[inline(never)]
+    fn adopt_station(&mut self, name: &[u8], cx: &Ctx) {
+        self.m.song = Song {
+            n: Some(RADIO_SONG),
+            title: Text::of(name),
+            artist: Text::EMPTY,
+            album: Text::EMPTY,
+            kind: b'-',
+        };
+        if let (Thumb::Made(old), Some(pics)) = (self.m.cover, cx.pics) {
+            pics.free(old);
+        }
+        self.m.cover = Thumb::Failed;
+        self.cover_at = Text::EMPTY;
+        (self.reading, self.started) = (0, false);
+        (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
+        (self.cover_ms, self.song_swap, self.m.song_art) = (None, false, false);
+        self.m.said = Text::of(b"radio: a station on the deck with another's words: its own now");
+    }
+
     /// R1051 (the owner, 2026-12-24: "albums need to work on the hero
     /// too", "that is huge for me", "and fast"): a station's new song
     /// (its title, `Artist - Song` as stations say it) has its own cover
@@ -351,7 +375,7 @@ impl Media {
     #[inline(never)]
     pub fn song_cover(&mut self, title: &[u8]) {
         let title = title.trim_ascii();
-        if title.is_empty() || self.m.song.n != Some(RADIO_SONG) {
+        if title.is_empty() || self.m.song.n != Some(RADIO_SONG) || !self.m.hub_song.is_empty() {
             return;
         }
         let (artist, song) = match title.windows(3).position(|w| w == b" - ") {
@@ -457,6 +481,7 @@ impl Media {
             return;
         }
         self.m.hub_song = Text::of(s.uri.as_bytes());
+        self.m.song_art = false;
         self.cover_at = Text::of(if whole { cover } else { b"" });
         // in the card log: what came with it (kit os-0041: no cover and no
         // length, and nothing said where they were lost)
@@ -512,6 +537,7 @@ impl Media {
         (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
         self.cover_ms = None;
         self.song_swap = false;
+        self.m.song_art = false;
     }
 
     /// The next step of that cover, if it is its turn: no other picture half
@@ -907,6 +933,7 @@ impl Media {
                 }
                 if n == COVER {
                     self.song_swap = false;
+                    self.m.song_art = self.cover_at.get().starts_with(b"song:");
                 }
                 *self.slot(n) = Thumb::Made(out);
                 // R902: the playing song's cover in, at its side (the deck
@@ -1345,6 +1372,18 @@ impl Media {
                 // change of the station's phase in the log, with what the
                 // deck turns by
                 let phase = self.m.station.map_or(b'-', |s| s.phase);
+                // R1051 (today-0268: a station played with a card song's
+                // words still held, "another's words", so its song's cover
+                // was never asked for and the card song's showed): a
+                // station on the deck with no card song playing takes the
+                // deck's words, wherever it was tuned
+                if let Some(st) = self.m.station.filter(|s| matches!(s.phase, b'c' | b'p'))
+                    && self.m.playing.is_none_or(|p| p.n == RADIO_SONG)
+                    && self.m.song.n != Some(RADIO_SONG)
+                    && self.m.hub_song.is_empty()
+                {
+                    self.adopt_station(st.name.get(), cx);
+                }
                 // R1051: the station's new song, its cover asked for
                 if let Some(st) = self.m.station.filter(|s| s.phase == b'p')
                     && title_was.is_none_or(|t| t.get() != st.title.get())
