@@ -2699,8 +2699,21 @@ pub(super) fn music_pass(
     card_tried: &mut bool,
     now: u32,
 ) {
+    let t = rt::ticks();
     cost::timed(cost::MUSIC, || music_pass_in(m, b, card, card_tried, now));
+    let d = rt::ticks().wrapping_sub(t);
+    PASS_COST.with(|c| {
+        c.0 = c.0.wrapping_add(d);
+        c.1 = c.1.wrapping_add(1);
+        c.2 = c.2.max(d);
+    });
 }
+
+/// R1045: the headset's music pass's CPU since the music's last 10 s
+/// line: ticks in all, passes, the worst pass's ticks. Read and cleared
+/// there, for the Bluetooth host's ARM against Thumb build (c61c6bf8 built
+/// rp-bt and rp-bt-x51v as Thumb).
+static PASS_COST: rt::Global<(u32, u32, u32)> = rt::Global::new((0, 0, 0));
 
 /// [`music_pass`]'s work (its time counted for R777).
 #[inline(always)]
@@ -2900,6 +2913,17 @@ pub(super) fn music_pass_in(
             b.svc.level_room(),
         );
         m.air0 = (air.0, air.1);
+        // R1045: the music pass's CPU these 10 s (ticks to us: 4/13)
+        let (all, passes, worst) = PASS_COST.with(core::mem::take);
+        if passes > 0 {
+            let _ = writeln!(
+                RunLog,
+                "music: the pass's CPU in 10 s: {} us in {passes} passes, {} us a pass, worst {} us (R1045)",
+                all / 13 * 4,
+                all / passes / 13 * 4,
+                worst / 13 * 4,
+            );
+        }
         // R937: the A50's hopping map as the radio has it now, asked each
         // 10 s and said at the next (the fast rhythm came with the good
         // channels only, bta2dp-0047 to -0049)
