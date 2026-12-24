@@ -465,6 +465,36 @@ fn safe_url(u: &[u8]) -> bool {
         && u.iter().all(u8::is_ascii_graphic)
 }
 
+/// Whether an address is a playlist, not a stream (R1060: 7% of the most
+/// played answer with HLS the directory doesn't mark, `hls` 0): an
+/// `.m3u8`, `.m3u` or `.pls`, or an `/hls/` path.
+fn playlist_url(u: &[u8]) -> bool {
+    let path = u.split(|&c| c == b'?').next().unwrap_or(u);
+    let has = |w: &[u8]| path.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w));
+    let ends =
+        |w: &[u8]| path.len() >= w.len() && path[path.len() - w.len()..].eq_ignore_ascii_case(w);
+    has(b".m3u8") || has(b"/hls/") || ends(b".m3u") || ends(b".pls")
+}
+
+/// StreamTheWorld's mount, for an address on one of its numbered nodes
+/// (`http://15113.live.streamtheworld.com/977_COUNTRY_SC`): a node the
+/// directory saw once, since moved (R1060: 4 of the 150 most played
+/// answered 503 from a stale node).
+fn stw_mount(u: &[u8]) -> Option<&[u8]> {
+    let rest = u
+        .strip_prefix(b"http://")
+        .or_else(|| u.strip_prefix(b"https://"))?;
+    let slash = rest.iter().position(|&c| c == b'/')?;
+    let (host, path) = (&rest[..slash], &rest[slash + 1..]);
+    let host = host.split(|&c| c == b':').next()?;
+    let node = host.strip_suffix(b".live.streamtheworld.com")?;
+    let ok = !node.is_empty()
+        && node.iter().all(u8::is_ascii_digit)
+        && !path.is_empty()
+        && path.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_');
+    ok.then_some(path)
+}
+
 /// The station `r` holds as LegacySync's line (`Z url name by how votes
 /// radio:id`) into `out`, for the list `kind`: its length and its group's
 /// bytes' place in `out` (the dial's marks), `None` for a station the X51v
@@ -480,7 +510,7 @@ pub fn line(r: &Reader, kind: Kind<'_>, out: &mut [u8]) -> Option<(usize, (usize
     let plays = [&b"MP3"[..], b"AAC", b"AAC+", b"OGG", b"FLAC"]
         .iter()
         .any(|c| c.eq_ignore_ascii_case(codec));
-    if !plays || r.count(HLS) != 0 || !safe_url(url) {
+    if !plays || r.count(HLS) != 0 || !safe_url(url) || playlist_url(url) {
         return None;
     }
     let (name, id) = (r.get(NAME).trim_ascii(), r.get(UUID).trim_ascii());
@@ -500,7 +530,13 @@ pub fn line(r: &Reader, kind: Kind<'_>, out: &mut [u8]) -> Option<(usize, (usize
         over: false,
     };
     o.put(b"Z\t");
-    o.put(url);
+    // StreamTheWorld's own redirect to a live node, never a stale one
+    if let Some(mount) = stw_mount(url) {
+        o.put(b"http://playerservices.streamtheworld.com/api/livestream-redirect/");
+        o.put(mount);
+    } else {
+        o.put(url);
+    }
     o.put(b"\t");
     clean(name, &mut o);
     o.put(b"\t");
@@ -748,7 +784,9 @@ pub const OFFS: usize = 48;
 /// Groups named (the dial's marks).
 pub const GROUPS: usize = 24;
 const GROUP_NAME: usize = 29;
-const MAGIC: &[u8; 5] = b"RPRD1";
+// (2: R1060, playlists left out and StreamTheWorld by its redirect; a
+// list made before is made again)
+const MAGIC: &[u8; 5] = b"RPRD2";
 
 /// A list's index, as the first [`HEAD`] bytes of its file.
 #[derive(Clone, Copy)]
@@ -1356,7 +1394,8 @@ pub const ENTRY: usize = KEY + 4;
 pub const FOUND_MAX: usize = 120;
 /// Candidates read for a search of more than one word.
 const TRIED_MAX: usize = 400;
-const CAT_MAGIC: &[u8; 8] = b"RPCAT1\0\0";
+// (2: R1060, as the lists')
+const CAT_MAGIC: &[u8; 8] = b"RPCAT2\0\0";
 
 /// The catalog's header (its first 512 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1885,6 +1924,35 @@ mod tests {
         assert_eq!(list_of(b"r=genres&from=50"), Some(List::Genres));
     }
 
+    /// R1060 (the owner, 2026-12-24: "some radio stations still arent
+    /// loading"): playlists the directory leaves unmarked are left out,
+    /// and a StreamTheWorld station goes by its redirect, never a stale
+    /// node.
+    #[test]
+    fn playlists_are_left_out_and_streamtheworld_goes_by_its_redirect() {
+        assert!(playlist_url(b"https://x.example/live/master.m3u8?aid=1"));
+        assert!(playlist_url(
+            b"http://a.example/ms6/live/x/audio/simulcast/hls/nonuk/pc"
+        ));
+        assert!(playlist_url(b"http://a.example/listen.PLS"));
+        assert!(playlist_url(b"http://a.example/x.m3u"));
+        assert!(!playlist_url(b"http://ice.example/stream.mp3"));
+        assert!(!playlist_url(b"http://ice.example/m3u8fans?q=.m3u8"));
+        assert_eq!(
+            stw_mount(b"http://15113.live.streamtheworld.com/977_COUNTRY_SC"),
+            Some(&b"977_COUNTRY_SC"[..])
+        );
+        assert_eq!(
+            stw_mount(b"https://23613.live.streamtheworld.com:443/POP90AAC_SC"),
+            Some(&b"POP90AAC_SC"[..])
+        );
+        assert_eq!(
+            stw_mount(b"http://playerservices.streamtheworld.com/pls/X.pls"),
+            None
+        );
+        assert_eq!(stw_mount(b"http://1.live.streamtheworld.com/a/b"), None);
+    }
+
     #[test]
     fn every_address_is_one_the_station_client_takes() {
         let mut b = [0u8; 256];
@@ -1900,7 +1968,7 @@ mod tests {
         assert!(crate::stream::Url::parse(u).is_ok(), "{u}");
         // too long a search for an address: none (the read says so)
         assert_eq!(
-            find_address(&[b'%'; 40], 0, &mut [0u8; crate::stream::URL_MAX]),
+            find_address(&[b'%'; 180], 0, &mut [0u8; crate::stream::URL_MAX]),
             0
         );
     }

@@ -5,7 +5,7 @@ pub use rustls::pki_types::UnixTime;
 pub use rustls::time_provider::TimeProvider;
 
 use alloc::boxed::Box;
-use rp_crypto::{HmacSha256, Sha256, aead, aes::Aes128, ecdsa, gcm, p256, rsa, x25519};
+use rp_crypto::{HmacSha256, Sha256, aead, aes::Aes128, ecdsa, gcm, p256, p384, rsa, x25519};
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, KeyBlockShape, MessageDecrypter,
     MessageEncrypter, Nonce, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload,
@@ -34,10 +34,13 @@ use rustls::{
 pub fn provider(random: &'static dyn SecureRandom) -> CryptoProvider {
     CryptoProvider {
         // ChaCha20 first (no AES or carry-less multiply on the XScale),
-        // TLS 1.3 before 1.2; AES-128-GCM only for the servers (R1056:
-        // stations on TLS 1.2 with nothing else) that offer no ChaCha20
+        // TLS 1.3 before 1.2; AES-128-GCM only for the servers that offer
+        // no ChaCha20 (R1056: stations on TLS 1.2 with nothing else; R1060:
+        // stream.radiojar.com, on 1.3 with AES alone, hangs up on a 1.3
+        // hello without it rather than falling back to 1.2)
         cipher_suites: alloc::vec![
             TLS13_CHACHA20_POLY1305_SHA256,
+            TLS13_AES_128_GCM_SHA256,
             TLS12_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256,
             TLS12_ECDHE_RSA_CHACHA20_POLY1305_SHA256,
             TLS12_ECDHE_ECDSA_AES_128_GCM_SHA256,
@@ -49,7 +52,7 @@ pub fn provider(random: &'static dyn SecureRandom) -> CryptoProvider {
         kx_groups: alloc::vec![
             Box::leak(Box::new(X25519Group(random))) as &dyn SupportedKxGroup,
             Box::leak(Box::new(P256Group(random))) as &dyn SupportedKxGroup,
-            &P384Listed,
+            Box::leak(Box::new(P384Group(random))) as &dyn SupportedKxGroup,
         ],
         signature_verification_algorithms: ALGORITHMS,
         secure_random: random,
@@ -135,6 +138,93 @@ pub static TLS13_CHACHA20_POLY1305_SHA256: SupportedCipherSuite =
         aead_alg: &ChaCha,
         quic: None,
     });
+
+/// TLS_AES_128_GCM_SHA256 (RFC 8446 B.4), after ChaCha20: for the servers
+/// whose TLS 1.3 has nothing else (R1060).
+pub static TLS13_AES_128_GCM_SHA256: SupportedCipherSuite =
+    SupportedCipherSuite::Tls13(&Tls13CipherSuite {
+        common: CipherSuiteCommon {
+            suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
+            hash_provider: &Sha256Hash,
+            // RFC 8446 5.5: 2^24.5 records under one key
+            confidentiality_limit: 1 << 24,
+        },
+        hkdf_provider: &HkdfUsingHmac(&Hmac256),
+        aead_alg: &Gcm13,
+        quic: None,
+    });
+
+struct Gcm13;
+
+impl Tls13AeadAlgorithm for Gcm13 {
+    fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
+        Box::new(Gcm13Sealer(aes(&key), iv))
+    }
+    fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
+        Box::new(Gcm13Opener(aes(&key), iv))
+    }
+    fn key_len(&self) -> usize {
+        16
+    }
+    fn extract_keys(
+        &self,
+        key: AeadKey,
+        iv: Iv,
+    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
+        Ok(ConnectionTrafficSecrets::Aes128Gcm { key, iv })
+    }
+}
+
+struct Gcm13Sealer(Aes128, Iv);
+struct Gcm13Opener(Aes128, Iv);
+
+impl MessageEncrypter for Gcm13Sealer {
+    fn encrypt(
+        &mut self,
+        msg: OutboundPlainMessage<'_>,
+        seq: u64,
+    ) -> Result<OutboundOpaqueMessage, Error> {
+        let total = self.encrypted_payload_len(msg.payload.len());
+        let mut payload = PrefixedPayload::with_capacity(total);
+        payload.extend_from_chunks(&msg.payload);
+        payload.extend_from_slice(&msg.typ.to_array());
+        let nonce = Nonce::new(&self.1, seq).0;
+        let tag = gcm::seal(&self.0, &nonce, &make_tls13_aad(total), payload.as_mut());
+        payload.extend_from_slice(&tag);
+        Ok(OutboundOpaqueMessage::new(
+            ContentType::ApplicationData,
+            ProtocolVersion::TLSv1_2,
+            payload,
+        ))
+    }
+    fn encrypted_payload_len(&self, payload_len: usize) -> usize {
+        payload_len + 1 + gcm::TAG
+    }
+}
+
+impl MessageDecrypter for Gcm13Opener {
+    fn decrypt<'a>(
+        &mut self,
+        mut msg: InboundOpaqueMessage<'a>,
+        seq: u64,
+    ) -> Result<InboundPlainMessage<'a>, Error> {
+        let payload = &mut msg.payload;
+        let len = payload.len();
+        if len < gcm::TAG {
+            return Err(Error::DecryptError);
+        }
+        let nonce = Nonce::new(&self.1, seq).0;
+        let aad = make_tls13_aad(len);
+        let (data, tag) = payload.split_at_mut(len - gcm::TAG);
+        let mut t = [0u8; gcm::TAG];
+        t.copy_from_slice(tag);
+        if !gcm::open(&self.0, &nonce, &aad, data, &t) {
+            return Err(Error::DecryptError);
+        }
+        payload.truncate(len - gcm::TAG);
+        msg.into_tls13_unpadded_message()
+    }
+}
 
 struct ChaCha;
 
@@ -577,24 +667,58 @@ impl ActiveKeyExchange for P256Kx {
     }
 }
 
-/// P-384, listed last for its certificates only. TLS 1.2 lets a server
-/// use an ECDSA certificate only on a curve the client lists (RFC 8422
-/// §5.1.1; R1056: dc5.serverse.com's is P-384 and it refused a hello
-/// without it, though it then exchanges keys on P-256, X25519 and P-256
-/// coming first). Its signatures are checked (`ECDSA_P384_SHA384`); a
-/// server that picks it for the key exchange itself is refused here
-/// (none seen: a constant-time P-384 exchange waits for one, R1058).
+/// P-384, last: listed for its certificates (TLS 1.2 lets a server use an
+/// ECDSA certificate only on a curve the client lists, RFC 8422 §5.1.1;
+/// R1056: dc5.serverse.com refused a hello without it) and exchanged on
+/// for a server that takes nothing else (R1058; today-0269: the owner's
+/// "some radio stations still arent loading", stream.radiojar.com's 1.2
+/// handshake picks P-384 over P-256 and X25519, so its stations never
+/// played). Constant time ([`p384`]); a key is made only when a server
+/// asks for it (X25519 goes in the hello).
 #[derive(Debug)]
-struct P384Listed;
+struct P384Group(&'static dyn SecureRandom);
 
-impl SupportedKxGroup for P384Listed {
+impl SupportedKxGroup for P384Group {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        Err(Error::General(
-            "no P-384 key exchange on this device".into(),
-        ))
+        let mut k = [0u8; 48];
+        // (a scalar out of range is drawn again: once in 2^190 draws)
+        let public = loop {
+            self.0
+                .fill(&mut k)
+                .map_err(|_| Error::FailedToGetRandomBytes)?;
+            if let Some(p) = p384::public(&k) {
+                break p;
+            }
+        };
+        Ok(Box::new(P384Kx { k, public }))
     }
     fn name(&self) -> NamedGroup {
         NamedGroup::secp384r1
+    }
+}
+
+struct P384Kx {
+    k: [u8; 48],
+    public: [u8; 97],
+}
+
+impl ActiveKeyExchange for P384Kx {
+    fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
+        let s = p384::ecdh(&self.k, peer)
+            .ok_or(Error::from(rustls::PeerMisbehaved::InvalidKeyShare))?;
+        Ok(SharedSecret::from(&s[..]))
+    }
+    fn pub_key(&self) -> &[u8] {
+        &self.public
+    }
+    fn group(&self) -> NamedGroup {
+        NamedGroup::secp384r1
+    }
+}
+
+impl Drop for P384Kx {
+    fn drop(&mut self) {
+        self.k = [0; 48];
     }
 }
 

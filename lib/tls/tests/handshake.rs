@@ -726,19 +726,33 @@ fn real_stations() {
         "kexp.streamguys1.com",
         "icecast.radiofrance.fr",
     ];
+    // (RP_TLS_HOSTS: others to try, comma-separated: the stations a run's
+    // relay log saw close in the handshake)
+    let given = std::env::var("RP_TLS_HOSTS").unwrap_or_default();
+    let hosts: Vec<&str> = if given.is_empty() {
+        hosts.to_vec()
+    } else {
+        given.split(',').collect()
+    };
     let mut up = 0;
-    for host in hosts {
+    for &host in &hosts {
         let c = config(random(), Arc::new(Clock(now())), &ROOTS).unwrap();
         let mut b = Box::new(Bufs::new());
         let mut t = Client::new(c, host, &mut b).unwrap();
-        let mut sock = TcpStream::connect((host, 443)).unwrap();
+        // (a server down or gone is said, not a stop: the list goes on)
+        let Ok(mut sock) = TcpStream::connect((host, 443)) else {
+            eprintln!("{host}: unreachable");
+            continue;
+        };
         sock.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let mut part = vec![0u8; 4096];
         let got = loop {
             let n = t.to_send().len();
             if n > 0 {
-                sock.write_all(&t.to_send()[..n]).unwrap();
+                if sock.write_all(&t.to_send()[..n]).is_err() {
+                    break Err("the server closed".to_string());
+                }
                 t.sent(n);
                 continue;
             }

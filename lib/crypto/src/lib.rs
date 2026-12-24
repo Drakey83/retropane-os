@@ -19,6 +19,7 @@ pub mod ecdsa;
 pub mod gcm;
 pub mod hkdf;
 pub mod p256;
+pub mod p384;
 pub mod poly1305;
 pub mod rsa;
 pub mod sha1;

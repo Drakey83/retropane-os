@@ -8,7 +8,7 @@
 //! through Windows Media's own server protocol and buffered for seconds
 //! before a sound; Linux players hand the URL to a library that follows
 //! any redirect anywhere and grows its buffers as the server pleases. Ours
-//! asks HTTP/1.0 (never chunked), follows at most two redirects and only
+//! asks HTTP/1.0 (never chunked), follows at most five redirects and only
 //! to plain HTTP, removes the metadata from the sound where it lies (no
 //! second buffer, no copy), and gives the player the first byte as it
 //! comes: the decoder's own frame search is the only wait.
@@ -21,8 +21,18 @@
 //! home, Tailscale and link-local addresses never go to it
 //! ([`never_proxied`]), so LegacySync near or away needs no exceptions.
 
-/// The longest URL taken (Icecast's are under 100).
-pub const URL_MAX: usize = 200;
+/// The longest URL taken. Icecast's own are under 100, but a redirect
+/// can carry a signed token (today-0269, the owner's "some radio stations
+/// still arent loading": zeno.fm's 302 to surfernetwork was 303 bytes,
+/// cut at the old 200, its token broken, the next server bouncing the
+/// X51v on and the station failing as NoAnswer).
+pub const URL_MAX: usize = 512;
+/// A host's name at most (the parser takes 252: DNS's 253 less the dot).
+pub const HOST_MAX: usize = 256;
+/// Redirects followed at most (R1060: a station's own, then its CDN's
+/// token hop, then a node: curl allows 50, browsers 20; five stops a loop
+/// within a second or two of the dock's round trips).
+const REDIRECTS: u8 = 5;
 /// The answer's head read at most (a station's is under 1 KB).
 pub const HEAD_MAX: usize = 2048;
 /// The song title kept from the metadata.
@@ -306,6 +316,11 @@ pub struct Head {
     pub name: Option<(u16, u16)>,
     /// The head's length with its blank line: the body starts here.
     pub len: u16,
+    /// The body is a playlist or a page, never sound (R1060, the owner's
+    /// "some radio stations still arent loading": 7% of the most played
+    /// answer 200 with an HLS playlist the directory doesn't mark, and
+    /// its words went to the decoder as silence).
+    pub listing: bool,
 }
 
 impl Head {
@@ -362,6 +377,8 @@ impl Head {
                 h.location = span;
             } else if key.eq_ignore_ascii_case(b"icy-name") {
                 h.name = span;
+            } else if key.eq_ignore_ascii_case(b"content-type") {
+                h.listing = listing(val);
             }
         }
         Some(Ok(h))
@@ -372,6 +389,14 @@ impl Head {
     pub const fn redirect(&self) -> bool {
         matches!(self.status, 301 | 302 | 303 | 307 | 308)
     }
+}
+
+/// Whether a `Content-Type` is a playlist (HLS's, M3U's, PLS's) or a page:
+/// a body with no sound in it.
+fn listing(v: &[u8]) -> bool {
+    let t = v.split(|&c| c == b';').next().unwrap_or(&[]).trim_ascii();
+    let has = |w: &[u8]| t.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w));
+    has(b"mpegurl") || has(b"scpls") || has(b"text/html")
 }
 
 /// The end of a head (after its blank line, CRLF or a bare LF's), if it
@@ -1164,7 +1189,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     return self.fail(Why::BadUrl);
                 };
                 let (ip, port, secure) = (u.ipv4(), u.port, u.secure);
-                let mut host = [0u8; URL_MAX];
+                let mut host = [0u8; HOST_MAX];
                 let hl = u.host.len();
                 host[..hl].copy_from_slice(u.host.as_bytes());
                 if let Some(key) = self.home_key() {
@@ -1309,7 +1334,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         (self.head_n, self.pend) = (0, 0);
         (self.unasked, self.broken) = (true, None);
         self.phase = Phase::Head { sock, since: now };
-        let mut host = [0u8; URL_MAX];
+        let mut host = [0u8; HOST_MAX];
         let (secure, hl) = self.url().map_or((false, 0), |u| {
             host[..u.host.len()].copy_from_slice(u.host.as_bytes());
             (u.secure, u.host.len())
@@ -1370,7 +1395,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         (self.opening, self.head_n, self.pend) = (false, 0, 0);
         (self.secure, self.unasked) = (true, true);
-        let mut host = [0u8; URL_MAX];
+        let mut host = [0u8; HOST_MAX];
         let hl = self.url().map_or(0, |u| {
             host[..u.host.len()].copy_from_slice(u.host.as_bytes());
             u.host.len()
@@ -1390,7 +1415,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     // cold (parsing, setup): built small (H1 made room, ADR-0005)
     #[cfg_attr(target_os = "none", optimize(size))]
     fn ask(&mut self, sock: Sock) {
-        let mut req = [0u8; 512];
+        let mut req = [0u8; URL_MAX + 256];
         let proxied = self.via && !self.secure;
         let n = self.url().map_or(0, |u| u.request_via(&mut req, proxied));
         let sent = match self.secure {
@@ -1454,14 +1479,19 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 return self.fail(Why::NoAnswer);
             };
             let (s, e) = (usize::from(s), usize::from(e));
+            // (R1060: never cut: a cut address is another's, its token
+            // broken; one too long is said as such)
+            if e - s > URL_MAX {
+                return self.fail(Why::BadUrl);
+            }
             let mut to = [0u8; URL_MAX];
-            let n = (e - s).min(URL_MAX);
+            let n = e - s;
             to[..n].copy_from_slice(&self.head[s..s + n]);
             let ok = core::str::from_utf8(&to[..n]).ok().map(Url::parse);
             return match ok {
                 // never from TLS to a station without it
                 Some(Ok(u)) if self.secure && !u.secure => self.fail(Why::Secure),
-                Some(Ok(_)) if self.redirects < 2 => {
+                Some(Ok(_)) if self.redirects < REDIRECTS => {
                     self.drop_sock();
                     self.url[..n].copy_from_slice(&to[..n]);
                     self.url_n = n;
@@ -1478,6 +1508,11 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         if h.status != 200 {
             return self.fail(Why::Refused(h.status));
+        }
+        // a playlist or a page: said as the server's "not a type this
+        // plays" (HTTP 415), never fed to the decoder as silence
+        if h.listing {
+            return self.fail(Why::Refused(415));
         }
         if let Some((s, e)) = h.name {
             let v = &self.head[usize::from(s)..usize::from(e)];
@@ -1878,6 +1913,70 @@ mod tests {
         let sent = &q[..n];
         assert!(sent.starts_with(b"RPNET PIPE DATA "), "{:?}", sent);
         assert!(sent.windows(9).any(|w| w == b"GET /live"), "{:?}", sent);
+    }
+
+    /// R1060 (the owner, 2026-12-24: "some radio stations still arent
+    /// loading"; today-0269: zeno.fm's 302 carried a 303-byte address with
+    /// a signed token, cut at the old 200, so the next server bounced the
+    /// X51v on and the station failed): a redirect's long address is
+    /// followed whole, its token asked of the next server intact.
+    #[test]
+    fn a_redirects_long_signed_address_is_followed_whole() {
+        let mut st = Station::<8192, Toy>::with(Toy::default());
+        st.pipe().docked = true;
+        st.open(b"http://stream.zeno.example/v148h04dztzuv")
+            .unwrap();
+        let mut d = || [7u8; 32];
+        st.step(0, Some(&mut d));
+        let mut q = [0u8; 2048];
+        st.pipe().ask(&mut q, false).expect("the dial");
+        st.pipe().answered(true, b"");
+        st.pipe().ask(&mut q, false).expect("the request");
+        // a token as long as zeno's (303 bytes in all)
+        let token = "e".repeat(260);
+        let to = format!("http://stream-204.surfer.example/v148h04dztzuv?zt={token}");
+        assert!(to.len() > 300, "{}", to.len());
+        let head = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\n\r\n");
+        st.pipe().answered(true, head.as_bytes());
+        let mut sent = std::vec::Vec::new();
+        for ms in 1..40 {
+            st.step(ms * 50, Some(&mut d));
+            if let Some(n) = st.pipe().ask(&mut q, true) {
+                sent.extend_from_slice(&q[..n]);
+                st.pipe().answered(true, b"");
+            }
+        }
+        let sent = std::string::String::from_utf8_lossy(&sent);
+        assert!(
+            sent.contains("stream-204.surfer.example"),
+            "the next server dialed: {sent}"
+        );
+        assert!(
+            sent.contains(&format!("GET /v148h04dztzuv?zt={token} HTTP/1.0")),
+            "the token whole: {sent}"
+        );
+        assert!(!matches!(st.now(), Now::Failed(_)), "{:?}", st.now());
+    }
+
+    /// R1060: a station answering with a playlist (HLS the directory left
+    /// unmarked) or a page is refused as "not a type this plays", never
+    /// played as silence; sound of every kind still plays.
+    #[test]
+    fn a_playlist_or_a_page_is_refused_not_played_as_silence() {
+        for (ty, list) in [
+            ("application/vnd.apple.mpegurl", true),
+            ("application/x-mpegURL", true),
+            ("audio/x-scpls", true),
+            ("text/html; charset=utf-8", true),
+            ("audio/mpeg", false),
+            ("audio/aacp", false),
+            ("audio/aac", false),
+            ("application/ogg", false),
+        ] {
+            let head = format!("HTTP/1.0 200 OK\r\nContent-Type: {ty}\r\n\r\n");
+            let h = Head::read(head.as_bytes()).unwrap().unwrap();
+            assert_eq!(h.listing, list, "{ty}");
+        }
     }
 
     /// R932 (the owner, 2026-12-21: Spotify said "your PC can't be reached"
