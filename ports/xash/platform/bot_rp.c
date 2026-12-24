@@ -144,6 +144,7 @@ static struct
 	int         grab;              // the weapon he is walking to pick up (0: none)
 	double      grab_since, grab_look_t;
 	int         grab_left[8], grab_left_at; // given up on (6 s each)
+	int         grab_said;         // the last weapon whose pass was said
 	double      tap_t;             // the next control tap no sooner than
 	float       drive_d;           // the nearest he has driven to the point
 	int         drive_try;         // stopped taps: forward, then use, in turn
@@ -627,6 +628,8 @@ static int Bot_BreakAhead( edict_t *me, const vec3_t dir, double now )
    c1a1's crowbar never touched it, and c1a2's vent grates took his
    swings with nothing in his hands (K13 PC: put on in the vents, the
    grates "breaking" and whole) */
+static const char *bot_grab_why;
+
 static int Bot_GrabOk( edict_t *me, const vec3_t feet, const edict_t *w )
 {
 	vec3_t  a, b, mid;
@@ -634,20 +637,33 @@ static int Bot_GrabOk( edict_t *me, const vec3_t feet, const edict_t *w )
 	float   dx = w->v.origin[0] - feet[0], dy = w->v.origin[1] - feet[1];
 	float   up = w->v.origin[2] - feet[2];
 
-	if( w->free || w->v.solid != SOLID_TRIGGER || ( w->v.effects & EF_NODRAW )
-		|| Q_strncmp( SV_ClassName( w ), "weapon_", 7 ) || dx * dx + dy * dy > 192.0f * 192.0f
-		|| up > 24.0f || up < -40.0f )
+	bot_grab_why = NULL;
+	if( w->free || Q_strncmp( SV_ClassName( w ), "weapon_", 7 ) || dx * dx + dy * dy > 300.0f * 300.0f )
+		return 0;
+	bot_grab_why = "not lying (carried or hidden)";
+	if( w->v.solid != SOLID_TRIGGER || ( w->v.effects & EF_NODRAW ))
+		return 0;
+	bot_grab_why = "over 192 across";
+	if( dx * dx + dy * dy > 192.0f * 192.0f )
+		return 0;
+	bot_grab_why = "not on his floor";
+	if( up > 24.0f || up < -40.0f )
 		return 0;
 	VectorCopy( me->v.origin, a );
 	VectorSet( b, w->v.origin[0], w->v.origin[1], me->v.origin[2] + Q_max( up, 0.0f ));
 	tr = SV_Move( a, me->v.mins, me->v.maxs, b, MOVE_NOMONSTERS, me, false );
+	bot_grab_why = "no clear walk to it";
 	if( tr.startsolid || ( tr.fraction < 1.0f && tr.ent != w ))
 		return 0;
 	VectorAverage( a, b, mid );
 	VectorCopy( mid, b );
 	b[2] -= 36.0f + 64.0f;
 	tr = SV_Move( mid, vec3_origin, vec3_origin, b, MOVE_NOMONSTERS, me, false );
-	return tr.fraction < 1.0f;
+	bot_grab_why = "no floor on the way";
+	if( tr.fraction >= 1.0f )
+		return 0;
+	bot_grab_why = NULL;
+	return 1;
 }
 
 static int Bot_Grab( edict_t *me, const vec3_t feet, const vec3_t eye, double now )
@@ -675,8 +691,21 @@ static int Bot_Grab( edict_t *me, const vec3_t feet, const vec3_t eye, double no
 
 			for( k = 0; k < (int)ARRAYSIZE( bot.grab_left ); k++ )
 				left |= bot.grab_left[k] == i;
-			if( left || !Bot_GrabOk( me, feet, c ))
+			if( left )
 				continue;
+			if( !Bot_GrabOk( me, feet, c ))
+			{
+				/* why a weapon near him is passed, once each (the next fix
+				   is chosen by it) */
+				if( bot_grab_why && bot.grab_said != i && Q_strcmp( bot_grab_why, "over 192 across" )
+					&& Q_strcmp( bot_grab_why, "not lying (carried or hidden)" ))
+				{
+					bot.grab_said = i;
+					Bot_Say( "rp-bot: on %s the %s %.0f units off passed: %s\n", bot.map, SV_ClassName( c ),
+						VectorDistance( c->v.origin, me->v.origin ), bot_grab_why );
+				}
+				continue;
+			}
 			dd = VectorDistance2( c->v.origin, me->v.origin );
 			if( dd < bd )
 			{
@@ -1982,6 +2011,18 @@ void RP_Bot( void )
 		{
 			Bot_Say( "rp-bot: %s left for %s after %.1f s, %d assists, from (%.0f %.0f %.0f)\n", bot.map, sv.name,
 				bot.last_t - bot.t0, bot.assists, bot.last_at[0], bot.last_at[1], bot.last_at[2] );
+			{
+				/* what he carries, each map: the suit (WEAPON_SUIT, bit 31)
+				   and how many weapons, so a run shows he plays the game a
+				   player does (K13 PC: suitless for a whole run unseen) */
+				unsigned w = (unsigned)me->v.weapons;
+				int      n = 0;
+
+				for( int b = 1; b < 31; b++ )
+					n += ( w >> b ) & 1;
+				Bot_Say( "rp-bot: carrying into %s: suit %s, %d weapons, health %.0f, armor %.0f\n", sv.name,
+					( w >> 31 ) & 1 ? "yes" : "no", n, me->v.health, me->v.armorvalue );
+			}
 			Q_strncpy( bot_prev, bot.map, sizeof( bot_prev ));
 		}
 		Q_strncpy( bot.map, sv.name, sizeof( bot.map ));
