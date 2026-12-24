@@ -614,9 +614,20 @@ static int Bot_BreakAhead( edict_t *me, const vec3_t dir, double now )
 		Bot_Say( "rp-bot: on %s %s in the way before point %d: breaking it\n", bot.map,
 			SV_ClassName( e ), bot.at + 1 );
 	}
-	VectorAverage( e->v.absmin, e->v.absmax, mid );
+	/* aimed at the part of it nearest his eye along his way, not its
+	   middle: a vent's grate is a long brush whose middle is out of a
+	   crowbar's 32-unit reach (c1a2's vents: 9 s of swings, whole, then
+	   the put-on, K13 PC) */
 	VectorAdd( me->v.origin, me->v.view_ofs, eye );
+	for( int i = 0; i < 3; i++ )
+		mid[i] = Q_min( Q_max( eye[i] + dir[i] * 40.0f, e->v.absmin[i] + 1.0f ), e->v.absmax[i] - 1.0f );
 	Bot_Face( eye, mid, 1 );
+	if( now - bot.break_t > 3.0 && bot.blocked_said == 3 )
+	{
+		bot.blocked_said = 4;
+		Bot_Say( "rp-bot: on %s the %s still whole after 3 s (health %.0f), holding %s\n", bot.map,
+			SV_ClassName( e ), e->v.health, SV_GetString( me->v.weaponmodel )[0] ? SV_GetString( me->v.weaponmodel ) : "nothing" );
+	}
 	if( now >= bot.pressed_until )
 	{
 		bot.pressed_until = now + 0.3;
