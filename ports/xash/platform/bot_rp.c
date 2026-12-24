@@ -862,31 +862,32 @@ static void Bot_WhyNoChange( void )
    switched off, no floor in it) and the console's change, as before. */
 static void Bot_Key( const char *b, const char *e, const char *key, char *out, size_t size );
 
-/* the brush ("*N") of the trigger_changelevel that leads to `to`, read from
-   the map's own entity text (the trigger's edict doesn't say where it
-   goes), or "" */
-static void Bot_ChangeModel( const char *to, char *out, size_t size, char *lm, size_t lsize )
+/* whether the trigger_changelevel with brush `model` ("*N") leads to
+   `to`, read from the map's own entity text (the trigger's edict doesn't
+   say where it goes), and its landmark into `lm` */
+static int Bot_LeadsTo( const char *model, const char *to, char *lm, size_t lsize )
 {
 	const char *s = sv.worldmodel ? sv.worldmodel->entities : NULL;
 
-	out[0] = lm[0] = 0;
-	while( s && ( s = Q_strstr( s, "{" )))
+	lm[0] = 0;
+	while( model[0] && s && ( s = Q_strstr( s, "{" )))
 	{
 		const char *e = Q_strstr( s, "}" );
-		char       cls[64], map[32];
+		char       cls[64], map[32], mod[16];
 
 		if( !e )
 			break;
 		Bot_Key( s, e, "classname", cls, sizeof( cls ));
 		Bot_Key( s, e, "map", map, sizeof( map ));
-		if( !Q_stricmp( cls, "trigger_changelevel" ) && !Q_stricmp( map, to ))
+		Bot_Key( s, e, "model", mod, sizeof( mod ));
+		if( !Q_stricmp( cls, "trigger_changelevel" ) && !Q_stricmp( map, to ) && !Q_strcmp( mod, model ))
 		{
-			Bot_Key( s, e, "model", out, size );
 			Bot_Key( s, e, "landmark", lm, lsize );
-			return;
+			return 1;
 		}
 		s = e + 1;
 	}
+	return 0;
 }
 
 /* the box of the trigger_transition named `lm` (a level change's
@@ -923,13 +924,14 @@ static int Bot_TransitionBox( const char *lm, vec3_t mn, vec3_t mx )
    [mn, mx]: its middle, else 14 to either side across its thin way (a
    trigger is often a 4-unit sheet in a doorway, its middle in the frame:
    c1a1's to c1a1a, K13 PC) */
-static int Bot_StandIn( const vec3_t mn, const vec3_t mx, vec3_t out )
+static int Bot_StandIn( const vec3_t mn, const vec3_t mx, vec3_t out, int *ducked )
 {
 	static const float off[5][2] = { { 0, 0 }, { 14, 0 }, { -14, 0 }, { 0, 14 }, { 0, -14 } };
 	vec3_t c, from, down;
 	trace_t tr;
 
 	VectorAverage( mn, mx, c );
+	*ducked = 0;
 	for( int k = 0; k < 5; k++ )
 	{
 		VectorSet( from, c[0] + off[k][0], c[1] + off[k][1], Q_max( c[2], mn[2] + 37.0f ));
@@ -945,6 +947,34 @@ static int Bot_StandIn( const vec3_t mn, const vec3_t mx, vec3_t out )
 			return 1;
 		}
 	}
+	/* ducked, on a floor in it (c1a2b's change to c1a2c is in a vent,
+	   44 high: the standing hull never fits, K13 PC) */
+	for( int k = 0; k < 5; k++ )
+	{
+		VectorSet( from, c[0] + off[k][0], c[1] + off[k][1], Q_max( c[2], mn[2] + 19.0f ));
+		VectorCopy( from, down );
+		down[2] = mn[2] - 54.0f;
+		tr = SV_MoveNoEnts( from, bot_duck_min, bot_duck_max, down, MOVE_NOMONSTERS, NULL );
+		if( !tr.startsolid && !tr.allsolid && tr.fraction < 1.0f
+			&& tr.endpos[2] + bot_duck_min[2] <= mx[2] && tr.endpos[2] + bot_duck_max[2] >= mn[2] )
+		{
+			VectorCopy( tr.endpos, out );
+			*ducked = 1;
+			return 1;
+		}
+	}
+	/* a sheet across a shaft with nothing under it (c1a3b's to c1a3c, 16
+	   high): in it, falling through it touches it */
+	for( int k = 0; k < 5; k++ )
+	{
+		VectorSet( from, c[0] + off[k][0], c[1] + off[k][1], c[2] );
+		tr = SV_MoveNoEnts( from, bot_stand_min, bot_stand_max, from, MOVE_NOMONSTERS, NULL );
+		if( !tr.startsolid && !tr.allsolid )
+		{
+			VectorCopy( from, out );
+			return 1;
+		}
+	}
 	return 0;
 }
 
@@ -953,8 +983,7 @@ static void Bot_ForceChange( void )
 	const edict_t *me = Bot_Player( );
 	const edict_t *best = NULL;
 	float         best_d = 1e9f;
-	vec3_t        last, c, down;
-	trace_t       tr;
+	vec3_t        last, c;
 	char          model[16], lm[64];
 	vec3_t        at, vmn, vmx;
 
@@ -964,70 +993,71 @@ static void Bot_ForceChange( void )
 	   trigger: the nearest-only search found none, the console's change
 	   loaded c1a0c new and the suit was gone, K13 PC); else the live one
 	   nearest the route's last point */
-	Bot_ChangeModel( bot.to, model, sizeof( model ), lm, sizeof( lm ));
-	if( me && model[0] )
+	/* every trigger that leads there, in turn (c1a2b has two to c1a2c: the
+	   first in a vent, K13 PC), then the live one nearest the route's last
+	   point when the map's text names none */
+	for( int pass = 0; me && pass < 2; pass++ )
 	{
-		for( int i = 1; i < svgame.numEntities && !best; i++ )
-		{
-			const edict_t *e = &svgame.edicts[i];
-
-			if( !e->free && !Q_strcmp( SV_GetString( e->v.model ), model )
-				&& !Q_strcmp( SV_GetString( e->v.classname ), "trigger_changelevel" ))
-				best = e;
-		}
-	}
-	if( me && !best && bot.n > 0 )
-	{
-		VectorSet( last, bot.p[bot.n - 1].x, bot.p[bot.n - 1].y, bot.p[bot.n - 1].z );
 		for( int i = 1; i < svgame.numEntities; i++ )
 		{
 			const edict_t *e = &svgame.edicts[i];
-			float         d;
+			int           dk = 0;
 
-			if( e->free || e->v.solid != SOLID_TRIGGER || Q_strcmp( SV_GetString( e->v.classname ), "trigger_changelevel" ))
+			if( e->free || Q_strcmp( SV_GetString( e->v.classname ), "trigger_changelevel" ))
 				continue;
-			VectorAverage( e->v.absmin, e->v.absmax, c );
-			d = VectorDistance( c, last );
-			if( d < best_d && d < 1024.0f )
+			if( pass == 0 )
 			{
-				best_d = d;
-				best = e;
+				Q_strncpy( model, SV_GetString( e->v.model ), sizeof( model ));
+				if( !Bot_LeadsTo( model, bot.to, lm, sizeof( lm )))
+					continue;
+			}
+			else
+			{
+				if( best || bot.n <= 0 || e->v.solid != SOLID_TRIGGER )
+					continue;
+				VectorSet( last, bot.p[bot.n - 1].x, bot.p[bot.n - 1].y, bot.p[bot.n - 1].z );
+				VectorAverage( e->v.absmin, e->v.absmax, c );
+				if( VectorDistance( c, last ) >= Q_min( best_d, 1024.0f ))
+					continue;
+				best_d = VectorDistance( c, last );
+				lm[0] = 0;
+			}
+			best = e;
+			/* one the map fires (it has a name: HL gives a named change
+			   its Use): fired as the map fires it, him the one who set it
+			   off (ent_fire's use: the game's UseChangeLevel, its landmark
+			   and his inventory); its box is often a sliver nobody stands
+			   in (c1a0e's, 12 high at a lift's top; c1a1c's, 3 by 2). HL
+			   aborts it unless he is inside the landmark's transition
+			   volume ("Player isn't in the transition volume"; c1a1c's
+			   a1a2, the lift), so he is put there first when he isn't */
+			if( SV_GetString( e->v.targetname )[0] )
+			{
+				if( Bot_TransitionBox( lm, vmn, vmx )
+					&& !( me->v.absmin[0] <= vmx[0] && me->v.absmax[0] >= vmn[0] && me->v.absmin[1] <= vmx[1]
+					&& me->v.absmax[1] >= vmn[1] && me->v.absmin[2] <= vmx[2] && me->v.absmax[2] >= vmn[2] )
+					&& Bot_StandIn( vmn, vmx, at, &dk ))
+				{
+					Bot_Say( "rp-bot: on %s put inside the transition volume %s at (%.0f %.0f %.0f)\n", bot.map, lm, at[0], at[1], at[2] );
+					bot.moved_t = sv.time;
+					Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f %d\n", at[0], at[1], at[2], cl.viewangles[YAW], dk ));
+				}
+				Bot_Say( "rp-bot: on %s fired the level change to %s (%s)\n", bot.map, bot.to,
+					SV_GetString( e->v.targetname ));
+				Cbuf_AddText( va( "ent_fire %d use\n", NUM_FOR_EDICT( e )));
+				return;
+			}
+			if( Bot_StandIn( e->v.absmin, e->v.absmax, at, &dk ))
+			{
+				Bot_Say( "rp-bot: on %s put inside the level change to %s at (%.0f %.0f %.0f)%s\n", bot.map, bot.to,
+					at[0], at[1], at[2], dk ? ", ducked" : "" );
+				bot.moved_t = sv.time;
+				if( dk )
+					Bot_Hold( "duck", &bot.ducking, 1 );
+				Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f %d\n", at[0], at[1], at[2], cl.viewangles[YAW], dk ));
+				return;
 			}
 		}
-	}
-	/* one the map fires (it has a name: HL gives a named change its Use):
-	   fired as the map fires it, with him the one who set it off
-	   (ent_fire's use: the game's UseChangeLevel, its landmark and his
-	   inventory). Its box is often a sliver nobody stands in (c1a0e's, 12
-	   high at a lift's top; c1a1c's, 3 by 2 units), so a put-on there
-	   found no floor and the console's change took the suit (K13 PC) */
-	/* fired with him inside its landmark's transition volume, which HL
-	   requires (ChangeLevelNow: "Player isn't in the transition volume,
-	   aborting"; c1a1c's change to c1a2 fires only with him in the lift,
-	   volume a1a2: fired from outside it, nothing, K13 PC); put there
-	   first when he isn't */
-	if( best && SV_GetString( best->v.targetname )[0] )
-	{
-		if( Bot_TransitionBox( lm, vmn, vmx )
-			&& !( me->v.absmin[0] <= vmx[0] && me->v.absmax[0] >= vmn[0] && me->v.absmin[1] <= vmx[1]
-			&& me->v.absmax[1] >= vmn[1] && me->v.absmin[2] <= vmx[2] && me->v.absmax[2] >= vmn[2] )
-			&& Bot_StandIn( vmn, vmx, at ))
-		{
-			Bot_Say( "rp-bot: on %s put inside the transition volume %s at (%.0f %.0f %.0f)\n", bot.map, lm, at[0], at[1], at[2] );
-			bot.moved_t = sv.time;
-			Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f 0\n", at[0], at[1], at[2], cl.viewangles[YAW] ));
-		}
-		Bot_Say( "rp-bot: on %s fired the level change to %s (%s)\n", bot.map, bot.to,
-			SV_GetString( best->v.targetname ));
-		Cbuf_AddText( va( "ent_fire %d use\n", NUM_FOR_EDICT( best )));
-		return;
-	}
-	if( best && Bot_StandIn( best->v.absmin, best->v.absmax, at ))
-	{
-		Bot_Say( "rp-bot: on %s put inside the level change to %s at (%.0f %.0f %.0f)\n", bot.map, bot.to, at[0], at[1], at[2] );
-		bot.moved_t = sv.time;
-		Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f 0\n", at[0], at[1], at[2], cl.viewangles[YAW] ));
-		return;
 	}
 	bot.chg_t = 0.0;
 	Bot_Say( "rp-bot: on %s no level change to %s to enter or fire: the console's change\n", bot.map, bot.to );
