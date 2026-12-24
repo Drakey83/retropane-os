@@ -581,6 +581,8 @@ pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
         std::fs::write(&to, &part).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     eprintln!("    the PC's time written (RPTIM): the clock starts from it");
+    // R1055: the radio's lists on the card from the start, read here
+    crate::radioseed::stage(card);
     let letter = card
         .to_string_lossy()
         .chars()

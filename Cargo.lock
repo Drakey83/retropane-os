@@ -2148,6 +2148,7 @@ dependencies = [
  "rp-mbx-render",
  "rp-net",
  "rp-pim",
+ "rp-player",
  "rp-port",
  "rp-screen-measure",
  "rp-shell",
