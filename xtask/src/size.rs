@@ -2414,7 +2414,10 @@ pub const BUDGETS: &[Budget] = &[
         // 236 KiB on 2026-12-21 (test image; Claude's call): R945's link
         // events, 8 channels a link and the authentication asked again,
         // shared with the OS; 240,308 B measured.
-        max_load: 236 * 1024,
+        // 237 KiB on 2026-12-23 (test image; Claude's call): R1021's
+        // resync after a START refused as BAD_STATE, shared with the OS;
+        // 241,720 B measured.
+        max_load: 237 * 1024,
         // 33 KiB on 2026-12-11 (test image, R731): the radio's DMA sends
         // six 352-byte buffers deep (were two of 512), so a burst of a
         // sound packet's pieces never spins the CPU; 32,840 B measured.

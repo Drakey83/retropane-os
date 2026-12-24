@@ -34,17 +34,27 @@ use rp_hid::keymap::{Action, Keys};
 use crate::host::{FRAME, Host};
 use crate::{Uart, ask_with};
 
+/// R1032: the hopping map offered every channel again when the radio has
+/// it at this many or fewer (the specification's floor is 20).
+pub const REFRESH_AT: u8 = 22;
+/// R1032: at most one refresh a minute.
+pub const REFRESH_GAP_MS: u32 = 60_000;
+/// R1032's switch: the refresh on (the next kit measures it, the log
+/// saying each one and the map after).
+const CHANNEL_REFRESH: bool = true;
 /// HCI_Write_Scan_Enable.
 const WRITE_SCAN_ENABLE: u16 = 0x0C1A;
 /// R941: Write Page Scan Activity and Write Page Scan Type (HCI 7.3.20,
 /// 7.3.52).
 const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0C1C;
 /// R945: R941's interlaced page scan every 640 ms asked of the radio.
-/// Off: since c0329fe5 set it, no bonded device has reconnected (the A50
-/// last did in today-0189, before it); in today-0204 the radio made the
-/// A50's link and then answered none of the four commands sent on it
-/// (three authentications and a disconnect) nor ended a search.
-const INTERLACED_SCAN: bool = false;
+/// Off from R945: since c0329fe5 set it, no bonded device had reconnected;
+/// today-0208 cleared it (the hang was R945's QoS command, both bonds
+/// came back with the scan off). R1031: on again. today-0241: the
+/// controller turned on while the A50 streamed never got a Connection
+/// Request through (none in the link events until 252 s), the radio's
+/// own scan (11.25 ms each 1.28 s) leaving a 5 s call few windows.
+const INTERLACED_SCAN: bool = true;
 const WRITE_PAGE_SCAN_TYPE: u16 = 0x0C47;
 /// R941 (the owner 2026-12-21, kit c8a72c78: "controller still wont auto
 /// connect"): the chip's default page scan (11.25 ms each 1.28 s,
@@ -379,6 +389,8 @@ pub struct Service {
     offer_at: Option<u32>,
     /// What the radio knows of Wi-Fi on the same band (R673).
     coex: rp_bt::coex::Coex,
+    /// R1032: when the hopping map was last offered every channel again.
+    refreshed: Option<u32>,
     /// The link's signal, read once a second while quiet.
     signal: rp_bt::signal::Signal,
 }
@@ -420,6 +432,7 @@ impl Service {
             sink: None,
             told_streaming: false,
             rekeyed: None,
+            refreshed: None,
             levels_changed: false,
             busy_air: false,
             share: None,
@@ -460,6 +473,7 @@ impl Service {
             sink: None,
             told_streaming: false,
             rekeyed: None,
+            refreshed: None,
             levels_changed: false,
             busy_air: false,
             share: None,
@@ -490,6 +504,23 @@ impl Service {
     /// the radio's map starts from the channels they call good.
     pub fn channel_scores(&mut self, scores: [u8; rp_bt::a2dp::channels::N]) {
         self.coex.set_scores(scores);
+    }
+
+    /// R1032: the sound link's map down to `used` channels at `now` (ms):
+    /// at [`REFRESH_AT`] or fewer, and [`REFRESH_GAP_MS`] since the last,
+    /// every channel outside Wi-Fi's band offered again and the radio's
+    /// own verdicts dropped ([`rp_bt::coex::Coex::refresh`]). Whether it
+    /// was.
+    pub fn refresh_channels(&mut self, used: u8, now: u32) -> bool {
+        let due = self
+            .refreshed
+            .is_none_or(|t| now.wrapping_sub(t) >= REFRESH_GAP_MS);
+        if !CHANNEL_REFRESH || used > REFRESH_AT || !due {
+            return false;
+        }
+        self.refreshed = Some(now);
+        self.coex.refresh();
+        true
     }
 
     /// The channel map the radio is given now (the run's log).

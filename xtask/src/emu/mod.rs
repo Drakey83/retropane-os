@@ -1903,6 +1903,7 @@ fn xash_kit_card(
     kit: &crate::xashkit::Kit,
     game: &Path,
     name: &str,
+    room: u64,
 ) -> Result<PathBuf, String> {
     let mut files = Vec::new();
     files_under(&game.join("valve"), "Ports/valve/", &mut files);
@@ -1919,7 +1920,7 @@ fn xash_kit_card(
     // the kit's own files too: R429's tex-pvrtc.bin alone is ~20 MiB
     let kit_bytes: u64 = kit.card.iter().map(|(_, b)| b.len() as u64 + 4096).sum();
     let card_bytes =
-        (bytes + kit_bytes + files.len() as u64 * 4096 + (64 << 20)).next_power_of_two();
+        (bytes + kit_bytes + files.len() as u64 * 4096 + (64 << 20) + room).next_power_of_two();
     eprintln!(
         "    a {} MiB card with {} game files ({} MiB) and the kit's {} ...",
         card_bytes >> 20,
@@ -1974,7 +1975,7 @@ pub fn boot_xash_kit(
     game: &Path,
     cf: bool,
 ) -> Result<Vec<String>, String> {
-    let sd = xash_kit_card(root, kit, game, "sd-xash-kit.img")?;
+    let sd = xash_kit_card(root, kit, game, "sd-xash-kit.img", 0)?;
 
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
@@ -2125,7 +2126,53 @@ pub fn boot_xash_tape(
     kit: &crate::xashkit::Kit,
     game: &Path,
 ) -> Result<String, String> {
-    let sd = xash_kit_card(root, kit, game, "sd-xash-tape.img")?;
+    boot_xash_card(
+        root,
+        kit,
+        game,
+        "sd-xash-tape.img",
+        0,
+        crate::xashkit::LIMIT_SECS,
+    )
+    .map(|(text, _)| text)
+}
+
+/// A taped recording on the emulated X51v (K13: tapes made on the PC's
+/// hardware floats drifted on the X51v's soft floats from c1a1 on; made
+/// here, by the ARM build on the emulated CPU, they are the X51v's own):
+/// as [`boot_xash_tape`] with `room` more card for the run's tapes and
+/// saves and `secs` of play before the boot gives up. Its lines and the
+/// card image, for the tapes to be read back ([`xash_card_read`]).
+///
+/// # Errors
+/// As [`boot_xash_tape`].
+pub fn record_xash_tape(
+    root: &Path,
+    kit: &crate::xashkit::Kit,
+    game: &Path,
+    room: u64,
+    secs: u32,
+) -> Result<(String, PathBuf), String> {
+    boot_xash_card(root, kit, game, "sd-xash-record.img", room, secs)
+}
+
+/// A file on an emulated card image left by a run, if it is there.
+///
+/// # Errors
+/// The image can't be read or mounted.
+pub fn xash_card_read(sd: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
+    xash_card_file(sd, path)
+}
+
+fn boot_xash_card(
+    root: &Path,
+    kit: &crate::xashkit::Kit,
+    game: &Path,
+    name: &str,
+    room: u64,
+    secs: u32,
+) -> Result<(String, PathBuf), String> {
+    let sd = xash_kit_card(root, kit, game, name, room)?;
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
     crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
@@ -2144,7 +2191,7 @@ pub fn boot_xash_tape(
             input: Some((&input, "RPL END")),
             during: None,
             then: None,
-            timeout: Duration::from_secs(u64::from(crate::xashkit::LIMIT_SECS) + 300),
+            timeout: Duration::from_secs(u64::from(secs) + 300),
         },
     )?;
     let log = output
@@ -2153,7 +2200,33 @@ pub fn boot_xash_tape(
     let engine = xash_card_file(&sd, &format!("/{}/game/engine.log", crate::xashkit::FOLDER))?
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
-    Ok(format!("{log}\n{engine}"))
+    Ok((format!("{log}\n{engine}"), sd))
+}
+
+/// `cargo xtask card-check <image>`: the image's first partition (or the
+/// whole image) checked read-only by the OS's own checker (K13: a tape on
+/// the emulator's card read back as corrupt after a run ended by its time
+/// limit with the tape still open).
+pub fn card_check(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("card-check <image>".into());
+    }
+    let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let start = if data.len() > 512 && data[510] == 0x55 && data[511] == 0xAA && data[450] != 0 {
+        u32::from_le_bytes([data[454], data[455], data[456], data[457]])
+    } else {
+        0
+    };
+    let mut v = rp_fat::AnyVolume::mount(card::Disk(data), start)
+        .map_err(|e| format!("{path}: {}", e.name()))?;
+    let h = v
+        .check(&mut vec![0u8; 4 << 20], &mut vec![0u8; 64 * 1024])
+        .map_err(|e| e.name().to_string())?;
+    println!(
+        "    card-check {path}: {}: {h:?}",
+        if h.clean() { "clean" } else { "NOT clean" }
+    );
+    Ok(())
 }
 
 /// The file at `path` on the card image `sd`, if it is there.

@@ -84,9 +84,12 @@ static void Bot_Say( const char *fmt, ... )
 }
 
 /* a route point: where the feet go, and how */
-enum { ACT_WALK, ACT_CROUCH, ACT_JUMP, ACT_DROP, ACT_CLIMB, ACT_SWIM, ACT_LIFT, ACT_DOOR, ACT_BREAK };
+/* ACT_SLIDE: a taught drop down slopes (the runner's fall cut short by
+   each touch), followed as a drop with no free-fall gap check: on a slope
+   he gains speed across, so the fall's reach doesn't hold (c1a1c's shaft) */
+enum { ACT_WALK, ACT_CROUCH, ACT_JUMP, ACT_DROP, ACT_CLIMB, ACT_SWIM, ACT_LIFT, ACT_DOOR, ACT_BREAK, ACT_SLIDE };
 /* a leg's end */
-enum { END_LEVEL, END_USE, END_TOUCH };
+enum { END_LEVEL, END_USE, END_TOUCH, END_WAIT };
 
 #define BOT_POINTS 2048
 #define BOT_LEGS   48
@@ -131,6 +134,29 @@ static struct
 	int         no_fights;         // fights held the route too long: none till the next point
 	double      forced_t;          // when a level change was last forced (0: none)
 	double      pressed_until;     // a use or jump being held
+	double      walk_t;            // his place last said (the walk line)
+	int         in_air;            // falling fast last frame (a landing rejoins ahead)
+	double      land_wait_t;       // waiting since for a landing to come (a platform)
+	double      use_t;             // stepping since toward a button out of reach
+	double      end_wait_t;        // waiting since at a route's end for the map to change level
+	double      drive_t;           // driving a train since (0: not)
+	double      break_t;           // hitting a breakable in the way since (0: not)
+	int         grab;              // the weapon he is walking to pick up (0: none)
+	double      grab_since, grab_look_t;
+	int         grab_left[8], grab_left_at; // given up on (6 s each)
+	int         grab_said;         // the last weapon whose pass was said
+	unsigned    carry;             // his weapons bits on the last frame played (bit 31 the suit)
+	double      chg_t;             // a level change forced through its trigger at (0: none)
+	int         carry_said;        // this map's carry line said
+	float       carry_hp, carry_ap;
+	double      tap_t;             // the next control tap no sooner than
+	float       drive_d;           // the nearest he has driven to the point
+	int         drive_try;         // stopped taps: forward, then use, in turn
+	int         land_said;
+	int         land_go;           // the point (+1) whose landing was judged coming: gone for, not judged again
+	double      lift_t;            // a lift point reached: waiting on it since
+	int         lift_moved;        // and the lift has carried him
+	double      lift_use_t;        // its use last pressed
 	int         assists, maps;
 	int         total_assists;
 	int         untaken;           // forced level changes in a row that didn't take
@@ -258,7 +284,14 @@ static int Bot_Rejoin( const edict_t *me, int first, int last, const char *why )
 		float dy = bot.p[i].y - me->v.origin[1];
 		float dz = bot.p[i].z - me->v.origin[2];
 		float d = dx * dx + dy * dy + dz * dz;
+		/* on his floor, as a point is reached (dz under 24, over -40 from
+		   his feet): the nearest in 3D could be a floor up (K13 PC: c3a2,
+		   fallen from 164 to 36, rejoined at point 33 108 over his feet,
+		   walked into the wall under it and was put on) */
+		float up = bot.p[i].z - ( me->v.origin[2] + me->v.mins[2] );
 
+		if( up >= 24.0f || up <= -40.0f )
+			continue;
 		if( d < bd )
 		{
 			bd = d;
@@ -305,7 +338,7 @@ static int Bot_Way( const char *map, const char *from )
 
 static int Bot_Act( const char *w )
 {
-	static const char *names[] = { "walk", "crouch", "jump", "drop", "climb", "swim", "lift", "door", "break" };
+	static const char *names[] = { "walk", "crouch", "jump", "drop", "climb", "swim", "lift", "door", "break", "slide" };
 
 	for( int i = 0; i < (int)ARRAYSIZE( names ); i++ )
 		if( !Q_strcmp( w, names[i] ))
@@ -334,7 +367,11 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 	int         pick = -1, visit = -1, first = -1, near = -1, cand = 0;
 	float       near_d = 0.0f;
 
-	bot.n = bot.legs = bot.at = 0;
+	bot.n = bot.legs = bot.at = bot.land_go = 0;
+	bot.end_wait_t = bot.drive_t = bot.chg_t = 0.0;
+	bot.carry_said = 0;
+	bot.grab = 0;
+	memset( bot.grab_left, 0, sizeof( bot.grab_left ));
 	bot.have = 0;
 	bot.to[0] = 0;
 	bot.short_route = 0;
@@ -435,7 +472,9 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 				if( bot.legs >= BOT_LEGS )
 					continue;
 				l = &bot.leg[bot.legs];
-				l->end = !Q_strncmp( buf + 7, "use ", 4 ) ? END_USE : !Q_strncmp( buf + 7, "touch ", 6 ) ? END_TOUCH : END_LEVEL;
+				l->end = !Q_strncmp( buf + 7, "use ", 4 ) ? END_USE
+					: !Q_strncmp( buf + 7, "touch ", 6 ) ? END_TOUCH
+					: !Q_strncmp( buf + 7, "wait ", 5 ) ? END_WAIT : END_LEVEL;
 				l->aim[0] = l->aim[1] = l->aim[2] = 0.0f;
 				if( at )
 					sscanf( at + 4, "%f %f %f", &l->aim[0], &l->aim[1], &l->aim[2] );
@@ -474,6 +513,22 @@ static void Bot_Load( const char *map, const char *from, const vec3_t at )
 
 		for( k = 0; k < bot.n; k++ )
 			lows += bot.p[k].low = (byte)Bot_Low( &bot.p[k] );
+		/* a jump up into a low place: low too (2), its landing point within
+		   48 being low, so everything asking where he fits there asks the
+		   ducked hull: the solid test, the put-on, the crouch jump. One
+		   rule for all of them: c1a4's point 8, a jump into a crouch-only
+		   gap, was tested with the standing hull, "inside something
+		   solid", put back three times (K13 PC). The walk up to it stays
+		   standing (2 is not 1 there). */
+		for( k = 0; k + 1 < bot.n; k++ )
+		{
+			const botpoint_t *q = &bot.p[k + 1];
+			float qx = q->x - bot.p[k].x, qy = q->y - bot.p[k].y, qz = q->z - bot.p[k].z;
+
+			if( bot.p[k].act == ACT_JUMP && !bot.p[k].low && q->low == 1
+				&& qx * qx + qy * qy + qz * qz < 48.0f * 48.0f )
+				bot.p[k].low = 2;
+		}
 		Bot_Say( "rp-bot: %s entered from %s: %s (%d points, %d legs, %d low)\n", map, from,
 			bot.have ? "its route" : "no route", bot.n, bot.legs, lows );
 	}
@@ -507,6 +562,9 @@ static void Bot_RoundOff( void )
 	Bot_Hold( "moveright", &bot.right, 0 );
 	bot.round_side = 0;
 	bot.blocked_said = 0;
+	if( bot.break_t )
+		Bot_Hold( "attack", &bot.attacking, 0 );
+	bot.break_t = 0.0;
 }
 
 static int Bot_Clear( edict_t *me, const vec3_t from, float yaw_off, const vec3_t dir, float up, float len )
@@ -523,6 +581,172 @@ static int Bot_Clear( edict_t *me, const vec3_t from, float yaw_off, const vec3_
 	a1[2] = a0[2];
 	tr = SV_Move( a0, me->v.mins, me->v.maxs, a1, MOVE_NORMAL, me, false );
 	return tr.startsolid ? 0 : (int)( tr.fraction * 100.0f );
+}
+
+static void Bot_Face( const vec3_t eye, const vec3_t to, int pitch );
+
+/* Blocked by something breakable (a crate, a pane, a grate the
+   speedrunner smashed on his way): he aims at its middle and hits it, a
+   tap each 0.3 s, until it breaks: from a second stalled to the put-on's
+   10, the stall clock untouched, so a thing that won't break still ends
+   in the put-on. Only what takes
+   damage and isn't "only by trigger" (spawnflag 1). The route maker's
+   "break" marks only grates it planned (K13 PC: c3a2's and c3a2e's taught
+   routes walked into crates, rounded and put on) */
+static int Bot_BreakAhead( edict_t *me, const vec3_t dir, double now )
+{
+	vec3_t   a, b, mid, eye;
+	trace_t  tr;
+	edict_t *e;
+
+	VectorCopy( me->v.origin, a );
+	VectorMA( a, 24.0f, dir, b );
+	tr = SV_Move( a, me->v.mins, me->v.maxs, b, MOVE_NORMAL, me, false );
+	e = tr.ent;
+	if( !e || e->free || e == svgame.edicts || e->v.takedamage == DAMAGE_NO || e->v.health <= 0.0f
+		|| ( e->v.spawnflags & 1 ) || Q_strcmp( SV_ClassName( e ), "func_breakable" ))
+	{
+		if( bot.break_t )
+			Bot_Hold( "attack", &bot.attacking, 0 );
+		bot.break_t = 0.0;
+		return 0;
+	}
+	if( !bot.break_t )
+	{
+		bot.break_t = now;
+		bot.blocked_said = 3;
+		Bot_Say( "rp-bot: on %s %s in the way before point %d: breaking it\n", bot.map,
+			SV_ClassName( e ), bot.at + 1 );
+	}
+	/* aimed at the part of it nearest his eye along his way, not its
+	   middle: a vent's grate is a long brush whose middle is out of a
+	   crowbar's 32-unit reach (c1a2's vents: 9 s of swings, whole, then
+	   the put-on, K13 PC) */
+	VectorAdd( me->v.origin, me->v.view_ofs, eye );
+	for( int i = 0; i < 3; i++ )
+		mid[i] = Q_min( Q_max( eye[i] + dir[i] * 40.0f, e->v.absmin[i] + 1.0f ), e->v.absmax[i] - 1.0f );
+	Bot_Face( eye, mid, 1 );
+	if( now - bot.break_t > 3.0 && bot.blocked_said == 3 )
+	{
+		bot.blocked_said = 4;
+		Bot_Say( "rp-bot: on %s the %s still whole after 3 s (health %.0f), holding %s\n", bot.map,
+			SV_ClassName( e ), e->v.health, SV_GetString( me->v.weaponmodel )[0] ? SV_GetString( me->v.weaponmodel ) : "nothing" );
+	}
+	/* held as the fights hold it, let go a quarter of each half second
+	   (a one-frame press each 0.3 s: health unchanged after 3 s, with the
+	   crowbar and with the pistol, c1a1's and c1a2's grates, K13 PC pc13) */
+	Bot_Hold( "attack", &bot.attacking, ((int)( now * 8.0 ) & 3 ) != 3 );
+	return 1;
+}
+
+/* A weapon on the floor near his way (lying: a trigger, drawn; one
+   carried is neither), as a player picks up what he passes and a
+   deathmatch bot detours for items: within 192 across, on his floor (24
+   up to 40 down), a clear walk to it with floor halfway. Looked for each
+   0.25 s; 6 s at most each, then left. A route passing 56 units from
+   c1a1's crowbar never touched it, and c1a2's vent grates took his
+   swings with nothing in his hands (K13 PC: put on in the vents, the
+   grates "breaking" and whole) */
+static const char *bot_grab_why;
+
+static int Bot_GrabOk( edict_t *me, const vec3_t feet, const edict_t *w )
+{
+	vec3_t  a, b, mid;
+	trace_t tr;
+	float   dx = w->v.origin[0] - feet[0], dy = w->v.origin[1] - feet[1];
+	float   up = w->v.origin[2] - feet[2];
+
+	bot_grab_why = NULL;
+	if( w->free || Q_strncmp( SV_ClassName( w ), "weapon_", 7 ) || dx * dx + dy * dy > 300.0f * 300.0f )
+		return 0;
+	bot_grab_why = "not lying (carried or hidden)";
+	if( w->v.solid != SOLID_TRIGGER || ( w->v.effects & EF_NODRAW ))
+		return 0;
+	bot_grab_why = "over 192 across";
+	if( dx * dx + dy * dy > 192.0f * 192.0f )
+		return 0;
+	bot_grab_why = "not on his floor";
+	if( up > 24.0f || up < -40.0f )
+		return 0;
+	VectorCopy( me->v.origin, a );
+	VectorSet( b, w->v.origin[0], w->v.origin[1], me->v.origin[2] + Q_max( up, 0.0f ));
+	tr = SV_Move( a, me->v.mins, me->v.maxs, b, MOVE_NOMONSTERS, me, false );
+	bot_grab_why = "no clear walk to it";
+	if( tr.startsolid || ( tr.fraction < 1.0f && tr.ent != w ))
+		return 0;
+	VectorAverage( a, b, mid );
+	VectorCopy( mid, b );
+	b[2] -= 36.0f + 64.0f;
+	tr = SV_Move( mid, vec3_origin, vec3_origin, b, MOVE_NOMONSTERS, me, false );
+	bot_grab_why = "no floor on the way";
+	if( tr.fraction >= 1.0f )
+		return 0;
+	bot_grab_why = NULL;
+	return 1;
+}
+
+static int Bot_Grab( edict_t *me, const vec3_t feet, const vec3_t eye, double now )
+{
+	edict_t *w;
+
+	if( bot.grab && ( now - bot.grab_since > 6.0 || !Bot_GrabOk( me, feet, &svgame.edicts[bot.grab] )))
+	{
+		if( now - bot.grab_since > 6.0 )
+			bot.grab_left[bot.grab_left_at++ % ARRAYSIZE( bot.grab_left )] = bot.grab;
+		bot.grab = 0;
+		Bot_RoundOff( );
+		bot.best_t = now;
+	}
+	if( !bot.grab && now >= bot.grab_look_t )
+	{
+		float bd = 1e9f;
+
+		bot.grab_look_t = now + 0.25;
+		for( int i = 1; i < svgame.numEntities; i++ )
+		{
+			edict_t *c = &svgame.edicts[i];
+			float    dd;
+			int      k, left = 0;
+
+			for( k = 0; k < (int)ARRAYSIZE( bot.grab_left ); k++ )
+				left |= bot.grab_left[k] == i;
+			if( left )
+				continue;
+			if( !Bot_GrabOk( me, feet, c ))
+			{
+				/* why a weapon near him is passed, once each (the next fix
+				   is chosen by it) */
+				if( bot_grab_why && bot.grab_said != i && Q_strcmp( bot_grab_why, "over 192 across" )
+					&& Q_strcmp( bot_grab_why, "not lying (carried or hidden)" ))
+				{
+					bot.grab_said = i;
+					Bot_Say( "rp-bot: on %s the %s %.0f units off passed: %s\n", bot.map, SV_ClassName( c ),
+						VectorDistance( c->v.origin, me->v.origin ), bot_grab_why );
+				}
+				continue;
+			}
+			dd = VectorDistance2( c->v.origin, me->v.origin );
+			if( dd < bd )
+			{
+				bd = dd;
+				bot.grab = i;
+			}
+		}
+		if( bot.grab )
+		{
+			bot.grab_since = now;
+			Bot_Say( "rp-bot: on %s picking up the %s by point %d\n", bot.map,
+				SV_ClassName( &svgame.edicts[bot.grab] ), bot.at + 1 );
+		}
+	}
+	if( !bot.grab )
+		return 0;
+	w = &svgame.edicts[bot.grab];
+	Bot_Face( eye, w->v.origin, 0 );
+	Bot_Hold( "duck", &bot.ducking, 0 );
+	Bot_Hold( "forward", &bot.forward, 1 );
+	bot.best_t = now;
+	return 1;
 }
 
 static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dxy, int riding, const botpoint_t *p, double now )
@@ -551,6 +775,8 @@ static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dx
 					bot.blocked_said = 1;
 				}
 			}
+			else if( Bot_BreakAhead( me, dir, now ))
+				;
 			else
 			{
 				if( !bot.round_side )
@@ -567,8 +793,19 @@ static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dx
 					bot.round_t = now;
 				}
 				if( bot.blocked_said != 2 )
-					Bot_Say( "rp-bot: on %s blocked before point %d: round it to the %s\n", bot.map, bot.at + 1,
+				{
+					/* what holds him, said once: the next fix is chosen by it */
+					vec3_t  b0, b1;
+					trace_t th;
+
+					VectorCopy( me->v.origin, b0 );
+					VectorMA( b0, 24.0f, dir, b1 );
+					th = SV_Move( b0, me->v.mins, me->v.maxs, b1, MOVE_NORMAL, me, false );
+					Bot_Say( "rp-bot: on %s blocked before point %d by %s %s: round it to the %s\n", bot.map, bot.at + 1,
+						th.ent ? SV_GetString( th.ent->v.classname ) : "the world",
+						th.ent ? SV_GetString( th.ent->v.targetname ) : "",
 						bot.round_side < 0 ? "left" : "right" );
+				}
 				bot.blocked_said = 2;
 				want_l = bot.round_side < 0;
 				want_r = bot.round_side > 0;
@@ -579,19 +816,488 @@ static void Bot_Round( edict_t *me, const vec3_t feet, const vec3_t to, float dx
 	{
 		bot.round_side = 0;
 		bot.blocked_said = 0;
+		if( bot.break_t )
+			Bot_Hold( "attack", &bot.attacking, 0 );
+		bot.break_t = 0.0;
 	}
 	Bot_Hold( "moveleft", &bot.left, want_l );
 	Bot_Hold( "moveright", &bot.right, want_r );
 }
 
+/* Why a level change he stands at didn't fire (K13: about 30 of the
+   recording's maps were left by a forced change at the route's last
+   point): the nearest trigger_changelevel, whether it is live (a solid
+   trigger) or off till something turns it on, and whether his box
+   overlaps it, said once per forced change */
+static void Bot_WhyNoChange( void )
+{
+	const edict_t *me = Bot_Player( );
+	const edict_t *best = NULL;
+	float         best_d = 1e9f;
+	int           i;
+
+	if( !me )
+		return;
+	for( i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+		vec3_t        c;
+		float         d;
+
+		if( e->free || Q_strcmp( SV_GetString( e->v.classname ), "trigger_changelevel" ))
+			continue;
+		VectorAverage( e->v.absmin, e->v.absmax, c );
+		d = VectorDistance( c, me->v.origin );
+		if( d < best_d )
+		{
+			best_d = d;
+			best = e;
+		}
+	}
+	if( !best )
+	{
+		Bot_Say( "rp-bot: on %s no trigger_changelevel at all\n", bot.map );
+		return;
+	}
+	Bot_Say( "rp-bot: on %s the nearest level change is %.0f away, solid %d (%s), box (%.0f %.0f %.0f)-(%.0f %.0f %.0f), his (%.0f %.0f %.0f)-(%.0f %.0f %.0f): %s\n",
+		bot.map, best_d, best->v.solid, best->v.solid == SOLID_TRIGGER ? "live" : "off",
+		best->v.absmin[0], best->v.absmin[1], best->v.absmin[2], best->v.absmax[0], best->v.absmax[1], best->v.absmax[2],
+		me->v.absmin[0], me->v.absmin[1], me->v.absmin[2], me->v.absmax[0], me->v.absmax[1], me->v.absmax[2],
+		( me->v.absmin[0] <= best->v.absmax[0] && me->v.absmax[0] >= best->v.absmin[0]
+		&& me->v.absmin[1] <= best->v.absmax[1] && me->v.absmax[1] >= best->v.absmin[1]
+		&& me->v.absmin[2] <= best->v.absmax[2] && me->v.absmax[2] >= best->v.absmin[2] ) ? "inside it" : "not inside it" );
+}
+
+/* A forced level change made as the game makes one: he is put standing
+   inside the live trigger_changelevel nearest the route's last point
+   (rp_setpos, taped like every put-on), so the game's own transition
+   runs, with its landmark and everything he carries. The console's
+   "changelevel" loads the next map new: the suit he had taken and every
+   weapon were gone (K13 PC: "suit yes" into c1a0a, "suit no" out of it,
+   its change forced). 3 s on the same map after (a use-only trigger, one
+   switched off, no floor in it) and the console's change, as before. */
+static void Bot_Key( const char *b, const char *e, const char *key, char *out, size_t size );
+
+/* whether the trigger_changelevel with brush `model` ("*N") leads to
+   `to`, read from the map's own entity text (the trigger's edict doesn't
+   say where it goes), and its landmark into `lm` */
+static int Bot_LeadsTo( const char *model, const char *to, char *lm, size_t lsize )
+{
+	const char *s = sv.worldmodel ? sv.worldmodel->entities : NULL;
+
+	lm[0] = 0;
+	while( model[0] && s && ( s = Q_strstr( s, "{" )))
+	{
+		const char *e = Q_strstr( s, "}" );
+		char       cls[64], map[32], mod[16];
+
+		if( !e )
+			break;
+		Bot_Key( s, e, "classname", cls, sizeof( cls ));
+		Bot_Key( s, e, "map", map, sizeof( map ));
+		Bot_Key( s, e, "model", mod, sizeof( mod ));
+		if( !Q_stricmp( cls, "trigger_changelevel" ) && !Q_stricmp( map, to ) && !Q_strcmp( mod, model ))
+		{
+			Bot_Key( s, e, "landmark", lm, lsize );
+			return 1;
+		}
+		s = e + 1;
+	}
+	return 0;
+}
+
+/* the box of the trigger_transition named `lm` (a level change's
+   landmark: HL changes level only with the player inside it), from the
+   map's text and its brush; 0 if the map has none */
+static int Bot_TransitionBox( const char *lm, vec3_t mn, vec3_t mx )
+{
+	const char *s = sv.worldmodel ? sv.worldmodel->entities : NULL;
+
+	while( lm[0] && s && ( s = Q_strstr( s, "{" )))
+	{
+		const char *e = Q_strstr( s, "}" );
+		char       cls[64], name[64], model[16];
+		int        n;
+
+		if( !e )
+			break;
+		Bot_Key( s, e, "classname", cls, sizeof( cls ));
+		Bot_Key( s, e, "targetname", name, sizeof( name ));
+		Bot_Key( s, e, "model", model, sizeof( model ));
+		n = model[0] == '*' ? Q_atoi( model + 1 ) : -1;
+		if( !Q_stricmp( cls, "trigger_transition" ) && !Q_stricmp( name, lm ) && n > 0 && n < sv.worldmodel->numsubmodels )
+		{
+			VectorCopy( sv.worldmodel->submodels[n].mins, mn );
+			VectorCopy( sv.worldmodel->submodels[n].maxs, mx );
+			return 1;
+		}
+		s = e + 1;
+	}
+	return 0;
+}
+
+/* a place his standing hull fits, on a floor, overlapping the box
+   [mn, mx]: its middle, else 14 to either side across its thin way (a
+   trigger is often a 4-unit sheet in a doorway, its middle in the frame:
+   c1a1's to c1a1a, K13 PC) */
+static int Bot_StandIn( const vec3_t mn, const vec3_t mx, vec3_t out, int *ducked )
+{
+	static const float off[5][2] = { { 0, 0 }, { 14, 0 }, { -14, 0 }, { 0, 14 }, { 0, -14 } };
+	vec3_t c, from, down;
+	trace_t tr;
+
+	VectorAverage( mn, mx, c );
+	*ducked = 0;
+	/* from its bottom, its middle and its top: a tall trigger's middle
+	   can be in the wall over the door it fills (c1a4b's to c1a4f, 318
+	   high, its door the lowest 110, K13 PC) */
+	for( int k = 0; k < 20; k++ )
+	{
+		float hz = k < 5 ? mn[2] + 37.0f : k < 10 ? mn[2] + 55.0f : k < 15 ? c[2] : mx[2] - 37.0f;
+
+		VectorSet( from, c[0] + off[k % 5][0], c[1] + off[k % 5][1], Q_max( hz, mn[2] + 37.0f ));
+		VectorCopy( from, down );
+		down[2] = mn[2] - 72.0f;
+		tr = SV_MoveNoEnts( from, bot_stand_min, bot_stand_max, down, MOVE_NOMONSTERS, NULL );
+		if( !tr.startsolid && !tr.allsolid && tr.fraction < 1.0f
+			&& tr.endpos[2] + bot_stand_min[2] <= mx[2] && tr.endpos[2] + bot_stand_max[2] >= mn[2]
+			&& tr.endpos[0] - 16.0f <= mx[0] && tr.endpos[0] + 16.0f >= mn[0]
+			&& tr.endpos[1] - 16.0f <= mx[1] && tr.endpos[1] + 16.0f >= mn[1] )
+		{
+			VectorCopy( tr.endpos, out );
+			return 1;
+		}
+	}
+	/* ducked, on a floor in it (c1a2b's change to c1a2c is in a vent,
+	   44 high: the standing hull never fits, K13 PC) */
+	for( int k = 0; k < 10; k++ )
+	{
+		float hz = k < 5 ? mn[2] + 19.0f : c[2];
+
+		VectorSet( from, c[0] + off[k % 5][0], c[1] + off[k % 5][1], Q_max( hz, mn[2] + 19.0f ));
+		VectorCopy( from, down );
+		down[2] = mn[2] - 54.0f;
+		tr = SV_MoveNoEnts( from, bot_duck_min, bot_duck_max, down, MOVE_NOMONSTERS, NULL );
+		if( !tr.startsolid && !tr.allsolid && tr.fraction < 1.0f
+			&& tr.endpos[2] + bot_duck_min[2] <= mx[2] && tr.endpos[2] + bot_duck_max[2] >= mn[2] )
+		{
+			VectorCopy( tr.endpos, out );
+			*ducked = 1;
+			return 1;
+		}
+	}
+	/* a sheet across a shaft with nothing under it (c1a3b's to c1a3c, 16
+	   high): in it, falling through it touches it */
+	for( int k = 0; k < 5; k++ )
+	{
+		VectorSet( from, c[0] + off[k][0], c[1] + off[k][1], c[2] );
+		tr = SV_MoveNoEnts( from, bot_stand_min, bot_stand_max, from, MOVE_NOMONSTERS, NULL );
+		if( !tr.startsolid && !tr.allsolid )
+		{
+			VectorCopy( from, out );
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void Bot_ForceChange( void )
+{
+	const edict_t *me = Bot_Player( );
+	const edict_t *best = NULL;
+	float         best_d = 1e9f;
+	vec3_t        last, c;
+	char          model[16], lm[64];
+	vec3_t        at, vmn, vmx;
+
+	bot.chg_t = sv.time;
+	/* the one that leads to the route's next map, from the map's own
+	   text (c1a0e's route ended short, 1,000 units and more from its
+	   trigger: the nearest-only search found none, the console's change
+	   loaded c1a0c new and the suit was gone, K13 PC); else the live one
+	   nearest the route's last point */
+	/* every trigger that leads there, in turn (c1a2b has two to c1a2c: the
+	   first in a vent, K13 PC), then the live one nearest the route's last
+	   point when the map's text names none */
+	for( int pass = 0; me && pass < 2; pass++ )
+	{
+		for( int i = 1; i < svgame.numEntities; i++ )
+		{
+			const edict_t *e = &svgame.edicts[i];
+			int           dk = 0;
+
+			if( e->free || Q_strcmp( SV_GetString( e->v.classname ), "trigger_changelevel" ))
+				continue;
+			if( pass == 0 )
+			{
+				Q_strncpy( model, SV_GetString( e->v.model ), sizeof( model ));
+				if( !Bot_LeadsTo( model, bot.to, lm, sizeof( lm )))
+					continue;
+			}
+			else
+			{
+				if( best || bot.n <= 0 || e->v.solid != SOLID_TRIGGER )
+					continue;
+				VectorSet( last, bot.p[bot.n - 1].x, bot.p[bot.n - 1].y, bot.p[bot.n - 1].z );
+				VectorAverage( e->v.absmin, e->v.absmax, c );
+				if( VectorDistance( c, last ) >= Q_min( best_d, 1024.0f ))
+					continue;
+				best_d = VectorDistance( c, last );
+				lm[0] = 0;
+			}
+			best = e;
+			/* one the map fires (it has a name: HL gives a named change
+			   its Use): fired as the map fires it, him the one who set it
+			   off (ent_fire's use: the game's UseChangeLevel, its landmark
+			   and his inventory); its box is often a sliver nobody stands
+			   in (c1a0e's, 12 high at a lift's top; c1a1c's, 3 by 2). HL
+			   aborts it unless he is inside the landmark's transition
+			   volume ("Player isn't in the transition volume"; c1a1c's
+			   a1a2, the lift), so he is put there first when he isn't */
+			if( SV_GetString( e->v.targetname )[0] )
+			{
+				if( Bot_TransitionBox( lm, vmn, vmx )
+					&& !( me->v.absmin[0] <= vmx[0] && me->v.absmax[0] >= vmn[0] && me->v.absmin[1] <= vmx[1]
+					&& me->v.absmax[1] >= vmn[1] && me->v.absmin[2] <= vmx[2] && me->v.absmax[2] >= vmn[2] )
+					&& Bot_StandIn( vmn, vmx, at, &dk ))
+				{
+					Bot_Say( "rp-bot: on %s put inside the transition volume %s at (%.0f %.0f %.0f)\n", bot.map, lm, at[0], at[1], at[2] );
+					bot.moved_t = sv.time;
+					Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f %d\n", at[0], at[1], at[2], cl.viewangles[YAW], dk ));
+				}
+				Bot_Say( "rp-bot: on %s fired the level change to %s (%s)\n", bot.map, bot.to,
+					SV_GetString( e->v.targetname ));
+				Cbuf_AddText( va( "ent_fire %d use\n", NUM_FOR_EDICT( e )));
+				return;
+			}
+			if( !Bot_StandIn( e->v.absmin, e->v.absmax, at, &dk ))
+				Bot_Say( "rp-bot: on %s the level change to %s at (%.0f %.0f %.0f)-(%.0f %.0f %.0f) has no place to stand, duck or fall in\n",
+					bot.map, bot.to, e->v.absmin[0], e->v.absmin[1], e->v.absmin[2], e->v.absmax[0], e->v.absmax[1], e->v.absmax[2] );
+			else
+			{
+				Bot_Say( "rp-bot: on %s put inside the level change to %s at (%.0f %.0f %.0f)%s\n", bot.map, bot.to,
+					at[0], at[1], at[2], dk ? ", ducked" : "" );
+				bot.moved_t = sv.time;
+				if( dk )
+					Bot_Hold( "duck", &bot.ducking, 1 );
+				Cbuf_AddText( va( "rp_setpos %.0f %.0f %.0f 0 %.0f %d\n", at[0], at[1], at[2], cl.viewangles[YAW], dk ));
+				return;
+			}
+		}
+	}
+	bot.chg_t = 0.0;
+	Bot_Say( "rp-bot: on %s no level change to %s to enter or fire: the console's change\n", bot.map, bot.to );
+	Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+}
+
+/* The long jump module, once he has it (Xen's start): the movement code's
+   own test (pm_shared: physinfo "slj" 1; ducking just begun, moving):
+   560 units a second across and 299 up, where a plain jump gives 320 and
+   268. A player crosses Xen's islands with it (K13: the recording fell
+   off c4a1e's route 14 times, a plain jump's reach assumed) */
+static int Bot_LongJump( void )
+{
+	return svs.clients && Info_ValueForKey( svs.clients[0].physinfo, "slj" )[0] == '1';
+}
+
+/* the jump itself: the long one as a player makes it, crouch then jump
+   in the next frame while running, else a plain jump */
+static void Bot_Jump( void )
+{
+	if( Bot_LongJump( ))
+	{
+		Cbuf_AddText( "+duck\nwait\n+jump\nwait\n-jump\nwait\n-duck\n" );
+		bot.ducking = 0;
+	}
+	else
+		Cbuf_AddText( "+jump\nwait\n-jump\n" );
+}
+
+/* A door the route goes through at point `p` (a func_door or a rotating
+   one whose box, 16 units wider, holds the point's hull middle): 2 while
+   it moves, 1 still and shut (his hull doesn't fit at the point: an open
+   door is as solid as a shut one), 0 none. A player at a door that a button,
+   a lift or the story opens waits at it (K13, PC from c2a1: c2a1b's
+   shaft_door_1, the button pressed, he side-stepped at the shut door 10 s
+   and was put through it) */
+static int Bot_DoorAt( edict_t *me, const botpoint_t *p )
+{
+	const float m[3] = { p->x, p->y, p->z + 36.0f };
+	vec3_t      at;
+
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+
+		if( e->free || Q_strncmp( SV_GetString( e->v.classname ), "func_door", 9 ))
+			continue;
+		if( m[0] < e->v.absmin[0] - 16.0f || m[0] > e->v.absmax[0] + 16.0f || m[1] < e->v.absmin[1] - 16.0f
+			|| m[1] > e->v.absmax[1] + 16.0f || m[2] < e->v.absmin[2] - 16.0f || m[2] > e->v.absmax[2] + 16.0f )
+			continue;
+		if( VectorLength( e->v.velocity ) > 1.0f || VectorLength( e->v.avelocity ) > 1.0f )
+			return 2;
+		Bot_Centre( p, 0.0f, at );
+		return Bot_SolidFor( me, p, at ) ? 1 : 0;
+	}
+	return 0;
+}
+
+/* A route point hanging in the air over the floor he stands on: nothing
+   to stand on at its height down to his feet. A runner riding something
+   (c1a4's ring, 40 over the floor all the way round) leaves such points;
+   under one, he is where it says (K13 PC: put on 18 times round the ring,
+   each time already under the point). A ledge's point has its floor at
+   its height and is not this. Only with him standing on something, off
+   any ladder, for a point that isn't a climb's: a ladder's top hangs over
+   the open shaft he climbs, so mid-climb its points were "reached" and he
+   stepped off halfway up (K13 PC: c1a1d's first ladder, 70 under its
+   top, fell 200 and was put on; 25 such falls in the run) */
+static int Bot_InAirOver( edict_t *me, const botpoint_t *p, const vec3_t feet )
+{
+	vec3_t  a, b;
+	trace_t tr;
+
+	if( !( me->v.flags & FL_ONGROUND ) || me->v.movetype == MOVETYPE_FLY || p->act == ACT_CLIMB )
+		return 0;
+
+	VectorSet( a, p->x, p->y, p->z + 1.0f );
+	VectorSet( b, p->x, p->y, feet[2] - 4.0f );
+	tr = SV_Move( a, vec3_origin, vec3_origin, b, MOVE_NOMONSTERS, me, false );
+	return !tr.startsolid && tr.endpos[2] < feet[2] + 8.0f;
+}
+
+/* A door straight ahead on his way to `to`, 48 units of his hull's walk:
+   2 while it moves, 1 shut and still, else 0. A door between two points
+   is not at either (K13 PC, c1a2: the soda room's doors, opened from
+   inside as a scripted scientist runs out through their trigger once the
+   player steps up; the bot was put on through them twice) */
+static int Bot_DoorAhead( edict_t *me, const vec3_t to )
+{
+	vec3_t  dir, a1;
+	trace_t tr;
+	float   l;
+
+	VectorSubtract( to, me->v.origin, dir );
+	dir[2] = 0.0f;
+	l = VectorLength( dir );
+	if( l < 1.0f )
+		return 0;
+	VectorMA( me->v.origin, 48.0f / l, dir, a1 );
+	tr = SV_Move( me->v.origin, me->v.mins, me->v.maxs, a1, MOVE_NOMONSTERS, me, false );
+	if( tr.fraction >= 1.0f || !tr.ent || tr.ent == svgame.edicts
+		|| Q_strncmp( SV_GetString( tr.ent->v.classname ), "func_door", 9 ))
+		return 0;
+	return VectorLength( tr.ent->v.velocity ) > 1.0f || VectorLength( tr.ent->v.avelocity ) > 1.0f ? 2 : 1;
+}
+
+/* Something to land on at point `p` now: a trace down from 18 over it to
+   40 under it, moving things counted (a train, a platform). A jump or a
+   drop onto a moving platform is made when the platform is there, as a
+   player times it (K13, the emulator's c1a0e: zap1 to zap3 carry him over
+   a pit, the speedrunner jumped as each came; the bot jumped whenever,
+   fell into the pit three times and was put on) */
+static int Bot_LandingThere( edict_t *me, const botpoint_t *p, float t )
+{
+	vec3_t  a, b, lo = { -8.0f, -8.0f, 0.0f }, hi = { 8.0f, 8.0f, 8.0f };
+	trace_t tr;
+	int     near = 0;
+
+	/* a moving brush (a train, a platform) near the landing: where it
+	   will be when he gets there, `t` s from now (its box moved on by its
+	   velocity), as a player leads it; c1a0e's platforms circle the pit
+	   and the landing is on one's edge, covered a moment at a time, so
+	   the platform there at take-off has gone by the landing (K13 PC:
+	   30 s waited, then fallen) */
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+		vec3_t         mn, mx;
+
+		if( e->free || e->v.movetype != MOVETYPE_PUSH || e->v.solid != SOLID_BSP )
+			continue;
+		if( p->x < e->v.absmin[0] - 256.0f || p->x > e->v.absmax[0] + 256.0f || p->y < e->v.absmin[1] - 256.0f
+			|| p->y > e->v.absmax[1] + 256.0f || p->z < e->v.absmin[2] - 128.0f || p->z > e->v.absmax[2] + 128.0f )
+			continue;
+		if( VectorLength( e->v.velocity ) < 1.0f )
+			continue; // standing still: the trace below sees it
+		near = 1;
+		VectorMA( e->v.absmin, t, e->v.velocity, mn );
+		VectorMA( e->v.absmax, t, e->v.velocity, mx );
+		if( p->x > mn[0] + 8.0f && p->x < mx[0] - 8.0f && p->y > mn[1] + 8.0f && p->y < mx[1] - 8.0f
+			&& p->z > mx[2] - 80.0f && p->z < mx[2] + 24.0f )
+			return 1;
+	}
+	if( near )
+		return 0;
+
+	VectorSet( a, p->x, p->y, p->z + 18.0f );
+	/* 80 down: a taught landing is where the runner was in the air (a
+	   vent's mouth, ducked as he went in: c1a2's floor is 42 under it,
+	   and the 40 this first looked waited 30 s there, K13 PC); a platform
+	   that comes and goes spans a pit deeper than that */
+	VectorSet( b, p->x, p->y, p->z - 80.0f );
+	/* water catches him as well as a floor */
+	if( SV_PointContents( b ) == CONTENTS_WATER || SV_PointContents( a ) == CONTENTS_WATER )
+		return 1;
+	tr = SV_Move( a, lo, hi, b, MOVE_NOMONSTERS, me, false );
+	return tr.startsolid || tr.fraction < 1.0f;
+}
+
+/* A climb's way onto its ladder: on the ground, the nearest place of the
+   nearest func_ladder that runs up toward the point (its box within 96
+   units of the point across, reaching from his feet to the point's
+   height), for him to walk into, as a player does before climbing (K13,
+   PC from c2a1: c2a1b's shaft ladders, the climb's point straight over
+   the shaft's middle and the ladder on its wall; he stood under the point
+   10 s, twice, never touching the ladder). 1 and `at` set, else 0. */
+static int Bot_LadderFoot( const botpoint_t *p, const vec3_t feet, vec3_t at )
+{
+	float best = 96.0f * 96.0f;
+	int   found = 0;
+
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+		float         x, y, dx, dy, d;
+
+		if( e->free || Q_strcmp( SV_GetString( e->v.classname ), "func_ladder" ))
+			continue;
+		if( e->v.absmax[2] < p->z - 8.0f || e->v.absmin[2] > feet[2] + 72.0f )
+			continue;
+		x = Q_max( e->v.absmin[0], Q_min( p->x, e->v.absmax[0] ));
+		y = Q_max( e->v.absmin[1], Q_min( p->y, e->v.absmax[1] ));
+		dx = x - p->x;
+		dy = y - p->y;
+		d = dx * dx + dy * dy;
+		if( d < best )
+		{
+			best = d;
+			/* his own nearest place of it, the point's height */
+			at[0] = Q_max( e->v.absmin[0], Q_min( feet[0], e->v.absmax[0] ));
+			at[1] = Q_max( e->v.absmin[1], Q_min( feet[1], e->v.absmax[1] ));
+			at[2] = p->z;
+			found = 1;
+		}
+	}
+	return found;
+}
+
 /* Gordon stands on something that moves by itself (a lift, a train, the
-   intro's tram): its velocity or its turning */
+   intro's tram): its velocity or its turning; or on a train no player
+   drives (func_tracktrain's "no control", spawnflag 2: the intro's tram),
+   stopped or not: its stops are the ride's, not the way's end (K13: at
+   c0a0c's start the tram waited, the route ran along its track, and he
+   was put 6,430 units out of the tram onto the rails after 8 s) */
 static int Bot_Riding( void )
 {
 	const edict_t *me = Bot_Player( );
 	const edict_t *g = me ? me->v.groundentity : NULL;
 
-	return g && !g->free && ( VectorLength( g->v.velocity ) > 1.0f || VectorLength( g->v.avelocity ) > 1.0f );
+	if( !g || g->free )
+		return 0;
+	if( VectorLength( g->v.velocity ) > 1.0f || VectorLength( g->v.avelocity ) > 1.0f )
+		return 2; // under way
+	return ( g->v.spawnflags & 2 ) && !Q_strcmp( SV_GetString( g->v.classname ), "func_tracktrain" );
 }
 
 static void Bot_Hold( const char *what, int *held, int want )
@@ -1247,7 +1953,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 				bot.assists, bot.map, bot.at + 1, bot.to );
 			bot.forced_t = sv.time;
 			bot.same_n = 0;
-			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			Bot_ForceChange( );
 			return;
 		}
 		else if( bot.at + 1 < bot.n )
@@ -1280,7 +1986,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 		Bot_Say( "rp-bot: assist %d on %s: point %d's put-on stopped the engine before: changed level to %s\n",
 			bot.assists, bot.map, bot.at + 1, bot.to );
 		bot.forced_t = sv.time;
-		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		Bot_ForceChange( );
 		return;
 	}
 
@@ -1297,8 +2003,9 @@ static void Bot_Assist( const botpoint_t *p, float d )
 		bot.total_assists++;
 		Bot_Say( "rp-bot: assist %d on %s: point %d is the level change: changed level to %s\n",
 			bot.assists, bot.map, bot.at + 1, bot.to );
+		Bot_WhyNoChange( );
 		bot.forced_t = sv.time;
-		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		Bot_ForceChange( );
 		return;
 	}
 	vec3_t  at;
@@ -1356,7 +2063,7 @@ static void Bot_Assist( const botpoint_t *p, float d )
 				Bot_Say( "rp-bot: assist %d on %s: the route's end is inside something solid: changed level to %s\n",
 					bot.assists, bot.map, bot.to );
 				bot.forced_t = sv.time;
-				Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+				Bot_ForceChange( );
 				return;
 			}
 			else if( bot.at > 0 )
@@ -1440,7 +2147,7 @@ static void Bot_Watch( edict_t *me )
 		bot.total_assists++;
 		Bot_Say( "rp-bot: assist %d on %s: the game's clock still for 80 s: changed level to %s\n", bot.assists,
 			bot.map, bot.to );
-		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		Bot_ForceChange( );
 	}
 	else if( stage >= 2 && still > 120.0 )
 	{
@@ -1533,7 +2240,7 @@ void RP_Bot( void )
 			bot.forced_t = now;
 			Bot_Say( "rp-bot: assist %d on %s: the map reloaded %d times (a trap on the route), changed level to %s\n",
 				bot.assists, bot.map, bot.loads, bot.to );
-			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			Bot_ForceChange( );
 			return;
 		}
 	}
@@ -1619,7 +2326,7 @@ void RP_Bot( void )
 			bot.forced_t = now; // again in 30 s if it doesn't take
 			Bot_Say( "rp-bot: assist %d on %s: entered from %s a third time (a loop), changed level to %s\n",
 				bot.assists, bot.map, bot.from, bot.to );
-			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			Bot_ForceChange( );
 			return;
 		}
 	}
@@ -1633,18 +2340,58 @@ void RP_Bot( void )
 		if( VectorDistance( me->v.origin, bot.last_at ) > far )
 			Bot_Rejoin( me, bot.at, bot.n, "teleported" );
 	}
+	/* landed from a fall: on from the route's point he landed by, if it
+	   is ahead (a fall that took him past points, c1a1c's shaft) */
+	if(( me->v.flags & FL_ONGROUND ) && bot.in_air && bot.have )
+		Bot_Rejoin( me, bot.at + 1, bot.at + 9, "landed ahead" );
+	bot.in_air = !( me->v.flags & FL_ONGROUND ) && me->v.waterlevel == 0 && me->v.velocity[2] < -300.0f;
+	/* a change made by putting him in its trigger that didn't take */
+	if( bot.chg_t > 0.0 && now - bot.chg_t > 3.0 )
+	{
+		bot.chg_t = 0.0;
+		Bot_Say( "rp-bot: on %s the level change's trigger didn't take: changed level to %s\n", bot.map, bot.to );
+		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+	}
+	/* what he carries, 3 s into each map (the transition restores the
+	   player a few frames after the map spawns him: read sooner, the suit
+	   and weapons looked lost and found again, K13 PC): the suit
+	   (WEAPON_SUIT, bit 31) and how many weapons, so a run shows he plays
+	   the game a player does (suitless for a whole run unseen before) */
+	if( !bot.carry_said && now - bot.t0 > 3.0 )
+	{
+		unsigned w = (unsigned)me->v.weapons;
+		int      n = 0;
+
+		bot.carry_said = 1;
+		for( int b = 1; b < 31; b++ )
+			n += ( w >> b ) & 1;
+		Bot_Say( "rp-bot: carrying on %s: suit %s, %d weapons, health %.0f, armor %.0f\n", bot.map,
+			( w >> 31 ) & 1 ? "yes" : "no", n, me->v.health, me->v.armorvalue );
+	}
 	bot.last_t = now;
+	bot.carry = (unsigned)me->v.weapons;
+	bot.carry_hp = me->v.health;
+	bot.carry_ap = me->v.armorvalue;
 	VectorCopy( me->v.origin, bot.last_at );
-	/* a second in: god mode (only if off: it toggles), every weapon */
+	/* a second in: god mode (only if off: it toggles; the owner,
+	   2026-12-12). Nothing given: the suit and the weapons are picked up
+	   as a player picks them up (Bot_Grab, the route's suit leg). Given
+	   every map ("give item_suit", "impulse 101": the suit, every weapon,
+	   a battery), c1a0d's locker suit couldn't be taken by a player who
+	   wore one, so the multisource it fires never fired and Barney's
+	   airlock stayed shut (a forced level change every run), and the
+	   intro was drawn with a HUD and weapons the game has none of there:
+	   the X51v would have been timed on another game (K13 PC, armor up 15
+	   a map from c0a0). Claude's call (the owner's delegation 2026-11-30):
+	   a real playthrough's inventory, god mode kept as he asked */
 	if( !bot.started )
 	{
 		if( now - bot.t0 < 1.0 )
 			return;
 		bot.started = 1;
-		Cbuf_AddText( "sv_cheats 1\nvolume 0.05\nMP3Volume 0\n" );
+		Cbuf_AddText( "sv_cheats 1\nsv_enttools_enable 1\nvolume 0.05\nMP3Volume 0\n" );
 		if( !( me->v.flags & FL_GODMODE ))
 			Cbuf_AddText( "god\n" );
-		Cbuf_AddText( "give item_suit\nimpulse 101\n" );
 		bot.best_t = now;
 	}
 	/* a second after a put-on: in something solid anyway (a moving wall,
@@ -1699,7 +2446,7 @@ void RP_Bot( void )
 				bot.forced_t = now;
 				Bot_Say( "rp-bot: assist %d on %s: the put-on ended in something solid three times and nothing ahead is clear: changed level to %s\n",
 					bot.assists, bot.map, bot.to );
-				Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+				Bot_ForceChange( );
 			}
 		}
 		else if( Bot_Solid( me, me->v.origin ) && bot.assist_from < bot.n )
@@ -1718,6 +2465,14 @@ void RP_Bot( void )
 	   stall's place, and its silence means the engine stopped (R782) */
 	/* every 2 s in a map's first 10 s, where a level change straight
 	   back shows its way (c2a2f to c2a2e in 5.5 s, the fourth whole run) */
+	/* his place each second of play, short (K13: `cargo xtask hl-bot-map`
+	   draws the walk on the map from above, so a run is looked at map by
+	   map for a wall walked into again and again) */
+	if( now - bot.walk_t >= 1.0 || now < bot.walk_t )
+	{
+		bot.walk_t = now;
+		Bot_Say( "rp-bot: walk %s %.0f %.0f %.0f\n", bot.map, me->v.origin[0], me->v.origin[1], me->v.origin[2] );
+	}
 	if( now - bot.beat_t >= ( now - bot.t0 <= 10.0 ? 2.0 : 30.0 ))
 	{
 		bot.beat_t = now;
@@ -1751,7 +2506,7 @@ void RP_Bot( void )
 			bot.map, bot.forced_t ? "the level change didn't take" : "the map held him too long", now - bot.t0,
 			bot.at + 1, bot.n, bot.to );
 		bot.forced_t = now;
-		Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+		Bot_ForceChange( );
 		return;
 	}
 	/* a boss that holds the way out: fought before any route or assist */
@@ -1764,7 +2519,9 @@ void RP_Bot( void )
 		   no route and ends the map itself): the ride is the way on, so
 		   no level change is forced while it moves (K13: the taped run
 		   forced c0a0e's at 10 s and skipped the ride's end) */
-		if( Bot_Riding( ))
+		/* (only while it moves: the intro's tram, stopped at c0a0e's end,
+		   held a map with no route for 30 minutes) */
+		if( Bot_Riding( ) == 2 )
 			bot.best_t = now;
 		/* no route here, or a route walked to its end without the level
 		   changing (a generated route that stops short: c1a1d's two
@@ -1778,7 +2535,7 @@ void RP_Bot( void )
 			bot.total_assists++;
 			Bot_Say( "rp-bot: assist %d on %s: %s, changed level to %s\n", bot.assists, bot.map,
 				bot.have ? "the route ended short" : "no route", bot.to );
-			Cbuf_AddText( va( "changelevel %s\n", bot.to ));
+			Bot_ForceChange( );
 		}
 		return;
 	}
@@ -1833,11 +2590,15 @@ void RP_Bot( void )
 	}
 	Bot_Hold( "attack", &bot.attacking, 0 );
 
+	/* a weapon lying near his way, as a player picks up what he passes */
+	if( Bot_Grab( me, feet, eye, now ))
+		return;
+
 	/* the next point */
 	{
 		const botpoint_t *p = &bot.p[bot.at];
 		float            dxy, dz, d;
-		int              riding = 0;
+		int              riding = 0, door = 0;
 
 		to[0] = p->x;
 		to[1] = p->y;
@@ -1850,8 +2611,18 @@ void RP_Bot( void )
 		   water: 40 up or down) */
 		/* (a drop: reached once over it and below where it starts; the
 		   route's feet and the hull's can differ by a step) */
-		if(( p->act == ACT_DROP && dxy < 48.0f && dz > -40.0f )
-			|| ( dxy < 32.0f && fabsf( dz ) < (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? 48.0f : 40.0f )))
+		/* a point more than 24 over his feet is not reached from under
+		   it: c1a2's crouch-jump through a window 33 up (the runner's
+		   jump, then his crouch on the sill) was taken as reached from
+		   the floor below, never jumped, and he walked into the wall
+		   under it, put on twice (K13 PC). Ladders and water keep 48 */
+		if((( p->act == ACT_DROP || p->act == ACT_SLIDE ) && dxy < 48.0f && dz > -40.0f )
+			|| ( dxy < 32.0f && (( p->act == ACT_CLIMB || p->act == ACT_SWIM ) ? fabsf( dz ) < 48.0f : ( dz < 24.0f && dz > -40.0f )))
+			|| ( dxy < 32.0f && dz >= 24.0f && dz < 80.0f && p->act != ACT_JUMP && Bot_InAirOver( me, p, feet ))
+			/* driving a train: its track, not he, decides how near it
+			   passes (c1a4's ring 28 off the runner's point 52; missed,
+			   the tram went on round, put back 5,285 units, K13 PC) */
+			|| ( bot.drive_t && dxy < 96.0f && fabsf( dz ) < 48.0f ))
 		{
 			if( p->last )
 			{
@@ -1860,11 +2631,39 @@ void RP_Bot( void )
 				if( l->end == END_USE )
 				{
 					vec3_t aim = { l->aim[0], l->aim[1], l->aim[2] };
+					vec3_t off;
 
+					/* within reach first: the game's use finds what is
+					   in 64 units of his middle (PlayerUse's sphere, its
+					   centre's distance); the route's last point can be
+					   further (a speedrun's point a stride short of the
+					   button: c1a2's lift button 79 units off, the doors
+					   never opened, put on at them, K13 PC). He steps
+					   toward it, 6 s at most */
+					VectorSubtract( aim, me->v.origin, off );
+					if( DotProduct( off, off ) > 56.0f * 56.0f )
+					{
+						if( !bot.use_t || now < bot.use_t )
+							bot.use_t = now;
+						if( now - bot.use_t < 6.0 )
+						{
+							Bot_Face( eye, aim, 1 );
+							Bot_Hold( "forward", &bot.forward, 1 );
+							bot.best_t = now;
+							return;
+						}
+					}
+					bot.use_t = 0.0;
 					Bot_Face( eye, aim, 1 );
 					Cbuf_AddText( "+use\nwait\nwait\n-use\n" );
 					Bot_Say( "rp-bot: used what leg %d ends at on %s\n", p->leg + 1, bot.map );
 				}
+			}
+			if( p->act == ACT_LIFT )
+			{
+				bot.lift_t = now;
+				bot.lift_moved = 0;
+				bot.lift_use_t = 0.0;
 			}
 			bot.at++;
 			bot.best_d = 1e9f;
@@ -1878,6 +2677,28 @@ void RP_Bot( void )
 				const botleg_t *l = &bot.leg[bot.legs ? bot.legs - 1 : 0];
 				const botpoint_t *e = &bot.p[bot.n - 1];
 
+				/* a level change the map fires (the chain he set going:
+				   c1a1c's lift, its doors shut, then the change): he
+				   stands where the change takes him from, 30 s at most,
+				   then the level-change assist */
+				if( bot.legs && l->end == END_WAIT )
+				{
+					Bot_Hold( "forward", &bot.forward, 0 );
+					Bot_RoundOff( );
+					if( !bot.end_wait_t || now < bot.end_wait_t )
+					{
+						bot.end_wait_t = now;
+						Bot_Say( "rp-bot: on %s waiting for the level change\n", bot.map );
+					}
+					bot.best_t = now;
+					if( now - bot.end_wait_t > 30.0 && !bot.forced_t )
+					{
+						bot.at = bot.n - 1;
+						Bot_Assist( e, 0.0f );
+					}
+					return;
+				}
+
 				/* reached already and he is still here: the level change
 				   doesn't fire on a touch (c4a1's is use-only, spawnflags 2,
 				   fired by the map's own script): the level-change assist.
@@ -1885,7 +2706,7 @@ void RP_Bot( void )
 				   route grew to 609 points in 30 s and every one counted as
 				   progress (K13, 2026-12-22) */
 				if( bot.legs && l->end != END_USE && fabsf( e->x - l->aim[0] ) < 1.0f
-					&& fabsf( e->y - l->aim[1] ) < 1.0f && fabsf( e->z - l->aim[2] ) < 1.0f )
+					&& fabsf( e->y - l->aim[1] ) < 1.0f ) // across only: it is appended at the floor
 				{
 					bot.at = bot.n - 1;
 					if( !bot.forced_t ) // once: a change in flight is waited for
@@ -1895,9 +2716,14 @@ void RP_Bot( void )
 				{
 					botpoint_t *q = &bot.p[bot.n++];
 
+					/* its middle across, at the floor of the route's last
+					   point: the middle's height (c1a0d's airlock, 42 over
+					   his feet) is not reached from the floor under it, and
+					   he stood a unit short of the trigger till the change
+					   was forced (K13 PC) */
 					q->x = l->aim[0];
 					q->y = l->aim[1];
-					q->z = l->aim[2];
+					q->z = Q_min( l->aim[2], e->z );
 					q->act = ACT_WALK;
 					q->leg = (byte)( bot.legs - 1 );
 					q->last = 0;
@@ -1908,6 +2734,76 @@ void RP_Bot( void )
 
 		/* progress, or riding something that moves (a lift, a train) */
 		riding = Bot_Riding( );
+
+		/* a train he drives (func_tracktrain without "no control": c1a4's
+		   ring, the rails of c2a2): a player takes its controls with use
+		   and moves its speed a notch with each press of forward or back
+		   (CBasePlayer's train controls, a quarter of its top speed a
+		   notch). He stops walking, faces the point, and taps: forward
+		   while it stands (use when a tap moves nothing: the controls
+		   taken), more while it brings him closer, back while it takes him
+		   away (slower, then reversed). The route's points along the track
+		   are passed as before (K13 PC: c1a4's runner drove the tram round
+		   the ring; the bot walked under its route, put on 18 times) */
+		{
+			const edict_t *g = me->v.groundentity;
+
+			if( g && !g->free && !( g->v.spawnflags & 2 ) && dxy > 128.0f
+				&& !Q_strcmp( SV_GetString( g->v.classname ), "func_tracktrain" ))
+			{
+				float sp = g->v.speed;
+
+				if( !bot.drive_t )
+				{
+					bot.drive_t = now;
+					bot.drive_d = d;
+					bot.drive_try = 0;
+					Bot_Say( "rp-bot: on %s driving %s toward point %d\n", bot.map,
+						SV_GetString( g->v.targetname ), bot.at + 1 );
+				}
+				Bot_Hold( "forward", &bot.forward, 0 );
+				Bot_RoundOff( );
+				Bot_Face( eye, to, 0 );
+				if( now >= bot.tap_t )
+				{
+					const char *tap = NULL;
+
+					if( fabsf( sp ) < 1.0f )
+						tap = ( bot.drive_try++ & 1 ) ? "+use\nwait\n-use\n" : "+forward\nwait\n-forward\n";
+					else if( d > bot.drive_d + 48.0f )
+					{
+						tap = sp > 0.0f ? "+back\nwait\n-back\n" : "+forward\nwait\n-forward\n";
+						bot.drive_d = d;
+					}
+					else if( sp > 0.0f && sp < 300.0f )
+						tap = "+forward\nwait\n-forward\n";
+					else if( sp < 0.0f && sp > -300.0f )
+						tap = "+back\nwait\n-back\n";
+					if( tap )
+					{
+						Cbuf_AddText( tap );
+						bot.tap_t = now + 0.6;
+					}
+				}
+				if( d < bot.drive_d )
+					bot.drive_d = d;
+				if( d < bot.best_d - 16.0f || fabsf( sp ) < 1.0f )
+				{
+					bot.best_d = Q_min( d, bot.best_d );
+					bot.best_t = now;
+				}
+				/* 120 s on a train that brings him no closer: as a ride */
+				if( now - bot.best_t > 120.0 )
+				{
+					Bot_Say( "rp-bot: on %s driving brought him no closer to point %d in 120 s\n", bot.map, bot.at + 1 );
+					Bot_Assist( p, d );
+					bot.best_t = now;
+					bot.best_d = 1e9f;
+				}
+				return;
+			}
+			bot.drive_t = 0.0;
+		}
 		/* a ride is progress only while it brings him closer; one that
 		   doesn't is given longer than a walk (a lift's or a train's way
 		   round), not forever: the full run stood 600 s and more on
@@ -1918,12 +2814,21 @@ void RP_Bot( void )
 			bot.best_d = Q_min( d, bot.best_d );
 			bot.best_t = now;
 		}
+		/* a door on the way that moves is progress; one shut and still
+		   is given 30 s, use pressed at it (below), as a player waits for
+		   what a button sent for */
+		if( p->act == ACT_DOOR || now - bot.best_t > 1.0 )
+			door = Bot_DoorAt( me, p );
+		if( !door && now - bot.best_t > 1.0 )
+			door = Bot_DoorAhead( me, to );
+		if( door == 2 )
+			bot.best_t = now;
 		/* a ride, while it moves, is waited out (K13: the c0a0 trams
 		   carried him away from the route's next point for over 45 s, and
 		   he was put off the tram 25 times in the intro): 240 s, longer than
 		   any ride in the game, then as before (c3a1a's mover that went
 		   nowhere for 600 s still ends) */
-		else if( now - bot.best_t > ( riding ? 240.0 : 10.0 ))
+		if( now - bot.best_t > ( riding ? 240.0 : door ? 30.0 : 10.0 ))
 		{
 			if( riding )
 				Bot_Say( "rp-bot: on %s a ride brought him no closer to point %d in 240 s\n", bot.map, bot.at );
@@ -1970,8 +2875,9 @@ void RP_Bot( void )
 
 			if( h > 64.0f && ox * ox + oy * oy < 64.0f * 64.0f )
 			{
-				float t = ( 268.0f + sqrtf( 268.0f * 268.0f + 2.0f * 800.0f * h )) / 800.0f;
-				float reach = 320.0f * t + 32.0f;
+				float up = Bot_LongJump( ) ? 299.0f : 268.0f, across = Bot_LongJump( ) ? 560.0f : 320.0f;
+				float t = ( up + sqrtf( up * up + 2.0f * 800.0f * h )) / 800.0f;
+				float reach = across * t + 32.0f;
 				float gap = sqrtf( gx * gx + gy * gy );
 
 				if( gap > reach )
@@ -1995,11 +2901,24 @@ void RP_Bot( void )
 		   "deathfall" sheet lies at z -704, its islands near 150; three
 		   reloads skipped the map, K13 2026-12-22). A safety net under
 		   every route, not a fix per gap. */
+		/* ...unless the route itself goes down there: one of its next 8
+		   points, within 768 across, no higher than 64 over his feet. He
+		   fell ahead, not off (K13, the emulator's c1a1c: down the shaft's
+		   slide he missed the ladder the speedrunner caught halfway and
+		   fell to the floor the route walks next; 223 under the ladder's
+		   point, he was put back up onto it) */
 		{
 			float below = Q_min( p->z, bot.at > 0 ? bot.p[bot.at - 1].z : p->z ) - 200.0f;
+			int   ahead = 0;
 
+			for( int k = bot.at + 1; k < bot.n && k <= bot.at + 8 && !ahead; k++ )
+			{
+				float kx = bot.p[k].x - feet[0], ky = bot.p[k].y - feet[1];
+
+				ahead = bot.p[k].z <= feet[2] + 64.0f && kx * kx + ky * ky < 768.0f * 768.0f;
+			}
 			if( !( me->v.flags & FL_ONGROUND ) && me->v.waterlevel == 0 && me->v.velocity[2] < -200.0f
-				&& feet[2] < below && now - bot.moved_t > 1.0 )
+				&& feet[2] < below && !ahead && now - bot.moved_t > 1.0 )
 			{
 				Bot_Say( "rp-bot: on %s falling off the route at (%.0f %.0f %.0f), %.0f under point %d: put on\n",
 					bot.map, feet[0], feet[1], feet[2], below + 200.0f - feet[2], bot.at + 1 );
@@ -2041,8 +2960,9 @@ void RP_Bot( void )
 
 					if( c != CONTENTS_WATER && c != CONTENTS_SLIME && c != CONTENTS_LAVA )
 					{
-						float t = ( 268.0f + sqrtf( 268.0f * 268.0f + 1600.0f * Q_max( h, -44.0f ))) / 800.0f;
-						float reach = 320.0f * t;
+						float up = Bot_LongJump( ) ? 299.0f : 268.0f, across = Bot_LongJump( ) ? 560.0f : 320.0f;
+						float t = ( up + sqrtf( up * up + 1600.0f * Q_max( h, -44.0f ))) / 800.0f;
+						float reach = across * t;
 
 						if( dxy <= reach )
 						{
@@ -2051,10 +2971,20 @@ void RP_Bot( void )
 								bot.pressed_until = now + 0.5;
 								Bot_Face( eye, to, 0 );
 								Bot_Hold( "forward", &bot.forward, 1 );
-								Cbuf_AddText( "+jump\nwait\n-jump\n" );
+								Bot_Jump( );
 								Bot_Say( "rp-bot: on %s a gap before point %d (%.0f across, %.0f down): jumped\n",
 									bot.map, bot.at + 1, dxy, h );
 							}
+						}
+						/* seen 20 units before the edge, his middle can go 16
+						   past it before he falls: he runs on to the lip, as a
+						   player does, and jumps once it reaches (K13 PC,
+						   c1a3a: 209 across, the jump 195 from where he saw
+						   the gap, put on; the route's jump is from the edge) */
+						else if( dxy <= reach + 48.0f )
+						{
+							Bot_Face( eye, to, 0 );
+							Bot_Hold( "forward", &bot.forward, 1 );
 						}
 						else
 						{
@@ -2070,20 +3000,148 @@ void RP_Bot( void )
 			}
 		}
 
-		/* how */
-		Bot_Face( eye, to, p->act == ACT_CLIMB || p->act == ACT_SWIM );
-		Bot_Hold( "duck", &bot.ducking, p->low );
+		/* at a lift's point he waits for the lift as a player does (K13:
+		   c1a0e's zap3 point reached, he walked straight on toward the
+		   level change 550 units above and fell into the pit under it):
+		   standing still until it has carried him and stopped, its use
+		   pressed every 2 s while it hasn't moved (many lifts start so),
+		   30 s at most, then on as before */
+		if( bot.lift_t > 0.0 )
+		{
+			int r = Bot_Riding( );
+
+			if( now - bot.lift_t > 30.0 || now < bot.lift_t || ( bot.lift_moved && r != 2 ))
+				bot.lift_t = 0.0;
+			else
+			{
+				if( r == 2 )
+					bot.lift_moved = 1;
+				else if( now - bot.lift_use_t > 2.0 )
+				{
+					bot.lift_use_t = now;
+					Cbuf_AddText( "+use\nwait\nwait\n-use\n" );
+				}
+				bot.best_t = now;
+				Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+				return;
+			}
+		}
+
+		/* a jump or a drop whose landing isn't there now (a platform
+		   that comes and goes): he waits at the edge, 30 s at most */
+		if(( p->act == ACT_JUMP || p->act == ACT_DROP || p->act == ACT_SLIDE || p->act == ACT_LIFT ) && dxy > 48.0f
+			&& dxy < 256.0f && ( me->v.flags & FL_ONGROUND ) && bot.land_go != bot.at + 1
+			&& !( Bot_LandingThere( me, p, dxy / 250.0f + 0.3f ) && ( bot.land_go = bot.at + 1 )))
+		{
+			if( !bot.land_wait_t || now < bot.land_wait_t )
+				bot.land_wait_t = now;
+			if( now - bot.land_wait_t < 30.0 )
+			{
+				if( !bot.land_said )
+					Bot_Say( "rp-bot: on %s point %d's landing isn't there: waiting for it\n", bot.map, bot.at + 1 );
+				bot.land_said = 1;
+				bot.best_t = now;
+				Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+				return;
+			}
+		}
+		else
+		{
+			bot.land_wait_t = 0.0;
+			bot.land_said = 0;
+		}
+
+		/* a door opening ahead, near: he waits still for it, not
+		   side-stepping off the way */
+		if( door == 2 && dxy < 128.0f )
+		{
+			Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+			return;
+		}
+
+		/* a ride under way, its next point far across: he stands and rides
+		   (walking on inside the tram, as a person wouldn't, took him to
+		   its walls and doors) */
+		if( riding && dxy > 256.0f )
+		{
+			Bot_Hold( "forward", &bot.forward, 0 ); Bot_RoundOff( );
+			return;
+		}
+
+		/* how: a climb or a swim aimed from his feet, as its point is a
+		   place for his feet (K13, the emulator's c1a1d: aimed from his
+		   eyes at a ladder's top, 64 units above his feet, the eyes came
+		   level with it while the feet were still 30 under, and on a
+		   ladder looking down climbs down: he hung there until put on,
+		   three ladders in the one map) */
+		if( p->act == ACT_CLIMB && me->v.movetype != MOVETYPE_FLY && ( me->v.flags & FL_ONGROUND ))
+		{
+			vec3_t lad;
+
+			float lx, ly;
+
+			/* on the ground for a climb: into the ladder first (over its
+			   box already, at the point as before) */
+			if( Bot_LadderFoot( p, feet, lad ) && ( lx = lad[0] - feet[0], ly = lad[1] - feet[1], lx * lx + ly * ly >= 1.0f ))
+				Bot_Face( feet, lad, 1 );
+			else
+				Bot_Face( feet, to, 1 );
+		}
+		else if( me->v.movetype == MOVETYPE_FLY && p->z > feet[2] - 8.0f )
+		{
+			/* on a ladder, the point up or level with him (its top's
+			   point reached, the floor beyond it next): aimed from his
+			   feet, 32 over it, so he climbs on and over the lip. A floor
+			   point's level look on a ladder does nothing; he slid down
+			   it a unit a second (K13, the emulator's c1a1d, put on at
+			   its second ladder's top after 10 s) */
+			vec3_t over = { to[0], to[1], to[2] + 32.0f };
+
+			Bot_Face( feet, over, 1 );
+		}
+		else if( p->act == ACT_CLIMB || p->act == ACT_SWIM || me->v.movetype == MOVETYPE_FLY )
+			Bot_Face( feet, to, 1 );
+		else
+			Bot_Face( eye, to, 0 );
+		Bot_Hold( "duck", &bot.ducking, p->low == 1 );
 		Bot_Hold( "forward", &bot.forward, 1 );
 		Bot_Round( me, feet, to, dxy, riding, p, now );
 		if( p->act == ACT_JUMP && dxy < 120.0f && ( me->v.flags & FL_ONGROUND ) && now >= bot.pressed_until )
 		{
 			bot.pressed_until = now + 0.5;
-			Cbuf_AddText( "+jump\nwait\n-jump\n" );
+			/* up into a low place (a vent, under a pipe): the crouch jump,
+			   up standing, then ducked in the air, which lifts his feet 18
+			   more (63 against 45); jumped ducked he rose 45 and fell back
+			   under c1a2's 42-unit vents, put on six times (K13, the
+			   emulator) */
+			/* the low mark on the jump or on the point at its landing (a
+			   taught route writes the landing, then the runner's crouch
+			   there: c1a2's vents, put on five times, K13 PC) */
+			int low = p->low;
+
+			if( !low && bot.at + 1 < bot.n && bot.p[bot.at + 1].low )
+			{
+				const botpoint_t *q = &bot.p[bot.at + 1];
+				float qx = q->x - p->x, qy = q->y - p->y, qz = q->z - p->z;
+
+				low = qx * qx + qy * qy + qz * qz < 48.0f * 48.0f;
+			}
+			if( low )
+			{
+				Cbuf_AddText( "-duck\nwait\nwait\n+jump\nwait\nwait\nwait\n+duck\nwait\n-jump\n" );
+				bot.ducking = 1;
+			}
+			/* a short hop stays a plain jump: the long one would carry him
+			   560 units a second past a near landing */
+			else if( dxy > 96.0f )
+				Bot_Jump( );
+			else
+				Cbuf_AddText( "+jump\nwait\n-jump\n" );
 		}
 		if( p->act == ACT_BREAK && now - bot.best_t > 2.0 )
 			Cbuf_AddText( "+attack\nwait\n-attack\n" );
 		/* a door or anything close ahead: use, once a second */
-		if(( p->act == ACT_DOOR || now - bot.best_t > 3.0 ) && now >= bot.pressed_until )
+		if(( p->act == ACT_DOOR || door == 1 || now - bot.best_t > 3.0 ) && now >= bot.pressed_until )
 		{
 			bot.pressed_until = now + 1.0;
 			Cbuf_AddText( "+use\nwait\n-use\n" );

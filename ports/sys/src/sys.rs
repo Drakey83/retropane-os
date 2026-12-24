@@ -916,6 +916,25 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
     }
 
     fn end(&mut self) {
+        // The files the program left open closed first, so each is on the
+        // card whole with its folder entry: a streamed file (a tape, a
+        // demo) left open kept clusters no file holds, the card unclean
+        // (K13: a run ended by its time limit with the tape streaming).
+        match self.files.close_all() {
+            Ok(0) => {}
+            Ok(n) => {
+                let _ = writeln!(
+                    Line(&mut self.console),
+                    "files: {n} left open by the program, closed at its end"
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    Line(&mut self.console),
+                    "files: closing what the program left open failed: {e:?}"
+                );
+            }
+        }
         // What the card still owes of the program's files, first (R431).
         if let Some(upkeep) = self.upkeep {
             upkeep(self.files.device(), true);

@@ -338,6 +338,13 @@ commands:
             map by map and replayed exactly (docs/research/hl-taped-run.md)
   hl-bot [map] [secs] the campaign bot plays from a map on the PC build
             (R737; its lines in local/runs/hl-bot.txt)
+  card-check <image>  a card image's file system checked read-only by
+            the OS's own checker (rp_fat): files, lost clusters, chains
+            cross-linked or broken, sizes that don't match their chains
+  hl-bot-map [log]  the bot's walk drawn on each map it visited, from
+            above (K13): floors grey, his places white, put-ons red;
+            from a bot or tape run's lines (default the live hl-bot log)
+            into local/runs/bot-map/NN-map.png
   hl-demo-routes [folder]  the bot taught by a speedrun (R782): the
             run's GoldSrc demos (default local/hl-demos/pack) read as data,
             each map's path given to the bot where it leads to the full
@@ -699,6 +706,8 @@ fn run_command() -> ExitCode {
         | "hl-campaign"
         | "hl-route"
         | "hl-demo-routes"
+        | "hl-bot-map"
+        | "card-check"
         | "motion-replay"
         | "fix-replay"
         | "hl-bot"
@@ -1416,6 +1425,8 @@ fn run_step(step: &str) -> Result {
         "hl-bot" => hl_bot(&args().skip(2).collect::<Vec<_>>()),
         "hl-tape" => hl_tape(&args().skip(2).collect::<Vec<_>>()),
         "hl-demo-routes" => hl_demo_routes(args().nth(2)),
+        "hl-bot-map" => hl_bot_map(args().nth(2)),
+        "card-check" => emu::card_check(&args().nth(2).unwrap_or_default()),
         "emu-xash-kit" => emu_xash_kit(args().nth(2).as_deref() == Some("--cf")),
         "xash-profile" => {
             let root = workspace_root();
@@ -2333,7 +2344,9 @@ fn build_runner_bench(libs: &Path) -> Result<PathBuf> {
 fn hl_route(only: &[String]) -> Result {
     let root = workspace_root();
     let md = hlroute::run(&root, &hl_files()?.join("valve"), only)?;
-    if only.is_empty() {
+    if md.is_empty() {
+        // RP_ROUTE_PROBE: printed, nothing written
+    } else if only.is_empty() {
         let dir = root.join("docs").join("reports").join("hl-campaign");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let f = dir.join("routes.md");
@@ -2474,7 +2487,7 @@ fn hl_bot(rest: &[String]) -> Result {
 /// `check` with no number checks every kept segment, two processes side by
 /// side, and names each.
 /// How `cargo xtask hl-tape` is used.
-const HL_TAPE_USAGE: &str = "usage: cargo xtask hl-tape record [first-map|from:N|only:N] [secs] | check [N|N,M,..] | play [N] | emu [secs]";
+const HL_TAPE_USAGE: &str = "usage: cargo xtask hl-tape record [first-map|from:N|only:N] [secs] | check [N|N,M,..] | play [N] | emu [secs] | emu-record [first-map|from:N] [secs]";
 
 fn hl_tape(rest: &[String]) -> Result {
     let root = workspace_root();
@@ -2485,6 +2498,12 @@ fn hl_tape(rest: &[String]) -> Result {
     // after the PC engine is built from the sources as they are
     if what == "emu" {
         return hl_tape_emu(rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(60));
+    }
+    if what == "emu-record" {
+        return hl_tape_emu_record(
+            rest.get(1).map_or("c0a0", String::as_str),
+            rest.get(2).and_then(|s| s.parse().ok()).unwrap_or(3600),
+        );
     }
     // the words first: a bare `hl-tape` built the PC engine under a
     // running recording before it said how to use it (2026-12-22)
@@ -2653,6 +2672,17 @@ fn hl_tape_emu(secs: u32) -> Result {
     }
     kit.card
         .push((format!("{folder}/game/valve/tapes/000.rpt"), bytes));
+    // and every later tape in the store, so the replay goes on map after
+    // map as far as the run's seconds go (an emulator recording checked
+    // against its own replay)
+    for n in 1..400u32 {
+        let t = hltape::store(&root)
+            .join("tapes")
+            .join(format!("{n:03}.rpt"));
+        let Ok(b) = std::fs::read(&t) else { break };
+        kit.card
+            .push((format!("{folder}/game/valve/tapes/{n:03}.rpt"), b));
+    }
     eprintln!("    hl-tape emu: {line}");
     let text = emu::boot_xash_tape(&root, &kit, &game)?;
     let tape_lines: String = text
@@ -2674,6 +2704,133 @@ fn hl_tape_emu(secs: u32) -> Result {
         "    hl-tape emu: {taped} taped, {exact} replayed exactly, {not} not; the run's lines in {}",
         f.display()
     );
+    Ok(())
+}
+
+/// `hl-tape emu-record [first-map|from:N] [secs]` (K13): the taped
+/// recording made on the emulated X51v, the ARM build on the emulated CPU,
+/// so its tapes replay on the X51v with the X51v's own soft floats (the
+/// PC's, made with hardware floats, drifted there from c1a1 on). The bot
+/// and the taping words as `hl-tape record`'s, through the X51v kit's own
+/// (`os_args`); the routes on the card; from a stopped recording's segment
+/// N its entry save from the store. After the run every tape and entry
+/// save it made is copied from the card image into the store
+/// (`hltape::store`, `RP_TAPE_HOME` as for the PC's).
+fn hl_tape_emu_record(first: &str, secs: u32) -> Result {
+    let root = workspace_root();
+    let game = hl_files()?;
+    let from = hltape::resume_at(first);
+    if from.is_none() && !campaign::map_ok(first) {
+        return Err(format!("{first}: not a map name or from:N"));
+    }
+    let store = hltape::store(&root);
+    for d in ["tapes", "save"] {
+        std::fs::create_dir_all(store.join(d)).map_err(|e| format!("{}: {e}", store.display()))?;
+    }
+    let (routes, _) = hlbot::routes(&root);
+    let routes = std::fs::read(&routes).map_err(|e| format!("{}: {e}", routes.display()))?;
+    cross()?;
+    let mut kit = xash_kit()?;
+    let start = match from {
+        Some(n) => format!("+load rpt-{n:03} -rpfrom {n}"),
+        None => format!("+map {first}"),
+    };
+    let line = xashkit::os_args(&format!(
+        "{start} -rpbot -rpnoholdend -rptape {} -rpend {secs} -rplimit {secs} -log +r_norefresh 1",
+        hltape::REPEAT
+    ));
+    xashkit::args_fit(&line)?;
+    let folder = xashkit::FOLDER;
+    let valve = format!("{folder}/game/valve");
+    for f in &mut kit.card {
+        if f.0 == format!("{folder}/args.txt") {
+            f.1 = line.clone().into_bytes();
+        }
+    }
+    kit.card.push((format!("{valve}/rpbot.txt"), routes));
+    if let Some(n) = from {
+        let save = store.join("save").join(format!("rpt-{n:03}.sav"));
+        let bytes = std::fs::read(&save).map_err(|e| format!("{}: {e}", save.display()))?;
+        kit.card
+            .push((format!("{valve}/save/rpt-{n:03}.sav"), bytes));
+    }
+    eprintln!("    hl-tape emu-record: {line}");
+    let (text, sd) = emu::record_xash_tape(&root, &kit, &game, 256 << 20, secs)?;
+    let f = root
+        .join("local")
+        .join("runs")
+        .join("hl-tape-emu-record.txt");
+    std::fs::write(&f, &text).map_err(|e| format!("{}: {e}", f.display()))?;
+    let mut kept = 0;
+    for n in from.unwrap_or(0)..400 {
+        let tape = emu::xash_card_read(&sd, &format!("/{valve}/tapes/{n:03}.rpt"))?;
+        let save = emu::xash_card_read(&sd, &format!("/{valve}/save/rpt-{n:03}.sav"))?;
+        if tape.is_none() && save.is_none() {
+            break;
+        }
+        for (what, bytes) in [
+            ("tapes", (tape, format!("{n:03}.rpt"))),
+            ("save", (save, format!("rpt-{n:03}.sav"))),
+        ] {
+            if let (Some(b), name) = bytes {
+                let to = store.join(what).join(name);
+                std::fs::write(&to, b).map_err(|e| format!("{}: {e}", to.display()))?;
+            }
+        }
+        kept += 1;
+    }
+    let assists = text
+        .lines()
+        .filter(|l| l.contains("rp-bot: assist"))
+        .count();
+    println!(
+        "    hl-tape emu-record: {kept} segments kept in {}, {assists} assists; the run's lines in {}",
+        store.display(),
+        f.display()
+    );
+    if assists > 0 {
+        return Err(format!(
+            "{assists} assists: not a playthrough (the pass rule is none)"
+        ));
+    }
+    Ok(())
+}
+
+/// `cargo xtask hl-bot-map [log]` (K13): every map visit in a bot run's
+/// lines drawn from above with his walk on it ([`hlroute::walk_picture`]),
+/// so a run is looked at map by map for a wall walked into again and again.
+/// The log by default the live hl-bot run's engine log.
+fn hl_bot_map(log: Option<String>) -> Result {
+    let root = workspace_root();
+    let valve = hl_files()?.join("valve");
+    let log = log.map_or_else(
+        || {
+            root.join("target")
+                .join("hl-bot")
+                .join("game-hl-bot-taught")
+                .join("engine.log")
+        },
+        PathBuf::from,
+    );
+    let text = std::fs::read(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+    let walks = hlbot::walks(&String::from_utf8_lossy(&text));
+    let out = root.join("local").join("runs").join("bot-map");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for (i, w) in walks.iter().enumerate() {
+        if w.at.is_empty() {
+            continue;
+        }
+        let png = hlroute::walk_picture(&valve, &w.map, &w.at, &w.put_ons)?;
+        let f = out.join(format!("{i:02}-{}.png", w.map));
+        std::fs::write(&f, png).map_err(|e| format!("{}: {e}", f.display()))?;
+        println!(
+            "    {}: {} places, {} put-ons",
+            f.display(),
+            w.at.len(),
+            w.put_ons.len()
+        );
+    }
     Ok(())
 }
 

@@ -426,6 +426,10 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
     let mut pts: Vec<Pt> = Vec::new();
     let mut forced: Vec<bool> = Vec::new();
     let mut takeoff: Option<(usize, [f32; 3])> = None;
+    // the fall's slope touches: its downward speed cut by more than 150
+    // units a second in a frame, which gravity never does (c1a1c's shaft:
+    // 805 to 243, then 1,475 to 380, the runner sliding 2,264 down unhurt)
+    let mut slid = false;
     let mut used: Option<[f32; 3]> = None;
     for (i, x) in s.iter().enumerate() {
         let next = s.get(i + 1);
@@ -445,6 +449,10 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
             "walk"
         } else {
             // in the air: where it left the ground is kept
+            if takeoff.is_some() && i > 0 && !s[i - 1].ground && x.vel[2] - s[i - 1].vel[2] > 150.0
+            {
+                slid = true;
+            }
             if takeoff.is_none() && pts.last().is_some() && x.buttons & IN_JUMP != 0 {
                 takeoff = Some((pts.len() - 1, pts[pts.len() - 1].at));
             } else if takeoff.is_none() && pts.last().is_some() {
@@ -453,19 +461,27 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
             continue;
         };
         let at = x.feet();
+        let mut act = act;
         let mut this_forced = pts.last().is_none_or(|p| p.act != act);
         if let Some((k, from)) = takeoff.take() {
             let climbs = at[2] > from[2] + 20.0;
             let gap = dist_h(at, from) > 140.0 && at[2] > from[2] - 40.0;
+            // a jump is its landing, as the generated routes write it and
+            // the bot reads it (jumping as it nears the point, the gap
+            // measured from the point before): written at the takeoff,
+            // the bot jumped 120 units short of the takeoff and met the
+            // ledge with none (K13, c1a1's vent, 38 units up)
             if k != usize::MAX && (climbs || gap) {
-                pts[k].act = "jump";
                 forced[k] = true;
+                act = "jump";
+                this_forced = true;
             }
+            let slide = std::mem::take(&mut slid);
             if at[2] < from[2] - 64.0 {
                 this_forced = true;
                 pts.push(Pt {
                     at,
-                    act: "drop",
+                    act: if slide { "slide" } else { "drop" },
                     use_at: None,
                 });
                 forced.push(true);
@@ -502,12 +518,13 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
         for w in marks.windows(2) {
             simplify(&pts, w[0], w[1], tol, &mut keep);
         }
-        let mut out: Vec<Pt> = pts
+        let out: Vec<Pt> = pts
             .iter()
             .zip(&keep)
             .filter(|(_, k)| **k)
             .map(|(p, _)| p.clone())
             .collect();
+        let mut out = cut_loops(out);
         // the bot's legs: at most its room, the presses after dropped
         let mut legs = 0;
         for p in &mut out {
@@ -523,6 +540,38 @@ pub fn path(v: &Visit) -> Result<Vec<Pt>, String> {
         }
         tol *= 2.0;
     }
+}
+
+/// The runner's hesitations taken out (K13: c1a0e's taught route climbed
+/// the ladder at 2168 730 three times, up, down and up again, as the
+/// speedrunner did, and the bot followed every climb down, put on six
+/// times): when the path comes back within 48 units of a place it left,
+/// and the stretch between went more than 96 units away doing nothing but
+/// move (walk, crouch, climb, drop, jump: no use, lift or door, which a
+/// round trip to a button needs), the stretch is cut and the path goes on
+/// from the place.
+fn cut_loops(p: Vec<Pt>) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::with_capacity(p.len());
+    for x in p {
+        let back = out.iter().position(|q| dist(q.at, x.at) < 48.0);
+        if let Some(k) = back {
+            let stretch = &out[k + 1..];
+            if !stretch.is_empty()
+                && stretch.iter().all(|q| {
+                    q.use_at.is_none()
+                        && matches!(
+                            q.act,
+                            "walk" | "crouch" | "climb" | "drop" | "slide" | "jump"
+                        )
+                })
+                && stretch.iter().any(|q| dist(q.at, out[k].at) > 96.0)
+            {
+                out.truncate(k + 1);
+            }
+        }
+        out.push(x);
+    }
+    out
 }
 
 /// One visit of the generated routes, as written.
@@ -634,14 +683,27 @@ struct Splice {
 
 /// The splice of `p` into the generated route `v`, or why none.
 fn splice(v: &Ours, p: &[Pt]) -> Result<Splice, String> {
+    // what the game needs and a speedrun may skip (the HEV suit: runners
+    // glitch past c1a0d's airlock without it): the generated route is kept
+    // to it, and the demo's path joins only after (K13 PC: the taught
+    // c1a0d ran past the suit, the airlock stayed shut)
+    let kept = v
+        .body
+        .iter()
+        .rposition(|l| l.trim_start().starts_with("then touch the HEV suit"))
+        .map_or(0, |i| i + 1);
     let pts: Vec<(usize, [f32; 3])> = v
         .body
         .iter()
         .enumerate()
+        .skip(kept)
         .filter(|(_, l)| !l.trim_start().starts_with("then"))
         .filter_map(|(i, l)| point(l).map(|g| (i, g)))
         .collect();
     let Some(&(_, start)) = pts.first() else {
+        if kept > 0 {
+            return Err("the HEV suit is the generated route's last stop".into());
+        }
         // no generated route: the path whole, unchecked
         return Ok(Splice {
             head: 0,
@@ -886,14 +948,66 @@ pub fn run(root: &Path, dir: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    fn pt(x: f32, z: f32, act: &'static str) -> super::Pt {
+        super::Pt {
+            at: [x, 0.0, z],
+            act,
+            use_at: None,
+        }
+    }
+
+    /// c1a0e's ladder: up, down, up again is cut to one climb; a round trip
+    /// to a button (a use in it) is kept.
+    #[test]
+    fn hesitation_loops_are_cut_but_not_a_trip_to_a_button() {
+        let ladder = vec![
+            pt(0.0, 0.0, "walk"),
+            pt(0.0, 200.0, "climb"),
+            pt(0.0, 400.0, "climb"),
+            pt(0.0, 200.0, "climb"),
+            pt(0.0, 20.0, "climb"),
+            pt(0.0, 400.0, "climb"),
+            pt(300.0, 400.0, "walk"),
+        ];
+        let got: Vec<[f32; 3]> = super::cut_loops(ladder).iter().map(|p| p.at).collect();
+        assert_eq!(
+            got,
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 20.0],
+                [0.0, 0.0, 400.0],
+                [300.0, 0.0, 400.0]
+            ]
+        );
+        let mut button = vec![
+            pt(0.0, 0.0, "walk"),
+            pt(300.0, 0.0, "walk"),
+            pt(10.0, 0.0, "walk"),
+        ];
+        button[1].use_at = Some([320.0, 0.0, 40.0]);
+        assert_eq!(super::cut_loops(button.clone()), button);
+    }
+
     use super::*;
 
     /// A demo of one playback segment: each frame the player at `org`,
     /// on the ground unless `air`, the buttons given; `msg` the frame's
     /// message.
     fn demo(frames: &[([f32; 3], bool, u16, &[u8])]) -> Vec<u8> {
+        let v: Vec<_> = frames
+            .iter()
+            .map(|&(o, a, b, m)| (o, a, b, m, 0.0))
+            .collect();
+        demo_v(&v)
+    }
+
+    /// One test frame: origin, in the air, buttons, its messages, downward speed.
+    type Frame<'a> = ([f32; 3], bool, u16, &'a [u8], f32);
+
+    /// As [`demo`], each frame with its downward speed.
+    fn demo_v(frames: &[Frame]) -> Vec<u8> {
         let mut seg = Vec::new();
-        for &(org, air, buttons, msg) in frames {
+        for &(org, air, buttons, msg, vz) in frames {
             seg.push(1u8);
             seg.extend_from_slice(&0f32.to_le_bytes());
             seg.extend_from_slice(&0u32.to_le_bytes());
@@ -903,6 +1017,7 @@ mod tests {
             for (k, v) in org.iter().enumerate() {
                 info[SIMORG + 4 * k..SIMORG + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
             }
+            info[SIMVEL + 8..SIMVEL + 12].copy_from_slice(&vz.to_le_bytes());
             info[VIEW_Z..VIEW_Z + 4].copy_from_slice(&28f32.to_le_bytes());
             info[CMD_BUTTONS..CMD_BUTTONS + 2].copy_from_slice(&buttons.to_le_bytes());
             seg.extend_from_slice(&info);
@@ -1079,8 +1194,51 @@ mod tests {
         let v = parse(&demo(&f)).unwrap();
         let p = path(&v[0]).unwrap();
         let acts: Vec<(&str, f32)> = p.iter().map(|q| (q.act, q.at[0])).collect();
-        assert!(acts.contains(&("jump", 290.0)), "the takeoff: {acts:?}");
+        assert!(acts.contains(&("walk", 290.0)), "the takeoff: {acts:?}");
+        assert!(
+            acts.contains(&("jump", 350.0)),
+            "the jump's landing: {acts:?}"
+        );
         assert!(acts.contains(&("drop", 700.0)), "the landing: {acts:?}");
+    }
+
+    /// c1a1c's shaft: a fall whose speed is cut mid-air (a slope touched)
+    /// is a slide; one gravity alone sets is a drop.
+    #[test]
+    fn a_fall_cut_short_by_slopes_is_a_slide() {
+        let run = |cut: bool| {
+            let mut f: Vec<Frame> = Vec::new();
+            for i in 0..30u8 {
+                f.push(([f32::from(i) * 10.0, 0.0, 36.0], false, 0, b"", 0.0));
+            }
+            for i in 0..20u8 {
+                let vz = if cut && i == 10 {
+                    -100.0
+                } else {
+                    -8.0 * f32::from(i) - 400.0
+                };
+                f.push((
+                    [300.0 + f32::from(i) * 10.0, 0.0, 36.0 - f32::from(i) * 50.0],
+                    true,
+                    0,
+                    b"",
+                    vz,
+                ));
+            }
+            for i in 0..30u8 {
+                f.push((
+                    [500.0 + f32::from(i) * 10.0, 0.0, -1000.0],
+                    false,
+                    0,
+                    b"",
+                    0.0,
+                ));
+            }
+            let p = path(&parse(&demo_v(&f)).unwrap()[0]).unwrap();
+            p.iter().find(|q| q.at[0] == 500.0).map(|q| q.act)
+        };
+        assert_eq!(run(true), Some("slide"));
+        assert_eq!(run(false), Some("drop"));
     }
 
     #[test]

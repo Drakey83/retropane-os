@@ -674,3 +674,91 @@ drifts still replays those put-ons. Worst first:
 The pass rule for a tape from now on: zero put-ons and zero forced level
 changes in its recording, and a replay with zero drifts, before any
 X51v run.
+
+### The bot made a player, and the tapes moved to the emulator (2026-12-23 afternoon)
+
+The old recording's 602 put-ons, by what came before each: 445 no progress
+for 10 s, 84 falling off the route, 32 forced level changes (about 30 of
+them "point N is the level change": he stood at the exit and the level
+didn't change), 17 gaps no jump reached, 11 ways into a level change back,
+10 drops too far, 3 rides.
+
+Done, each in bot_rp.c or hlroute.rs:
+
+- Rides: a moving ride is waited out (240 s), a no-control train
+  (spawnflag 2, the intro's tram) is a ride stopped or not, he stands on a
+  ride whose next point is far, and a map entered on a ride is routed from
+  where the ride ends (its path_track chain's last point). The intro's
+  first five maps now play with no put-on (25 before).
+- Blocked: after 1 s without progress he jumps what is low and clear above,
+  or side-steps the clearer 45-degree way, alternating.
+- The long jump, once he has it: reach worked out at 560 across and 299
+  up, made crouch-then-jump as pm_shared fires it.
+- Each forced change at a reached exit logs the nearest
+  trigger_changelevel: live or off, and whether he is inside it.
+
+Tools:
+
+- `cargo xtask hl-tape emu-record [first-map|from:N] [secs]`: the taped
+  recording on the emulated X51v (the ARM build, soft floats), its tapes and
+  entry saves copied off the card into the store, any assist fails it.
+  About real time (c0a0's 38.5 s of play in 37 s). Its first tapes replay
+  exactly on the emulator (`hl-tape emu`, now with every stored tape).
+- `cargo xtask hl-bot-map [log]`: each visited map from above with his
+  walk (a "walk" line each second), start, end and put-ons, in
+  local/runs/bot-map.
+
+Next, in order: the whole-campaign PC bot run with these, its put-ons map
+by map fixed until a run has none; then `hl-tape emu-record` of the whole
+game (zero put-ons, its replay exact); then the X51v replays it and the
+frame rate is measured while playing only.
+
+### What the walk pictures and the emulator's first 18 maps found (2026-12-23, late afternoon)
+
+The emulator recording through c1a1d: 50 put-ons (36 no progress, 9 falls,
+4 forced level changes, 1 gap). Each worst map was read from its walk
+picture and its lines, and each cause fixed at its root:
+
+| Map | What he did | The cause | The fix |
+|---|---|---|---|
+| c1a0e | climbed the same ladder up, down, up | the speedrunner's own hesitations copied into the taught route | movement-only loops back to a place cut from taught routes (318 points of doubling back across the game) |
+| c1a0e | walked off the lift's top into the pit | a lift point had no behaviour of its own | at a lift point he waits until it has carried him and stopped, use pressed while it's still |
+| c1a1c | refused a 2,264-unit "drop" | the runner slid down sloped walls; the route kept only the ends | a fall cut mid-air by slope touches is a "slide", followed without the free-fall check (15 in 12 maps) |
+| c1a1d | hung 30 units under three ladder tops | aimed from his eyes, looking down at the top, which on a ladder climbs down | climbs and swims aimed from his feet |
+| c1a1, c1a0b, c1a0d | stuck under vents and ledges, put on ducked | taught jumps were written at the takeoff; the bot jumps on its approach to a jump point, so it jumped 120 units early and met the ledge with none | taught jumps written at their landing, as the map-made routes and the bot already meant |
+| c2a1b (PC) | stood under a shaft ladder's top point | the ladder is on the shaft's wall, never touched | before a climb he walks into the nearest func_ladder |
+| c2a1b (PC) | side-stepped at a shut door 10 s | no wait for a door a button opens | a moving door is waited for; a shut one gets 30 s with use |
+| c1a1b's unreached map-made route | route began on a ledge, 10 places of 35,756 reachable | two `info_landmark`s share c1a1b's name and the route took the last; the engine (`CChangeLevel::FindLandmark`) takes the first in entity order | landmarks stored first-wins: the route reaches (2,802 units) and the taught route takes the demo's path. The entry floor searched down to 72 under the arrival box is kept but changed no route: the other 39 unreached stayed unreached |
+
+The exits that "didn't fire": all five explained so far were live, and he
+was 26 to 780 units from them when forced, so they were stalls on the way
+in, not exits that don't work.
+
+Open: c2a1a's vent (82 units over the floor, a floor in the route that
+isn't there to stand on; the old recording failed it the same way).
+
+## 2026-12-23 evening: the PC as the bot's test bed
+
+The PC build plays a taped run on the frame-count clock, about 1.5 times
+real time beside the emulator, so every bot fix is now checked there
+(`RP_TAPE_HOME=hl-tape-pciter cargo xtask hl-tape record from:N`); the
+final tapes still come from the emulator. Each kind of put-on seen on the
+PC and its fix:
+
+| Where | What held him | Fix |
+|---|---|---|
+| c1a2 lift doors | use pressed 79 units from the button; the game's use reaches 64 | steps within 56 of the button first |
+| c1a2 vents, c1a4 | crouch jump only when the jump point itself was low; the taught route puts the crouch on the next point | the next point's low mark within 48 counts |
+| c1a2 window, c1a2a ledge | a point up to 40 over his feet counted reached from under it, so he never jumped | a point over 24 up is reached only up there |
+| c1a4 ring | the runner rode the tram, his points 40 over the floor | a walk point over empty air is reached from under it; the bot drives trains |
+| c1a2 soda room | doors between two points, opened by a scripted scientist | a door straight ahead is waited for 30 s |
+| c1a0e pit | platforms circling a pit; the landing covered a moment at a time | the platform led by its velocity to his arrival |
+| c1a1c lift to c1a2 | level change fired by the lift doors' netname, nobody walks into it | the route presses the free button and waits in the transition volume |
+| c1a3a lift | the lift needs its inside button; the route rode it unpressed | a named lift's opener is planned like a door's |
+| c2a1a vent, c1a3d, c1a2b | the next map's route began on another floor of the entry box | each visit starts where the last route left him, carried by the landmark |
+| c1a3a gap | jump judged 20 units short of the edge | he runs to the lip and jumps once in reach |
+
+Ruled out: the deeper entry-floor search (changed no route). The emulator's
+chunk 1 left a corrupt tape (the run's time limit stopped the game mid
+segment); a program's end now closes its open files, and chunk 2's card
+checked clean with `cargo xtask card-check`.

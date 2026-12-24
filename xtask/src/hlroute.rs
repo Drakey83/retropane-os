@@ -572,7 +572,15 @@ pub struct Nav {
     extra: HashMap<u32, Vec<(u32, Act)>>,
     /// `trigger_gravity` zones: the box and the gravity's scale in it.
     gravity: Vec<((V3, V3), f32)>,
+    /// He has the long jump module here (a chapter after the one it is
+    /// picked up in): gap jumps are long jumps.
+    pub long_jump: bool,
 }
+
+/// The long jump as the movement code makes it (pm_shared, physinfo "slj"
+/// 1, ducking just begun): 560 units a second across, 299 up.
+const LONG_RUN: f32 = 560.0;
+const LONG_JUMP_V: f32 = 299.0;
 
 /// Whether the player passes `h` when doors and breakables are counted
 /// open (they are crossed on the route, not walked round).
@@ -638,6 +646,7 @@ impl Nav {
             nodes,
             cols,
             extra: HashMap::new(),
+            long_jump: false,
             gravity: (0..s.ents().len())
                 .filter(|&e| s.ents()[e].class() == "trigger_gravity")
                 .filter_map(|e| {
@@ -1021,8 +1030,14 @@ impl Nav {
     /// Running jumps over a gap: where the next column holds no floor near
     /// his height, the nearest floor further on that his jump's arc
     /// reaches (run 320 units/s, jump 268 up, gravity 800, as the game's
-    /// defaults), the arc checked clear in his hull.
+    /// defaults; with the long jump module 560 and 299), the arc checked
+    /// clear in his hull.
     fn gap_jumps(&self, s: &dyn Space, a: u32, out: &mut Vec<(u32, Act, f32)>) {
+        let (run, jump_v) = if self.long_jump {
+            (LONG_RUN, LONG_JUMP_V)
+        } else {
+            (RUN, JUMP_V)
+        };
         let na = self.nodes[a as usize];
         if na.crouch {
             return;
@@ -1055,19 +1070,19 @@ impl Nav {
             // him higher and further (the jump's speed is fixed; his
             // gravity is scaled)
             let g = GRAVITY * self.gravity_at(self.at(a, 1));
-            let reach = (RUN * 2.0 * JUMP_V / g).clamp(208.0, 1200.0);
+            let reach = (run * 2.0 * jump_v / g).clamp(208.0, 2400.0);
             let (k0, k1) = ((48.0 / unit).ceil() as i32, (reach / unit).floor() as i32);
             'out: for k in k0..=k1 {
                 let d = unit * k as f32;
-                let t_end = d / RUN;
-                let rise = |t: f32| JUMP_V * t - g / 2.0 * t * t;
+                let t_end = d / run;
+                let rise = |t: f32| jump_v * t - g / 2.0 * t * t;
                 let Some(col) = self.cols.get(&(na.cx + dx * k, na.cy + dy * k)) else {
                     continue;
                 };
                 for &b in col {
                     let nb = self.nodes[b as usize];
                     let up = nb.feet - na.feet;
-                    let top = JUMP_V * JUMP_V / (2.0 * g);
+                    let top = jump_v * jump_v / (2.0 * g);
                     if nb.crouch || up > rise(t_end).min(top) || up < -200.0 {
                         continue;
                     }
@@ -1442,6 +1457,13 @@ pub fn firers(ents: &[Ent]) -> HashMap<String, Vec<usize>> {
         {
             m.entry(t.to_string()).or_default().push(i);
         }
+        // a door fires its `netname` as it shuts (CBaseDoor's close
+        // target): c1a1c's lift doors set off the change to c1a2
+        if e.class().starts_with("func_door")
+            && let Some(t) = e.get("netname")
+        {
+            m.entry(t.to_string()).or_default().push(i);
+        }
         if e.class() == "multi_manager" {
             for (k, _) in &e.pairs {
                 if matches!(
@@ -1465,6 +1487,9 @@ pub fn opener(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, name: &str) -> O
     let mut seen = HashSet::new();
     let mut auto = false;
     let mut depth = 0;
+    // a button held by a `master` (a multisource) does nothing until that
+    // fires: one without is pressed first (c1a1c's lift has both)
+    let mut held: Option<usize> = None;
     while let Some(n) = q.pop_front() {
         if !seen.insert(n.clone()) {
             continue;
@@ -1477,7 +1502,10 @@ pub fn opener(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, name: &str) -> O
             let e = &ents[i];
             match e.class() {
                 "func_button" | "func_rot_button" | "momentary_rot_button" => {
-                    return Some(Opener::Press(i));
+                    if e.get("master").is_none() {
+                        return Some(Opener::Press(i));
+                    }
+                    held.get_or_insert(i);
                 }
                 "trigger_once" | "trigger_multiple" => return Some(Opener::Touch(i)),
                 "func_door" | "func_door_rotating" if e.flags() & 256 != 0 => {
@@ -1495,7 +1523,7 @@ pub fn opener(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, name: &str) -> O
             }
         }
     }
-    auto.then_some(Opener::Auto)
+    held.map(Opener::Press).or(auto.then_some(Opener::Auto))
 }
 
 /// What a door needs before it opens: nothing (touch), use at it, or the
@@ -1512,6 +1540,19 @@ fn door_needs(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, e: usize) -> Opt
         // a named door nothing fires, or an unnamed one: opens on touch
         _ => None,
     }
+}
+
+/// What a lift needs before it carries him: the chain that starts it,
+/// when it is named and something fires that name (K13 PC, c1a3a: the
+/// lift to c1a3b goes when its button inside is pressed, through a
+/// multi_manager; the route rode it with nothing pressed and the bot
+/// stood 240 s outside its shut doors). None: it goes by itself or on
+/// his weight (a func_plat).
+fn lift_needs(ents: &[Ent], fire: &HashMap<String, Vec<usize>>, e: usize) -> Option<Opener> {
+    let n = ents[e]
+        .get("targetname")
+        .filter(|n| fire.contains_key(*n))?;
+    opener(ents, fire, n)
 }
 
 // ---- a map's route ----
@@ -1536,6 +1577,9 @@ pub struct Route {
     pub reach: Option<(Vec<bool>, V3, u32)>,
     /// How near the reachable floor came to the goal (units), if it didn't.
     pub short_by: Option<f32>,
+    /// Where his feet were carried in from (the last map's route's end), if
+    /// the start was chosen by it ([`route_from`]).
+    pub came: Option<V3>,
 }
 
 /// A target on the way: the nodes that satisfy it, its aim, its words,
@@ -1585,6 +1629,44 @@ fn target_for(s: &dyn Space, nav: &Nav, o: Opener) -> Option<Target> {
     }
 }
 
+/// Where a ride that carries the player into the map ends (K13: c0a0e's
+/// arrival is in the intro's tram, a func_tracktrain, so the entry box has
+/// no floor of the map's own and the map had no route; the bot sat in the
+/// stopped tram): the train whose track starts nearest the entry, its
+/// path_track chain followed from that start to its last point (no next,
+/// or one already seen), and a box round that point tall enough for the
+/// train's floor whatever its height key. None without such a train.
+fn ride_end(ents: &[Ent], at: V3) -> Option<(V3, V3)> {
+    let named = |n: &str| {
+        ents.iter()
+            .find(|e| e.class() == "path_track" && e.get("targetname") == Some(n))
+    };
+    let mut best: Option<(f32, &Ent)> = None;
+    for t in ents.iter().filter(|e| e.class() == "func_tracktrain") {
+        let Some(first) = t.get("target").and_then(named) else {
+            continue;
+        };
+        let o = first.origin();
+        let d = (o[0] - at[0]).hypot(o[1] - at[1]).hypot(o[2] - at[2]);
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, first));
+        }
+    }
+    let (_, mut p) = best?;
+    let mut seen = HashSet::new();
+    while let Some(next) = p.get("target").and_then(named) {
+        if !seen.insert(next.get("targetname")?.to_string()) {
+            break;
+        }
+        p = next;
+    }
+    let o = p.origin();
+    Some((
+        [o[0] - 96.0, o[1] - 96.0, o[2] - 256.0],
+        [o[0] + 96.0, o[1] + 96.0, o[2] + 256.0],
+    ))
+}
+
 /// A trigger's box grown by what the player reaches without a floor
 /// under him there: a jump up, a dive or a duck down.
 fn reachable(b: (V3, V3)) -> (V3, V3) {
@@ -1597,11 +1679,37 @@ fn reachable(b: (V3, V3)) -> (V3, V3) {
 /// Route a map from `entry` (a point: the landmark's carried position or
 /// the player start) to any of `exits` (the changelevel triggers' entity
 /// numbers).
+#[cfg(test)]
 pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Route {
+    route_from(s, nav, entry, None, exits)
+}
+
+/// [`route`], `came` where his feet will be when he arrives (the last
+/// map's route's end carried by the landmark), when that is known: the
+/// start is the place of the entry box nearest it.
+/// The HEV suit: `item_suit`, or the `world_items` that is one (type 45,
+/// Valve's maps: c1a0d's locker).
+fn is_suit(e: &Ent) -> bool {
+    e.class() == "item_suit" || (e.class() == "world_items" && e.get("type") == Some("45"))
+}
+
+pub fn route_from(
+    s: &dyn Space,
+    nav: &Nav,
+    entry: (V3, V3),
+    came: Option<V3>,
+    exits: &[usize],
+) -> Route {
     let ents = s.ents();
     let fire = firers(ents);
     let mut notes = Vec::new();
-    let start = match start_in(s, nav, entry) {
+    let start = match start_in(s, nav, entry, came).or_else(|| {
+        ride_end(s.ents(), centre(entry))
+            .and_then(|b| start_in(s, nav, b, None))
+            .inspect(|_| {
+                notes.push("the entry is a ride's: the route starts where it ends".to_string())
+            })
+    }) {
         Some(n) => n,
         None => {
             return Route {
@@ -1609,26 +1717,58 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
                 reached: false,
                 notes: vec![format!("no floor in the entry box {entry:?}")],
                 short_by: None,
+                came: None,
                 reach: None,
             };
         }
     };
     let mut exit_nodes = HashSet::new();
     let mut aim = [0.0; 3];
+    // a changelevel nobody walks into (its box out of reach: c1a1c's lift,
+    // a thin box at the roof) that the map fires: the player sets the
+    // chain going and waits where the game changes level from, inside the
+    // transition volume of its landmark (the engine changes level only with
+    // him in it; with none, anywhere) (K13 PC: c1a1c's route was "reached
+    // false", the bot never pressed the lift's button, the change was
+    // forced and c1a2 began with the lift's doors shut)
+    let mut fired_only = HashSet::new();
+    let mut say = "change level";
     for &e in exits {
         let b = s.ent_box(e);
-        exit_nodes.extend(nav.touching(reachable(b)));
+        let touch = nav.touching(reachable(b));
+        let fired = ents[e]
+            .get("targetname")
+            .is_some_and(|n| fire.contains_key(n));
+        if touch.is_empty() && fired {
+            fired_only.insert(e);
+            say = "wait for the level change";
+            let lm = ents[e].get("landmark").unwrap_or("");
+            let vol = (0..ents.len()).find(|&v| {
+                ents[v].class() == "trigger_transition" && ents[v].get("targetname") == Some(lm)
+            });
+            let room = vol.map_or_else(
+                || (sub(b.0, [128.0; 3]), add(b.1, [128.0; 3])),
+                |v| s.ent_box(v),
+            );
+            exit_nodes.extend(nav.touching(room).into_iter().filter(|&i| {
+                let f = nav.feet(i);
+                (0..3).all(|k| f[k] >= room.0[k] - 1.0 && f[k] <= room.1[k])
+            }));
+        } else {
+            exit_nodes.extend(touch);
+        }
         aim = centre(b);
     }
     let mut targets = VecDeque::from([Target {
         nodes: exit_nodes,
         aim,
-        say: "change level".into(),
+        say: say.into(),
         opens: None,
     }]);
-    // a changelevel that only fires by use (spawnflag 2): what fires it
+    // a changelevel that only fires by use (spawnflag 2), or that only the
+    // map fires: what fires it
     for &e in exits {
-        if ents[e].flags() & 2 != 0 {
+        if ents[e].flags() & 2 != 0 || fired_only.contains(&e) {
             let n = ents[e].get("targetname").unwrap_or("");
             match opener(ents, &fire, n) {
                 Some(o @ (Opener::Press(_) | Opener::Touch(_))) => {
@@ -1638,6 +1778,31 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
                 }
                 _ => notes.push("the level change is fired by the map itself: wait".into()),
             }
+        }
+    }
+    // the HEV suit, first: the game needs it (Barney opens c1a0d's
+    // airlock only to a player wearing it, "!BA_hevno"; without it no HUD,
+    // so the X51v would draw and be timed on a different game). A pickup
+    // is a touch: his feet within 32 across and a step up or down of where
+    // it lies (K13 PC: the taught route ran past c1a0d's suit locker, the
+    // airlock stayed shut and the level change was forced)
+    for e in ents.iter().filter(|e| is_suit(e)) {
+        let o = e.origin();
+        let nodes: HashSet<u32> = nav
+            .near(o, 48.0)
+            .into_iter()
+            .filter(|&i| {
+                let f = nav.feet(i);
+                (f[0] - o[0]).hypot(f[1] - o[1]) <= 32.0 && (f[2] - o[2]).abs() <= 48.0
+            })
+            .collect();
+        if !nodes.is_empty() {
+            targets.push_front(Target {
+                nodes,
+                aim: o,
+                say: "touch the HEV suit".into(),
+                opens: None,
+            });
         }
     }
     let mut opened: HashSet<usize> = HashSet::new();
@@ -1653,6 +1818,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
         }
         let locked = |a: Act| match a {
             Act::Door(d) if !opened.contains(&d) && door_needs(ents, &fire, d).is_some() => 5000.0,
+            Act::Lift(e) if !opened.contains(&e) && lift_needs(ents, &fire, e).is_some() => 5000.0,
             _ => 0.0,
         };
         let goal = |n: u32| t.nodes.contains(&n);
@@ -1725,17 +1891,22 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
                 reached: false,
                 notes,
                 short_by: Some(short),
+                came: None,
                 reach: Some((r, t.aim, at)),
             };
         };
         // the first locked door on it: its opener goes first
         let mut inserted = false;
         for &(_, act) in &path {
-            let Act::Door(d) = act else { continue };
+            let (d, needs) = match act {
+                Act::Door(d) => (d, door_needs(ents, &fire, d)),
+                Act::Lift(e) => (e, lift_needs(ents, &fire, e)),
+                _ => continue,
+            };
             if opened.contains(&d) {
                 continue;
             }
-            match door_needs(ents, &fire, d) {
+            match needs {
                 None => {
                     opened.insert(d);
                 }
@@ -1783,6 +1954,7 @@ pub fn route(s: &dyn Space, nav: &Nav, entry: (V3, V3), exits: &[usize]) -> Rout
         legs,
         notes,
         short_by: None,
+        came: None,
         reach: None,
     }
 }
@@ -1836,8 +2008,12 @@ pub fn links(l: &Level) -> Links {
                 }
             }
             "info_landmark" => {
+                // the first of a name, as the game finds it
+                // (CChangeLevel::FindLandmark walks the entities in order):
+                // c1a1f has two "c1a1b", 98 units apart; the last one kept
+                // put c1a1b's route on a ledge 134 over where he arrives
                 if let Some(n) = e.get("targetname") {
-                    out.landmarks.insert(n.to_string(), e.origin());
+                    out.landmarks.entry(n.to_string()).or_insert(e.origin());
                 }
             }
             "info_player_start" => out.starts.push(e.origin()),
@@ -2004,6 +2180,34 @@ pub fn entry_via(
     Some(scene.map_or(b, |s| around(s.1)))
 }
 
+/// Where a point of `from` (the end of its route, his feet) lands in
+/// `map` across the level change into it: shifted by the landmark both
+/// share, as the engine shifts him. None where a ride or a scene places
+/// him instead.
+pub fn carried(
+    graph: &BTreeMap<String, Links>,
+    map: &str,
+    from: Option<&str>,
+    via: Option<&str>,
+    q: V3,
+) -> Option<V3> {
+    let here = graph.get(map)?;
+    let there = graph.get(from?)?;
+    let link = there
+        .out
+        .iter()
+        .find(|l| l.to == map && via.is_none_or(|v| l.landmark == v))
+        .or_else(|| there.out.iter().find(|l| l.to == map))?;
+    if link.use_only {
+        return None;
+    }
+    let d = sub(
+        *here.landmarks.get(&link.landmark)?,
+        *there.landmarks.get(&link.landmark)?,
+    );
+    Some(add(q, d))
+}
+
 /// How far a point is from a box (0 inside).
 fn box_dist(b: (V3, V3), q: V3) -> f32 {
     let d: f32 = (0..3)
@@ -2082,17 +2286,40 @@ fn arrival(
 /// Where in the entry box the player stands: the floor with the most
 /// room inside it (a trigger's box is drawn round the place the player
 /// stands, and may reach a roof or the floor below), its place nearest
-/// the box's middle.
-fn start_in(s: &dyn Space, nav: &Nav, b: (V3, V3)) -> Option<u32> {
+/// the box's middle. His standing hull, 72 high, touches the box from a
+/// floor up to 72 under it.
+///
+/// `came`: where his feet will be, when the last map's route is known
+/// (its end carried by the landmark, as the engine carries him): the
+/// place of the box nearest that, whatever floor has the most room (K13:
+/// c2a1b's route left by the floor under the vent its trigger also
+/// holds; c2a1a's route was worked from the vent, the floor that reaches
+/// furthest, and the bot arrived under it, 82 units down, put on three
+/// times).
+fn start_in(s: &dyn Space, nav: &Nav, b: (V3, V3), came: Option<V3>) -> Option<u32> {
     let c = centre(b);
+    let reach_box = ([b.0[0], b.0[1], b.0[2] - 72.0], b.1);
     let inside: Vec<u32> = nav
-        .touching(b)
+        .touching(reach_box)
         .into_iter()
         .filter(|&i| {
             let f = nav.nodes[i as usize].feet;
-            f >= b.0[2] - 2.0 && f <= b.1[2]
+            f >= b.0[2] - 72.0 && f <= b.1[2]
         })
         .collect();
+    if let Some(q) = came {
+        let d = |i: u32| {
+            let f = nav.feet(i);
+            (f[0] - q[0]).hypot(f[1] - q[1]).hypot((f[2] - q[2]) * 2.0)
+        };
+        if let Some(i) = inside
+            .iter()
+            .copied()
+            .min_by(|&a, &b| d(a).total_cmp(&d(b)))
+        {
+            return Some(i);
+        }
+    }
     let mut by_floor: BTreeMap<i32, Vec<u32>> = BTreeMap::new();
     for &i in &inside {
         by_floor
@@ -2365,6 +2592,90 @@ fn picture(nav: &Nav, reach: &[bool], aim: V3, from: u32) -> Vec<u8> {
     crate::ui_preview::png_rgb(w as u32, h as u32, &rgb)
 }
 
+/// One map's top-down picture with the bot's walk drawn on it (K13, the
+/// owner 2026-12-23: "you should be able to see what gordon is doing
+/// throughout a playthrough, to determine if he is getting stuck on a wall
+/// over and over"): the floors he can stand on grey (brighter higher), his
+/// places joined in white, his start green, his last place blue, each
+/// put-on a red cross. A pixel a 2x2 grid cell, as [`picture`].
+///
+/// # Errors
+/// The map's file can't be read or parsed.
+pub fn walk_picture(
+    valve: &Path,
+    map: &str,
+    walk: &[V3],
+    put_ons: &[V3],
+) -> Result<Vec<u8>, String> {
+    let p = valve.join("maps").join(format!("{map}.bsp"));
+    let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let bsp = Bsp::parse(&b).map_err(|e| format!("{map}: {e}"))?;
+    let nav = Nav::build(&Level::new(bsp));
+    let (mut x1, mut y1) = (1, 1);
+    let (mut z0, mut z1) = (f32::INFINITY, f32::NEG_INFINITY);
+    for n in &nav.nodes {
+        x1 = x1.max(n.cx + 1);
+        y1 = y1.max(n.cy + 1);
+        z0 = z0.min(n.feet);
+        z1 = z1.max(n.feet);
+    }
+    let (w, h) = (x1 as usize * 2, y1 as usize * 2);
+    let mut rgb = vec![16u8; w * h * 3];
+    let mut put = |cx: i32, cy: i32, c: [u8; 3]| {
+        if cx < 0 || cy < 0 || cx >= x1 || cy >= y1 {
+            return;
+        }
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let (x, y) = (cx as usize * 2 + dx, (y1 - 1 - cy) as usize * 2 + dy);
+                rgb[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&c);
+            }
+        }
+    };
+    for n in &nav.nodes {
+        let t = ((n.feet - z0) / (z1 - z0).max(1.0) * 140.0) as u8;
+        put(n.cx, n.cy, [40 + t / 2, 40 + t / 2, 40 + t / 2]);
+    }
+    let cell = |p: V3| {
+        (
+            ((p[0] - nav.min[0]) / CELL).floor() as i32,
+            ((p[1] - nav.min[1]) / CELL).floor() as i32,
+        )
+    };
+    for pair in walk.windows(2) {
+        let (a, b) = (cell(pair[0]), cell(pair[1]));
+        let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).max(1);
+        for k in 0..=steps {
+            put(
+                a.0 + (b.0 - a.0) * k / steps,
+                a.1 + (b.1 - a.1) * k / steps,
+                [255, 255, 255],
+            );
+        }
+    }
+    let mut mark = |p: V3, c: [u8; 3], cross: bool| {
+        let (x, y) = cell(p);
+        for d in -4..=4 {
+            if cross {
+                put(x + d, y + d, c);
+                put(x + d, y - d, c);
+            } else {
+                for e in -3..=3 {
+                    put(x + d.clamp(-3, 3), y + e, c);
+                }
+            }
+        }
+    };
+    if let (Some(&a), Some(&z)) = (walk.first(), walk.last()) {
+        mark(a, [40, 220, 60], false);
+        mark(z, [60, 120, 255], false);
+    }
+    for &p in put_ons {
+        mark(p, [255, 40, 40], true);
+    }
+    Ok(crate::ui_preview::png_rgb(w as u32, h as u32, &rgb))
+}
+
 /// `cargo xtask hl-route`: every campaign map routed, the routes in
 /// `target/hl-route`, the summary in `docs/reports/hl-campaign/routes.md`.
 pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String> {
@@ -2389,63 +2700,89 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
         graph.insert(n.clone(), links(&l));
         levels.insert(n.clone(), l);
     }
+    // the chapter the long jump module is picked up in (c3a2d's c3): every
+    // later chapter's gaps are long jumps (K13: Xen's c4a1b, c4a1c and
+    // c4a1f reached 196 to 280 places of hundreds of thousands, islands a
+    // plain jump doesn't cross)
+    let lj_chapter: Option<String> = levels
+        .iter()
+        .filter(|(n, _)| n.starts_with('c'))
+        .find(|(_, l)| l.bsp.ents.iter().any(|e| e.class() == "item_longjump"))
+        .and_then(|(n, _)| n.get(..2).map(str::to_string));
     let mut navs: HashMap<String, Nav> = HashMap::new();
     let mut built_in: HashMap<String, f32> = HashMap::new();
     // a visit's route by its map, where from, where to and the landmark
     // it was entered by (none: the first way in)
     type Key = (String, Option<String>, String, Option<String>);
-    let mut routes: HashMap<Key, (Route, Option<String>)> = HashMap::new();
-    // the route, and the landmark of the level change it leaves by
-    let mut solve = |map: &str, from: Option<&str>, to: &str, via: Option<&str>| {
-        let key = (
-            map.to_string(),
-            from.map(str::to_string),
-            to.to_string(),
-            via.map(str::to_string),
-        );
-        if let Some((r, by)) = routes.get(&key) {
-            return (r.reached, by.clone());
-        }
-        let l = &levels[map];
-        let t0 = std::time::Instant::now();
-        let nav = navs.entry(map.to_string()).or_insert_with(|| Nav::build(l));
-        built_in
-            .entry(map.to_string())
-            .or_insert(t0.elapsed().as_secs_f32());
-        let exits: Vec<usize> = graph[map]
-            .out
-            .iter()
-            .filter(|x| x.to == to)
-            .map(|x| x.ent)
-            .collect();
-        let r = match entry_via(&graph, map, from, via) {
-            Some(p) => route(l, nav, p, &exits),
-            None => Route {
-                legs: Vec::new(),
-                reached: false,
-                notes: vec!["no entry point (no shared landmark)".into()],
-                short_by: None,
-                reach: None,
-            },
-        };
-        // the way out his last point stands at (the nearest of those to `to`)
-        let last = r
-            .legs
-            .last()
-            .and_then(|g| g.path.last())
-            .map(|p| nav.feet(p.0));
-        let by = last.filter(|_| r.reached).and_then(|q| {
-            graph[map]
+    let mut routes: HashMap<Key, (Route, Option<String>, Option<V3>)> = HashMap::new();
+    // the route, the landmark of the level change it leaves by and his
+    // feet at its end; `came` the last visit's end, carried here
+    let mut solve =
+        |map: &str, from: Option<&str>, to: &str, via: Option<&str>, came: Option<V3>| {
+            let key = (
+                map.to_string(),
+                from.map(str::to_string),
+                to.to_string(),
+                via.map(str::to_string),
+            );
+            if let Some((r, by, end)) = routes.get(&key)
+                && (came.is_none() || r.came == came)
+            {
+                return (r.reached, by.clone(), *end);
+            }
+            let l = &levels[map];
+            let t0 = std::time::Instant::now();
+            let nav = navs.entry(map.to_string()).or_insert_with(|| Nav::build(l));
+            nav.long_jump = lj_chapter
+                .as_deref()
+                .is_some_and(|c| map.get(..2).is_some_and(|m| m > c));
+            built_in
+                .entry(map.to_string())
+                .or_insert(t0.elapsed().as_secs_f32());
+            let exits: Vec<usize> = graph[map]
                 .out
                 .iter()
                 .filter(|x| x.to == to)
-                .min_by(|a, b| box_dist(a.bbox, q).total_cmp(&box_dist(b.bbox, q)))
-                .map(|x| x.landmark.clone())
-        });
-        let ok = r.reached;
-        routes.insert(key, (r, by.clone()));
-        (ok, by)
-    };
+                .map(|x| x.ent)
+                .collect();
+            let came = came.filter(|_| {
+                // a scene or a ride places him elsewhere than the carry
+                entry_via(&graph, map, from, via) == arrival(&graph, map, from, via)
+            });
+            let r = match entry_via(&graph, map, from, via) {
+                Some(p) => {
+                    let mut r = route_from(l, nav, p, came, &exits);
+                    r.came = came;
+                    r
+                }
+                None => Route {
+                    legs: Vec::new(),
+                    reached: false,
+                    notes: vec!["no entry point (no shared landmark)".into()],
+                    short_by: None,
+                    came: None,
+                    reach: None,
+                },
+            };
+            // the way out his last point stands at (the nearest of those to `to`)
+            let last = r
+                .legs
+                .last()
+                .and_then(|g| g.path.last())
+                .map(|p| nav.feet(p.0));
+            let by = last.filter(|_| r.reached).and_then(|q| {
+                graph[map]
+                    .out
+                    .iter()
+                    .filter(|x| x.to == to)
+                    .min_by(|a, b| box_dist(a.bbox, q).total_cmp(&box_dist(b.bbox, q)))
+                    .map(|x| x.landmark.clone())
+            });
+            let ok = r.reached;
+            let end = last.filter(|_| ok);
+            routes.insert(key, (r, by.clone(), end));
+            (ok, by, end)
+        };
     // RP_ROUTE_PROBE="map x y": what each hull meets down that column
     if let Some(pr) = std::env::var_os("RP_ROUTE_PROBE") {
         let pr = pr.to_string_lossy().to_string();
@@ -2467,9 +2804,13 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
                 z -= 2.0;
             }
         }
+        // a probe only looks: the routes and their files are left as they
+        // are (K13: a probe of one map rewrote rpbot.txt with that map
+        // alone, and the next run would have copied it to the card)
+        return Ok(String::new());
     }
     let visits = if only.is_empty() {
-        let mut v = walk("c0a0", &graph, &mut |m, f, t| solve(m, f, t, None).0);
+        let mut v = walk("c0a0", &graph, &mut |m, f, t| solve(m, f, t, None, None).0);
         // a map the walk never entered (its way in was a route that
         // failed, and going back for it was too far) still gets its own
         // visit: from each map that leads in, to each way out, the first
@@ -2499,7 +2840,7 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
             }
             let pick = pairs
                 .iter()
-                .find(|(f, t)| solve(m, Some(f), t, None).0)
+                .find(|(f, t)| solve(m, Some(f), t, None, None).0)
                 .or(pairs.first())
                 .cloned();
             if let Some((f, t)) = pick {
@@ -2521,13 +2862,17 @@ pub fn run(root: &Path, valve: &Path, only: &[String]) -> Result<String, String>
     // each visit entered where the one before it left (R816, K13)
     let mut vias: Vec<Option<String>> = Vec::new();
     let mut left: Option<String> = None;
+    let mut end: Option<V3> = None;
     for (k, v) in visits.iter().enumerate() {
         let chained = k > 0 && {
             let p = &visits[k - 1];
             v.from.as_deref() == Some(p.map.as_str()) && p.to == v.map
         };
         let via = if chained { left.clone() } else { None };
-        left = solve(&v.map, v.from.as_deref(), &v.to, via.as_deref()).1;
+        let came = end
+            .filter(|_| chained)
+            .and_then(|q| carried(&graph, &v.map, v.from.as_deref(), via.as_deref(), q));
+        (_, left, end) = solve(&v.map, v.from.as_deref(), &v.to, via.as_deref(), came);
         vias.push(via);
     }
     let out_dir = root.join("target").join("hl-route");
@@ -2759,6 +3104,51 @@ mod tests {
         }
     }
 
+    /// The intro's tram: the ride's end is its track's last point, found
+    /// from the train whose track starts nearest the entry; a looping
+    /// track stops at the point that comes round again.
+    #[test]
+    fn ride_end_follows_the_nearest_trains_track() {
+        let ents = vec![
+            ent(&[("classname", "func_tracktrain"), ("target", "a1")]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "a1"),
+                ("origin", "0 0 0"),
+                ("target", "a2"),
+            ]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "a2"),
+                ("origin", "500 0 -100"),
+                ("target", "a3"),
+            ]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "a3"),
+                ("origin", "900 0 -200"),
+            ]),
+            ent(&[("classname", "func_tracktrain"), ("target", "b1")]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "b1"),
+                ("origin", "5000 0 0"),
+                ("target", "b2"),
+            ]),
+            ent(&[
+                ("classname", "path_track"),
+                ("targetname", "b2"),
+                ("origin", "6000 0 0"),
+                ("target", "b1"),
+            ]),
+        ];
+        let (lo, hi) = ride_end(&ents, [10.0, 0.0, 40.0]).unwrap();
+        assert_eq!(centre((lo, hi)), [900.0, 0.0, -200.0]);
+        let (lo, hi) = ride_end(&ents, [5100.0, 0.0, 40.0]).unwrap();
+        assert_eq!(centre((lo, hi)), [5000.0, 0.0, 0.0]);
+        assert!(ride_end(&ents[1..4], [0.0; 3]).is_none());
+    }
+
     /// A room 1024 x 512, floor at 0, ceiling 256, a wall across x = 480..544
     /// with a gap at y 384..512 (or none), an exit trigger on the far side.
     fn room(gap: bool) -> Boxes {
@@ -2864,6 +3254,21 @@ mod tests {
         let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
         assert!(r.reached, "{r:?}");
         assert!(r.legs[0].path.iter().any(|p| p.1 == Act::Crouch));
+    }
+
+    /// K13, c2a1b to c2a1a: an entry box holding two floors (a ledge 80
+    /// up and the floor beside it) starts the route where the last map's
+    /// route really left him, carried across, not on the floor that has
+    /// the most room.
+    #[test]
+    fn a_two_floor_entry_starts_where_he_was_carried() {
+        let mut b = room(false);
+        b.solid.push(([0.0, 0.0, 0.0], [200.0, 512.0, 80.0]));
+        let nav = Nav::build(&b);
+        let entry = ([150.0, 100.0, 0.0], [260.0, 200.0, 160.0]);
+        let feet = |c| start_in(&b, &nav, entry, c).map(|i| nav.feet(i)[2]);
+        assert_eq!(feet(Some([240.0, 150.0, 0.0])), Some(0.0));
+        assert_eq!(feet(Some([170.0, 150.0, 80.0])), Some(80.0));
     }
 
     #[test]
@@ -3050,6 +3455,26 @@ mod tests {
         let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
         assert!(r.reached, "{r:?}");
         assert!(r.legs[0].path.iter().any(|p| p.1 == Act::Lift(2)));
+        // named and started by a button (c1a3a's lift): the button first
+        b.ents[2] = ent(&[
+            ("classname", "func_train"),
+            ("target", "p1"),
+            ("targetname", "lift"),
+        ]);
+        b.ents.push(ent(&[
+            ("classname", "func_button"),
+            ("target", "lift"),
+            ("mins", "300 100 40"),
+            ("maxs", "304 108 48"),
+        ]));
+        let nav = Nav::build(&b);
+        let r = route(&b, &nav, ([48.0, 48.0, 0.0], [80.0, 80.0, 72.0]), &[1]);
+        assert!(r.reached, "{r:?}");
+        assert!(
+            r.legs.len() == 2 && r.legs[0].end.starts_with("use func_button"),
+            "{r:?}"
+        );
+        assert!(r.legs[1].path.iter().any(|p| p.1 == Act::Lift(2)));
     }
 
     #[test]
@@ -3147,6 +3572,34 @@ mod tests {
         ];
         let f = firers(&ents);
         assert_eq!(opener(&ents, &f, "a"), None);
+    }
+
+    /// c1a1c's lift: its button shuts the doors, the doors' `netname`
+    /// fires a multi_manager, that fires the level change; a second button
+    /// is held by a master and does nothing yet.
+    #[test]
+    fn a_lift_s_level_change_goes_back_to_its_free_button() {
+        let ents = vec![
+            ent(&[("classname", "trigger_changelevel"), ("targetname", "go")]),
+            ent(&[
+                ("classname", "multi_manager"),
+                ("targetname", "delay"),
+                ("go", "1"),
+            ]),
+            ent(&[
+                ("classname", "func_door"),
+                ("targetname", "doors"),
+                ("netname", "delay"),
+            ]),
+            ent(&[
+                ("classname", "func_button"),
+                ("target", "doors"),
+                ("master", "lock"),
+            ]),
+            ent(&[("classname", "func_button"), ("target", "doors")]),
+        ];
+        let f = firers(&ents);
+        assert_eq!(opener(&ents, &f, "go"), Some(Opener::Press(4)));
     }
 
     #[test]

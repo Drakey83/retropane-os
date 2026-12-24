@@ -421,6 +421,20 @@ pub struct Source {
     pub refusals: u16,
     /// The headset's error code on its last refused START or SUSPEND.
     pub refused_why: u8,
+    /// R1021: the signal the headset refused last (START or SUSPEND).
+    pub refused_sig: u8,
+}
+
+impl Source {
+    /// R1021 (today-0240): the headset refused a START as BAD_STATE, so it
+    /// holds the stream as started or suspended where this side has it
+    /// open: the next try is the SUSPEND that brings both ends back to
+    /// open ([`Source::resync`]), not three more STARTs first. A game
+    /// waits 1.5 s for its stream; the fourth try came after it gave up.
+    #[must_use]
+    pub const fn start_refused_as_bad_state(&self) -> bool {
+        self.refused_sig == sig::START && self.refused_why == err::BAD_STATE
+    }
 }
 
 impl Default for Source {
@@ -455,6 +469,7 @@ impl Source {
             config: None,
             refusals: 0,
             refused_why: 0,
+            refused_sig: 0,
             waiting: None,
             label: 0,
             sinks: [0; 4],
@@ -625,6 +640,7 @@ impl Source {
         self.waiting = None;
         if kind != msg::ACCEPT {
             self.refused_why = body.last().copied().unwrap_or(0);
+            self.refused_sig = signal;
             return self.refused(signal, send);
         }
         match signal {
@@ -1023,6 +1039,36 @@ mod start_tests {
         assert_eq!(s.refused(sig::START, &mut |_| {}), Note::Nothing);
         assert_eq!(s.refusals, 1);
         assert!(!s.is_streaming());
+    }
+
+    /// R1021 (today-0240): a START refused as BAD_STATE makes the next try
+    /// the resync; a refused SUSPEND, or a START refused for another
+    /// reason, doesn't (no SUSPEND loop that never starts).
+    #[test]
+    fn a_start_refused_as_bad_state_resyncs_next() {
+        let mut s = Source::new();
+        (s.state, s.remote) = (State::Open, Some(1));
+        let mut sent = [0u8; 8];
+        let refuse = |s: &mut Source, sent: &[u8; 8], why: u8| {
+            let label = sent[0] >> 4;
+            let _ = s.input(
+                &[label << 4 | msg::REJECT, sent[1] & 0x3F, 0x04, why],
+                &mut |_| {},
+            );
+        };
+        assert!(!s.start_refused_as_bad_state());
+        s.start(&mut |b| sent[..b.len()].copy_from_slice(b));
+        refuse(&mut s, &sent, err::BAD_STATE);
+        assert!(s.start_refused_as_bad_state());
+        s.resync(&mut |b| sent[..b.len()].copy_from_slice(b));
+        refuse(&mut s, &sent, err::BAD_STATE);
+        assert!(
+            !s.start_refused_as_bad_state(),
+            "a refused SUSPEND: START next"
+        );
+        s.start(&mut |b| sent[..b.len()].copy_from_slice(b));
+        refuse(&mut s, &sent, 0x12);
+        assert!(!s.start_refused_as_bad_state());
     }
 
     /// today-0164: after a game's handover the A50 refused every START

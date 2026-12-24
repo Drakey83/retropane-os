@@ -96,6 +96,12 @@ enum Step {
         at: u32,
         air: Option<u8>,
     },
+    /// R1032: the radio's channel checks turned off at `at` (a refresh:
+    /// its own verdicts dropped before they're turned on again).
+    AssessOff {
+        at: u32,
+        air: Option<u8>,
+    },
     /// The radio's channel checks turned on at `at`.
     Assess {
         at: u32,
@@ -122,6 +128,8 @@ pub struct Coex {
     /// R850's trial: Soft Gemini told "Wi-Fi off" though it is on, to
     /// measure what the chips' handshake costs the music.
     gemini_off: bool,
+    /// R1032: the next telling turns the radio's channel checks off first.
+    reassess: bool,
 }
 
 impl Default for Coex {
@@ -140,6 +148,7 @@ impl Coex {
             step: Step::Idle,
             scores: None,
             gemini_off: false,
+            reassess: false,
         }
     }
 
@@ -157,6 +166,18 @@ impl Coex {
     /// on starts from them (told afresh).
     pub fn set_scores(&mut self, scores: [u8; crate::a2dp::channels::N]) {
         self.scores = Some(scores);
+        self.told = None;
+    }
+
+    /// R1032 (today-0241: the A50's link went from 34 channels to the floor
+    /// of 20 in 109 s and stayed there; a channel the radio's checks drop
+    /// is never offered again, so the map only shrinks): every channel
+    /// outside Wi-Fi's band offered again (the kept scores, from test
+    /// images days old, set aside), and the radio's own checks turned off
+    /// and on so its old verdicts go. Told afresh.
+    pub fn refresh(&mut self) {
+        self.scores = None;
+        self.reassess = true;
         self.told = None;
     }
 
@@ -188,7 +209,17 @@ impl Coex {
     pub fn next(&mut self, now: u32, completed: Option<u16>, out: &mut [u8]) -> Option<usize> {
         match self.step {
             Step::Gemini { at, air }
-                if completed == Some(SOFT_GEMINI) || now.wrapping_sub(at) > WAIT_MS =>
+                if self.reassess
+                    && (completed == Some(SOFT_GEMINI) || now.wrapping_sub(at) > WAIT_MS) =>
+            {
+                self.reassess = false;
+                self.step = Step::AssessOff { at: now, air };
+                return command(WRITE_AFH_ASSESSMENT, &[0], out);
+            }
+            Step::Gemini { at, air } | Step::AssessOff { at, air }
+                if completed == Some(SOFT_GEMINI)
+                    || completed == Some(WRITE_AFH_ASSESSMENT)
+                    || now.wrapping_sub(at) > WAIT_MS =>
             {
                 self.step = Step::Assess { at: now, air };
                 // the radio's own checks on, as the test image turned them
@@ -208,7 +239,12 @@ impl Coex {
                 self.step = Step::Idle;
                 self.told = Some(air);
             }
-            Step::Gemini { .. } | Step::Assess { .. } | Step::Map { .. } => return None,
+            Step::Gemini { .. }
+            | Step::AssessOff { .. }
+            | Step::Assess { .. }
+            | Step::Map { .. } => {
+                return None;
+            }
             Step::Idle => {}
         }
         if self.told == Some(self.want) {
@@ -230,6 +266,52 @@ mod tests {
 
     fn op(b: &[u8]) -> u16 {
         u16::from_le_bytes([b[1], b[2]])
+    }
+
+    /// R1032: a refresh offers every channel outside Wi-Fi's band (the
+    /// kept scores set aside) and turns the radio's checks off, then on,
+    /// before the map.
+    #[test]
+    fn a_refresh_drops_the_old_verdicts_and_offers_every_channel_again() {
+        let mut c = Coex::new();
+        c.set_scores([0; crate::a2dp::channels::N]);
+        c.set(Some(11));
+        let mut b = [0u8; 32];
+        let mut run = |c: &mut Coex, t: u32| -> Vec<(u16, Vec<u8>)> {
+            let mut sent = Vec::new();
+            let mut done = None;
+            for k in 0..8 {
+                if let Some(n) = c.next(t + k, done, &mut b) {
+                    let o = op(&b[..n]);
+                    sent.push((o, b[4..n].to_vec()));
+                    done = Some(o);
+                } else {
+                    done = None;
+                }
+            }
+            sent
+        };
+        let first = run(&mut c, 0);
+        assert_eq!(
+            first.iter().map(|x| x.0).collect::<Vec<_>>(),
+            [SOFT_GEMINI, WRITE_AFH_ASSESSMENT, SET_AFH_HOST_CLASS]
+        );
+        assert!(c.settled());
+        c.refresh();
+        let again = run(&mut c, 100);
+        assert_eq!(
+            again.iter().map(|x| x.0).collect::<Vec<_>>(),
+            [
+                SOFT_GEMINI,
+                WRITE_AFH_ASSESSMENT,
+                WRITE_AFH_ASSESSMENT,
+                SET_AFH_HOST_CLASS
+            ]
+        );
+        assert_eq!(again[1].1, [0]);
+        assert_eq!(again[2].1, [1]);
+        assert_eq!(again[3].1, host_map(Some(11)));
+        assert!(c.settled());
     }
 
     #[test]
