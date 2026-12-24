@@ -2624,6 +2624,89 @@ pub fn find_cover<D: BlockDevice>(
     Ok(())
 }
 
+/// The most of a song's synced lyrics read (R1062: a whole album's
+/// `.lrc` is 2 to 6 KB; a longer one is cut at a line).
+pub const LYRICS_MAX: usize = 12 * 1024;
+
+/// R1062 (a community ask the owner brought, 2026-12-24: "could support
+/// .Lrc lyric files for synced lyrics?", MP3s and `.lrc` files side by
+/// side on the card as LCG Jukebox reads them): the `.lrc` beside `file`
+/// (its name with `.lrc` for its own ending, case ignored), as much as
+/// `out` holds: its length, 0 when the song has none.
+///
+/// # Errors
+/// The card not readable.
+#[optimize(size)]
+#[inline(never)]
+pub fn lyrics<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    file: &Opened,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    let p = &file.path[..file.len];
+    let cut = p.iter().rposition(|&c| c == b'/');
+    let (dir, name) = match cut {
+        Some(c) => (&p[..c], &p[c + 1..]),
+        None => (&p[..0], p),
+    };
+    let stem = name
+        .iter()
+        .rposition(|&c| c == b'.')
+        .map_or(name, |d| &name[..d]);
+    let mut want = [0u8; NAME_MAX];
+    if stem.is_empty() || stem.len() + 4 > want.len() {
+        return Ok(0);
+    }
+    want[..stem.len()].copy_from_slice(stem);
+    want[stem.len()..stem.len() + 4].copy_from_slice(b".lrc");
+    let want = &want[..stem.len() + 4];
+    let Ok(dir_s) = core::str::from_utf8(dir) else {
+        return Ok(0);
+    };
+    let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
+    let mut found: Option<([u8; NAME_MAX], usize, u64)> = None;
+    walk(&mut vol, dir_s, &mut |n, size, is_dir| {
+        if !is_dir && found.is_none() && n.len() <= NAME_MAX && n.eq_ignore_ascii_case(want) {
+            let mut k = [0u8; NAME_MAX];
+            k[..n.len()].copy_from_slice(n);
+            found = Some((k, n.len(), size));
+        }
+    });
+    let Some((n, len, size)) = found else {
+        return Ok(0);
+    };
+    let mut path = [0u8; PATH];
+    let mut at = 0;
+    if let Some(c) = cut {
+        path[..c].copy_from_slice(dir);
+        path[c] = b'/';
+        at = c + 1;
+    }
+    path[at..at + len].copy_from_slice(&n[..len]);
+    let named = core::str::from_utf8(&path[..at + len]).map_err(|_| "a name that isn't text")?;
+    let take = size.min(out.len() as u64);
+    let mut got = 0;
+    crate::cardread::with(|scratch| {
+        vol.read_range(named, 0, take, scratch, &mut |c| {
+            if let Some(o) = out.get_mut(got..got + c.len()) {
+                o.copy_from_slice(c);
+            }
+            got += c.len();
+        })
+    })
+    .map_err(|_| "not readable")?;
+    // a cut file ends at its last whole line
+    let mut got = got.min(out.len());
+    if (got as u64) < size {
+        got = out[..got]
+            .iter()
+            .rposition(|&c| c == b'\n')
+            .map_or(0, |e| e + 1);
+    }
+    Ok(got)
+}
+
 /// The picture beside an album folder's songs (R749: [`FOLDER_PICS`], in
 /// that order), if the song is in one (`Music/<album>/`: a loose song's
 /// folder holds many albums, so its pictures are no song's cover). A
@@ -3753,6 +3836,61 @@ mod tests {
         );
         // the album's pictures aren't the Pictures page's
         assert_eq!(list(&mut card, start, b"pic", &mut out), Ok(0));
+    }
+
+    /// R1062: a song's `.lrc` beside it (case ignored, in the root, the
+    /// Music folder or an album's) is read whole; a song without one has
+    /// none, another song's never.
+    #[test]
+    fn a_songs_lrc_beside_it_is_its_lyrics() {
+        let words: [(&[u8; 4], &str); 1] = [(b"TALB", "Low")];
+        let plain = tagged(&words, None, false);
+        let (mut card, start) = card_of(&[("ROOT.MP3", &plain)]);
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut piece = vec![0u8; 2048];
+        let mut put = |card: &mut Card, dir: &str, name: &str, data: &[u8]| {
+            put_as(
+                &mut *card,
+                start,
+                dir,
+                name.as_bytes(),
+                data.len(),
+                &mut scratch,
+                &mut piece,
+                &mut |at, out| {
+                    let n = out.len().min(data.len() - at);
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                    n
+                },
+            )
+            .unwrap();
+        };
+        let lrc = b"[ar:Bowie]\n[00:01.50]Ground control\n[00:04.00]to Major Tom\n";
+        put(&mut card, "Music/Low", "Space Oddity.mp3", &plain);
+        put(&mut card, "Music/Low", "SPACE ODDITY.LRC", lrc);
+        put(&mut card, "Music/Low", "Heroes.mp3", &plain);
+        put(&mut card, "Music", "Loose.mp3", &plain);
+        put(&mut card, "Music", "Loose.lrc", b"[00:00.00]loose\n");
+        let mut out = [0u8; 256];
+        let n = list(&mut card, start, b"mus", &mut out).unwrap();
+        let listed = text(&out[..n]);
+        let at = |name: &str| {
+            listed
+                .lines()
+                .find(|l| l.ends_with(name))
+                .and_then(|l| l.split('|').next()?.parse::<usize>().ok())
+                .unwrap()
+        };
+        let mut lyr = [0u8; LYRICS_MAX];
+        let mut of = |card: &mut Card, name: &str| {
+            let s = song(&mut *card, start, at(name)).unwrap();
+            let n = lyrics(&mut *card, start, &s.file, &mut lyr).unwrap();
+            lyr[..n].to_vec()
+        };
+        assert_eq!(of(&mut card, "Space Oddity.mp3"), lrc.to_vec());
+        assert_eq!(of(&mut card, "Heroes.mp3"), b"".to_vec());
+        assert_eq!(of(&mut card, "Loose.mp3"), b"[00:00.00]loose\n".to_vec());
+        assert_eq!(of(&mut card, "ROOT.MP3"), b"".to_vec());
     }
 
     /// R749: a picture of the card chosen by hand is copied on the card

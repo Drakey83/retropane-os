@@ -473,6 +473,35 @@ fn backdrop_mocks() -> Vec<Mock> {
                 }),
             });
         }
+        // R1062: synced lyrics from the song's `.lrc` (a community ask the
+        // owner brought): the LYRICS key on the deck, and their page
+        const LRC: &[u8] = b"[00:48.00]Morning on the water\n[00:53.50]the harbor's half asleep\n\
+            [00:58.00]Blue hour, hold the light a while\n[01:03.00]before the day begins\n\
+            [01:08.00]\n[01:12.00]Gulls above the ferry lane\n[01:17.00]a bell across the bay\n\
+            [01:22.00]Blue hour, hold the light a while\n[01:27.00]and I will find my way\n";
+        for (name, what, page) in [
+            (
+                "music-lyrics-now",
+                "R1062: Now Playing, the deck's LYRICS key for a song with an .lrc",
+                false,
+            ),
+            (
+                "music-lyrics-page",
+                "R1062: the Lyrics page, the line sung bright in the middle",
+                true,
+            ),
+        ] {
+            all.push(Mock {
+                name,
+                what,
+                prepare: Box::new(move |s| {
+                    let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                    p.show_music_app(rp_app_music::Tab::Now, LIB, PLAYER);
+                    p.show_music_lyrics(b"Blue Hour\nNorthwind\nHarbor Lights\n0 - -\n", LRC, page);
+                    open_music(s, p);
+                }),
+            });
+        }
         all.push(Mock {
             name: "music-open-url",
             what: "R772: Open URL: the typed address over the STATIONS kept",

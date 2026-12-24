@@ -3849,3 +3849,75 @@ fn spotify_stops_a_playing_station_and_opens() {
         "no refusal shown"
     );
 }
+
+/// R1062 (a community ask the owner brought, 2026-12-24: synced lyrics
+/// from the `.lrc` beside a song, as LCG Jukebox reads them): the song
+/// playing asks for its lyrics once after its words; with them, the deck
+/// offers them, Now Playing still whole on its page; their page
+/// shows the line the song is at, the next coming on its own time.
+#[test]
+fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    give_art(&mut p.lib, &cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 2 3 10 00000000 1 2 70\nQ 0 02000305070901\n", &cx);
+    let n = p.lib.m.playing.unwrap().n;
+    let mut asked = Vec::new();
+    for _ in 0..12 {
+        let Some((what, arg)) = card(&mut p) else {
+            break;
+        };
+        asked.push(what.clone());
+        let body: &[u8] = match &what[..] {
+            b"CARDSONG" => b"Starman\nBowie\nZiggy\n0 - -\n",
+            b"CARDLYRICS" => {
+                assert_eq!(arg, format!("{n}").into_bytes());
+                b"[00:01.00]Didn't know what time it was\n[00:05.00]the lights were low\n"
+            }
+            _ => b"",
+        };
+        p.net_answer(true, body, &cx);
+    }
+    let k = |w: &[u8]| asked.iter().filter(|a| a[..] == *w).count();
+    assert_eq!((k(b"CARDSONG"), k(b"CARDLYRICS")), (1, 1), "{asked:?}");
+    assert_eq!(p.lib.m.lyrics.count(), 2);
+    // the deck offers them; the page still whole
+    let f = draw_in(&mut p, &cx);
+    assert!(texts(&f).contains(&b"LYRICS".to_vec()), "{:?}", texts(&f));
+    assert!(p.s.tall <= super::shared::NOW_VIEW.h);
+    let k = p
+        .spot(Spot::Music(Target::Lyrics))
+        .expect("the deck's LYRICS key");
+    assert!(k.bottom() <= super::shared::NOW_VIEW.bottom());
+    p.view().act(Spot::Music(Target::Lyrics));
+    assert_eq!(p.lib.m.detail, Some(super::music_app::Detail::Lyrics));
+    // at 3 s: the first line sung, the second coming
+    let mut at = p.lib.m.playing.unwrap();
+    (at.secs, at.part, at.held) = (3, 0, true);
+    p.lib.m.playing = Some(at);
+    let f = draw_in(&mut p, &cx);
+    let t = texts(&f);
+    assert!(
+        t.contains(&b"Didn't know what time it was".to_vec()),
+        "{t:?}"
+    );
+    assert!(t.contains(&b"the lights were low".to_vec()), "{t:?}");
+    assert!(!f.overflowed());
+    assert_eq!(p.lib.m.lyrics.shown, Some(0));
+    // playing on: the next line due at 5 s asks for its frame then
+    at.held = false;
+    p.lib.m.playing = Some(at);
+    p.lib.m.state_at = 0;
+    p.lib.m.lyrics.moved = 0;
+    let quiet = ctx_full(1_000, Some(pics()), None);
+    assert!(!p.lib.m.lyrics_due(quiet.ms), "between lines: no frames");
+    at.secs = 4;
+    p.lib.m.playing = Some(at);
+    assert!(
+        p.lib.m.lyrics_due(1_200),
+        "4 s + 1.2 s: the second line's time"
+    );
+    draw_in(&mut p, &ctx_full(1_200, Some(pics()), None));
+    assert_eq!(p.lib.m.lyrics.shown, Some(1));
+}

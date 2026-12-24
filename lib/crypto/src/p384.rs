@@ -256,7 +256,7 @@ impl Point {
     }
 
     /// Affine (big-endian), `None` for the identity.
-    fn to_affine(&self) -> Option<([u8; 48], [u8; 48])> {
+    fn to_affine(self) -> Option<([u8; 48], [u8; 48])> {
         let zi = inv(&self.z);
         let x = leave_mont(&mul(&self.x, &zi));
         let y = leave_mont(&mul(&self.y, &zi));

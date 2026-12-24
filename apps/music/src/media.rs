@@ -716,6 +716,10 @@ impl Media {
             if self.m.song.n != Some(p.n) {
                 return Some(Ask::Song(p.n));
             }
+            // R1062: its synced lyrics, once a song (none: asked no more)
+            if p.n != RADIO_SONG && self.m.lyrics.of != Some(p.n) {
+                return Some(Ask::Lyrics(p.n));
+            }
             if p.n == RADIO_SONG {
                 if let Some(a) = self.cover_next() {
                     return Some(a);
@@ -1026,6 +1030,7 @@ impl Media {
             Ask::Del(_) => self.m.deleting = None,
             Ask::Thumb(_)
             | Ask::Song(_)
+            | Ask::Lyrics(_)
             | Ask::Cover(_)
             | Ask::Art(_)
             | Ask::ArmIn(..)
@@ -1046,6 +1051,10 @@ impl Media {
         Some(match a {
             Ask::Song(n) | Ask::SweepSong(n) => NetAsk {
                 what: b"CARDSONG",
+                arg: Text::of(num(usize::from(n), &mut a4)),
+            },
+            Ask::Lyrics(n) => NetAsk {
+                what: b"CARDLYRICS",
                 arg: Text::of(num(usize::from(n), &mut a4)),
             },
             Ask::Lib(n) => NetAsk {
@@ -1530,6 +1539,16 @@ impl Media {
                         body
                     }));
                 }
+            }
+            // R1062: the song's `.lrc` (none, or the card refusing: no
+            // lyrics, not asked again for this song)
+            Ask::Lyrics(n) => {
+                self.m.lyrics.take(n, if ok { body } else { b"" });
+                let mut t = Text::of(b"lyrics: ");
+                let mut d = [0u8; 4];
+                t.push(crate::shared::num(self.m.lyrics.count(), &mut d));
+                t.push(b" timed lines for the song");
+                self.m.said = t;
             }
             Ask::Song(n) => {
                 // A new song: its words, and the last one's cover let go.

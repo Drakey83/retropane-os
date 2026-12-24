@@ -270,7 +270,7 @@ impl MusicApp {
                 let waits = self.cloud.waiting() || self.lib.waits() || tuning || sounding;
                 // R883: waiting with nothing moving draws nothing, only
                 // the next tick (its whole page every 30 ms, today-0179)
-                let moves = self.lib.deck_moves(cx.ms, cx.levels);
+                let moves = self.lib.deck_moves(cx.ms, cx.levels) || self.lib.m.lyrics_due(cx.ms);
                 Reply::moving(matches!(e, Event::Tick), r, moves, waits)
             }
             _ => Reply::Nothing,

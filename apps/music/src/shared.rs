@@ -218,6 +218,8 @@ pub enum Ask {
     Player(Want),
     /// Song `n`'s own words and whether it has a cover (`CARDSONG`, R749).
     Song(u8),
+    /// Song `n`'s synced lyrics, its `.lrc` (`CARDLYRICS`, R1062).
+    Lyrics(u8),
     /// The Music app's library from song `n` (`CARDLIB`, R756).
     Lib(u8),
     /// The song's cover from an offset (`CARDCOVER`).

@@ -102,6 +102,8 @@ pub enum Detail {
     Queue,
     /// One of Spotify's lists (K12, [`crate::cloud`]).
     Cloud,
+    /// R1062: the song's synced lyrics, from its `.lrc`.
+    Lyrics,
 }
 
 /// The card's playlists the app lists at most.
@@ -129,6 +131,8 @@ pub enum Target {
     Player(u8),
     /// Music: the record, which opens the full-screen app (R756).
     Full,
+    /// Music: the song's synced lyrics, on their own page (R1062).
+    Lyrics,
     /// The card's LIBRARY: the app on its albums (R813).
     Library,
     /// The app's foot tab `n`.
@@ -832,7 +836,7 @@ impl<H: Host> View<'_, H> {
             // stations" over a dial of 1760): the band's own, the saved
             // ones only on Saved
             (Some(Detail::Radio), _) => {
-                let n = crate::tuner_view::total(&self.m, self.cloud.as_deref(), self.m.tune.band);
+                let n = crate::tuner_view::total(self.m, self.cloud.as_deref(), self.m.tune.band);
                 // (any count: num's four digits stop at 9999)
                 let mut w = [0u8; 10];
                 let mut at = w.len();
@@ -851,6 +855,16 @@ impl<H: Host> View<'_, H> {
                 )
             }
             (Some(Detail::Queue), _) => self.ahead(&mut b, false),
+            // R1062: the song the words are of
+            (Some(Detail::Lyrics), _) => {
+                let s = &self.m.song;
+                let (t, a) = (s.title.get(), s.artist.get());
+                if a.is_empty() {
+                    join(&mut b, &[t])
+                } else {
+                    join(&mut b, &[t, b" - ", a])
+                }
+            }
             (Some(Detail::Cloud), _) => self.cloud.as_ref().map_or(0, |c| c.line(&mut b)),
             (Some(Detail::Playlist(_)), _) if self.m.pls_read != Got::Yes => {
                 join(&mut b, &[b"Reading the playlist"])
@@ -1020,6 +1034,7 @@ impl<H: Host> View<'_, H> {
             Some(Detail::Playlist(k)) => playlist_title(self.m.pls[usize::from(k)].get()),
             Some(Detail::Radio) => b"Radio",
             Some(Detail::Queue) => b"Up Next",
+            Some(Detail::Lyrics) => b"Lyrics",
             Some(Detail::Cloud) => self.cloud.as_ref().map_or(b"Spotify", |c| c.title()),
             None => {
                 let tab = self.m.app().unwrap_or(Tab::Now);
@@ -1232,6 +1247,91 @@ impl<H: Host> View<'_, H> {
             next_row(f, cx, r, title, artist, &time[..tn]);
         }
         g.bottom()
+    }
+
+    /// R1062 (a community ask the owner brought, 2026-12-24: synced
+    /// lyrics from the `.lrc` files beside the songs, as LCG Jukebox shows
+    /// them): the song's lines on one glass panel, the line sung bright in
+    /// the middle, those before and after dim and fading toward the
+    /// panel's ends; a new line slides up into the middle (eased, 240 ms).
+    /// A whole page, as today's players show lyrics: the agreed deck kept
+    /// as it is (it fills Now Playing).
+    fn lyrics_page(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
+        const ROW: u16 = 40;
+        const SLIDE_MS: u32 = 240;
+        let view = self.s.view;
+        let g = Rect::new(MARGIN, 0, WIDE, view.h - 8);
+        self.s.panel(f, cx, g);
+        let top = i32::from(view.y);
+        let playing = self.m.playing.or_else(|| self.m.cued());
+        let has =
+            playing.is_some_and(|p| self.m.lyrics.of == Some(p.n) && self.m.lyrics.count() > 0);
+        let (Some(p), true) = (playing, has) else {
+            crate::shared::text(
+                f,
+                top,
+                g.x + 16,
+                40,
+                cx.fonts.ui,
+                TEXT,
+                b"No lyrics for this song",
+            );
+            for (k, line) in [
+                &b"Synced lyrics come from an .lrc file"[..],
+                b"with the song's own name, beside it",
+                b"on the card (Song.mp3 and Song.lrc)",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 72 + k as u16 * 24;
+                crate::shared::text(f, top, g.x + 16, y, cx.fonts.label, DIM, line);
+            }
+            return g.bottom() + 8;
+        };
+        let ms = self.m.sung_ms(p, self.song_total(p.n), cx.ms);
+        let l = &mut self.m.lyrics;
+        let now = l.at(ms);
+        if now != l.shown {
+            (l.shown, l.moved) = (now, cx.ms);
+        }
+        let t = cx.ms.wrapping_sub(l.moved).min(SLIDE_MS);
+        let u = u64::from(SLIDE_MS - t);
+        let lift = (u64::from(ROW) * u * u * u / u64::from(SLIDE_MS).pow(3)) as i32;
+        let l = &self.m.lyrics;
+        // the sung line's middle; before the first, the first just below it
+        let mid = i32::from(g.h / 2);
+        let cur = now.map_or(-1, |c| c as i32);
+        let (inner_top, inner_bottom) = (i32::from(g.y) + 14, i32::from(g.bottom()) - 10);
+        let span = (g.h / 2 / ROW) as i32 + 2;
+        for d in -span..=span {
+            let i = cur + d;
+            let Ok(iu) = usize::try_from(i) else { continue };
+            if iu >= l.count() {
+                continue;
+            }
+            let base = mid + d * i32::from(ROW) + lift + 8;
+            if base - 22 < inner_top || base + 6 > inner_bottom {
+                continue;
+            }
+            let words = l.line(iu);
+            let words: &[u8] = if words.is_empty() {
+                b"\xE2\x99\xAA"
+            } else {
+                words
+            };
+            let (font, ink) = if d == 0 {
+                (cx.fonts.title, TEXT)
+            } else {
+                // dimmer the further from the line sung
+                let far = d.unsigned_abs().min(4);
+                let a = 0xCC - 0x24 * far;
+                (cx.fonts.ui, (DIM & 0x00FF_FFFF) | (a << 24))
+            };
+            let Ok(y) = u16::try_from(base) else { continue };
+            crate::shared::fitted(f, top, g.x + 16, y, font, ink, words, g.w - 32);
+        }
+        g.bottom() + 8
     }
 
     /// Everything that plays next (R805), each held for its menu: play it
@@ -1582,6 +1682,7 @@ impl<H: Host> View<'_, H> {
             Detail::Playlist(_) => self.playlist_songs(&mut songs),
             Detail::Radio => return self.tuner_page(f, cx),
             Detail::Queue => return self.queue_page(f, cx),
+            Detail::Lyrics => return self.lyrics_page(f, cx),
             Detail::Cloud => return self.cloud_page(f, cx, LX, LW),
         };
         let y = if let Detail::Album(a) = d {
@@ -1653,7 +1754,7 @@ impl<H: Host> View<'_, H> {
             Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
             Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
             Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
-            Some(Detail::Radio | Detail::Queue | Detail::Cloud) => 0,
+            Some(Detail::Radio | Detail::Queue | Detail::Cloud | Detail::Lyrics) => 0,
             None if self.m.query_n > 0 => self.searched(&mut songs),
             None if self.flowing() => {
                 let al = self.facing().unwrap_or(0);
@@ -1746,6 +1847,13 @@ impl<H: Host> View<'_, H> {
                 self.queue_from(s);
                 Reply::Redraw
             }
+            Target::Lyrics => {
+                self.m.detail = Some(Detail::Lyrics);
+                self.m.lyrics.shown = None;
+                self.s.list.top();
+                self.s.fsel = None;
+                Reply::Redraw
+            }
             Target::UpNext => {
                 self.m.detail = Some(Detail::Queue);
                 self.s.list.top();
@@ -1825,7 +1933,9 @@ impl<H: Host> View<'_, H> {
                     Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
                     Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
                     Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
-                    Some(Detail::Radio | Detail::Queue | Detail::Cloud) | None => 0,
+                    Some(Detail::Radio | Detail::Queue | Detail::Cloud | Detail::Lyrics) | None => {
+                        0
+                    }
                 };
                 if n == 0 {
                     return Some(Reply::Nothing);
@@ -3518,6 +3628,8 @@ pub struct Music {
     /// R1051: the hero's cover is the playing station song's own (found
     /// by its title), shown whatever the station's sleeve would be.
     pub song_art: bool,
+    /// R1062: the card song's synced lyrics, from its `.lrc`.
+    pub lyrics: crate::lyrics::Lyrics,
     pub stations_read: bool,
     pub stations_dirty: bool,
     pub radio_go: bool,
@@ -3673,6 +3785,7 @@ impl Music {
             live_meters: [0; 8],
             sleeve_off: false,
             song_art: false,
+            lyrics: crate::lyrics::Lyrics::EMPTY,
             stations_read: false,
             stations_dirty: false,
             radio_go: false,
@@ -3884,6 +3997,18 @@ impl<H: Host> View<'_, H> {
             Rect::new(card.right() - 128, card.y + 250, 120, 22),
             H::ready(1),
         );
+        // R1062 (a community ask the owner brought, 2026-12-24: synced
+        // lyrics from the `.lrc` beside a song): a song with them shows a
+        // LYRICS key on the deck's right, between the meters and its place
+        // in the queue (glass there before), opening their page
+        if let Some(p) = playing
+            && !live
+            && self.m.lyrics.of == Some(p.n)
+            && self.m.lyrics.count() > 0
+        {
+            let k = Rect::new(card.right() - 16 - 96, card.y + 198, 96, 26);
+            self.s.word_key(f, cx, k, b"LYRICS", H::of(Target::Lyrics));
+        }
         let mut d = [0u8; 4];
         let mut of = [0u8; 16];
         if let (Some(p), Ok(ty)) = (playing, u16::try_from(top + 242)) {
@@ -4297,6 +4422,40 @@ pub struct View<'a, H: Host> {
 
 /// The Music app's state read alone (R787c).
 impl Music {
+    /// R1062: the Lyrics page wants a frame at `now`: its line sliding in,
+    /// or the next line's time come (between lines, nothing drawn: the
+    /// song's own second's tick still asked).
+    #[must_use]
+    pub fn lyrics_due(&self, now: u32) -> bool {
+        if self.detail != Some(Detail::Lyrics) {
+            return false;
+        }
+        let Some(p) = self.playing.filter(|p| self.lyrics.of == Some(p.n)) else {
+            return false;
+        };
+        let total = self
+            .lib
+            .songs
+            .get(usize::from(p.n))
+            .filter(|_| p.n < self.lib.n)
+            .map_or(0, |s| u32::from(s.secs));
+        let l = &self.lyrics;
+        now.wrapping_sub(l.moved) < 300 || l.at(self.sung_ms(p, total, now)) != l.shown
+    }
+
+    /// R1062: where song `p` is now in ms (`total` its length in seconds):
+    /// the player's last answer, run on by the clock while it plays (the
+    /// state asked each second), so a line comes on its own time.
+    #[must_use]
+    pub fn sung_ms(&self, p: Playing, total: u32, now: u32) -> u32 {
+        let at = (p.secs * 1000).max(total * u32::from(p.part));
+        if p.held {
+            at
+        } else {
+            at + now.wrapping_sub(self.state_at).min(1500)
+        }
+    }
+
     /// R1013: a station playing, as the deck plays a song (no card song
     /// plays, the station's stream does): live, so all of its bar is lit.
     #[must_use]
@@ -4557,6 +4716,17 @@ impl super::MusicApp {
         self.lib.m.lib.add(0, library);
         let len = self.lib.m.lib.songs[usize::from(n)].secs;
         self.lib.m.resume = Some((n, 30, len));
+    }
+    /// R1062: the song playing with its `.lrc` read, on its Lyrics page
+    /// when `page` (previews; the song's words `words`, as the card's).
+    pub fn show_music_lyrics(&mut self, words: &[u8], lrc: &[u8], page: bool) {
+        let Some(p) = self.lib.m.playing else { return };
+        self.lib.m.song = crate::shared::Song::of(p.n, words);
+        self.lib.m.lyrics.take(p.n, lrc);
+        self.lib.m.lyrics.moved = 0;
+        if page {
+            self.lib.m.detail = Some(Detail::Lyrics);
+        }
     }
     /// R1060: the page as it is (Radio's tuner, say), `tuned` (as saved)
     /// playing with the player's answer `player` (previews).

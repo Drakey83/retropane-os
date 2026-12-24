@@ -967,7 +967,8 @@ pub(super) fn card_asked_in(
         // "n offset", "length n".
         // and a picture of the card's chosen as the album's cover,
         // copied on the card: "picture song"
-        (b"CARDSONG" | b"CARDCOVER" | b"CARDKEEP" | b"CARDPICK", Some(k)) => {
+        // R1062: "n", the song's synced lyrics (its `.lrc` beside it)
+        (b"CARDSONG" | b"CARDCOVER" | b"CARDKEEP" | b"CARDPICK" | b"CARDLYRICS", Some(k)) => {
             song_ask(info, c, start, what, k, rest, out, body)
         }
         (b"CARDPACK", _) => {
@@ -1023,6 +1024,12 @@ pub(super) fn song_ask(
         .and_then(|o| o.parse::<u32>().ok());
     match what {
         b"CARDSONG" => song_of(info, card, at, k).map(|s| s.lines(out)),
+        b"CARDLYRICS" => {
+            rp_hal_x51v::cardsink::settle_sd();
+            let file = song_of(info, card, at, k)?.file;
+            let room = out.len().min(rp_today::cardfiles::LYRICS_MAX);
+            rp_today::cardfiles::lyrics(&mut *card, at, &file, &mut out[..room])
+        }
         b"CARDCOVER" => {
             rp_hal_x51v::cardsink::settle_sd();
             let offset = second.unwrap_or(0);

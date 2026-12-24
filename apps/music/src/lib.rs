@@ -34,6 +34,8 @@ mod dial_art;
 pub mod flow;
 #[doc(hidden)]
 pub mod library;
+/// R1062: a song's synced lyrics (`.lrc`).
+pub mod lyrics;
 #[doc(hidden)]
 pub mod media;
 #[doc(hidden)]

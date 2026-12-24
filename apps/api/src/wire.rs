@@ -310,7 +310,7 @@ cases!(radio::Doze { 0 Auto, 1 On, 2 Off });
 /// Every question an app can put to the card or the network
 /// ([`NetAsk::what`]): one that isn't here is never asked. A new one is
 /// added here, or no app gets an answer to it.
-pub const QUESTIONS: [&[u8]; 30] = [
+pub const QUESTIONS: [&[u8]; 31] = [
     b"ADDR",
     b"RATES",
     b"ICAL",
@@ -341,6 +341,8 @@ pub const QUESTIONS: [&[u8]; 30] = [
     b"HUB",
     b"CARDPORTS",
     b"CARDPORTDEL",
+    // R1062: a song's synced lyrics (its `.lrc` beside it)
+    b"CARDLYRICS",
 ];
 
 impl Wire for NetAsk {
