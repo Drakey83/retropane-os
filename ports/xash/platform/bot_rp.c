@@ -858,6 +858,34 @@ static void Bot_WhyNoChange( void )
    weapon were gone (K13 PC: "suit yes" into c1a0a, "suit no" out of it,
    its change forced). 3 s on the same map after (a use-only trigger, one
    switched off, no floor in it) and the console's change, as before. */
+static void Bot_Key( const char *b, const char *e, const char *key, char *out, size_t size );
+
+/* the brush ("*N") of the trigger_changelevel that leads to `to`, read from
+   the map's own entity text (the trigger's edict doesn't say where it
+   goes), or "" */
+static void Bot_ChangeModel( const char *to, char *out, size_t size )
+{
+	const char *s = sv.worldmodel ? sv.worldmodel->entities : NULL;
+
+	out[0] = 0;
+	while( s && ( s = Q_strstr( s, "{" )))
+	{
+		const char *e = Q_strstr( s, "}" );
+		char       cls[64], map[32];
+
+		if( !e )
+			break;
+		Bot_Key( s, e, "classname", cls, sizeof( cls ));
+		Bot_Key( s, e, "map", map, sizeof( map ));
+		if( !Q_stricmp( cls, "trigger_changelevel" ) && !Q_stricmp( map, to ))
+		{
+			Bot_Key( s, e, "model", out, size );
+			return;
+		}
+		s = e + 1;
+	}
+}
+
 static void Bot_ForceChange( void )
 {
 	const edict_t *me = Bot_Player( );
@@ -865,9 +893,27 @@ static void Bot_ForceChange( void )
 	float         best_d = 1e9f;
 	vec3_t        last, c, down;
 	trace_t       tr;
+	char          model[16];
 
 	bot.chg_t = sv.time;
-	if( me && bot.n > 0 )
+	/* the one that leads to the route's next map, from the map's own
+	   text (c1a0e's route ended short, 1,000 units and more from its
+	   trigger: the nearest-only search found none, the console's change
+	   loaded c1a0c new and the suit was gone, K13 PC); else the live one
+	   nearest the route's last point */
+	Bot_ChangeModel( bot.to, model, sizeof( model ));
+	if( me && model[0] )
+	{
+		for( int i = 1; i < svgame.numEntities && !best; i++ )
+		{
+			const edict_t *e = &svgame.edicts[i];
+
+			if( !e->free && e->v.solid == SOLID_TRIGGER && !Q_strcmp( SV_GetString( e->v.model ), model )
+				&& !Q_strcmp( SV_GetString( e->v.classname ), "trigger_changelevel" ))
+				best = e;
+		}
+	}
+	if( me && !best && bot.n > 0 )
 	{
 		VectorSet( last, bot.p[bot.n - 1].x, bot.p[bot.n - 1].y, bot.p[bot.n - 1].z );
 		for( int i = 1; i < svgame.numEntities; i++ )
