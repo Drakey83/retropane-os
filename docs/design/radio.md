@@ -64,6 +64,19 @@ is no longer cut to ASCII. A font for other scripts is its own line
   `music-radio-live`. The dial's page holds the Music app's own title
   band over it (every page of the app has it); the search key is
   the library's looking glass.
+- R1033 (the owner after today-0243: "completely rebuild the dial"): the
+  dial as F3 draws it and as F3 suggests it acts. The whole scale is lit
+  (a station read or not is on the scale; nothing read yet, it is dim), a
+  tall tick every tenth station and where a genre or a place begins, their
+  names along the top across the whole dial: LegacySync sends where each
+  group begins near the page as `G<tab>index<tab>name` lines after the
+  stations (12 at most, the group the reach opens in from its start), so
+  the names reach past the page's own 50 rows. The card under it is F3's
+  (a 112 px sleeve, + SAVE 110 x 36), either side's rows 52 px, scrolled to
+  with the more-below cue where the title band leaves no room. A tap on the
+  scale tunes the tick tapped (on the needle, at once), a drag turns it a
+  station a tick, the D-pad's left and right a station a press, Enter the
+  station under the needle.
 - Away from the PC the directory itself: R1020.
 - R1012's fix (a gateway's 502 waited out, 36239442) is proven on the PC
   only.

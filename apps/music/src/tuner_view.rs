@@ -239,7 +239,7 @@ impl<H: Host> View<'_, H> {
         self.s.spot_at(g, H::of(Target::Dial));
         self.dial(f, cx, g, band, n);
         // the station under the needle
-        let c = Rect::new(MARGIN, g.bottom() + 6, WIDE, 96);
+        let c = Rect::new(MARGIN, g.bottom() + 6, WIDE, 134);
         self.s.panel(f, cx, c);
         // (copied: the page is drawn on while it is read)
         let here =
@@ -249,8 +249,8 @@ impl<H: Host> View<'_, H> {
         match here {
             Some(st) => {
                 let tuned = crate::tuner::Station::read(self.m.tune.tuned.get()).url == st.url;
-                self.tile(f, Rect::new(c.x + 10, c.y + 10, 76, 76), st.group());
-                let x = c.x + 98;
+                self.tile(f, Rect::new(c.x + 12, c.y + 11, 112, 112), st.group());
+                let x = c.x + 136;
                 let mut d = [0u8; 4];
                 let mut e = [0u8; 4];
                 let mut l = [0u8; 64];
@@ -267,12 +267,12 @@ impl<H: Host> View<'_, H> {
                     ],
                 );
                 l[..k].make_ascii_uppercase();
-                crate::shared::text(f, top, x, c.y + 20, cx.fonts.label, DIM, &l[..k]);
+                crate::shared::text(f, top, x, c.y + 26, cx.fonts.label, DIM, &l[..k]);
                 crate::shared::fitted(
                     f,
                     top,
                     x,
-                    c.y + 46,
+                    c.y + 54,
                     cx.fonts.title,
                     TEXT,
                     st.name,
@@ -294,7 +294,7 @@ impl<H: Host> View<'_, H> {
                     f,
                     top,
                     x,
-                    c.y + 66,
+                    c.y + 78,
                     cx.fonts.ui,
                     ink,
                     words,
@@ -305,7 +305,7 @@ impl<H: Host> View<'_, H> {
                 self.s.word_key(
                     f,
                     cx,
-                    Rect::new(x, c.y + 70, 104, 24),
+                    Rect::new(x, c.y + 90, 110, 36),
                     word,
                     H::of(Target::TuneSave),
                 );
@@ -318,14 +318,14 @@ impl<H: Host> View<'_, H> {
                     self.s.word_key(
                         f,
                         cx,
-                        Rect::new(x + 112, c.y + 70, 96, 24),
+                        Rect::new(x + 116, c.y + 90, 96, 36),
                         pause,
                         H::of(Target::Radio(0)),
                     );
                     self.s.word_key(
                         f,
                         cx,
-                        Rect::new(x + 216, c.y + 70, 80, 24),
+                        Rect::new(x + 218, c.y + 90, 80, 36),
                         b"STOP",
                         H::of(Target::Radio(1)),
                     );
@@ -338,7 +338,7 @@ impl<H: Host> View<'_, H> {
         // either side on the dial (a search's genres and places with it)
         let jumps = self.jumps();
         let rows = 2u16;
-        let e = Rect::new(MARGIN, c.bottom() + 6, WIDE, 24 + rows * 46);
+        let e = Rect::new(MARGIN, c.bottom() + 6, WIDE, 24 + rows * 52);
         self.s.panel(f, cx, e);
         let title: &[u8] = if jumps > 0 {
             b"GENRES AND PLACES"
@@ -347,7 +347,7 @@ impl<H: Host> View<'_, H> {
         };
         crate::shared::text(f, top, e.x + 14, e.y + 18, cx.fonts.label, DIM, title);
         for k in 0..rows {
-            let row = Rect::new(e.x, e.y + 24 + k * 46, e.w, 46);
+            let row = Rect::new(e.x, e.y + 22 + k * 52, e.w, 52);
             if jumps > 0 {
                 self.jump_row(f, cx, row, k as u8);
                 continue;
@@ -370,12 +370,12 @@ impl<H: Host> View<'_, H> {
             {
                 kit::row_key(f, cx, s, self.s.state(h));
             }
-            self.tile(f, Rect::new(row.x + 10, row.y + 5, 36, 36), st.group());
+            self.tile(f, Rect::new(row.x + 12, row.y + 8, 36, 36), st.group());
             crate::shared::fitted(
                 f,
                 top,
-                row.x + 56,
-                row.y + 20,
+                row.x + 58,
+                row.y + 24,
                 cx.fonts.ui,
                 TEXT,
                 st.name,
@@ -387,8 +387,8 @@ impl<H: Host> View<'_, H> {
             crate::shared::fitted(
                 f,
                 top,
-                row.x + 56,
-                row.y + 38,
+                row.x + 58,
+                row.y + 42,
                 cx.fonts.label,
                 DIM,
                 &l[..k2],
@@ -399,7 +399,7 @@ impl<H: Host> View<'_, H> {
             } else {
                 b""
             };
-            if let Ok(ty) = u16::try_from(top + i32::from(row.y + 28)) {
+            if let Ok(ty) = u16::try_from(top + i32::from(row.y + 32)) {
                 kit::right(f, row.right() - 14, ty, cx.fonts.label, DIM, word);
             }
         }
@@ -495,85 +495,81 @@ impl<H: Host> View<'_, H> {
         let needle = self.m.tune.needle;
         let half = i32::from((g.w / 2 - 14) / TICK);
         let cloud = self.cloud.as_deref();
-        for d in -half..=half {
-            let Some(i) = u32::try_from(i64::from(needle) + i64::from(d))
-                .ok()
-                .filter(|&i| i < n)
-            else {
-                continue;
-            };
-            let x = (i32::from(mid) + d * i32::from(TICK)) as u16;
-            let st = station_at(self.m, cloud, band, i);
-            let begins = st.is_some_and(|s| {
-                i == 0
-                    || station_at(self.m, cloud, band, i - 1).is_none_or(|p| p.group() != s.group())
-            });
-            // (the mock's: 52-70% down, a genre's first 44-78%)
-            let (y0, h) = if begins { (66, 51) } else { (78, 27) };
-            // (a station not read yet: a faint tick)
-            let color = if st.is_some() {
-                0xF2FF_BC52
-            } else {
-                0x55FF_BC52
-            };
-            if let Some(r) = self.s.screen(Rect::new(x, g.y + y0, 1, h)) {
-                f.push(Cmd::Tint {
-                    r,
-                    color: kit::keep(color),
-                });
+        // R1033 (the owner, 2026-12-23: "the dial looks nothing like it is
+        // supposed to"): the names along the top, as F3 has them across the
+        // whole scale: LegacySync's marks (where each genre or place
+        // begins), else where the page's own rows change group
+        let page = cloud.filter(|c| band.list() == Some(c.list) && c.load == Load::Ready);
+        let mut names = [(0i32, [0u8; 16], 0usize); 8];
+        let mut nn = 0;
+        let mut add = |i: u32, w: &[u8]| {
+            let d = i64::from(i) - i64::from(needle);
+            if nn < names.len() && d.abs() <= i64::from(half) + 40 {
+                let k = w.len().min(16);
+                names[nn].0 = d as i32;
+                names[nn].1[..k].copy_from_slice(&w[..k]);
+                names[nn].1[..k].make_ascii_uppercase();
+                names[nn].2 = k;
+                nn += 1;
+            }
+        };
+        if let Some(c) = page.filter(|c| c.page.mark(0).is_some()) {
+            for k in 0..crate::pclib::MARKS {
+                if let Some((i, w)) = c.page.mark(k) {
+                    add(i, w);
+                }
+            }
+        } else {
+            let mut last: &[u8] = b"";
+            for d in -half..=half {
+                let Some(st) = u32::try_from(i64::from(needle) + i64::from(d))
+                    .ok()
+                    .and_then(|i| station_at(self.m, cloud, band, i))
+                else {
+                    continue;
+                };
+                if st.group() != last {
+                    last = st.group();
+                    add((i64::from(needle) + i64::from(d)) as u32, last);
+                }
             }
         }
-        // the genres' and places' names, the needle's first and then out
-        // from it: the one it is on is never crowded out by one at the
-        // edge (the dial's left edge names what it is in)
+        let names = &names[..nn];
+        // the scale: a tick a station, the mock's (52-70% down), a tall one
+        // (44-78%) every tenth and where a name begins; read or not, a
+        // station is on the scale (a dial with nothing read yet is dim)
+        let ink = kit::keep(if n == 0 { 0x66FF_BC52 } else { 0xF2FF_BD52 });
+        for d in -half..=half {
+            let i = i64::from(needle) + i64::from(d);
+            if n > 0 && !(0..i64::from(n)).contains(&i) {
+                continue;
+            }
+            let tall = i % 10 == 0 || names.iter().any(|m| m.0 == d);
+            let (y0, h) = if tall { (66, 51) } else { (78, 27) };
+            let x = (i32::from(mid) + d * i32::from(TICK)) as u16;
+            if let Some(r) = self.s.screen(Rect::new(x, g.y + y0, 2, h)) {
+                f.push(Cmd::Tint { r, color: ink });
+            }
+        }
+        // the names at their ticks: the needle's own first (from the left
+        // edge where it began off the dial), then out from it, none crowded
         let mut placed = [(0u16, 0u16); 8];
         let mut np = 0;
-        let ty = u16::try_from(top + i32::from(g.y + 34)).ok();
-        // (where the needle's own group begins, or the left edge)
-        let here = station_at(self.m, cloud, band, needle).map(|s| s.record());
-        let here = here.as_ref().map(|r| Station::read(r.get()));
-        let mut own = 0;
-        while own > -half
-            && let Some(i) = needle.checked_sub((1 - own) as u32)
-            && station_at(self.m, cloud, band, i)
-                .zip(here.as_ref())
-                .is_some_and(|(p, h)| p.group() == h.group())
-        {
-            own -= 1;
-        }
-        let out = (0..=2 * half).map(|j| if j % 2 == 1 { -(j + 1) / 2 } else { j / 2 });
-        for d in core::iter::once(own).chain(out) {
-            let Some(i) = u32::try_from(i64::from(needle) + i64::from(d))
-                .ok()
-                .filter(|&i| i < n)
-            else {
-                continue;
-            };
-            let Some(s) = station_at(self.m, cloud, band, i) else {
-                continue;
-            };
-            let begins = i == 0
-                || d == -half
-                || station_at(self.m, cloud, band, i - 1).is_none_or(|p| p.group() != s.group());
-            let Some(ty) = ty.filter(|_| begins) else {
-                continue;
-            };
-            let word = s.group();
-            let mut up = [0u8; 24];
-            let k = word.len().min(up.len());
-            up[..k].copy_from_slice(&word[..k]);
-            up[..k].make_ascii_uppercase();
-            let w = cx.fonts.label.width(&up[..k]);
-            let x = ((i32::from(mid) + d * i32::from(TICK)) as u16).max(g.x + 14);
-            if x + w >= g.right() - 8
-                || placed[..np]
-                    .iter()
-                    .any(|&(a, b)| x < b + 10 && x + w + 10 > a)
-            {
-                continue;
-            }
-            kit::text(f, x, ty, cx.fonts.label, AMBER, &up[..k]);
-            if np < placed.len() {
+        let own = names.iter().filter(|m| m.0 <= 0).max_by_key(|m| m.0);
+        let rest = names.iter().filter(|m| m.0 > 0 || Some(*m) != own);
+        if let Some(ty) = u16::try_from(top + i32::from(g.y + 34)).ok() {
+            for m in own.into_iter().chain(rest) {
+                let w = cx.fonts.label.width(&m.1[..m.2]);
+                let x = (i32::from(mid) + m.0 * i32::from(TICK)).max(i32::from(g.x + 14));
+                let Ok(x) = u16::try_from(x) else { continue };
+                if x + w >= g.right() - 8
+                    || placed[..np]
+                        .iter()
+                        .any(|&(a, b)| x < b + 12 && x + w + 12 > a)
+                {
+                    continue;
+                }
+                kit::text(f, x, ty, cx.fonts.label, AMBER, &m.1[..m.2]);
                 placed[np] = (x, x + w);
                 np += 1;
             }
@@ -710,6 +706,10 @@ impl<H: Host> View<'_, H> {
             Target::Band(k) => {
                 let band = BANDS[usize::from(k) % BANDS.len()].0;
                 self.show_band(band, 0);
+            }
+            // R1033: Enter on the dial tunes the station under the needle
+            Target::Dial if self.dial_holds() => {
+                self.m.tune.turned = Some(ms.wrapping_sub(crate::tuner::SETTLE_MS));
             }
             Target::Near(k) => {
                 let n = total(self.m, self.cloud.as_deref(), self.m.tune.band);
@@ -977,6 +977,12 @@ impl<H: Host> View<'_, H> {
         {
             c.dial(l, at.saturating_sub(25), b"");
         }
+    }
+
+    /// Whether the dial holds any station.
+    #[must_use]
+    pub fn dial_holds(&self) -> bool {
+        total(self.m, self.cloud.as_deref(), self.m.tune.band) > 0
     }
 
     /// The dial turned `by` stations (the D-pad, the pen); `true` if it

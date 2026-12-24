@@ -470,9 +470,20 @@ impl<H: Host> View<'_, H> {
                 }
             }
             Event::PenUp { x, y } => {
-                if self.m.tune.grab.take().is_some() {
+                if let Some((gx, from)) = self.m.tune.grab.take() {
                     *stroke = None;
                     self.s.down = None;
+                    // R1033 (the owner: the dial "does nothing when clicked
+                    // on"): a tap, not a turn, tunes the tick tapped, as a
+                    // finger set on a radio's scale does; on the needle, it
+                    // tunes at once
+                    if self.m.tune.needle == from && x.abs_diff(gx) < crate::tuner::TICK {
+                        let mid = 8 + crate::dial_art::DIAL_W / 2;
+                        let by = (i32::from(x) - i32::from(mid)) / i32::from(crate::tuner::TICK);
+                        if self.tune_turn(by, ms) || by == 0 && self.dial_holds() {
+                            self.m.tune.turned = Some(ms.wrapping_sub(crate::tuner::SETTLE_MS));
+                        }
+                    }
                     return Reply::Animate;
                 }
                 if core::mem::take(&mut self.m.voluming) {

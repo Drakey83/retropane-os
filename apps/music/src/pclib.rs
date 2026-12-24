@@ -107,7 +107,14 @@ pub struct Page {
     /// The radio dial's needle, where the PC put it (R1014: a genre's first
     /// station, with half a page before it).
     pub needle: Option<u32>,
+    /// R1033: where a genre or a place begins near the page (its place in
+    /// the list, its name's bytes in `text`), the dial's names along it.
+    marks: [(u32, u16, u16); MARKS],
+    nm: usize,
 }
+
+/// A page's marks at most (LegacySync's `radio::MARKS`).
+pub const MARKS: usize = 12;
 
 impl Default for Page {
     fn default() -> Self {
@@ -126,6 +133,8 @@ impl Page {
             from: 0,
             next: None,
             needle: None,
+            marks: @each (0, 0, 0),
+            nm: 0,
         })
     }
 
@@ -140,6 +149,8 @@ impl Page {
             from: 0,
             next: None,
             needle: None,
+            marks: [(0, 0, 0); MARKS],
+            nm: 0,
         }
     }
 
@@ -149,6 +160,7 @@ impl Page {
     #[optimize(size)]
     pub fn take(&mut self, body: &[u8]) -> bool {
         (self.n, self.total, self.from, self.next, self.needle) = (0, 0, 0, None, None);
+        self.nm = 0;
         // (cut to the last whole line that fits)
         let room = &body[..body.len().min(BYTES)];
         let Some(end) = room.iter().rposition(|&c| c == b'\n') else {
@@ -176,6 +188,15 @@ impl Page {
                 // (both fit: BYTES is under 64 KB)
                 self.at[self.n] = (at as u16, (to - 1) as u16);
                 self.n += 1;
+            } else if let Some(m) = line.strip_prefix("G\t")
+                && let Some((k, name)) = m.trim_end_matches('\n').split_once('\t')
+                && let Ok(k) = k.parse()
+                && self.nm < MARKS
+                && !name.is_empty()
+            {
+                let start = to - name.len() - 1;
+                self.marks[self.nm] = (k, start as u16, (start + name.len()) as u16);
+                self.nm += 1;
             }
             at = to;
         }
@@ -205,6 +226,13 @@ impl Page {
         let &(a, b) = self.at[..self.n].get(i)?;
         let line = self.text.get(usize::from(a)..usize::from(b))?;
         Row::read(core::str::from_utf8(line).ok()?)
+    }
+
+    /// Mark `k` (R1033): where its genre or place begins, and its name.
+    #[must_use]
+    pub fn mark(&self, k: usize) -> Option<(u32, &[u8])> {
+        let &(i, a, b) = self.marks[..self.nm].get(k)?;
+        Some((i, self.text.get(usize::from(a)..usize::from(b))?))
     }
 
     /// Where the page after this one begins, if the list goes on.
@@ -253,6 +281,22 @@ mod tests {
         // an empty list, its end
         assert!(p.take(b"T\t0\t0\n"));
         assert!(p.is_empty() && p.next().is_none() && p.row(0).is_none());
+    }
+
+    /// R1033: a radio page's marks (where a genre begins near it) kept
+    /// beside its rows, never as one.
+    #[test]
+    fn a_dial_page_keeps_where_its_genres_begin() {
+        let mut p = Page::new();
+        let body = "T\t120\t35\t85\t60\n\
+            Z\thttp://s.example/35\tA\tPop, Japan\t128K MP3\t1\tradio:a\n\
+            G\t0\tPop\nG\t60\tLo-fi\nG\tx\tBad\nG\t70\t\n";
+        assert!(p.take(body.as_bytes()));
+        assert_eq!(p.len(), 1);
+        assert_eq!(p.mark(0), Some((0, &b"Pop"[..])));
+        assert_eq!(p.mark(1), Some((60, &b"Lo-fi"[..])));
+        assert_eq!(p.mark(2), None, "a mark that doesn't read is left out");
+        assert!(p.take(b"T\t0\t0\n") && p.mark(0).is_none());
     }
 
     #[test]

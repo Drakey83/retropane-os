@@ -582,6 +582,17 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
         self.hub.answer()
     }
 
+    /// The link to LegacySync in four bits, for the run's log (R1033):
+    /// 1 it is LegacySync's, 2 connected (sound or answers can come), 4 an
+    /// answer waited for, 8 that answer in.
+    #[must_use]
+    pub fn link(&self) -> u8 {
+        u8::from(self.on)
+            | u8::from(self.on && self.station.now() == Now::Playing) << 1
+            | u8::from(self.hub.waiting()) << 2
+            | u8::from(self.hub.answer().is_some()) << 3
+    }
+
     /// Asks gone unanswered and the connection made again (R943).
     #[must_use]
     pub const fn stalls(&self) -> u16 {

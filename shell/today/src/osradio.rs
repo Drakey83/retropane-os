@@ -487,6 +487,17 @@ pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
             "hub: unanswered 8 s, made again ({n})"
         );
     }
+    // R1033 (today-0243: the dial's pages asked five times and none came,
+    // with nothing in the log to say whether the link was ever up): the
+    // link's state said each time it changes
+    static LINK: rt::Global<u8> = rt::Global::new(0);
+    let l = R.with(|r| r.link());
+    if LINK.with(|s| core::mem::replace(s, l)) != l {
+        let _ = rp_logln!(
+            rp_hal_x51v::devices::RunLog,
+            "hub: link {l:#x} at {now} ms (1 LegacySync's, 2 connected, 4 asked, 8 answered)"
+        );
+    }
     if STATIONS.is_some() {
         check(now);
     }

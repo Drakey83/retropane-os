@@ -2315,6 +2315,67 @@ const RADIO_PAGE: &str = "T\t3\t0\t\t\n\
     Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y2\n\
     Z\thttp://jazz.example:8000/live\tHarbor Jazz FM\tJazz, United States\t192K MP3\t9\tradio:h3\n";
 
+/// R1033 (the owner, 2026-12-23: the dial "does nothing when clicked on or
+/// with the dpad usage"): a tap on the scale tunes the tick tapped, a drag
+/// turns it a station a tick, Enter on it tunes the station under the
+/// needle, and each plays once it rests.
+#[test]
+fn the_dial_tunes_where_it_is_tapped_dragged_or_entered() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    let g = p.spot(Spot::Music(Target::Dial)).expect("the dial");
+    let mid = 8 + crate::dial_art::DIAL_W / 2;
+    // a tap two ticks right of the needle: the third station, tuned
+    pc.asked.clear();
+    tap(&mut p, mid + 2 * crate::tuner::TICK + 1, g.y + 70);
+    assert_eq!(p.lib.m.tune.needle, 2);
+    pc.run(&mut p, &mut ms, 30);
+    assert!(
+        pc.asked.iter().any(|a| a == "CARDHUB ask play radio:h3"),
+        "{:?}",
+        pc.asked
+    );
+    // a drag a tick and a half to the right: the scale follows the pen,
+    // the station to its left comes under the needle
+    p.ev(
+        Event::PenDown {
+            x: mid,
+            y: g.y + 70,
+        },
+        &ctx(0),
+    );
+    p.ev(
+        Event::PenMove {
+            x: mid + 9,
+            y: g.y + 70,
+        },
+        &ctx(5),
+    );
+    p.ev(
+        Event::PenUp {
+            x: mid + 9,
+            y: g.y + 70,
+        },
+        &ctx(10),
+    );
+    assert_eq!(p.lib.m.tune.needle, 1);
+    // Enter on the dial: the station under the needle, at once
+    pc.asked.clear();
+    p.view().act(Spot::Music(Target::Dial));
+    pc.run(&mut p, &mut ms, 30);
+    assert!(
+        pc.asked.iter().any(|a| a == "CARDHUB ask play radio:y2"),
+        "{:?}",
+        pc.asked
+    );
+}
+
 /// R1013, R1014 (the owner's picks H3 + F3): the tuner reads its dial's
 /// page from LegacySync, the D-pad turns it, and once it rests the station
 /// under the needle plays with its sleeve asked for first, over the one

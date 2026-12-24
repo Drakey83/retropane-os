@@ -59,11 +59,24 @@ fn a_page_is_the_libraries_lines_with_where_the_needle_goes() {
         l.next(),
         Some("Z\thttp://s.example/50\tStation 50\tPop, Japan\t128K MP3\t50\tradio:id50")
     );
-    assert_eq!(p.lines().count(), 51);
+    assert_eq!(p.lines().filter(|l| !l.starts_with("G\t")).count(), 51);
+    // (Pop, which the reach opens in, from where it began)
+    assert!(p.ends_with("G\t0\tPop\nG\t60\tJazz\n"), "{p}");
     // a genre's first station: the page from half a page before it
     let p = d.page("r=genres&at=jazz").unwrap();
     assert!(p.starts_with("T\t120\t35\t85\t60\n"), "{p}");
     assert!(d.page("r=genres&at=polka").is_err());
+    // R1033: where each genre begins near the page, after its stations
+    let marks: Vec<&str> = p.lines().filter(|l| l.starts_with("G\t")).collect();
+    assert!(
+        !marks.is_empty() && marks.len() <= super::MARKS,
+        "{marks:?}"
+    );
+    assert!(
+        p.lines()
+            .skip_while(|l| !l.starts_with('G'))
+            .all(|l| l.starts_with('G'))
+    );
     assert!(d.page("r=nothing").is_err());
 }
 
@@ -170,4 +183,68 @@ fn the_real_directory() {
         std::fs::write(out.join(format!("sleeve{k}.jpg")), &b).unwrap();
         println!("{line} -> {} bytes", b.len());
     }
+}
+
+/// R1023/R1024 probe (run by hand, `--ignored`): the dial's Popular page
+/// read from the real directory, as the X51v asks it.
+#[test]
+#[ignore = "reads the internet"]
+fn probe_the_popular_page_from_the_directory() {
+    let d = super::Directory::default();
+    let t = std::time::Instant::now();
+    let p = d.page("r=popular");
+    eprintln!(
+        "{:?} in {:?}",
+        p.as_ref().map(|s| &s[..s.len().min(300)]),
+        t.elapsed()
+    );
+    assert!(p.is_ok());
+}
+
+/// Probe (run by hand, `--ignored`): the running LegacySync asked a radio
+/// page over the dock's sealed link, as the X51v asks it.
+#[test]
+#[ignore = "needs the running LegacySync"]
+fn probe_the_sealed_link() {
+    use rp_hublink::near;
+    use std::io::{Read, Write};
+    let dir = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("LegacySync");
+    let key = std::fs::read_to_string(dir.join("spotify-key.txt")).unwrap();
+    let key = key.trim();
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", 8443)).unwrap();
+    c.set_read_timeout(Some(std::time::Duration::from_secs(12)))
+        .unwrap();
+    let x = [5u8; near::NONCE];
+    c.write_all(&near::hello(&x)).unwrap();
+    let mut pc = [0u8; near::NONCE];
+    c.read_exact(&mut pc).unwrap();
+    let (mut up, mut down) = near::ways(key.as_bytes(), &x, &pc);
+    let mut send = |c: &mut std::net::TcpStream, b: &[u8]| {
+        let mut f = vec![0u8; b.len() + near::OVER];
+        f[2..2 + b.len()].copy_from_slice(b);
+        let n = up.seal(&mut f, b.len());
+        c.write_all(&f[..n]).unwrap();
+    };
+    send(
+        &mut c,
+        format!("GET /link?k={key} HTTP/1.1\r\nHost: legacysync\r\n\r\n").as_bytes(),
+    );
+    send(&mut c, b"1 sound 0\n2 page r=popular&from=0\n");
+    let mut all = Vec::new();
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 10 {
+        let mut h = [0u8; 2];
+        if c.read_exact(&mut h).is_err() {
+            break;
+        }
+        let n = near::length(h).unwrap();
+        let mut f = vec![0u8; 2 + n];
+        f[..2].copy_from_slice(&h);
+        c.read_exact(&mut f[2..]).unwrap();
+        assert!(down.open(&mut f), "a frame that didn't open");
+        all.extend_from_slice(&f[2..f.len() - 16]);
+    }
+    let s = String::from_utf8_lossy(&all);
+    eprintln!("{} bytes; head {:?}", all.len(), &s[..s.len().min(160)]);
+    assert!(all.windows(2).any(|w| w == [b'L', 2]), "no page came");
 }

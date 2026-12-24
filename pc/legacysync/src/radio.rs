@@ -417,7 +417,11 @@ impl Directory {
         } else {
             at
         };
-        Ok(lines(&rows, from, Some(at)))
+        let mut out = lines(&rows, from, Some(at));
+        if matches!(list, "genres" | "places") {
+            marks(&rows, from, &mut out);
+        }
+        Ok(out)
     }
 
     /// A search: the stations named so, and the genres and places that
@@ -546,6 +550,38 @@ fn lines(rows: &[Station], from: usize, at: Option<usize>) -> String {
     }
     out
 }
+
+/// R1033 (the owner's F3 dial: its genres named along the top, across the
+/// whole scale): where each group begins near the page, a `G` line each
+/// after the stations (`G<tab>index<tab>name`), so the X51v names the dial
+/// past the page's own rows. At most [`MARKS`]; a row reader that doesn't
+/// know them skips them.
+fn marks(rows: &[Station], from: usize, out: &mut String) {
+    let lo = from.saturating_sub(MARK_REACH);
+    let hi = (from + PAGE + MARK_REACH).min(rows.len());
+    let mut n = 0;
+    // (the group the reach opens in, from where it began: the dial's left
+    // edge is named too)
+    let first = rows.get(lo).map_or(lo, |s| {
+        rows[..lo]
+            .iter()
+            .rposition(|r| r.group != s.group)
+            .map_or(0, |k| k + 1)
+    });
+    for i in core::iter::once(first).chain(lo + 1..hi) {
+        let g = &rows[i].group;
+        let begins = i == 0 || rows[i - 1].group != *g;
+        if begins && !g.is_empty() && n < MARKS {
+            out.push_str(&format!("G\t{i}\t{}\n", clean(g)));
+            n += 1;
+        }
+    }
+}
+
+/// A page's marks at most, and how far past it they reach: the dial shows
+/// 38 stations either side of its needle, the needle anywhere in the page.
+pub const MARKS: usize = 12;
+const MARK_REACH: usize = 40;
 
 fn row(s: &Station) -> String {
     let by = match (s.group.is_empty(), s.more.is_empty()) {

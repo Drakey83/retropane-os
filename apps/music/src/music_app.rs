@@ -1708,7 +1708,12 @@ impl<H: Host> View<'_, H> {
         }
         if matches!(
             t,
-            Target::Band(_) | Target::TuneSave | Target::Near(_) | Target::Jump(_) | Target::Tuner
+            Target::Band(_)
+                | Target::TuneSave
+                | Target::Near(_)
+                | Target::Jump(_)
+                | Target::Tuner
+                | Target::Dial
         ) {
             let now = self.m.tune.now;
             return Some(self.tuner_act(t, now));
