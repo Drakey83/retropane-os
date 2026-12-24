@@ -1001,8 +1001,11 @@ mod tests {
         demo_v(&v)
     }
 
+    /// One test frame: origin, in the air, buttons, its messages, downward speed.
+    type Frame<'a> = ([f32; 3], bool, u16, &'a [u8], f32);
+
     /// As [`demo`], each frame with its downward speed.
-    fn demo_v(frames: &[([f32; 3], bool, u16, &[u8], f32)]) -> Vec<u8> {
+    fn demo_v(frames: &[Frame]) -> Vec<u8> {
         let mut seg = Vec::new();
         for &(org, air, buttons, msg, vz) in frames {
             seg.push(1u8);
@@ -1204,7 +1207,7 @@ mod tests {
     #[test]
     fn a_fall_cut_short_by_slopes_is_a_slide() {
         let run = |cut: bool| {
-            let mut f: Vec<([f32; 3], bool, u16, &[u8], f32)> = Vec::new();
+            let mut f: Vec<Frame> = Vec::new();
             for i in 0..30u8 {
                 f.push(([f32::from(i) * 10.0, 0.0, 36.0], false, 0, b"", 0.0));
             }

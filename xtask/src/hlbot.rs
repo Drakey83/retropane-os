@@ -496,10 +496,11 @@ pub fn walks(lines: &str) -> Vec<Walk> {
             }
         } else if let Some(rest) = l.strip_prefix("on ") {
             let map = rest.split([' ', ':']).next().unwrap_or("");
-            if rest.contains(" s in, point ") && out.last().is_some_and(|w| w.map == map) {
-                if let Some(p) = place(l) {
-                    out.last_mut().unwrap().at.push(p);
-                }
+            if rest.contains(" s in, point ")
+                && out.last().is_some_and(|w| w.map == map)
+                && let Some(p) = place(l)
+            {
+                out.last_mut().unwrap().at.push(p);
             }
         } else if let Some(rest) = l.strip_prefix("assist ") {
             let map = rest
@@ -507,17 +508,18 @@ pub fn walks(lines: &str) -> Vec<Walk> {
                 .nth(1)
                 .and_then(|r| r.split(':').next())
                 .unwrap_or("");
-            if rest.contains(": put ") && out.last().is_some_and(|w| w.map == map) {
-                if let Some(p) = place(l) {
-                    out.last_mut().unwrap().put_ons.push(p);
-                }
+            if rest.contains(": put ")
+                && out.last().is_some_and(|w| w.map == map)
+                && let Some(p) = place(l)
+            {
+                out.last_mut().unwrap().put_ons.push(p);
             }
         } else if l.contains(" left for ") {
             let map = l.split(' ').next().unwrap_or("");
-            if out.last().is_some_and(|w| w.map == map) {
-                if let Some(p) = place(l) {
-                    out.last_mut().unwrap().at.push(p);
-                }
+            if out.last().is_some_and(|w| w.map == map)
+                && let Some(p) = place(l)
+            {
+                out.last_mut().unwrap().at.push(p);
             }
         }
     }
