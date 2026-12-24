@@ -1312,6 +1312,43 @@ fn play_after_a_restart_resumes_the_last_song() {
     assert_eq!(a.arg.get(), b"seek 491", "where it was");
 }
 
+/// R1060 (the owner's photo, 2026-12-24: Best Of Rock.FM tuned and
+/// playing on Radio, the bar at the foot still "The Dance, Garth Brooks"
+/// with Play): the last card song, kept to play again, never stands in
+/// for a station that plays; the bar and the deck show the station.
+#[test]
+fn a_playing_station_is_on_the_bar_not_the_last_card_song() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc {
+        card: Some(6),
+        ..Pc::default()
+    };
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    let card = p.lib.m.lib.songs[6].title.get().to_vec();
+    let len = p.lib.m.lib.songs[6].secs;
+    assert!(len > 20, "{len}");
+    // the card song kept to play again, as after its pause
+    p.lib.m.resume = Some((6, 10, len));
+    pc.card = None;
+    pc.radio_title = "Weezer - Buddy Holly".into();
+    pc.run_in(&mut p, &mut ms, 40, &full, true);
+    assert!(p.lib.m.cued().is_none(), "nothing cued over the station");
+    let t = texts(&draw_in(&mut p, &full(ms)));
+    assert!(
+        t.contains(&b"Buddy Holly".to_vec()),
+        "the station's song on the bar: {t:?}"
+    );
+    assert!(!t.contains(&card), "the card song gone from the bar: {t:?}");
+    // the station stopped: the card song is ready again
+    pc.radio_title = "".into();
+    p.lib.m.station = None;
+    assert!(p.lib.m.cued().is_some(), "ready where it was left");
+}
+
 /// R1030 (the owner: "it should always display whatever was last
 /// played ready to play again"): a station the last played is kept; after
 /// a restart the deck shows it, ready, and Play tunes it again.

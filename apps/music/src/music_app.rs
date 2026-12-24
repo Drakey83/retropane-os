@@ -3546,6 +3546,13 @@ impl Music {
     /// same song), short of its last 5 s.
     #[must_use]
     pub fn cued(&self) -> Option<Playing> {
+        // R1060 (the owner's photo, 2026-12-24: Best Of Rock.FM playing,
+        // the bar under it still "The Dance, Garth Brooks" with Play): a
+        // station on or coming on is what plays; the last card song waits
+        // behind it, never shown in its place
+        if self.station.is_some_and(|s| matches!(s.phase, b'c' | b'p')) {
+            return None;
+        }
         let (n, secs, len) = self.resume?;
         let s = self
             .lib
