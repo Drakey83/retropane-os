@@ -3680,13 +3680,12 @@ fn a_stations_song_has_its_cover_on_the_hero_without_legacysync() {
         panic!("the next song's cover: {:?}", p.lib.m.cover)
     };
     assert!(!p.lib.song_swap, "the new song's picture in");
-    assert_eq!(
+    assert!(
         pc.asked
             .iter()
             .filter(|a| a.starts_with("CARDHUB take"))
             .count()
             >= 2,
-        true,
         "each song's picture read: {:?}",
         pc.asked
     );
