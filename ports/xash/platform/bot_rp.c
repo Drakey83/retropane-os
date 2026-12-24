@@ -1139,11 +1139,18 @@ static int Bot_DoorAt( edict_t *me, const botpoint_t *p )
    (c1a4's ring, 40 over the floor all the way round) leaves such points;
    under one, he is where it says (K13 PC: put on 18 times round the ring,
    each time already under the point). A ledge's point has its floor at
-   its height and is not this. */
+   its height and is not this. Only with him standing on something, off
+   any ladder, for a point that isn't a climb's: a ladder's top hangs over
+   the open shaft he climbs, so mid-climb its points were "reached" and he
+   stepped off halfway up (K13 PC: c1a1d's first ladder, 70 under its
+   top, fell 200 and was put on; 25 such falls in the run) */
 static int Bot_InAirOver( edict_t *me, const botpoint_t *p, const vec3_t feet )
 {
 	vec3_t  a, b;
 	trace_t tr;
+
+	if( !( me->v.flags & FL_ONGROUND ) || me->v.movetype == MOVETYPE_FLY || p->act == ACT_CLIMB )
+		return 0;
 
 	VectorSet( a, p->x, p->y, p->z + 1.0f );
 	VectorSet( b, p->x, p->y, feet[2] - 4.0f );
