@@ -328,6 +328,14 @@ stack). Device checks: R953, R954, R982 (the radar), R984 (the Thumb
 image's speed), R987 (TLS's program), R989 (the log's records); R988
 moves `radios.rs`'s lines after the Bluetooth merge. The steps and each
 commit's bytes: research/os-slim-2026-12-21.md.
+2026-12-23 night (the owner's base branch; every bug he reports fixed
+here): the radio dial rebuilt to F3 (R1033); today-0244 proved the relay's
+PIPE OPEN read the port as a body length (fixed, bde094da), today-0245
+that the X51v's dock call was timed from its queueing and its failed link
+never made again (fixed, 6e4819ff, not yet on the device). Next: the kit
+of 6e4819ff once the loader is up, Radio's stations in, then tap, drag
+and D-pad on the dial; R1032 (A50 lag after a reconnect) and R1034 (the
+controller's nameless bond) are the Bluetooth line's.
 
 **Set aside until 1-4 are done:** voice recording's rest and the Record
 button (R832; the driver layer 0422cebb and the encoder 01c5d542 are
