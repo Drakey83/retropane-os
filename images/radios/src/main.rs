@@ -7,17 +7,17 @@
 //!    store the Wireless app writes, else `network.txt`) from the card.
 //! 2. ADR-0029's generator, timed.
 //! 3. The chip up; three whole scans (R942: a start that hears nothing).
-//!    Then a command sent after the receive ring was left unread, as the
-//!    driver sends it and with the ring flushed first: which of them the
-//!    firmware falls silent after (R652, met in this image's first run).
+//!    Then each command sent after the receive ring was left unread, and
+//!    the driver's own way with the ring flushed first: which of them the
+//!    firmware falls silent after (R652, met in this image's first runs).
 //! 4. Five joins of the saved network, timed part by part (R888): asking
 //!    for any address, twice for the one it had, for any again, and as a new
 //!    station (our address changed without a new bring-up).
 //! 5. Pings; a look round the other channels while joined, the access point
 //!    told we doze meanwhile (R888: whether a quick join can leave the list
-//!    of networks for later); then the ring left unread until the chip's
-//!    firmware restarts itself (3 s at most: the first run's 400 ms didn't),
-//!    and the association carried on (R935), three times.
+//!    of networks for later); then the ring left unread 400 ms and the chip
+//!    started again (its firmware restarted itself in none of six, 3 s
+//!    unread among them), and the association carried on (R935), three times.
 //! 6. The access point gone quiet (the receiver put on another channel):
 //!    how long until the session says so, and the join after it (R935).
 //! 7. Power save off, every beacon, every fifth (R693): pings, and how much
@@ -93,7 +93,7 @@ mod image {
     const RUN_MS: u64 = 6 * 60 * 1000;
     /// The ring left unread this long restarts the firmware (acx100.md:
     /// about 150 ms with frames arriving).
-    const UNREAD_MS: u32 = 3000;
+    const UNREAD_MS: u32 = 400;
     /// The pings' payloads: small, and nearly a whole Ethernet frame.
     const DATA: [u8; 1400] = {
         let mut a = [0u8; 1400];
@@ -237,8 +237,18 @@ mod image {
             let end = now_ms() + ms;
             let mut last = clock_us();
             loop {
-                let Some(s) = self.s.as_mut() else {
-                    return false;
+                let Some(s) = self.s.as_mut().filter(|s| s.down().is_none()) else {
+                    // no session, or one over: the time and `side` all the same (the
+                    // second run's searches were never read, its loopback
+                    // never paced)
+                    side();
+                    let _ = self.r.flush();
+                    if now_ms() >= end {
+                        return false;
+                    }
+                    rt::delay_us(1000);
+                    rt::check_in();
+                    continue;
                 };
                 let at = clock_us();
                 self.gap_us = self.gap_us.max(at - last);
@@ -402,7 +412,7 @@ mod image {
                         let _ = writeln!(out, "  refused for now: again in {ms} ms");
                         let end = now_ms() + u64::from(ms);
                         while now_ms() < end {
-                            let _ = self.r.flush(clock_us);
+                            let _ = self.r.flush();
                             nap(NAP_US);
                         }
                     }
@@ -1020,50 +1030,58 @@ mod image {
         }
     }
 
-    /// What a command does when the receive ring is full or nearly (R652's
-    /// silence, met twice in night-radios-0001): the network's channel
-    /// heard, the ring left unread, then the channel's two commands, as
-    /// the driver sends them or with the ring flushed and taken back first.
+    /// Which commands silence the firmware when frames wait in its ring
+    /// (R652; the last run: a channel's two commands, with the ring part
+    /// full): each sent as it is, the ring left unread first, then the
+    /// driver's own way (the ring flushed).
     #[inline(never)]
     fn full_ring<B: RegisterBus>(out: &mut Log<'_, '_>, w: &mut Wifi<B>) {
-        let ch = w.bss.channel;
-        let mut pause = || rt::check_in();
-        // (runs, silent after) for each way
-        let mut sums = [(0u32, 0u32); 2];
-        for unread in [0u64, 60, 120, 180, 240, 400] {
-            for way in [0usize, 1, 0, 1] {
+        use rp_drv_acx100::cmd;
+        let (ch, bss) = (w.bss.channel, w.bss);
+        let mut p = || rt::check_in();
+        for kind in [
+            "nothing sent",
+            "ENABLE_TX",
+            "ENABLE_RX",
+            "both",
+            "a setting",
+            "JOIN",
+            "the driver's tune",
+            "the driver's join",
+        ] {
+            let (mut runs, mut part, mut silent, mut held_at) = (0u32, 0u32, 0u32, [0u16; 9]);
+            for unread in [30u32, 60, 100, 140, 45, 80, 120, 160, 70] {
                 let _ = w.r.tune(ch);
-                let before = w.count(200);
-                rt::delay_us(1000 * unread as u32);
-                let held = w.r.chip().rx_state(&mut pause);
-                let fell = w.r.restarted();
-                let flushed = (way == 1).then(|| w.r.flush(clock_us));
-                let after_flush = w.r.chip().rx_state(&mut pause);
-                let e = w.r.tune(ch);
-                let first = w.count(400);
-                let then = w.count(400);
-                let silent = e.is_err() || then == 0;
-                sums[way].0 += 1;
-                sums[way].1 += u32::from(silent);
-                if silent || fell || unread >= 180 {
-                    let _ = writeln!(
-                        out,
-                        "    unread {unread} ms, {}: heard {before}; (held, given back) {held:?}, restarted {fell}; flushed {flushed:?} {after_flush:?}; the command {e:?}; then {first} and {then} frames, restarted {}",
-                        if way == 1 { "flushed" } else { "as sent" },
-                        w.r.restarted()
-                    );
-                }
-                if silent || w.r.restarted() {
+                w.count(150);
+                rt::delay_us(1000 * unread);
+                let held = w.r.chip().rx_state(&mut p).map_or(99, |h| h.0);
+                let c = w.r.chip();
+                let e = match kind {
+                    "ENABLE_TX" => c.command(cmd::ENABLE_TX, &[ch], &mut [], 100, &mut p),
+                    "ENABLE_RX" => c.command(cmd::ENABLE_RX, &[ch], &mut [], 100, &mut p),
+                    "both" => c.enable(ch, &mut p),
+                    "a setting" => w.r.share_air(false),
+                    "JOIN" => c.join(&bss, &mut p),
+                    "the driver's tune" => w.r.tune(ch),
+                    "the driver's join" => w.r.join(&bss),
+                    _ => Ok(()),
+                };
+                w.count(300);
+                let quiet = e.is_err() || w.count(300) == 0;
+                if quiet {
+                    held_at[silent as usize] = held;
                     let _ = w.heal();
                 }
-                rt::check_in();
+                runs += 1;
+                part += u32::from((1..16).contains(&held));
+                silent += u32::from(quiet);
             }
+            let _ = writeln!(
+                out,
+                "  {kind}: silent {silent} of {runs} ({part} with the ring part full); held when it was: {:?}",
+                &held_at[..silent as usize]
+            );
         }
-        let _ = writeln!(
-            out,
-            "  a command after an unread ring: as the driver sends it {} silent of {}, flushed first {} of {}",
-            sums[0].1, sums[0].0, sums[1].1, sums[1].0
-        );
     }
 
     /// Every other channel listened to for a beacon interval while joined:

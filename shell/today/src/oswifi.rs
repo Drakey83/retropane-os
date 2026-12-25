@@ -1561,7 +1561,9 @@ impl Wifi {
         };
         let snonce = draw();
         let Some(r) = self.radio.as_mut() else { return };
-        if let Err(e) = r.join(&bss) {
+        // the channel's receiver and transmitter first: a chip just started
+        // again sends nothing on a JOIN alone (wifistart-83)
+        if let Err(e) = r.tune(bss.channel).and_then(|()| r.join(&bss)) {
             let _ = rp_logln!(RunLog, "wi-fi: JOIN refused: {e:?}");
             self.join_again((bss, self.level), now, 0, true);
             return;

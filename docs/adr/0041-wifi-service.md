@@ -109,6 +109,17 @@ Rule 0: 802.11 names the comeback time and leaves the rest to the station;
 ours also suspects its own chip first, which no standard says, because it
 was the chip both times it was seen here.
 
+- **R13. The receive ring is flushed before a channel change or a JOIN.**
+  Frames of the channel being left are given back unread and the chip
+  takes its descriptors again before it is commanded: with the ring part
+  full those commands silenced the firmware (acx100.md; none of 12 flushed
+  first). A join also sets its channel's receiver and transmitter before
+  JOIN, since a chip just started again sends nothing on JOIN alone.
+
+Rule 0: Windows Mobile's interrupt keeps its ring near empty, so it never
+met this; ours, polled, empties it exactly when it matters, for a few
+register reads.
+
 ## Rule 0
 
 Windows Mobile's stack answers ARP in TCP/IP, above the NDIS miniport,
