@@ -324,8 +324,15 @@ fn c_artists(f: &mut Frame, cx: &Ctx) {
     }
 }
 
-/// A genre: its words, the photograph it is known by, its covers.
-const GENRES: [(&[u8], &[u8], &str, &[&str]); 4] = [
+/// A genre or a playlist: its words, the photograph it is known by, its
+/// covers.
+type Kind = (
+    &'static [u8],
+    &'static [u8],
+    &'static str,
+    &'static [&'static str],
+);
+const GENRES: [Kind; 4] = [
     (
         b"Country",
         b"5 artists, 118 songs",
@@ -373,7 +380,7 @@ fn b_genres(f: &mut Frame, cx: &Ctx) {
     }
 }
 
-fn shelves(f: &mut Frame, cx: &Ctx, rows: &[(&[u8], &[u8], &str, &[&str])]) {
+fn shelves(f: &mut Frame, cx: &Ctx, rows: &[Kind]) {
     for (k, (name, note, _, covers)) in rows.iter().take(3).enumerate() {
         let r = Rect::new(X, TOP + k as u16 * 123, WD, 119);
         let n = 74;
@@ -410,7 +417,7 @@ fn cloud(f: &mut Frame, cx: &Ctx, y: u16) {
     }
 }
 
-const LISTS: [(&[u8], &[u8], &str, &[&str]); 4] = [
+const LISTS: [Kind; 4] = [
     (
         b"Favorites",
         b"7 songs",
