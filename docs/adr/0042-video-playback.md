@@ -99,6 +99,8 @@ in the host tests (6,000 rounds in `lib/mpeg4`, 240 whole films in
   byte for byte, and a second run held all 534: every one exact. The
   one underrun some plays flag is the plane's switch-on (a third run).
   Switching it on by the chip's list at line 643 does not end it (a
-  fourth run). Not shown yet: that setting it up between two refreshes
-  as well does. Numbers in 2700g.md
+  fourth run). Setting the plane up
+  first and switching it on a refresh later does (a sixth image: no flag
+  in seven plays). A film shown enlarged may still start with one mixed
+  refresh, 17 ms. Numbers in 2700g.md
   "Whole films".
