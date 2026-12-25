@@ -12,7 +12,8 @@ use crate::{
     ahead::{Ahead, Fetch, Near},
     clip::{self, Clip, Source, Stream},
     draw::{Frames, SUM, Turn, add, picture},
-    play::{Clock, Drawn, Player, Stop},
+    play::{Clock, Drawn, Player, Stop, through},
+    sound::{Room, Voice},
 };
 
 const AVI: &[u8] = include_bytes!("../testdata/small.avi");
@@ -161,6 +162,127 @@ fn every_picture_is_shown_in_order_at_its_time() {
 }
 
 #[test]
+fn through_gives_every_picture_once() {
+    for film in [AVI, MP4] {
+        let mut file = film;
+        let clip = Clip::open(&mut file, room()).unwrap();
+        let mut decoder = Box::new(Decoder::new());
+        let mut ring = vec![0; 24 * 1024];
+        let bases: Vec<usize> = (0..6).map(|k| k * ROOM).collect();
+        let mut player =
+            Player::new(clip, &mut decoder, &mut ring, &bases, ROOM, Turn::Upright).unwrap();
+        let mut unit = chip(6);
+        let mut got = Vec::new();
+        let count = through(
+            &mut player,
+            &mut decoder,
+            &mut unit,
+            6 * ROOM,
+            &mut file,
+            |unit, _, s| got.push((s.time, sum(unit, s.at))),
+        );
+        assert_eq!(count, Ok(50));
+        let want: Vec<_> = (0..).map(|k| k * EACH).zip(straight(film)).collect();
+        assert_eq!(got, want);
+    }
+}
+
+/// `clip`'s decoders, for as long as the test.
+fn voices() -> Room<'static> {
+    Room {
+        mp3: Box::leak(Box::new(rp_mp3::Decoder::new())),
+        aac: rp_aac::Decoder::make(Box::leak(Box::new(core::mem::MaybeUninit::uninit()))),
+        arena: vec![0; rp_aac::ARENA].leak(),
+        work: Box::leak(Box::default()),
+    }
+}
+
+/// How often a sound crosses zero upward each second, its largest sample.
+fn tone(s: &[i16], rate: u32) -> (u32, i16) {
+    let up = s.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
+    let top = s.iter().map(|x| x.saturating_abs()).max().unwrap();
+    ((up as f64 * f64::from(rate) / s.len() as f64) as u32, top)
+}
+
+#[test]
+fn the_sound_is_whole_and_its_own_length() {
+    for film in [AVI, MP4] {
+        let mut file = film;
+        let mut clip = Clip::open(&mut file, room()).unwrap();
+        let mut voice = Voice::new(&clip, voices()).unwrap();
+        assert_eq!((voice.rate(), voice.channels()), (44_100, 1));
+        let (mut all, mut packets, mut last) = (Vec::new(), Vec::new(), 0);
+        while let Some(p) = clip.next(&mut file) {
+            if p.stream != Stream::Sound {
+                continue;
+            }
+            // Each packet's own time is where its samples start.
+            let at = all.len() as i64 * 1_000_000 / 44_100;
+            assert!((p.time - at).abs() < 30_000, "{} at {at}", p.time);
+            let b = &film[p.at as usize..][..p.len as usize];
+            packets.extend_from_slice(b);
+            let mut at = 0;
+            while let Some(n) = voice.next(b, &mut at) {
+                all.extend_from_slice(&voice.samples(0)[..n]);
+            }
+            last = p.time;
+        }
+        assert!(last > 1_900_000);
+        assert!((86_000..92_000).contains(&all.len()), "{}", all.len());
+        // ffmpeg's tone is 440 Hz (its beeps are few), an eighth of full.
+        let (hz, top) = tone(&all[8_000..40_000], 44_100);
+        assert!(
+            (430..520).contains(&hz) && (2_000..8_000).contains(&top),
+            "{hz} {top}"
+        );
+        if clip.sound != clip::Coding::Mp3 {
+            continue;
+        }
+        // The same bytes cut anywhere are the same sound.
+        for cut in [1, 7, 104, 1_000, 5_000] {
+            let mut voice = Voice::new(&clip, voices()).unwrap();
+            let mut got = Vec::new();
+            for b in packets.chunks(cut) {
+                let mut at = 0;
+                while let Some(n) = voice.next(b, &mut at) {
+                    got.extend_from_slice(&voice.samples(0)[..n]);
+                }
+            }
+            assert!(got == all, "cut by {cut}: {} of {}", got.len(), all.len());
+        }
+    }
+}
+
+#[test]
+fn damaged_sound_never_stops_or_takes_the_place_of_time() {
+    let mut seed = 0x0440_1105_u32;
+    for film in [AVI, MP4] {
+        let mut file = film;
+        let mut clip = Clip::open(&mut file, room()).unwrap();
+        let mut voice = Voice::new(&clip, voices()).unwrap();
+        let mut made = 0;
+        while let Some(p) = clip.next(&mut file) {
+            if p.stream != Stream::Sound {
+                continue;
+            }
+            let mut b = film[p.at as usize..][..p.len as usize].to_vec();
+            for _ in 0..if b.len() > 8 { 3 } else { 0 } {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                // The header kept: a lost one is another frame's length.
+                let at = 4 + (seed >> 8) as usize % (b.len() - 4);
+                b[at] = seed as u8;
+            }
+            let mut at = 0;
+            while let Some(n) = voice.next(&b, &mut at) {
+                assert!(n <= crate::sound::MOST && voice.samples(0).len() >= n);
+                made += n;
+            }
+        }
+        assert!((86_000..92_000).contains(&made), "{made}");
+    }
+}
+
+#[test]
 fn the_file_kinds_agree() {
     assert_eq!(straight(AVI), straight(MP4));
 }
@@ -203,12 +325,16 @@ fn a_long_stall_jumps_to_a_key_picture_and_is_right_again() {
 fn a_seek_shows_the_picture_asked_for() {
     for film in [AVI, MP4] {
         let want = straight(film);
-        for k in [0, 1, 7, 12, 13, 25, 36, 44, 49] {
+        for k in 0..50 {
             let run = play(film, 6, Some(k * EACH), |_| 1_000);
             let first = run.shown[0];
-            assert_eq!(first.0, k * EACH);
+            assert_eq!(first.0, k * EACH, "{:?} {:?}", &film[..4], run.counts);
             assert_eq!(first.2, want[k as usize], "picture {k}");
             assert_eq!(run.shown.len(), 50 - k as usize, "from {k}");
+            // A time inside a picture is that picture, not the next.
+            let run = play(film, 6, Some(k * EACH + EACH / 2), |_| 500);
+            assert_eq!(run.shown[0].0, k * EACH);
+            assert_eq!(run.shown[0].2, want[k as usize], "inside picture {k}");
         }
     }
 }
@@ -523,4 +649,15 @@ fn a_film_drawn_turned_is_the_film_turned() {
         // The same but where a mean of four or a half level is rounded.
         assert_eq!((differ, most), (0, 0), "{turn:?}");
     }
+}
+
+#[test]
+fn a_player_and_a_voice_are_small_enough_to_move() {
+    // An image's stack is 16 KB; these are returned by value.
+    assert!(
+        size_of::<Player<'_>>() < 2_048,
+        "{}",
+        size_of::<Player<'_>>()
+    );
+    assert!(size_of::<Voice<'_>>() < 256);
 }

@@ -72,7 +72,10 @@ impl<S: Source> Source for Near<'_, S> {
 
 /// Packets held at most: both streams' for 8 seconds of a film.
 const PACKETS: usize = 512;
+/// Bytes of the ring for each packet its list has room for.
+const PER_PACKET: usize = 256;
 
+/// What the ring keeps of a packet, in [`Slot`]'s 16 bytes.
 #[derive(Clone, Copy)]
 struct Held {
     stream: Stream,
@@ -80,6 +83,37 @@ struct Held {
     len: u32,
     time: i64,
     done: bool,
+}
+
+/// A [`Held`] as bytes. The list lies in the memory lent for the ring, so
+/// a player is a small value: with the list in it, it was 16 KB, as much
+/// as an image's whole stack.
+type Slot = [u8; 16];
+
+impl Held {
+    fn pack(self) -> Slot {
+        let len = self.len | (self.stream as u32) << 30 | u32::from(self.done) << 31;
+        let mut b = [0; 16];
+        b[..4].copy_from_slice(&self.at.to_le_bytes());
+        b[4..8].copy_from_slice(&len.to_le_bytes());
+        b[8..].copy_from_slice(&self.time.to_le_bytes());
+        b
+    }
+    fn unpack(b: &Slot) -> Self {
+        let [a0, a1, a2, a3, l0, l1, l2, l3, time @ ..] = *b;
+        let len = u32::from_le_bytes([l0, l1, l2, l3]);
+        Self {
+            stream: if len >> 30 & 1 == 0 {
+                Stream::Video
+            } else {
+                Stream::Sound
+            },
+            at: u32::from_le_bytes([a0, a1, a2, a3]),
+            len: len & 0x3FFF_FFFF,
+            time: i64::from_le_bytes(time),
+            done: len >> 31 != 0,
+        }
+    }
 }
 
 /// What [`Ahead::fetch`] did.
@@ -96,7 +130,7 @@ pub enum Fetch {
 /// The ring.
 pub struct Ahead<'a> {
     bytes: &'a mut [u8],
-    held: [Held; PACKETS],
+    held: &'a mut [Slot],
     /// The oldest packet held and the one after the newest, counted from
     /// the film's (or the seek's) start.
     first: u32,
@@ -110,17 +144,14 @@ pub struct Ahead<'a> {
 }
 
 impl<'a> Ahead<'a> {
-    /// A ring in `bytes`.
+    /// A ring in `bytes`, the list of its packets at their end.
     pub fn new(bytes: &'a mut [u8]) -> Self {
+        let packets = (bytes.len() / PER_PACKET).min(PACKETS);
+        let (bytes, list) = bytes.split_at_mut(bytes.len() - packets * size_of::<Slot>());
+        let held = list.as_chunks_mut().0;
         Self {
             bytes,
-            held: [Held {
-                stream: Stream::Video,
-                at: 0,
-                len: 0,
-                time: 0,
-                done: true,
-            }; PACKETS],
+            held,
             first: 0,
             end: 0,
             next: [0; 2],
@@ -149,18 +180,27 @@ impl<'a> Ahead<'a> {
         self.end - self.first
     }
 
+    fn held(&self, n: u32) -> Held {
+        Held::unpack(&self.held[n as usize % self.held.len()])
+    }
+
+    fn hold(&mut self, n: u32, h: Held) {
+        let count = self.held.len();
+        self.held[n as usize % count] = h.pack();
+    }
+
     /// Where `len` bytes fit in one piece.
     fn room(&self, len: usize) -> Option<usize> {
         if self.first == self.end {
             return (len <= self.bytes.len()).then_some(0);
         }
-        if self.end - self.first >= PACKETS as u32 {
+        if self.end - self.first >= self.held.len() as u32 {
             return None;
         }
-        let last = self.held[(self.end - 1) as usize % PACKETS];
+        let last = self.held(self.end - 1);
         let (head, tail) = (
             (last.at + last.len) as usize,
-            self.held[self.first as usize % PACKETS].at as usize,
+            self.held(self.first).at as usize,
         );
         // Strictly before the oldest, so head = tail is never "full".
         if last.at as usize >= tail {
@@ -205,13 +245,14 @@ impl<'a> Ahead<'a> {
                 self.over = true;
                 return Fetch::End;
             }
-            self.held[self.end as usize % PACKETS] = Held {
+            let held = Held {
                 stream: packet.stream,
                 at: at as u32,
                 len: len as u32,
                 time: packet.time,
                 done: false,
             };
+            self.hold(self.end, held);
             self.end += 1;
             return Fetch::Read;
         }
@@ -221,7 +262,7 @@ impl<'a> Ahead<'a> {
     #[must_use]
     pub fn peek(&self, stream: Stream, skip: usize) -> Option<(i64, &[u8])> {
         let h = (self.next[stream as usize]..self.end)
-            .map(|n| &self.held[n as usize % PACKETS])
+            .map(|n| self.held(n))
             .filter(|h| h.stream == stream)
             .nth(skip)?;
         Some((h.time, &self.bytes[h.at as usize..][..h.len as usize]))
@@ -230,16 +271,16 @@ impl<'a> Ahead<'a> {
     /// `stream`'s next packet has been used: its bytes are free once all
     /// before them are.
     pub fn used(&mut self, stream: Stream) {
-        let next = &mut self.next[stream as usize];
-        while *next < self.end {
-            let h = &mut self.held[*next as usize % PACKETS];
-            *next += 1;
+        while self.next[stream as usize] < self.end {
+            let n = self.next[stream as usize];
+            self.next[stream as usize] += 1;
+            let h = self.held(n);
             if h.stream == stream {
-                h.done = true;
+                self.hold(n, Held { done: true, ..h });
                 break;
             }
         }
-        while self.first < self.end && self.held[self.first as usize % PACKETS].done {
+        while self.first < self.end && self.held(self.first).done {
             self.first += 1;
         }
         for n in &mut self.next {

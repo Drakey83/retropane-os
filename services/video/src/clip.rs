@@ -105,6 +105,10 @@ const SETUP: usize = 128;
 /// and opening one took 19 KB of a 16 KB stack.
 pub const ROOM: usize = 2 * TABLES * WINDOW;
 
+/// The most B pictures in a row an AVI's seek allows for (Xvid and DivX
+/// write two or fewer unless told otherwise).
+const STORED_EARLY: i64 = 4;
+
 /// A film's file, opened.
 pub struct Clip<'a> {
     kind: Kind<'a>,
@@ -239,7 +243,11 @@ impl<'a> Clip<'a> {
     /// go by (the place is then unchanged).
     pub fn seek(&mut self, file: &mut impl Source, time: i64) -> Option<i64> {
         match &mut self.kind {
-            Kind::Avi(a, room) => a.seek(file, room, time),
+            // An AVI counts its pictures as they are stored, and a key
+            // picture is stored ahead of the B pictures shown before it,
+            // which need the one before: the key that is up in time is one
+            // stored that much sooner (found by `rp-film`'s seeks).
+            Kind::Avi(a, room) => a.seek(file, room, time - STORED_EARLY * i64::from(self.each)),
             Kind::Mp4([video, sound], rooms) => {
                 let to = video.seek(
                     file,

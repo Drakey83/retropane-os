@@ -34,6 +34,9 @@ pub const MOST_FRAMES: usize = 8;
 /// The fewest it can play with: two anchors, one drawn, one shown and one
 /// the display may still be reading.
 pub const FEWEST_FRAMES: usize = 5;
+/// The smallest ring of packets a player takes (512 KB plays anything
+/// the decoder can keep up with).
+pub const LEAST_RING: usize = 16 * 1024;
 /// This late, the pictures up to the next key one are given up.
 pub const BEHIND: i64 = 400_000;
 /// Pictures lost one after the other before the decoder is called broken.
@@ -91,6 +94,9 @@ pub struct Counts {
     pub faults: u32,
     /// Macroblocks made up for damaged ones.
     pub concealed: u32,
+    /// Clock ticks the CPU stood waiting for room in the decoder's
+    /// queues: part of drawing, and no work.
+    pub waited: u64,
 }
 
 /// The film's time: the sound's when there is any, the wall's between two
@@ -224,7 +230,7 @@ pub struct Player<'a> {
     /// had two.
     met: u32,
     owed: u32,
-    /// Pictures before this time are drawn and not shown (a seek).
+    /// Pictures over by this time are drawn and not shown (a seek).
     start: i64,
     row: u32,
     over: bool,
@@ -249,7 +255,7 @@ impl<'a> Player<'a> {
         each: usize,
         turn: Turn,
     ) -> Result<Self, Stop> {
-        if bases.len() < FEWEST_FRAMES || bases.len() > MOST_FRAMES {
+        if bases.len() < FEWEST_FRAMES || bases.len() > MOST_FRAMES || ring.len() < LEAST_RING {
             return Err(Stop::Size);
         }
         decoder
@@ -309,7 +315,7 @@ impl<'a> Player<'a> {
         self.ahead.used(Stream::Sound);
     }
 
-    /// To the picture at `time`: from the key picture before it, whose
+    /// To the picture that is up at `time`: from the key picture before it, whose
     /// time comes back. The picture on the plane stays until the new one
     /// is due. None where the film can't.
     pub fn seek(&mut self, file: &mut impl Source, time: i64) -> Option<i64> {
@@ -347,7 +353,7 @@ impl<'a> Player<'a> {
 
     /// A whole picture into the queue.
     fn put(&mut self, frame: usize, time: i64) {
-        if time < self.start {
+        if time + self.times.each <= self.start {
             return;
         }
         // Room always: the queue is as long as there are frames.
@@ -394,7 +400,8 @@ impl<'a> Player<'a> {
     /// If the film is far behind `now` and a key picture is read ahead,
     /// up to it.
     fn jump(&mut self, now: i64) {
-        if self.times.least() + BEHIND > now {
+        // The run-up to a place sought is not late: it is before `start`.
+        if self.times.least().max(self.start) + BEHIND > now {
             return;
         }
         // The newest key picture not ahead of the time.
@@ -495,9 +502,10 @@ impl<'a> Player<'a> {
             if !anchor {
                 let due = self.times.least();
                 // Late, or before a seek's place: nothing needs it.
-                if due + self.times.each <= now || due < self.start {
+                let before = due + self.times.each <= self.start;
+                if due + self.times.each <= now || before {
                     let _ = self.times.take();
-                    self.counts.passed += u32::from(due >= self.start);
+                    self.counts.passed += u32::from(!before);
                     continue;
                 }
             }
@@ -548,7 +556,8 @@ impl<'a> Player<'a> {
                 return Ok(Drawn::Starved);
             };
             match picture(decoder, unit, data, &vop, &frames, vram_len) {
-                Ok((report, _)) => {
+                Ok((report, fed)) => {
+                    self.counts.waited += u64::from(fed.waited);
                     self.counts.concealed += report.concealed;
                     self.under = Some(Under { frame: out, time });
                 }
@@ -595,4 +604,39 @@ impl<'a> Player<'a> {
     pub const fn done(&self) -> bool {
         self.over && self.queued == 0 && self.under.is_none()
     }
+}
+
+/// The whole film as fast as it can be drawn, every picture given to
+/// `each` once it is whole and before anything is drawn over it: how a
+/// run on the device and one on the PC hold each other's pictures against
+/// one another. Never late, so nothing is passed over. How many there
+/// were.
+pub fn through<P: Port>(
+    player: &mut Player<'_>,
+    decoder: &mut Decoder,
+    unit: &mut Unit<P>,
+    vram_len: usize,
+    file: &mut impl Source,
+    mut each: impl FnMut(&mut Unit<P>, &Frame420, Shown),
+) -> Result<u32, Stop> {
+    let mut count = 0;
+    let mut now = i64::MIN / 2;
+    while !player.done() {
+        while player.fetch(file) == Fetch::Read {}
+        while player.sound().is_some() {
+            player.sound_used();
+        }
+        let sent = player.draw(decoder, unit, vram_len, now)?;
+        // Its time comes when nothing more fits before it.
+        if matches!(sent, Drawn::Full | Drawn::End)
+            && let Some(next) = player.next()
+        {
+            now = next;
+            if let (Some(s), Some((_, f))) = (player.show(now), player.picture()) {
+                each(unit, &f, s);
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
 }

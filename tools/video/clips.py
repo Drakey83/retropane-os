@@ -3,6 +3,8 @@
     python tools/video/clips.py [folder]        default target/clips
     python tools/video/clips.py small [folder]  the engine's two test films,
                                                 default services/video/testdata
+    python tools/video/clips.py film [folder]   the films `rp-film` plays on
+                                                the device, default target/clips
 
 Each row is one thing the parser must read; `compare.py` then holds every
 picture against FFmpeg's own decoder. Needs ffmpeg on the path.
@@ -45,16 +47,24 @@ TINY = [
     ("small.avi", CARD, "96x80", 25, 50, SMALL),
     ("small.mp4", CARD, "96x80", 25, 50, SMALL),
 ]
+# What the owner's own films are like: DivX and Xvid sizes and rates. A key
+# picture every two seconds; all three fit one image (3.9 MB).
+XVID = ["-c:v", "mpeg4", "-bf", "2", "-flags", "+mv4"]
+FILM = [
+    ("film-qvga.avi", CARD, "320x240", 24, 192, [*XVID, "-g", "48", "-b:v", "500k"]),
+    ("film-vga.mp4", FRACTAL, "640x480", 24, 192, [*XVID, "-g", "48", "-b:v", "1200k"]),
+    ("film-vga30.avi", CARD, "640x480", 30, 150, [*XVID, "-g", "60", "-b:v", "1500k"]),
+]
 
 
 def main():
     args = sys.argv[1:]
-    small = args[:1] == ["small"]
-    args = args[small:]
+    small, film = args[:1] == ["small"], args[:1] == ["film"]
+    args = args[small or film:]
     out = Path(args[0] if args else "services/video/testdata" if small else "target/clips")
     out.mkdir(parents=True, exist_ok=True)
     jobs = []
-    for name, source, size, rate, frames, encoder in TINY if small else CLIPS:
+    for name, source, size, rate, frames, encoder in TINY if small else FILM if film else CLIPS:
         sound = ["-c:a", "aac" if name.endswith("mp4") else "libmp3lame", "-b:a", "128k"]
         if small:
             sound = [*sound[:3], "32k", "-ac", "1"]

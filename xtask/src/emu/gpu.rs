@@ -2015,6 +2015,8 @@ pub fn boot_loader_mved(root: &Path) -> Result<(), String> {
 /// `rp-mved` S10: the sum over `services/video/testdata/small.avi`'s
 /// pictures as `cargo run -p rp-video --example decode` prints it.
 const S10_SUM: &str = "sum 0x22ee8c09";
+/// `rp-film`'s two small films: every picture the PC's, every play right.
+const FILM_RESULT: &str = "RESULT: 2 of 2 films right in every picture; 6 of 6 plays";
 
 /// `rp-mved`'s two unattended runs for R618 and `rp-glesfeat`'s V5
 /// (`RP_GLESFEAT_V=2`), before any goes to the device: S6's fifth (`RP_MVED_S6=5`: the set-up word's size code 0 with
@@ -2064,6 +2066,25 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
             2,
             "put back: the unit reset",
         ),
+        // The playback engine whole: the twin draws, the mixer keeps time,
+        // the plane is pointed at each picture.
+        (
+            "rp-film",
+            "RP_FILM",
+            "small",
+            "PLAYED",
+            3,
+            "put back: the decoder",
+        ),
+        // And with no decoder at all: given up on, everything put back.
+        (
+            "rp-film",
+            "RP_FILM",
+            "chip",
+            "EVERY",
+            2,
+            "put back: the decoder",
+        ),
         // The fork has no 3D core: V5 is checked to come up and return.
         ("rp-glesfeat", "RP_GLESFEAT_V", "2", "", 1, ""),
         // V again with the status word read before each case (R618).
@@ -2111,6 +2132,9 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
             return Err(format!(
                 "mved {flag}: the twin's pictures are not the PC's:{log}"
             ));
+        }
+        if value == "small" && flag == "RP_FILM" && !log.contains(FILM_RESULT) {
+            return Err(format!("film: not {FILM_RESULT:?}:{log}"));
         }
         if seen < count || !(full || log.contains(back)) {
             return Err(format!(

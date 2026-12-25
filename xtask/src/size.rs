@@ -2608,6 +2608,16 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
+    // Test image: films played whole (ADR-0042), this build without any
+    // (`RP_FILM` packs them in). Set at its first build on 2026-12-25:
+    // 81.9 KiB loaded, +~10%; 237.0 KiB zeroed (AAC's decoder and arena,
+    // MP3's and the film's decoder, all made in place), +~8%.
+    Budget {
+        image: "rp-film",
+        max_load: 90 * 1024,
+        max_zero: 256 * 1024,
+        device: OnDevice::Returns,
+    },
     // Test image: display calibration C1 (docs/design/display-calibration.md),
     // the gamma table judged by eye. Set at its first build on 2026-10-17:
     // 25.9 KiB measured, +~10%. Raised for the guided run 5 (six dials,
@@ -3168,16 +3178,18 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
     // the two had drifted apart, and a check's variant 5.5 KB over the OS
     // failed here while `check` passed it, 2026-12-17)
     let steps = if record != 0 { 8 * 1024 } else { 0 };
-    // The films' build carries two small ones and the decoder's 60 KB of
-    // state: a test's data, no image's code (2026-12-25).
+    // The films' builds carry two small ones, and what plays them: the
+    // decoder bench its 60 KB of state; `rp-film` the engine and the three
+    // decoders with their tables, which its build without films leaves
+    // out (341 KB with the films; 2026-12-25).
     let films = elf_path
         .components()
-        .any(|c| c.as_os_str() == "rp_mved_s10");
-    let (record, steps) = if films {
-        (64 * 1024, 160 * 1024)
-    } else {
-        (record, steps)
-    };
+        .find_map(|c| match c.as_os_str().to_str() {
+            Some("rp_mved_s10") => Some((64 * 1024, 160 * 1024)),
+            Some("rp_film") => Some((record, 376 * 1024)),
+            _ => None,
+        });
+    let (record, steps) = films.unwrap_or((record, steps));
     if s.load > b.max_load + steps || s.zero > b.max_zero + record {
         return Err(format!(
             "{} ({}) exceeds its size budget (ADR-0005): {} B loaded (budget {} + {steps} for a check's steps), {} B zeroed RAM (budget {} + {record})",

@@ -42,20 +42,27 @@ the display shows that same memory. No picture is ever copied by the CPU.
    chroma goes on the video plane with `VUBASE` bit 31 clear (run
    night-video-mved-s9-0001: the same signature as the plane's usual
    layout). A shown frame is not drawn in until the refresh after the one
-   that replaced it.
+   that replaced it. A new picture is three registers, posted as one
+   register load list: the chip changes them itself in the blank (run
+   blend-0011), so no picture tears however busy the CPU is, and the next
+   is asked for only once the last was taken.
 4. **Turned by the decoder.** The panel is upright, a film lies down. The
    picture is turned in the coefficients and vectors, before it is drawn:
    a transposed block is the transposed coefficients, a mirrored one has
    its odd ones negated. No pass over the pixels exists at all.
 5. **The sound is the clock** ([`play::Clock`]): the wall clock between
-   the mixer's readings, pulled an eighth of the error at a time.
+   the mixer's readings, pulled an eighth of the error at a time. A sound
+   frame that can't be decoded gives its own length of silence
+   (`services/video/src/sound.rs`), so the clock never slips.
 6. **Late pictures.** A B picture that is late is passed over before it is
    parsed; an anchor is drawn and not shown; 400 ms behind, the film jumps
    to the newest key picture already read. Sound is never given up for a
-   picture.
+   picture. A place sought shows the picture that is up at that time, not
+   the key picture before it nor the next one.
 7. **Memory.** The CPU's: one ring of packets (512 KB to 1 MB by the
    film's rate), a 32 KB window over the file, 64 KB of decoder,
-   6 KB for the parts of an MP4's tables being read. All of it is lent or
+   6 KB for the parts of an MP4's tables being read, 7.5 KB for a cut
+   sound frame and its samples. All of it is lent or
    made in place: none passes over the stack. The
    2700G's: five frames at least, up to eight; a 640 x 480 one is 540 KB,
    so 2.6 to 4.2 MB of the 16 MB, given back when the film closes.
@@ -78,6 +85,12 @@ in the host tests (6,000 rounds in `lib/mpeg4`, 240 whole films in
 
 - **On the PC:** the unit's software twin draws 13 generated films; they
   agree with FFmpeg's (`tools/video/compare.py`).
+- **In the emulator:** `rp-film` (`cargo xtask emu-mved-r618`) plays two
+  films whole with the twin drawing: every picture the PC's, the real
+  mixer as the clock, held up, sought in. Its strict checks found three
+  faults the host tests had missed (2026-12-25): a seek one picture late,
+  an AVI's seek just before a key picture, and the late-film jump firing in
+  a seek's run-up; all 50 places of both test films are now tested.
 - **On the X51v:** `rp-mved` S9 (edges, speed, the plane: run) and S10
   (whole films, byte for byte against the twin). See 2700g.md for what each
   run showed; nothing here "works" beyond that.

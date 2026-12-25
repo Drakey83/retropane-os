@@ -279,3 +279,25 @@ pub fn add(sum: u32, bytes: &[u8]) -> u32 {
         .iter()
         .fold(sum, |s, b| (s ^ u32::from(*b)).wrapping_mul(0x0100_0193))
 }
+
+/// A picture's own number from the words it is shown by: its pixels and
+/// chroma, not the filling at the rows' ends (which the decoder leaves as
+/// it was). `word` reads the four bytes at a place in the frame.
+pub fn shown_sum(f: &Frame420, mut word: impl FnMut(usize) -> u32) -> u32 {
+    let (s, half) = (f.stride as usize, f.stride as usize / 2);
+    let w = f.width as usize;
+    let mut sum = SUM;
+    let mut row = |from: usize, len: usize| {
+        for at in (from..from + len).step_by(4) {
+            sum = (sum ^ word(at)).wrapping_mul(0x0100_0193).rotate_left(5);
+        }
+    };
+    for y in 0..f.height as usize {
+        row(y * s, w);
+    }
+    for y in 0..f.height as usize / 2 {
+        row(f.chroma() + y * s, w / 2);
+        row(f.chroma() + y * s + half, w / 2);
+    }
+    sum
+}

@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 rp-mpeg4 = { path = "../../lib/mpeg4" }
 rp-drv-mved = { path = "../../drivers/mved" }
+# A film's sound (`sound`), by the Music app's own decoders.
+rp-mp3 = { path = "../../lib/mp3" }
+rp-aac = { path = "../../lib/aac" }
 
 [lints]
 workspace = true

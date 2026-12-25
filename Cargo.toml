@@ -137,6 +137,7 @@ members = [
     "services/audio",
     "images/audio-s1",
     "images/audio-s2",
+    "images/film",
     "services/audio-x51v",
     "shell/core",
     "shell/today",
