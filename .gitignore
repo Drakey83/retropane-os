@@ -9,6 +9,8 @@ lcov.info
 *.nb
 *.nb0
 *.bin
+# (the device lists the OS carries: cargo xtask devdb writes them)
+!services/devdb/data/*.bin
 *.dll
 *.exe
 *.cab

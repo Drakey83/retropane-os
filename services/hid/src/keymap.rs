@@ -147,6 +147,30 @@ pub struct KeyMap {
 }
 
 impl KeyMap {
+    /// The US layout, for a national one to say only what differs.
+    pub const US: Self = {
+        let mut levels = [[0; MAP_KEYS]; 3];
+        let mut i = 0;
+        while i < 26 {
+            levels[0][i] = b'a' as u16 + i as u16;
+            levels[1][i] = b'A' as u16 + i as u16;
+            i += 1;
+        }
+        i = 0;
+        while i < 10 {
+            levels[0][26 + i] = b'0' as u16 + (i as u16 + 1) % 10;
+            levels[1][26 + i] = SHIFTED_DIGITS[i] as u16;
+            i += 1;
+        }
+        i = 0;
+        while i < PUNCT.len() {
+            levels[0][0x2D - 4 + i] = PUNCT[i].0 as u16;
+            levels[1][0x2D - 4 + i] = PUNCT[i].1 as u16;
+            i += 1;
+        }
+        Self { levels }
+    };
+
     /// Usage `u`'s place in a level.
     #[must_use]
     pub const fn slot(u: u8) -> Option<usize> {

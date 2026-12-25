@@ -1448,7 +1448,13 @@ impl Classic {
                     kit::text(f, r.x + 16, ty, cx.fonts.label, DIM, &head[..n]);
                 }
                 if let Some(ty) = at(96) {
-                    f.text(r.x + 14, ty, cx.fonts.big, TEXT, deg.get());
+                    // the big digits' font has its sign after the colon
+                    // (rp_weather::DEG_BIG)
+                    let mut big = [0u8; 12];
+                    let n = deg.get().len();
+                    big[..n].copy_from_slice(deg.get());
+                    big[n - 1] = b';';
+                    f.text(r.x + 14, ty, cx.fonts.big, TEXT, &big[..n]);
                 }
                 if let Some(ty) = at(124) {
                     kit::text(f, r.x + 18, ty, cx.fonts.ui, TEXT, w.sky.get());

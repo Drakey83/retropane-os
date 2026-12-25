@@ -809,7 +809,7 @@ fn the_hero_and_days_read_the_forecast_including_frost_and_heat() {
     let mut s = shell(false);
     let f = drawn(&mut s);
     let t = texts(&f);
-    assert!(t.contains(&b"72\xb0".to_vec()), "{t:?}");
+    assert!(t.contains(&b"72;".to_vec()), "{t:?}");
     assert!(
         t.iter()
             .any(|x| x.starts_with(b"High 75\x7f  Low 52\x7f  Feels ")),
@@ -822,12 +822,12 @@ fn the_hero_and_days_read_the_forecast_including_frost_and_heat() {
     s.wx.days[1].low = 50;
     s.dirty(Rect::new(0, 0, W, H));
     let t = texts(&drawn(&mut s));
-    assert!(t.contains(&b"19\xb0".to_vec()), "{t:?}");
+    assert!(t.contains(&b"19;".to_vec()), "{t:?}");
     assert!(t.contains(&b"115\x7f 41\x7f".to_vec()), "{t:?}");
     s.region = Region::METRIC;
     s.wx.now.temp = -70;
     s.dirty(Rect::new(0, 0, W, H));
-    assert!(texts(&drawn(&mut s)).contains(&b"-7\xb0".to_vec()));
+    assert!(texts(&drawn(&mut s)).contains(&b"-7;".to_vec()));
 }
 
 fn weather(page: u8) -> Shell {
@@ -946,7 +946,7 @@ fn the_entrance_runs_redraws_the_page_and_ends_in_place() {
     assert!(!s.animating());
     assert_eq!(s.ease(9), 1024);
     // The count-up ends on the reading.
-    assert!(texts(&drawn(&mut s)).contains(&b"72\xb0".to_vec()));
+    assert!(texts(&drawn(&mut s)).contains(&b"72;".to_vec()));
     // The clock wrapping round mid-entrance doesn't stick it.
     s.now = u32::MAX - 50;
     s.set_tab(1);
@@ -3600,7 +3600,7 @@ fn with_a_station_now_shows_its_live_readings_and_what_matters_now() {
     let t = texts(&f);
     let has = |b: &[u8]| t.iter().any(|x| x.as_slice() == b);
     assert!(has(b" LIVE"));
-    assert!(has(b"68\xB0"), "the station's 20.0 C as 68 F: {t:?}");
+    assert!(has(b"68;"), "the station's 20.0 C as 68 F: {t:?}");
     assert!(has(b"LIGHTNING") && has(b"GUSTS") && has(b"PRESSURE"));
     let order: Vec<&[u8]> = s
         .strip_readings(&s.station.unwrap())
@@ -4085,7 +4085,7 @@ fn todays_card_and_the_now_panel_are_one_card() {
     assert_eq!(HERO, Rect::new(16, 80, 448, 206));
     let today = card_texts(&drawn(&mut s), 80);
     assert!(
-        today.iter().any(|t| t.2 == b"78\xb0"),
+        today.iter().any(|t| t.2 == b"78;"),
         "the station's 25.6 C: {today:?}"
     );
     let mut s2 = weather(0);

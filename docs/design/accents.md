@@ -1,6 +1,6 @@
 # Letters with accents in every app
 
-**Status: PLAN, 2026-12-25, for the owner.** He ruled that day: every app
+**Status: PLAN, 2026-12-25; the letters decided the same day.** He ruled that day: every app
 gets accents first, so no "types nothing" and no plain-letter stand-in as
 the end state. No code yet.
 
@@ -75,7 +75,6 @@ and lookup are what they need too.
 
 ## The owner's choices
 
-1. **Which letters:** A, West Europe (28 KB). **B (my pick), all of
-   Europe's Latin alphabets (41 KB)**: 13 KB more, less if the half-byte
-   pictures pass.
+1. **Which letters: decided 2026-12-25, all of Europe's Latin alphabets**
+   ("All of Europe"), about 41 KB, less if the half-byte pictures pass.
 2. **How accents are typed on screen:** mock-ups when step 3 comes.

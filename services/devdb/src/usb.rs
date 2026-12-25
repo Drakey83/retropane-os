@@ -7,19 +7,24 @@
 //! reports nobody needs at the start, reading name strings, sending a second
 //! request too soon, pausing polling. `rp-usbhost` does none of those, so
 //! this list starts empty and takes a device only with what was seen to go
-//! wrong, on the card where a new row needs no new OS. For layouts, every
-//! desktop asks its owner which one the keyboard is. A keyboard that names
-//! its country in its HID descriptor gets that layout by itself; most say 0,
-//! and stay as set.
+//! wrong. For layouts, every desktop asks its owner which one the keyboard
+//! is, from whole tables; ours keeps only the keys that differ from the US
+//! layout (German is 44 keys). A keyboard that names its country in its HID
+//! descriptor gets that layout by itself; most say 0, and stay as set.
 
 use rp_hid::keymap::{KeyMap, MAP_KEYS};
 
-use crate::{Error, KIND_KEYS, KIND_USB, Scan, Stream};
+use crate::Walk;
 
+/// Our USB devices, packed ([`find_usb_in`]'s form).
+pub static USB: &[u8] = include_bytes!("../data/usb.bin");
+/// Our layouts, packed ([`find_keys_in`]'s form).
+pub static KEYS: &[u8] = include_bytes!("../data/keys.bin");
+
+/// A layout's name's longest (bytes).
+pub const KEYS_NAME: usize = 15;
 /// A record's product that stands for every product of its vendor.
 pub const ANY: u16 = 0xFFFF;
-/// A USB record: vendor, product, flags, country, a spare byte.
-pub const USB_RECORD: usize = 8;
 
 /// What a listed device needs.
 pub mod flag {
@@ -46,144 +51,88 @@ pub struct Usb {
     pub country: u8,
 }
 
-impl Usb {
-    /// The record's bytes.
-    #[must_use]
-    pub fn to_bytes(&self) -> [u8; USB_RECORD] {
-        let (v, p, f) = (
-            self.vendor.to_le_bytes(),
-            self.product.to_le_bytes(),
-            self.flags.to_le_bytes(),
-        );
-        [v[0], v[1], p[0], p[1], f[0], f[1], self.country, 0]
-    }
+/// The record for a device: its own, else its vendor's, else none.
+#[must_use]
+pub fn find_usb(vendor: u16, product: u16) -> Option<Usb> {
+    find_usb_in(USB, vendor, product)
+}
 
-    /// A record read back.
-    #[must_use]
-    pub fn from_bytes(b: &[u8; USB_RECORD]) -> Self {
-        Self {
-            vendor: u16::from_le_bytes([b[0], b[1]]),
-            product: u16::from_le_bytes([b[2], b[3]]),
-            flags: u16::from_le_bytes([b[4], b[5]]),
-            country: b[6],
+/// [`find_usb`] in the table `t`: to its end, each record's vendor, product,
+/// flags and country.
+#[must_use]
+pub fn find_usb_in(t: &[u8], vendor: u16, product: u16) -> Option<Usb> {
+    let mut w = Walk(t);
+    let mut next = || {
+        Some(Usb {
+            vendor: w.u16()?,
+            product: w.u16()?,
+            flags: w.u16()?,
+            country: w.u8()?,
+        })
+    };
+    let mut found: Option<Usb> = None;
+    while let Some(u) = next() {
+        if u.vendor == vendor && (u.product == product || (u.product == ANY && found.is_none())) {
+            found = Some(u);
         }
     }
+    found
 }
-
-/// The record for a device: its own, else its vendor's, else none.
-pub fn find_usb_streamed(
-    stream: Stream<'_>,
-    vendor: u16,
-    product: u16,
-) -> Result<Option<Usb>, Error> {
-    let mut scan = Scan::<USB_RECORD>::new(KIND_USB);
-    let mut found: Option<Usb> = None;
-    let ok = stream(&mut |piece| {
-        scan.feed(piece, &mut |r| {
-            let u = Usb::from_bytes(r);
-            if u.vendor == vendor && (u.product == product || (u.product == ANY && found.is_none()))
-            {
-                found = Some(u);
-            }
-        });
-    });
-    if !ok {
-        return Err(Error::Read);
-    }
-    scan.finish()?;
-    Ok(found)
-}
-
-/// A layout's name's longest (ASCII, zero-padded).
-pub const KEYS_NAME: usize = 15;
-/// A layout record: country, name, three levels of UTF-16 units.
-pub const KEYS_RECORD: usize = 1 + KEYS_NAME + 3 * 2 * MAP_KEYS;
 
 /// One country's keyboard.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Layout {
+pub struct Layout<'a> {
     /// HID's country code (HID 1.11, 6.2.1).
     pub country: u8,
-    name: [u8; KEYS_NAME],
+    /// Its name.
+    pub name: &'a str,
     /// What its keys type.
     pub map: KeyMap,
 }
 
-impl Layout {
-    /// A layout typing nothing yet (a long name cut, ASCII only).
-    #[must_use]
-    pub fn new(country: u8, name: &str) -> Self {
-        let mut n = [0; KEYS_NAME];
-        for (to, b) in n.iter_mut().zip(name.bytes().filter(u8::is_ascii)) {
-            *to = b;
-        }
-        Self {
-            country,
-            name: n,
-            map: KeyMap {
-                levels: [[0; MAP_KEYS]; 3],
-            },
-        }
-    }
-
-    /// Its name.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        let n = self.name.iter().position(|&b| b == 0);
-        core::str::from_utf8(&self.name[..n.unwrap_or(KEYS_NAME)]).unwrap_or("")
-    }
-
-    /// The record's bytes.
-    #[must_use]
-    pub fn to_bytes(&self) -> [u8; KEYS_RECORD] {
-        let mut b = [0; KEYS_RECORD];
-        b[0] = self.country;
-        b[1..=KEYS_NAME].copy_from_slice(&self.name);
-        let units = self.map.levels.iter().flatten();
-        for (to, u) in b[1 + KEYS_NAME..]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(units)
-        {
-            to.copy_from_slice(&u.to_le_bytes());
-        }
-        b
-    }
-
-    /// A record read back.
-    #[must_use]
-    pub fn from_bytes(b: &[u8; KEYS_RECORD]) -> Self {
-        let mut l = Self::new(b[0], "");
-        l.name.copy_from_slice(&b[1..=KEYS_NAME]);
-        let units = l.map.levels.iter_mut().flatten();
-        for (from, u) in b[1 + KEYS_NAME..].as_chunks::<2>().0.iter().zip(units) {
-            *u = u16::from_le_bytes([from[0], from[1]]);
-        }
-        l
-    }
-}
-
 /// The layout for HID country code `country`; none for 0 ("not said") or
 /// one not listed.
-pub fn find_keys_streamed(stream: Stream<'_>, country: u8) -> Result<Option<Layout>, Error> {
-    if country == 0 {
-        return Ok(None);
-    }
-    let mut scan = Scan::<KEYS_RECORD>::new(KIND_KEYS);
-    let mut found = None;
-    let ok = stream(&mut |piece| {
-        scan.feed(piece, &mut |r| {
-            if found.is_none() && r[0] == country {
-                found = Some(Layout::from_bytes(r));
+#[must_use]
+pub fn find_keys(country: u8) -> Option<Layout<'static>> {
+    find_keys_in(KEYS, country)
+}
+
+/// [`find_keys`] in the table `t`: to its end, each layout's country, its
+/// name's length and the name, how many keys differ from the US layout, and
+/// each such key's place (its level times [`MAP_KEYS`] and its slot) and
+/// the character it types, in UTF-8 (0: nothing).
+#[must_use]
+#[inline(never)]
+pub fn find_keys_in(t: &[u8], country: u8) -> Option<Layout<'_>> {
+    let mut w = Walk(t);
+    loop {
+        let code = w.u8()?;
+        let n = w.u8()?;
+        let name = w.take(usize::from(n))?;
+        let mut map = KeyMap::US;
+        for _ in 0..w.u8()? {
+            let at = usize::from(w.u8()?);
+            let first = w.u8()?;
+            // two and three byte forms: every UTF-16 unit has one
+            let more = match first {
+                0..=0x7F => 0,
+                0x80..=0xDF => 1,
+                _ => 2,
+            };
+            let mut c = u16::from(first) & (0x7F >> (more + usize::from(more > 0)));
+            for &b in w.take(more)? {
+                c = c << 6 | u16::from(b & 0x3F);
             }
-        });
-    });
-    if !ok {
-        return Err(Error::Read);
+            *map.levels.get_mut(at / MAP_KEYS)?.get_mut(at % MAP_KEYS)? = c;
+        }
+        if code == country && code != 0 {
+            return Some(Layout {
+                country,
+                name: core::str::from_utf8(name).ok()?,
+                map,
+            });
+        }
     }
-    scan.finish()?;
-    Ok(found)
 }
 
 #[cfg(test)]
@@ -195,21 +144,9 @@ mod tests {
 
     const LAYOUTS: &str = include_str!("../lists/keys.txt");
 
-    #[allow(clippy::type_complexity)] // the finders' own stream, spelled out
-    fn feed<'a>(t: &'a [u8], step: usize) -> impl FnMut(&mut dyn FnMut(&[u8])) -> bool + 'a {
-        move |to| {
-            t.chunks(step).for_each(&mut *to);
-            true
-        }
-    }
-
-    fn layout(t: &[u8], country: u8) -> Option<Layout> {
-        find_keys_streamed(&mut feed(t, 100), country).unwrap()
-    }
-
     /// What pressing `usages` together types in `country`'s layout.
     fn typed(country: u8, usages: &[u8]) -> Option<Action> {
-        let l = layout(&pack::keys(LAYOUTS).unwrap(), country).unwrap();
+        let l = find_keys(country).unwrap();
         let mut s = State::default();
         for u in usages {
             s.keys[usize::from(u / 32)] |= 1 << (u % 32);
@@ -221,20 +158,27 @@ mod tests {
 
     #[test]
     fn the_repos_own_lists_pack_and_read_back() {
-        let t = pack::usb(include_str!("../lists/usb.txt")).unwrap();
-        assert_eq!(find_usb_streamed(&mut feed(&t, 3), 1, 2), Ok(None));
-        let t = pack::keys(LAYOUTS).unwrap();
+        // `cargo xtask devdb` after a change to either list
+        assert_eq!(pack::usb(include_str!("../lists/usb.txt")).unwrap(), USB);
+        assert_eq!(pack::keys(LAYOUTS).unwrap(), KEYS);
+        assert_eq!(find_usb(1, 2), None);
         for (code, name) in [(8, "French"), (9, "German"), (32, "UK")] {
-            assert_eq!(layout(&t, code).unwrap().name(), name);
+            assert_eq!(find_keys(code).unwrap().name, name);
         }
-        assert_eq!(layout(&t, 0), None);
-        assert_eq!(layout(&t, 200), None);
+        assert_eq!(find_keys(0), None);
+        assert_eq!(find_keys(200), None);
+        // past ASCII, in one, two and three bytes
+        let de = find_keys(9).unwrap().map.levels;
+        let at = |u| KeyMap::slot(u).unwrap();
+        assert_eq!(de[0][at(0x2F)], u16::from(b'\xFC'));
+        assert_eq!(de[2][at(0x08)], 0x20AC);
+        assert_eq!(de[0][at(0x04)], u16::from(b'a'));
     }
 
     #[test]
     fn a_devices_own_row_wins_over_its_vendors() {
         let t = pack::usb("1234:* slow # late\n1234:0002 boot ignore country=9 # both\n").unwrap();
-        let get = |v, p| find_usb_streamed(&mut feed(&t, 5), v, p).unwrap();
+        let get = |v, p| find_usb_in(&t, v, p);
         assert_eq!(get(0x1234, 7).unwrap().flags, flag::SLOW);
         let own = get(0x1234, 2).unwrap();
         assert_eq!((own.flags, own.country), (flag::BOOT | flag::IGNORE, 9));
@@ -260,25 +204,6 @@ mod tests {
         assert!(pack::keys("[German] country=9\nqwertz\n").is_err());
         let twice = format!("{LAYOUTS}\n{LAYOUTS}");
         assert!(pack::keys(&twice).is_err());
-    }
-
-    #[test]
-    fn a_damaged_table_is_refused_whole() {
-        let good = pack::usb("1234:0001 boot # x\n5678:0001 slow # x\n").unwrap();
-        let find = |t: &[u8]| find_usb_streamed(&mut feed(t, 4), 0x1234, 1);
-        assert!(find(&good).unwrap().is_some());
-        for n in 0..good.len() {
-            assert_eq!(find(&good[..n]), Err(Error::Malformed), "cut at {n}");
-        }
-        assert_eq!(find(&[&good[..], &[0]].concat()), Err(Error::Malformed));
-        for i in 0..12 {
-            let mut t = good.clone();
-            t[i] ^= 0x40;
-            assert_eq!(find(&t), Err(Error::Malformed), "byte {i}");
-        }
-        assert_eq!(find_usb_streamed(&mut |_| false, 1, 1), Err(Error::Read));
-        // one table is never taken for another
-        assert!(find_keys_streamed(&mut feed(&good, 4), 9).is_err());
     }
 
     #[test]
@@ -313,7 +238,7 @@ mod tests {
 
     #[test]
     fn caps_lock_turns_letters_only() {
-        let l = layout(&pack::keys(LAYOUTS).unwrap(), 8).unwrap();
+        let l = find_keys(8).unwrap();
         let mut k = Keys::new();
         let mut got = std::vec::Vec::new();
         for u in [0x39u8, 0x14, 0x1E] {

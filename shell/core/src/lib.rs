@@ -1040,9 +1040,8 @@ fn quick_rect(i: u8) -> Rect {
     Rect::new(16 + u16::from(i) * 91, QUICK_Y, QUICK_W, QUICK_H)
 }
 
-/// The degree sign in the big font (Latin-1's place; the small fonts have it
-/// at DEL's slot, [`rp_weather::DEG`]).
-const DEG_BIG: u8 = 0xB0;
+// The degree sign in the big font (the small fonts' is `rp_weather::DEG`).
+use rp_weather::DEG_BIG;
 
 /// The Start menu (docs/design/ui.md), "Back to loader" only in test
 /// images; those Settings leaves out are skipped

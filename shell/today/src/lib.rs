@@ -3007,7 +3007,7 @@ mod tests {
         // every sign the calculator's large answer and a below-zero
         // temperature draw (the point, comma and minus were missing: the
         // answer drew "12.5" as "125", R399).
-        for c in b"0123456789:\xb0.,-" {
+        for c in b"0123456789:;.,-" {
             assert!(
                 fonts::BIG.glyph(*c).is_some_and(|g| g.w > 0),
                 "{}",

@@ -54,8 +54,8 @@ continent (owner, 2026-10-30).
 | [p4-ta-speed.md](p4-ta-speed.md) | **Decided 2026-10-24 (Q1 A, Q2 A, Q3 synthetic quads); built after the divide-1 work:** the gate's P4 run: the tile accelerator against CPU-built lists at 100 / 1,000 / 5,000 quads (`rp-tabench`), where the TA code lives, C53 first or not |
 | [workload-brief.md](workload-brief.md) | **A draft hypothesis for the owner to correct (2026-10-22):** the frames the shell will draw (W1-W8: the home screen scrolled, a list under glass, an app opening, the keyboard, the task switcher, the living sky, a rotation, video), which the gate's compositor harness (T1, T3, T4) measures once corrected |
 | [clock-selftest.md](clock-selftest.md) | **Voted by the owner (2026-10-22: all four as recommended; ADR-0035 proposed):** the per-device 2700G clock self-test: the ladder of settings, the test each runs, a hang counted as a failure, the choice, the guard while running, re-tests, four questions |
-| [accents.md](accents.md) | **Plan (2026-12-25):** letters with accents typed, stored and shown in every app; which letters is the owner's choice |
-| [usb-in-a-game.md](usb-in-a-game.md) | **Draft (2026-12-25):** a USB keyboard, mouse or controller handed to a game (ADR-0033); one choice for the owner |
+| [accents.md](accents.md) | **Plan (2026-12-25):** letters with accents typed, stored and shown in every app; all of Europe's Latin alphabets (the owner) |
+| [usb-in-a-game.md](usb-in-a-game.md) | **Design (2026-12-25), no code:** a USB keyboard, mouse or controller in a game (ADR-0033), read by the OS while the game plays; one unplugged can come back (the owner's B) |
 | [peripherals.md](peripherals.md) | Keyboards, mice and headsets over USB and Bluetooth: the owner's requirement and the hardware questions; the design is [ADR-0033](../adr/0033-keyboards-mice-headsets.md) |
 | [mockups/](mockups/README.md) | Images of the Today screen with the default weather icons (VClouds'), an icon sheet, the five optional packs, and their credits and licences |
 

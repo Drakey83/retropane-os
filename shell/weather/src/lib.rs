@@ -49,6 +49,9 @@ pub const SAMPLE_CARD_ICONS: [u8; 5] = [1, 3, 5, 9, 12];
 /// The degree sign in the shell's small fonts (DEL's slot,
 /// tools/shell-assets/fonts.py).
 pub const DEG: u8 = 0x7F;
+/// The degree sign in the big digits' font, right after its colon (that
+/// font is digits only, and holds no more slots than it draws).
+pub const DEG_BIG: u8 = b';';
 
 // ---- Text ---------------------------------------------------------------
 

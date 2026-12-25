@@ -361,16 +361,7 @@ impl Book for Shelf {
     }
     fn keys(&mut self, country: u8) -> Option<KeyMap> {
         assert_eq!(country, 9);
-        let t = rp_devdb::pack::keys(include_str!("../../devdb/lists/keys.txt")).unwrap();
-        rp_devdb::usb::find_keys_streamed(
-            &mut |to| {
-                to(&t);
-                true
-            },
-            country,
-        )
-        .unwrap()
-        .map(|l| l.map)
+        rp_devdb::usb::find_keys(country).map(|l| l.map)
     }
 }
 

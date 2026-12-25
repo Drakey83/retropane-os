@@ -28,7 +28,9 @@ SIZES = [
     # The clock's digits and the degree sign, and the calculator's large
     # answer: its point, thousands comma and minus (the answer drew
     # "12.5" as "125" with them missing: R399, run today-0014).
-    ("BIG", 76, 0x2C, 0xB0, 0, "0123456789:°.,-"),
+    # 0x3B, right after the colon, draws the degree sign: at its own 0xB0 the
+    # table held 117 empty entries (1,872 bytes).
+    ("BIG", 76, 0x2C, 0x3B, 0, "0123456789:°.,-"),
     # The calculator's display and keys (docs/design/calculator-rule0.md):
     # numerals with the signs a sum needs, at half the clock's size.
     ("NUM", 36, 0x25, 0x78, 0, "0123456789.,-+x/=%"),
@@ -66,7 +68,7 @@ def main():
         "use rp_draw::{Font, Glyph};",
         "",
         "const fn g(w: u8, h: u8, left: i8, top: i8, advance: u8, cover: &'static [u8]) -> Glyph {",
-        "    Glyph { w, h, left, top, advance, cover }",
+        "    Glyph { w, h, left, top, advance, cover, sub: 0 }",
         "}",
         "",
     ]
@@ -77,6 +79,8 @@ def main():
         entries = []
         for code in range(first, last + 1):
             ch = {0x7F: "°", 0x80: "·"}.get(code, chr(code))
+            if name == "BIG" and code == 0x3B:
+                ch = "°"
             if only is not None and ch not in only:
                 entries.append("    g(0, 0, 0, 0, 0, &[]),")
                 continue

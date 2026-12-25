@@ -288,7 +288,7 @@ fn widget_large(f: &mut Frame, cx: &Ctx, r: Rect) {
         DIM,
         b"SEATTLE  MON 1 JAN",
     );
-    f.text(r.x + 14, r.y + 96, cx.fonts.big, TEXT, b"68\xB0");
+    f.text(r.x + 14, r.y + 96, cx.fonts.big, TEXT, b"68;");
     kit::text(f, r.x + 18, r.y + 124, cx.fonts.ui, TEXT, b"Partly cloudy");
     kit::text(
         f,

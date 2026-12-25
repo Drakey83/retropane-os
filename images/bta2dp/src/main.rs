@@ -478,7 +478,7 @@ mod image {
         );
         // the device's known quirks (Android's interop list, on the card);
         // one that mustn't be guessed at gets 0000 alone
-        let q = rp_bt_x51v::host::quirks(out, port, &found, None);
+        let q = rp_bt_x51v::host::quirks(out, &found, None);
         s.quirks = q;
         let pins: &[&[u8]] = if q & rp_bt_x51v::quirk::NO_AUTO_PAIRING != 0 {
             &rp_bt_x51v::FIXED_PINS[..1]

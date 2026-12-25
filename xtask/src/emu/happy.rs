@@ -804,7 +804,7 @@ fn forget_and_pair_again(
 }
 
 /// M6: the OS's sound in a headset, end to end in the emulator: the OS
-/// card with TI's script and Android's quirks list, nothing bonded, the
+/// card with TI's script, nothing bonded, the
 /// fork's radio off at the hand-over. Wireless switches the radio on and
 /// searches; the fork's headset is tapped and paired (its notice, then the
 /// fixed PINs); the OS's Bluetooth service takes it as a headset, not a HID
@@ -828,7 +828,6 @@ pub fn btsound(root: &Path) -> Result<(), String> {
         &sd,
         &[("RetroPane/bt/TIInit_3_3_48.bts", super::loader::ti_script())],
     )?;
-    super::loader::quirks_on_card(&sd, super::loader::HEADSET_QUIRKS, "btsound")?;
     let hands = Hands {
         root,
         wsl: matches!(emulator(root)?, Emulator::Wsl),

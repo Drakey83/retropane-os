@@ -250,7 +250,7 @@ mod image {
         );
         // the device's known quirks (Android's interop list, on the card);
         // one that mustn't be guessed at gets 0000 alone
-        let q = rp_bt_x51v::host::quirks(out, port, &found, None);
+        let q = rp_bt_x51v::host::quirks(out, &found, None);
         if q & rp_bt_x51v::quirk::NO_HF_INDICATORS != 0 {
             s.ag.without_indicators();
         }

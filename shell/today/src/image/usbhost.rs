@@ -156,41 +156,19 @@ pub(super) fn usb_host_again(usb: &mut Option<&'static mut UsbIn>, now_ms: u32) 
     }
 }
 
-/// The device database on the card.
-struct Shelf<'a>(&'a mut Option<(Card, u32)>);
+/// The device database inside the OS.
+struct Shelf;
 
-impl Shelf<'_> {
-    fn stream(&mut self, path: &str, each: &mut dyn FnMut(&[u8])) -> bool {
-        let Some((c, start)) = self.0.as_mut() else {
-            return false;
-        };
-        rp_hal_x51v::cardsink::settle_sd();
-        let Ok(mut vol) = AnyVolume::mount(&mut *c, *start) else {
-            return false;
-        };
-        rp_today::cardread::with(|scratch| {
-            vol.read_range(path, 0, u64::MAX, scratch, &mut |chunk| each(chunk))
-                .is_ok()
-        })
-    }
-}
-
-impl Book for Shelf<'_> {
+impl Book for Shelf {
     fn device(&mut self, vendor: u16, product: u16) -> Option<usb::Usb> {
-        let mut s = |each: &mut dyn FnMut(&[u8])| self.stream("RetroPane/usb/usb.rpdb", each);
-        usb::find_usb_streamed(&mut s, vendor, product).ok()?
+        usb::find_usb(vendor, product)
     }
     fn pad(&mut self, vendor: u16, product: u16) -> Option<rp_devdb::Pad> {
-        let mut s = |each: &mut dyn FnMut(&[u8])| self.stream(PADS_PATH, each);
-        rp_devdb::find_pad_streamed(&mut s, vendor, product).ok()?
+        rp_devdb::find_pad(vendor, product)
     }
     fn keys(&mut self, country: u8) -> Option<KeyMap> {
-        if country == 0 {
-            return None;
-        }
-        let mut s = |each: &mut dyn FnMut(&[u8])| self.stream("RetroPane/usb/keys.rpdb", each);
-        let l = usb::find_keys_streamed(&mut s, country).ok()??;
-        let _ = rp_logln!(RunLog, "usb host: its keys are {}", l.name());
+        let l = usb::find_keys(country)?;
+        let _ = rp_logln!(RunLog, "usb host: its keys are {}", l.name);
         Some(l.map)
     }
 }
@@ -208,7 +186,6 @@ pub(super) fn usb_host_wait(usb: Option<&UsbIn>) -> u32 {
 pub(super) fn usb_host_pass(
     usb: &mut Option<&'static mut UsbIn>,
     shell: &mut Shell,
-    card: &mut Option<(Card, u32)>,
     now_ms: u64,
     input_ms: &mut u64,
     back: &mut bool,
@@ -229,7 +206,7 @@ pub(super) fn usb_host_pass(
         usb_take(u, ms);
     }
     let mut failed = false;
-    u.host.poll(ms, &mut Shelf(card), &mut |e| match e {
+    u.host.poll(ms, &mut Shelf, &mut |e| match e {
         Event::Action(a) => {
             *input_ms = now_ms;
             match bt_action(shell, a) {

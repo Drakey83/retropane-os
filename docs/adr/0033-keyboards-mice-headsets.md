@@ -199,11 +199,13 @@ numbers: [hw/uhc.md](../hw/uhc.md); his sheet: R1127). Not run on an X51v:
    question when the PC link is busy, and R6's question before a *new*
    keyboard may type.
 
-**Decided by the owner, 2026-12-25** (R1127; not built yet):
+**Decided by the owner, 2026-12-25** (R1127):
 - **Every list is inside the OS**, never on the SD card ("everything needs
   to be able to fit in rom"): the keyboard layouts, the USB and Bluetooth
-  fixes and the controllers. Packed, about 15 KB, won back elsewhere: kit
-  20's size is the ceiling. Today's code still reads them from the card.
+  fixes and the controllers. **Built the same day** (`rp-devdb`): 9,052
+  bytes for all four, read where they lie (no card, no RAM, nothing
+  unpacked), won back elsewhere: kit 20's size is the ceiling. A row of
+  ours wins over SDL's (`services/devdb/lists/pads.txt`).
 - **Accents in every app first**, no stand-in letters:
   [design/accents.md](../design/accents.md).
 - **A USB keyboard works in a game**, within Game Mode's line:

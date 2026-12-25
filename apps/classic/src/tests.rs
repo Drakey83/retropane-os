@@ -826,6 +826,11 @@ fn the_large_widget_draws_the_160_px_sky_whatever_its_shape() {
             !drawn.contains(&(66, 66)),
             "the 66 px sky drawn in its place ({w} x {h})"
         );
+        // the big font's own degree sign (rp_weather::DEG_BIG)
+        let said = f
+            .cmds()
+            .any(|c| matches!(c, Cmd::Text { text, .. } if f.text_of(*text) == b"59;"));
+        assert!(said, "the temperature without its degree sign");
         store.free(big);
     }
 }

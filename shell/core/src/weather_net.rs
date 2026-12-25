@@ -129,6 +129,19 @@ pub struct Question {
 /// was what kept the build over the loader's 928 KiB image area. Every
 /// other build, and the shipped OS, reads them.
 const NET_FORECAST: bool = option_env!("RP_TODAY_LOOK_CHECK").is_none();
+
+/// Whether `c`, past ASCII, may be part of a place's name: not a control or
+/// a sign (Latin-1's, the punctuation and symbol blocks, private use,
+/// pictures). The relay has Unicode's own tables and checks each again; the
+/// same tables here would take 2.8 KB for this one question.
+const fn letter(c: char) -> bool {
+    !matches!(c,
+        '\0'..='\u{A9}' | '\u{AB}'..='\u{B4}' | '\u{B6}'..='\u{B9}' | '\u{BB}'..='\u{BF}'
+        | '\u{D7}' | '\u{F7}' | '\u{2000}'..='\u{2BFF}' | '\u{3000}'..='\u{3004}'
+        | '\u{3008}'..='\u{3020}' | '\u{E000}'..='\u{F8FF}' | '\u{FE00}'..='\u{FE6F}'
+        | '\u{FF00}'..='\u{FF0F}' | '\u{1F000}'..='\u{1FAFF}' | '\u{E0000}'..)
+}
+
 impl Question {
     /// The line to send.
     #[must_use]
@@ -178,7 +191,7 @@ impl Question {
                     if (c.is_ascii_alphanumeric() || b" -',.#/".contains(&c)) && room >= 1 {
                         self.push(&[c]);
                     }
-                } else if ch.is_alphabetic() || ch.is_numeric() {
+                } else if letter(ch) {
                     let mut b = [0u8; 4];
                     let bytes = ch.encode_utf8(&mut b).as_bytes();
                     if room < 3 * bytes.len() {

@@ -209,10 +209,9 @@ commands:
             16 MiB unbuffered file written, read back and compared on the card;
             `usbbench trial [loader image] [runs]` tries a new loader from RAM
             (probe + benches), then loads the card's loader back
-  devdb     pack the controller list (SDL_GameControllerDB) and the Bluetooth
-            quirks (Android's interop list) from local/dl into local/devdb,
-            and our own USB lists (services/devdb/lists)
-            (--put copies them to the card's RetroPane/bt and RetroPane/usb)
+  devdb     pack the device lists inside the OS (controllers, Bluetooth and
+            USB work-arounds, keyboard layouts) from local/dl and
+            services/devdb/lists into services/devdb/data
   put       write a file to the X51v's SD card over USB through the resident
             loader (ADR-0013): cargo xtask put <file> [name on the card]
   install   put the kit's loader, HaRET and scripts on the card the same way
@@ -968,7 +967,7 @@ fn run_command() -> ExitCode {
             }
         }
         // the device database's tables from the downloaded lists (R670)
-        "devdb" => devdb::run(&workspace_root(), flag == "--put"),
+        "devdb" => devdb::run(&workspace_root()),
         "put" => {
             eprintln!("==> put {flag}");
             if flag.is_empty() {
