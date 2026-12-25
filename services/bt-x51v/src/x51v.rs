@@ -719,8 +719,11 @@ fn say_powered(out: &mut dyn Write) {
     );
 }
 
-/// Dell's wait after the radio's reset is released.
-pub const RESET_MS: u32 = 300;
+/// The wait after the radio's reset is released: Dell's was 300. The radio
+/// shows ready (its CTS) at 89 ms in every start logged, and came up whole
+/// eight times of eight at 90 to 150 (night-radios-rp-radios-4, C113,
+/// R670); flow control holds the first command for one slower still.
+pub const RESET_MS: u32 = 150;
 
 /// How long a radio found on is held in reset.
 pub const RESET_HOLD_MS: u32 = 10;
@@ -741,7 +744,7 @@ pub fn reset_release(cpld: &mut BoardCpld) {
 /// [`power_up_start`] with the wait after it.
 pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
     power_up_start(gpio, cpld);
-    // Dell's 300 ms kept whole, the radio's CTS (GPIO 44, low = ready to
+    // the wait kept whole, the radio's CTS (GPIO 44, low = ready to
     // take bytes) read each millisecond meanwhile: when it first shows
     // ready is what a shorter wait would be measured against (quality
     // audit C113), without changing the wait itself
@@ -761,7 +764,7 @@ pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld
             );
         }
         None => {
-            let _ = writeln!(out, "  its CTS never showed ready in Dell's 300 ms");
+            let _ = writeln!(out, "  its CTS never showed ready in {RESET_MS} ms");
         }
     }
     light(gpio, true);
@@ -982,7 +985,7 @@ pub fn open_port_with(
         rt::delay_us(RESET_MS * 1000);
         let _ = writeln!(
             out,
-            "  the radio reset (CPLD 0x18 bit 0 held 10 ms), 300 ms"
+            "  the radio reset (CPLD 0x18 bit 0 held 10 ms), {RESET_MS} ms"
         );
     }
     Some(())

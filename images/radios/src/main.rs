@@ -467,36 +467,50 @@ mod image {
         /// One ping of `len` bytes to the gateway: its time (us), or `None`.
         #[inline(never)]
         fn ping(&mut self, len: usize, side: &mut dyn FnMut()) -> Option<u64> {
+            let t = clock_us();
+            let seq = Some(self.echo(len)?);
+            self.serve(ANSWER_MS, &mut |o| Self::answers(&o, seq, len), side)
+                .then(|| clock_us() - t)
+        }
+
+        /// An echo of `len` bytes asked of the router: its number.
+        fn echo(&mut self, len: usize) -> Option<u16> {
             let (gw, mac) = (self.gw?, self.gw_mac?);
             self.seq = self.seq.wrapping_add(1);
-            let (seq, data) = (self.seq, &DATA[..len]);
+            let seq = self.seq;
             let n = ip::echo(
                 &mut self.bufs.pkt,
                 (self.addr, gw),
                 false,
                 (0x5250, seq),
                 seq,
-                data,
+                &DATA[..len],
             )?;
             let s = self.s.as_mut()?;
             let m = s.send(mac, snap::IPV4, &self.bufs.pkt[..n], &mut self.bufs.out)?;
-            let t = clock_us();
             let _ = self.r.send(&self.bufs.out[..m]);
-            self.serve(
-                ANSWER_MS,
-                &mut |o| {
-                    if let Out::Payload(snap::IPV4, p) = o
-                        && let Ok(p) = ip::parse(p)
-                        && let Ok((true, 0x5250, q, d)) = ip::parse_echo(&p)
-                    {
-                        q == seq && d == data
-                    } else {
-                        false
-                    }
-                },
-                side,
-            )
-            .then(|| clock_us() - t)
+            Some(seq)
+        }
+
+        /// Whether `o` is echo `seq`'s answer, whole.
+        fn answers(o: &Out<'_>, seq: Option<u16>, len: usize) -> bool {
+            if let Out::Payload(snap::IPV4, p) = o
+                && let Ok(p) = ip::parse(p)
+                && let Ok((true, 0x5250, q, d)) = ip::parse_echo(&p)
+            {
+                Some(q) == seq && *d == DATA[..len]
+            } else {
+                false
+            }
+        }
+
+        /// The access point told we doze (it keeps our frames) or are back.
+        fn doze(&mut self, on: bool) {
+            if let Some(s) = self.s.as_mut()
+                && let Some(n) = s.doze_frame(on, &mut self.bufs.out)
+            {
+                let _ = self.r.send(&self.bufs.out[..n]);
+            }
         }
 
         /// `n` pings of 600 bytes, 50 ms between them.
@@ -1134,7 +1148,7 @@ mod image {
         // Dell waits 300 ms after the reset's release; the radio shows ready
         // at 89 in every start logged (C113, R670)
         let mut tx = None;
-        for wait in [300u32, 150, 120, 100, 90, 90, 100, 120, 150] {
+        for wait in [150u32, 90, 90, 150] {
             let up = rise(gpio, cpld, (script, room), wait, &mut tx);
             let _ = writeln!(
                 out,
@@ -1326,12 +1340,8 @@ mod image {
         let mut b = [0u8; 64];
         for (what, wifi, bt) in [
             ("idle, neither told", false, false),
-            ("idle, Wi-Fi told", true, false),
-            ("idle, Bluetooth told", false, true),
             ("idle, both told", true, true),
             ("idle, both told again", true, true),
-            ("idle, Bluetooth told again", false, true),
-            ("idle, Wi-Fi told again", true, false),
             ("idle, neither told again", false, false),
         ] {
             let gemini =
@@ -1355,15 +1365,8 @@ mod image {
         }
         for (what, len, cut, gap) in [
             ("searching whole", 4u8, 0u64, 0u64),
-            ("searching 1.28 s, 0.64 s apart", 1, 0, 640),
-            ("searching 2.56 s, 1.28 s apart", 2, 0, 1_280),
             ("searching 0.64 s, 0.64 s apart", 1, 640, 640),
             ("searching 0.32 s, 0.32 s apart", 1, 320, 320),
-            ("searching 0.32 s, 0.32 s apart again", 1, 320, 320),
-            ("searching 0.64 s, 0.64 s apart again", 1, 640, 640),
-            ("searching 2.56 s, 1.28 s apart again", 2, 0, 1_280),
-            ("searching 1.28 s, 0.64 s apart again", 1, 0, 640),
-            ("searching whole again", 4, 0, 0),
         ] {
             if !w.s.as_ref().is_some_and(Session::up) || now_ms() > RUN_MS {
                 let _ = writeln!(out, "  {what}: left out (Wi-Fi not up, or out of time)");
@@ -1398,7 +1401,86 @@ mod image {
                 s.hunt.devices
             );
         }
+        for how in [
+            (1_200u64, 640u64),
+            (640, 640),
+            (320, 320),
+            (320, 320),
+            (640, 640),
+            (1_200, 640),
+        ] {
+            if !w.s.as_ref().is_some_and(Session::up) || now_ms() > RUN_MS {
+                let _ = writeln!(
+                    out,
+                    "  dozing {how:?}: left out (Wi-Fi not up, or out of time)"
+                );
+                continue;
+            }
+            dozed(out, port, w, how);
+        }
         let _ = w.r.share_air(true);
+    }
+
+    /// A search in slices with Wi-Fi dozing through each: the access point
+    /// told first, so it keeps our frames, and told again behind it. One
+    /// echo asked right before each doze is answered in it or kept: how
+    /// many came, and the traffic of the gaps.
+    #[inline(never)]
+    fn dozed<B: RegisterBus>(
+        out: &mut Log<'_, '_>,
+        port: &mut Uart,
+        w: &mut Wifi<B>,
+        (cut, gap): (u64, u64),
+    ) {
+        let mut hunt = Hunt::default();
+        let (mut slices, mut looked, mut kept, mut ok, mut lost) = (0u32, 0u64, 0u32, 0u32, 0u32);
+        let (t, mut last, mut dry) = (clock_us(), clock_us(), 0u64);
+        while looked < Sliced::WHOLE && w.s.as_ref().is_some_and(Session::up) {
+            let seq = w.echo(1400);
+            w.doze(true);
+            // the frame gone before the search takes the air
+            let mut came = w.serve(10, &mut |o| Wifi::<B>::answers(&o, seq, 1400), &mut || {});
+            let at = now_ms();
+            (hunt.over, slices) = (false, slices + 1);
+            let _ = hunt.start(port, 1);
+            let mut cutting = false;
+            while !hunt.over && now_ms() < at + cut + 1_000 {
+                hunt.pump(port);
+                came |= w.serve(2, &mut |o| Wifi::<B>::answers(&o, seq, 1400), &mut || {});
+                if !cutting && now_ms() >= at + cut {
+                    let mut c = [0u8; 8];
+                    cutting = rp_drv_brf6150::command(rp_bt::op::INQUIRY_CANCEL, &[], &mut c)
+                        .is_some_and(|n| port.send(&c[..n]).is_ok());
+                }
+            }
+            looked += (now_ms() - at).max(1);
+            w.doze(false);
+            came = came || w.serve(300, &mut |o| Wifi::<B>::answers(&o, seq, 1400), &mut || {});
+            kept += u32::from(came);
+            if came {
+                dry = dry.max(clock_us() - last);
+                last = clock_us();
+            }
+            let end = now_ms() + gap;
+            while now_ms() < end {
+                if w.ping(1400, &mut || {}).is_some() {
+                    ok += 1;
+                    dry = dry.max(clock_us() - last);
+                    last = clock_us();
+                } else {
+                    lost += 1;
+                }
+            }
+        }
+        dry = dry.max(clock_us() - last);
+        let _ = writeln!(
+            out,
+            "  searching {cut} ms, {gap} ms apart, dozing: {slices} slices, looked {looked} ms in {} ms; asked before a slice and answered {kept}, {ok} round trips between them, {lost} lost, {} ms at most with no answer; {} answers from {} devices",
+            (clock_us() - t) / 1000,
+            dry / 1000,
+            hunt.answers,
+            hunt.devices
+        );
     }
 
     /// Nothing written.
@@ -1519,9 +1601,10 @@ mod image {
                         }
                         let (most, faults) =
                             port.rx.as_ref().map_or((0, 0), |r| (r.most, r.faults));
+                        let early = port.rx.as_ref().map_or(0, |r| r.early);
                         let _ = writeln!(
                             out,
-                            "  the most one look found: {most} bytes; receive faults {faults}"
+                            "  the most one look found: {most} bytes; receive faults {faults}, looks before the channel had started {early}"
                         );
                     }
                     None => {

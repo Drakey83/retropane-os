@@ -157,8 +157,10 @@ pub trait DmaRing {
 /// An engine whose transfer from a device can be ended early and its bytes
 /// kept: a receive of unknown length (a UART's).
 pub trait DmaTake: DmaEngine {
-    /// Bytes the armed transfer has moved so far (0 with none armed).
-    fn moved(&mut self) -> usize;
+    /// Bytes the armed transfer has moved so far (0 with none armed);
+    /// `None` until the engine has loaded it: its position is then still
+    /// the last transfer's.
+    fn moved(&mut self) -> Option<usize>;
     /// Ends the armed transfer where it is: the bytes now in `buf`, the
     /// buffer it was armed with (0 with none armed), which the CPU may read.
     fn take(&mut self, buf: &mut [u8]) -> usize;
