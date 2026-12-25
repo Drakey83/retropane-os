@@ -270,7 +270,7 @@ pub fn run(root: &Path) -> Result<(), String> {
                 eprintln!("    through a panel in {}: {c}", m.name);
             }
         }
-        // RV1: the player's whole screen is turned, 640 x 480, which the
+        // R1111: the player's whole screen is turned, 640 x 480, which the
         // shell's upright screens can't hold.
         for way in 1..=3 {
             let name = format!("film-full-{way}");

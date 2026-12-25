@@ -1,4 +1,4 @@
-"""RV1: the video player's looks for the owner's pick, two sheets in
+"""R1111: the video player's looks for the owner's pick, two sheets in
 docs/design/mockups/film/ from ui-preview's PNGs.
 
     RP_PREVIEW_ONLY=film- cargo xtask ui-preview
@@ -35,7 +35,7 @@ PAGES = [
     ('film-c-shelf', 'C  Shelf: films in clear cases'),
     ('film-d-strip', 'D  Film strip: drag it to wind'),
 ]
-sheet('film-page.jpg', 'The video player (RV1): A, B, C or D',
+sheet('film-page.jpg', 'The video player (R1111): A, B, C or D',
       [[(n + s, f'{w}, {look}') for n, w in PAGES] for s, look in (('', 'light'), ('-dark', 'dark'))], 480, 640)
-sheet('film-full.jpg', 'Full screen, held turned, just after a tap (RV1): 1, 2 or 3; the controls go away by themselves',
+sheet('film-full.jpg', 'Full screen, held turned, just after a tap (R1111): 1, 2 or 3; the controls go away by themselves',
       [[('film-full-1', '1  One glass bar'), ('film-full-2', '2  The film strip'), ('film-full-3', '3  Large keys in the middle')]], 640, 480)
