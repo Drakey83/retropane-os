@@ -124,6 +124,10 @@ people to even ba able to download it without needing to have a direct
 access to my NAS directory". How the public side works is **not picked**:
 the security design brings him the choices. One named that day: a public
 mirror (GitHub Releases) that the Axim fetches from, filled from the NAS.
+Only the owner adds to the store (2026-12-25: "Im no allowing other people
+to provide Add-ons. it will just be me adding things to the app store"):
+one publisher, one signing key. A user's own icon pack on their own card
+(R156) is outside the store and stays.
 The full-screen store app (R1137) is the front of this same pack, not a
 new idea.
 
