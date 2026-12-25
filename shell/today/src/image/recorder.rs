@@ -1234,9 +1234,17 @@ pub(super) fn pen_record(
     // sample that ends a touch is recorded whether or not the touch
     // was reported (2026-10-14: a lift before the press left no
     // line, so the replay ran two touches together).
+    // With no card log the lines have the run log's 64 KiB alone, and the
+    // run's own words come after them (R990: 3,042 samples filled it in
+    // emu-today, and all it said from there on was lost).
+    let most = if rp_hal_x51v::cardsink::current().is_some() {
+        RECORD
+    } else {
+        RECORD_IN_RAM
+    };
     if (!REPLAY || REPLAY_RECORD)
         && (raw.is_some() || ev != Pen::Nothing || was_down)
-        && *recorded < RECORD
+        && *recorded < most
     {
         *recorded += 1;
         let what = match ev {

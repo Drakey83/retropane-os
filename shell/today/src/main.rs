@@ -337,11 +337,13 @@ mod image {
     const SLOW_FRAME_US: u32 = 10_000;
     /// Samples the recorder keeps (~47 bytes each with the early settling
     /// values: ~56 s of pen-down at ~7 ms a sample, ~380 KB of the card
-    /// log's 4 MiB a run). It was 300 while the run log was 64 KiB in RAM
-    /// (2026-10-31); R1017 (a tap read as movement) needs every press of
+    /// log's 4 MiB a run). It was 300 while every log was 64 KiB in RAM
+    /// (2026-10-31), and is without a card log ([`RECORD_IN_RAM`]); R1017 (a tap read as movement) needs every press of
     /// a kit, the screen alignment's crosses among them, to tell the aim
     /// from the landing and the lift.
     const RECORD: u32 = 8000;
+    /// And in a run with no card log: 14 KB of the run log's 64.
+    const RECORD_IN_RAM: u32 = 300;
     /// The sleep between samples while a touch is in progress: 5 ms, with
     /// ~2 ms samples (X settles 32 conversions, not 256) a sample every ~7
     /// ms, the rate the filter's per-sample thresholds were proven at on
@@ -4856,7 +4858,9 @@ mod image {
                 _ => {}
             }
             if !matches!(ev, Pen::Nothing) {
-                ls.input_ms = now_ms;
+                // (the pen's own time: a pass that drew before it took the
+                // sample is part of the wait, R1049)
+                ls.input_ms = now_ms.saturating_sub(pen_age_ms);
             }
             let act = if shell.wants_raw() {
                 match ev {
@@ -5017,6 +5021,17 @@ mod image {
                 &mut *def_file,
             ) {
                 continue;
+            }
+            // R1049: a key pressed for the player acts now, and its sound
+            // stops or starts in this same pass
+            if player_words_pass(&mut *shell, &mut ls, &mut *card, now_ms) {
+                music_loop_pass(
+                    now_ms,
+                    &mut *shell,
+                    &mut audio,
+                    &mut *card,
+                    &mut ls.card_tried,
+                );
             }
 
             if crate::osradio::CHECKING && crate::osradio::check_over(now_ms) {

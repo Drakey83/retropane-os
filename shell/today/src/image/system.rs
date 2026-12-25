@@ -416,6 +416,86 @@ fn read_ahead(
     );
 }
 
+/// R1049 (the owner: "the pause button still doesnt work right
+/// away"): the open program's
+/// words for the player, answered in the pass they are made, whatever moves
+/// on the screen, reads the card or waits on the network ([`card_asks_pass`]
+/// waits for all three, and Now Playing's record never stands still): `true`
+/// if one was more than a look at its state, so the caller lets the player
+/// act on it at once. The answer lies past any the network is putting in
+/// the buffer, and is read before this returns.
+///
+/// Iterate: Windows Mobile's player posted a message to its own window and
+/// paused after what stood before it; Android's session hands the key to
+/// another process. Ours goes first in the loop that owns the sound chip:
+/// no queue, no second thread, silent in the same pass.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn player_words_pass(
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    now_ms: u64,
+) -> bool {
+    /// A state's most: the queue (256 digits), a station's names and
+    /// LegacySync's line (1 KB).
+    const SAID: usize = 4096;
+    let at = ls.net_buf.len() - SAID;
+    if ls.net.as_ref().is_some_and(|n| n.got > at) || ls.forecast_owed.is_some_and(|f| f.0 > at) {
+        return false;
+    }
+    let mut acted = false;
+    // (a queue sent, its shuffle, the state after: three; never a loop)
+    for _ in 0..4 {
+        let Some((what, arg)) = shell.player_ask() else {
+            break;
+        };
+        let words = arg.get();
+        let look = what == b"CARDPLAY" && words == b"state";
+        if !look {
+            acted = true;
+            super::player::pressed(ls.input_ms as u32);
+            let _ = rp_logln!(
+                RunLog,
+                "card files: {} {} asked",
+                core::str::from_utf8(what).unwrap_or("?"),
+                core::str::from_utf8(words).unwrap_or("?")
+            );
+        }
+        if !ls.card_tried {
+            ls.card_tried = true;
+            *card = take_card();
+        }
+        let len = words
+            .split(|&c| c == b' ')
+            .next()
+            .and_then(|w| core::str::from_utf8(w).ok()?.parse().ok())
+            .unwrap_or(0);
+        let answer = card_asked(
+            card,
+            ls.song_info,
+            (what, words, len),
+            now_ms as u32,
+            &mut ls.net_buf[at..],
+            ls.map_scratch,
+            &mut |at, out| shell.program_body(at, out),
+        );
+        match answer {
+            Ok(n) => shell.player_answer(true, &ls.net_buf[at..at + n]),
+            Err(e) => {
+                let _ = rp_logln!(
+                    RunLog,
+                    "card files: {} {} -> {e}",
+                    core::str::from_utf8(what).unwrap_or("?"),
+                    core::str::from_utf8(words).unwrap_or("?")
+                );
+                shell.player_answer(false, e.as_bytes());
+            }
+        }
+    }
+    acted
+}
+
 /// The open program's card questions (rp_today::cardfiles: an import's
 /// list of files, a file, an export written), answered here with no dock,
 /// in the RAM pool while no network answer is coming into it.

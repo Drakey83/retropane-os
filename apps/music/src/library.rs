@@ -320,7 +320,10 @@ impl<H: Host> View<'_, H> {
         }
         // the song's place
         let line = Rect::new(r.x + 10, r.y, r.w - 20, 3);
-        let part = playing.map_or(0, |p| p.part.min(1000));
+        let part = playing.map_or(0, |p| {
+            let total = self.song_total(p.n);
+            self.m.place(p, total, cx.ms).1
+        });
         let lit = (u32::from(line.w) * u32::from(part) / 1000) as u16;
         for (w, color) in [(line.w, 0xFF20_262C), (lit, 0xFF4F_B4F5)] {
             if w > 0 {

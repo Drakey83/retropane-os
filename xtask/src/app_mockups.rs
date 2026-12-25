@@ -3792,7 +3792,7 @@ mod title_lines {
     /// mode chosen, a date, a place, nothing due. Each reviewed (Claude's
     /// call, the owner's delegation 2026-11-30); a line not here and with
     /// no digit is taken for a tagline and fails.
-    const LIVE: [&str; 16] = [
+    const LIVE: [&str; 17] = [
         "Basic",
         "Scientific",
         "Units",
@@ -3810,6 +3810,8 @@ mod title_lines {
         "Playing live",
         "Paused",
         "Stopped",
+        // the lyrics page's: its song's album and artist (R1062)
+        "Blue Hour - Northwind",
     ];
     /// The old sheets' "before" mock-ups, drawn by the mock-up itself (not
     /// shipped): R586's Settings places and the Classic switch's sheet.

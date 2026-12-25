@@ -436,6 +436,8 @@ commands:
             slider moved on System and every card's face taken again (R560)
   emu-covers  covers decoded once, ever (R1067): the OS started twice on one
             card of songs with covers, none read or decoded the second time
+  emu-radio   a station played on the emulator over the dock's relay (R1061):
+            a card song, a station from the dial, Pause, each screen kept
   worktree-remove <path>  a git worktree removed with its local/ art
             links unlinked first, so the main checkout's art survives (R591)
   rec-replay <file.rpcap>  a kept recording replayed on the PC, every
@@ -700,6 +702,7 @@ fn run_command() -> ExitCode {
         | "forecast-convert"
         | "emu-happy"
         | "emu-covers"
+        | "emu-radio"
         | "emu-rec"
         | "cc"
         | "emu-chello"
@@ -1413,6 +1416,7 @@ fn run_step(step: &str) -> Result {
         }
         "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
         "emu-covers" => cross().and_then(|()| emu::covers(&workspace_root())),
+        "emu-radio" => cross().and_then(|()| emu::radio(&workspace_root())),
         "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
         "xash-eval" => xash::eval(&workspace_root()),

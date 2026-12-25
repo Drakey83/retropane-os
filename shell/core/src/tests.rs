@@ -1923,7 +1923,10 @@ fn the_wallpaper_comparison_switches_depth_and_shows_the_wallpaper_alone() {
     assert!(f.dirty().contains(&Rect::new(0, 0, W, H)));
     assert!(f.cmds().count() > 0, "the depth's notice");
     s.tick(NOTICE_MS + 1);
-    assert_eq!(drawn(&mut s).cmds().count(), 0);
+    let f = drawn(&mut s);
+    assert_eq!(f.cmds().count(), 0);
+    // R990: gone from the screen too, the place it was drawn repainted
+    assert!(f.dirty().contains(&NOTICE), "{:?}", f.dirty());
     // A tap anywhere switches the depth, and back; nothing else acts.
     assert_eq!(
         tap(&mut s, START),
@@ -5524,6 +5527,62 @@ fn motion_by_the_clock_steps_a_frame_of_the_screen() {
         let n = ticks.load(core::sync::atomic::Ordering::Relaxed);
         assert!(steps.contains(&n), "quick {quick}: {n} steps in a second");
     }
+}
+
+/// R1049: a program's word for the player is taken while its own card
+/// question is still out, and the answer reaches it.
+#[test]
+fn a_word_for_the_player_never_waits_on_a_card_question() {
+    struct Both {
+        word: bool,
+        answers: &'static core::sync::atomic::AtomicU32,
+    }
+    impl rp_app::Program for Both {
+        fn title(&self) -> &'static str {
+            "Both"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+        fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+        fn card_ask(&mut self) -> Option<rp_app::NetAsk> {
+            Some(rp_app::NetAsk {
+                what: b"CARDFILES",
+                arg: rp_app::Text::of(b"mus"),
+            })
+        }
+        fn player_waits(&self) -> bool {
+            self.word
+        }
+        fn player_ask(&mut self) -> Option<rp_app::NetAsk> {
+            core::mem::take(&mut self.word).then(|| rp_app::NetAsk {
+                what: b"CARDPLAY",
+                arg: rp_app::Text::of(b"pause"),
+            })
+        }
+        fn net_answer(&mut self, ok: bool, body: &[u8], _cx: &rp_app::Ctx) -> rp_app::Reply {
+            assert_eq!((ok, body), (true, &b"H 0"[..]));
+            self.answers
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            rp_app::Reply::Redraw
+        }
+    }
+    static ANSWERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Both {
+        word: true,
+        answers: &ANSWERS,
+    })));
+    drawn(&mut s);
+    assert!(s.card_ask().is_some(), "a card question out");
+    let (what, arg) = s.player_ask().expect("the word, now");
+    assert_eq!((what, arg.get()), (&b"CARDPLAY"[..], &b"pause"[..]));
+    s.player_answer(true, b"H 0");
+    assert_eq!(ANSWERS.load(core::sync::atomic::Ordering::Relaxed), 1);
+    assert!(s.player_ask().is_none());
 }
 
 /// Motion a card answer starts gets its steps, as an event's does (the
@@ -10561,6 +10620,39 @@ fn the_dock_is_asked_for_legacysync_s_address_once_a_docking() {
     let was = s.pim().unwrap().changes();
     assert_eq!(docked(&mut s, LINK), 1);
     assert_eq!(s.pim().unwrap().changes(), was);
+}
+
+/// R1053 (today-0265: `RPNET HUB` asked 1,705 times in the 16 s before the
+/// organizer was read): nothing asked while the answer has nowhere to be
+/// kept, then once.
+#[test]
+fn legacysync_s_address_waits_for_the_organizer_and_is_asked_once() {
+    const LINK: &[u8] = b"http://pc:8443/link?k=00112233445566778899aabbccddeeff";
+    let mut s = shell(true);
+    let passes = |s: &mut Shell| {
+        let mut n = 0;
+        for _ in 0..200 {
+            s.net_link(true);
+            if let Some(q) = s.next_ask() {
+                let hub = q.ask == Ask::Hub;
+                n += u32::from(hub);
+                s.net_answer(hub, if hub { LINK } else { b"" });
+            }
+        }
+        n
+    };
+    assert_eq!(passes(&mut s), 0, "no organizer lent");
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    assert_eq!(passes(&mut s), 0, "lent, not read yet");
+    s.pim().expect("lent").load_start(None);
+    assert_eq!(passes(&mut s), 1, "read: once");
+    let mut b = [0u8; 200];
+    assert!(rp_app::menu::load_from(
+        s.pim().unwrap(),
+        b"Music link",
+        &mut b
+    ));
+    assert!(b.starts_with(LINK));
 }
 
 /// Windows Mobile's BTTray, ours in the title bar: Bluetooth's rune shows

@@ -58,12 +58,12 @@ pub struct Media {
     /// R923: when the deck's and the cover's pictures were last looked
     /// at ([`Self::heal`]); a piece refused for want of room, retried.
     pub healed_at: u32,
-    pub roomless: bool,
-    /// The song's cover was what found no room, and the retries so far
-    /// (R1088: each waits twice as long as the last, to 32 s).
-    pub cover_roomless: bool,
-    pub room_tries: u8,
-    pub roomless_at: u32,
+    /// (a bit a picture: the deck's pieces, and [`COVER_ROOM`]; R1089).
+    pub roomless: u32,
+    /// R1049: a word for the player on its way ([`Self::player_ask`]), and
+    /// the question it went before, taken up again at its answer.
+    pub worded: bool,
+    parked: Option<Ask>,
     pub hub_busy: bool,
     /// R1067: the cover last asked of the card's kept ones and not there
     /// (its slot, its song or album, its name's hash), and the key it is
@@ -126,6 +126,20 @@ pub const STATE_EVERY_MS: u32 = 1_000;
 /// The deck's motion's own pace: a step a refresh at 60 fps.
 pub const STEP_MS: u32 = 16;
 
+/// [`Media::roomless`]'s bit for the song's cover.
+const COVER_ROOM: u32 = 1 << 31;
+
+/// The bit slot `n`'s cover waits for room under (a row's or an album's is
+/// asked for again as it is shown: none).
+const fn cover_bit(n: u8) -> u32 {
+    if n == COVER { COVER_ROOM } else { 0 }
+}
+
+/// Whether a slot was there (given back at once).
+fn room(pics: &rp_app::Pics<'static>, slot: Option<Pic>) -> bool {
+    slot.inspect(|&p| pics.free(p)).is_some()
+}
+
 impl Media {
     /// A tick at `ms` while a song plays: its state asked again once
     /// [`STATE_EVERY_MS`] has passed since the last.
@@ -159,10 +173,11 @@ impl Media {
     /// said in the log. Out of line: its words kept out of the reader's
     /// frame (`cargo xtask ci`'s stack rule).
     #[inline(never)]
-    fn no_room(&mut self, said: &[u8]) {
-        self.roomless = true;
-        self.roomless_at = self.healed_at;
-        self.m.said = Text::of(said);
+    fn no_room(&mut self, bit: u32, said: &[&[u8]]) {
+        self.roomless |= bit;
+        let mut t = Text::EMPTY;
+        said.iter().for_each(|w| t.push(w));
+        self.m.said = t;
     }
 
     /// R923 (the owner, 2026-12-20: the hero "often doesnt get/display
@@ -212,25 +227,33 @@ impl Media {
             ) = (false, false, false, None);
             lost += 1;
         }
-        // R1088 (today-0273: a dock key's glass asked for 552 times in one
-        // run, and with it, each second, a station's cover LegacySync had
-        // already refused): only what found no room is asked again, each
-        // time after twice the wait
-        if self.roomless
-            && cx.ms.wrapping_sub(self.roomless_at) >= 1000u32 << self.room_tries.min(5)
-        {
-            self.roomless = false;
-            self.room_tries = self.room_tries.saturating_add(1);
-            for a in &mut self.m.art {
+        // R1089 (2026-12-24, the emulator's station: a cover too big was
+        // searched for and read again every second for as long as another
+        // picture had no room, and that one's file read off the card
+        // again each time): only the one that had no room is asked again,
+        // once there is a slot for it
+        for (k, a) in self.m.art.iter_mut().enumerate() {
+            let (_, w, h, _) = ART[k];
+            if self.roomless & 1 << k != 0
+                && (*a != Thumb::Failed || room(pics, pics.alloc_exact(w, h)))
+            {
+                self.roomless &= !(1 << k);
                 if *a == Thumb::Failed {
                     *a = Thumb::No;
                 }
             }
-            if core::mem::take(&mut self.cover_roomless)
-                && self.m.cover == Thumb::Failed
-                && self.reading == 0
-                && !self.started
-            {
+        }
+        if self.roomless & COVER_ROOM != 0
+            && self.reading == 0
+            && !self.started
+            && room(
+                pics,
+                pics.alloc_exact(kit::MUSIC_SLEEVE / 2, kit::MUSIC_SLEEVE),
+            )
+            && room(pics, pics.alloc(kit::MUSIC_SLEEVE, kit::MUSIC_SLEEVE))
+        {
+            self.roomless &= !COVER_ROOM;
+            if self.m.cover == Thumb::Failed {
                 self.m.cover = Thumb::No;
                 (
                     self.cover_told,
@@ -678,8 +701,7 @@ impl Media {
             match made {
                 Some((out, pics)) => self.cover_made(n, out, pics),
                 None => {
-                    self.cover_roomless |= n == COVER;
-                    self.no_room(b"a cover: no room for it, asked again (R923)");
+                    self.no_room(cover_bit(n), &[b"a cover: no room for it yet (R923)"]);
                     *self.slot(n) = Thumb::Failed;
                 }
             }
@@ -762,10 +784,9 @@ impl Media {
             song_swap: false,
             let_go: None,
             healed_at: 0,
-            roomless: false,
-            cover_roomless: false,
-            room_tries: 0,
-            roomless_at: 0,
+            roomless: 0,
+            parked: None,
+            worded: false,
             hub_busy: false,
             art_key: None,
             art_put: None,
@@ -822,6 +843,39 @@ impl Media {
         self.icons_got = Got::Yes;
     }
 
+    /// The next word for the player, in its own lane (R1049): a key
+    /// pressed, the word after a queue sent, a station to play, then its
+    /// state (the deck's time and bar).
+    #[must_use]
+    pub fn player_next(&self) -> Option<Ask> {
+        if self.worded {
+            return None;
+        }
+        if let Some(w) = self.m.want {
+            return Some(Ask::Player(w));
+        }
+        if self.here != MUSIC {
+            return None;
+        }
+        if let Some(w) = self.m.after_queue {
+            return Some(Ask::Player(w));
+        }
+        if self.m.radio_go && self.m.app().is_some() {
+            return Some(Ask::Radio);
+        }
+        (!self.m.asked_player).then_some(Ask::Player(Want::State))
+    }
+
+    /// [`Self::player_next`], taken: a question already on its way (the
+    /// PC's address, a cover looked for) is parked, never waited for (R1049:
+    /// a Pause pressed while one was out waited for its answer, up to 20 s).
+    pub fn player_ask(&mut self) -> Option<NetAsk> {
+        let a = self.player_next()?;
+        self.parked = self.asking.take();
+        self.worded = true;
+        Some(self.put(a))
+    }
+
     pub fn next_ask(&self) -> Option<Ask> {
         // a word for the player first: a key pressed is answered at once
         if let Some(w) = self.m.want {
@@ -833,7 +887,12 @@ impl Media {
         {
             return Some(a);
         }
-        if self.icons_got == Got::No {
+        // R1089: in the app, after its deck's and its dock's pieces. Home,
+        // kept behind it, holds every 48 px slot, so these two took the
+        // next size up, the dock's own three, and its Pause was a word and
+        // its record missing for as long as Music was open; the slots
+        // after those are to spare.
+        if self.icons_got == Got::No && !(self.m.alone && self.m.art_wanted().is_some()) {
             return Some(Ask::Icons);
         }
         if (MUSIC..=PICTURES).contains(&self.here) {
@@ -1074,8 +1133,7 @@ impl Media {
             }
             let Some(a) = self.acc else {
                 // no room: asked again a second on (R923)
-                self.cover_roomless |= n == COVER;
-                self.no_room(b"a cover: no room for it, asked again (R923)");
+                self.no_room(cover_bit(n), &[b"a cover: no room for it yet (R923)"]);
                 return fail(self);
             };
             pics.write(a, |px| px.fill(0));
@@ -1090,8 +1148,7 @@ impl Media {
         let dec = &mut self.dec;
         if !pics.write(acc, |px| got = dec.feed(data, last, px)) {
             // (nothing decoded: never taken as a picture made)
-            self.cover_roomless |= n == COVER;
-            self.no_room(b"a cover: its room gone, asked again (R923)");
+            self.no_room(cover_bit(n), &[b"a cover: its room gone (R923)"]);
             return fail(self);
         }
         match got {
@@ -1208,6 +1265,12 @@ impl Media {
             return None;
         }
         let a = self.next_ask()?;
+        Some(self.put(a))
+    }
+
+    /// `a` on its way: what it asks, in the OS's words.
+    #[inline(never)]
+    fn put(&mut self, a: Ask) -> NetAsk {
         self.asking = Some(a);
         match a {
             Ask::Icons => self.icons_got = Got::Asking,
@@ -1251,7 +1314,7 @@ impl Media {
         let mut a4 = [0u8; 4];
         let mut o20 = [0u8; 20];
         let mut words = [0u8; 32];
-        Some(match a {
+        match a {
             Ask::Song(n) | Ask::SweepSong(n) => NetAsk {
                 what: b"CARDSONG",
                 arg: Text::of(num(usize::from(n), &mut a4)),
@@ -1324,7 +1387,12 @@ impl Media {
                 }
             }
             // The network's, never the card's ([`Program::net_ask`]).
-            Ask::FindAll | Ask::Dock => return None,
+            // (never asked through here: neither `next_ask` nor
+            // `player_next` gives one; the player's state is harmless)
+            Ask::FindAll | Ask::Dock => NetAsk {
+                what: b"CARDPLAY",
+                arg: Text::of(b"state"),
+            },
             Ask::Hub(_) => NetAsk {
                 what: b"CARDHUB",
                 arg: Text::of(num(self.hub_words(a, &mut [0; 200]), &mut a4)),
@@ -1491,7 +1559,7 @@ impl Media {
                     arg: Text::of(&line[..k]),
                 }
             }
-        })
+        }
     }
 
     /// R1067's two questions in their words: "side song" or "side xNAME";
@@ -1542,6 +1610,10 @@ impl Media {
         let Some(a) = self.asking.take() else {
             return Reply::Nothing;
         };
+        // (the question a word went before, still out)
+        if core::mem::take(&mut self.worded) {
+            self.asking = self.parked.take();
+        }
         match a {
             Ask::Icons if ok => self.take_icons(body, cx),
             Ask::Icons => self.icons_got = Got::Failed,
@@ -1645,6 +1717,7 @@ impl Media {
                 let phase_was = self.m.station.map_or(b'-', |s| s.phase);
                 let title_was = self.m.station.map(|s| s.title);
                 self.m.playing = if ok { playing_of(body) } else { None };
+                // R1086, R1048: the place said now, run on by the clock from here
                 self.m.placed_at = cx.ms;
                 // R1060: a station's seconds as the player counts them
                 if let Some(p) = self.m.playing.filter(|p| p.n == RADIO_SONG) {
@@ -1874,11 +1947,7 @@ impl Media {
                     .pics
                     .filter(|_| ok && body.len() == words * 4)
                     .and_then(|pics| {
-                        // (a small one in the next size up, R1088, when its
-                        // own are all held: never the page without its key)
-                        let pic = pics
-                            .alloc_exact(w, h)
-                            .or_else(|| pics.alloc(w, h).filter(|_| w.max(h) <= 64))?;
+                        let pic = pics.alloc_exact(w, h)?;
                         pics.write(pic, |px| {
                             for (p, b) in px.iter_mut().zip(body.as_chunks::<4>().0) {
                                 *p = u32::from_le_bytes(*b);
@@ -1889,7 +1958,11 @@ impl Media {
                 // (a right-sized file with no room for it: asked again,
                 // R923; a wrong-sized one is an old card's, failed)
                 if made.is_none() && ok && body.len() == words * 4 {
-                    self.no_room(b"the deck's piece: no room for it, asked again (R923)");
+                    let stem = &ART[usize::from(k)].0[..];
+                    self.no_room(
+                        1 << k,
+                        &[b"the deck's piece ", stem, b": no room for it yet (R923)"],
+                    );
                 }
                 self.m.art[usize::from(k)] = made.map_or(Thumb::Failed, Thumb::Made);
             }

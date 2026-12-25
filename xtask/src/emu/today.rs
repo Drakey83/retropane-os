@@ -1752,7 +1752,10 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
             input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
             during: Some(&check),
             then: Some("RPL END"),
-            timeout: Duration::from_secs(600),
+            // (the PC's clock for a guest counted in instructions: with other
+            // sessions' builds and runs on every core, ten minutes went by
+            // before the image had started, twice, R990; a hang still ends)
+            timeout: Duration::from_secs(1800),
         },
     )?;
     let log = output

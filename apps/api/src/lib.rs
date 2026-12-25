@@ -781,6 +781,20 @@ pub trait Program {
     fn card_ask(&mut self) -> Option<NetAsk> {
         None
     }
+    /// Whether the app has a word for the music player now
+    /// ([`Program::player_ask`]).
+    fn player_waits(&self) -> bool {
+        false
+    }
+    /// A word for the music player, taken (R1049): a key pressed, a queue,
+    /// a station, or its state. A lane of its own: the OS takes it right
+    /// after the event that made it, whatever moves on the screen, reads
+    /// the card or waits on the network, and answers it through
+    /// [`Program::net_answer`] before anything else is said to the app; a
+    /// question of the app's already on its way goes on behind it.
+    fn player_ask(&mut self) -> Option<NetAsk> {
+        None
+    }
     /// The body of the question in flight that sends one (the network's
     /// `PUT`, the card's `CARDPUT`): its bytes from `at` into `out`, how
     /// many (0: no more). Asked in order, `at` rising, so an app writes

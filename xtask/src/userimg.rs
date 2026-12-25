@@ -342,11 +342,14 @@ pub fn package_all(release: &Path) -> Result<(), String> {
         let elf_path = release.join(name);
         let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
         let pe = package(&elf).map_err(|e| format!("{name}: {e}"))?;
-        // The shell reads a program whole into one buffer: a file past it
+        // The programs the shell calls are laid out as they are read
+        // (R1057), so no buffer bounds them.
+        let called = matches!(*name, "rp-tls-program" | "rp-decode");
+        // The shell reads an app whole into one buffer: a file past it
         // never opens (R414, 2026-11-25: Calendar past the old file buffer
         // was only caught by emu-apps, as "no file on the card").
-        use rp_today::program::{FILE, ROOM, SCRATCH, load};
-        if pe.len() > FILE {
+        use rp_today::program::{FILE, ROOM, SCRATCH, load, load_as_read};
+        if !called && pe.len() > FILE {
             return Err(format!(
                 "{name}.pe is {} bytes, past the shell's {FILE}-byte file buffer (rp_today::program::FILE)",
                 pe.len()
@@ -355,19 +358,37 @@ pub fn package_all(release: &Path) -> Result<(), String> {
         // It must load (kit os-0030's emulator check: the Pages and Music
         // programs, laid out past their slot, passed the build and never
         // opened on the device), at an address like the device's.
-        let mut pages = 0;
-        let placed = load(
-            &pe,
-            0x8030_0000,
-            &mut vec![0u8; SCRATCH],
-            &mut |len, _| len <= ROOM,
-            &mut |_, fill| {
-                fill(&mut [0u8; 4096]);
-                pages += 1;
-                true
-            },
-        )
-        .map_err(|why| format!("{name}.pe doesn't load in an app's own memory ({why:?})"))?;
+        // Both ways in give the same bytes at the same address.
+        let at = 0x8030_0000;
+        let laid = |whole: bool| {
+            let mut memory = vec![[0u8; 4096]; ROOM / 4096];
+            let mut from = 0;
+            let mut next = |out: &mut [u8]| {
+                let n = out.len().min(pe.len() - from);
+                out[..n].copy_from_slice(&pe[from..from + n]);
+                from += n;
+                Some(n)
+            };
+            let mut room = |len: usize, _: &mut [u8]| len <= ROOM;
+            let mut page = |p: usize, fill: &mut dyn FnMut(&mut [u8; 4096])| {
+                memory.get_mut(p).map(fill).is_some()
+            };
+            let mut scratch = vec![0u8; SCRATCH];
+            if whole {
+                load(&pe, at, &mut scratch, &mut room, &mut page)
+            } else {
+                load_as_read(&mut next, at, &mut scratch, &mut room, &mut page)
+            }
+            .map(|placed| (placed, memory))
+            .map_err(|why| format!("{name}.pe doesn't load in an app's own memory ({why:?})"))
+        };
+        let (placed, memory) = laid(true)?;
+        if (placed, memory) != laid(false)? {
+            return Err(format!(
+                "{name}.pe laid out as it is read isn't what it is whole"
+            ));
+        }
+        let pages = placed.len / 4096;
         let out = release.join(format!("{name}.pe"));
         // R1036, R1041 (the owner, 2026-12-24: "this is taking too long";
         // the kit's stage and load each compiled the kernel and rp-today

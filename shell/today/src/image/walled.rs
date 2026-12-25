@@ -146,6 +146,8 @@ fn may_keep(n: usize, name: &[u8]) -> bool {
     match n {
         SETTINGS => true,
         MUSIC => name.starts_with(b"Music"),
+        // (R844: what its Music card keeps, written after the call)
+        PAGES => matches!(name, b"Music lately" | b"Music resume"),
         _ => false,
     }
 }
@@ -382,6 +384,9 @@ impl Asks<'_, '_> {
         // (the values too when loading: a short record leaves the rest)
         if !app_copy_in(name, named) || !app_copy_in(vals, vals_to) || !may_keep(self.n, named) {
             return None;
+        }
+        if let Some(later) = self.from.later {
+            return Some(save && later.borrow_mut().keep(named, vals_to));
         }
         let store: &RefCell<_> = self.from.kept?;
         if save {

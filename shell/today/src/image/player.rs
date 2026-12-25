@@ -363,6 +363,7 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
         {
             b.svc.pause_sound(port);
             b.hs_idle = None;
+            silent("headset's stream");
         }
         return;
     };
@@ -1206,6 +1207,7 @@ pub(super) fn music_button(
         return;
     };
     let mut answer = [0u8; 1024];
+    pressed(now);
     let said = music_ask(m, bt, c, *start, w, now, &mut answer);
     let _ = rp_logln!(
         RunLog,
@@ -1278,11 +1280,41 @@ pub(super) fn music_ask(
     out: &mut [u8],
 ) -> Result<usize, &'static str> {
     let (n, rest) = rp_player::engine::ask(m, card, at, words, now, out)?;
+    if rest {
+        QUIET_FROM.with(|q| *q = Some(PRESSED_MS.with(|p| *p)));
+    }
     if let (true, Some(b)) = (rest, bt) {
-        b.hs_idle = Some(now);
+        // (R1049: the headset's stream held on its next pass, not
+        // [`HS_PAUSE_MS`] on: what it had been sent played on meanwhile)
+        b.hs_idle = Some(now.wrapping_sub(HS_PAUSE_MS + 1));
         b.svc.music_rest();
     }
     Ok(n)
+}
+
+/// When the last key or tap for the player was let go (ms).
+static PRESSED_MS: rt::Global<u32> = rt::Global::new(0);
+/// A pause or a stop acted on and not yet heard: its press (ms).
+static QUIET_FROM: rt::Global<Option<u32>> = rt::Global::new(None);
+
+/// A word for the player, asked for by the key or the tap of `ms`.
+pub(super) fn pressed(ms: u32) {
+    PRESSED_MS.with(|p| *p = ms);
+}
+
+/// R1049: `road` silent now after a pause or a stop: how long after its
+/// press, once a press.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn silent(road: &str) {
+    if let Some(at) = QUIET_FROM.with(Option::take) {
+        let now = music_ms();
+        let _ = rp_logln!(
+            RunLog,
+            "music: the {road} silent {} ms after the press, at {now} ms (R1049)",
+            now.wrapping_sub(at)
+        );
+    }
 }
 
 /// The loop's sleep until `until` (ticks) with the card lent to
@@ -2707,6 +2739,7 @@ pub(super) fn music_speaker_in(
     if m.song.is_none() || m.paused {
         if m.spk.take().is_some() {
             dma.stop();
+            silent("speaker");
         }
         m.spk_pre = 0;
         return;

@@ -191,6 +191,8 @@ mod game;
 pub use game::{game, game_cf, game_xash, rec_slice, rec_video};
 mod happy;
 pub use happy::{btpair, btsound, covers, happy, wifijoin};
+mod radio;
+pub use radio::radio;
 mod rec;
 pub use rec::{rec, replay};
 mod dock;

@@ -1681,11 +1681,11 @@ impl<H: Host> View<'_, H> {
     /// An album's or an artist's songs: Play and Shuffle, then the songs
     /// (an album's by track, numbered).
     fn detail_page(&mut self, f: &mut Frame, cx: &Ctx, d: Detail) -> u16 {
-        // the dial's 104 KB let go off the tuner (R1023)
+        // the dial's 121 KB let go off the tuner (R1023)
         if d != Detail::Radio
             && let (Some(dial), Some(pics)) = (self.m.dial.take(), cx.pics)
         {
-            dial.iter().for_each(|&p| pics.free(p));
+            dial.0.iter().chain(&dial.1).for_each(|&p| pics.free(p));
         }
         let mut songs = [0u8; FILES];
         let n = match d {
@@ -3480,6 +3480,9 @@ pub struct Music {
     /// When the player's place now held came in (ms): it runs on from here
     /// ([`Self::sung_ms`]).
     pub placed_at: u32,
+    /// R1048: the place last shown (its song, ms), so it never steps back
+    /// for an answer a little behind ([`Self::place`]).
+    pub place_at: (u8, u32),
     /// The deck's motion has been brought to this ms ([`crate::media`]);
     /// `None` at rest.
     pub moved_at: Option<u32>,
@@ -3500,8 +3503,9 @@ pub struct Music {
     pub tuned_pic: Option<(Pic, Pic)>,
     /// The search key's looking glass.
     pub sign: Option<Pic>,
-    /// The tuner's dial: its three layers (R1023, [`crate::dial_art`]).
-    pub dial: Option<[Pic; 3]>,
+    /// The tuner's dial: its three layers (R1023, [`crate::dial_art`]) and
+    /// its scale's ten ticks (R1068), with room for them.
+    pub dial: Option<([Pic; 3], Option<Pic>)>,
     /// R1038: the layers found no room (tried again on the next band shown,
     /// never each frame).
     pub dial_none: bool,
@@ -3759,6 +3763,7 @@ impl Music {
             asked_player: false,
             state_at: 0,
             placed_at: 0,
+            place_at: (0, 0),
             moved_at: None,
             song: Song::none(None),
             cover: Thumb::No,
@@ -4171,7 +4176,7 @@ impl<H: Host> View<'_, H> {
             let on = if p.held {
                 self.m.live_secs
             } else {
-                (self.m.live_secs * 1000 + cx.ms.wrapping_sub(self.m.state_at).min(1500)) / 1000
+                (self.m.live_secs * 1000 + cx.ms.wrapping_sub(self.m.placed_at).min(1500)) / 1000
             };
             let k = clock_of(on, &mut t);
             crate::shared::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
@@ -4200,14 +4205,15 @@ impl<H: Host> View<'_, H> {
             let mut t = [0u8; 12];
             // played, or what is left (the Music app's Settings, R763)
             let total = self.song_total(p.n);
+            let (secs, part) = self.m.place(p, total, cx.ms);
             let k = if self.time_left() && total > 0 {
                 let mut left = [0u8; 12];
-                let n = clock_of(total.saturating_sub(p.secs), &mut left).min(11);
+                let n = clock_of(total.saturating_sub(secs), &mut left).min(11);
                 t[0] = b'-';
                 t[1..=n].copy_from_slice(&left[..n]);
                 n + 1
             } else {
-                clock_of(p.secs, &mut t)
+                clock_of(secs, &mut t)
             };
             crate::shared::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
             let mut words = 0;
@@ -4224,7 +4230,7 @@ impl<H: Host> View<'_, H> {
                 Rect::new(groove.x - 12, groove.y - 12, groove.w + 24, 32),
                 H::of(Target::Seek),
             );
-            let lit = (u32::from(groove.w) * u32::from(p.part) / 1000) as u16;
+            let lit = (u32::from(groove.w) * u32::from(part) / 1000) as u16;
             for (r, color) in [
                 (groove, 0x8C00_0000),
                 (Rect::new(groove.x, groove.y + 3, groove.w, 1), 0x4CFF_FFFF),
@@ -4538,6 +4544,27 @@ impl Music {
         } else {
             p.ms + now.wrapping_sub(self.placed_at).min(1500)
         }
+    }
+
+    /// R1048 (the owner: Now Playing's bar and time moved every 3 s or
+    /// so): song `p`'s place as the deck shows it, its time (s) and its
+    /// bar's thousandths, at every frame drawn: the player's last answer run
+    /// on by the clock ([`Self::sung_ms`]). An answer can lie a little
+    /// behind the clock (its way through the OS): held there, never stepped back; a seek or another song is
+    /// followed at once.
+    pub fn place(&mut self, p: Playing, total: u32, now: u32) -> (u32, u16) {
+        let mut at = self.sung_ms(p, now);
+        let (n, was) = self.place_at;
+        if n == p.n && at < was && was - at < 1000 {
+            at = was;
+        }
+        self.place_at = (p.n, at);
+        let part = if total > 0 {
+            u64::from(at) / u64::from(total)
+        } else {
+            u64::from(p.part)
+        };
+        (at / 1000, part.min(1000) as u16)
     }
 
     /// R1013: a station playing, as the deck plays a song (no card song

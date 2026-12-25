@@ -5304,6 +5304,20 @@ impl Shell {
         Some((ask.what, ask.arg, len))
     }
 
+    /// R1049: the open program's word for the music player, taken
+    /// ([`rp_app::Program::player_ask`]): its name and argument. Answered at
+    /// once, by [`Shell::player_answer`], whatever else is under way.
+    pub fn player_ask(&mut self) -> Option<(&'static [u8], rp_app::Text<64>)> {
+        let mut p = self.program.borrow_mut();
+        let p = p.as_mut().filter(|p| p.player_waits())?;
+        p.player_ask().map(|a| (a.what, a.arg.sane()))
+    }
+
+    /// The player's answer to [`Shell::player_ask`].
+    pub fn player_answer(&mut self, ok: bool, body: &[u8]) {
+        self.program_net(ok, body);
+    }
+
     /// The device's answer to the open program's card question.
     pub fn card_answer(&mut self, ok: bool, body: &[u8]) {
         if self.behind_asking {
@@ -6859,6 +6873,11 @@ impl Shell {
     /// start, change or end repaints (R558: a toast is as wide as its
     /// words, so the old one's plate, wider or gone, must go too).
     pub(crate) fn notice_area(&self) -> Rect {
+        // (the wallpaper alone has its own, between where the softkeys
+        // were: R990, the toast's place repainted left it on screen)
+        if self.bare {
+            return NOTICE;
+        }
         match self.notice_style {
             NoticeStyle::Toast => Rect::new(8, H - 40 - 48, W - 16, 40),
             _ => self.notice_rect(),
