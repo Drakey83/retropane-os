@@ -2704,6 +2704,18 @@ pub fn take_gpio_irq(pin: u8, edge: Edge) -> Option<IrqLine> {
     })
 }
 
+/// Whether claimed GPIO `pin`'s edge came since the last look, taking it
+/// and arming `edge` again: for the kernel in its preempt hook, while the
+/// line's owner is frozen under a game (R960).
+#[inline(never)]
+pub fn gpio_edge_again(pin: u8, edge: Edge) -> bool {
+    let came = with_dispatch(|d| d.take_gpio_signal(pin));
+    if came {
+        gpio_edges().arm(pin, edge);
+    }
+    came
+}
+
 impl IrqLine {
     /// The id the signal hook gets for this line: the controller source
     /// number, or `soc::gpio_line(pin)` for a GPIO edge.
