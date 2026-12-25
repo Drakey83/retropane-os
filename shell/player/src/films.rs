@@ -280,7 +280,7 @@ impl Films {
         let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
             return;
         };
-        walk(&mut vol, folder, &mut |name, size, is_dir| {
+        walk(&mut vol, folder, &mut |name, size, is_dir, _| {
             let from = if len == 0 { 0 } else { len + 1 };
             if from + name.len() > PATH || matches!(name.first(), None | Some(b'.' | b'$')) {
                 return;

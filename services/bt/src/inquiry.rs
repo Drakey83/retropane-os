@@ -44,6 +44,21 @@ const ACK_MS: u32 = 1500;
 /// An inquiry refused (the radio still busy, say with the cancelled
 /// page): asked again this long after, while the search lasts.
 const RETRY_MS: u32 = 1000;
+/// R673: a whole inquiry leaves a joined Wi-Fi nothing for its 5 s. Beside
+/// it the search goes in slices this long, as far apart, Wi-Fi's frames
+/// kept by its access point through each: on the X51v no traffic lost
+/// (night-radios-rp-radios-5), and over ten fresh starts of the radio the
+/// slices found every device the whole searches did, 20 of 20
+/// (night-radios-rp-radios-6: an inquiry doesn't always begin on the same
+/// half of the channels).
+pub const SLICE_MS: u32 = 640;
+/// Wi-Fi's air between two slices.
+pub const GAP_MS: u32 = 640;
+/// Wi-Fi not quiet this long after it was asked: the slice goes ahead.
+const QUIET_MS: u32 = 200;
+/// A slice's inquiry in 1.28 s units, the shortest there is: over by
+/// itself should its cancel be lost.
+const SLICE_LENGTH: u8 = 1;
 
 /// What became of a device's name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,6 +126,14 @@ enum Stage {
     Refused {
         at: u32,
     },
+    /// Beside Wi-Fi: its quiet asked for, then a slice.
+    Asking {
+        at: u32,
+    },
+    /// Beside Wi-Fi: the air its own until [`GAP_MS`] on.
+    Gap {
+        at: u32,
+    },
     Naming {
         at: u32,
     },
@@ -125,6 +148,16 @@ pub struct Inquiry {
     with_rssi: bool,
     /// When the search's first inquiry began.
     began: u32,
+    /// Wi-Fi is joined (slices), and quiet now.
+    beside: bool,
+    quiet: bool,
+    /// The inquiry under way is a slice, and its cancel sent.
+    slice: bool,
+    cut: bool,
+    /// Slices made.
+    pub slices: u16,
+    /// The time looked in them (ms).
+    pub looked: u32,
 }
 
 impl Default for Inquiry {
@@ -153,6 +186,30 @@ impl Inquiry {
             known: [None; KNOWN],
             with_rssi: false,
             began: 0,
+            beside: false,
+            quiet: false,
+            slice: false,
+            cut: false,
+            slices: 0,
+            looked: 0,
+        }
+    }
+
+    /// Wi-Fi's state, every pass: `joined` to a network (the search goes in
+    /// slices from the next inquiry on), and `quiet` (its access point
+    /// keeps its frames).
+    pub fn beside_wifi(&mut self, joined: bool, quiet: bool) {
+        (self.beside, self.quiet) = (joined, quiet);
+    }
+
+    /// Whether Wi-Fi is asked to be quiet: from just before a slice to its
+    /// end.
+    #[must_use]
+    pub fn wants_quiet(&self) -> bool {
+        match self.stage {
+            Stage::Asking { .. } => true,
+            Stage::Inquiring { .. } => self.slice,
+            _ => false,
         }
     }
 
@@ -193,16 +250,35 @@ impl Inquiry {
         command(op::WRITE_INQUIRY_MODE, &[1], out).map_or(Do::Failed(0xFF), Do::Send)
     }
 
+    /// The next inquiry: whole, or Wi-Fi's quiet asked for a slice.
     fn inquire(&mut self, now: u32, out: &mut [u8]) -> Do {
+        if self.beside {
+            self.stage = Stage::Asking { at: now };
+            return Do::Wait;
+        }
+        self.ask(now, false, out)
+    }
+
+    fn ask(&mut self, now: u32, slice: bool, out: &mut [u8]) -> Do {
         self.stage = Stage::Inquiring {
             at: now,
             taken: false,
         };
-        let p = [GIAC[0], GIAC[1], GIAC[2], LENGTH, 0];
+        (self.slice, self.cut) = (slice, false);
+        self.slices += u16::from(slice);
+        let length = if slice { SLICE_LENGTH } else { LENGTH };
+        let p = [GIAC[0], GIAC[1], GIAC[2], length, 0];
         command(op::INQUIRY, &p, out).map_or(Do::Failed(0xFF), Do::Send)
     }
 
-    /// The next name to ask, nearest first; or done.
+    /// The inquiry asked at `at` is over: the names, then more.
+    fn over(&mut self, at: u32, now: u32, out: &mut [u8]) -> Do {
+        if self.slice {
+            self.looked += now.wrapping_sub(at);
+        }
+        self.next_name(now, out)
+    }
+
     /// The search ended early (its caller's deadline, the app's Cancel, a
     /// new search): what the radio still has under way taken back, the
     /// inquiry (Inquiry Cancel) or the name asked (Remote Name Request
@@ -216,6 +292,8 @@ impl Inquiry {
     pub fn cancel(&mut self, out: &mut [u8]) -> Option<usize> {
         let stage = core::mem::replace(&mut self.stage, Stage::Done);
         match stage {
+            // (a slice's own cancel already on its way)
+            Stage::Inquiring { .. } if self.slice && self.cut => None,
             Stage::Inquiring { .. } => command(op::INQUIRY_CANCEL, &[], out),
             Stage::Naming { .. } => {
                 let d = self
@@ -231,6 +309,7 @@ impl Inquiry {
         }
     }
 
+    /// The next name to ask, nearest first; or on with the search; or done.
     fn next_name(&mut self, now: u32, out: &mut [u8]) -> Do {
         let Some(d) = self
             .list
@@ -240,6 +319,11 @@ impl Inquiry {
         else {
             // every name asked: another round while the search lasts
             if now.wrapping_sub(self.began) < SEARCH_MS {
+                if self.slice {
+                    // Wi-Fi's air first; a name just come is shown
+                    self.stage = Stage::Gap { at: now };
+                    return Do::Changed;
+                }
                 return self.inquire(now, out);
             }
             self.stage = Stage::Done;
@@ -348,7 +432,15 @@ impl Inquiry {
                 }
                 if changed { Do::Changed } else { Do::Wait }
             }
-            (Stage::Inquiring { .. }, Event::InquiryComplete(_)) => self.next_name(now, out),
+            // (over by itself as it was cut: the cancel's own answer waited
+            // for, the radio takes one command at a time)
+            (Stage::Inquiring { .. }, Event::InquiryComplete(_)) if self.cut => Do::Wait,
+            (Stage::Inquiring { at, .. }, Event::InquiryComplete(_)) => self.over(at, now, out),
+            (Stage::Inquiring { at, .. }, Event::Complete(_, op::INQUIRY_CANCEL, _))
+                if self.cut =>
+            {
+                self.over(at, now, out)
+            }
             // a name request refused at once: shown by its address
             (Stage::Naming { .. }, Event::Status(s, _, op::REMOTE_NAME)) if s != 0 => {
                 self.settle_asked();
@@ -404,10 +496,24 @@ impl Inquiry {
                 self.again(now, out)
             }
             Stage::Refused { at } if now.wrapping_sub(at) > RETRY_MS => self.again(now, out),
+            Stage::Gap { at } if now.wrapping_sub(at) >= GAP_MS => self.again(now, out),
+            // Wi-Fi gone meanwhile: whole again
+            Stage::Asking { .. } if !self.beside => self.ask(now, false, out),
+            Stage::Asking { at } if self.quiet || now.wrapping_sub(at) > QUIET_MS => {
+                self.ask(now, true, out)
+            }
             Stage::Inquiring { at, .. }
-                if now.wrapping_sub(at) > u32::from(LENGTH) * 1280 + SLACK_MS =>
+                if self.slice && !self.cut && now.wrapping_sub(at) >= SLICE_MS =>
             {
-                self.next_name(now, out)
+                self.cut = true;
+                command(op::INQUIRY_CANCEL, &[], out).map_or(Do::Wait, Do::Send)
+            }
+            Stage::Inquiring { at, .. }
+                if now.wrapping_sub(at)
+                    > u32::from(if self.slice { SLICE_LENGTH } else { LENGTH }) * 1280
+                        + SLACK_MS =>
+            {
+                self.over(at, now, out)
             }
             Stage::Naming { at } if now.wrapping_sub(at) > NAME_MS => {
                 self.settle_asked();

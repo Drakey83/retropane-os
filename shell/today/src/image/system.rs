@@ -220,6 +220,13 @@ pub(super) fn leave_pass(
             pen::counts()[1],
             pen::counts()[2]
         );
+        let (spin, late) = (gfx.two_d().line_wait_worst, gfx.two_d().late_flips);
+        let _ = rp_logln!(
+            RunLog,
+            "the planes: the CPU's longest spin for a line to write them on {} us, {} written late",
+            spin,
+            late
+        );
         let (made, unsettled, off, checked, (ax, ay)) = pen::spread_counts();
         let _ = rp_logln!(
             RunLog,

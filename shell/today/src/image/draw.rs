@@ -1217,7 +1217,10 @@ pub(super) fn frame_pass(
                 rp_today::MARKER,
             );
         }
-        if let Some(at) = pending.take() {
+        // (a refused frame answers nothing: the one asked again does)
+        if !matches!(drew, Err(rp_graphics::Error::Busy))
+            && let Some(at) = pending.take()
+        {
             // Answered by this frame: counted when it shows.
             *showing = Some(showing.unwrap_or(at).min(at));
         }

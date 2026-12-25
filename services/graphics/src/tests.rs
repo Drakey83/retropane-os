@@ -120,7 +120,14 @@ impl Rig {
 
     /// Runs a frame to its end.
     fn frame(&mut self, f: &Frame) -> Step {
-        let mut step = self.g.frame(f, &mut self.clock).unwrap();
+        let mut step = match self.g.frame(f, &mut self.clock) {
+            // The planes going back to one first: asked again after.
+            Err(Error::Busy) => {
+                self.cleared();
+                self.g.frame(f, &mut self.clock).unwrap()
+            }
+            r => r.unwrap(),
+        };
         for _ in 0..10_000 {
             match step {
                 Step::Wait(t) => {
@@ -131,6 +138,18 @@ impl Rig {
             }
         }
         panic!("never finished");
+    }
+
+    /// The planes going back to one, polled as told until done.
+    fn cleared(&mut self) {
+        assert_eq!(self.g.job, Job::Clear);
+        let mut looks = 0;
+        while let Step::Wait(t) = self.g.poll(&mut self.clock) {
+            self.clock.set(t);
+            looks += 1;
+            assert!(looks < 4, "looked more than slept");
+        }
+        assert!(self.g.planes_alone() && !self.g.busy());
     }
 }
 
@@ -5973,6 +5992,149 @@ fn a_frame_after_a_flip_the_cpu_wrote_starts_without_waiting_a_refresh() {
     let waited = r.g.two_d().last.wait_us;
     assert!(waited < 200, "after the landing: {waited} us");
     assert_eq!(mixed(&mut r), []);
+}
+
+/// The rig with an opening in depth `n` frames in.
+fn opened(n: usize) -> Rig {
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    for _ in 0..n {
+        let f = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+        assert_eq!(r.frame(&f), Step::Shown);
+    }
+    r
+}
+
+/// The scan moved to `line` of its next refresh.
+fn scan_to(r: &mut Rig, line: u32) {
+    let t = r.g.when_line(line, &mut r.clock);
+    r.clock.set(t);
+}
+
+#[test]
+fn an_opening_ended_part_way_sleeps_to_the_flip_lines() {
+    // Something else drawn while an app opens (a tap back, a page): the
+    // planes went back to one on the CPU's spin, up to a refresh. Now a job
+    // slept through, from any line, the planes changed on the flip lines.
+    for line in [3, 100, 400] {
+        let mut r = opened(4);
+        assert!(r.video().0);
+        scan_to(&mut r, line);
+        r.g.two_d().line_wait_worst = 0;
+        let t0 = r.clock.0.get();
+        let frame = fill(Rect::new(0, 0, 480, 640), GREY);
+        r.g.seed = true;
+        assert_eq!(r.g.frame(&frame, &mut r.clock), Err(Error::Busy));
+        assert!(r.g.seed, "a refused frame's start from the kept screen");
+        r.g.seed = false;
+        assert_eq!(r.clock.0.get(), t0, "refused at once, from line {line}");
+        assert!(r.video().0, "still on at line {line}");
+        r.cleared();
+        assert!(!r.video().0);
+        let at = r.g.scan_line();
+        assert!(rp_drv_mbx_display::flip_line(at), "cleared at line {at}");
+        assert!(r.clock.0.get().wrapping_sub(t0) <= 17_000);
+        assert!(r.g.two_d().line_wait_worst < 100, "from line {line}");
+        assert_eq!(r.frame(&frame), Step::Shown);
+        assert_eq!(mixed(&mut r), []);
+        assert_eq!(r.glass(10, 10), GREY & 0xFF_FFFF);
+    }
+    // Close to the lines there is nothing to sleep for: the frame goes on.
+    let mut r = opened(4);
+    scan_to(&mut r, 600);
+    let t0 = r.clock.0.get();
+    let frame = fill(Rect::new(0, 0, 480, 640), GREY);
+    assert!(r.g.frame(&frame, &mut r.clock).is_ok());
+    assert!(!r.video().0);
+    assert!(r.clock.0.get().wrapping_sub(t0) <= FLIP_LEAD_US);
+}
+
+#[test]
+fn an_opening_turned_round_part_way_clears_the_planes_first() {
+    // (its new way starts again from the ends: the planes went off where
+    // the scan stood)
+    use rp_draw::LayerOp;
+    let mut r = opened(4);
+    scan_to(&mut r, 200);
+    let back = layered(WHITE, LayerOp::Depth { p: 0, back: true });
+    assert_eq!(r.g.frame(&back, &mut r.clock), Err(Error::Busy));
+    assert!(r.video().0);
+    r.cleared();
+    assert_eq!(r.frame(&back), Step::Shown);
+    assert!(r.video().0, "the other way, from its start");
+}
+
+#[test]
+fn a_scene_opened_during_an_opening_waits_for_the_planes() {
+    let mut r = opened(4);
+    scan_to(&mut r, 200);
+    let c = r.g.client(1 << 20).unwrap();
+    assert_eq!(r.g.open_scene(c, 0, 64, 480, 512), Err(Error::Busy));
+    r.cleared();
+    assert!(!r.video().0);
+    assert_eq!(r.g.open_scene(c, 0, 64, 480, 512), Ok(()));
+}
+
+#[test]
+fn a_tap_in_the_looks_fade_ends_it_on_the_flip_lines() {
+    // Its plane went off wherever the scan stood: one refresh of two looks.
+    for line in [3, 200, 500] {
+        let mut r = rig();
+        let whole = Rect::new(0, 0, 480, 640);
+        assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+        r.g.fade_begin().unwrap();
+        assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+        let t = r.g.fade_poll(&mut r.clock).unwrap();
+        r.clock.set(t);
+        scan_to(&mut r, line);
+        let tap = fill(Rect::new(0, 0, 480, 32), GREY);
+        assert_eq!(r.g.frame(&tap, &mut r.clock), Err(Error::Busy));
+        assert!(r.video().0, "still on at line {line}");
+        r.cleared();
+        let at = r.g.scan_line();
+        assert!(rp_drv_mbx_display::flip_line(at), "off at line {at}");
+        assert!(!r.video().0);
+        let _ = r.frame(&tap);
+        assert_eq!(r.glass(10, 10), GREY & 0xFF_FFFF);
+        assert_eq!(r.glass(10, 100), WHITE & 0xFF_FFFF);
+    }
+}
+
+#[test]
+fn an_openings_first_flip_held_up_sleeps_to_the_next_refresh() {
+    // The loop held up (an interrupt, another thread) after the video
+    // plane's set-up: the flip then spun a whole refresh. Now set up apart,
+    // it is taken on the next refresh's lines, asleep until then, however
+    // late each look comes.
+    use rp_draw::LayerOp;
+    for late in [0, 150, 400, 3_000, 9_000, 16_000] {
+        let mut r = opened(0);
+        r.g.two_d().line_wait_worst = 0;
+        let f = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+        let mut step = r.g.frame(&f, &mut r.clock).unwrap();
+        let mut held = 0;
+        while let Step::Wait(t) = step {
+            assert!(!r.video().0, "unseen until its flip");
+            // the first looks held up, then on time
+            let by = if held < 3 { late } else { 0 };
+            held += 1;
+            assert!(held < 12, "late by {late}: never shown");
+            r.clock.set(t.wrapping_add(by));
+            step = r.g.poll(&mut r.clock);
+        }
+        assert_eq!(step, Step::Shown);
+        assert!(r.video().0);
+        let line = r.g.scan_line();
+        assert!(rp_drv_mbx_display::flip_line(line), "shown at line {line}");
+        let spun = r.g.two_d().line_wait_worst;
+        assert!(spun < 100, "late by {late}: spun {spun} us");
+        assert_eq!(r.g.two_d().late_flips, 0);
+    }
 }
 
 #[test]

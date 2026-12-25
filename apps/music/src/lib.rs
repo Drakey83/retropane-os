@@ -47,6 +47,8 @@ mod music_program;
 pub mod pclib;
 #[doc(hidden)]
 pub mod shared;
+#[doc(hidden)]
+pub mod songs;
 pub mod tuner;
 mod tuner_view;
 

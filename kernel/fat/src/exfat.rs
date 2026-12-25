@@ -74,6 +74,8 @@ pub struct ExFile {
     contiguous: bool,
     /// A subdirectory.
     pub is_dir: bool,
+    /// The day it came onto the card ([`crate::came`]).
+    pub day: u16,
 }
 
 /// What [`ExVolume::walk_slots`] calls per entry: sector, the sector's
@@ -124,6 +126,7 @@ impl ExFile {
             valid: if valid < size { valid } else { size },
             contiguous,
             is_dir,
+            day: 0,
         }
     }
 }
@@ -508,6 +511,7 @@ impl<D: BlockDevice> ExVolume<D> {
                     valid: len,
                     contiguous: false,
                     is_dir: false,
+                    day: 0,
                 };
                 self.mark_file(&f, &mut seen, &mut h, scratch)?;
             }
@@ -724,6 +728,8 @@ fn parse_set(set: &[[u8; ENTRY]], sum: u16) -> Option<([u8; NAME_MAX], usize, Ex
         valid: le64(st, 8).min(le64(st, 24)),
         contiguous: st[1] & 0x02 != 0,
         is_dir: le16(&set[0], 4) & ATTR_DIRECTORY != 0,
+        // (the date is the upper half of each time stamp)
+        day: crate::came(le16(&set[0], 10), le16(&set[0], 14)),
     };
     let mut name = [0u8; NAME_MAX];
     let mut n = 0;

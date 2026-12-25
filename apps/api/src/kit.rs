@@ -241,7 +241,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 32] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 35] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -300,8 +300,14 @@ pub const PIC_CLASSES: [(u16, u16, u8); 32] = [
     // 288 KB, under the 2700G's 384 KiB picture cache.
     (MUSIC_ALBUM / 2, MUSIC_ALBUM, 10),
     // Songs' covers beside their songs, the dock's small cover, and its
-    // Play, Pause and record (R813: 155, 6 and 32 KB).
-    (MUSIC_BESIDE / 2, MUSIC_BESIDE, 10),
+    // Play, Pause and record (R1103, R813: 35, 6 and 32 KB).
+    (MUSIC_SONG / 2, MUSIC_SONG, 10),
+    // their stars, a picture a rating, and the playing screen's (R1104):
+    // 22 and 20 KB.
+    (STARS.0, STARS.1, 6),
+    (STARS_BIG.0, STARS_BIG.1, 2),
+    // the letters down Songs' side, one 4-bit coverage picture (`Cmd::Cover`)
+    (LETTERS.0, LETTERS.1, 1),
     // The covers on the rows of Spotify's lists (K12), 39 KB.
     (MUSIC_ROW / 2, MUSIC_ROW, 10),
     (MUSIC_DOCK / 2, MUSIC_DOCK, 1),
@@ -346,8 +352,15 @@ pub const MUSIC_DISC: u16 = 168;
 pub const MUSIC_SLEEVE: u16 = 176;
 /// An album's cover in the Music app's Albums (R756), square.
 pub const MUSIC_ALBUM: u16 = 128;
-/// An album's cover beside its songs in the Music app's Songs (R813).
-pub const MUSIC_BESIDE: u16 = 88;
+/// A song's cover on its row in Songs, a side (R1103).
+pub const MUSIC_SONG: u16 = 42;
+/// Five stars in a row of Songs (R1104).
+pub const STARS: (u16, u16) = (69, 13);
+/// The playing screen's (R1104).
+pub const STARS_BIG: (u16, u16) = (118, 22);
+/// The letters down Songs' side as coverage, words by rows (R1103): 8 KB,
+/// and one command where a letter each took the frame's last ones.
+pub const LETTERS: (u16, u16) = (6, 320);
 /// A cover on a row of Spotify's lists (K12).
 pub const MUSIC_ROW: u16 = 44;
 /// An album on the Music card (R813).

@@ -176,6 +176,97 @@ fn devices_are_listed_as_they_answer_nearest_first_then_named() {
     assert!(!q.busy());
 }
 
+const CANCELLED: &[u8] = &[1, 0x02, 0x04, 0];
+const INQUIRE: [u8; 9] = [1, 0x01, 0x04, 5, 0x33, 0x8B, 0x9E, 1, 0];
+
+/// R673: beside a joined Wi-Fi the search goes in slices, each asked for
+/// only once Wi-Fi is quiet, cut at 640 ms, names asked after it and 640 ms
+/// of air left before the next; over at 30 s as a whole one is.
+#[test]
+fn beside_wifi_a_search_goes_in_slices_with_its_air_between() {
+    let mut out = [0u8; 64];
+    let mut q = Inquiry::new();
+    q.start(&mut out);
+    q.beside_wifi(true, false);
+    assert!(!q.wants_quiet());
+    assert_eq!(
+        q.on_event(&ev(0x0E, &[1, 0x45, 0x0C, 0]), 0, &mut out),
+        Do::Wait
+    );
+    assert!(q.wants_quiet(), "asked before the slice");
+    assert_eq!(q.on_tick(10, &mut out), Do::Wait, "not quiet yet");
+    q.beside_wifi(true, true);
+    assert_eq!(sent(q.on_tick(20, &mut out), &out), INQUIRE);
+    q.on_event(&ev(0x0F, &[0, 1, 0x01, 0x04]), 25, &mut out);
+    q.on_event(&results(&[(5, 0x24_0404, 0x10, -50)]), 300, &mut out);
+    assert_eq!(q.on_tick(650, &mut out), Do::Wait);
+    assert_eq!(sent(q.on_tick(660, &mut out), &out), [1, 0x02, 0x04, 0]);
+    assert_eq!(q.on_tick(670, &mut out), Do::Wait, "cut once");
+    assert!(q.wants_quiet(), "until the radio has stopped");
+    let name = sent(q.on_event(&ev(0x0E, CANCELLED), 680, &mut out), &out);
+    assert_eq!(&name[..3], [1, 0x19, 0x04], "its name at once");
+    assert!(!q.wants_quiet());
+    assert_eq!(
+        q.on_event(&name_ev(0, 5, b"Headset"), 900, &mut out),
+        Do::Changed,
+        "shown, no command"
+    );
+    assert_eq!(q.on_tick(1500, &mut out), Do::Wait, "Wi-Fi's air");
+    assert_eq!(q.on_tick(1540, &mut out), Do::Wait);
+    assert!(q.wants_quiet());
+    // Wi-Fi never quiet: the search goes on all the same
+    q.beside_wifi(true, false);
+    assert_eq!(sent(q.on_tick(1741, &mut out), &out), INQUIRE);
+    // over by itself behind its cancel: the cancel's answer waited for
+    sent(q.on_tick(2400, &mut out), &out);
+    assert_eq!(q.on_event(&ev(0x01, &[0]), 2405, &mut out), Do::Wait);
+    q.on_event(&ev(0x0E, CANCELLED), 2410, &mut out);
+    assert_eq!((q.slices, q.looked), (2, 660 + 669));
+    // Wi-Fi left: whole again
+    q.on_tick(3100, &mut out);
+    q.beside_wifi(false, false);
+    assert_eq!(sent(q.on_tick(3110, &mut out), &out)[7], 4);
+    assert!(!q.wants_quiet(), "a whole one asks nothing of Wi-Fi");
+    assert_eq!(q.on_event(&ev(0x01, &[0]), 30_100, &mut out), Do::Done);
+}
+
+/// A slice whose cancel is never answered, and one refused, both go on;
+/// stopped while its cancel is on the way, or in a gap, nothing more is
+/// sent; 30 s on it is done from a gap.
+#[test]
+fn a_sliced_search_never_hangs_and_stops_cleanly() {
+    let mut out = [0u8; 64];
+    let begin = |out: &mut [u8]| {
+        let mut q = Inquiry::new();
+        q.start(out);
+        q.beside_wifi(true, true);
+        q.on_event(&ev(0x0E, &[1, 0x45, 0x0C, 0]), 0, out);
+        sent(q.on_tick(0, out), out);
+        q.on_event(&ev(0x0F, &[0, 1, 0x01, 0x04]), 5, out);
+        q
+    };
+    let mut q = begin(&mut out);
+    sent(q.on_tick(640, &mut out), &out);
+    assert_eq!(q.on_tick(3200, &mut out), Do::Wait);
+    assert_eq!(q.on_tick(3300, &mut out), Do::Changed, "taken as over");
+    q.on_tick(3940, &mut out);
+    assert_eq!(sent(q.on_tick(3950, &mut out), &out), INQUIRE);
+    q.on_event(&ev(0x0F, &[0x0C, 1, 0x01, 0x04]), 3960, &mut out);
+    assert!(!q.wants_quiet(), "refused: Wi-Fi let go");
+    q.on_tick(5000, &mut out);
+    assert_eq!(sent(q.on_tick(5010, &mut out), &out), INQUIRE);
+    let mut q = begin(&mut out);
+    assert!(q.cancel(&mut out).is_some());
+    let mut q = begin(&mut out);
+    sent(q.on_tick(640, &mut out), &out);
+    assert_eq!(q.cancel(&mut out), None, "one cancel");
+    assert!(!q.wants_quiet() && !q.busy());
+    let mut q = begin(&mut out);
+    sent(q.on_tick(640, &mut out), &out);
+    q.on_event(&ev(0x0E, CANCELLED), 650, &mut out);
+    assert_eq!(q.on_tick(30_000, &mut out), Do::Done);
+}
+
 #[test]
 fn a_remembered_name_is_shown_at_once_and_never_asked() {
     let mut out = [0u8; 64];

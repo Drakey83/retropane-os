@@ -11,6 +11,7 @@ use rp_app::{Fonts, Look, Now, PanelArt, Pics, Shapes};
 use rp_draw::{Font, Image};
 use std::boxed::Box;
 use std::format;
+use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
 
@@ -482,14 +483,13 @@ fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
     let mut p = music_app(&cx);
     tap_on(&mut p, key_of(Tab::Songs));
     draw(&mut p);
-    // the first album's songs by track, beside its sleeve
+    // the songs by title, as they are listed
     let mut all = [0u8; super::FILES];
     assert_eq!(p.view().songs_order(&mut all), 40);
     let mut each = all[..40].to_vec();
     each.sort_unstable();
     assert_eq!(each, (0..40).collect::<Vec<u8>>(), "every song once");
-    let al = p.lib.m.lib.songs[usize::from(all[0])].album;
-    assert_eq!(al, p.lib.m.lib.album_order[0]);
+    assert_eq!(all[..40], p.lib.m.lib.by_title[..40]);
     let s = all[1];
     tap_on(&mut p, Spot::Music(Target::Song(s)));
     let a = p.card_ask().unwrap();
@@ -508,25 +508,236 @@ fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
     );
 }
 
+/// Ten songs for Songs' own tests: letters A (two), B, M (three), S, W, X
+/// and `#`; two came long before the rest; each with its plays' key.
+const TEN: &[u8] = b"0|Amber|Zed|One|1|60||23000|100
+1|Apple|Yan|Two|1|61||23000|101
+2|Bell|Zed|One|2|62||23000|102
+3|Moss|Yan|Two|2|63||23000|103
+4|Mist|Ann|Six|1|64||23000|104
+5|The Moor|Ann|Six|2|65||23002|105
+6|Sand|Bob|Ten|1|66||23002|106
+7|Wind|Bob|Ten|2|67||23002|107
+8|Xylo|Bob|Ten|3|68||20000|108
+9|99 Nights|Bob|Ten|4|69||20000|109
+";
+
+fn ten(cx: &Ctx) -> Box<MusicApp> {
+    let mut p = music_program(cx, 0);
+    p.lib.m.lib.take(TEN);
+    p.view().app_tab(Tab::Songs);
+    draw_in(&mut p, cx);
+    p
+}
+
+fn marks_of(p: &MusicApp) -> Vec<(String, u8, u8)> {
+    let word = |m: &crate::songs::Mark| String::from_utf8(m.word().to_vec()).unwrap();
+    let marks = p.lib.m.sl.marks().iter();
+    marks.map(|m| (word(m), m.first, m.songs)).collect()
+}
+
+/// R1103: left and right a letter at a time, its first song in focus, so
+/// the letters past where the list ends are reached too; the letters grow
+/// as they move and go away by themselves.
 #[test]
 fn the_d_pad_steps_songs_a_letter_at_a_time() {
     let cx = ctx(0);
-    let mut p = music_program(&cx, 0);
-    p.lib.m.lib.take(
-        b"0|a|A|Amber|1|60|\n1|b|A|Apple|1|60|\n2|c|A|Moss|1|60|\n3|d|A|Night|1|60|\n4|e|A|Nest|1|60|\n5|f|A|Open|1|60|\n6|g|A|Pine|1|60|\n7|h|A|Quay|1|60|\n",
+    let mut p = ten(&cx);
+    let words: String = marks_of(&p).into_iter().map(|m| m.0).collect();
+    assert_eq!(words, "ABMSWX#", "only letters with songs, # last");
+    let mut at = Vec::new();
+    for _ in 0..6 {
+        assert_eq!(p.event(Event::Key(Key::Right), &ctx(100)), Reply::Animate);
+        draw(&mut p);
+        at.push(p.s.fsel.and_then(crate::music_app::Host::music));
+    }
+    let song = |n| Some(Target::Song(n));
+    assert_eq!(at, [2, 4, 6, 7, 8, 9].map(song));
+    assert_eq!(p.lib.m.sl.held, Some(6), "the letter grown");
+    p.event(Event::Tick, &ctx(500));
+    assert_eq!(p.lib.m.sl.held, Some(6));
+    p.event(Event::Tick, &ctx(1001));
+    assert_eq!(p.lib.m.sl.held, None, "gone by itself");
+    key(&mut p, Key::Left);
+    assert_eq!(p.s.fsel.and_then(crate::music_app::Host::music), song(8));
+    // from inside a letter, first back to its own beginning
+    p.s.fsel = Some(Spot::Music(Target::Song(5)));
+    key(&mut p, Key::Left);
+    assert_eq!(p.s.fsel.and_then(crate::music_app::Host::music), song(4));
+}
+
+/// R1103: a finger down the letters: the list follows, the five round it
+/// drawn grown with the songs under the middle one, none left up after.
+#[test]
+fn a_finger_on_the_letters_moves_the_list_and_grows_them() {
+    let cx = ctx(0);
+    let mut p = ten(&cx);
+    let view = p.s.view;
+    let (x, top) = (450, view.y + 8);
+    p.event(Event::PenDown { x, y: top }, &cx);
+    assert_eq!((p.lib.m.sl.held, p.s.list.offset()), (Some(0), 0));
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"2 songs".to_vec()), "A's: {t:?}");
+    // on down, past the strip's side and its foot: still the letters'
+    let mut seen = vec![0];
+    for y in (top..620).step_by(6) {
+        p.event(Event::PenMove { x: 300, y }, &cx);
+        draw(&mut p);
+        seen.push(p.lib.m.sl.held.unwrap());
+    }
+    seen.dedup();
+    assert_eq!(seen, [0, 1, 2, 3, 4, 5, 6], "every letter, none skipped");
+    assert!(p.s.list.offset() > 0, "the list went along");
+    p.event(Event::PenUp { x: 300, y: 610 }, &cx);
+    assert_eq!(p.lib.m.sl.held, None);
+    assert!(
+        p.card_ask().is_none_or(|a| a.what != b"CARDQUEUE"),
+        "no song played"
     );
+}
+
+/// R1103: the sorts' list picks how Songs is sorted, by the pen and by the
+/// D-pad; the filters work together over any sort; all of it kept.
+#[test]
+fn songs_sorts_and_filters_work_together_and_are_kept() {
+    use rp_pim::store::Store;
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    // songs 0, 3 and 6 played before
+    let mut heard = [0u8; super::FILES * 4];
+    for (k, key) in [106u32, 103, 100].into_iter().enumerate() {
+        heard[k * 4..k * 4 + 4].copy_from_slice(&key.to_le_bytes());
+    }
+    assert!(rp_app::menu::save_to(&mut s, b"Music played", &heard));
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = ten(&cx);
+    let shown = |p: &MusicApp| p.lib.m.sl.shown().to_vec();
+    assert_eq!(shown(&p), [0, 1, 2, 4, 5, 3, 6, 7, 8, 9]);
+    for (song, stars) in [(1, 5), (4, 4), (7, 2)] {
+        p.view().rate(song, stars, &cx);
+    }
+    // the key, then "By artist" in its list
+    let tap_it = |p: &mut MusicApp, t: Target| {
+        let r = p.spot(Spot::Music(t)).expect("its key");
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        p.event(Event::PenDown { x, y }, &cx);
+        p.event(Event::PenUp { x, y }, &cx);
+        texts(&draw_in(p, &cx))
+    };
+    let t = tap_it(&mut p, Target::SongSort);
+    assert!(t.contains(&b"Newest".to_vec()), "{t:?}");
+    let (x, y) = (60, p.s.view.y + 48 + 20);
+    p.event(Event::PenDown { x, y }, &cx);
+    p.event(Event::PenUp { x, y }, &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"By artist".to_vec()) && !t.contains(&b"Newest".to_vec()));
+    // Ann, Bob, Yan, Zed, each album by track
+    assert_eq!(shown(&p), [4, 5, 6, 7, 8, 9, 1, 3, 0, 2]);
+    let words: String = marks_of(&p).into_iter().map(|m| m.0).collect();
+    assert_eq!(words, "ABYZ", "the letters follow the sort");
+    // by stars, by the D-pad
+    tap_it(&mut p, Target::SongSort);
+    p.event(Event::Key(Key::Down), &cx);
+    p.event(Event::Key(Key::Enter), &cx);
+    draw_in(&mut p, &cx);
+    assert_eq!(shown(&p), [1, 4, 7, 0, 2, 5, 3, 6, 8, 9]);
+    let m = |w: &str, a, b| (w.to_string(), a, b);
+    assert_eq!(
+        marks_of(&p),
+        [m("5", 0, 1), m("4", 1, 1), m("2", 2, 1), m("-", 3, 7)]
+    );
+    // newest, and what is New: all but the two that came long before
+    tap_it(&mut p, Target::SongSort);
+    p.event(Event::Key(Key::Down), &cx);
+    p.event(Event::Key(Key::Enter), &cx);
+    draw_in(&mut p, &cx);
+    assert_eq!(shown(&p)[..3], [5, 6, 7]);
+    let t = tap_it(&mut p, Target::SongOnly(2));
+    assert_eq!(shown(&p).len(), 8);
+    assert!(t.contains(&b"8 of 10 songs".to_vec()), "{t:?}");
+    // and not played, and of those the ones with four stars
+    tap_it(&mut p, Target::SongOnly(4));
+    assert_eq!(shown(&p), [5, 7, 1, 2, 4]);
+    tap_it(&mut p, Target::SongOnly(1));
+    assert_eq!(shown(&p), [1, 4]);
+    // a song tapped plays on into what is shown
+    p.view().queue_from(1);
+    assert_eq!(p.lib.m.qn, 2);
+    // opened again: as it was left
+    let q = ten(&cx);
+    assert_eq!((q.lib.m.sl.sort, q.lib.m.sl.only), (3, 7));
+    assert_eq!(shown(&q), [1, 4]);
+}
+
+/// R1103: the D-pad reaches the keys over the list, and nothing on the
+/// page passes the frame's commands with the letters grown.
+#[test]
+fn songs_keys_by_the_d_pad_and_its_commands_fit() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.lib.m.lib.take(&library(120));
     p.view().app_tab(Tab::Songs);
     draw(&mut p);
-    let mut at = vec![p.s.list.offset()];
-    for _ in 0..3 {
-        key(&mut p, Key::Right);
-        draw(&mut p);
-        at.push(p.s.list.offset());
+    p.s.fsel = p.s.spots.at(200, 20);
+    assert!(p.s.fsel.is_some());
+    key(&mut p, Key::Up);
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::SongSort)));
+    key(&mut p, Key::Right);
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::SongOnly(1))));
+    key(&mut p, Key::Enter);
+    assert_eq!(p.lib.m.sl.only, 1);
+    let t = texts(&draw(&mut p));
+    assert!(t.iter().any(|t| t.starts_with(b"No songs here")), "{t:?}");
+    key(&mut p, Key::Enter);
+    key(&mut p, Key::Up);
+    assert_eq!(p.s.fsel, Some(Spot::Menu));
+    key(&mut p, Key::Down);
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::SongSort)));
+    p.event(
+        Event::PenDown {
+            x: 450,
+            y: p.s.view.y + 150,
+        },
+        &cx,
+    );
+    let mut most = 0;
+    for off in (0..3000).step_by(37) {
+        p.s.list.show(off, 300, 300);
+        most = most.max(draw(&mut p).cmds().count());
     }
-    // two albums under A, then M, N, O
-    assert_eq!(at, [0, 290, 435, 725]);
-    key(&mut p, Key::Left);
-    assert_eq!(p.s.list.offset(), 435);
+    assert!(most < 230, "{most} of a frame's 256 commands");
+}
+
+/// R1104: the playing screen's stars: a tap sets the song's, the same star
+/// again takes them back; the D-pad reaches them too.
+#[test]
+fn a_star_tapped_on_the_playing_screen_rates_the_song() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_program(&cx, 1);
+    give_art(&mut p.lib, &cx);
+    draw_in(&mut p, &cx);
+    let star = |k| Spot::Music(Target::Star(k));
+    let tap_it = |p: &mut MusicApp, k| {
+        let r = p.spot(star(k)).expect("the star");
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        p.event(Event::PenDown { x, y }, &cx);
+        p.event(Event::PenUp { x, y }, &cx);
+        draw_in(p, &cx);
+    };
+    tap_it(&mut p, 4);
+    assert_eq!(p.view().rating(1), 4);
+    tap_it(&mut p, 2);
+    assert_eq!(p.view().rating(1), 2);
+    tap_it(&mut p, 2);
+    assert_eq!(p.view().rating(1), 0, "the same star again: not rated");
+    p.s.fsel = Some(star(3));
+    p.event(Event::Key(Key::Right), &cx);
+    assert_eq!(p.s.fsel, Some(star(4)));
+    p.event(Event::Key(Key::Enter), &cx);
+    draw_in(&mut p, &cx);
+    assert_eq!(p.view().rating(1), 4);
 }
 
 #[test]
@@ -3550,7 +3761,7 @@ fn one_done_puts_the_keys_away_whatever_field_was_left_standing() {
 fn a_tap_just_above_the_list_takes_its_first_row() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
-    p.view().app_tab(Tab::Songs);
+    p.view().app_tab(Tab::Artists);
     draw_in(&mut p, &cx);
     let top = rp_app::kit::CONTENT.y;
     let v = p.view();

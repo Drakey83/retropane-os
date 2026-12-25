@@ -1452,6 +1452,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         frame: &mut Frame,
         clock: &mut C,
     ) -> Result<crate::Step, crate::Error> {
+        // The planes first (a fade or an opening this frame ends), before
+        // any of the list's work is done for a frame then refused.
+        if self.job == crate::Job::None && !self.make_way(frame, clock) {
+            return Err(crate::Error::Busy);
+        }
         // R524: the list slid on the layer, when the owner's switch says so
         // and it can be; a slide that can't go on handed back.
         if let Some(r) = self.slide_frame(frame, clock) {
