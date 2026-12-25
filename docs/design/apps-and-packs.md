@@ -675,6 +675,8 @@ Taliscale app is not needed at all". So way C is wanted now, with these addition
   A dropped tunnel stops everything and says so (his pick, the same day).
   When it is on: a plain switch, and an "Automatic away from home" setting that
   starts off (his pick, the same day).
+  The PC's switch: a key on LegacySync's first page (his pick, B), its shield lit
+  when on and gray when off; sign-in and the status in Settings.
 - **To prove first:** that an embedded node can be an exit node (search results
   show forks doing it, no Tailscale document found); the Axim's RAM, speed and
   battery with every byte encrypted; that it fits in ROM.
