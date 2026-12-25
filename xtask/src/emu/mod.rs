@@ -209,7 +209,9 @@ pub(crate) use stacks::*;
 mod radar;
 #[allow(unused_imports)]
 pub(crate) use radar::*;
+mod lists;
 mod look;
+pub use lists::lists;
 #[allow(unused_imports)]
 pub(crate) use look::*;
 mod gamemode;
@@ -3277,8 +3279,14 @@ fn variant_image_envs(root: &Path, image: &str, envs: &[(&str, &str)]) -> Result
 
 /// A variant's name: its variables' names, joined.
 fn variant_name(envs: &[(&str, &str)]) -> String {
+    // (four names or more without their common start: the folders cargo
+    // makes under one pass Windows' 260 characters in a deep worktree)
+    let short = envs.len() > 3;
     envs.iter()
-        .map(|e| e.0)
+        .map(|e| match e.0.strip_prefix("RP_TODAY_") {
+            Some(n) if short => n,
+            _ => e.0,
+        })
         .collect::<Vec<_>>()
         .join("-")
         .to_ascii_lowercase()

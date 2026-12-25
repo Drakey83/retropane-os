@@ -413,7 +413,11 @@ commands:
             Start opens the menu, Back to loader returns with latencies
   emu-apps  the organiser's app programs (version 2) on the image: each
             read from the card, loaded, hosted, its screen pixel-exact
-            against the PC's model
+            against the PC's model; then the lists' drags (emu-lists)
+  emu-lists Contacts', Music's Songs' and Videos' lists, longer than their
+            page on a made card, dragged slowly and flicked: each list's
+            frames by the 3D core and by the 2D path with each reason's
+            count, each movement's rate and worst frame
   emu-game  Game Mode from the shell (os-build.md O4b): Classic's Half-Life
             icon runs the probe game as the one user process, the shell's
             RAM frozen and thawed; the probe's checks and the screen after.
@@ -701,6 +705,7 @@ fn run_command() -> ExitCode {
         | "coverage"
         | "emu"
         | "emu-apps"
+        | "emu-lists"
         | "rec-replay"
         | "worktree-remove"
         | "emu-game"
@@ -1359,7 +1364,10 @@ fn run_step(step: &str) -> Result {
         "cross" => cross(),
         "stacks" => stack_check(),
         "scope" => scope_check(),
-        "emu-apps" => cross().and_then(|()| emu::apps(&workspace_root())),
+        "emu-apps" => cross()
+            .and_then(|()| emu::apps(&workspace_root()))
+            .and_then(|()| emu::lists(&workspace_root())),
+        "emu-lists" => cross().and_then(|()| emu::lists(&workspace_root())),
         "worktree-remove" => args()
             .nth(2)
             .ok_or_else(|| "worktree-remove: the worktree's folder".to_string())

@@ -703,6 +703,83 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     Ok(said)
 }
 
+/// The lists dragged once their app's window has landed (`emu-apps`' last
+/// part, [`crate::emu::lists`]): each opened from Start, left to land, then
+/// dragged slowly up and down and flicked both ways, each flick left to
+/// come to rest; Start, Back to loader. The apps dragged, as the log names
+/// them (Videos only where Start has it).
+pub fn lists_recording(root: &Path, out: &str) -> Result<Vec<&'static str>, String> {
+    let mut shell = Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    shell.give_pics(crate::emu::preview_pics());
+    shell.use_programs(true);
+    crate::emu::empty_organiser(&mut shell);
+    shell.start_tools(false);
+    let mut f = rp_draw::Frame::new();
+    shell.frame(&mut f);
+    let mut s = Script {
+        shell,
+        cal: Calibration::X51V_DEFAULT,
+        text: String::from(
+            "# the lists' drags (cargo xtask emu-apps): made from the layouts, not recorded\n",
+        ),
+        at_ms: 0,
+        taps: 0,
+        clock: 0,
+    };
+    let mid = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+    let back = mid(s.shell.rect_of(Target::Back));
+    // the app, the tab its list is on, the rows' top and foot on screen
+    // (Videos' list is the two rows under its film: R1111's `VIEW`, by
+    // number, since not every branch has the app yet)
+    let lists = [
+        ("Contacts", None, (220, 520)),
+        // (Songs, of the seven words under Now Playing, each as wide
+        // as it is: about 157 to 221;
+        // its rows end at 464, the bar and the tabs under them)
+        (
+            "Music",
+            Some(rp_draw::Rect::new(180, 562, 20, 30)),
+            (180, 440),
+        ),
+        ("Videos", None, (480, 572)),
+    ];
+    // the songs, the people and the films read first
+    s.at_ms += 8_000;
+    let mut said = Vec::new();
+    for (app, tab, (top, foot)) in lists {
+        let Some(row) =
+            (0..Shell::menu_entries(true, false)).find(|&i| s.shell.menu_label(i) == app)
+        else {
+            continue;
+        };
+        s.tap(Target::Start, 2_500);
+        if !matches!(s.tap(Target::Menu(row), 2_000), Action::OpenProgram(_)) {
+            return Err(format!("lists: Start's {app} didn't ask for its program"));
+        }
+        if let Some(t) = tab {
+            s.record_drag(mid(t), mid(t), 0, 3_000);
+        }
+        let (a, b) = ((240, foot), (240, top));
+        for (k, (from, to, n)) in [(a, b, 120), (b, a, 120), (a, b, 12), (b, a, 12)]
+            .into_iter()
+            .enumerate()
+        {
+            s.record_drag(from, to, n, if k == 0 { 5_000 } else { 3_500 });
+        }
+        s.record_drag(back, back, 0, 4_000);
+        s.expect(Screen::Today, "back from a list")?;
+        said.push(app);
+    }
+    s.tap(Target::Start, 3_000);
+    let last = Shell::menu_entries(true, false) - 1; // Start's tools off, as on the card
+    if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
+        return Err("lists: the Start menu's last entry isn't Back to loader".into());
+    }
+    let out = root.join(out);
+    std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(said)
+}
+
 /// The fewest samples of a stroke the X51v's log names
 /// (`ls.replay_stroke.0 >= 40`).
 const STROKE_SAID: u32 = 40;
