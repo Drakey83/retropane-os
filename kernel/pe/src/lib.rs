@@ -336,6 +336,28 @@ impl Image {
         Ok(())
     }
 
+    /// Where the file's bytes `bytes`, from file offset `at`, lie in the
+    /// image view: `put` gets each part's RVA and its bytes
+    /// ([`read_view`](Self::read_view) the other way round, for a file that
+    /// comes in order and is kept nowhere but in the view).
+    pub fn lay(&self, at: u32, bytes: &[u8], mut put: impl FnMut(u32, &[u8])) {
+        let (lo, hi) = (u64::from(at), u64::from(at) + bytes.len() as u64);
+        let pieces = core::iter::once((0, self.header_size, 0)).chain(
+            self.sections()
+                .filter(|s| s.characteristics & scn::UNINIT == 0)
+                .map(|s| (s.rva, s.raw_size.min(s.mem_size()), s.raw_offset)),
+        );
+        for (rva, len, file) in pieces {
+            let file = u64::from(file);
+            let (a, b) = (file.max(lo), (file + u64::from(len)).min(hi));
+            if a < b
+                && let Some(to) = rva.checked_add((a - file) as u32)
+            {
+                put(to, &bytes[(a - lo) as usize..(b - lo) as usize]);
+            }
+        }
+    }
+
     /// Fills view page `page` and applies its base relocations: the page as
     /// it reads at a load address `delta` above the preferred base. The
     /// four bytes either side, for values straddling the page's edges, are

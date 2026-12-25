@@ -183,10 +183,7 @@ impl Held {
     ) {
         let (state, idle, failed) = self.state.with(|s| (s.now, s.idle, s.failed));
         match state {
-            Now::Wanted
-                if failed.is_none_or(|t| now.wrapping_sub(t) >= RETRY_MS)
-                    && !ls.prog_file.is_empty() =>
-            {
+            Now::Wanted if failed.is_none_or(|t| now.wrapping_sub(t) >= RETRY_MS) => {
                 self.load(shell, ls, card, now);
             }
             Now::Broken => {
@@ -221,20 +218,28 @@ impl Held {
         let Some((c, start)) = card.as_mut() else {
             return fail("no card");
         };
-        // (the file buffer is the program's now: what a press read ahead is
-        // read again)
-        ls.pack_ahead = None;
-        let Some(len) = read_pack(c, *start, self.stem, ls.prog_file) else {
-            return fail("its file isn't on the card");
-        };
-        let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+        // (read into its own pages, R1057: what a press read ahead stays)
+        rp_hal_x51v::cardsink::settle_sd();
+        let mut file = rp_today::program::PackRead::new(self.stem);
+        let mut read_us = 0;
         let placed = rooms::place_in(
             shell,
             self.room,
-            &ls.prog_file[..len],
+            &mut |out| {
+                let t = rt::ticks();
+                let n = file.next(c, *start, out);
+                read_us += rt::ticks().wrapping_sub(t) / 13 * 4;
+                n
+            },
             ls.prog_scratch,
             (self.tail(), Host::Program.domain()),
         );
+        let len = match file.end() {
+            Some(rp_today::program::PackEnd::Missing) => {
+                return fail("its file isn't on the card");
+            }
+            _ => file.read(),
+        };
         let Ok(rp_today::program::Placed {
             entry,
             own,
