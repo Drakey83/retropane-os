@@ -1,6 +1,8 @@
 use super::*;
 use rp_hublink::{Do, Kind, Parts};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// A 440 Hz stereo tone, 48 kHz, as a capture would hand it.
 pub(crate) struct Tone(pub(crate) u64);
@@ -136,13 +138,11 @@ impl Far {
         Self(c, Parts::new(), Vec::new(), Vec::new())
     }
 
-    /// The next whole message of `kind`, and the sound heard before it.
-    fn next(&mut self, kind: Kind) -> Option<(Message, usize)> {
-        let mut heard = 0;
+    /// The next whole message of `kind`.
+    fn next(&mut self, kind: Kind) -> Option<Message> {
         loop {
             match self.any()? {
-                m if m.0 == kind => return Some((m, heard)),
-                m if m.0 == Kind::Sound => heard += m.2.len(),
+                m if m.0 == kind => return Some(m),
                 _ => {}
             }
         }
@@ -185,24 +185,23 @@ fn the_one_connection_carries_it_all() {
     static HUB: Echo = Echo(AtomicU32::new(0), AtomicU32::new(0));
     std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 160), &HUB, || Ok(Tone(0))));
     let mut f = Far::open(port, "1 sound 1\n");
-    let (s, _) = f.next(Kind::State).unwrap();
+    let s = f.next(Kind::State).unwrap();
     assert_eq!(s.2, b"state 0");
     // the sound is whole ADTS frames
-    let (a, _) = f.next(Kind::Sound).unwrap();
+    let a = f.next(Kind::Sound).unwrap();
     assert_eq!(rp_aac::adts(&a.2).unwrap().2, a.2.len());
     f.0.write_all(b"7 page l=songs&from=50\n8 cover https://x/y\n9 dance\n10 pause\n")
         .unwrap();
-    let mut said = [f.next(Kind::No).unwrap().0, f.next(Kind::No).unwrap().0];
+    let mut said = [f.next(Kind::No).unwrap(), f.next(Kind::No).unwrap()];
     said.sort_by_key(|m| m.1);
     assert_eq!((said[0].1, &said[0].2[..]), (8, &b"no cover"[..]));
     assert_eq!(said[1].1, 9);
     f.0.write_all(b"11 page l=albums\n").unwrap();
-    let (p, heard) = f.next(Kind::Page).unwrap();
+    let p = f.next(Kind::Page).unwrap();
     assert_eq!(p.2.len(), if p.1 == 7 { 15 * 400 } else { 8 * 400 });
-    assert!(heard > 0, "the sound stopped for the page");
     // off again: pages in silence
     f.0.write_all(b"12 sound 0\n13 next\n").unwrap();
-    while f.next(Kind::State).unwrap().0.2 != b"state 2" {}
+    while f.next(Kind::State).unwrap().2 != b"state 2" {}
     assert_eq!(HUB.0.load(Ordering::SeqCst), 2);
 }
 
@@ -220,28 +219,128 @@ fn the_newest_connection_has_the_sound() {
     assert!(new.next(Kind::Sound).is_some());
 }
 
+/// A hub a test holds by the hand: a page, and the wait for an X51v that
+/// went, each say they began and end when they are let go.
+struct Held {
+    began: Mutex<Sender<()>>,
+    go: Mutex<Receiver<()>>,
+    paused: AtomicU32,
+}
+
+impl Held {
+    fn new() -> (Self, Receiver<()>, Sender<()>) {
+        let ((began, begun), (let_go, go)) = (channel(), channel());
+        let hub = Self {
+            began: Mutex::new(began),
+            go: Mutex::new(go),
+            paused: AtomicU32::new(0),
+        };
+        (hub, begun, let_go)
+    }
+
+    fn hold(&self) {
+        self.began.lock().unwrap().send(()).unwrap();
+        // (a failed test drops its end or never lets go: ends, not hangs)
+        let go = self.go.lock().unwrap();
+        let _ = go.recv_timeout(Duration::from_secs(20));
+    }
+}
+
+impl Hub for Held {
+    fn answer(&self, ask: &Do<'_>) -> Option<(Kind, Vec<u8>)> {
+        match ask {
+            Do::Page(_) => {
+                self.hold();
+                Some((Kind::Page, vec![7; 5000]))
+            }
+            Do::Pause => {
+                self.paused.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+            _ => None,
+        }
+    }
+    fn state(&self) -> (String, u32) {
+        (String::new(), 0)
+    }
+    fn away(&self) {
+        self.hold();
+    }
+}
+
+/// The sound goes on while a page is made (R1007: counted while the page
+/// is held, past all that can have been sent before it was asked for; the
+/// sound before a page that came at once was none when the server, a lead
+/// ahead of the clock, was between two bursts, as a busy PC had it).
+#[test]
+fn the_sound_goes_on_while_a_page_is_made() {
+    let (l, port) = listener();
+    let (hub, begun, go) = Held::new();
+    let hub: &'static Held = Box::leak(Box::new(hub));
+    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 128), hub, || Ok(Tone(0))));
+    let from = std::time::Instant::now();
+    let mut f = Far::open(port, "1 sound 1\n2 page l=songs\n");
+    begun.recv().unwrap();
+    // (1.5 s of lead and a burst at most are ahead of the clock)
+    let before = from.elapsed() + Duration::from_millis(2_000);
+    let mut heard = Duration::ZERO;
+    while heard <= before {
+        let m = f.any().expect("the sound stopped for the page");
+        assert_ne!(m.0, Kind::Page, "the page is held");
+        if m.0 == Kind::Sound {
+            heard += Duration::from_micros(1024 * 1_000_000 / 48_000);
+        }
+    }
+    go.send(()).unwrap();
+    assert_eq!(f.next(Kind::Page).unwrap().2.len(), 5000);
+    assert!(f.next(Kind::Sound).is_some());
+}
+
 /// Gone for good while it had the sound: the player is paused; back in
-/// time, or gone with the sound off, it isn't.
+/// time, or gone with the sound off, it isn't. (R1007: each connection
+/// served to its end, and the wait ended by the test: 300 ms by the clock
+/// was sooner than a busy PC had the X51v back.)
 #[test]
 fn the_player_pauses_when_the_x51v_stays_gone() {
     let (l, port) = listener();
-    static HUB: Echo = Echo(AtomicU32::new(0), AtomicU32::new(0));
-    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 128), &HUB, || Ok(Tone(0))));
-    let paused = || HUB.0.load(Ordering::SeqCst);
-    drop(Far::open(port, "1 page l=songs\n"));
-    let mut a = Far::open(port, "1 sound 1\n");
-    assert!(a.next(Kind::Sound).is_some());
-    drop(a);
-    let mut b = Far::open(port, "1 sound 1\n");
-    assert!(b.next(Kind::Sound).is_some());
-    std::thread::sleep(Duration::from_millis(900));
-    assert_eq!(paused(), 0, "it came back");
-    drop(b);
-    let t = std::time::Instant::now();
-    while paused() == 0 && t.elapsed() < Duration::from_secs(20) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(paused(), 1);
+    let (hub, begun, go) = Held::new();
+    let turn = AtomicU32::new(0);
+    std::thread::scope(|all| {
+        let served = || {
+            let conn = l.accept().unwrap().0;
+            let (hub, turn) = (&hub, &turn);
+            all.spawn(move || serve_one(conn, KEY, hub, turn, (48_000, 2, 128), || Ok(Tone(0))))
+        };
+        let connect = |first: &'static str| all.spawn(move || Far::open(port, first));
+        let paused = || hub.paused.load(Ordering::SeqCst);
+
+        let far = connect("");
+        let end = served();
+        drop(far.join().unwrap());
+        end.join().unwrap().unwrap();
+        assert!(begun.try_recv().is_err(), "waited for with the sound off");
+
+        let far = connect("1 sound 1\n");
+        let first = served();
+        let mut a = far.join().unwrap();
+        assert!(a.next(Kind::Sound).is_some());
+        drop(a);
+        begun.recv().unwrap();
+        let far = connect("1 sound 1\n");
+        let second = served();
+        let mut b = far.join().unwrap();
+        assert!(b.next(Kind::Sound).is_some());
+        go.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        assert_eq!(paused(), 0, "it came back");
+
+        drop(b);
+        begun.recv().unwrap();
+        assert_eq!(paused(), 0, "paused before the wait was over");
+        go.send(()).unwrap();
+        second.join().unwrap().unwrap();
+        assert_eq!(paused(), 1);
+    });
 }
 
 #[test]

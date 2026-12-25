@@ -39,6 +39,11 @@ pub trait Hub: Sync {
     fn turn(&self) -> u32 {
         0
     }
+    /// Waits out [`AWAY`], the X51v that had the sound gone (R1007: a
+    /// test's hub says when it is over, no clock of its own to lose to).
+    fn away(&self) {
+        std::thread::sleep(AWAY);
+    }
 }
 
 impl Hub for crate::spotify::service::Service {
@@ -65,7 +70,7 @@ impl Hub for crate::spotify::service::Service {
 /// How long an X51v that had the sound may be gone before the player is told
 /// to pause: a lost network comes back within it, a flat battery doesn't,
 /// and the player would go on to nobody.
-const AWAY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 60_000 });
+const AWAY: Duration = Duration::from_secs(60);
 
 /// Asks worked on at once that go to the network.
 const ASKS: usize = 4;
@@ -442,7 +447,7 @@ pub fn run<S: Source>(
     });
     hub.here(false);
     if let Some(mine) = had {
-        std::thread::sleep(AWAY);
+        hub.away();
         if turn.load(Ordering::SeqCst) == mine {
             let _ = hub.answer(&Do::Pause);
         }
