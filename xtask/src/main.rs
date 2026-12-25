@@ -414,6 +414,8 @@ commands:
   emu-apps  the organiser's app programs (version 2) on the image: each
             read from the card, loaded, hosted, its screen pixel-exact
             against the PC's model
+  emu-videos  Videos (R1111): a film opened from the list on the card,
+            sought, shown full and left again, the decoder's twin drawing
   emu-game  Game Mode from the shell (os-build.md O4b): Classic's Half-Life
             icon runs the probe game as the one user process, the shell's
             RAM frozen and thawed; the probe's checks and the screen after.
@@ -463,6 +465,8 @@ commands:
   radio-replay <station>:<seconds>,...  the radio with no one at the X51v:
             Popular's stations by their place on the dial, each played that
             long at the test level, into target/radio-taps.txt
+  film-replay  R1111's walk through Videos (films played, sought, shown
+            full, left and opened again) as a recording rp-today replays
   motion-replay  R777's drags from the shell's layout (Weather's pages up
             and down fast, slow and flicked; Today both ways) into
             target/motion-taps.txt, for an image built with
@@ -697,6 +701,7 @@ fn run_command() -> ExitCode {
         | "coverage"
         | "emu"
         | "emu-apps"
+        | "emu-videos"
         | "rec-replay"
         | "worktree-remove"
         | "emu-game"
@@ -720,6 +725,7 @@ fn run_command() -> ExitCode {
         | "hl-bot-map"
         | "card-check"
         | "motion-replay"
+        | "film-replay"
         | "fix-replay"
         | "radio-replay"
         | "hl-bot"
@@ -1355,6 +1361,7 @@ fn run_step(step: &str) -> Result {
         "stacks" => stack_check(),
         "scope" => scope_check(),
         "emu-apps" => cross().and_then(|()| emu::apps(&workspace_root())),
+        "emu-videos" => cross().and_then(|()| emu::videos(&workspace_root())),
         "worktree-remove" => args()
             .nth(2)
             .ok_or_else(|| "worktree-remove: the worktree's folder".to_string())
@@ -1512,6 +1519,19 @@ fn run_step(step: &str) -> Result {
                 for l in said {
                     eprintln!("    {l}");
                 }
+            })
+        }
+        "film-replay" => {
+            let root = workspace_root();
+            let set = std::fs::read(root.join("local/weather-settings.bin")).ok();
+            let out = lookcheck::FILM_RECORDING;
+            lookcheck::film_recording(&root, set.as_deref(), out).map(|said| {
+                for l in said {
+                    eprintln!("    {l}");
+                }
+                eprintln!(
+                    "    {out}: load it with RP_TODAY_REPLAY=1 RP_TODAY_REPLAY_REALTIME=1 RP_TODAY_REPLAY_FILE={out} RP_TODAY_REPLAY_GAP_MS=12000 cargo xtask load rp-today",
+                );
             })
         }
         "motion-replay" => {

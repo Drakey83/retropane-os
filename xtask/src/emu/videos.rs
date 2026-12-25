@@ -1,0 +1,276 @@
+//! `cargo xtask emu-videos` (R1111, ADR-0042): the Videos app on the image
+//! in the emulator, a film opened from its list, sought, shown full and
+//! left again, as the owner would do it.
+//!
+//! The emulator's 2700G models the video plane and not the decoder or the
+//! chip's register list, so the image is the check's own build
+//! (`RP_TODAY_FILM_TWIN`): the driver's twin draws each picture in RAM and
+//! it is copied to the frame the plane shows. The engine's program, its
+//! wall, the cards, the threads, the sound's road, the planes and the app
+//! are the shipped ones. How fast it is only the X51v says.
+
+use super::apps::{Hands, card_parts, tap};
+#[allow(clippy::wildcard_imports)]
+use super::*;
+use rp_app_videos::bar::Key as BarKey;
+use rp_app_videos::{BAR, FILM, FULL_AT, ROW, VIEW, bar};
+use rp_draw::Rect;
+use rp_shell::{Input, Shell};
+
+/// The films on the card: 24 s of ffmpeg's test pattern, two of 2 s, and
+/// one that is no film.
+const LONG: &[u8] = include_bytes!("../../../services/video/testdata/long.avi");
+const AVI: &[u8] = include_bytes!("../../../services/video/testdata/small.avi");
+const MP4: &[u8] = include_bytes!("../../../services/video/testdata/small.mp4");
+const W: usize = rp_today::W;
+
+/// Pixels of `r` that differ between two screens.
+fn differ(a: &[u8], b: &[u8], r: Rect) -> usize {
+    (r.y..r.bottom())
+        .flat_map(|y| (r.x..r.right()).map(move |x| 3 * (usize::from(y) * W + usize::from(x))))
+        .filter(|&i| a[i..i + 3] != b[i..i + 3])
+        .count()
+}
+
+/// Different colors in `r`, up to 65.
+fn colors(a: &[u8], r: Rect) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for y in r.y..r.bottom() {
+        for x in r.x..r.right() {
+            let i = 3 * (usize::from(y) * W + usize::from(x));
+            seen.insert([a[i], a[i + 1], a[i + 2]]);
+            if seen.len() > 64 {
+                return seen.len();
+            }
+        }
+    }
+    seen.len()
+}
+
+/// The check.
+pub fn videos(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let loader = raw_image(root, "rp-loader")?;
+    let image = variant_image(root, "rp-today", ("RP_TODAY_FILM_TWIN", "1"))?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let (disk, _) = super::apps::card(&release, 64 * 1024 * 1024)?;
+    let sd = scratch(root, "videos-card.img")?;
+    std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    for (krate, stem) in [
+        ("rp-film-program", crate::usb::FILMS),
+        ("rp-decode", crate::usb::DECODERS),
+    ] {
+        let pe = release.join(format!("{krate}.pe"));
+        let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        for (part, data) in card_parts(stem, &bytes) {
+            super::loader::card_put(&sd, &part, &data, "videos")?;
+        }
+    }
+    for (path, data) in [
+        ("Films/Alpha pattern.avi", LONG),
+        ("Films/Trips/Beta small.mp4", MP4),
+        ("Gamma small.avi", AVI),
+        ("Not a film.avi", &[7; 5000][..]),
+    ] {
+        super::loader::card_put(&sd, path, data, "videos")?;
+    }
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let shots = root.join("target").join("emu-videos");
+    std::fs::create_dir_all(&shots).map_err(|e| e.to_string())?;
+    let keep = |name: &str, rgb: &[u8]| -> Result<(), String> {
+        let png = crate::ui_preview::png_rgb(W as u32, rp_today::H as u32, rgb);
+        std::fs::write(shots.join(format!("{name}.png")), png).map_err(|e| e.to_string())
+    };
+    let failed: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let log = || super::game::ram_log(hands.root, hands.wsl);
+    // Until the run log has `n` of `what`, 90 s of the image's time.
+    let logged = |what: &str, n: usize| -> Result<(), String> {
+        for _ in 0..180 {
+            if log()?.matches(what).count() >= n {
+                return Ok(());
+            }
+            hands.hold(500)?;
+        }
+        Err(format!("videos: {n} of {what:?} never in the run log"))
+    };
+    let walk = |qmp: &mut crate::screen::Qmp| -> Result<(), String> {
+        let shot = |name: &str| -> Result<Vec<u8>, String> {
+            let rgb = hands.dump(name)?;
+            keep(name, &rgb)?;
+            Ok(rgb)
+        };
+        // The screen by `ok`, 60 s of the image's time at most.
+        let until = |name: &str, ok: &dyn Fn(&[u8]) -> bool| -> Result<Vec<u8>, String> {
+            for _ in 0..120 {
+                if ok(&hands.dump(name)?) {
+                    return shot(name);
+                }
+                hands.hold(500)?;
+            }
+            shot(name)?;
+            Err(format!("videos: {name} never came"))
+        };
+        hands.hold(3000)?;
+        // Start, Videos: it opens on a film, held up, the rest learned.
+        hands.play(qmp, &tap(rp_shell::START))?;
+        hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
+        until("page", &|s| colors(s, FILM) > 16)?;
+        hands.hold(6000)?;
+        let page = shot("page")?;
+        // Still: held up, nothing on it moves.
+        hands.hold(1500)?;
+        let again = hands.dump("again")?;
+        if differ(&page, &again, FILM) > 0 {
+            return Err("videos: the film opened moves, held up".into());
+        }
+        // The first row's film: it opens and plays (its pictures move).
+        let row = Rect::new(VIEW.x, VIEW.y, VIEW.w, ROW);
+        hands.play(qmp, &tap(row))?;
+        until("other", &|s| {
+            differ(s, &page, FILM) > usize::from(FILM.w) * 40
+        })?;
+        hands.hold(3000)?;
+        // The long one, wherever it stands: the first in the list again
+        // unless it is up.
+        let long = |s: &str| s.contains("(160 x 120)");
+        let last = |l: &str| -> String {
+            l.lines()
+                .rfind(|l| l.contains("films: the picture at"))
+                .unwrap_or("")
+                .to_string()
+        };
+        if !long(&last(&log()?)) {
+            hands.play(qmp, &tap(row))?;
+        }
+        let playing = until("plays", &|s| colors(s, FILM) > 16)?;
+        hands.hold(4000)?;
+        if !long(&last(&log()?)) {
+            return Err(format!(
+                "videos: the 24 s film never opened: {}",
+                last(&log()?)
+            ));
+        }
+        let moved = shot("moved")?;
+        if differ(&playing, &moved, FILM) < 500 {
+            return Err("videos: it doesn't play: 4 s later the same picture".into());
+        }
+        // A tap at three quarters of the seek bar.
+        let n = log()?.matches("films: the picture at").count();
+        let (sx, sw) = {
+            let r = bar::PAGE.rect(BarKey::Seek);
+            (BAR.x + r.x, r.w)
+        };
+        let y = BAR.y + bar::PAGE.rect(BarKey::Seek).y + 8;
+        let x = sx + sw * 3 / 4;
+        hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
+        logged("films: the picture at", n + 1)?;
+        let at: u32 = last(&log()?)
+            .split("the picture at ")
+            .nth(1)
+            .and_then(|r| r.split(' ').next()?.parse().ok())
+            .unwrap_or(0);
+        if !(15_000..=21_000).contains(&at) {
+            return Err(format!(
+                "videos: sought to 3/4 of 24 s, it stands at {at} ms"
+            ));
+        }
+        shot("sought")?;
+        // Held up, then full: turned, over the whole panel.
+        let go = bar::PAGE.rect(BarKey::Go);
+        hands.play(qmp, &tap(Rect::new(BAR.x + go.x, BAR.y + go.y, go.w, go.h)))?;
+        hands.hold(1500)?;
+        let held = shot("held")?;
+        let whole = bar::PAGE.rect(BarKey::Whole);
+        hands.play(
+            qmp,
+            &tap(Rect::new(
+                BAR.x + whole.x,
+                BAR.y + whole.y,
+                whole.w,
+                whole.h,
+            )),
+        )?;
+        let foot = Rect::new(60, 590, 300, 40);
+        until("full", &|s| {
+            differ(s, &held, foot) > usize::from(foot.w) * 20
+        })?;
+        hands.hold(8000)?;
+        let bare = shot("full-bare")?;
+        // A tap: the bar in; it goes by itself.
+        let bar_at = Rect::new(FULL_AT.0, FULL_AT.1, 84, 616);
+        let mid = Rect::new(180, 300, 40, 40);
+        hands.play(qmp, &tap(mid))?;
+        until("full-bar", &|s| differ(s, &bare, bar_at) > 20_000)?;
+        // (played on, or the bar stays with a film held up)
+        let go = bar::FULL.rect(BarKey::Go);
+        let turned = |r: Rect| Rect::new(FULL_AT.0 + r.y, FULL_AT.1 + 616 - r.x - r.w, r.h, r.w);
+        hands.play(qmp, &tap(turned(go)))?;
+        hands.hold(9000)?;
+        let on = shot("full-plays")?;
+        if colors(&on, bar_at) == 0 {
+            return Err("videos: nothing full".into());
+        }
+        // Back leaves full screen first, the page as it was.
+        hands.press_key(qmp, "f4")?;
+        let page_part = Rect::new(VIEW.x + 110, VIEW.y + 4, 200, 120);
+        until("back", &|s| differ(s, &held, page_part) == 0)?;
+        // Home: the app left, its film shut and all given back.
+        hands.press_key(qmp, "f4")?;
+        logged("films: shut at", 1)?;
+        shot("home")?;
+        Ok(())
+    };
+    let run = || -> Result<(), String> {
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        if let Err(e) = walk(&mut qmp) {
+            *failed.borrow_mut() = Some(e);
+            for _ in 0..2 {
+                hands.press_key(&mut qmp, "f4").ok();
+            }
+        }
+        hands.hold(1500)?;
+        let entries = Shell::menu_entries(true, false);
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        hands.hold(1000)?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(entries - 1)))?;
+        hands.hold(3000)
+    };
+    let out = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &["-icount", "shift=0"],
+            input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
+            during: Some(&run),
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(1200),
+        },
+    )?;
+    let log = out
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("videos: the image never came back to the loader")?;
+    let kept = scratch(root, "videos-runlog.txt")?;
+    std::fs::write(&kept, log).map_err(|e| format!("{}: {e}", kept.display()))?;
+    for l in log.lines().filter(|l| l.contains("films: ")) {
+        eprintln!("    {}", l.trim());
+    }
+    if let Some(e) = failed.borrow().clone() {
+        return Err(format!("{e} ({}, {})", kept.display(), shots.display()));
+    }
+    if crashed(log) || log.contains("did not return") || log.contains("LAYER STUCK") {
+        return Err(format!("videos: not a clean run ({})", kept.display()));
+    }
+    let (used, size) = check_stack(log)?.ok_or("videos: no stack depth in the log")?;
+    eprintln!(
+        "    videos OK: a film opened from the list, sought, full and back; the stack's deepest {used} of {size}"
+    );
+    Ok(())
+}

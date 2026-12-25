@@ -487,6 +487,9 @@ pub(super) fn act_pass(
                     if !sound::with(|p| p.music.as_ref().is_some_and(|m| m.song.is_some())) {
                         decode::let_go("a game starts");
                     }
+                    // R1111: a film shut, its frames, its plane and the
+                    // engine's memory back before the 2700G is lent
+                    film::let_go(ls, gfx, card, now_ms as u32);
                     let away = rooms::before_game(shell, ls.prog_scratch);
                     // The radar's memory (os-slim R3) the game's too: given
                     // back, not frozen (its rain is packed already and
@@ -607,6 +610,9 @@ pub(super) fn act_pass(
                     if !pen::park() {
                         let _ = rp_logln!(RunLog, "pen: its thread didn't park before the game");
                     }
+                    if !film::park() {
+                        let _ = rp_logln!(RunLog, "films: the thread didn't park before the game");
+                    }
                     if !crate::storage::park() {
                         let _ =
                             rp_logln!(RunLog, "storage: its worker didn't park before the game");
@@ -679,6 +685,7 @@ pub(super) fn act_pass(
                     }
                     rooms::after_game(shell, away, ls.prog_scratch);
                     sound::resume();
+                    film::resume();
                     crate::storage::resume();
                     crate::ostls::resume();
                     pen::resume();

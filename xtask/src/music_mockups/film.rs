@@ -787,6 +787,190 @@ pub(crate) fn full(way: u8) -> Vec<u8> {
     out
 }
 
+/// The Videos app itself, its shell's answers made from the mock-ups'
+/// films, for the compare with the pages picked.
+struct App {
+    app: &'static mut rp_app_videos::Videos,
+}
+
+impl App {
+    fn new() -> Self {
+        let slot = Box::leak(Box::new_uninit());
+        let app = rp_app_videos::make_in(slot, rp_app::system::System::DEFAULT);
+        Self { app }
+    }
+
+    fn answer(&mut self, full: bool, cx: &Ctx) {
+        use rp_app::Program as _;
+        for _ in 0..40 {
+            let (asked, body) = if self.app.player_waits() {
+                let _ = self.app.player_ask();
+                (
+                    true,
+                    format!("p 0 292000 760000 {} 1", u8::from(full)).into_bytes(),
+                )
+            } else if let Some(a) = self.app.card_ask() {
+                let body = match a.what {
+                    b"CARDFILMS" => {
+                        let mut s = "6 0 1".to_string();
+                        for (k, f) in FILMS.iter().enumerate() {
+                            let of = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+                            let (what, time) = (of(f.what), of(f.time));
+                            let n: Vec<&str> = what
+                                .split(|c: char| !c.is_ascii_digit())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            let (m, sec) = time.split_once(':').unwrap();
+                            let secs = m.parse::<u32>().unwrap() * 60 + sec.parse::<u32>().unwrap();
+                            let name = of(f.name);
+                            s += &format!("\n{k}|+|{secs}|{}|{}|{}|{name}.avi", n[0], n[1], n[2]);
+                        }
+                        s.into_bytes()
+                    }
+                    b"CARDFILMPIC" => {
+                        let k: usize = String::from_utf8_lossy(a.arg.get()).parse().unwrap();
+                        let to16 = |p: &u32| {
+                            let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                            ((r >> 3 << 11 | g >> 2 << 5 | b >> 3) as u16).to_le_bytes()
+                        };
+                        let small = film_part(k, T, 96, 54, 0, 54);
+                        small.px.iter().flat_map(to16).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                (true, body)
+            } else {
+                (false, Vec::new())
+            };
+            if !asked {
+                return;
+            }
+            self.app.net_answer(true, &body, cx);
+        }
+    }
+}
+
+impl rp_app::Program for App {
+    fn title(&self) -> &'static str {
+        self.app.title()
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        self.app.softkeys()
+    }
+    fn accent(&self) -> Option<rp_app::Argb> {
+        self.app.accent()
+    }
+    fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.answer(false, cx);
+        self.app.draw(f, cx);
+        // where the display's own plane lays it
+        film(f, 0, T, rp_app_videos::FILM);
+    }
+    fn event(&mut self, _: rp_app::Event, _: &Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+}
+
+/// The app's own full screen as the display lays it: its bar, sent as the
+/// panel takes it, turned back and blended over the film.
+pub(crate) fn full_app() -> Vec<u8> {
+    use rp_app::Program as _;
+    let cx = &crate::app_mockups::mock_ctx();
+    let mut out = vec![0u8; 640 * 480 * 3];
+    paste(&mut out, 0, 60, film_part(0, T, 640, 360, 0, 360));
+    let mut a = App::new();
+    a.answer(false, cx);
+    a.app.event(rp_app::Event::Key(rp_app::Key::SoftRight), cx);
+    while a.app.player_waits() {
+        let _ = a.app.player_ask();
+        a.app.net_answer(true, b"p 0 292000 760000 1 1", cx);
+    }
+    let q = a.app.card_ask().expect("the bar is sent");
+    assert_eq!((q.what, q.arg.get()), (&b"CARDFILMBAR"[..], &b"0 80"[..]));
+    let mut b = vec![0u8; 616 * 80 * 2];
+    let mut at = 0;
+    while at < b.len() {
+        let end = (at + 4096).min(b.len());
+        at += a.app.net_body(at, &mut b[at..end], cx);
+    }
+    let (px, py) = rp_app_videos::FULL_AT;
+    for (k, p) in b.as_chunks::<2>().0.iter().enumerate() {
+        let p = u16::from_le_bytes(*p);
+        let of = |s: u32| f32::from(p >> s & 15) / 15.0;
+        let (down, col) = (k / 80, k % 80);
+        let x = 639 - i32::from(py) - down as i32;
+        lay(
+            &mut out,
+            x,
+            i32::from(px) + col as i32,
+            [of(8), of(4), of(0), of(12)],
+        );
+    }
+    out
+}
+
+/// The Videos app's baked pieces (`apps/videos/data/art.bin`), from the
+/// picked mock-ups' own painters, in the order of the app's list.
+#[cfg(test)]
+pub(crate) fn bar_art() -> Vec<u8> {
+    use rp_app_videos::bar::{END, FULL, PAGE, PIECES, SEEK_H};
+    // The part (`x`, `y`, `w`, `h`) of a picture.
+    let part = |img: &Image, (x, y, w, h): (u16, u16, u16, u16)| -> Vec<u32> {
+        let row = |r: u16| usize::from(r) * usize::from(img.w) + usize::from(x);
+        (y..y + h)
+            .flat_map(|r| img.px[row(r)..row(r) + usize::from(w)].to_vec())
+            .collect()
+    };
+    let whole = |img: &Image| img.px.to_vec();
+    let mut out = Vec::new();
+    for (w, h) in [PAGE.size, FULL.size] {
+        out.push(part(slab(w, h, 10.0), (0, 0, END + 1, h)));
+    }
+    // the groove unplayed at its far end, played at its near one
+    out.push(part(glass_seek(100, 0), (60, 0, 1, SEEK_H)));
+    out.push(part(glass_seek(100, 255), (30, 0, 1, SEEK_H)));
+    // the bead alone: the bar at nothing, all but the round cut away
+    let bead = part(glass_seek(100, 0), (0, 0, SEEK_H, SEEK_H));
+    out.push(
+        bead.into_iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let of = |v: usize| v as f32 + 0.5 - 9.0;
+                let (dx, dy) = (of(k % 18), of(k / 18));
+                let a = (8.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                p & 0x00FF_FFFF | (((p >> 24) as f32 * a) as u32) << 24
+            })
+            .collect(),
+    );
+    out.push(whole(orb(40, ORB_SMOKE, Sign::Back)));
+    out.push(whole(orb(40, ORB_SMOKE, Sign::Next)));
+    out.push(whole(orb(50, ORB_BLUE, Sign::Play)));
+    out.push(whole(orb(50, ORB_BLUE, Sign::Pause)));
+    out.push(whole(side_sign(false, 28)));
+    out.push(whole(side_sign(true, 28)));
+    for (p, (w, h)) in out.iter().zip(PIECES) {
+        assert_eq!(p.len(), usize::from(w) * usize::from(h));
+    }
+    out.into_iter()
+        .flatten()
+        .flat_map(u32::to_le_bytes)
+        .collect()
+}
+
+/// The app's pieces are the mock-ups' own; `RP_BAKE=1` writes them.
+#[test]
+fn the_videos_bar_is_the_mock_ups_glass() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/videos/data/art.bin");
+    let made = bar_art();
+    if std::env::var_os("RP_BAKE").is_some() {
+        std::fs::write(file, &made).unwrap();
+    }
+    assert!(
+        std::fs::read(file).unwrap() == made,
+        "bake it again: RP_BAKE=1"
+    );
+}
+
 pub(super) fn mocks() -> Vec<Mock> {
     let looks: [super::Look; 4] = [
         (
@@ -815,6 +999,15 @@ pub(super) fn mocks() -> Vec<Mock> {
         ("", rp_weather::settings::Appearance::Light),
         ("-dark", rp_weather::settings::Appearance::Dark),
     ] {
+        all.push(Mock {
+            name: Box::leak(format!("film-app{suffix}").into_boxed_str()),
+            what: "R1111 as built: the Videos app itself, to compare with film-b-edge",
+            prepare: Box::new(move |s| {
+                super::still();
+                s.set_appearance(look);
+                crate::app_mockups::open(s, App::new());
+            }),
+        });
         for (name, what, draw) in looks {
             all.push(Mock {
                 name: Box::leak(format!("{name}{suffix}").into_boxed_str()),

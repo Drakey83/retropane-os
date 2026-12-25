@@ -260,6 +260,7 @@ fn speaker_tick(
     ring: &mut [u8],
     now: u32,
 ) {
+    m.ring_taken();
     let was = a.level();
     let _ = a.set_level(out_level(m.volume));
     let len = ring.len().min(TICK_RING);
@@ -472,6 +473,9 @@ impl rp_player::engine::Os for ImageOs {
     }
     fn decoders(&mut self) -> bool {
         super::decode::ready()
+    }
+    fn film_read(&mut self, out: &mut [u8]) -> usize {
+        super::film::sound_read(out)
     }
     fn worker(&self) -> bool {
         crate::storage::on()
@@ -687,6 +691,15 @@ pub(super) fn card_asked_in(
             m.radio(&url[..got]);
             Ok(m.state(out))
         });
+    }
+    // R1111: Videos' player and its films (the pictures from the card it is
+    // on, the rest from memory)
+    if matches!(
+        what,
+        b"CARDFILM" | b"CARDFILMS" | b"CARDFILMPIC" | b"CARDFILMBAR"
+    ) || what == b"CARDFILES" && words == b"vid"
+    {
+        return super::film::asked(card, (what, words), out, body);
     }
     // K12's LegacySync: "length", the words as the body (an address and a
     // song with its playlist are longer than an ask's argument): "open
@@ -2560,13 +2573,17 @@ fn music_event(
         // a station's sound copied from here on (both under the player's
         // lock: no byte is taken between its place and the tap)
         if !super::recorder::radio_tapped() {
-            let pos = p.music.as_ref().filter(|m| m.radio).map_or(0, |m| {
-                let rate = u64::from(m.player.rate().max(1));
-                (m.player.played() * 1000 / rate) as u32 + m.player.live_ms()
-            });
+            let pos = p
+                .music
+                .as_ref()
+                .filter(|m| m.radio && m.film.is_none())
+                .map_or(0, |m| {
+                    let rate = u64::from(m.player.rate().max(1));
+                    (m.player.played() * 1000 / rate) as u32 + m.player.live_ms()
+                });
             super::recorder::radio_tap(Some(pos));
         }
-        let m = p.music.as_ref()?;
+        let m = p.music.as_ref().filter(|m| m.film.is_none())?;
         let (o, n) = m.song.as_ref()?;
         let at = (m.player.played() * 1000 / u64::from(m.player.rate().max(1))) as u32;
         let path = o.path();
@@ -2872,9 +2889,18 @@ pub(super) fn music_speaker_in(
     card_tried: &mut bool,
 ) {
     if m.song.is_none() || m.paused {
-        if m.spk.take().is_some() {
+        if m.spk.is_some() {
+            let pos = dma.position();
             dma.stop();
+            // R1111: a film held up keeps what it has decoded
+            if let (Some(pos), true) = (pos, m.film.is_some()) {
+                m.film_held(ring, pos / (ring.len() / SPK_PARTS));
+                dma.filled(ring);
+            }
+            m.spk = None;
             silent("speaker");
+        } else if m.film.is_some() && m.spk_pre > 0 {
+            m.film_kept = Some(m.spk_pre);
         }
         m.spk_pre = 0;
         return;
@@ -2904,6 +2930,10 @@ pub(super) fn music_speaker_in(
             let Some(to) = a.heading() else { return };
             let speaker = to == rp_audio::Output::Speaker;
             m.spk_speaker = speaker;
+            // (a film goes on from the parts it was held up with)
+            if let Some(k) = m.film_kept.take() {
+                m.spk_pre = k;
+            }
             let pre = usize::from(m.spk_pre);
             if pre < speaker::PRE {
                 let part = &mut ring[pre * part_len..(pre + 1) * part_len];
@@ -2918,17 +2948,19 @@ pub(super) fn music_speaker_in(
                 return;
             }
             // (silence past them, should nobody come)
-            let rest = &mut ring[speaker::PRE * part_len..];
+            let pre = usize::from(m.spk_pre).min(SPK_PARTS);
+            let rest = &mut ring[pre * part_len..];
             rest.fill(0);
             dma.filled(rest);
             if !dma.start(rp_drv_pxa_i2s::TX_PORT, ring) {
                 m.stop("stopped: the speaker's ring was refused");
                 return;
             }
-            m.spk = Some(speaker::PRE);
+            let pre = pre % SPK_PARTS;
+            m.spk = Some(pre);
             m.spk_pre = 0;
             (m.spk_seen, m.spk_gap, m.spk_lapped, m.spk_rescued) = (rt::ticks(), 0, 0, 0);
-            m.spk_fed = fed_at(speaker::PRE, 0, part_ticks);
+            m.spk_fed = fed_at(pre, 0, part_ticks);
             (m.spk_pos, m.spk_moved) = (usize::MAX, m.spk_seen);
             (m.spk_looks, m.spk_stalest) = (0, 0);
             // (what it ran dry before this song isn't this song's)
@@ -3580,6 +3612,9 @@ fn ring_pass(p: &mut sound::Parts, a: &mut rp_audio_x51v::Service<'_>, now: u32)
             return true;
         } else {
             let up = a.up_step();
+            if let Some(m) = p.music.as_mut() {
+                m.ring_taken();
+            }
             let ready = r.bell.ready(p.ring);
             match up {
                 Err(_) => Some("the speaker didn't come up"),

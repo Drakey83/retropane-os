@@ -37,6 +37,8 @@ pub const IMAGES: &[&str] = &[
     "rp-app-wireless",
     // The full-screen Music app (R763).
     "rp-app-music",
+    // The films on the cards (R1111).
+    "rp-app-videos",
     // The music decoders (os-slim F5): loaded by the shell when music
     // first needs them, let go after a minute of none.
     "rp-decode",

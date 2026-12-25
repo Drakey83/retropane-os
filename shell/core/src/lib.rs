@@ -1047,7 +1047,7 @@ const DEG_BIG: u8 = 0xB0;
 /// The Start menu (docs/design/ui.md), "Back to loader" only in test
 /// images; those Settings leaves out are skipped
 /// ([`rp_app::system::System::start_hidden`]).
-const MENU: [&str; 13] = rp_app::system::START_MENU;
+const MENU: [&str; rp_app::system::START_MENU.len()] = rp_app::system::START_MENU;
 const BACK_TO_LOADER: &str = "Back to loader";
 /// The notice naming the wallpaper after a switch (it goes after
 /// NOTICE_MS).
@@ -1362,6 +1362,8 @@ pub struct Shell {
     programs: bool,
     /// The next program's intent (the Note button: a new note).
     intent: u8,
+    /// The film Videos opens on ([`Self::take_film_pick`]).
+    film_pick: Option<u8>,
     /// The next program is gone back to ([`rp_app::system::Place::PageBack`]):
     /// it opens as an app closes, in depth backwards (R763).
     returning: bool,
@@ -1898,6 +1900,7 @@ macro_rules! shell_start {
             not_yet_name: rp_app::system::Name::of(b""),
             programs: false,
             intent: 0,
+            film_pick: None,
             returning: false,
             prog_anim: None,
             prog_open: None,
@@ -3125,14 +3128,27 @@ impl Shell {
     }
 
     fn menu_len(&self) -> u8 {
-        let hidden = (self.system.start_hidden & rp_app::system::START_HIDEABLE).count_ones();
-        Self::menu_entries(self.dev_exit, self.start_tools) - hidden as u8
+        let dev = match (self.dev_exit, self.start_tools) {
+            (false, _) => 0,
+            (true, true) => DEV_MENU.len(),
+            (true, false) => 1,
+        };
+        (MENU.len() + dev) as u8 - self.start_hides().count_ones() as u8
+    }
+
+    /// [`MENU`]'s entries not in Start now: those the owner left out, and
+    /// Videos while a test image has its tools there (no program is on that
+    /// card, and with its row the tools ran under the softkeys).
+    fn start_hides(&self) -> u16 {
+        let tools = self.dev_exit && self.start_tools;
+        self.system.start_hidden & rp_app::system::START_HIDEABLE
+            | u16::from(tools) << rp_app::system::START_VIDEOS
     }
 
     /// Start's row `i` as an index in [`MENU`] (its left-out entries
     /// skipped), or past it into the test image's own.
     fn menu_index(&self, i: u8) -> usize {
-        let hidden = self.system.start_hidden & rp_app::system::START_HIDEABLE;
+        let hidden = self.start_hides();
         let mut row = 0;
         for k in 0..MENU.len() {
             if hidden & (1 << k) != 0 {
@@ -3153,7 +3169,8 @@ impl Shell {
         MENU.len() as u8
             + match (dev, tools) {
                 (false, _) => 0,
-                (true, true) => DEV_MENU.len() as u8,
+                // (Videos' row out: [`Self::start_hides`])
+                (true, true) => DEV_MENU.len() as u8 - 1,
                 (true, false) => 1,
             }
     }
@@ -5861,6 +5878,10 @@ impl Shell {
                 _ => Action::Nothing,
             };
         }
+        // An app with the whole screen: a full-screen film (R1111).
+        if let Some(a) = self.whole_input(e) {
+            return a;
+        }
         // The title bar's Start over the carousel (run os-0012, the owner:
         // "there is no selecting Start in carousel navigation view"): a
         // stroke down on it closes the carousel and is Start's, as on every
@@ -6999,6 +7020,7 @@ impl Shell {
         ];
         let app = |n: u8| match n {
             rp_app::system::MUSIC => Some(tint::CONTACTS),
+            rp_app::system::VIDEOS => Some(tint::NOTES),
             n => APP_TINTS.get(usize::from(n)).copied(),
         };
         if let Some(n) = self.switcher().and_then(|s| s.front_app()) {
@@ -7866,4 +7888,5 @@ pub(crate) fn date_line(buf: &mut [u8; 32], t: Time, month_first: bool) -> &[u8]
 
 #[cfg(test)]
 mod tests;
+mod whole;
 mod wireless_key;

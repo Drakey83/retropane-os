@@ -44,8 +44,9 @@ use crate::Argb;
 /// slots past 256 gave handles of no picture, in silence (the previews had
 /// had them since 258). The previews 319 on 2026-12-24: Radio's tuned
 /// card's cover (R1060), the image's count inside its 286; 320 the same
-/// day: the dial's ten ticks (R1068).
-pub const SLOTS: usize = if cfg!(target_os = "none") { 286 } else { 320 };
+/// day: the dial's ten ticks (R1068). 293 and 327 on 2026-12-25: Videos'
+/// bar and its list's six small pictures (R1111).
+pub const SLOTS: usize = if cfg!(target_os = "none") { 293 } else { 327 };
 
 /// The owners of programs kept warm (R779 M5: 16 + the program's number,
 /// clear of the shell's 0, a program's default 1 and the desktop's 2):

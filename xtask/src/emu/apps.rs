@@ -41,6 +41,8 @@ const CRATES: [&str; rp_today::program::PROGRAMS.len()] = [
     "rp-app-wireless",
     // The full-screen Music app (R763).
     "rp-app-music",
+    // The films on the cards (R1111).
+    "rp-app-videos",
 ];
 /// Modern's Start menu row (`shell/core` MENU) that opens each of
 /// `rp_today::program::PROGRAMS`: the five organiser apps, Settings, and
@@ -372,7 +374,7 @@ impl Hands<'_> {
     }
 }
 
-fn tap(r: rp_draw::Rect) -> [Input; 2] {
+pub(crate) fn tap(r: rp_draw::Rect) -> [Input; 2] {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     [Input::PenDown { x, y }, Input::PenUp { x, y }]
 }

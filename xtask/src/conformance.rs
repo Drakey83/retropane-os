@@ -64,13 +64,25 @@ fn ctx(light: bool) -> Ctx<'static, 'static> {
 
 /// The right softkey's words (design-language.md, R867): one main action
 /// a screen, or none. A new word joins the page's list first, then here.
-const RIGHT_WORDS: [&str; 13] = [
-    "", "New", "Edit", "Save", "Send", "Play", "Pause", "Done", "Copy", "Find", "Scan", "Delete",
+const RIGHT_WORDS: [&str; 14] = [
+    "",
+    "New",
+    "Edit",
+    "Save",
+    "Send",
+    "Play",
+    "Pause",
+    "Done",
+    "Copy",
+    "Find",
+    "Scan",
+    "Delete",
     "Refresh",
+    "Full screen",
 ];
 
 /// The full-screen apps by their names in `rp_app::system::APPS`.
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 9] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -79,6 +91,7 @@ const NAMES: [&str; 8] = [
     "Settings",
     "Wireless",
     "Music",
+    "Videos",
 ];
 
 /// Settings' own screens: Settings and Wireless are where settings are
@@ -109,6 +122,7 @@ fn open(name: &str) -> &'static mut dyn Program {
             false,
             false,
         )),
+        "Videos" => rp_app_videos::make_in(slot(), System::DEFAULT),
         "Music" => rp_app_music::MusicApp::make_in(slot(), System::DEFAULT),
         _ => unreachable!("{name}"),
     }

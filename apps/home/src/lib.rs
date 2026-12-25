@@ -339,9 +339,10 @@ impl Pages {
                 self.view().play_album(al);
                 Reply::Redraw
             }
-            Hit::Music(music_app::Target::Player(_)) | Hit::File(_) => {
-                open(Place::NotYet(Name::of(b"Video player")))
-            }
+            // Videos (R1111): a film in the app at once, the card's keys
+            // the app on the film last seen
+            Hit::File(k) => open(Place::Film(k)),
+            Hit::Music(music_app::Target::Player(_)) => open(Place::App(rp_app::system::VIDEOS)),
             Hit::Picture(n) => {
                 self.chosen = Some(n);
                 self.s.fsel = Some(h);

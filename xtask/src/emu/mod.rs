@@ -187,6 +187,8 @@ mod today;
 pub(crate) use today::*;
 mod apps;
 pub use apps::apps;
+mod videos;
+pub use videos::videos;
 mod game;
 pub use game::{game, game_cf, game_xash, rec_slice, rec_video};
 mod happy;

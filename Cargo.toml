@@ -160,6 +160,7 @@ members = [
     "apps/home",
     "apps/wireless",
     "apps/music",
+    "apps/videos",
     "shell/scene",
     "drivers/ring",
     "personality/ce/cab",

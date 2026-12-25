@@ -383,6 +383,15 @@ impl rp_decode_call::Reach for Copies {
     }
 }
 
+impl rp_video::call::Reach for Copies {
+    fn write(&mut self, at: usize, b: &[u8]) -> bool {
+        Self::write(self, at, b)
+    }
+    fn read(&mut self, at: usize, b: &mut [u8]) -> bool {
+        Self::read(self, at, b)
+    }
+}
+
 impl rp_tls_relay::call::Reach for Copies {
     fn write(&mut self, at: usize, b: &[u8]) -> bool {
         Self::write(self, at, b)

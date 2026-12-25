@@ -264,7 +264,7 @@ pub const IMAGES: usize = 64;
 /// See [`FONTS`].
 pub const ARTS: usize = 64;
 /// The picture store's slots ([`rp_draw::pics::SLOTS`] at most).
-pub const PIC_SLOTS: usize = 320;
+pub const PIC_SLOTS: usize = 336;
 const _: () = assert!(rp_draw::pics::SLOTS <= PIC_SLOTS);
 /// [`Room::pics`]'s length: per slot the generation defined, then the
 /// hash of its words.

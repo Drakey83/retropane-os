@@ -1830,6 +1830,7 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
         "rp-app-home",
         "rp-app-wireless",
         "rp-app-music",
+        "rp-app-videos",
     ]
     .iter()
     .zip(rp_today::program::PROGRAMS)
