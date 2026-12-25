@@ -2551,7 +2551,7 @@ fn no_covers<D: BlockDevice>(
         }
     });
     let mut last: (&[u8], bool) = (b"", false);
-    for (i, e) in rows.chunks_exact(PATH + 13).enumerate() {
+    for (i, e) in rows.as_chunks::<{ PATH + 13 }>().0.iter().enumerate() {
         if may[i] || bare[i].is_none() {
             continue;
         }
