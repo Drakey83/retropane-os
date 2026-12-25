@@ -13,6 +13,13 @@
 /// The most one call steps aside for, in all.
 pub const MOST_MS: u32 = 6000;
 
+/// The listening gap left after a page a headset missed (R1032, today-0249:
+/// ten 5.12 s pages back to back held the radio paging for 51 s, so the
+/// controller's own reconnect never met a page scan). Two of the interlaced
+/// scan's 640 ms intervals: a device paging us for its usual 5 s meets a
+/// scan in nearly every cycle, and ten pages take 64 s, not 51.
+pub const SCAN_GAP_MS: u32 = 1_300;
+
 /// One call's airtime: what it has given away, and whether it waits now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Airtime {
@@ -20,6 +27,8 @@ pub struct Airtime {
     given: u32,
     /// Giving since (ms).
     since: Option<u32>,
+    /// When a page was last missed: called again after [`SCAN_GAP_MS`].
+    missed: Option<u32>,
 }
 
 /// What the call does now.
@@ -40,7 +49,27 @@ impl Airtime {
         Self {
             given: 0,
             since: None,
+            missed: None,
         }
+    }
+
+    /// A page went unanswered: the next one waits [`SCAN_GAP_MS`].
+    pub const fn missed(&mut self, now: u32) {
+        self.missed = Some(now);
+    }
+
+    /// Whether the call goes out again now: once, when the listening gap
+    /// after a missed page has passed. Never while Wi-Fi has the air: the
+    /// call [`Airtime::step`] makes when Wi-Fi is done is that page.
+    pub fn due(&mut self, now: u32) -> bool {
+        let due = !self.waiting()
+            && self
+                .missed
+                .is_some_and(|t| now.wrapping_sub(t) >= SCAN_GAP_MS);
+        if due {
+            self.missed = None;
+        }
+        due
     }
 
     /// The call waits for Wi-Fi: no page is in the air.
@@ -63,6 +92,7 @@ impl Airtime {
         match self.since {
             None if joining && self.given < MOST_MS => {
                 self.since = Some(now);
+                self.missed = None;
                 Do::Stop
             }
             None => Do::Nothing,
@@ -123,5 +153,30 @@ mod tests {
         assert_eq!(a.step(true, t.wrapping_add(10_999)), Do::Nothing);
         assert_eq!(a.step(true, t.wrapping_add(11_000)), Do::Call);
         assert_eq!(a.step(true, t.wrapping_add(11_001)), Do::Nothing);
+    }
+
+    #[test]
+    fn a_missed_page_waits_its_gap_and_is_made_once() {
+        // (across the clock's wrap too)
+        for t in [5_000, u32::MAX - 400] {
+            let mut a = Airtime::new();
+            assert!(!a.due(t));
+            a.missed(t);
+            assert!(!a.due(t));
+            assert!(!a.due(t.wrapping_add(SCAN_GAP_MS - 1)));
+            assert!(a.due(t.wrapping_add(SCAN_GAP_MS)));
+            assert!(!a.due(t.wrapping_add(SCAN_GAP_MS + 1)));
+        }
+    }
+
+    #[test]
+    fn wifi_joining_in_the_gap_makes_one_call_not_two() {
+        let mut a = Airtime::new();
+        a.missed(1_000);
+        assert_eq!(a.step(true, 1_500), Do::Stop);
+        assert!(!a.due(1_000 + SCAN_GAP_MS));
+        assert_eq!(a.step(false, 4_000), Do::Call);
+        assert!(!a.due(4_000));
+        assert!(!a.due(20_000));
     }
 }

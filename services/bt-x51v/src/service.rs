@@ -68,15 +68,6 @@ const PAGE_SCAN_ACTIVITY: [u8; 4] = [0x00, 0x04, 0x12, 0x00];
 /// Page scan only: connectable, never discoverable.
 const PAGE_SCAN: u8 = 0x02;
 
-/// The listening gap left between two pages to a headset that missed one
-/// (today-0249: the A50 off its base missed every page, and ten back-to-back
-/// 5.12 s pages held the radio paging for 51 s at a time, so the
-/// controller's own reconnect pages never met a page scan and it never came
-/// back by itself). Two of the interlaced scan's 640 ms intervals: a
-/// device paging us for its usual 5 s train meets a scan window in nearly
-/// every cycle, and the headset's ten pages take 64 s instead of 51 s.
-pub const SCAN_GAP_MS: u32 = 1_300;
-
 /// A stick's travel from centre (of 0-255) that counts as a direction.
 const STICK: i32 = 64;
 /// A held direction repeats after this long, then this often (ms).
@@ -375,8 +366,6 @@ pub struct Service {
     cmd: [u8; 32],
     /// The pairing asked.
     paging: Option<Paging>,
-    /// When the headset that missed a page is paged again ([`SCAN_GAP_MS`]).
-    sink_page_at: Option<u32>,
     /// The connected controller's map, if listed.
     map: Option<Mapped>,
     /// The headset the OS plays to (M6), from its page to its stream.
@@ -439,7 +428,6 @@ impl Service {
             seen: [None; SEEN],
             cmd: [0; 32],
             paging: None,
-            sink_page_at: None,
             map: None,
             sink: None,
             told_streaming: false,
@@ -481,7 +469,6 @@ impl Service {
             seen: [None; SEEN],
             cmd: @each 0,
             paging: None,
-            sink_page_at: None,
             map: None,
             sink: None,
             told_streaming: false,
@@ -1652,15 +1639,10 @@ impl Service {
     }
 
     /// The headset that missed a page, paged again once its listening gap
-    /// ([`SCAN_GAP_MS`]) has passed; nothing if its session ended meanwhile.
+    /// has passed ([`Airtime::due`](rp_bt::airtime::Airtime::due)).
     fn sink_page_due(&mut self, port: &mut Uart, now: u32) {
-        let Some(at) = self.sink_page_at else { return };
-        if now.wrapping_sub(at) >= u32::MAX / 2 {
-            return;
-        }
-        self.sink_page_at = None;
         let Some(s) = self.sink.as_mut() else { return };
-        if s.stage() != crate::sink::Stage::Connecting || s.link.is_some() {
+        if !s.air.due(now) || s.stage() != crate::sink::Stage::Connecting || s.link.is_some() {
             return;
         }
         let a = s.addr;
@@ -1722,7 +1704,7 @@ impl Service {
             {
                 // paged again after a listening gap, not at once
                 s.pages += 1;
-                self.sink_page_at = Some(now.wrapping_add(SCAN_GAP_MS));
+                s.air.missed(now);
                 true
             }
             Note::Refused(a, _) if a == s.addr => {
