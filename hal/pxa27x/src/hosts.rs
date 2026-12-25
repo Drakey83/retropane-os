@@ -360,6 +360,18 @@ mod target {
         unsafe { core::ptr::addr_of_mut!(STRICT).write_volatile(on) };
     }
 
+    /// A crash's report may reach every host: a touch outside the cut
+    /// thread's grants let through again. (Not volatile: an image that is
+    /// never strict stores only what is there, and the compiler drops it.)
+    pub fn lift() {
+        // SAFETY: a byte the abort handler reads.
+        unsafe {
+            if core::ptr::addr_of!(STRICT).read() {
+                core::ptr::addr_of_mut!(STRICT).write(false);
+            }
+        }
+    }
+
     /// Touches outside their grants so far, and the last (who, pc,
     /// address, host).
     #[must_use]

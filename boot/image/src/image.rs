@@ -42,6 +42,13 @@ static NOTE: Global<Option<fn(&mut dyn Write) -> core::fmt::Result>> = Global::n
 /// with no screen of their own don't carry them).
 static SCREEN: Global<Option<fn(&dyn Fn(&mut dyn Write)) -> bool>> = Global::new(None);
 
+/// From here on a panic inside a guarded call ends that call alone, as a
+/// fault there does. For an image that runs guarded calls.
+#[cfg(not(feature = "user"))]
+pub fn catch_panics() {
+    rt::set_unit_panicked(unit_panicked);
+}
+
 /// Installs the crash path as the fault handler. [`entry!`](crate::entry)
 /// calls it before the image's `main`.
 pub fn install() {
@@ -152,8 +159,34 @@ pub fn fail(what: &str) -> ! {
     report(Line::Failed(what), here!())
 }
 
+/// A panic inside a guarded call ends that call, not the image, as a fault
+/// there does (R847: a driver's failed check is likelier than its wild
+/// pointer): its line and calls go in the run log first, and the caller
+/// says what ended. A panic while saying it (the log itself held) leaves
+/// the line out. Returns only when the call can't be ended (an interrupt
+/// handler's panic), which is then the image's.
+#[cfg(not(feature = "user"))]
+#[cold]
+#[inline(never)]
+fn unit_panicked(info: &core::panic::PanicInfo) {
+    if !rt::in_guarded() {
+        return;
+    }
+    static SAYING: Global<bool> = Global::new(false);
+    if !SAYING.with(|s| core::mem::replace(s, true)) {
+        // Ignored on purpose, as in `report`: nowhere left to say it.
+        let _ = Line::Panic(info).write(&mut devices::RunLog);
+        let _ = devices::RunLog.write_char('\n');
+        let _ = trace_line(&mut devices::RunLog, &trace(here!(), true));
+    }
+    SAYING.with(|s| *s = false);
+    rt::abandon_guarded(rt::Fault::Panic, 0);
+}
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    #[cfg(not(feature = "user"))]
+    rt::unit_panicked(info);
     report(Line::Panic(info), here!())
 }
 
@@ -252,6 +285,12 @@ fn trace_line(w: &mut dyn Write, t: &Trace) -> core::fmt::Result {
 /// the run log (so the loader's crash screen and `crashlog.txt`), not the
 /// crash box: its two lines hold the crash's own line.
 fn report(what: Line, fp: u32) -> ! {
+    // Whatever thread the crash cut, the report may reach every device: a
+    // helper's grants (O5 P6b, strict) refused it the serial port, and a
+    // freeze the run limit caught was reported as an undefined instruction
+    // in the abort handler (R847, `emu-today-wall`).
+    #[cfg(not(feature = "user"))]
+    rp_hal_pxa27x::hosts::lift();
     let depth = DEPTH.with(|d| {
         let was = *d;
         *d = d.saturating_add(1);

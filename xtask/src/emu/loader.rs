@@ -3051,6 +3051,23 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
                 "crash {switch}: a fault in a guarded call did not come back as one (R694):{log}"
             ));
         }
+        // R847: what a faulted call held is free, a call inside another
+        // comes back by itself, and a panic ends the call, not the image.
+        let holds = "guarded holds (R847): free after a fault true, a call inside another its \
+                     own true, a panic caught true (Panic), free after it true";
+        let Some((caught, crash)) = log
+            .split_once(holds)
+            .filter(|(before, _)| before.contains("PANIC a guarded call's test panic"))
+        else {
+            return Err(format!(
+                "crash {switch}: a guarded call's holds, nesting or panic went wrong (R847):{log}"
+            ));
+        };
+        // The caught panic says its own calls, one line of them; the
+        // image's crash, after it, says its own below.
+        let elf = image.with_extension("elf");
+        let caught_as = format!("{switch}, its caught panic");
+        check_chain(root, &elf, caught, &caught_as, None, (MAIN, false))?;
         // The SPSR names the mode the fault came from (quality audit C44:
         // the abort entries reported 0, on the X51v): an image runs in SVC
         // or SYS mode.
@@ -3075,7 +3092,7 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
             .split(line)
             .nth(1)
             .and_then(|rest| u32::from_str_radix(rest.strip_prefix("0x")?.get(..8)?, 16).ok());
-        check_chain(root, &image.with_extension("elf"), log, switch, at, want)?;
+        check_chain(root, &elf, crash, switch, at, want)?;
         eprintln!(
             "    crash path OK: `{}` came back to the loader as a crash",
             line.trim_end()
@@ -3480,6 +3497,32 @@ pub fn boot_loader_os(root: &Path) -> Result<(), String> {
     )?;
     if out.contains("OS: the PC sent a command") {
         return Err(format!("os: stray bytes kept the loader:\n{out}"));
+    }
+    // (5) R694: an OS that crashes (a test image that takes a data abort) is
+    // started again from the card with nobody there, three times, then
+    // left at the crash screen, not in a loop.
+    let crash = super::variant_image(root, "rp-crash", ("RP_CRASH_DATA", "1"))?;
+    let os = std::fs::read(&crash).map_err(|e| format!("{}: {e}", crash.display()))?;
+    let manifest = crate::osbuild::manifest(&[(OS_IMAGE.to_string(), os.clone())]);
+    let crashes = scratch(root, "os-card-crash.img")?;
+    files_card(
+        &crashes,
+        &[(OS_IMAGE, &os), (OS_MANIFEST, manifest.as_bytes())],
+    )?;
+    let out = run(
+        &crashes,
+        "OS: starting from the card",
+        None,
+        // (the fourth crash's report is on the serial line before the loader
+        // is back and says READY)
+        Some("OS: it crashed, nothing is started again"),
+    )?;
+    let starts = out.matches("OS: starting from the card").count();
+    let again = out.matches("OS: it crashed, starting it again").count();
+    if starts != 4 || again != 3 {
+        return Err(format!(
+            "os: an OS that crashes was started {starts} times and said to be started again {again} times, not 4 and 3 (R694):\n{out}"
+        ));
     }
     eprintln!(
         "    os OK: the card's OS checked against its manifest ({} bytes) and started with no PC; a copy one byte off refused; a PC load during the countdown kept the loader; stray bytes did not",

@@ -1545,6 +1545,57 @@ static HOSTS_ENDED: rt::Global<[u32; 3]> = rt::Global::new([0; 3]);
 static WALL_STRAY: rt::Global<bool> = rt::Global::new(false);
 static HOSTS_GRANTS_SAID: rt::Global<bool> = rt::Global::new(false);
 
+/// The wall check's card left mid-read (R847): the first two sectors read
+/// and summed, a multi-block read of them begun and its piece ended by a
+/// fault before it is stopped (the card still sending), then the same two
+/// read again: the driver must find the card so, stop it and read the same
+/// bytes. Reads only.
+#[cold]
+#[inline(never)]
+fn wall_card(slot: &mut crate::storage::Slot) {
+    use rp_drv_sdcard::{Command, Response, SdHost};
+    use rp_hal_api::BlockDevice;
+    static STEP: rt::Global<(u8, u32)> = rt::Global::new((0, 0));
+    static SECTORS: rt::Global<[u8; 1024]> = rt::Global::new([0; 1024]);
+    let Some((super::Card::Sd(c), _)) = slot.as_mut() else {
+        return;
+    };
+    let mut read = || {
+        SECTORS.with(|b| {
+            b.fill(0);
+            let ok = c.read_blocks(0, b).is_ok();
+            let sum = b
+                .iter()
+                .fold(1u32, |s, &x| s.wrapping_mul(16_777_619) ^ u32::from(x));
+            ok.then_some(sum)
+        })
+    };
+    match STEP.with(|s| *s) {
+        (0, _) => {
+            let Some(sum) = read() else {
+                return;
+            };
+            STEP.with(|s| *s = (1, sum));
+            let _ = c.host_mut().command(Command::new(18, 0, Response::R1));
+            let _ = core::hint::black_box(rt::fault_probe(core::hint::black_box(0x1000)));
+        }
+        (1, was) => {
+            let got = read();
+            STEP.with(|s| s.0 = 2);
+            let _ = rp_logln!(
+                RunLog,
+                "hosts: the card left mid-read by a fault, read again: {}",
+                match got {
+                    Some(s) if s == was => "the same bytes",
+                    Some(_) => "OTHER BYTES",
+                    None => "NOT READ",
+                }
+            );
+        }
+        _ => {}
+    }
+}
+
 /// R779 M2: storage's job in the loop's sleeps: a program's file pressed
 /// (M3b) first, a piece sized to the time left, then the song read ahead
 /// by one bounded piece; whether more is wanted.
@@ -1558,7 +1609,12 @@ pub(super) fn storage_job(
     // host's, outside its grants: refused, the piece ended by its guard,
     // the card handed back, the OS running on (`emu-today-wall` checks)
     if super::WALL_TEST && !WALL_STRAY.with(|w| core::mem::replace(w, true)) {
-        let _ = rp_hal_pxa27x::hosts::touch(0x4400_0000);
+        // (with the player's parts held, as a song's read ahead holds them:
+        // both must be free after, or the loop waits for them for ever)
+        sound::with(|_| rp_hal_pxa27x::hosts::touch(0x4400_0000));
+    }
+    if super::WALL_TEST {
+        wall_card(slot);
     }
     // K9 (os-0037 on the X51v): a read started while the card still
     // programs the last card log sector (R795) waits out that programming

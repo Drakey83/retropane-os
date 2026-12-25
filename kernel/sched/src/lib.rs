@@ -234,6 +234,9 @@ pub struct Scheduler {
     events: [Event; MAX_EVENTS + 1],
     /// Bit `k` set: event `k + 1` is in use.
     events_used: u64,
+    /// The mutexes someone holds, a bit each as `events_used`'s: what a
+    /// thread holds is asked before every guarded unit (an app's call).
+    owned: u64,
     running: u8,
     /// When the running thread's quantum ends.
     quantum_end: u32,
@@ -274,6 +277,7 @@ impl Scheduler {
             sleepers: NONE,
             events: [NO_EVENT; MAX_EVENTS + 1],
             events_used: 0,
+            owned: 0,
             running: NONE,
             quantum_end: 0,
             quantum_setting: 0,
@@ -364,7 +368,7 @@ impl Scheduler {
             used &= used - 1;
             if self.events[m].mutex && self.events[m].owner == i {
                 self.events[m].count = 0;
-                self.events[m].owner = NONE;
+                self.set_owner(m as u8, NONE);
                 self.hand_over(m as u8);
             }
         }
@@ -785,9 +789,8 @@ impl Scheduler {
         self.unlink_waiter(w);
         self.remove_sleeper(w);
         self.threads[usize::from(w)].signalled = true;
-        let ev = &mut self.events[usize::from(m)];
-        ev.owner = w;
-        ev.count = 1;
+        self.set_owner(m, w);
+        self.events[usize::from(m)].count = 1;
         self.wake(w);
         // Its remaining waiters now push on the new owner.
         self.update_priority(w);
@@ -914,6 +917,18 @@ impl Scheduler {
         }
     }
 
+    /// Mutex `m` is `who`'s (`NONE`: free): the one place an owner changes,
+    /// so [`owned`](Self::owned) always says the same.
+    fn set_owner(&mut self, m: u8, who: u8) {
+        self.events[usize::from(m)].owner = who;
+        let bit = 1u64 << (m - 1);
+        if who == NONE {
+            self.owned &= !bit;
+        } else {
+            self.owned |= bit;
+        }
+    }
+
     /// The owner of wait object `m` if it's an owned mutex, else `NONE`.
     fn mutex_owner(&self, m: u8) -> u8 {
         let ev = &self.events[usize::from(m)];
@@ -927,8 +942,8 @@ impl Scheduler {
         let owner = if owned { self.running } else { NONE };
         let ev = &mut self.events[usize::from(e.0)];
         ev.mutex = true;
-        ev.owner = owner;
         ev.count = u16::from(owner != NONE);
+        self.set_owner(e.0, owner);
         Ok(e)
     }
 
@@ -947,11 +962,51 @@ impl Scheduler {
         if ev.count > 0 {
             return Ok(false);
         }
-        ev.owner = NONE;
+        self.set_owner(e.0, NONE);
         let woke = self.events[usize::from(e.0)].head != NONE;
         self.hand_over(e.0);
         self.update_priority(me);
         Ok(woke)
+    }
+
+    /// The mutexes the running thread holds, a bit each ([`let_go`]'s
+    /// mark, taken before a unit of work that may end by a fault).
+    ///
+    /// [`let_go`]: Self::let_go
+    #[must_use]
+    pub fn holds(&self) -> u64 {
+        let mut mine = 0;
+        if self.running == NONE {
+            return mine;
+        }
+        let mut used = self.owned;
+        while used != 0 {
+            let bit = used.isolate_lowest_one();
+            used ^= bit;
+            let ev = &self.events[bit.trailing_zeros() as usize + 1];
+            if ev.owner == self.running {
+                mine |= bit;
+            }
+        }
+        mine
+    }
+
+    /// The running thread's unit of work ended by a fault (R847): every
+    /// mutex it took since `before` ([`holds`](Self::holds)) passes to its
+    /// next waiter, however often it was taken, and the priority inherited
+    /// through it is given back, as [`release_mutex`](Self::release_mutex)
+    /// does. Returns whether a waiter became ready.
+    #[inline(never)]
+    pub fn let_go(&mut self, before: u64) -> bool {
+        let mut since = self.holds() & !before;
+        let mut woke = false;
+        while since != 0 {
+            let e = since.trailing_zeros() as u8 + 1;
+            since &= since - 1;
+            self.events[usize::from(e)].count = 1;
+            woke |= self.release_mutex(Eid(e)).unwrap_or(false);
+        }
+        woke
     }
 
     /// The thread that owns mutex `e` (`None` if free or not a mutex).
@@ -972,8 +1027,8 @@ impl Scheduler {
         if ev.mutex {
             // A mutex is "set" when free, or already ours (recursion).
             if ev.owner == NONE && me != NONE {
-                ev.owner = me;
                 ev.count = 1;
+                self.set_owner(e.0, me);
                 return Ok(Some(WaitResult::Signalled));
             }
             if ev.owner == me && me != NONE {
