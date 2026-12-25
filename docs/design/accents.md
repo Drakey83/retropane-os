@@ -1,0 +1,81 @@
+# Letters with accents in every app
+
+**Status: PLAN, 2026-12-25, for the owner.** He ruled that day: every app
+gets accents first, so no "types nothing" and no plain-letter stand-in as
+the end state. No code yet.
+
+## In plain words
+
+Today every app draws and types plain English letters only. A ü from a
+keyboard, a contact from the PC or a song's title is dropped, or shown as u.
+After this, it is typed, stored, searched, sorted and shown as itself, all
+from inside the OS, with no card.
+
+## Rule 0
+
+- **Windows Mobile:** 16 bits for every letter and TrueType fonts drawn on
+  the device: complete, but Tahoma alone is 130 KB in Dell's own image, and every
+  English text takes twice its size.
+- **Phones today:** UTF-8 text, fonts of many MB.
+- **Ours:** UTF-8 (English text stays one byte a letter, and what is stored
+  today is already valid), and each accented letter drawn from **the plain
+  letter plus its accent**, not kept as a picture of its own. Our font,
+  Didact Gothic, has every letter below but four rare ones (Ĳ ĳ ŉ ſ).
+
+## The bytes (2026-12-25, from the real font at our sizes)
+
+The first column is measured. The second is an estimate worked out from the
+same pictures (each accent kept once at its largest size): composing isn't
+built yet, and how it looks isn't checked.
+
+| Letters | Pictures of their own | Letter plus accent |
+|---|---|---|
+| **West Europe** (121: é ü ñ ç ø ß, « » ¿ ¡ € £ and the curly quotes) | 60,322 | **28,190** |
+| **All of Europe's Latin alphabets** (246: also Polish, Czech, Hungarian, Romanian, Turkish, Baltic) | 136,656 | **40,727** |
+
+By size, for all 246: UI (18 px) 10,256; labels (15 px) 7,601; titles
+(30 px) 22,870. The big clock's and the calculator's digits need none.
+
+**Winning it back** (kit 20's size is the ceiling): today's letters are
+62,845 bytes, one byte a dot. At half a byte a dot they take about 31,400,
+and the new ones about half of theirs, so all of it could fit in about what
+the fonts take now. To prove first: the screen has 32 to 64 steps a color
+and this gives 16, so both looks are compared before it is taken.
+
+Code for UTF-8, composing, sorting and searching: about 4 to 6 KB
+(estimate).
+
+## What changes, and where
+
+| Part | Now | Change |
+|---|---|---|
+| Fonts (`rp_draw::Font`) | one byte is one letter | a letter is looked up by its number; an accented one is two pictures |
+| Typing (`rp_app::Event::Char`, `rp_shell::Typed::Char`) | one byte | a whole letter; Delete takes a whole letter |
+| On-screen keyboard | plain letters | accents too: how is a look, mock-ups to the owner |
+| USB and Bluetooth keyboards | accents dropped | typed, and `^` then `e` gives ê |
+| Text fields' limits | bytes | never cut in the middle of a letter |
+| Stores, card files | bytes; vCard, iCalendar and Notes are UTF-8 already | read and written as they are |
+| Search, sorting, matching a contact | plain letters' upper and lower case | É = é = e in a search; é sorted beside e |
+| Weather's places and address search | accents folded to plain letters (R382) | shown as they are |
+
+**The apps:** Contacts, Calendar, Tasks, Notes, Music, Settings, Wireless and
+Classic take typing and are each changed and tested; Calculator types no
+letters; Today, Weather and Radio only show text.
+
+## Order (each step a commit that works alone)
+
+1. Fonts: the letters, composing, the half-byte pictures compared.
+2. Text: the letter type, fields, Delete, limits, search and sorting, with
+   random text tested.
+3. The shell's keyboards, then one app at a time, Contacts first.
+4. The USB and Bluetooth layouts give their accents (`keys.txt` has them).
+
+Other scripts (Greek, Cyrillic, Japanese...) stay R1019: this plan's UTF-8
+and lookup are what they need too.
+
+## The owner's choices
+
+1. **Which letters:** A, West Europe (28 KB). **B (my pick), all of
+   Europe's Latin alphabets (41 KB)**: 13 KB more, less if the half-byte
+   pictures pass.
+2. **How accents are typed on screen:** mock-ups when step 3 comes.
