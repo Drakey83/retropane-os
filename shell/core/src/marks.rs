@@ -3,7 +3,7 @@
 //! compiler from the same strokes.
 //!
 //! Iterate: Windows Mobile keeps such marks as bitmaps in one color each
-//! (or, as here until R1124, they are drawn stroke by stroke: 26 commands
+//! (or, as here until R1128, they are drawn stroke by stroke: 26 commands
 //! for the keyboard, 12 for the X, 47 for a linked rune, a third of a frame
 //! on every page, and a form with the keyboard up ran out of them). A glyph
 //! is one command in any color, and no picture is drawn by hand twice.

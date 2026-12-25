@@ -52,7 +52,7 @@ impl Button {
 
     /// The program buttons can be held for their second action (WM6's
     /// "press and hold" in Settings, Buttons), and Enter for the
-    /// on-screen keyboard's accents (R1124), sooner
+    /// on-screen keyboard's accents (R1128), sooner
     /// ([`Timing::hold_enter`]).
     #[must_use]
     pub const fn holds(self) -> bool {

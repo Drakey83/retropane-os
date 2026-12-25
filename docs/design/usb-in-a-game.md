@@ -3,7 +3,7 @@
 **Status: DESIGN, 2026-12-25; no code.** The owner's rulings that day: a USB
 keyboard works in a game; a device pulled out in a game can come back and
 the game goes on ("do B"), its RAM taken only when a device is plugged in as
-the game starts. Built after the X51v's first USB host runs (R1121).
+the game starts. Built after the X51v's first USB host runs (R1125).
 
 ## In plain words
 
@@ -106,5 +106,5 @@ controller's whole state, in the calls the runner already gives ports.
    game started with a keyboard, typed at, unplugged and back, ended with a
    key held; and the heap the same to the byte with and without one.
 3. The runner's side, and the calls to the ports.
-4. The X51v, after R1121's own steps, the owner there: Half-Life's frame
+4. The X51v, after R1125's own steps, the owner there: Half-Life's frame
    rate with and without a keyboard.

@@ -181,7 +181,7 @@ either way.
 
 **Detail, proposed 2026-12-25, waiting for the owner** (built to try it
 out, before he asked that day to be part of every design decision; the
-numbers: [hw/uhc.md](../hw/uhc.md); his sheet: R1127). Not run on an X51v:
+numbers: [hw/uhc.md](../hw/uhc.md); his sheet: R1131). Not run on an X51v:
 
 1. **Off in every normal image** (`RP_TODAY_USB_HOST` builds one with it).
    It stays off until P-S0 is answered, the role switch has been seen once
@@ -199,7 +199,7 @@ numbers: [hw/uhc.md](../hw/uhc.md); his sheet: R1127). Not run on an X51v:
    question when the PC link is busy, and R6's question before a *new*
    keyboard may type.
 
-**Decided by the owner, 2026-12-25** (R1127):
+**Decided by the owner, 2026-12-25** (R1131):
 - **Every list is inside the OS**, never on the SD card ("everything needs
   to be able to fit in rom"): the keyboard layouts, the USB and Bluetooth
   fixes and the controllers. **Built the same day** (`rp-devdb`): 9,052

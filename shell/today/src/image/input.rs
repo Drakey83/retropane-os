@@ -51,7 +51,7 @@ pub(super) fn keys_pass(
         }
         match key_of(e.vk) {
             Some(Key::Enter) if e.kind == Kind::Hold => {
-                // (the on-screen keyboard's accents, R1124)
+                // (the on-screen keyboard's accents, R1128)
                 if shell.input(Input::Held(Key::Enter)) == Action::Redraw {
                     *key_redraw = true;
                 }

@@ -842,7 +842,7 @@ fn offer(look: rp_app_wireless::OfferLook, done: Option<bool>) -> rp_app_wireles
     w
 }
 
-/// The on-screen keyboard as the OS draws it (R1124), in the owner's three
+/// The on-screen keyboard as the OS draws it (R1128), in the owner's three
 /// sizes: a new person's form over it, each thing it does.
 fn keyboard_screens() -> Vec<Mock> {
     use rp_app::system::{Change, KeySize};
@@ -2911,7 +2911,7 @@ fn base_apps() -> Vec<Mock> {
                 open(s, c);
             }),
         },
-        // R1124: the real page the choices of typing an accent are drawn on
+        // R1128: the real page the choices of typing an accent are drawn on
         // (docs/design/mockups/accents-typing.png)
         Mock {
             name: "r1124-accents-page",

@@ -356,11 +356,11 @@ pub struct System {
     /// The Start menu's entries left out (bit `i` for
     /// [`START_MENU`]`[i]`; Settings never: [`START_HIDEABLE`]).
     pub start_hidden: u16,
-    /// The on-screen keyboard's size (Settings > Buttons & input, R1124).
+    /// The on-screen keyboard's size (Settings > Buttons & input, R1128).
     pub keys: KeySize,
 }
 
-/// The on-screen keyboard's size (R1124; the owner, 2026-12-25: "some
+/// The on-screen keyboard's size (R1128; the owner, 2026-12-25: "some
 /// people might need bigger keyboards and some need smaller"). Windows
 /// Mobile had two, "large keys" or not, behind its keyboard's own options;
 /// ours is three layouts, each filling the same panel, so the bigger the
@@ -1185,7 +1185,7 @@ pub enum Change {
     /// The Start menu's entries left out ([`System::start_hidden`];
     /// Windows Mobile's Settings > Menus).
     StartHidden(u16),
-    /// The on-screen keyboard's size (R1124).
+    /// The on-screen keyboard's size (R1128).
     Keys(KeySize),
     /// The clock set by hand (Settings > Clock & alarms): the local
     /// minute since 1970 it is now. The image takes it as it takes the

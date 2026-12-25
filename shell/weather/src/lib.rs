@@ -130,7 +130,7 @@ impl Line {
 
 /// A name kept by value (a place, a region, a station): up to 32 bytes
 /// of UTF-8. A source's text goes in by [`Name::from_text`]: escapes undone,
-/// `Zürich` as it is written (R1124; folded to `Zurich` while the screens'
+/// `Zürich` as it is written (R1128; folded to `Zurich` while the screens'
 /// fonts were ASCII), and what no screen draws is dropped, so a hostile
 /// name can't carry control bytes.
 #[derive(Clone, Copy, PartialEq, Eq)]

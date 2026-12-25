@@ -1,5 +1,5 @@
 //! The on-screen keyboard at work: the stylus and the D-pad on its keys,
-//! what a key types, and a held letter's accents (R1124, the owner's pick A
+//! what a key types, and a held letter's accents (R1128, the owner's pick A
 //! on `docs/design/mockups/accents-typing.png`: hold the letter, slide to
 //! one, lift). One path for whoever types: the open program, a desktop's
 //! Start menu, the shell's own fields.

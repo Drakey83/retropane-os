@@ -565,7 +565,7 @@ pub(crate) fn font(r: &mut Reader<'_>) -> Option<&'static Font> {
         });
     }
     let glyphs: &'static [Glyph] = Box::leak(glyphs.into_boxed_slice());
-    // the letters past ASCII, if it was made with them (R1124)
+    // the letters past ASCII, if it was made with them (R1128)
     let more = match r.var() {
         None => None,
         Some(n) => {

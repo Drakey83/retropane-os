@@ -935,7 +935,7 @@ fn a_rain_frame_comes_back_as_its_number_and_its_file() {
 }
 
 /// A font's letters past ASCII come back from a recording as they draw
-/// (R1124), its plain ones unpacked; a font without them still ends where
+/// (R1128), its plain ones unpacked; a font without them still ends where
 /// it always did.
 #[test]
 fn a_font_keeps_its_letters_past_ascii() {

@@ -430,7 +430,7 @@ pub enum Hit {
     StandbyDock,
     /// Buttons & input: program button `n`'s program (R783).
     Button(u8),
-    /// Buttons & input: the on-screen keyboard's size (R1124).
+    /// Buttons & input: the on-screen keyboard's size (R1128).
     KeySize(u8),
     /// Buttons & input: Start menu entry `n` shown or left out.
     StartEntry(u8),
@@ -1815,7 +1815,7 @@ impl Settings {
             );
         }
         y += 3 * i32::from(kit::ROW) + 8 + 10;
-        // The on-screen keyboard's size (R1124): three chips, what the size
+        // The on-screen keyboard's size (R1128): three chips, what the size
         // has under them.
         if let Ok(sy) = u16::try_from(y)
             && self.list.shows(view, y, 22)

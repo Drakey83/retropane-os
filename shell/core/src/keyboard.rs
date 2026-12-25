@@ -1,4 +1,4 @@
-//! The on-screen keyboard, in the size its user picks (R1124, the owner,
+//! The on-screen keyboard, in the size its user picks (R1128, the owner,
 //! 2026-12-25, on `docs/design/mockups/keyboard-again.png`: "B", then "can
 //! we have the option to switch between those sizes?"): **Small** is six
 //! rows of 30 px keys with a strip that always has a job (B), **Medium**

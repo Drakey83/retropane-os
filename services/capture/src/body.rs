@@ -231,7 +231,7 @@ pub fn put_font(f: &Font, o: &mut dyn Out) {
             }
         }
     }
-    // The letters past ASCII as they are kept (R1124), after what every
+    // The letters past ASCII as they are kept (R1128), after what every
     // earlier recording ends with: one without them has none.
     if let Some(m) = f.more {
         o.var(m.codes.len() as u32);

@@ -305,7 +305,7 @@ fn the_loop_moves_each_cell_with_the_wind_through_now() {
     }
 }
 
-/// R1124: a source's words as they are written, whole letters only, and
+/// R1128: a source's words as they are written, whole letters only, and
 /// nothing no screen draws.
 #[test]
 fn names_keep_their_accents_and_nothing_hostile() {

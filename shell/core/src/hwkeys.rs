@@ -274,7 +274,7 @@ mod tests {
         *s.lent.clip.borrow_mut() = rp_app::Text::of(b"ok");
         s.typed(Typed::Paste);
         assert_eq!(seen(), [Char('o'), Char('k')]);
-        // letters past ASCII go whole, typed or pasted (R1124)
+        // letters past ASCII go whole, typed or pasted (R1128)
         *s.lent.clip.borrow_mut() = rp_app::Text::of("né".as_bytes());
         s.typed(Typed::Paste);
         s.typed(Typed::Char('ü'));

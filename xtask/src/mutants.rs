@@ -2727,7 +2727,7 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
-        name: "mbx-render: one pair given up for room though it held no letter past ASCII (R1124)",
+        name: "mbx-render: one pair given up for room though it held no letter past ASCII (R1128)",
         file: "drivers/mbx-render/src/lib.rs",
         from: "        while past.is_some() && self.more",
         to: "        if past.is_some() && self.more",
@@ -2738,7 +2738,7 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
-        name: "mbx-render: a letter past ASCII taken from another color's (R1124)",
+        name: "mbx-render: a letter past ASCII taken from another color's (R1128)",
         file: "drivers/mbx-render/src/lib.rs",
         from: "usize::from(m.slot) == slot + 1 && u16::from(m.idx) == i",
         to: "u16::from(m.idx) == i",
@@ -2749,7 +2749,7 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
-        name: "letters: an accent drawn without its plain letter (R1124)",
+        name: "letters: an accent drawn without its plain letter (R1128)",
         file: "drivers/draw/src/letters.rs",
         from: "for g in [base, &self.own] {",
         to: "for g in [&self.own, &self.own] {",
@@ -2760,7 +2760,7 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
-        name: "letters: a letter cut short read past its end (R1124)",
+        name: "letters: a letter cut short read past its end (R1128)",
         file: "drivers/draw/src/letters.rs",
         from: "            _ => return (0, k),",
         to: "            _ => return (0, n),",

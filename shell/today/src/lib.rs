@@ -2007,7 +2007,7 @@ mod tests {
         );
     }
 
-    /// Every letter past ASCII (R1124) draws in all three text sizes: its
+    /// Every letter past ASCII (R1128) draws in all three text sizes: its
     /// pictures whole, its plain letter there, no wider than its row buffers.
     #[test]
     fn every_european_letter_is_in_the_text_fonts() {

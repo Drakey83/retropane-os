@@ -3134,7 +3134,7 @@ fn the_backdrop_behind_a_slid_list_is_exact_and_drawing_goes_on_after_it() {
     assert!(shown(&mut r, &mem) == want, "the second");
 }
 
-/// Letters past ASCII (R1124): each a plain letter and its own part, drawn
+/// Letters past ASCII (R1128): each a plain letter and its own part, drawn
 /// as the CPU draws them, in opaque and see-through words; more of them at
 /// once than the table holds ([`MORE`]) still all draw, and a pair given up
 /// for room comes back right.

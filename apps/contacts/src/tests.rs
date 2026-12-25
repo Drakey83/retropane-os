@@ -2385,7 +2385,7 @@ fn an_adr_line_reads_its_type_and_parts_and_writes_them_back() {
     assert!(form::adr_parts(b"X-MS-OFFICE:1", &mut p, &mut n).is_none());
 }
 
-/// Accents (R1124): a name with them is found without them and with, filed
+/// Accents (R1128): a name with them is found without them and with, filed
 /// under its plain letter beside the others, and its initials keep them.
 #[test]
 fn accented_names_are_found_filed_and_typed_whole() {

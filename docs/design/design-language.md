@@ -328,7 +328,7 @@ Didact Gothic, four cuts (`shell/today/src/fonts.rs`), ASCII for now:
   cyan caret. The keyboard (208 px in every size) docks above the
   softkey bar; the field and what it changes stay visible above it.
 
-## The keyboard's sizes and accents (R1124)
+## The keyboard's sizes and accents (R1128)
 
 The owner, 2026-12-25: "i dont like this wasted space. design the keyboard
 better", then of the three layouts (`mockups/keyboard-again.png`) "B", then

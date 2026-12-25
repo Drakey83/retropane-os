@@ -695,7 +695,7 @@ pub enum Input {
     /// A key went down.
     Key(Key),
     /// A key has been held ([`Key::Enter`] alone: a letter's accents on the
-    /// on-screen keyboard, R1124).
+    /// on-screen keyboard, R1128).
     Held(Key),
     /// A raw touch reading while the pen is down: sent instead of
     /// `PenDown`/`PenUp` while [`Shell::wants_raw`] (the align screen).
@@ -1402,7 +1402,7 @@ pub struct Shell {
     /// key is typed on the lift: R416).
     kb_touch: Option<(u16, u16)>,
     /// Where that touch is now, and since when it is on its key while the
-    /// key still has choices to bring up (R1124).
+    /// key still has choices to bring up (R1128).
     kb_pen: (u16, u16),
     kb_since: Option<u32>,
     /// The held key's choices, up; and the ones Enter brings up if it is

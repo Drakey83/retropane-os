@@ -212,7 +212,7 @@ fn typing_a_list_adds_items_and_return_starts_the_next() {
     for c in "Théé".chars() {
         n.event(Event::Char(c), &cx);
     }
-    // (a letter past ASCII goes whole, R1124)
+    // (a letter past ASCII goes whole, R1128)
     n.event(Event::Delete, &cx);
     assert_eq!(note_text(pim).0, "\x01\n[ ] Eggs\n[ ] Thé".as_bytes());
 }

@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(typed(8, &[0x28]), Some(Action::Enter));
         assert_eq!(typed(8, &[0x29]), Some(Action::Back));
         assert_eq!(typed(8, &[0x2C]), c(b' '));
-        // letters past ASCII (R1124)
+        // letters past ASCII (R1128)
         let l = |x| Some(Action::Char(x));
         assert_eq!(typed(9, &[0x33]), l('ö'));
         assert_eq!(typed(9, &[0x33, SHIFT]), l('Ö'));
@@ -262,7 +262,7 @@ mod tests {
         got
     }
 
-    /// The accent keys wait for their letter (R1124), as printed on them.
+    /// The accent keys wait for their letter (R1128), as printed on them.
     #[test]
     fn an_accent_key_goes_on_the_next_letter() {
         const SHIFT: u8 = 0xE1;

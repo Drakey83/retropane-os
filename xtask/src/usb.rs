@@ -3692,7 +3692,7 @@ while ($true) {{
                 Answer @()
             }}
             'FIND' {{
-                # Any country's letters, as ADDR's (R1124).
+                # Any country's letters, as ADDR's (R1128).
                 $q = Address-Text $line.Substring(11)
                 if ($null -eq $q) {{ Refuse 400 'not a place name'; continue }}
                 if ($canned) {{ Answer ([IO.File]::ReadAllBytes("$data\open-meteo-find-perryville.json")); continue }}

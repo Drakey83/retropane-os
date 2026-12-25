@@ -1543,7 +1543,7 @@ fn buttons_and_input_chooses_what_start_lists() {
     );
 }
 
-/// R1124: the on-screen keyboard's size, a chip each, by the stylus and by
+/// R1128: the on-screen keyboard's size, a chip each, by the stylus and by
 /// the D-pad.
 #[test]
 fn buttons_and_input_sizes_the_keyboard() {
