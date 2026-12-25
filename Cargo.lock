@@ -468,6 +468,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-ce"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-ce",
+ "rp-hal-user",
+ "rp-kernel-pe",
+]
+
+[[package]]
 name = "rp-ce-api"
 version = "0.0.0"
 
@@ -909,6 +918,16 @@ name = "rp-hal-cabi"
 version = "0.0.0"
 dependencies = [
  "rp-hal-pxa27x",
+]
+
+[[package]]
+name = "rp-hal-ce"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-api",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-heap",
 ]
 
 [[package]]

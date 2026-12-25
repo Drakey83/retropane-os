@@ -43,7 +43,16 @@ pub const IMAGES: &[&str] = &[
     // TLS (os-slim F6): loaded by the shell when a station first asks
     // for https://, let go after a minute with none.
     "rp-tls-program",
+    // What runs a Windows Mobile program (ADR-0043), as Game Mode's one
+    // program, above the program it loads ([`base`]).
+    "rp-ce",
 ];
+
+/// Where a program of ours is linked: at [`BASE`], but the one that loads
+/// others there itself (its `build.rs`; `layout::LARGE_BASE`).
+fn base(name: &str) -> u32 {
+    if name == "rp-ce" { 0x7800_0000 } else { BASE }
+}
 
 const SHT_REL: u32 = 9;
 const SHT_RELA: u32 = 4;
@@ -184,6 +193,7 @@ fn sections(d: &[u8]) -> Result<(u32, Vec<Section<'_>>), String> {
 }
 
 /// The PE file for the ELF `elf`.
+#[cfg(test)]
 pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
     package_at(elf, BASE)
 }
@@ -341,7 +351,7 @@ pub fn package_all(release: &Path) -> Result<(), String> {
     for name in IMAGES {
         let elf_path = release.join(name);
         let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
-        let pe = package(&elf).map_err(|e| format!("{name}: {e}"))?;
+        let pe = package_at(&elf, base(name)).map_err(|e| format!("{name}: {e}"))?;
         // The programs the shell calls are laid out as they are read
         // (R1057), so no buffer bounds them.
         let called = matches!(*name, "rp-tls-program" | "rp-decode");

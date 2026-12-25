@@ -174,6 +174,23 @@ pub const SYS_HANDED: u32 = 20;
 /// its words. The shell answers it, for the calling app alone; a game's is
 /// refused.
 pub const SYS_APP: u32 = 21;
+/// Game Mode's program only (ADR-0043): pages of its own at [`PROGRAM_VA`],
+/// where a Windows Mobile program sits, for a program that loads one.
+/// `r0` [`PROGRAM_PAGES`]: `r2` bytes of zeroed pages there, once a run;
+/// [`PROGRAM_CODE`] and [`PROGRAM_CONST`]: the pages `r1`, `r2` bytes among
+/// them are from now on code, or constants; neither can be written again.
+/// 0 or an error code.
+pub const SYS_PROGRAM: u32 = 22;
+/// [`SYS_PROGRAM`]: make the pages.
+pub const PROGRAM_PAGES: u32 = 0;
+/// [`SYS_PROGRAM`]: pages to run.
+pub const PROGRAM_CODE: u32 = 1;
+/// [`SYS_PROGRAM`]: pages to read.
+pub const PROGRAM_CONST: u32 = 2;
+/// Where a Windows Mobile program is linked and loaded
+/// (`rp_kernel_mm::layout::PROCESS_IMAGE_BASE`; the kernel checks they
+/// agree).
+pub const PROGRAM_VA: u32 = 0x0001_0000;
 /// [`SYS_HANDED`]: a word read.
 pub const HANDED_READ: u32 = 0;
 /// [`SYS_HANDED`]: a word written back.
@@ -293,6 +310,12 @@ mod arch {
 #[must_use]
 pub fn call(handle: u32, a: u32, b: u32, c: u32) -> u32 {
     arch::syscall(SYS_CALL, handle, a, b, c)
+}
+
+/// [`SYS_PROGRAM`]: whether it was done.
+#[must_use]
+pub fn program(op: u32, va: u32, len: u32) -> bool {
+    arch::syscall(SYS_PROGRAM, op, va, len, 0) == 0
 }
 
 /// Answers the call this activation serves; never comes back.
