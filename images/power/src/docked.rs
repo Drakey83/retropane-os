@@ -9,7 +9,7 @@
 //! 2. The two thermometers beside each other by the measured reference
 //!    (R33), and each battery signal's settling after the mux switches,
 //!    against Dell's fixed 100 ms.
-//! 3. The clocks this X51v has already run (624, 208 by turbo off, 104):
+//! 3. The clocks (624, 208 by turbo off; 104 only where `WITH_104` asks):
 //!    each counted, what each switch costs, and SDRAM kept across them.
 //! 4. Waking from idle at each, turbo off only while asleep included
 //!    (`rt::idle_turbo_off`), against staying awake.
@@ -269,7 +269,20 @@ impl<W: Write> Run<'_, W> {
         clocks::set_turbo(top.turbo);
         cardsink::flush();
 
-        // the 104 MHz point: run power-0002's change, and back
+        if super::WITH_104 {
+            self.at_104(found);
+        }
+        self.counted("as found", top.core_khz());
+        let now = clocks::read();
+        self.check(
+            "CCCR, CCSR and MDREFR as found",
+            (now.cccr, now.ccsr, now.mdrefr) == (found.cccr, found.ccsr, found.mdrefr),
+        );
+    }
+
+    /// The 104 MHz point, there and back nine times (owner present).
+    fn at_104(&mut self, found: clocks::Raw) {
+        let top = found.point();
         let slow = POINTS[0].1;
         let (mut down, mut up) = ([0u32; 8], [0u32; 8]);
         for (d, u) in down.iter_mut().zip(up.iter_mut()) {
@@ -294,12 +307,6 @@ impl<W: Write> Run<'_, W> {
         }
         let back = clocks::restore_saved();
         self.check("the clocks put back as found", back);
-        self.counted("as found", top.core_khz());
-        let now = clocks::read();
-        self.check(
-            "CCCR, CCSR and MDREFR as found",
-            (now.cccr, now.ccsr, now.mdrefr) == (found.cccr, found.ccsr, found.mdrefr),
-        );
     }
 
     /// The timer's count as the RTC's second turns.

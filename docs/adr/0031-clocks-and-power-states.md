@@ -320,3 +320,13 @@ per step, painted before each change) and counting them; or keep the
 breadcrumbs somewhere a reset can't clear them (the PXA's internal SRAM or
 the card) before running again.
 
+**104 MHz is not proven on the X51v (2026-12-25).** `rp-power`'s docked run
+(`np-docked`, loaded 00:41:35, nobody there), which makes nine trips to it,
+never came back; which step stopped it waits for the card's log. The run
+above stopped at its first step to the same point; `power-0002` (2026-12-10)
+came back from one trip. It is the only point that halves the memory clock.
+So `rp-power` goes there only with `RP_POWER_104`, the owner present, and
+nothing of the OS's may until this is understood. Turbo off (208 MHz, no
+relock) is a separate change, which the OS's standby face makes; the docked
+run's log says whether its rapid switching came through.
+

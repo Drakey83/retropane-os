@@ -20,7 +20,8 @@
 //! 4. The backlight at 100, 70, 40, 20, 5 and 0 percent, asleep.
 //! 5. The parts turned off one after another, asleep with the light off:
 //!    the radios, the sound chip, the CompactFlash slot, the loader's extra
-//!    clocks, turbo, the 104 MHz point, the 2700G's cores (R659: Windows
+//!    clocks, turbo, the 2700G's cores, and with `RP_POWER_104` the
+//!    104 MHz point (R659: Windows
 //!    Mobile idles at 50 mA with its light off, ours at ~464).
 //! 6. The power cable back in.
 //!
@@ -41,6 +42,15 @@
 
 /// Printed once everything was reported.
 pub const MARKER: &str = "RETROPANE-POWER-OK";
+
+/// `RP_POWER_104`: the runs take the 104 MHz point too. Only with the owner
+/// present: it is the one point that halves the memory clock, and of three
+/// runs that went there on the X51v one came back (power-0002, one trip);
+/// rp-clocks version 3 stopped at it (2026-10-18), and the docked run of
+/// 2026-12-25, which made nine trips, never returned (its step not yet
+/// known).
+#[cfg(target_os = "none")]
+const WITH_104: bool = option_env!("RP_POWER_104").is_some();
 
 #[cfg(target_os = "none")]
 mod docked;
@@ -256,6 +266,10 @@ mod image {
             let _ = writeln!(out, "  backlight {level}%, asleep: {r:?}");
         }
         for (name, r) in PARTS.iter().zip(parts) {
+            if r.3 == 0 {
+                let _ = writeln!(out, "  not run: {name}");
+                continue;
+            }
             let _ = writeln!(out, "  backlight 0%, asleep, {name}: {r:?}");
         }
         let _ = writeln!(
@@ -352,13 +366,13 @@ mod image {
         r[6] = hold(m, sleep);
         rt::idle_turbo_off(was);
         let slow = clocks::POINTS[0].1;
-        if clocks::change(slow) {
+        if crate::WITH_104 && clocks::change(slow) {
             r[7] = hold(m, sleep);
-            let stopped = clock::stop_whole(disp.regs());
-            r[8] = hold(m, sleep);
-            stopped.resume();
         }
         clocks::restore_saved();
+        let stopped = clock::stop_whole(disp.regs());
+        r[8] = hold(m, sleep);
+        stopped.resume();
         rt::set_clock_enables(cken);
         for (o, was) in sound {
             m.cpld().set(o, was);

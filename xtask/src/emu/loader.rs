@@ -1068,7 +1068,7 @@ pub fn boot_loader_power(root: &Path) -> Result<(), String> {
     // off and back on once here before the owner stands by for it.
     power_run(root, "RP_POWER_QUICK", "RETROPANE-POWER-WATCHED: ", "6")?;
     eprintln!(
-        "    power OK: the watched run's parts off one after another and back; the docked run's five steps, the proven clocks taken and put back with memory kept, sleeps ended by the clock's alarm; four standbys ended by it with every power register put back; back at the loader"
+        "    power OK: the watched run's parts off one after another and back; the docked run's five steps, turbo off and on with memory kept, sleeps ended by the clock's alarm; four standbys ended by it with every power register put back; back at the loader"
     );
     Ok(())
 }
