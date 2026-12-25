@@ -5053,9 +5053,11 @@ mod image {
             if back && LOOK_CHECK {
                 let _ = rp_logln!(
                     RunLog,
-                    "look check: {look_wrong} wrong; right: dark on pages 0-3 {:?}, light on pages 0-3 {:?}; {look_unknown} passes unknown (too few points agreeing)",
+                    "look check: {} wrong; right: dark on pages 0-3 {:?}, light on pages 0-3 {:?}; {} passes unknown (too few points agreeing)",
+                    ls.look_wrong,
                     ls.look_seen[0],
-                    ls.look_seen[1]
+                    ls.look_seen[1],
+                    ls.look_unknown
                 );
             }
             // A reminder has come up: its chime, once (two rising notes
