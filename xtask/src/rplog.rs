@@ -121,14 +121,24 @@ pub fn build_id(elf: &[u8]) -> Option<String> {
     Some(id.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The ELF whose build-id is `id`: the `rp-today` just built (whichever
-/// variant), then the kept ones (`local/builds`, newest first).
-#[must_use]
-pub fn find_build(root: &Path, id: &str) -> Option<PathBuf> {
+/// Where a build's ELF may be: the `rp-today` just built (whichever
+/// target), the emulator's variants (`target/emu/<name>.elf`: each check's
+/// own build, whose records read `[rplog ?]` without it), then the kept
+/// ones (`local/builds`, newest first).
+fn places(root: &Path) -> Vec<PathBuf> {
     let mut places = vec![
         crate::arm_release(root).join("rp-today"),
         crate::target_dir(root).join("thumbv5te-x51v-none-eabi/release/rp-today"),
     ];
+    if let Ok(d) = crate::emu::emu_dir(root).map(std::fs::read_dir) {
+        places.extend(
+            d.into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "elf")),
+        );
+    }
     if let Ok(d) = std::fs::read_dir(root.join("local").join("builds")) {
         let mut kept: Vec<PathBuf> = d.flatten().map(|e| e.path()).collect();
         kept.sort();
@@ -136,6 +146,12 @@ pub fn find_build(root: &Path, id: &str) -> Option<PathBuf> {
         places.extend(kept);
     }
     places
+}
+
+/// The ELF whose build-id is `id`, of [`places`].
+#[must_use]
+pub fn find_build(root: &Path, id: &str) -> Option<PathBuf> {
+    places(root)
         .into_iter()
         .find(|p| std::fs::read(p).ok().and_then(|e| build_id(&e)).as_deref() == Some(id))
 }
@@ -279,6 +295,21 @@ mod tests {
             out,
             b"before\ntls: loaded in 12 us,     7 {ok}\nafter\nnone\n"
         );
+    }
+
+    /// emu-today's profile replay had its log back as `[rplog ?]` records:
+    /// its image is a variant's, and only the main build was looked at.
+    #[test]
+    fn a_variants_words_are_looked_for_too() {
+        let root = std::env::temp_dir().join(format!("rplog-places-{}", std::process::id()));
+        let dir = crate::emu::emu_dir(&root).expect("the emulator's folder");
+        let elf = dir.join("rp-today-rp_today_replay.elf");
+        std::fs::write(&elf, b"x").expect("an ELF");
+        std::fs::write(dir.join("rp-today.bin"), b"x").expect("a raw image");
+        let found = places(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(found.contains(&elf), "{found:?}");
+        assert!(!found.iter().any(|p| p.ends_with("rp-today.bin")));
     }
 
     #[test]
