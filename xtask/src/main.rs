@@ -490,6 +490,7 @@ commands:
   emu-bta2dp-song  the same with a 60 s song on the card, as the owner's test
                 runs: bitpool 33 until the link settles, then the headset's 42
   emu-bthfp     only Bluetooth's call audio step's check (rp-bthfp, P-S5)
+  emu-radios    only the unattended two-radio run (rp-radios)
   emu-btpower   only Bluetooth's power-up check (rp-btpower, R667)
   emu-today-bt  the OS's Bluetooth input: a bonded keyboard reconnects and
                 drives the Start menu (rp-today, R667)
@@ -781,6 +782,7 @@ fn run_command() -> ExitCode {
         | "emu-bta2dp-song"
         | "emu-bthfp"
         | "emu-btpower"
+        | "emu-radios"
         | "emu-today-bt"
         | "emu-today-btpad"
         | "emu-today-two-links"
@@ -1540,6 +1542,9 @@ fn run_step(step: &str) -> Result {
         "emu-bta2dp" => cross().and_then(|()| emu::boot_loader_bta2dp(&workspace_root())),
         "emu-bta2dp-song" => cross().and_then(|()| emu::boot_loader_bta2dp_song(&workspace_root())),
         "emu-bthfp" => cross().and_then(|()| emu::boot_loader_bthfp(&workspace_root())),
+        "emu-radios" => cross_one("rp-loader")
+            .and_then(|()| cross_one("rp-radios"))
+            .and_then(|()| emu::boot_loader_radios(&workspace_root())),
         "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
         "emu-today-btpad" => cross().and_then(|()| emu::boot_loader_today_btpad(&workspace_root())),
@@ -1639,6 +1644,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_bta2dp_song", emu::boot_loader_bta2dp_song),
                 ("boot_loader_bthfp", emu::boot_loader_bthfp),
                 ("boot_loader_btpower", emu::boot_loader_btpower),
+                ("boot_loader_radios", emu::boot_loader_radios),
                 ("boot_loader_today_bt", emu::boot_loader_today_bt),
                 ("boot_loader_today_btpad", emu::boot_loader_today_btpad),
                 (

@@ -2467,6 +2467,15 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 26 * 1024,
         device: OnDevice::Returns,
     },
+    // Both radios alone, unattended (the night of 2026-12-24, test image;
+    // Claude's call): rp-wifinet's join without its TCP stack, and
+    // rp-btpower's bring-up. Set at its first build, + ~10%.
+    Budget {
+        image: "rp-radios",
+        max_load: 300 * 1024,
+        max_zero: 40 * 1024,
+        device: OnDevice::Returns,
+    },
     // R627 (2026-12-09, test image): the transmit chains and step 7's
     // padded probe, 81,616 B measured, +~10%. 120 KiB (2026-12-09, test
     // image; Claude's call): steps 8 and 9, the join and WPA2 (SHA-1,
