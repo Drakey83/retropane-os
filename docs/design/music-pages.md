@@ -37,8 +37,8 @@ covers under the glass, and that is what tells one thing from the next.
 it off of the wrong \"Now\" look, list (not sure why its called that, should
 just be Spotify)". So the page is **Spotify**: Search, Liked Songs, Albums,
 Playlists and Recently Played, as his photo has them, drawn again three ways
-(A as his Genres, B as his Artists, C sleeves with their records); his pick
-is awaited. The card's own playlists, where there are any, follow below.
+(A as his Genres, B as his Artists, C sleeves with their records). **He picked B**
+(2026-12-25). The card's own playlists, where there are any, follow below.
 
 The mock-ups read real photographs from
 a folder outside the repository (`RP_PREVIEW_PHOTOS`); none is kept here.
