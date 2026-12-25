@@ -3185,7 +3185,9 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
     let films = elf_path
         .components()
         .find_map(|c| match c.as_os_str().to_str() {
-            Some("rp_mved_s10") => Some((64 * 1024, 160 * 1024)),
+            // 168 from 160 (2026-12-25): the chip's own transform beside the
+            // ideal one, 242,896 B measured.
+            Some("rp_mved_s10") => Some((64 * 1024, 168 * 1024)),
             Some("rp_film") => Some((record, 376 * 1024)),
             _ => None,
         });
