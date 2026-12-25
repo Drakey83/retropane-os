@@ -281,8 +281,11 @@ enum Job {
     TwoD,
     /// A 2D frame (no scene) done, its flip waiting for the scan to near
     /// the blanking (R115): queued since `since` (the service's clock).
+    /// `posted`: handed to the chip as a register list then (R610), which
+    /// makes it at line 643 by itself.
     Flip {
         since: u32,
+        posted: Option<u32>,
     },
     /// The 3D area waiting to start on screen 0, on screen, behind the scan
     /// at a scan line in `from..=to`. `prepared`: its lists written already
@@ -412,6 +415,11 @@ pub struct Starts {
     /// one per 200 us of each frame when polled, a missed wake's when its
     /// end comes on the interrupt line).
     pub two_d_looks: u32,
+    /// Of `flips_waited`, those the chip made itself (R610).
+    pub flips_posted: u32,
+    /// Posted flips the display never took, written by the CPU two
+    /// refreshes later (the first ends the posting).
+    pub flips_refused: u32,
 }
 
 /// How a scene frame starts (R20).
@@ -452,6 +460,9 @@ pub enum Step {
     /// is counted ([`Graphics::copy_stalls`]).
     Recovered,
 }
+
+/// The scan line a posted flip has surely landed by (taken at 643).
+const POSTED_BY: u32 = 644;
 
 /// How long to wait before looking at the 2D engine again (it has no
 /// prediction; a full-screen 2D frame takes milliseconds).
@@ -651,6 +662,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 last_no_window_line: None,
                 shown_mid_depth: 0,
                 two_d_looks: 0,
+                flips_posted: 0,
+                flips_refused: 0,
             },
             layer: layer::LayerRec::default(),
             commits: Commits::default(),
@@ -956,6 +969,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         self.job = Job::Flip {
             since: clock.now_us(),
+            posted: None,
         };
         self.poll_job(clock)
     }
@@ -993,8 +1007,36 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// rest, at most that), else a wait until then: the CPU doesn't wait a
     /// refresh for it (R115). A clock with no measured scan flips at once,
     /// as before.
-    fn flip_2d<C: Clock>(&mut self, since: u32, clock: &mut C) -> Step {
-        if let Some(sc) = self.scan() {
+    ///
+    /// Better where the plane is alone (no layer, no fade, no opening in
+    /// depth) and the renderer has a list's place: the flip posted at once,
+    /// and the CPU asleep until the chip has made it (R610; no wait for the
+    /// blanking to spin through, and a late wake no longer slips a
+    /// refresh). The list lies off the die: no render is in flight here
+    /// (one job at a time), as ADR-0034 asks.
+    fn flip_2d<C: Clock>(&mut self, since: u32, posted: Option<u32>, clock: &mut C) -> Step {
+        let now = clock.now_us();
+        if let Some(at) = posted {
+            if self.two_d.flip_posted() {
+                if now.wrapping_sub(at) <= 2 * REFRESH_US {
+                    return Step::Wait(self.when_line(POSTED_BY, clock));
+                }
+                self.two_d.write_posted();
+                self.starts.flips_refused += 1;
+            } else {
+                self.starts.flips_posted += 1;
+            }
+        } else if self.scan().is_some()
+            && self.fade.is_none()
+            && self.no_layer()
+            && self.two_d.post_flip()
+        {
+            self.job = Job::Flip {
+                since,
+                posted: Some(now),
+            };
+            return Step::Wait(self.when_line(POSTED_BY, clock));
+        } else if let Some(sc) = self.scan() {
             let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);
             let start = *rp_drv_mbx_display::BLANK_LINES.start();
             let from = start.saturating_sub(lead);
@@ -1004,7 +1046,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             }
         }
         self.job = Job::None;
-        self.two_d.flip();
+        if posted.is_none() {
+            self.two_d.flip();
+        }
         self.fade_flipped(clock);
         self.starts.flips_waited += 1;
         if clock.now_us().wrapping_sub(since) > REFRESH_US {
@@ -2300,7 +2344,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 Some(false) => Step::Recovered,
                 None => Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US)),
             },
-            Job::Flip { since } => self.flip_2d(since, clock),
+            Job::Flip { since, posted } => self.flip_2d(since, posted, clock),
             Job::TwoD => {
                 let Some(at) = self.two_d.landed() else {
                     let done = self.two_d.poll();

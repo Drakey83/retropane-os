@@ -1048,6 +1048,11 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         }
     }
 
+    /// No layer on screen and none staged.
+    pub(crate) fn no_layer(&self) -> bool {
+        self.layer.shown.is_none() && self.layer.staged.is_none()
+    }
+
     /// The staged commit written once the scan is in the plane window (the
     /// CPU waiting at most [`FLIP_LEAD_US`] for it), else a wait until it
     /// nears. A clock with no measured scan commits at once.
@@ -1055,6 +1060,10 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     // held to size as the crate's profile means (R427's class).
     #[cfg_attr(target_os = "none", optimize(size))]
     fn poll_commit<C: Clock>(&mut self, clock: &mut C) -> Step {
+        // A flip still posted would land over the commit's own.
+        if self.two_d.flip_posted() {
+            return Step::Wait(self.when_line(super::POSTED_BY, clock));
+        }
         if let Some(sc) = self.scan() {
             let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);
             let t0 = clock.now_us();

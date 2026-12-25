@@ -1139,7 +1139,7 @@ fn a_posted_flip_lands_at_line_643_and_the_cpu_does_not_wait() {
         while !(100..300).contains(&r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM)) {}
         let (before, line) = (shown(&mut r, &mem), r.parts().0.regs.scan_line());
         r.parts().0.regs.flip_lines.clear();
-        r.flip();
+        assert!(r.post_flip() && r.flip_posted());
         assert_eq!(r.parts().0.regs.scan_line(), line, "the CPU waited");
         assert_eq!(shown(&mut r, &mem), before, "shown before the blanking");
         while r.parts().0.regs.flip_lines.is_empty() {
@@ -1153,15 +1153,18 @@ fn a_posted_flip_lands_at_line_643_and_the_cpu_does_not_wait() {
 
 #[test]
 fn a_written_flip_is_never_undone_by_one_still_posted() {
-    // A flip posted, then posting turned off (or an opening in depth) and
-    // another written: the plane must end on the last.
+    // A flip posted, then another written: the plane must end on the last.
     const AT: usize = 0x0083_2800;
     let (mut r, mem) = gpu_ticking(1000);
     r.parts().0.regs.scan_step = 7;
     r.post_flips(Some(AT));
+    r.hold = true;
     r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));
-    while !r.poll() {}
-    r.post_flips(None);
+    while r.landed().is_none() {
+        r.poll();
+    }
+    assert!(r.post_flip());
+    r.hold = false;
     r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFF00_FF00));
     while !r.poll() {}
     for _ in 0..200 {
@@ -1181,7 +1184,8 @@ fn an_opening_in_depth_takes_back_a_flip_still_posted() {
     while r.parts().0.regs.scan_line() != 643 {
         let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
     }
-    r.present(1);
+    r.landed = Some(1);
+    assert!(r.post_flip());
     r.depth_next = true;
     r.present(0);
     for _ in 0..1300 {

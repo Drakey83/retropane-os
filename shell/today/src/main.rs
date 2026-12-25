@@ -3779,6 +3779,9 @@ mod image {
         // service's timed looks go on as they were.
         let mut gpu_irq = rt::take_gpio_irq(GPU_LINE, rt::Edge::Falling);
         gfx.two_d().end_on_line(gpu_irq.is_some());
+        // R610: a 2D frame's flip is the chip's own (night-2700g-flip)
+        gfx.two_d()
+            .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
         let key_events = Keys::new(Timing::DEFAULT);
         let gauge = crate::osbatt::Gauge::new();
         // the battery's heat (R741): the charge rate's pin as found, put

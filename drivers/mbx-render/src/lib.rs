@@ -743,9 +743,10 @@ pub struct Mbx2dRenderer<R, M> {
     pending: Option<(usize, u32, u32)>,
     /// A flip happened: the old picture may still be scanning out.
     vsync_due: bool,
-    /// Where a flip's register list is kept ([`Self::post_flips`]; `None`:
-    /// the CPU writes each flip in the blanking).
+    /// Where a posted flip's register list is kept ([`Self::post_flips`]).
     flip_list: Option<usize>,
+    /// The plane's word of the flip posted, until it is seen landed.
+    posted: Option<u32>,
     /// Each frame ends with the engine's job-end mark, raised on the
     /// 2700G's interrupt line ([`Self::end_on_line`]).
     line_end: bool,
@@ -949,6 +950,7 @@ macro_rules! renderer_start {
             pending: None,
             vsync_due: false,
             flip_list: None,
+            posted: None,
             line_end: false,
             bg_hash: None,
             bg_keys: [(0, Rect::new(0, 0, 0, 0)); MAX_CMDS],
@@ -1745,22 +1747,73 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         rp_drv_mbx_display::layers::Layer::SOLO.scadr(scadr)
     }
 
-    /// From now on a flip of the graphics plane alone is posted as a
-    /// register list at `at` (8 bytes of the chip's memory, a multiple of
-    /// 16): the chip points the plane at the new picture itself, at the next
-    /// line 643, and the CPU neither waits for the blanking nor misses it
-    /// (R610). `None`: the CPU writes each flip in the blanking, as an
-    /// opening in depth's always are (several registers, two planes). Off
-    /// until the X51v's run (`rp-glesfeat` test P) shows it whole.
+    /// Where [`Self::post_flip`] keeps its register list (8 bytes of the
+    /// chip's memory, a multiple of 16); `None`: no flip is posted.
     pub fn post_flips(&mut self, at: Option<usize>) {
-        if self.flip_list.is_some() {
-            // One still posted lands first (a refresh at most).
-            let t = (self.now)();
-            while rp_drv_mbx_display::reglist::pending(&mut self.e.regs)
-                && self.us_since(t) < FLIP_WAIT_US
-            {}
-        }
+        self.unpost();
         self.flip_list = at;
+    }
+
+    /// The held frame's flip handed to the chip as a register list: it
+    /// points the plane at the new picture itself at the next line 643, and
+    /// the CPU neither waits for the blanking nor misses it (R610: run
+    /// night-2700g-flip on the X51v, 960 of 960 whole, posted on any line;
+    /// the old picture stays on screen until then, [`Self::flip_posted`]).
+    /// `false`, nothing done: no list's place ([`Self::post_flips`]), no
+    /// frame held, or an opening in depth, whose planes the CPU writes.
+    pub fn post_flip(&mut self) -> bool {
+        use rp_drv_mbx_display::reglist;
+        let (Some(at), Some(k)) = (self.flip_list, self.landed) else {
+            return false;
+        };
+        if self.depth_next || self.depth.is_some() {
+            return false;
+        }
+        self.unpost();
+        self.landed = None;
+        let scadr = Self::solo((1 << 31) | (self.l.screens[k] / 16) as u32);
+        self.mem
+            .store(at, &[rp_drv_mbx_display::reg::GSCADR as u32, scadr]);
+        self.mem.sync();
+        reglist::post(&mut self.e.regs, at, 1);
+        self.posted = Some(scadr);
+        self.front = k;
+        // (cleared after the post: an event between the two costs a
+        // refresh's wait, never a picture drawn into while it shows)
+        rp_drv_mbx_display::ack_events(&mut self.e.regs, rp_drv_mbx_display::event::VEVENT0);
+        self.vsync_due = true;
+        true
+    }
+
+    /// Whether a flip [`Self::post_flip`] posted has not landed yet: landed
+    /// is the plane's register reading it back (as it does on the X51v,
+    /// night-2700g-flip P4), so a display that ignores the list is seen to.
+    pub fn flip_posted(&mut self) -> bool {
+        let Some(want) = self.posted else {
+            return false;
+        };
+        if rp_drv_mbx_display::reglist::pending(&mut self.e.regs)
+            || self.e.regs.read32(rp_drv_mbx_display::reg::GSCADR) != want
+        {
+            return true;
+        }
+        self.posted = None;
+        false
+    }
+
+    /// A posted flip the display never took (a stopped scan, the emulator):
+    /// taken back and written by the CPU, and no flip is posted again.
+    pub fn write_posted(&mut self) {
+        self.post_flips(None);
+        self.show_picture(self.front);
+    }
+
+    /// Takes back a flip still posted: it would land over what is written
+    /// next.
+    fn unpost(&mut self) {
+        if self.posted.take().is_some() {
+            rp_drv_mbx_display::reglist::cancel(&mut self.e.regs);
+        }
     }
 
     /// From now on each frame's end also raises the 2700G's interrupt line
@@ -1821,20 +1874,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// tore it, every time): it shows from the next refresh, whole. The
     /// wait is at most a refresh (then late, counted, written anyway).
     fn present(&mut self, k: usize) {
-        use rp_drv_mbx_display::reglist;
-        if let Some(at) = self.flip_list {
-            if !self.depth_next && self.depth.is_none() {
-                let scadr = Self::solo((1 << 31) | (self.l.screens[k] / 16) as u32);
-                self.mem
-                    .store(at, &[rp_drv_mbx_display::reg::GSCADR as u32, scadr]);
-                self.mem.sync();
-                reglist::post(&mut self.e.regs, at, 1);
-                self.front = k;
-                return;
-            }
-            // A flip still posted would land over the one written below.
-            reglist::cancel(&mut self.e.regs);
-        }
+        self.unpost();
         let t = (self.now)();
         while !rp_drv_mbx_display::in_blanking(&mut self.e.regs) {
             if self.us_since(t) > FLIP_WAIT_US {
