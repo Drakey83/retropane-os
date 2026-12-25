@@ -5013,3 +5013,41 @@ fn a_moving_album_row_leaves_the_card_alone() {
     }
     assert!(kept(&p), "at rest");
 }
+
+/// R1096 (the owner, 2026-12-24: "it shows two rows of dials with the second
+/// one glitching, blinking in and out"; "its when the dial is being scrubbed
+/// to the right, it glitches on the left side"): on Popular, whose stations
+/// are each of another genre, every tick but the tenths is a short one,
+/// wherever the dial stands.
+#[test]
+fn populars_dial_has_a_tall_tick_every_tenth_alone() {
+    let mut page = std::string::String::from("T\t1900\t100\t150\t\n");
+    for k in 0..50 {
+        let kind = ["Pop", "News", "Rock", "Jazz", "Talk"][k % 5];
+        page += &std::format!("Z\thttp://a/{k}\tSt {k}\t{kind}, Spain\t128K\t1\tradio:{k}\n");
+    }
+    for needle in [101, 110, 126, 127, 128, 149] {
+        let cx = ctx_full(0, Some(pics()), None);
+        let mut p = music_app(&cx);
+        p.show_music_tuner(page.as_bytes(), needle, &[]);
+        let f = draw_in(&mut p, &cx);
+        // (the pieces that make a tick of a picture tall, 12 px above and
+        // below its short ones)
+        let made_tall = f
+            .cmds()
+            .filter(|c| {
+                matches!(c, Cmd::Tint { r, color: crate::dial_art::SCALE_INK }
+                    if r.w == 2 && r.h == 12)
+            })
+            .count();
+        assert_eq!(made_tall, 0, "at {needle}");
+        let tall = f
+            .cmds()
+            .filter(|c| {
+                matches!(c, Cmd::Tint { r, color: crate::dial_art::SCALE_INK }
+                    if r.w == 2 && r.h == 51)
+            })
+            .count();
+        assert!(tall <= 1, "{tall} tall ones drawn alone at {needle}");
+    }
+}

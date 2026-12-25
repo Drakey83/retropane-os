@@ -137,6 +137,28 @@ pub fn total(m: &Music, cloud: Option<&Cloud>, band: Band) -> u32 {
     }
 }
 
+/// Whether the stations read of `band` stand in their groups' order: fewer
+/// groups begin than there are stations, and no more than the dial has
+/// names for. The whole page judged, not the part on the dial, so it is
+/// one answer however the dial turns.
+fn in_groups(m: &Music, cloud: Option<&Cloud>, band: Band) -> bool {
+    let from = cloud.map_or(0, |c| c.page.from);
+    let from = if band.list().is_none() { 0 } else { from };
+    let (mut rows, mut starts) = (0, 0);
+    let mut last: &[u8] = b"";
+    while let Some(s) = station_at(m, cloud, band, from + rows) {
+        if s.group() != last {
+            last = s.group();
+            starts += 1;
+            if starts > 8 {
+                return false;
+            }
+        }
+        rows += 1;
+    }
+    starts < rows
+}
+
 /// Station `i` of the dial, where this page holds it.
 #[must_use]
 #[optimize(size)]
@@ -644,25 +666,39 @@ impl<H: Host> View<'_, H> {
                 nn += 1;
             }
         };
-        if let Some(c) = page.filter(|c| c.page.mark(0).is_some()) {
+        let marked = page.filter(|c| c.page.mark(0).is_some());
+        let grouped = marked.is_some()
+            || matches!(band, Band::Genres | Band::Places)
+            || in_groups(self.m, cloud, band);
+        if let Some(c) = marked {
             for k in 0..crate::pclib::MARKS {
                 if let Some((i, w)) = c.page.mark(k) {
                     add(i, w);
                 }
             }
         } else {
-            let mut last: &[u8] = b"";
-            for d in -half..=half {
-                let Some(st) = u32::try_from(i64::from(needle) + i64::from(d))
+            // a list in its groups' order has a name wherever they change;
+            // on any other nearly every station is of another genre than
+            // its neighbor, so the eight names went to the dial's left, a
+            // block of tall ticks that jumped as it turned (R1096, the
+            // owner, 2026-12-24: "it shows two rows of dials with the second
+            // one glitching, blinking in and out"): the needle's own there
+            let group = |d: i32| {
+                u32::try_from(i64::from(needle) + i64::from(d))
                     .ok()
                     .and_then(|i| station_at(self.m, cloud, band, i))
-                else {
-                    continue;
-                };
-                if st.group() != last {
-                    last = st.group();
-                    add((i64::from(needle) + i64::from(d)) as u32, last);
+                    .map(|s| s.group())
+            };
+            if grouped {
+                let mut last: &[u8] = b"";
+                for d in -half..=half {
+                    if let Some(g) = group(d).filter(|g| *g != last) {
+                        last = g;
+                        add((i64::from(needle) + i64::from(d)) as u32, g);
+                    }
                 }
+            } else if let Some(g) = group(0) {
+                add(needle, g);
             }
         }
         let names = &names[..nn];
@@ -685,7 +721,7 @@ impl<H: Host> View<'_, H> {
             half
         });
         let tenth = |d: i32| (i64::from(needle) + i64::from(d)).rem_euclid(10) == 0;
-        let named = |d: i32| names.iter().any(|m| m.0 == d);
+        let named = |d: i32| grouped && names.iter().any(|m| m.0 == d);
         let at = |d: i32| i32::from(mid) + d * i32::from(TICK);
         let mark = |f: &mut Frame, d: i32, (y, h): (u16, u16)| {
             if let Some(r) = self.s.screen(Rect::new(at(d) as u16, g.y + y, 2, h)) {
@@ -713,7 +749,7 @@ impl<H: Host> View<'_, H> {
                     pic,
                     color: ink,
                 });
-                for m in names {
+                for m in names.iter().filter(|_| grouped) {
                     if (d + 1..d + 10).contains(&m.0) {
                         mark(f, m.0, (TALL.0, SHORT.0 - TALL.0));
                         let foot = SHORT.0 + SHORT.1;
