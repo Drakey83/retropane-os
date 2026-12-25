@@ -494,7 +494,7 @@ text by cached lines: ADR-0023's ruling note) is ticked and the ratchet
 runs, so phase 4's work no longer waits on the gate.
 
 - [ ] Compatibility corpus defined (the games catalogue, `docs/research/3d-games-catalogue.md`: DESIGN.md §1.0); import-table scanner produces an API backlog ranked by what the catalogue needs first *(scanner done 2026-10-12: `tools/apiscan` -> `docs/research/api-backlog.md` from the owner's ROM; today's ranking is the ROM's own 519 modules, no games: the catalogue's games still to add)*
-  - [ ] Scan the catalogue's binaries on the card (they stay local; only interface facts are written: docs/CLEANROOM.md) and rank catalogue-first, as a games-ranked view beside the ROM's: `apiscan` needs a weighting or second-report option
+  - [ ] Scan the catalogue's binaries (they stay local; only interface facts are written: docs/CLEANROOM.md) and rank catalogue-first beside the ROM's *(the view built 2026-12-25, `apiscan --title`: [api-backlog-games.md](research/api-backlog-games.md), 8 titles, 470 functions, 359 of them `coredll`'s; left: the titles still packed in installers (Toy Golf, Stuntcar Extreme, Geo Rally), and the exit's plain apps (a calculator, a text editor), which need GDI sooner than the games do)*
 - [ ] coredll (core subset), aygshell basics, GDI on the software backend
 - [ ] GAPI (`gx.dll`)
 - [ ] Registry and file-system semantics matching CE
