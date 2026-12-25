@@ -66,4 +66,5 @@ measured on his photo of his X51v, small, with a Today screen on its display
 (`tools/mockups/x51v_small.py`): the PC's window and the X51v show the same
 machine. In the OS it lives in the image, never on the card, at 16 bits and
 packed (84 x 140: 23.5 KB before packing), its bytes won back elsewhere (kit
-20's size is the ceiling).
+20's size is the yardstick; over it only by the owner's yes for that one
+thing, 2026-12-25).
