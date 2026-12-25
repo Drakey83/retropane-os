@@ -234,6 +234,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-app-videos"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+]
+
+[[package]]
 name = "rp-app-wireless"
 version = "0.0.0"
 dependencies = [
@@ -843,6 +853,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-film-program"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-user",
+ "rp-mpeg4",
+ "rp-video",
+]
+
+[[package]]
 name = "rp-flac"
 version = "0.0.0"
 dependencies = [
@@ -1440,6 +1459,7 @@ dependencies = [
  "rp-app",
  "rp-audio",
  "rp-decode-call",
+ "rp-drv-mved",
  "rp-fat",
  "rp-flac",
  "rp-hal-api",
@@ -1450,6 +1470,7 @@ dependencies = [
  "rp-net",
  "rp-opus",
  "rp-pim",
+ "rp-video",
  "rp-voice",
  "rp-vorbis",
 ]
@@ -1795,6 +1816,7 @@ dependencies = [
  "rp-drv-cf",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
+ "rp-drv-mved",
  "rp-drv-pxa-gpio",
  "rp-drv-pxa-i2s",
  "rp-drv-pxa-keypad",
@@ -1833,6 +1855,7 @@ dependencies = [
  "rp-tls-relay",
  "rp-touch-cal",
  "rp-usbhost",
+ "rp-video",
  "rp-vorbis",
  "rp-vram-map",
  "rp-weather",
@@ -1919,6 +1942,7 @@ version = "0.0.0"
 dependencies = [
  "rp-aac",
  "rp-drv-mved",
+ "rp-hal-mem",
  "rp-mp3",
  "rp-mpeg4",
 ]
@@ -2250,6 +2274,7 @@ dependencies = [
  "rp-app-notes",
  "rp-app-settings",
  "rp-app-tasks",
+ "rp-app-videos",
  "rp-app-wireless",
  "rp-bt",
  "rp-capture",

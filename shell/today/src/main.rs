@@ -1516,6 +1516,8 @@ mod image {
     mod player;
     // The music decoders as a program of their own (os-slim F5).
     mod decode;
+    // Videos' player (R1111, ADR-0042).
+    mod film;
     // A program the shell holds while something needs it (os-slim F5, F6).
     pub(crate) mod held;
     #[allow(clippy::wildcard_imports)]
@@ -2412,6 +2414,12 @@ mod image {
         // K12b: TLS's worker's stack (its work and heap are its own
         // program's, os-slim F6)
         let (tls_stack, rest) = rest.split_at_mut(crate::ostls::STACK_WORDS);
+        // Videos' thread's stack, its buffer and what it knows of the films
+        let (film_stack, rest) = rest.split_at_mut(film::STACK_WORDS);
+        let Some((film_words, rest)) = rp_hal_mem::take_lines(rest, film::WORDS) else {
+            crash(format_args!("no room for the films"))
+        };
+        let film_ready = film::put(film_words);
         let (station_words, rest) = rest.split_at_mut(crate::osradio::WORDS);
         if !crate::osradio::give(station_words) {
             crash(format_args!("no room for the stations"))
@@ -3717,6 +3725,10 @@ mod image {
             if let Err(e) = crate::ostls::start(tls_stack) {
                 let _ = rp_logln!(RunLog, "tls: no worker ({e}): https stations refused");
             }
+            // R1111: the film's thread, between the sound and the loop
+            if film_ready && let Err(e) = film::start(film_stack) {
+                let _ = rp_logln!(RunLog, "films: no thread ({e}): none is played");
+            }
             // R779 M2: storage's worker, in the loop's sleeps
             let _ = match crate::storage::start(storage_stack, storage_job) {
                 Ok(()) => rp_logln!(
@@ -4719,6 +4731,7 @@ mod image {
                 crate::ostls::busy(),
                 now_ms as u32,
             );
+            film::sound_pass(now_ms as u32);
             trace_mark(&mut ls, 23);
             let _ = turn::turn(Unit::Music, now_ms, || {
                 music_loop_pass(
@@ -5186,6 +5199,12 @@ mod image {
             })
             .unwrap_or(false);
             trace_mark(&mut ls, 25);
+            if back {
+                film::let_go(&mut ls, &mut *gfx, &mut *card, now_ms as u32);
+                if !film::park() {
+                    let _ = rp_logln!(RunLog, "films: the thread didn't park on the way back");
+                }
+            }
             leave_pass(
                 back,
                 &mut ls,
@@ -5219,7 +5238,12 @@ mod image {
             // reads its table from the card; the store keeps what the
             // screens show, each picture decoded at its size from the pack
             // shown, else from the default (a pulled card: no gap, no box).
-            let still = !pen_down && !shell.animating() && !shell.needs_frame() && !gfx.busy();
+            // (R1111: a frame wanted under an app with the whole screen isn't
+            // drawn until it gives the screen back: nothing moves for it)
+            let still = !pen_down
+                && !shell.animating()
+                && (!shell.needs_frame() || shell.whole())
+                && !gfx.busy();
             let rest = still || (shell.sky_live() && !pen_down && !gfx.busy());
             let _ = turn::turn(Unit::Card, now_ms, || {
                 organiser_pass(
@@ -5281,11 +5305,19 @@ mod image {
             // frame (R541: a page's icons never pop in again); one not
             // kept is read from the card then, once.
             let mut serve = 16u8;
+            // R1111: the films, before their app's questions (it takes the
+            // memory those draw into) and before the frame (a page the
+            // shell takes back is under it by then)
+            film::pass(
+                shell, &mut ls, &mut *gfx, pc, &mut pages, &mut *card, card_free, now_ms,
+            );
             let _ = turn::turn(Unit::Card, now_ms, || {
                 card_asks_pass(
                     card_free,
                     ahead_free,
-                    serve_now,
+                    // (the full screen's bar goes to its plane as a finger
+                    // moves it: no card in that)
+                    serve_now || shell.whole(),
                     shell,
                     &mut ls,
                     &mut ask_cache,
@@ -5696,7 +5728,7 @@ mod image {
                 .is_some_and(|v| pages[usize::from(v.tab)].is_some());
             let layer_down = ls.shown_tab.is_some() && !want_held;
             // a frame built ahead (K9) is the loop's frame until handed in
-            if !ls.frame_prepared {
+            if !ls.frame_prepared && !shell.whole() {
                 plane_pass(
                     pc,
                     pages_ready,
@@ -5917,6 +5949,8 @@ mod image {
                 &mut *ahead,
                 &mut held,
             );
+            // (an app with the whole screen: nothing of the shell's drawn)
+            let held = held || shell.whole();
             // The screen recorder (R554): the carousel's changes and faces
             // (R576; its notes dropped while none runs), the layer and the
             // 3D area as shown, the time so far, the ring written out while
@@ -5956,13 +5990,19 @@ mod image {
                     now_ms,
                 );
             }
-            if commit.is_some() || (shell.needs_frame() || ring_due) && !ls.revealing {
+            // (R1111: an app with the whole screen: no frame of the shell's
+            // is waited for)
+            let whole = shell.whole();
+            if whole {
+                pending = None;
+            }
+            if commit.is_some() || (shell.needs_frame() && !whole || ring_due) && !ls.revealing {
                 ls.want_ticks.get_or_insert_with(rt::ticks);
             } else {
                 ls.want_ticks = None;
             }
             // (R777) a wanted frame held this pass, by what
-            if commit.is_some() || shell.needs_frame() || ring_due {
+            if commit.is_some() || shell.needs_frame() && !whole || ring_due {
                 let k = if ls.revealing && commit.is_none() {
                     Some(3)
                 } else if gfx.busy() {
@@ -6162,6 +6202,8 @@ mod image {
             // Never past the next check-in: sleeping through the loader's
             // run limit returns us to it (or worse, the watchdog resets).
             let wait_ms = wait_ms.min(rt::check_in_every_ms()).max(1);
+            // (R1111) a film's next work
+            let wait_ms = wait_ms.min(film::soon());
             // (R805) the radio's set-up is between two commands: its next
             // answer is a few milliseconds away
             let wait_ms = if BT_RISING.with(|r| *r) { 1 } else { wait_ms };

@@ -603,6 +603,14 @@ impl Shell {
                 self.intent = rp_app::INTENT_RADIO;
                 Action::OpenProgram(rp_app::system::MUSIC)
             }
+            Place::Film(n) if self.programs => {
+                self.film_pick = Some(n);
+                Action::OpenProgram(rp_app::system::VIDEOS)
+            }
+            Place::Film(_) => {
+                self.tell_not_yet(b"Videos");
+                Action::Redraw
+            }
             Place::MusicLibrary | Place::MusicRadio => {
                 self.tell_not_yet(b"Music");
                 Action::Redraw

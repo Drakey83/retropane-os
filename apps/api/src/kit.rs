@@ -241,7 +241,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 33] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 35] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -331,6 +331,10 @@ pub const PIC_CLASSES: [(u16, u16, u8); 33] = [
     // fits there (at 60 x 51 pixels Home's took it behind Music, emu-radio
     // 2026-12-24).
     (8, 51, 1),
+    // Videos (R1111): the glass bar under the film, 134 KB, and six films'
+    // small pictures at 16 bits, 60 KB, while its page is up.
+    (464, 74, 1),
+    (48, 54, 6),
 ];
 
 /// The black-glass Music page's transport bar, in pixels.

@@ -703,6 +703,106 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     Ok(said)
 }
 
+/// `cargo xtask film-replay` (R1111): the Videos app walked unattended on
+/// the X51v: opened from Start, its first two films played, sought by taps
+/// and by a drag, one shown full, its bar brought in and left to go, played
+/// there, and back; Today between, the app opened again (its film where it
+/// was left), then the loader. Which films is the card's.
+pub fn film_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<String>, String> {
+    use rp_app_videos::bar::{FULL, Key, PAGE};
+    use rp_app_videos::{BAR, FULL_AT, ROW, VIEW};
+    let mut shell = Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    if let Some(set) = set {
+        shell.settings_from_card(set);
+    }
+    shell.give_pics(crate::emu::preview_pics());
+    shell.use_programs(true);
+    crate::emu::empty_organiser(&mut shell);
+    shell.start_tools(false);
+    let mut f = rp_draw::Frame::new();
+    shell.frame(&mut f);
+    let mut s = Script {
+        shell,
+        cal: Calibration::X51V_DEFAULT,
+        text: String::from(
+            "# R1111 film replay (cargo xtask film-replay): made from the app's layout, not recorded\n",
+        ),
+        at_ms: 0,
+        taps: 0,
+        clock: 0,
+    };
+    let mut said = Vec::new();
+    s.expect(Screen::Today, "the start")?;
+    let videos = (0..Shell::menu_entries(true, false))
+        .find(|&i| s.shell.menu_label(i) == "Videos")
+        .ok_or("film-replay: Start has no Videos")?;
+    let mid = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+    let page = |k: Key| {
+        let r = PAGE.rect(k);
+        rp_draw::Rect::new(BAR.x + r.x, BAR.y + r.y, r.w, r.h)
+    };
+    // (the bar turned: its row `y` a column of the panel, its column `x` a
+    // row from the foot)
+    let turned = |k: Key| {
+        let r = FULL.rect(k);
+        let foot = FULL_AT.1 + FULL.size.0;
+        rp_draw::Rect::new(FULL_AT.0 + r.y, foot - r.x - r.w, r.h, r.w)
+    };
+    let row = |k: u16| (VIEW.x + VIEW.w / 2, VIEW.y + k * ROW + ROW / 2);
+    let back = mid(s.shell.rect_of(Target::Back));
+    let open = |s: &mut Script, wait: u32| {
+        s.tap(Target::Start, 2_500);
+        match s.tap(Target::Menu(videos), wait) {
+            Action::OpenProgram(_) => Ok(()),
+            _ => Err("film-replay: Start's Videos didn't ask for its program".to_string()),
+        }
+    };
+    open(&mut s, 11_000)?;
+    said.push("Videos opened, 11 s for the films to be learned".into());
+    for k in 0..2 {
+        s.record_drag(row(k), row(k), 0, 10_000);
+        said.push(format!("row {k}'s film played 10 s"));
+        let seek = page(Key::Seek);
+        for part in [3u16, 1] {
+            let at = (seek.x + seek.w * part / 4, seek.y + 8);
+            s.record_drag(at, at, 0, 4_000);
+        }
+        let y = seek.y + 8;
+        s.record_drag((seek.x + 20, y), (seek.x + seek.w - 60, y), 200, 5_000);
+        said.push("sought to three quarters, to one, and by a drag".into());
+    }
+    s.record_drag(mid(page(Key::Whole)), mid(page(Key::Whole)), 0, 10_000);
+    for _ in 0..3 {
+        s.record_drag((180, 320), (180, 320), 0, 6_000);
+    }
+    let seek = turned(Key::Seek);
+    s.record_drag((180, 320), (180, 320), 0, 1_000);
+    let (x, foot) = (seek.x + 8, seek.y + seek.h);
+    s.record_drag((x, foot - 20), (x, seek.y + 60), 200, 6_000);
+    s.record_drag((180, 320), (180, 320), 0, 1_000);
+    s.record_drag(mid(turned(Key::Whole)), mid(turned(Key::Whole)), 0, 5_000);
+    said.push("full screen 10 s, its bar in and out three times, a drag, and out".into());
+    // (near its start again, so it still plays when Videos is back)
+    let seek = page(Key::Seek);
+    let at = (seek.x + seek.w / 8, seek.y + 8);
+    s.record_drag(at, at, 0, 4_000);
+    s.record_drag(back, back, 0, 15_000);
+    s.expect(Screen::Today, "back from Videos")?;
+    open(&mut s, 8_000)?;
+    // (raw, as the app's own touches: no program is open in this script)
+    let x = mid(rp_shell::CAPTION_X);
+    s.record_drag(x, x, 0, 3_000);
+    said.push("minimized for 15 s, its film heard on; Videos again; closed by its X".into());
+    s.tap(Target::Start, 2_500);
+    let last = Shell::menu_entries(true, false) - 1;
+    if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
+        return Err("film-replay: the Start menu's last entry isn't Back to loader".into());
+    }
+    let out = root.join(out);
+    std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(said)
+}
+
 /// The fewest samples of a stroke the X51v's log names
 /// (`ls.replay_stroke.0 >= 40`).
 const STROKE_SAID: u32 = 40;
@@ -712,6 +812,8 @@ pub const STROKE: &str = "# stroke";
 
 /// Where the motion replay's recording is written.
 pub const MOTION_RECORDING: &str = "target/motion-taps.txt";
+/// R1111's film replay's recording (`cargo xtask film-replay`).
+pub const FILM_RECORDING: &str = "target/film-taps.txt";
 /// R914/R922's fix replay's recording (`cargo xtask fix-replay`).
 pub const FIX_RECORDING: &str = "target/fix-taps.txt";
 

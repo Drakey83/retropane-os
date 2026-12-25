@@ -62,6 +62,7 @@ use rp_vram_map::Pool;
 
 pub mod compose;
 mod fade;
+mod film;
 #[cfg(any(test, feature = "host"))]
 pub mod host;
 mod layer;
@@ -599,6 +600,10 @@ pub struct Graphics<'a, R, M> {
     /// The page layer (ADR-0034 C4 as changed, L2).
     layer: layer::LayerRec,
     commits: Commits,
+    /// The video plane is a film's ([`Self::lend_plane`]).
+    plane_lent: bool,
+    /// ... or is asked for.
+    plane_wanted: bool,
     /// The look's cross-fade (R442 L4, [`Self::fade_begin`]).
     fade: Option<fade::Fade>,
     /// Tests: the copy (1 = the next) before which the hook runs (it makes
@@ -675,6 +680,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             },
             layer: layer::LayerRec::default(),
             commits: Commits::default(),
+            plane_lent: false,
+            plane_wanted: false,
             fade: None,
             epoch: 0,
             #[cfg(test)]
@@ -2086,7 +2093,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // An app opening in depth needs the video plane: free unless the
         // page layer, a scene or the look's fade has it (then its frames
         // land at once).
-        let free = self.layer().is_none() && self.open().is_none() && self.fade.is_none();
+        let free = self.no_layer() && self.open().is_none() && self.fade.is_none();
         self.two_d.allow_depth(free);
         let t0 = self.row_ticks()();
         self.two_d.draw(frame);

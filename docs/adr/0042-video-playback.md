@@ -73,6 +73,34 @@ the display shows that same memory. No picture is ever copied by the CPU.
    from the picture before); a stopped unit is reset and the film goes on;
    eight stops in a row end it.
 
+## The app (2026-12-25; Claude's call, the owner's delegation 2026-11-30)
+
+The look is the owner's (R1111: page B, full screen 1). The build is in
+[videos-rule0.md](../design/videos-rule0.md); what it decides here:
+
+10. **The engine runs behind the wall.** A film is untrusted bytes, so
+    `services/film` is a user-mode program of its own (ADR-0016's rooms, as
+    the music decoders and TLS are), loaded for a film and let go after it.
+    It never holds a register: it hands over the decoder's words, and the
+    shell checks each before the unit has it.
+11. **The film's sound is the Music player's station.** Its packets, as the
+    MP3, ADTS or WAV stream they make, go down the road stations use, so
+    volume, headphones and headset are one path (ADR-0032). The film's
+    clock is what that road says is heard.
+12. **One thread shows the film**, above the shell's loop and below the
+    sound, so no page's work holds a picture back; the loop alone reads the
+    card.
+13. **Planes.** The video plane over the screen in a window (ADR-0022); in
+    full screen the video plane lowest and an ARGB4444 graphics plane over
+    it, blended by the display (run blend-0016's order). While a film shows
+    there is no 3D scene (ADR-0034 amendment P rule 4) and the graphics
+    service's own layer is off (ADR-0030). A film's frames are pool blocks
+    under a quota (ADR-0027), given back at its end and before a game.
+14. **Minimized, a film is heard and not seen** (the owner, 2026-12-25;
+    closed, it ends). Its sound's stream goes on; its pictures' packets are
+    neither kept nor decoded; the plane, the frames and the decoder's clock
+    go back until the app does, which is a seek to the moment heard.
+
 ## Security
 
 A film is untrusted. Every offset is checked against the file and its box;

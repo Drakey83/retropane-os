@@ -4532,7 +4532,8 @@ impl<H: Host> View<'_, H> {
             (Some(_), Some(s)) => s.title.get(),
             (Some(p), None) => song.name(usize::from(p.n)),
             // the first song cued for Play (R755), Music only
-            (None, _) if !video && song.n > 0 => song.name(0),
+            (None, _) if video => b"Videos",
+            (None, _) if song.n > 0 => song.name(0),
             (None, _) => b"Nothing playing",
         };
         crate::shared::fitted(f, top, left, 40, cx.fonts.title, TEXT, name, wide);
@@ -4547,7 +4548,7 @@ impl<H: Host> View<'_, H> {
             b", "
         };
         let n = match (video, playing) {
-            (true, _) => join(&mut line, &[b"The video player is coming"]),
+            (true, _) => join(&mut line, &[b"Tap a film, or Play for the last one"]),
             (_, Some(p)) if by.0.is_empty() && by.1.is_empty() => join(
                 &mut line,
                 &[if p.held { &b"Paused"[..] } else { b"Playing" }],

@@ -1830,6 +1830,7 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
         "rp-app-home",
         "rp-app-wireless",
         "rp-app-music",
+        "rp-app-videos",
     ]
     .iter()
     .zip(rp_today::program::PROGRAMS)
@@ -1852,6 +1853,10 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
     let pe = release.join("rp-tls-program.pe");
     let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
     files.push((bytes, TLS.to_string(), "TLS"));
+    // The film engine's program (R1111), loaded when a film is wanted.
+    let pe = release.join("rp-film-program.pe");
+    let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+    files.push((bytes, FILMS.to_string(), "Videos' engine"));
     files.extend(crate::deskicons::card_files(root)?);
     // The wallpaper pack and Settings' tiles of it (O3b), from the
     // owner's local copies when this checkout has them.
@@ -1867,6 +1872,9 @@ pub const DECODERS: &str = "DCMUS";
 
 /// TLS's program's card file's stem (`rp_today`'s `image::held::TLS`).
 pub const TLS: &str = "TLSPR";
+
+/// The film engine's card file's stem (`rp_today`'s `image::film`).
+pub const FILMS: &str = "FLMPR";
 
 /// A card file's parts (`<stem>A.PAK`, `B`, ..., [`PACK_PART`] each, an
 /// empty one closing it): the names and bytes, as the image joins them.

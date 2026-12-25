@@ -2334,6 +2334,45 @@ fn windows_that_cant_be_shown_are_refused() {
     assert_eq!(r.g.move_layer(other, page_win(0)), Err(Error::BadHandle));
 }
 
+/// R1111: the plane lent to a film: refused while a page has it, and while
+/// it is a film's no page, scene or posted flip takes it; the 2D frames go
+/// on. The blocks lent count against the quota.
+#[test]
+fn a_film_has_the_plane_alone_and_its_frames_from_the_pool() {
+    let (mut r, c, h) = page_rig(0);
+    let st = LayerState {
+        src: Source::Picture(h),
+        win: page_win(0),
+    };
+    r.g.frame_commit(c, &Frame::new(), Some(st), false, &mut r.clock)
+        .unwrap();
+    assert!(!r.g.lend_plane(true), "a page's, staged");
+    settle_commit(&mut r);
+    assert!(!r.g.lend_plane(true), "a page's, shown");
+    r.g.frame_commit(c, &Frame::new(), None, false, &mut r.clock)
+        .unwrap();
+    settle_commit(&mut r);
+    assert!(r.g.lend_plane(true) && r.g.plane_lent());
+    assert_eq!(
+        r.g.frame_commit(c, &Frame::new(), Some(st), false, &mut r.clock),
+        Err(Error::Busy)
+    );
+    assert_eq!(r.g.open_scene(c, 0, 0, 64, 64), Err(Error::LayerAnd3d));
+    let film = r.g.client(0x12_0000).unwrap();
+    let (a, b) = (
+        r.g.block(film, 0x9_0000).unwrap(),
+        r.g.block(film, 0x9_0000).unwrap(),
+    );
+    assert!(a % 4096 == 0 && b % 4096 == 0 && a.abs_diff(b) >= 0x9_0000);
+    assert_eq!(r.g.block(film, 4096), Err(Error::Quota));
+    r.g.block_back(film, a, 0x9_0000);
+    r.g.block_back(film, b, 0x9_0000);
+    assert_eq!(r.g.used(film), 0);
+    assert!(r.g.lend_plane(false) && !r.g.plane_lent());
+    r.g.open_scene(c, 0, 0, 64, 64).unwrap();
+    assert!(!r.g.lend_plane(true), "a program's scene");
+}
+
 #[test]
 fn the_layer_and_a_3d_scene_never_show_together() {
     // ADR-0034 amendment P rules 2 and 4: the layer's pictures lie outside

@@ -270,6 +270,12 @@ pub fn run(root: &Path) -> Result<(), String> {
                 eprintln!("    through a panel in {}: {c}", m.name);
             }
         }
+        if "film-app-full".contains(&only) {
+            let rgb = crate::music_mockups::film::full_app();
+            std::fs::write(out.join("film-app-full.png"), png_rgb(640, 480, &rgb))
+                .map_err(|e| format!("film-app-full: {e}"))?;
+            n += 1;
+        }
         // R1111: the player's whole screen is turned, 640 x 480, which the
         // shell's upright screens can't hold.
         for way in 1..=3 {

@@ -141,11 +141,11 @@ fn is_kind(name: &[u8], kind: &[u8]) -> bool {
 
 /// What [`walk`] gives of an entry: its name, its size, whether it is a
 /// folder and the day it came onto the card.
-type EachEntry<'f> = dyn FnMut(&[u8], u64, bool, u16) + 'f;
+pub(crate) type EachEntry<'f> = dyn FnMut(&[u8], u64, bool, u16) + 'f;
 
 /// Each entry of folder `dir` ("" the root): its name, size, whether it is
 /// a folder and the day it came. A missing folder lists nothing.
-fn walk<D: BlockDevice>(vol: &mut AnyVolume<D>, dir: &str, take: &mut EachEntry<'_>) {
+pub(crate) fn walk<D: BlockDevice>(vol: &mut AnyVolume<D>, dir: &str, take: &mut EachEntry<'_>) {
     let _ = match (&mut *vol, dir.is_empty()) {
         (AnyVolume::Fat(v), true) => {
             v.for_each_root(|e| take(e.name, u64::from(e.size), e.is_dir, e.day))

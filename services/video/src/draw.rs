@@ -89,12 +89,6 @@ impl Words {
     }
 }
 
-/// The unit taking macroblocks.
-struct Draw<'a, P> {
-    unit: &'a mut Unit<P>,
-    how: How,
-}
-
 /// What every macroblock of a picture is drawn with.
 #[derive(Clone, Copy)]
 struct How {
@@ -219,53 +213,141 @@ impl How {
     }
 }
 
-impl<P: Port> Sink for Draw<'_, P> {
+/// Who has a picture drawn: the unit itself ([`Unit`]), or the way to it
+/// from behind the wall ([`crate::call`]).
+pub trait Painter {
+    /// A picture begun: where, and how its vectors' halves round.
+    ///
+    /// # Errors
+    /// The frames refused, or the unit stopped.
+    fn start(&mut self, frames: &Frames, round_down: bool, vram_len: usize) -> Result<(), Fault>;
+    /// Its next macroblock.
+    ///
+    /// # Errors
+    /// The unit stopped.
+    fn block(
+        &mut self,
+        frames: &Frames,
+        round_down: bool,
+        mb: &Macroblock<'_>,
+    ) -> Result<(), Fault>;
+    /// All of it given.
+    ///
+    /// # Errors
+    /// The unit stopped.
+    fn close(&mut self) -> Result<Fed, Fault>;
+    /// Whether the picture closed is whole in memory (true with none).
+    ///
+    /// # Errors
+    /// It took too long.
+    fn whole(&mut self) -> Result<bool, Fault>;
+    /// The unit started afresh after an error.
+    fn restart(&mut self);
+}
+
+/// `mb`'s words, a queue's run at a time in the order the unit needs them,
+/// to `send`: its commands before its data, as the unit takes no
+/// coefficient for a block it hasn't been told of.
+///
+/// # Errors
+/// `send`'s own.
+pub fn macroblock<E>(
+    frames: &Frames,
+    round_down: bool,
+    mb: &Macroblock<'_>,
+    mut send: impl FnMut(Queue, &[u32]) -> Result<(), E>,
+) -> Result<(), E> {
+    let how = How {
+        flags: if round_down { mc::FLAG6 } else { 0 },
+        turn: frames.turn,
+        size: (frames.frame.width as i32, frames.frame.height as i32),
+    };
+    let (list, count) = how.commands(mb);
+    send(Queue::Commands, &list[..count])?;
+    if how.turn == Turn::Upright {
+        return send(Queue::Coefficients, mb.words);
+    }
+    let mut turned = [0; 64];
+    for part in mb.words.chunks(64) {
+        for (to, &w) in turned.iter_mut().zip(part) {
+            *to = how.turn.word(w);
+        }
+        send(Queue::Coefficients, &turned[..part.len()])?;
+    }
+    Ok(())
+}
+
+impl<P: Port> Painter for Unit<P> {
+    fn start(&mut self, frames: &Frames, _: bool, vram_len: usize) -> Result<(), Fault> {
+        let job = Decode {
+            frame: frames.frame,
+            out: frames.out,
+            reference: frames.past,
+        };
+        self.begin(&job, Some(frames.future), true, vram_len)?;
+        self.send(Queue::Coefficients, &[mc::scan(3)])
+    }
+
+    fn block(
+        &mut self,
+        frames: &Frames,
+        round_down: bool,
+        mb: &Macroblock<'_>,
+    ) -> Result<(), Fault> {
+        macroblock(frames, round_down, mb, |queue, words| {
+            self.send(queue, words)
+        })
+    }
+
+    fn close(&mut self) -> Result<Fed, Fault> {
+        self.end()
+    }
+
+    fn whole(&mut self) -> Result<bool, Fault> {
+        self.finished()
+    }
+
+    fn restart(&mut self) {
+        self.recover();
+    }
+}
+
+/// One picture's macroblocks on their way to its painter.
+struct Draw<'a, P> {
+    painter: &'a mut P,
+    frames: &'a Frames,
+    round_down: bool,
+}
+
+impl<P: Painter> Sink for Draw<'_, P> {
     type Error = Fault;
     fn macroblock(&mut self, mb: &Macroblock<'_>) -> Result<(), Fault> {
-        let (list, count) = self.how.commands(mb);
-        // The headers before their data: the unit takes no coefficient
-        // for a block it hasn't been told of.
-        self.unit.send(Queue::Commands, &list[..count])?;
-        if self.how.turn == Turn::Upright {
-            return self.unit.send(Queue::Coefficients, mb.words);
-        }
-        let mut turned = [0; 64];
-        for part in mb.words.chunks(64) {
-            for (to, &w) in turned.iter_mut().zip(part) {
-                *to = self.how.turn.word(w);
-            }
-            self.unit.send(Queue::Coefficients, &turned[..part.len()])?;
-        }
-        Ok(())
+        self.painter.block(self.frames, self.round_down, mb)
     }
 }
 
 /// Parses `vop` out of `data` into `unit`, up to the frame's end word:
 /// the unit then finishes by itself ([`Unit::finished`]). After an error
 /// the unit wants [`Unit::recover`], and the picture is lost.
-pub fn picture<P: Port>(
+pub fn picture<P: Painter>(
     decoder: &mut Decoder,
-    unit: &mut Unit<P>,
+    painter: &mut P,
     data: &[u8],
     vop: &Vop,
     frames: &Frames,
     vram_len: usize,
 ) -> Result<(Report, Fed), Fault> {
-    let job = Decode {
-        frame: frames.frame,
-        out: frames.out,
-        reference: frames.past,
-    };
-    unit.begin(&job, Some(frames.future), true, vram_len)?;
-    // The parser gives raster places.
-    unit.send(Queue::Coefficients, &[mc::scan(3)])?;
-    let how = How {
-        flags: if vop.round_down { mc::FLAG6 } else { 0 },
-        turn: frames.turn,
-        size: (frames.frame.width as i32, frames.frame.height as i32),
-    };
-    let report = decoder.picture(data, vop, &mut Draw { unit, how })?;
-    Ok((report, unit.end()?))
+    painter.start(frames, vop.round_down, vram_len)?;
+    let report = decoder.picture(
+        data,
+        vop,
+        &mut Draw {
+            painter,
+            frames,
+            round_down: vop.round_down,
+        },
+    )?;
+    Ok((report, painter.close()?))
 }
 
 /// [`add`]'s start.

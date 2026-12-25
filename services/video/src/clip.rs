@@ -145,7 +145,7 @@ pub struct Clip<'a> {
 #[allow(clippy::large_enum_variant)]
 enum Kind<'a> {
     Avi(Avi, &'a mut [u8]),
-    Mp4([Track; 2], [&'a mut [u8]; 2]),
+    Mp4([Track; 2], &'a mut [u8]),
 }
 
 struct Avi {
@@ -213,23 +213,38 @@ fn ticks(count: u64, scale: u32, rate: u32) -> i64 {
     t.min(1 << 60) as i64
 }
 
+/// An MP4's two tracks' rooms.
+fn halves(room: &mut [u8]) -> [&mut [u8]; 2] {
+    let (video, sound) = room.split_at_mut(ROOM / 2);
+    [video, sound]
+}
+
 impl<'a> Clip<'a> {
     /// Reads what the file says of itself, in [`ROOM`] bytes of `room`.
     pub fn open(file: &mut impl Source, room: &'a mut [u8]) -> Result<Self, Error> {
-        let room = room.get_mut(..ROOM).ok_or(Error::Room)?;
+        Self::open_in(file, room).map_err(|(e, _)| e)
+    }
+
+    /// [`Self::open`], the room back with a file that is no film.
+    pub fn open_in(
+        file: &mut impl Source,
+        room: &'a mut [u8],
+    ) -> Result<Self, (Error, &'a mut [u8])> {
+        if room.len() < ROOM {
+            return Err((Error::Room, room));
+        }
         let mut head = [0; 12];
         if !file.read(0, &mut head) {
-            return Err(Error::Read);
+            return Err((Error::Read, room));
         }
         let avi = &head[..4] == b"RIFF" && &head[8..] == b"AVI ";
         if !avi && &head[4..8] != b"ftyp" {
-            return Err(Error::Kind);
+            return Err((Error::Kind, room));
         }
         let kind = if avi {
             Kind::Avi(Avi::NONE, room)
         } else {
-            let (video, sound) = room.split_at_mut(ROOM / 2);
-            Kind::Mp4([Track::NONE; 2], [video, sound])
+            Kind::Mp4([Track::NONE; 2], room)
         };
         let mut clip = Self {
             kind,
@@ -242,15 +257,16 @@ impl<'a> Clip<'a> {
             video_setup: ([0; SETUP], 0),
             sound_setup: ([0; 32], 0),
         };
-        if avi {
-            clip.open_avi(file)?;
+        let read = if avi {
+            clip.open_avi(file)
         } else {
-            clip.open_mp4(file)?;
+            clip.open_mp4(file)
+        };
+        match read {
+            Err(e) => Err((e, clip.release())),
+            Ok(()) if clip.video == Coding::None => Err((Error::NoVideo, clip.release())),
+            Ok(()) => Ok(clip),
         }
-        if clip.video == Coding::None {
-            return Err(Error::NoVideo);
-        }
-        Ok(clip)
     }
 
     /// The pictures' own description (MPEG-4's headers), where the file
@@ -266,11 +282,20 @@ impl<'a> Clip<'a> {
         &self.sound_setup.0[..self.sound_setup.1]
     }
 
+    /// The room it was lent, back for the next film.
+    #[must_use]
+    pub fn release(self) -> &'a mut [u8] {
+        match self.kind {
+            Kind::Avi(_, room) | Kind::Mp4(_, room) => room,
+        }
+    }
+
     /// The next packet of either stream, in the file's order.
     pub fn next(&mut self, file: &mut impl Source) -> Option<Packet> {
         match &mut self.kind {
             Kind::Avi(avi, _) => avi.next(file),
-            Kind::Mp4(tracks, rooms) => {
+            Kind::Mp4(tracks, room) => {
+                let rooms = halves(room);
                 let mut at = |k: usize| tracks[k].peek(file, rooms[k]).map(|p| p.0);
                 let which = match (at(0), at(1)) {
                     (Some(v), Some(s)) => {
@@ -301,7 +326,8 @@ impl<'a> Clip<'a> {
             // which need the one before: the key that is up in time is one
             // stored that much sooner (found by `rp-film`'s seeks).
             Kind::Avi(a, room) => a.seek(file, room, time - STORED_EARLY * i64::from(self.each)),
-            Kind::Mp4([video, sound], rooms) => {
+            Kind::Mp4([video, sound], room) => {
+                let rooms = halves(room);
                 let to = video.seek(file, rooms[0], time, true)?;
                 if sound.seek(file, rooms[1], to, false).is_none() {
                     // Nothing there to hear: silent, not from the start.
@@ -1651,7 +1677,7 @@ mod tests {
 
     fn both<'c>(clip: &'c mut Clip<'_>) -> (&'c mut [Track; 2], [&'c mut [u8]; 2]) {
         match &mut clip.kind {
-            Kind::Mp4(t, [a, b]) => (t, [a, b]),
+            Kind::Mp4(t, room) => (t, halves(room)),
             Kind::Avi(..) => panic!("an MP4"),
         }
     }

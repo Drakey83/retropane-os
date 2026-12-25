@@ -12,6 +12,11 @@ use std::process::Command;
 /// Functions allowed a frame of 4 KiB or more, each reviewed: run once or
 /// for setup, not a hot loop (2026-10-22). `<image>: <function>`.
 pub const REVIEWED: &[&str] = &[
+    // The film engine's opening of a film (R1111, 2026-12-25, Claude's call,
+    // the owner's delegation 2026-11-30): once a film, no loop in it, on the
+    // program's own 24 KiB stack; the parsed file and the player are made
+    // there and moved into their place.
+    "rp-film-program: <rp_video::call::Program>::open",
     // An app's opening (2026-12-17, Claude's call, the owner's delegation
     // 2026-11-30): `rp_app_entry` makes the app's state once a fresh
     // opening, on the shell's 40 KiB stack (shell/today/build.rs), and its

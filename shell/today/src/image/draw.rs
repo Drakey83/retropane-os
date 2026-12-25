@@ -33,7 +33,8 @@ pub(super) fn plane_guard(
     // one left on with no layer meant (and no commit on its way), is
     // logged once each time it starts, with the registers and the
     // screen, so the run names the cause instead of a guess.
-    if now_ms >= *bar_next && !gfx.commit_pending() && !gfx.busy() {
+    // (R1111: an app with the whole screen has the plane over it all)
+    if now_ms >= *bar_next && !shell.whole() && !gfx.commit_pending() && !gfx.busy() {
         *bar_next = now_ms + 100;
         let chip = rp_drv_mbx_display::layers::video_now(&mut gfx.two_d().parts().0.regs);
         let meant = gfx.layer();
@@ -46,7 +47,7 @@ pub(super) fn plane_guard(
                 Some(("START BAR COVERED", c))
             } else if c.win.1 < u32::from(rp_shell::TITLE_CLOCK.bottom()) {
                 Some(("TOP BAR COVERED", c))
-            } else if meant.is_none() {
+            } else if meant.is_none() && !gfx.plane_lent() {
                 Some(("LAYER STUCK", c))
             } else {
                 None
