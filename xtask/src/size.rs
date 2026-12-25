@@ -587,7 +587,10 @@ pub const BUDGETS: &[Budget] = &[
         // 40 -> 41 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 41,732 B measured.
-        max_load: 41 * 1024,
+        // 41 -> 42 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 42,104 B measured.
+        max_load: 42 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2284,7 +2287,10 @@ pub const BUDGETS: &[Budget] = &[
         // 30 -> 31 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 31,448 B measured.
-        max_load: 31 * 1024,
+        // 31 -> 32 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 31,932 B measured.
+        max_load: 32 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2648,7 +2654,10 @@ pub const BUDGETS: &[Budget] = &[
         // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 36,696 B measured.
-        max_load: 36 * 1024,
+        // 36 -> 37 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 37,032 B measured.
+        max_load: 37 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

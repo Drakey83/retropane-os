@@ -416,8 +416,9 @@ const DCSR_STOPPED: u32 = 1 << 3;
 /// reads of a shared bus device (the 2700G) wait for after the hand-off.
 pub fn wait_handoff_dma(timeout_us: u32) -> DmaStopped {
     let running = handoff().dma_running;
-    let start = ticks();
     let limit = timeout_us.saturating_mul(OSCR_TICKS_PER_US_X4).div_ceil(4);
+    let start = ticks();
+    let mut wait = crate::elapsed::Wait::new(start, limit);
     let mut stuck = running;
     while stuck != 0 {
         let mut left = 0;
@@ -433,7 +434,7 @@ pub fn wait_handoff_dma(timeout_us: u32) -> DmaStopped {
             }
         }
         stuck = left;
-        if stuck == 0 || ticks().wrapping_sub(start) >= limit {
+        if stuck == 0 || wait.over(ticks()) {
             break;
         }
     }
@@ -615,11 +616,15 @@ pub fn ticks() -> u32 {
     unsafe { (va(OSCR0) as *const u32).read_volatile() }
 }
 
-/// Busy-waits at least `us` microseconds using the OS timer.
+/// Busy-waits at least `us` microseconds using the OS timer; ends, roughly
+/// timed, even with the timer standing still ([`crate::elapsed::Wait`]).
+// One copy for every caller (ADR-0005 rule 8: size).
+#[inline(never)]
+#[optimize(size)]
 pub fn delay_us(us: u32) {
-    let wait = us.saturating_mul(OSCR_TICKS_PER_US_X4).div_ceil(4);
-    let start = ticks();
-    while ticks().wrapping_sub(start) < wait {
+    let ticks_for = us.saturating_mul(OSCR_TICKS_PER_US_X4).div_ceil(4);
+    let mut wait = crate::elapsed::Wait::new(ticks(), ticks_for);
+    while !wait.over(ticks()) {
         core::hint::spin_loop();
     }
 }
@@ -2919,6 +2924,29 @@ pub fn write_allocate_sections(from: u32, to: u32) -> u32 {
     n
 }
 
+/// The OS timer's registers replaced by plain SDRAM at `phys` in the
+/// bring-up map (the MMU on), so [`ticks`] never moves again in this image:
+/// for `rp-crash`'s test that a crash gets home with the timer dead
+/// (quality audit C126). The timer itself is untouched: the next image,
+/// its map its own, reads the real one. False (nothing done) for a `phys`
+/// that is not a whole MiB of SDRAM.
+pub fn dead_timer_probe(phys: u32) -> bool {
+    if !crate::mmu::SDRAM.contains(&phys) || phys % (1 << 20) != 0 {
+        return false;
+    }
+    // SAFETY: L1_TABLE is the bring-up table (reserved SDRAM, identity
+    // mapped, boot/link.x); the one word changed maps the OS timer's MiB,
+    // whose registers only this runtime reaches, to SDRAM the caller owns.
+    unsafe {
+        let entry = (crate::mmu::L1_TABLE as *mut u32).add(OST_BASE >> 20);
+        entry.write_volatile(crate::mmu::section(phys, crate::mmu::Memory::Device));
+        crate::cpu::clean_range(entry as u32, 4);
+    }
+    crate::cpu::drain_write_buffer();
+    crate::cpu::invalidate_tlb_all();
+    true
+}
+
 /// Maps the 1 MiB at `virt` to SDRAM at `phys` in the bring-up map (normal
 /// memory, as the RAM sections), for self-tests of addresses no bring-up
 /// region covers: the native process slots (`0xC0000000`-`0xFDFFFFFF`,
@@ -3509,6 +3537,28 @@ pub fn set_alarm(at: u32) {
     // Leaves the CPU's IRQ state as it was: this is also called from the
     // preempt hook, which must return with IRQs masked.
     irq_restore(was);
+}
+
+/// Whether the tick's interrupt arrives (quality audit C126): a tick
+/// started, waited for awake and by the counter, 5 ms at most, and stopped
+/// again, IRQs left masked. For a program's start, before anything of its
+/// own uses the tick.
+pub fn tick_arrives() -> bool {
+    start_tick(1000);
+    let mut wait = crate::elapsed::Wait::new(ticks(), TICK_HZ / 200);
+    let mut came = false;
+    while !came && !wait.over(ticks()) {
+        came = tick_count() != 0;
+    }
+    stop_tick();
+    irq_disable();
+    came
+}
+
+/// The tick's interrupt masked at the controller, the tick itself left
+/// running: for a test build that loses it on purpose (C126).
+pub fn lose_tick_probe() {
+    with_dispatch(|_| intc().disable(crate::soc::irq::OST1));
 }
 
 /// Stops the periodic tick (so an idle system sleeps until a real event).

@@ -107,7 +107,7 @@ pub(crate) fn target_dir(root: &Path) -> PathBuf {
         .map_or_else(|| root.join("target"), |d| root.join(d))
 }
 /// The Thumb variant of the target (ADR-0015: cold code as Thumb).
-const THUMB_TARGET_SPEC: &str = "targets/thumbv5te-x51v-none-eabi.json";
+pub(crate) const THUMB_TARGET_SPEC: &str = "targets/thumbv5te-x51v-none-eabi.json";
 /// Images built as Thumb (ADR-0015); empty it to go back to all-ARM.
 const THUMB_IMAGES: &[&str] = &["rp-loader", "rp-today"];
 /// Images built with frame pointers (ADR-0001, "The crash-screen backtrace

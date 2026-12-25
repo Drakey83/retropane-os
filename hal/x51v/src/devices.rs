@@ -846,6 +846,15 @@ pub fn quit_asked() -> bool {
 /// sends the run log to the PC); otherwise returns, and the caller halts.
 #[inline(never)]
 pub fn return_to_loader() {
+    log_stack();
+    // The loader's drivers find the cards ready (quality audit C59).
+    crate::cardsink::settle();
+    leave();
+}
+
+/// The deepest stack into the run log.
+#[inline(never)]
+fn log_stack() {
     // Every image reports its deepest stack (the class of silent overflows:
     // nothing guards the 16 KiB SVC stack).
     {
@@ -869,8 +878,10 @@ pub fn return_to_loader() {
         let _ = RunLog.write_str(warn);
         let _ = RunLog.write_char('\n');
     }
-    // The loader's drivers find the cards ready (quality audit C59).
-    crate::cardsink::settle();
+}
+
+/// The hand-back itself, if a loader started this run.
+fn leave() {
     if loader_present() {
         // SAFETY: the run log's flags word (valid: checked just above).
         unsafe { log_word(2).write_volatile(log_word(2).read_volatile() | 2) };
@@ -890,7 +901,12 @@ pub fn crash_return() {
     if loader_present() {
         // SAFETY: the run log's flags word (valid: checked just above).
         unsafe { log_word(2).write_volatile(log_word(2).read_volatile() | 4) };
-        return_to_loader();
+        log_stack();
+        // On the card before the hand-back: a crash's log that ends before
+        // this line stopped in the program, one that ends with it stopped
+        // in the loader (C126). It waits for the cards too (C59).
+        crate::cardsink::flush();
+        leave();
     }
 }
 

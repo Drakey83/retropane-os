@@ -77,6 +77,11 @@ pub const BOARD: bool = option_env!("RP_CRASH_BOARD").is_some();
 /// the amplifier could pop, and `0x1C` bit 2 is not proven.
 pub const BOARD_DOCKED: bool = option_env!("RP_CRASH_BOARD_DOCKED").is_some();
 
+/// Built with `RP_CRASH_DEAD_TIMER` (quality audit C126): the OS timer
+/// stands still for this image from just before the crash, and the crash
+/// must still get home. The loader reads the real timer again.
+pub const DEAD_TIMER: bool = option_env!("RP_CRASH_DEAD_TIMER").is_some();
+
 /// The crash this build makes, from the build switches (the first set wins,
 /// in the order data, prefetch, undefined, SWI, run limit).
 pub const KIND: Kind = if option_env!("RP_CRASH_DATA").is_some() {
@@ -103,7 +108,7 @@ mod image {
     use rp_drv_pxa_uart::PxaUart;
     use rp_hal_pxa27x::rt;
 
-    use super::{BOARD, BOARD_DOCKED, EIGHT, KIND, Kind, MARKER, UNMAPPED};
+    use super::{BOARD, BOARD_DOCKED, DEAD_TIMER, EIGHT, KIND, Kind, MARKER, UNMAPPED};
 
     /// `RP_CRASH_BOARD`: every kind of kept board state changed (see
     /// [`BOARD`]); `regs` the 2700G's window.
@@ -190,6 +195,8 @@ mod image {
         if KIND != Kind::Panic {
             rt::init_mmu();
             guarded_faults();
+        } else if DEAD_TIMER {
+            rt::init_mmu();
         }
         if let Some((mut regs, _vram)) = rp_image::take_mbx() {
             if BOARD {
@@ -206,10 +213,23 @@ mod image {
             };
             Display::new(regs).enable(&X51V_VGA, &wm);
         }
+        if DEAD_TIMER {
+            // the scratch area is nobody else's in this image
+            let dead = rt::dead_timer_probe(rp_hal_x51v::devices::SCRATCH_BASE as u32);
+            let t = rt::ticks();
+            let still = (0..100_000).all(|_| rt::ticks() == t);
+            let _ = writeln!(
+                rp_hal_x51v::devices::RunLog,
+                "{MARKER}: the timer stands still: {}",
+                dead && still
+            );
+        }
         crash()
     }
 
-    /// The crash this build makes.
+    /// The crash this build makes. In `main`'s own frame, so the run
+    /// limit's chain is `spin`, then `main` (`emu-crash` checks it).
+    #[inline(always)]
     fn crash() -> ! {
         match KIND {
             Kind::Panic => panic!("deliberate test panic"),

@@ -457,7 +457,8 @@ impl<H: SdHost> SdCard<H> {
             }
             rounds += 1;
             let over = match (start, host.clock()) {
-                (Some((t0, _)), Some((t, _))) => t.wrapping_sub(t0) >= limit,
+                // A clock standing still (C126) falls back to the rounds.
+                (Some((t0, _)), Some((t, _))) if t != t0 => t.wrapping_sub(t0) >= limit,
                 _ => rounds >= ACMD41_TRIES,
             };
             if over {

@@ -3063,7 +3063,88 @@ pub(crate) fn crash_board(root: &Path, loader: &Path) -> Result<(), String> {
     let docked = &BOARD_KINDS[2..];
     let on = ("RP_CRASH_BOARD_DOCKED", "1");
     crash_board_with(root, loader, &[on], docked)?;
-    crash_board_with(root, loader, &[on, ("RP_CRASH_RUN_LIMIT", "1")], docked)
+    crash_board_with(root, loader, &[on, ("RP_CRASH_RUN_LIMIT", "1")], docked)?;
+    crash_dead_timer(root, loader)?;
+    loader_without_tick(root)
+}
+
+/// C126: a loader the timer's interrupt never reaches still closes a
+/// crashed run's log, says so in it, and its loop still runs seconds later.
+fn loader_without_tick(root: &Path) -> Result<(), String> {
+    let loader = super::variant_image_envs(root, "rp-loader", &[("RP_LOADER_LOSE_TICK", "1")])?;
+    let image = raw_image(root, "rp-crash")?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    // Long past the 50 ms after which its loop would sleep on the tick.
+    let quiet = || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        Ok(())
+    };
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&frame, "RPL END")),
+            during: Some(&quiet),
+            then: None,
+            timeout: BOOT_TIMEOUT,
+        },
+    )
+    .map_err(|e| format!("loader without its tick: {e}"))?;
+    let (_, log) = output
+        .rsplit_once("RPL LOG")
+        .ok_or_else(|| format!("loader without its tick: no run log:{output}"))?;
+    for want in ["the timer's interrupt does not come", "[the image crashed"] {
+        if !log.contains(want) {
+            return Err(format!("loader without its tick: no `{want}`:{log}"));
+        }
+    }
+    let ready = log
+        .split_once("RPL END")
+        .map_or(0, |(_, after)| after.matches(LOADER_MARKER).count());
+    if ready < 2 {
+        return Err(format!(
+            "loader without its tick: {ready} READY lines in the 4 s after the log: its loop stopped:{log}"
+        ));
+    }
+    eprintln!("    loader without its tick OK: closed the log, said so, {ready} READY lines after");
+    Ok(())
+}
+
+/// C126: a crash gets home with the OS timer standing still in the image
+/// (every timed wait on the crash path must end without it).
+fn crash_dead_timer(root: &Path, loader: &Path) -> Result<(), String> {
+    let image = super::variant_image_envs(root, "rp-crash", &[("RP_CRASH_DEAD_TIMER", "1")])?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let output = boot(
+        root,
+        &Boot {
+            image: loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&frame, "RETROPANE-CRASH-TEST")),
+            during: None,
+            then: Some("RPL END"),
+            timeout: BOOT_TIMEOUT,
+        },
+    )
+    .map_err(|e| format!("crash with a dead timer: {e}"))?;
+    for want in ["the timer stands still: true", "[the image crashed"] {
+        if !output.contains(want) {
+            return Err(format!("crash with a dead timer: no `{want}`:{output}"));
+        }
+    }
+    eprintln!("    crash with a dead timer OK: back at the loader");
+    Ok(())
 }
 
 /// [`crash_board`] on its own (`emu-crash` runs it with the rest).
