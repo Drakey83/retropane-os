@@ -443,6 +443,20 @@ pub fn look_color(c: Argb, text: bool, style: LightStyle) -> Argb {
     }
 }
 
+/// The light look's turn of every color from command `start` on
+/// ([`look_color`]), but for what lies on the chosen key's glass (R1147):
+/// that glass is the same deep blue in both looks, so its words stay
+/// light. Turned dark with the rest they read 2.3 to 2.7:1 on it (the VPN page's
+/// pictures, 2026-12-25; R1140 had made the glass deep for them).
+fn light_pass(f: &mut Frame, start: usize, style: LightStyle) {
+    f.keep_on(
+        start,
+        |art| core::ptr::eq(art.rows, panel_art::ON.rows),
+        rp_app::kit::keep,
+    );
+    f.map_colors_from(start, |c, text| look_color(c, text, style));
+}
+
 /// `c` through the contrast dial's map `m`, channel by channel, alpha
 /// kept; the colors that are identities rather than paint (a clear, the
 /// sky's ink, the panels' tokens, the wash, a program's kept paper and
@@ -5098,7 +5112,7 @@ impl Shell {
             .set((start as u16, f.len().min(usize::from(u16::MAX)) as u16));
         f.clip(None);
         if light {
-            f.map_colors_from(start, |c, text| look_color(c, text, style));
+            light_pass(f, start, style);
         }
     }
 
@@ -6383,7 +6397,7 @@ impl Shell {
             self.desk_scene(f);
             if self.light() && f.len() > start {
                 let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
+                light_pass(f, start, style);
             }
         }
         // The previews' home, over everything (bars too), its colours its
@@ -6394,7 +6408,7 @@ impl Shell {
             self.preview_home_scene(f);
             if self.light() {
                 let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
+                light_pass(f, start, style);
             }
         }
     }
@@ -6480,7 +6494,7 @@ impl Shell {
             self.overlays(f);
             if self.light() {
                 let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
+                light_pass(f, start, style);
             }
         }
         // Words on the glass over the wallpaper glow (an app's own window
@@ -6495,7 +6509,7 @@ impl Shell {
             self.desk_start_scene(f);
             if self.light() {
                 let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
+                light_pass(f, start, style);
             }
             self.glow_pass(f, start);
         }
@@ -6754,7 +6768,7 @@ impl Shell {
     fn look(&self, f: &mut Frame) {
         if self.light() {
             let style = self.style_now();
-            f.map_colors(|c, text| look_color(c, text, style));
+            light_pass(f, 0, style);
         }
         // the words on the glass over the wallpaper glow (an app's own
         // window over its backdrop reads without). R900 (the owner

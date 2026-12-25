@@ -4195,6 +4195,9 @@ pub(crate) fn unreadable_words(
         let mut g = as_framed(s);
         s.scene(&mut g);
         s.look(&mut g);
+        if s.preview_home.is_some() {
+            s.home_over(&mut g);
+        }
         // The same frame without its words: what lies behind each (a
         // glowing word's glow blended on after, as the renderers blend
         // it with the word: as commands, nine a word, they overran the
@@ -4297,6 +4300,8 @@ pub(crate) fn unreadable_words(
                 || color >> 24 < 0x80
                 || color == weather_app::SHADOW_LIGHT
                 || color == weather_app::SHADOW_DARK
+                // (`kit::gel`'s shadow under a lit key's word)
+                || color & 0x00FF_FFFF == 0x00_1030
             {
                 continue;
             }
@@ -4490,6 +4495,31 @@ fn every_word_reads_in_both_looks() {
         bad.len(),
         bad.join("\n")
     );
+}
+
+/// R1147 (R1140's rest): what every app draws its chosen keys with, held
+/// to the same check in both looks: the blue glass is one color in both,
+/// and its words turned dark in the light look until then.
+#[test]
+fn the_words_on_a_lit_key_read_in_both_looks() {
+    use rp_app::kit;
+    fn page(f: &mut Frame, cx: &rp_app::Ctx) {
+        kit::panel(f, cx, rp_app::CONTENT);
+        let r = |y| Rect::new(24, y, 432, 52);
+        kit::chips(f, cx, r(90), &[b"DAY", b"WEEK", b"MONTH"], 1, kit::TEXT);
+        kit::gel(f, cx, r(160), b"TURN OFF TUNNEL", true);
+        kit::gel(f, cx, r(230), b"DONE", false);
+        kit::key(f, cx, r(300), kit::KeyState::On);
+        kit::text(f, 40, 322, cx.fonts.ui, kit::TEXT, b"A chosen row");
+        kit::text(f, 40, 342, cx.fonts.label, kit::DIM, b"and its note");
+        kit::foot_keys(f, cx, &[b"Sync", b"VPN"], 1);
+    }
+    let (mut bad, mut words) = (Vec::new(), 0);
+    let mut s = shell(true);
+    s.preview_home(Some(page));
+    unreadable_words(&mut s, "a page of lit keys", &mut bad, &mut words);
+    assert!(words >= 18, "only {words} words checked");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// WCAG's relative luminance of an RGB colour.

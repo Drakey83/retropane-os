@@ -359,6 +359,55 @@ fn a_coverage_picture_is_mapped_as_text() {
     ));
 }
 
+/// R1147: a word on the lit panel is kept; one beside it, and one on a
+/// panel laid over it since, are not.
+#[test]
+fn only_the_words_on_a_lit_panel_are_kept() {
+    static LIT: PanelArt = PanelArt {
+        radius: 8,
+        rows: &[0xFF12_3456; 64],
+        top: [0; 2],
+        bottom: [0; 2],
+        side: 0,
+        corners: [&DOT, &DOT, &DOT, &DOT],
+        frost: false,
+        xf: Xf::NONE,
+    };
+    static OTHER: PanelArt = PanelArt {
+        rows: &[0xFF65_4321; 64],
+        ..LIT
+    };
+    static DOT: Image = Image {
+        w: 1,
+        h: 1,
+        px: &[0],
+    };
+    let mut f = Frame::new();
+    let mark = |f: &mut Frame, x| f.tint(Rect::new(x, 20, 4, 4), 1);
+    let panel = |f: &mut Frame, x, art| {
+        f.push(Cmd::Panel {
+            r: Rect::new(x, 10, 100, 40),
+            art,
+            cut: 0,
+            left: 0,
+        });
+    };
+    panel(&mut f, 0, &LIT);
+    mark(&mut f, 50);
+    mark(&mut f, 150);
+    panel(&mut f, 40, &OTHER);
+    mark(&mut f, 60);
+    f.keep_on(0, |a| core::ptr::eq(a.rows, LIT.rows), |_| 2);
+    let got: Vec<Argb> = f
+        .cmds()
+        .filter_map(|c| match c {
+            Cmd::Tint { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got, [2, 1, 1]);
+}
+
 /// R756: the fill guard counts only what a command can touch, its rect
 /// cut by its clip: a fill in one window over what another window hid is
 /// over nothing; in the same window it is caught.

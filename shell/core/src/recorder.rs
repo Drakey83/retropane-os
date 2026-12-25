@@ -435,17 +435,7 @@ impl Shell {
                 f.push(Cmd::Outline { r, color: FOCUS });
             }
             let w = label.width(word);
-            f.text(
-                r.x + (r.w - w) / 2,
-                r.y + r.h / 2 + 5,
-                label,
-                if i == 1 {
-                    super::keyboard::DONE_TEXT
-                } else {
-                    TEXT
-                },
-                word,
-            );
+            f.text(r.x + (r.w - w) / 2, r.y + r.h / 2 + 5, label, TEXT, word);
         }
     }
 }
