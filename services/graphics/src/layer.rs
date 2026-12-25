@@ -695,6 +695,10 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             return Err(Error::Busy);
         }
         // A commit draws into the picture not on screen: a fade's old one.
+        if !self.planes_clear(clock) {
+            self.seed = seed;
+            return Err(Error::Busy);
+        }
         self.fade_frame(false);
         // The compose's scene is only a speed-up: a layer takes the 3D
         // core from it, as a client's own scene and a one-off render do

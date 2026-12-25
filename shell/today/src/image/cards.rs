@@ -350,6 +350,10 @@ impl Ring {
             return false;
         }
         if !self.apps.open {
+            // (an opening or the look's fade ended first, slept to)
+            if !gfx.planes_clear(clock) {
+                return new;
+            }
             self.cards_halve(gfx, clock);
             let (x, y, w, h) = RING_AREA;
             if let Err(e) = gfx.open_scene(self.c, x, y, w, h) {
