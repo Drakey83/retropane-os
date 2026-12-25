@@ -312,6 +312,26 @@ mod tests {
         assert!(!found.iter().any(|p| p.ends_with("rp-today.bin")));
     }
 
+    /// The emulator's log kept in `RP_LOG_AT` (its folder), read as
+    /// `ram_log` joins it: nothing unread, a record across the join whole.
+    #[test]
+    #[ignore = "needs RP_LOG_AT"]
+    fn a_kept_emulator_log_reads_past_its_first_part() {
+        let at = PathBuf::from(std::env::var("RP_LOG_AT").unwrap());
+        let mut log = std::fs::read(at.join("game-log.bin")).unwrap()[16..].to_vec();
+        let n = std::fs::read(at.join("game-log-extra.bin")).unwrap();
+        let n = u32::from_le_bytes([n[0], n[1], n[2], n[3]]) as usize;
+        log.extend(&std::fs::read(at.join("game-log-more.bin")).unwrap()[..n]);
+        let t = text_lossy(&log);
+        eprintln!(
+            "unread {}, cut {}, Pages opened {}",
+            t.matches("[rplog ?]").count(),
+            t.matches("[rplog cut]").count(),
+            t.matches("program: Pages back warm").count()
+        );
+        assert!(!t.contains("[rplog ?]") && !t.contains("[rplog cut]"));
+    }
+
     #[test]
     fn a_record_cut_between_chunks_waits_for_its_end() {
         let mut s = Stream::new(words(), None);

@@ -249,9 +249,12 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
     const TAIL_SIZE: usize = 32 * 1024;
     let bytes = guest_ram(root, wsl, LOG_BASE, LOG_SIZE, "game-log.bin")?;
     let used = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    let text = &bytes[16..(16 + used).min(LOG_SIZE)];
-    // its `rp_log!` records as their lines (os-slim F10)
-    let mut log = crate::rplog::text_lossy(text).replace("\r\n", "\n");
+    // Its `rp_log!` records as their lines (os-slim F10), every part read
+    // as one log: a record's words come from the build line at its start,
+    // and the stream past the 64 KiB, read by itself, had none, so every
+    // line in it was `[rplog ?]` (2026-12-24: emu-happy's "Agenda by Open
+    // never came", its line there at 78 s); a record may lie across the two.
+    let mut log = bytes[16..(16 + used).min(LOG_SIZE)].to_vec();
     // The header's overflow flag (bit 0): past the 64 KiB the image's lines
     // go to the stream past it for the card (2026-12-05: emu-happy's "the
     // map playing never came" was a full log). The ring keeps the newest
@@ -266,31 +269,25 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
         let ring = guest_ram(root, wsl, MORE, MORE_SIZE, "game-log-more.bin")?;
         let from = more.saturating_sub(MORE_SIZE);
         if from > 0 {
-            log.push_str(&format!(
-                "\n[{from} bytes past the run log no longer held]\n"
-            ));
+            log.extend(format!("\n[{from} bytes past the run log no longer held]\n").bytes());
         }
-        let tail: Vec<u8> = (from..more).map(|k| ring[k & (MORE_SIZE - 1)]).collect();
-        log.push_str(&crate::rplog::text_lossy(&tail).replace("\r\n", "\n"));
+        log.extend((from..more).map(|k| ring[k & (MORE_SIZE - 1)]));
         if dropped > 0 {
-            log.push_str("\n[run log full: later output dropped]\n");
+            log.extend(b"\n[run log full: later output dropped]\n");
             // R615: the newest of what was dropped, as the loader puts it
             // after the stream at the run's close (a render sees its
             // newest frame lines through it)
             if tail_len > 0 {
                 let ring = guest_ram(root, wsl, TAIL_AT, TAIL_SIZE, "game-log-tail.bin")?;
                 let from = tail_len.saturating_sub(TAIL_SIZE);
-                let tail: Vec<u8> = (from..tail_len)
-                    .map(|k| ring[k & (TAIL_SIZE - 1)])
-                    .collect();
-                log.push_str(
-                    "[the log's newest bytes, kept past the dropped ones (from mid-line):]\n",
+                log.extend(
+                    b"[the log's newest bytes, kept past the dropped ones (from mid-line):]\n",
                 );
-                log.push_str(&crate::rplog::text_lossy(&tail).replace("\r\n", "\n"));
+                log.extend((from..tail_len).map(|k| ring[k & (TAIL_SIZE - 1)]));
             }
         }
     }
-    Ok(log)
+    Ok(crate::rplog::text_lossy(&log).replace("\r\n", "\n"))
 }
 
 /// Polls the run log (from the guest's RAM) until `done` says so, for up
