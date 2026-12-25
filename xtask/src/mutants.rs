@@ -2288,6 +2288,17 @@ pub const MUTANTS: &[Mutant] = &[
         check: Check::Host(&["-p", "rp-kernel-pe", "mutated_images_never_panic"]),
     },
     Mutant {
+        name: "pe: a signature's place in the file held to the view",
+        file: "kernel/pe/src/lib.rs",
+        from: "if d.size != 0 && i != dir::SECURITY {",
+        to: "if d.size != 0 {",
+        check: Check::Host(&[
+            "-p",
+            "rp-kernel-pe",
+            "a_signed_image_is_not_refused_for_where_its_signature_lies",
+        ]),
+    },
+    Mutant {
         name: "pe: sections out of order or overlapping taken",
         file: "kernel/pe/src/lib.rs",
         from: "if s.rva < prev_end || end > view_end {",
