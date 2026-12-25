@@ -700,6 +700,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// Flips written after waiting [`FLIP_WAIT_US`] for the blanking
     /// without seeing it (written anyway: a refresh may tear).
     pub late_flips: u32,
+    /// The longest the CPU ever spun for a scan line to write the planes
+    /// on, us (the graphics service sleeps to within 2.2 ms of it).
+    pub line_wait_worst: u32,
     /// Refreshes an opening in depth stepped its fade and dimming between
     /// its frames ([`Self::depth_tick`]; wrapping): on screen, each one a
     /// change the eye sees, so a movement's grade counts them (R877).
@@ -877,6 +880,10 @@ pub const BANDS: usize = 16;
 /// at 60 Hz, 17.7 at Windows Mobile's 56 Hz) and a little.
 pub const FLIP_WAIT_US: u32 = 18_000;
 
+/// The scan lines an opening's video plane may begin to be set up on: past
+/// the flip lines, and a line or two before its place is taken at 643.
+pub const PLACE_FROM: core::ops::RangeInclusive<u32> = 3..=*rp_drv_mbx_display::PLACE_LINES.start();
+
 /// The whole screen.
 const SCREEN: Rect = Rect::new(0, 0, W, H);
 
@@ -931,6 +938,7 @@ macro_rules! renderer_start {
             chunk_owner: [0; GCHUNKS],
             frame_no: 0,
             late_flips: 0,
+            line_wait_worst: 0,
             depth_ticks: 0,
             depth_tick_at: 0,
             hold: false,
@@ -1277,6 +1285,24 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if let Some(k) = self.landed.take() {
             self.show_picture(k);
         }
+    }
+
+    /// [`Self::flip`] without a wait: the held frame shown if the scan is on
+    /// the flip lines now, else `false`, nothing written and the frame still
+    /// held: the caller sleeps to the next refresh's in place of spinning
+    /// to them (a caller held up between its own look at the line and the
+    /// flip). An opening in depth's first is placed before
+    /// ([`Self::depth_place`]).
+    pub fn try_flip(&mut self) -> bool {
+        let Some(k) = self.landed else {
+            return true;
+        };
+        if !rp_drv_mbx_display::flip_start(rp_drv_mbx_display::scan_line(&mut self.e.regs)) {
+            return false;
+        }
+        self.landed = None;
+        self.show_picture(k);
+        true
     }
 
     /// With no frame queued or held, the picture not on screen: the two
@@ -1884,8 +1910,10 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     fn present(&mut self, k: usize) {
         self.unpost();
         let deep = core::mem::take(&mut self.depth_next);
-        if deep {
-            self.depth_ready();
+        if deep && self.depth_starts_now() {
+            // (not placed ahead by the caller)
+            let _ = self.wait_lines(|l| PLACE_FROM.contains(&l));
+            self.depth_setup();
         }
         if !self.wait_lines(rp_drv_mbx_display::flip_start) {
             self.late_flips += 1;
@@ -1905,39 +1933,54 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// if none came.
     fn wait_lines(&mut self, ok: impl Fn(u32) -> bool) -> bool {
         let t = (self.now)();
+        let mut met = true;
         while !ok(rp_drv_mbx_display::scan_line(&mut self.e.regs)) {
             if self.us_since(t) > FLIP_WAIT_US {
-                return false;
+                met = false;
+                break;
             }
+        }
+        self.line_wait_worst = self.line_wait_worst.max(self.us_since(t));
+        met
+    }
+
+    /// Whether an opening in depth's first flip still wants the video plane
+    /// set up.
+    const fn depth_starts_now(&self) -> bool {
+        matches!(self.depth, Some(d) if !d.shown && !d.placed)
+    }
+
+    /// An opening in depth's first held frame: its video plane set up ahead
+    /// of the flip, unseen, so the flip itself is any other's and may be a
+    /// refresh late without the set-up done again. `false`: not on this line
+    /// (its place is taken at line 643: set up before it, or on the next
+    /// refresh's lines), ask again from line [`PLACE_FROM`]'s first.
+    pub fn depth_place(&mut self) -> bool {
+        if !self.depth_next || !self.depth_starts_now() {
+            return true;
+        }
+        let line = |r: &mut Self| rp_drv_mbx_display::scan_line(&mut r.e.regs);
+        if !PLACE_FROM.contains(&line(self)) {
+            return false;
+        }
+        self.depth_setup();
+        // Held up past line 643 part-way: maybe half of it taken.
+        if !(*PLACE_FROM.start()..=*rp_drv_mbx_display::PLACE_LINES.end()).contains(&line(self)) {
+            return false;
+        }
+        if let Some(d) = self.depth.as_mut() {
+            d.placed = true;
         }
         true
     }
 
-    /// Waits for a line on which the planes' registers may be written (the
-    /// window's place aside), a refresh at most.
-    pub fn wait_flip_lines(&mut self) {
-        let _ = self.wait_lines(rp_drv_mbx_display::flip_start);
-    }
-
-    /// Whether the held frame's flip puts the video plane on (an opening in
-    /// depth's first): its place must be written before line 643.
-    #[must_use]
-    pub const fn depth_starts(&self) -> bool {
-        self.depth_next && matches!(self.depth, Some(d) if !d.shown)
-    }
-
     /// An opening in depth about to begin: the leaving screen's picture set
     /// up on the video plane, unseen (its stream off, its slot not the
-    /// graphics plane's), for [`Self::depth_planes`] to switch on. Its place
-    /// is taken at line 643, so set up on a line past that it waits for the
-    /// next refresh's.
+    /// graphics plane's), for [`Self::depth_planes`] to switch on.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
-    fn depth_ready(&mut self) {
+    fn depth_setup(&mut self) {
         use rp_drv_mbx_display::layers::{Layer, VideoFormat, VideoPlane, reg as lreg};
-        if !matches!(self.depth, Some(d) if !d.shown) {
-            return;
-        }
         let plane = VideoPlane::new(VideoFormat::Rgb565, W, H, self.l.work + SCREEN_BYTES);
         let regs = &mut self.e.regs;
         let gamma = regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
@@ -1951,7 +1994,6 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 regs.write32(offset, value);
             }
         }
-        let _ = self.wait_lines(|l| !rp_drv_mbx_display::flip_line(l));
     }
 
     /// The planes for an opening in depth's frame, written with its flip
@@ -2060,13 +2102,32 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.depth.is_some()
     }
 
+    /// Whether drawing `frame` ends an opening in depth on the planes
+    /// ([`Self::depth_end`]): any but its own frames (the same way: one
+    /// turned round starts again) and its landing.
+    #[must_use]
+    pub fn ends_depth(&self, frame: &Frame) -> bool {
+        let Some(d) = self.depth.filter(|d| d.shown) else {
+            return false;
+        };
+        !frame.cmds().any(|c| match *c {
+            Cmd::Layers { op } => match op {
+                LayerOp::Show { .. } | LayerOp::Land => true,
+                LayerOp::Depth { back, .. } => back == d.back,
+                LayerOp::Capture { .. } => false,
+            },
+            _ => false,
+        })
+    }
+
     /// Ends an opening in depth now (something else needs the video
     /// plane): the planes put back on the flip lines; the screen is then the
-    /// near layer as last drawn until the caller's frame, drawn whole.
+    /// near layer as last drawn until the caller's frame, drawn whole. A
+    /// caller already on those lines doesn't wait.
     pub fn depth_end(&mut self) {
         if self.depth.is_some() {
             if self.depth_shown() {
-                self.wait_flip_lines();
+                let _ = self.wait_lines(rp_drv_mbx_display::flip_start);
             }
             self.depth_off();
             self.depth_next = false;
@@ -2086,7 +2147,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn depth_off(&mut self) {
-        if self.depth.take().is_some_and(|d| d.shown) {
+        if self.depth.take().is_some_and(|d| d.shown || d.placed) {
             let regs = &mut self.e.regs;
             let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
             regs.write32(
@@ -3557,6 +3618,8 @@ const fn four_bpp(glow: bool, color: Argb) -> bool {
 struct Depth {
     /// Closing: layer B rises under layer A leaving.
     back: bool,
+    /// The video plane is set up for it, unseen ([`Mbx2dRenderer::depth_place`]).
+    placed: bool,
     /// The planes show it (its first frame flipped); its clock runs.
     shown: bool,
     /// When it first showed (the renderer's ticks).
@@ -3603,6 +3666,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 self.depth_off();
                 Depth {
                     back: back_way,
+                    placed: false,
                     shown: false,
                     since: 0,
                     far: None,

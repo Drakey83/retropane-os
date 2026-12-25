@@ -2595,6 +2595,46 @@ static WAKE: rt::Global<(u8, [u16; 3], u32)> = rt::Global::new((0, [0; 3], 0));
 /// paused (2), its place (ms), and when (ms).
 static MUSIC_SAID: rt::Global<(u16, u8, u32, u64)> = rt::Global::new((u16::MAX, 0, 0, 0));
 
+/// The last song counted as played: where its file lies and its size.
+static COUNTED: rt::Global<(u32, u64)> = rt::Global::new((0, 0));
+
+/// R1103: the song playing counted as played, for Songs' Unplayed: 20 s of
+/// it heard, or half of a shorter one (one skipped past isn't). Kept here
+/// and not by the Music app, so a song played with it closed counts too;
+/// the card is written once in a song's life, not once a play.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn played_pass(shell: &mut Shell) {
+    const HEARD: u32 = 20;
+    let due = sound::with(|p| {
+        let m = p.music.as_ref().filter(|m| !m.radio)?;
+        let (o, _) = m.song.as_ref().filter(|(o, _)| !o.path().is_empty())?;
+        let file = (o.lba, o.size);
+        if COUNTED.with(|c| *c == file) {
+            return None;
+        }
+        let at = (m.player.played() / u64::from(m.player.rate().max(1))) as u32;
+        let half = m.player.secs() / 2;
+        (at >= HEARD || (half > 0 && at >= half))
+            .then(|| (file, rp_today::cardfiles::path_key(o.path())))
+    });
+    let Some((file, key)) = due else { return };
+    // (the organizer not read yet: at a later pass)
+    let Some(store) = shell.pim().filter(|s| s.loaded()) else {
+        return;
+    };
+    COUNTED.with(|c| *c = file);
+    let mut b = [0u8; rp_today::cardfiles::LIST_MAX * 4];
+    let _ = rp_app::menu::load_from(store, b"Music played", &mut b);
+    let key = key.to_le_bytes();
+    if !b.as_chunks::<4>().0.contains(&key) {
+        // (the oldest falls out: a library has no more songs than it holds)
+        b.rotate_right(4);
+        b[..4].copy_from_slice(&key);
+        let _ = rp_app::menu::save_to(store, b"Music played", &b);
+    }
+}
+
 /// R898: the music's changes into the recording ([`rp_capture::event::MUSIC`]):
 /// a new song, play or pause, a jump in its place (a seek), or its end.
 #[inline(never)]

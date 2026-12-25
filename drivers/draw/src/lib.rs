@@ -1386,17 +1386,20 @@ impl Frame {
                 | Cmd::Fade { dim: color, .. } => {
                     *color = f(*color, false);
                 }
-                Cmd::Text { color, .. } => *color = f(*color, true),
+                // (A coverage picture is lettering or a mark: it turns as a
+                // word does. Left alone, Calendar's marks and Songs' letters
+                // stayed white on the light glass; ink on paper, the deck
+                // and the radio dial keep theirs by their colour's own mark,
+                // `rp_app::kit::keep`.)
+                Cmd::Text { color, .. } | Cmd::Cover { color, .. } => *color = f(*color, true),
                 Cmd::HGradient { left, right, .. } => {
                     *left = f(*left, false);
                     *right = f(*right, false);
                 }
-                // (Ink keeps its colour in every look, as paper does.)
                 Cmd::Image { .. }
                 | Cmd::Pic { .. }
                 | Cmd::Pic16 { .. }
                 | Cmd::Layers { .. }
-                | Cmd::Cover { .. }
                 | Cmd::Clip { .. }
                 | Cmd::Moving { .. }
                 | Cmd::Panel { .. } => {}

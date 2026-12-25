@@ -710,6 +710,10 @@ impl Ring {
             return false;
         }
         if !self.open {
+            // (an opening or the look's fade ended first, slept to)
+            if !gfx.planes_clear(clock) {
+                return self.drawn != Some(v);
+            }
             // Today is on the screen as the swipe starts: its face.
             // Opened from a page's orb, the screen is still that page.
             if !core::mem::take(&mut self.left_page) {

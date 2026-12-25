@@ -341,6 +341,24 @@ fn tint_is_one_command_and_the_guard_finds_a_fill_through_a_panel() {
     ));
 }
 
+/// A coverage picture turns with the look as lettering does (R1103: Songs'
+/// letters stayed white on the light glass).
+#[test]
+fn a_coverage_picture_is_mapped_as_text() {
+    let mut f = Frame::new();
+    let pic = pics::Pic::of_record([1; 8]);
+    let (x, y, color) = (1, 2, 0xFFF0_F2F4);
+    f.push(Cmd::Cover { x, y, pic, color });
+    f.map_colors(|c, text| if text { 0xFF00_0000 } else { c });
+    assert!(matches!(
+        f.cmds().next(),
+        Some(Cmd::Cover {
+            color: 0xFF00_0000,
+            ..
+        })
+    ));
+}
+
 /// R756: the fill guard counts only what a command can touch, its rect
 /// cut by its clip: a fill in one window over what another window hid is
 /// over nothing; in the same window it is caught.

@@ -4601,6 +4601,9 @@ mod image {
             if key_event {
                 ls.keys_irq.done();
             }
+            if music_on {
+                played_pass(&mut *shell);
+            }
             // R865: Music closed by its X ends its music too
             if shell.take_stop_music() {
                 media = Some(b"stop");

@@ -269,6 +269,9 @@ impl<H: Host> View<'_, H> {
         {
             return Reply::Animate;
         }
+        if let Some(r) = self.sorts_key(k) {
+            return r;
+        }
         match k {
             // its own program's Now Playing: back to the Music page, as
             // an app closes (R763)
@@ -303,13 +306,20 @@ impl<H: Host> View<'_, H> {
                     Reply::Nothing
                 }
             }
-            Key::Left | Key::Right if self.app_side_key(k == Key::Right, ms) => Reply::Redraw,
+            Key::Left | Key::Right if self.app_side_key(k == Key::Right, ms) => {
+                // (the letters an arrow brought up go by the ticks)
+                if self.letters_linger() {
+                    Reply::Animate
+                } else {
+                    Reply::Redraw
+                }
+            }
             // On the three-dot key (in the band, not the page's content):
             // nothing above it; any other arrow back to the page's top
             Key::Up if self.s.fsel == Some(H::MENU) => Reply::Nothing,
             Key::Down | Key::Left | Key::Right if self.s.fsel == Some(H::MENU) => {
                 self.s.fsel = None;
-                if self.s.step_focus(Key::Down) {
+                if self.focus_keys() || self.s.step_focus(Key::Down) {
                     Reply::Redraw
                 } else {
                     Reply::Nothing
@@ -396,6 +406,9 @@ impl<H: Host> View<'_, H> {
         if self.flowing()
             && let Some(r) = self.flow_pen(e, ms)
         {
+            return r;
+        }
+        if let Some(r) = self.songs_pen(e, ms) {
             return r;
         }
         match e {
@@ -600,6 +613,7 @@ impl<H: Host> View<'_, H> {
                 }
                 match self.s.list.event(e, view, ms) {
                     Answer::Moved => Reply::Animate,
+                    _ if self.letters_linger() => Reply::Animate,
                     _ => Reply::Nothing,
                 }
             }
