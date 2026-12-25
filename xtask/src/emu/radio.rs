@@ -1,0 +1,445 @@
+//! The emulator plays a station (R1061): rp-today over the emulated cable
+//! with a relay on the PC's end that carries the X51v's own connections
+//! (`RPNET PIPE` and `PIPE2`, as `xtask relay-start` does, R1046, R1051) to
+//! servers kept inside this program: an internet station with its song
+//! titles, a cover search and its pictures. The owner's sequences are played
+//! on the screen and every step's screen and the sound itself are kept.
+//!
+//! Iterate: the textbook test streams from a real station (its songs, its
+//! speed and its silence another's, never twice the same) or fakes the
+//! player inside a unit test (no cable, no screen, no sound chip). Ours
+//! answers the very lines the dock's relay answers, from this program's
+//! memory: the whole path runs, dial to loudspeaker, the same every run,
+//! with no network, and the recording says what was heard and when.
+
+use super::apps::Hands;
+use super::game::ram_log;
+use super::happy::{at_rest, card, song_long, tap, tap_at};
+#[allow(clippy::wildcard_imports)]
+use super::*;
+use rp_app::Program as _;
+use rp_app_music::{MusicApp, Spot, Tab, Target};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The PC's time the relay gives: the card's day (`apps::NOON`) at noon.
+const PC_UTC: i64 = 19_723 * 86_400 + 12 * 3600;
+/// The stations' sound: 128 kbit/s, whole frames, so it loops whole.
+const TONE: &[u8] = include_bytes!("../../../lib/mp3/data/tone-48k.mp3");
+/// The covers the search finds.
+const COVERS: [&[u8]; 2] = [
+    include_bytes!("../../../shell/pim/src/jpeg_fixtures/base420.jpg"),
+    include_bytes!("../../../lib/opus/data/cover-front.jpg"),
+];
+/// Bytes of sound between a station's titles.
+const METAINT: usize = 16_000;
+/// The stations on the dial, and the song each says it plays.
+const STATIONS: [(&str, &str, &str); 6] = [
+    ("one", "Harbor Lights FM", "Neon Arcade - Lucid Dreams"),
+    ("two", "Low Tide Lo-fi", "Northwind - Blue Hour"),
+    ("three", "Ferry Lane Jazz", "The Gulls - Quarter Past Rain"),
+    ("four", "Study Beats", "Paper Lamps - Desk Weather"),
+    ("five", "Night Plaza", "Mirror Pool - Fountain Level"),
+    ("six", "Rainy Room", "Slow Glass - Window Seat"),
+];
+
+/// One of the X51v's connections as the relay holds it.
+struct Lane {
+    host: String,
+    asked: Vec<u8>,
+    out: VecDeque<u8>,
+    /// A station playing: which, since when, its bytes sent so far.
+    live: Option<(usize, Instant, usize)>,
+}
+
+impl Lane {
+    /// The request whole: what its host answers.
+    fn answer(&mut self, seen: &mut Vec<String>) {
+        if self.live.is_some() || !self.asked.ends_with(b"\r\n\r\n") {
+            return;
+        }
+        let text = String::from_utf8_lossy(&self.asked).into_owned();
+        self.asked.clear();
+        let path = text.split(' ').nth(1).unwrap_or("/").to_string();
+        seen.push(format!("{}{path}", self.host));
+        if self.host == "station.test" {
+            let k = STATIONS
+                .iter()
+                .position(|s| path.trim_start_matches('/') == s.0)
+                .unwrap_or(0);
+            self.out.extend(
+                format!(
+                    "ICY 200 OK\r\nicy-name:{}\r\nicy-br:128\r\nicy-metaint:{METAINT}\r\ncontent-type:audio/mpeg\r\n\r\n",
+                    STATIONS[k].1
+                )
+                .bytes(),
+            );
+            self.live = Some((k, Instant::now(), 0));
+        } else if self.host == "api.deezer.com" {
+            let n = usize::from(!path.to_ascii_lowercase().contains("lucid"));
+            self.out.extend(
+                format!(
+                    "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{{\"data\":[{{\"album\":{{\"cover_medium\":\"https:\\/\\/covers.test\\/{n}.jpg\"}}}}]}}"
+                )
+                .bytes(),
+            );
+        } else {
+            let n = usize::from(path.contains('1'));
+            self.out
+                .extend(b"HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\n\r\n");
+            self.out.extend(COVERS[n]);
+        }
+    }
+
+    /// A station's sound up to now: four seconds at once, then half again
+    /// its own speed (an emulator behind the PC's clock never waits on it).
+    fn play_on(&mut self) {
+        let Some((k, since, sent)) = &mut self.live else {
+            return;
+        };
+        let due = 64_000 + since.elapsed().as_millis() as usize * 24;
+        while *sent < due && self.out.len() < 32_000 {
+            self.out.push_back(TONE[*sent % TONE.len()]);
+            *sent += 1;
+            if sent.is_multiple_of(METAINT) {
+                let mut t = format!("StreamTitle='{}';", STATIONS[*k].2).into_bytes();
+                t.resize(t.len().next_multiple_of(16), 0);
+                self.out.push_back((t.len() / 16) as u8);
+                self.out.extend(t);
+            }
+        }
+    }
+}
+
+/// The relay: every line of the image's answered until `stop`; what its
+/// connections asked for goes to `seen`.
+fn relay(port: u16, stop: &AtomicBool, seen: &std::sync::Mutex<Vec<String>>) -> Result<(), String> {
+    let mut s = usb_connect(port)?;
+    s.set_read_timeout(Some(Duration::from_millis(20)))
+        .map_err(|e| e.to_string())?;
+    let _ = s.set_nodelay(true);
+    let mut lanes: [Option<Lane>; 2] = [None, None];
+    let (mut line, mut buf) = (Vec::new(), VecDeque::<u8>::new());
+    let more = |buf: &mut VecDeque<u8>, s: &mut std::net::TcpStream| -> Result<bool, String> {
+        let mut b = [0u8; 4096];
+        match s.read(&mut b) {
+            Ok(0) => Ok(false),
+            Ok(n) => {
+                buf.extend(&b[..n]);
+                Ok(true)
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(!stop.load(Ordering::Relaxed))
+            }
+            // (the emulator ended)
+            Err(_) => Ok(false),
+        }
+    };
+    loop {
+        let Some(b) = buf.pop_front() else {
+            if stop.load(Ordering::Relaxed) || !more(&mut buf, &mut s)? {
+                return Ok(());
+            }
+            continue;
+        };
+        if b != b'\n' {
+            line.push(b);
+            continue;
+        }
+        let text = String::from_utf8_lossy(&line).trim_end().to_string();
+        line.clear();
+        let Some(at) = text.find("RPNET ") else {
+            continue;
+        };
+        let w: Vec<&str> = text[at..].split(' ').collect();
+        let num = |k: usize| w.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        let refuse = |why: u16| format!("RPNET {why} 0\n").into_bytes();
+        let ok = |b: &[u8]| [format!("RPNET 200 {}\n", b.len()).as_bytes(), b].concat();
+        let answer = match (w[1], w.get(2).copied().unwrap_or("")) {
+            ("PING", _) => format!("RPNET 200 0 {PC_UTC} 0\n").into_bytes(),
+            ("PIPE" | "PIPE2", verb) => {
+                let n = match verb {
+                    "CALL" | "DATA" => num(3),
+                    "DIAL" => num(4),
+                    _ => 0,
+                };
+                while buf.len() < n {
+                    if !more(&mut buf, &mut s)? {
+                        return Ok(());
+                    }
+                }
+                let body: Vec<u8> = buf.drain(..n).collect();
+                let lane = &mut lanes[usize::from(w[1] == "PIPE2")];
+                match verb {
+                    "DIAL" => {
+                        let host = String::from_utf8_lossy(&body).into_owned();
+                        let ours = ["station.test", "api.deezer.com", "covers.test"];
+                        if ours.contains(&host.as_str()) {
+                            *lane = Some(Lane {
+                                host,
+                                asked: Vec::new(),
+                                out: VecDeque::new(),
+                                live: None,
+                            });
+                            ok(b"")
+                        } else {
+                            let mut v = seen.lock().map_err(|e| e.to_string())?;
+                            v.push(format!("{host} refused"));
+                            refuse(502)
+                        }
+                    }
+                    "DATA" => match lane {
+                        Some(l) => {
+                            l.asked.extend(&body);
+                            l.answer(&mut *seen.lock().map_err(|e| e.to_string())?);
+                            l.play_on();
+                            let k = l.out.len().min(num(4));
+                            let b: Vec<u8> = l.out.drain(..k).collect();
+                            if b.is_empty() && l.live.is_none() && l.host != "station.test" {
+                                // answered whole: the far end closes, as
+                                // HTTP/1.0's does
+                                if l.asked.is_empty() && body.is_empty() {
+                                    *lane = None;
+                                    refuse(410)
+                                } else {
+                                    ok(b"")
+                                }
+                            } else {
+                                ok(&b)
+                            }
+                        }
+                        None => refuse(410),
+                    },
+                    "SHUT" => {
+                        *lane = None;
+                        ok(b"")
+                    }
+                    // LegacySync: not on this PC
+                    "CALL" => refuse(504),
+                    _ => refuse(502),
+                }
+            }
+            _ => refuse(404),
+        };
+        if s.write_all(&answer).is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// The station lists as the X51v keeps them on its card, each naming
+/// [`STATIONS`], of a day far ahead (never asked for anew).
+fn lists() -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    use rp_player::radiodir::{HEAD, List, Writer};
+    [List::Popular, List::Genres, List::Places]
+        .into_iter()
+        .map(|list| {
+            let mut file = vec![0u8; HEAD];
+            let mut put = |sector: u32, b: &[u8]| {
+                let at = sector as usize * 512;
+                if file.len() < at + b.len() {
+                    file.resize(at + b.len(), 0);
+                }
+                file[at..at + b.len()].copy_from_slice(b);
+                true
+            };
+            let mut w = Writer::new(!matches!(list, List::Popular));
+            for (k, (key, name, _)) in STATIONS.iter().enumerate() {
+                let group = if k < 3 { "Lo-fi" } else { "Jazz" };
+                let line = format!(
+                    "Z\thttp://station.test/{key}\t{name}\t{group}, Finland\t128K MP3\t{}\tradio:{key}\n",
+                    90 - k
+                );
+                if !w.add(line.as_bytes(), group.as_bytes(), &mut put) {
+                    return Err(format!("radio: {name} not on the list"));
+                }
+            }
+            let n = w.finish(60_000, &mut put).ok_or("radio: no list")?;
+            file.truncate(n);
+            Ok((list.path(), file))
+        })
+        .collect()
+}
+
+/// Where the Music app draws `t`, on its Now Playing or its Radio page.
+fn place(t: Target, radio: bool) -> Result<rp_app::Rect, String> {
+    let mut m = MusicApp::new(rp_app::system::System::DEFAULT);
+    if radio {
+        m.show_music_tuner(
+            b"T\t6\t0\t6\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n",
+            0,
+            &[],
+        );
+    } else {
+        m.show_music_app(
+            Tab::Now,
+            b"0|Blue Hour 1|Northwind|Blue Hour|1|60\n",
+            b"P 0 4 60 0 0 0 153\nQ 0 0\n",
+        );
+    }
+    // (the deck's pieces as the card gives them: without them the page
+    // waits, its keys not drawn)
+    let mut cx = crate::app_mockups::mock_ctx();
+    let words = rp_draw::pics::Pics::words(&rp_app::kit::PIC_CLASSES);
+    let store: &'static mut [u32] = Box::leak(vec![0; words].into_boxed_slice());
+    cx.pics = Some(Box::leak(Box::new(rp_draw::pics::Pics::new(
+        store,
+        &rp_app::kit::PIC_CLASSES,
+    ))));
+    let files: &'static [crate::usb::CardFile] =
+        Box::leak(crate::music_mockups::card_files().into_boxed_slice());
+    m.show_deck_art(&cx, &|stem| {
+        let f = files.iter().find(|f| f.1.as_bytes() == stem);
+        f.map_or(&[][..], |f| f.0.as_slice())
+    });
+    m.draw(&mut Box::new(rp_draw::Frame::new()), &cx);
+    m.spot(Spot::Music(t))
+        .ok_or_else(|| format!("radio: the Music app drew no {t:?}"))
+}
+
+/// `cargo xtask emu-radio`: the owner's sequence of kit 10's photos on the
+/// emulator, dock and all: a card song playing, a station from the dial over
+/// it, Now Playing with its song's cover, Pause, Play. Each step's screen is
+/// kept (`target/emulator/apps-radio-*.ppm`), the run log and the sound too.
+pub fn radio(root: &Path) -> Result<(), String> {
+    if !has_usb_model(root) {
+        return Err("radio: this emulator has no USB controller model".into());
+    }
+    crate::osbuild::build(root)?;
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let sd = scratch(root, "radio-card.img")?;
+    let mut files = vec![
+        ("Music/A1.mp3", song_long("Blue Hour", 1, COVERS[0], 40)),
+        ("Music/B1.mp3", song_long("Harbor", 1, COVERS[1], 40)),
+    ];
+    files.extend(lists()?);
+    card(root, &sd, &files)?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let wav = scratch(root, "radio.wav")?;
+    let _ = std::fs::remove_file(&wav);
+    let wav_path = if hands.wsl {
+        to_wsl_path(&wav)
+    } else {
+        wav.display().to_string()
+    };
+    let mut args: Vec<String> = usb_args(18).into();
+    args.extend([
+        "-icount".into(),
+        "shift=0".into(),
+        "-audiodev".into(),
+        format!("wav,id=snd,path={wav_path}{WAV_VOICE}"),
+        "-machine".into(),
+        "audiodev=snd".into(),
+    ]);
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (stop, seen) = (AtomicBool::new(false), std::sync::Mutex::new(Vec::new()));
+    let log = std::cell::RefCell::new(String::new());
+    let walk = || -> Result<(), String> {
+        let shot = |name: &str| hands.dump(&format!("radio-{name}")).map(|_| ());
+        at_rest(&hands, "radio-0-today")?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        // Music's page, its record tapped: the app
+        super::happy::music_opened(&hands, &mut qmp)?;
+        shot("1-app")?;
+        hands.play(&mut qmp, &tap(place(Target::Player(1), false)?))?;
+        hands.hold(6000)?;
+        shot("2-card-song")?;
+        hands.play(&mut qmp, &tap(place(Target::Tuner, false)?))?;
+        hands.hold(4000)?;
+        shot("3-dial")?;
+        let g = place(Target::Dial, true)?;
+        let x = g.x + g.w / 2 + 2 * rp_app_music::tuner::TICK + 1;
+        hands.play(&mut qmp, &tap_at((x, g.y + 70)))?;
+        hands.hold(15_000)?;
+        shot("4-tuned")?;
+        hands.play(&mut qmp, &tap(place(Target::Tab(0), true)?))?;
+        hands.hold(8000)?;
+        shot("5-now")?;
+        hands.hold(500)?;
+        shot("5b-now-half-a-second-on")?;
+        hands.play(&mut qmp, &tap(place(Target::Player(1), false)?))?;
+        hands.hold(4000)?;
+        shot("6-paused")?;
+        hands.play(&mut qmp, &tap(place(Target::Player(1), false)?))?;
+        hands.hold(6000)?;
+        shot("7-on")?;
+        Ok(())
+    };
+    let run = || -> Result<(), String> {
+        std::thread::scope(|t| {
+            let r = t.spawn(|| relay(18, &stop, &seen));
+            let done = walk();
+            let text = ram_log(root, hands.wsl);
+            stop.store(true, Ordering::Relaxed);
+            let relayed = r.join().map_err(|_| "radio: the relay fell".to_string())?;
+            if let Ok(text) = text {
+                *log.borrow_mut() = text;
+            }
+            done.and(relayed)
+        })
+    };
+    let ran = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: "OS: starting from the card",
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&run),
+            then: None,
+            timeout: Duration::from_secs(900),
+        },
+    );
+    let log = log.into_inner();
+    let seen = seen.into_inner().map_err(|e| e.to_string())?;
+    let kept = dir.join("radio-runlog.txt");
+    std::fs::write(&kept, &log).map_err(|e| format!("{}: {e}", kept.display()))?;
+    for s in &seen {
+        eprintln!("    radio: the X51v's own connection: {s}");
+    }
+    ran?;
+    if crashed(&log) {
+        return Err(format!("radio: the image crashed:{log}"));
+    }
+    if !seen.iter().any(|s| s == "station.test/three") {
+        return Err(format!("radio: the station tapped never played: {seen:?}"));
+    }
+    eprintln!(
+        "    radio OK (screens target/emulator/apps-radio-*.ppm, {})",
+        kept.display()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every key the walk taps is on its page.
+    #[test]
+    fn the_walks_keys_are_drawn() {
+        for (t, radio) in [
+            (Target::Player(1), false),
+            (Target::Tuner, false),
+            (Target::Dial, true),
+            (Target::Tab(0), true),
+        ] {
+            let r = place(t, radio);
+            std::eprintln!("{t:?}: {r:?}");
+            assert!(r.is_ok(), "{t:?}: {r:?}");
+        }
+    }
+}

@@ -75,13 +75,13 @@ const LIMIT: u32 = 900;
 /// OS on the X51v on 2026-12-04 while the watcher couldn't run.
 const IN_GAME: u32 = 45;
 /// The tap at `r`'s middle.
-fn tap(r: rp_draw::Rect) -> [Input; 2] {
+pub(super) fn tap(r: rp_draw::Rect) -> [Input; 2] {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     [Input::PenDown { x, y }, Input::PenUp { x, y }]
 }
 
 /// The tap at a point.
-fn tap_at((x, y): (u16, u16)) -> [Input; 2] {
+pub(super) fn tap_at((x, y): (u16, u16)) -> [Input; 2] {
     [Input::PenDown { x, y }, Input::PenUp { x, y }]
 }
 
@@ -149,7 +149,11 @@ impl Model {
 /// own, with the owner's `valve` and the emulator's end on its line) when
 /// both are here, else the probe as Half-Life's file, written to `sd`.
 /// What the game is.
-fn card(root: &Path, sd: &Path, more: &[(&str, Vec<u8>)]) -> Result<&'static str, String> {
+pub(super) fn card(
+    root: &Path,
+    sd: &Path,
+    more: &[(&str, Vec<u8>)],
+) -> Result<&'static str, String> {
     let built = crate::osbuild::dir(root);
     let mut files = Vec::new();
     files_under(&built, "", &mut files);
@@ -1060,7 +1064,7 @@ fn until(
 }
 
 /// The screen still below the bar for three looks a second apart.
-fn at_rest(hands: &Hands, name: &str) -> Result<Vec<u8>, String> {
+pub(super) fn at_rest(hands: &Hands, name: &str) -> Result<Vec<u8>, String> {
     let mut before = hands.dump(name)?;
     let mut still = 0;
     for _ in 0..120 {
@@ -1373,6 +1377,15 @@ fn glass(
 /// os-0029: "I should not be able to see the wallpaper from a full screen
 /// app"): its screen at rest, then Home back to Today.
 fn music_app(hands: &Hands, qmp: &mut crate::screen::Qmp, name: &str) -> Result<Vec<u8>, String> {
+    music_opened(hands, qmp)?;
+    let px = at_rest(hands, name)?;
+    hands.play(qmp, &[Input::Key(Key::Home)])?;
+    hands.hold(2000)?;
+    Ok(px)
+}
+
+/// The full-screen Music app opened from Today, by its page's record.
+pub(super) fn music_opened(hands: &Hands, qmp: &mut crate::screen::Qmp) -> Result<(), String> {
     use rp_app_home::{MUSIC, Pages};
     hands.play(qmp, &tap(rp_shell::START))?;
     hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row(PROGRAMS_ROW))))?;
@@ -1388,11 +1401,7 @@ fn music_app(hands: &Hands, qmp: &mut crate::screen::Qmp, name: &str) -> Result<
         .spot(rp_app_home::Hit::Music(rp_app_home::Target::Full))
         .ok_or("happy: the Music page drew no record")?;
     hands.play(qmp, &tap_at((r.x + 24, r.y + 24)))?;
-    hands.hold(3000)?;
-    let px = at_rest(hands, name)?;
-    hands.play(qmp, &[Input::Key(Key::Home)])?;
-    hands.hold(2000)?;
-    Ok(px)
+    hands.hold(3000)
 }
 
 /// The pixels (below the status bar) two screens differ in, of all.
@@ -1412,6 +1421,11 @@ const PROGRAMS_ROW: &str = "Programs";
 
 /// A song of `album` with `jpeg` in its tag (ID3v2.3), a tone its sound.
 fn song_with(album: &str, track: usize, jpeg: &[u8]) -> Vec<u8> {
+    song_long(album, track, jpeg, 1)
+}
+
+/// [`song_with`], its tone (3 s) `times` over.
+pub(super) fn song_long(album: &str, track: usize, jpeg: &[u8], times: usize) -> Vec<u8> {
     let mut tag = Vec::new();
     let mut frame = |id: &[u8; 4], body: &[u8]| {
         tag.extend_from_slice(id);
@@ -1428,7 +1442,9 @@ fn song_with(album: &str, track: usize, jpeg: &[u8]) -> Vec<u8> {
     let mut out = b"ID3\x03\0\0".to_vec();
     out.extend([21, 14, 7, 0].map(|s| (n >> s) as u8 & 0x7F));
     out.extend_from_slice(&tag);
-    out.extend_from_slice(include_bytes!("../../../lib/mp3/data/tone-48k.mp3"));
+    for _ in 0..times {
+        out.extend_from_slice(include_bytes!("../../../lib/mp3/data/tone-48k.mp3"));
+    }
     out
 }
 
