@@ -36,7 +36,11 @@ row with every new ADR that decides an area of code.
 | kernel/sched/ | 0010 |
 | kernel/ipc/ | 0016 |
 | kernel/os/ | 0003, 0006, 0008, 0010, 0016, 0039 |
-| kernel/pe/ | 0009 |
+| kernel/pe/ | 0009, 0043 |
+| personality/ce/host/ | 0043 |
+| personality/ce/testprog/ | 0043 |
+| personality/ce/api/ | 0043 |
+| hal/ce/ | 0043 |
 | ports/xash/ | 0039 |
 | ports/runner/ | 0039 |
 | ports/sys/src/module.rs | 0039 |

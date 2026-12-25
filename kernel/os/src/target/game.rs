@@ -25,9 +25,10 @@ use rp_hal_user::{
     BOARD_LARGE_WORD, BOARD_QUIT_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT,
     DMA_RING_START, DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, HANDED_MOST,
     HANDED_READ, HANDED_WORDS, HANDED_WRITE, ICACHE_LOCK_MOST, LOG_MOST, PROFILE_DRAIN,
-    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SLEEP_GPU_LINE, SYS_CACHE, SYS_CLOCK, SYS_DMA,
-    SYS_DMA_CHAIN, SYS_DMA_CTL, SYS_EXIT, SYS_HANDED, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG,
-    SYS_PROFILE, SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
+    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, PROGRAM_BOTH, PROGRAM_CODE, PROGRAM_CONST,
+    PROGRAM_PAGES, PROGRAM_VA, SLEEP_GPU_LINE, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_DMA_CHAIN,
+    SYS_DMA_CTL, SYS_EXIT, SYS_HANDED, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE,
+    SYS_PROGRAM, SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
 };
 use rp_hal_x51v::devices;
 use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
@@ -367,6 +368,8 @@ struct Run {
     space: AddressSpace,
     large: AddressSpace,
     large_len: u32,
+    /// The bytes at [`PROGRAM_VA`] the game asked for (`SYS_PROGRAM`).
+    program: u32,
     domains: Domains,
     /// The thread running now, and each thread's slot (0: the kernel's).
     current: Tid,
@@ -419,6 +422,7 @@ static RUN: Global<Run> = Global::new(Run {
     space: AddressSpace::process(0, domains::PARKED),
     large: AddressSpace::large(domains::PARKED),
     large_len: 0,
+    program: 0,
     // (O5 P6: 10-14 are the driver hosts')
     domains: Domains::up_to(rp_hal_pxa27x::hosts::FIRST_DOMAIN - 1),
     current: Tid(0),
@@ -1757,6 +1761,7 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
         }
         r.slot = slot;
         r.large_len = large;
+        r.program = 0;
         r.tail = tail;
         if tail > 0 {
             vm.map_phys_sections(
@@ -2446,6 +2451,7 @@ fn on_syscall(f: &mut Frame) {
         SYS_LARGE_CACHE => f.set_result(game_large_cache(f.arg(0))),
         SYS_PROFILE => f.set_result(game_profile(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
         SYS_LOG => f.set_result(game_log(f.arg(0), f.arg(1))),
+        SYS_PROGRAM => f.set_result(game_program(f.arg(0), f.arg(1), f.arg(2))),
         SYS_HANDED => f.set_result(game_handed(f.arg(0), f.arg(1), f.arg(2))),
         SYS_DMA_CHAIN => f.set_result(game_dma_chain(f.arg(0), f.arg(1), f.arg(2))),
         SYS_DMA_CTL => f.set_result(game_dma_ctl(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
@@ -2774,6 +2780,62 @@ fn game_log(va: u32, len: u32) -> u32 {
     }
     devices::log_append(&line[..len as usize]);
     0
+}
+
+const _: () = assert!(PROGRAM_VA == layout::PROCESS_IMAGE_BASE);
+
+/// `SYS_PROGRAM` (ADR-0043 rule 3): the game's own pages where a Windows
+/// Mobile program sits, then their rights. Its own slot only; a region
+/// there already (its image, a device window) refuses the pages. Pages both
+/// written and run are ADR-0009 rule 4's legacy opt-in, for these alone:
+/// ours keep code unwritable.
+#[inline(never)]
+fn game_program(op: u32, va: u32, len: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    if len == 0 || !len.is_multiple_of(4096) || len > STACKS_TOP - STACKS_LEN - PROGRAM_VA {
+        return ERR_BAD_CALL;
+    }
+    with_vm(|vm, r| {
+        let base = layout::slot_base(r.slot);
+        if op == PROGRAM_PAGES {
+            if r.program != 0 {
+                return ERR_BUSY;
+            }
+            let pages = Region {
+                start: base + PROGRAM_VA,
+                len,
+                prot: Prot::RW,
+                backing: Backing::Zero,
+            };
+            if r.space.map(&mut vm.region_pages(), pages).is_err() {
+                return ERR_BAD_CALL;
+            }
+            r.program = len;
+            return 0;
+        }
+        let prot = match op {
+            PROGRAM_CODE => Prot::RX,
+            PROGRAM_CONST => Prot::R,
+            PROGRAM_BOTH => Prot::RWX,
+            _ => return ERR_BAD_CALL,
+        };
+        let inside = va
+            .checked_sub(PROGRAM_VA)
+            .and_then(|at| at.checked_add(len))
+            .is_some_and(|end| end <= r.program);
+        if !inside || !va.is_multiple_of(4096) {
+            return ERR_NOT_YOURS;
+        }
+        if op == PROGRAM_BOTH {
+            r.space.allow_write_exec();
+        }
+        match vm.protect(&mut r.space, base + va, len, prot) {
+            Ok(()) => 0,
+            Err(_) => ERR_BAD_CALL,
+        }
+    })
 }
 
 /// `SYS_DMA_CHAIN`: a frame's chain in the controller's own form, read

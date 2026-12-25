@@ -494,11 +494,28 @@ text by cached lines: ADR-0023's ruling note) is ticked and the ratchet
 runs, so phase 4's work no longer waits on the gate.
 
 - [ ] Compatibility corpus defined (the games catalogue, `docs/research/3d-games-catalogue.md`: DESIGN.md §1.0); import-table scanner produces an API backlog ranked by what the catalogue needs first *(scanner done 2026-10-12: `tools/apiscan` -> `docs/research/api-backlog.md` from the owner's ROM; today's ranking is the ROM's own 519 modules, no games: the catalogue's games still to add)*
-  - [ ] Scan the catalogue's binaries on the card (they stay local; only interface facts are written: docs/CLEANROOM.md) and rank catalogue-first, as a games-ranked view beside the ROM's: `apiscan` needs a weighting or second-report option
+  - [ ] Scan the catalogue's binaries (they stay local; only interface facts are written: docs/CLEANROOM.md) and rank catalogue-first beside the ROM's *(the view built 2026-12-25, `apiscan --title`: [api-backlog-games.md](research/api-backlog-games.md), 8 titles, 470 functions, 359 of them `coredll`'s; left: the titles still packed in installers (Toy Golf, Stuntcar Extreme, Geo Rally), and the exit's plain apps (a calculator, a text editor), which need GDI sooner than the games do)*
 - [ ] coredll (core subset), aygshell basics, GDI on the software backend
 - [ ] GAPI (`gx.dll`)
 - [ ] Registry and file-system semantics matching CE
 - [ ] CAB installer (Windows Mobile's `wceload`): cabinet unpack, `_setup.xml` and `000` setup scripts, registry keys, shortcuts, setup DLLs in the sandbox; installs from the card first (ADR-0028 L2; the parsers exist: `rp-cab`, `rp-ce-setup`)
+
+**The order of work** (the design picked by the owner 2026-12-25, [design/legacy-layer.md](design/legacy-layer.md),
+[ADR-0043](adr/0043-running-windows-mobile-programs.md)): smallest program
+first, one stage at a time; each is done when its program runs in the
+emulator, and L3 and later also on the X51v. The function counts are new ones,
+from [research/legacy-layer.md](research/legacy-layer.md).
+
+- [x] **Interface:** the published numbers, binding, trap calls and handles in one crate, `rp-ce-api` *(2026-12-25: the loader and `hal/ce` bind through it; its trap calls and handles wait for their users in L1 and L2)*
+- [x] **L0, a program of ours starts and prints:** loader, tables, guards. *Proof:* `personality/ce/testprog/hello` (CeGCC) *(2026-12-25, emulator only, `cargo xtask emu-game --ce`: bound by number, twice, every check of its own passed, one of them code that rewrites itself. The program is built into `rp-ce`; reading one from storage a page at a time comes with L1)*
+- [ ] **L1, a Microsoft-built program starts and ends cleanly:** binding by number, the fault hand-over, exceptions, threads, thread storage. *Proof:* a test program of ours for each, one of them making the exit jump itself, then `rp-wmwifi` (ours, 33 imports, made for Windows Mobile) up to its first refused device call
+- [ ] **L2, a window:** window half, message order, the picture, GDI fills, text and blits, one dialog. *Proof:* HaRET's own dialog shown and closed (124 functions; what it does beyond that needs kernel mode and is refused)
+- [ ] **L3, a 2D game:** files, sound, GAPI, `GetProcAddress` misses, the 240 x 320 picture enlarged. *Proof:* Virtual Pool (software; the first Microsoft-built program to start, play and exit), then Stuntcar Extreme and Toy Golf (about 300 functions in all)
+- [ ] **L4, beside the shell:** an old program as a window among ours, the window directory, close and not-responding, `FindWindow` between programs. *Proof:* a plain calculator and a text editor (R1132)
+- [ ] **L5, 3D games:** GLES by Intel's numbers onto our renderer. *Proof:* Virtual Pool GLES, Geo Rally, COD2, then Heretic and Doom (427 functions)
+- [ ] **L6, install and keep:** CABs, setup DLLs, the file and registry views, shortcuts, removal that leaves nothing. *Proof:* Geo Rally installed from its CAB, played, removed
+- [ ] **L7, the heavy games:** C++ exceptions, recording, timers, code that writes code. *Proof:* THPS2, Enigmo, Quake III
+- [ ] **L8, applications:** COM, common controls, databases, `wininet` over our TLS. *Proof:* CityTime; then .NET CF (R1134) and Today plug-ins (R665)
 
 **Exit:** a set of simple WM5/6.x apps (calculator, a GAPI game, text editor) run unmodified.
 

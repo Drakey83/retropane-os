@@ -55,6 +55,9 @@ enum Which {
     /// `rp-game-probe`: every grant and call a game has, each checked;
     /// `cf` (`--cf`, R788): a CF card in too, the swap file on it.
     Probe { cf: bool },
+    /// `rp-ce` (`--ce`, ADR-0043): the Windows Mobile personality, which
+    /// loads our own Windows CE program and starts it.
+    Ce,
     /// The runner's user build (`cargo xtask xash-os`, os-build.md O4c-8)
     /// with its folder (`folder`: path on the card, bytes) and the owner's
     /// `valve` (`valve`: path on the card, file on this PC; read only).
@@ -81,6 +84,7 @@ impl Which {
     fn file_and_card(&self, root: &Path, release: &Path) -> Result<(Vec<u8>, usize), String> {
         let (pe, bytes) = match self {
             Self::Probe { .. } => (release.join("rp-game-probe.pe"), CARD_BYTES),
+            Self::Ce => (release.join("rp-ce.pe"), CARD_BYTES),
             Self::Runner { folder, valve, .. } => {
                 let game: u64 = valve
                     .iter()
@@ -140,7 +144,7 @@ fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
         let mut vol = rp_fat::AnyVolume::mount(&mut disk, start)
             .map_err(|e| format!("game: the card: {}", e.name()))?;
         let own: Vec<(String, std::path::PathBuf)> = match which {
-            Which::Probe { .. } => own_icon_files()
+            Which::Probe { .. } | Which::Ce => own_icon_files()
                 .into_iter()
                 .map(|(n, p)| (n.to_string(), p))
                 .collect(),
@@ -366,6 +370,20 @@ pub fn game(root: &Path) -> Result<(), String> {
 /// swap file made on it (CF first) and the store out to it and back.
 pub fn game_cf(root: &Path) -> Result<(), String> {
     probe_games(root, true)
+}
+
+/// `cargo xtask emu-game --ce` (ADR-0043): our own Windows CE program
+/// (`personality/ce/testprog`) loaded and run by the personality, twice,
+/// every check of its own passed.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_ce(root: &Path) -> Result<(), String> {
+    check(root, &Which::Ce, GAMES, 180, 1200)?;
+    eprintln!(
+        "    game --ce OK: a Windows CE program built with an ordinary CE toolchain ran twice in user mode on our own loader and coredll (emulator)"
+    );
+    Ok(())
 }
 
 fn probe_games(root: &Path, cf: bool) -> Result<(), String> {
@@ -947,6 +965,7 @@ game: the run log so far:
     // the runner's banner).
     let logged = want(match which {
         Which::Probe { .. } => "probe: the run log takes a game's line",
+        Which::Ce => "hello from a Windows CE program",
         Which::Runner { .. } => XASH_BANNER,
     })?;
     // Game Mode's full tier (O4c-6c): the swap file made at the first game
@@ -982,6 +1001,13 @@ game: the run log so far:
         .filter(|l| l.contains("game: the card started again after the game"))
         .count();
     for l in [kernel, read, logged, ended, costs, made] {
+        eprintln!("    {}", l.trim());
+    }
+    // ADR-0043's costs: the load, the pages, a call
+    for l in log
+        .lines()
+        .filter(|l| l.contains("ce: ") || l.contains("hello: "))
+    {
         eprintln!("    {}", l.trim());
     }
     for l in &tiers {
@@ -1027,9 +1053,15 @@ game: the run log so far:
             "game: {reads} of the {rounds} games were read from the card"
         ));
     }
+    // (the personality's program answers 0x600D and its failed checks)
+    let good = if matches!(which, Which::Ce) {
+        "0x600d0000"
+    } else {
+        "0x0"
+    };
     let report_lines = log
         .lines()
-        .filter(|l| l.contains(&format!("{end_line}0x0 ")))
+        .filter(|l| l.contains(&format!("{end_line}{good} ")))
         .count();
     if report_lines != rounds {
         return Err(format!(
@@ -1044,7 +1076,12 @@ game: the run log so far:
         .filter_map(|w| u32::from_str_radix(w.trim().trim_start_matches("0x"), 16).ok())
         .collect();
     match report.first() {
-        Some(0) => {}
+        Some(0) if !matches!(which, Which::Ce) => {}
+        // (its WinMain's answer: 0x600D, and how many checks failed)
+        Some(0x600D_0000) if matches!(which, Which::Ce) => {}
+        Some(code) if matches!(which, Which::Ce) => {
+            return Err(format!("game: the CE program ended with {code:#x}:{log}"));
+        }
         Some(code) if matches!(which, Which::Runner { .. }) => {
             return Err(format!("game: the runner ended with {code:#x}:{log}"));
         }

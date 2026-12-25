@@ -265,6 +265,15 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 256,
         device: OnDevice::NeverReturns,
     },
+    // The Windows Mobile personality (ADR-0043), a file on storage read
+    // only when an old program starts, never part of the OS image. A
+    // first budget, set from what it measures.
+    Budget {
+        image: "rp-ce",
+        max_load: 64 * 1024,
+        max_zero: 4096,
+        device: OnDevice::NeverReturns,
+    },
     // Threads test harness (ADR-0010): scheduler tables (~4 KiB, .bss) and
     // the harness itself; one image per subsystem's test keeps each budget
     // honest instead of piling every test into one image.
