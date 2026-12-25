@@ -109,8 +109,10 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         }
         // `video_show`'s steps without its scaler (1:1 here: its filter
         // code is kilobytes rp-today has no room for): the stream off, the
-        // overlay clock on, the plane's registers, the stream on last; the
-        // gamma bit the graphics plane's.
+        // overlay clock on, the plane's registers; the gamma bit the
+        // graphics plane's. The stream goes on with the new frame's flip
+        // ([`Self::fade_rise`]): switched on here, whatever the line, it
+        // showed one mixed refresh (night-2700g-ends2: 8 of 8).
         let plane = VideoPlane::new(
             VideoFormat::Rgb565,
             rp_mbx_render::W,
@@ -128,7 +130,8 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let c = e.regs.read32(lreg::VOVRCLK);
         e.regs.write32(lreg::VOVRCLK, c | 1);
         for (offset, value) in plane.registers(over, gamma) {
-            e.regs.write32(offset, value);
+            let off = if offset == lreg::VSCADR { 1 << 31 } else { 0 };
+            e.regs.write32(offset, value & !off);
         }
         self.fade = Some(Fade::Armed);
         Ok(())
@@ -156,8 +159,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             // the caller.
             Fade::Armed | Fade::Drawn => return Some(clock.now_us().wrapping_add(1_000)),
         };
-        let start = *rp_drv_mbx_display::BLANK_LINES.start();
-        let end = *rp_drv_mbx_display::BLANK_LINES.end();
+        let (start, end) = super::FLIP_LINES;
         if self.scan().is_some()
             && let Some(Step::Wait(t)) = self.reach_line(start, end, clock)
         {
@@ -210,6 +212,18 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         }
     }
 
+    /// The fade's frame is about to flip: the old picture's plane on first,
+    /// on the flip lines both (the caller flips at once), so the old look
+    /// stays what is seen.
+    pub(crate) fn fade_rise(&mut self) {
+        if self.fade == Some(Fade::Drawn) {
+            self.two_d.wait_flip_lines();
+            let (e, _) = self.two_d.parts();
+            let v = e.regs.read32(lreg::VSCADR);
+            e.regs.write32(lreg::VSCADR, v | 1 << 31);
+        }
+    }
+
     /// The fade's frame went on screen (its flip): the fade starts now.
     pub(crate) fn fade_flipped<C: Clock>(&mut self, clock: &mut C) {
         if self.fade == Some(Fade::Drawn) {
@@ -234,8 +248,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if !self.two_d.depth_shown() {
             return None;
         }
-        let start = *rp_drv_mbx_display::BLANK_LINES.start();
-        let end = *rp_drv_mbx_display::BLANK_LINES.end();
+        let (start, end) = super::FLIP_LINES;
         if self.scan().is_some()
             && let Some(Step::Wait(t)) = self.reach_line(start, end, clock)
         {

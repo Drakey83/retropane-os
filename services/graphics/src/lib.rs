@@ -464,6 +464,10 @@ pub enum Step {
 /// The scan line a posted flip has surely landed by (taken at 643).
 const POSTED_BY: u32 = 644;
 
+/// The lines a few plane writes may begin on, for [`Graphics::reach_line`]
+/// (past 644: the next refresh's; `rp_drv_mbx_display::flip_start`).
+const FLIP_LINES: (u32, u32) = (rp_drv_mbx_display::FLIP_FROM, scan::X51V_60HZ.total + 1);
+
 /// How long to wait before looking at the 2D engine again (it has no
 /// prediction; a full-screen 2D frame takes milliseconds).
 const TWO_D_POLL_US: u32 = 200;
@@ -1003,7 +1007,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     }
 
     /// The held 2D frame (no scene) flipped once the scan is within
-    /// [`FLIP_LEAD_US`] of the blanking (the renderer's flip waits the
+    /// [`FLIP_LEAD_US`] of the flip lines (the renderer's flip waits the
     /// rest, at most that), else a wait until then: the CPU doesn't wait a
     /// refresh for it (R115). A clock with no measured scan flips at once,
     /// as before.
@@ -1038,15 +1042,22 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Step::Wait(self.when_line(POSTED_BY, clock));
         } else if let Some(sc) = self.scan() {
             let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);
-            let start = *rp_drv_mbx_display::BLANK_LINES.start();
-            let from = start.saturating_sub(lead);
+            let from = rp_drv_mbx_display::FLIP_FROM.saturating_sub(lead);
             let line = self.scan_line();
-            if !(from..=*rp_drv_mbx_display::BLANK_LINES.end()).contains(&line) {
+            // An opening's first flip puts the video plane on, its place
+            // written before line 643; any other has the flip lines too.
+            let go = if self.two_d.depth_starts() {
+                (from..*rp_drv_mbx_display::PLACE_LINES.end()).contains(&line)
+            } else {
+                line >= from || rp_drv_mbx_display::flip_start(line)
+            };
+            if !go {
                 return Step::Wait(self.when_line(from, clock));
             }
         }
         self.job = Job::None;
         if posted.is_none() {
+            self.fade_rise();
             self.two_d.flip();
         }
         self.fade_flipped(clock);

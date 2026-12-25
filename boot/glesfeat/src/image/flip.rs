@@ -63,7 +63,7 @@ fn post(e: &mut Engine<Mmio>, vram: &mut [u8], at: usize, k: usize) {
 /// Today's flip: spins until the blanking, then writes.
 fn write(e: &mut Engine<Mmio>, w: &mut Watch, k: usize) {
     let t0 = rt::ticks();
-    while !rp_drv_mbx_display::in_blanking(&mut e.regs) && us_since(t0) < GIVE_UP_US {
+    while !(640..=644).contains(&line(e)) && us_since(t0) < GIVE_UP_US {
         let _ = w.tick(&mut e.regs, rt::ticks());
     }
     e.regs.write32(dreg::GSCADR, scadr(k));
@@ -203,7 +203,7 @@ pub(super) fn run(e: &mut Engine<Mmio>, vram: &mut [u8]) {
     layer(e, vram, &mut f, taken);
     reglist::cancel(&mut e.regs);
     let t0 = rt::ticks();
-    while !rp_drv_mbx_display::in_blanking(&mut e.regs) && us_since(t0) < GIVE_UP_US {}
+    while !(640..=644).contains(&line(e)) && us_since(t0) < GIVE_UP_US {}
     e.regs.write32(dreg::GSCADR, found[0]);
     log!(
         "P: done, GSCADR back to 0x{:08x}, DLLCTRL found 0x{:08x} and left with nothing posted",
