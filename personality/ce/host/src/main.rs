@@ -11,8 +11,9 @@ fn main() {}
 
 #[cfg(target_os = "none")]
 mod host {
+    use rp_ce_api::{Dll, Entry, Key, Library, entry, sorted};
     use rp_ce_load::{Memory, describe, load};
-    use rp_hal_ce::{HZ, Pages, function, guard, missing_at, start, ticks};
+    use rp_hal_ce::{At, HZ, Pages, guard, missing_at, start, ticks};
     use rp_hal_user::{LOG_MOST, exit, log};
 
     rp_hal_user::entry!(main);
@@ -24,6 +25,29 @@ mod host {
     /// that isn't here.
     const NOT_LOADED: u32 = 0xCE00_0001;
     const NOT_HERE: u32 = 0xCE00_0002;
+
+    /// `coredll` as we have it: each name checked against the published
+    /// list while this is built, then found by its number.
+    static COREDLL: [Entry<At>; rp_hal_ce::COREDLL.len()] = {
+        let ours = rp_hal_ce::COREDLL;
+        let mut list = [entry(Dll::Coredll, ours[0].0, ours[0].1); rp_hal_ce::COREDLL.len()];
+        let mut i = 1;
+        while i < ours.len() {
+            list[i] = entry(Dll::Coredll, ours[i].0, ours[i].1);
+            i += 1;
+        }
+        sorted(list)
+    };
+
+    /// Our function for `key` of the library `dll`.
+    fn function(dll: &[u8], key: Key<'_>) -> Option<u32> {
+        match Dll::named(dll)? {
+            Dll::Coredll => Library::new(Dll::Coredll, &COREDLL)
+                .find(key)
+                .map(At::address),
+            _ => None,
+        }
+    }
 
     struct Own(Pages);
 

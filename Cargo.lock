@@ -925,7 +925,6 @@ dependencies = [
 name = "rp-hal-ce"
 version = "0.0.0"
 dependencies = [
- "rp-ce-api",
  "rp-hal-api",
  "rp-hal-mem",
  "rp-hal-user",

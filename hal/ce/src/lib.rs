@@ -1,6 +1,6 @@
 //! The edge between a Windows Mobile program and RetroPane's own system
 //! libraries (ADR-0043): the program's pages ([`Pages`]), its start, and
-//! the functions it calls ([`function`]). All the `unsafe` an old program
+//! the functions it calls ([`COREDLL`]). All the `unsafe` an old program
 //! brings is in this crate (only `hal/*` may hold any).
 //!
 //! Rule 0. Windows Mobile's `coredll.dll` is a file mapped into every
@@ -32,7 +32,7 @@ mod calls;
 mod pages;
 
 #[cfg(target_os = "none")]
-pub use calls::{HZ, function, ticks};
+pub use calls::{At, COREDLL, HZ, ticks};
 #[cfg(target_os = "none")]
 pub use pages::{Pages, start};
 

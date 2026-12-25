@@ -9,7 +9,6 @@
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 
-use rp_ce_api::{Dll, Entry, Key, Library, entry, sorted};
 use rp_hal_api::RegisterBus;
 use rp_hal_user::{
     BOARD_LARGE_WORD, Device, LARGE_SECTIONS, PROGRAM_VA, Window, board_word, exit, log, sleep,
@@ -349,101 +348,95 @@ extern "C" fn nothing() -> c_int {
 
 /// Where a function is.
 #[derive(Clone, Copy)]
-struct At(*const ());
+pub struct At(*const ());
 // SAFETY: the address of code, which nothing changes.
 unsafe impl Sync for At {}
 
-/// `coredll` as we have it: each name checked against the published list
-/// while this is built, bound by its number (rp-ce-api).
-static COREDLL: [Entry<At>; 75] = sorted([
-    core("malloc", malloc as *const ()),
-    core("free", free as *const ()),
-    core("calloc", calloc as *const ()),
-    core("realloc", realloc as *const ()),
-    core("LocalAlloc", local_alloc as *const ()),
-    core("LocalFree", local_free as *const ()),
-    core("memcpy", st::mem_move as *const ()),
-    core("memmove", st::mem_move as *const ()),
-    core("memset", st::mem_set as *const ()),
-    core("memcmp", st::mem_cmp as *const ()),
-    core("memchr", st::mem_chr as *const ()),
-    core("strlen", st::len::<u8> as *const ()),
-    core("wcslen", st::len::<u16> as *const ()),
-    core("strcpy", st::cpy::<u8> as *const ()),
-    core("wcscpy", st::cpy::<u16> as *const ()),
-    core("strcat", st::cat::<u8> as *const ()),
-    core("wcscat", st::cat::<u16> as *const ()),
-    core("strncpy", st::ncpy::<u8> as *const ()),
-    core("wcsncpy", st::ncpy::<u16> as *const ()),
-    core("strncat", st::ncat::<u8> as *const ()),
-    core("wcsncat", st::ncat::<u16> as *const ()),
-    core("strcmp", st::cmp::<u8> as *const ()),
-    core("wcscmp", st::cmp::<u16> as *const ()),
-    core("strncmp", st::ncmp::<u8> as *const ()),
-    core("wcsncmp", st::ncmp::<u16> as *const ()),
-    core("_stricmp", st::icmp::<u8> as *const ()),
-    core("_wcsicmp", st::icmp::<u16> as *const ()),
-    core("_strnicmp", st::nicmp::<u8> as *const ()),
-    core("_wcsnicmp", st::nicmp::<u16> as *const ()),
-    core("strchr", st::chr::<u8> as *const ()),
-    core("wcschr", st::chr::<u16> as *const ()),
-    core("strrchr", st::rchr::<u8> as *const ()),
-    core("wcsrchr", st::rchr::<u16> as *const ()),
-    core("strstr", st::find::<u8> as *const ()),
-    core("wcsstr", st::find::<u16> as *const ()),
-    core("_strupr", st::upr::<u8> as *const ()),
-    core("_wcsupr", st::upr::<u16> as *const ()),
-    core("_strlwr", st::lwr::<u8> as *const ()),
-    core("_wcslwr", st::lwr::<u16> as *const ()),
-    core("atoi", st::number::<u8> as *const ()),
-    core("atol", st::number::<u8> as *const ()),
-    core("_wtol", st::number::<u16> as *const ()),
-    core("tolower", st::lower as *const ()),
-    core("towlower", st::lower as *const ()),
-    core("toupper", st::upper as *const ()),
-    core("towupper", st::upper as *const ()),
-    core("strtok", strtok as *const ()),
-    core("wcstok", wcstok as *const ()),
-    core("abs", abs as *const ()),
-    core("SetRect", set_rect as *const ()),
-    core("QueryPerformanceCounter", counter as *const ()),
-    core("QueryPerformanceFrequency", counter_rate as *const ()),
-    core("InterlockedIncrement", interlocked_up as *const ()),
-    core("InterlockedDecrement", interlocked_down as *const ()),
-    core("??2@YAPAXI@Z", malloc as *const ()),
-    core("??_U@YAPAXI@Z", malloc as *const ()),
-    core("??3@YAXPAX@Z", free as *const ()),
-    core("??_V@YAXPAX@Z", free as *const ()),
-    core("qsort", qsort as *const ()),
-    core("rand", rand as *const ()),
-    core("srand", srand as *const ()),
-    core("GetTickCount", get_tick_count as *const ()),
-    core("Sleep", sleep_ms as *const ()),
-    core("GetLastError", get_last_error as *const ()),
-    core("SetLastError", set_last_error as *const ()),
-    core("InitializeCriticalSection", section_clear as *const ()),
-    core("DeleteCriticalSection", section_clear as *const ()),
-    core("EnterCriticalSection", section_enter as *const ()),
-    core("LeaveCriticalSection", section_leave as *const ()),
-    core("OutputDebugStringW", debug_string as *const ()),
-    core("TerminateProcess", terminate_process as *const ()),
-    core("_fcloseall", nothing as *const ()),
-    core("_fpreset", nothing as *const ()),
-    core("fflush", nothing as *const ()),
-    core("FlushInstructionCache", flush_code as *const ()),
-]);
-
-const fn core(name: &str, at: *const ()) -> Entry<At> {
-    entry(Dll::Coredll, name, At(at))
-}
-
-/// Our function for `key` of the library `dll`: where it is.
-#[must_use]
-pub fn function(dll: &[u8], key: Key<'_>) -> Option<u32> {
-    match Dll::named(dll)? {
-        Dll::Coredll => Library::new(Dll::Coredll, &COREDLL)
-            .find(key)
-            .map(|at| at.0 as usize as u32),
-        _ => None,
+impl At {
+    /// Its address.
+    #[must_use]
+    pub fn address(self) -> u32 {
+        self.0 as usize as u32
     }
 }
+
+/// `coredll`'s functions here, by name. A constant, for the table above
+/// this crate to be made from while building (`personality/ce/host`): the
+/// names never reach the device.
+pub const COREDLL: [(&str, At); 75] = [
+    ("malloc", At(malloc as *const ())),
+    ("free", At(free as *const ())),
+    ("calloc", At(calloc as *const ())),
+    ("realloc", At(realloc as *const ())),
+    ("LocalAlloc", At(local_alloc as *const ())),
+    ("LocalFree", At(local_free as *const ())),
+    ("memcpy", At(st::mem_move as *const ())),
+    ("memmove", At(st::mem_move as *const ())),
+    ("memset", At(st::mem_set as *const ())),
+    ("memcmp", At(st::mem_cmp as *const ())),
+    ("memchr", At(st::mem_chr as *const ())),
+    ("strlen", At(st::len::<u8> as *const ())),
+    ("wcslen", At(st::len::<u16> as *const ())),
+    ("strcpy", At(st::cpy::<u8> as *const ())),
+    ("wcscpy", At(st::cpy::<u16> as *const ())),
+    ("strcat", At(st::cat::<u8> as *const ())),
+    ("wcscat", At(st::cat::<u16> as *const ())),
+    ("strncpy", At(st::ncpy::<u8> as *const ())),
+    ("wcsncpy", At(st::ncpy::<u16> as *const ())),
+    ("strncat", At(st::ncat::<u8> as *const ())),
+    ("wcsncat", At(st::ncat::<u16> as *const ())),
+    ("strcmp", At(st::cmp::<u8> as *const ())),
+    ("wcscmp", At(st::cmp::<u16> as *const ())),
+    ("strncmp", At(st::ncmp::<u8> as *const ())),
+    ("wcsncmp", At(st::ncmp::<u16> as *const ())),
+    ("_stricmp", At(st::icmp::<u8> as *const ())),
+    ("_wcsicmp", At(st::icmp::<u16> as *const ())),
+    ("_strnicmp", At(st::nicmp::<u8> as *const ())),
+    ("_wcsnicmp", At(st::nicmp::<u16> as *const ())),
+    ("strchr", At(st::chr::<u8> as *const ())),
+    ("wcschr", At(st::chr::<u16> as *const ())),
+    ("strrchr", At(st::rchr::<u8> as *const ())),
+    ("wcsrchr", At(st::rchr::<u16> as *const ())),
+    ("strstr", At(st::find::<u8> as *const ())),
+    ("wcsstr", At(st::find::<u16> as *const ())),
+    ("_strupr", At(st::upr::<u8> as *const ())),
+    ("_wcsupr", At(st::upr::<u16> as *const ())),
+    ("_strlwr", At(st::lwr::<u8> as *const ())),
+    ("_wcslwr", At(st::lwr::<u16> as *const ())),
+    ("atoi", At(st::number::<u8> as *const ())),
+    ("atol", At(st::number::<u8> as *const ())),
+    ("_wtol", At(st::number::<u16> as *const ())),
+    ("tolower", At(st::lower as *const ())),
+    ("towlower", At(st::lower as *const ())),
+    ("toupper", At(st::upper as *const ())),
+    ("towupper", At(st::upper as *const ())),
+    ("strtok", At(strtok as *const ())),
+    ("wcstok", At(wcstok as *const ())),
+    ("abs", At(abs as *const ())),
+    ("SetRect", At(set_rect as *const ())),
+    ("QueryPerformanceCounter", At(counter as *const ())),
+    ("QueryPerformanceFrequency", At(counter_rate as *const ())),
+    ("InterlockedIncrement", At(interlocked_up as *const ())),
+    ("InterlockedDecrement", At(interlocked_down as *const ())),
+    ("??2@YAPAXI@Z", At(malloc as *const ())),
+    ("??_U@YAPAXI@Z", At(malloc as *const ())),
+    ("??3@YAXPAX@Z", At(free as *const ())),
+    ("??_V@YAXPAX@Z", At(free as *const ())),
+    ("qsort", At(qsort as *const ())),
+    ("rand", At(rand as *const ())),
+    ("srand", At(srand as *const ())),
+    ("GetTickCount", At(get_tick_count as *const ())),
+    ("Sleep", At(sleep_ms as *const ())),
+    ("GetLastError", At(get_last_error as *const ())),
+    ("SetLastError", At(set_last_error as *const ())),
+    ("InitializeCriticalSection", At(section_clear as *const ())),
+    ("DeleteCriticalSection", At(section_clear as *const ())),
+    ("EnterCriticalSection", At(section_enter as *const ())),
+    ("LeaveCriticalSection", At(section_leave as *const ())),
+    ("OutputDebugStringW", At(debug_string as *const ())),
+    ("TerminateProcess", At(terminate_process as *const ())),
+    ("_fcloseall", At(nothing as *const ())),
+    ("_fpreset", At(nothing as *const ())),
+    ("fflush", At(nothing as *const ())),
+    ("FlushInstructionCache", At(flush_code as *const ())),
+];
