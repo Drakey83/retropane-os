@@ -1404,6 +1404,7 @@ impl Service {
         if let Some(s) = self.sink.as_mut() {
             s.tick(&mut self.host, port, now);
         }
+        self.sink_page_due(port, now);
         if let Some(p) = self.paging
             && now.wrapping_sub(p.since) > PAIR_MS
         {
@@ -1457,7 +1458,7 @@ impl Service {
             s.completed(got.completed, now);
         }
         for n in got.notes.into_iter().flatten() {
-            if self.sink_note(port, &n) {
+            if self.sink_note(port, &n, now) {
                 continue;
             }
             if let (Note::Secure(_, a), Some(p)) = (n, self.paging)
@@ -1651,10 +1652,23 @@ impl Service {
         }
     }
 
+    /// The headset that missed a page, paged again once its listening gap
+    /// has passed ([`Airtime::due`](rp_bt::airtime::Airtime::due)).
+    fn sink_page_due(&mut self, port: &mut Uart, now: u32) {
+        let Some(s) = self.sink.as_mut() else { return };
+        if !s.air.due(now) || s.stage() != crate::sink::Stage::Connecting || s.link.is_some() {
+            return;
+        }
+        let a = s.addr;
+        if self.host.page_bonded(port, &a).is_err() {
+            s.give_up("the radio refused the page");
+        }
+    }
+
     /// A link note that is the headset's (its link secure, a page it
     /// missed, its link gone); `true` when it was.
     #[inline(never)]
-    fn sink_note(&mut self, port: &mut Uart, n: &Note) -> bool {
+    fn sink_note(&mut self, port: &mut Uart, n: &Note, now: u32) -> bool {
         let Some(s) = self.sink.as_mut() else {
             return false;
         };
@@ -1702,11 +1716,9 @@ impl Service {
             Note::Refused(a, why)
                 if a == s.addr && crate::retry_page(why) && s.pages < crate::PAGES =>
             {
-                if self.host.page_bonded(port, &a).is_ok() {
-                    s.pages += 1;
-                } else {
-                    s.give_up("the radio refused the page");
-                }
+                // paged again after a listening gap, not at once
+                s.pages += 1;
+                s.air.missed(now);
                 true
             }
             Note::Refused(a, _) if a == s.addr => {

@@ -20,6 +20,7 @@ static ASKED: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 pub(super) fn organiser_pass(
     now_ms: u64,
     still: bool,
+    rest: bool,
     org: &Option<rp_today::organiser::Files>,
     card: &mut Option<(crate::image::Card, u32)>,
     shell: &mut Shell,
@@ -34,7 +35,9 @@ pub(super) fn organiser_pass(
     let awake = !shell.on_standby();
     // R1020: the radio directory's read moved on while nothing moves
     if still && let Some((c, start)) = card.as_mut() {
+        let t = rt::ticks();
         crate::osdir::step(c, *start, now_ms);
+        slow_piece("the directory", t);
     }
     // The organiser's store (docs/design/pim-store.md), while
     // nothing moves: its load a piece a pass (32 KiB), then each
@@ -89,7 +92,7 @@ pub(super) fn organiser_pass(
             awake,
             s,
             *org_card,
-            Some((&mut *c, *start, rec_live)),
+            (&mut *c, *start, rec_live, rest),
         ) {
             // (what it changed goes to the card in the next passes)
             shell.pim_changed();
@@ -561,14 +564,18 @@ pub(super) fn card_asks_pass(
         let Some((what, arg, len)) = asked else {
             if ahead_free && now_ms.wrapping_sub(ls.ahead_at) >= AHEAD_PACE_MS {
                 ls.ahead_at = now_ms;
+                let t = rt::ticks();
                 read_ahead(ls, ask_cache, card, now_ms);
+                slow_piece("a read ahead", t);
             }
             break;
         };
         if rp_today::askcache::AskCache::keeps(what)
             && let Some(kept) = ask_cache.get(what, arg.get())
         {
+            let t = rt::ticks();
             shell.card_answer(true, kept);
+            slow_piece("an answer kept, taken by the app", t);
             *serve -= 1;
             if *serve == 0 {
                 break;
@@ -678,13 +685,37 @@ pub(super) fn card_asks_pass(
             // the next is asked in the same pass while the pass is short: a
             // page's covers come together, not one a frame. The player's
             // state reads nothing at all: what is asked after it goes on
-            let quick = what == b"CARDART" || (what, arg.get()) == (b"CARDPLAY", b"state");
+            // (never as a program opens: its first picture is captured then,
+            // and what the answers after it set moving ended the opening at
+            // its second capture frame, radiorun19-fifth)
+            let quick =
+                what == b"CARDART" || (card_free && (what, arg.get()) == (b"CARDPLAY", b"state"));
             if quick && *serve > 1 && rt::ticks().wrapping_sub(pass) < art_pass {
                 *serve -= 1;
                 continue;
             }
         }
         break;
+    }
+}
+
+/// Replay builds only: a piece of the loop's work since `t0` (ticks) that
+/// a frame could feel, named in the log (R1120: the loop's marks said only
+/// "the organizer or a card ask", and the first name given was wrong). The
+/// first 80 of a run.
+pub(crate) fn slow_piece(name: &str, t0: u32) {
+    if !REPLAY_REALTIME {
+        return;
+    }
+    let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+    static SAID: rt::Global<u8> = rt::Global::new(0);
+    if us > 8_000
+        && SAID.with(|n| {
+            *n = n.saturating_add(1);
+            *n <= 80
+        })
+    {
+        let _ = rp_logln!(RunLog, "loop piece: {name}: {us} us");
     }
 }
 

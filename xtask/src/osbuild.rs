@@ -537,7 +537,18 @@ pub fn writable(card: &Path, limit: std::time::Duration) -> Result<(), String> {
 /// # Errors
 /// No build, a copy that failed, the flush refused, or a file that differs.
 pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
-    writable(card, std::time::Duration::from_secs(20))?;
+    if let Err(first) = writable(card, std::time::Duration::from_secs(20)) {
+        // A card left read-only by the kit before (`drive ro`, the radio
+        // kit of 2026-12-24 cost the owner a stage): only a card that is
+        // there and refuses a write is the loader's read-only drive, so the
+        // loader is asked once to give it back writable, then checked again.
+        if !first.contains("refused a write") {
+            return Err(first);
+        }
+        eprintln!("    the card is read-only: asking the loader for it writable (drive rw)");
+        crate::usb::command(root, "drive rw").map_err(|e| format!("{first}\n    drive rw: {e}"))?;
+        writable(card, std::time::Duration::from_secs(20))?;
+    }
     let built = dir(root);
     let m = std::fs::read_to_string(built.join(MANIFEST))
         .map_err(|e| format!("no OS build ({e}): run `cargo xtask os-build`"))?;

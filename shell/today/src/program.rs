@@ -704,6 +704,106 @@ fn direct<D: rp_hal_api::BlockDevice>(
     Ok(())
 }
 
+/// Where the file being read a piece at a time lies on the card (R1119),
+/// so only its first piece looks for it; the pieces after are one read
+/// each straight off the card.
+///
+/// Rule 0: the file system's way (Windows Mobile's `ReadFile`, Linux's) is
+/// a handle held open, its place trusted while everyone writes through the
+/// one cache. Here an app, the PC or a pulled card can change the volume
+/// between two pieces: ours holds a number, no handle, and looks the file
+/// up once more before its last piece, so what was deleted or replaced
+/// meanwhile is never read out as whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FilePlace {
+    /// The path (hashed), the card's number.
+    of: (u32, u32),
+    /// Its first sector and its size, when it is one run.
+    run: Option<(u32, u64)>,
+}
+
+impl FilePlace {
+    /// Nothing looked for yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            of: (0, 0),
+            run: None,
+        }
+    }
+
+    /// `path`'s bytes from `at` into `out`, off the card numbered `id`
+    /// whose volume is at `start`: how many (0: its end, or it isn't there
+    /// as it was).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn read<D: rp_hal_api::BlockDevice>(
+        &mut self,
+        card: &mut D,
+        start: u32,
+        id: u32,
+        path: &str,
+        at: u64,
+        out: &mut [u8],
+    ) -> usize {
+        let of = (
+            path.bytes().fold(0x811C_9DC5, |h: u32, c| {
+                (h ^ u32::from(c)).wrapping_mul(0x0100_0193)
+            }),
+            id,
+        );
+        let kept = self.run.filter(|_| self.of == of);
+        if let Some((lba, size)) = kept {
+            let n = size.saturating_sub(at).min(out.len() as u64) as usize;
+            let last = at + n as u64 >= size;
+            if last && Self::find(card, start, path) != kept {
+                *self = Self::new();
+                return 0;
+            }
+            return direct(card, lba, at, &mut out[..n]).map_or(0, |()| n);
+        }
+        *self = Self {
+            of,
+            run: Self::find(card, start, path),
+        };
+        if let Some((lba, size)) = self.run {
+            let n = size.saturating_sub(at).min(out.len() as u64) as usize;
+            return direct(card, lba, at, &mut out[..n]).map_or(0, |()| n);
+        }
+        // in pieces on the card: the file system finds each
+        let mut got = 0;
+        let ok = rp_fat::AnyVolume::mount(&mut *card, start).is_ok_and(|mut v| {
+            crate::cardread::with(|scratch| {
+                v.read_range(path, at, out.len() as u64, scratch, &mut |b| {
+                    let k = b.len().min(out.len() - got);
+                    out[got..got + k].copy_from_slice(&b[..k]);
+                    got += k;
+                })
+                .is_ok()
+            })
+        });
+        if ok { got } else { 0 }
+    }
+
+    /// `path`'s first sector and size, if it is one run.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn find<D: rp_hal_api::BlockDevice>(
+        card: &mut D,
+        start: u32,
+        path: &str,
+    ) -> Option<(u32, u64)> {
+        let mut vol = rp_fat::AnyVolume::mount(&mut *card, start).ok()?;
+        let (size, _) =
+            crate::cardread::with(|scratch| vol.read_range(path, 0, 0, scratch, &mut |_| {}))
+                .ok()?;
+        vol.extent(path)
+            .ok()
+            .filter(|e| size > 0 && u64::from(e.sectors) * 512 >= size)
+            .map(|e| (e.lba, size))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,6 +946,67 @@ mod tests {
             PackEnd::Read(want.len())
         );
         assert_eq!(&out[..want.len()], &want[..]);
+    }
+
+    /// R1119 (kit 18: a screen recording's sending held the OS up to 50 ms
+    /// a pass, the file found again for each 1.9 KB): a file read a piece
+    /// at a time is looked for at its first piece and once more before its
+    /// last; between them a piece is at most three reads.
+    #[test]
+    fn a_file_sent_piece_by_piece_is_looked_for_once() {
+        let a: Vec<u8> = (0..70_001u32).map(|i| (i * 7) as u8).collect();
+        let (img, start) = card_of(&[("TESTPA.PAK", &a)]);
+        let mut card = Counting(Card(img), 0);
+        let (mut p, mut got, mut out) = (FilePlace::new(), Vec::new(), [0u8; 1920]);
+        let mut dear = 0;
+        loop {
+            let was = card.1;
+            let n = p.read(
+                &mut card,
+                start,
+                1,
+                "TESTPA.PAK",
+                got.len() as u64,
+                &mut out,
+            );
+            dear += u32::from(card.1 - was > 3);
+            got.extend_from_slice(&out[..n]);
+            if n < out.len() {
+                break;
+            }
+        }
+        assert!(got == a, "the same bytes");
+        assert!(dear <= 2, "looked for {dear} times");
+    }
+
+    /// R1119: deleted while it is being read: never read out to its end.
+    #[test]
+    fn a_file_deleted_part_way_is_never_whole() {
+        let a = vec![5u8; 9000];
+        let (img, start) = card_of(&[("TESTPA.PAK", &a), ("TESTPB.PAK", &a)]);
+        let mut card = Card(img);
+        let (mut p, mut out) = (FilePlace::new(), [0u8; 1920]);
+        let mut at = p.read(&mut card, start, 1, "TESTPA.PAK", 0, &mut out);
+        assert_eq!(at, 1920);
+        rp_fat::AnyVolume::mount(&mut card, start)
+            .unwrap()
+            .remove("TESTPA.PAK")
+            .unwrap();
+        loop {
+            let n = p.read(&mut card, start, 1, "TESTPA.PAK", at as u64, &mut out);
+            if n == 0 {
+                break;
+            }
+            at += n;
+        }
+        assert!(at < a.len(), "{at} bytes said");
+        // another file, or another card: looked for afresh
+        assert_eq!(p.read(&mut card, start, 1, "TESTPB.PAK", 0, &mut out), 1920);
+        assert_eq!(
+            p.read(&mut card, start, 2, "TESTPB.PAK", 8990, &mut out),
+            10
+        );
+        assert_eq!(p.read(&mut card, start, 2, "NONE.PAK", 0, &mut out), 0);
     }
 
     /// A card counting its read commands.

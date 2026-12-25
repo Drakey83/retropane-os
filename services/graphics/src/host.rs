@@ -17,7 +17,8 @@ use rp_mbx3d_render::model::{self as m3, SimClock};
 /// model, the 2D engine's to its own; reset, enables and status to both.
 /// The display's scan modelled on the test's clock (R20): `DVLNUM` counts
 /// [`LINE_NS`] lines of a 645-line refresh, `DISPPLL` reads [`Both::pll`],
-/// `VEVENT0` is set once a refresh has ended since it was cleared.
+/// `VEVENT0` is set at each line 643 (as on the X51v, docs/hw/2700g.md)
+/// since it was cleared.
 pub struct Both {
     /// The 2D engine's model.
     pub two: m2::Bus,
@@ -155,7 +156,10 @@ impl RegisterBus for Both {
             return self.pll;
         }
         if off == dreg::DINTRS {
-            let ended = self.lines() / 645 > u64::from(self.acked) * 1000 / LINE_NS / 645;
+            // (at line 0 here until run radiorun19-fifth, which hid a wait
+            // of a refresh after every flip written from line 643 on)
+            let events = |lines: u64| (lines + 645 - 643) / 645;
+            let ended = events(self.lines()) > events(u64::from(self.acked) * 1000 / LINE_NS);
             return self.two.read32(off) & !VEVENT0 | if ended { VEVENT0 } else { 0 };
         }
         if off == MBX + reg::STATUS {

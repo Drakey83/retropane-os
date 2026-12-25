@@ -592,9 +592,13 @@ static COVERS_AT: rt::Global<Option<&'static mut rp_today::cardfiles::Places>> =
 /// rp-today's stack past its 75% line (measured: 32,000 B to 33,024 B).
 #[inline(never)]
 pub(super) fn covers_in_pool(bytes: &'static mut [u8]) -> bool {
-    let Some((slot, _)) = rp_hal_mem::uninit_in::<rp_today::cardfiles::Places>(bytes) else {
+    let Some((slot, rest)) = rp_hal_mem::uninit_in::<rp_today::cardfiles::Places>(bytes) else {
         return false;
     };
+    let Some(room) = rest.get_mut(..rp_today::coverart::ROOM) else {
+        return false;
+    };
+    KEEP.with(|k| k.0 = Some(room));
     let at = rp_today::cardfiles::Places::make(slot);
     COVERS_AT.with(|p| *p = Some(at));
     true
@@ -1100,9 +1104,19 @@ fn art_ask(
             .split_first()
             .and_then(|(_, k)| art::key_from(k))
             .ok_or("no such cover")?;
-        art::put(&mut *card, at, side, key, out, body)?;
-        ART_AT.with(|l| *l = None);
-        return Ok(0);
+        // (one still being written is finished first)
+        art_keep(card, usize::MAX);
+        let Some(room) = KEEP.with(|k| k.0.take()) else {
+            return Err("no room");
+        };
+        let lies = ART_AT.with(|l| *l).flatten();
+        let job = art::Keeping::begin(&mut *card, at, lies, (side, key), room, body);
+        if lies.is_none() {
+            // (made just now, perhaps)
+            ART_AT.with(|l| *l = None);
+        }
+        KEEP.with(|k| *k = (Some(room), job.ok().flatten()));
+        return job.map(|_| 0);
     }
     let mut song = None;
     let key = match which.split_first() {
@@ -1147,6 +1161,56 @@ fn art_ask(
     said[..8].copy_from_slice(&small.to_le_bytes());
     said[8..].copy_from_slice(&key.to_le_bytes());
     Ok(if small == key { 8 } else { 16 })
+}
+
+/// R1120: the finished cover being kept: the room its pixels wait in
+/// (62 KB of the RAM pool, [`covers_in_pool`]), and how far it is.
+static KEEP: rt::Global<(
+    Option<&'static mut [u8]>,
+    Option<rp_today::coverart::Keeping>,
+)> = rt::Global::new((None, None));
+
+/// The cover being kept written on: `most` bytes, or all of it
+/// (`usize::MAX`). Nothing to do costs a look.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn art_keep(card: &mut Card, most: usize) {
+    let Some((room, mut job)) = KEEP.with(|k| {
+        let job = k.1.take()?;
+        Some((k.0.take()?, job))
+    }) else {
+        return;
+    };
+    rp_hal_x51v::cardsink::settle_sd();
+    let t = rt::ticks();
+    let left = loop {
+        match job.step(&mut *card, room, most) {
+            Ok(false) if most == usize::MAX => {}
+            Ok(false) => break Some(job),
+            Ok(true) => break None,
+            Err(why) => {
+                let _ = rp_logln!(RunLog, "card files: a cover not kept: {why} (R1120)");
+                break None;
+            }
+        }
+    };
+    KEEP.with(|k| *k = (Some(room), left));
+    super::slow_piece("a cover being kept", t);
+}
+
+/// A piece of the cover being kept, in a pass with time for it (R1120):
+/// 4 KB at most every 30 ms, the hero's frames between.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn art_keep_pass(card: &mut Option<(Card, u32)>, now_ms: u64) {
+    static LAST: rt::Global<u64> = rt::Global::new(0);
+    if !KEEP.with(|k| k.1.is_some()) || now_ms.wrapping_sub(LAST.with(|l| *l)) < 30 {
+        return;
+    }
+    LAST.with(|l| *l = now_ms);
+    if let Some((c, _)) = card {
+        art_keep(c, 4096);
+    }
 }
 
 /// Where the kept covers' file lies on the card, once looked for (`Some`;
@@ -1231,6 +1295,7 @@ pub(super) fn song_ask(
                 rp_today::cardfiles::keep_cover_from(&mut *card, at, &song, k, scratch, piece)?;
                 // (a big cover of its songs' own may still name the picture
                 // it had: R1109)
+                KEEP.with(|k| k.1 = None);
                 return rp_today::coverart::forget(&mut *card, at).map(|()| 0);
             }
             COVERS_AT.with(|p| p.as_deref_mut().map(|p| p.album_changed(n)));

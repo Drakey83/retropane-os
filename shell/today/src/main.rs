@@ -1515,6 +1515,7 @@ mod image {
     #[allow(clippy::wildcard_imports)]
     use player::*;
     pub(crate) use player::{coex_trial, hs_music, wake_pick};
+    pub(crate) use system::slow_piece;
 
     /// Wi-Fi's slot.
 
@@ -2470,8 +2471,9 @@ mod image {
         // in the pool too (R865's title-bar keys took the image past again)
         let (cards_words, rest) = rest.split_at_mut(
             (2 * core::mem::size_of::<Option<(Card, u32)>>()
-                + core::mem::size_of::<rp_today::cardfiles::Places>())
-            .div_ceil(4)
+                + core::mem::size_of::<rp_today::cardfiles::Places>()
+                + rp_today::coverart::ROOM)
+                .div_ceil(4)
                 + 6,
         );
         let (ahead_words, rest) = rest
@@ -4591,6 +4593,7 @@ mod image {
                 &mut key_act,
                 &mut key_redraw,
             );
+            trace_mark(&mut ls, 20);
             if key_event {
                 ls.keys_irq.done();
             }
@@ -4634,6 +4637,7 @@ mod image {
                 &mut ls.rate_was,
                 &mut *shell,
             );
+            trace_mark(&mut ls, 21);
             wifi_loop_pass(
                 &mut ls.wifi,
                 &mut audio,
@@ -4645,6 +4649,7 @@ mod image {
                 &mut key_redraw,
                 &mut ls.radio_us,
             );
+            trace_mark(&mut ls, 22);
             if WALL_TEST && now_ms > 5000 {
                 back = true;
             }
@@ -4671,6 +4676,7 @@ mod image {
                 crate::ostls::busy(),
                 now_ms as u32,
             );
+            trace_mark(&mut ls, 23);
             music_loop_pass(
                 now_ms,
                 &mut *shell,
@@ -4678,6 +4684,7 @@ mod image {
                 &mut *card,
                 &mut ls.card_tried,
             );
+            trace_mark(&mut ls, 24);
             // Today's Wireless card (R665): the radios as they are now.
             let cpld = match audio.as_mut() {
                 Some(a) => a.board_mut().cpld.as_mut(),
@@ -5128,6 +5135,7 @@ mod image {
                 &mut *card,
                 now_ms,
             );
+            trace_mark(&mut ls, 25);
             leave_pass(
                 back,
                 &mut ls,
@@ -5162,9 +5170,11 @@ mod image {
             // screens show, each picture decoded at its size from the pack
             // shown, else from the default (a pulled card: no gap, no box).
             let still = !pen_down && !shell.animating() && !shell.needs_frame() && !gfx.busy();
+            let rest = still || (shell.sky_live() && !pen_down && !gfx.busy());
             organiser_pass(
                 now_ms,
                 still,
+                rest,
                 &ls.org,
                 &mut *card,
                 &mut *shell,
@@ -5230,8 +5240,14 @@ mod image {
                 &mut *card,
                 now_ms,
             );
+            if !pen_down && !shell.animating() && !gfx.busy() {
+                art_keep_pass(&mut *card, now_ms);
+            }
+            trace_mark(&mut ls, 26);
             serve_now = false;
-            if card_free {
+            // (a movement over, its last frame long shown: loading takes the
+            // loop 100 ms, and Radio's page was still coming in on the X51v)
+            if card_free && ls.burst.is_none() {
                 held::station_ahead();
             }
             system_pass(
@@ -5242,6 +5258,7 @@ mod image {
                 &mut *gfx,
                 &mut *maker,
             );
+            trace_mark(&mut ls, 27);
             // R1035 (the owner, today-0246/0247: "icons are not loading
             // again"): a frame redrawn (the radar's loop never stops now,
             // R1009) is not motion under the finger; only a touch, a
@@ -5254,6 +5271,7 @@ mod image {
                 &mut *def_file,
                 &mut *maker,
             );
+            trace_mark(&mut ls, 28);
             if let Some(at) = ls.relay_got
                 && !ls.relay_failed
                 && !shell.wants(rp_shell::Ask::Pack)
@@ -5318,6 +5336,7 @@ mod image {
                 def_file,
                 &mut *maker,
             );
+            trace_mark(&mut ls, 29);
             if still {
                 snap_write(
                     &mut ls.snap_step,
@@ -5362,6 +5381,7 @@ mod image {
                 &mut spans_shown,
                 &mut *card,
             );
+            trace_mark(&mut ls, 30);
             // The link's state for the open program: up, or down past the
             // grace (no relay yet, the cable out, no USB at all).
             let configured = ls.net.as_ref().is_some_and(|n| n.udc.configured());
@@ -5401,6 +5421,7 @@ mod image {
             // R1040: a cover search with no relay, found by the X51v itself
             crate::oscover::step(shell, now_ms);
             crate::ossong::step(now_ms);
+            trace_mark(&mut ls, 31);
 
             // A look change (Settings' Appearance, or Auto at sunrise or
             // sunset): every page and the app's pictures are made again

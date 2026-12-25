@@ -353,6 +353,18 @@ compiles nothing, so a load after a stage starts at once. rp-today
 the owner's "ready", motion verdict first (the dial must clear 30 fps,
 R1038), then with no LegacySync running: the radio's lists, a search,
 the dial's picks, and Find missing covers.
+2026-12-25, by 06:30 (nothing pushed): **kit 19 (8c359524) is on the X51v**
+for the owner to try: the whole-refresh plane changes with openings at
+60 fps (R610), the Music card's page read ahead (R1109), a recording's
+offers gone through once (R1119), a radio cover kept in pieces (R1120);
+`cargo xtask ci`, emu-today and the full radio route on the X51v passed.
+For the kit after: `claude/os-slim-next` has Bluetooth received by DMA
+(R748, emulator only so far; its kit's list needs a game started and left
+with Bluetooth on); the search in slices follows from the radios session
+(R673). Open here: R1120's two slow spots, and the owner's picks (Songs,
+the video player's looks, R62's words). The device runs that need him:
+R1107's held images and the new loader from RAM.
+
 2026-12-24 day (kits today-0264 to -0266; nothing pushed): the radio's
 lists read a page first, asks preempt (86387233); the whole station
 catalog (64,876 stations, 13.2 MB, a word index) staged with the kit and
