@@ -2,7 +2,7 @@
 
 - **Status:** **Accepted: Claude's call (the owner's delegation
   2026-11-30)**: the engine, the formats and their order are technical;
-  the player's screen is a look and stays the owner's (R1105). He can
+  the player's screen is a look and stays the owner's (RV1). He can
   reopen any rule.
 - **Date:** 2026-12-25
 - **Related:** ADR-0025 (the decoder's bring-up, which left this to "its

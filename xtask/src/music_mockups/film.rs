@@ -1,4 +1,4 @@
-//! R1105: the video player's page, four ways, and its full screen, three
+//! RV1: the video player's page, four ways, and its full screen, three
 //! ways, for the owner's pick. The engine behind it is
 //! `services/video` (ADR-0042).
 //!
@@ -791,22 +791,22 @@ pub(super) fn mocks() -> Vec<Mock> {
     let looks: [super::Look; 4] = [
         (
             "film-a-theater",
-            "R1105 A: a dark hall lit by the film, its reflection in the glass floor",
+            "RV1 A: a dark hall lit by the film, its reflection in the glass floor",
             a_theater,
         ),
         (
             "film-b-edge",
-            "R1105 B: the film as wide as the screen, the card's other films under it",
+            "RV1 B: the film as wide as the screen, the card's other films under it",
             b_edge,
         ),
         (
             "film-c-shelf",
-            "R1105 C: the films in clear cases on glass shelves, the playing one above",
+            "RV1 C: the films in clear cases on glass shelves, the playing one above",
             c_shelf,
         ),
         (
             "film-d-strip",
-            "R1105 D: the film's own strip through a lit gate is the seek bar",
+            "RV1 D: the film's own strip through a lit gate is the seek bar",
             d_strip,
         ),
     ];
