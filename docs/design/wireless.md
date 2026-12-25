@@ -172,11 +172,12 @@ lock).
 **Measured here.** The ACX100's own power save, given the association ID
 (setting `0x000A`), the power block (setting `0x0002`, `80 00 01 1E 00
 00` on) and the option word's bits 0-2, then a null-data frame with the
-PM bit: pings 10 of 10, median 20.7 ms (16.1 awake), ~15 mA less idle on
+PM bit: pings 10 of 10, median 20.7 ms (16.1 awake), ~35 mA less idle on
 battery (wifistart-96..106). The first pings after it is turned off were
 lost until the link answered ARP on group frames (R658 (b), R661, built).
-Our interrupt sleep (R657) already put idle Wi-Fi at 276-281 mA against
-Windows Mobile's 341-350; power save is on top of that.
+Our interrupt sleep (R657) saves ~185 mA of idle Wi-Fi's draw, which is
+still 588-599 mA against Windows Mobile's 341-350 (the right scale,
+battery.md, 2026-12-25); power save is on top of that.
 
 **Ours.** Three choices on the Wi-Fi page, as Dell's: *Auto* (the
 default), *On*, *Off*.
@@ -213,8 +214,9 @@ reading that wobbles from switching the radio on and off.
 **Why ours wins.** Windows Mobile's thresholds are fixed numbers from
 2005; ours dozes on idleness and the screen, wakes before the app's own
 frame (no first reply lost to a dozing radio), keeps Bluetooth's
-coexistence, and sits on an idle draw already ~65 mA under Windows
-Mobile's.
+coexistence. (Until 2026-12-25 this said our idle draw was ~65 mA under
+Windows Mobile's: a wrong meter scale. It is ~245 mA over: battery.md "The
+current's scale".)
 
 ## Order
 

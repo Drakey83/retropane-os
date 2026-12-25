@@ -654,8 +654,8 @@ watching.
   a firmware restart recovers in 0.4 s with no handshake; power save is
   the association ID (setting `0x000A`), the power block (`0x0002`) and
   option bits 0-2 together; protected management frames open under the
-  pairwise key. The battery current on battery, Wi-Fi idle: 359 mA, 342
-  mA with power save (CPLD `0x1E` setting 1 through the TSC2046's AUX,
+  pairwise key. The battery current on battery, Wi-Fi idle: 765 mA, 729
+  mA with power save (359 and 342 by the scale before 2026-12-25; CPLD `0x1E` setting 1 through the TSC2046's AUX,
   measured; 0 on the dock's power).
   From Windows Mobile's driver (2026-12-01, Likely/Claim until the X51v
   run): chip memory through `0x14` (address), the word at `0x18` (data)

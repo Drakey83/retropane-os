@@ -9,13 +9,16 @@
 //! the board's 3.0 V is the scale, as Dell's is (a full battery on the dock
 //! reads 4,153-4,193 mV by it, a lithium charger's 4.2 V: 672 readings).
 //! Until 2026-12-25 the current alone was read with the internal reference
-//! on and still scaled by 3.0 V: every mA figure before that is 1.1125
-//! times too high (the same current read both ways: raw 1165 and 1047,
-//! wifistart-106), R659's table and R655's among them.
+//! on and still scaled by 3.0 V: 1.1125 times too high (the same current
+//! read both ways: raw 1165 and 1047, wifistart-106).
 //!
-//! Dell's scales (`0x023dec30`, measured against the X51v 2026-12-09,
-//! wifistart-106..110): the current `(raw x 3000 >> 12) x 0.4019` mA, the
-//! voltage `raw x 4500 / 4096` mV. The current line reads 0 while the dock
+//! Dell's scales: the current's tenths of a mV `/ 10.5` in mA (`0x023dfe48`
+//! to `0x023dfea0`, the word `BatteryCurrent` is read from), the voltage
+//! `raw x 4500 / 4096` mV. **Until 2026-12-25 ours was `mV x 0.4019`, which
+//! is Dell's scale for the backup cell's voltage** (`0x023dec30`): with the
+//! reference, every mA figure logged before that is to be multiplied by
+//! 2.13 (battery.md "The current's scale"), R659's table and R655's among
+//! them. The current line reads 0 while the dock
 //! powers the X51v (the battery gives nothing): [`Meter::wait_cable`] uses
 //! that to know the dock's power cable is out.
 //!
@@ -85,10 +88,11 @@ pub const fn ref_mv(off: u32, on: u32) -> u32 {
     mv
 }
 
-/// A current reading in mA (Dell's scale).
+/// A current reading in mA: 1.05 mV on the AUX line for each, the figure
+/// Dell's driver gives Windows (`BatteryCurrent`, below).
 #[must_use]
 pub const fn ma(raw: u16) -> u32 {
-    ((raw as u32 * 3000) >> 12) * 4019 / 10000
+    ((raw as u32 * 30_000) >> 12) * 2 / 21
 }
 
 /// A voltage reading in mV (Dell's scale).
@@ -128,6 +132,17 @@ impl<G: RegisterBus, P: RegisterBus, C: RegisterBus16, S: Shadow> Meter<G, P, C,
         &mut self.cpld
     }
 
+    /// The GPIO and the CPLD, lent together (a part's power sequence needs
+    /// both).
+    pub fn board(&mut self) -> (&mut Gpio<G>, &mut Cpld<C, S>) {
+        (&mut self.gpio, &mut self.cpld)
+    }
+
+    /// The GPIO, lent (for the charger's pins: battery.md).
+    pub fn gpio(&mut self) -> &mut Gpio<G> {
+        &mut self.gpio
+    }
+
     /// One conversion: the command, then the two result bytes.
     pub fn convert(&mut self, cmd: u8) -> u16 {
         self.gpio.write(TS_CS, false);
@@ -139,12 +154,12 @@ impl<G: RegisterBus, P: RegisterBus, C: RegisterBus16, S: Shadow> Meter<G, P, C,
     }
 
     /// The touch chip powered down, its pen interrupt armed again.
-    fn rest(&mut self) {
+    pub fn rest(&mut self) {
         let _ = self.convert(rp_drv_tsc2046::command(rp_drv_tsc2046::channel::X));
     }
 
     /// The mux to `setting`; the bits it held.
-    fn switch(&mut self, setting: u16) -> u16 {
+    pub fn switch(&mut self, setting: u16) -> u16 {
         let was = self.cpld.shadow(MUX_REG) & MUX_BITS;
         self.cpld.clear(MUX_REG, MUX_BITS);
         self.cpld.set(MUX_REG, setting & MUX_BITS);
@@ -269,13 +284,18 @@ mod tests {
     fn dells_scales_hold_at_the_ends_and_in_between() {
         assert_eq!(ma(0), 0);
         assert_eq!(mv(0), 0);
-        // full scale: 2999 tenths of a mV over the sense resistor
-        assert_eq!(ma(4095), 1205);
+        assert_eq!(ma(4095), 2856);
         assert_eq!(mv(4095), 4498);
-        // wifistart-106: raw 1047 with the reference off is 308 mA (1165,
-        // the same current with it on, read as 342 before 2026-12-25)
-        assert_eq!(ma(1047), 307);
-        assert_eq!(ma(1165), 342);
+        // wifistart-106: raw 1047 with the reference off (1165, the same
+        // current with it on, was read as 342)
+        assert_eq!(ma(1047), 730);
+        // Dell's own integer steps, `n + (n x 10 - n) / 2 >> 6` with
+        // n = x 10 x 0x38138139 >> 32 and x the tenths of a mV
+        for raw in 0..=4095u16 {
+            let x10 = u64::from((u32::from(raw) * 30_000) >> 12) * 10;
+            let n = (x10 * 0x3813_8139) >> 32;
+            assert_eq!(u64::from(ma(raw)), (n + (x10 - n) / 2) >> 6, "raw {raw}");
+        }
         // a charged cell: about 4.0 V
         assert!((3990..=4010).contains(&mv(3645)));
     }

@@ -54,7 +54,7 @@ rule).
 | `0,0,0` | battery voltage | x 1.5 (a divider), in mV | D; P |
 | `1,0,0` | battery current (discharge only; 0 on external power) | the IR-drop correction | D; P |
 | `1,1,0` | battery ID resistor | the type, below | D; P (497 raw on battery, 505 on the dock, the owner's pack) |
-| `0,1,1` | unknown | read and kept, use not found yet | D |
+| `0,1,1` | **a second thermometer** (a 100 kohm thermistor, B = 4360 K, under 127 kohm; which part it sits on: not known) | every 30 s, tenths of a degree at `0xAC001718`; the OAL has its own copy of the conversion (`0x8c24c480`). On the X51v it read the same as `0,1,0` (755 and 755, 721 and 721), so there the second sensor may not be fitted, or its switch not reached (open) | D; the equal readings P |
 
 ## Battery types (the ID resistor)
 
@@ -62,11 +62,11 @@ The ID reading, scaled `raw * 30000 / 4096`, picks one of three types
 (anything else: "no battery"). Each type has its own internal
 resistance and voltage-to-percent table:
 
-| Type | ID window (scaled) | Resistance factor | Very low notice below | Critical below | Discharge table points (0.1 mV) |
+| Type | ID window (scaled) | Resistance factor (milliohms) | Very low notice below | Critical below | Discharge table points (0.1 mV) |
 |---|---|---|---|---|---|
-| 0 | 3010-4540 | `0xEB` | 25% | 14% | 3.596 3.677 3.697 3.757 3.837 V |
-| 1 | 4550-6270 | `0xFA` | 25% | 14% | 3.519 3.639 3.689 3.739 3.836 V |
-| 3 | 6280-10950 | `0xA5` | 12% | 7% | 3.510 3.673 3.695 3.750 3.850 V |
+| 0 | 3010-4540 | `0xEB` = 235 | 25% | 14% | 3.596 3.677 3.697 3.757 3.837 V |
+| 1 | 4550-6270 | `0xFA` = 250 | 25% | 14% | 3.519 3.639 3.689 3.739 3.836 V |
+| 3 | 6280-10950 | `0xA5` = 165 | 12% | 7% | 3.510 3.673 3.695 3.750 3.850 V |
 
 Type 3 has the lowest resistance, its own low-battery levels (and its "low" flag below 10% where the others have 20%), and is
 the only type that gets GPIO68 (the higher charge current, likely the
@@ -95,29 +95,79 @@ charger stops at 4.2 V). Two things of ours were wrong by this:
   all, the same from 8 to 19 °C. By 2.697 V the chip reads about 5 °C
   under the charging battery and every one is trusted. The thermistor in
   those logs: 35.8-48.8 °C, on the dock.
-- **Our current readings were 1.1125 times too high.** The current alone
-  was read with the internal reference on and scaled by 3.0 V. Windows
-  Mobile's gauge reads it with the reference off, so every comparison
-  (R655, R659) counted 11% against ours. R659's run of 2026-12-10 again:
-  idle as the OS idles, light off, 202 mA (was 225); turbo off 197; the
-  104 MHz point 184; the 2700G's clocks stopped too 181; idle with the
-  light at 80% 249, busy 325.
+- **Our current was read by the wrong reference.** The current alone was
+  read with the internal reference on and scaled by 3.0 V: 1.1125 times too
+  high, on top of a wrong scale (next section).
 
 Ours now: the current with the reference off, and the chip's reference
 measured with every temperature reading (one signal converted both ways,
 `rp_drv_battmeter::ref_mv`), so each device has its own and its drift is
 followed.
 
+## The current's scale (2026-12-25)
+
+**The AUX line gives 1.05 mV for each mA**, so a current in mA is the
+reading in mV / 1.05 | D (the machine code at `0x23dfe48`-`0x23dfea0`: raw
+x 30000 >> 12, x 10, / 105 by a multiply, stored at `0xAC00611C`, the
+`BatteryCurrent` a Windows Mobile program reads; ours gives Dell's figure
+for all 4,096 readings, tested).
+
+Ours had been `mV x 0.4019` since 2026-12-09. **That is Dell's scale for the
+backup cell's voltage** (`0x23dec30`), taken for the current's because one
+Wi-Fi reading came out near Windows Mobile's figure. With the reference
+(above), **every mA figure of ours logged before 2026-12-25 is to be
+multiplied by 2.13** (10 / 10.5 / 0.4019 / 1.1125); Windows Mobile's own
+figures were right all along.
+
+Three checks that don't use Dell's code:
+
+| Check | Old scale | This scale | Against |
+|---|---|---|---|
+| The backlight, off to as found (80%) | 54-60 mA | 128 mA | 107 mA by Windows Mobile's gauge for its own; the panel's datasheet 486 mW |
+| Busy against asleep at 624 MHz | 85 mA | 181 mA | the PXA270's datasheet, 925 mW against 260 mW: ~175 mA at 3.8 V |
+| The resistance the drain logs teach | nothing learned in any run | 14 of 16 load changes in range | dock pulls and load changes agree: 380 and 570 milliohm |
+
+**R659's table again** (ours x 2.13; Windows Mobile's as read):
+
+| State (on battery, no Wi-Fi) | Ours | Windows Mobile |
+|---|---|---|
+| Idle, the light as found (80% ours) | 592 mA | 157-168 mA |
+| Busy, the same light | 773 mA | 503 mA |
+| Idle, the light off | 464-479 mA | 50 mA |
+| ... turbo off while asleep | 466 mA | |
+| ... the 104 MHz point | 437 mA | |
+| ... and the 2700G's cores stopped | 428 mA | |
+| Wi-Fi idle, screen on | 588-599 mA | 341-350 mA |
+| Wi-Fi sending | 722-833 mA | 341-567 mA |
+
+So **ours draws more in every state measured, busy too**, and the gap at
+idle is ~430 mA (~1.6 W), not 170. The processor can't be all of it: at
+624 MHz asleep it is ~70 mA by its datasheet. Some 250 mA is there busy or
+idle: a part left on that Windows Mobile turns off. Finding it is the first
+job of the battery line (R659). **First suspect: the Wi-Fi chip.** Ours
+draws the same with Wi-Fi joined and idle (588-599) as with it "off" (592),
+where Windows Mobile's costs it ~185 mA; so the radio may have been powered
+in our "off" runs (likely, not proven: the CPLD's five Wi-Fi bits as each
+image finds them settle it).
+
+**The owner's pack is worn:** from about 90% to 15% it gave ~140 mAh in
+13 minutes (today-0094) and ~120 in 8 (today-0024), where a new standard
+pack holds 1,100 mAh. Battery hours on this X51v say nothing about the OS
+until the pack is replaced; milliamps do.
+
 ## The percentage (Dell's model)
 
 - **IR correction:** the measured voltage plus current x the type's
-  resistance factor, so a load doesn't read as a lower charge.
+  resistance (its factor is plain milliohms: 235 x mV / 1050 at 1.05 mV a
+  mA), so a load doesn't read as a lower charge.
 - **Temperature correction:** below 25.0 °C each table point is
   lowered by (25.0 °C - T) x the type's slope (a cold cell reads low).
 - **Table:** the corrected voltage against the type's five points
-  gives 0, a base, +2, +10, +20 and a fitted curve above the top point (at 4.18 V and above: a straight line toward 100%)
-  (the float helpers' arguments were dropped by the decompiler: still
-  to read from the machine code).
+  gives 0, a base, +2, +10, +20, and above the top point a straight line
+  from 55% to 100% (`0x23e00a8`-`0x23e01c8`): 55 + 45 x (V - top) / (full -
+  top), where full is 4,150 mV, plus the IR correction, less 0.2 mV for
+  each mA and less a cold cell's correction (D, 2026-12-25). So Dell's gauge
+  has five points and one line; ours keeps its twelve-point curve.
 - **Smoothing:** on battery the shown level falls at most 1% per two
   passes and never rises; on the charger it rises at most 1% per six
   passes and shows 99% until the charger says done, then 100%.
@@ -292,9 +342,9 @@ structures `GetSystemPowerStatusEx2` returns).
 Read since: the notices (OemNotify), the over-temperature sleep, the
 CPU governor, the backup cell's charger. Still open:
 
-- the float helpers' arguments (the thermistor's conversion and the
-  curve above the top point), from the machine code;
-- the `0,1,1` reading: read every pass and never used by this driver;
+- where the second thermometer (`0,1,1`) sits, and who reads its
+  `0xAC001718` (the conversion and the gauge's top line were read
+  2026-12-25);
 - the "hot" (48 °C) and "cold" (-1 °C) flags: set, and no reader found
   in this driver (they reach Windows' power status, or nothing);
 - requester 2 (who sends it: not a8's battdrvr or nleddrvr; the OAL
