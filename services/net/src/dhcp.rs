@@ -28,6 +28,11 @@ pub const MAX_LEN: usize = 320;
 /// at 4 s for wired networks; a fresh Wi-Fi association is a link known
 /// up, so ours starts at 1 s).
 pub const RETRY_MS: u64 = 1000;
+/// Wait for the answer about a remembered address, asked twice (R888). A
+/// server that knows it answers in milliseconds; one that doesn't may keep
+/// silent (RFC 2131 4.3.2), so the wait is what asking costs at worst: 1 s,
+/// where the usual doubling cost 3.
+pub const REBOOT_MS: u64 = 500;
 /// Tries before giving up (selecting) or falling back (rebooting).
 pub const TRIES: u8 = 4;
 
@@ -375,7 +380,7 @@ impl Client {
                 };
                 self.request(addr, Some(server), None, out)
             }
-            State::Rebooting { n, at, addr } if now.saturating_sub(at) >= wait(n) => {
+            State::Rebooting { n, at, addr } if now.saturating_sub(at) >= REBOOT_MS => {
                 if n >= 2 {
                     self.state = State::Selecting { n: 0, at: now };
                     return self.discover(now, out);

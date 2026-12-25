@@ -303,6 +303,7 @@ impl Link {
     }
 }
 
+pub mod last;
 pub mod low;
 pub mod manual;
 pub mod proxy;

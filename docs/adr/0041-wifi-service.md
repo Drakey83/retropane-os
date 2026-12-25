@@ -73,6 +73,23 @@ a new handshake, a new address request and every open connection lost. Ours
 keeps the association over a restart, so a download goes on, and asks a
 silent access point itself instead of trusting an event from the firmware.
 
+R888 (2026-12-25, Claude's call, the owner's delegation 2026-11-30):
+
+- **R11. Each network keeps its own address of ours, and we ask for the one
+  it gave.** A random station address each start made us a stranger to the
+  router every time: a new lease, found free first (1.4 to 5.1 s of a join
+  in today's logs). `RetroPane/wifi/last.bin` keeps, for the last eight
+  networks, a tag of the name (never the name), our random address there,
+  the one we were given and the channel; written only when one changed,
+  removed with FORGET. No two networks see the same address, so nothing
+  follows the owner from one to another. An address asked for and not
+  answered costs 1 s at most before any is asked for. To be shown on the
+  X51v: `rp-radios` step 4 times both ways.
+
+Rule 0: phones do keep an address a network (a finding), and ask for the
+last lease; ours does it in 128 bytes with the names left out, and waits
+1 s, not the RFC's doubling 3, when the router keeps silent.
+
 ## Rule 0
 
 Windows Mobile's stack answers ARP in TCP/IP, above the NDIS miniport,

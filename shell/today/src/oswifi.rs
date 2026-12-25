@@ -62,7 +62,11 @@ const RADIO_ROOM: usize = 8 * 1024;
 const BACK_WORDS: usize = 1024;
 const NET_ROOM: usize = 1024;
 // the network files read whole into it, one more byte to see one too long
-const _: () = assert!(rp_wifi::manual::FILE < NET_ROOM && rp_wifi::proxy::FILE < NET_ROOM);
+const _: () = assert!(
+    rp_wifi::manual::FILE < NET_ROOM
+        && rp_wifi::proxy::FILE < NET_ROOM
+        && rp_wifi::last::FILE < NET_ROOM
+);
 /// The joined network's level told to the app again once it has moved this
 /// much (dBm): under half the width of a bar.
 const LEVEL_STEP: u8 = 4;
@@ -184,6 +188,9 @@ pub struct Wifi {
     doze: Doze,
     /// The association ID (power save gives it to the firmware).
     aid: u16,
+    /// The address was granted: kept for the next join when the pass has
+    /// the card (R888).
+    keep_last: bool,
     /// When the OS's own exchange last ran or the address came (ms):
     /// *Auto* dozes [`DOZE_AFTER_MS`] after.
     busy_at: u64,
@@ -334,6 +341,7 @@ impl Wifi {
             up_at: 0,
             doze: Doze::Auto,
             aid: 0,
+            keep_last: false,
             busy_at: 0,
         }
     }
@@ -447,6 +455,76 @@ impl Wifi {
         (f, n)
     }
 
+    /// The last joins' file read into the network scratch (`None`: not on
+    /// the card, or not whole: started again).
+    #[inline(never)]
+    fn read_last<'r>(
+        room: &'r mut [u8],
+        files: &mut dyn Files,
+    ) -> &'r mut [u8; rp_wifi::last::FILE] {
+        use rp_wifi::last::{FILE, PATH};
+        let r = &mut room[MAC_ROOM + RADIO_ROOM..MAC_ROOM + RADIO_ROOM + NET_ROOM];
+        let n = files.read(PATH, &mut r[..=FILE]);
+        let Ok(f) = <&mut [u8; FILE]>::try_from(&mut r[..FILE]) else {
+            unreachable!("NET_ROOM holds the file")
+        };
+        if n != Some(FILE) {
+            f.fill(0);
+        }
+        f
+    }
+
+    /// The network just joined kept for the next join (R888): the address
+    /// it gave, ours on it, the channel. The card is written only when one
+    /// of them changed.
+    #[inline(never)]
+    #[optimize(size)]
+    fn note_last(&mut self, files: &mut dyn Files) {
+        self.keep_last = false;
+        let Some(b) = self.bss.as_ref() else { return };
+        let l = rp_wifi::last::Last {
+            tag: tag(b.name()),
+            addr: self.addr,
+            sta: self.sta,
+            channel: b.channel,
+        };
+        let f = Self::read_last(&mut self.room, files);
+        if rp_wifi::last::put(f, l) && !files.write(rp_wifi::last::PATH, f) {
+            let _ = rp_logln!(RunLog, "wi-fi: the join NOT kept: the card refused");
+        }
+    }
+
+    /// Our own address on network `name`, and the one to ask it for: as at
+    /// the last join, else a fresh one of ours (never one another network
+    /// knows) and any.
+    #[inline(never)]
+    #[optimize(size)]
+    fn as_last(
+        &mut self,
+        name: &[u8],
+        files: &mut dyn Files,
+        draw: &mut dyn FnMut() -> [u8; 32],
+    ) -> Option<[u8; 4]> {
+        let f = Self::read_last(&mut self.room, files);
+        let (sta, ask) = match rp_wifi::last::find(f, tag(name)) {
+            Some(l) => (l.sta, l.ask()),
+            None => {
+                let b = draw();
+                ([0x02, b[0], b[1], b[2], b[3], b[4]], None)
+            }
+        };
+        if sta != self.sta {
+            let told = self.radio.as_mut().map(|r| r.station(sta));
+            if told.is_some_and(|t| t.is_ok()) {
+                self.sta = sta;
+            } else {
+                let _ = rp_logln!(RunLog, "wi-fi: our address not taken: {told:?}");
+                return None;
+            }
+        }
+        ask
+    }
+
     /// Network `name`'s web proxy kept on the card.
     #[inline(never)]
     fn proxy_of(&mut self, files: &mut dyn Files, name: &[u8]) -> rp_app::radio::WifiProxy {
@@ -545,6 +623,11 @@ impl Wifi {
                 if got == Some(rp_wifi::manual::FILE) && rp_wifi::manual::remove(f, tag(named(&n)))
                 {
                     let _ = files.write(rp_wifi::manual::PATH, f);
+                }
+                // and what its last join left
+                let f = Self::read_last(&mut self.room, files);
+                if rp_wifi::last::remove(f, tag(named(&n))) {
+                    let _ = files.write(rp_wifi::last::PATH, f);
                 }
                 if self.bss.as_ref().is_some_and(|b| b.name() == named(&n)) {
                     self.leave(note);
@@ -821,8 +904,9 @@ impl Wifi {
             self.bus = Some(bus);
             return;
         };
-        // locally administered, unicast, random each power-up: no device
-        // tracking across networks (Android's and iOS's private address)
+        // locally administered, unicast, random each power-up; each network
+        // joined then has its own, kept (R888, `as_last`): no tracking from
+        // one to another, and its router knows us again
         self.sta = [0x02, fresh[0], fresh[1], fresh[2], fresh[3], fresh[4]];
         self.xid = u32::from_le_bytes([fresh[5], fresh[6], fresh[7], fresh[8]]);
         self.seed = self.xid;
@@ -1109,6 +1193,9 @@ impl Wifi {
                 }
             }
             Phase::Up => self.serve(now, note),
+        }
+        if self.keep_last {
+            self.note_last(files);
         }
         // R763: the station's lookup, connection, head or reconnect
         match draw.as_mut() {
@@ -1413,6 +1500,8 @@ impl Wifi {
         draw: &mut dyn FnMut() -> [u8; 32],
     ) {
         let t0 = rt::ticks();
+        // before the secret: WPA3's is made for our address
+        let ask = self.as_last(bss.name(), files, draw);
         let (secret, our_rsn) = match self.secret(&bss, files, draw) {
             Some(Ok(s)) => s,
             Some(Err(why)) => {
@@ -1454,7 +1543,7 @@ impl Wifi {
             &mut self.session,
             (self.sta, &bss, our_rsn),
             secret,
-            (snonce, self.xid, None),
+            (snonce, self.xid, ask),
             now,
             out,
         );
@@ -1669,6 +1758,7 @@ impl Wifi {
                     self.cycles = 0;
                     self.addr = lease.addr;
                     self.lease = Some(lease);
+                    self.keep_last = true;
                     crate::osradio::proxy(self.proxy);
                     crate::osradio::link(self.sta, Some(lease));
                     self.up_at = now;
