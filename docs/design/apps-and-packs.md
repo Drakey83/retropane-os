@@ -667,6 +667,12 @@ Taliscale app is not needed at all". So way C is wanted now, with these addition
   connection (Wi-Fi's or the dock's) goes into the tunnel and out to the internet
   at the PC's node (an exit node). Off by accident must not leak: a tunnel that
   drops stops the traffic and says so, unless he chooses otherwise.
+- **His picks (2026-12-25):** the PC's switch covers LegacySync and the Axim, no
+  Tailscale app, "but I also want the AXIM to be able to connect to my vpn
+  through Tailscale app"; and the Axim is a **real Tailscale device** (way C at
+  once, not through LegacySync's sealed link first). So its way out is any exit
+  node of his tailnet: LegacySync's own node, or a PC with the official app.
+  Asked, not answered yet: what a dropped tunnel does, and when it is on.
 - **To prove first:** that an embedded node can be an exit node (search results
   show forks doing it, no Tailscale document found); the Axim's RAM, speed and
   battery with every byte encrypted; that it fits in ROM.
