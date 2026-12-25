@@ -555,6 +555,7 @@ pub fn organizer(
             // R1046: the radio's station list first: the organizer gives
             // way while it is read (its records keep: it opens after)
             let open = open && !crate::osdir::wants();
+            let t = rt::ticks();
             if open && !r.live() {
                 let _ = r.live_open(url);
             } else if !open && r.live() {
@@ -569,7 +570,10 @@ pub fn organizer(
                 );
             }
             // (Music's or the player's connection serves as well)
+            crate::image::slow_piece("LegacySync's connection opened or let go", t);
+            let t = rt::ticks();
             o.live.step(r, store, card, now);
+            crate::image::slow_piece("the organizer's records", t);
             // R895 (kit 61ca29de: Spotify cutting out on the speaker and the
             // headset while a recording came over the same connection, its
             // bites beside the stream's): a recording waits while a stream
@@ -601,6 +605,7 @@ pub fn organizer(
                     now,
                 );
                 o.up_pass = o.up_pass.max(rt::ticks().wrapping_sub(t0));
+                crate::image::slow_piece("a recording's sending", t0);
                 if o.up.taken() > 0 {
                     // R1119: 41 ms of each pass went here (kit 18), and
                     // nothing said on what

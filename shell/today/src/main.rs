@@ -1513,6 +1513,7 @@ mod image {
     #[allow(clippy::wildcard_imports)]
     use player::*;
     pub(crate) use player::{coex_trial, hs_music, wake_pick};
+    pub(crate) use system::slow_piece;
 
     /// Wi-Fi's slot.
 
