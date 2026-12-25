@@ -51,6 +51,10 @@ const FOLDER_PICS: [&[u8]; 5] = [
 /// under three folders of the longest names (`Music/<artist>/<album>/<file>`),
 /// or under more of shorter ones.
 const PATH: usize = MUSIC.len() + 3 * (1 + NAME_MAX);
+
+/// One song's row in [`library`]'s room: its path, the path's length (1),
+/// the file's size (8), its place on the card (4) and its day (2).
+const ROW: usize = PATH + 15;
 const _: () = assert!(PATH <= u8::MAX as usize);
 /// The longest name listed or written.
 const NAME_MAX: usize = 64;
@@ -2409,11 +2413,10 @@ pub fn library<D: BlockDevice>(
     out: &mut [u8],
     places: &mut Places,
 ) -> Result<usize, &'static str> {
-    const ONE: usize = PATH + 15;
     if from == 0 {
         places.clear();
     }
-    let Some(keep) = out.len().checked_sub(LIST_MAX * ONE) else {
+    let Some(keep) = out.len().checked_sub(LIST_MAX * ROW) else {
         return Err("no room for the paths");
     };
     let (out, room) = out.split_at_mut(keep);
@@ -2421,7 +2424,7 @@ pub fn library<D: BlockDevice>(
     // each path, its length, the file's size and its day, in `room`
     let mut count = 0;
     each(&mut vol, b"mus", &mut |k, dir, name, size, day| {
-        let e = &mut room[k * ONE..(k + 1) * ONE];
+        let e = &mut room[k * ROW..(k + 1) * ROW];
         let mut p = 0;
         if !dir.is_empty() {
             e[..dir.len()].copy_from_slice(dir.as_bytes());
@@ -2441,7 +2444,7 @@ pub fn library<D: BlockDevice>(
     // followed the FAT from the song's start: the first page of eight held
     // the X51v 2.5 s, today-0113)
     for k in from.min(end)..end {
-        let e = &mut room[k * ONE..(k + 1) * ONE];
+        let e = &mut room[k * ROW..(k + 1) * ROW];
         let len = usize::from(e[PATH]);
         let size = u64::from_le_bytes(e[PATH + 1..PATH + 9].try_into().unwrap_or([0; 8]));
         let lba = one_run(&mut vol, &e[..len], size);
@@ -2450,7 +2453,7 @@ pub fn library<D: BlockDevice>(
     // the page's songs with no picture of their own: their albums' names
     let mut bare = [None; LIB_PAGE];
     for k in from.min(end)..end {
-        let e = &room[k * ONE..(k + 1) * ONE];
+        let e = &room[k * ROW..(k + 1) * ROW];
         let len = usize::from(e[PATH]);
         let size = u64::from_le_bytes(e[PATH + 1..PATH + 9].try_into().unwrap_or([0; 8]));
         let mut file = Opened {
@@ -2530,7 +2533,7 @@ pub fn library<D: BlockDevice>(
         no_covers(
             &mut *card,
             start,
-            &room[from * ONE..end * ONE],
+            &room[from * ROW..end * ROW],
             &bare,
             &mut |i| {
                 places.put(from + i, Some((0, 0, 0)));
@@ -2576,7 +2579,7 @@ fn no_covers<D: BlockDevice>(
         }
     });
     let mut last: (&[u8], bool) = (b"", false);
-    for (i, e) in rows.as_chunks::<{ PATH + 13 }>().0.iter().enumerate() {
+    for (i, e) in rows.as_chunks::<ROW>().0.iter().enumerate() {
         if may[i] || bare[i].is_none() {
             continue;
         }
@@ -3688,7 +3691,7 @@ mod tests {
             .collect();
         let files: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), *d)).collect();
         let (mut card, start) = card_of(&files);
-        let mut out = vec![0u8; LIST_MAX * (PATH + 15) + 64 * 1024];
+        let mut out = vec![0u8; LIST_MAX * ROW + 64 * 1024];
         let mut c = Reads(&mut card, 0);
         let n = library(&mut c, start, 0, &mut out, &mut { Places::NEW }).unwrap();
         assert!(out[..n].starts_with(b"0|One|Two|Three|"));
@@ -4723,7 +4726,8 @@ mod tests {
             ("Music/Two/folder.jpg", &jpeg),
             ("Music/Three/B.MP3", &three),
         ]);
-        let mut buf = vec![0u8; 64 * 1024];
+        // (the room as the X51v hands it over: another answer's bytes in it)
+        let mut buf = vec![0xFFu8; 64 * 1024];
         let mut places = Places::NEW;
         library(&mut card, start, 0, &mut buf, &mut places).unwrap();
         for n in 0..3 {
