@@ -676,7 +676,7 @@ pub fn step(now: u64, mut draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     if R.with(|r| r.station.went_plain()) {
         let _ = rp_logln!(
             rp_hal_x51v::devices::RunLog,
-            "radio: the station refused TLS and is asked without it at {now} ms (R1084)"
+            "radio: the station goes on without TLS at {now} ms (R1084, R1106)"
         );
     }
     let _ = side(|s| {

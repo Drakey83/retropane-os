@@ -385,7 +385,10 @@ pub fn radio_recording(root: &Path, plan: &str, out: &str) -> Result<Vec<String>
                 "radio-replay: station {n} is {by} from {needle}, past the dial's edge ({reach})"
             ));
         }
-        let x = i32::from(g.x + g.w / 2) + by * i32::from(rp_app_music::tuner::TICK) + 1;
+        // (past the tick's middle, away from the needle: the dial counts
+        // whole ticks from it, so a tap to the left with the same pixel
+        // added landed one station short on the X51v, today-0276)
+        let x = i32::from(g.x + g.w / 2) + by * i32::from(rp_app_music::tuner::TICK) + by.signum();
         s.record_drag((x as u16, g.y + 70), (x as u16, g.y + 70), 0, 0);
         needle = n as i32;
         said.push(format!("station {n} at {} s, for {secs} s", s.at_ms / 1000));
