@@ -698,14 +698,22 @@ impl DmaEngine for Dma {
 }
 
 impl rp_hal_api::DmaTake for Dma {
-    fn moved(&mut self) -> usize {
-        Self::moved(self).unwrap_or(0) as usize
+    fn moved(&mut self) -> Option<usize> {
+        if self.armed.is_none() {
+            return Some(0);
+        }
+        // DDADR first: once it has left the first descriptor, DTADR is this
+        // transfer's (quality audit C56; night-radios-rp-radios-4: a look
+        // right behind the start took the last buffer's address for 2,048
+        // bytes received)
+        let base = self.chain().as_ptr() as u32;
+        (read(ddadr(self.ch)) & !0xF != base).then(|| Self::moved(self).unwrap_or(0) as usize)
     }
 
     fn take(&mut self, _: &mut [u8]) -> usize {
         // the burst under way ends first: the address read after is final
         self.halt();
-        let n = Self::moved(self).unwrap_or(0) as usize;
+        let n = rp_hal_api::DmaTake::moved(self).unwrap_or(0);
         self.stop();
         n
     }

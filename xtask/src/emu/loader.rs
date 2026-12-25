@@ -1137,7 +1137,7 @@ pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
         "  on channel 1 (Ok(())): ended ",
         "  every 5th beacon (Ok(())): idle ",
         "  up and set up in ",
-        "  searching whole again: ",
+        "  searching 1200 ms, 640 ms apart, dozing: ",
         "  receive faults 0",
         "  started 90 ms after its reset: up after Some(",
         "  search 3: asked true, status Some(0)",

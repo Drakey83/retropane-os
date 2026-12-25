@@ -58,6 +58,8 @@ pub struct DmaRx<D: DmaTake> {
     pub most: u16,
     /// Transfers the channel refused.
     pub faults: u32,
+    /// Looks that came before the channel had loaded its transfer.
+    pub early: u32,
 }
 
 impl<D: DmaTake> DmaRx<D> {
@@ -74,6 +76,7 @@ impl<D: DmaTake> DmaRx<D> {
             len: 0,
             most: 0,
             faults: 0,
+            early: 0,
         }
     }
 
@@ -82,8 +85,12 @@ impl<D: DmaTake> DmaRx<D> {
     pub fn next<B: RegisterBus>(&mut self, uart: &mut PxaUart<B>) -> Option<u8> {
         if self.pos == self.len {
             // nothing moved and nothing short of a burst: left running
-            if self.flying && self.dma.moved() == 0 && !uart.waiting() {
-                return None;
+            if self.flying {
+                let moved = self.dma.moved();
+                self.early += u32::from(moved.is_none());
+                if moved.unwrap_or(0) == 0 && !uart.waiting() {
+                    return None;
+                }
             }
             self.turn(uart);
             self.start();
@@ -161,10 +168,13 @@ mod tests {
         /// The buffer (where, how long) and what the channel moved.
         armed: Option<(usize, usize, Vec<u8>)>,
         refuse: bool,
+        /// Armed and not loaded yet: the position is the last transfer's.
+        fresh: bool,
     }
 
     impl Line {
         fn pass(&mut self, mut bytes: usize) {
+            self.fresh = false;
             loop {
                 while bytes > 0 && self.fifo.len() < 64 && !self.coming.is_empty() {
                     let b = self.coming.pop_front().unwrap();
@@ -195,6 +205,7 @@ mod tests {
             let mut l = self.0.borrow_mut();
             assert!(l.armed.is_none());
             if !l.refuse {
+                l.fresh = true;
                 l.armed = Some((buf.as_ptr() as usize, buf.len(), Vec::new()));
             }
             !l.refuse
@@ -211,8 +222,9 @@ mod tests {
     }
 
     impl DmaTake for Chip {
-        fn moved(&mut self) -> usize {
-            self.0.borrow().armed.as_ref().map_or(0, |a| a.2.len())
+        fn moved(&mut self) -> Option<usize> {
+            let l = self.0.borrow();
+            (!l.fresh).then(|| l.armed.as_ref().map_or(0, |a| a.2.len()))
         }
         fn take(&mut self, buf: &mut [u8]) -> usize {
             let Some((at, len, moved)) = self.0.borrow_mut().armed.take() else {
@@ -286,6 +298,25 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 1475);
+    }
+
+    /// night-radios-rp-radios-4: looks right behind the start, before the
+    /// channel has loaded its transfer, find nothing (they found 2,048
+    /// bytes of the last one's).
+    #[test]
+    fn a_look_before_the_channel_has_started_finds_nothing() {
+        let c = Chip::default();
+        let (mut r, mut u) = (rx(&c), PxaUart::new(c.clone()));
+        for _ in 0..3 {
+            assert_eq!(r.next(&mut u), None);
+        }
+        assert_eq!((r.early, r.most), (2, 0));
+        c.0.borrow_mut().coming.extend([1, 2, 3]);
+        c.0.borrow_mut().pass(3);
+        assert_eq!(
+            [(); 4].map(|()| r.next(&mut u)),
+            [Some(1), Some(2), Some(3), None]
+        );
     }
 
     #[test]

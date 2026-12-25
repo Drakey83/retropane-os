@@ -70,7 +70,9 @@ clears); the waits are busy loops on the OS timer.
 6. GPIO42-45 to the BTUART's functions: 42 RXD (function 1), 43 TXD (2),
    44 CTS (1), 45 RTS (2); 300 µs.
 7. **CPLD `0x18` bit 0 set: the radio out of reset** (the bit is the
-   reset line, active low); 300 ms before the port is used.
+   reset line, active low); 300 ms before the port is used. The radio needs less: up whole
+   with 90, 100, 120 and 150 ms, twice each (night-radios-rp-radios-4,
+   2026-12-25); ours waits 150.
 
 **Power-down:** `0x18` bit 0 cleared (reset held); 300 µs; `0x10` bit 2
 cleared; 300 µs; GPIO42-45 back to plain GPIOs driven low; 300 µs; `0x16`
@@ -1204,6 +1206,14 @@ What it means for us:
    GPIO10; the reset bit confirmed on the X51v 2026-12-09 (above).
 4. HCI transport framing (H4, or TI's HCILL on top) and the baud rate
    before the script runs.
+
+## A search takes the whole band (measured 2026-12-25, R673)
+
+While the BRF6150 looks for devices (HCI Inquiry) the ACX100 carries next to
+nothing: 1 to 3 echoes in 5.2 s, 5.1 s with no answer, whether or not the
+two are told of each other (night-radios-rp-radios-3 and -4). Between slices
+of a search the air comes back at once: 5 to 15 KB/s over a search in slices
+of 0.32 to 2.56 s, with every echo caught by a slice lost.
 
 ## The BTUART's receive trigger and RTS (measured 2026-12-21, R945)
 
