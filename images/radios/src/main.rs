@@ -46,7 +46,6 @@ pub const MARKER: &str = "RETROPANE-RADIOS-OK";
 mod image {
     use core::fmt::Write;
 
-    use rp_bt::coex;
     use rp_bt_x51v::{Power, Uart, ask, ask_with, bring_up_on};
     use rp_crypto::drbg::Generator;
     use rp_drv_acx100::frame::Bss;
@@ -542,37 +541,6 @@ mod image {
             ok
         }
 
-        /// Pings of 1,400 bytes one behind the other for `ms`.
-        #[inline(never)]
-        fn traffic(&mut self, out: &mut Log<'_, '_>, what: &str, ms: u64, side: &mut dyn FnMut()) {
-            let (t, mut ok, mut lost, mut hi) = (clock_us(), 0u64, 0u32, 0u64);
-            // the longest the air gave Wi-Fi nothing (what a station's
-            // buffer must cover)
-            let (mut last, mut dry) = (t, 0);
-            let c0 = self.counts;
-            while clock_us() - t < ms * 1000 && self.s.as_ref().is_some_and(Session::up) {
-                match self.ping(1400, side) {
-                    Some(us) => {
-                        ok += 1;
-                        hi = hi.max(us);
-                        dry = dry.max(clock_us() - last);
-                        last = clock_us();
-                    }
-                    None => lost += 1,
-                }
-            }
-            let us = (clock_us() - t).max(1);
-            dry = dry.max(clock_us() - last);
-            let _ = writeln!(
-                out,
-                "  {what}: {ok} round trips of 1,400 bytes in {} ms, {} KB/s both ways together, {lost} lost, the longest {hi} us, {} ms at most with no answer, frames refused {}",
-                us / 1000,
-                ok * 2800 * 1000 / us,
-                dry / 1000,
-                self.counts.refused - c0.refused
-            );
-        }
-
         /// Leaves the network as a station should.
         #[inline(never)]
         fn leave(&mut self) {
@@ -606,7 +574,7 @@ mod image {
         );
         let _ = writeln!(
             con,
-            "RetroPane radios (unattended)\nWi-Fi and Bluetooth, about 3 minutes; back to the loader by itself"
+            "RetroPane radios (unattended)\nWi-Fi and Bluetooth, about 6 minutes; back to the loader by itself"
         );
         CLOCK.with(|c| c.0 = rt::ticks());
         let mut out = Log { con: &mut con };
@@ -1156,13 +1124,10 @@ mod image {
         // Dell waits 300 ms after the reset's release; the radio shows ready
         // at 89 in every start logged (C113, R670)
         let mut tx = None;
-        for wait in [150u32, 90, 90, 150] {
-            let up = rise(gpio, cpld, (script, room), wait, &mut tx);
-            let _ = writeln!(
-                out,
-                "  started {wait} ms after its reset: up after {up:?} us"
-            );
-            rt::check_in();
+        let up = rise(gpio, cpld, (script, room), 90, &mut tx, &mut |_| {});
+        let _ = writeln!(out, "  started 90 ms after its reset: up after {up:?} us");
+        if let Some(w) = w.as_deref_mut() {
+            halves(out, (gpio, cpld), (script, room), &mut tx, w);
         }
         let t = clock_us();
         let Some(port) = port_up(out, gpio, cpld, script, room) else {
@@ -1175,7 +1140,6 @@ mod image {
         if let Some(w) = w.as_deref_mut() {
             // its ring went unread while Bluetooth started
             w.serve(200, &mut |_| false, &mut || {});
-            shared(out, port, w);
         }
         out.step(9, "Bluetooth's send queue, by its own loopback");
         loopback(out, port, w.as_deref_mut());
@@ -1245,6 +1209,9 @@ mod image {
         answers: u32,
         devices: usize,
         seen: [u32; 32],
+        /// When each first answered, from `began` (ms).
+        first: [u32; 32],
+        began: u64,
         over: bool,
     }
 
@@ -1282,9 +1249,10 @@ mod image {
                             (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
                         }) | 1;
                         if !self.seen.contains(&h)
-                            && let Some(s) = self.seen.iter_mut().find(|s| **s == 0)
+                            && let Some(i) = self.seen.iter().position(|s| *s == 0)
                         {
-                            *s = h;
+                            self.seen[i] = h;
+                            self.first[i] = (now_ms() - self.began) as u32;
                             self.devices += 1;
                         }
                     }
@@ -1294,201 +1262,97 @@ mod image {
         }
     }
 
-    /// A search in slices, Wi-Fi's air between them: inquiries of `len` x
-    /// 1.28 s, each cut after `cut` ms (0: run out), `gap` ms apart, until
-    /// 5.1 s have been looked.
-    #[derive(Default)]
-    struct Sliced {
-        hunt: Hunt,
-        len: u8,
-        cut: u64,
-        gap: u64,
-        looked: u64,
-        at: u64,
-        looking: bool,
-        cutting: bool,
-        slices: u32,
-    }
-
-    impl Sliced {
-        const WHOLE: u64 = 5_000;
-
-        fn done(&self) -> bool {
-            !self.looking && self.looked >= Self::WHOLE
-        }
-
-        fn step(&mut self, port: &mut Uart) {
-            self.hunt.pump(port);
-            let now = now_ms();
-            if self.looking {
-                if self.hunt.over {
-                    self.looking = false;
-                    self.looked += now - self.at;
-                    self.at = now + self.gap;
-                } else if self.cut > 0 && !self.cutting && now >= self.at + self.cut {
-                    let mut c = [0u8; 8];
-                    self.cutting = rp_drv_brf6150::command(rp_bt::op::INQUIRY_CANCEL, &[], &mut c)
-                        .is_some_and(|n| port.send(&c[..n]).is_ok());
-                }
-            } else if self.looked < Self::WHOLE && now >= self.at {
-                (self.hunt.over, self.cutting) = (false, false);
-                self.looking = self.hunt.start(port, self.len);
-                self.slices += 1;
-                self.at = now;
-            }
-        }
-    }
-
-    /// Wi-Fi's traffic beside Bluetooth: idle, each side told of the other
-    /// or not (R673: told, the third run's Wi-Fi carried a third less), then
-    /// a search whole and in slices (a whole one left Wi-Fi nothing).
+    /// A search looks on one half of the 32 channels for 2.56 s, then on the
+    /// other, and a device stays in its half (both clocks run alike). Slices
+    /// of 640 ms that each began on the same half would never find the other
+    /// half's devices. Each round starts the radio anew (a new clock, so the
+    /// halves fall afresh), looks whole, then in dozing slices, and says when
+    /// each device first answered.
     #[inline(never)]
-    fn shared<B: RegisterBus>(out: &mut Log<'_, '_>, port: &mut Uart, w: &mut Wifi<B>) {
-        let channel = w.bss.channel;
-        let mut b = [0u8; 64];
-        for (what, wifi, bt) in [
-            ("idle, neither told", false, false),
-            ("idle, both told", true, true),
-            ("idle, both told again", true, true),
-            ("idle, neither told again", false, false),
-        ] {
-            let gemini =
-                ask_with(port, coex::SOFT_GEMINI, &coex::soft_gemini(bt), &mut b).map(<[u8]>::len);
-            let map = ask_with(
-                port,
-                coex::SET_AFH_HOST_CLASS,
-                &coex::host_map(bt.then_some(channel)),
-                &mut b,
-            )
-            .map(<[u8]>::len);
-            let combo = w.r.share_air(wifi);
-            if gemini.is_err() || map.is_err() || combo.is_err() {
-                let _ = writeln!(
-                    out,
-                    "  told: Soft Gemini {gemini:?}, the map {map:?}, the combo bit {combo:?}"
-                );
-            }
-            w.serve(100, &mut |_| false, &mut || {});
-            w.traffic(out, what, 4_000, &mut || {});
-        }
-        for (what, len, cut, gap) in [
-            ("searching whole", 4u8, 0u64, 0u64),
-            ("searching 0.64 s, 0.64 s apart", 1, 640, 640),
-            ("searching 0.32 s, 0.32 s apart", 1, 320, 320),
-        ] {
-            if !w.s.as_ref().is_some_and(Session::up) || now_ms() > RUN_MS {
-                let _ = writeln!(out, "  {what}: left out (Wi-Fi not up, or out of time)");
-                continue;
-            }
-            let mut s = Sliced {
-                len,
-                cut,
-                gap,
-                ..Sliced::default()
-            };
-            let t = now_ms();
-            let whole = match (cut, gap) {
-                (_, 0) => 5_200,
-                (0, _) if len == 1 => 7_700,
-                (0, _) => 6_500,
-                _ => 10_300,
-            };
-            w.traffic(out, what, whole, &mut || s.step(port));
-            let end = now_ms() + 4_000;
-            while !s.done() && now_ms() < end {
-                w.serve(10, &mut |_| false, &mut || s.step(port));
-            }
-            let _ = writeln!(
-                out,
-                "    the search: {} slices, looked {} ms in {} ms, {}, {} answers from {} devices",
-                s.slices,
-                s.looked,
-                now_ms() - t,
-                if s.done() { "ended" } else { "NO END" },
-                s.hunt.answers,
-                s.hunt.devices
-            );
-        }
-        for how in [
-            (1_200u64, 640u64),
-            (640, 640),
-            (320, 320),
-            (320, 320),
-            (640, 640),
-            (1_200, 640),
-        ] {
-            if !w.s.as_ref().is_some_and(Session::up) || now_ms() > RUN_MS {
-                let _ = writeln!(
-                    out,
-                    "  dozing {how:?}: left out (Wi-Fi not up, or out of time)"
-                );
-                continue;
-            }
-            dozed(out, port, w, how);
-        }
-        let _ = w.r.share_air(true);
-    }
-
-    /// A search in slices with Wi-Fi dozing through each: the access point
-    /// told first, so it keeps our frames, and told again behind it. One
-    /// echo asked right before each doze is answered in it or kept: how
-    /// many came, and the traffic of the gaps.
-    #[inline(never)]
-    fn dozed<B: RegisterBus>(
+    fn halves<B: RegisterBus>(
         out: &mut Log<'_, '_>,
-        port: &mut Uart,
+        (gpio, cpld): (&mut BoardGpio, &mut rp_bt_x51v::BoardCpld),
+        (script, room): (&[u8], &mut [u8]),
+        tx: &mut Option<rp_bt_x51v::Tx>,
         w: &mut Wifi<B>,
-        (cut, gap): (u64, u64),
     ) {
-        let mut hunt = Hunt::default();
-        let (mut slices, mut looked, mut kept, mut ok, mut lost) = (0u32, 0u64, 0u32, 0u32, 0u32);
-        let (t, mut last, mut dry) = (clock_us(), clock_us(), 0u64);
-        while looked < Sliced::WHOLE && w.s.as_ref().is_some_and(Session::up) {
-            let seq = w.echo(1400);
-            w.doze(true);
-            // the frame gone before the search takes the air
-            let mut came = w.serve(10, &mut |o| Wifi::<B>::answers(&o, seq, 1400), &mut || {});
-            let at = now_ms();
-            (hunt.over, slices) = (false, slices + 1);
-            let _ = hunt.start(port, 1);
-            let mut cutting = false;
-            while !hunt.over && now_ms() < at + cut + 1_000 {
-                hunt.pump(port);
-                came |= w.serve(2, &mut |o| Wifi::<B>::answers(&o, seq, 1400), &mut || {});
-                if !cutting && now_ms() >= at + cut {
-                    let mut c = [0u8; 8];
-                    cutting = rp_drv_brf6150::command(rp_bt::op::INQUIRY_CANCEL, &[], &mut c)
-                        .is_some_and(|n| port.send(&c[..n]).is_ok());
+        /// Each half's time on the air.
+        const HALF_MS: u32 = 2_560;
+        let mut marks = [0u32; 32];
+        // [first half, second half]: found whole, and of those in slices
+        let (mut whole, mut also, mut only) = ([0u32; 2], [0u32; 2], 0u32);
+        for k in 1..=10 {
+            if !w.s.as_ref().is_some_and(Session::up) || now_ms() > RUN_MS {
+                let _ = writeln!(out, "  round {k}: left out (Wi-Fi not up, or out of time)");
+                continue;
+            }
+            let mut looked = [Hunt::default(), Hunt::default()];
+            let up = rise(gpio, cpld, (&*script, &mut *room), 90, tx, &mut |port| {
+                // its ring went unread while Bluetooth started
+                w.serve(200, &mut |_| false, &mut || {});
+                let [a, b] = &mut looked;
+                (a.began, a.over) = (now_ms(), false);
+                let _ = a.start(port, 4);
+                while !a.over && now_ms() < a.began + 8_000 {
+                    w.serve(5, &mut |_| false, &mut || a.pump(port));
+                }
+                w.serve(300, &mut |_| false, &mut || {});
+                b.began = now_ms();
+                for _ in 0..8 {
+                    slice(port, w, b, 640);
+                    w.serve(640, &mut |_| false, &mut || {});
+                }
+            });
+            let _ = write!(out, "  round {k}: up {}", up.is_some());
+            for h in looked.iter().flat_map(|l| l.seen).filter(|h| *h != 0) {
+                if !marks.contains(&h)
+                    && let Some(m) = marks.iter_mut().find(|m| **m == 0)
+                {
+                    *m = h;
                 }
             }
-            looked += (now_ms() - at).max(1);
-            w.doze(false);
-            came = came || w.serve(300, &mut |o| Wifi::<B>::answers(&o, seq, 1400), &mut || {});
-            kept += u32::from(came);
-            if came {
-                dry = dry.max(clock_us() - last);
-                last = clock_us();
-            }
-            let end = now_ms() + gap;
-            while now_ms() < end {
-                if w.ping(1400, &mut || {}).is_some() {
-                    ok += 1;
-                    dry = dry.max(clock_us() - last);
-                    last = clock_us();
+            for (i, m) in marks.iter().enumerate().filter(|(_, m)| **m != 0) {
+                let at = |l: &Hunt| l.seen.iter().position(|h| h == m).map(|p| l.first[p]);
+                let (a, b) = (at(&looked[0]), at(&looked[1]));
+                if let Some(a) = a {
+                    let half = usize::from(a >= HALF_MS);
+                    whole[half] += 1;
+                    also[half] += u32::from(b.is_some());
                 } else {
-                    lost += 1;
+                    only += u32::from(b.is_some());
                 }
+                let _ = write!(out, "; device {}: whole {a:?} ms, sliced {b:?} ms", i + 1);
             }
+            let _ = writeln!(out);
+            rt::check_in();
         }
-        dry = dry.max(clock_us() - last);
         let _ = writeln!(
             out,
-            "  searching {cut} ms, {gap} ms apart, dozing: {slices} slices, looked {looked} ms in {} ms; asked before a slice and answered {kept}, {ok} round trips between them, {lost} lost, {} ms at most with no answer; {} answers from {} devices",
-            (clock_us() - t) / 1000,
-            dry / 1000,
-            hunt.answers,
-            hunt.devices
+            "  whole searches heard {} first in their first half, the slices {} of them; {} first in the second half, the slices {} of them; {only} heard by slices alone",
+            whole[0], also[0], whole[1], also[1]
         );
+    }
+
+    /// One slice of a search, `cut` ms, Wi-Fi dozing through it: the access
+    /// point told first, so it keeps our frames, and told again behind it.
+    fn slice<B: RegisterBus>(port: &mut Uart, w: &mut Wifi<B>, hunt: &mut Hunt, cut: u64) {
+        w.doze(true);
+        // the frame gone before the search takes the air
+        w.serve(10, &mut |_| false, &mut || {});
+        let at = now_ms();
+        hunt.over = false;
+        let _ = hunt.start(port, 1);
+        let mut cutting = false;
+        while !hunt.over && now_ms() < at + cut + 1_000 {
+            hunt.pump(port);
+            w.serve(2, &mut |_| false, &mut || {});
+            if !cutting && now_ms() >= at + cut {
+                let mut c = [0u8; 8];
+                cutting = rp_drv_brf6150::command(rp_bt::op::INQUIRY_CANCEL, &[], &mut c)
+                    .is_some_and(|n| port.send(&c[..n]).is_ok());
+            }
+        }
+        w.doze(false);
     }
 
     /// Nothing written.
@@ -1501,7 +1365,8 @@ mod image {
 
     /// The radio brought up whole (its reset, its version, TI's script)
     /// `wait` ms after its reset's release, then off again: how long, or
-    /// `None` when it didn't come up. Its sender kept for the next port.
+    /// `None` when it didn't come up; `with` it while it is. Its sender kept
+    /// for the next port.
     #[inline(never)]
     fn rise(
         gpio: &mut BoardGpio,
@@ -1509,6 +1374,7 @@ mod image {
         (script, room): (&[u8], &mut [u8]),
         wait: u32,
         tx: &mut Option<rp_bt_x51v::Tx>,
+        with: &mut dyn FnMut(&mut Uart),
     ) -> Option<u64> {
         rp_bt_x51v::power_up_start(gpio, cpld);
         let t = clock_us();
@@ -1525,6 +1391,8 @@ mod image {
         let us = clock_us() - t;
         let up = port.is_some();
         if let Some(mut p) = port {
+            p.give_tx(tx);
+            with(&mut p);
             if let Some(t) = p.take_tx() {
                 *tx = Some(t);
             }
