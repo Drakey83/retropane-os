@@ -113,6 +113,20 @@ ports, behind the owner's own security layers (never downloaded from it
 directly). Every file is also signed and checked on the device before
 install, so even the host isn't trusted. Open: how updates are offered.
 
+**Downloads are for everyone, and nobody reaches the NAS (the owner,
+2026-10-16, his words found again 2026-12-25).** The idea began there: "SD
+program/functionality expansion pack idea, DOOM/Heratic/Quake ports )that
+can also be downloaded from the same location". On hosting: "I am not that
+dumb that I would let people directly download from my NAS, that's why i
+just said "host", I figured there would be some layers of security
+obfuscation." And 2026-12-25: "we talked about having a secure way for
+people to even ba able to download it without needing to have a direct
+access to my NAS directory". How the public side works is **not picked**:
+the security design brings him the choices. One named that day: a public
+mirror (GitHub Releases) that the Axim fetches from, filled from the NAS.
+The full-screen store app (R1137) is the front of this same pack, not a
+new idea.
+
 ## 6. Game ports built for RetroPane's GPU driver
 
 Custom ports of the GPL engines, written for the best performance on
