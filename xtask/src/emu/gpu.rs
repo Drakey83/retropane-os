@@ -269,9 +269,10 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
         Ok("flip") => return boot_loader_glesfeat_flip(root),
         Ok("edge") => return boot_loader_glesfeat_edge(root),
         Ok("split") => return boot_loader_glesfeat_split(root),
+        Ok("ends") => return boot_loader_glesfeat_ends(root),
         Ok(other) => {
             return Err(format!(
-                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip, edge, split or p"
+                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip, edge, split, ends or p"
             ));
         }
         Err(_) => {}
@@ -390,6 +391,29 @@ fn boot_loader_glesfeat_split(root: &Path) -> Result<(), String> {
     })?;
     eprintln!("{log}");
     eprintln!("    glesfeat S OK: ran to its end, the planes put back, back at the loader");
+    Ok(())
+}
+
+/// Test T (`RP_GLESFEAT_ENDS`: a window's size, planes on and off) run to
+/// its end before the X51v does; as test E's, the counts mean nothing here.
+fn boot_loader_glesfeat_ends(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_ENDS", |log| {
+        for want in [
+            "T1 height, from the first row, at line 4",
+            "T2 place, then size, address and flip, at 642 and 2",
+            "T3 the stream on or off at 2, the flip at 2",
+            "T5 unseen a refresh, its alpha at 2",
+            "T4 unseen a refresh before or after: the change at 2",
+            "T: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat T OK: ran to its end, the planes put back, back at the loader");
     Ok(())
 }
 

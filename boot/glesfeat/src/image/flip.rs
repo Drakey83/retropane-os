@@ -1125,3 +1125,557 @@ pub(super) fn split(e: &mut Engine<Mmio>, vram: &mut [u8]) {
         e.regs.read32(dreg::GBBASE)
     );
 }
+
+/// One step of a change: its registers, written once the scan is on line
+/// `at`, `after` microseconds or more past the step before.
+struct Step<'a> {
+    after: u32,
+    at: u32,
+    set: &'a [(usize, u32)],
+}
+
+/// Eight changes each way between the two looks, `ways[k]` the steps to look
+/// `k` and `shows[k]` which of them changes what is seen. The bad refreshes
+/// are counted for each way apart.
+fn both_ways(
+    e: &mut Engine<Mmio>,
+    f: &mut Flips,
+    what: core::fmt::Arguments<'_>,
+    ways: [&[Step<'_>]; 2],
+    shows: [usize; 2],
+) {
+    let mut w = f.watch(e);
+    let mut bad = [0u32; 2];
+    for _ in 0..16 {
+        rt::check_in();
+        let k = f.front ^ 1;
+        let before = w.judge.torn + w.judge.back;
+        for (n, s) in ways[k].iter().enumerate() {
+            watch_for(e, &mut w, s.after);
+            wait_line(e, &mut w, s.at);
+            if n == shows[k] {
+                let _ = f.next(&mut w);
+            }
+            for &(off, v) in s.set {
+                e.regs.write32(off, v);
+            }
+        }
+        watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+        bad[k] += w.judge.torn + w.judge.back - before;
+    }
+    log!(
+        "  {what}: bad refreshes to look 1 {} of 8 changes, to look 0 {}; missed {}",
+        bad[1],
+        bad[0],
+        w.missed
+    );
+}
+
+/// The registers in which two sets differ, look by look, and how many.
+fn apart(
+    sets: &[[(usize, u32); 9]; 2],
+    keep: impl Fn(usize) -> bool,
+) -> ([[(usize, u32); 9]; 2], usize) {
+    let mut out = [[(0, 0); 9]; 2];
+    let mut n = 0;
+    for i in 0..9 {
+        if sets[0][i].1 != sets[1][i].1 && keep(sets[0][i].0) {
+            out[0][n] = sets[0][i];
+            out[1][n] = sets[1][i];
+            n += 1;
+        }
+    }
+    (out, n)
+}
+
+/// Test T (`RP_GLESFEAT_ENDS`): what test S left open. Its S6 had the hidden
+/// video plane in the graphics plane's slot, which garbles the picture
+/// (R606), so its counts say nothing; and no test changed a window's size.
+/// Unattended, about a minute, every register put back.
+///
+/// - **T1:** the window's width alone and its height alone, line by line,
+///   over the bottom rows and over the top ones.
+/// - **T2:** a whole layer change as the OS makes it (place, height, address
+///   and flip): the size with the place, or with the address.
+/// - **T3:** the layer put on and taken off with a flip.
+/// - **T5:** the video plane alone put on and off, as a film starts and ends:
+///   all at once, the stream bit alone, or unseen a refresh before.
+/// - **T4:** an opening in depth's first and last change, at once, or with
+///   the video plane put on unseen (alpha 0, above) a refresh before.
+///
+/// *Stop rule, one run:* the OS makes each change the way that is whole here.
+pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+    log!("T: a window's size, and planes put on and taken off (R610)");
+    let mut f = pictures(e, vram);
+    let plain = f.sigs[0];
+    let gamma = e.regs.read32(dreg::GSCTRL) & 1 << 26 != 0;
+    let mid = Layer {
+        slot: Slot::Middle,
+        blend: Blend::Opaque,
+    };
+    // Picture 1 as a window's picture, from the row the window starts on.
+    let window = |w: u16, y: u16, h: u16, l: Layer| {
+        let mut v = VideoPlane::new(
+            VideoFormat::Rgb565,
+            w,
+            h,
+            PICS[1] + usize::from(y) * LABEL_STRIDE,
+        );
+        v.stride = LABEL_STRIDE;
+        v.registers_scaled(l, gamma, Scale { y, ..Scale::NONE })
+    };
+    let was = window(480, 0, 640, mid).map(|(off, _)| (off, e.regs.read32(off)));
+    let clock = e.regs.read32(lreg::VOVRCLK);
+    let bg = e.regs.read32(lreg::BGCOLOR);
+    let gb = e.regs.read32(dreg::GBBASE);
+    let v = e_off(e, lreg::VSCADR);
+    e.regs.write32(lreg::VSCADR, v);
+    e.regs.write32(lreg::VOVRCLK, clock | 1);
+    e.regs.write32(lreg::BGCOLOR, 0);
+    e.regs.write32(dreg::GSCADR, scadr(0));
+    let lines = || [320, 636].into_iter().chain(640..=644).chain(0..=4);
+    for (name, sets) in [
+        (
+            "width over the bottom half",
+            [window(480, 320, 320, mid), window(240, 320, 320, mid)],
+        ),
+        (
+            "width over the top half",
+            [window(480, 0, 320, mid), window(240, 0, 320, mid)],
+        ),
+        (
+            "height, down to the last row",
+            [window(480, 320, 320, mid), window(480, 320, 160, mid)],
+        ),
+        (
+            "height, from the first row",
+            [window(480, 0, 320, mid), window(480, 0, 160, mid)],
+        ),
+    ] {
+        let (few, n) = apart(&sets, |_| true);
+        learn(e, &mut f, "T1", [&sets[0], &sets[1]]);
+        log!(
+            "  T1 {name}: {n} registers apart {:04x?}",
+            few[0].map(|r| r.0)
+        );
+        for at in lines() {
+            cell(
+                e,
+                &mut f,
+                format_args!("T1 {name}, at line {at}"),
+                &[Part {
+                    at,
+                    us: 0,
+                    sets: [&few[0][..n], &few[1][..n]],
+                }],
+            );
+        }
+    }
+    // A window grown to the last row, with a flip, as Reveal hands over.
+    let sets = [window(480, 200, 240, mid), window(480, 36, 604, mid)];
+    let flip = [[(dreg::GSCADR, scadr(0))], [(dreg::GSCADR, scadr(1))]];
+    let (sized, ns) = apart(&sets, |off| off != lreg::VSCADR);
+    let (addr, na) = apart(&sets, |off| off == lreg::VSCADR);
+    let (place, np) = apart(&sets, |off| off == lreg::VSADR);
+    let (rest, nr) = apart(&sets, |off| off != lreg::VSADR);
+    for k in [1, 0] {
+        for (off, v) in sets[k].into_iter().chain(flip[k]) {
+            e.regs.write32(off, v);
+        }
+        f.sigs[k] = sig::settled(&mut e.regs, rt::ticks, f.late / 3 * 2).unwrap_or(0);
+    }
+    f.front = 0;
+    log!("  T2 signatures {:08x?}", f.sigs);
+    for (what, first, second) in [
+        (
+            "place and size, then address and flip",
+            [&sized[0][..ns], &sized[1][..ns]],
+            [&addr[0][..na], &addr[1][..na]],
+        ),
+        (
+            "place, then size, address and flip",
+            [&place[0][..np], &place[1][..np]],
+            [&rest[0][..nr], &rest[1][..nr]],
+        ),
+    ] {
+        for (a, b) in [
+            (320, 643),
+            (636, 643),
+            (640, 643),
+            (642, 643),
+            (642, 0),
+            (642, 2),
+        ] {
+            let way = |k: usize| {
+                [
+                    Step {
+                        after: 0,
+                        at: a,
+                        set: first[k],
+                    },
+                    Step {
+                        after: 0,
+                        at: b,
+                        set: second[k],
+                    },
+                    Step {
+                        after: 0,
+                        at: b,
+                        set: &flip[k],
+                    },
+                ]
+            };
+            let ways = [way(0), way(1)];
+            both_ways(
+                e,
+                &mut f,
+                format_args!("T2 {what}, at {a} and {b}"),
+                [&ways[0], &ways[1]],
+                [0, 0],
+            );
+        }
+    }
+    // The layer on and off, its slot its own throughout.
+    let on = window(480, 36, 604, mid);
+    let base = on
+        .into_iter()
+        .find(|r| r.0 == lreg::VSCADR)
+        .unwrap_or((lreg::VSCADR, 0));
+    let off = [(lreg::VSCADR, base.1 & !(1 << 31))];
+    let shown = [base];
+    for k in [1, 0] {
+        for (o, v) in on
+            .into_iter()
+            .chain(if k == 0 { off } else { shown })
+            .chain(flip[k])
+        {
+            e.regs.write32(o, v);
+        }
+        f.sigs[k] = sig::settled(&mut e.regs, rt::ticks, f.late / 3 * 2).unwrap_or(0);
+    }
+    f.front = 0;
+    log!(
+        "  T3 signatures {:08x?}; off is the plain picture: {}",
+        f.sigs,
+        f.sigs[0] == plain
+    );
+    for (a, b) in [
+        (640, 640),
+        (636, 643),
+        (640, 643),
+        (642, 643),
+        (643, 643),
+        (644, 644),
+        (0, 0),
+        (2, 2),
+    ] {
+        let ways = [
+            [
+                Step {
+                    after: 0,
+                    at: a,
+                    set: &off[..],
+                },
+                Step {
+                    after: 0,
+                    at: b,
+                    set: &flip[0],
+                },
+            ],
+            [
+                Step {
+                    after: 0,
+                    at: a,
+                    set: &shown[..],
+                },
+                Step {
+                    after: 0,
+                    at: b,
+                    set: &flip[1],
+                },
+            ],
+        ];
+        both_ways(
+            e,
+            &mut f,
+            format_args!("T3 the stream on or off at {a}, the flip at {b}"),
+            [&ways[0], &ways[1]],
+            [0, 0],
+        );
+    }
+    // The video plane alone put on and off over the whole screen, no flip
+    // (a film's first and last picture): every register new on one line, the
+    // stream bit alone with the rest already in, and on unseen (alpha 0) a
+    // refresh before one alpha write shows it.
+    let seen = window(
+        480,
+        0,
+        640,
+        Layer {
+            slot: Slot::Middle,
+            blend: Blend::Global(255),
+        },
+    );
+    let hid = window(
+        480,
+        0,
+        640,
+        Layer {
+            slot: Slot::Middle,
+            blend: Blend::Global(0),
+        },
+    );
+    let pick = |r: &[(usize, u32); 9], off: usize| {
+        r.iter().copied().find(|r| r.0 == off).unwrap_or((off, 0))
+    };
+    let stop = [(lreg::VSCADR, pick(&seen, lreg::VSCADR).1 & !(1 << 31))];
+    let start = [pick(&seen, lreg::VSCADR)];
+    let clear = [pick(&hid, lreg::VBBASE)];
+    let solid = [pick(&seen, lreg::VBBASE)];
+    for k in [1, 0] {
+        for (o, v) in seen
+            .into_iter()
+            .chain(if k == 0 { stop } else { start })
+            .chain(flip[0])
+        {
+            e.regs.write32(o, v);
+        }
+        f.sigs[k] = sig::settled(&mut e.regs, rt::ticks, f.late / 3 * 2).unwrap_or(0);
+    }
+    f.front = 0;
+    log!(
+        "  T5 signatures {:08x?}; off is the plain picture: {}",
+        f.sigs,
+        f.sigs[0] == plain
+    );
+    for at in [320, 640, 642, 643, 644, 0, 2] {
+        let ways = [
+            [Step {
+                after: 0,
+                at,
+                set: &stop[..],
+            }],
+            [Step {
+                after: 0,
+                at,
+                set: &seen[..],
+            }],
+        ];
+        both_ways(
+            e,
+            &mut f,
+            format_args!("T5 all registers at {at}"),
+            [&ways[0], &ways[1]],
+            [0, 0],
+        );
+    }
+    for at in [320, 636, 640, 642, 643, 644, 0, 1, 2] {
+        let ways = [
+            [Step {
+                after: 0,
+                at,
+                set: &stop[..],
+            }],
+            [Step {
+                after: 0,
+                at,
+                set: &start[..],
+            }],
+        ];
+        both_ways(
+            e,
+            &mut f,
+            format_args!("T5 the stream bit alone at {at}"),
+            [&ways[0], &ways[1]],
+            [0, 0],
+        );
+    }
+    for at in [643, 644, 0, 2] {
+        let ways = [
+            [
+                Step {
+                    after: 0,
+                    at,
+                    set: &clear[..],
+                },
+                Step {
+                    after: FRAME_US / 2,
+                    at: 643,
+                    set: &stop[..],
+                },
+            ],
+            [
+                Step {
+                    after: 0,
+                    at: 643,
+                    set: &hid[..],
+                },
+                Step {
+                    after: FRAME_US / 2,
+                    at,
+                    set: &solid[..],
+                },
+            ],
+        ];
+        both_ways(
+            e,
+            &mut f,
+            format_args!("T5 unseen a refresh, its alpha at {at}"),
+            [&ways[0], &ways[1]],
+            [0, 1],
+        );
+    }
+    // An opening's ends. Closed: the graphics plane alone in the bottom
+    // slot, the video plane off in the middle one. Open: the video plane
+    // under it, the graphics plane in the middle at an alpha.
+    let under = Layer {
+        slot: Slot::Bottom,
+        blend: Blend::Global(255),
+    };
+    let over = Layer {
+        slot: Slot::Middle,
+        blend: Blend::Global(96),
+    };
+    let unseen = Layer {
+        slot: Slot::Middle,
+        blend: Blend::Global(0),
+    };
+    let video = window(480, 0, 640, under);
+    let ghost = window(480, 0, 640, unseen);
+    let of = |r: &[(usize, u32); 9], off: usize| {
+        r.iter().copied().find(|r| r.0 == off).unwrap_or((off, 0))
+    };
+    let gone = [(lreg::VSCADR, of(&ghost, lreg::VSCADR).1 & !(1 << 31))];
+    let closed = [
+        (dreg::GBBASE, Layer::SOLO.bbase(gb)),
+        (dreg::GSCADR, scadr(0)),
+    ];
+    let open = [
+        (dreg::GBBASE, over.bbase(gb)),
+        (dreg::GSCADR, over.scadr(1 << 31 | (PICS[0] / 16) as u32)),
+    ];
+    let sink = [of(&video, lreg::VSCADR), of(&video, lreg::VBBASE)];
+    let rise = [of(&ghost, lreg::VSCADR), of(&ghost, lreg::VBBASE)];
+    for k in [1, 0] {
+        if k == 1 {
+            for (o, v) in video.into_iter().chain(open) {
+                e.regs.write32(o, v);
+            }
+        } else {
+            for (o, v) in closed.into_iter().chain(gone) {
+                e.regs.write32(o, v);
+            }
+        }
+        f.sigs[k] = sig::settled(&mut e.regs, rt::ticks, f.late / 3 * 2).unwrap_or(0);
+    }
+    f.front = 0;
+    log!(
+        "  T4 signatures {:08x?}; closed is the plain picture: {}",
+        f.sigs,
+        f.sigs[0] == plain
+    );
+    for (a, b) in [(640, 640), (640, 643), (642, 643), (643, 643), (0, 0)] {
+        let ways = [
+            [
+                Step {
+                    after: 0,
+                    at: a,
+                    set: &gone[..],
+                },
+                Step {
+                    after: 0,
+                    at: b,
+                    set: &closed[..],
+                },
+            ],
+            [
+                Step {
+                    after: 0,
+                    at: a,
+                    set: &video[..],
+                },
+                Step {
+                    after: 0,
+                    at: b,
+                    set: &open[..],
+                },
+            ],
+        ];
+        both_ways(
+            e,
+            &mut f,
+            format_args!("T4 at once: the video plane at {a}, the graphics plane at {b}"),
+            [&ways[0], &ways[1]],
+            [0, 0],
+        );
+    }
+    for at in [643, 644, 0, 2] {
+        let ways = [
+            [
+                Step {
+                    after: 0,
+                    at,
+                    set: &closed[..],
+                },
+                Step {
+                    after: 0,
+                    at,
+                    set: &rise[..],
+                },
+                Step {
+                    after: FRAME_US / 2,
+                    at: 643,
+                    set: &gone[..],
+                },
+            ],
+            [
+                Step {
+                    after: 0,
+                    at: 643,
+                    set: &ghost[..],
+                },
+                Step {
+                    after: FRAME_US / 2,
+                    at,
+                    set: &sink[..],
+                },
+                Step {
+                    after: 0,
+                    at,
+                    set: &open[..],
+                },
+            ],
+        ];
+        both_ways(
+            e,
+            &mut f,
+            format_args!("T4 unseen a refresh before or after: the change at {at}"),
+            [&ways[0], &ways[1]],
+            [0, 1],
+        );
+    }
+    let v = e_off(e, lreg::VSCADR);
+    e.regs.write32(lreg::VSCADR, v);
+    e.regs.write32(dreg::GBBASE, gb);
+    for (off, v) in was {
+        let v = if off == lreg::VSCADR {
+            v & !(1 << 31)
+        } else {
+            v
+        };
+        e.regs.write32(off, v);
+    }
+    park_hidden_video(&mut e.regs);
+    e.regs.write32(lreg::VOVRCLK, clock);
+    e.regs.write32(lreg::BGCOLOR, bg);
+    log!(
+        "T: done, GSCADR back to 0x{:08x}, GBBASE 0x{:08x}, the video plane off",
+        e.regs.read32(dreg::GSCADR),
+        e.regs.read32(dreg::GBBASE)
+    );
+}
+
+/// Stream register `off` as it stands, its stream off.
+fn e_off(e: &mut Engine<Mmio>, off: usize) -> u32 {
+    e.regs.read32(off) & !(1 << 31)
+}
