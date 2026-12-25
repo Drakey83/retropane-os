@@ -537,8 +537,11 @@ pub(super) fn card_asks_pass(
     card: &mut Option<(crate::image::Card, u32)>,
     now_ms: u64,
 ) {
-    // 12 ms: under a frame at 60 a second, with what is left drawn in it
-    const ART_PASS: u32 = 12 * (rt::TICK_HZ / 1000);
+    // 12 ms: under a frame at 60 a second, with what is left drawn in it.
+    // Nothing moving, no frame is waited for: twice that, still far under
+    // the 50 ms a touch may wait (R1109: Music's first page drew itself
+    // again for each cover, about 15 ms of every frame's 34 asleep)
+    let art_pass = if card_free { 24 } else { 12 } * (rt::TICK_HZ / 1000);
     let pass = rt::ticks();
     loop {
         let asked = if card_free || serve_now {
@@ -674,7 +677,7 @@ pub(super) fn card_asks_pass(
             // R1067: a finished cover is one short read and a copy, so
             // the next is asked in the same pass while the pass is short: a
             // page's covers come together, not one a frame
-            if what == b"CARDART" && *serve > 1 && rt::ticks().wrapping_sub(pass) < ART_PASS {
+            if what == b"CARDART" && *serve > 1 && rt::ticks().wrapping_sub(pass) < art_pass {
                 *serve -= 1;
                 continue;
             }
