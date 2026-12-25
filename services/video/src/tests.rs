@@ -16,10 +16,10 @@ use crate::{
     sound::{Room, Voice},
 };
 
-const AVI: &[u8] = include_bytes!("../testdata/small.avi");
-const MP4: &[u8] = include_bytes!("../testdata/small.mp4");
-const EACH: i64 = 40_000;
-const ROOM: usize = 256 * 80 * 3 / 2;
+pub(crate) const AVI: &[u8] = include_bytes!("../testdata/small.avi");
+pub(crate) const MP4: &[u8] = include_bytes!("../testdata/small.mp4");
+pub(crate) const EACH: i64 = 40_000;
+pub(crate) const ROOM: usize = 256 * 80 * 3 / 2;
 
 /// What a clip reads its tables in: nothing of another film's in it.
 fn room() -> &'static mut [u8] {
@@ -34,7 +34,7 @@ fn chip(frames: usize) -> Chip {
 
 /// The film's pictures in the order they are shown, by the shortest loop
 /// there is.
-fn straight(film: &[u8]) -> Vec<u32> {
+pub(crate) fn straight(film: &[u8]) -> Vec<u32> {
     let mut file = film;
     let mut clip = Clip::open(&mut file, room()).unwrap();
     let mut decoder = Box::new(Decoder::new());

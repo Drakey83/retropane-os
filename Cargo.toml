@@ -62,6 +62,7 @@ members = [
     "services/devdb",
     "services/sbc",
     "services/video",
+    "services/film",
     "services/decode",
     "services/tls",
     "lib/mp3",

@@ -245,6 +245,38 @@ pub trait Painter {
     fn restart(&mut self);
 }
 
+/// `mb`'s words, a queue's run at a time in the order the unit needs them,
+/// to `send`: its commands before its data, as the unit takes no
+/// coefficient for a block it hasn't been told of.
+///
+/// # Errors
+/// `send`'s own.
+pub fn macroblock<E>(
+    frames: &Frames,
+    round_down: bool,
+    mb: &Macroblock<'_>,
+    mut send: impl FnMut(Queue, &[u32]) -> Result<(), E>,
+) -> Result<(), E> {
+    let how = How {
+        flags: if round_down { mc::FLAG6 } else { 0 },
+        turn: frames.turn,
+        size: (frames.frame.width as i32, frames.frame.height as i32),
+    };
+    let (list, count) = how.commands(mb);
+    send(Queue::Commands, &list[..count])?;
+    if how.turn == Turn::Upright {
+        return send(Queue::Coefficients, mb.words);
+    }
+    let mut turned = [0; 64];
+    for part in mb.words.chunks(64) {
+        for (to, &w) in turned.iter_mut().zip(part) {
+            *to = how.turn.word(w);
+        }
+        send(Queue::Coefficients, &turned[..part.len()])?;
+    }
+    Ok(())
+}
+
 impl<P: Port> Painter for Unit<P> {
     fn start(&mut self, frames: &Frames, _: bool, vram_len: usize) -> Result<(), Fault> {
         let job = Decode {
@@ -262,24 +294,9 @@ impl<P: Port> Painter for Unit<P> {
         round_down: bool,
         mb: &Macroblock<'_>,
     ) -> Result<(), Fault> {
-        let how = How {
-            flags: if round_down { mc::FLAG6 } else { 0 },
-            turn: frames.turn,
-            size: (frames.frame.width as i32, frames.frame.height as i32),
-        };
-        let (list, count) = how.commands(mb);
-        self.send(Queue::Commands, &list[..count])?;
-        if how.turn == Turn::Upright {
-            return self.send(Queue::Coefficients, mb.words);
-        }
-        let mut turned = [0; 64];
-        for part in mb.words.chunks(64) {
-            for (to, &w) in turned.iter_mut().zip(part) {
-                *to = how.turn.word(w);
-            }
-            self.send(Queue::Coefficients, &turned[..part.len()])?;
-        }
-        Ok(())
+        macroblock(frames, round_down, mb, |queue, words| {
+            self.send(queue, words)
+        })
     }
 
     fn close(&mut self) -> Result<Fed, Fault> {

@@ -814,6 +814,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-film-program"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-user",
+ "rp-mpeg4",
+ "rp-video",
+]
+
+[[package]]
 name = "rp-flac"
 version = "0.0.0"
 dependencies = [
@@ -1867,6 +1876,7 @@ version = "0.0.0"
 dependencies = [
  "rp-aac",
  "rp-drv-mved",
+ "rp-hal-mem",
  "rp-mp3",
  "rp-mpeg4",
 ]

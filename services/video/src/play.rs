@@ -252,12 +252,26 @@ impl<'a> Player<'a> {
         each: usize,
         turn: Turn,
     ) -> Result<Self, Stop> {
+        Self::new_in(clip, decoder, ring, bases, each, turn).map_err(|(e, ..)| e)
+    }
+
+    /// [`Self::new`], the clip and the ring back with a film it can't play.
+    // The clip is what is given back: large, and once a film.
+    #[allow(clippy::result_large_err)]
+    pub fn new_in(
+        clip: Clip<'a>,
+        decoder: &mut Decoder,
+        ring: &'a mut [u8],
+        bases: &[usize],
+        each: usize,
+        turn: Turn,
+    ) -> Result<Self, (Stop, Clip<'a>, &'a mut [u8])> {
         if bases.len() < FEWEST_FRAMES || bases.len() > MOST_FRAMES || ring.len() < LEAST_RING {
-            return Err(Stop::Size);
+            return Err((Stop::Size, clip, ring));
         }
-        decoder
-            .find(clip.video_setup(), &mut 0)
-            .map_err(Stop::Refused)?;
+        if let Err(e) = decoder.find(clip.video_setup(), &mut 0) {
+            return Err((Stop::Refused(e), clip, ring));
+        }
         let mut at = [0; MOST_FRAMES];
         at[..bases.len()].copy_from_slice(bases);
         let times = Times {

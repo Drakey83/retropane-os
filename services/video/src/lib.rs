@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ahead;
+pub mod call;
 pub mod clip;
 pub mod draw;
 pub mod play;

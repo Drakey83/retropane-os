@@ -2718,6 +2718,15 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 128 * 1024,
         device: OnDevice::NeverReturns,
     },
+    // R1111 (2026-12-25): the film engine as its own program, its ring
+    // (384 KB), the decoder's 60 KB of tables and the mail in its `.bss`.
+    // Never started by the loader.
+    Budget {
+        image: "rp-film-program",
+        max_load: 128 * 1024,
+        max_zero: 480 * 1024,
+        device: OnDevice::NeverReturns,
+    },
     Budget {
         image: "rp-decode",
         max_load: 296 * 1024,

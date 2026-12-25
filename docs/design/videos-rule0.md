@@ -28,7 +28,7 @@ Claude's call (the owner's delegation 2026-11-30). The engine is ADR-0042's.
    (untrusted bytes) and hands the shell the decoder's words. A crash in it
    closes the film, not the OS. It is let go before a game starts, and its
    memory with it.
-3. **`lib/film-call`**: what crosses between them. In a call the program
+3. **`services/video/src/call.rs`**: what crosses between them. In a call the program
    asks for file bytes and hands over batches of decoder words; the shell
    checks every one: a job's frames must be the film's own, a write only to
    the unit's two queues, a position inside the frame. So no film and no

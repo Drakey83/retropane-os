@@ -222,14 +222,24 @@ fn halves(room: &mut [u8]) -> [&mut [u8]; 2] {
 impl<'a> Clip<'a> {
     /// Reads what the file says of itself, in [`ROOM`] bytes of `room`.
     pub fn open(file: &mut impl Source, room: &'a mut [u8]) -> Result<Self, Error> {
-        let room = room.get_mut(..ROOM).ok_or(Error::Room)?;
+        Self::open_in(file, room).map_err(|(e, _)| e)
+    }
+
+    /// [`Self::open`], the room back with a file that is no film.
+    pub fn open_in(
+        file: &mut impl Source,
+        room: &'a mut [u8],
+    ) -> Result<Self, (Error, &'a mut [u8])> {
+        if room.len() < ROOM {
+            return Err((Error::Room, room));
+        }
         let mut head = [0; 12];
         if !file.read(0, &mut head) {
-            return Err(Error::Read);
+            return Err((Error::Read, room));
         }
         let avi = &head[..4] == b"RIFF" && &head[8..] == b"AVI ";
         if !avi && &head[4..8] != b"ftyp" {
-            return Err(Error::Kind);
+            return Err((Error::Kind, room));
         }
         let kind = if avi {
             Kind::Avi(Avi::NONE, room)
@@ -247,15 +257,16 @@ impl<'a> Clip<'a> {
             video_setup: ([0; SETUP], 0),
             sound_setup: ([0; 32], 0),
         };
-        if avi {
-            clip.open_avi(file)?;
+        let read = if avi {
+            clip.open_avi(file)
         } else {
-            clip.open_mp4(file)?;
+            clip.open_mp4(file)
+        };
+        match read {
+            Err(e) => Err((e, clip.release())),
+            Ok(()) if clip.video == Coding::None => Err((Error::NoVideo, clip.release())),
+            Ok(()) => Ok(clip),
         }
-        if clip.video == Coding::None {
-            return Err(Error::NoVideo);
-        }
-        Ok(clip)
     }
 
     /// The pictures' own description (MPEG-4's headers), where the file
