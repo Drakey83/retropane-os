@@ -3188,8 +3188,11 @@ fn loader_without_tick(root: &Path) -> Result<(), String> {
     let frame = rp_loadproto::frame(&payload);
     // Long past the 50 ms after which its loop would sleep on the tick.
     let quiet = || {
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        Ok(())
+        guest_hold(
+            &mut crate::screen::Monitor::connect(monitor_port())?,
+            4000,
+            "loader without its tick",
+        )
     };
     let output = boot(
         root,
