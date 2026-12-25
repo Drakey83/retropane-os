@@ -43,12 +43,15 @@
 /// Printed once everything was reported.
 pub const MARKER: &str = "RETROPANE-POWER-OK";
 
+/// `RP_POWER_CLOCKS`: the docked run's step 4 (turbo off and on, each
+/// sleep's cost). Off unless asked, so the plain docked run changes no
+/// clock at all.
+#[cfg(target_os = "none")]
+const WITH_CLOCKS: bool = option_env!("RP_POWER_CLOCKS").is_some();
+
 /// `RP_POWER_104`: the runs take the 104 MHz point too. Only with the owner
-/// present: it is the one point that halves the memory clock, and of three
-/// runs that went there on the X51v one came back (power-0002, one trip);
-/// rp-clocks version 3 stopped at it (2026-10-18), and the docked run of
-/// 2026-12-25, which made nine trips, never returned (its step not yet
-/// known).
+/// present: it is the one point that halves the memory clock, and only one run
+/// is known to have gone there on the X51v (power-0002, one trip, back).
 #[cfg(target_os = "none")]
 const WITH_104: bool = option_env!("RP_POWER_104").is_some();
 
@@ -147,12 +150,20 @@ mod image {
         }
     }
 
+    /// The docked run has the real-time clock's alarm.
+    pub static ALARM_LENT: core::sync::atomic::AtomicBool =
+        core::sync::atomic::AtomicBool::new(false);
+
     /// The clocks as found, on a crash: every step that changes them saves
     /// them first, and nothing is done where none did (R969: a loader left
     /// at a crashed image's slower clock).
     fn put_back() {
         rt::idle_turbo_off(false);
         let _ = clocks::restore_saved();
+        // step 5's alarm, never left to fire under the loader
+        if ALARM_LENT.load(core::sync::atomic::Ordering::Relaxed) {
+            rp_hal_pxa27x::rtc::Alarm::take().off();
+        }
     }
 
     fn main() -> ! {

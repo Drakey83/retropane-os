@@ -8,6 +8,10 @@
 //! has shown this board waking from standby. If it doesn't, only the reset
 //! button brings it back.
 //!
+//! It also reads `PRER`, `PFER` and `PKWR`, three of the eleven registers
+//! whose reads came before every hang of quality audit C126; Dell's own
+//! suspend writes the first two, but no run has shown their reads safe.
+//!
 //! What is known of the entry (Linux's working PXA27x standby, read for its
 //! facts 2026-12-25): the voltage sequencer's `PCFR` FVC must be off, or
 //! the chip hangs; the edge status is cleared; `PWRMODE` 2 is written; at

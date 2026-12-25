@@ -117,6 +117,12 @@ impl<W: Write> Run<'_, W> {
             u8::from(self.m.gpio().read(13))
         );
         self.charger();
+        // before the first sleep waits on it: counted by loops, so a timer
+        // that stands still is said and not waited for
+        let t = rt::ticks();
+        let ran = (0..1_000_000).any(|_| rt::ticks().wrapping_sub(t) > 1000);
+        self.check("the 3.25 MHz timer runs", ran);
+        cardsink::flush();
     }
 
     /// The charger's pins: power in (11), charging (93), done (88), all 0
@@ -236,6 +242,10 @@ impl<W: Write> Run<'_, W> {
     }
 
     fn clocks(&mut self) {
+        if !super::WITH_CLOCKS {
+            say!(self, "  not run: this build changes no clock");
+            return;
+        }
         let found = clocks::save();
         let top = found.point();
         self.fill();
@@ -285,7 +295,10 @@ impl<W: Write> Run<'_, W> {
         let top = found.point();
         let slow = POINTS[0].1;
         let (mut down, mut up) = ([0u32; 8], [0u32; 8]);
-        for (d, u) in down.iter_mut().zip(up.iter_mut()) {
+        for (i, (d, u)) in down.iter_mut().zip(up.iter_mut()).enumerate() {
+            say!(self, "  trip {} to 104 MHz starts", i + 1);
+            cardsink::flush();
+            rt::check_in();
             let t = rt::ticks();
             let ok = clocks::change(slow);
             *d = us_of(rt::ticks().wrapping_sub(t));
@@ -326,6 +339,7 @@ impl<W: Write> Run<'_, W> {
     fn real_time(&mut self) {
         let mut line = rt::take_irq(irq::RTC_ALARM);
         let mut alarm = rtc::Alarm::take();
+        crate::image::ALARM_LENT.store(true, core::sync::atomic::Ordering::Relaxed);
         let (rtar, rtsr) = alarm.raw();
         let (s0, t0) = self.next_second();
         say!(
@@ -335,6 +349,8 @@ impl<W: Write> Run<'_, W> {
         self.check("the clock's second turns", s0 != 0);
         for ahead in [2, 3] {
             let (s, t) = self.next_second();
+            say!(self, "  asleep now until the alarm, {ahead} s ahead");
+            cardsink::flush();
             alarm.set(s.wrapping_add(ahead));
             // asleep until any interrupt: the timer only as the way out,
             // two seconds after the alarm is due
@@ -359,6 +375,7 @@ impl<W: Write> Run<'_, W> {
             rt::check_in();
         }
         alarm.give_back();
+        crate::image::ALARM_LENT.store(false, core::sync::atomic::Ordering::Relaxed);
         let back = rtc::Alarm::take().raw();
         self.check("the alarm's second put back as found", back.0 == rtar);
         // (the emulator's clock can't clear an enable: `emu-power` knows)

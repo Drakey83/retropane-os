@@ -466,6 +466,25 @@ pub const fn khz_from_cycles(cycles: u32, ticks: u32) -> u32 {
     (cycles as u64 * 3_250 / ticks as u64) as u32
 }
 
+/// The clock enables and the power manager's set-up, for the record:
+/// only registers the loader's own start-up log reads at every start
+/// (`diag::GROUPS`; a test holds it so).
+///
+/// **Eleven more were here until 2026-12-25** (`PRER`, `PFER`, `PSLR`,
+/// `PSTR`, `PVCR`, `PUCR`, `PKWR`, `PCMD0`, and the power I2C unit's
+/// `PIBMR`, `PICR`, `PISR`, its clock off). Every X51v run that read
+/// them hung soon after: `rp-clocks` version 3 and its three C2b runs,
+/// and `rp-power`'s docked run, whose first timed sleep was never
+/// ended by the timer; `rp-clocks` run F, which skips them, returned.
+/// Which one does it, and how, is not known (quality audit C126).
+pub const POWER_REGS: [(&str, usize); 5] = [
+    ("CKEN", 0x4130_0004),
+    ("OSCC", 0x4130_0008),
+    ("PSSR", 0x40F0_0004),
+    ("PWER", 0x40F0_000C),
+    ("PCFR", 0x40F0_001C),
+];
+
 // The registers themselves: the kernel's and the bare images' alone. A
 // Game Mode game (the `user` build) is never granted the clock manager,
 // the memory controller or the power manager (`rp_hal_user::grants`), so
@@ -507,32 +526,10 @@ mod target {
         now & super::MDREFR_APD != 0
     }
 
-    /// The power manager's configuration registers (no FIFOs, nothing
-    /// cleared by reading): how the voltage sequencer, power I2C, sleep and
-    /// wake-up were left, for the record.
-    pub const POWER_REGS: [(&str, usize); 16] = [
-        ("CKEN", 0x4130_0004),
-        ("OSCC", 0x4130_0008),
-        ("PSSR", 0x40F0_0004),
-        ("PWER", 0x40F0_000C),
-        ("PRER", 0x40F0_0010),
-        ("PFER", 0x40F0_0014),
-        ("PCFR", 0x40F0_001C),
-        ("PSLR", 0x40F0_0034),
-        ("PSTR", 0x40F0_0038),
-        ("PVCR", 0x40F0_0040),
-        ("PUCR", 0x40F0_004C),
-        ("PKWR", 0x40F0_0050),
-        ("PCMD0", 0x40F0_0080),
-        ("PIBMR", 0x40F0_0180),
-        ("PICR", 0x40F0_0190),
-        ("PISR", 0x40F0_0198),
-    ];
-
     /// Reads [`POWER_REGS`].
     #[must_use]
-    pub fn power_snapshot() -> [u32; 16] {
-        POWER_REGS.map(|(_, a)| rd(a))
+    pub fn power_snapshot() -> [u32; super::POWER_REGS.len()] {
+        super::POWER_REGS.map(|(_, a)| rd(a))
     }
 
     /// `CLKCFG` (CP14 c6).
@@ -786,6 +783,21 @@ pub use target::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Quality audit C126: nothing outside what the loader reads at every
+    /// start, whose reads the X51v has survived hundreds of times.
+    #[test]
+    fn the_power_snapshot_reads_only_what_the_loader_does() {
+        for (name, at) in POWER_REGS {
+            assert!(
+                crate::diag::GROUPS
+                    .iter()
+                    .flat_map(|(_, regs)| *regs)
+                    .any(|r| r.addr as usize == at),
+                "{name}"
+            );
+        }
+    }
 
     // Windows Mobile's state on the owner's X51v (docs/hw/probe-2026-10-11.md).
     const WM_CCCR: u32 = 0x0200_0290;
