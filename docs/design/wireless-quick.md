@@ -52,6 +52,6 @@ Sources: [Android Authority on iOS 18](https://www.androidauthority.com/ios-18-c
 | **E, List** | Windows 7's flyout for both radios: your devices, then your networks, the connected ones in the blue glow | The fewest taps to connect anything |
 | **F, Map** | The X51v in the middle, a lit line to each thing it is connected to; a tap connects or drops one | The showpiece, and the only one with the dock |
 
-Drawn over the Calendar app in both looks. The pick is the owner's; nothing is
-built until then, and the first three layouts (`shell/core/src/radio_sheet.rs`)
-go when he picks.
+Drawn over the Calendar app in both looks. **The owner's pick, 2026-12-25: F,
+the Map** ("I DIG F"). The first three layouts
+(`shell/core/src/radio_sheet.rs`) go when it is built.
