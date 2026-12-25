@@ -649,12 +649,39 @@ components are open source under BSD, MIT or Apache 2.0 depending on the part, f
 fork or build on; `tsnet`, the library that embeds Tailscale in a program, is Go, so
 it can help the PC or home-server side but cannot run on the Axim.
 
+**Asked for whole (owner, 2026-12-25, R1145):** "I want LegacySync pc app have
+Tailscale intagrated into it so that you can turn on and off your Tailscale from
+it, and then the same for the LegacySync PDA app, Taliscale VPN should be able to
+be turned on and off for the entire PDA so that all of the internet network can be
+tunneled through it"; and "I really want it to be possible to make it so the
+Taliscale app is not needed at all". So way C is wanted now, with these additions:
+
+- **The PC, no Tailscale app:** LegacySync holds its own node. Tailscale offers
+  two libraries for it: `tsnet` (Go, its documents: no root rights, no daemon)
+  and `tailscale-rs` (Rust, its own, called experimental: read its audit warning
+  before choosing it). Such a node carries LegacySync's and the Axim's traffic;
+  the PC's other programs go through Tailscale only with a network driver and
+  administrator rights, or through the official app where it is installed, which
+  LegacySync's switch then turns on and off. Never two nodes' settings mixed.
+- **The Axim, one switch for everything:** in the LegacySync app; while on, every
+  connection (Wi-Fi's or the dock's) goes into the tunnel and out to the internet
+  at the PC's node (an exit node). Off by accident must not leak: a tunnel that
+  drops stops the traffic and says so, unless he chooses otherwise.
+- **To prove first:** that an embedded node can be an exit node (search results
+  show forks doing it, no Tailscale document found); the Axim's RAM, speed and
+  battery with every byte encrypted; that it fits in ROM.
+- **Terms (searched 2026-12-25, search summaries, not the full text; not legal
+  advice):** the client code is BSD; the terms define "Integrations", software
+  that embeds Tailscale's functions, so embedding is foreseen; no rule for or
+  against a third-party client was found. Tailscale is asked before release, and
+  its name and logo are not used as ours. Headscale is the fallback.
+
 **Security rules specific to this** ([security.md](../security.md)):
 the device's key lives in the encrypted store; the auth key is tagged so the
 access rules let the device reach **only** the media server and nothing else
 on the tailnet; the node is "ephemeral", so a lost device drops out by itself,
 and can be removed from the Tailscale console at any time; the device is never
-an exit node or a subnet router; every packet the service parses is treated as
+an exit node or a subnet router (it may use one: the PC's); every packet the service parses is treated as
 hostile input and fuzzed.
 
 ## 8. More ideas to modernize
