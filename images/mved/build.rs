@@ -24,11 +24,11 @@ const CLIPS: [&str; 10] = [
 ];
 
 fn main() {
-    println!("cargo:rerun-if-changed=../link.x");
+    println!("cargo:rerun-if-changed=../../boot/link.x");
     println!("cargo:rerun-if-env-changed=RP_MVED_S10");
     let dir = env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
-        println!("cargo:rustc-link-arg-bins=-T{dir}/../link.x");
+        println!("cargo:rustc-link-arg-bins=-T{dir}/../../boot/link.x");
     }
     let mut list = String::from("pub static CLIPS: &[(&str, &[u8])] = &[");
     if let Ok(which) = env::var("RP_MVED_S10") {
