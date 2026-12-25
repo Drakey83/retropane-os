@@ -1047,7 +1047,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             // An opening's first flip puts the video plane on, its place
             // written before line 643; any other has the flip lines too.
             let go = if self.two_d.depth_starts() {
-                (from..*rp_drv_mbx_display::PLACE_LINES.end()).contains(&line)
+                (from..=*rp_drv_mbx_display::PLACE_LINES.start()).contains(&line)
             } else {
                 line >= from || rp_drv_mbx_display::flip_start(line)
             };

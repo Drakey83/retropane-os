@@ -1540,7 +1540,15 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     fn show_picture(&mut self, k: usize) {
         self.present(k);
-        // From now the old picture scans out until the frame's end.
+        // On the flip lines the old picture's last row is already sent and
+        // the next refresh reads the new one: it is free now. (Its event,
+        // line 643's, has just passed: cleared and waited for here, it cost
+        // each of an opening's frames a refresh, radiorun19-fifth.)
+        if rp_drv_mbx_display::flip_line(rp_drv_mbx_display::scan_line(&mut self.e.regs)) {
+            self.vsync_due = false;
+            return;
+        }
+        // A late one: the old picture may scan out until the frame's end.
         rp_drv_mbx_display::ack_events(&mut self.e.regs, rp_drv_mbx_display::event::VEVENT0);
         self.vsync_due = true;
     }
