@@ -26,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 pub mod frame;
+pub mod over;
 pub mod persp;
 
 /// Printed with the verdict.
@@ -1069,6 +1070,9 @@ mod image {
         ($($t:tt)*) => {{ let _ = writeln!(RunLog, $($t)*); }};
     }
 
+    mod flip;
+    mod line;
+
     fn us_since(t0: u32) -> u32 {
         rt::ticks().wrapping_sub(t0) / 13 * 4
     }
@@ -1148,6 +1152,16 @@ mod image {
     /// status bit 3 is, what TSP bit 15 does, and why a textured render
     /// is slower into another target address. Read back, unattended.
     const TEST_V: bool = option_env!("RP_GLESFEAT_V").is_some();
+    /// Test L instead of A-M (`RP_GLESFEAT_LINE=1`; device build
+    /// `RP_GLESFEAT_LINE=1 cargo xtask codegen-variant rp-glesfeat line`):
+    /// the 2700G's interrupt line for the TA's end (R960) and the 2D
+    /// engine's job end (backlog 17), what sleeping on it saves, the 2D
+    /// engine's "over" (R135) and the read-back ways (R25). Unattended.
+    const TEST_LINE: bool = option_env!("RP_GLESFEAT_LINE").is_some();
+    /// Test P instead of A-M (`RP_GLESFEAT_FLIP=1`; device build
+    /// `RP_GLESFEAT_FLIP=1 cargo xtask codegen-variant rp-glesfeat flip`):
+    /// a flip posted as a register list beside today's (R610). Unattended.
+    const TEST_FLIP: bool = option_env!("RP_GLESFEAT_FLIP").is_some();
     /// Test V5 instead of V's four (`RP_GLESFEAT_V=2`, variant `v5`): see
     /// `v_sint`.
     const TEST_V5: bool =
@@ -6986,6 +7000,15 @@ mod image {
             test_g4(&mut e, vram);
         } else if ready && TEST_G3 {
             test_g3(&mut e, vram);
+        } else if ready && TEST_LINE {
+            say(
+                vram,
+                &["RP-GLESFEAT LINE", "STEP 1 OF 1", "THE CHIP'S INTERRUPTS"],
+            );
+            line::run(&mut e, vram);
+        } else if ready && TEST_FLIP {
+            say(vram, &["RP-GLESFEAT FLIP", "STEP 1 OF 1", "THE CHIP FLIPS"]);
+            flip::run(&mut e, vram);
         } else if ready && TEST_V {
             say(
                 vram,

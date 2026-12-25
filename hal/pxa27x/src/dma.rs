@@ -528,6 +528,42 @@ impl Dma {
         true
     }
 
+    /// Starts a copy of device memory from physical `src` (2700G local
+    /// memory, which the CPU doesn't cache) into `dst` (SDRAM, whole cache
+    /// lines) in 32-byte bursts: [`Self::arm_copy_to_device_memory`] the
+    /// other way (R25). Finish with [`DmaEngine::done`]. `false` if refused
+    /// (busy, not whole lines, `src` not word aligned).
+    pub fn arm_copy_from_device_memory(&mut self, src: u32, dst: &mut [u8]) -> bool {
+        let addr = dst.as_mut_ptr() as u32;
+        let Ok(len) = u32::try_from(dst.len()) else {
+            return false;
+        };
+        if self.armed.is_some()
+            || self.ring.is_some()
+            || (addr | len) & (cpu::LINE - 1) != 0
+            || src & 3 != 0
+            || len == 0
+        {
+            return false;
+        }
+        // Dirty lines would overwrite what the controller writes.
+        cpu::clean_invalidate_range(addr, len);
+        let shape = Shape {
+            src,
+            dst: phys(addr),
+            src_step: CHUNK,
+            dst_step: CHUNK,
+            chunk: CHUNK,
+            len,
+            cmd: DCMD_INCSRC | DCMD_INCTRG | DCMD_SIZE32 | width(Width::Word),
+        };
+        if !self.begin(shape, None) {
+            return false;
+        }
+        self.armed = Some((addr, len, false));
+        true
+    }
+
     /// Starts a memory-to-memory copy into `dst` (SDRAM, whole cache lines)
     /// from device memory the CPU doesn't cache, read `window` bytes at a
     /// time from the same physical address `src`: for a device whose data
