@@ -46,5 +46,6 @@ Every decision record, generated from the records themselves by `cargo xtask adr
 | [0040](0040-our-own-game-core.md) | Our own game core, Xash as the starting point | Accepted | 2026-11-18 | 1 |
 | [0041](0041-wifi-service.md) | The Wi-Fi service: one owner of the ACX100, the link layer answering for us | Accepted | 2026-12-09 |  |
 | [0042](0042-video-playback.md) | Playing films: the 2700G draws, the sound keeps time, the display takes the decoder's own frames | Accepted | 2026-12-25 |  |
+| [0043](0043-running-windows-mobile-programs.md) | Running a Windows Mobile program: our libraries beside it, in its own process | Proposed | 2026-12-25 |  |
 
-42 records: 39 accepted, 3 proposed, 0 superseded, 0 rejected.
+43 records: 39 accepted, 4 proposed, 0 superseded, 0 rejected.

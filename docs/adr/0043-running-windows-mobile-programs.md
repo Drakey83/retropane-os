@@ -1,129 +1,135 @@
-# ADR-0043: Running a Windows Mobile program: our own loader and system libraries, beside it in user mode
+# ADR-0043: Running a Windows Mobile program: our libraries beside it, in its own process
 
-- **Status:** Proposed (a draft written 2026-12-25 for the coordinator's
-  and the owner's review; rules 1 to 5 are being built as an experiment in
-  the emulator, nothing of it is in a kit)
+- **Status:** Proposed, **waiting for the owner's pick** (2026-12-25: "I want
+  to be a part or anything that's a design decision"). Everything under
+  Decision is a recommendation. Rewritten that day from its first draft after
+  the research; a prototype interface crate and a loader experiment exist,
+  nothing of it is in a kit
 - **Date:** 2026-12-25
 - **Related:** ADR-0009 (PE images; its rule 5, imports, is carried out
-  here), ADR-0010 (rule 6: only our `coredll` makes system calls), ADR-0003
-  (slots), ADR-0039 (Game Mode's one program), DESIGN.md §5.3 and §6,
-  `docs/research/api-backlog-games.md`
+  here), ADR-0010 (rule 6, and its note on trap addresses, corrected here),
+  ADR-0003 (slots), ADR-0011 (memory), ADR-0016 (services), ADR-0022 and
+  ADR-0034 (drawing), ADR-0032 (sound), ADR-0039 (Game Mode's one program);
+  [design/legacy-layer.md](../design/legacy-layer.md) (the whole design),
+  [research/legacy-layer.md](../research/legacy-layer.md) (findings, sources)
 
 ## In plain words
 
 An old program is a file that says "put me at this address, and give me
-these numbered functions of `coredll`". We read the file, put it there, and
-point each number at a function of ours. All of that happens inside the
-program's own sandbox, so a damaged or hostile file can hurt only itself.
+these numbered functions". We read the file inside the program's own sandbox,
+put it there, and point each number at a function of ours lying right beside
+it. Most calls then cost what any function call costs. Only what other
+programs share, or what must be checked, goes to the rest of the OS.
 
 ## Context
 
-- The games' ranking: 8 titles need 470 system functions, 359 of them
-  `coredll`'s, 33 of those in every title. Six of the eight start threads.
-- Their programs have **no relocations** and must sit at `0x10000`. Their
-  own DLLs have relocations. The largest program is 6.3 MiB in memory.
-- They import `coredll` **by number**. Homebrew built with CeGCC imports it
-  by name.
-- CeGCC marks its code section writable as well (`0xE0300020`, read off a
-  program of our own built with it). Our kernel's loader refuses such an
-  image (ADR-0009 rule 4).
-- Kernel code that parses an untrusted file is the worst place for a bug.
+- 15 real titles need 755 functions of the system, 551 of them `coredll`'s;
+  434 of those 551 need nobody outside the program's process.
+- Programs have no relocations and must sit at `0x10000`; they import mostly
+  by number; every Microsoft-built one ends by jumping to `0xF000F7F8`.
+- On the X51v a message to another process costs 27.6 us and a call through
+  the kernel 1.15 us. Filling 5,200 pixels takes as long as one message.
+- ARMv5 can't mark a page "not to be run".
 
 ## What others do (findings)
 
 | | How | What it costs |
 |---|---|---|
-| Windows CE 5 | The kernel loads the EXE and each DLL; an import it can't find stops the load with "not a valid application" | The file is parsed in kernel mode; the user never learns what was missing |
-| Wine | Its loader and libraries live in the program's own process, over ordinary system calls | Hundreds of separate DLL files, each mapped and bound at every start |
+| Windows CE 5 | Thin `coredll`; each call faults into the kernel and moves the thread to a server process | Two faults a call; the kernel reads untrusted files; one missing function refuses the program |
+| Wine | Libraries in the program's process, one server for what is shared | Right split; hundreds of files bound at every start |
+| Darling | Began in the kernel, moved out after crashes | |
+| WSL 1 | Translated the lowest interface; replaced | Never finished, slow files |
 
-Wine's place for the work is the right one. Its shape is not, for 64 MB.
+## Decision (recommended, not picked)
 
-## Decision
-
-1. **One image, in the program's process.** `rp-ce` is a user program of
-   ours holding the loader and every system library, linked as one image at
-   Game Mode's large region (`0x78000000`). It starts first and loads the
-   old program below it. The kernel parses only our own file, never an old
-   program's.
-2. **No DLL files of ours.** `coredll.dll`, `aygshell.dll`, `gx.dll` and
-   the rest are tables of functions inside that image. Binding an import is
-   a table look-up at load; a call is the program's own indirect branch
-   straight to our function, with no stub between.
-3. **The program sits where it was linked.** A new kernel call,
-   `SYS_PROGRAM`, gives a process zeroed pages at `0x10000` of its own slot
-   (demand-paged: untouched ones cost nothing) and then sets a range to
-   code or constants. It reaches the caller's own slot only.
-4. **Code is never writable, whatever the file says.** A section marked
-   both is mapped as code and its write right dropped: CeGCC's programs
-   then load, and one that really writes to its own code faults and ends.
-5. **A missing function doesn't stop the load.** Its import points at a
-   guard that ends the program only if it is called, and names the DLL and
-   the function in the log and to the user. Half of what a game imports is
-   never called on the way to its first screen, so this also shows, title
-   by title, what to build next.
-6. **What the sandbox is.** The program and `rp-ce` share one address
-   space, so **nothing in `rp-ce` is protected from the program**, and
-   nothing it holds is trusted. The wall is the kernel's calls. So `rp-ce`
-   is granted no device: files, the registry, sound and the screen must be
-   reached through calls that check. Until those calls exist an old program
-   has memory, time and the log, and no way to a card.
-7. **When it costs.** `rp-ce` is a file on storage, read when an old
-   program starts and gone when it ends. The OS image pays only for
-   `SYS_PROGRAM`.
+1. **One library image, `rp-ce`, in the program's process.** It holds the
+   loader and every system library. The kernel reads only our own file, never
+   an old program's. Code and constants are **one shared copy** for all old
+   programs; data is each program's own, in its slot.
+2. **No DLL files of ours.** A library is a table of functions; binding is a
+   look-up at load, a call the program's own jump straight to our function.
+   The tables come from **one crate, `rp-ce-api`**, with the numbers
+   mingw-w64 publishes; a function we name wrongly stops the build.
+3. **The program sits where it was linked.** A kernel call gives a process
+   zeroed pages at `0x10000` of its own slot and nothing beyond it. The file
+   is read a page at a time into place.
+4. **Page rights are what the file asks for** and what the program sets
+   later. This is ADR-0009 rule 4's legacy opt-in, for old programs only; our
+   own keep code unwritable.
+5. **A missing import doesn't stop the load:** it points at a guard that ends
+   the program only if called, and gives the library and number to the log.
+   **A missing function or library asked for while running answers null.**
+6. **Faults go to the program first.** The kernel hands a fault that paging
+   can't settle to `rp-ce`, once; it serves reserved-address calls (the exit),
+   careful reads, and the program's own exception handlers. No reserved
+   address is mapped.
+7. **Windows, messages and drawing are done beside the program**, into a
+   16-bit picture in ordinary memory. What changed goes to the compositor in
+   one request a frame. The shell owns the frame, input, the close button and
+   a directory of old windows; between programs only copies travel.
+8. **The wall is the kernel's calls and the services' checks.** The program
+   and `rp-ce` share memory, so nothing in that process is protected or
+   trusted. It has no device. Files and registry are a view of its own over
+   ours.
+9. **When it costs.** The image is read when an old program starts and gone
+   when the last ends.
 
 ## Hardware limit or choice?
 
-- `0x10000`, the 32 MB slot and the numbers are choices of Windows CE that
-  the programs' files hold; they can't be changed without the source.
-- ARMv5 page tables have no execute-never right (silicon): "constants" can
-  still be run. What can be kept is that nothing runnable *as code* is
-  writable (rule 4).
-- Refusing to start for one missing function was a choice. Rule 5 drops it.
+- `0x10000`, the numbers, the exit jump, the message order and the exception
+  tables are in the programs' files: fixed.
+- No "not to be run" right: silicon. So rule 4 gives up nothing the hardware
+  offers.
+- Faulting to make a call, server processes, refusing for one missing
+  function, three-bit handle reuse, waiting for ever on a dead window: all
+  were choices, and all are dropped.
 
-## Alternatives considered
+## Alternatives considered, and why each lost
 
-- **The kernel loads old programs (ADR-0009's plan):** pages could come from
-  the card on demand and be shared between processes. It puts an untrusted
-  parser in the kernel, and today's games run alone, so there is nobody to
-  share with. Reopen it if plain apps run several at a time and measurements
-  show the RAM matters.
-- **Real DLL files of ours, bound by number:** needed only if a program
-  looks inside `coredll`'s image. None is known to. `GetModuleHandle` and
-  `GetProcAddress` can answer from the tables.
-- **Running Microsoft's own `coredll` from the user's ROM:** it calls the
-  Windows CE kernel by trap address and brings the rest of Windows Mobile
-  with it. Not ours, and not allowed in the repository.
+- **Windows CE's own shape** (thin `coredll`, a window server, a file
+  server): 80 small drawing calls are 2.2 ms in messages, or 92 us through
+  the kernel, against one message; and the servers stay in memory when no old
+  program runs. One piece of it wins and is kept: the shell's window
+  directory.
+- **The user's own Windows Mobile on a pretend machine:** highest
+  compatibility on paper, about twice the memory in 64 MB, nothing can be
+  modernized, and it needs Microsoft's files.
+- **Rewriting programs on the PC at install:** same processor, nothing to
+  translate; would make a PC necessary.
+- **The kernel loads old programs** (ADR-0009's plan): an untrusted file read
+  in the kernel. Sharing pages between programs, its gain, is kept for our
+  own libraries, where most of it is.
+- **Real DLL files of ours:** needed if a program reads inside `coredll`'s
+  image. None is known to. Reopen with the first.
+- **This ADR's own first draft:** code never writable (locks out packed
+  programs, protects nothing on ARMv5), a private copy of the libraries in
+  each process, Game Mode only, names carried for binding.
+- **A page of jumps at the reserved addresses:** quicker than a fault, but
+  each program makes one such call in its life, and rule 6 is needed anyway.
 
 ## Open questions
 
-1. **Where the numbers come from.** DESIGN.md §5.3: from public SDK import
-   libraries or `.def` files, not from Microsoft's binaries. CeGCC's import
-   library, the public one on this PC, has the names and **no numbers**
-   (checked 2026-12-25: 1,660 names, all by name). Until this is settled the
-   loader binds by name, takes a number table as an input, and ships none:
-   the games can't bind. The ways: a public `.def` with numbers; or, as
-   CLEANROOM.md §5 does for the Wi-Fi firmware, reading them at install
-   from the user's own device.
-2. **Beside the shell.** Game Mode runs one program with everything else
-   frozen: right for a game, wrong for a calculator. Running a slot process
-   beside the shell is ADR-0016's and app-processes.md's work.
-3. **Threads.** Game Mode allows two; the titles' number isn't known from
-   their imports.
-4. **The C library.** picolibc is already built for the port runner; taking
-   `printf`'s family from it, not writing it again, is to be tried.
+1. How large `rp-ce` gets: budget 1 MB, measured from L1 on.
+2. Where an old program's process runs beside the shell, and at what thread
+   limit (stage L4; ADR-0016, app-processes.md).
+3. The C library: `printf`'s family from picolibc, already built for the
+   ports, or our own.
+4. .NET Compact Framework programs: Microsoft's own runtime, installed by the
+   user, should be one more old program. Not looked into (R1123).
 
 ## The four lenses
 
 | Lens | Effect |
 |---|---|
-| 🔁 Iterate | Load time, image bytes and RAM recorded for our own test program, then for each title; the missing-function guard ranks the next work by what runs, not by what is imported |
-| ✨ Modernize | The parser out of the kernel; code never writable; a named reason in place of "not a valid application" |
-| 🗄️ Legacy support | Unmodified programs at their own address, homebrew with writable code included |
-| ⚡ Better / faster | One image to read, no DLLs to map or bind, no stub on a call; nothing resident when no old program runs |
+| 🔁 Iterate | Every title has a step it has reached, and may not fall back; guards reached rank the next work |
+| ✨ Modernize | Untrusted files out of the kernel; hangs contained; our TLS behind `wininet`; smooth enlarging of 240 x 320 programs |
+| 🗄️ Legacy support | Unmodified programs at their own address, packed ones and homebrew included |
+| ⚡ Better / faster | 79% of `coredll`'s used functions without leaving the process; nothing resident when no old program runs |
 
 ## Consequences
 
-- ADR-0009's rule 5 moves out of the kernel, and its demand paging doesn't
-  apply to old programs: one is read whole at its start.
-- Every system function must check what it can, and rely on the kernel for
-  the rest: a bad pointer from the program faults in the program's process.
+- ADR-0009's rule 5 moves out of the kernel. ADR-0010's "trap-address calls:
+  only for apps that bypass `coredll`" is wrong and is corrected there.
+- The kernel gains two things only: pages at `0x10000` (being built) and the
+  fault hand-over (not built).
+- Every request from such a process is outside input.

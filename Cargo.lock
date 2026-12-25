@@ -468,6 +468,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-ce-api"
+version = "0.0.0"
+
+[[package]]
 name = "rp-ce-setup"
 version = "0.0.0"
 dependencies = [

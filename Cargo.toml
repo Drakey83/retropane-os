@@ -161,6 +161,7 @@ members = [
     "apps/music",
     "shell/scene",
     "drivers/ring",
+    "personality/ce/api",
     "personality/ce/cab",
     "personality/ce/setup",
     "tools/romdump",

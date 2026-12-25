@@ -37,6 +37,7 @@ row with every new ADR that decides an area of code.
 | kernel/pe/ | 0009, 0043 |
 | personality/ce/host/ | 0043 |
 | personality/ce/testprog/ | 0043 |
+| personality/ce/api/ | 0043 |
 | hal/ce/ | 0043 |
 | ports/xash/ | 0039 |
 | ports/runner/ | 0039 |
