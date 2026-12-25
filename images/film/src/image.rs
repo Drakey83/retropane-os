@@ -192,6 +192,124 @@ impl Wall {
     }
 }
 
+/// The plane made ready with its stream off, for the first list to switch
+/// on. A plane fetches from the moment its bit is set, and only one set on
+/// scan lines 643 to 1 starts whole (runs blend-0016, -0018 and -0021): the
+/// chip takes a list at line 643, which no wait of the CPU's can promise.
+fn set_up(regs: &mut Mmio, plane: &VideoPlane, scale: Scale) {
+    const ON: u32 = 1 << 31;
+    let gamma = regs.read32(disp::reg::GSCTRL) & 1 << 26 != 0;
+    let was = regs.read32(vreg::VSCADR);
+    regs.write32(vreg::VSCADR, was & !ON);
+    let clock = regs.read32(vreg::VOVRCLK);
+    regs.write32(vreg::VOVRCLK, clock | 1);
+    if plane.scales(scale) {
+        for (off, v) in plane.filter_words(scale) {
+            regs.write32(off, v);
+        }
+    }
+    for (off, v) in plane.registers_scaled(LAYER, gamma, scale) {
+        let v = if off == vreg::VSCADR { v & !ON } else { v };
+        regs.write32(off, v);
+    }
+}
+
+/// How the control test switches the plane on.
+#[derive(Clone, Copy, Debug)]
+enum On {
+    /// By the chip's list, at line 643: what the films do.
+    List,
+    /// By the CPU as the scan enters the blanking, line 640 (what run
+    /// night-film3-0001 did).
+    Blank,
+    /// By the CPU in the middle of the picture.
+    Middle,
+}
+
+/// The next refresh's own signature: read past line 3, where the display
+/// has published it (GC2DB).
+fn signature(regs: &mut Mmio) -> u32 {
+    let t = rt::ticks();
+    let mut line = |want: core::ops::Range<u32>| {
+        while !want.contains(&(regs.read32(disp::reg::DVLNUM) & 0xFFF))
+            && rt::ticks().wrapping_sub(t) < 3 * REFRESH
+        {}
+    };
+    line(300..645);
+    line(3..300);
+    regs.read32(disp::sig::DSIG)
+}
+
+/// The plane switched on and off over a still picture, three ways by
+/// turns: how often each flags an underrun, and how often a refresh shows
+/// neither the picture with the plane nor the one without it. The two CPU
+/// ways are the control: without their marks the list's clean ones would
+/// say nothing. For the log; the films' result doesn't lean on it.
+#[inline(never)]
+fn switches(gpu: &mut Gpu<'_>) {
+    const EACH_WAY: u32 = 20;
+    for (w, h) in [(480, 640), (240, 320)] {
+        let Some(f) = Frame420::new(w, h) else {
+            continue;
+        };
+        let found = Snapshot::take(gpu.regs);
+        // The two pictures' own signatures.
+        let off = signature(gpu.regs);
+        let mut screen = Screen::new(true);
+        screen.show(gpu, &f, BASES[0]);
+        while !screen.ready(gpu) {}
+        let _ = signature(gpu.regs);
+        let on = signature(gpu.regs);
+        let steady = signature(gpu.regs) == on && on != off;
+        for way in [On::List, On::Blank, On::Middle] {
+            let (mut flags, mut flagged, mut mixed, mut late, mut lists) = (0, 0, 0, 0, 0);
+            for _ in 0..EACH_WAY {
+                rt::check_in();
+                disp::video_hide(gpu.regs);
+                for _ in 0..3 {
+                    let _ = signature(gpu.regs);
+                }
+                let _ = disp::ack_events(gpu.regs, event::UNDER_OVERRUN);
+                let mut screen = Screen::new(true);
+                match way {
+                    On::List => {
+                        screen.show(gpu, &f, BASES[0]);
+                        while !screen.ready(gpu) {}
+                        lists += u32::from(!screen.direct);
+                    }
+                    On::Blank | On::Middle => {
+                        let (plane, scale) = screen.plane(&f, BASES[0]);
+                        set_up(gpu.regs, &plane, scale);
+                        let at = if matches!(way, On::Blank) { 640 } else { 320 };
+                        let t = rt::ticks();
+                        while gpu.regs.read32(disp::reg::DVLNUM) & 0xFFF != at
+                            && rt::ticks().wrapping_sub(t) < 2 * REFRESH
+                        {}
+                        for (off, v) in Screen::words(&plane, scale) {
+                            gpu.regs.write32(off, v);
+                        }
+                    }
+                }
+                // The refresh it fell in, and the next three.
+                for k in 0..4 {
+                    let sig = signature(gpu.regs);
+                    mixed += u32::from(sig != on && sig != off);
+                    late += u32::from(k == 3 && sig != on);
+                }
+                let e = disp::ack_events(gpu.regs, event::UNDER_OVERRUN) & event::UNDER_OVERRUN;
+                flags |= e;
+                flagged += u32::from(e != 0);
+            }
+            log!(
+                "SWITCHED ON {way:?}, {w} x {h}: {EACH_WAY} times, {flagged} flagged (0x{flags:x}), {mixed} refreshes mixed, {late} not on after four; {lists} by the chip's list; signatures 0x{off:08x} off, 0x{on:08x} on, steady {steady}"
+            );
+        }
+        reglist::cancel(gpu.regs);
+        disp::video_hide(gpu.regs);
+        found.restore(gpu.regs);
+    }
+}
+
 /// The video plane on one frame after another. A change is three
 /// registers that must land together; the chip writes them itself at the
 /// first line of the blank, from a list posted at any time (run
@@ -207,7 +325,8 @@ struct Screen {
     taken: u32,
     wrong: u32,
     slowest: u32,
-    /// When the plane was switched on, in ticks.
+    /// When the first list was posted, in ticks: the plane is on at the
+    /// next line 643.
     up: u32,
 }
 
@@ -279,16 +398,11 @@ impl Screen {
         let (plane, scale) = self.plane(f, at);
         let first = self.plane.replace((plane, scale)).is_none();
         if first {
-            // In the blanking: a plane switched on while the panel reads a
-            // row starts with nothing fetched, and its underrun bit set
-            // (once, 0.5 ms after the first picture: run night-film2-0001).
-            let t = rt::ticks();
-            while !disp::in_blanking(gpu.regs) && rt::ticks().wrapping_sub(t) < 2 * REFRESH {}
-            disp::video_show(gpu.regs, &plane, LAYER, scale);
+            set_up(gpu.regs, &plane, scale);
             self.up = rt::ticks();
         }
         let words = Self::words(&plane, scale);
-        if first || self.direct {
+        if self.direct {
             for (off, v) in words {
                 gpu.regs.write32(off, v);
             }
@@ -855,7 +969,7 @@ fn play(
         us(u64::from(meter.worst[Task::Sound as usize]))
     );
     log!(
-        "  the plane: {} lists taken, the slowest after {} us, {} not as sent{}; under- and overruns 0x{:x} seen {} times, {} to {} us; the plane on at {} us",
+        "  the plane: {} lists taken, the slowest after {} us, {} not as sent{}; under- and overruns 0x{:x} seen {} times, {} to {} us; the plane's first list at {} us",
         screen.taken,
         us(u64::from(screen.slowest)),
         screen.wrong,
@@ -1062,6 +1176,10 @@ fn main() -> ! {
             plays += 1;
             went += u32::from(play(film, &mut parts, &mut unit, how));
         }
+    }
+    // Over what the last film left in the first frame: any still picture.
+    if !FILMS.is_empty() {
+        switches(unit.port());
     }
     drop(unit);
     reset(&mut regs);
