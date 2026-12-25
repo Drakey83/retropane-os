@@ -395,6 +395,25 @@ fn the_devices_connection_gets_the_same_page_whatever_the_pieces() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// TLS 1.3 with each suite offered as the only one the server takes.
+#[test]
+fn the_devices_connection_speaks_tls_1_3_each_suite() {
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    for suite in ["TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256"] {
+        for kind in ["ec", "rsa"] {
+            let (_s, port) = server_with(&dir, kind, &["-tls1_3", "-ciphersuites", suite]);
+            for step in [1, 20_000] {
+                let page = get_unbuffered(&ca, "localhost", now(), port, step).unwrap();
+                let page = String::from_utf8_lossy(&page);
+                assert!(page.starts_with("HTTP/1.0 200 ok"), "{suite} {kind} {step}");
+                assert!(page.contains(suite), "{suite} {kind}: the suite asked");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// R1056: TLS 1.2 by the device's own client, each suite and group it
 /// offers, as the one the server allows: ChaCha20 and AES-128-GCM records
 /// under ECDSA and RSA certificates, P-256 and X25519 exchanges.
