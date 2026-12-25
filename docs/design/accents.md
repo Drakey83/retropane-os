@@ -37,10 +37,18 @@ By size, for all 246: UI (18 px) 10,256; labels (15 px) 7,601; titles
 (30 px) 22,870. The big clock's and the calculator's digits need none.
 
 **Winning it back** (kit 20's size is the ceiling): today's letters are
-62,845 bytes, one byte a dot. At half a byte a dot they take about 31,400,
-and the new ones about half of theirs, so all of it could fit in about what
-the fonts take now. To prove first: the screen has 32 to 64 steps a color
-and this gives 16, so both looks are compared before it is taken.
+62,405 bytes, one byte a dot. At half a byte a dot they take 31,203
+(measured), and the new ones about half of theirs, so all of it could fit in
+about what the fonts take now.
+
+**Compared, 2026-12-25** (ten page views, both looks, drawn on the PC by the OS's
+own renderer): 16 of 20 pictures are the same to the last dot, because the OS already
+draws every solid word in 16 steps (`rp_draw::step16`, R914: the 2700G's
+exact blend). Only see-through words on Today differ, in at most 0.5% of the
+dots, by at most 16 of 255 a color. 16 steps fitted to our font were tried:
+no better. Side by side:
+[mockups/letters-16-shades.png](mockups/letters-16-shades.png). The owner's
+yes is asked before it is built.
 
 Code for UTF-8, composing, sorting and searching: about 4 to 6 KB
 (estimate).
