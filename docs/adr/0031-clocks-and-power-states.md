@@ -155,6 +155,9 @@ waking from it. Until then the OS sleeps in idle only.
 **Idle's turbo (D2 rule 2) built 2026-12-25:** `rt::idle_turbo_off` drops
 turbo around each sleep; in the OS behind `RP_TODAY_IDLE_SLOW` until the
 docked `rp-power` run gives the cost of each wake (R858).
+The count of time asleep (`rt::count_sleeps`) is a build's own choice too,
+`RP_TODAY_SLEEP_LOG` in the OS: with neither, `rt::idle` is the plain idle
+instruction it always was.
 
 ### D4: timestamps: CP14 cycle counter where it fits, OS timer as the time base
 

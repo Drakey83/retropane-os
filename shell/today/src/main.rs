@@ -763,6 +763,12 @@ mod image {
     /// `rp-power` run says what each wake pays for it; the battery's
     /// comparison image sets it.
     const IDLE_SLOW: bool = option_env!("RP_TODAY_IDLE_SLOW").is_some();
+    /// The share asleep in the battery log (R659, R858): off until the
+    /// counted sleep has run on the X51v (`rt::count_sleeps`).
+    pub(crate) const SLEEP_LOG: bool = option_env!("RP_TODAY_SLEEP_LOG").is_some();
+    /// The charge rate's pin lowered while the battery is hot (R741): off,
+    /// the pin never written, until it has run with the owner present.
+    const CHARGE_CUT: bool = option_env!("RP_TODAY_CHARGE_CUT").is_some();
     /// [`IDLE_SLOW`] while the OS has the X51v; never under a game, whose
     /// frame waits are short.
     pub(crate) fn idle_slow(on: bool) {
@@ -1602,7 +1608,13 @@ mod image {
             let _ = rp_logln!(
                 RunLog,
                 "battery: {}",
-                if now.cut {
+                if !CHARGE_CUT {
+                    if now.cut {
+                        "over 45 C, the charge rate left alone"
+                    } else {
+                        "under 44 C again"
+                    }
+                } else if now.cut {
                     "over 45 C, the charge rate cut"
                 } else {
                     "under 44 C, the charge rate back"
@@ -1627,10 +1639,14 @@ mod image {
     /// current, cleared above 45 C): only ever lowered while hot and put
     /// back as found after; never raised by RetroPane (Dell raises it for
     /// one battery type only, and which type the owner's pack is isn't
-    /// confirmed), and never touched unless it is already an output.
+    /// confirmed), and never touched unless it is already an output. Only in
+    /// a build that asks for it ([`CHARGE_CUT`]).
     #[inline(never)]
     fn battery_rate(gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>, cut: bool, was: &mut Option<bool>) {
         const RATE: u8 = 36;
+        if !CHARGE_CUT {
+            return;
+        }
         let mut g = gpio.borrow_mut();
         if !g.is_output(RATE) {
             return;
@@ -2742,6 +2758,9 @@ mod image {
         }
         core_full_speed("at start");
         idle_slow(true);
+        if SLEEP_LOG {
+            rt::count_sleeps(true);
+        }
         // The radar's memory lent to the kernel until the radar first needs
         // it (os-slim R3): most sessions never open it.
         let radar_lent =

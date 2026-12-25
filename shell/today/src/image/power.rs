@@ -44,7 +44,9 @@ pub(super) fn battery_pass(
         if let Some(r) = got {
             let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
             batt_log(r, fuel, now_ms);
-            sleep_log(now_ms);
+            if SLEEP_LOG {
+                sleep_log(now_ms);
+            }
             let was = *heat;
             *heat = heat.judge(&r);
             heat_log(&r, was, *heat);

@@ -3537,12 +3537,28 @@ pub fn idle_turbo_off(on: bool) -> bool {
     before
 }
 
+/// Whether [`idle`] keeps [`SLEPT`] ([`count_sleeps`]).
+static mut COUNT_SLEEPS: bool = false;
+
+/// Has [`idle`] count its sleeps for [`slept`] from now on. Off until asked
+/// for: the sleep every image takes stays the one instruction the X51v has
+/// always run, and the count, not yet shown on it (rp-power's docked run
+/// hung in a counted sleep, cause open: quality audit C126), is a build's
+/// own choice.
+pub fn count_sleeps(on: bool) {
+    let was = irq_save();
+    // SAFETY: IRQs masked; a plain flag.
+    unsafe { core::ptr::addr_of_mut!(COUNT_SLEEPS).write(on) };
+    irq_restore(was);
+}
+
 /// Ticks spent in [`idle`], and the times it was entered, both wrapping.
 static mut SLEPT: (u32, u32) = (0, 0);
 
 /// How long the core has slept (ticks of [`TICK_HZ`]) and how many times,
 /// both wrapping: two readings give the share asleep and the wake-ups a
 /// second between them, what a battery reading needs beside it (R659, R858).
+/// Both stand still until [`count_sleeps`].
 #[must_use]
 pub fn slept() -> (u32, u32) {
     let was = irq_save();
@@ -3553,8 +3569,13 @@ pub fn slept() -> (u32, u32) {
 }
 
 /// Enters idle mode until an unmasked interrupt is pending (PWRMODE = 1),
-/// at the run clock where [`idle_turbo_off`] asked for it.
+/// at the run clock where [`idle_turbo_off`] asked for it, counted where
+/// [`count_sleeps`] did.
 pub fn idle() {
+    // SAFETY: a plain flag, written with IRQs masked.
+    if !unsafe { core::ptr::addr_of!(COUNT_SLEEPS).read() } {
+        return idle_clocked();
+    }
     let from = ticks();
     idle_clocked();
     let took = ticks().wrapping_sub(from);

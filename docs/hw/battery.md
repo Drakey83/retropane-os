@@ -207,7 +207,9 @@ it is logged and not acted on, so the divider (the one part of the
 conversion still to prove on the X51v) can never slow the charger or
 rest the device by mistake. The limits are Dell's: over 45 C the charge
 rate's pin (GPIO36) is lowered if it was high and put back as found
-under 44 C (RetroPane never raises it: Dell does for battery type 3
+under 44 C, only in a build with `RP_TODAY_CHARGE_CUT` (off by default
+since 2026-12-25, the pin then never written: not yet run on the X51v;
+the heat is judged and logged all the same) (RetroPane never raises it: Dell does for battery type 3
 only, and the owner's pack's type is unconfirmed); over 63 C on two
 readings in a row the device rests (the standby face, the light down,
 "Battery hot: resting"; Dell forces a suspend, which RetroPane doesn't
