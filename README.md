@@ -3,8 +3,7 @@
 A new, open-source operating system for the **Dell Axim X51v**: a modern take
 on Windows Mobile. The first release is **RetroPane 26**.
 
-**The look we are going for** (design mock-ups, not screenshots: the shell is
-still in design):
+**The look we are going for** (design mock-ups, not screenshots):
 
 <img src="docs/design/mockups/themes-montage.jpg" width="100%" alt="Six mock-ups of the RetroPane Today screen: smoked-glass panels with a large weather forecast, a five-day row, today's calendar and quick buttons, over six different wallpapers, with VClouds' weather icons">
 
@@ -12,36 +11,57 @@ The weather icons are by **VClouds**, used with his permission
 ([credits](#credits)); the wallpapers are public-domain photographs. Wallpapers
 and icon packs are swappable from the SD or CF card.
 
-- **Native drivers for all of the hardware**, reverse-engineered where no
-  documentation exists, including the Intel 2700G 3D, 2D and video blocks and
-  the built-in Wi-Fi.
-- **Runs Windows Mobile 5 and 6.x apps** unmodified. DoomGLES, HereticGLES,
-  Cube and Quake 3 are the benchmark.
+## What we are building
+
+These are the goals. What works today is under [Status](#status).
+
+- **Our own drivers for all of the hardware**, reverse-engineered where no
+  documentation exists, including the Intel 2700G's 3D, 2D and video blocks
+  and the built-in Wi-Fi.
+- **Windows Mobile 5 and 6.x apps, unmodified.** DoomGLES, HereticGLES, Cube
+  and Quake 3 are the benchmark.
 - **Modern internet:** TLS 1.3, **WPA3** (SAE with protected management
   frames) with WPA2 for older networks, IPv6, and a browser that does as much
   as possible on the device itself.
-- **Secure by design:** memory-safe Rust, W^X, every parser fuzzed, signed
-  updates and add-on packs, and development-only access that never ships
+- **Secure by design:** memory-safe Rust, no memory both writable and
+  executable, parsers tested with damaged files, signed updates and add-on
+  packs, and development-only access that never ships
   ([security](docs/security.md)).
-- **Faster than stock:** full 624 MHz, DMA everywhere, compressed RAM, and the
-  goal of beating the original drivers.
-- **Zero extra hardware:** an X51v, its stock USB cradle, the SD card already in
-  it, and a PC. It boots from the SD card and overwrites nothing.
+- **Better than the original drivers**, in speed and in battery life, each
+  one measured against Windows Mobile on the same X51v.
+- **Zero extra hardware:** an X51v, its stock USB cradle, the SD card already
+  in it, and a PC. Today it boots from the SD card and leaves the built-in
+  flash alone.
 
-> **Status (2026-12-11): pre-alpha, not yet for everyday use.** RetroPane
-> boots on the real X51v from the SD card, and a resident loader takes new
-> builds over USB. The whole OS runs from the card in test kits: the Today
-> screen in its Modern and Classic looks, the organiser apps, wallpapers,
-> and Half-Life in Game Mode (in the low-to-mid 20s fps on the X51v so far;
-> the goal is 45 on average). Shown on the device with our own drivers:
-> the display and 2D/3D engine, SD and SDHC cards (32 GB tested),
-> CompactFlash, USB, touch, the backlight and sound; Wi-Fi joining a
-> WPA3 network (2026-12-09) and Bluetooth playing music to a headset and
-> reading a PS4 controller (2026-12-10), each from its own test image.
-> Wi-Fi and Bluetooth from inside the OS, and Half-Life's sound in a
-> headset, pass in the emulator and are in the next device kit. The kernel
-> runs processes with protected memory, demand paging, compressed RAM and
-> fast message passing. See the [roadmap](docs/ROADMAP.md).
+## Status
+
+**2026-12-25: pre-alpha, not yet for everyday use.**
+
+**Runs on a real X51v,** from the SD card:
+
+- The Today screen in its Modern and Classic looks, the organizer apps,
+  music and internet radio, each app in its own protected memory.
+- Our own drivers for the display and the 2D and 3D engine, SD, SDHC and
+  CompactFlash cards, USB to a PC, touch, the backlight, sound, Wi-Fi
+  (a WPA3 network joined) and Bluetooth (music to a headset, a PS4
+  controller).
+- Half-Life, at about 32 frames a second in a recently measured scene. About
+  a third of its frames are still slower than our floor of 30.
+- MPEG-4 films on the 2700G's video decoder, from a test image.
+
+**Works in the emulator only so far:** USB keyboards and mice, and the first
+small Windows CE test programs. No Windows Mobile app or game runs yet.
+
+**Not there yet:**
+
+- The built-in flash and infrared have no driver, so RetroPane can't be
+  installed in the device and needs its card.
+- Battery life is worse than Windows Mobile's in every state measured: at
+  idle with the screen on it draws 592 mA against 157-168.
+- Several drivers haven't been compared with the originals yet.
+- There is no true sleep, no web browser, and no signing of updates or packs.
+
+See the [roadmap](docs/ROADMAP.md).
 
 <img src="docs/img/emulator-boot-log.png" width="160" alt="RetroPane 26 boot log on the emulated X51v screen">
 
@@ -52,18 +72,19 @@ Everything is judged through four lenses: 🔁 **iterate** · ✨ **modernize** 
 
 LegacySync is RetroPane's program for Windows 10 and 11: the jobs
 ActiveSync did for a Pocket PC, rebuilt for today. It keeps the X51v's
-calendar, contacts, tasks, notes and pictures in step with the PC, streams
-Spotify to the X51v's Music app, makes the X51v's screen recordings into
-videos, and copies files either way. [More, with screenshots](docs/legacysync/README.md).
+calendar, contacts, tasks and notes in step with the PC, streams Spotify to
+the X51v's Music app, makes the X51v's screen recordings into videos, and
+copies files either way. Pictures and music are kept in step only while the
+card is in the PC or shown to it as a drive. [More, with screenshots](docs/legacysync/README.md).
 
 <img src="docs/legacysync/screenshots/x51v.png" width="70%" alt="LegacySync's X51v page: connected, synchronized, each kind of information with its status, and the song playing on the X51v">
 
-## The look (in design)
+## The look
 
-- **A PDA, proudly.** Organiser, capture, reading and media, with two card
+- **A PDA, proudly.** Organizer, capture, reading and media, with two card
   slots. It doesn't pretend to be a phone.
 - **An ode to Windows Mobile:** the title bar with Start at the top left, a
-  real Start menu, softkeys, and the Today screen, all modernised.
+  real Start menu, softkeys, and the Today screen, all modernized.
 - **Weather is the desktop.** A large forecast blends into the wallpaper,
   with today's calendar, tasks and quick buttons (Note, Record, Reader,
   Media, Games) below it. Time, battery and Wi-Fi are always visible.
@@ -84,7 +105,7 @@ Details: [the design area](docs/design/README.md).
 - **Weather icons: VClouds** ([deviantart.com/vclouds](https://www.deviantart.com/vclouds)).
   RetroPane's default weather icons and the glass look of the design are his
   work, used with his permission and under his terms, kept apart from the
-  code's licence ([assets/weather/vclouds](assets/weather/vclouds/README.md)).
+  code's license ([assets/weather/vclouds](assets/weather/vclouds/README.md)).
 - **Memory card icons: Juanje** (puntodepartida.com), used with his
   permission ([assets/cards](assets/cards/README.md)).
 - Typeface Didact Gothic, SIL Open Font License 1.1. Wallpaper credits are in
