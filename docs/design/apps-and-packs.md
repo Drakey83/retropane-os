@@ -121,9 +121,15 @@ dumb that I would let people directly download from my NAS, that's why i
 just said "host", I figured there would be some layers of security
 obfuscation." And 2026-12-25: "we talked about having a secure way for
 people to even ba able to download it without needing to have a direct
-access to my NAS directory". How the public side works is **not picked**:
-the security design brings him the choices. One named that day: a public
-mirror (GitHub Releases) that the Axim fetches from, filled from the NAS.
+access to my NAS directory". **The public side is
+GitHub, his pick** (2026-12-25: "use GitHub for the store downloads, record
+that as my pick"): his NAS keeps the master copies, signed copies go out to
+a public page on GitHub that holds only finished packs, and nothing from
+the internet reaches in to the NAS. The Axim's store lists and downloads
+from there and checks his signature before installing, so the host is never
+trusted and can change later. Only what we may share goes there, never game
+files. Open: the account (it shows in public), and whether the X51v can
+download from GitHub itself. Nothing is created or published until he says.
 Only the owner adds to the store (2026-12-25: "Im no allowing other people
 to provide Add-ons. it will just be me adding things to the app store"):
 one publisher, one signing key. Icon packs other people make go through him
