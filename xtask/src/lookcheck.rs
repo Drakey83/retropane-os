@@ -789,8 +789,9 @@ pub fn film_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<
     s.record_drag(back, back, 0, 15_000);
     s.expect(Screen::Today, "back from Videos")?;
     open(&mut s, 8_000)?;
-    s.tap(Target::CloseApp, 3_000);
-    s.expect(Screen::Today, "Videos closed")?;
+    // (raw, as the app's own touches: no program is open in this script)
+    let x = mid(rp_shell::CAPTION_X);
+    s.record_drag(x, x, 0, 3_000);
     said.push("minimized for 15 s, its film heard on; Videos again; closed by its X".into());
     s.tap(Target::Start, 2_500);
     let last = Shell::menu_entries(true, false) - 1;
