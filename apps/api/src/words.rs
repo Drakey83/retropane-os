@@ -174,6 +174,22 @@ pub fn put(buf: &mut [u8], n: &mut usize, c: char) -> bool {
     true
 }
 
+/// `s` after the `n` bytes in `buf`, as much as fits with no letter in
+/// two. Out of line: one for every [`crate::Text`], whatever its size (a
+/// copy for each, and in each caller, took Music's file past the shell's
+/// buffer, 2026-12-25).
+#[inline(never)]
+pub fn add(buf: &mut [u8], n: &mut usize, s: &[u8]) {
+    let Some(room) = buf.get_mut(*n..) else {
+        return;
+    };
+    let k = cut(s, room.len());
+    if let (Some(to), Some(from)) = (room.get_mut(..k), s.get(..k)) {
+        to.copy_from_slice(from);
+        *n += k;
+    }
+}
+
 /// The last letter of the `n` bytes in `buf` deleted, whole.
 pub fn rub(buf: &[u8], n: &mut usize) {
     *n = back(buf, *n);

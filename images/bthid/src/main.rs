@@ -939,9 +939,40 @@ mod image {
             Action::Enter => line.flush(out),
             Action::Back => *esc = true,
             Action::Tab => line.push(b' '),
-            other => {
+            // (named here: `Action`'s own Debug brings Rust's Unicode
+            // tables, 6 KB, for the letter it may hold)
+            Action::Media(m) => {
                 line.flush(out);
-                let _ = writeln!(out, "  key: {other:?}");
+                let _ = writeln!(out, "  key: Media({m:?})");
+            }
+            Action::Pointer {
+                dx,
+                dy,
+                wheel,
+                buttons,
+            } => {
+                line.flush(out);
+                let _ = writeln!(
+                    out,
+                    "  key: Pointer {{ dx: {dx}, dy: {dy}, wheel: {wheel}, buttons: {buttons} }}"
+                );
+            }
+            other => {
+                let name = match other {
+                    Action::Up => "Up",
+                    Action::Down => "Down",
+                    Action::Left => "Left",
+                    Action::Right => "Right",
+                    Action::Start => "Start",
+                    Action::SwitchApps => "SwitchApps",
+                    Action::Copy => "Copy",
+                    Action::Cut => "Cut",
+                    Action::Paste => "Paste",
+                    Action::Undo => "Undo",
+                    _ => "?",
+                };
+                line.flush(out);
+                let _ = writeln!(out, "  key: {name}");
             }
         }
     }

@@ -416,9 +416,7 @@ impl<const N: usize> Text<N> {
     #[must_use]
     pub fn of(s: &[u8]) -> Self {
         let mut t = Self::EMPTY;
-        let n = words::cut(s, N);
-        t.b[..n].copy_from_slice(&s[..n]);
-        t.n = n;
+        words::add(&mut t.b, &mut t.n, s);
         t
     }
 
@@ -455,9 +453,7 @@ impl<const N: usize> Text<N> {
 
     /// `s` added after what it holds, cut at `N` bytes (no letter in two).
     pub fn push(&mut self, s: &[u8]) {
-        let k = words::cut(s, N - self.n);
-        self.b[self.n..self.n + k].copy_from_slice(&s[..k]);
-        self.n += k;
+        words::add(&mut self.b, &mut self.n, s);
     }
 
     /// `c` typed at its end, whole or (no room) not at all.

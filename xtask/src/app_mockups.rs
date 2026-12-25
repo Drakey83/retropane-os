@@ -2843,6 +2843,18 @@ fn base_apps() -> Vec<Mock> {
                 open(s, c);
             }),
         },
+        // R1124: the real page the choices of typing an accent are drawn on
+        // (docs/design/mockups/accents-typing.png)
+        Mock {
+            name: "r1124-accents-page",
+            what: "Contacts: a name being typed, for the accents on the keyboard",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut c = contacts(rp_app_contacts::View::Edit(EditField::First));
+                c.typed_field(EditField::First, b"Zo");
+                open(s, c);
+            }),
+        },
         Mock {
             name: "v3-contacts-editor-label",
             what: "Contacts: an extra number's label typed, or picked from the strip over the keyboard",
