@@ -444,11 +444,7 @@ pub fn game_xash(
     })?;
     eprintln!("    {map}: {fit}");
     // R1043: the map's edict peak against the limit (each 25 said)
-    if let Some(l) = log
-        .lines()
-        .filter(|l| l.contains("rp-edicts: "))
-        .next_back()
-    {
+    if let Some(l) = log.lines().rfind(|l| l.contains("rp-edicts: ")) {
         eprintln!("      {}", &l[l.find("rp-edicts: ").unwrap_or(0)..]);
     }
     // R1043: the whole run log kept, for the order of the heap's growth
