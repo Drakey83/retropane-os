@@ -664,9 +664,8 @@ fn the_playing_song_shows_its_words_and_its_cover() {
     let Thumb::Made(rb) = p.lib.m.art[0] else {
         unreachable!()
     };
-    assert!(has(
-        &|c| matches!(c, Cmd::Cover { pic, color: 0xFD00_0000, .. } if *pic == rb)
-    ));
+    assert!(has(&|c| matches!(c, Cmd::Cover { pic, color, .. }
+            if *pic == rb && *color == rp_app::kit::keep(0xFF00_0000))));
     let (label, turn) = p.lib.m.label.expect("the label turned");
     assert!(has(&|c| matches!(c, Cmd::Pic { pic, .. } if *pic == label)));
     assert!(
