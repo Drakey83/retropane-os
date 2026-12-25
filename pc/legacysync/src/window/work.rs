@@ -40,6 +40,8 @@ pub(super) enum Job {
     Soloist,
     /// Every recording here made a video again (R842).
     Render,
+    /// The videos picked made again from their recordings (R1079).
+    Remake(Vec<String>),
     /// The videos here listed again (R894: one made from a recording that
     /// came over the link).
     Videos,
@@ -423,7 +425,10 @@ impl Hand {
                 Ok(())
             }
             Job::Soloist => self.start_soloist(),
-            Job::Render => self.render(card.as_ref().ok().map(PathBuf::as_path)),
+            Job::Render => self.render(card.as_ref().ok().map(PathBuf::as_path), None),
+            Job::Remake(names) => {
+                self.render(card.as_ref().ok().map(PathBuf::as_path), Some(&names))
+            }
             Job::Videos => {
                 self.videos();
                 Ok(())
@@ -777,8 +782,9 @@ impl Hand {
         done(&r)
     }
 
-    /// Every recording here made a video again, said on the Recordings row.
-    fn render(&self, card: Option<&Path>) -> Result<(), String> {
+    /// Every recording here made a video again (`only`: those of the videos
+    /// picked), said on the Recordings row.
+    fn render(&self, card: Option<&Path>, only: Option<&[String]>) -> Result<(), String> {
         let i = Sort::ALL.iter().position(|k| *k == Sort::Recordings);
         let mut said = |a: usize, n: usize| {
             let mut l = self.share.lock();
@@ -797,10 +803,11 @@ impl Hand {
             }
             !l.stop
         };
-        let r = crate::recordings::render_again(&self.places.videos, card, &mut said);
+        let r = crate::recordings::render_again(&self.places.videos, card, only, &mut said);
         self.videos();
         // (R894: a Render that found nothing said nothing, and looked dead)
         match r {
+            Ok(0) if only.is_some() => Err("The recording this video was made from isn't on this PC any more, so it can't be made again".into()),
             Ok(0) if crate::recordings::making() > 0 => Err("A video is being made now: it shows here when it's done".into()),
             Ok(0) => Err("No recording here yet to make a video of. One still coming from the X51v is made a video by itself when it's whole".into()),
             r => r.map(|_| ()),

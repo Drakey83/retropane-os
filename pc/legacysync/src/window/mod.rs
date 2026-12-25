@@ -301,6 +301,17 @@ impl frame::Desk for Desk {
             "getsoloist" => drop(browse(GET_SOLOIST)),
             "soloist" => self.work.ask(Job::Soloist),
             "render" => self.work.ask(Job::Render),
+            // R1079: the videos ticked, by name
+            "remake" => {
+                let names: Vec<String> = rest
+                    .split('|')
+                    .filter(|n| !n.is_empty())
+                    .map(Into::into)
+                    .collect();
+                if !names.is_empty() {
+                    self.work.ask(Job::Remake(names));
+                }
+            }
             // the videos ticked on the page, by name ('|' is in no file's)
             "dropvideos" => {
                 let names: Vec<String> = rest

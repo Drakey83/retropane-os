@@ -91,36 +91,93 @@ impl Tee {
     }
 }
 
-/// The kept stream's ADTS frames from local wall time `from` (ms), if a
-/// kept stream was playing then: from the first batch sent at or after it.
+/// The kept sound's ADTS frames for a recording's span that starts at
+/// local wall time `from` (ms) by the X51v's clock, in a stream the X51v
+/// began at `begin` by it. `late` is how far this PC's clock is ahead of
+/// the X51v's (ms), found at a recording's first stream and held for its
+/// others.
 #[must_use]
-pub fn from(from: u64) -> Option<Vec<u8>> {
-    // R911 (recording 204114: its Spotify span at 20:43:07 by the X51v's
-    // clock, the stream kept from 20:43:27 by the PC's, so nothing was
-    // found and the video had no Spotify sound): the X51v's clock and the
-    // PC's differ by seconds, so a span takes the stream that began
-    // nearest it, within a minute; one begun after it is played from its
-    // start, the span's start being the stream's
-    let (t0, aac, idx) = kept()
-        .into_iter()
-        .filter(|(t, _, _)| t.abs_diff(from) <= NEAR_MS || *t <= from)
-        .min_by_key(|(t, _, _)| t.abs_diff(from))?;
-    let idx = std::fs::read(idx).ok()?;
-    let at = at_time(&idx, from.max(t0))?;
-    let aac = std::fs::read(aac).ok()?;
-    aac.get(usize::try_from(at).ok()?..).map(<[u8]>::to_vec)
+pub fn from(begin: u64, from: u64, late: &mut Option<i64>) -> Option<Vec<u8>> {
+    let kept = kept();
+    let list: Vec<(u64, Vec<Batch>)> = kept
+        .iter()
+        .map(|(t, _, idx)| (*t, batches(&std::fs::read(idx).unwrap_or_default())))
+        .collect();
+    let mut out = Vec::new();
+    for (k, at) in places(&list, begin, from, late) {
+        let aac = std::fs::read(&kept[k].1).ok()?;
+        out.extend_from_slice(aac.get(usize::try_from(at).ok()?..)?);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
-/// How far apart (ms) a recording's stream span and a kept stream's start
-/// may be and still be the same stream (the X51v's clock against the PC's).
+/// How far apart (ms) the X51v's clock and this PC's may be.
 const NEAR_MS: u64 = 60_000;
 
-/// The byte offset of the first batch in `idx` sent at or after `from`.
-fn at_time(idx: &[u8], from: u64) -> Option<u64> {
-    idx.as_chunks::<16>().0.iter().find_map(|p| {
-        let t = u64::from_le_bytes(p[..8].try_into().ok()?);
-        (t >= from).then(|| u64::from_le_bytes(p[8..].try_into().unwrap_or_default()))
-    })
+/// How long (ms) after one kept stream's last frames another may begin and
+/// still be the same playing (LegacySync opens a new one when the source or
+/// the quality changes).
+const SAME_MS: u64 = 3_000;
+
+/// A batch of frames: when it was sent, and its place in the file.
+type Batch = (u64, u64);
+
+fn batches(idx: &[u8]) -> Vec<Batch> {
+    let n = |b: &[u8]| b.try_into().map_or(0, u64::from_le_bytes);
+    idx.as_chunks::<16>()
+        .0
+        .iter()
+        .map(|p| (n(&p[..8]), n(&p[8..])))
+        .collect()
+}
+
+/// Where the sound of [`from`]'s span lies in the streams kept (`list`:
+/// each its start and batches, oldest first): (which, from which byte),
+/// in the order heard.
+///
+/// R911 took the kept stream begun nearest each span. Kit 12's recording
+/// (R1076) showed what that missed: the clocks were 28 s apart, a kept
+/// stream with nothing in it was the nearest, and one playing lay in two
+/// files. So: empty ones don't count; the clocks' difference is measured
+/// once, where a playing begins, and used for every span; a playing goes
+/// on through its files.
+fn places(
+    list: &[(u64, Vec<Batch>)],
+    begin: u64,
+    from: u64,
+    late: &mut Option<i64>,
+) -> Vec<(usize, u64)> {
+    let mut last: Option<u64> = None;
+    // (which, its start, whether it goes on from the one before)
+    let mut full = Vec::new();
+    for (k, (t, b)) in list.iter().enumerate() {
+        let Some(end) = b.last() else { continue };
+        full.push((k, *t, last.is_some_and(|l| t.saturating_sub(l) <= SAME_MS)));
+        last = Some(end.0);
+    }
+    if late.is_none() {
+        *late = full
+            .iter()
+            .filter(|(_, t, on)| !on && t.abs_diff(begin) <= NEAR_MS)
+            .min_by_key(|(_, t, _)| t.abs_diff(begin))
+            .map(|(_, t, _)| *t as i64 - begin as i64);
+    }
+    let from = from.saturating_add_signed(late.unwrap_or(0));
+    let mut out: Vec<(usize, u64)> = Vec::new();
+    for (k, _, on) in full {
+        if !out.is_empty() {
+            if !on {
+                break;
+            }
+            out.push((k, 0));
+        } else if let Some((t, at)) = list[k].1.iter().find(|(t, _)| *t >= from) {
+            if t - from > SAME_MS {
+                break;
+            }
+            out.push((k, *at));
+        }
+    }
+    out
 }
 
 /// A recording's start in local wall ms, from its name (`Screen Recording
@@ -151,12 +208,33 @@ mod tests {
         );
         assert_eq!(super::started("Screen Recording 1"), None);
         let mut idx = Vec::new();
-        for (t, at) in [(100u64, 0u64), (200, 400), (300, 900)] {
-            idx.extend_from_slice(&t.to_le_bytes());
-            idx.extend_from_slice(&at.to_le_bytes());
+        for v in [100u64, 0, 200, 400] {
+            idx.extend_from_slice(&v.to_le_bytes());
         }
-        assert_eq!(super::at_time(&idx, 150), Some(400));
-        assert_eq!(super::at_time(&idx, 300), Some(900));
-        assert_eq!(super::at_time(&idx, 301), None);
+        assert_eq!(super::batches(&idx), [(100, 0), (200, 400)]);
+    }
+
+    /// R1076, kit 12's recording as it was (ms into it): Spotify asked for
+    /// at 87.7 s by the X51v, kept from 115.4 s by this PC, an empty stream
+    /// kept just before it, and its sound going on in a second file.
+    #[test]
+    fn a_streams_sound_is_found_across_clocks_empty_files_and_a_second_file() {
+        const T: u64 = 1_000_000_000;
+        let run = |a: u64, b: u64| (a..b).step_by(20).map(|t| (T + t, t - a)).collect();
+        let list = [
+            (T - 821_000, run(0, 0)),
+            (T + 115_390, vec![]),
+            (T + 115_400, run(115_400, 128_200)),
+            (T + 128_250, run(128_300, 157_300)),
+            (T + 400_000, run(400_000, 401_000)),
+        ];
+        let mut late = None;
+        let got = super::places(&list, T + 87_700, T + 87_700, &mut late);
+        assert_eq!((got, late), (vec![(2, 0), (3, 0)], Some(27_700)));
+        // the next song, 37.5 s on: in the second file, by the same clock
+        let got = super::places(&list, T + 89_200, T + 125_200, &mut late);
+        assert_eq!(got, [(3, 24_600)]);
+        // nothing kept near it: nothing, not another stream's sound
+        assert!(super::places(&list, T + 250_000, T + 250_000, &mut None).is_empty());
     }
 }

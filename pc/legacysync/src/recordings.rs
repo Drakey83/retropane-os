@@ -203,6 +203,10 @@ static MAKING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// ms, from its name (a stream's sound is found by it).
 static STARTED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
+/// How far this PC's clock is ahead of the X51v's (ms), once a stream of
+/// the recording being made has shown it (R1076).
+static LATE: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+
 /// The recording `rpcap`'s video is made next.
 pub fn use_start(rpcap: &std::path::Path) {
     #[cfg(windows)]
@@ -218,16 +222,24 @@ pub fn use_start(rpcap: &std::path::Path) {
     if let Ok(mut s) = STARTED.lock() {
         *s = t;
     }
+    if let Ok(mut l) = LATE.lock() {
+        *l = None;
+    }
 }
 
-/// The streamed sound `t` ms into the recording being made a video.
-fn stream_at(t: u64) -> Option<Vec<u8>> {
+/// The streamed sound `t` ms into the recording being made a video, `at`
+/// ms into its playing.
+fn stream_at(t: u64, at: u64) -> Option<Vec<u8>> {
     let start = (*STARTED.lock().ok()?)?;
     #[cfg(windows)]
-    return crate::stream::tee::from(start + t);
+    return crate::stream::tee::from(
+        (start + t).saturating_sub(at),
+        start + t,
+        &mut *LATE.lock().ok()?,
+    );
     #[cfg(not(windows))]
     {
-        let _ = (start, t);
+        let _ = (start, t, at);
         None
     }
 }
@@ -286,13 +298,16 @@ fn make_video_now(
 /// replaced (those made before 2026-12-17 held a screen as one long
 /// sample, which Windows' players showed as jumping stills); a game's
 /// span played from its demos beside it, else from `card` when the X51v's
-/// is here. `said(done, of)` after each; false stops. How many were made.
+/// is here. `only`: the videos picked for Remake (R1079), made again
+/// however new they are, the old one kept until the new one is whole.
+/// `said(done, of)` after each; false stops. How many were made.
 ///
 /// # Errors
 /// `to` can't be read, or a recording can't be made a video.
 pub fn render_again(
     to: &std::path::Path,
     card: Option<&std::path::Path>,
+    only: Option<&[String]>,
     said: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<usize, String> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(to)
@@ -313,8 +328,16 @@ pub fn render_again(
         .and_then(std::fs::metadata)
         .and_then(|m| m.modified())
         .ok();
-    all.retain(|p| !video_current(p, program));
+    all.retain(|p| match only {
+        // ("<recording> with game.avi" and "(new)" are the recording's too)
+        Some(names) => p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| names.iter().any(|n| n.starts_with(s))),
+        None => !video_current(p, program),
+    });
     let mut made = 0;
+    let mut wrong = None;
     for p in &all {
         if !said(made, all.len()) {
             break;
@@ -328,16 +351,31 @@ pub fn render_again(
         let at = card.unwrap_or(to);
         // the video before it gone first: a failed make leaves none
         // rather than the broken one
-        for ext in ["mp4", "avi"] {
-            let _ = std::fs::remove_file(p.with_extension(ext));
+        let drop = |but: Option<&std::path::Path>| {
+            for ext in ["mp4", "avi"] {
+                let old = p.with_extension(ext);
+                if but != Some(old.as_path()) {
+                    let _ = std::fs::remove_file(old);
+                }
+            }
+        };
+        if only.is_none() {
+            drop(None);
         }
-        if let Err(e) = make_video(p, &bytes, &games, demos, at) {
-            eprintln!("legacysync: {} couldn't be made a video: {e}", p.display());
+        match make_video(p, &bytes, &games, demos, at) {
+            Ok(new) => drop(Some(&new)),
+            Err(e) => {
+                eprintln!("legacysync: {} couldn't be made a video: {e}", p.display());
+                wrong = Some(e);
+            }
         }
         made += 1;
     }
     said(made, all.len());
-    Ok(made)
+    match wrong {
+        Some(e) if only.is_some() => Err(format!("A video couldn't be made again: {e}")),
+        _ => Ok(made),
+    }
 }
 
 /// Whether `rpcap` has a video made after it and after `program` was
@@ -801,7 +839,8 @@ fn game_video(rpcap: &std::path::Path, avi: &std::path::Path, card: &std::path::
 pub fn song_file(card: Option<&std::path::Path>, path: &[u8]) -> Option<Vec<u8>> {
     // R898: a stream's span: the sound kept as LegacySync sent it
     if let Some(t) = path.strip_prefix(crate::capture::STREAM.as_bytes()) {
-        return stream_at(std::str::from_utf8(t).ok()?.parse().ok()?);
+        let (t, at) = std::str::from_utf8(t).ok()?.split_once(':')?;
+        return stream_at(t.parse().ok()?, at.parse().ok()?);
     }
     let rel = String::from_utf8_lossy(path).replace('\\', "/");
     let rel = rel.trim_start_matches('/');
@@ -1332,7 +1371,7 @@ mod tests {
             .and_then(|f| f.set_modified(old))
             .unwrap();
         let mut seen = Vec::new();
-        let made = super::render_again(&dir, None, &mut |a, n| {
+        let made = super::render_again(&dir, None, None, &mut |a, n| {
             seen.push((a, n));
             true
         })
@@ -1346,8 +1385,17 @@ mod tests {
         let bytes = std::fs::read(&video).unwrap();
         assert_ne!(bytes, b"the broken one");
         // pressed again: the video just made is kept, nothing made
-        assert_eq!(super::render_again(&dir, None, &mut |_, _| true), Ok(0));
+        let again =
+            |only: Option<&[String]>| super::render_again(&dir, None, only, &mut |_, _| true);
+        assert_eq!(again(None), Ok(0));
         assert!(video.exists(), "the video just made kept");
+        // R1079: Remake makes the one picked again, however new, and only it
+        std::fs::write(&video, b"a silent one").unwrap();
+        assert_eq!(again(Some(&["Screen Recording 2.mp4".into()])), Ok(0));
+        assert_eq!(std::fs::read(&video).unwrap(), b"a silent one");
+        let name = video.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(again(Some(&[name])), Ok(1));
+        assert_eq!(std::fs::read(&video).unwrap().len(), bytes.len());
         if video.extension().is_some_and(|e| e == "mp4") {
             // each track's sample count (`stsz`): the video's 60
             let counts: Vec<u32> = bytes

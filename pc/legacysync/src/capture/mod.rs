@@ -1735,8 +1735,8 @@ pub(crate) fn song_pcm(file: &[u8], from_ms: u32, ms: u64, rate: u32) -> Option<
 
 /// The music's sound (R898): each span the X51v played a song, from its
 /// place, for as long as it played; `(start ms, stereo at rate)`.
-/// R898: a stream's span asks the songs for `STREAM` and its time in the
-/// recording (ms): the sound LegacySync kept as it sent it.
+/// R898: a stream's span asks the songs for `STREAM`, its time in the
+/// recording and its place in its playing (`<ms>:<ms>`): the sound LegacySync kept as it sent it.
 pub const STREAM: &str = "\u{0}stream:";
 
 fn music_spans(
@@ -1771,7 +1771,7 @@ fn music_spans(
             }
             // R898: a stream (LegacySync's Spotify): its sound kept on this
             // PC as it was sent, asked by the recording's time
-            let key = format!("{STREAM}{t}");
+            let key = format!("{STREAM}{t}:{at}");
             // (said, never silent: R911, a video without Spotify's sound
             // and no word why)
             match songs(key.as_bytes()) {
