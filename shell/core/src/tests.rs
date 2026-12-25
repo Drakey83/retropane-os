@@ -1923,7 +1923,10 @@ fn the_wallpaper_comparison_switches_depth_and_shows_the_wallpaper_alone() {
     assert!(f.dirty().contains(&Rect::new(0, 0, W, H)));
     assert!(f.cmds().count() > 0, "the depth's notice");
     s.tick(NOTICE_MS + 1);
-    assert_eq!(drawn(&mut s).cmds().count(), 0);
+    let f = drawn(&mut s);
+    assert_eq!(f.cmds().count(), 0);
+    // R990: gone from the screen too, the place it was drawn repainted
+    assert!(f.dirty().contains(&NOTICE), "{:?}", f.dirty());
     // A tap anywhere switches the depth, and back; nothing else acts.
     assert_eq!(
         tap(&mut s, START),

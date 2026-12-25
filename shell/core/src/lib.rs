@@ -6873,6 +6873,11 @@ impl Shell {
     /// start, change or end repaints (R558: a toast is as wide as its
     /// words, so the old one's plate, wider or gone, must go too).
     pub(crate) fn notice_area(&self) -> Rect {
+        // (the wallpaper alone has its own, between where the softkeys
+        // were: R990, the toast's place repainted left it on screen)
+        if self.bare {
+            return NOTICE;
+        }
         match self.notice_style {
             NoticeStyle::Toast => Rect::new(8, H - 40 - 48, W - 16, 40),
             _ => self.notice_rect(),
