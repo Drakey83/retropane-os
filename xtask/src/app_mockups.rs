@@ -842,6 +842,73 @@ fn offer(look: rp_app_wireless::OfferLook, done: Option<bool>) -> rp_app_wireles
     w
 }
 
+/// The on-screen keyboard as the OS draws it (R1124), in the owner's three
+/// sizes: a new person's form over it, each thing it does.
+fn keyboard_screens() -> Vec<Mock> {
+    use rp_app::system::{Change, KeySize};
+    use rp_shell::Input;
+    let mut all = Vec::new();
+    for size in KeySize::ALL {
+        for show in ["idle", "held", "words", "signs", "more", "number"] {
+            if show == "more" && size != KeySize::Large {
+                continue;
+            }
+            let word = String::from_utf8_lossy(size.name()).to_lowercase();
+            all.push(Mock {
+                name: Box::leak(format!("r1124-keys-{word}-{show}").into_boxed_str()),
+                what: Box::leak(format!("The on-screen keyboard, {word}: {show}").into_boxed_str()),
+                prepare: Box::new(move |s| {
+                    sample_people(s);
+                    let sys = s.system().with(Change::Keys(size)).expect("a size");
+                    s.set_system(sys);
+                    let at = if show == "number" {
+                        EditField::Mobile
+                    } else {
+                        EditField::First
+                    };
+                    let mut c = contacts(rp_app_contacts::View::Edit(at));
+                    if show != "number" {
+                        c.typed_field(EditField::First, b"Zo");
+                    }
+                    open(s, c);
+                    s.settle();
+                    let mut tap = |x, y| {
+                        s.input(Input::PenDown { x, y });
+                        s.input(Input::PenUp { x, y });
+                    };
+                    // E's row, the first letters' and the last's
+                    let (e, second, low, foot) = match size {
+                        KeySize::Small => (476, 509, 542, 575),
+                        KeySize::Medium => (454, 493, 532, 571),
+                        KeySize::Large => (420, 469, 518, 567),
+                    };
+                    match show {
+                        // a letter some name in the store starts with
+                        "words" => {
+                            tap(440, low);
+                            tap(440, low);
+                            tap(50, second);
+                        }
+                        "signs" => tap(36, foot),
+                        "more" => {
+                            tap(36, foot);
+                            tap(36, low);
+                        }
+                        "held" => {
+                            s.tick(1_000);
+                            s.input(Input::PenDown { x: 124, y: e });
+                            s.tick(2_000);
+                            s.input(Input::PenMove { x: 252, y: e });
+                        }
+                        _ => {}
+                    }
+                }),
+            });
+        }
+    }
+    all
+}
+
 pub(crate) fn open<P: rp_app::Program + 'static>(shell: &mut rp_shell::Shell, c: P) {
     // A page drawn here for a sheet is no app: no wall before it. Every
     // shipped app's screens go through the wall.
@@ -1622,6 +1689,7 @@ fn banner(s: &mut rp_shell::Shell, task: bool) {
 fn base() -> Vec<Mock> {
     let mut all = base_apps();
     all.extend(backdrop_mocks());
+    all.extend(keyboard_screens());
     all.extend(r663_mocks());
     all.extend(r809_mocks());
     all.extend(r865_mocks());
@@ -2853,159 +2921,6 @@ fn base_apps() -> Vec<Mock> {
                 let mut c = contacts(rp_app_contacts::View::Edit(EditField::First));
                 c.typed_field(EditField::First, b"Zo");
                 open(s, c);
-            }),
-        },
-        Mock {
-            name: "r1124-keys-a-idle",
-            what: "The on-screen keyboard designed again, A: idle",
-            prepare: Box::new(|s| {
-                sample_people(s);
-                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
-                app.typed_field(EditField::First, b"Zo");
-                open(
-                    s,
-                    crate::keyboard_mockups::Page {
-                        app,
-                        way: b'A',
-                        show: crate::keyboard_mockups::Show::Idle,
-                    },
-                );
-            }),
-        },
-        Mock {
-            name: "r1124-keys-a-held",
-            what: "The on-screen keyboard designed again, A: held",
-            prepare: Box::new(|s| {
-                sample_people(s);
-                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
-                app.typed_field(EditField::First, b"Zo");
-                open(
-                    s,
-                    crate::keyboard_mockups::Page {
-                        app,
-                        way: b'A',
-                        show: crate::keyboard_mockups::Show::Held,
-                    },
-                );
-            }),
-        },
-        Mock {
-            name: "r1124-keys-a-words",
-            what: "The on-screen keyboard designed again, A: words",
-            prepare: Box::new(|s| {
-                sample_people(s);
-                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
-                app.typed_field(EditField::First, b"Zo");
-                open(
-                    s,
-                    crate::keyboard_mockups::Page {
-                        app,
-                        way: b'A',
-                        show: crate::keyboard_mockups::Show::Words,
-                    },
-                );
-            }),
-        },
-        Mock {
-            name: "r1124-keys-b-idle",
-            what: "The on-screen keyboard designed again, B: idle",
-            prepare: Box::new(|s| {
-                sample_people(s);
-                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
-                app.typed_field(EditField::First, b"Zo");
-                open(
-                    s,
-                    crate::keyboard_mockups::Page {
-                        app,
-                        way: b'B',
-                        show: crate::keyboard_mockups::Show::Idle,
-                    },
-                );
-            }),
-        },
-        Mock {
-            name: "r1124-keys-b-held",
-            what: "The on-screen keyboard designed again, B: held",
-            prepare: Box::new(|s| {
-                sample_people(s);
-                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
-                app.typed_field(EditField::First, b"Zo");
-                open(
-                    s,
-                    crate::keyboard_mockups::Page {
-                        app,
-                        way: b'B',
-                        show: crate::keyboard_mockups::Show::Held,
-                    },
-                );
-            }),
-        },
-        Mock {
-            name: "r1124-keys-b-words",
-            what: "The on-screen keyboard designed again, B: words",
-            prepare: Box::new(|s| {
-                sample_people(s);
-                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
-                app.typed_field(EditField::First, b"Zo");
-                open(
-                    s,
-                    crate::keyboard_mockups::Page {
-                        app,
-                        way: b'B',
-                        show: crate::keyboard_mockups::Show::Words,
-                    },
-                );
-            }),
-        },
-        Mock {
-            name: "r1124-keys-c-idle",
-            what: "The on-screen keyboard designed again, C: idle",
-            prepare: Box::new(|s| {
-                sample_people(s);
-                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
-                app.typed_field(EditField::First, b"Zo");
-                open(
-                    s,
-                    crate::keyboard_mockups::Page {
-                        app,
-                        way: b'C',
-                        show: crate::keyboard_mockups::Show::Idle,
-                    },
-                );
-            }),
-        },
-        Mock {
-            name: "r1124-keys-c-held",
-            what: "The on-screen keyboard designed again, C: held",
-            prepare: Box::new(|s| {
-                sample_people(s);
-                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
-                app.typed_field(EditField::First, b"Zo");
-                open(
-                    s,
-                    crate::keyboard_mockups::Page {
-                        app,
-                        way: b'C',
-                        show: crate::keyboard_mockups::Show::Held,
-                    },
-                );
-            }),
-        },
-        Mock {
-            name: "r1124-keys-c-words",
-            what: "The on-screen keyboard designed again, C: words",
-            prepare: Box::new(|s| {
-                sample_people(s);
-                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
-                app.typed_field(EditField::First, b"Zo");
-                open(
-                    s,
-                    crate::keyboard_mockups::Page {
-                        app,
-                        way: b'C',
-                        show: crate::keyboard_mockups::Show::Words,
-                    },
-                );
             }),
         },
         Mock {

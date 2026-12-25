@@ -52,6 +52,10 @@ const LEAVING: [&str; 5] = ["Done", "Cancel", "Back", "Close", "OK"];
 impl Shell {
     /// A keyboard's action.
     pub fn typed(&mut self, t: Typed) -> Action {
+        // (the on-screen keyboard's choices go as another keyboard types)
+        if !matches!(t, Typed::Arrow(_)) {
+            self.set_hold(None);
+        }
         let own_field = matches!(self.screen, Screen::KeyEntry | Screen::AddPlace);
         let field = self.kb_field().is_some();
         match t {
@@ -186,7 +190,7 @@ impl Shell {
     }
 
     /// Bytes typed into (or one deleted from) the shell's own field.
-    fn own_field(&mut self, bytes: &[u8], delete: bool) -> Action {
+    pub(crate) fn own_field(&mut self, bytes: &[u8], delete: bool) -> Action {
         if delete {
             rp_app::words::rub(&self.typed, &mut self.typed_n);
         } else {

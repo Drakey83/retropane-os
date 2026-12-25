@@ -33,7 +33,6 @@ mod hldemo;
 mod hlprep;
 mod hlroute;
 mod hltape;
-mod keyboard_mockups;
 mod localart;
 mod lookcheck;
 mod measure;

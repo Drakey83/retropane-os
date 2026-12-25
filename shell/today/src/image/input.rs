@@ -50,6 +50,12 @@ pub(super) fn keys_pass(
             return;
         }
         match key_of(e.vk) {
+            Some(Key::Enter) if e.kind == Kind::Hold => {
+                // (the on-screen keyboard's accents, R1124)
+                if shell.input(Input::Held(Key::Enter)) == Action::Redraw {
+                    *key_redraw = true;
+                }
+            }
             Some(k) if matches!(e.kind, Kind::Down | Kind::Repeat) => {
                 ls.trail
                     .push(now_ms as u32, rp_today::trail::What::Key(k.name()), screen);
@@ -394,7 +400,10 @@ pub(super) fn act_pass(
                 // reads it each frame; only kept.
                 | Change::SlideLists(_)
                 // What Start lists: the shell's menu reads it; only kept.
-                | Change::StartHidden(_) => {}
+                | Change::StartHidden(_)
+                // The on-screen keyboard's size: the shell draws it so
+                // from the next time it comes up; only kept.
+                | Change::Keys(_) => {}
                 // The clock set by hand (Settings > Clock & alarms): as
                 // the PC's time over the dock is taken (the frame loop
                 // anchors it to the real-time clock and the card).

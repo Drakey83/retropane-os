@@ -42,7 +42,7 @@ impl Row {
             tomorrow,
             ..Self::EMPTY
         };
-        let n = s.len().min(TITLE);
+        let n = rp_app::words::cut(s, TITLE);
         r.title[..n].copy_from_slice(&s[..n]);
         r.n = n as u8;
         r

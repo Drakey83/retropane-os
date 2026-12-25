@@ -86,7 +86,19 @@ layout, the capitals worked out (`rp_hid::keymap`).
 like this wasted space. design the keyboard better", of the three empty
 suggestion slots. Three layouts for his pick: `mockups/keyboard-again.png`
 (A taller keys and no strip, B the strip holds signs when there are no words,
-C four big rows, the digits by a hold). Nothing built before he picks.
+C four big rows, the digits by a hold). He picked B, then asked for all three
+as sizes to switch between.
+
+**Built, step 3 (2026-12-25):** the three sizes and the accents' pop-up
+(`rp_shell::keyboard`, `keys`; design-language.md "The keyboard's sizes and
+accents"), in every app, Classic's Start and the shell's own fields, by the
+stylus and the D-pad. What it drew is `mockups/keyboard-sizes.png`. Not seen on
+the X51v.
+
+**Built, step 5 (2026-12-25):** Weather's places, stations, conditions and
+alerts keep their accents (`rp_weather::text_into`): "Zürich", not "Zurich".
+Vietnamese's extra letters, which the fonts don't have, show as their plain
+letter ("Hà Noi"; they were dropped).
 
 ## What changes, and where
 
@@ -94,12 +106,12 @@ C four big rows, the digits by a hold). Nothing built before he picks.
 |---|---|---|
 | Fonts (`rp_draw::Font`) | one byte is one letter | a letter is looked up by its number; an accented one is two pictures |
 | Typing (`rp_app::Event::Char`, `rp_shell::Typed::Char`) | one byte | a whole letter; Delete takes a whole letter |
-| On-screen keyboard | plain letters | accents too: how is a look, mock-ups to the owner |
+| On-screen keyboard | plain letters | accents by holding a letter (the owner's A), three sizes |
 | USB and Bluetooth keyboards | accents dropped | typed, and `^` then `e` gives ê |
 | Text fields' limits | bytes | never cut in the middle of a letter |
 | Stores, card files | bytes; vCard, iCalendar and Notes are UTF-8 already | read and written as they are |
 | Search, sorting, matching a contact | plain letters' upper and lower case | É = é = e in a search; é sorted beside e |
-| Weather's places and address search | accents folded to plain letters (R382) | shown as they are |
+| Weather's places and address search | were folded to plain letters | shown as they are |
 
 **The apps:** Contacts, Calendar, Tasks, Notes, Music, Settings, Wireless and
 Classic take typing and are each changed and tested; Calculator types no

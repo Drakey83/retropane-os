@@ -51,12 +51,14 @@ impl Button {
     }
 
     /// The program buttons can be held for their second action (WM6's
-    /// "press and hold" in Settings, Buttons).
+    /// "press and hold" in Settings, Buttons), and Enter for the
+    /// on-screen keyboard's accents (R1124), sooner
+    /// ([`Timing::hold_enter`]).
     #[must_use]
     pub const fn holds(self) -> bool {
         matches!(
             self,
-            Self::Calendar | Self::Contacts | Self::Mail | Self::Home | Self::Record
+            Self::Calendar | Self::Contacts | Self::Mail | Self::Home | Self::Record | Self::Enter
         )
     }
 }
@@ -98,6 +100,8 @@ pub struct Timing {
     pub repeat_every: u32,
     /// Before "press and hold".
     pub hold: u32,
+    /// Before Enter's (a letter's accents: a stylus holds a key as long).
+    pub hold_enter: u32,
 }
 
 impl Timing {
@@ -107,6 +111,7 @@ impl Timing {
         repeat_delay: 500,
         repeat_every: 50,
         hold: 1000,
+        hold_enter: 450,
     };
 }
 
@@ -171,6 +176,8 @@ impl Keys {
                     self.held[i] = false;
                     self.next[i] = now_ms.wrapping_add(if b.repeats() {
                         self.timing.repeat_delay
+                    } else if matches!(b, Button::Enter) {
+                        self.timing.hold_enter
                     } else {
                         self.timing.hold
                     });
@@ -281,8 +288,14 @@ mod tests {
             run(&mut k, 700, &[]),
             [(Button::Down, Kind::Up { after_hold: false })]
         );
-        // Enter doesn't repeat, and has no hold.
+        // Enter doesn't repeat; it has one hold, sooner than a program
+        // button's.
         run(&mut k, 1000, &[Button::Enter]);
+        assert!(run(&mut k, 1449, &[Button::Enter]).is_empty());
+        assert_eq!(
+            run(&mut k, 1450, &[Button::Enter]),
+            [(Button::Enter, Kind::Hold)]
+        );
         assert!(run(&mut k, 5000, &[Button::Enter]).is_empty());
     }
 

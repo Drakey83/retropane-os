@@ -304,3 +304,38 @@ fn the_loop_moves_each_cell_with_the_wind_through_now() {
         assert!(b.0 > a.0 && b.1 < a.1, "east and north: {a:?} {b:?}");
     }
 }
+
+/// R1124: a source's words as they are written, whole letters only, and
+/// nothing no screen draws.
+#[test]
+fn names_keep_their_accents_and_nothing_hostile() {
+    let name = |t: &str| Name::from_text(t.as_bytes());
+    for t in [
+        "Zürich",
+        "Łódź",
+        "Þórshöfn",
+        "Kraków",
+        "Șimleu",
+        "A “b” – c",
+    ] {
+        assert_eq!(name(t).as_str(), t);
+    }
+    assert_eq!(name("Z\\u00fcrich").as_str(), "Zürich");
+    assert_eq!(name("Hà Nội").as_str(), "Hà Noi");
+    assert_eq!(name("Tân Thượng Ư").as_str(), "Tân Thuong U");
+    // controls, marks that turn the text round, scripts no font has
+    assert_eq!(name("a\u{7}\u{202e}b\u{ad}\u{200b}c 東京").as_str(), "abc");
+    assert_eq!(name("a\\u202eb\\u0007").as_str(), "ab");
+    assert_eq!(Name::from_text(b"a\xFF\xC3b\xE2\x82").as_str(), "ab");
+    // 32 bytes, no letter in two
+    let long = name("ééééééééééééééééé");
+    assert_eq!(
+        (long.as_bytes().len(), long.as_str().chars().count()),
+        (32, 16)
+    );
+    let odd = name("aéééééééééééééééé");
+    assert_eq!(
+        (odd.as_bytes().len(), odd.as_str().chars().count()),
+        (31, 16)
+    );
+}

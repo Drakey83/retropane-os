@@ -175,7 +175,8 @@ impl Question {
         }
     }
 
-    /// A program's argument (UTF-8) onto the line: ASCII letters, digits
+    /// Typed words (UTF-8: a program's argument, a place to find) onto the
+    /// line: ASCII letters, digits
     /// and ` -',.#/` as they are; a letter of any other script (Zürich,
     /// Málaga, Kraków, 東京) as its UTF-8 bytes in `%XX`, whole or not at all,
     /// room for the line's end kept; anything else left out. The relay
@@ -291,13 +292,9 @@ impl Shell {
             }
             Ask::Find => {
                 q.push(b"FIND ");
-                // Only what a place name holds: the relay checks again.
-                let t = &self.typed[..self.typed_n];
-                for &c in t {
-                    if c.is_ascii_alphanumeric() || b" -',.".contains(&c) {
-                        q.push(&[c]);
-                    }
-                }
+                // Only what a place name holds, in any letters ("Zürich"
+                // was asked as "Zrich"): the relay checks again.
+                q.push_arg(&self.typed[..self.typed_n]);
             }
             Ask::Here => q.push(b"HERE"),
             Ask::Hub => q.push(b"HUB "),
@@ -694,6 +691,9 @@ impl Shell {
                         }
                         None => self.show_notice("No key copied"),
                     }
+                } else if self.prog_field.is_some() {
+                    self.pc_clip_typed(body);
+                    self.restate();
                 } else if self.has_keyboard() {
                     // A place: the first line.
                     let line = body

@@ -276,7 +276,11 @@ impl Shell {
         }
         if self.has_keyboard() {
             self.forget_typed();
-            self.kb = keyboard::Keyboard::default();
+            self.kb = keyboard::Keyboard {
+                size: self.system.keys,
+                ..keyboard::Keyboard::default()
+            };
+            self.keys_let_go();
             self.n_found = 0;
             self.search_at = None;
         }
@@ -1170,7 +1174,7 @@ impl Shell {
         let text = shown.as_bytes();
         let mut start = 0;
         while ui.width(&text[start..]) > FIELD.w - 30 {
-            start += 1;
+            start += rp_draw::char_at(&text[start..]).1.max(1);
         }
         let base = FIELD.y + (FIELD.h + u16::from(ui.ascent) * 7 / 10) / 2;
         f.text(FIELD.x + 12, base, ui, TEXT, &text[start..]);
@@ -1183,17 +1187,10 @@ impl Shell {
 
     /// The keyboard, its pressed key and focus.
     fn keyboard_scene(&self, f: &mut Frame) {
-        let cap = |t: Option<Target>| match t {
-            Some(Target::Cap(i)) => Some(i),
-            _ => None,
-        };
-        self.kb.draw(
-            f,
-            (self.fonts.ui, self.fonts.label),
-            cap(self.pressed),
-            cap(self.focus),
-            FOCUS,
-        );
+        self.with_keys(|kb, face| {
+            kb.draw(f, face);
+            kb.draw_over(f, face);
+        });
     }
 
     /// T2: the field, Near your dock PC, the matches, the keyboard.

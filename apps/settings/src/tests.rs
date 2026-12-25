@@ -1543,6 +1543,45 @@ fn buttons_and_input_chooses_what_start_lists() {
     );
 }
 
+/// R1124: the on-screen keyboard's size, a chip each, by the stylus and by
+/// the D-pad.
+#[test]
+fn buttons_and_input_sizes_the_keyboard() {
+    use rp_app::system::KeySize;
+    let mut home = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Buttons & input")
+        .unwrap() as u8;
+    tap_hit(&mut home, Hit::Applet(at));
+    let s = &mut home;
+    draw(s);
+    for (i, want) in [
+        (1, KeySize::Medium),
+        (2, KeySize::Large),
+        (0, KeySize::Small),
+    ] {
+        tap_hit(s, Hit::KeySize(i));
+        assert_eq!(settle(s), [Change::Keys(want)]);
+        assert_eq!(s.sys.keys, want);
+        draw(s);
+    }
+    let on = |s: &Settings, i| {
+        s.focus
+            .rect()
+            .is_some_and(|r| s.nav.find(Hit::KeySize(i)) == Some(r))
+    };
+    for k in [Key::Down; 20].into_iter().chain([Key::Right; 2]) {
+        if (k == Key::Down) != (0..3).any(|i| on(s, i)) && !on(s, 2) {
+            s.event(Event::Key(k), &ctx());
+            draw(s);
+        }
+    }
+    assert!(on(s, 2), "the D-pad reaches each chip");
+    s.event(Event::Key(Key::Enter), &ctx());
+    assert_eq!(settle(s), [Change::Keys(KeySize::Large)]);
+}
+
 /// A context holding a store of its own (the alarms', the zone's).
 fn ctx_with_store() -> Ctx<'static, 'static> {
     let mut store = rp_pim::store::Store::new(std::vec![0u8; rp_pim::store::MEMORY].leak());

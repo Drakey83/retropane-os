@@ -211,6 +211,16 @@ pub fn back(text: &[u8], n: usize) -> usize {
     }
 }
 
+/// How many of `text`'s bytes fit in `room` px of `font`, no letter in two.
+#[must_use]
+pub fn fit(font: &rp_draw::Font, text: &[u8], room: u16) -> usize {
+    let mut n = text.len();
+    while n > 0 && font.width(&text[..n]) > room {
+        n = back(text, n);
+    }
+    n
+}
+
 /// How much of `text` fits `max` bytes with no letter cut in two.
 #[must_use]
 pub fn cut(text: &[u8], max: usize) -> usize {

@@ -38,7 +38,9 @@ pub mod desktop;
 pub mod glass;
 pub mod hwkeys;
 mod keyboard;
+mod keys;
 mod lock;
+mod marks;
 pub mod motion;
 mod orb_art;
 pub mod panel;
@@ -46,6 +48,11 @@ mod panel_art;
 pub mod pointer;
 pub mod prog_map;
 pub mod radio_notice;
+/// The fonts the OS is built with (what they draw, the keys must type).
+#[cfg(test)]
+#[path = "../../today/src/fonts.rs"]
+#[allow(dead_code)]
+mod real_fonts;
 // (R843's layouts for the owner's pick: drawn on the PC only, until
 // one is picked and built into the image)
 #[cfg(not(target_os = "none"))]
@@ -687,6 +694,9 @@ pub enum Input {
     },
     /// A key went down.
     Key(Key),
+    /// A key has been held ([`Key::Enter`] alone: a letter's accents on the
+    /// on-screen keyboard, R1124).
+    Held(Key),
     /// A raw touch reading while the pen is down: sent instead of
     /// `PenDown`/`PenUp` while [`Shell::wants_raw`] (the align screen).
     Raw {
@@ -960,9 +970,6 @@ const KEYS: Rect = Rect::new(W / 2 - 36, H - 40, 72, 40);
 /// The run-log lines kept between two looks by the loop (a few DONEs).
 const LOG_BYTES: usize = 384;
 
-/// The Bluetooth rune's width in the title bar, its dots' room included.
-const RUNE_W: u16 = 16;
-
 /// `t` at `x` in the title bar, whole if it fits in `room` px, else cut
 /// at a letter with "..." after it inside `room`.
 #[inline(never)]
@@ -972,54 +979,23 @@ fn title_fitted(f: &mut Frame, x: u16, ui: &'static rp_draw::Font, t: &[u8], roo
         return;
     }
     let dots = ui.width(b"...");
-    let mut n = t.len();
-    while n > 0 && ui.width(&t[..n]) + dots > room {
-        n -= 1;
-    }
     let mut b = [0u8; 48];
-    let n = n.min(b.len() - 3);
+    let n = rp_app::words::fit(ui, t, room.saturating_sub(dots));
+    let n = rp_app::words::cut(&t[..n], b.len() - 3);
     b[..n].copy_from_slice(&t[..n]);
     b[n..n + 3].copy_from_slice(b"...");
     f.text(x, 25, ui, TEXT, &b[..n + 3]);
 }
 
-/// The Bluetooth rune at `x` (its room's left) in the title bar, 19 px
-/// tall: the upright and its two crossed arrowheads, stepped in 2 px ink
-/// (tints, as the speaker and the battery: a fill would show the wallpaper
-/// through it in the light look), and a dot at each side while `linked`.
-/// Where it starts.
+/// The Bluetooth rune at `at` (its room's left) in the title bar, a dot at
+/// each side while `linked`. Where it starts.
 fn bt_rune(f: &mut Frame, at: u16, color: Argb, linked: bool) -> u16 {
-    if linked {
-        for dx in [0, RUNE_W - 2] {
-            f.push(Cmd::Tint {
-                r: Rect::new(at + dx, 17, 2, 2),
-                color,
-            });
-        }
-    }
-    let (x, y) = (at + 3, 9u16);
-    f.push(Cmd::Tint {
-        r: Rect::new(x + 4, y, 2, 19),
-        color,
-    });
-    // top to upper right to lower left; bottom to lower right to upper left
-    let lines: [((i16, i16), (i16, i16)); 4] = [
-        ((5, 0), (9, 4)),
-        ((9, 4), (1, 13)),
-        ((5, 18), (9, 14)),
-        ((9, 14), (1, 5)),
-    ];
-    for ((x0, y0), (x1, y1)) in lines {
-        let n = (x1 - x0).abs().max((y1 - y0).abs());
-        for k in 0..=n {
-            let px = x0 + (x1 - x0) * k / n;
-            let py = y0 + (y1 - y0) * k / n;
-            f.push(Cmd::Tint {
-                r: Rect::new(x + px.min(8) as u16, y + py as u16, 2, 2),
-                color,
-            });
-        }
-    }
+    let m = if linked {
+        marks::RUNE_LINKED
+    } else {
+        marks::RUNE
+    };
+    marks::mark(f, at, 9, color, m);
     at
 }
 
@@ -1425,6 +1401,14 @@ pub struct Shell {
     /// A touch that went down on the program's keyboard, and where (its
     /// key is typed on the lift: R416).
     kb_touch: Option<(u16, u16)>,
+    /// Where that touch is now, and since when it is on its key while the
+    /// key still has choices to bring up (R1124).
+    kb_pen: (u16, u16),
+    kb_since: Option<u32>,
+    /// The held key's choices, up; and the ones Enter brings up if it is
+    /// held on (its press types the letter at once).
+    kb_hold: Option<keyboard::Hold>,
+    kb_enter: Option<keyboard::Hold>,
     /// DEL held down (R1026): since when, the next delete's time, and how
     /// many it has made; and whether a hold that deleted ended, so its
     /// lift types nothing more.
@@ -1920,6 +1904,10 @@ macro_rules! shell_start {
             weather_kept: None,
             prog_last: b' ',
             kb_touch: None,
+            kb_pen: (0, 0),
+            kb_since: None,
+            kb_hold: None,
+            kb_enter: None,
             del_hold: None,
             del_swallow: false,
             log: [0; LOG_BYTES],
@@ -2317,6 +2305,7 @@ impl Shell {
             || (self.screen == Screen::Alert && self.alert_scroll.moving())
             || self.opening_app()
             || self.del_hold.is_some_and(|h| !h.cleared)
+            || self.kb_since.is_some()
     }
 
     /// Ends any movement at once, everything in place (pictures for the
@@ -2610,15 +2599,8 @@ impl Shell {
         // Before the STATION key, as R147 had it.
         let end = self.station_key().map_or(rp_app::menu::MORE.x, |k| k.x) - 8;
         let room = end.saturating_sub(x + 34);
-        let mut n = name.len();
-        while n > 0 && label.width(&name[..n]) > room {
-            n -= 1;
-        }
-        let text = if n < name.len() {
-            let mut k = n;
-            while k > 0 && label.width(&name[..k]) + label.width(b"..") > room {
-                k -= 1;
-            }
+        let text = if label.width(name) > room {
+            let k = rp_app::words::fit(label, name, room.saturating_sub(label.width(b"..")));
             Line::new().push(&name[..k]).push(b"..")
         } else {
             Line::new().push(name)
@@ -2782,7 +2764,7 @@ impl Shell {
                     end = rest[..end]
                         .iter()
                         .rposition(|&b| b == b' ')
-                        .unwrap_or(end - 1);
+                        .unwrap_or_else(|| rp_app::words::back(rest, end));
                 }
                 let (lo, hi) = (
                     i32::from(ALERT_BOX.y),
@@ -3054,18 +3036,7 @@ impl Shell {
             r: Rect::new(CAPTION_MIN.x + 10, 22, 14, 3),
             color: mark,
         });
-        // X: two diagonals of 3 px squares a step of 2 apart, overlapping
-        // (the 2 px-step line of 24 squares took Weather's busiest frame
-        // past its quarter spare)
-        let (x0, y0) = (CAPTION_X.x + 11, 11);
-        for i in 0..6 {
-            for (x, y) in [(x0 + 2 * i, y0 + 2 * i), (x0 + 10 - 2 * i, y0 + 2 * i)] {
-                f.push(Cmd::Tint {
-                    r: Rect::new(x, y, 3, 3),
-                    color: mark,
-                });
-            }
-        }
+        marks::mark(f, CAPTION_X.x + 11, 11, mark, marks::CLOSE);
         self.decorate(f, Target::Minimize);
         self.decorate(f, Target::CloseApp);
     }
@@ -3415,7 +3386,8 @@ impl Shell {
             self.stroke(s)
         });
         let a = self.tick_inner(now_ms);
-        let a = if self.del_tick(now_ms) && a == Action::Nothing {
+        let held = self.del_tick(now_ms) | self.hold_tick();
+        let a = if held && a == Action::Nothing {
             Action::Redraw
         } else {
             a
@@ -3464,7 +3436,7 @@ impl Shell {
         if self.prog_field.is_some() {
             self.kb_event(rp_app::Event::Delete);
         } else if self.typed_n > 0 {
-            self.typed_n -= 1;
+            rp_app::words::rub(&self.typed, &mut self.typed_n);
             self.typed[self.typed_n..].fill(0);
             self.field_changed();
         }
@@ -3699,6 +3671,11 @@ impl Shell {
         } else if let Some(h) = self.del_hold.take() {
             self.del_swallow = h.n > 0;
         }
+        // A letter down starts its hold: its choices come up in a while.
+        self.kb_since = match p {
+            Some(Target::Cap(i)) if self.kb.hold(i, None).is_some() => Some(self.now),
+            _ => None,
+        };
         for t in [self.pressed, p].into_iter().flatten() {
             self.dirty(self.rect_of(t));
             // A key's enlargement above it, and what it covered.
@@ -4134,31 +4111,12 @@ impl Shell {
     /// down while it is up, up while it is away.
     fn keys_glyph(&self, f: &mut Frame) {
         let (x, y) = (KEYS.x + (KEYS.w - 30) / 2, KEYS.y + 7);
-        // tinted over the bar, not filled: the theme's text can be
-        // translucent, and a fill would set the wallpaper through it (R755)
-        let mut fill = |x: u16, y: u16, w: u16, h: u16| {
-            f.push(Cmd::Tint {
-                r: Rect::new(x, y, w, h),
-                color: TEXT,
-            });
+        let m = if self.kb_away {
+            marks::KEYS_AWAY
+        } else {
+            marks::KEYS_UP
         };
-        fill(x, y, 30, 1);
-        fill(x, y + 17, 30, 1);
-        fill(x, y, 1, 18);
-        fill(x + 29, y, 1, 18);
-        for row in 0..2 {
-            for k in 0..6 {
-                fill(x + 3 + 4 * k + k, y + 3 + 4 * row, 3, 2);
-            }
-        }
-        fill(x + 8, y + 12, 14, 2);
-        // the chevron, 9 wide, under the keyboard
-        let (cx, cy) = (x + 15, y + 22);
-        for i in 0..5u16 {
-            let dy = if self.kb_away { 4 - i } else { i };
-            fill(cx - 4 + i, cy + dy, 1, 1);
-            fill(cx + 4 - i, cy + dy, 1, 1);
-        }
+        marks::mark(f, x, y, TEXT, m);
     }
 
     /// The softkey bar with labels `(l, r)`.
@@ -4768,7 +4726,11 @@ impl Shell {
                     Some(rp_app::Field::Name | rp_app::Field::Address | rp_app::Field::Sentence)
                 ),
                 symbols: false,
+                size: self.system.keys,
+                words: 0,
             };
+            self.keys_let_go();
+            self.keys_words();
             self.dirty(Rect::new(0, 0, W, H));
         }
     }
@@ -4911,73 +4873,23 @@ impl Shell {
         }
     }
 
-    /// A program's keyboard and its strip's suggestions, when it types
-    /// (its area is drawn after the look's pass, [`Self::program_content`]).
+    /// A program's keyboard, when it types (its area is drawn after the
+    /// look's pass, [`Self::program_content`]).
+    ///
+    /// R868 (the owner, kit after kit: the keyboard's button "does
+    /// nothing"): the keys drawn only while they are up. The program still
+    /// asks for its field once they are put away, and the shell drew them
+    /// from that ask: put away, they were drawn again in the same frame, so
+    /// the button looked dead.
     fn program_scene(&self, f: &mut Frame) {
-        let mut words: [[u8; 24]; 3] = [[0; 24]; 3];
-        let mut lens = [0usize; 3];
-        let typing = {
-            let mut p = self.program.borrow_mut();
-            let Some(p) = p.as_mut() else { return };
-            for (k, w) in p.suggested().iter().enumerate() {
-                let w = w.get();
-                let n = w.len().min(24);
-                words[k][..n].copy_from_slice(&w[..n]);
-                lens[k] = n;
-            }
-            (p.keyboard(), p.keyboard_next())
-        };
-        let (typing, next) = typing;
-        // R868 (the owner, kit after kit: the keyboard's button "does
-        // nothing"): the keys drawn only while they are up. The program
-        // still asks for its field once they are put away, and the shell
-        // drew them from that ask: put away, they were drawn again in the
-        // same frame, so the button looked dead.
-        if typing.is_some() && self.prog_field.is_some() {
-            let pressed = match self.pressed {
-                Some(Target::Cap(i)) => Some(i),
-                _ => None,
-            };
-            let focus = match self.focus {
-                Some(Target::Cap(i)) => Some(i),
-                _ => None,
-            };
-            self.kb.draw_named(
-                f,
-                (self.fonts.ui, self.fonts.label),
-                pressed,
-                focus,
-                FOCUS,
-                if next { b"NEXT" } else { b"DONE" },
-            );
-            for (k, w) in words.iter().enumerate() {
-                // The suggestion keys sit at a different index on the pad.
-                let at = (0..keyboard::CAPS).find_map(|i| match self.kb.cap(i) {
-                    Some((keyboard::Cap::Suggest(j), r)) if usize::from(j) == k => Some(r),
-                    _ => None,
-                });
-                if let Some(r) = at
-                    && lens[k] > 0
-                {
-                    // Cut to the key at a character with "..", never over
-                    // its neighbour.
-                    let ui = self.fonts.ui;
-                    let mut n = lens[k];
-                    let mut cut = [0u8; 26];
-                    while n > 0 && ui.width(&w[..n]) + 6 > r.w {
-                        n -= 1;
-                    }
-                    let shown: &[u8] = if n < lens[k] {
-                        let n = n.saturating_sub(1);
-                        cut[..n].copy_from_slice(&w[..n]);
-                        cut[n..n + 2].copy_from_slice(b"..");
-                        &cut[..n + 2]
-                    } else {
-                        &w[..n]
-                    };
-                    keyboard::centre_in(f, r, ui, TEXT, shown);
-                }
-            }
+        self.with_keys(|kb, face| kb.draw(f, face));
+    }
+
+    /// What of the keyboard lies over the program's area, drawn after it:
+    /// the words, the pressed letter, a held key's choices.
+    fn program_keys_over(&self, f: &mut Frame) {
+        if self.screen == Screen::Program && self.lock.is_none() {
+            self.with_keys(|kb, face| kb.draw_over(f, face));
         }
     }
 
@@ -5377,6 +5289,7 @@ impl Shell {
         }
         self.program_radio_asks();
         self.program_keyboard();
+        self.keys_words();
         self.reminders_follow();
         self.program_caps();
         // A setting the program asked to change (Settings' pages): the
@@ -5432,73 +5345,13 @@ impl Shell {
         if let Some(a) = self.keyboard_touch(e) {
             return Some(a);
         }
-        let area = |x: u16, y: u16| {
-            rp_app::CONTENT.contains_point(x, y)
-                && !(typing && keyboard::PANEL.contains_point(x, y))
-        };
-        self.program_pen_and_keys(e, area)
-    }
-
-    /// The keyboard's touch, for whichever types into it (the open program,
-    /// or a desktop's Start menu: [`Self::kb_field`]); `None` when the
-    /// input isn't the keyboard's.
-    pub(crate) fn keyboard_touch(&mut self, e: Input) -> Option<Action> {
-        let typing = self.prog_field.is_some();
-        // The keyboard's touch, from its landing to its lift (R416): the
-        // key under the stylus is shown large above it as it goes down and
-        // follows it as it slides, and the key under it when it lifts is
-        // the one typed. The touch filter reports a landing at its first
-        // steady sample, 11 ms in, and refines the place with the samples
-        // after (drivers/touch-cal); typing on the landing took a place
-        // still settling: run today-0016 went down at 414,536 (the space
-        // key) and lifted at 414,565 (DONE), so a space was typed and the
-        // number never kept. iOS and Android type on the lift too; Windows
-        // Mobile's SIP typed on the touch. A slide off the keyboard types
-        // nothing.
-        if let Some(down) = self.kb_touch {
-            let at = match e {
-                Input::PenMove { x, y } | Input::PenUp { x, y } => Some((x, y)),
-                _ => None,
-            };
-            if let Some((x, y)) = at {
-                let on = typing && keyboard::PANEL.contains_point(x, y);
-                let under = if on { self.cap_at(x, y) } else { None };
-                // Between two keys the one shown stays; off the panel, none.
-                let cap = match (on, under, self.pressed) {
-                    (false, ..) => None,
-                    (true, Some(i), _) => Some(i),
-                    (true, None, Some(Target::Cap(i))) => Some(i),
-                    (true, None, _) => None,
-                };
-                if let Input::PenUp { .. } = e {
-                    self.kb_touch = None;
-                    self.set_pressed(None);
-                    let Some(i) = cap else {
-                        return Some(Action::Redraw);
-                    };
-                    return Some(self.type_cap(i, down, (x, y)));
-                }
-                self.set_pressed(cap.map(Target::Cap));
-                return Some(Action::Redraw);
-            }
+        if let Some(a) = self.keyboard_key(e) {
+            return Some(a);
         }
-        match e {
-            Input::PenDown { x, y } if typing && keyboard::PANEL.contains_point(x, y) => {
-                self.kb_touch = Some((x, y));
-                // The key under the stylus shown large above it while it
-                // is down, as in Weather's settings (the owner on the
-                // X51v, 2026-11-15, "it used to show up in a box above the
-                // key ... i liked that and now its gone").
-                self.set_pressed(self.cap_at(x, y).map(Target::Cap));
-                Some(Action::Redraw)
-            }
-            Input::PenUp { x, y } | Input::PenMove { x, y }
-                if typing && keyboard::PANEL.contains_point(x, y) =>
-            {
-                Some(Action::Nothing)
-            }
-            _ => None,
-        }
+        let kb = self.kb;
+        self.program_pen_and_keys(e, |x, y| {
+            rp_app::CONTENT.contains_point(x, y) && !(typing && kb.covers(x, y))
+        })
     }
 
     /// The program's pen in `area` and its keys (the keyboard's touch
@@ -5632,96 +5485,6 @@ impl Shell {
                 Some(self.program_event(rp_app::Event::Key(k)))
             }
             _ => None,
-        }
-    }
-
-    /// The program keyboard's key at a point, if any.
-    fn cap_at(&self, x: u16, y: u16) -> Option<u8> {
-        (0..keyboard::CAPS).find(|&i| self.kb.cap(i).is_some_and(|(_, r)| r.contains_point(x, y)))
-    }
-
-    /// Key `i` of the program's keyboard typed (the touch went down at
-    /// `down` and lifted at `up`, for the run log).
-    fn type_cap(&mut self, i: u8, down: (u16, u16), up: (u16, u16)) -> Action {
-        let field = self.prog_field;
-        let Some(cap) = self.kb.cap(i).map(|c| (i, c.0)) else {
-            return Action::Redraw;
-        };
-        {
-            {
-                let before = self.kb;
-                let ev = match self.kb.press(cap.1) {
-                    keyboard::Cap::Char(c) => {
-                        // Capitals at each word (names, addresses) and each
-                        // sentence; the shift comes back by itself.
-                        let next = match field {
-                            Some(rp_app::Field::Name | rp_app::Field::Address) => c == b' ',
-                            Some(rp_app::Field::Sentence) => {
-                                (c == b' ' && matches!(self.prog_last, b'.' | b'!' | b'?'))
-                                    || c == b'\n'
-                            }
-                            _ => false,
-                        };
-                        self.prog_last = c;
-                        if next {
-                            self.kb.shift = true;
-                        }
-                        Some(rp_app::Event::Char(char::from(c)))
-                    }
-                    keyboard::Cap::Com => {
-                        for c in ".co".chars() {
-                            self.kb_event(rp_app::Event::Char(c));
-                        }
-                        Some(rp_app::Event::Char('m'))
-                    }
-                    keyboard::Cap::Suggest(n) => Some(rp_app::Event::Suggestion(n)),
-                    // The shared clipboard typed into the field.
-                    keyboard::Cap::Paste => {
-                        let clip = *self.lent.clip.borrow();
-                        let text = clip.get();
-                        if text.is_empty() {
-                            self.show_notice("Clipboard empty");
-                            None
-                        } else {
-                            // the last one goes the way a typed key does
-                            let mut last = None;
-                            for c in text.utf8_chunks().flat_map(|c| c.valid().chars()) {
-                                if let Some(c) = last.replace(c) {
-                                    self.kb_event(rp_app::Event::Char(c));
-                                }
-                            }
-                            last.map(rp_app::Event::Char)
-                        }
-                    }
-                    // a held DEL's lift: its deletes are made (R1026)
-                    keyboard::Cap::Delete if core::mem::take(&mut self.del_swallow) => None,
-                    keyboard::Cap::Delete => Some(rp_app::Event::Delete),
-                    keyboard::Cap::Done => Some(rp_app::Event::Done),
-                    _ => None,
-                };
-                if before.shift != self.kb.shift || before.symbols != self.kb.symbols {
-                    self.dirty(keyboard::PANEL);
-                }
-                let Some(ev) = ev else {
-                    return Action::Redraw;
-                };
-                let done = ev == rp_app::Event::Done;
-                let next = done
-                    && !self.desk_start
-                    && self
-                        .program
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|p| p.keyboard_next());
-                let a = self.kb_event(ev);
-                // DONE and NEXT in the run log with the program's answer
-                // (R416: nothing named the owner's DONE, so the log could
-                // not say whether it reached Contacts or what keep did).
-                if done {
-                    self.log_done(next, down, up);
-                }
-                a
-            }
         }
     }
 
@@ -6005,6 +5768,13 @@ impl Shell {
         if let Some(a) = self.program_input(e) {
             return a;
         }
+        // The keyboard of the shell's own fields.
+        if self.has_keyboard()
+            && !self.menu_open
+            && let Some(a) = self.keyboard_touch(e).or_else(|| self.keyboard_key(e))
+        {
+            return a;
+        }
         let act = match e {
             Input::PenDown { x, y } => {
                 self.gesture = Gesture::None;
@@ -6154,7 +5924,7 @@ impl Shell {
                 Action::Nothing
             }
             // Raw readings matter only to the align screen.
-            Input::Raw { .. } | Input::RawUp => Action::Nothing,
+            Input::Raw { .. } | Input::RawUp | Input::Held(_) => Action::Nothing,
             Input::Key(Key::Enter) => match self.focus {
                 Some(t) => self.activate(t),
                 None => {
@@ -6448,6 +6218,7 @@ impl Shell {
             // Over the app or a desktop's home: its overlays, in the look's
             // colours (R1027).
             let start = f.len();
+            self.program_keys_over(f);
             self.overlays(f);
             if self.light() {
                 let style = self.style_now();
@@ -7392,8 +7163,10 @@ impl Shell {
         // same).
         let lx = match self.radios.bt {
             rp_app::radio::BtNow::Off => lx,
-            rp_app::radio::BtNow::On => bt_rune(f, lx - 8 - RUNE_W, DIM, false),
-            rp_app::radio::BtNow::Connected { .. } => bt_rune(f, lx - 8 - RUNE_W, TEXT, true),
+            rp_app::radio::BtNow::On => bt_rune(f, lx - 8 - marks::RUNE_W, DIM, false),
+            rp_app::radio::BtNow::Connected { .. } => {
+                bt_rune(f, lx - 8 - marks::RUNE_W, TEXT, true)
+            }
         };
         // The speaker (R778), then a recording running (R554's previews).
         let lx = self.volume_icon(f, lx - 8) + 8;

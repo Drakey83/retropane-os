@@ -106,6 +106,8 @@ impl Shell {
             Light::Light => rp_weather::settings::Appearance::Light,
             Light::Dark => rp_weather::settings::Appearance::Dark,
         };
+        self.kb.size = s.keys;
+        self.keys_let_go();
         self.dirty(Rect::new(0, 0, crate::W, H));
     }
 
@@ -267,24 +269,10 @@ impl Shell {
                 d.start_draw(f, cx);
             }
         });
-        if self.prog_field.is_some() {
-            let pressed = match self.pressed {
-                Some(crate::Target::Cap(i)) => Some(i),
-                _ => None,
-            };
-            let focus = match self.focus {
-                Some(crate::Target::Cap(i)) => Some(i),
-                _ => None,
-            };
-            self.kb.draw_named(
-                f,
-                (self.fonts.ui, self.fonts.label),
-                pressed,
-                focus,
-                crate::FOCUS,
-                b"DONE",
-            );
-        }
+        self.with_keys(|kb, face| {
+            kb.draw(f, face);
+            kb.draw_over(f, face);
+        });
     }
 
     /// What the keyboard types into: a desktop's Start menu while it is
@@ -445,7 +433,7 @@ impl Shell {
         if self.desk_start {
             // The keyboard, while the find line is typed.
             self.program_keyboard();
-            if let Some(a) = self.keyboard_touch(e) {
+            if let Some(a) = self.keyboard_touch(e).or_else(|| self.keyboard_key(e)) {
                 return Some(a);
             }
             // Start again, or Home: closed.

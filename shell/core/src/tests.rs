@@ -4299,6 +4299,7 @@ pub(crate) fn unreadable_words(
                 || color >> 24 < 0x80
                 || color == weather_app::SHADOW_LIGHT
                 || color == weather_app::SHADOW_DARK
+                || color == keyboard::LIT_SHADOW
             {
                 continue;
             }
@@ -7269,7 +7270,7 @@ fn a_programs_body_is_taken_with_its_pictures_its_own() {
 }
 
 /// The real Contacts behind the shell, its store on.
-fn contacts_shell() -> Shell {
+pub(crate) fn contacts_shell() -> Shell {
     let mut s = shell(true);
     s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
     s.pim().unwrap().load_start(None);
@@ -10694,15 +10695,14 @@ fn the_title_bar_shows_bluetooth_on_and_still_fits_every_title() {
         "the bar's status redrawn"
     );
     assert!(s.status_left.get() < off, "the rune takes its room");
-    let ink = |f: &Frame| {
+    let has = |f: &Frame, m: u8| {
         f.cmds()
-            .filter(|k| matches!(k, Cmd::Tint { r, .. } if r.y >= 9 && r.y < 28))
-            .count()
+            .any(|k| matches!(*k, Cmd::Text { text, .. } if f.text_of(text) == [m]))
     };
-    let rune = ink(&f);
+    assert!(has(&f, marks::RUNE) && !has(&f, marks::RUNE_LINKED));
     assert!(s.set_radios(on(BtNow::Connected { name: dev, len: 3 })));
     let f = drawn(&mut s);
-    assert_eq!(ink(&f), rune + 2, "a device connected: a dot at each side");
+    assert!(has(&f, marks::RUNE_LINKED), "a device: a dot at each side");
     let left = s.status_left.get();
     assert!(left >= TITLE_CLOCK.x, "inside the clock's redraw: {left}");
     let ui = s.fonts.ui;
