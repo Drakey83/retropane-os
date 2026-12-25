@@ -81,6 +81,13 @@ for its letter (`^` then `e` is ê, then a space is `^` alone, then a letter it
 can't go on is both, and Backspace takes it back): 23 small pairs for every
 layout, the capitals worked out (`rp_hid::keymap`).
 
+**On-screen keyboard, the owner 2026-12-25:** A of `mockups/accents-typing.png`
+(hold the letter, its accents pop up over it, slide to one and lift), and "i dont
+like this wasted space. design the keyboard better", of the three empty
+suggestion slots. Three layouts for his pick: `mockups/keyboard-again.png`
+(A taller keys and no strip, B the strip holds signs when there are no words,
+C four big rows, the digits by a hold). Nothing built before he picks.
+
 ## What changes, and where
 
 | Part | Now | Change |

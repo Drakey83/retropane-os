@@ -2856,6 +2856,159 @@ fn base_apps() -> Vec<Mock> {
             }),
         },
         Mock {
+            name: "r1124-keys-a-idle",
+            what: "The on-screen keyboard designed again, A: idle",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
+                app.typed_field(EditField::First, b"Zo");
+                open(
+                    s,
+                    crate::keyboard_mockups::Page {
+                        app,
+                        way: b'A',
+                        show: crate::keyboard_mockups::Show::Idle,
+                    },
+                );
+            }),
+        },
+        Mock {
+            name: "r1124-keys-a-held",
+            what: "The on-screen keyboard designed again, A: held",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
+                app.typed_field(EditField::First, b"Zo");
+                open(
+                    s,
+                    crate::keyboard_mockups::Page {
+                        app,
+                        way: b'A',
+                        show: crate::keyboard_mockups::Show::Held,
+                    },
+                );
+            }),
+        },
+        Mock {
+            name: "r1124-keys-a-words",
+            what: "The on-screen keyboard designed again, A: words",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
+                app.typed_field(EditField::First, b"Zo");
+                open(
+                    s,
+                    crate::keyboard_mockups::Page {
+                        app,
+                        way: b'A',
+                        show: crate::keyboard_mockups::Show::Words,
+                    },
+                );
+            }),
+        },
+        Mock {
+            name: "r1124-keys-b-idle",
+            what: "The on-screen keyboard designed again, B: idle",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
+                app.typed_field(EditField::First, b"Zo");
+                open(
+                    s,
+                    crate::keyboard_mockups::Page {
+                        app,
+                        way: b'B',
+                        show: crate::keyboard_mockups::Show::Idle,
+                    },
+                );
+            }),
+        },
+        Mock {
+            name: "r1124-keys-b-held",
+            what: "The on-screen keyboard designed again, B: held",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
+                app.typed_field(EditField::First, b"Zo");
+                open(
+                    s,
+                    crate::keyboard_mockups::Page {
+                        app,
+                        way: b'B',
+                        show: crate::keyboard_mockups::Show::Held,
+                    },
+                );
+            }),
+        },
+        Mock {
+            name: "r1124-keys-b-words",
+            what: "The on-screen keyboard designed again, B: words",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
+                app.typed_field(EditField::First, b"Zo");
+                open(
+                    s,
+                    crate::keyboard_mockups::Page {
+                        app,
+                        way: b'B',
+                        show: crate::keyboard_mockups::Show::Words,
+                    },
+                );
+            }),
+        },
+        Mock {
+            name: "r1124-keys-c-idle",
+            what: "The on-screen keyboard designed again, C: idle",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
+                app.typed_field(EditField::First, b"Zo");
+                open(
+                    s,
+                    crate::keyboard_mockups::Page {
+                        app,
+                        way: b'C',
+                        show: crate::keyboard_mockups::Show::Idle,
+                    },
+                );
+            }),
+        },
+        Mock {
+            name: "r1124-keys-c-held",
+            what: "The on-screen keyboard designed again, C: held",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
+                app.typed_field(EditField::First, b"Zo");
+                open(
+                    s,
+                    crate::keyboard_mockups::Page {
+                        app,
+                        way: b'C',
+                        show: crate::keyboard_mockups::Show::Held,
+                    },
+                );
+            }),
+        },
+        Mock {
+            name: "r1124-keys-c-words",
+            what: "The on-screen keyboard designed again, C: words",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut app = contacts(rp_app_contacts::View::Edit(EditField::First));
+                app.typed_field(EditField::First, b"Zo");
+                open(
+                    s,
+                    crate::keyboard_mockups::Page {
+                        app,
+                        way: b'C',
+                        show: crate::keyboard_mockups::Show::Words,
+                    },
+                );
+            }),
+        },
+        Mock {
             name: "v3-contacts-editor-label",
             what: "Contacts: an extra number's label typed, or picked from the strip over the keyboard",
             prepare: Box::new(|s| {
