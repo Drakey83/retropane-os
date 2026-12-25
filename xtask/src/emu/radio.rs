@@ -779,6 +779,10 @@ pub fn radio(root: &Path) -> Result<(), String> {
         hands.play(&mut qmp, &tap(place(Target::Tab(5), false)?))?;
         hands.hold(4000)?;
         shot("9-lists")?;
+        // R1150: past two minutes up, LegacySync's idle end: a connection
+        // whose clock began at 0 closed as it opened (a run that got here
+        // at 115 s passed, one at 121 s failed)
+        hands.hold(30_000)?;
         hands.play(&mut qmp, &tap(place(Target::CloudList(0), false)?))?;
         hands.hold(8000)?;
         shot("10-spotify-songs")?;
@@ -839,6 +843,17 @@ pub fn radio(root: &Path) -> Result<(), String> {
     }
     for l in log.lines().filter(|l| l.contains("(R1049)")) {
         eprintln!("    radio: {l}");
+    }
+    // (the step above means nothing before then: said, never passed over)
+    let stopped = log
+        .split("the station stopped for LegacySync")
+        .nth(1)
+        .and_then(|l| l.lines().find(|l| l.contains("(R1049)")))
+        .and_then(|l| l.rsplit_once(" at ")?.1.split(' ').next()?.parse().ok());
+    if stopped.is_none_or(|ms: u64| ms < rp_player::hub::IDLE_MS) {
+        return Err(format!(
+            "radio: Spotify over a station: the station stopped at {stopped:?} ms, not past two minutes up (R1150)"
+        ));
     }
     let told = desk.now().told.clone();
     eprintln!("    radio: what the X51v told Spotify: {told:?}");
