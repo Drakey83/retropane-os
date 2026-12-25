@@ -2003,7 +2003,8 @@ pub(crate) fn today_replay_with(root: &Path, profile: bool) -> Result<(), String
             input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
             during: None,
             then: Some("RPL END"),
-            timeout: Duration::from_secs(300),
+            // as emu-today's own boot: a full PC, not a hang (R990)
+            timeout: Duration::from_secs(1800),
         },
     )?;
     let log = output
