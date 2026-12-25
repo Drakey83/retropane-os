@@ -419,6 +419,7 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
             return Ok(());
         }
         self.station.open(url)?;
+        self.station.radio();
         self.on = is_hub(url);
         self.hub = Hub::new();
         Ok(())

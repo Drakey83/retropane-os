@@ -666,6 +666,11 @@ pub trait Tunnel {
     fn read(&mut self, out: &mut [u8]) -> Result<usize, Broken>;
 }
 
+/// A TLS alert's record (RFC 8446 5.1): as a server's very first byte, it
+/// turned our hello down. A connection that only dropped, or one refused
+/// after the server began, isn't that.
+const REFUSAL: u8 = 21;
+
 /// Why a [`Tunnel`] ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Broken {
@@ -731,6 +736,12 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     unasked: bool,
     /// Why the tunnel ended, once it has.
     broken: Option<Broken>,
+    /// The first byte the server sent on this connection over TLS (its
+    /// record's kind), 0 before any ([`REFUSAL`]).
+    spoke: u8,
+    /// A radio station Music plays ([`Station::radio`]): the only thing
+    /// ever asked without TLS after a refusal.
+    radio: bool,
     phase: Phase,
     url: [u8; URL_MAX],
     url_n: usize,
@@ -804,6 +815,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             seed: [0; 32],
             unasked: false,
             broken: None,
+            spoke: 0,
+            radio: false,
             phase: Phase::Idle,
             url: [0; URL_MAX],
             url_n: 0,
@@ -984,8 +997,15 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.not_before = 0;
         self.icy = Icy::new(0);
         (self.held, self.far, self.aired) = (false, false, false);
+        self.radio = false;
         self.phase = Phase::Want { since: None };
         Ok(())
+    }
+
+    /// What was just opened is a radio station for Music, which may play
+    /// without TLS if its server refuses it (R1084).
+    pub const fn radio(&mut self) {
+        self.radio = true;
     }
 
     /// The station stopped (its connection closed).
@@ -1082,6 +1102,9 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         let room = by.room();
         let n = if room.is_empty() { 0 } else { t.read(room) };
+        if n > 0 && self.spoke == 0 {
+            self.spoke = room[0];
+        }
         if n > 0
             && let Err(w) = by.received(n)
         {
@@ -1332,7 +1355,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             return self.fail(Why::NoWifi);
         };
         (self.head_n, self.pend) = (0, 0);
-        (self.unasked, self.broken) = (true, None);
+        (self.unasked, self.broken, self.spoke) = (true, None, 0);
         self.phase = Phase::Head { sock, since: now };
         let mut host = [0u8; HOST_MAX];
         let (secure, hl) = self.url().map_or((false, 0), |u| {
@@ -1436,6 +1459,39 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
     }
 
+    /// The station's address made its plain `http://` one, after its server
+    /// refused our hello (R1084, the owner, 2026-12-24: "Yes, play them":
+    /// servers with only the key exchange TLS 1.3 dropped, which play
+    /// without TLS). Whether it has one: never LegacySync's (its key is in
+    /// the address), never a port of its own (only 443 has a known plain
+    /// twin, 80). A server that failed to prove its name never comes here.
+    // cold: built small
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn unsecured(&mut self) -> bool {
+        if !self.radio || self.near_by || crate::hub::is_hub(&self.url[..self.url_n]) {
+            return false;
+        }
+        let mut to = [0u8; URL_MAX];
+        let n = match self.url() {
+            Some(u) if u.secure && u.port == 443 => {
+                let mut n = 0;
+                for part in ["http://", u.host, u.path] {
+                    // (never longer than the `https://` one it came from,
+                    // but for a path left off)
+                    let Some(at) = to.get_mut(n..n + part.len()) else {
+                        return false;
+                    };
+                    at.copy_from_slice(part.as_bytes());
+                    n += part.len();
+                }
+                n
+            }
+            _ => return false,
+        };
+        (self.url, self.url_n) = (to, n);
+        true
+    }
+
     fn head(&mut self, sock: Sock, since: u64, now: u64) {
         if self.opening && !self.opened(sock, since, now) {
             return;
@@ -1458,8 +1514,14 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             };
             self.head[self.head_n..self.head_n + n].copy_from_slice(&head[..n]);
             self.head_n += n;
-            match self.broken {
+            let broken = self.broken;
+            match broken {
                 Some(Broken::Untrusted) => return self.fail(Why::Untrusted),
+                Some(Broken::Lost) if self.spoke == REFUSAL && self.unsecured() => {
+                    self.drop_sock();
+                    self.phase = Phase::Want { since: Some(now) };
+                    return;
+                }
                 Some(Broken::Lost) => return self.again(Why::NoAnswer, now),
                 None => {}
             }
@@ -1795,7 +1857,7 @@ mod tests {
             true
         }
         fn start(&mut self, host: &str, seed: [u8; 32]) -> bool {
-            assert_eq!(host, "hub.example.org");
+            assert!(host.ends_with(".example.org"), "{host}");
             assert_ne!(seed, [0; 32], "a fresh seed");
             *self = Self {
                 out: HELLO.to_vec(),
@@ -1819,6 +1881,9 @@ mod tests {
         }
         fn received(&mut self, n: usize) -> Result<(), Broken> {
             self.held.extend_from_slice(&self.room[..n]);
+            if !self.proved && self.held[0] == REFUSAL {
+                return Err(Broken::Lost);
+            }
             if !self.proved && self.held.len() >= PROOF.len() {
                 if !self.held.starts_with(PROOF) {
                     return Err(Broken::Untrusted);
@@ -1913,6 +1978,59 @@ mod tests {
         let sent = &q[..n];
         assert!(sent.starts_with(b"RPNET PIPE DATA "), "{:?}", sent);
         assert!(sent.windows(9).any(|w| w == b"GET /live"), "{:?}", sent);
+    }
+
+    /// R1084 (the owner, 2026-12-24, kit 13): a station whose server turns
+    /// our hello down is asked at its plain address, once and at once;
+    /// LegacySync's never is, nor a port of its own, a connection that only
+    /// dropped or a server with a false proof.
+    #[test]
+    fn a_station_that_refuses_our_hello_plays_without_tls() {
+        let run = |url: &str, first: &[u8], radio: bool| {
+            let mut st = Station::<8192, Toy>::with(Toy::default());
+            st.pipe().docked = true;
+            st.open(url.as_bytes()).unwrap();
+            if radio {
+                st.radio();
+            }
+            let mut d = || [7u8; 32];
+            let (mut q, mut sent) = ([0u8; 2048], Vec::new());
+            let mut dials = 0;
+            for ms in 0..60 {
+                st.step(ms * 10, Some(&mut d));
+                if let Some(n) = st.pipe().ask(&mut q, true) {
+                    let dial = q.starts_with(b"RPNET PIPE DIAL");
+                    dials += u32::from(dial);
+                    sent.extend_from_slice(&q[..n]);
+                    // (the first server's first words, after our hello)
+                    let hello = !dial && dials == 1;
+                    st.pipe().answered(true, if hello { first } else { b"" });
+                }
+            }
+            (String::from_utf8_lossy(&sent).into_owned(), st.now())
+        };
+        let alert = [REFUSAL, 3, 3, 0, 2, 2, 40];
+        for url in [
+            "https://radio.example.org/live?q=1",
+            "https://radio.example.org:443/live?q=1",
+        ] {
+            let (sent, now) = run(url, &alert, true);
+            assert!(sent.contains("RPNET PIPE DIAL 443 "), "{sent}");
+            assert!(sent.contains("RPNET PIPE DIAL 80 "), "{sent}");
+            assert!(sent.contains("GET /live?q=1 HTTP/1.0"), "{sent}");
+            assert_eq!(now, Now::Connecting);
+        }
+        for (url, first, radio) in [
+            ("https://hub.example.org/link?k=secret", &alert[..], true),
+            ("https://radio.example.org:8443/live", &alert, true),
+            ("https://covers.example.org/a.jpg", &alert, false),
+            ("https://radio.example.org/live", b"PR00F", true),
+            ("https://radio.example.org/live", b"", true),
+        ] {
+            let (sent, _) = run(url, first, radio);
+            assert!(!sent.contains("DIAL 80 "), "{url}: {sent}");
+            assert!(!sent.contains("GET "), "{url}: {sent}");
+        }
     }
 
     /// R1060 (the owner, 2026-12-24: "some radio stations still arent
