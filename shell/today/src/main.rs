@@ -749,6 +749,20 @@ mod image {
             if fixed { ", turbo off: on" } else { "" }
         );
     }
+    /// R858: turbo off in every sleep of the OS's, back on at its wake
+    /// (`rt::idle_turbo_off`): 13 mA asleep by run power-0002's true scale,
+    /// no relock, both clocks proven on the X51v. Off until the docked
+    /// `rp-power` run says what each wake pays for it; the battery's
+    /// comparison image sets it.
+    const IDLE_SLOW: bool = option_env!("RP_TODAY_IDLE_SLOW").is_some();
+    /// [`IDLE_SLOW`] while the OS has the X51v; never under a game, whose
+    /// frame waits are short.
+    pub(crate) fn idle_slow(on: bool) {
+        if IDLE_SLOW {
+            rt::idle_turbo_off(on);
+            let _ = rp_logln!(RunLog, "clock: turbo off while asleep: {on}");
+        }
+    }
     /// The display's underrun flag (`DINTRS` bit 4): a clock change parks
     /// the system clock on its reference a moment (G4).
     const GFX_UNDERRUN: u32 = 1 << 4;
@@ -2717,6 +2731,7 @@ mod image {
             Err(e) => crash(format_args!("the shell's RAM back to the kernel: {e}")),
         }
         core_full_speed("at start");
+        idle_slow(true);
         // The radar's memory lent to the kernel until the radar first needs
         // it (os-slim R3): most sessions never open it.
         let radar_lent =

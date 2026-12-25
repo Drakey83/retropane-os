@@ -337,9 +337,39 @@ impl Gauge {
     }
 }
 
+/// The tenths of a percent asleep and the wake-ups a second between two
+/// readings of `(the timer, the ticks slept, the sleeps)`, each wrapping;
+/// `None` for two readings less than a tenth of a second apart.
+#[must_use]
+pub fn asleep(was: (u32, u32, u32), now: (u32, u32, u32), hz: u32) -> Option<(u32, u32)> {
+    let of = |a: u32, b: u32| u64::from(b.wrapping_sub(a));
+    let (time, slept, woke) = (of(was.0, now.0), of(was.1, now.1), of(was.2, now.2));
+    if time < u64::from(hz / 10) {
+        return None;
+    }
+    let share = (slept * 1000 / time).min(1000) as u32;
+    Some((share, (woke * u64::from(hz) / time) as u32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_share_asleep_holds_across_the_counters_wrapping() {
+        let hz = 3_250_000;
+        // a minute, 54 s of it asleep, 6,000 wake-ups, each counter wrapping
+        let was = (u32::MAX - 5, u32::MAX - 100, u32::MAX - 7);
+        let now = (
+            was.0.wrapping_add(60 * hz),
+            was.1.wrapping_add(54 * hz),
+            was.2.wrapping_add(6_000),
+        );
+        assert_eq!(asleep(was, now, hz), Some((900, 100)));
+        // asleep all the time, never more; too close together, nothing
+        assert_eq!(asleep((0, 0, 0), (hz, hz + 9, 1), hz), Some((1000, 1)));
+        assert_eq!(asleep((0, 0, 0), (hz / 20, 0, 0), hz), None);
+    }
 
     #[test]
     fn a_reading_no_battery_can_give_is_not_one() {

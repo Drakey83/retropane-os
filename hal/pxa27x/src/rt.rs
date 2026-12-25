@@ -1076,7 +1076,7 @@ static mut INTC_READY: bool = false;
 const INTC_BASE: usize = 0x40D0_0000;
 const OST_BASE: usize = 0x40A0_0000;
 
-fn intc() -> crate::soc::Intc<Mmio> {
+pub(crate) fn intc() -> crate::soc::Intc<Mmio> {
     // SAFETY: the interrupt controller's register window; the HAL is its only
     // user (images reach it through start_tick / the IRQ path).
     crate::soc::Intc(unsafe { Mmio::new(NonNull::new_unchecked(va(INTC_BASE) as *mut u32), 0x100) })
@@ -3311,10 +3311,78 @@ pub fn irq_enable() {
     }
 }
 
-/// Enters idle mode until an unmasked interrupt is pending (PWRMODE = 1).
+/// Whether [`idle`] sleeps at the run clock ([`idle_turbo_off`]).
+static mut IDLE_SLOW: bool = false;
+
+/// ADR-0031 D2 rule 2: from now on (`on`), a core at turbo sleeps with
+/// turbo off and has it back before its first instruction after the wake.
+/// Off until asked for; what it was. Dell never does it (its idle keeps
+/// the clock) and the ADR's first plan was to wake at the run clock and
+/// speed up only if a thread woke, which runs every interrupt's handler
+/// at a third of the speed: here the turbo is back with the interrupts
+/// still masked, so nothing ever runs slow. No PLL relock either way.
+pub fn idle_turbo_off(on: bool) -> bool {
+    let was = irq_save();
+    // SAFETY: IRQs masked; read only by `idle`, with IRQs masked too.
+    let before = unsafe { core::ptr::addr_of_mut!(IDLE_SLOW).replace(on) };
+    irq_restore(was);
+    before
+}
+
+/// Ticks spent in [`idle`], and the times it was entered, both wrapping.
+static mut SLEPT: (u32, u32) = (0, 0);
+
+/// How long the core has slept (ticks of [`TICK_HZ`]) and how many times,
+/// both wrapping: two readings give the share asleep and the wake-ups a
+/// second between them, what a battery reading needs beside it (R659, R858).
+#[must_use]
+pub fn slept() -> (u32, u32) {
+    let was = irq_save();
+    // SAFETY: IRQs masked; written only by `idle`.
+    let v = unsafe { core::ptr::addr_of!(SLEPT).read() };
+    irq_restore(was);
+    v
+}
+
+/// Enters idle mode until an unmasked interrupt is pending (PWRMODE = 1),
+/// at the run clock where [`idle_turbo_off`] asked for it.
+pub fn idle() {
+    let from = ticks();
+    idle_clocked();
+    let took = ticks().wrapping_sub(from);
+    let was = irq_save();
+    // SAFETY: IRQs masked.
+    unsafe {
+        let s = core::ptr::addr_of_mut!(SLEPT);
+        let (t, n) = s.read();
+        s.write((t.wrapping_add(took), n.wrapping_add(1)));
+    }
+    irq_restore(was);
+}
+
+/// [`idle`] without its count.
+fn idle_clocked() {
+    use crate::clocks::{self, clkcfg};
+    // SAFETY: a plain flag, written with IRQs masked.
+    let slow = unsafe { core::ptr::addr_of!(IDLE_SLOW).read() };
+    // With IRQs on, a handler would run before the turbo is back, and one
+    // that switches threads would leave the next one slow: never then.
+    if !slow || irqs_enabled() {
+        return idle_as_is();
+    }
+    let c = clocks::read_clkcfg() & !clkcfg::F;
+    if c & clkcfg::T == 0 {
+        return idle_as_is();
+    }
+    clocks::set_clkcfg(c & !clkcfg::T);
+    idle_as_is();
+    clocks::set_clkcfg(c);
+}
+
+/// Idle mode at whatever clock is set.
 #[inline]
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
-pub fn idle() {
+fn idle_as_is() {
     // SAFETY: idle stops the core clock until an interrupt; state is kept.
     unsafe { core::arch::asm!("mcr p14, 0, {m}, c7, c0, 0", m = in(reg) 1u32, options(nostack)) }
 }

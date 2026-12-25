@@ -44,6 +44,7 @@ pub(super) fn battery_pass(
         if let Some(r) = got {
             let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
             batt_log(r, fuel, now_ms);
+            sleep_log(now_ms);
             let was = *heat;
             *heat = heat.judge(&r);
             heat_log(&r, was, *heat);
@@ -67,5 +68,26 @@ pub(super) fn battery_pass(
             // Wi-Fi off on a low battery (rp_wifi::low)
             crate::oswifi::battery(level, r.docked());
         }
+    }
+}
+
+/// What the processor did since the last battery reading (R659, R858): the
+/// share asleep, the times it woke a second, its clock now. A milliamp
+/// figure alone can't say whether the OS or a part draws it, and the docked
+/// X51v, whose battery gives nothing, can still say this.
+fn sleep_log(now_ms: u64) {
+    static LAST: rt::Global<(u32, u32, u32)> = rt::Global::new((0, 0, 0));
+    let now = rt::ticks();
+    let (slept, woke) = rt::slept();
+    let was = LAST.with(|l| core::mem::replace(l, (now, slept, woke)));
+    if let Some((share, wakes)) = crate::osbatt::asleep(was, (now, slept, woke), rt::TICK_HZ) {
+        let _ = rp_logln!(
+            RunLog,
+            "power: asleep {}.{}% of the time since the last reading, {wakes} wake-ups a second, the core at {} MHz, at {} s",
+            share / 10,
+            share % 10,
+            rp_hal_pxa27x::clocks::read().point().core_khz() / 1000,
+            now_ms / 1000
+        );
     }
 }
