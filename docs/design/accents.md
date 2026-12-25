@@ -75,6 +75,12 @@ filed side by side. Each app had its own copies of typing and Delete, and
 more than a dozen of those Deletes would have left half a letter. After both steps the
 image is 8,348 bytes under where the winning-back began.
 
+**Built, step 4 (2026-12-25):** the UK, German and French layouts type what
+is printed on them, for USB and Bluetooth keyboards alike. An accent key waits
+for its letter (`^` then `e` is ê, then a space is `^` alone, then a letter it
+can't go on is both, and Backspace takes it back): 23 small pairs for every
+layout, the capitals worked out (`rp_hid::keymap`).
+
 ## What changes, and where
 
 | Part | Now | Change |

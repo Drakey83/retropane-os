@@ -930,7 +930,11 @@ mod image {
     fn show(out: &mut dyn Write, line: &mut Line, a: Action, typed: &mut u32, esc: &mut bool) {
         *typed += 1;
         match a {
-            Action::Char(c) => line.push(c),
+            Action::Char(c) => {
+                for &b in c.encode_utf8(&mut [0; 4]).as_bytes() {
+                    line.push(b);
+                }
+            }
             Action::Delete => line.pop(),
             Action::Enter => line.flush(out),
             Action::Back => *esc = true,

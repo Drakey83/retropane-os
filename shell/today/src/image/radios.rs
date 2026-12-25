@@ -1910,7 +1910,7 @@ pub(super) fn bt_action(shell: &mut Shell, a: rp_hid::keymap::Action) -> Action 
         K::Back => Typed::Back,
         K::Start => Typed::Start,
         K::SwitchApps => Typed::SwitchApps,
-        K::Char(c) => Typed::Char(char::from(c)),
+        K::Char(c) => Typed::Char(c),
         K::Delete => Typed::Delete,
         K::Tab => Typed::Tab,
         K::Copy => Typed::Copy,

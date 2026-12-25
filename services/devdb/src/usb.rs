@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn german_french_and_uk_keys_type_what_is_printed_on_them() {
-        let c = |x: u8| Some(Action::Char(x));
+        let c = |x: u8| Some(Action::Char(char::from(x)));
         const SHIFT: u8 = 0xE1;
         const CTRL: u8 = 0xE0;
         const ALTGR: u8 = 0xE6;
@@ -230,10 +230,68 @@ mod tests {
         assert_eq!(typed(8, &[0x28]), Some(Action::Enter));
         assert_eq!(typed(8, &[0x29]), Some(Action::Back));
         assert_eq!(typed(8, &[0x2C]), c(b' '));
-        // a letter the shell can't hold yet types nothing
-        assert_eq!(typed(9, &[0x33]), None);
+        // letters past ASCII (R1124)
+        let l = |x| Some(Action::Char(x));
+        assert_eq!(typed(9, &[0x33]), l('ö'));
+        assert_eq!(typed(9, &[0x33, SHIFT]), l('Ö'));
+        assert_eq!(typed(9, &[0x2D]), l('ß'));
+        assert_eq!(typed(9, &[0x08, ALTGR]), l('€'));
+        assert_eq!(typed(8, &[0x1F]), l('é'));
+        assert_eq!(typed(32, &[0x08, ALTGR]), l('é'));
         // the left Alt still switches programs
         assert_eq!(typed(9, &[0x2B, 0xE2]), Some(Action::SwitchApps));
+    }
+
+    /// The keys pressed and let go in turn, each with what is held.
+    fn keys_typed(country: u8, keys: &[&[u8]]) -> std::string::String {
+        let l = find_keys(country).unwrap();
+        let mut k = Keys::new();
+        let mut got = std::string::String::new();
+        for held in keys {
+            let mut s = State::default();
+            for &u in *held {
+                s.keys[usize::from(u / 32)] |= 1 << (u % 32);
+            }
+            k.report_in(Some(&l.map), &s, 0, &mut |a| match a {
+                Action::Char(c) => got.push(c),
+                Action::Delete => got.push('<'),
+                a => panic!("{a:?}"),
+            });
+            k.report_in(Some(&l.map), &State::default(), 0, &mut |_| {});
+        }
+        got
+    }
+
+    /// The accent keys wait for their letter (R1124), as printed on them.
+    #[test]
+    fn an_accent_key_goes_on_the_next_letter() {
+        const SHIFT: u8 = 0xE1;
+        const ALTGR: u8 = 0xE6;
+        let (hat, acute, e, q, space, back) = (
+            &[0x35][..],
+            &[0x2E][..],
+            &[8][..],
+            &[0x14][..],
+            &[0x2C][..],
+            &[0x2A][..],
+        );
+        assert_eq!(keys_typed(9, &[hat, e, e]), "êe");
+        assert_eq!(keys_typed(9, &[acute, &[8, SHIFT]]), "É");
+        assert_eq!(keys_typed(9, &[&[0x2E, SHIFT], &[4]]), "à");
+        assert_eq!(keys_typed(9, &[hat, space, acute, space]), "^´", "alone");
+        assert_eq!(keys_typed(9, &[hat, q]), "^q", "no such letter: both");
+        assert_eq!(keys_typed(9, &[hat, hat, e]), "^^e");
+        assert_eq!(keys_typed(9, &[acute, back, e, back]), "e<", "taken back");
+        // French: ^ and ¨ beside P, ~ and ` on AltGr; AltGr's ^ is itself
+        assert_eq!(
+            keys_typed(8, &[&[0x2F], e, &[0x2F, SHIFT], &[0x1C, SHIFT]]),
+            "êŸ"
+        );
+        assert_eq!(
+            keys_typed(8, &[&[0x1F, ALTGR], &[0x11], &[0x24, ALTGR], e]),
+            "ñè"
+        );
+        assert_eq!(keys_typed(8, &[&[0x26, ALTGR], e]), "^e");
     }
 
     #[test]
@@ -247,6 +305,6 @@ mod tests {
             k.report_in(Some(&l.map), &s, 0, &mut |a| got.push(a));
             k.report_in(Some(&l.map), &State::default(), 0, &mut |_| {});
         }
-        assert_eq!(got, [Action::Char(b'A'), Action::Char(b'&')]);
+        assert_eq!(got, [Action::Char('A'), Action::Char('&')]);
     }
 }

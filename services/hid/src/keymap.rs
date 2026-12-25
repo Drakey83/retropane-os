@@ -59,8 +59,8 @@ pub enum Action {
     Start,
     /// Alt+Tab: the next program (global).
     SwitchApps,
-    /// A character typed (ASCII).
-    Char(u8),
+    /// A letter typed.
+    Char(char),
     /// Backspace.
     Delete,
     /// Tab: the next field.
@@ -183,7 +183,7 @@ impl KeyMap {
 
     /// The character for usage `u`. Caps Lock turns only letters (a pair
     /// whose Shift is its own capital), as Windows' layouts do.
-    fn typed(&self, u: u8, shift: bool, caps: bool, altgr: bool) -> Option<u8> {
+    fn typed(&self, u: u8, shift: bool, caps: bool, altgr: bool) -> Option<char> {
         let i = Self::slot(u)?;
         let (plain, upper) = (self.levels[0][i], self.levels[1][i]);
         let letter =
@@ -195,10 +195,85 @@ impl KeyMap {
         } else {
             plain
         };
-        // the shell's text is ASCII so far (docs/reminders.md): a letter it
-        // can't hold types nothing rather than another letter
-        u8::try_from(c).ok().filter(|c| (0x20..0x7F).contains(c))
+        char::from_u32(c.into()).filter(|c| *c >= ' ')
     }
+}
+
+/// One of [`DEAD`]: the key's mark, the accent alone, the letters it makes.
+type Dead = (char, char, &'static [(u8, char)]);
+
+/// The accents a layout's key holds for the next letter (`lists/keys.txt`
+/// writes them so), what each types alone, and the small letters it goes on
+/// with what they become.
+///
+/// Rule 0: Windows' layouts hold a table of every pair, capitals and the
+/// space among them (25 a French keyboard); the capitals follow from the
+/// small ones, so these are 23 for every layout.
+const DEAD: [Dead; 5] = [
+    (
+        '\u{2C6}',
+        '^',
+        &[
+            (b'a', 'â'),
+            (b'e', 'ê'),
+            (b'i', 'î'),
+            (b'o', 'ô'),
+            (b'u', 'û'),
+        ],
+    ),
+    (
+        '\u{2CB}',
+        '`',
+        &[
+            (b'a', 'à'),
+            (b'e', 'è'),
+            (b'i', 'ì'),
+            (b'o', 'ò'),
+            (b'u', 'ù'),
+        ],
+    ),
+    (
+        '´',
+        '´',
+        &[
+            (b'a', 'á'),
+            (b'e', 'é'),
+            (b'i', 'í'),
+            (b'o', 'ó'),
+            (b'u', 'ú'),
+            (b'y', 'ý'),
+        ],
+    ),
+    (
+        '¨',
+        '¨',
+        &[
+            (b'a', 'ä'),
+            (b'e', 'ë'),
+            (b'i', 'ï'),
+            (b'o', 'ö'),
+            (b'u', 'ü'),
+            (b'y', 'ÿ'),
+        ],
+    ),
+    ('\u{2DC}', '~', &[(b'a', 'ã'), (b'n', 'ñ'), (b'o', 'õ')]),
+];
+
+/// `c` as an accent that waits for its letter: its row of [`DEAD`].
+fn dead(c: char) -> Option<usize> {
+    DEAD.iter().position(|d| d.0 == c)
+}
+
+/// Accent `d` ([`DEAD`]) on `c`, if there is such a letter.
+fn accented(d: usize, c: char) -> Option<char> {
+    let small = c.to_ascii_lowercase();
+    let on = |p: &&(u8, char)| char::from(p.0) == small;
+    let to = DEAD[d].2.iter().find(on)?.1;
+    Some(match to {
+        _ if small == c => to,
+        'ÿ' => 'Ÿ',
+        _ => char::from_u32(to as u32 - 0x20)?,
+    })
 }
 
 /// The keyboard's lights output report byte: Num Lock (bit 0), Caps Lock
@@ -214,6 +289,8 @@ pub struct Keys {
     gui_alone: bool,
     /// The key that repeats, its action, and when it next fires.
     repeat: Option<(u8, Action, u32)>,
+    /// The accent waiting for its letter ([`DEAD`]).
+    dead: Option<u8>,
 }
 
 impl Keys {
@@ -283,8 +360,8 @@ impl Keys {
                 // the US key that types the same letter
                 let letter = map
                     .and_then(|m| m.typed(usage, false, false, false))
-                    .filter(u8::is_ascii_lowercase)
-                    .map_or(usage, |c| c - b'a' + u::A);
+                    .filter(char::is_ascii_lowercase)
+                    .map_or(usage, |c| c as u8 - b'a' + u::A);
                 match letter {
                     0x06 => Some(Action::Copy),
                     0x1B => Some(Action::Cut),
@@ -303,6 +380,27 @@ impl Keys {
                         .or_else(|| self.control_key(usage)),
                     _ => self.plain(usage, shift),
                 }
+            };
+            // an accent waits; the next letter takes it, or types it first
+            // (a space: it alone), and Backspace takes it back
+            let action = match (self.dead.take().map(usize::from), action) {
+                (Some(_), Some(Action::Delete)) => None,
+                (Some(d), Some(Action::Char(c))) => {
+                    let alone = DEAD[d].1;
+                    Some(Action::Char(if c == ' ' {
+                        alone
+                    } else if let Some(c) = accented(d, c) {
+                        c
+                    } else {
+                        out(Action::Char(alone));
+                        dead(c).map_or(c, |d| DEAD[d].1)
+                    }))
+                }
+                (None, Some(Action::Char(c))) if dead(c).is_some() => {
+                    self.dead = dead(c).map(|d| d as u8);
+                    None
+                }
+                (_, a) => a,
             };
             if let Some(a) = action {
                 out(a);
@@ -383,11 +481,11 @@ impl Keys {
             u::ESC => Action::Back,
             u::BACKSPACE => Action::Delete,
             u::TAB => Action::Tab,
-            u::SPACE => Action::Char(b' '),
+            u::SPACE => Action::Char(' '),
             u::A..=u::Z => {
                 let upper = shift != self.caps;
                 let c = b'a' + (usage - u::A);
-                Action::Char(if upper { c.to_ascii_uppercase() } else { c })
+                Action::Char(char::from(if upper { c.to_ascii_uppercase() } else { c }))
             }
             u::ONE..=u::ZERO => {
                 let i = usize::from(usage - u::ONE);
@@ -396,11 +494,11 @@ impl Keys {
                 } else {
                     b'1' + i as u8
                 };
-                Action::Char(if shift { SHIFTED_DIGITS[i] } else { plain })
+                Action::Char(char::from(if shift { SHIFTED_DIGITS[i] } else { plain }))
             }
             0x2D..=u::SLASH => {
                 let (p, s) = PUNCT[usize::from(usage - 0x2D)];
-                Action::Char(if shift { s } else { p })
+                Action::Char(char::from(if shift { s } else { p }))
             }
             _ => return None,
         })

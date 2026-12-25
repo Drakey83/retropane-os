@@ -66,7 +66,7 @@ fn key(u: u8) -> [u8; 8] {
     [0, 0, u, 0, 0, 0, 0, 0]
 }
 
-fn typed(events: &[Event]) -> Vec<u8> {
+fn typed(events: &[Event]) -> String {
     let c = |e: &Event| match e {
         Event::Action(Action::Char(c)) => Some(*c),
         _ => None,
@@ -93,7 +93,7 @@ fn a_keyboard_types_and_its_caps_light_follows() {
         b.says(id, 1, &key(u));
         b.says(id, 1, &NOKEY);
     }
-    assert_eq!(typed(&b.run(200)), b"heL");
+    assert_eq!(typed(&b.run(200)), "heL");
     // out when it joined, lit by Caps Lock
     assert_eq!(b.sim.with(id, |g| g.sent.clone()), [[0], [2]]);
     // a request it has no use for was never sent: no string, no report
@@ -240,7 +240,7 @@ fn a_hub_on_a_hub() {
     assert_eq!(b.run(2000).last(), Some(&joined(1, Kind::Input)));
     b.says(k, 1, &key(0x04));
     b.says(k, 1, &NOKEY);
-    assert_eq!(typed(&b.run(60)), b"a");
+    assert_eq!(typed(&b.run(60)), "a");
     b.sim.unplug(Some((one, 2)));
     assert_eq!(b.run(300).len(), 2);
     assert_eq!(b.host.devices(), 1);
@@ -310,21 +310,21 @@ fn devices_that_misbehave_still_work_or_are_given_up() {
         windows_only: true,
         ..d
     };
-    assert_eq!(mood(m, good), (ok.clone(), b"a".to_vec()));
+    assert_eq!(mood(m, good), (ok.clone(), String::from("a")));
     // no layout, or a broken one: the boot keyboard's
     let m = Mood {
         no_report: true,
         ..d
     };
-    assert_eq!(mood(m, good), (ok.clone(), b"a".to_vec()));
+    assert_eq!(mood(m, good), (ok.clone(), String::from("a")));
     for bad in [&[0xFE, 3, 0][..], &good[..62], &[0xC0], &[0x05]] {
-        assert_eq!(mood(d, bad), (ok.clone(), b"a".to_vec()), "{bad:x?}");
+        assert_eq!(mood(d, bad), (ok.clone(), String::from("a")), "{bad:x?}");
     }
     let m = Mood {
         stall_once: true,
         ..d
     };
-    assert_eq!(mood(m, good), (ok, b"a".to_vec()));
+    assert_eq!(mood(m, good), (ok, String::from("a")));
     // dead: nothing to tell; stuck: it answered, so it's told
     assert_eq!(mood(Mood { dead: true, ..d }, good).0, []);
     let stuck = Mood { stuck: true, ..d };
@@ -377,7 +377,7 @@ fn the_database_changes_how_a_device_is_met() {
     // and its keys are German
     b.says(id, 1, &key(0x1C));
     b.says(id, 1, &NOKEY);
-    assert_eq!(typed(&b.run_with(60, &mut Shelf)), b"z");
+    assert_eq!(typed(&b.run_with(60, &mut Shelf)), "z");
     b.sim.unplug(None);
     b.run(50);
     let id = b.sim.plug(stick(), None);
@@ -431,7 +431,7 @@ fn media_keys_in_another_report_keep_a_held_key() {
     b.says(id, 1, &[1, 1]);
     b.says(id, 1, &[2, 0xE9, 0]);
     let said = b.run(700);
-    assert_eq!(said[0], Event::Action(Action::Char(b'a')));
+    assert_eq!(said[0], Event::Action(Action::Char('a')));
     let up = Event::Action(Action::Media(rp_hid::keymap::Media::VolumeUp));
     assert_eq!(said[1], up);
     assert!(typed(&said).len() > 4, "the key held goes on repeating");
