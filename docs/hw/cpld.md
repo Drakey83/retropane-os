@@ -187,6 +187,24 @@ the edge-triggered line (with GPIO13 held high by a second pending bit, the next
 never comes: a bit Dell left set would be stranded until another source fired). Step 3 (R24)
 proves it on the X51v: a CF pull, then `0x0002` written to `0x00`, GPIO13 watched to drop.
 
+**The interrupt mask is `0x02`, 1 = off (read from Dell's kernel, 2026-12-25; D, code):**
+- At a cold start (`0x8c247f54`) the kernel writes `0x02` = `0x3FF` (all ten off) and `0x00` =
+  `0x3FF` (all acknowledged). Its shadow is the shared table's first slot (`0xAC001320`), the
+  software mask the handler above removes from what it reads.
+- Before suspend (`0x8c2520f0`) it writes `0x00` = `0x3FF`, then `0x02` = `0x2FD`: only bit 1
+  (CF card) and bit 8 (keypad/power) stay able to raise GPIO13.
+- So `0x02` bit 6 (`0x0040`), "Wi-Fi power sequence step 1" in the table above, is **pending
+  flag 6's mask**, not a power switch (likely: the same register, the same bit order).
+- The other outputs' cold-start values, all from the same function: `0x12`, `0x14`, `0x16`,
+  `0x18`, `0x1C`, `0x1E` = 0 and `0x1A` = 6. A resume that finds the CPLD without power would
+  start from these, then the shadow (ADR-0031 D3).
+
+**Where the interrupt would pay (R24, Claude's call, 2026-12-25):** the CF slot is polled only by
+the loader (50 ms, one CPLD read, on the dock's power). The OS never polls it, and takes the power
+button and the keypad by their own interrupts, so GPIO13 in place of the poll saves no battery
+today. The loader's proven poll stays; the first OS part that watches the slot takes GPIO13 from
+the start (`Cpld::pending`, `acknowledge`), with `0x02` as its mask.
+
 ## Sequences
 
 **LCD type detection:** set `0x1E` bit 3 → wait ~1 ms → read `0x1E & 3` →
