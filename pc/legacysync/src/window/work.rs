@@ -822,7 +822,7 @@ impl Hand {
             Ok(0) if only.is_some_and(|o| o.iter().all(|n| n.contains(crate::recordings::COPY))) => Err("A cropped copy is made from its video: crop that video again instead".into()),
             Ok(0) if only.is_some() => Err("The recording this video was made from isn't on this PC any more, so it can't be made again".into()),
             Ok(0) if crate::recordings::making() > 0 => Err("A video is being made now: it shows here when it's done".into()),
-            Ok(0) => Err("No recording here yet to make a video of. One still coming from the X51v is made a video by itself when it's whole".into()),
+            Ok(0) => Err("Every recording here has its video. To make one again, select it and press Remake".into()),
             r => r.map(|_| ()),
         }
     }

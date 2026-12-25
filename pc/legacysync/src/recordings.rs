@@ -313,9 +313,7 @@ fn make_video_now(
 
 /// R842 (the owner, kit os-0041: "the recorded videos dont have a button
 /// to force render of new videos, also the videos ... are all broken"):
-/// every recording in `to` made a video again now, the one before it
-/// replaced (those made before 2026-12-17 held a screen as one long
-/// sample, which Windows' players showed as jumping stills); a game's
+/// every recording in `to` that has no video yet made one now; a game's
 /// span played from its demos beside it, else from `card` when the X51v's
 /// is here. `only`: the videos picked for Remake (R1079), made again
 /// however new they are, the old one kept until the new one is whole.
@@ -339,7 +337,9 @@ pub fn render_again(
         })
         .collect();
     all.sort();
-    // (only a recording with no video, or one older than it. Until R1081
+    // (only a recording that has no video yet: the owner, 2026-12-24,
+    // "render now should only render new videos that have yet to have been
+    // rendered". Until R1081
     // also every video older than this program: each new LegacySync made
     // all of them again at one press, "rendering in a never ending loop",
     // and lost the sound of streams kept no longer. Remake is for those)
@@ -350,7 +350,7 @@ pub fn render_again(
                 .iter()
                 .any(|n| n.strip_prefix(s).is_some_and(|r| !r.starts_with(COPY)))
         }),
-        None => !video_current(p),
+        None => !has_video(p),
     });
     let mut made = 0;
     let mut wrong = None;
@@ -428,13 +428,11 @@ pub fn crop_copy(
     Ok(to)
 }
 
-/// Whether `rpcap` has a video made after it.
-fn video_current(rpcap: &std::path::Path) -> bool {
-    let at = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let Some(rec) = at(rpcap) else { return false };
+/// Whether `rpcap` has a video, however old (an empty file is none).
+fn has_video(rpcap: &std::path::Path) -> bool {
     ["mp4", "avi"]
         .iter()
-        .any(|e| at(&rpcap.with_extension(e)).is_some_and(|v| v >= rec))
+        .any(|e| std::fs::metadata(rpcap.with_extension(e)).is_ok_and(|m| m.len() > 0))
 }
 
 /// R842: a recording coming over the link (the X51v's `rec` and `bit`
@@ -1442,11 +1440,11 @@ mod tests {
         }
     }
 
-    /// R842: Render now makes every recording here a video again, the old
-    /// one replaced, each frame of the steady 30 a second in it (a screen
+    /// R842, R1081: Render now makes only a recording with no video yet one,
+    /// each frame of the steady 30 a second in it (a screen
     /// held for 2 s is 60 frames, not one long one).
     #[test]
-    fn render_now_makes_each_recording_a_video_again_at_the_steady_rate() {
+    fn render_now_makes_only_a_recording_with_no_video_at_the_steady_rate() {
         let dir = std::env::temp_dir().join(format!("rp-render-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1462,13 +1460,19 @@ mod tests {
         let rpcap = dir.join("Screen Recording 1.rpcap");
         std::fs::write(&rpcap, &file.0).unwrap();
         std::fs::write(rpcap.with_extension("mp4"), b"the broken one").unwrap();
-        // made before the recording was whole: made again
+        // a video there, older than its recording and this program: left
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         std::fs::File::options()
             .write(true)
             .open(rpcap.with_extension("mp4"))
             .and_then(|f| f.set_modified(old))
             .unwrap();
+        let left = super::render_again(&dir, None, None, &mut |_, _| true);
+        assert_eq!(left, Ok(0));
+        let there = std::fs::read(rpcap.with_extension("mp4")).unwrap();
+        assert_eq!(there, b"the broken one");
+        // none: made
+        std::fs::remove_file(rpcap.with_extension("mp4")).unwrap();
         let mut seen = Vec::new();
         let made = super::render_again(&dir, None, None, &mut |a, n| {
             seen.push((a, n));
