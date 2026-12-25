@@ -405,126 +405,100 @@ fn c_genres(f: &mut Frame, cx: &Ctx) {
     shelves(f, cx, &GENRES);
 }
 
-/// What Spotify brings, a key each.
-fn cloud(f: &mut Frame, cx: &Ctx, y: u16) {
-    for (k, word) in [&b"Liked"[..], b"Albums", b"Playlists", b"Recent"]
-        .iter()
-        .enumerate()
-    {
-        let b = Rect::new(X + k as u16 * 117, y, 113, 40);
-        kit::key(f, cx, b, KeyState::Rest);
-        kit::centred(f, b, b.y + 26, cx.fonts.ui, TEXT, word);
-    }
-}
-
-const LISTS: [Kind; 4] = [
+/// The Spotify page's four ways in (the owner, 2026-12-25, a photo of the
+/// page: "not sure why its called that, should just be Spotify").
+const SPOTIFY: [Kind; 4] = [
+    (b"Liked Songs", b"212 songs", "c22b", &["c22", "c50", "c33"]),
+    (b"Albums", b"18 albums", "c13b", &["c13", "c31", "c42"]),
+    (b"Playlists", b"9 playlists", "c30b", &["c30", "c51", "c11"]),
     (
-        b"Favorites",
-        b"7 songs",
-        "c22",
-        &["c22", "c50", "c42", "c33"],
-    ),
-    (
-        b"Road trip",
-        b"24 songs",
-        "c31",
-        &["c31", "c51", "c11", "c10"],
-    ),
-    (
-        b"Sunday morning",
-        b"12 songs",
-        "c32",
-        &["c32", "c21", "c20", "c50"],
-    ),
-    (
-        b"New on the card",
-        b"15 songs",
-        "c41",
-        &["c41", "c53", "c30", "c13"],
+        b"Recently Played",
+        b"Man on the Run",
+        "c42b",
+        &["c42", "c32", "c10"],
     ),
 ];
 
-/// Four covers as one picture under glass, dark at the foot for its words.
-fn four(names: &[&str], w: u16, h: u16) -> &'static Image {
-    let ps: Vec<_> = names.iter().map(|a| photo(a)).collect();
-    kept(format!("r1139four{names:?}{w}x{h}"), || {
-        let (fw, fh) = (f32::from(w), f32::from(h));
-        let n = fw / 4.0;
-        painted(w, h, |x, y| {
-            let d = in_box(x, y, fw, fh, 8.0);
-            if d < 0.0 {
-                return [0.0; 4];
-            }
-            // two by two at the left, the first alone, large, at the right
-            let (p, u, v, s) = if x < 2.0 * n {
-                let (i, j) = ((x / n) as usize, ((y / n) as usize).min(1));
-                (
-                    ps[(i + 2 * j) % ps.len()],
-                    (x / n).fract(),
-                    (y / n).min(1.99).fract(),
-                    n,
-                )
-            } else {
-                (
-                    ps[0],
-                    (x - 2.0 * n) / (2.0 * n),
-                    (y / (2.0 * n)).min(1.0),
-                    2.0 * n,
-                )
-            };
-            let c = at(p, u, v, 1.0 / s);
-            // (under the covers, plain black glass for the words)
-            let t = if y >= 2.0 * n { 1.0 } else { 0.0 };
-            let c = over([c[0], c[1], c[2], 1.0], [0.045, 0.055, 0.075, t]);
-            sheen(c, x, y, fw, fh, d)
-        })
-    })
+/// The search, across the page's top.
+fn search(f: &mut Frame, cx: &Ctx) {
+    let r = Rect::new(X, TOP, WD, 44);
+    kit::key(f, cx, r, KeyState::Rest);
+    kit::text(f, r.x + 16, r.y + 28, cx.fonts.ui, TEXT, b"Search Spotify");
+    let what = b"songs, albums, playlists, artists";
+    let w = cx.fonts.label.width(what);
+    kit::text(f, r.right() - 14 - w, r.y + 27, cx.fonts.label, DIM, what);
 }
+const UNDER: u16 = TOP + 50;
 
+/// As the owner's Genres (A): each its covers, in their own blurred light.
 fn a_lists(f: &mut Frame, cx: &Ctx) {
-    cloud(f, cx, TOP);
-    for (k, (name, note, _, covers)) in LISTS.iter().enumerate() {
+    search(f, cx);
+    for (k, (name, note, by, covers)) in SPOTIFY.iter().enumerate() {
         let (c, r) = (k as u16 % 2, k as u16 / 2);
-        let r = Rect::new(X + c * 234, TOP + 46 + r * 161, 230, 157);
-        image(f, r.x, r.y, four(covers, r.w, r.h));
-        kit::text(f, r.x + 14, r.y + 130, cx.fonts.ui, ink(WHITE), name);
-        kit::text(f, r.x + 14, r.y + 148, cx.fonts.label, ink(PALE), note);
+        let r = Rect::new(X + c * 234, UNDER + r * 159, 230, 155);
+        image(f, r.x, r.y, pane(by, r.w, r.h, 0.45, 76.0));
+        for (i, n) in covers.iter().enumerate().rev() {
+            let (n_, i) = ([78, 68, 58][i], i as u16);
+            stand(f, n, n_, r.x + 16 + i * 60, r.y + 16 + (78 - n_) / 2);
+        }
+        kit::text(f, r.x + 16, r.y + 124, cx.fonts.ui, ink(WHITE), name);
+        kit::text(f, r.x + 16, r.y + 144, cx.fonts.label, ink(PALE), note);
     }
 }
 
+/// As the owner's Artists (C): what was played last large, ready to go on,
+/// the other three under it.
 fn b_lists(f: &mut Frame, cx: &Ctx) {
-    cloud(f, cx, TOP);
-    for (k, (name, note, by, covers)) in LISTS.iter().take(3).enumerate() {
-        let r = Rect::new(X, TOP + 46 + k as u16 * 107, WD, 103);
-        kit::panel(f, cx, r);
-        image(f, r.x + 1, r.y + 1, banner(by, 176, 101));
-        kit::text(f, r.x + 150, r.y + 48, cx.fonts.title, TEXT, name);
-        kit::text(f, r.x + 150, r.y + 74, cx.fonts.label, DIM, note);
-        fan(
-            f,
-            &covers[1..if k == 2 { 2 } else { 3 }],
-            62,
-            r.right() - 14,
-            r.y + 20,
-        );
+    search(f, cx);
+    let r = Rect::new(X, UNDER, WD, 186);
+    for k in 0..4 {
+        let cols = (k * r.w / 4, r.w / 4);
+        let p = piece("a4", (r.w, r.h), 0.34, 74.0, cols);
+        image(f, r.x + cols.0, r.y, p);
+    }
+    let say = b"RECENTLY PLAYED";
+    kit::text(f, r.x + 18, r.y + 118, cx.fonts.label, ink(PALE), say);
+    kit::text(
+        f,
+        r.x + 18,
+        r.y + 148,
+        cx.fonts.title,
+        ink(WHITE),
+        b"Man on the Run",
+    );
+    kit::text(
+        f,
+        r.x + 18,
+        r.y + 171,
+        cx.fonts.label,
+        ink(PALE),
+        b"Paul McCartney",
+    );
+    fan(f, &["c42", "c32"], 62, r.right() - 84, r.y + 112);
+    image(f, r.right() - 70, r.y + 116, orb(54, ORB_BLUE, Sign::Play));
+    for (i, (name, note, by, _)) in SPOTIFY.iter().take(3).enumerate() {
+        let y = r.bottom() + 6;
+        let g = Rect::new(X + i as u16 * 156, y, 152, FOOT - y);
+        image(f, g.x, g.y, pane(&by[..3], g.w, g.h, 0.45, 44.0));
+        kit::centred(f, g, g.bottom() - 28, cx.fonts.ui, ink(WHITE), name);
+        kit::centred(f, g, g.bottom() - 9, cx.fonts.label, ink(PALE), note);
     }
 }
 
-/// A sleeve with its record part-way out, as the deck's, for each list.
+/// A sleeve with its record part-way out, as the deck's, for each.
 fn c_lists(f: &mut Frame, cx: &Ctx) {
-    cloud(f, cx, TOP);
-    for (k, (name, note, _, covers)) in LISTS.iter().enumerate() {
+    search(f, cx);
+    for (k, (name, note, _, covers)) in SPOTIFY.iter().enumerate() {
         let (c, r) = (k as u16 % 2, k as u16 / 2);
-        let r = Rect::new(X + c * 234, TOP + 46 + r * 161, 230, 157);
+        let r = Rect::new(X + c * 234, UNDER + r * 159, 230, 155);
         kit::panel(f, cx, r);
-        image(f, r.x + 104, r.y + 14, record(covers[0], 96));
-        stand(f, covers[0], 100, r.x + 24, r.y + 12);
-        kit::text(f, r.x + 14, r.y + 132, cx.fonts.ui, TEXT, name);
-        kit::text(f, r.x + 14, r.y + 149, cx.fonts.label, DIM, note);
+        image(f, r.x + 104, r.y + 12, record(covers[0], 96));
+        stand(f, covers[0], 98, r.x + 24, r.y + 11);
+        kit::text(f, r.x + 14, r.y + 130, cx.fonts.ui, TEXT, name);
+        kit::text(f, r.x + 14, r.y + 147, cx.fonts.label, DIM, note);
     }
 }
 
-/// The Music app on a page of its own, the list in it replaced.
 struct Shown {
     app: MusicApp,
     list: Option<fn(&mut Frame, &Ctx)>,
@@ -564,7 +538,17 @@ impl rp_app::Program for Shown {
                     color,
                     text,
                 } => {
-                    f.text(x, baseline, font, color, own.text_of(text));
+                    // (the page and its tab take the name of what they hold)
+                    let (mut x, mut t) = (x, own.text_of(text));
+                    if t == b"Lists" {
+                        t = b"Spotify";
+                        if baseline > 500 {
+                            x -= 8;
+                        }
+                    } else if t == b"0 playlists" {
+                        t = b"From your PC";
+                    }
+                    f.text(x, baseline, font, color, t);
                 }
                 c => f.push(c),
             }

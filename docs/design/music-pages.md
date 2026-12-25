@@ -33,7 +33,14 @@ covers under the glass, and that is what tells one thing from the next.
   black glass, the sleeves seen again in it; a playlist as a sleeve with its
   record part-way out, as the deck's.
 
-The three pages can be picked apart. The mock-ups read real photographs from
+**The owner's picks, 2026-12-25: Artists C, Genres A.** Of Lists: "you based
+it off of the wrong \"Now\" look, list (not sure why its called that, should
+just be Spotify)". So the page is **Spotify**: Search, Liked Songs, Albums,
+Playlists and Recently Played, as his photo has them, drawn again three ways
+(A as his Genres, B as his Artists, C sleeves with their records); his pick
+is awaited. The card's own playlists, where there are any, follow below.
+
+The mock-ups read real photographs from
 a folder outside the repository (`RP_PREVIEW_PHOTOS`); none is kept here.
 
 ## The artist's picture
