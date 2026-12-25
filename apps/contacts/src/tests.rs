@@ -124,14 +124,14 @@ fn search(c: &mut Contacts, cx: &Ctx, q: &[u8]) -> usize {
         },
         cx,
     );
-    for &ch in q {
-        c.event(Event::Char(ch), cx);
-    }
+    let q = core::str::from_utf8(q).unwrap();
+    type_in(c, cx, q.as_bytes());
     draw(c, cx);
     let n = c.n_rows;
-    for _ in q {
+    for _ in q.chars() {
         c.event(Event::Delete, cx);
     }
+    assert_eq!(c.query_n, 0, "a letter a Delete");
     n
 }
 
@@ -206,7 +206,7 @@ fn the_dpad_walks_the_people_and_its_centre_opens_one() {
 }
 
 fn type_in(c: &mut Contacts, cx: &Ctx, s: &[u8]) {
-    for &ch in s {
+    for ch in core::str::from_utf8(s).unwrap().chars() {
         c.event(Event::Char(ch), cx);
     }
 }
@@ -2099,9 +2099,7 @@ fn a_note_is_typed_and_a_long_one_from_the_pc_is_never_cut() {
     c.view = View::Edit(EditField::Note);
     assert_eq!(c.keyboard(), Some(Field::Sentence));
     c.put(EditField::Note, b"");
-    for &ch in "Met at the café".as_bytes() {
-        c.event(Event::Char(ch), &cx);
-    }
+    type_in(&mut c, &cx, "Met at the café".as_bytes());
     c.event(Event::Delete, &cx);
     assert!(c.keep(&cx));
     assert_eq!(note(pim), b"Met at the caf", "a whole letter deleted");
@@ -2385,4 +2383,58 @@ fn an_adr_line_reads_its_type_and_parts_and_writes_them_back() {
     assert_eq!(&line[..m], b"ADR;TYPE=HOME:;;a\\,b;c\\\\d;;;");
     assert!(form::adr_parts(b"ADRX:;;", &mut p, &mut n).is_none());
     assert!(form::adr_parts(b"X-MS-OFFICE:1", &mut p, &mut n).is_none());
+}
+
+/// Accents (R1124): a name with them is found without them and with, filed
+/// under its plain letter beside the others, and its initials keep them.
+#[test]
+fn accented_names_are_found_filed_and_typed_whole() {
+    let pim = store();
+    let cx = ctx(pim);
+    for (first, last) in [
+        ("Zoë", "Müller"),
+        ("Émile", "Écran"),
+        ("Ed", "Eden"),
+        ("Ada", "Ebro"),
+        ("Łukasz", "Żak"),
+    ] {
+        let fields = [(tag::FIRST, first.as_bytes()), (tag::LAST, last.as_bytes())];
+        let mut g = pim.borrow_mut();
+        g.as_mut()
+            .unwrap()
+            .put(Kind::Contact, None, &fields)
+            .unwrap();
+    }
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    let lasts: Vec<Vec<u8>> = c.rows_at[..c.n_rows]
+        .iter()
+        .map(|&(_, i)| c.people[usize::from(i)].unwrap().last.get().to_vec())
+        .collect();
+    // (the fifth is under the fold)
+    let want = ["Ebro", "Écran", "Eden", "Müller"].map(|s| s.as_bytes().to_vec());
+    assert_eq!(lasts, want, "É beside E");
+    for (q, n) in [
+        ("zoe", 1),
+        ("ZOË", 1),
+        ("muller", 1),
+        ("lukasz", 1),
+        ("ée", 2),
+        ("lz", 1),
+        ("e", 4),
+        ("øre", 0),
+    ] {
+        assert_eq!(search(&mut c, &cx, q.as_bytes()), n, "{q}");
+    }
+    let z = c
+        .people
+        .iter()
+        .flatten()
+        .find(|p| p.first.get() == "Łukasz".as_bytes());
+    assert_eq!(c.group_of(z.unwrap()).0[0], b'Z', "Ż under Z on the strip");
+    assert_eq!(
+        rp_app::kit::initials("émile Écran".as_bytes()).get(),
+        "ÉÉ".as_bytes()
+    );
+    assert_eq!(rp_app::kit::initials(b"ada m lovelace").get(), b"AM");
 }

@@ -455,7 +455,7 @@ impl Shell {
             Cap::Char(c) => self.type_bytes(&[c]),
             // a held DEL's lift: its deletes are made (R1026)
             Cap::Delete if core::mem::take(&mut self.del_swallow) => {}
-            Cap::Delete => self.typed_n = self.typed_n.saturating_sub(1),
+            Cap::Delete => rp_app::words::rub(&self.typed, &mut self.typed_n),
             Cap::Done => return self.field_done(),
             Cap::Paste => self.show_notice("Clipboard empty"),
             Cap::FromPc => {
@@ -473,15 +473,20 @@ impl Shell {
         self.dirty(r);
     }
 
-    /// Bytes into the field (printable ASCII, as many as fit).
+    /// Text into the field, as much as fits: a place's name in any letters,
+    /// a key's printable ASCII.
     pub(crate) fn type_bytes(&mut self, b: &[u8]) {
         let max = if self.screen == Screen::KeyEntry {
             KEY_MAX
         } else {
             40
         };
-        for &c in b.iter().filter(|c| (0x20..0x7F).contains(*c)) {
-            if self.typed_n >= max {
+        let key = self.screen == Screen::KeyEntry;
+        for c in b.utf8_chunks().flat_map(|c| c.valid().chars()) {
+            if c < ' ' || c == '\x7F' || (key && !c.is_ascii()) {
+                continue;
+            }
+            if !rp_app::words::put(&mut self.typed[..max], &mut self.typed_n, c) {
                 self.show_notice(if max == KEY_MAX {
                     "64 at most"
                 } else {
@@ -489,8 +494,6 @@ impl Shell {
                 });
                 break;
             }
-            self.typed[self.typed_n] = c;
-            self.typed_n += 1;
         }
     }
 

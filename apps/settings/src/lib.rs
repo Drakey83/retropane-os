@@ -794,7 +794,7 @@ impl Settings {
     /// by what their note says they hold (a proxy is found under Wi-Fi).
     fn shown(&self, k: usize) -> bool {
         let f = self.find.get();
-        let has = |t: &[u8]| t.windows(f.len()).any(|w| w.eq_ignore_ascii_case(f));
+        let has = |t: &[u8]| rp_app::words::find(t, f).is_some();
         f.is_empty() || has(APPLETS[k].name) || has(APPLETS[k].note)
     }
 
@@ -3457,19 +3457,13 @@ impl Settings {
         if let Some(k) = self.owner_at.map(usize::from) {
             match e {
                 Event::Char(c) => {
-                    let t = self.owner[k].get();
-                    let mut b = [0u8; 40];
-                    if t.len() < b.len() && c >= b' ' {
-                        b[..t.len()].copy_from_slice(t);
-                        b[t.len()] = c;
-                        self.owner[k] = Text::of(&b[..=t.len()]);
+                    if c >= ' ' && self.owner[k].put(c) {
                         self.keep_owner(cx);
                     }
                     return Reply::Redraw;
                 }
                 Event::Delete => {
-                    let t = self.owner[k].get();
-                    self.owner[k] = Text::of(&t[..t.len().saturating_sub(1)]);
+                    self.owner[k].rub();
                     self.keep_owner(cx);
                     return Reply::Redraw;
                 }
@@ -3482,19 +3476,13 @@ impl Settings {
         }
         match e {
             Event::Char(c) if self.typing => {
-                let mut b = [0u8; 24];
-                let t = self.find.get();
-                if t.len() < 24 {
-                    b[..t.len()].copy_from_slice(t);
-                    b[t.len()] = c;
-                    self.find = Text::of(&b[..=t.len()]);
+                if self.find.put(c) {
                     self.list.top();
                 }
                 return Reply::Redraw;
             }
             Event::Delete if self.typing => {
-                let t = self.find.get();
-                self.find = Text::of(&t[..t.len().saturating_sub(1)]);
+                self.find.rub();
                 return Reply::Redraw;
             }
             Event::Done if self.typing => {

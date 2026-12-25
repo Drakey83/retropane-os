@@ -123,7 +123,7 @@ fn typing_goes_on_past_two_thousand_bytes_in_the_app() {
         &cx,
     );
     for k in 0..5000u32 {
-        n.event(Event::Char(b'a' + (k % 26) as u8), &cx);
+        n.event(Event::Char(char::from(b'a' + (k % 26) as u8)), &cx);
         if k % 80 == 79 {
             n.event(Event::Done, &cx);
         }
@@ -199,7 +199,7 @@ fn ink_text_and_lists_go_in_any_order_each_stroke_in_its_block() {
         &cx,
     );
     for &c in b"Then a list" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     // A checklist after the paragraph.
     n.event(
@@ -210,7 +210,7 @@ fn ink_text_and_lists_go_in_any_order_each_stroke_in_its_block() {
         &cx,
     );
     for &c in b"Bread" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     n.event(Event::Key(Key::SoftLeft), &cx); // keyboard down
     n.tool = Tool::Pen;
@@ -274,9 +274,9 @@ fn tapping_a_line_moves_the_caret_and_return_and_backspace_edit_there() {
     n.event(Event::PenDown { x: 100, y }, &cx);
     n.event(Event::PenUp { x: 100, y }, &cx);
     assert!(n.typing && n.cursor == Some(0));
-    n.event(Event::Char(b'!'), &cx);
+    n.event(Event::Char('!'), &cx);
     n.event(Event::Done, &cx);
-    n.event(Event::Char(b'x'), &cx);
+    n.event(Event::Char('x'), &cx);
     assert_eq!(
         lines(pim, id),
         [&b"First!"[..], b"x", b"Second", b"[ ] Item"]
@@ -966,14 +966,14 @@ fn typing_in_the_app_offers_words_and_capitals() {
     );
     assert_eq!(n.caps(), Some(true), "a new paragraph starts a sentence");
     for &c in b"Ru" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     assert_eq!(n.caps(), Some(false));
     assert_eq!(n.suggestions()[0], b"Ruthie");
     n.event(Event::Suggestion(0), &cx);
     assert_eq!(lines(pim, id)[1], b"Ruthie ");
     for &c in b"is here. " {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     assert_eq!(n.caps(), Some(true));
 }
@@ -1174,7 +1174,7 @@ fn a_new_note_starts_typing_from_its_template() {
     assert!(n.typing && n.cursor == Some(1), "on Attending");
     assert_eq!(n.keyboard(), Some(Field::Sentence));
     for &c in b"Ann" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     let l = lines_of(pim, id);
     assert_eq!(l[0], b"Monday, January 1, 2024");
@@ -1221,17 +1221,17 @@ fn typing_today_offers_the_date_and_now_the_time() {
     draw(&mut n, &cx);
     let id = n.open_id().unwrap();
     for &c in b"Due tod" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     assert_eq!(n.suggestions()[0], b"Monday, January 1, 2024");
     n.event(Event::Suggestion(0), &cx);
     assert_eq!(lines_of(pim, id)[0], b"Due Monday, January 1, 2024 ");
     for &c in b"at now" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     assert_eq!(n.suggestions()[0], b"12:00 PM");
     for &c in b"he" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     assert_ne!(n.suggestions()[0], b"12:00 PM", "nowhe: no time");
 }
@@ -1400,7 +1400,7 @@ fn tap_at(n: &mut Notes, cx: &Ctx, r: Rect) {
 
 fn type_name(n: &mut Notes, cx: &Ctx, s: &[u8]) {
     for &c in s {
-        n.event(Event::Char(c), cx);
+        n.event(Event::Char(char::from(c)), cx);
     }
     n.event(Event::Done, cx);
     draw(n, cx);
@@ -1457,7 +1457,7 @@ fn notes_are_named_filed_and_their_folders_kept() {
     draw(&mut n, &cx);
     tap_at(&mut n, &cx, FOLDER_KEY);
     n.event(Event::Delete, &cx);
-    n.event(Event::Char(b'w'), &cx);
+    n.event(Event::Char('w'), &cx);
     assert_eq!(n.suggestions()[0], b"Work");
     n.event(Event::Suggestion(0), &cx);
     assert!(n.naming.is_none());

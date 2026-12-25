@@ -683,14 +683,13 @@ impl Calendar {
                 self.view = View::Calendars;
                 Reply::Redraw
             }
-            Event::Char(c) if self.io.typing && self.io.query_n < self.io.query.len() => {
-                self.io.query[self.io.query_n] = c;
-                self.io.query_n += 1;
+            Event::Char(c) if self.io.typing => {
+                rp_app::words::put(&mut self.io.query, &mut self.io.query_n, c);
                 self.io.zone_scroll = rp_app::scroll::List::new();
                 Reply::Redraw
             }
             Event::Delete if self.io.typing => {
-                self.io.query_n = self.io.query_n.saturating_sub(1);
+                rp_app::words::rub(&self.io.query, &mut self.io.query_n);
                 self.io.zone_scroll = rp_app::scroll::List::new();
                 Reply::Redraw
             }

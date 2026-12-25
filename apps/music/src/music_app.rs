@@ -530,13 +530,11 @@ impl Library {
     }
 
     /// The letter a name is filed under: its first letter past "The " or
-    /// "A ", or '#' (a number, a sign, a letter outside A-Z).
+    /// "A ", or '#' (a number, a sign, another script's letter);
+    /// É is filed under E.
     #[must_use]
     pub fn letter(name: &[u8]) -> u8 {
-        match unarticled(name).first() {
-            Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
-            _ => b'#',
-        }
+        rp_app::words::initial(unarticled(name)).unwrap_or(b'#')
     }
 }
 
@@ -551,22 +549,15 @@ fn unarticled(name: &[u8]) -> &[u8] {
 }
 
 /// Whether `a` is filed before `b`: past their articles, letters before
-/// anything else (the '#' group last, as the iPod files them), then case
-/// ignored.
+/// anything else (the '#' group last, as the iPod files them), then
+/// accents and capitals the same.
 fn before(a: &[u8], b: &[u8]) -> bool {
     let (a, b) = (unarticled(a), unarticled(b));
-    let rank = |s: &[u8]| u8::from(!s.first().is_some_and(u8::is_ascii_alphabetic));
-    match rank(a).cmp(&rank(b)) {
-        core::cmp::Ordering::Equal => {}
-        o => return o == core::cmp::Ordering::Less,
-    }
-    for (x, y) in a.iter().zip(b) {
-        let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
-        if x != y {
-            return x < y;
-        }
-    }
-    a.len() < b.len()
+    let rank = |s: &[u8]| rp_app::words::initial(s).is_none();
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| rp_app::words::order(a, b))
+        .is_lt()
 }
 
 /// An insertion sort by `less` (a list of at most [`FILES`], sorted once
@@ -1491,11 +1482,7 @@ impl<H: Host> View<'_, H> {
     /// the artist, the album or the genre, case ignored; how many.
     pub fn searched(&self, out: &mut [u8; FILES]) -> usize {
         let q = &self.m.query[..self.m.query_n];
-        let holds = |hay: &[u8]| {
-            !q.is_empty()
-                && hay.len() >= q.len()
-                && hay.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q))
-        };
+        let holds = |hay: &[u8]| rp_app::words::find(hay, q).is_some();
         let mut n = 0;
         for &s in &self.m.lib.by_title[..usize::from(self.m.lib.n)] {
             let x = &self.m.lib.songs[usize::from(s)];

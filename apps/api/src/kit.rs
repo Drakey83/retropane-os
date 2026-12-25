@@ -1907,22 +1907,22 @@ pub fn disc(pics: &Pics, size: u16, fill: Argb, ring: Option<Argb>) -> Option<Pi
 /// The initials of a name: the first letter of its first two words, in
 /// capitals ("Grace Hopper" is "GH").
 #[must_use]
-pub fn initials(name: &[u8]) -> ([u8; 2], usize) {
-    let mut out = [0u8; 2];
+pub fn initials(name: &[u8]) -> crate::Text<6> {
+    let mut out = crate::Text::EMPTY;
     let mut n = 0;
-    let mut start = true;
-    for &b in name {
-        if b == b' ' {
-            start = true;
-        } else if start {
-            if n < 2 && b.is_ascii_alphanumeric() {
-                out[n] = b.to_ascii_uppercase();
-                n += 1;
-            }
-            start = false;
+    for w in name.split(|&b| b == b' ').filter(|w| !w.is_empty()) {
+        let letter = crate::words::folded(w)
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+        if n < 2
+            && letter
+            && let Some(c) = char::from_u32(rp_draw::char_at(w).0)
+        {
+            out.put(crate::words::upper(c));
+            n += 1;
         }
     }
-    (out, n)
+    out
 }
 
 /// An avatar: the disc picture `pic` (in the person's colour) at x, y with
@@ -1943,9 +1943,9 @@ pub fn avatar(
             pic,
         });
     }
-    let (ini, n) = initials(name);
+    let ini = initials(name);
     let base = y + size / 2 + u16::from(font.ascent) * 2 / 5;
-    centred(f, Rect::new(x, y, size, size), base, font, TEXT, &ini[..n]);
+    centred(f, Rect::new(x, y, size, size), base, font, TEXT, ini.get());
 }
 
 /// The round tick box at x, y (24 px): `ring` open, `full` ticked (both

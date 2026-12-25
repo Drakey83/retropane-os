@@ -381,7 +381,7 @@ impl Lock {
     pub fn draw(&self, f: &mut Frame, cx: &rp_app::Ctx, name: &[u8], kept: u8, now: u32) {
         kit::panel(f, cx, SHEET);
         if !name.is_empty() {
-            let (ini, n) = kit::initials(name);
+            let ini = kit::initials(name);
             if let Some(d) = cx
                 .pics
                 .and_then(|p| kit::gloss_disc(p, 64, kit::colour_of(b"blue")))
@@ -394,7 +394,7 @@ impl Lock {
                 134,
                 cx.fonts.title,
                 kit::TEXT,
-                &ini[..n],
+                ini.get(),
             );
             kit::centred(f, SHEET, 186, cx.fonts.title, kit::TEXT, name);
         } else {

@@ -5540,9 +5540,9 @@ impl Program for Calendar {
                                 (&mut ed.cats, &mut ed.cats_n)
                             };
                             match e {
-                                Event::Char(c) if *n < buf.len() => {
-                                    buf[*n] = if c == b'\r' { b'\n' } else { c };
-                                    *n += 1;
+                                Event::Char(c) => {
+                                    let c = if c == '\r' { '\n' } else { c };
+                                    rp_app::words::put(buf, n, c);
                                 }
                                 // A suggested category in place of the part
                                 // being typed, the line ready for the next.
@@ -5566,15 +5566,7 @@ impl Program for Calendar {
                                         }
                                     }
                                 }
-                                // A whole UTF-8 letter.
-                                Event::Delete => {
-                                    while *n > 0 {
-                                        *n -= 1;
-                                        if buf[*n] & 0xC0 != 0x80 {
-                                            break;
-                                        }
-                                    }
-                                }
+                                Event::Delete => rp_app::words::rub(buf, n),
                                 Event::Done => ed.typing = None,
                                 _ => {}
                             }
@@ -5586,11 +5578,10 @@ impl Program for Calendar {
                             _ => return Reply::Nothing,
                         };
                         match e {
-                            Event::Char(c) if *n < buf.len() => {
-                                buf[*n] = c;
-                                *n += 1;
+                            Event::Char(c) => {
+                                rp_app::words::put(buf, n, c);
                             }
-                            Event::Delete => *n = n.saturating_sub(1),
+                            Event::Delete => rp_app::words::rub(buf, n),
                             Event::Done => ed.typing = None,
                             // A suggested place: street and city in Where.
                             Event::Suggestion(k)
@@ -5697,14 +5688,13 @@ impl Program for Calendar {
                 };
             }
             match e {
-                Event::Char(c) if self.find_n < self.find.len() => {
-                    self.find[self.find_n] = c;
-                    self.find_n += 1;
+                Event::Char(c) => {
+                    rp_app::words::put(&mut self.find, &mut self.find_n, c);
                     self.find_scroll = rp_app::scroll::List::new();
                     return Reply::Redraw;
                 }
                 Event::Delete => {
-                    self.find_n = self.find_n.saturating_sub(1);
+                    rp_app::words::rub(&self.find, &mut self.find_n);
                     self.find_scroll = rp_app::scroll::List::new();
                     return Reply::Redraw;
                 }
@@ -5984,13 +5974,12 @@ impl Program for Calendar {
                 self.view = View::New;
                 Reply::Redraw
             }
-            Event::Char(c) if self.view == View::New && self.line_n < self.line.len() => {
-                self.line[self.line_n] = c;
-                self.line_n += 1;
+            Event::Char(c) if self.view == View::New => {
+                rp_app::words::put(&mut self.line, &mut self.line_n, c);
                 Reply::Redraw
             }
             Event::Delete if self.view == View::New && self.line_n > 0 => {
-                self.line_n -= 1;
+                rp_app::words::rub(&self.line, &mut self.line_n);
                 Reply::Redraw
             }
             Event::Key(Key::Left) if tabs => self.step_day(-1, cx),
@@ -6228,11 +6217,7 @@ impl Calendar {
         } else {
             kit::text(f, FIND_FIELD.x + 14, FIND_FIELD.y + 25, ui, TEXT, q);
         }
-        let at = |hay: &[u8]| {
-            (!q.is_empty() && hay.len() >= q.len())
-                .then(|| hay.windows(q.len()).position(|w| w.eq_ignore_ascii_case(q)))
-                .flatten()
-        };
+        let at = |hay: &[u8]| rp_app::words::find(hay, q);
         let Some(guard) = cx.pim.and_then(|c| c.try_borrow().ok()) else {
             return;
         };
@@ -6293,9 +6278,9 @@ impl Calendar {
             for (text, ty, col) in [(title, row.y + 20, TEXT), (place, row.y + 40, DIM)] {
                 kit::fitted(f, x, ty, ui, col, text, row.w - 144);
                 if let Some(m) = at(text) {
-                    let mx = x + ui.width(&text[..m]);
+                    let mx = x + ui.width(&text[..m.start]);
                     if mx < x + row.w - 144 {
-                        kit::text(f, mx, ty, ui, kit::FOCUS, &text[m..m + q.len()]);
+                        kit::text(f, mx, ty, ui, kit::FOCUS, &text[m]);
                     }
                 }
             }

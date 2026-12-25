@@ -5666,13 +5666,13 @@ impl Shell {
                         if next {
                             self.kb.shift = true;
                         }
-                        Some(rp_app::Event::Char(c))
+                        Some(rp_app::Event::Char(char::from(c)))
                     }
                     keyboard::Cap::Com => {
-                        for &c in b".co" {
+                        for c in ".co".chars() {
                             self.kb_event(rp_app::Event::Char(c));
                         }
-                        Some(rp_app::Event::Char(b'm'))
+                        Some(rp_app::Event::Char('m'))
                     }
                     keyboard::Cap::Suggest(n) => Some(rp_app::Event::Suggestion(n)),
                     // The shared clipboard typed into the field.
@@ -5683,10 +5683,14 @@ impl Shell {
                             self.show_notice("Clipboard empty");
                             None
                         } else {
-                            for &c in &text[..text.len() - 1] {
-                                self.kb_event(rp_app::Event::Char(c));
+                            // the last one goes the way a typed key does
+                            let mut last = None;
+                            for c in text.utf8_chunks().flat_map(|c| c.valid().chars()) {
+                                if let Some(c) = last.replace(c) {
+                                    self.kb_event(rp_app::Event::Char(c));
+                                }
                             }
-                            Some(rp_app::Event::Char(text[text.len() - 1]))
+                            last.map(rp_app::Event::Char)
                         }
                     }
                     // a held DEL's lift: its deletes are made (R1026)

@@ -84,23 +84,12 @@ impl<H: Host> View<'_, H> {
             }
             return Some(match e {
                 // (a search's words may have spaces; an address none)
-                Event::Char(c) if c.is_ascii_graphic() || (c == b' ' && !self.m.address) => {
-                    let line = self.m.line();
-                    let mut t = [0u8; 200];
-                    let n = line.get().len();
-                    if n < t.len() {
-                        t[..n].copy_from_slice(line.get());
-                        t[n] = c;
-                        *line = Text::of(&t[..=n]);
-                    }
+                Event::Char(c) if c.is_ascii_graphic() || (c >= ' ' && !self.m.address) => {
+                    self.m.line().put(c);
                     Reply::Redraw
                 }
                 Event::Delete => {
-                    let line = self.m.line();
-                    let n = line.get().len().saturating_sub(1);
-                    let mut t = [0u8; 200];
-                    t[..n].copy_from_slice(&line.get()[..n]);
-                    *line = Text::of(&t[..n]);
+                    self.m.line().rub();
                     Reply::Redraw
                 }
                 Event::Done => {
@@ -131,11 +120,10 @@ impl<H: Host> View<'_, H> {
         }
         if self.m.naming {
             return Some(match e {
-                Event::Char(c) if self.m.pl_name_n < self.m.pl_name.len() => {
+                Event::Char(c) => {
                     // only what a card's name may hold
-                    if c.is_ascii_alphanumeric() || matches!(c, b' ' | b'-' | b'_') {
-                        self.m.pl_name[self.m.pl_name_n] = c;
-                        self.m.pl_name_n += 1;
+                    if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                        rp_app::words::put(&mut self.m.pl_name, &mut self.m.pl_name_n, c);
                     }
                     Reply::Redraw
                 }
@@ -169,14 +157,13 @@ impl<H: Host> View<'_, H> {
             return None;
         }
         match e {
-            Event::Char(c) if self.m.query_n < self.m.query.len() => {
-                self.m.query[self.m.query_n] = c;
-                self.m.query_n += 1;
+            Event::Char(c) => {
+                rp_app::words::put(&mut self.m.query, &mut self.m.query_n, c);
                 self.s.list.top();
                 Some(Reply::Redraw)
             }
             Event::Delete => {
-                self.m.query_n = self.m.query_n.saturating_sub(1);
+                rp_app::words::rub(&self.m.query, &mut self.m.query_n);
                 self.s.list.top();
                 Some(Reply::Redraw)
             }

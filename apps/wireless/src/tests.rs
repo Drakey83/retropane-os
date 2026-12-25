@@ -1137,7 +1137,7 @@ fn a_paired_device_is_renamed_through_the_os() {
     // Cancel: nothing asked, the old name kept
     tap_hit(&mut w, Hit::DevRename(ps4));
     assert!(w.keyboard().is_some(), "the keyboard up to type");
-    let _ = w.event(Event::Char(b'x'), &ctx());
+    let _ = w.event(Event::Char('x'), &ctx());
     let _ = w.key(Key::SoftLeft);
     assert!(w.keyboard().is_none() && asks(&mut w).is_empty());
     assert!(at(&w, "PS4 é".as_bytes()).is_some());
@@ -1146,7 +1146,7 @@ fn a_paired_device_is_renamed_through_the_os() {
     let _ = w.event(Event::Delete, &ctx());
     let _ = w.event(Event::Delete, &ctx());
     for &c in b"Pad" {
-        let _ = w.event(Event::Char(c), &ctx());
+        let _ = w.event(Event::Char(char::from(c)), &ctx());
     }
     assert!(shows(&mut w, b"PS4Pad_"), "typed in its row");
     let _ = w.event(Event::Done, &ctx());
@@ -1470,7 +1470,7 @@ fn net_i(w: &Wireless, name: &[u8]) -> u8 {
 
 fn type_in(w: &mut Wireless, s: &[u8]) {
     for &c in s {
-        w.event(Event::Char(c), &ctx());
+        w.event(Event::Char(char::from(c)), &ctx());
     }
 }
 

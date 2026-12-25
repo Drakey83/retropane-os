@@ -4144,7 +4144,7 @@ impl rp_app::Program for LockMock {
             b'B' => {
                 let sheet = Rect::new(32, 70, 416, 500);
                 kit::panel(f, cx, sheet);
-                let (ini, n) = kit::initials(Self::NAME);
+                let ini = kit::initials(Self::NAME);
                 if let Some(d) = cx
                     .pics
                     .and_then(|p| kit::gloss_disc(p, 64, kit::colour_of(b"blue")))
@@ -4157,7 +4157,7 @@ impl rp_app::Program for LockMock {
                     134,
                     cx.fonts.title,
                     kit::TEXT,
-                    &ini[..n],
+                    ini.get(),
                 );
                 kit::centred(f, sheet, 186, cx.fonts.title, kit::TEXT, Self::NAME);
                 kit::centred(

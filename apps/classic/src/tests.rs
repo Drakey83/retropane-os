@@ -544,7 +544,7 @@ fn start_every_row_by_tap_and_keys_and_the_find_line() {
     stap(&mut d, x, y);
     assert_eq!(d.keyboard(), Some(Field::Line));
     for &c in b"CALC" {
-        d.start_event(Event::Char(c), &ctx(0));
+        d.start_event(Event::Char(char::from(c)), &ctx(0));
     }
     start_draw(&mut d);
     assert!(d.shits.find(StartHit::Item(9)).is_some());
@@ -553,7 +553,7 @@ fn start_every_row_by_tap_and_keys_and_the_find_line() {
     // Two found: Done only closes the keyboard; a part of a name finds.
     open_start(&mut d);
     for &c in b"e" {
-        d.start_event(Event::Char(c), &ctx(0));
+        d.start_event(Event::Char(char::from(c)), &ctx(0));
     }
     assert!(d.found().count() > 1);
     assert_eq!(d.start_event(Event::Done, &ctx(0)), Reply::Redraw);

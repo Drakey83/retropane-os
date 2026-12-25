@@ -68,6 +68,13 @@ them: 28,760 bytes of the image in all, code included. The 2700G keeps up to 128
 color (`MORE`), since a slot each a color would be 16 KB of RAM. Screen
 recordings carry them too, at the end of a font's record.
 
+**Built, step 2 (2026-12-25): `rp_app::words`**, 3,360 bytes: a letter is
+typed, deleted and cut whole in every app and the shell; É, é and e are one
+letter to a search ("zoe" finds "Zoë", "strasse" finds "Straße") and are
+filed side by side. Each app had its own copies of typing and Delete, and
+more than a dozen of those Deletes would have left half a letter. After both steps the
+image is 8,348 bytes under where the winning-back began.
+
 ## What changes, and where
 
 | Part | Now | Change |

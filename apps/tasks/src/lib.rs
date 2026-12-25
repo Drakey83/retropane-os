@@ -325,18 +325,10 @@ enum Hit {
 /// search across every list is the menu's Find.
 const TABS: [&[u8]; 2] = [b"Today", b"Lists"];
 
-/// Where `hay` holds `needle`, whatever its capitals (an empty one: at
-/// the start).
-fn holds(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    (hay.len() >= needle.len())
-        .then(|| {
-            hay.windows(needle.len())
-                .position(|w| w.eq_ignore_ascii_case(needle))
-        })
-        .flatten()
+/// Whether `hay` holds `needle`, accents and capitals the same (an empty
+/// one: always).
+fn holds(hay: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty() || rp_app::words::find(hay, needle).is_some()
 }
 
 /// The repeat sheet's rows (R402, tasks-rule0.md): Never, every day, every
@@ -1148,13 +1140,12 @@ impl Tasks {
                 }
                 Reply::Redraw
             }
-            Event::Char(c) if self.typing && self.line_n < 24 => {
-                self.line[self.line_n] = c;
-                self.line_n += 1;
+            Event::Char(c) if self.typing => {
+                rp_app::words::put(&mut self.line[..24], &mut self.line_n, c);
                 Reply::Redraw
             }
             Event::Delete if self.typing => {
-                self.line_n = self.line_n.saturating_sub(1);
+                rp_app::words::rub(&self.line, &mut self.line_n);
                 Reply::Redraw
             }
             Event::Done => {
@@ -1621,12 +1612,7 @@ impl Tasks {
         let pri = |t: &Task| 3 - i32::from(t.flag);
         match sort {
             1 => (pri(a), due(a)).cmp(&(pri(b), due(b))),
-            2 => {
-                let (x, y) = (a.title.get().iter(), b.title.get().iter());
-                x.map(u8::to_ascii_lowercase)
-                    .cmp(y.map(u8::to_ascii_lowercase))
-                    .then(due(a).cmp(&due(b)))
-            }
+            2 => rp_app::words::order(a.title.get(), b.title.get()).then(due(a).cmp(&due(b))),
             3 => (a.start.unwrap_or(i32::MAX), due(a)).cmp(&(b.start.unwrap_or(i32::MAX), due(b))),
             _ => (due(a), pri(a)).cmp(&(due(b), pri(b))),
         }
@@ -1831,19 +1817,13 @@ impl Tasks {
     /// one leaves it as it was.
     fn note_event(&mut self, e: Event, cx: &Ctx, id: u32) -> Reply {
         match e {
-            Event::Char(c) if self.note_n < NOTE_MAX => {
-                self.note[self.note_n] = if c == b'\r' { b'\n' } else { c };
-                self.note_n += 1;
+            Event::Char(c) => {
+                let c = if c == '\r' { '\n' } else { c };
+                rp_app::words::put(&mut self.note, &mut self.note_n, c);
                 Reply::Redraw
             }
             Event::Delete => {
-                // A whole UTF-8 letter: its lead byte and what follows it.
-                while self.note_n > 0 {
-                    self.note_n -= 1;
-                    if self.note[self.note_n] & 0xC0 != 0x80 {
-                        break;
-                    }
-                }
+                rp_app::words::rub(&self.note, &mut self.note_n);
                 Reply::Redraw
             }
             Event::Done | Event::Key(Key::SoftRight) => {
@@ -1967,7 +1947,7 @@ impl Tasks {
         }
         let y = field.y + field.h + 8;
         let mine = |t: &&Task| match which {
-            _ if find => holds(t.title.get(), q).is_some(),
+            _ if find => holds(t.title.get(), q),
             Some(i) => t.list == i,
             None => t.due.is_some_and(|d| d <= today),
         };
@@ -2087,21 +2067,11 @@ impl Tasks {
             let ink = if t.done { DIM } else { TEXT };
             kit::fitted(f, r.x + 48, r.y + 21, cx.fonts.ui, ink, t.title.get(), 250);
             // The match in the title, in the system accent.
-            if find
-                && !q.is_empty()
-                && let Some(m) = holds(t.title.get(), q)
-            {
+            if find && let Some(m) = rp_app::words::find(t.title.get(), q) {
                 let title = t.title.get();
-                let x = r.x + 48 + cx.fonts.ui.width(&title[..m]);
+                let x = r.x + 48 + cx.fonts.ui.width(&title[..m.start]);
                 if x < r.x + 48 + 250 {
-                    kit::text(
-                        f,
-                        x,
-                        r.y + 21,
-                        cx.fonts.ui,
-                        kit::FOCUS,
-                        &title[m..m + q.len()],
-                    );
+                    kit::text(f, x, r.y + 21, cx.fonts.ui, kit::FOCUS, &title[m]);
                 }
             }
             if self.revealed == Some(t.id) {
@@ -2984,14 +2954,13 @@ impl Program for Tasks {
                 self.view = View::List(None);
                 Reply::Redraw
             }
-            (Event::Char(c), View::List(_)) if self.line_n < self.line.len() => {
-                self.line[self.line_n] = c;
-                self.line_n += 1;
+            (Event::Char(c), View::List(_)) => {
+                rp_app::words::put(&mut self.line, &mut self.line_n, c);
                 (self.first, self.n_pages) = (0, 0);
                 Reply::Redraw
             }
             (Event::Delete, View::List(_)) if self.line_n > 0 => {
-                self.line_n -= 1;
+                rp_app::words::rub(&self.line, &mut self.line_n);
                 (self.first, self.n_pages) = (0, 0);
                 Reply::Redraw
             }

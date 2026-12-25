@@ -68,7 +68,7 @@ fn classic_s_start_menu_types_with_the_keyboard_and_fits_the_frame() {
         f.cmds().count()
     );
     for &c in b"calc" {
-        s.kb_event(rp_app::Event::Char(c));
+        s.kb_event(rp_app::Event::Char(char::from(c)));
     }
     assert_eq!(s.kb_event(rp_app::Event::Done), Action::OpenProgram(4));
     assert!(!s.desk_start, "closed as the app opens");

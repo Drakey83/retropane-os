@@ -676,7 +676,7 @@ fn search_finds_appointments_of_any_day_by_title_or_place() {
     assert_eq!(c.view, View::Find);
     assert_eq!(c.keyboard(), Some(Field::Line));
     for &ch in b"pine" {
-        c.event(Event::Char(ch), &cx);
+        c.event(Event::Char(char::from(ch)), &cx);
     }
     draw(&mut c, &cx);
     // A year back and a year on, the sooner first; by the place.
@@ -708,7 +708,7 @@ fn search_finds_appointments_of_any_day_by_title_or_place() {
     draw(&mut c, &cx);
     assert_eq!(c.n_find, 0);
     for &ch in b"zzz" {
-        c.event(Event::Char(ch), &cx);
+        c.event(Event::Char(char::from(ch)), &cx);
     }
     draw(&mut c, &cx);
     assert_eq!((c.n_find, c.find_total), (0, 0));
@@ -758,7 +758,7 @@ fn a_start_and_an_alert_are_set_to_the_minute() {
     assert!(c.pad.is_some(), "the start's pad");
     assert_eq!(c.softkeys(), ("Back", "Done"));
     for ch in *b"307" {
-        c.event(Event::Char(ch), &cx);
+        c.event(Event::Char(char::from(ch)), &cx);
     }
     c.event(Event::Key(Key::SoftRight), &cx);
     assert!(c.pad.is_none());
@@ -775,7 +775,7 @@ fn a_start_and_an_alert_are_set_to_the_minute() {
         &cx,
     );
     assert!(c.pad.is_some(), "the alert's pad");
-    c.event(Event::Char(b'7'), &cx);
+    c.event(Event::Char('7'), &cx);
     c.event(Event::Key(Key::SoftRight), &cx);
     let e = c.edit.unwrap();
     assert_eq!((e.alerts, e.alert_other), (1 << 5, 7));
@@ -788,8 +788,8 @@ fn a_start_and_an_alert_are_set_to_the_minute() {
         },
         &cx,
     );
-    c.event(Event::Char(b'1'), &cx);
-    c.event(Event::Char(b'5'), &cx);
+    c.event(Event::Char('1'), &cx);
+    c.event(Event::Char('5'), &cx);
     c.event(Event::Key(Key::SoftRight), &cx);
     assert_eq!(c.edit.unwrap().alerts, 1 << 2);
     c.event(
@@ -799,7 +799,7 @@ fn a_start_and_an_alert_are_set_to_the_minute() {
         },
         &cx,
     );
-    c.event(Event::Char(b'7'), &cx);
+    c.event(Event::Char('7'), &cx);
     c.event(Event::Key(Key::SoftRight), &cx);
     // Kept, and read back as it was set.
     c.event(Event::Key(Key::SoftRight), &cx);
@@ -1144,7 +1144,7 @@ fn the_time_zone_is_guessed_from_the_pc_chosen_from_the_list_and_moves_times() {
     );
     assert_eq!(c.keyboard(), Some(Field::Line));
     for ch in b"tokyo" {
-        c.event(Event::Char(*ch), &cx);
+        c.event(Event::Char(char::from(*ch)), &cx);
     }
     draw(&mut c, &cx);
     let row = c.zone_row(1).expect("Tokyo listed");
@@ -2168,7 +2168,7 @@ fn fifteen_matches_scroll_with_the_stylus_and_the_d_pad_walks_them_all() {
     let mut c = opened(19_723);
     c.view = View::Find;
     for ch in b"choir" {
-        c.event(Event::Char(*ch), &cx);
+        c.event(Event::Char(char::from(*ch)), &cx);
     }
     c.event(Event::Done, &cx);
     draw(&mut c, &cx);
@@ -2615,13 +2615,13 @@ fn the_more_page_keeps_a_note_categories_status_and_private() {
     pen(&mut c, &cx, M_NOTE);
     assert_eq!(c.keyboard(), Some(Field::Sentence));
     for &ch in b"Bring the slides" {
-        c.event(Event::Char(ch), &cx);
+        c.event(Event::Char(char::from(ch)), &cx);
     }
     c.event(Event::Done, &cx);
     // A category added.
     pen(&mut c, &cx, M_CATS);
     for &ch in b", Q4 " {
-        c.event(Event::Char(ch), &cx);
+        c.event(Event::Char(char::from(ch)), &cx);
     }
     c.event(Event::Done, &cx);
     // Tentative, private.
@@ -2647,7 +2647,7 @@ fn a_long_note_from_the_pc_is_never_cut_by_an_edit() {
     let id = editing(&mut c, &cx, pim, &[(tag::NOTE, &long)]);
     // The title changed on the first page, the note untouched: kept whole.
     pen(&mut c, &cx, Rect::new(MARGIN, E_TITLE, WIDE, 40));
-    c.event(Event::Char(b'!'), &cx);
+    c.event(Event::Char('!'), &cx);
     c.event(Event::Key(Key::SoftRight), &cx);
     let g = pim.borrow();
     let r = g.as_ref().unwrap().get(id).unwrap();
@@ -2739,7 +2739,7 @@ fn categories_in_use_are_offered_as_the_line_is_typed() {
     editing(&mut c, &cx, pim, &[]);
     pen(&mut c, &cx, more_key(true, false));
     pen(&mut c, &cx, M_CATS);
-    c.event(Event::Char(b'B'), &cx);
+    c.event(Event::Char('B'), &cx);
     draw(&mut c, &cx);
     assert_eq!(
         c.suggestions(),
@@ -2747,7 +2747,7 @@ fn categories_in_use_are_offered_as_the_line_is_typed() {
         "once each, any case"
     );
     c.event(Event::Suggestion(0), &cx);
-    c.event(Event::Char(b'r'), &cx);
+    c.event(Event::Char('r'), &cx);
     draw(&mut c, &cx);
     let e = c.edit.unwrap();
     assert_eq!(&e.cats[..e.cats_n], b"Business, r");
@@ -2768,7 +2768,7 @@ fn a_date_typed_in_the_search_goes_there() {
     let mut c = opened(19_723);
     c.picked(menu::Pick::Action(2), &cx);
     for &ch in b"jan 25" {
-        c.event(Event::Char(ch), &cx);
+        c.event(Event::Char(char::from(ch)), &cx);
     }
     draw(&mut c, &cx);
     assert_eq!(c.goto_day, Some(19_747));
@@ -2779,7 +2779,7 @@ fn a_date_typed_in_the_search_goes_there() {
         "the key names the day"
     );
     // A word too: a search, no key.
-    c.event(Event::Char(b'x'), &cx);
+    c.event(Event::Char('x'), &cx);
     draw(&mut c, &cx);
     assert_eq!(c.goto_day, None);
     c.event(Event::Delete, &cx);
@@ -2791,7 +2791,7 @@ fn a_date_typed_in_the_search_goes_there() {
     // And by its tap.
     c.picked(menu::Pick::Action(2), &cx);
     for &ch in b"tomorrow" {
-        c.event(Event::Char(ch), &cx);
+        c.event(Event::Char(char::from(ch)), &cx);
     }
     draw(&mut c, &cx);
     c.event(

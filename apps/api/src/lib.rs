@@ -43,6 +43,7 @@ pub mod timepad;
 /// (in `rp_draw`, so a recording's replay makes the label too: R926)
 pub use rp_draw::turn;
 pub mod wire;
+pub mod words;
 
 pub use rp_draw::pics::{Pic, Pics};
 pub use rp_draw::sleeve;
@@ -216,10 +217,10 @@ pub enum Event {
     Key(Key),
     /// The minute changed, or motion the app started wants its next step.
     Tick,
-    /// The keyboard typed a character (ASCII; capitals as the field's
-    /// kind decided).
-    Char(u8),
-    /// The keyboard's delete.
+    /// A keyboard typed a letter (capitals as the field's kind decided):
+    /// into a field by [`words::put`], whole.
+    Char(char),
+    /// The keyboard's delete: the last letter, whole ([`words::rub`]).
     Delete,
     /// The keyboard's Done (or Return in a sentence field).
     Done,
@@ -411,11 +412,11 @@ impl<const N: usize> Text<N> {
     /// No text.
     pub const EMPTY: Self = Self { b: [0; N], n: 0 };
 
-    /// `s`, cut to `N` bytes.
+    /// `s`, cut to `N` bytes (no letter in two).
     #[must_use]
     pub fn of(s: &[u8]) -> Self {
         let mut t = Self::EMPTY;
-        let n = s.len().min(N);
+        let n = words::cut(s, N);
         t.b[..n].copy_from_slice(&s[..n]);
         t.n = n;
         t
@@ -452,11 +453,21 @@ impl<const N: usize> Text<N> {
         self.n == 0
     }
 
-    /// `s` added after what it holds, cut at `N` bytes.
+    /// `s` added after what it holds, cut at `N` bytes (no letter in two).
     pub fn push(&mut self, s: &[u8]) {
-        let k = s.len().min(N - self.n);
+        let k = words::cut(s, N - self.n);
         self.b[self.n..self.n + k].copy_from_slice(&s[..k]);
         self.n += k;
+    }
+
+    /// `c` typed at its end, whole or (no room) not at all.
+    pub fn put(&mut self, c: char) -> bool {
+        words::put(&mut self.b, &mut self.n, c)
+    }
+
+    /// Its last letter deleted.
+    pub fn rub(&mut self) {
+        words::rub(&self.b, &mut self.n);
     }
 }
 

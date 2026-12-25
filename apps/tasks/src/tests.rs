@@ -119,7 +119,7 @@ fn typed(t: &mut Tasks, cx: &Ctx, line: &[u8]) {
         cx,
     );
     for &c in line {
-        t.event(Event::Char(c), cx);
+        t.event(Event::Char(char::from(c)), cx);
     }
     t.event(Event::Done, cx);
 }
@@ -546,7 +546,7 @@ fn search_finds_tasks_of_every_list_and_the_done_ones() {
     draw(&mut t, &cx);
     assert_eq!(t.n_rows, 4, "nothing typed: every task");
     for &c in b"RENT" {
-        t.event(Event::Char(c), &cx);
+        t.event(Event::Char(char::from(c)), &cx);
     }
     draw(&mut t, &cx);
     assert_eq!(t.n_rows, 3, "two lists and a done one");
@@ -638,7 +638,7 @@ fn lists_are_made_renamed_recoloured_and_deleted_by_the_user() {
     tap(&mut t, &cx, ADD_LINE);
     assert!(t.keyboard().is_some());
     for &c in b"Garden" {
-        t.event(Event::Char(c), &cx);
+        t.event(Event::Char(char::from(c)), &cx);
     }
     t.event(Event::Done, &cx);
     draw(&mut t, &cx);
@@ -663,7 +663,7 @@ fn lists_are_made_renamed_recoloured_and_deleted_by_the_user() {
         t.event(Event::Delete, &cx);
     }
     for &c in b"Yard" {
-        t.event(Event::Char(c), &cx);
+        t.event(Event::Char(char::from(c)), &cx);
     }
     t.event(Event::Key(Key::SoftRight), &cx);
     draw(&mut t, &cx);
@@ -758,7 +758,7 @@ fn a_task_s_steps_are_added_ticked_and_go_with_it() {
     for step in [&b"Passport"[..], b"Charger"] {
         tap(&mut t, &cx, ADD_LINE);
         for &c in step {
-            t.event(Event::Char(c), &cx);
+            t.event(Event::Char(char::from(c)), &cx);
         }
         t.event(Event::Done, &cx);
         draw(&mut t, &cx);
@@ -866,7 +866,7 @@ fn a_task_s_time_is_set_by_keys_and_a_list_s_color_shows() {
     assert!(t.pad.is_some());
     assert_eq!(t.softkeys(), ("Back", "Done"));
     for c in *b"307" {
-        t.event(Event::Char(c), &cx);
+        t.event(Event::Char(char::from(c)), &cx);
     }
     t.event(Event::Key(Key::SoftRight), &cx);
     assert!(t.pad.is_none());
@@ -1095,7 +1095,7 @@ fn done_adds_and_puts_the_keyboard_away_add_keeps_it() {
         &cx,
     );
     for &c in b"second" {
-        t.event(Event::Char(c), &cx);
+        t.event(Event::Char(char::from(c)), &cx);
     }
     t.event(Event::Key(Key::SoftRight), &cx);
     assert_eq!(tasks(pim).len(), 2);
@@ -1198,7 +1198,7 @@ fn a_made_task_takes_a_repeat_from_its_row() {
     tap(&mut t, &cx, r);
     assert!(t.typing && t.line[..t.line_n] == *b"every ");
     for &c in b"other week" {
-        t.event(Event::Char(c), &cx);
+        t.event(Event::Char(char::from(c)), &cx);
     }
     t.event(Event::Done, &cx);
     let all = tasks(pim);
@@ -1484,7 +1484,7 @@ fn a_copy_is_a_task_of_its_own_with_its_steps_open() {
     tap(&mut t, &cx, k);
     assert_eq!(t.keyboard(), Some(Field::Sentence));
     for &c in b"Gate 12" {
-        t.event(Event::Char(c), &cx);
+        t.event(Event::Char(char::from(c)), &cx);
     }
     t.event(Event::Done, &cx);
     draw(&mut t, &cx);
@@ -1517,7 +1517,7 @@ fn a_note_is_written_kept_and_left_as_it_was_on_cancel() {
     let id = one_open(&mut t, &cx, b"Call the plumber");
     let k = t.note_key;
     tap(&mut t, &cx, k);
-    for &c in "Ask about the café's pipes".as_bytes() {
+    for c in "Ask about the café's pipes".chars() {
         t.event(Event::Char(c), &cx);
     }
     // Delete takes back the "s".

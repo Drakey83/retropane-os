@@ -389,7 +389,7 @@ fn the_find_line_leaves_the_applets_named() {
     tap_hit(&mut s, Hit::Find);
     assert_eq!(s.keyboard(), Some(Field::Line));
     for &c in b"wall" {
-        s.event(Event::Char(c), &ctx());
+        s.event(Event::Char(char::from(c)), &ctx());
     }
     draw(&mut s);
     assert!(s.hits.find(Hit::Applet(0)).is_some());
@@ -402,7 +402,7 @@ fn the_find_line_leaves_the_applets_named() {
     let mut s = app();
     tap_hit(&mut s, Hit::Find);
     for &c in b"proxy" {
-        s.event(Event::Char(c), &ctx());
+        s.event(Event::Char(char::from(c)), &ctx());
     }
     draw(&mut s);
     let wifi = (0..APPLETS.len())
@@ -1327,7 +1327,7 @@ fn owner_keeps_who_it_belongs_to_as_typed() {
     assert_eq!(s.keyboard(), Some(Field::Phone), "a phone's pad");
     let cx = ctx();
     for c in *b"555-0100x" {
-        s.event(Event::Char(c), &cx);
+        s.event(Event::Char(char::from(c)), &cx);
     }
     s.event(Event::Delete, &cx);
     s.event(Event::Done, &cx);
@@ -1336,7 +1336,7 @@ fn owner_keeps_who_it_belongs_to_as_typed() {
     // a name past the field's room stops at it
     tap_hit(&mut s, Hit::OwnerField(0));
     for _ in 0..50 {
-        s.event(Event::Char(b'a'), &cx);
+        s.event(Event::Char('a'), &cx);
     }
     assert_eq!(s.owner[0].get().len(), 40);
     // the record and back
