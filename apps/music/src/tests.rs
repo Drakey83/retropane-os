@@ -4338,6 +4338,130 @@ fn the_cards_stations_key_opens_the_app_on_the_dial() {
     assert_eq!(fresh.lib.m.detail, Some(super::music_app::Detail::Radio));
 }
 
+/// R1068: the dial's scale laid from pictures of ten ticks lights the very
+/// pixels a tick at a time did, none twice, wherever the needle stands,
+/// at both ends of the band, names between its tenths, the page part way
+/// off its window; in far fewer commands.
+#[test]
+fn the_dials_scale_is_the_same_from_pictures() {
+    use crate::dial_art::SCALE_INK;
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let lit = |p: &mut MusicApp| {
+        let f = draw_in(p, &cx);
+        let ten = p.lib.m.dial.and_then(|d| d.1);
+        let mut at = std::collections::BTreeMap::new();
+        for (c, clip) in f.cmds_clipped() {
+            let mut put = |x: i32, y: i32| {
+                let (l, t) = (i32::from(clip.x), i32::from(clip.y));
+                if (l..l + i32::from(clip.w)).contains(&x)
+                    && (t..t + i32::from(clip.h)).contains(&y)
+                {
+                    *at.entry((x, y)).or_insert(0) += 1;
+                }
+            };
+            match *c {
+                Cmd::Tint {
+                    r,
+                    color: SCALE_INK,
+                } => {
+                    for i in 0..u32::from(r.w) * u32::from(r.h) {
+                        let (x, y) = (i % u32::from(r.w), i / u32::from(r.w));
+                        put(i32::from(r.x) + x as i32, i32::from(r.y) + y as i32);
+                    }
+                }
+                Cmd::Pic { x, y, pic } if Some(pic) == ten => {
+                    let w = usize::from(pic.w);
+                    pool.read(pic, |px| {
+                        for (i, _) in px.iter().enumerate().filter(|(_, p)| **p != 0) {
+                            assert_eq!(px[i], SCALE_INK);
+                            put(i32::from(x) + (i % w) as i32, i32::from(y) + (i / w) as i32);
+                        }
+                    });
+                }
+                _ => {}
+            }
+        }
+        assert!(at.values().all(|&n| n == 1), "a pixel lit twice");
+        // (a clip in the page's list ends it: the rows after are not cut
+        // over the key, nor the page scrolled as one: emu-radio, R1068)
+        let list = f.cmds().skip_while(|c| !matches!(c, Cmd::Moving { .. }));
+        let rows = list.take_while(|c| !matches!(c, Cmd::Clip { .. }));
+        let words = |t| f.text_of(t).starts_with(b"< TURN");
+        if p.s.list.offset() == 0 {
+            assert!(
+                rows.into_iter()
+                    .any(|c| matches!(*c, Cmd::Text { text, .. } if words(text)))
+            );
+        }
+        (at, f.cmds().count())
+    };
+    let page = b"T\t95\t0\t95\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n\
+        G\t0\tLo-fi\nG\t7\tJazz\nG\t30\tRock\nG\t33\tTalk\nG\t94\tFolk\n";
+    let few = b"T\t6\t0\t6\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n";
+    let one = b"T\t1\t0\t1\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n";
+    // (one app all along: the store has room for one)
+    let mut p = music_app(&cx);
+    for (lines, n) in [(&page[..], 95u32), (&few[..], 6), (&one[..], 1)] {
+        for needle in 0..n {
+            for up in [0, 90, 150, 200] {
+                let mut shown = |pictures: bool| {
+                    p.show_music_tuner(lines, needle, &[]);
+                    p.lib.m.dial_none = !pictures;
+                    draw_in(&mut p, &cx);
+                    p.s.list.scroll.set(up);
+                    let got = lit(&mut p);
+                    assert_eq!(p.lib.m.dial.is_some(), pictures);
+                    if let Some(d) = p.lib.m.dial.take() {
+                        d.0.iter().chain(&d.1).for_each(|&k| pool.free(k));
+                    }
+                    got
+                };
+                let (ticks, many) = shown(false);
+                let (pictures, fewer) = shown(true);
+                assert!(ticks == pictures, "{needle} of {n}, {up} up");
+                if up == 0 {
+                    assert!(!ticks.is_empty());
+                    if n == 95 {
+                        assert!(fewer < many, "{fewer} for {many}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// R1068, found on the emulator's screen: Home behind Music with more 48
+/// px icons than their slots took the ticks' picture, and the dial's glass
+/// went with it. The icons leave it be; with it gone, the glass stays and
+/// the ticks are drawn one at a time.
+#[test]
+fn the_dials_glass_never_waits_on_its_ticks() {
+    let few = b"T\t6\t0\t6\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n";
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    for _ in 0..24 {
+        pool.alloc(kit::ICON.0, kit::ICON.1).unwrap();
+    }
+    let mut p = music_app(&cx);
+    p.show_music_tuner(few, 3, &[]);
+    draw_in(&mut p, &cx);
+    assert!(p.lib.m.dial.expect("the glass").1.is_some(), "the ticks");
+
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let (w, h) = (crate::dial_art::TEN_W, crate::dial_art::TEN_H);
+    pool.alloc_exact(w, h).unwrap();
+    let mut p = music_app(&cx);
+    p.show_music_tuner(few, 3, &[]);
+    let f = draw_in(&mut p, &cx);
+    assert!(p.lib.m.dial.expect("the glass").1.is_none());
+    let ticks = f
+        .cmds()
+        .filter(|c| matches!(c, Cmd::Tint { r, color: crate::dial_art::SCALE_INK } if r.w == 2));
+    assert_eq!(ticks.count(), 6);
+}
+
 /// R1060 (the owner, 2026-12-24, his finger on Radio's tuned card: "no
 /// album art here either"): the station tuned and playing a song whose
 /// cover came shows that cover there, as the hero does; its own tile else.
@@ -4381,7 +4505,8 @@ fn radios_tuned_card_shows_the_playing_songs_cover() {
     let f = draw_in(&mut p, &cx);
     assert!(p.lib.m.dock_pic.is_some(), "the station's tile on the bar");
     let n = f.cmds().count();
-    assert!(!f.overflowed() && n <= 216, "{n} commands");
+    // (R1068: the scale as pictures of ten ticks; 216 before)
+    assert!(!f.overflowed() && n <= 170, "{n} commands");
     p.lib.m.cover = Thumb::Made(cover);
     // the station's own sleeve, not the song's: its tile
     p.lib.m.song_art = false;

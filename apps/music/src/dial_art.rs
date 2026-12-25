@@ -19,6 +19,34 @@ pub const DIAL_H: u16 = 150;
 /// A layer's row, in words (eight pixels a word).
 pub const DIAL_WORDS: u16 = DIAL_W / 8;
 
+/// Ten stations' ticks as one picture (R1068): their pixels' size, the
+/// first a tall one ([`TALL`], every tenth station), nine [`SHORT`].
+pub const TEN_W: u16 = 10 * crate::tuner::TICK;
+/// Their picture's rows, those past the tall tick's empty and never drawn
+/// (`kit::PIC_CLASSES` says why it has them).
+pub const TEN_H: u16 = 72;
+/// A tall tick's place down the dial and its height, and a short one's.
+pub const TALL: (u16, u16) = (66, 51);
+pub const SHORT: (u16, u16) = (78, 27);
+/// The scale's amber.
+pub const SCALE_INK: u32 = rp_app::kit::keep(0xF2FF_BD52);
+
+/// [`TEN_W`] by [`TEN_H`]: the ten ticks, each two pixels wide.
+///
+/// Iterate: a skin's dial is one long bitmap of its scale (a radio's 500
+/// stations: 3,000 pixels, 600 KB) or, ours until now, a rectangle a tick
+/// (72 commands of a frame's 256). Ten ticks repeat for ever: 17 KB laid
+/// along the dial eight times, the same pixels, 60 commands fewer.
+pub fn paint_ten(px: &mut [u32]) {
+    let (from, to) = (SHORT.0 - TALL.0, SHORT.0 - TALL.0 + SHORT.1);
+    for (at, p) in px.iter_mut().enumerate() {
+        let (x, y) = (at as u16 % TEN_W, at as u16 / TEN_W);
+        let there =
+            x % crate::tuner::TICK < 2 && ((x < 2 && y < TALL.1) || (from..to).contains(&y));
+        *p = if there { SCALE_INK } else { 0 };
+    }
+}
+
 /// The layers' colours, in their order: the glass, the lamp, the pane and
 /// its rim.
 /// (The glass the mock's at mid height, its red 20 at the top to 13 at the

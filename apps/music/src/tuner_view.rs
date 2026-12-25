@@ -531,22 +531,24 @@ impl<H: Host> View<'_, H> {
         }
     }
 
-    /// The dial's three layers, painted once into the pictures' store
-    /// (again if the store let them go); `None` with no room.
+    /// The dial's three layers and its scale's ten ticks (R1068), painted
+    /// once into the pictures' store (again if the store let them go);
+    /// `None` with no room (without the ticks' alone, the layers still).
     #[optimize(size)]
     #[inline(never)]
-    fn dial_layers(&mut self, cx: &Ctx) -> Option<[Pic; 3]> {
-        use crate::dial_art::{DIAL_H, DIAL_WORDS, paint};
+    fn dial_layers(&mut self, cx: &Ctx) -> Option<([Pic; 3], Option<Pic>)> {
+        use crate::dial_art::{DIAL_H, DIAL_WORDS, TEN_H, TEN_W, paint, paint_ten};
         let pics = cx.pics?;
         if let Some(d) = self.m.dial {
-            if d.iter().all(|&p| pics.is_live(p)) {
+            let all = d.0.iter().chain(&d.1);
+            if all.clone().all(|&p| pics.is_live(p)) {
                 return Some(d);
             }
-            d.iter().for_each(|&p| pics.free(p));
+            all.for_each(|&p| pics.free(p));
             self.m.dial = None;
         }
         // R1038 (the owner, 2026-12-24: "the dial fps is very slow";
-        // today-0248: Music's draws 23 ms a frame): all three placed before
+        // today-0248: Music's draws 23 ms a frame): all placed before
         // any is painted, and none tried again each frame, so a store
         // without their room never paints two of them a frame to let go
         if self.m.dial_none {
@@ -559,10 +561,17 @@ impl<H: Host> View<'_, H> {
             self.m.said = Text::of(b"dial: no picture room");
             return None;
         };
-        let d = [a, b, c];
-        for (k, &p) in d.iter().enumerate() {
+        for (k, p) in [a, b, c].into_iter().enumerate() {
             pics.write(p, |px| paint(k, px));
         }
+        let ten = pics.alloc_exact(TEN_W, TEN_H);
+        match ten {
+            Some(p) => {
+                pics.write(p, paint_ten);
+            }
+            None => self.m.said = Text::of(b"dial: no room for its ticks"),
+        }
+        let d = ([a, b, c], ten);
         self.m.dial = Some(d);
         Some(d)
     }
@@ -572,11 +581,13 @@ impl<H: Host> View<'_, H> {
     #[optimize(size)]
     #[inline(never)]
     fn dial(&mut self, f: &mut Frame, cx: &Ctx, g: Rect, band: Band, n: u32) {
+        use crate::dial_art::{SCALE_INK, SHORT, TALL};
         let top = i32::from(self.s.view.y) - self.s.list.offset();
         let Some(s) = self.s.screen(g) else { return };
         // the mock's glass, lamp and pane (R1023): its three layers, else
         // (no room for them) their flat tints
-        if let Some(layers) = self.dial_layers(cx)
+        let art = self.dial_layers(cx);
+        if let Some((layers, _)) = art
             && let Ok(y) = i16::try_from(top + i32::from(g.y))
         {
             for (pic, ink) in layers.into_iter().zip(crate::dial_art::DIAL_INKS) {
@@ -648,17 +659,60 @@ impl<H: Host> View<'_, H> {
         // the scale: a tick a station, the mock's (52-70% down), a tall one
         // (44-78%) every tenth and where a name begins; read or not, a
         // station is on the scale (a dial with nothing read yet is dim)
-        let ink = kit::keep(if n == 0 { 0x66FF_BC52 } else { 0xF2FF_BD52 });
-        for d in -half..=half {
-            let i = i64::from(needle) + i64::from(d);
-            if n > 0 && !(0..i64::from(n)).contains(&i) {
-                continue;
-            }
-            let tall = i % 10 == 0 || names.iter().any(|m| m.0 == d);
-            let (y0, h) = if tall { (66, 51) } else { (78, 27) };
-            let x = (i32::from(mid) + d * i32::from(TICK)) as u16;
-            if let Some(r) = self.s.screen(Rect::new(x, g.y + y0, 2, h)) {
+        let ink = if n == 0 {
+            kit::keep(0x66FF_BC52)
+        } else {
+            SCALE_INK
+        };
+        let first = (-half).max(if n > 0 {
+            -(needle.min(1000) as i32)
+        } else {
+            -half
+        });
+        let last = half.min(if n > 0 {
+            (i64::from(n) - 1 - i64::from(needle)).min(1000) as i32
+        } else {
+            half
+        });
+        let tenth = |d: i32| (i64::from(needle) + i64::from(d)).rem_euclid(10) == 0;
+        let named = |d: i32| names.iter().any(|m| m.0 == d);
+        let at = |d: i32| i32::from(mid) + d * i32::from(TICK);
+        let mark = |f: &mut Frame, d: i32, (y, h): (u16, u16)| {
+            if let Some(r) = self.s.screen(Rect::new(at(d) as u16, g.y + y, 2, h)) {
                 f.push(Cmd::Tint { r, color: ink });
+            }
+        };
+        // R1068: ten ticks a picture wherever ten stations are, one at a
+        // time before the first of those and after the last (never a clip
+        // to cut one: it would end the page's own list, and with it the
+        // page's scrolling and its cut above the key), and a name's between
+        // two tenths made tall
+        let ten = art
+            .and_then(|a| a.1)
+            .filter(|_| n > 0)
+            .zip(i16::try_from(top + i32::from(g.y + TALL.0)).ok());
+        let mut d = first;
+        while d <= last {
+            if let Some((pic, y)) = ten
+                && tenth(d)
+                && d + 9 <= last
+            {
+                f.push(Cmd::Pic {
+                    x: at(d) as u16,
+                    y,
+                    pic,
+                });
+                for m in names {
+                    if (d + 1..d + 10).contains(&m.0) {
+                        mark(f, m.0, (TALL.0, SHORT.0 - TALL.0));
+                        let foot = SHORT.0 + SHORT.1;
+                        mark(f, m.0, (foot, TALL.0 + TALL.1 - foot));
+                    }
+                }
+                d += 10;
+            } else {
+                mark(f, d, if tenth(d) || named(d) { TALL } else { SHORT });
+                d += 1;
             }
         }
         // the names at their ticks: the needle's own first (from the left

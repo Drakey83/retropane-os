@@ -1668,11 +1668,11 @@ impl<H: Host> View<'_, H> {
     /// An album's or an artist's songs: Play and Shuffle, then the songs
     /// (an album's by track, numbered).
     fn detail_page(&mut self, f: &mut Frame, cx: &Ctx, d: Detail) -> u16 {
-        // the dial's 104 KB let go off the tuner (R1023)
+        // the dial's 121 KB let go off the tuner (R1023)
         if d != Detail::Radio
             && let (Some(dial), Some(pics)) = (self.m.dial.take(), cx.pics)
         {
-            dial.iter().for_each(|&p| pics.free(p));
+            dial.0.iter().chain(&dial.1).for_each(|&p| pics.free(p));
         }
         let mut songs = [0u8; FILES];
         let n = match d {
@@ -3486,8 +3486,9 @@ pub struct Music {
     pub tuned_pic: Option<(Pic, Pic)>,
     /// The search key's looking glass.
     pub sign: Option<Pic>,
-    /// The tuner's dial: its three layers (R1023, [`crate::dial_art`]).
-    pub dial: Option<[Pic; 3]>,
+    /// The tuner's dial: its three layers (R1023, [`crate::dial_art`]) and
+    /// its scale's ten ticks (R1068), with room for them.
+    pub dial: Option<([Pic; 3], Option<Pic>)>,
     /// R1038: the layers found no room (tried again on the next band shown,
     /// never each frame).
     pub dial_none: bool,
