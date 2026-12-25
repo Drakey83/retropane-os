@@ -1,10 +1,7 @@
 //! The engine behind the wall, on the PC: the program and the shell's desk
 //! over one mail, the pictures drawn by the chip's twin.
 
-use std::cell::RefCell;
-
 use rp_drv_mved::{twin::Twin, unit::Unit};
-use rp_mpeg4::Decoder;
 
 use super::*;
 use crate::tests as whole;
@@ -17,8 +14,7 @@ const RING: usize = 24 * 1024;
 const BEFORE: usize = 3 * 4096;
 
 struct Rig {
-    mail: &'static Shared,
-    program: Program<'static>,
+    engine: InPlace,
     unit: Chip,
     guard: Guard,
     film: &'static [u8],
@@ -27,17 +23,9 @@ struct Rig {
 
 impl Rig {
     fn new(film: &'static [u8], frames: usize) -> Self {
-        let mail: &'static Shared =
-            Box::leak(Box::new(RefCell::new(Box::leak(Box::new([0; mail::LEN])))));
         let bases: Vec<usize> = (0..frames).map(|k| BEFORE + k * EACH).collect();
         Self {
-            mail,
-            program: Program::new(
-                mail,
-                Box::leak(Box::new(Decoder::new())),
-                vec![0xEE; clip::ROOM].leak(),
-                vec![0; RING].leak(),
-            ),
+            engine: InPlace::new(RING),
             unit: Unit::new(Twin::new(
                 [vec![0x5A; BEFORE], vec![0; frames * EACH]].concat(),
             )),
@@ -61,14 +49,7 @@ impl Rig {
             buffer: &mut self.buffer,
             vram,
         };
-        let mail = self.mail;
-        let frames = desk.guard.frames;
-        through(&mut { mail }, op, frames, || {
-            self.program
-                .pass(&mut |op, w| desk.answer(&mut { mail }, op, w));
-            true
-        })
-        .expect("an answer")
+        self.engine.call(op, &mut desk).expect("an answer")
     }
 
     fn open(&mut self, turn: Turn) -> Reply {
@@ -189,7 +170,7 @@ fn stream(film: &'static [u8]) -> Vec<u8> {
         let Reply::Sound { len, over, .. } = rig.call(Op::Sound) else {
             panic!("no sound");
         };
-        out.extend_from_slice(&rig.mail.borrow()[mail::OUT..][..len as usize]);
+        out.extend_from_slice(&rig.engine.mail.borrow()[mail::OUT..][..len as usize]);
         if over {
             return out;
         }
@@ -228,7 +209,7 @@ fn a_wav_header_says_what_it_should() {
 #[test]
 fn nothing_outside_the_film_can_be_asked_of_the_decoder() {
     let mut rig = Rig::new(whole::AVI, 5);
-    let mail = rig.mail;
+    let mail = rig.engine.mail;
     let vram = rig.unit.port().memory.len();
     let mut ask = |op: u32, w: [u32; 3], words: &[u32]| {
         put_words(&mut mail.borrow_mut()[..], mail::OUT, words);

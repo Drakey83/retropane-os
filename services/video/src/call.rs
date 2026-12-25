@@ -707,6 +707,8 @@ struct Sounding {
     sent: usize,
     /// The stream's own header is out.
     headed: bool,
+    /// Sound before this is passed by: a seek's run-up.
+    start: i64,
 }
 
 /// An AAC frame's ADTS header: `len` bytes of AAC after its seven.
@@ -742,6 +744,7 @@ impl Sounding {
             rate: clip.rate,
             channels: clip.channels,
             config: config.filter(|_| clip.sound == Coding::Aac),
+            start: i64::MIN,
             ..Self::default()
         }
     }
@@ -761,6 +764,10 @@ impl Sounding {
     fn fill(&mut self, player: &mut Player<'_>, out: &mut [u8]) -> (usize, Option<i64>) {
         let (mut n, mut first) = (0, None);
         while let Some((time, packet)) = player.sound() {
+            if self.sent == 0 && time < self.start {
+                player.sound_used();
+                continue;
+            }
             // A frame's header goes with it, whole.
             let head: ([u8; 44], usize) = match (&self.config, self.coding) {
                 (Some(c), _) if self.sent == 0 => {
@@ -843,6 +850,7 @@ impl<'a> Program<'a> {
                 config: None,
                 sent: 0,
                 headed: false,
+                start: i64::MIN,
             },
         }
     }
@@ -908,7 +916,7 @@ impl<'a> Program<'a> {
                         }
                     }
                     Op::Seek { time, turn } => {
-                        (self.sound.sent, self.sound.headed) = (0, false);
+                        (self.sound.sent, self.sound.headed, self.sound.start) = (0, false, time);
                         let to = player.seek(&mut file, time);
                         if to.is_some() {
                             player.turned(turn);
@@ -987,6 +995,14 @@ impl<'a> Program<'a> {
             match player.draw(self.decoder, &mut pen, self.frames * self.each, now) {
                 Ok(d) => drawn = Some(d),
                 Err(e) => return Reply::Refused(e.into()),
+            }
+        }
+        // Sound nobody took in its time stands in the pictures' way: the
+        // ring is one. Let go once they want for it.
+        if drawn == Some(Drawn::Starved) {
+            while player.sound().is_some_and(|s| s.0 < now) {
+                player.sound_used();
+                self.sound.sent = 0;
             }
         }
         let shown = player.show(now);
@@ -1074,6 +1090,58 @@ pub fn through<R: Reach>(
     reach
         .read(mail::REPLY, &mut b)
         .then(|| Reply::from_words(&get_words(&b), frames))?
+}
+
+/// How the shell reaches the program: a call of it made (its requests
+/// answered by `desk`), and its mail read after.
+pub trait Engine<P: Port> {
+    /// `op` answered; None when the program isn't there or faulted.
+    fn call(&mut self, op: Op, desk: &mut Desk<'_, P>) -> Option<Reply>;
+    /// The mail's bytes from `at`.
+    fn read(&mut self, at: usize, out: &mut [u8]) -> bool;
+}
+
+/// The program in place, on the PC: the same mail, the same requests.
+#[cfg(not(target_os = "none"))]
+pub struct InPlace {
+    mail: &'static Shared,
+    program: Program<'static>,
+}
+
+#[cfg(not(target_os = "none"))]
+impl InPlace {
+    /// With a ring of `ring` bytes.
+    #[must_use]
+    pub fn new(ring: usize) -> Self {
+        use std::{boxed::Box, vec};
+        let mail: &'static Shared =
+            Box::leak(Box::new(RefCell::new(Box::leak(Box::new([0; mail::LEN])))));
+        Self {
+            mail,
+            program: Program::new(
+                mail,
+                Decoder::new_in(Box::leak(Box::new_uninit())),
+                // Nothing of another film's leaned on.
+                vec![0xEE; clip::ROOM].leak(),
+                vec![0; ring].leak(),
+            ),
+        }
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+impl<P: Port> Engine<P> for InPlace {
+    fn call(&mut self, op: Op, desk: &mut Desk<'_, P>) -> Option<Reply> {
+        let mail = self.mail;
+        through(&mut { mail }, op, desk.guard.frames, || {
+            self.program
+                .pass(&mut |op, w| desk.answer(&mut { mail }, op, w));
+            true
+        })
+    }
+    fn read(&mut self, at: usize, out: &mut [u8]) -> bool {
+        Reach::read(&mut { self.mail }, at, out)
+    }
 }
 
 /// Where the film's frames are, and the picture being drawn: what the

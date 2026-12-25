@@ -1410,6 +1410,7 @@ dependencies = [
  "rp-app",
  "rp-audio",
  "rp-decode-call",
+ "rp-drv-mved",
  "rp-fat",
  "rp-flac",
  "rp-hal-api",
