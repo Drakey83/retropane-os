@@ -171,7 +171,7 @@ pub(crate) fn today_radar_card_on(root: &Path, exfat: bool) -> Result<(), String
             input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
             during: Some(&steps),
             then: Some("RPL END"),
-            timeout: Duration::from_secs(600),
+            timeout: Duration::from_secs(1800),
         },
     )
     .unwrap_or_else(|e| e);

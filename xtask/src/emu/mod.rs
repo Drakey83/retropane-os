@@ -4526,15 +4526,22 @@ fn send_input(
     };
     let mut link = link;
     let from = serial.output.len();
+    let sent = Instant::now();
     link.write_all(bytes)
         .and_then(|()| link.flush())
         .map_err(|e| format!("writing to the serial port: {e}"))?;
+    // How long it took, either way: a slow PC told from a hang (R990)
     if serial.wait_for(expect, from) {
+        eprintln!(
+            "    emulator: up {} s after it was sent",
+            sent.elapsed().as_secs()
+        );
         Ok(())
     } else {
         Err(format!(
-            "after sending {} bytes: no `{expect}` on serial",
-            bytes.len()
+            "after sending {} bytes: no `{expect}` on serial in {} s",
+            bytes.len(),
+            sent.elapsed().as_secs()
         ))
     }
 }
