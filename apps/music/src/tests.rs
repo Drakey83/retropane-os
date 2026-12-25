@@ -4897,6 +4897,24 @@ fn a_station_song_with_no_cover_never_shows_the_song_befores() {
     );
 }
 
+/// R1119: an answer not in yet is asked for again with no frame drawn; the
+/// answer itself draws one.
+#[test]
+fn an_answer_not_in_yet_draws_nothing() {
+    use crate::cloud::Hub;
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let mut p = music_app(&cx);
+    for q in [Hub::Taken, Hub::CoverTaken] {
+        p.lib.m.song.n = Some(RADIO_SONG);
+        p.lib.asking = Some(Ask::Hub(q));
+        assert_eq!(p.net_answer(true, b"-", &cx), Reply::Wait, "{q:?}");
+        p.lib.asking = Some(Ask::Hub(q));
+        let r = p.net_answer(true, b"!no answer", &cx);
+        assert!(matches!(r, Reply::Redraw | Reply::Animate), "{q:?}: {r:?}");
+    }
+}
+
 /// R1086 (the owner, 2026-12-24, The Dance): a line of lyrics goes by the
 /// place the player says is heard, in ms; an older player's by its seconds.
 #[test]

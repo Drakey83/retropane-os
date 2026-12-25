@@ -626,12 +626,22 @@ impl Program for MusicApp {
             self.lib.m.want = Some(crate::shared::Want::Stop);
             return Reply::Animate;
         }
+        // R1119: "not in yet" changes nothing shown: asked again, no frame
+        // (the page was drawn eight times a second while a station's list
+        // was on its way, X51v 2026-12-25)
+        let not_yet = ok
+            && body.first() == Some(&b'-')
+            && matches!(
+                self.lib.asking,
+                Some(Ask::Hub(Hub::Taken | Hub::CoverTaken | Hub::RowTaken))
+            );
         match self.lib.asking {
             Some(Ask::Hub(q)) => self.cloud.answer(q, ok, body, self.ms),
             Some(Ask::Dock) => self.cloud.dock(ok, body),
             _ => {}
         }
         match self.lib.net_answer(ok, body, cx) {
+            Reply::Redraw if not_yet => Reply::Wait,
             Reply::Redraw if self.cloud.waiting() || self.lib.waits() => Reply::Animate,
             r => r,
         }
