@@ -1215,6 +1215,13 @@ two are told of each other (night-radios-rp-radios-3 and -4). Between slices
 of a search the air comes back at once: 5 to 15 KB/s over a search in slices
 of 0.32 to 2.56 s, with every echo caught by a slice lost.
 
+With the ACX100 told to doze before each slice the access point keeps our
+frames: 640 ms slices 640 ms apart lost nothing (143 round trips in 11 s,
+twice), and 14 of 16 answers asked for right before a slice came after it
+(night-radios-rp-radios-5). Not known yet: whether each inquiry begins on
+the same half of the 32 channels, which would hide the other half's devices
+from short slices.
+
 ## The BTUART's receive trigger and RTS (measured 2026-12-21, R945)
 
 With hardware flow control on (MCR's AFE and RTS), the PXA27x UART drops RTS when its receive FIFO holds FCR's trigger level (ITL, bits 7:6). RetroPane's driver had ITL at its reset value, 1 byte, so the radio stopped after every byte until the OS's loop read it: the Bluetooth line carried about 400 bytes a second at 115,200 baud (today-0194 to today-0199: a PS4 controller's full reports 4 a second, its basic ones about 19, 176 in a 92 s Half-Life game; the loop read the line 190 times a second, the radio never slept). The FIFO now triggers at 32 bytes (FCR 0xC7), leaving 32 for what the radio sends after RTS drops. Source: measured on the X51v (line bytes per 5 s against passes); ITL's meaning is the PXA27x developer's manual's (FCR), not yet checked against a run at 32.

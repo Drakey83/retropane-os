@@ -41,6 +41,37 @@ pub(super) fn hs_up(b: &Bt) -> bool {
     })
 }
 
+/// Bluetooth's receiver off before any game (R748: it fills memory the
+/// game's run freezes), what it had taken heard by the service first, so
+/// no answer is lost between the OS and the game.
+#[inline(never)]
+pub(super) fn bt_line_held(b: &mut Bt) {
+    let Some(port) = b.port.as_mut() else { return };
+    port.hold_rx(true);
+    let at = b.scratch.len().saturating_sub(8192);
+    // (2 KB held at most: 8 bytes an event)
+    for _ in 0..256 {
+        let more = b.svc.poll(
+            port,
+            &mut b.scratch[at..],
+            &mut rp_bt::obex::NoFiles,
+            music_ms(),
+            &mut |_| {},
+            &mut |_| {},
+        );
+        if !more {
+            break;
+        }
+    }
+}
+
+/// The receiver on again after the game.
+pub(super) fn bt_line_back(b: &mut Bt) {
+    if let Some(port) = b.port.as_mut() {
+        port.hold_rx(false);
+    }
+}
+
 /// M7b: the headset's stream for a game (`rp_bt::handover`): the OS's
 /// chime dropped, the stream started if paused (its answer awaited up
 /// to 400 ms), every send finished; the record's length in `out` (0:

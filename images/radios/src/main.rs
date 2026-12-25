@@ -179,6 +179,14 @@ mod image {
 
     static BUFS: rt::Slot<Bufs> = rt::Slot::new();
     static PORT: rt::Slot<Uart> = rt::Slot::new();
+    static RX_ROOMS: [rt::Slot<rp_bt_x51v::RxRoom>; 2] = [rt::Slot::new(), rt::Slot::new()];
+
+    /// Bluetooth's receives by DMA, once.
+    fn receiver() -> Option<&'static mut rp_bt_x51v::Rx> {
+        let a = RX_ROOMS[0].put_with(rp_bt_x51v::RxRoom::new)?;
+        let b = RX_ROOMS[1].put_with(rp_bt_x51v::RxRoom::new)?;
+        rp_bt_x51v::rx_by_dma([a, b])
+    }
     static SESSION: rt::Slot<Option<Session<'static>>> = rt::Slot::new();
 
     /// The saved network's passphrase, wiped at the end.
@@ -1176,7 +1184,7 @@ mod image {
         let mut rx = port.take_rx();
         for k in 1..=3 {
             if k == 2
-                && let Some(r) = rx.take().or_else(rp_bt_x51v::rx_by_dma)
+                && let Some(r) = rx.take().or_else(receiver)
             {
                 port.give_rx(r);
             }
@@ -1592,7 +1600,7 @@ mod image {
                 for look in [0u64, 16, 33] {
                     looped(out, port, w.as_deref_mut(), (handle, piece, held, look));
                 }
-                match rp_bt_x51v::rx_by_dma() {
+                match receiver() {
                     Some(rx) => {
                         port.give_rx(rx);
                         let _ = writeln!(out, "  the receives by DMA from here:");
