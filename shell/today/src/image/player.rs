@@ -1097,6 +1097,14 @@ fn art_ask(
         if small != key
             && let Some(n) = had(card, small, out)
         {
+            // (kept by the big one's key too, once: the next start's first
+            // look finds it, no song opened and no folder walked)
+            let kept = art::also(&mut *card, at, side, key, out);
+            let _ = rp_logln!(
+                RunLog,
+                "card files: song {}'s kept cover known by its big one too: {kept:?} (R1109)",
+                song.unwrap_or(0)
+            );
             return Ok(n);
         }
     }
@@ -1186,10 +1194,10 @@ pub(super) fn song_ask(
             if what == b"CARDPICK" {
                 // (chosen by hand: over its songs' own covers too)
                 covers_clear();
-                return rp_today::cardfiles::keep_cover_from(
-                    &mut *card, at, &song, k, scratch, piece,
-                )
-                .map(|()| 0);
+                rp_today::cardfiles::keep_cover_from(&mut *card, at, &song, k, scratch, piece)?;
+                // (a big cover of its songs' own may still name the picture
+                // it had: R1109)
+                return rp_today::coverart::forget(&mut *card, at).map(|()| 0);
             }
             COVERS_AT.with(|p| p.as_deref_mut().map(|p| p.album_changed(n)));
             rp_today::cardfiles::keep_cover(&mut *card, at, &song, k, scratch, piece, body)
