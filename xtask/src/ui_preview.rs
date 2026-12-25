@@ -270,6 +270,17 @@ pub fn run(root: &Path) -> Result<(), String> {
                 eprintln!("    through a panel in {}: {c}", m.name);
             }
         }
+        // R1111: the player's whole screen is turned, 640 x 480, which the
+        // shell's upright screens can't hold.
+        for way in 1..=3 {
+            let name = format!("film-full-{way}");
+            if name.contains(&only) {
+                let rgb = crate::music_mockups::film::full(way);
+                std::fs::write(out.join(format!("{name}.png")), png_rgb(640, 480, &rgb))
+                    .map_err(|e| format!("{name}: {e}"))?;
+                n += 1;
+            }
+        }
         eprintln!(
             "    ui-preview: {n} mock-ups holding `{only}` in {}",
             out.display()

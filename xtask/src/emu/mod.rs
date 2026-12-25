@@ -3324,6 +3324,7 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
         .join("armv5te-x51v-none-eabi/release")
         .join(image);
     crate::size::check_variant(&elf, image)?;
+    crate::stacks::check_variant(&elf, image)?;
     let out = emu_dir(root)?.join(format!("{image}-{name}.bin"));
     crate::sdkit::raw_binary(&elf, &out)?;
     // The ELF beside it, for its addresses (`check_chain`, `symbols`).

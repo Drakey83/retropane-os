@@ -22,11 +22,15 @@
 //!
 //! Pure: no hardware access; the test image writes these values.
 
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
 mod tests;
+
+pub mod idct;
+pub mod twin;
+pub mod unit;
 
 /// The decoder's registers, as an offset into the 2700G register window
 /// RetroPane maps (`0x0FFE0000`): `0x0FFE3000`.
@@ -625,6 +629,12 @@ impl Fifo {
     #[must_use]
     pub const fn coefficient_room(&self) -> u32 {
         Self::COEFFICIENT.saturating_sub(self.coefficient) * 2
+    }
+
+    /// Free residual space in words (as [`Self::command_room`]).
+    #[must_use]
+    pub const fn residual_room(&self) -> u32 {
+        Self::RESIDUAL.saturating_sub(self.residual) * 2
     }
 }
 

@@ -1909,6 +1909,9 @@ fn codegen_variant(image: &str, rest: &[String]) -> Result {
         .join("armv5te-x51v-none-eabi/release")
         .join(image);
     let bin = root.join(&dir).join(format!("{image}.bin"));
+    // This is the way a bench image goes to the X51v: never one that must
+    // hang there.
+    stacks::check_variant(&elf, image)?;
     sdkit::raw_binary(&elf, &bin)?;
     let bytes = std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
     let s = size::measure(&bytes)?;

@@ -790,6 +790,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-film"
+version = "0.0.0"
+dependencies = [
+ "rp-aac",
+ "rp-audio",
+ "rp-audio-x51v",
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-mved",
+ "rp-drv-pxa-gpio",
+ "rp-drv-wm8750",
+ "rp-hal-api",
+ "rp-hal-mem",
+ "rp-hal-pxa27x",
+ "rp-hal-simd",
+ "rp-hal-x51v",
+ "rp-image",
+ "rp-mp3",
+ "rp-mpeg4",
+ "rp-video",
+]
+
+[[package]]
 name = "rp-flac"
 version = "0.0.0"
 dependencies = [
@@ -1284,6 +1307,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-mpeg4"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-mem",
+]
+
+[[package]]
 name = "rp-mved"
 version = "0.0.0"
 dependencies = [
@@ -1297,6 +1327,8 @@ dependencies = [
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
+ "rp-mpeg4",
+ "rp-video",
 ]
 
 [[package]]
@@ -1825,6 +1857,16 @@ version = "0.0.0"
 dependencies = [
  "rp-fat",
  "rp-hal-api",
+]
+
+[[package]]
+name = "rp-video"
+version = "0.0.0"
+dependencies = [
+ "rp-aac",
+ "rp-drv-mved",
+ "rp-mp3",
+ "rp-mpeg4",
 ]
 
 [[package]]

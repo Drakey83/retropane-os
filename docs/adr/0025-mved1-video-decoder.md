@@ -136,6 +136,16 @@ while the decoder writes 2700G memory; docs/hw/2700g.md G19), the results
 screen's prompt, the log on the card (the loader's card log). Budget 42 ->
 50 KiB. `emu-mved` passes.
 
+## As built (the driver, 2026-12-25)
+
+`rp_drv_mved::unit`: a frame begun, its words sent by the room the queues
+report, its end polled, every wait bounded (50 ms) and followed by a reset
+that leaves the unit ready. `twin` is the unit in software, for the tests
+and the emulator. S9 ran on the X51v (2700g.md "The decoder at a whole
+frame's work"); S10 ran there too: whole films, and the chip's own
+transform found from them ("Whole films"). What plays
+films, and the formats' ruling, is ADR-0042.
+
 ## The four lenses
 
 | Lens | Effect |

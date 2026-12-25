@@ -1,0 +1,18 @@
+[package]
+name = "rp-video"
+description = "Video playback (ADR-0025): AVI and MP4 files read ahead, their MPEG-4 pictures drawn by the 2700G's decoder into frames the display's video plane shows, timed by the sound"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-mpeg4 = { path = "../../lib/mpeg4" }
+rp-drv-mved = { path = "../../drivers/mved" }
+# A film's sound (`sound`), by the Music app's own decoders.
+rp-mp3 = { path = "../../lib/mp3" }
+rp-aac = { path = "../../lib/aac" }
+
+[lints]
+workspace = true

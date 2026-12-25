@@ -2140,6 +2140,12 @@ pub fn boot_loader_mved(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `rp-mved` S10: the sum over `services/video/testdata/small.avi`'s
+/// pictures as `cargo run -p rp-video --example decode` prints it.
+const S10_SUM: &str = "sum 0xc498421d";
+/// `rp-film`'s two small films: every picture the PC's, every play right.
+const FILM_RESULT: &str = "RESULT: 2 of 2 films right in every picture; 6 of 6 plays";
+
 /// `rp-mved`'s two unattended runs for R618 and `rp-glesfeat`'s V5
 /// (`RP_GLESFEAT_V=2`), before any goes to the device: S6's fifth (`RP_MVED_S6=5`: the set-up word's size code 0 with
 /// select bits 3 and 5) and S8 (`RP_MVED_S8`: what sets `SINTSTAT`'s
@@ -2168,11 +2174,54 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
             12,
             "put back: the unit reset",
         ),
+        // The decoder isn't modelled: S9a's first frame times out, the
+        // rest is refused, S9d runs on the modelled planes.
+        (
+            "rp-mved",
+            "RP_MVED_S9",
+            "1",
+            "S9",
+            5,
+            "put back: the unit reset",
+        ),
+        // S10's two small films; the chip draws nothing here, its twin does
+        // (the sum of its pictures is checked below).
+        (
+            "rp-mved",
+            "RP_MVED_S10",
+            "small",
+            "S10 small",
+            2,
+            "put back: the unit reset",
+        ),
+        // The playback engine whole: the twin draws, the mixer keeps time,
+        // the plane is pointed at each picture.
+        (
+            "rp-film",
+            "RP_FILM",
+            "small",
+            "PLAYED",
+            3,
+            "put back: the decoder",
+        ),
+        // And with no decoder at all: given up on, everything put back.
+        (
+            "rp-film",
+            "RP_FILM",
+            "chip",
+            "EVERY",
+            2,
+            "put back: the decoder",
+        ),
         // The fork has no 3D core: V5 is checked to come up and return.
         ("rp-glesfeat", "RP_GLESFEAT_V", "2", "", 1, ""),
         // V again with the status word read before each case (R618).
         ("rp-glesfeat", "RP_GLESFEAT_V", "1", "", 1, ""),
     ] {
+        // `RETROPANE_MVED_ONLY=RP_MVED_S9` checks one of them.
+        if std::env::var("RETROPANE_MVED_ONLY").is_ok_and(|only| only != flag) {
+            continue;
+        }
         let bin = variant_image_with(root, image, (flag, value), None)?;
         let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
         let output = boot(
@@ -2203,6 +2252,18 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
         // its whole frame as changed and the 64 KB run log fills: its
         // "put back" line is then among what was dropped.
         let full = log.contains("run log full");
+        // The film path and the twin, end to end: the sum `decode` gives on
+        // the PC (`services/video/examples/decode.rs`).
+        if flag == "RP_MVED_S10"
+            && !(log.contains(S10_SUM) && log.contains("by the twin: ran true, exact true"))
+        {
+            return Err(format!(
+                "mved {flag}: the twin's pictures are not the PC's:{log}"
+            ));
+        }
+        if value == "small" && flag == "RP_FILM" && !log.contains(FILM_RESULT) {
+            return Err(format!("film: not {FILM_RESULT:?}:{log}"));
+        }
         if seen < count || !(full || log.contains(back)) {
             return Err(format!(
                 "mved {flag}: {seen} of {count} {want:?} lines, or the unit not put back:{log}"

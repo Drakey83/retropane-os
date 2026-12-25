@@ -18,6 +18,8 @@ row with every new ADR that decides an area of code.
 | drivers/mbx3d/ | 0024, 0026, 0035 |
 | drivers/mbx3d-render/ | 0024, 0026, 0035 |
 | drivers/mved/ | 0025 |
+| lib/mpeg4/ | 0025, 0042 |
+| services/video/ | 0042 |
 | drivers/pxa-udc/ | 0012, 0013, 0014, 0037 |
 | drivers/usb-msc/ | 0014 |
 | drivers/usb-mtp/ | 0014, 0037 |
@@ -55,6 +57,7 @@ row with every new ADR that decides an area of code.
 | boot/mbx/ | 0023 |
 | boot/mbx-blend/ | 0023, 0030 |
 | boot/mved/ | 0025 |
+| images/film/ | 0025, 0042 |
 | boot/clocks/ | 0031, 0035 |
 | boot/noise/ | 0029 |
 | boot/tone/ | 0032 |

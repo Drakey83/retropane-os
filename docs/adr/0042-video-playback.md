@@ -1,0 +1,102 @@
+# ADR-0042: Playing films: the 2700G draws, the sound keeps time, the display takes the decoder's own frames
+
+- **Status:** **Accepted: Claude's call (the owner's delegation
+  2026-11-30)**: the engine, the formats and their order are technical;
+  the player's screen is a look and stays the owner's (R1111). He can
+  reopen any rule.
+- **Date:** 2026-12-25
+- **Related:** ADR-0025 (the decoder's bring-up, which left this to "its
+  own ADR"), ADR-0032 (the audio service), ADR-0027 (the 2700G's memory),
+  ADR-0034 (the compositor), ADR-0005 (64 MB); `docs/hw/2700g.md` "The
+  MVED1 video decoder", S0 to S10.
+
+## In plain words
+
+A film is a file with pictures and sound mixed together. The CPU reads it
+and works out what each block of a picture is; the 2700G's own video
+decoder does the arithmetic and writes the picture into its memory; and
+the display shows that same memory. No picture is ever copied by the CPU.
+
+## What others do
+
+| | The way | What it costs here |
+|---|---|---|
+| Dell's library (Windows Media Player 10) | Polls one queue 100 times, then sleeps 1 ms; decoder and player wait for each other | Idle CPU inside every picture |
+| TCPMP, the best player of its day on this device | The CPU transforms and predicts, or its 2700G plug-in feeds the same unit; rotated and scaled by the CPU or an overlay | Most of a 520 MHz core for 320 x 240 |
+| FFmpeg and the desktop players | A table of 64 coefficients a block, a thread a stage, pictures and packets counted in dozens; an MP4's tables all in memory | Megabytes, and passes over the same data |
+
+## Decision
+
+1. **Formats.** MPEG-4 Part 2 first (Xvid, DivX, FFmpeg's `mpeg4`, 3GP's
+   simple profile), in AVI and MP4, with MP3, AAC or PCM sound: the unit's
+   transform and half-pixel filter are MPEG's exactly, and it is what the
+   device's owners' films are in. MPEG-2 and WMV9 are within the unit's
+   reach (ADR-0025) and come after. H.264 is not: its transform and
+   filters are none of the unit's, so LegacySync converts such a film on
+   the PC.
+2. **The parser writes the unit's words.** A coefficient is written once,
+   as the word the decoder takes (`lib/mpeg4`); there is no block table.
+   Quarter-pixel vectors and global motion are refused by name: the
+   unit's quarter filter is VC-1's, and a wrong filter drifts.
+3. **The display shows the decoder's frames as they are.** Side by side
+   chroma goes on the video plane with `VUBASE` bit 31 clear (run
+   night-video-mved-s9-0001: the same signature as the plane's usual
+   layout). A shown frame is not drawn in until the refresh after the one
+   that replaced it. A new picture is three registers, posted as one
+   register load list: the chip changes them itself in the blank (run
+   blend-0011), so no picture tears however busy the CPU is, and the next
+   is asked for only once the last was taken.
+4. **Turned by the decoder.** The panel is upright, a film lies down. The
+   picture is turned in the coefficients and vectors, before it is drawn:
+   a transposed block is the transposed coefficients, a mirrored one has
+   its odd ones negated. No pass over the pixels exists at all.
+5. **The sound is the clock** ([`play::Clock`]): the wall clock between
+   the mixer's readings, pulled an eighth of the error at a time. A sound
+   frame that can't be decoded gives its own length of silence
+   (`services/video/src/sound.rs`), so the clock never slips.
+6. **Late pictures.** A B picture that is late is passed over before it is
+   parsed; an anchor is drawn and not shown; 400 ms behind, the film jumps
+   to the newest key picture already read. Sound is never given up for a
+   picture. A place sought shows the picture that is up at that time, not
+   the key picture before it nor the next one.
+7. **Memory.** The CPU's: one ring of packets (512 KB to 1 MB by the
+   film's rate), a 32 KB window over the file, 64 KB of decoder,
+   6 KB for the parts of an MP4's tables being read, 7.5 KB for a cut
+   sound frame and its samples. All of it is lent or
+   made in place: none passes over the stack. The
+   2700G's: five frames at least, up to eight; a 640 x 480 one is 540 KB,
+   so 2.6 to 4.2 MB of the 16 MB, given back when the film closes.
+   Nothing is allocated from a number in the file.
+8. **One owner.** The unit, its clock and its frames belong to the player
+   while a film is open, and go back reset and unclocked.
+9. **Damage.** A damaged picture always comes out whole (the missing part
+   from the picture before); a stopped unit is reset and the film goes on;
+   eight stops in a row end it.
+
+## Security
+
+A film is untrusted. Every offset is checked against the file and its box;
+vectors are clamped to the unit's reach and frames to the memory given, so
+no film can make the unit, a bus master, write elsewhere; damaged files run
+in the host tests (6,000 rounds in `lib/mpeg4`, 240 whole films in
+`services/video`).
+
+## Proof
+
+- **On the PC:** the unit's software twin draws 13 generated films; they
+  agree with FFmpeg's (`tools/video/compare.py`).
+- **In the emulator:** `rp-film` (`cargo xtask emu-mved-r618`) plays two
+  films whole with the twin drawing: every picture the PC's, the real
+  mixer as the clock, held up, sought in. Its strict checks found three
+  faults the host tests had missed (2026-12-25): a seek one picture late,
+  an AVI's seek just before a key picture, and the late-film jump firing in
+  a seek's run-up; all 50 places of both test films are now tested.
+- **On the X51v (2026-12-25):** `rp-mved` S9 (edges, speed, the plane) and
+  S10 (ten films decoded); `rp-film` played three films with sound, all
+  seven plays as they must be: every picture shown, held up and sought in.
+  Its pictures were a level off the twin's here and there, which was the
+  twin's transform: with the chip's own, all 18 logged ones are the PC's
+  byte for byte, and a second run held all 534: every one exact. Not
+  shown yet: that the one underrun some plays flag is only the plane's
+  switch-on. Numbers in 2700g.md
+  "Whole films".

@@ -132,6 +132,49 @@ fn run(tool_name: &str, args: &[&str], elf: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// A frame bigger than the image's whole stack, in an image built with
+/// flags of its own (a bench step, a check's build). [`check`] builds only
+/// the plain images, so `rp-mved`'s film run (`RP_MVED_S10`, 2026-12-25)
+/// reached the emulator with a 45 KB frame on a 16 KB stack and hung there
+/// without a word. Read off the disassembly, about a second an image.
+///
+/// # Errors
+/// Such a frame, or a tool not run.
+pub fn check_variant(elf: &Path, image: &str) -> Result<(), String> {
+    let raw = symbols(&run("llvm-nm", &["-n", "--defined-only"], elf)?);
+    let sym = |s: &str| raw.iter().find(|(_, n)| n == s).map(|(a, _)| *a);
+    let Some(stack) = sym("__stack_top")
+        .zip(sym("__stack_bottom"))
+        .and_then(|(t, b)| t.checked_sub(b))
+    else {
+        return Ok(());
+    };
+    let text = run("llvm-objdump", &["-d", "-C", "--no-show-raw-insn"], elf)?;
+    let over: Vec<String> = past(&crate::frames::big_frames(&text), stack)
+        .into_iter()
+        .filter(|(f, _)| !crate::frames::REVIEWED.contains(&format!("{image}: {f}").as_str()))
+        .map(|(f, b)| format!("{f}: {b} B"))
+        .collect();
+    if over.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} ({}): frames bigger than its whole {stack} B stack (make the value in place, `rp_hal_mem::in_place!`, or lend its room):\n  {}",
+        image,
+        elf.display(),
+        over.join("\n  ")
+    ))
+}
+
+/// Those of `frames` that a stack of `stack` bytes can't hold at all.
+fn past(frames: &[(String, u32)], stack: u32) -> Vec<(String, u32)> {
+    frames
+        .iter()
+        .filter(|(_, b)| *b >= stack)
+        .cloned()
+        .collect()
+}
+
 /// `llvm-readobj --stack-sizes`: each function's frame, by mangled name
 /// (several names for one body when the linker folded them).
 pub fn frame_sizes(readobj: &str) -> HashMap<String, u32> {
@@ -558,6 +601,14 @@ mod tests {
 
     /// The fence that called itself on the X51v (2026-12-16) is refused; a
     /// program's own recursion is not.
+    #[test]
+    fn a_frame_the_stack_cannot_hold_is_named() {
+        let text = "a8008500 <put_with>:\na8008510: \tsub\tsp, sp, #45056\n\
+                    a8009e00 <open>:\na8009e04: \tsub\tsp, sp, #8192\n";
+        let frames = crate::frames::big_frames(text);
+        assert_eq!(super::past(&frames, 16_384), [("put_with".into(), 45_056)]);
+    }
+
     #[test]
     fn a_runtime_function_that_calls_itself_is_named() {
         let to = |c: &[&str]| Calls {
