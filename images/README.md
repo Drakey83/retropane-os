@@ -17,3 +17,4 @@ loader, the kernel, the hardware tests) stay in `boot/`.
 | `audio-s1` (`rp-audio-s1`) | The audio service's S1 test image (a guided device run) | ADR-0032 S1 |
 | `audio-s2` (`rp-audio-s2`) | The audio service's S2 test image: the mixer, a guided device run | ADR-0032 S2 |
 | `film` (`rp-film`) | Films played whole, unattended: the decoder, the video plane, the sound as the clock | ADR-0042 |
+| `mved` (`rp-mved`) | The 2700G's video decoder, step by step: registers, blocks, whole frames, whole films | ADR-0025 |
