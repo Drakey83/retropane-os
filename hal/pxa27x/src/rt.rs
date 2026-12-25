@@ -2812,6 +2812,18 @@ pub fn take_gpio_irq(pin: u8, edge: Edge) -> Option<IrqLine> {
     })
 }
 
+/// Whether claimed GPIO `pin`'s edge came since the last look, taking it
+/// and arming `edge` again: for the kernel in its preempt hook, while the
+/// line's owner is frozen under a game (R960).
+#[inline(never)]
+pub fn gpio_edge_again(pin: u8, edge: Edge) -> bool {
+    let came = with_dispatch(|d| d.take_gpio_signal(pin));
+    if came {
+        gpio_edges().arm(pin, edge);
+    }
+    came
+}
+
 impl IrqLine {
     /// The id the signal hook gets for this line: the controller source
     /// number, or `soc::gpio_line(pin)` for a GPIO edge.
@@ -3054,6 +3066,66 @@ pub fn map_test_section(virt: u32, phys: u32) -> bool {
         crate::cpu::clean_range(entry as u32, 4);
     }
     crate::cpu::invalidate_tlb_all();
+    true
+}
+
+/// Reads 2700G local memory from byte `offset` into `dst` through a cached
+/// view, so the bus sees 32-byte line fills in place of single words (R25).
+/// The view is one MiB at a time at `0xC0000000` (an address the bring-up
+/// map leaves unmapped), made for the copy and taken away after it. Only
+/// reads go through it, and its lines are discarded before and after, so no
+/// line can be stale or ever written back over the chip's picture. False
+/// (nothing read) unless `offset` and `dst` are whole cache lines, the range
+/// lies in the 16 MiB, and the view's address is free.
+pub fn read_local_by_lines(offset: u32, dst: &mut [u32]) -> bool {
+    const VIEW: u32 = 0xC000_0000;
+    const CS3: u32 = 0x0C00_0000;
+    const MIB: u32 = 1 << 20;
+    let Ok(len) = u32::try_from(4 * dst.len()) else {
+        return false;
+    };
+    let line = crate::cpu::LINE - 1;
+    if (offset | len | dst.as_ptr() as u32) & line != 0
+        || offset.checked_add(len).is_none_or(|end| end > 16 * MIB)
+    {
+        return false;
+    }
+    let entry = crate::mmu::L1_TABLE as usize + 4 * (VIEW >> 20) as usize;
+    let entry = entry as *mut u32;
+    // SAFETY: a word of the bring-up table (reserved SDRAM, identity
+    // mapped, boot/link.x), only read here.
+    if unsafe { entry.read_volatile() } != 0 {
+        return false;
+    }
+    let map = |word: u32| {
+        // SAFETY: the same word, for an address nothing else maps or uses
+        // (checked above): no running code's view moves.
+        unsafe { entry.write_volatile(word) };
+        crate::cpu::clean_range(entry as u32, 4);
+        crate::cpu::drain_write_buffer();
+        crate::cpu::invalidate_tlb_all();
+    };
+    let mut at = 0;
+    while at < len {
+        let from = offset + at;
+        let n = (len - at).min(MIB - from % MIB);
+        let view = VIEW + from % MIB;
+        map(crate::mmu::section(CS3 + from, crate::mmu::Memory::Normal));
+        crate::cpu::invalidate_range(view, n);
+        // SAFETY: `view..view + n` is mapped to local memory just above and
+        // is plain memory to read; `dst` holds `len` bytes, `at + n <= len`,
+        // and SDRAM never overlaps chip select 3.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                view as *const u32,
+                dst.as_mut_ptr().add(at as usize / 4),
+                n as usize / 4,
+            );
+        }
+        crate::cpu::invalidate_range(view, n);
+        map(0);
+        at += n;
+    }
     true
 }
 

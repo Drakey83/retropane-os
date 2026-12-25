@@ -577,6 +577,123 @@ fn the_transform_is_the_ideal_one_on_the_x51v() {
     }
 }
 
+/// [`crate::idct::chip`] against run night-mved-s10-0001's fourteen
+/// frames of 96 blocks (`rp-mved` S9a, the same seeds): the samples that
+/// were not the ideal's nearest level, how many ties went up, and how many
+/// samples lay past a byte. The ties were not used to find the transform.
+#[test]
+fn the_chips_transform_counts_as_the_x51vs() {
+    use crate::idct::{chip, ideal, nearest};
+    // Intra, coefficients, largest, seed; off, ties, ties up, past.
+    const RUN: [(bool, u32, u32, u32, [u32; 4]); 14] = [
+        (true, 0, 0, 0, [0, 3072, 3072, 0]),
+        (false, 0, 0, 0, [0, 3072, 3072, 0]),
+        (true, 3, 300, 0x1111_1111, [10, 72, 37, 0]),
+        (false, 3, 300, 0x2222_2222, [20, 46, 22, 5]),
+        (false, 6, 200, 0x3333_3333, [32, 52, 21, 5]),
+        (true, 6, 200, 0x4444_4444, [24, 57, 33, 1]),
+        (false, 12, 120, 0x5555_5555, [39, 47, 19, 1]),
+        (true, 12, 120, 0x6666_6666, [38, 61, 27, 0]),
+        (false, 30, 70, 0x7777_7777, [34, 68, 38, 0]),
+        (true, 30, 70, 0x1234_5678, [42, 50, 24, 0]),
+        (false, 64, 50, 0x8765_4321, [39, 37, 14, 0]),
+        (false, 64, 5, 0x0BAD_CAFE, [47, 51, 30, 0]),
+        (false, 2, 1000, 0x0F0F_0F0F, [30, 76, 45, 1444]),
+        (false, 1, 2047, 0x7E57_AB1E, [64, 96, 80, 2248]),
+    ];
+    for (intra, n, most, mut seed, want) in RUN {
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut got = [0; 4];
+        for b in 0..96i16 {
+            let mut block = [0i16; 64];
+            let mut used = 0u64;
+            if n == 0 {
+                block[0] = 4 * b - if intra { 0 } else { 192 };
+            }
+            let level = |m: u32, next: &mut dyn FnMut() -> u32| {
+                ((next() >> 8) % (2 * m + 1)) as i16 - m as i16
+            };
+            if n != 0 && intra {
+                block[0] = 1024 + level(200, &mut next);
+                used = 1;
+            }
+            while used.count_ones() < n {
+                let mut at = next() as usize >> 9 & 63;
+                while used >> at & 1 != 0 {
+                    at = (at + 1) & 63;
+                }
+                used |= 1 << at;
+                block[at] = level(most, &mut next);
+            }
+            let base = if intra { 0 } else { 128 };
+            for (v, ours) in ideal(&block).into_iter().zip(chip(&block)) {
+                let ours = (ours + base).clamp(0, 255);
+                let (near, tie) = nearest(v);
+                got[3] += u32::from(!(0..=255).contains(&(near + base)));
+                let near = (near + base).clamp(0, 255);
+                got[0] += u32::from(ours != near && !(tie && ours == near - 1));
+                got[1] += u32::from(tie);
+                got[2] += u32::from(tie && ours == near);
+            }
+        }
+        assert_eq!(got, want, "{n} coefficients to {most}, intra {intra}");
+    }
+}
+
+/// Blocks from films `rp-film` played, each with the one sample where a
+/// second pass that drops 3 bits early, as software does, goes wrong. The
+/// frames above can't tell the two apart; the X51v's own sums of the
+/// first six pictures of three films (run night-film-0001) can, and all
+/// 18 are [`crate::idct::chip`]'s.
+#[test]
+fn the_chips_second_pass_drops_no_bits_early() {
+    type Case = (&'static [(usize, i16)], usize, i32);
+    const CASES: [Case; 4] = [
+        (&[(4, 5), (28, 5), (29, -5)], 13, -1),
+        (&[(3, -5), (7, 5), (22, -5), (31, -5), (62, -5)], 22, 2),
+        (
+            &[
+                (0, 33),
+                (1, -9),
+                (7, 5),
+                (8, 13),
+                (16, -5),
+                (25, -5),
+                (41, 5),
+                (55, 5),
+            ],
+            30,
+            5,
+        ),
+        (
+            &[
+                (10, 5),
+                (27, 5),
+                (30, 5),
+                (43, -5),
+                (45, 5),
+                (46, -5),
+                (59, 5),
+                (62, 5),
+            ],
+            55,
+            -2,
+        ),
+    ];
+    for (levels, at, want) in CASES {
+        let mut block = [0; 64];
+        for &(place, level) in levels {
+            block[place] = level;
+        }
+        assert_eq!(crate::idct::chip(&block)[at], want, "{levels:?}");
+    }
+}
+
 /// [`crate::model::predict`] against rows the X51v decoded in run
 /// mved-0002 (S3 cases j, r, l, o, q and t; the reference is
 /// [`crate::noise`], row 24 from x 16).

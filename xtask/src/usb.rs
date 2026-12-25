@@ -1499,6 +1499,7 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
                     println!("{l}");
                 }
                 whole_from_card(root, &lines);
+                its_own_log(&lines, what)?;
                 return run_verdict(&lines);
             }
             if let Some(r) = relay {
@@ -1514,6 +1515,7 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
                     println!("{l}");
                 }
                 whole_from_card(root, &log);
+                its_own_log(&log, what)?;
                 run_verdict(&log)?;
             } else {
                 if log.is_empty() {
@@ -1577,6 +1579,26 @@ fn whole_from_card(root: &Path, lines: &[String]) {
         if let Err(e) = cardlog(root, None, None) {
             eprintln!("    the card log: {e}");
         }
+    }
+}
+
+/// Whether a run log is `what`'s: the loader names the card log it kept on
+/// the log's first lines. R1105 (2026-12-25): an image sent never started,
+/// the loader gave the run before's log when asked, and the load ended as a
+/// pass with another test's answers.
+fn its_own_log(log: &[String], what: &str) -> Result<(), String> {
+    let kept = log.iter().find_map(|l| {
+        let l = l.split_once("[loader: card log ")?.1;
+        l.split_once(" in rplog/")?.0.rsplit_once('-')
+    });
+    match kept {
+        // ("run": the name was lost on its way, the run is still this one)
+        Some((name, n)) if name != "run" && !name.eq_ignore_ascii_case(&card_log_name(what)) => {
+            Err(format!(
+                "{what} didn't run: the log above is {name}-{n}'s, the run before it. Load it again"
+            ))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -2655,6 +2677,31 @@ mod tests {
         // "dir" as UTF-16LE is 64 00 69 00 72 00.
         assert_eq!(encode_command("dir"), "ZABpAHIA");
         assert_eq!(encode_command("ab"), "YQBiAA==");
+    }
+
+    /// R1105: the log of the run before never passes as this image's.
+    #[test]
+    fn the_run_befores_log_is_not_this_images() {
+        let log = |name: &str| {
+            vec![
+                "[loader: image intact after the cache flush]".to_string(),
+                format!("[loader: card log {name} in rplog/ on the SD and CF cards]"),
+                "all steps OK".to_string(),
+            ]
+        };
+        let flip = "C:/images/night-2700g-flip.bin";
+        let said = its_own_log(&log("night-2700g-line-0001"), flip).unwrap_err();
+        assert!(said.contains("night-2700g-line-0001"), "{said}");
+        assert!(its_own_log(&log("night-2700g-flip-0002"), flip).is_ok());
+        assert!(its_own_log(&log("today-0276"), "target/os/rp-today.bin").is_ok());
+        assert!(
+            its_own_log(&log("run-0003"), flip).is_ok(),
+            "a name lost on its way"
+        );
+        assert!(
+            its_own_log(&["all steps OK".into()], flip).is_ok(),
+            "no card log kept"
+        );
     }
 
     /// READY before the run log is not a hang (2026-10-15: a deliberate

@@ -150,8 +150,9 @@ that every layout `mkfs` writes is mounted, written and checked by
   size); the FAT padded so the data area starts on that boundary. Pros:
   each cluster sits inside one erase block; the SD Association's
   formatter does this, Windows doesn't. Cons: up to 4 MiB unused.
-  The SD card's own AU size (its SD status, ACMD13) is not read yet: a
-  follow-up (it replaces the guess, the code takes the value as input).
+  The SD card's own AU size (its SD status, ACMD13) is read
+  (`SdCard::allocation_unit`) and replaces the guess where the card gives
+  one and the layout takes it.
 - B: Windows' 1 MiB start, data area unaligned.
 
 **Q4. A card that holds boot files (the SD card's loader and HaRET, the

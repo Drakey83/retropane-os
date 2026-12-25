@@ -80,6 +80,10 @@ pub const SYS_DMA: u32 = 10;
 /// thread's timed wait (G7a-2: the screen pump a bare image ran from a
 /// timer interrupt).
 pub const SYS_SLEEP: u32 = 11;
+/// [`SYS_SLEEP`]'s `r1`, for Game Mode's game: the sleep also ends at the
+/// 2700G's interrupt line (R960: its TA or its render done), and `r0` comes
+/// back 1 when that ended it.
+pub const SLEEP_GPU_LINE: u32 = 1;
 /// Game Mode's game only (G7a-2): `r0` 0 locks the I-cache lines of its
 /// own code at `r1`, `r2` bytes (at most [`ICACHE_LOCK_MOST`] in all);
 /// 1 unlocks them all. The kernel unlocks them on every way out.
@@ -386,6 +390,14 @@ pub fn thread_index(sp: u32) -> u32 {
 #[must_use]
 pub fn sleep(ticks: u32) -> u32 {
     arch::syscall(SYS_SLEEP, ticks, 0, 0, 0)
+}
+
+/// [`sleep`] that the 2700G's interrupt line also ends
+/// ([`SLEEP_GPU_LINE`]): 1 if the line did, 0 if the time did, or an error
+/// code.
+#[must_use]
+pub fn sleep_or_gpu(ticks: u32) -> u32 {
+    arch::syscall(SYS_SLEEP, ticks, SLEEP_GPU_LINE, 0, 0)
 }
 
 /// Locks (`op` 0) this game's code at `addr`, `len` bytes, in the I-cache,

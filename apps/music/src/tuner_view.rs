@@ -111,17 +111,12 @@ pub fn paint_tile(k: u32, out: &mut [u32], side: usize) {
 /// A tile's two colors (LegacySync's sleeve's, `radio::sleeve::colors`).
 #[must_use]
 pub fn tile_colors(k: u32) -> (u32, u32) {
-    match k {
-        PLAIN => (super::SLEEVE, 0xFF8A_7CB8),
-        0 => (0xFFDB_42A8, 0xFF29_9EDB),
-        1 => (0xFF1A_295C, 0xFFDB_9433),
-        2 => (0xFF1F_334D, 0xFF9E_BDDB),
-        3 => (0xFF57_3D75, 0xFFF0_9E85),
-        4 => (0xFF1A_0F4D, 0xFF33_DBC7),
-        5 => (0xFF8F_4D1F, 0xFFF0_CC75),
-        6 => (0xFF9E_141A, 0xFF33_3847),
-        _ => (0xFFF5_851A, 0xFFCC_2452),
-    }
+    // (the recorder's player has the same table: R1101)
+    let pairs = &rp_app::turn::PAIRS;
+    pairs[match k {
+        PLAIN => 8,
+        k => k.min(7) as usize,
+    }]
 }
 
 /// The stations the dial holds, as it stands: the saved, or LegacySync's
@@ -655,6 +650,8 @@ impl<H: Host> View<'_, H> {
         let page = cloud.filter(|c| band.list() == Some(c.list) && c.load == Load::Ready);
         let mut names = [(0i32, [0u8; 16], 0usize); 8];
         let mut nn = 0;
+        // the name whose first station isn't known, and where it is said
+        let mut begun = None;
         let mut add = |i: u32, w: &[u8]| {
             let d = i64::from(i) - i64::from(needle);
             if nn < names.len() && d.abs() <= i64::from(half) + 40 {
@@ -690,12 +687,29 @@ impl<H: Host> View<'_, H> {
                     .map(|s| s.group())
             };
             if grouped {
+                // (a name begins at a station only where the one before it
+                // is known to be of another, or it is the first: the dial's
+                // left edge, and the first station read while a page comes,
+                // stood tall and stayed there as the scale turned, R1112)
                 let mut last: &[u8] = b"";
-                for d in -half..=half {
-                    if let Some(g) = group(d).filter(|g| *g != last) {
+                let mut before = false;
+                for d in -half - 1..=half {
+                    let g = group(d);
+                    if let Some(g) = g.filter(|g| *g != last) {
                         last = g;
-                        add((i64::from(needle) + i64::from(d)) as u32, g);
+                        let i = i64::from(needle) + i64::from(d);
+                        if before || i == 0 {
+                            // (one beginning right at the edge is its own)
+                            begun = begun.filter(|b| *b != d);
+                            add(i as u32, g);
+                        } else {
+                            // begun off the dial: said at its left edge
+                            let d = if d > 0 { d } else { -half };
+                            begun = Some(d);
+                            add((i64::from(needle) + i64::from(d)) as u32, g);
+                        }
                     }
+                    before = g.is_some();
                 }
             } else if let Some(g) = group(0) {
                 add(needle, g);
@@ -721,7 +735,7 @@ impl<H: Host> View<'_, H> {
             half
         });
         let tenth = |d: i32| (i64::from(needle) + i64::from(d)).rem_euclid(10) == 0;
-        let named = |d: i32| grouped && names.iter().any(|m| m.0 == d);
+        let named = |d: i32| grouped && begun != Some(d) && names.iter().any(|m| m.0 == d);
         let at = |d: i32| i32::from(mid) + d * i32::from(TICK);
         let mark = |f: &mut Frame, d: i32, (y, h): (u16, u16)| {
             if let Some(r) = self.s.screen(Rect::new(at(d) as u16, g.y + y, 2, h)) {
@@ -750,7 +764,7 @@ impl<H: Host> View<'_, H> {
                     color: ink,
                 });
                 for m in names.iter().filter(|_| grouped) {
-                    if (d + 1..d + 10).contains(&m.0) {
+                    if begun != Some(m.0) && (d + 1..d + 10).contains(&m.0) {
                         mark(f, m.0, (TALL.0, SHORT.0 - TALL.0));
                         let foot = SHORT.0 + SHORT.1;
                         mark(f, m.0, (foot, TALL.0 + TALL.1 - foot));

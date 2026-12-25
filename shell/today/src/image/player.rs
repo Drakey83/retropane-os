@@ -731,7 +731,10 @@ pub(super) fn card_asked_in(
                     (b'1', 0)
                 }
                 "shut" => (b'1', 0),
-                "ask" => (b'0' + u8::from(crate::osdir::open_ask(rest)), 0),
+                "ask" => {
+                    held::station_soon();
+                    (b'0' + u8::from(crate::osdir::open_ask(rest)), 0)
+                }
                 "state" => (b'S', 0),
                 "take" => {
                     let card = card.as_mut().map(|(c, s)| (c, *s));
@@ -1082,12 +1085,8 @@ fn art_ask(
             art::key_of(&mut |o, b| cover_bytes(info, card, at, k, o, b))?
         }
     };
-    let lies = ART_AT.with(|l| *l).or_else(|| {
-        let l = art::find(&mut *card, at);
-        ART_AT.with(|s| *s = l);
-        l
-    });
-    let mut had = |card: &mut Card, key, out: &mut [u8]| art::get(card, lies?, side, key, out).ok();
+    let lies = art_lies(card, at);
+    let had = |card: &mut Card, key, out: &mut [u8]| art::get(card, lies?, side, key, out).ok();
     if let Some(n) = had(card, key, out) {
         return Ok(n);
     }
@@ -1101,6 +1100,14 @@ fn art_ask(
         if small != key
             && let Some(n) = had(card, small, out)
         {
+            // (kept by the big one's key too, once: the next start's first
+            // look finds it, no song opened and no folder walked)
+            let kept = art::also(&mut *card, at, side, key, out);
+            let _ = rp_logln!(
+                RunLog,
+                "card files: song {}'s kept cover known by its big one too: {kept:?} (R1109)",
+                song.unwrap_or(0)
+            );
             return Ok(n);
         }
     }
@@ -1111,9 +1118,35 @@ fn art_ask(
     Ok(if small == key { 8 } else { 16 })
 }
 
-/// Where the kept covers' file lies on the card, once found: looked for
-/// again as the card's list is (another card, or one back from the PC).
-static ART_AT: rt::Global<Option<u32>> = rt::Global::new(None);
+/// Where the kept covers' file lies on the card, once looked for (`Some`;
+/// inside, that there is none: a miss is kept too, R1109): looked for again
+/// as the card's list is (another card, or one back from the PC).
+static ART_AT: rt::Global<Option<Option<u32>>> = rt::Global::new(None);
+
+/// [`ART_AT`], looked for the first time it is needed.
+#[inline(never)]
+fn art_lies(card: &mut Card, at: u32) -> Option<u32> {
+    ART_AT.with(|l| *l).unwrap_or_else(|| {
+        let l = rp_today::coverart::find(&mut *card, at);
+        ART_AT.with(|s| *s = Some(l));
+        l
+    })
+}
+
+/// [`ART_AT`] found while the OS stands still, before Music asks (R1109:
+/// its first cover waited 112 ms for it on the X51v, today-0277).
+pub(super) fn covers_found(card: &mut Option<(Card, u32)>) {
+    if let Some((c, at)) = card {
+        rp_hal_x51v::cardsink::settle_sd();
+        let t0 = rt::ticks();
+        let found = art_lies(c, *at).is_some();
+        let _ = rp_logln!(
+            RunLog,
+            "card files: the kept covers looked for ahead, there {found}, in {} us",
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+    }
+}
 
 /// `CARDSONG n` (its words), `CARDCOVER n offset` (a piece of its
 /// cover), `CARDKEEP length n` (a found cover kept for its album, its
@@ -1164,10 +1197,10 @@ pub(super) fn song_ask(
             if what == b"CARDPICK" {
                 // (chosen by hand: over its songs' own covers too)
                 covers_clear();
-                return rp_today::cardfiles::keep_cover_from(
-                    &mut *card, at, &song, k, scratch, piece,
-                )
-                .map(|()| 0);
+                rp_today::cardfiles::keep_cover_from(&mut *card, at, &song, k, scratch, piece)?;
+                // (a big cover of its songs' own may still name the picture
+                // it had: R1109)
+                return rp_today::coverart::forget(&mut *card, at).map(|()| 0);
             }
             COVERS_AT.with(|p| p.as_deref_mut().map(|p| p.album_changed(n)));
             rp_today::cardfiles::keep_cover(&mut *card, at, &song, k, scratch, piece, body)
@@ -1933,6 +1966,12 @@ pub(super) mod sound {
                 PARK.with(|p| p.1 = false);
                 continue;
             }
+            // (the check's build without the safety net: the loop refills
+            // alone, everything else as shipped)
+            if !super::super::SOUND_THREAD {
+                let _ = wake.wait(Some(rt::ticks().wrapping_add(200 * super::TICKS_MS)));
+                continue;
+            }
             count(0);
             let asked = rt::ticks();
             // R847 (O5 P6b): the wake one guarded unit over the parts and
@@ -2076,7 +2115,7 @@ pub(super) fn test_chime() -> Option<rp_shell::apps::Sound> {
 /// line has the counts) and the run ended.
 /// The sound test's level on the X51v (`RP_TODAY_SOUND_TEST_VOLUME`,
 /// 0-100), or the saved one.
-const TEST_VOLUME: Option<u32> = match option_env!("RP_TODAY_SOUND_TEST_VOLUME") {
+pub(super) const TEST_VOLUME: Option<u32> = match option_env!("RP_TODAY_SOUND_TEST_VOLUME") {
     Some(v) => match u32::from_str_radix(v, 10) {
         Ok(n) if n <= 100 => Some(n),
         _ => panic!("RP_TODAY_SOUND_TEST_VOLUME: 0-100"),

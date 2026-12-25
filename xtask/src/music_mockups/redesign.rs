@@ -210,7 +210,7 @@ pub(super) fn slab(w: u16, h: u16, rad: f32) -> &'static Image {
 }
 
 /// A glass shelf's front edge, `w` wide, the light of the room along it.
-fn shelf(w: u16) -> &'static Image {
+pub(super) fn shelf(w: u16) -> &'static Image {
     kept(format!("r813shelf{w}"), || {
         let fw = f32::from(w);
         painted(w, 14, |x, y| {

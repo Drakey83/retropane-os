@@ -84,7 +84,7 @@ pub(crate) fn today_screens(
 
     let mem = model::memory();
     let mut gpu = Mbx2dRenderer::new(
-        Bus::new(mem.clone()),
+        Bus::emulator(mem.clone()),
         Mem(mem.clone()),
         Layout::X51V,
         || 0,
@@ -303,7 +303,7 @@ pub(crate) fn today_page_on_planes(
 
     let mem = model::memory();
     let mut gpu = Mbx2dRenderer::new(
-        Bus::new(mem.clone()),
+        Bus::emulator(mem.clone()),
         Mem(mem.clone()),
         Layout::X51V,
         || 0,
@@ -494,7 +494,7 @@ pub(crate) fn today_light(wall: &[u8], style: rp_shell::LightStyle, hour: u8) ->
 
     let mem = model::memory();
     let mut gpu = Mbx2dRenderer::new(
-        Bus::new(mem.clone()),
+        Bus::emulator(mem.clone()),
         Mem(mem.clone()),
         Layout::X51V,
         || 0,
@@ -569,7 +569,7 @@ pub(crate) fn panel_mock_layers(wall: &[u8], light: bool) -> (Vec<u8>, [Vec<u8>;
     // The wallpaper alone, through the 2D model.
     let mem = model::memory();
     let mut gpu = Mbx2dRenderer::new(
-        Bus::new(mem.clone()),
+        Bus::emulator(mem.clone()),
         Mem(mem.clone()),
         Layout::X51V,
         || 0,
@@ -648,7 +648,7 @@ pub(crate) fn today_sky(
 
     let mem = model::memory();
     let mut gpu = Mbx2dRenderer::new(
-        Bus::new(mem.clone()),
+        Bus::emulator(mem.clone()),
         Mem(mem.clone()),
         Layout::X51V,
         || 0,
@@ -711,7 +711,7 @@ pub(crate) fn today_live(
 
     let mem = model::memory();
     let mut gpu = Mbx2dRenderer::new(
-        Bus::new(mem.clone()),
+        Bus::emulator(mem.clone()),
         Mem(mem.clone()),
         Layout::X51V,
         || 0,
@@ -1156,7 +1156,7 @@ pub(crate) fn compare_screens(wall: &[u8]) -> [Vec<u8>; 2] {
 
     let mem = model::memory();
     let mut gpu = Mbx2dRenderer::new(
-        Bus::new(mem.clone()),
+        Bus::emulator(mem.clone()),
         Mem(mem.clone()),
         Layout::X51V,
         || 0,

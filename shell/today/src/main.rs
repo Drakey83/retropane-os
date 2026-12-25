@@ -318,6 +318,10 @@ mod image {
     /// Touch screen chip select and pen interrupt (docs/hw/touch.md).
     const TS_CS: u8 = 24;
     const TS_PENIRQ: u8 = 94;
+    /// The 2700G's interrupt line (docs/hw/2700g.md).
+    const GPU_LINE: u8 = 85;
+    /// Passes the 2700G's line woke (V17), for the run log.
+    static GPU_WAKES: rt::Global<u32> = rt::Global::new(0);
     /// The Power button's line (docs/hw/README.md: GPIO0, 0 at rest; read
     /// as held at 1, the emulator's model, R-row "Power's pressed level"
     /// until a run on the X51v confirms it).
@@ -667,7 +671,9 @@ mod image {
     /// in the loop's sleep between two frames of a movement.
     const STORAGE_PIECE: usize = 8 * 1024;
     /// R779 M1b-2: the sound thread on (`RP_TODAY_SOUND_THREAD=0` builds the
-    /// loop refilling alone, as before).
+    /// loop refilling alone, as before; with `RP_TODAY_SOUND_TEST` the
+    /// threads run and the sound's refills nothing, as the music's decoders
+    /// are a program only a scheduled thread may call since os-slim F5).
     /// R779 M1b-2's emulator check (`cargo xtask emu-today-sound`): song 0
     /// of the card played from 2 s, the loop held 2 s at 4 s into it (as
     /// os-0030's longest steps), stopped at 10 s and back to the loader.
@@ -3682,7 +3688,7 @@ mod image {
             ring: rp_hal_mem::words_as_bytes_mut(ring_words),
             bell: None,
         });
-        if SOUND_THREAD {
+        if SOUND_THREAD || SOUND_TEST {
             let _ = match sound::start(sound_stack) {
                 Ok(()) => rp_logln!(
                     RunLog,
@@ -3770,6 +3776,14 @@ mod image {
         ) else {
             crash(format_args!("no IRQs"))
         };
+        // V17: the 2700G's line (GPIO85, 1 when quiet: night-2700g-line),
+        // so the loop sleeps until the 2D engine is done. Without it the
+        // service's timed looks go on as they were.
+        let mut gpu_irq = rt::take_gpio_irq(GPU_LINE, rt::Edge::Falling);
+        gfx.two_d().end_on_line(gpu_irq.is_some());
+        // R610: a 2D frame's flip is the chip's own (night-2700g-flip)
+        gfx.two_d()
+            .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
         let key_events = Keys::new(Timing::DEFAULT);
         let gauge = crate::osbatt::Gauge::new();
         // the battery's heat (R741): the charge rate's pin as found, put
@@ -4354,6 +4368,14 @@ mod image {
             // due now, before this pass's pen sample (~2 ms) could carry the
             // scan past it (today-0013: touch to flush +4.3 ms median with
             // the poll after the sample).
+            // (V17: the engine's line taken and armed again before the look,
+            // so an end after it wakes the next sleep)
+            if let Some(l) = gpu_irq.as_mut()
+                && l.take()
+            {
+                l.done();
+                GPU_WAKES.with(|n| *n = n.wrapping_add(1));
+            }
             let step = gfx.poll(&mut ls.gclock);
             trace_mark(&mut ls, 1);
             // A frame that ended without landing whole (a drop on a full
@@ -5069,7 +5091,15 @@ mod image {
             // quiet, as a phone's does with headphones in.
             let sound_now = shell.take_chime();
             let sound_now = if SOUND_TEST {
-                sound_now.or_else(test_chime)
+                // At the test's level too, a real reminder's as well: an
+                // unattended run plays nothing louder (it was the song
+                // alone, the chime at 100%).
+                sound_now.or_else(test_chime).map(|mut s| {
+                    if let Some(v) = player::TEST_VOLUME {
+                        s.level = s.level.min(v as u8);
+                    }
+                    s
+                })
             } else {
                 sound_now
             };
@@ -5161,8 +5191,7 @@ mod image {
             // Music page held behind Today reading its art packs in the
             // passes the lifted ring stood still): its faces are already
             // drawn, so nothing there needs the card until it closes.
-            let card_free = still
-                && shell.carousel_view().is_none()
+            let card_quiet = shell.carousel_view().is_none()
                 && shell.switcher().is_none()
                 && ls.net.as_ref().is_none_or(|n| {
                     !n.waiting
@@ -5173,12 +5202,24 @@ mod image {
                             && !shell.program_asking())
                         || (n.ping && n.hn == 0)
                 });
+            let card_free = still && card_quiet;
+            // R1109: what Music opens with is read ahead while only the
+            // living sky moves too, between two of its pictures (`sky_gap`,
+            // below): under rain Today never stands still, and kit 18 read
+            // nothing ahead in 22 s of it.
+            let ahead_free = card_free
+                || (card_quiet
+                    && shell.sky_live()
+                    && !pen_down
+                    && !gfx.busy()
+                    && now_ms.wrapping_sub(ls.kept_moving_ms) >= 200);
             // A program just opened has its kept answers before its first
             // frame (R541: a page's icons never pop in again); one not
             // kept is read from the card then, once.
             let mut serve = 16u8;
             card_asks_pass(
                 card_free,
+                ahead_free,
                 serve_now,
                 shell,
                 &mut ls,
@@ -5188,6 +5229,9 @@ mod image {
                 now_ms,
             );
             serve_now = false;
+            if card_free {
+                held::station_ahead();
+            }
             system_pass(
                 &mut *shell,
                 &mut ls,
@@ -5956,8 +6000,16 @@ mod image {
                 1
             } else if showing.is_some() || fading || net_busy || radar_job.is_some() {
                 // A frame is with the engine or waiting for the blanking:
-                // flip it as soon as it's due.
-                1
+                // flip it as soon as it's due (V17: the engine's end wakes
+                // the loop, so its time told is slept to).
+                if gpu_irq.is_some()
+                    && flip_due.is_some()
+                    && !(fading || net_busy || radar_job.is_some())
+                {
+                    2
+                } else {
+                    1
+                }
             } else if gfx.busy() || gfx.commit_pending() {
                 // The engine's job told its own time (a line to copy
                 // behind, a flip's deadline): slept to it (capped below by

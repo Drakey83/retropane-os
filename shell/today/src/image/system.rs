@@ -294,6 +294,15 @@ pub(super) fn leave_pass(
             gfx.starts().flips_no_window,
             super::OptPair(gfx.copy_times())
         );
+        let _ = rp_logln!(
+            RunLog,
+            "gpu line (V17): 2D ends on it {}, {} wakes; {} looks found the 2D engine still at it; flips the chip made (R610) {}, refused {}",
+            gfx.two_d().ends_on_line(),
+            super::GPU_WAKES.with(|n| *n),
+            gfx.starts().two_d_looks,
+            gfx.starts().flips_posted,
+            gfx.starts().flips_refused
+        );
         for (line, rects, n, band) in &ls.windowless[..ls.windowless_n] {
             let _ = rp_logln!(
                 RunLog,
@@ -369,6 +378,8 @@ pub(super) fn leave_pass(
             );
             let _ = rp_logln!(RunLog, "clock: Windows Mobile's put back: {a:?}");
         }
+        // (a flip still posted would land over the loader's screen)
+        gfx.two_d().post_flips(None);
         before.restore(&mut gfx.two_d().parts().0.regs);
         // R969: the loader gets the core at full speed, whatever the
         // standby screen left (a trip home from it left 208 MHz for every
@@ -381,8 +392,8 @@ pub(super) fn leave_pass(
 /// How far apart the packs read ahead are (each is ~20 ms of the card).
 const AHEAD_PACE_MS: u64 = 400;
 
-/// One picture pack of [`rp_today::askcache::AHEAD`] read and kept, the
-/// card free and nothing asked.
+/// One thing Music's opening asks the card for, read and kept, the card
+/// free and nothing asked ([`rp_today::askcache::AskCache::ahead`]).
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 fn read_ahead(
@@ -394,25 +405,37 @@ fn read_ahead(
     if card.is_none() {
         return;
     }
-    let Some(name) = ask_cache.ahead() else {
-        return;
+    use rp_today::askcache::{Ahead, digits};
+    let mut d = [0u8; 5];
+    let (what, name): (&[u8], &[u8]) = match ask_cache.ahead() {
+        None => return,
+        Some(Ahead::Songs(n)) => (b"CARDLIB", digits(n, &mut d)),
+        Some(Ahead::Pack(name)) => (b"CARDPACK", name),
+        Some(Ahead::List) => (b"CARDFILES", rp_today::askcache::LIST),
+        Some(Ahead::Covers) => {
+            super::player::covers_found(card);
+            return;
+        }
     };
+    let t0 = rt::ticks();
     let answer = card_asked(
         card,
         ls.song_info,
-        (b"CARDPACK", name, 0),
+        (what, name, 0),
         now_ms as u32,
         ls.net_buf,
         ls.map_scratch,
         &mut |_, _| 0,
     );
     if let Ok(n) = answer {
-        ask_cache.put(b"CARDPACK", name, &ls.net_buf[..n]);
+        ask_cache.put(what, name, &ls.net_buf[..n]);
     }
     let _ = rp_logln!(
         RunLog,
-        "card files: CARDPACK {} read ahead",
-        core::str::from_utf8(name).unwrap_or("?")
+        "card files: {} {} read ahead in {} us",
+        core::str::from_utf8(what).unwrap_or("?"),
+        core::str::from_utf8(name).unwrap_or("?"),
+        rt::ticks().wrapping_sub(t0) / 13 * 4
     );
 }
 
@@ -506,6 +529,7 @@ pub(super) fn player_words_pass(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn card_asks_pass(
     card_free: bool,
+    ahead_free: bool,
     serve_now: bool,
     shell: &mut Shell,
     ls: &mut Loop<'static>,
@@ -514,8 +538,10 @@ pub(super) fn card_asks_pass(
     card: &mut Option<(crate::image::Card, u32)>,
     now_ms: u64,
 ) {
-    // 12 ms: under a frame at 60 a second, with what is left drawn in it
-    const ART_PASS: u32 = 12 * (rt::TICK_HZ / 1000);
+    // 12 ms: under a frame at 60 a second, with what is left drawn in it.
+    // Nothing moving, no frame is waited for: twice that, still far under
+    // the 50 ms a touch may wait (R1109)
+    let art_pass = if card_free { 24 } else { 12 } * (rt::TICK_HZ / 1000);
     let pass = rt::ticks();
     loop {
         let asked = if card_free || serve_now {
@@ -533,7 +559,7 @@ pub(super) fn card_asks_pass(
             }
         }
         let Some((what, arg, len)) = asked else {
-            if card_free && now_ms.wrapping_sub(ls.ahead_at) >= AHEAD_PACE_MS {
+            if ahead_free && now_ms.wrapping_sub(ls.ahead_at) >= AHEAD_PACE_MS {
                 ls.ahead_at = now_ms;
                 read_ahead(ls, ask_cache, card, now_ms);
             }
@@ -634,7 +660,7 @@ pub(super) fn card_asks_pass(
                 }
                 // (a cover kept is in no list: R1067)
                 (Ok(_), b"CARDPUT" | b"CARDDEL" | b"CARDPLSSAVE" | b"CARDPLSDROP") => {
-                    ask_cache.written();
+                    ask_cache.written(what == b"CARDDEL");
                 }
                 _ => {}
             }
@@ -650,8 +676,10 @@ pub(super) fn card_asks_pass(
             }
             // R1067: a finished cover is one short read and a copy, so
             // the next is asked in the same pass while the pass is short: a
-            // page's covers come together, not one a frame
-            if what == b"CARDART" && *serve > 1 && rt::ticks().wrapping_sub(pass) < ART_PASS {
+            // page's covers come together, not one a frame. The player's
+            // state reads nothing at all: what is asked after it goes on
+            let quick = what == b"CARDART" || (what, arg.get()) == (b"CARDPLAY", b"state");
+            if quick && *serve > 1 && rt::ticks().wrapping_sub(pass) < art_pass {
                 *serve -= 1;
                 continue;
             }

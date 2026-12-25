@@ -1294,6 +1294,16 @@ const EV_7: u32 = 1 << 7;
 const EV_8: u32 = 1 << 8;
 const EV_9: u32 = 1 << 9;
 const EVENTS: u32 = EV_TA_MEM | EV_7 | EV_8 | EV_9;
+/// In Game Mode, `0x130` bit 15 too, the core's master enable (R960: run
+/// night-2700g-line, the TA's done edges on GPIO85 in 9 of 9 scenes): the
+/// kernel wakes the pump at the TA's done, so its render starts at once.
+const ENABLES: u32 = if cfg!(feature = "os") {
+    EVENTS | 1 << 15
+} else {
+    EVENTS
+};
+/// The 2700G's `MINTENABLE`: the MBX core alone on the line (bits 15, 2).
+const MINTENABLE: (usize, u32) = (0x018, 0x8004);
 /// The TA block's word Dell writes 1 to after bit 5.
 const TA_MEM_BACK: usize = 0x804;
 
@@ -3236,10 +3246,13 @@ impl Open {
         at: Option<u32>,
     ) {
         let en = regs.read32(MBX + reg::ENABLE);
-        if en & EVENTS != EVENTS {
+        if en & ENABLES != ENABLES {
             // a core reset clears the enables
-            regs.write32(MBX + reg::ENABLE, en | EVENTS);
-            self.en |= EVENTS;
+            regs.write32(MBX + reg::ENABLE, en | ENABLES);
+            self.en |= ENABLES;
+            if cfg!(feature = "os") {
+                regs.write32(MINTENABLE.0, MINTENABLE.1);
+            }
         }
         let Some(st) = status(regs) else {
             return;

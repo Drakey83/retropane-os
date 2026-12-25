@@ -288,6 +288,32 @@ fn library(n: u8) -> Vec<u8> {
     b
 }
 
+/// R1102 (the owner's card, 2026-12-24): an album whose name is longer than
+/// the list keeps is one album, not one a song; two that differ only past
+/// what is kept are two; artists the same.
+#[test]
+fn a_long_named_album_is_one_album() {
+    let long = "The Magic of Christmas: Songs From Call Me Claus";
+    let band = "The Philharmonic Orchestra of the Northern Isles";
+    let mut b = std::string::String::new();
+    for k in 0..14 {
+        b += &format!("{k}|Song {k}|{band}|{long}|{}|60\n", k + 1);
+    }
+    for (k, disc) in [(14, 1), (15, 2), (16, 1)] {
+        b += &format!("{k}|Song {k}|{band}|{long} (Live) Disc {disc}|{k}|60\n");
+    }
+    let mut lib = Box::new(core::mem::MaybeUninit::uninit());
+    let lib = crate::music_app::Library::make(&mut lib);
+    lib.take(b.as_bytes());
+    assert_eq!((lib.n, lib.na, lib.nr), (17, 3, 1));
+    let songs: Vec<u8> = lib.albums[..3].iter().map(|g| g.songs).collect();
+    assert_eq!(songs, [14, 2, 1]);
+    let mut out = [0; crate::FILES];
+    assert_eq!(lib.album_songs(0, &mut out), 14);
+    // one artist's albums, not "various artists"
+    assert!(lib.albums[..3].iter().all(|g| g.other == 0));
+}
+
 /// The menu opened as the page shows it: Now Playing's right softkey
 /// (R805), the band's three dots elsewhere.
 fn open_menu(p: &mut MusicApp) {
@@ -4871,6 +4897,24 @@ fn a_station_song_with_no_cover_never_shows_the_song_befores() {
     );
 }
 
+/// R1119: an answer not in yet is asked for again with no frame drawn; the
+/// answer itself draws one.
+#[test]
+fn an_answer_not_in_yet_draws_nothing() {
+    use crate::cloud::Hub;
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let mut p = music_app(&cx);
+    for q in [Hub::Taken, Hub::CoverTaken] {
+        p.lib.m.song.n = Some(RADIO_SONG);
+        p.lib.asking = Some(Ask::Hub(q));
+        assert_eq!(p.net_answer(true, b"-", &cx), Reply::Wait, "{q:?}");
+        p.lib.asking = Some(Ask::Hub(q));
+        let r = p.net_answer(true, b"!no answer", &cx);
+        assert!(matches!(r, Reply::Redraw | Reply::Animate), "{q:?}: {r:?}");
+    }
+}
+
 /// R1086 (the owner, 2026-12-24, The Dance): a line of lyrics goes by the
 /// place the player says is heard, in ms; an older player's by its seconds.
 #[test]
@@ -5050,4 +5094,75 @@ fn populars_dial_has_a_tall_tick_every_tenth_alone() {
             .count();
         assert!(tall <= 1, "{tall} tall ones drawn alone at {needle}");
     }
+}
+
+/// R1112 (the owner, 2026-12-24: "its when the dial is being scrubbed to the
+/// right, it glitches on the left side"; `emu-radio`, 2026-12-25): on a list
+/// in its genres' order a tall tick stood at the dial's left edge wherever it
+/// was turned, and at the first station read while its page came. At every
+/// place on the dial, whichever page is read: a tall one at a tenth station
+/// and where a genre is known to begin, nowhere else.
+#[test]
+fn a_grouped_dials_tall_ticks_turn_with_it() {
+    use crate::dial_art::SCALE_INK;
+    const MID: i32 = 240;
+    let kind = |k: u32| match k {
+        0..=2 => "Lo-fi",
+        3..=77 => "Jazz",
+        _ => "Rock",
+    };
+    let (mut looked, mut began) = (0, 0);
+    for from in [0u32, 25, 50, 75, 100] {
+        let mut page = std::format!("T\t150\t{from}\t{}\t\n", from + 50);
+        for k in from..from + 50 {
+            page += &std::format!(
+                "Z\thttp://a/{k}\tSt {k}\t{}, Spain\t128K\t1\tradio:{k}\n",
+                kind(k)
+            );
+        }
+        for needle in from.saturating_sub(30)..(from + 60).min(150) {
+            let cx = ctx_full(0, Some(pics()), None);
+            let mut p = music_app(&cx);
+            p.show_music_tuner(page.as_bytes(), needle, &[]);
+            let f = draw_in(&mut p, &cx);
+            let mut stand = std::vec::Vec::new();
+            for c in f.cmds() {
+                let Cmd::Tint {
+                    r,
+                    color: SCALE_INK,
+                } = c
+                else {
+                    continue;
+                };
+                // (drawn tall, or a picture's tick made tall)
+                if r.w != 2 || !matches!(r.h, 12 | 51) {
+                    continue;
+                }
+                looked += 1;
+                stand.push(needle as i32 + (i32::from(r.x) - MID) / 6);
+                let off = i32::from(r.x) - MID;
+                assert_eq!(off % 6, 0, "off the scale at {needle}, x {}", r.x);
+                let k = needle as i32 + off / 6;
+                let starts = [0, 3, 78].contains(&k);
+                began += u32::from(starts);
+                assert!(
+                    k % 10 == 0 || starts,
+                    "station {k} is tall, the needle at {needle}, read from {from}"
+                );
+            }
+            // (one that begins on the dial, the station before it read)
+            for k in [3u32, 78] {
+                let on = k.abs_diff(needle) <= 36 && k > from && k < from + 50;
+                assert_eq!(
+                    stand.contains(&(k as i32)),
+                    on,
+                    "station {k}'s mark, the needle at {needle}, read from {from}"
+                );
+            }
+        }
+    }
+    assert!(
+        looked > 100 && began > 100,
+        "{looked} looked at, {began} begin"
+    );
 }

@@ -352,6 +352,13 @@ impl<'a> Player<'a> {
                             .then(|| self.pics.get(&b).map(|p| p.words.as_slice()))
                             .flatten();
                         let mut out = vec![0u32; usize::from(w) * usize::from(h)];
+                        // (its second color from its first, where the app's
+                        // call had no word for it: R1101)
+                        let c = if n == 0 && c == 0 {
+                            rp_draw::turn::partner(b)
+                        } else {
+                            c
+                        };
                         rp_draw::turn::from_recipe(a, (b, c), cover, &mut out).map(|()| out)
                     }
                     None => self.maker.as_ref().and_then(|m| m(a, b, c, w, h)),

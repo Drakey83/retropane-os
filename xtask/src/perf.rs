@@ -37,6 +37,14 @@ const SUITE: &[Step] = &[
         heads: &[],
         probe_rows: true,
     },
+    // The memory lines and the event counts around the other benches (C8):
+    // instructions and misses repeat run after run where a time wanders.
+    Step {
+        image: "rp-probe",
+        env: Some(("RP_PROBE_MEM", "1")),
+        heads: &[],
+        probe_rows: true,
+    },
     Step {
         image: "rp-gpubench",
         env: Some(("RP_GPUBENCH_TOGETHER", "1")),
@@ -115,8 +123,13 @@ fn line_numbers(line: &str, out: &mut BTreeMap<String, f64>) {
     }
 }
 
+/// Event counts under this aren't held: a handful of misses around the
+/// timer's own interrupt would read as many times over a floor of none.
+const COUNT_LEAST: f64 = 1000.0;
+
 /// The probe's benchmark rows: `P<page>|<name> <value> <checksum>`, value
-/// in ns an iteration (not the headings or `check` lines).
+/// in ns an iteration (not the headings or `check` lines), and its event
+/// counts, `P<page>|count <name> <n> <checksum>` (C8), as `probe.count.`.
 fn probe_numbers(log: &str, out: &mut BTreeMap<String, f64>) {
     for l in log.lines() {
         let Some((page, text)) = l.trim().split_once('|') else {
@@ -131,6 +144,12 @@ fn probe_numbers(log: &str, out: &mut BTreeMap<String, f64>) {
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             out.insert(format!("probe.{name}"), v);
+        }
+        if let ["count", name, n, _sum] = words.as_slice()
+            && let Ok(n) = n.parse::<f64>()
+            && n >= COUNT_LEAST
+        {
+            out.insert(format!("probe.count.{name}"), n);
         }
     }
 }
@@ -311,7 +330,9 @@ pub fn judge(value: Option<f64>, floor: Option<&Floor>) -> Verdict {
 /// `ticks / 13 * 4` (4 us steps). Five runs can all read the same value,
 /// and then the data shows no step at all.
 fn quantum(name: &str) -> f64 {
-    if name.starts_with("probe.") {
+    if name.starts_with("probe.count.") {
+        1.0
+    } else if name.starts_with("probe.") {
         4000.0 / 13.0
     } else {
         4.0
@@ -807,10 +828,11 @@ mod tests {
     fn probe_rows_are_numbers_but_not_headings_or_checks() {
         let mut m = BTreeMap::new();
         probe_numbers(
-            "P5|5 BENCH ns/iteration (more)           D8\nP5|copy_1m                      9630153  E3\nP6|check wmmx_copy OK                    BB\nnoise\n",
+            "P5|5 BENCH ns/iteration (more)           D8\nP5|copy_1m                      9630153  E3\nP6|check wmmx_copy OK                    BB\nP6|count lz4d_insns 81920                4C\nP6|count lz4d_dmiss 12                   4D\nnoise\n",
             &mut m,
         );
-        assert_eq!(m.len(), 1);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["probe.count.lz4d_insns"], 81_920.0);
         assert_eq!(m["probe.copy_1m"], 9_630_153.0);
     }
 

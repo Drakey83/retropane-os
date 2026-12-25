@@ -66,6 +66,31 @@ const NONE: Opened = Opened {
     data: (0, 0),
 };
 
+/// What a station needs, still to be asked for ([`station_soon`]): TLS,
+/// then the decoders.
+static SOON: rt::Global<u8> = rt::Global::new(0);
+
+/// Radio's stations are being looked at: one is likely tapped next. Its
+/// two programs load before that, while nothing moves (R1120: loaded on
+/// the tap they held the dial's needle still, 102 and 61 ms on the X51v).
+pub(super) fn station_soon() {
+    SOON.with(|s| *s = 2);
+}
+
+/// The loop's part for [`station_soon`], on a pass with nothing moving and
+/// the card free: one program asked for, the other on a later pass.
+pub(super) fn station_ahead() {
+    match SOON.with(|s| {
+        let k = *s;
+        *s = k.saturating_sub(1);
+        k
+    }) {
+        2 => _ = TLS.ready(),
+        1 => _ = decode::ready(),
+        _ => {}
+    }
+}
+
 struct State {
     now: Now,
     open: Opened,

@@ -978,9 +978,12 @@ pub enum Depth {
 /// dither carries to the next row (~8 KiB: the image keeps it in `.bss`).
 pub struct WallScratch {
     row: [u32; W],
-    /// Error per channel for this row and the next, one column of margin
-    /// each side.
-    err: [[[i16; 3]; W + 2]; 2],
+    /// Error for this row and the next, the three channels' in a word
+    /// (`rp_draw::wall`), one column of margin each side.
+    err: [[i32; W + 2]; 2],
+    /// The colours made so far and the dither's rounding
+    /// (`rp_draw::wall`).
+    colours: rp_draw::wall::Colours,
     /// The frost's small copy (`rp_draw::frost`), its blocks summed as the
     /// rows go by (SPB-7b: no second pass over the wallpaper).
     small: [u32; rp_draw::frost::WORDS],
@@ -1037,7 +1040,8 @@ impl WallScratch {
     pub const fn new() -> Self {
         Self {
             row: [0; W],
-            err: [[[0; 3]; W + 2]; 2],
+            err: [[0; W + 2]; 2],
+            colours: rp_draw::wall::Colours::new(),
             small: [0; rp_draw::frost::WORDS],
             acc: [[0; 3]; rp_draw::frost::FW],
             hue: rp_app::system::NO_HUE,
@@ -1058,7 +1062,8 @@ impl WallScratch {
         let (at, _) = rp_hal_mem::uninit_in::<Self>(rp_hal_mem::words_as_bytes_mut(words))?;
         Some(rp_hal_mem::in_place!(at, WallScratch {
             row: @each 0,
-            err: @each [[0; 3]; W + 2],
+            err: @each [0; W + 2],
+            colours: @with rp_draw::wall::Colours::place,
             small: @each 0,
             acc: @each [0; 3],
             hue: rp_app::system::NO_HUE,
@@ -1105,16 +1110,6 @@ impl WallScratch {
     }
 }
 
-/// A channel `v` (with error) to `bits`, then widened back to 8 bits by
-/// repeating its top bits: (the shown value, the error left).
-fn quantise(v: i16, bits: u32) -> (u8, i16) {
-    let v = v.clamp(0, 255);
-    let max = (1i16 << bits) - 1;
-    let q = (v * max + 127) / 255;
-    let shown = (q << (8 - bits)) | (q >> (2 * bits - 8));
-    (shown as u8, v - shown)
-}
-
 /// `wallpaper` (planar 4:2:0) into the renderer's wallpaper at `depth`.
 /// The caller then calls `wallpaper_changed` if a frame was drawn before.
 // One copy for every caller (ADR-0005 rule 8: size; rp-today calls it
@@ -1158,20 +1153,13 @@ pub fn wallpaper_rows(
 ) {
     let (luma, chroma) = wallpaper.split_at((W * H).min(wallpaper.len()));
     let (u, v) = chroma.split_at((W * H / 4).min(chroma.len()));
-    s.err = [[[0; 3]; W + 2]; 2];
     // The picture (Settings > Display; a build with RP_PICTURE_ORIGINAL is
     // the original whatever the setting), before the dither.
-    let original = s.picture.1 || !rp_draw::look::ON;
-    let curve = rp_draw::look::curve(s.picture.0, original);
+    s.colours
+        .set(s.picture.0, s.picture.1 || !rp_draw::look::ON);
+    s.err = [[0; W + 2]; 2];
+    let [even, odd] = &mut s.err;
     for y in 0..H {
-        let (cur, next) = (y % 2, (y + 1) % 2);
-        // Floyd-Steinberg with its errors carried (R616: the dither was
-        // ~150 of the pixel's ~236 instructions, four loads and four
-        // stores a channel): `right` the 7/16 for the next pixel, `q0`
-        // and `q1` the row below's sums still open; each of the row
-        // below's entries written once, final, so it needs no clearing.
-        // The same sums as adding into the rows, so the same output.
-        let (mut right, mut q0, mut q1) = ([0i16; 3], [0i16; 3], [0i16; 3]);
         // The row's planes copied once (R616: three bounds-checked reads a
         // pixel before), black and grey where a short file ends, as
         // `yuv_to_rgb` was given them.
@@ -1185,53 +1173,19 @@ pub fn wallpaper_rows(
         fill(&mut yr, luma, y * W, 16);
         fill(&mut ur, u, (y / 2) * (W / 2), 128);
         fill(&mut vr, v, (y / 2) * (W / 2), 128);
-        // BT.601 (`rp_drv_mbx_display::scanout::yuv_to_rgb`'s sums, equal
-        // by test), its chroma terms once a pixel pair: 4:2:0 shares them.
-        let (mut tr, mut tg, mut tb) = (0i32, 0i32, 0i32);
-        let clamp = |x: i32| x.clamp(0, 255) as u8;
-        for x in 0..W {
-            if x % 2 == 0 {
-                let d = i32::from(ur[x / 2]) - 128;
-                let e = i32::from(vr[x / 2]) - 128;
-                (tr, tg, tb) = (409 * e + 128, -100 * d - 208 * e + 128, 516 * d + 128);
-            }
-            let c = 298 * (i32::from(yr[x]) - 16);
-            let (r8, g8, b8) = (
-                clamp((c + tr) >> 8),
-                clamp((c + tg) >> 8),
-                clamp((c + tb) >> 8),
-            );
-            // The picture (the owner's default 2026-10-22, or the dial's),
-            // before the dither.
-            let (r8, g8, b8) = rp_draw::look::apply_with(&curve, original, r8, g8, b8);
-            let px = match depth {
-                Depth::Full => [r8, g8, b8],
-                Depth::Rgb565 => {
-                    let mut out = [0u8; 3];
-                    for (k, (v8, bits)) in [(r8, 5), (g8, 6), (b8, 5)].into_iter().enumerate() {
-                        let above = s.err[cur][x + 1][k] + right[k];
-                        let (shown, e) = quantise(i16::from(v8) + above / 16, bits);
-                        out[k] = shown;
-                        // Floyd-Steinberg: 7 right, 3 below left, 5 below,
-                        // 1 below right (sixteenths, divided on use).
-                        right[k] = e * 7;
-                        s.err[next][x][k] = q0[k] + e * 3;
-                        q0[k] = q1[k] + e * 5;
-                        q1[k] = e;
-                    }
-                    out
-                }
-            };
-            s.row[x] =
-                0xFF00_0000 | u32::from(px[0]) << 16 | u32::from(px[1]) << 8 | u32::from(px[2]);
-            let a = &mut s.acc[x / rp_draw::frost::CELL];
-            a[0] += u32::from(r8);
-            a[1] += u32::from(g8);
-            a[2] += u32::from(b8);
-        }
-        // The row below's last two: the last pixel's and the margin's.
-        s.err[next][W] = q0;
-        s.err[next][W + 1] = q1;
+        // The pixels are `rp-draw`'s, built as ARM (this crate is Thumb,
+        // os-slim F12: the loop here went 139 to 218 ms a load with it).
+        s.colours.row(
+            (&yr, &ur, &vr),
+            if y % 2 == 0 {
+                (&*even, &mut *odd)
+            } else {
+                (&*odd, &mut *even)
+            },
+            depth == Depth::Rgb565,
+            &mut s.row,
+            &mut s.acc,
+        );
         f(y as u16, &s.row);
         // A row of blocks done: their means into the frost's small copy.
         let cell = rp_draw::frost::CELL;
@@ -1617,6 +1571,16 @@ pub const KEY_START: u32 = 0x811C_9DC5;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A channel `v` (with error) to `bits`, then widened back to 8 bits by
+    /// repeating its top bits: (the shown value, the error left).
+    fn quantise(v: i16, bits: u32) -> (u8, i16) {
+        let v = v.clamp(0, 255);
+        let max = (1i16 << bits) - 1;
+        let q = (v * max + 127) / 255;
+        let shown = (q << (8 - bits)) | (q >> (2 * bits - 8));
+        (shown as u8, v - shown)
+    }
 
     /// The dither as it was before its errors were carried (R616): every
     /// error added into the two rows, the row below cleared each line.
@@ -2686,6 +2650,12 @@ mod tests {
         assert_eq!((n, worst), (3 + 2 * KEPT as u32, 30_000));
     }
 
+    /// How much darker than the reference the 2700G may draw before a
+    /// difference counts: it cuts both of a blend's products before the sum
+    /// (R135, measured on the X51v), the reference after it, so it is never
+    /// brighter for it. The brighter side has no allowance.
+    const CUT_LOW: u8 = 2;
+
     /// The Today screen through the GPU renderer (on the engine model)
     /// against the CPU renderer's layer over the same wallpaper, frame
     /// after frame through a tap on Start, the menu and back: within 3
@@ -2797,7 +2767,7 @@ mod tests {
                         let d = if want < lo {
                             lo - want
                         } else {
-                            want.saturating_sub(hi)
+                            want.saturating_sub(hi).saturating_sub(CUT_LOW)
                         };
                         worst = worst.max(d);
                         over2 += usize::from(d > 2);
@@ -2920,7 +2890,7 @@ mod tests {
                         let d = if want < lo {
                             lo - want
                         } else {
-                            want.saturating_sub(hi)
+                            want.saturating_sub(hi).saturating_sub(CUT_LOW)
                         };
                         worst = worst.max(d);
                         if d > 2 {

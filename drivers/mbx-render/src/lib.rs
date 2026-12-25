@@ -65,8 +65,17 @@
 pub mod model;
 
 use rp_draw::{Argb, Cmd, Drawn, Frame, LayerOp, MAX_CMDS, MAX_DIRTY, Rect, Renderer};
-use rp_drv_blit2d::{self as cmd, BLEND_DELL_TEXT, Engine, Format, OP_BLEND, ROP_SRCCOPY};
+use rp_drv_blit2d::{
+    self as cmd, BLEND_DELL_TEXT, Engine, Format, MBX, OP_BLEND, ROP_SRCCOPY, reg,
+};
 use rp_hal_api::RegisterBus;
+
+/// `0x130` bit 15: the MBX core's master interrupt enable.
+const IRQ_MASTER: u32 = 1 << 15;
+/// The 2700G's `MINTENABLE`, and the value that lets only the MBX core onto
+/// the line (bit 15 the master, bit 2 the core).
+const MINTENABLE: usize = 0x018;
+const MINT_MBX: u32 = 0x8004;
 
 /// Screen width.
 pub const W: u16 = 480;
@@ -734,6 +743,13 @@ pub struct Mbx2dRenderer<R, M> {
     pending: Option<(usize, u32, u32)>,
     /// A flip happened: the old picture may still be scanning out.
     vsync_due: bool,
+    /// Where a posted flip's register list is kept ([`Self::post_flips`]).
+    flip_list: Option<usize>,
+    /// The plane's word of the flip posted, until it is seen landed.
+    posted: Option<u32>,
+    /// Each frame ends with the engine's job-end mark, raised on the
+    /// 2700G's interrupt line ([`Self::end_on_line`]).
+    line_end: bool,
     /// The background's hash (None: not built).
     bg_hash: Option<u32>,
     /// The hoisted commands the background holds: each one's key (its
@@ -933,6 +949,9 @@ macro_rules! renderer_start {
             ticks_per_ms: $tpm,
             pending: None,
             vsync_due: false,
+            flip_list: None,
+            posted: None,
+            line_end: false,
             bg_hash: None,
             bg_keys: [(0, Rect::new(0, 0, 0, 0)); MAX_CMDS],
             bg_n: 0,
@@ -1381,12 +1400,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 self.copy_as(narrow(dst), narrow(if lit { floor.1 } else { floor.0 }), r);
             }
         });
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        self.last.words += fence.len() as u32;
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         if self.dropping {
             self.fresh = 2;
         }
@@ -1733,20 +1747,143 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         rp_drv_mbx_display::layers::Layer::SOLO.scadr(scadr)
     }
 
-    /// Points the plane at picture `k`, in the vertical blanking (R113 on
-    /// the X51v: a `GSCADR` write shows at once, so one written mid-refresh
-    /// tore it, every time): it shows from the next refresh, whole. The
-    /// wait is at most a refresh (then late, counted, written anyway).
-    fn present(&mut self, k: usize) {
-        let t = (self.now)();
-        while !rp_drv_mbx_display::in_blanking(&mut self.e.regs) {
-            if self.us_since(t) > FLIP_WAIT_US {
-                self.late_flips += 1;
-                break;
+    /// Where [`Self::post_flip`] keeps its register list (8 bytes of the
+    /// chip's memory, a multiple of 16); `None`: no flip is posted.
+    pub fn post_flips(&mut self, at: Option<usize>) {
+        self.unpost();
+        self.flip_list = at;
+    }
+
+    /// The held frame's flip handed to the chip as a register list: it
+    /// points the plane at the new picture itself at the next line 643, and
+    /// the CPU neither waits for the blanking nor misses it (R610: run
+    /// night-2700g-flip on the X51v, 960 of 960 whole, posted on any line;
+    /// the old picture stays on screen until then, [`Self::flip_posted`]).
+    /// `false`, nothing done: no list's place ([`Self::post_flips`]), no
+    /// frame held, or an opening in depth, whose planes the CPU writes.
+    pub fn post_flip(&mut self) -> bool {
+        use rp_drv_mbx_display::reglist;
+        let (Some(at), Some(k)) = (self.flip_list, self.landed) else {
+            return false;
+        };
+        if self.depth_next || self.depth.is_some() {
+            return false;
+        }
+        self.unpost();
+        self.landed = None;
+        let scadr = Self::solo((1 << 31) | (self.l.screens[k] / 16) as u32);
+        self.mem
+            .store(at, &[rp_drv_mbx_display::reg::GSCADR as u32, scadr]);
+        self.mem.sync();
+        reglist::post(&mut self.e.regs, at, 1);
+        self.posted = Some(scadr);
+        self.front = k;
+        // (cleared after the post: an event between the two costs a
+        // refresh's wait, never a picture drawn into while it shows)
+        rp_drv_mbx_display::ack_events(&mut self.e.regs, rp_drv_mbx_display::event::VEVENT0);
+        self.vsync_due = true;
+        true
+    }
+
+    /// Whether a flip [`Self::post_flip`] posted has not landed yet: landed
+    /// is the plane's register reading it back (as it does on the X51v,
+    /// night-2700g-flip P4), so a display that ignores the list is seen to.
+    pub fn flip_posted(&mut self) -> bool {
+        let Some(want) = self.posted else {
+            return false;
+        };
+        if rp_drv_mbx_display::reglist::pending(&mut self.e.regs)
+            || self.e.regs.read32(rp_drv_mbx_display::reg::GSCADR) != want
+        {
+            return true;
+        }
+        self.posted = None;
+        false
+    }
+
+    /// A posted flip the display never took (a stopped scan, the emulator):
+    /// taken back and written by the CPU, and no flip is posted again.
+    pub fn write_posted(&mut self) {
+        self.post_flips(None);
+        self.show_picture(self.front);
+    }
+
+    /// Takes back a flip still posted: it would land over what is written
+    /// next.
+    fn unpost(&mut self) {
+        if self.posted.take().is_some() {
+            rp_drv_mbx_display::reglist::cancel(&mut self.e.regs);
+        }
+    }
+
+    /// From now on each frame's end also raises the 2700G's interrupt line
+    /// (GPIO85, a falling or rising edge the caller's to claim), so the
+    /// caller sleeps until the engine is done in place of looking for its
+    /// fence (V17: run night-2700g-line on the X51v, 400 of 400 jobs, never
+    /// before the fence, the CPU awake 4-8 us a job). The fence stays what
+    /// says a frame is done ([`Renderer::poll`]): the line only wakes, and
+    /// one that never comes must cost no more than the caller's own next
+    /// look. Off by default.
+    pub fn end_on_line(&mut self, on: bool) {
+        if self.line_end && !on {
+            let en = self.e.regs.read32(MBX + reg::ENABLE);
+            self.e
+                .regs
+                .write32(MBX + reg::ENABLE, en & !(IRQ_MASTER | cmd::STATUS_JOB_END));
+        }
+        self.line_end = on;
+    }
+
+    /// Whether frames end on the interrupt line ([`Self::end_on_line`]).
+    #[must_use]
+    pub const fn ends_on_line(&self) -> bool {
+        self.line_end
+    }
+
+    /// The end of a frame's commands: its fence (returned), and with
+    /// [`Self::end_on_line`] the job-end mark behind it, whose bit is
+    /// cleared first: left set, it would hide this frame's edge (L2). The
+    /// enables are written only when something took them away (a reset, the
+    /// 3D core's set-up), and only the MBX core's, so the display's events
+    /// can't hold the line.
+    fn seal(&mut self) -> u32 {
+        let n = self.e.next_fence();
+        // (sent for a frame being dropped too: its fence is what ends it)
+        let fence = cmd::fence(self.l.fence, n);
+        self.last.words += fence.len() as u32;
+        if self.e.submit(&fence).is_err() && !self.dropping {
+            self.drop_frame();
+        }
+        if self.line_end && !self.dropping {
+            const WANT: u32 = IRQ_MASTER | cmd::STATUS_JOB_END;
+            let en = self.e.regs.read32(MBX + reg::ENABLE);
+            if en & WANT != WANT {
+                self.e.regs.write32(MBX + reg::ENABLE, en | WANT);
+                self.e.regs.write32(MINTENABLE, MINT_MBX);
             }
+            self.e.regs.write32(MBX + reg::CLEAR, cmd::STATUS_JOB_END);
+            // (the batch's end behind it: the emulator's fork, rp-v0.55.0,
+            // doesn't know the mark and skips to the next one)
+            self.submit(&[cmd::JOB_END, cmd::FLUSH]);
+        }
+        n
+    }
+
+    /// Points the plane at picture `k` on a line where that shows whole
+    /// ([`rp_drv_mbx_display::flip_line`]; R113 on the X51v: a `GSCADR`
+    /// write shows at once). The wait is at most a refresh (then late,
+    /// counted, written anyway).
+    fn present(&mut self, k: usize) {
+        self.unpost();
+        let deep = core::mem::take(&mut self.depth_next);
+        if deep {
+            self.depth_ready();
+        }
+        if !self.wait_lines(rp_drv_mbx_display::flip_start) {
+            self.late_flips += 1;
         }
         let scadr = (1 << 31) | (self.l.screens[k] / 16) as u32;
-        let scadr = if core::mem::take(&mut self.depth_next) {
+        let scadr = if deep {
             self.depth_planes(scadr)
         } else {
             self.depth_off();
@@ -1756,21 +1893,72 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.front = k;
     }
 
-    /// The planes for an opening in depth's frame, written in the blanking
-    /// its flip waits for (all of it inside one: the graphics plane's new
-    /// picture, its place over the video plane and both alphas show from
-    /// the same refresh): the leaving screen's picture on the video plane
-    /// in the bottom slot, its alpha its brightness over the black
-    /// background colour; the graphics plane in the middle slot, its alpha
-    /// the arriving screen's opacity (P9c's arrangement, proven on the X51v
+    /// Waits for a scan line `ok` says yes to, a refresh at most: `false`
+    /// if none came.
+    fn wait_lines(&mut self, ok: impl Fn(u32) -> bool) -> bool {
+        let t = (self.now)();
+        while !ok(rp_drv_mbx_display::scan_line(&mut self.e.regs)) {
+            if self.us_since(t) > FLIP_WAIT_US {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Waits for a line on which the planes' registers may be written (the
+    /// window's place aside), a refresh at most.
+    pub fn wait_flip_lines(&mut self) {
+        let _ = self.wait_lines(rp_drv_mbx_display::flip_start);
+    }
+
+    /// Whether the held frame's flip puts the video plane on (an opening in
+    /// depth's first): its place must be written before line 643.
+    #[must_use]
+    pub const fn depth_starts(&self) -> bool {
+        self.depth_next && matches!(self.depth, Some(d) if !d.shown)
+    }
+
+    /// An opening in depth about to begin: the leaving screen's picture set
+    /// up on the video plane, unseen (its stream off, its slot not the
+    /// graphics plane's), for [`Self::depth_planes`] to switch on. Its place
+    /// is taken at line 643, so set up on a line past that it waits for the
+    /// next refresh's.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn depth_ready(&mut self) {
+        use rp_drv_mbx_display::layers::{Layer, VideoFormat, VideoPlane, reg as lreg};
+        if !matches!(self.depth, Some(d) if !d.shown) {
+            return;
+        }
+        let plane = VideoPlane::new(VideoFormat::Rgb565, W, H, self.l.work + SCREEN_BYTES);
+        let regs = &mut self.e.regs;
+        let gamma = regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
+        let v = regs.read32(lreg::VSCADR);
+        regs.write32(lreg::VSCADR, v & !(1 << 31));
+        let c = regs.read32(lreg::VOVRCLK);
+        regs.write32(lreg::VOVRCLK, c | 1);
+        regs.write32(lreg::BGCOLOR, 0);
+        for (offset, value) in plane.registers(Layer::SOLO, gamma) {
+            if offset != lreg::VSCADR {
+                regs.write32(offset, value);
+            }
+        }
+        let _ = self.wait_lines(|l| !rp_drv_mbx_display::flip_line(l));
+    }
+
+    /// The planes for an opening in depth's frame, written with its flip
+    /// (all of it on the flip lines: the graphics plane's new picture, its
+    /// place over the video plane and both alphas show from the same
+    /// refresh): the leaving screen's picture on the video plane in the
+    /// bottom slot, its alpha its brightness over the black background
+    /// colour; the graphics plane in the middle slot, its alpha the
+    /// arriving screen's opacity (P9c's arrangement, proven on the X51v
     /// 2026-10-24 with the graphics plane at alpha 0: `docs/hw/2700g.md`).
     /// Returns the graphics plane's `GSCADR` for `scadr`.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn depth_planes(&mut self, scadr: u32) -> u32 {
-        use rp_drv_mbx_display::layers::{
-            Blend, Layer, Slot, VideoFormat, VideoPlane, reg as lreg,
-        };
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot, reg as lreg};
         let Some(d) = self.depth else {
             return Self::solo(scadr);
         };
@@ -1779,29 +1967,16 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             slot: Slot::Middle,
             blend: Blend::Global(rp_draw::depth::alpha(q)),
         };
-        let under = Layer {
-            slot: Slot::Bottom,
-            blend: Blend::Global(rp_draw::depth::dim(q)),
-        };
-        if d.shown {
-            self.depth_alphas(q);
-        } else {
-            // The video plane on, as the look's fade puts it on (the
-            // stream off, the overlay clock, its registers, the stream
-            // last), over black.
-            let plane = VideoPlane::new(VideoFormat::Rgb565, W, H, self.l.work + SCREEN_BYTES);
+        if !d.shown {
+            let under = Layer {
+                slot: Slot::Bottom,
+                blend: Blend::Global(rp_draw::depth::dim(q)),
+            };
+            let from = (self.l.work + SCREEN_BYTES) / 16;
             let regs = &mut self.e.regs;
-            let gamma = regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
-            let v = regs.read32(lreg::VSCADR);
-            regs.write32(lreg::VSCADR, v & !(1 << 31));
-            let c = regs.read32(lreg::VOVRCLK);
-            regs.write32(lreg::VOVRCLK, c | 1);
-            regs.write32(lreg::BGCOLOR, 0);
             let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
             regs.write32(rp_drv_mbx_display::reg::GBBASE, over.bbase(g));
-            for (offset, value) in plane.registers(under, gamma) {
-                regs.write32(offset, value);
-            }
+            regs.write32(lreg::VSCADR, under.scadr(1 << 31 | from as u32));
             // The motion's clock starts as it first shows.
             self.depth = Some(Depth {
                 shown: true,
@@ -1809,11 +1984,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 ..d
             });
         }
+        self.depth_alphas(q);
         over.scadr(scadr)
     }
 
     /// Both planes' alphas for `q` of the way (register writes only; the
-    /// caller is in the blanking).
+    /// caller is on the flip lines).
     fn depth_alphas(&mut self, q: u8) {
         use rp_drv_mbx_display::layers::reg as lreg;
         let regs = &mut self.e.regs;
@@ -1831,7 +2007,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     /// The opening in depth's alphas for this refresh, between its frames
     /// (the fade and the dimming run at every refresh; the sizes change
-    /// with its frames). The caller is in the blanking. `false`: no opening
+    /// with its frames). The caller is on the flip lines. `false`: no opening
     /// is on the planes.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
@@ -1877,14 +2053,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     }
 
     /// Ends an opening in depth now (something else needs the video
-    /// plane): the planes put back in the blanking; the screen is then the
+    /// plane): the planes put back on the flip lines; the screen is then the
     /// near layer as last drawn until the caller's frame, drawn whole.
     pub fn depth_end(&mut self) {
         if self.depth.is_some() {
-            let t = (self.now)();
-            while !rp_drv_mbx_display::in_blanking(&mut self.e.regs)
-                && self.us_since(t) < FLIP_WAIT_US
-            {}
+            if self.depth_shown() {
+                self.wait_flip_lines();
+            }
             self.depth_off();
             self.depth_next = false;
         }
@@ -1899,7 +2074,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     /// The planes back to the graphics plane alone (opaque, bottom slot;
     /// the video plane off and parked), if an opening in depth had them.
-    /// The caller is in the blanking, or about to draw the screen whole.
+    /// The caller is on the flip lines, or about to draw the screen whole.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn depth_off(&mut self) {
@@ -3481,11 +3656,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.depth = Some(d);
         self.depth_next = true;
         self.layer_held = [None; 2];
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         self.pending = Some((back, n, (self.now)()));
         self.pending_whole = false;
         self.pending_dropped = self.dropping;
@@ -3618,11 +3789,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if !band_on.is_empty() {
             self.copy_as(narrow(dst), narrow(inner), band_on);
         }
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         self.pending = Some((back, n, (self.now)()));
         let landing = card.is_none();
         // What the picture holds once this lands (nothing after a frame
@@ -4178,12 +4345,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // Queued even for a dropped frame: when it lands, the engine has
         // caught up (no reset needed); if it never does, `draw`'s wait
         // counts a stall and resets.
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        self.last.words += fence.len() as u32;
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         if self.dropping {
             // Its partial work may be in the background or a cached area
             // (marked made as the frame went on), and in the picture: all

@@ -9,6 +9,7 @@ still in design.
 | Image | What it shows |
 |---|---|
 | `hl-files-steps.png`, `hl-files-short.png`, `hl-controls-doomgles.png`, `hl-controls-strafe.png` (each also `-dark`) | Half-Life (2026-11-15), drawn by the device's own shell and 2D renderer code (`RP_PREVIEW_ONLY=hl- cargo xtask ui-preview`, `xtask/src/hl_mockups.rs`): the pop-up when its icon is opened with no game files on the card (as three steps, or short), and the default controls in landscape (as DoomGLES, or the D-pad stepping sideways); the owner picked the steps and the DoomGLES layout, 2026-11-15; the pop-up names `Ports > valve` since his ruling the same day ([../half-life-readiness.md](../half-life-readiness.md)) |
+| `film/film-page.jpg`, `film/film-full.jpg` | R1111 (2026-12-25, for the owner's pick): the video player's page four ways in both looks (A Theater, B Edge to edge, C Shelf, D Film strip) and its full screen, held turned, three ways, drawn by the device's own kit and Music's own keys (`RP_PREVIEW_ONLY=film- cargo xtask ui-preview`, `xtask/src/music_mockups/film.rs` says the rule-0 survey; the sheets by `tools/mockups/film_sheet.py`). The films are made up and drawn in code |
 | `themes-montage.jpg` | Six screens over six wallpapers (the picture on the front page) |
 | `today-clear.jpg` | Clear sky |
 | `today-heavy-rain.jpg` | Heavy rain, a black-and-white wallpaper |

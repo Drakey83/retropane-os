@@ -8,8 +8,8 @@
 //! through Windows Media's own server protocol and buffered for seconds
 //! before a sound; Linux players hand the URL to a library that follows
 //! any redirect anywhere and grows its buffers as the server pleases. Ours
-//! asks HTTP/1.0 (never chunked), follows at most five redirects and only
-//! to plain HTTP, removes the metadata from the sound where it lies (no
+//! asks HTTP/1.0 (never chunked), follows at most five redirects (from TLS
+//! to plain HTTP only for a radio station's sound), removes the metadata from the sound where it lies (no
 //! second buffer, no copy), and gives the player the first byte as it
 //! comes: the decoder's own frame search is the only wait.
 //!
@@ -563,6 +563,9 @@ const DOCK_HOLD_MS: u64 = 8_000;
 const RETRIES: u8 = 6;
 /// The wait before the second try, doubled each try after.
 const BACK_MS: u64 = 1_000;
+/// A closed line's last bytes given this long to come out of the tunnel
+/// (its worker deciphers a head in well under 100 ms on the X51v).
+const LAST_MS: u64 = 1_500;
 /// Station names kept.
 const NAME_MAX: usize = 48;
 
@@ -736,6 +739,9 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     unasked: bool,
     /// Why the tunnel ended, once it has.
     broken: Option<Broken>,
+    /// When the line under the tunnel was first seen closed, its answer
+    /// not whole yet.
+    shut: Option<u64>,
     /// The first byte the server sent on this connection over TLS (its
     /// record's kind), 0 before any ([`REFUSAL`]).
     spoke: u8,
@@ -817,6 +823,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             seed: [0; 32],
             unasked: false,
             broken: None,
+            shut: None,
             spoke: 0,
             radio: false,
             plain: false,
@@ -1079,7 +1086,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         if !self.secure {
             return self.net.tcp(sock).map_or(0, |mut t| t.read(out));
         }
-        for _ in 0..4 {
+        let mut more = true;
+        for _ in 0..5 {
             match tunnel!(self).read(out) {
                 Ok(0) => {}
                 Ok(n) => return n,
@@ -1088,9 +1096,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     return 0;
                 }
             }
-            if !self.carry(sock) {
+            if !more {
                 break;
             }
+            // (what came with the server's goodbye is read once more:
+            // R1106)
+            more = self.carry(sock);
         }
         0
     }
@@ -1129,7 +1140,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         (self.near_by, self.opening) = (false, false);
         self.net.hush();
-        (self.unasked, self.broken) = (false, None);
+        (self.unasked, self.broken, self.shut) = (false, None, None);
         if let Phase::Head { sock, .. } | Phase::Body { sock, .. } = self.phase {
             if let Some(mut t) = self.net.tcp(sock) {
                 t.close();
@@ -1468,6 +1479,15 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
     }
 
+    /// Whether this address may be left for one without TLS (`to`): a
+    /// radio station's only, never from LegacySync's or to it.
+    fn may_go_plain(&self, to: &[u8]) -> bool {
+        self.radio
+            && !self.near_by
+            && !crate::hub::is_hub(&self.url[..self.url_n])
+            && !crate::hub::is_hub(to)
+    }
+
     /// The station's address made its plain `http://` one, after its server
     /// refused our hello (R1084, the owner, 2026-12-24: "Yes, play them":
     /// servers with only the key exchange TLS 1.3 dropped, which play
@@ -1478,7 +1498,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     // cold: built small
     #[cfg_attr(target_os = "none", optimize(size))]
     fn unsecured(&mut self) -> bool {
-        if !self.radio || self.near_by || crate::hub::is_hub(&self.url[..self.url_n]) {
+        if !self.may_go_plain(b"") {
             return false;
         }
         let mut to = [0u8; URL_MAX];
@@ -1529,7 +1549,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             };
             self.head[self.head_n..self.head_n + n].copy_from_slice(&head[..n]);
             self.head_n += n;
-            let broken = self.broken;
+            // R1106 (the X51v, today-0276: Dance Wave's 302 thrown away
+            // three times, its server closing right after it): over only
+            // once all it said is read
+            let broken = self.broken.filter(|&b| n == 0 || b != Broken::Lost);
             match broken {
                 Some(Broken::Untrusted) => return self.fail(Why::Untrusted),
                 Some(Broken::Lost) if self.spoke == REFUSAL && self.unsecured() => {
@@ -1543,7 +1566,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         } else {
             self.head_n += t.read(&mut self.head[self.head_n..]);
         }
-        let closed = self.net.tcp(sock).is_none_or(|mut t| t.gone());
+        let mut closed = self.net.tcp(sock).is_none_or(|mut t| t.gone());
+        if self.secure {
+            // (the line closed, its last bytes still being deciphered: the
+            // tunnel says when it is over, or this long after)
+            closed = closed && now.saturating_sub(*self.shut.get_or_insert(now)) > LAST_MS;
+        }
         let h = match Head::read(&self.head[..self.head_n]) {
             None if closed => return self.again(Why::NoAnswer, now),
             None if now.saturating_sub(since) > HEAD_MS => return self.again(Why::NoAnswer, now),
@@ -1566,9 +1594,15 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             to[..n].copy_from_slice(&self.head[s..s + n]);
             let ok = core::str::from_utf8(&to[..n]).ok().map(Url::parse);
             return match ok {
-                // never from TLS to a station without it
-                Some(Ok(u)) if self.secure && !u.secure => self.fail(Why::Secure),
-                Some(Ok(_)) if self.redirects < REDIRECTS => {
+                // Never from TLS to a server without it, but for a radio
+                // station's sound: its own server, its name proved, says
+                // where it plays (R1106; the owner, 2026-12-24, of R1084's:
+                // "Yes, play them"). Never LegacySync's, never a picture's.
+                Some(Ok(u)) if self.secure && !u.secure && !self.may_go_plain(&to[..n]) => {
+                    self.fail(Why::Secure);
+                }
+                Some(Ok(u)) if self.redirects < REDIRECTS => {
+                    self.plain |= self.secure && !u.secure;
                     self.drop_sock();
                     self.url[..n].copy_from_slice(&to[..n]);
                     self.url_n = n;
@@ -1865,6 +1899,9 @@ mod tests {
         room: Vec<u8>,
         proved: bool,
         starts: u32,
+        /// Reads before what came is deciphered (its worker's time).
+        late: u32,
+        wait: u32,
     }
 
     impl Tunnel for Toy {
@@ -1878,6 +1915,8 @@ mod tests {
                 out: HELLO.to_vec(),
                 room: std::vec![0; 300],
                 starts: self.starts + 1,
+                late: self.late,
+                wait: self.late,
                 ..Self::default()
             };
             true
@@ -1915,7 +1954,11 @@ mod tests {
             Ok(self.proved)
         }
         fn read(&mut self, out: &mut [u8]) -> Result<usize, Broken> {
-            if !self.proved {
+            if !self.proved || self.held.is_empty() {
+                return Ok(0);
+            }
+            if self.wait > 0 {
+                self.wait -= 1;
                 return Ok(0);
             }
             let n = self.held.len().min(out.len());
@@ -2046,6 +2089,78 @@ mod tests {
             let (sent, _) = run(url, first, radio);
             assert!(!sent.contains("DIAL 80 "), "{url}: {sent}");
             assert!(!sent.contains("GET "), "{url}: {sent}");
+        }
+    }
+
+    /// R1106 (the X51v, today-0276: Dance Wave and Radio Iran International
+    /// silent): a secure station's server says "it plays over there", at a
+    /// plain address, and closes at once: its words are read though the line
+    /// is gone before they are deciphered, and followed once. Only a radio
+    /// station's: a picture's, or LegacySync's, never leaves TLS.
+    #[test]
+    fn a_secure_station_sent_on_to_a_plain_one_plays() {
+        let run = |url: &str, to: &str, radio: bool, late: u32| {
+            let mut st = Station::<8192, Toy>::with(Toy {
+                late,
+                ..Toy::default()
+            });
+            st.pipe().docked = true;
+            st.open(url.as_bytes()).unwrap();
+            if radio {
+                st.radio();
+            }
+            let head = format!(
+                "HTTP/1.1 302 Found\r\nX: {}\r\nLocation: {to}\r\n\r\n<html>",
+                "a".repeat(600)
+            );
+            let mut said = xor(head.as_bytes());
+            let mut d = || [7u8; 32];
+            let (mut q, mut sent, mut dials) = ([0u8; 2048], Vec::new(), Vec::new());
+            for ms in 0..400 {
+                st.step(ms * 10, Some(&mut d));
+                let Some(n) = st.pipe().ask(&mut q, true) else {
+                    continue;
+                };
+                let ask = q[..n].to_vec();
+                sent.extend_from_slice(&ask);
+                if ask.starts_with(b"RPNET PIPE DIAL") {
+                    dials.push(String::from_utf8_lossy(&ask).into_owned());
+                    st.pipe().answered(true, b"");
+                } else if dials.len() > 1 {
+                    st.pipe().answered(true, b"");
+                } else if ask.windows(5).any(|w| w == HELLO) {
+                    st.pipe().answered(true, PROOF);
+                } else if said.is_empty() {
+                    // all said: the line closed
+                    st.pipe().answered(false, b"");
+                } else {
+                    let k = said.len().min(200);
+                    let part: Vec<u8> = said.drain(..k).collect();
+                    st.pipe().answered(true, &part);
+                }
+            }
+            (dials, String::from_utf8_lossy(&sent).into_owned(), st.now())
+        };
+        let plain = "http://stream1.example.org:8080/dance.mp3";
+        for late in [0, 1, 40] {
+            let (dials, sent, now) = run("https://radio.example.org/dance.mp3", plain, true, late);
+            assert_eq!(
+                dials.len(),
+                2,
+                "{late}: asked once, then where it said: {dials:?}"
+            );
+            assert!(dials[1].contains("DIAL 8080 "), "{late}: {dials:?}");
+            assert!(sent.contains("GET /dance.mp3 HTTP/1.0"), "{late}: {sent}");
+            assert_eq!(now, Now::Connecting, "{late}");
+        }
+        for (url, to, radio) in [
+            ("https://covers.example.org/a.jpg", plain, false),
+            ("https://hub.example.org/link?k=secret", plain, true),
+        ] {
+            let (dials, sent, now) = run(url, to, radio, 1);
+            assert_eq!(dials.len(), 1, "{url}: {dials:?}");
+            assert!(!sent.contains("GET "), "{url}: {sent}");
+            assert_eq!(now, Now::Failed(Why::Secure), "{url}");
         }
     }
 

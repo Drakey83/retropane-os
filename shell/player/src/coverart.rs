@@ -304,6 +304,60 @@ pub fn put<D: BlockDevice>(
     Ok(true)
 }
 
+/// The picture just read into `whole` ([`get`]) kept for `key` as well: a
+/// song's big cover whose album has a small copy is asked for by the big
+/// one's bytes first at every start, and found the long way (74 ms on the
+/// X51v) unless its own key answers. The file is found on this card again,
+/// as [`put`] does. `false`: it was kept already, nothing written.
+///
+/// # Errors
+/// Not a size kept, no file on the card, or the card not writable.
+#[optimize(size)]
+#[inline(never)]
+pub fn also<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    side: u16,
+    key: u64,
+    whole: &mut [u8],
+) -> Result<bool, &'static str> {
+    let k = size_of(side).ok_or("not a size kept")?;
+    let n = sectors(side);
+    let whole = whole.get_mut(..n as usize * 512).ok_or("no room")?;
+    whole[bytes(side)..].fill(0);
+    let lba = find(card, start).ok_or("no kept covers")?;
+    let (kept, at, used) = look(card, lba, k, key)?;
+    if kept.is_some() {
+        return Ok(false);
+    }
+    if used {
+        mark(card, lba, k, at, 0)?;
+    }
+    card.write_blocks(lba + begins(k) + n * at as u32, whole)
+        .map_err(|_| "the card not writable")?;
+    mark(card, lba, k, at, key)?;
+    Ok(true)
+}
+
+/// Every picture kept forgotten (its list emptied, the pictures left): an
+/// album's cover was chosen by hand, and a song's big cover may name the
+/// picture chosen before it ([`also`]). Each is made again when next shown.
+///
+/// # Errors
+/// The card not writable.
+#[optimize(size)]
+#[inline(never)]
+pub fn forget<D: BlockDevice>(card: &mut D, start: u32) -> Result<(), &'static str> {
+    let Some(lba) = find(card, start) else {
+        return Ok(());
+    };
+    for k in LISTS..PICTURES {
+        card.write_blocks(lba + k, &[0u8; 512])
+            .map_err(|_| "the card not writable")?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,6 +480,50 @@ mod tests {
             }
         }
         assert_eq!(kept, SLOTS);
+    }
+
+    /// A big cover's own key answers with its small copy's picture once that
+    /// was shown, whole or not at all if power is lost at any write; a
+    /// cover chosen by hand forgets both.
+    #[test]
+    fn a_big_covers_key_answers_too_once_its_small_copy_was_shown() {
+        let (mut fresh, start) = card(64);
+        let (small, big) = (5, 6);
+        for (i, side) in SIDES.into_iter().enumerate() {
+            keep(&mut fresh, start, side, small, &picture(i as u8, side)).unwrap();
+        }
+        for (i, side) in SIDES.into_iter().enumerate() {
+            let p = picture(i as u8, side);
+            for writes in 0..3 {
+                let mut c = Card {
+                    data: fresh.data.clone(),
+                    writes,
+                    reads: 0,
+                };
+                let lba = find(&mut c, start).unwrap();
+                let mut out = vec![0xFFu8; 70_000];
+                get(&mut c, lba, side, small, &mut out).unwrap();
+                let done = also(&mut c, start, side, big, &mut out);
+                assert_eq!(out[..bytes(side)], p[..], "the answer is untouched");
+                let mut again = vec![0u8; 70_000];
+                let got = get(&mut c, lba, side, big, &mut again);
+                assert_eq!(done.is_ok(), writes == 2);
+                assert_eq!(got.is_ok(), writes == 2);
+                if let Ok(n) = got {
+                    assert_eq!(again[..n], p[..], "side {side}");
+                    // kept already: nothing written
+                    assert_eq!(also(&mut c, start, side, big, &mut out), Ok(false));
+                    c.writes = usize::MAX;
+                    forget(&mut c, start).unwrap();
+                    for key in [small, big] {
+                        assert!(get(&mut c, lba, side, key, &mut again).is_err());
+                    }
+                }
+            }
+        }
+        let (mut none, start) = card(64);
+        assert_eq!(forget(&mut none, start), Ok(()));
+        assert!(also(&mut none, start, 98, big, &mut [0u8; 70_000]).is_err());
     }
 
     /// Power lost after any write: the cover is whole or not there, and is

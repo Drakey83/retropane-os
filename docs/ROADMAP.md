@@ -459,7 +459,7 @@ gate.
 - [x] Touch (TSC2046 via SSP1 + GPIO), keypad buttons: drivers + emulator tests *(calibration UI still to do)*
 - [ ] Backlight (PWM), power button *(both done 2026-10-12 in the emulator: `rp-drv-pxa-pwm`, `cargo xtask backlight`, a press fades the screen off/on. On the device 2026-10-16: the backlight taken over from Windows Mobile and dimmed to 1/432 (`rp-handover`, `rp-nightlight`); power button device run to do)*
 - [ ] SD/SDIO with DMA and 4-bit mode: **SD, SDHC and SDXC** cards (beyond stock WM's 2 GB SD limit), plus a FAT32/exFAT file system *(polled, 4-bit, multi-block reads and writes with recovery for slow and failing blocks, hot swap and the lock switch; FAT32 read/create/replace (crash-safe), exFAT read and write (crash-safe, folders); the card as a USB drive (ADR-0014); folders; DMA for multi-block transfers, self-tested at start-up; all 2026-10-11/12. **On the device 2026-10-16** (`rp-storfast`): reads 4.2x faster by DMA (7.9 MB/s), writes 3.8x, a 430 MB soak with 0 errors, a card swap mid-soak; DMA writes on in the loader. To do: SDIO, the lock-switch step)*
-- [ ] **Card file systems and formatting on the device (ADR-0036, proposed 2026-10-25; R45, R26, R29)**, in order:
+- [x] **Card file systems and formatting on the device (ADR-0036, proposed 2026-10-25; R45, R26, R29)**, in order *(all six steps done, the last on the X51v, c7d77f3f; ticked 2026-12-25)*:
   - [x] 1. FAT12 and FAT16 in `rp-fat` (mount by cluster count, fixed root, 12/16-bit FAT entries; every operation), host tests and mutants
   - [x] 2. The boot-file guard for FAT12/16 and exFAT, host tests (every protected byte, split writes, Windows' allowed changes)
   - [x] 3. `rp_fat::mkfs` (no_std): FAT12/16/32 and exFAT, aligned, the recommended up-case table; every layout mounted, written and checked on the host
@@ -538,7 +538,7 @@ tested on the host.
 - [ ] MBX 3D: init → clear → triangle → textured → GLES 1.1 CL subset *(init, clear, triangle, textured, blending and depth proven on the device; our own renderer (ADR-0026) built and timed on the device; the GLES subset to do)*
 - [ ] `libGLES_CL.dll` + EGL in the CE Personality on MBX
 - [ ] Compositor moved to MBX at 60 fps
-- [ ] MVED1 video decoder driver; media player
+- [ ] MVED1 video decoder driver; media player *(2026-12-25, ADR-0042: the driver, an MPEG-4 parser, AVI and MP4 and the playback engine (sound as the clock, seeking, late pictures) built, and right in the emulator with the decoder's software twin; on the X51v three films played with sound, no picture lost and all 534 exact (640 x 480 at 24 and 30 a second for 54 to 61 % of the CPU), and the chip's own transform found. Next, in order: with the player's app, look at the first refresh of a film shown enlarged (R1113; P11's last piece); the app, once the owner picks its look (R1111); MPEG-2 and WMV9)*
 - [ ] Emulator models for all of the above (from the specs)
 
 **Exit:** **DoomGLES runs unmodified, at least as fast as on stock Windows Mobile.**
