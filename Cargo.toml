@@ -46,6 +46,7 @@ members = [
     "lib/lz4",
     "lib/mpeg4",
     "lib/hublink",
+    "lib/devlink",
     "lib/decode-call",
     "lib/log-macro",
     "lib/inflate",
