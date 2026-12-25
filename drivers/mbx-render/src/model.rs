@@ -121,6 +121,37 @@ impl Bus {
         }
     }
 
+    /// The scan line now, without moving the scan.
+    #[must_use]
+    pub const fn scan_line(&self) -> u32 {
+        self.line
+    }
+
+    /// The display takes a posted register list, as the X51v does at line
+    /// 643 (runs blend-0011 and -0012): its pairs written in order, the
+    /// valid bit cleared.
+    pub fn take_list(&mut self) {
+        use rp_drv_mbx_display::reglist;
+        let word = self.reg(reglist::DLLCTRL);
+        if word & 1 << 23 == 0 {
+            return;
+        }
+        self.regs.insert(reglist::DLLCTRL, word & !(1 << 23));
+        let at = (word & 0x7F_FFFF) as usize * 16;
+        for k in 0..(word >> 24) as usize {
+            let p = at + k * reglist::PAIR_BYTES;
+            let (off, data) = {
+                let m = self.mem.borrow();
+                let w = |p: usize| u32::from_le_bytes([m[p], m[p + 1], m[p + 2], m[p + 3]]);
+                (w(p) as usize, w(p + 4))
+            };
+            if off == rp_drv_mbx_display::reg::GSCADR {
+                self.flip_lines.push(643);
+            }
+            self.regs.insert(off, data);
+        }
+    }
+
     /// Runs the command words held while [`Self::hold`] was set (the
     /// engine catching up), and stops holding.
     pub fn run_held(&mut self) {
@@ -356,7 +387,11 @@ impl RegisterBus for Bus {
             if self.scan_step == 0 {
                 return 642;
             }
+            let was = self.line;
             self.line = (self.line + self.scan_step) % 645;
+            if was < 643 && (self.line >= 643 || self.line < was) {
+                self.take_list();
+            }
             return self.line;
         }
         if offset == rp_drv_mbx_display::reg::DINTRS {

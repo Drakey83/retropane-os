@@ -1059,6 +1059,76 @@ fn every_flip_is_written_in_the_blanking() {
 }
 
 #[test]
+fn a_posted_flip_lands_at_line_643_and_the_cpu_does_not_wait() {
+    // R610: the scan mid-refresh; the flip returns with the scan where it
+    // was (not one look at it), the old picture still shown; the chip takes
+    // the list at line 643 and the new picture shows.
+    const AT: usize = 0x0083_2800;
+    let (mut r, mem) = gpu_ticking(1000);
+    r.post_flips(Some(AT));
+    r.parts().0.regs.scan_step = 7;
+    for c in [0xFFFF_0000u32, 0xFF00_FF00, 0xFF00_00FF] {
+        r.hold = true;
+        r.draw(&fill_frame(Rect::new(0, 600, 480, 40), c));
+        while r.landed().is_none() {
+            r.poll();
+        }
+        while !(100..300).contains(&r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM)) {}
+        let (before, line) = (shown(&mut r, &mem), r.parts().0.regs.scan_line());
+        r.parts().0.regs.flip_lines.clear();
+        r.flip();
+        assert_eq!(r.parts().0.regs.scan_line(), line, "the CPU waited");
+        assert_eq!(shown(&mut r, &mem), before, "shown before the blanking");
+        while r.parts().0.regs.flip_lines.is_empty() {
+            let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+        }
+        assert_eq!(r.parts().0.regs.flip_lines, [643]);
+        assert_eq!(shown(&mut r, &mem)[620 * 480 + 9], c & 0x00FF_FFFF);
+    }
+    assert_eq!(r.late_flips, 0);
+}
+
+#[test]
+fn a_written_flip_is_never_undone_by_one_still_posted() {
+    // A flip posted, then posting turned off (or an opening in depth) and
+    // another written: the plane must end on the last.
+    const AT: usize = 0x0083_2800;
+    let (mut r, mem) = gpu_ticking(1000);
+    r.parts().0.regs.scan_step = 7;
+    r.post_flips(Some(AT));
+    r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));
+    while !r.poll() {}
+    r.post_flips(None);
+    r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFF00_FF00));
+    while !r.poll() {}
+    for _ in 0..200 {
+        let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+    }
+    assert_eq!(shown(&mut r, &mem)[620 * 480 + 9], 0x0000_FF00);
+}
+
+#[test]
+fn an_opening_in_depth_takes_back_a_flip_still_posted() {
+    // Picture 1 posted at line 643 itself (it would land a refresh later),
+    // then picture 0 written by the CPU, as an opening's planes are: the
+    // posted one must not land over it.
+    let (mut r, _) = gpu_ticking(1000);
+    r.parts().0.regs.scan_step = 1;
+    r.post_flips(Some(0x0083_2800));
+    while r.parts().0.regs.scan_line() != 643 {
+        let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+    }
+    r.present(1);
+    r.depth_next = true;
+    r.present(0);
+    for _ in 0..1300 {
+        let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+    }
+    let g = r.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+    assert_eq!((g & 0x7F_FFFF) as usize * 16, Layout::X51V.screens[0]);
+}
+
+#[test]
 fn a_scan_that_never_reaches_the_blanking_flips_late_and_counts_it() {
     // The scan stuck at line 0 (a stopped display): each flip waits a
     // refresh at most, then is written anyway, counted.

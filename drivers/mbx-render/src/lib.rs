@@ -734,6 +734,9 @@ pub struct Mbx2dRenderer<R, M> {
     pending: Option<(usize, u32, u32)>,
     /// A flip happened: the old picture may still be scanning out.
     vsync_due: bool,
+    /// Where a flip's register list is kept ([`Self::post_flips`]; `None`:
+    /// the CPU writes each flip in the blanking).
+    flip_list: Option<usize>,
     /// The background's hash (None: not built).
     bg_hash: Option<u32>,
     /// The hoisted commands the background holds: each one's key (its
@@ -933,6 +936,7 @@ macro_rules! renderer_start {
             ticks_per_ms: $tpm,
             pending: None,
             vsync_due: false,
+            flip_list: None,
             bg_hash: None,
             bg_keys: [(0, Rect::new(0, 0, 0, 0)); MAX_CMDS],
             bg_n: 0,
@@ -1733,11 +1737,43 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         rp_drv_mbx_display::layers::Layer::SOLO.scadr(scadr)
     }
 
+    /// From now on a flip of the graphics plane alone is posted as a
+    /// register list at `at` (8 bytes of the chip's memory, a multiple of
+    /// 16): the chip points the plane at the new picture itself, at the next
+    /// line 643, and the CPU neither waits for the blanking nor misses it
+    /// (R610). `None`: the CPU writes each flip in the blanking, as an
+    /// opening in depth's always are (several registers, two planes). Off
+    /// until the X51v's run (`rp-glesfeat` test P) shows it whole.
+    pub fn post_flips(&mut self, at: Option<usize>) {
+        if self.flip_list.is_some() {
+            // One still posted lands first (a refresh at most).
+            let t = (self.now)();
+            while rp_drv_mbx_display::reglist::pending(&mut self.e.regs)
+                && self.us_since(t) < FLIP_WAIT_US
+            {}
+        }
+        self.flip_list = at;
+    }
+
     /// Points the plane at picture `k`, in the vertical blanking (R113 on
     /// the X51v: a `GSCADR` write shows at once, so one written mid-refresh
     /// tore it, every time): it shows from the next refresh, whole. The
     /// wait is at most a refresh (then late, counted, written anyway).
     fn present(&mut self, k: usize) {
+        use rp_drv_mbx_display::reglist;
+        if let Some(at) = self.flip_list {
+            if !self.depth_next && self.depth.is_none() {
+                let scadr = Self::solo((1 << 31) | (self.l.screens[k] / 16) as u32);
+                self.mem
+                    .store(at, &[rp_drv_mbx_display::reg::GSCADR as u32, scadr]);
+                self.mem.sync();
+                reglist::post(&mut self.e.regs, at, 1);
+                self.front = k;
+                return;
+            }
+            // A flip still posted would land over the one written below.
+            reglist::cancel(&mut self.e.regs);
+        }
         let t = (self.now)();
         while !rp_drv_mbx_display::in_blanking(&mut self.e.regs) {
             if self.us_since(t) > FLIP_WAIT_US {
