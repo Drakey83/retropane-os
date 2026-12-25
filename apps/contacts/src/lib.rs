@@ -2013,11 +2013,12 @@ impl Contacts {
             y += 22;
             let h = group as i32 * rh;
             if y + h > top && y < bottom {
-                // The card from the window's top at most (its rows past
-                // the top are not drawn).
-                let cy = y.max(top - 8);
-                let ch = (y + h - cy).min(bottom + 8 - cy).max(0);
-                kit::panel(f, cx, Rect::new(MARGIN, cy as u16, WIDE - 24, ch as u16));
+                // The whole card, cut only by the screen's edge ([`panel_at`]
+                // keeps its shading and its rows' keys): cut to the window
+                // it was a new card each frame of a drag, every row on it
+                // new with it, and a letter of 7 or more people left the
+                // 3D core for the 2D engine all the way (R1152).
+                kit::panel_at(f, cx, MARGIN, y, WIDE - 24, h as u16);
             }
             for (k, &i) in idx[at..at + group].iter().enumerate() {
                 let ry = y + k as i32 * rh;

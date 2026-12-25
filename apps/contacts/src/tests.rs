@@ -2438,3 +2438,68 @@ fn accented_names_are_found_filed_and_typed_whole() {
     );
     assert_eq!(rp_app::kit::initials(b"ada m lovelace").get(), b"AM");
 }
+
+/// `n` people a letter, dragged up 7 px a frame: the most rows of a frame
+/// new to a renderer that kept the last one's (`content_keys`, the 3D
+/// core's), of the window's; and the frames with over half of them new,
+/// which it leaves to the 2D engine (`Why::Cold`), of all.
+fn rows_new_as_dragged(n: usize) -> (usize, usize, usize) {
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for k in 0..60 {
+            let last = [b'A' + (k / n % 26) as u8, b'a' + (k % n) as u8, b'e'];
+            s.put(
+                Kind::Contact,
+                None,
+                &[(tag::FIRST, &b"Ada"[..]), (tag::LAST, &last[..])],
+            )
+            .unwrap();
+        }
+    }
+    let cx = ctx(pim);
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    let rows = usize::from(LIST_VIEW.h);
+    let mut last: Vec<(i32, [u32; 2])> = Vec::new();
+    let (mut most, mut over, mut frames) = (0, 0, 0);
+    c.event(Event::PenDown { x: 200, y: 460 }, &cx);
+    for step in 1..=40u16 {
+        c.event(
+            Event::PenMove {
+                x: 200,
+                y: 460 - 7 * step,
+            },
+            &cx,
+        );
+        let mut f = Box::new(Frame::new());
+        rp_app::guard::draw_through(&mut c, &mut f, &cx);
+        let (_, off) = f.moving().expect("a list");
+        let mut keys = vec![0u32; 2 * rows];
+        rp_draw::changes::content_keys(&f, off, &mut keys);
+        let now: Vec<_> = (0..rows)
+            .map(|i| (off + i as i32, [keys[2 * i], keys[2 * i + 1]]))
+            .collect();
+        if step > 2 {
+            let new = now.iter().filter(|r| !last.contains(r)).count();
+            most = most.max(new);
+            over += usize::from(new > rows / 2);
+            frames += 1;
+        }
+        last = now;
+    }
+    (most, over, frames)
+}
+
+#[test]
+fn a_dragged_list_s_rows_stay_the_same_rows() {
+    for n in [1, 2, 3, 4, 6, 10, 30] {
+        let (most, over, frames) = rows_new_as_dragged(n);
+        std::println!("{n} a letter: {most} rows new at most, {over} of {frames} frames by 2D");
+    }
+    for n in [1, 3, 10, 30] {
+        // the drag's 7 px, and a letter's word where its card begins
+        assert!(rows_new_as_dragged(n).0 <= 40, "{n} a letter");
+    }
+}
