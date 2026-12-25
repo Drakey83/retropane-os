@@ -782,12 +782,16 @@ pub fn film_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<
     s.record_drag((180, 320), (180, 320), 0, 1_000);
     s.record_drag(mid(turned(Key::Whole)), mid(turned(Key::Whole)), 0, 5_000);
     said.push("full screen 10 s, its bar in and out three times, a drag, and out".into());
-    s.record_drag(back, back, 0, 3_000);
+    // (near its start again, so it still plays when Videos is back)
+    let seek = page(Key::Seek);
+    let at = (seek.x + seek.w / 8, seek.y + 8);
+    s.record_drag(at, at, 0, 4_000);
+    s.record_drag(back, back, 0, 15_000);
     s.expect(Screen::Today, "back from Videos")?;
-    open(&mut s, 5_000)?;
-    s.record_drag(mid(page(Key::Go)), mid(page(Key::Go)), 0, 5_000);
-    s.record_drag(back, back, 0, 3_000);
-    said.push("Today, Videos again, its film played on, Today".into());
+    open(&mut s, 8_000)?;
+    s.tap(Target::CloseApp, 3_000);
+    s.expect(Screen::Today, "Videos closed")?;
+    said.push("minimized for 15 s, its film heard on; Videos again; closed by its X".into());
     s.tap(Target::Start, 2_500);
     let last = Shell::menu_entries(true, false) - 1;
     if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
