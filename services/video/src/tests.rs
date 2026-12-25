@@ -576,7 +576,7 @@ fn the_clock_follows_the_sound_without_shaking() {
 
 /// A film's pictures, turned by the decoder and then turned back here
 /// pixel by pixel.
-fn turned_back(film: &[u8], turn: Turn) -> Vec<Vec<u8>> {
+fn turned_back(film: &[u8], turn: Turn, textbook: bool) -> Vec<Vec<u8>> {
     let mut file = film;
     let mut clip = Clip::open(&mut file, room()).unwrap();
     let mut decoder = Box::new(Decoder::new());
@@ -585,6 +585,7 @@ fn turned_back(film: &[u8], turn: Turn) -> Vec<Vec<u8>> {
     let f = Frame420::new(w, h).unwrap();
     let room = f.bytes();
     let mut unit = Unit::new(Twin::new(vec![0; 3 * room]));
+    unit.port().textbook = textbook;
     let (mut past, mut future) = (0, 1);
     let mut out = Vec::new();
     while let Some(p) = clip.next(&mut file) {
@@ -635,19 +636,18 @@ fn turned_back(film: &[u8], turn: Turn) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_film_drawn_turned_is_the_film_turned() {
-    let want = turned_back(MP4, Turn::Upright);
-    for turn in [Turn::Right, Turn::Left] {
-        let got = turned_back(MP4, turn);
-        assert_eq!(got.len(), want.len());
-        let (mut differ, mut most) = (0, 0);
-        for (a, b) in got.iter().zip(&want) {
-            for (a, b) in a.iter().zip(b) {
-                differ += u32::from(a != b);
-                most = most.max(a.abs_diff(*b));
-            }
+    // By a transform that is the same turned, not a byte differs. The
+    // chip's rounds its rows and its columns apart, so a turned film is a
+    // level off here and there, as run night-mved-s10-0001 has it.
+    for (textbook, most) in [(true, 0), (false, 2)] {
+        let want = turned_back(MP4, Turn::Upright, textbook);
+        for turn in [Turn::Right, Turn::Left] {
+            let got = turned_back(MP4, turn, textbook);
+            assert_eq!(got.len(), want.len());
+            let far = got.iter().flatten().zip(want.iter().flatten());
+            let far = far.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(far <= most, "{turn:?}: {far} off");
         }
-        // The same but where a mean of four or a half level is rounded.
-        assert_eq!((differ, most), (0, 0), "{turn:?}");
     }
 }
 

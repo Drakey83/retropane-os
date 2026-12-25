@@ -55,10 +55,9 @@ pub struct Twin<M> {
     status: u32,
     ticks: u32,
     session: bool,
-    /// Round a residual that lies exactly between two levels to the even
-    /// one, as FFmpeg does, not up (`tools/video/compare.py`: the one
-    /// difference left between the two once this is set).
-    pub halves_to_even: bool,
+    /// The ideal transform, halves to the even level, in place of the
+    /// chip's: FFmpeg's floating-point one, for `tools/video/compare.py`.
+    pub textbook: bool,
     /// The first thing wrong, if anything was.
     pub oddity: Option<Oddity>,
     // The macroblock plane being put together (predictions, then the
@@ -98,7 +97,7 @@ impl<M: AsRef<[u8]> + AsMut<[u8]>> Twin<M> {
             status: 0,
             ticks: 0,
             session: false,
-            halves_to_even: false,
+            textbook: false,
             oddity: None,
             pixels: [0; 256],
             plane: 0,
@@ -284,16 +283,18 @@ impl<M: AsRef<[u8]> + AsMut<[u8]>> Twin<M> {
         debug_assert_eq!(usize::from(b.plane), self.plane);
         let transform = self.regs[dreg::TRANSFORM / 4] != 0;
         let (w, h) = [(8, 8), (4, 8), (8, 4), (4, 4)][b.size as usize];
-        let ideal = if transform {
-            idct::ideal(&self.data)
-        } else {
-            [0; 64]
+        let samples = match (transform, self.textbook) {
+            (false, _) => [0; 64],
+            (true, false) => idct::chip(&self.data),
+            (true, true) => idct::ideal(&self.data).map(|v| {
+                let (v, half) = idct::nearest(v);
+                v - i32::from(half && v & 1 != 0)
+            }),
         };
         for y in 0..h {
             for x in 0..w {
                 let add = if transform {
-                    let (v, half) = idct::nearest(ideal[y * 8 + x]);
-                    v - i32::from(half && self.halves_to_even && v & 1 != 0)
+                    samples[y * 8 + x]
                 } else {
                     i32::from(self.data[y * w + x]) + if b.intra { 128 } else { 0 }
                 };

@@ -243,8 +243,8 @@ pub(super) fn fill(vram: &mut [u8], at: usize, bytes: usize, v: u8) {
     cpu::drain_write_buffer();
 }
 
-/// S9a. Whether every frame finished, and every sample was the ideal
-/// one's nearest level (ties aside).
+/// S9a. Whether every frame finished, and every sample was
+/// [`idct::chip`]'s; how far each lies from the ideal goes in the log.
 ///
 /// Over any [`Port`], so the twin goes through it too: run mved-s9-0001
 /// read the screen instead of the frame, which no check without a decoder
@@ -298,11 +298,12 @@ pub(super) fn transform<P: Port>(
         let (intact, _) = guards(vram, OUT, f.bytes());
         let base = if intra { 0 } else { 128 };
         let mut s = Seed(seed);
-        let (mut off, mut far, mut ties_up, mut ties, mut clamped) = (0, 0, 0, 0, 0);
+        let (mut off, mut far, mut ties_up, mut ties, mut clamped, mut other) = (0, 0, 0, 0, 0, 0);
         let _ = write!(RunLog, "S9a {name}; guards intact {intact}; ");
         for b in 0..96 {
             let (block, ..) = coefficients((intra, n, most), b, &mut s);
             let want = idct::ideal(&block);
+            let ours = idct::chip(&block);
             let at = OUT + place(f, b);
             for (k, &w) in want.iter().enumerate() {
                 let got = i32::from(see(unit, vram, at + (k / 8) * f.stride as usize + k % 8));
@@ -312,6 +313,7 @@ pub(super) fn transform<P: Port>(
                     clamped += 1;
                 }
                 let near = near.clamp(0, 255);
+                other += u32::from(got != (ours[k] + base).clamp(0, 255));
                 if tie {
                     ties += 1;
                     ties_up += u32::from(got == near);
@@ -325,9 +327,9 @@ pub(super) fn transform<P: Port>(
                 }
             }
         }
-        exact &= off == 0;
+        exact &= other == 0;
         log!(
-            "\r\n    {off} of 6144 samples not the ideal's nearest ({far} by more than 1); ties {ties}, up {ties_up}; past 0..=255: {clamped}"
+            "\r\n    {off} of 6144 samples not the ideal's nearest ({far} by more than 1); ties {ties}, up {ties_up}; past 0..=255: {clamped}; {other} not the model's"
         );
         if n == 0 {
             let _ = write!(RunLog, "    each block's first pixel:");

@@ -86,7 +86,7 @@ fn main() {
                 let f = Frame420::new(c as u32 * 16, r as u32 * 16).unwrap();
                 let len = f.bytes() * 3;
                 let mut twin = Twin::new(vec![0; len]);
-                twin.halves_to_even = even;
+                twin.textbook = even;
                 (Unit::new(twin), f, len)
             });
             if !vop.coded {

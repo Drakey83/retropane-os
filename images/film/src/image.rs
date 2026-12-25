@@ -627,10 +627,20 @@ fn play(
     if plan == Plan::Seeks {
         leave = i64::MIN;
     }
+    // The planes' under- and overruns: which, how many passes of the loop
+    // saw one, and the wall's time of the first and the last.
+    let mut starved = (0, 0u32, 0, 0);
     let deadline = 4 * length + 20_000_000;
     loop {
         rt::check_in();
         let at = wall.now();
+        let regs = &mut *unit.port().regs;
+        let e = regs.read32(disp::reg::DINTRS) & event::UNDER_OVERRUN;
+        if e != 0 {
+            let _ = disp::ack_events(regs, event::UNDER_OVERRUN);
+            let first = if starved.1 == 0 { at } else { starved.2 };
+            starved = (starved.0 | e, starved.1 + 1, first, at);
+        }
         if at > deadline {
             log!("  gave up: {:?}", player.counts);
             result = Err(None);
@@ -780,7 +790,6 @@ fn play(
     let (at, end) = (wall.now(), clock.now(wall.now()));
     // The last picture stays a moment, then all goes back.
     let _ = unit.wait();
-    let events = disp::ack_events(unit.port().regs, 0) & event::UNDER_OVERRUN;
     let regs = &mut *unit.port().regs;
     reglist::cancel(regs);
     disp::video_hide(regs);
@@ -836,7 +845,7 @@ fn play(
         us(u64::from(meter.worst[Task::Sound as usize]))
     );
     log!(
-        "  the plane: {} lists taken, the slowest after {} us, {} not as sent{}; under- and overruns 0x{events:x}",
+        "  the plane: {} lists taken, the slowest after {} us, {} not as sent{}; under- and overruns 0x{:x} seen {} times, {} to {} us",
         screen.taken,
         us(u64::from(screen.slowest)),
         screen.wrong,
@@ -844,7 +853,11 @@ fn play(
             "; THE CHIP TOOK NO LIST: written straight"
         } else {
             ""
-        }
+        },
+        starved.0,
+        starved.1,
+        starved.2,
+        starved.3
     );
     if let Err(e) = result {
         log!("  STOPPED: {e:?}");
