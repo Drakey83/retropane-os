@@ -299,9 +299,14 @@ impl<'a> Player<'a> {
         self.frame
     }
 
-    /// One packet read ahead.
+    /// One packet read ahead; with the ring full, a little of what makes a
+    /// later seek quick ([`Clip::survey`]).
     pub fn fetch(&mut self, file: &mut impl Source) -> Fetch {
-        self.ahead.fetch(&mut self.clip, file)
+        let did = self.ahead.fetch(&mut self.clip, file);
+        if did == Fetch::Full {
+            self.clip.survey(file);
+        }
+        did
     }
 
     /// The next sound packet and its time ([`Self::sound_used`] after).
