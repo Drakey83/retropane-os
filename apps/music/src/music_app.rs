@@ -1289,11 +1289,24 @@ impl<H: Host> View<'_, H> {
             }
             return g.bottom() + 8;
         };
-        let ms = self.m.sung_ms(p, self.song_total(p.n), cx.ms);
+        let ms = self.m.sung_ms(p, cx.ms);
         let l = &mut self.m.lyrics;
         let now = l.at(ms);
         if now != l.shown {
             (l.shown, l.moved) = (now, cx.ms);
+            // (each line's time and the song's as it came up, in the log:
+            // the owner asked what it said of The Dance, and it said
+            // nothing of when)
+            if let Some(i) = now {
+                let (mut a, mut b, mut c) = ([0u8; 20], [0u8; 20], [0u8; 20]);
+                let mut t = Text::of(b"lyrics: line ");
+                t.push(super::digits(i as u64 + 1, &mut a));
+                t.push(b", its time ");
+                t.push(super::digits(u64::from(l.time(i)), &mut b));
+                t.push(b" ms, the song at ");
+                t.push(super::digits(u64::from(ms), &mut c));
+                self.m.said = t;
+            }
         }
         let t = cx.ms.wrapping_sub(l.moved).min(SLIDE_MS);
         let u = u64::from(SLIDE_MS - t);
@@ -1800,7 +1813,8 @@ impl<H: Host> View<'_, H> {
             p.part.saturating_sub(delta)
         };
         p.part = part;
-        p.secs = total * u32::from(part) / 1000;
+        p.ms = total * u32::from(part);
+        p.secs = p.ms / 1000;
         self.m.want = Some(Want::Seek(part));
     }
 
@@ -3463,6 +3477,9 @@ pub struct Music {
     pub asked_player: bool,
     /// When a tick last let the player's state be asked again (ms).
     pub state_at: u32,
+    /// When the player's place now held came in (ms): it runs on from here
+    /// ([`Self::sung_ms`]).
+    pub placed_at: u32,
     /// The deck's motion has been brought to this ms ([`crate::media`]);
     /// `None` at rest.
     pub moved_at: Option<u32>,
@@ -3701,6 +3718,7 @@ impl Music {
             held: true,
             secs,
             part: (secs * 1000 / u32::from(len)) as u16,
+            ms: secs * 1000,
             meters: [0; 8],
         })
     }
@@ -3740,6 +3758,7 @@ impl Music {
             said: Text::EMPTY,
             asked_player: false,
             state_at: 0,
+            placed_at: 0,
             moved_at: None,
             song: Song::none(None),
             cover: Thumb::No,
@@ -4503,26 +4522,21 @@ impl Music {
         let Some(p) = self.playing.filter(|p| self.lyrics.of == Some(p.n)) else {
             return false;
         };
-        let total = self
-            .lib
-            .songs
-            .get(usize::from(p.n))
-            .filter(|_| p.n < self.lib.n)
-            .map_or(0, |s| u32::from(s.secs));
         let l = &self.lyrics;
-        now.wrapping_sub(l.moved) < 300 || l.at(self.sung_ms(p, total, now)) != l.shown
+        now.wrapping_sub(l.moved) < 300 || l.at(self.sung_ms(p, now)) != l.shown
     }
 
-    /// R1062: where song `p` is now in ms (`total` its length in seconds):
-    /// the player's last answer, run on by the clock while it plays (the
-    /// state asked each second), so a line comes on its own time.
+    /// R1062, R1086: where song `p` is now in ms: the place heard as the
+    /// player last answered, run on by the clock from when that came in
+    /// (the state asked each second), so a line comes on its own time.
+    /// (It took the further of the whole seconds and the file's bytes gone,
+    /// and a big cover's bytes put it 15 s ahead.)
     #[must_use]
-    pub fn sung_ms(&self, p: Playing, total: u32, now: u32) -> u32 {
-        let at = (p.secs * 1000).max(total * u32::from(p.part));
+    pub fn sung_ms(&self, p: Playing, now: u32) -> u32 {
         if p.held {
-            at
+            p.ms
         } else {
-            at + now.wrapping_sub(self.state_at).min(1500)
+            p.ms + now.wrapping_sub(self.placed_at).min(1500)
         }
     }
 
@@ -4538,6 +4552,7 @@ impl Music {
             held: s.held,
             secs: 0,
             part: 1000,
+            ms: 0,
             meters: self.live_meters,
         })
     }

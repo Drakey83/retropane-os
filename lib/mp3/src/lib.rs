@@ -250,6 +250,9 @@ pub struct Gapless {
     pub delay: u16,
     /// The encoder's padding after it (samples).
     pub padding: u16,
+    /// Where in the frame its table of places is, if it has one: a hundred
+    /// bytes, the file's place (in 256ths) at each hundredth of the time.
+    pub toc: Option<usize>,
 }
 
 /// The samples a Layer III decoder runs behind its input (its filter
@@ -286,9 +289,9 @@ impl Gapless {
             k += 4;
         }
         // the byte count, the 100-entry table, the quality
-        k += 4 * usize::from(flags & 2 != 0)
-            + 100 * usize::from(flags & 4 != 0)
-            + 4 * usize::from(flags & 8 != 0);
+        k += 4 * usize::from(flags & 2 != 0);
+        let toc = (flags & 4 != 0 && frame.len() >= k + 100).then_some(k);
+        k += 100 * usize::from(flags & 4 != 0) + 4 * usize::from(flags & 8 != 0);
         // LAME's extension: its name, then the delay and padding (12 bits
         // each) 21 bytes in
         let (delay, padding) = match frame.get(k..k + 24) {
@@ -302,6 +305,7 @@ impl Gapless {
             frames,
             delay,
             padding,
+            toc,
         })
     }
 
@@ -1585,7 +1589,8 @@ mod tests {
             Gapless {
                 frames: Some(1000),
                 delay: 576,
-                padding: 1300
+                padding: 1300,
+                toc: None,
             }
         );
         assert_eq!(g.edges(1152), (576 + 529, Some(1000 * 1152 - 576 - 1300)));

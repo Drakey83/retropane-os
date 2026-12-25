@@ -451,6 +451,10 @@ pub struct Player {
     /// song's samples still to give before its padding (None: not known).
     gap_skip: u32,
     gap_left: Option<u64>,
+    /// R1086: an MP3's whole length in samples and its table of places, as
+    /// its first frame says them (0, and all zeros: it says none).
+    counted: u64,
+    toc: [u8; 100],
     /// R763's equalizer (Settings), on whatever road the sound takes.
     eq: Eq,
     /// R763's ReplayGain: the song's gain, Q12 (4096: as it is).
@@ -583,6 +587,8 @@ impl Player {
             eq: Eq::OFF,
             gap_skip: 0,
             gap_left: None,
+            counted: 0,
+            toc: [0; 100],
             skipped: 0,
             hold: false,
             cushion: LIVE_START_MS,
@@ -681,6 +687,8 @@ impl Player {
             eq: Eq::OFF,
             gap_skip: 0,
             gap_left: None,
+            counted: 0,
+            toc: [0; 100],
             skipped: 0,
             hold: false,
             cushion: LIVE_START_MS,
@@ -719,6 +727,7 @@ impl Player {
         (self.src_end, self.drained) = (None, false);
         (self.kind, self.walk, self.fpos, self.flen) = (Kind::Unknown, None, 0, 0);
         (self.body, self.bitrate) = (0, 0);
+        (self.counted, self.toc) = (0, [0; 100]);
         (self.hold, self.cushion, self.rebuffers) = (size == u64::MAX, LIVE_START_MS, 0);
         self.m4a = M4a::default();
         (self.sizes_n, self.chunks_n, self.runs_n) = ((0, 0), (0, 0), (0, 0));
@@ -730,8 +739,9 @@ impl Player {
     }
 
     /// The song's source frames (a channel), from its container: FLAC's
-    /// count, WAV's data over its frame size, an MP3's bytes over its
-    /// first frame's bit rate (exact for a constant rate); 0 unknown.
+    /// count, WAV's data over its frame size, an MP3's own count (R1086),
+    /// else its bytes over its first frame's bit rate (exact for a constant
+    /// rate); 0 unknown.
     fn src_frames(&self) -> u64 {
         match self.kind {
             Kind::Flac if self.ds.flac.0.total > 0 => self.ds.flac.0.total,
@@ -745,6 +755,7 @@ impl Player {
             }
             Kind::M4a => self.m4a.end.saturating_sub(self.m4a.skip),
             Kind::Ogg if self.ogg.total > 0 => self.ogg.total.saturating_sub(self.ogg.start),
+            Kind::Mp3 if self.counted > 0 => self.counted,
             _ if self.bitrate > 0 => {
                 self.size.saturating_sub(self.body) * 8 * u64::from(self.rate)
                     / u64::from(self.bitrate)
@@ -798,7 +809,17 @@ impl Player {
             _ => self.size,
         };
         let span = end.saturating_sub(self.body);
-        let mut to = self.body + span * part / 1000;
+        // R1086: an MP3 with its table of places goes by it (by bytes
+        // alone a variable bit rate landed up to 2.3 s from the time shown,
+        // The Dance, and its lyrics with it)
+        let mut to = self.body
+            + if self.kind == Kind::Mp3 && self.toc[99] > 0 {
+                let (k, r) = ((part / 10) as usize, part % 10);
+                let place = |k: usize| self.toc.get(k).map_or(256, |&b| u64::from(b));
+                span * (place(k) * (10 - r) + place(k + 1) * r) / 2560
+            } else {
+                span * part / 1000
+            };
         if self.kind == Kind::Wav && self.wav.align > 0 {
             // a frame's edge, or an ADPCM block's (each starts afresh)
             let a = u64::from(self.wav.align);
@@ -1267,6 +1288,10 @@ impl Player {
                         576
                     };
                     (self.gap_skip, self.gap_left) = g.edges(per);
+                    self.counted = self.gap_left.unwrap_or(0);
+                    if let Some(t) = g.toc.and_then(|k| self.win.get(start + k..start + k + 100)) {
+                        self.toc.copy_from_slice(t);
+                    }
                     continue;
                 }
                 self.bitrate = h.bitrate;
@@ -2681,12 +2706,32 @@ impl Player {
         }
     }
 
-    /// How far through its file the song is, in thousandths (the seek
-    /// bar's place: exact for a constant bit rate, near for a variable).
+    /// How far through the song is, in thousandths of its time (the seek
+    /// bar's place). R1086 (the owner, 2026-12-24: "its still not syncing
+    /// properly with those lyric files"): it was the file's bytes gone, the
+    /// tag and its cover counted as music, so The Dance (a 317 KB cover)
+    /// began 6.6% in, its lyrics 15 s ahead. By the music's bytes only
+    /// where the file never says its length.
     #[must_use]
     pub fn part(&self) -> u16 {
-        let at = self.next.saturating_sub((self.have - self.at) as u64);
-        (at * 1000).checked_div(self.size).unwrap_or(0).min(1000) as u16
+        let whole = match self.kind {
+            Kind::Mp3 if self.counted == 0 => 0,
+            Kind::Adts | Kind::Unknown => 0,
+            _ => self.src_frames(),
+        };
+        let (at, of) = if whole > 0 && self.rate > 0 {
+            (
+                self.played * u64::from(self.rate),
+                whole * u64::from(self.rate().max(1)),
+            )
+        } else {
+            let at = self.next.saturating_sub((self.have - self.at) as u64);
+            (
+                at.saturating_sub(self.body),
+                self.size.saturating_sub(self.body),
+            )
+        };
+        (at * 1000).checked_div(of).unwrap_or(0).min(1000) as u16
     }
 
     /// Frames passed by undecoded.
@@ -3114,6 +3159,94 @@ mod tests {
         let mut pcm = std::vec![i16::MAX; 4096];
         e.run(&mut pcm);
         assert!(pcm.iter().all(|&v| v > 0));
+    }
+
+    /// `p` fed from `file` until `done`, its sound (none kept after) given
+    /// to `heard`.
+    fn run_on(
+        p: &mut Player,
+        file: &[u8],
+        done: &mut dyn FnMut(&Player) -> bool,
+        heard: &mut dyn FnMut(&[i16]),
+    ) {
+        let mut buf = std::vec![0i16; 2 * 256];
+        while !p.ended() && !done(p) {
+            if let Some((at, room)) = p.wants() {
+                let at = at as usize;
+                let n = room.len().min(file.len() - at);
+                room[..n].copy_from_slice(&file[at..at + n]);
+                p.got(n);
+            }
+            let n = p.take(&mut buf);
+            heard(&buf[..2 * n]);
+        }
+    }
+
+    /// R1086 (the owner, 2026-12-24: The Dance's lyrics 15 s ahead): a song
+    /// behind a cover many times its own size stands at its start as it
+    /// starts, and at its half when half of it has played.
+    #[test]
+    fn a_big_cover_is_no_part_of_the_song() {
+        let first = id3v2_len(SONG);
+        let mut file = b"ID3\x03\0\0".to_vec();
+        let pad = 300_000usize;
+        file.extend([21, 14, 7, 0].map(|s| (pad >> s & 127) as u8));
+        file.resize(10 + pad, 0);
+        file.extend_from_slice(&SONG[first..]);
+        let mut p = std::boxed::Box::new(Player::new());
+        p.open(file.len() as u64);
+        run_on(&mut p, &file, &mut |p| p.played() > 0, &mut |_| {});
+        assert!(p.part() < 30, "at the start: {}", p.part());
+        let mut whole = 0;
+        run_on(&mut p, &file, &mut |_| false, &mut |s| {
+            whole += s.len() as u64 / 2
+        });
+        let mut p = std::boxed::Box::new(Player::new());
+        p.open(file.len() as u64);
+        run_on(&mut p, &file, &mut |p| p.played() >= whole / 2, &mut |_| {});
+        assert!(p.part().abs_diff(500) < 40, "halfway: {}", p.part());
+    }
+
+    /// A real song (`RP_SONG`), decoded whole, then sought to six places:
+    /// how far the time shown is from the sound that plays (its samples
+    /// looked for in the whole).
+    #[test]
+    #[ignore = "needs RP_SONG"]
+    fn a_real_song_s_clock_is_its_sound_s() {
+        let file = std::fs::read(std::env::var("RP_SONG").unwrap()).unwrap();
+        let mut whole = std::vec::Vec::new();
+        let mut p = std::boxed::Box::new(Player::new());
+        p.open(file.len() as u64);
+        run_on(&mut p, &file, &mut |p| p.played() > 0, &mut |s| {
+            whole.extend(s.iter().step_by(2).copied());
+        });
+        std::eprintln!("at the start: part {}, {} s long", p.part(), p.secs());
+        run_on(&mut p, &file, &mut |_| false, &mut |s| {
+            whole.extend(s.iter().step_by(2).copied());
+        });
+        for part in [50u16, 150, 300, 500, 700, 900] {
+            let mut p = std::boxed::Box::new(Player::new());
+            p.open(file.len() as u64);
+            run_on(&mut p, &file, &mut |p| p.played() > 1000, &mut |_| {});
+            assert!(p.seek(part));
+            let says = p.played() as i64;
+            let mut got = std::vec::Vec::new();
+            run_on(
+                &mut p,
+                &file,
+                &mut |p| p.played() as i64 > says + 30_000,
+                &mut |s| {
+                    got.extend(s.iter().step_by(2).copied());
+                },
+            );
+            let want = &got[20_000..20_400];
+            let at = whole.windows(400).position(|w| w == want);
+            let off = at.map(|a| (a as i64 - 20_000 - says) * 1000 / 44_100);
+            std::eprintln!(
+                "sought to {part}: shown {} ms, off by {off:?} ms",
+                says * 1000 / 44_100
+            );
+        }
     }
 
     /// R763's gapless MP3: a song with LAME's Info frame first plays

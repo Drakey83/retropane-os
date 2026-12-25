@@ -19,6 +19,11 @@ pub const LOW: usize = 4;
 /// How many parts ahead the sound thread refills to.
 pub const SAFE: usize = 12;
 
+/// How far what is heard is behind what is decoded (ms), the ring as full as
+/// the loop keeps it (28 to 32 parts of 5.8 ms): a line of lyrics comes as
+/// it is sung (R1086).
+pub const BEHIND_MS: u64 = 174;
+
 /// The parts decoded and not played, the engine in part `cur`, the next to
 /// refill `next`.
 #[must_use]

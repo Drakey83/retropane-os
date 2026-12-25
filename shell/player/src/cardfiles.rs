@@ -28,13 +28,15 @@ pub const DIR: &str = "RetroPane";
 /// The files a list names at most (R758: a modern library is hundreds of
 /// songs; 40 cut the owner's 50 short. Numbered in one byte by the apps).
 pub const LIST_MAX: usize = 250;
-/// The songs' own folder (R749): its songs, and one level of album folders
-/// inside it (`Music/<album>/`, the way a PC's music library lays out an
-/// album), each album's picture beside its songs ([`FOLDER_PICS`]).
+/// The songs' own folder (R749): its songs, and those of every folder
+/// inside it, however deep (R1085; `Music/<album>/`, `Music/MP3s/<album>/`,
+/// `Music/<artist>/<album>/`), each album's picture beside its songs
+/// ([`FOLDER_PICS`]).
 pub const MUSIC: &str = "Music";
-/// The most album folders walked in [`MUSIC`] (their names held while the
-/// songs are listed: 24 x 64 bytes on the stack).
-const ALBUMS_MAX: usize = 24;
+/// The room for the names of the folders found in [`MUSIC`] and not
+/// walked yet ([`Folders`]), on the stack: some eighty album names (it was
+/// 24 folders in slots of 72 bytes, 1.7 KB).
+const FOLDERS_ROOM: usize = 2048;
 /// The pictures an album folder's cover goes by, in the order looked for:
 /// the name Windows Media Player and most rippers write (`Folder.jpg`),
 /// then the other common ones (case is ignored).
@@ -45,9 +47,11 @@ const FOLDER_PICS: [&[u8]; 5] = [
     b"albumartsmall.jpg",
     b"folder.png",
 ];
-/// A path the card code holds: an album folder's file at the deepest
-/// (`Music/<album>/<file>`).
-const PATH: usize = MUSIC.len() + 1 + NAME_MAX + 1 + NAME_MAX;
+/// The longest path the card code holds, its length in one byte: a song
+/// under three folders of the longest names (`Music/<artist>/<album>/<file>`),
+/// or under more of shorter ones.
+const PATH: usize = MUSIC.len() + 3 * (1 + NAME_MAX);
+const _: () = assert!(PATH <= u8::MAX as usize);
 /// The longest name listed or written.
 const NAME_MAX: usize = 64;
 /// The largest file an app writes (Notes' longest export is the
@@ -152,9 +156,61 @@ fn walk<D: BlockDevice>(vol: &mut AnyVolume<D>, dir: &str, take: &mut dyn FnMut(
 /// its name and its size.
 type EachFile<'f> = dyn FnMut(usize, &str, &[u8], u64) + 'f;
 
+/// Folders found and not walked yet, each its parent's place here (two
+/// bytes), its name's length and its name: a folder's path is read back up
+/// its parents, so a name is held once however many are inside it.
+struct Folders {
+    held: [u8; FOLDERS_ROOM],
+    n: usize,
+}
+
+impl Folders {
+    /// No parent: a folder of [`MUSIC`] itself.
+    const TOP: u16 = u16::MAX;
+
+    /// `name` in the folder at `parent`; left out if there is no room.
+    fn push(&mut self, parent: u16, name: &[u8]) {
+        let Some(e) = self.held.get_mut(self.n..self.n + 3 + name.len()) else {
+            return;
+        };
+        e[..2].copy_from_slice(&parent.to_le_bytes());
+        e[2] = name.len() as u8;
+        e[3..].copy_from_slice(name);
+        self.n += 3 + name.len();
+    }
+
+    /// The folder at `at`: its parent and its name.
+    fn get(&self, at: usize) -> (u16, &[u8]) {
+        let e = &self.held[at..];
+        let len = usize::from(e[2]);
+        (u16::from_le_bytes([e[0], e[1]]), &e[3..3 + len])
+    }
+
+    /// The path of the folder at `at` into the end of `path`: where it
+    /// starts; `None` if it is too long for a file in it to be held.
+    fn path(&self, at: usize, path: &mut [u8; PATH]) -> Option<usize> {
+        let mut from = path.len();
+        let mut put = |name: &[u8]| {
+            from = from.checked_sub(name.len())?;
+            path[from..from + name.len()].copy_from_slice(name);
+            Some(from)
+        };
+        let mut next = at as u16;
+        while next != Self::TOP {
+            let (parent, name) = self.get(usize::from(next));
+            put(name)?;
+            put(b"/")?;
+            next = parent;
+        }
+        put(MUSIC.as_bytes())
+    }
+}
+
 /// Each file of `kind` (the folder it is in, "" the root; its name and
 /// size), the root's first, then `RetroPane`'s; songs also from
-/// [`MUSIC`] and each album folder in it; at most [`LIST_MAX`].
+/// [`MUSIC`], then each folder in it, then each in those (so a song keeps
+/// its number when a folder is put inside an album's); at most
+/// [`LIST_MAX`].
 #[optimize(size)]
 #[inline(never)]
 fn each<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], f: &mut EachFile<'_>) {
@@ -168,49 +224,51 @@ fn each<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], f: &mut EachFile<'_
 #[inline(never)]
 fn each_to<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], last: usize, f: &mut EachFile<'_>) {
     let mut n = 0;
-    let mut files = |vol: &mut AnyVolume<D>, dir: &str, n: &mut usize| {
-        if *n > last {
-            return;
+    // a folder's files given, its own folders to `found`: one walk of each
+    let mut files = |vol: &mut AnyVolume<D>, dir: &str, found: &mut dyn FnMut(&[u8])| {
+        if n > last || n >= LIST_MAX {
+            return false;
         }
         walk(vol, dir, &mut |name, size, is_dir| {
-            if !is_dir && *n < LIST_MAX && name.len() <= NAME_MAX && is_kind(name, kind) {
-                f(*n, dir, name, size);
-                *n += 1;
+            if name.len() > NAME_MAX {
+            } else if is_dir {
+                if name.first() != Some(&b'.') {
+                    found(name);
+                }
+            } else if n < LIST_MAX && dir.len() + 1 + name.len() <= PATH && is_kind(name, kind) {
+                f(n, dir, name, size);
+                n += 1;
             }
         });
+        true
     };
-    files(vol, "", &mut n);
-    files(vol, DIR, &mut n);
+    files(vol, "", &mut |_| {});
+    files(vol, DIR, &mut |_| {});
     if kind == b"pls" {
         // a PC's playlists beside its songs
-        files(vol, MUSIC, &mut n);
+        files(vol, MUSIC, &mut |_| {});
         return;
     }
     if kind != b"mus" {
         return;
     }
-    files(vol, MUSIC, &mut n);
-    if n > last {
-        return;
-    }
-    // the album folders' names first (the walk can't nest), then each
-    let mut albums = [([0u8; NAME_MAX], 0usize); ALBUMS_MAX];
-    let mut k = 0;
-    walk(vol, MUSIC, &mut |name, _, is_dir| {
-        if is_dir && k < ALBUMS_MAX && name.len() <= NAME_MAX && name.first() != Some(&b'.') {
-            albums[k].0[..name.len()].copy_from_slice(name);
-            albums[k].1 = name.len();
-            k += 1;
+    // R1085 (the owner, 2026-12-24: "this isnt showing up in the music
+    // player, its an entire album"): `Music/MP3s/<album>`, a folder deeper
+    // than the one level walked. Every depth now, the nearest first
+    let mut dirs = Folders {
+        held: [0; FOLDERS_ROOM],
+        n: 0,
+    };
+    let mut more = files(vol, MUSIC, &mut |name| dirs.push(Folders::TOP, name));
+    let mut at = 0;
+    while more && at < dirs.n {
+        let mut path = [0u8; PATH];
+        let here = dirs.path(at, &mut path);
+        let next = at + 3 + dirs.get(at).1.len();
+        if let Some(dir) = here.and_then(|k| core::str::from_utf8(&path[k..]).ok()) {
+            more = files(vol, dir, &mut |name| dirs.push(at as u16, name));
         }
-    });
-    let mut path = [0u8; MUSIC.len() + 1 + NAME_MAX];
-    path[..MUSIC.len()].copy_from_slice(MUSIC.as_bytes());
-    path[MUSIC.len()] = b'/';
-    for (name, len) in &albums[..k] {
-        path[MUSIC.len() + 1..MUSIC.len() + 1 + len].copy_from_slice(&name[..*len]);
-        if let Ok(dir) = core::str::from_utf8(&path[..MUSIC.len() + 1 + len]) {
-            files(vol, dir, &mut n);
-        }
+        at = next;
     }
 }
 
@@ -1172,7 +1230,10 @@ fn put_on<D: BlockDevice>(
             return Err("the folder not made");
         }
     }
-    let mut path = [0u8; COVERS.len() + 1 + 40];
+    let mut path = [0u8; PATH];
+    if dir.len() + 1 + name.len() > path.len() {
+        return Err("a path too long");
+    }
     path[..dir.len()].copy_from_slice(dir.as_bytes());
     path[dir.len()] = b'/';
     path[dir.len() + 1..dir.len() + 1 + name.len()].copy_from_slice(name);
@@ -3789,6 +3850,80 @@ mod tests {
             }
             junk[k] ^= 0x5A;
         }
+    }
+
+    /// R1085 (the owner, 2026-12-24: "this isnt showing up in the music
+    /// player, its an entire album"): his card's own shape, an album in
+    /// `Music/MP3s`, its songs listed after those already there and their
+    /// folder's picture found; a disc's folder in it too; more folders than
+    /// the 24 once walked; and a path too long to hold left out, whole.
+    #[test]
+    fn albums_are_found_however_deep_they_lie() {
+        let plain = tagged(&[(b"TALB", "Low")], None, false);
+        let (mut card, start) = card_of(&[("ROOT.MP3", &plain)]);
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut piece = vec![0u8; 2048];
+        let pic = picture(9_000);
+        let mut put = |card: &mut Card, dir: &str, name: &str, data: &[u8]| {
+            put_as(
+                &mut *card,
+                start,
+                dir,
+                name.as_bytes(),
+                data.len(),
+                &mut scratch,
+                &mut piece,
+                &mut |at, out| {
+                    let n = out.len().min(data.len() - at);
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                    n
+                },
+            )
+            .unwrap();
+        };
+        let album = "Music/MP3s/The Magic of Christmas- Songs From Call Me Claus";
+        put(&mut card, "Music/MP3s", "Loose.mp3", &plain);
+        put(&mut card, album, "01 One.mp3", &plain);
+        put(&mut card, album, "02 Two.mp3", &plain);
+        put(&mut card, album, "Folder.jpg", &pic);
+        put(
+            &mut card,
+            &std::format!("{album}/Disc 2"),
+            "03 Three.mp3",
+            &plain,
+        );
+        for k in 0..30 {
+            put(&mut card, &std::format!("Music/Z{k:02}"), "S.mp3", &plain);
+        }
+        let long = "L".repeat(60);
+        let far = std::format!("Music/{long}/{long}/{long}/{long}");
+        {
+            let mut vol = AnyVolume::mount(&mut card, start).unwrap();
+            let mut scratch = vec![0u8; SCRATCH];
+            for (at, _) in far.match_indices('/').chain([(far.len(), "")]) {
+                match &mut vol {
+                    AnyVolume::Fat(v) => drop(v.mkdir(&far[..at], &mut scratch)),
+                    AnyVolume::ExFat(v) => drop(v.mkdir(&far[..at], &mut scratch)),
+                }
+            }
+            vol.put(&std::format!("{far}/Far.mp3"), &plain, &mut scratch)
+                .map(|_| ())
+                .unwrap();
+        }
+        let mut out = vec![0u8; 8192];
+        let n = list(&mut card, start, b"mus", &mut out).unwrap();
+        let said = std::str::from_utf8(&out[..n]).unwrap();
+        let names: Vec<_> = said.lines().map(|l| l.split_once('|').unwrap().1).collect();
+        assert_eq!(names[..2], ["ROOT.MP3", "Loose.mp3"]);
+        assert_eq!(names.iter().filter(|n| **n == "S.mp3").count(), 30);
+        assert_eq!(names[32..], ["01 One.mp3", "02 Two.mp3", "03 Three.mp3"]);
+        let mut path = [0u8; PATH];
+        let mut vol = AnyVolume::mount(&mut card, start).unwrap();
+        let (n, _) = find(&mut vol, b"mus", 32, &mut path).unwrap();
+        assert_eq!(path[..n], *std::format!("{album}/01 One.mp3").as_bytes());
+        drop(vol);
+        let mut s = song(&mut card, start, 32).unwrap();
+        assert_eq!(cover_of(&mut card, start, &mut s, 4096, 0), pic);
     }
 
     /// R749: songs in the Music folder and in its album folders are

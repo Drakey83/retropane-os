@@ -488,7 +488,8 @@ impl<O: Os> Music<O> {
 
     /// The state as the page reads it: `P` playing, `H` held (paused)
     /// or `S` stopped; the song's number; seconds played; thousandths
-    /// of the file gone.
+    /// of the song gone; its meters, shuffle, repeat and length; and the
+    /// place being heard in ms (R1086: a second is too coarse for lyrics).
     // cold (parsing, setup): built small (H1 made room, ADR-0005)
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn state(&self, out: &mut [u8]) -> usize {
@@ -506,16 +507,18 @@ impl<O: Os> Music<O> {
                     *h = b"0123456789abcdef"[usize::from(v & 15)];
                 }
                 let (shuffle, repeat) = self.queue.modes();
+                let ms = self.player.played() * 1000 / u64::from(self.player.rate().max(1));
                 writeln!(
                     w,
-                    "{} {n} {} {} {} {} {} {}",
+                    "{} {n} {} {} {} {} {} {} {}",
                     if self.paused { 'H' } else { 'P' },
                     self.player.played() / u64::from(self.player.rate().max(1)),
                     self.player.part(),
                     core::str::from_utf8(&hex).unwrap_or("00000000"),
                     u8::from(shuffle),
                     repeat as u8,
-                    self.player.secs()
+                    self.player.secs(),
+                    ms.saturating_sub(crate::speaker::BEHIND_MS)
                 )
             }
             None => {

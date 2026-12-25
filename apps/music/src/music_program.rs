@@ -85,6 +85,7 @@ impl MusicApp {
         if n > 0 {
             m.tune.needle = m.tune.needle.min(n - 1);
         }
+        let mut left = false;
         if m.tune.due(ms) {
             m.tune.turned = None;
             let here =
@@ -98,6 +99,7 @@ impl MusicApp {
                 // (R1022: a station LegacySync plays is changed there, its
                 // link kept: nothing to stop first)
                 let on_pc = m.hub_song.get().starts_with(b"radio:");
+                left = true;
                 if m.station.is_some() && !on_pc {
                     m.want = Some(Want::Stop);
                     m.tune.go(Step::Stop, ms);
@@ -110,6 +112,10 @@ impl MusicApp {
                 }
             }
         }
+        if left {
+            self.lib.cover_yields(false);
+        }
+        let m = &mut self.lib.m;
         let waited = m.tune.waited(ms);
         match m.tune.step {
             Step::Idle => {}
@@ -142,7 +148,14 @@ impl MusicApp {
                                 None => m.tune.go(Step::Idle, ms),
                             }
                         } else if c.list == list && c.load == Load::Failed || waited > 20_000 {
-                            m.tune.go(Step::Idle, ms);
+                            // (R1087: the station it was turned to is known:
+                            // played, its page or not)
+                            let to = if m.tune.pick.is_empty() {
+                                Step::Idle
+                            } else {
+                                Step::Play
+                            };
+                            m.tune.go(to, ms);
                         } else if !matches!(c.load, Load::Due | Load::Asked) || c.list != list {
                             // (the page with the needle at its middle; read
                             // again where a station had the connection)
@@ -502,7 +515,18 @@ impl Program for MusicApp {
     // per event, not per frame: built small (R1014 made room, ADR-0005)
     #[optimize(size)]
     fn card_ask(&mut self) -> Option<NetAsk> {
-        self.lib.hub_busy = self.cloud.asking();
+        let wants = self.cloud.next(!self.lib.m.hub_song.is_empty());
+        // R1087 (the owner, 2026-12-24: "radio crashed or something, it
+        // stopped working"; today-0273: LegacySync's connection closed with
+        // a station's cover asked of it, and the dial's next page waited
+        // behind that cover, up to 30 s, longer than the dial waits for a
+        // station): a page wanted never waits for a cover; the cover is
+        // asked for again after it
+        let page = matches!(wants, Some(Hub::Page | Hub::Open));
+        if page && self.lib.asking.is_none() {
+            self.lib.cover_yields(true);
+        }
+        self.lib.hub_busy = page || self.cloud.asking();
         // what Spotify plays next, where it is in view: read as the song
         // changes
         let near = match self.lib.m.detail {

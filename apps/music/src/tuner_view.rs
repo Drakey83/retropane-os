@@ -1029,6 +1029,7 @@ impl<H: Host> View<'_, H> {
             held: s.held,
             secs: 0,
             part: 1000,
+            ms: 0,
             meters: [0; 8],
         }));
         // (the sleeve held is this station's only once it was tuned here)

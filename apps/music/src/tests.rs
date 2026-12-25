@@ -4313,7 +4313,7 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     assert_eq!(p.lib.m.detail, Some(super::music_app::Detail::Lyrics));
     // at 3 s: the first line sung, the second coming
     let mut at = p.lib.m.playing.unwrap();
-    (at.secs, at.part, at.held) = (3, 0, true);
+    (at.secs, at.ms, at.part, at.held) = (3, 3_000, 66, true);
     p.lib.m.playing = Some(at);
     let f = draw_in(&mut p, &cx);
     let t = texts(&f);
@@ -4327,11 +4327,11 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     // playing on: the next line due at 5 s asks for its frame then
     at.held = false;
     p.lib.m.playing = Some(at);
-    p.lib.m.state_at = 0;
+    p.lib.m.placed_at = 0;
     p.lib.m.lyrics.moved = 0;
     let quiet = ctx_full(1_000, Some(pics()), None);
     assert!(!p.lib.m.lyrics_due(quiet.ms), "between lines: no frames");
-    at.secs = 4;
+    (at.secs, at.ms) = (4, 4_000);
     p.lib.m.playing = Some(at);
     assert!(
         p.lib.m.lyrics_due(1_200),
@@ -4538,4 +4538,95 @@ fn a_station_song_with_no_cover_never_shows_the_song_befores() {
         pool.read(before, |_: &[u32]| ()).is_none(),
         "the song before's picture let go"
     );
+}
+
+/// R1086 (the owner, 2026-12-24, The Dance): a line of lyrics goes by the
+/// place the player says is heard, in ms; an older player's by its seconds.
+#[test]
+fn lyrics_go_by_the_time_heard_not_the_file_s_bytes() {
+    let p = super::shared::playing_of(b"P 11 0 66 00000000 0 0 236 410\n").unwrap();
+    assert_eq!((p.secs, p.part, p.ms), (0, 66, 410));
+    let old = super::shared::playing_of(b"P 11 7 90 00000000 0 0 236\n").unwrap();
+    assert_eq!(old.ms, 7_000);
+}
+
+/// R1087 (the owner, 2026-12-24: "radio crashed or something, it stopped
+/// working"): LegacySync's connection gone with a station's cover asked of
+/// it (never answered): the dial turned to a station past the page it has
+/// still reads that page and plays it, long before that cover's 30 s.
+#[test]
+fn a_cover_that_never_comes_never_holds_the_next_station() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc::default();
+    p.show_radio();
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    assert_eq!(p.cloud.load, crate::cloud::Load::Ready);
+    // a station on, its cover asked for and never in
+    pc.radio_title = "Weezer - Buddy Holly".into();
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    p.lib.m.song.n = Some(RADIO_SONG);
+    p.lib.m.song.kind = b'J';
+    p.lib.m.cover = Thumb::No;
+    p.lib.cover_told = true;
+    // the page it has is not the one the needle comes to
+    p.cloud.page.from = 50;
+    pc.asked.clear();
+    pc.wait = 0;
+    p.lib.m.tune.needle = 1;
+    p.lib.m.tune.turned = Some(ms.wrapping_sub(crate::tuner::SETTLE_MS));
+    let from = ms;
+    let mut played = None;
+    for _ in 0..200 {
+        // (every look for the cover: not in yet)
+        if p.lib.cover_told {
+            pc.wait = 9;
+        }
+        pc.run_in(&mut p, &mut ms, 1, &full, true);
+        if pc.asked.iter().any(|a| a.starts_with("CARDRADIO ")) {
+            played = Some(ms - from);
+            break;
+        }
+    }
+    let after = played.unwrap_or_else(|| panic!("never played: {:?}", pc.asked));
+    assert!(after < 9_000, "{after} ms: {:?}", pc.asked);
+}
+
+/// R1088 (today-0273: 552 asks for one picture): a dock key's glass with
+/// every slot of its own size held goes in the next size up; with none at
+/// all it is asked for a few times a minute, never the song's cover with it.
+#[test]
+fn a_picture_with_no_room_is_not_asked_for_every_second() {
+    let pool = pics();
+    let held: std::vec::Vec<_> = (0..3).map(|_| pool.alloc_exact(52, 52)).collect();
+    assert!(held.iter().all(Option::is_some));
+    let k = super::ART.iter().position(|a| a.0 == b"MUSQH").unwrap();
+    let body = vec![0u8; 52 * 52 * 4];
+    let cx = ctx_full(1000, Some(pool), None);
+    let mut p = music_program(&cx, 0);
+    p.lib.asking = Some(Ask::Art(k as u8));
+    p.net_answer(true, &body, &cx);
+    assert!(matches!(p.lib.m.art[k], Thumb::Made(_)), "the next size up");
+    // no room anywhere
+    if let Thumb::Made(pic) = p.lib.m.art[k] {
+        pool.free(pic);
+    }
+    while pool.alloc(52, 52).is_some() {}
+    p.lib.m.art[k] = Thumb::No;
+    p.lib.m.cover = Thumb::Failed;
+    let mut asks = 0;
+    for s in 1..=60u32 {
+        let cx = ctx_full(1000 + s * 1000, Some(pool), None);
+        p.lib.heal(&cx);
+        if p.lib.m.art[k] == Thumb::No {
+            asks += 1;
+            p.lib.asking = Some(Ask::Art(k as u8));
+            p.net_answer(true, &body, &cx);
+        }
+        assert_eq!(p.lib.m.cover, Thumb::Failed, "the cover left alone");
+    }
+    assert!((2..=7).contains(&asks), "{asks} in a minute");
 }

@@ -597,6 +597,8 @@ pub struct Playing {
     /// Seconds played, and thousandths of the song.
     pub secs: u32,
     pub part: u16,
+    /// The place heard, in ms (R1086; an older player says only seconds).
+    pub ms: u32,
     /// The decoder's eight meters, 0..=15 (R708).
     pub meters: [u8; 8],
 }
@@ -658,7 +660,8 @@ pub fn queue_of(body: &[u8], out: &mut [u8; FILES]) -> (u8, u8) {
     (n as u8, at)
 }
 
-/// The player's answer read: `P n secs part`, `H n secs part` or `S`.
+/// The player's answer read (`P n secs part meters shuffle repeat length
+/// ms`, the words after `part` not in every answer): `P n secs part`, `H n secs part` or `S`.
 // per event, not per frame: built small (R1014 made room, ADR-0005)
 #[optimize(size)]
 pub fn playing_of(body: &[u8]) -> Option<Playing> {
@@ -678,11 +681,15 @@ pub fn playing_of(body: &[u8]) -> Option<Playing> {
             *o = (*c as char).to_digit(16).unwrap_or(0) as u8;
         }
     }
+    let ms = w
+        .nth(3)
+        .and_then(|m| core::str::from_utf8(m).ok()?.parse().ok());
     Some(Playing {
         n,
         held,
         secs,
         part,
+        ms: ms.unwrap_or(secs.saturating_mul(1000)),
         meters,
     })
 }

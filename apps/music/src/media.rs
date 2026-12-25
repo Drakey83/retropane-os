@@ -59,6 +59,11 @@ pub struct Media {
     /// at ([`Self::heal`]); a piece refused for want of room, retried.
     pub healed_at: u32,
     pub roomless: bool,
+    /// The song's cover was what found no room, and the retries so far
+    /// (R1088: each waits twice as long as the last, to 32 s).
+    pub cover_roomless: bool,
+    pub room_tries: u8,
+    pub roomless_at: u32,
     pub hub_busy: bool,
     /// R1067: the cover last asked of the card's kept ones and not there
     /// (its slot, its song or album, its name's hash), and the key it is
@@ -156,6 +161,7 @@ impl Media {
     #[inline(never)]
     fn no_room(&mut self, said: &[u8]) {
         self.roomless = true;
+        self.roomless_at = self.healed_at;
         self.m.said = Text::of(said);
     }
 
@@ -206,13 +212,25 @@ impl Media {
             ) = (false, false, false, None);
             lost += 1;
         }
-        if core::mem::take(&mut self.roomless) {
+        // R1088 (today-0273: a dock key's glass asked for 552 times in one
+        // run, and with it, each second, a station's cover LegacySync had
+        // already refused): only what found no room is asked again, each
+        // time after twice the wait
+        if self.roomless
+            && cx.ms.wrapping_sub(self.roomless_at) >= 1000u32 << self.room_tries.min(5)
+        {
+            self.roomless = false;
+            self.room_tries = self.room_tries.saturating_add(1);
             for a in &mut self.m.art {
                 if *a == Thumb::Failed {
                     *a = Thumb::No;
                 }
             }
-            if self.m.cover == Thumb::Failed && self.reading == 0 && !self.started {
+            if core::mem::take(&mut self.cover_roomless)
+                && self.m.cover == Thumb::Failed
+                && self.reading == 0
+                && !self.started
+            {
                 self.m.cover = Thumb::No;
                 (
                     self.cover_told,
@@ -345,6 +363,18 @@ impl Media {
         self.m.station.is_some_and(|s| s.phase == b'c')
     }
 
+    /// R1087: the wait for a cover ended with no answer begun, so the
+    /// connection is free for a page: still wanted (`again`), it is asked
+    /// for after it; else (the dial has left its station) it is let go.
+    pub fn cover_yields(&mut self, again: bool) {
+        if self.cover_told && !self.cover_in && !self.started {
+            (self.cover_told, self.cover_look, self.cover_ms) = (false, false, None);
+            if !again {
+                self.cover_lost();
+            }
+        }
+    }
+
     /// Whether the playing song's cover is on its way from LegacySync.
     #[must_use]
     pub fn cover_waits(&self) -> bool {
@@ -465,6 +495,7 @@ impl Media {
             held: p.held || !s.playing,
             secs: s.at / 1000,
             part: (u64::from(s.at.min(s.long)) * 1000 / u64::from(s.long.max(1))) as u16,
+            ms: s.at,
             ..p
         });
         // R1022: a station LegacySync plays is a station here too (its
@@ -647,6 +678,7 @@ impl Media {
             match made {
                 Some((out, pics)) => self.cover_made(n, out, pics),
                 None => {
+                    self.cover_roomless |= n == COVER;
                     self.no_room(b"a cover: no room for it, asked again (R923)");
                     *self.slot(n) = Thumb::Failed;
                 }
@@ -731,6 +763,9 @@ impl Media {
             let_go: None,
             healed_at: 0,
             roomless: false,
+            cover_roomless: false,
+            room_tries: 0,
+            roomless_at: 0,
             hub_busy: false,
             art_key: None,
             art_put: None,
@@ -1039,6 +1074,7 @@ impl Media {
             }
             let Some(a) = self.acc else {
                 // no room: asked again a second on (R923)
+                self.cover_roomless |= n == COVER;
                 self.no_room(b"a cover: no room for it, asked again (R923)");
                 return fail(self);
             };
@@ -1054,6 +1090,7 @@ impl Media {
         let dec = &mut self.dec;
         if !pics.write(acc, |px| got = dec.feed(data, last, px)) {
             // (nothing decoded: never taken as a picture made)
+            self.cover_roomless |= n == COVER;
             self.no_room(b"a cover: its room gone, asked again (R923)");
             return fail(self);
         }
@@ -1608,6 +1645,7 @@ impl Media {
                 let phase_was = self.m.station.map_or(b'-', |s| s.phase);
                 let title_was = self.m.station.map(|s| s.title);
                 self.m.playing = if ok { playing_of(body) } else { None };
+                self.m.placed_at = cx.ms;
                 // R1060: a station's seconds as the player counts them
                 if let Some(p) = self.m.playing.filter(|p| p.n == RADIO_SONG) {
                     self.m.live_secs = p.secs;
@@ -1836,7 +1874,11 @@ impl Media {
                     .pics
                     .filter(|_| ok && body.len() == words * 4)
                     .and_then(|pics| {
-                        let pic = pics.alloc_exact(w, h)?;
+                        // (a small one in the next size up, R1088, when its
+                        // own are all held: never the page without its key)
+                        let pic = pics
+                            .alloc_exact(w, h)
+                            .or_else(|| pics.alloc(w, h).filter(|_| w.max(h) <= 64))?;
                         pics.write(pic, |px| {
                             for (p, b) in px.iter_mut().zip(body.as_chunks::<4>().0) {
                                 *p = u32::from_le_bytes(*b);
