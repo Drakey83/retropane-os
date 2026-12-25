@@ -157,7 +157,11 @@ job of the battery line (R659). **First suspect: the Wi-Fi chip.** Ours
 draws the same with Wi-Fi joined and idle (588-599) as with it "off" (592),
 where Windows Mobile's costs it ~185 mA; so the radio may have been powered
 in our "off" runs (likely, not proven: the CPLD's five Wi-Fi bits as each
-image finds them settle it).
+image finds them settle it). **Likelier since
+2026-12-25** (the radio session's reading of old runs, not proven): the
+processor staying awake, not the chip: its sleep was worth ~90 mA with
+Wi-Fi joined and the chip's power save ~15, both on the old scale (x 2.13
+for true). `rp-power`'s watched run names the part.
 
 **The owner's pack is worn:** from about 90% to 15% it gave ~140 mAh in
 13 minutes (today-0094) and ~120 in 8 (today-0024), where a new standard
