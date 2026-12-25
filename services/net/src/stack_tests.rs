@@ -287,6 +287,34 @@ fn an_unanswered_lookup_moves_to_the_second_server_then_times_out() {
     assert_eq!(s2.resolved(), Some(Ok(FAR)));
 }
 
+/// A server that fails (2) or refuses (5) says nothing of the name: the
+/// next is asked at once; the last one's word is the answer.
+#[test]
+fn a_server_that_cant_say_is_passed_over_for_the_next() {
+    for code in [2u8, 5] {
+        let mut s = up();
+        s.input(ethertype::ARP, &arp_reply(GW, GW_MAC), 0);
+        s.input(ethertype::ARP, &arp_reply(DNS2, DNS2_MAC), 0);
+        s.resolve("example.com", (7, 0, 53_000)).unwrap();
+        let (_, q) = query_of(&polled(&mut s, 1)[0]);
+        let mut no = dns_answer(&q, None);
+        no[3] = (no[3] & 0xF0) | code;
+        s.input(ethertype::IPV4, &from_dns(GW, 53_000, &no), 5);
+        assert_eq!(s.resolved(), None);
+        let (to, q) = query_of(&polled(&mut s, 5)[0]);
+        assert_eq!(to, DNS2, "asked at once, no second's wait");
+        // a late word from the first is no longer asked for
+        s.input(ethertype::IPV4, &from_dns(GW, 53_000, &no), 6);
+        assert_eq!(s.resolved(), None);
+        s.input(ethertype::IPV4, &from_dns(DNS2, 53_000, &no), 7);
+        assert_eq!(
+            s.resolved(),
+            Some(Err(Error::Dns(dns::Error::Server(code))))
+        );
+        let _ = q;
+    }
+}
+
 #[test]
 fn without_a_server_or_an_address_nothing_is_asked() {
     let mut s = S::new(MAC);

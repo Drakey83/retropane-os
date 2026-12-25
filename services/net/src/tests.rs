@@ -1156,6 +1156,187 @@ mod tcp {
         assert_eq!((s[0].0, s[0].3.len()), (b, 1000));
     }
 
+    /// A shut window whose opening was lost: asked for by an empty ACK one
+    /// sequence back, on a timer that backs off; a peer that answers keeps
+    /// the connection for ever, and the data goes once it opens.
+    #[test]
+    fn a_shut_window_is_asked_about_until_it_opens() {
+        let mut c = open();
+        let base = ISS.wrapping_add(1);
+        give(
+            &mut c,
+            31,
+            &from_peer(IRS + 1, base, flag::ACK, 0, &[], None),
+        );
+        c.write(&[5u8; 1500]);
+        assert!(sent(&mut c, 40).is_empty(), "nothing into a shut window");
+        let mut now = 40;
+        let mut waits = Vec::new();
+        for _ in 0..20 {
+            let t = c.timer().expect("a shut window waits on time");
+            waits.push(t - now);
+            now = t;
+            let s = sent(&mut c, now);
+            assert_eq!(s.len(), 1);
+            assert_eq!((s[0].0, s[0].2), (base.wrapping_sub(1), flag::ACK));
+            assert!(s[0].3.is_empty(), "no data goes twice");
+            give(
+                &mut c,
+                now,
+                &from_peer(IRS + 1, base, flag::ACK, 0, &[], None),
+            );
+        }
+        assert_eq!(c.state(), State::Established, "it answers: it is kept");
+        assert_eq!(waits[1], 2 * waits[0]);
+        assert_eq!(*waits.last().unwrap(), crate::tcp::RTO_MAX);
+        give(
+            &mut c,
+            now,
+            &from_peer(IRS + 1, base, flag::ACK, 60_000, &[], None),
+        );
+        let s = sent(&mut c, now);
+        assert_eq!(s.iter().map(|x| x.3.len()).sum::<usize>(), 1500);
+        assert_eq!(s[0].0, base);
+    }
+
+    #[test]
+    fn a_peer_silent_behind_a_shut_window_is_given_up() {
+        let mut c = open();
+        let base = ISS.wrapping_add(1);
+        give(
+            &mut c,
+            31,
+            &from_peer(IRS + 1, base, flag::ACK, 0, &[], None),
+        );
+        c.write(&[5u8; 100]);
+        sent(&mut c, 40);
+        let mut asks = 0;
+        while let Some(t) = c.timer() {
+            asks += sent(&mut c, t).len();
+        }
+        assert_eq!(asks, usize::from(crate::tcp::RETRIES));
+        assert_eq!(c.state(), State::Closed(End::TimedOut));
+    }
+
+    /// The window taken back while data was on its way: the timeout turns
+    /// into asking, and the data is resent once it opens.
+    #[test]
+    fn a_window_shut_over_data_on_its_way_loses_nothing() {
+        let mut c = open();
+        let base = ISS.wrapping_add(1);
+        c.write(&[6u8; 2000]);
+        assert_eq!(sent(&mut c, 40).len(), 2);
+        give(
+            &mut c,
+            50,
+            &from_peer(IRS + 1, base, flag::ACK, 0, &[], None),
+        );
+        let mut now = 50;
+        for _ in 0..12 {
+            now = c.timer().unwrap();
+            sent(&mut c, now);
+            give(
+                &mut c,
+                now,
+                &from_peer(IRS + 1, base, flag::ACK, 0, &[], None),
+            );
+        }
+        assert_eq!(c.state(), State::Established);
+        give(
+            &mut c,
+            now,
+            &from_peer(IRS + 1, base, flag::ACK, 60_000, &[], None),
+        );
+        assert_eq!(sent(&mut c, now)[0].0, base);
+    }
+
+    #[test]
+    fn nothing_is_taken_past_the_peers_close() {
+        let mut c = open();
+        let ack = ISS.wrapping_add(1);
+        // held past a hole, then the FIN ends the stream before it
+        give(
+            &mut c,
+            39,
+            &from_peer(IRS + 10, ack, flag::ACK, 60_000, b"held", None),
+        );
+        give(
+            &mut c,
+            40,
+            &from_peer(IRS + 1, ack, flag::FIN | flag::ACK, 60_000, b"end", None),
+        );
+        assert_eq!(c.state(), State::CloseWait);
+        sent(&mut c, 40);
+        give(
+            &mut c,
+            41,
+            &from_peer(IRS + 5, ack, flag::ACK, 60_000, b"moreXheld", None),
+        );
+        assert_eq!(sent(&mut c, 41)[0].1, IRS + 5, "said again, not taken");
+        let mut b = [0u8; 32];
+        let n = c.read(&mut b);
+        assert_eq!(&b[..n], b"end");
+        assert!(c.finished());
+    }
+
+    /// RFC 5961 5.2: data with an ACK older than any window offered is a
+    /// guess, not the peer's.
+    #[test]
+    fn data_with_an_ack_out_of_all_reach_is_refused() {
+        let mut c = open();
+        let old = ISS.wrapping_add(1).wrapping_sub(70_000);
+        give(
+            &mut c,
+            40,
+            &from_peer(IRS + 1, old, flag::ACK, 60_000, b"evil", None),
+        );
+        assert_eq!(c.read(&mut [0u8; 8]), 0);
+        assert_eq!(sent(&mut c, 40).len(), 1, "challenged");
+        let near = ISS.wrapping_add(1).wrapping_sub(50_000);
+        give(
+            &mut c,
+            41,
+            &from_peer(IRS + 1, near, flag::ACK, 60_000, b"late", None),
+        );
+        assert_eq!(
+            c.read(&mut [0u8; 8]),
+            4,
+            "an old one of the peer's own is fine"
+        );
+    }
+
+    /// Two ends that disagree must not answer each other without end.
+    #[test]
+    fn empty_segments_out_of_place_are_answered_twice_a_second_at_most() {
+        let mut c = open();
+        let mut said = 0;
+        for k in 0..1000u64 {
+            let stray = from_peer(
+                IRS + 900_000,
+                ISS.wrapping_add(1),
+                flag::ACK,
+                60_000,
+                &[],
+                None,
+            );
+            give(&mut c, 100 + k, &stray);
+            said += sent(&mut c, 100 + k).len();
+        }
+        assert_eq!(said, 2);
+    }
+
+    #[test]
+    fn duplicate_acks_without_end_dont_overflow_the_window() {
+        let mut c = open();
+        c.write(&[1u8; 20_000]);
+        sent(&mut c, 31);
+        let dup = from_peer(IRS + 1, ISS.wrapping_add(1), flag::ACK, 60_000, &[], None);
+        for _ in 0..5_000 {
+            give(&mut c, 40, &dup);
+        }
+        assert!(c.cwnd() <= 1 << 20);
+    }
+
     #[test]
     fn random_segments_never_panic() {
         let mut seed = 0xC0FF_EE11_u32;
