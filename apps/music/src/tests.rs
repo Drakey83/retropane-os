@@ -4593,3 +4593,60 @@ fn a_station_song_with_no_cover_never_shows_the_song_befores() {
         "the song before's picture let go"
     );
 }
+
+/// R844: an app that may only read the organizer has its settings kept
+/// once its call is over, the last word on each; one lost to a fault
+/// keeps nothing, and one that may write is given no such way.
+#[test]
+fn a_reading_apps_settings_are_kept_after_its_call() {
+    use rp_app::call::{Answer, Call, Op, Own, Room, Side, answer};
+    use rp_pim::store::Store;
+    let mut m = Box::<Room>::new_uninit();
+    let room = Room::new_in(&mut m);
+    let mem: &'static mut [u8] = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let store: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(store));
+    let mut p = music_app(&cx);
+    let mut call = |vals: &[&[u8]], writes: bool, ok: bool| {
+        let own = Own {
+            shapes: None,
+            records: true,
+            writes,
+        };
+        Call {
+            p: Side::App(&mut *p),
+            op: &mut Op::Event(Event::Key(Key::Down), &cx),
+            out: &mut Answer::new(),
+            back: None,
+        }
+        .through(room, own, &mut |c, _, from| {
+            answer(c);
+            assert_eq!(from.later.is_some(), !writes);
+            if let Some(l) = from.later {
+                for v in vals {
+                    assert!(l.borrow_mut().keep(b"Music resume", v));
+                }
+                assert!(l.borrow_mut().keep(b"Music lately", b"x"));
+                assert!(!l.borrow_mut().keep(b"a third", b"x"));
+                assert!(!l.borrow_mut().keep(b"Music lately", &[0; 65]));
+            }
+            ok
+        })
+    };
+    let kept = || {
+        let mut b = [0u8; 8];
+        rp_app::menu::load_from(store.borrow().as_ref().unwrap(), b"Music resume", &mut b)
+            .then_some(b)
+    };
+    assert!(!call(&[b"lost"], false, false));
+    assert_eq!(kept(), None);
+    assert!(call(&[b"first", b"second"], false, true));
+    assert_eq!(kept(), Some(*b"second\0\0"));
+    assert!(call(&[], true, true));
+    // the same again is no change to write
+    let marks = store.borrow().as_ref().unwrap().marks();
+    assert!(call(&[b"second"], false, true));
+    assert_eq!(store.borrow().as_ref().unwrap().marks(), marks);
+}

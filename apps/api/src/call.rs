@@ -479,6 +479,52 @@ impl Op<'_, '_, '_> {
 /// The organizer as the shell keeps it.
 type Kept<'a, 'c> = &'a RefCell<Option<Store<'c>>>;
 
+/// The settings an app that may only read the organizer asked to keep in
+/// its call (R844: the Music card's, inside Pages), written once the call
+/// is over and the records are the shell's again. In the shell's own hands
+/// all the while, never in the room the app can write.
+pub struct Later {
+    asks: [Asked; 2],
+}
+
+/// One of them: a name and what is kept under it, each its length first.
+type Asked = ([u8; 1 + 20], [u8; 1 + 64]);
+
+impl Later {
+    const NONE: Self = Self {
+        asks: [([0; 21], [0; 65]); 2],
+    };
+
+    /// `vals` to be kept under `name`, over what was asked for that name
+    /// before; `false`: no room for it.
+    pub fn keep(&mut self, name: &[u8], vals: &[u8]) -> bool {
+        let of = |a: &Asked| a.0[1..][..usize::from(a.0[0])] == *name;
+        let at = self.asks.iter().position(of);
+        let Some(i) = at.or_else(|| self.asks.iter().position(|a| a.0[0] == 0)) else {
+            return false;
+        };
+        let (n, v) = &mut self.asks[i];
+        let (Some(to), Some(vs)) = (n[1..].get_mut(..name.len()), v[1..].get_mut(..vals.len()))
+        else {
+            return false;
+        };
+        if name.is_empty() {
+            return false;
+        }
+        to.copy_from_slice(name);
+        vs.copy_from_slice(vals);
+        (n[0], v[0]) = (name.len() as u8, vals.len() as u8);
+        true
+    }
+
+    fn write(&self, s: &mut Store<'_>) {
+        for (n, v) in self.asks.iter().filter(|a| a.0[0] > 0) {
+            let (n, v) = (&n[1..][..usize::from(n[0])], &v[1..][..usize::from(v[0])]);
+            let _ = crate::menu::save_to(s, n, v);
+        }
+    }
+}
+
 /// What the runner answers the app's requests from.
 #[derive(Clone, Copy)]
 pub struct From<'a, 'c> {
@@ -487,6 +533,9 @@ pub struct From<'a, 'c> {
     /// The organizer, when the app isn't given it: its settings alone are
     /// asked for ([`crate::menu::load`]).
     pub kept: Option<Kept<'a, 'c>>,
+    /// Where an app that may only read the organizer has its settings kept
+    /// ([`Later`]).
+    pub later: Option<&'a RefCell<Later>>,
 }
 
 /// Runs a call behind the app's rights. The bytes are those too long to
@@ -572,6 +621,7 @@ impl Call<'_, '_, '_, '_> {
         let mut held = kept
             .filter(|_| own.records)
             .and_then(|s| s.try_borrow_mut().ok());
+        let reads = held.is_some() && !own.writes;
         let cx = match given {
             Some(cx) => {
                 let shapes = own.shapes.unwrap_or(cx.shapes);
@@ -658,9 +708,11 @@ impl Call<'_, '_, '_, '_> {
             out,
             back: Some(back),
         });
+        let later = RefCell::new(Later::NONE);
         let from = From {
             pics: given.and_then(|cx| cx.pics),
             kept: kept.filter(|_| !own.records),
+            later: reads.then_some(&later),
         };
         let doubt = |held: &mut Option<core::cell::RefMut<'_, Option<Store<'_>>>>| {
             if let Some(s) = held.as_mut().and_then(|s| s.as_mut()) {
@@ -684,6 +736,9 @@ impl Call<'_, '_, '_, '_> {
                 s.doubt();
                 *left = Some(Left::Records);
                 return None;
+            }
+            if let Some(s) = held.as_mut().and_then(|s| s.as_mut()) {
+                later.borrow().write(s);
             }
             let w = With {
                 fonts: cx.fonts,
