@@ -154,8 +154,9 @@ pub struct Inquiry {
     /// The inquiry under way is a slice, and its cancel sent.
     slice: bool,
     cut: bool,
-    /// Slices made, and the time looked in them (ms).
+    /// Slices made.
     pub slices: u16,
+    /// The time looked in them (ms).
     pub looked: u32,
 }
 
