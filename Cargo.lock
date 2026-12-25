@@ -1286,6 +1286,9 @@ dependencies = [
 [[package]]
 name = "rp-mpeg4"
 version = "0.0.0"
+dependencies = [
+ "rp-hal-mem",
+]
 
 [[package]]
 name = "rp-mved"
@@ -1301,6 +1304,8 @@ dependencies = [
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
+ "rp-mpeg4",
+ "rp-video",
 ]
 
 [[package]]

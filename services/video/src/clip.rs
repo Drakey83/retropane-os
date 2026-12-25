@@ -23,6 +23,23 @@ pub trait Source {
     }
 }
 
+/// A film already in memory.
+impl Source for &[u8] {
+    fn read(&mut self, at: u64, out: &mut [u8]) -> bool {
+        let from = usize::try_from(at).ok().and_then(|at| self.get(at..));
+        match from.and_then(|b| b.get(..out.len())) {
+            Some(b) => {
+                out.copy_from_slice(b);
+                true
+            }
+            None => false,
+        }
+    }
+    fn len(&self) -> u64 {
+        <[u8]>::len(self) as u64
+    }
+}
+
 /// Which stream a packet belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stream {
@@ -77,14 +94,20 @@ pub enum Error {
     Broken,
     /// It has no pictures.
     NoVideo,
+    /// Less than [`ROOM`] bytes were lent.
+    Room,
 }
 
 /// The most bytes of a stream's own description kept.
 const SETUP: usize = 128;
+/// The bytes a [`Clip`] is lent for the parts of the file's tables it
+/// reads at a time. Lent, not its own: a clip that held them was 6 KB,
+/// and opening one took 19 KB of a 16 KB stack.
+pub const ROOM: usize = 2 * TABLES * WINDOW;
 
 /// A film's file, opened.
-pub struct Clip {
-    kind: Kind,
+pub struct Clip<'a> {
+    kind: Kind<'a>,
     /// The pictures' coding.
     pub video: Coding,
     /// The sound's.
@@ -103,9 +126,9 @@ pub struct Clip {
 
 // One a player: its size is the point (no heap), not a cost.
 #[allow(clippy::large_enum_variant)]
-enum Kind {
-    Avi(Avi),
-    Mp4([Track; 2]),
+enum Kind<'a> {
+    Avi(Avi, &'a mut [u8]),
+    Mp4([Track; 2], [&'a mut [u8]; 2]),
 }
 
 struct Avi {
@@ -119,6 +142,8 @@ struct Avi {
     sound_bytes: u64,
     /// Sound bytes a second.
     byte_rate: u32,
+    /// The index: its first entry, and how many.
+    index: (u64, u32),
 }
 
 fn le32(b: &[u8]) -> u32 {
@@ -138,15 +163,26 @@ fn ticks(count: u64, scale: u32, rate: u32) -> i64 {
     (count as u128 * u128::from(scale) * 1_000_000 / u128::from(rate.max(1))) as i64
 }
 
-impl Clip {
-    /// Reads what the file says of itself.
-    pub fn open(file: &mut impl Source) -> Result<Self, Error> {
+impl<'a> Clip<'a> {
+    /// Reads what the file says of itself, in [`ROOM`] bytes of `room`.
+    pub fn open(file: &mut impl Source, room: &'a mut [u8]) -> Result<Self, Error> {
+        let room = room.get_mut(..ROOM).ok_or(Error::Room)?;
         let mut head = [0; 12];
         if !file.read(0, &mut head) {
             return Err(Error::Read);
         }
+        let avi = &head[..4] == b"RIFF" && &head[8..] == b"AVI ";
+        if !avi && &head[4..8] != b"ftyp" {
+            return Err(Error::Kind);
+        }
+        let kind = if avi {
+            Kind::Avi(Avi::NONE, room)
+        } else {
+            let (video, sound) = room.split_at_mut(ROOM / 2);
+            Kind::Mp4([Track::NONE; 2], [video, sound])
+        };
         let mut clip = Self {
-            kind: Kind::Mp4([Track::NONE; 2]),
+            kind,
             video: Coding::None,
             sound: Coding::None,
             rate: 0,
@@ -156,12 +192,10 @@ impl Clip {
             video_setup: ([0; SETUP], 0),
             sound_setup: ([0; 32], 0),
         };
-        if &head[..4] == b"RIFF" && &head[8..] == b"AVI " {
+        if avi {
             clip.open_avi(file)?;
-        } else if &head[4..8] == b"ftyp" {
-            clip.open_mp4(file)?;
         } else {
-            return Err(Error::Kind);
+            clip.open_mp4(file)?;
         }
         if clip.video == Coding::None {
             return Err(Error::NoVideo);
@@ -185,18 +219,44 @@ impl Clip {
     /// The next packet of either stream, in the file's order.
     pub fn next(&mut self, file: &mut impl Source) -> Option<Packet> {
         match &mut self.kind {
-            Kind::Avi(avi) => avi.next(file),
-            Kind::Mp4(tracks) => {
-                let at = |t: &mut Track, file: &mut _| t.peek(file).map(|p| p.0);
-                let (video, sound) = tracks.split_at_mut(1);
-                let which = match (at(&mut video[0], file), at(&mut sound[0], file)) {
+            Kind::Avi(avi, _) => avi.next(file),
+            Kind::Mp4(tracks, rooms) => {
+                let mut at = |k: usize| tracks[k].peek(file, rooms[k]).map(|p| p.0);
+                let which = match (at(0), at(1)) {
                     (Some(v), Some(s)) => usize::from(s < v),
                     (Some(_), None) => 0,
                     (None, Some(_)) => 1,
                     (None, None) => return None,
                 };
                 let stream = [Stream::Video, Stream::Sound][which];
-                tracks[which].take(file, stream)
+                tracks[which].take(file, rooms[which], stream)
+            }
+        }
+    }
+
+    /// To the last key picture at or before `time` (microseconds), the
+    /// sound with it: the time there. None where the file has no index to
+    /// go by (the place is then unchanged).
+    pub fn seek(&mut self, file: &mut impl Source, time: i64) -> Option<i64> {
+        match &mut self.kind {
+            Kind::Avi(a, room) => a.seek(file, room, time),
+            Kind::Mp4([video, sound], rooms) => {
+                let to = video.seek(
+                    file,
+                    rooms[0],
+                    Stream::Video,
+                    |p| p.key && p.time <= time,
+                    // A picture shown early is stored late, by a few.
+                    |p| p.time > time + 1_000_000,
+                )?;
+                let _ = sound.seek(
+                    file,
+                    rooms[1],
+                    Stream::Sound,
+                    |p| p.time <= to,
+                    |p| p.time > to,
+                );
+                Some(to)
             }
         }
     }
@@ -204,12 +264,12 @@ impl Clip {
     /// Back to the start.
     pub fn rewind(&mut self) {
         match &mut self.kind {
-            Kind::Avi(a) => {
+            Kind::Avi(a, _) => {
                 a.next = a.first;
                 a.pictures = 0;
                 a.sound_bytes = 0;
             }
-            Kind::Mp4(tracks) => tracks.iter_mut().for_each(Track::rewind),
+            Kind::Mp4(tracks, _) => tracks.iter_mut().for_each(Track::rewind),
         }
     }
 
@@ -217,14 +277,8 @@ impl Clip {
 
     fn open_avi(&mut self, file: &mut impl Source) -> Result<(), Error> {
         let mut avi = Avi {
-            first: 0,
-            next: 0,
             end: file.len(),
-            streams: [None; 2],
-            video: (1, 25),
-            pictures: 0,
-            sound_bytes: 0,
-            byte_rate: 0,
+            ..Avi::NONE
         };
         let (mut at, mut stream, mut this) = (12u64, 0u8, None);
         // Headers before the pictures: a few dozen chunks at most.
@@ -237,6 +291,13 @@ impl Clip {
             match (&h[..4], &h[8..]) {
                 (b"LIST", b"movi") => {
                     avi.first = at + 12;
+                    let end = at + 8 + len + (len & 1);
+                    let mut h = [0; 8];
+                    if file.read(end, &mut h) && &h[..4] == b"idx1" {
+                        let room = file.len().saturating_sub(end + 8);
+                        let bytes = u64::from(le32(&h[4..])).min(room);
+                        avi.index = (end + 8, (bytes / 16) as u32);
+                    }
                     break;
                 }
                 (b"LIST", b"hdrl" | b"strl") => {
@@ -312,12 +373,81 @@ impl Clip {
             return Err(Error::Broken);
         }
         avi.next = avi.first;
-        self.kind = Kind::Avi(avi);
+        if let Kind::Avi(a, _) = &mut self.kind {
+            *a = avi;
+        }
         Ok(())
     }
 }
 
 impl Avi {
+    const NONE: Self = Self {
+        first: 0,
+        next: 0,
+        end: 0,
+        streams: [None; 2],
+        video: (1, 25),
+        pictures: 0,
+        sound_bytes: 0,
+        byte_rate: 0,
+        index: (0, 0),
+    };
+
+    /// To the last key picture at or before `time`, by the index: read
+    /// once from its start to there. None without one, or where it
+    /// disagrees with the file.
+    fn seek(&mut self, file: &mut impl Source, room: &mut [u8], time: i64) -> Option<i64> {
+        const HELD: usize = ROOM / 16;
+        let number = |s: Option<u8>| s.map(|n| [b'0' + n / 10, b'0' + n % 10]);
+        let (video, sound) = (number(self.streams[0])?, number(self.streams[1]));
+        let (mut pictures, mut bytes) = (0u64, 0u64);
+        // Its place by the index, the pictures and sound bytes before it.
+        let mut found: Option<([u8; 4], u32, u64, u64)> = None;
+        let mut first = None;
+        let mut n = 0;
+        'walk: while n < self.index.1 {
+            let many = (self.index.1 - n).min(HELD as u32);
+            let held = &mut room[..many as usize * 16];
+            if !file.read(self.index.0 + u64::from(n) * 16, held) {
+                break;
+            }
+            for e in held.as_chunks::<16>().0 {
+                let name = [e[0], e[1], e[2], e[3]];
+                let (flags, at, len) = (le32(&e[4..]), le32(&e[8..]), le32(&e[12..]));
+                first.get_or_insert((name, at));
+                if name[..2] == video && matches!(&name[2..], b"dc" | b"db") {
+                    if found.is_some() && ticks(pictures, self.video.0, self.video.1) > time {
+                        break 'walk;
+                    }
+                    if flags & 0x10 != 0 || found.is_none() {
+                        found = Some((name, at, pictures, bytes));
+                    }
+                    pictures += 1;
+                } else if sound.is_some_and(|s| name[..2] == s) && &name[2..] == b"wb" {
+                    bytes += u64::from(len);
+                }
+            }
+            n += many;
+        }
+        // Places count from the list's own name, or from the file's
+        // start: whichever finds the first chunk.
+        let mut is = |at: u64, name: [u8; 4]| {
+            let mut h = [0; 4];
+            file.read(at, &mut h) && h == name
+        };
+        let (name, at) = first?;
+        let base = [self.first - 4, 0]
+            .into_iter()
+            .find(|b| is(b + u64::from(at), name))?;
+        let (name, at, pictures, bytes) = found?;
+        let at = base + u64::from(at);
+        if at < self.first || !is(at, name) {
+            return None;
+        }
+        (self.next, self.pictures, self.sound_bytes) = (at, pictures, bytes);
+        Some(ticks(pictures, self.video.0, self.video.1))
+    }
+
     fn next(&mut self, file: &mut impl Source) -> Option<Packet> {
         loop {
             let mut h = [0; 12];
@@ -382,46 +512,53 @@ impl Avi {
 /// Bytes of a table read at a time.
 const WINDOW: usize = 512;
 
+/// How many tables a track has.
+const TABLES: usize = 6;
+
 /// One of an MP4's sample tables: entries of `each` bytes, a window of
-/// them in memory.
+/// them in memory (the `kept`th of the track's room).
+#[derive(Clone, Copy)]
 struct Table {
+    kept: u8,
     at: u64,
     count: u32,
     each: u8,
     from: u32,
     held: u32,
-    window: [u8; WINDOW],
 }
 
 impl Table {
     const NONE: Self = Self {
+        kept: 0,
         at: 0,
         count: 0,
         each: 4,
         from: 0,
         held: 0,
-        window: [0; WINDOW],
     };
 
     /// Entry `n`'s bytes.
-    fn get(&mut self, file: &mut impl Source, n: u32) -> Option<&[u8]> {
+    fn get<'r>(&mut self, file: &mut impl Source, room: &'r mut [u8], n: u32) -> Option<&'r [u8]> {
         if n >= self.count {
             return None;
         }
+        let window = room
+            .get_mut(usize::from(self.kept) * WINDOW..)?
+            .get_mut(..WINDOW)?;
         if n < self.from || n >= self.from + self.held {
             let many = (WINDOW as u32 / u32::from(self.each)).min(self.count - n);
             let bytes = many as usize * usize::from(self.each);
             self.held = 0;
             if !file.read(
                 self.at + u64::from(n) * u64::from(self.each),
-                &mut self.window[..bytes],
+                &mut window[..bytes],
             ) {
                 return None;
             }
             (self.from, self.held) = (n, many);
         }
         let at = (n - self.from) as usize * usize::from(self.each);
-        self.window.get(at..at + usize::from(self.each))
+        window.get(at..at + usize::from(self.each))
     }
 }
 
@@ -434,9 +571,9 @@ struct Run {
 }
 
 impl Run {
-    fn step(&mut self, table: &mut Table, file: &mut impl Source) -> Option<u32> {
+    fn step(&mut self, table: &mut Table, file: &mut impl Source, room: &mut [u8]) -> Option<u32> {
         while self.left == 0 {
-            let e = table.get(file, self.entry)?;
+            let e = table.get(file, room, self.entry)?;
             (self.left, self.value) = (be32(e), be32(&e[4..]));
             self.entry += 1;
         }
@@ -446,6 +583,7 @@ impl Run {
 }
 
 /// One stream's tables and the place in them.
+#[derive(Clone, Copy)]
 struct Track {
     scale: u32,
     sizes: Table,
@@ -457,7 +595,16 @@ struct Track {
     durations: Table,
     offsets: Table,
     keys: Table,
-    // The place.
+    /// The time its edit list starts at, in its own scale, and how long
+    /// before it begins, in microseconds.
+    start: i64,
+    delay: i64,
+    place: Place,
+}
+
+/// A place in a track's tables: copied to come back to it.
+#[derive(Clone, Copy, Default)]
+struct Place {
     sample: u32,
     chunk: u32,
     in_chunk: u32,
@@ -481,70 +628,96 @@ impl Track {
         durations: Table::NONE,
         offsets: Table::NONE,
         keys: Table::NONE,
-        sample: 0,
-        chunk: 0,
-        in_chunk: 0,
-        now: (0, 0),
-        at: 0,
-        time: 0,
-        duration: Run {
-            entry: 0,
-            left: 0,
-            value: 0,
+        start: 0,
+        delay: 0,
+        place: Place {
+            sample: 0,
+            chunk: 0,
+            in_chunk: 0,
+            now: (0, 0),
+            at: 0,
+            time: 0,
+            duration: Run {
+                entry: 0,
+                left: 0,
+                value: 0,
+            },
+            offset: Run {
+                entry: 0,
+                left: 0,
+                value: 0,
+            },
+            key: 0,
         },
-        offset: Run {
-            entry: 0,
-            left: 0,
-            value: 0,
-        },
-        key: 0,
     };
 
     fn rewind(&mut self) {
-        self.sample = 0;
-        self.chunk = 0;
-        self.in_chunk = 0;
-        self.now = (0, 0);
-        self.time = 0;
-        self.duration = Run::default();
-        self.offset = Run::default();
-        self.key = 0;
+        self.place = Place::default();
+    }
+
+    /// To the last packet for which `stay` says it is at or before the
+    /// one looked for; the time there. `past` ends the walk.
+    fn seek(
+        &mut self,
+        file: &mut impl Source,
+        room: &mut [u8],
+        stream: Stream,
+        stay: impl Fn(&Packet) -> bool,
+        past: impl Fn(&Packet) -> bool,
+    ) -> Option<i64> {
+        self.rewind();
+        let mut found = None;
+        loop {
+            let here = self.place;
+            let Some(p) = self.take(file, room, stream) else {
+                break;
+            };
+            if stay(&p) || found.is_none() {
+                found = Some((here, p.time));
+            }
+            if past(&p) {
+                break;
+            }
+        }
+        let (place, time) = found?;
+        self.place = place;
+        Some(time)
     }
 
     /// Where the next sample is, and its size.
-    fn peek(&mut self, file: &mut impl Source) -> Option<(u64, u32)> {
-        if self.sample >= self.samples {
+    fn peek(&mut self, file: &mut impl Source, room: &mut [u8]) -> Option<(u64, u32)> {
+        if self.place.sample >= self.samples {
             return None;
         }
-        if self.in_chunk == 0 {
+        if self.place.in_chunk == 0 {
             // The chunk's own place, and how many samples it has: the
             // last entry whose first chunk is this one or before.
-            while let Some(e) = self.per_chunk.get(file, self.now.1) {
-                if be32(e) > self.chunk + 1 {
+            while let Some(e) = self.per_chunk.get(file, room, self.place.now.1) {
+                if be32(e) > self.place.chunk + 1 {
                     break;
                 }
-                self.now = (be32(&e[4..]), self.now.1 + 1);
+                self.place.now = (be32(&e[4..]), self.place.now.1 + 1);
             }
-            if self.now.0 == 0 {
+            if self.place.now.0 == 0 {
                 return None;
             }
             let wide = self.chunks.each == 8;
-            let e = self.chunks.get(file, self.chunk)?;
-            self.at = if wide {
+            let e = self.chunks.get(file, room, self.place.chunk)?;
+            self.place.at = if wide {
                 u64::from(be32(e)) << 32 | u64::from(be32(&e[4..]))
             } else {
                 be32(e).into()
             };
         }
         let len = match self.size {
-            0 => be32(self.sizes.get(file, self.sample)?),
+            0 => be32(self.sizes.get(file, room, self.place.sample)?),
             n => n,
         };
-        Some((self.at, len))
+        Some((self.place.at, len))
     }
 
-    fn take(&mut self, file: &mut impl Source, stream: Stream) -> Option<Packet> {
-        let (at, len) = self.peek(file)?;
+    fn take(&mut self, file: &mut impl Source, room: &mut [u8], stream: Stream) -> Option<Packet> {
+        let (at, len) = self.peek(file, room)?;
         if at.checked_add(len.into())? > file.len() {
             self.samples = 0;
             return None;
@@ -552,32 +725,32 @@ impl Track {
         let shift = if self.offsets.count == 0 {
             0
         } else {
-            self.offset.step(&mut self.offsets, file)? as i32
+            self.place.offset.step(&mut self.offsets, file, room)? as i32
         };
-        let time = self.time.saturating_add_signed(shift.into());
+        let time = self.place.time.saturating_add_signed(shift.into());
         let key = if self.keys.count == 0 {
             true
         } else {
             let hit = self
                 .keys
-                .get(file, self.key)
-                .is_some_and(|e| be32(e) == self.sample + 1);
-            self.key += u32::from(hit);
+                .get(file, room, self.place.key)
+                .is_some_and(|e| be32(e) == self.place.sample + 1);
+            self.place.key += u32::from(hit);
             hit
         };
-        self.time += u64::from(self.duration.step(&mut self.durations, file)?);
-        self.sample += 1;
-        self.at = at + u64::from(len);
-        self.in_chunk += 1;
-        if self.in_chunk >= self.now.0 {
-            self.in_chunk = 0;
-            self.chunk += 1;
+        self.place.time += u64::from(self.place.duration.step(&mut self.durations, file, room)?);
+        self.place.sample += 1;
+        self.place.at = at + u64::from(len);
+        self.place.in_chunk += 1;
+        if self.place.in_chunk >= self.place.now.0 {
+            self.place.in_chunk = 0;
+            self.place.chunk += 1;
         }
         Some(Packet {
             stream,
             at,
             len,
-            time: ticks(time, 1, self.scale),
+            time: signed_ticks(time as i64 - self.start, self.scale) + self.delay,
             key,
         })
     }
@@ -620,7 +793,12 @@ fn descriptor(b: &[u8], at: &mut usize) -> Option<(u8, usize)> {
     Some((tag, len))
 }
 
-impl Clip {
+fn signed_ticks(count: i64, rate: u32) -> i64 {
+    let t = ticks(count.unsigned_abs(), 1, rate);
+    if count < 0 { -t } else { t }
+}
+
+impl Clip<'_> {
     fn open_mp4(&mut self, file: &mut impl Source) -> Result<(), Error> {
         // The boxes that hold others, entered; a track's tables noted.
         let mut ends = [0u64; 8];
@@ -631,7 +809,7 @@ impl Clip {
         let mut coding = Coding::None;
         let mut kind = [0; 4];
         let mut tracks = [Track::NONE; 2];
-        let mut length = 0;
+        let (mut length, mut film_scale) = (0, 0);
         for _ in 0..4_096 {
             while deep > 0 && at >= ends[deep] {
                 deep -= 1;
@@ -649,10 +827,11 @@ impl Clip {
             if !matches!(&name, b"mdat" | b"free" | b"moov") && !file.read(from, &mut b[..n]) {
                 return Err(Error::Read);
             }
-            let table = |each: u8, head: u64| {
+            let table = |kept: u8, each: u8, head: u64| {
                 let count = be32(&b[head as usize - 4..]);
                 let most = to.saturating_sub(from + head) / u64::from(each);
                 Table {
+                    kept,
                     at: from + head,
                     count: count.min(most.min(u32::MAX.into()) as u32),
                     each,
@@ -660,7 +839,7 @@ impl Clip {
                 }
             };
             match &name {
-                b"moov" | b"mdia" | b"minf" | b"stbl" | b"trak" => {
+                b"moov" | b"mdia" | b"minf" | b"stbl" | b"trak" | b"edts" => {
                     if &name == b"trak" {
                         track = Track::NONE;
                         coding = Coding::None;
@@ -687,15 +866,51 @@ impl Clip {
                     };
                     length = ticks(count, 1, track.scale);
                 }
+                b"mvhd" => {
+                    let at = from + if b[0] == 1 { 20 } else { 12 };
+                    let mut d = [0; 4];
+                    if !file.read(at, &mut d) {
+                        return Err(Error::Read);
+                    }
+                    film_scale = be32(&d);
+                }
+                // Where the track really begins: an empty edit waits, the
+                // first real one starts inside it (B pictures and AAC's
+                // own run-in are stored before time 0). Left out, picture
+                // and sound are frames apart.
+                b"elst" => {
+                    let long = b[0] == 1;
+                    let each = if long { 20 } else { 12 };
+                    for n in 0..u64::from(be32(&b[4..]).min(4)) {
+                        let mut e = [0; 20];
+                        let e = &mut e[..each];
+                        let at = from + 8 + n * each as u64;
+                        if at + each as u64 > to || !file.read(at, e) {
+                            break;
+                        }
+                        let wide = |b: &[u8]| u64::from(be32(b)) << 32 | u64::from(be32(&b[4..]));
+                        let (lasts, starts) = if long {
+                            (wide(e), wide(&e[8..]) as i64)
+                        } else {
+                            (be32(e).into(), i64::from(be32(&e[4..]) as i32))
+                        };
+                        if starts >= 0 {
+                            // A year, at most: past it the file is broken.
+                            track.start = starts.min(1 << 48);
+                            break;
+                        }
+                        track.delay = ticks(lasts.min(1 << 40), 1, film_scale);
+                    }
+                }
                 b"hdlr" => kind.copy_from_slice(&b[8..12]),
-                b"stts" => track.durations = table(8, 8),
-                b"ctts" => track.offsets = table(8, 8),
-                b"stss" => track.keys = table(4, 8),
-                b"stsc" => track.per_chunk = table(12, 8),
-                b"stco" => track.chunks = table(4, 8),
-                b"co64" => track.chunks = table(8, 8),
+                b"stts" => track.durations = table(0, 8, 8),
+                b"ctts" => track.offsets = table(1, 8, 8),
+                b"stss" => track.keys = table(2, 4, 8),
+                b"stsc" => track.per_chunk = table(3, 12, 8),
+                b"stco" => track.chunks = table(4, 4, 8),
+                b"co64" => track.chunks = table(4, 8, 8),
                 b"stsz" => {
-                    track.sizes = table(4, 12);
+                    track.sizes = table(5, 4, 12);
                     track.size = be32(&b[4..]);
                     track.samples = if track.size == 0 {
                         track.sizes.count
@@ -728,7 +943,9 @@ impl Clip {
                 }
             }
         }
-        self.kind = Kind::Mp4(tracks);
+        if let Kind::Mp4(held, _) = &mut self.kind {
+            *held = tracks;
+        }
         Ok(())
     }
 

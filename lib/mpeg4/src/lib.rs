@@ -412,6 +412,48 @@ impl Decoder {
         }
     }
 
+    /// [`Self::new`] made straight into `slot`: made whole and moved, it
+    /// took 45 KB of a 16 KB stack.
+    pub fn new_in(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(slot, Decoder {
+            vol: None,
+            version: 1,
+            seconds: 0,
+            seconds_before: 0,
+            anchor: 0,
+            apart: 0,
+            pictures: 0,
+            first: 0,
+            edges: @with |rows| {
+                for row in rp_hal_mem::uninit_elems(rows) {
+                    for e in rp_hal_mem::uninit_elems(row) {
+                        e.write(NO_EDGE);
+                    }
+                }
+            },
+            vectors: @each [Mv { x: 0, y: 0 }; 4],
+            made: @each Made::Intra,
+            words: @each 0,
+            count: 0,
+        })
+    }
+
+    /// As [`Self::new`], in place: a film's end, with no copy of 60 KB of
+    /// starting state kept in the image (or on the stack) for it.
+    pub fn clear(&mut self) {
+        self.vol = None;
+        self.version = 1;
+        (self.seconds, self.seconds_before) = (0, 0);
+        (self.anchor, self.apart, self.pictures) = (0, 0, 0);
+        (self.first, self.count) = (0, 0);
+        for row in &mut self.edges {
+            row.fill(NO_EDGE);
+        }
+        self.vectors.fill([Mv { x: 0, y: 0 }; 4]);
+        self.made.fill(Made::Intra);
+        self.words.fill(0);
+    }
+
     /// The stream's description, once one was read.
     #[must_use]
     pub const fn vol(&self) -> Option<&Vol> {

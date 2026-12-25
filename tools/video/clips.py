@@ -1,6 +1,8 @@
 """Makes the video tests' clips from generated patterns (no film of anyone's):
 
     python tools/video/clips.py [folder]        default target/clips
+    python tools/video/clips.py small [folder]  the engine's two test films,
+                                                default services/video/testdata
 
 Each row is one thing the parser must read; `compare.py` then holds every
 picture against FFmpeg's own decoder. Needs ffmpeg on the path.
@@ -35,13 +37,27 @@ CLIPS = [
     ("vga-card.mp4", CARD, "640x480", 24, 48, ["-c:v", "mpeg4", "-bf", "2", "-g", "48", "-b:v", "2500k"]),
 ]
 
+# The films inside the engine's tests and the emulator's bench image: as
+# little as shows B pictures, four vectors and sound (`S10_SUM` in
+# xtask/src/emu/gpu.rs is of small.avi: a new one has a new sum).
+SMALL = ["-c:v", "mpeg4", "-bf", "2", "-g", "12", "-q:v", "12", "-flags", "+mv4"]
+TINY = [
+    ("small.avi", CARD, "96x80", 25, 50, SMALL),
+    ("small.mp4", CARD, "96x80", 25, 50, SMALL),
+]
+
 
 def main():
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "target/clips")
+    args = sys.argv[1:]
+    small = args[:1] == ["small"]
+    args = args[small:]
+    out = Path(args[0] if args else "services/video/testdata" if small else "target/clips")
     out.mkdir(parents=True, exist_ok=True)
     jobs = []
-    for name, source, size, rate, frames, encoder in CLIPS:
+    for name, source, size, rate, frames, encoder in TINY if small else CLIPS:
         sound = ["-c:a", "aac" if name.endswith("mp4") else "libmp3lame", "-b:a", "128k"]
+        if small:
+            sound = [*sound[:3], "32k", "-ac", "1"]
         jobs.append(
             subprocess.Popen(
                 ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", source.format(s=size, r=rate),

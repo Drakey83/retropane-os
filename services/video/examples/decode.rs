@@ -7,8 +7,8 @@ use std::io::Write;
 use rp_drv_mved::{Frame420, twin::Twin, unit::Unit};
 use rp_mpeg4::{Decoder, Kind};
 use rp_video::{
-    clip::{Clip, Source, Stream},
-    draw::{Frames, picture},
+    clip::{Clip, ROOM as CLIP_ROOM, Source, Stream},
+    draw::{Frames, SUM, add, picture},
 };
 
 struct File(Vec<u8>);
@@ -40,7 +40,8 @@ fn main() {
     // As FFmpeg rounds, to compare with it; else as the chip does.
     let even = args.next().is_some_and(|a| a == "even");
     let mut file = File(std::fs::read(film).expect("the film"));
-    let mut clip = Clip::open(&mut file).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut room = vec![0; CLIP_ROOM];
+    let mut clip = Clip::open(&mut file, &mut room).unwrap_or_else(|e| panic!("{e:?}"));
     eprintln!(
         "video {:?}, sound {:?} {} Hz x {}, {} ms, {} us a picture",
         clip.video,
@@ -70,6 +71,7 @@ fn main() {
         }
     };
     let mut size = (0, 0);
+    let mut sum = SUM;
     while let Some(p) = clip.next(&mut file) {
         if p.stream != Stream::Video {
             continue;
@@ -103,6 +105,7 @@ fn main() {
             // An anchor reads the one before it; its own frame is free.
             let frames = Frames {
                 frame: *f,
+                turn: rp_video::draw::Turn::Upright,
                 out: at(slot),
                 past: at(past),
                 future: at(if anchor { past } else { future }),
@@ -111,6 +114,7 @@ fn main() {
                 .unwrap_or_else(|e| panic!("{e:?}"));
             unit.wait().unwrap();
             assert_eq!(unit.port().oddity, None, "the words are the chip's");
+            sum = add(sum, &unit.port().memory[frames.out..][..f.bytes()]);
             kinds[vop.kind as usize] += 1;
             concealed += report.concealed;
             words += report.words;
@@ -123,7 +127,7 @@ fn main() {
         save(&unit.port().memory, f, future * f.bytes(), size);
     }
     eprintln!(
-        "{size:?}: {} I, {} P, {} B; {words} coefficients; {concealed} macroblocks concealed",
+        "{size:?}: {} I, {} P, {} B; {words} coefficients; {concealed} macroblocks concealed; sum 0x{sum:08x}",
         kinds[0], kinds[1], kinds[2]
     );
 }
