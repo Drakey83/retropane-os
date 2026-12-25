@@ -547,6 +547,9 @@ fn pack_replay(text: &str, end_ms: u32, gap_max_ms: u32) -> Vec<u8> {
             (n(2), n(3), n(4))
         };
         let wait = match prev {
+            // (a recording made for a run says how long its start is given;
+            // the ratchet's keeps the wait its numbers were taken with)
+            None if end_ms == u32::MAX => ms.min(gap_max_ms),
             None => gap_max_ms,
             Some((at, pressed)) if ms - at > REPLAY_LIFT_MS => {
                 if pressed {

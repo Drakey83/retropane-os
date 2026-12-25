@@ -193,6 +193,7 @@ mod happy;
 pub use happy::{btpair, btsound, covers, happy, wifijoin};
 mod radio;
 pub use radio::radio;
+pub use radio::walk as radio_walk;
 mod rec;
 pub use rec::{rec, replay};
 mod dock;

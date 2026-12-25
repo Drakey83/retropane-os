@@ -337,6 +337,74 @@ pub fn fix_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<S
     Ok(said)
 }
 
+/// The radio played with no one at the X51v (`cargo xtask radio-replay
+/// <station>:<seconds>,...`): Start, Programs, its Music page, the record
+/// (the app), the dial, then each station of Popular's list by its place on
+/// it (0: the first), played that long; the dial again, so its own turning
+/// is in the log; Start, Back to loader. Every sound is held at the owner's
+/// test level by the build ([`rp_today`]'s unattended runs).
+pub fn radio_recording(root: &Path, plan: &str, out: &str) -> Result<Vec<String>, String> {
+    let plan: Vec<(u32, u32)> = plan
+        .split(',')
+        .map(|p| {
+            let (n, secs) = p.split_once(':')?;
+            Some((n.parse().ok()?, secs.parse().ok()?))
+        })
+        .collect::<Option<_>>()
+        .ok_or("usage: cargo xtask radio-replay <station>:<seconds>,<station>:<seconds>...")?;
+    let mut shell = Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    let mut f = rp_draw::Frame::new();
+    shell.frame(&mut f);
+    let mut s = Script {
+        shell,
+        cal: Calibration::X51V_DEFAULT,
+        text: String::from(
+            "# the radio unattended (cargo xtask radio-replay): made from the layouts, not recorded\n",
+        ),
+        at_ms: 0,
+        taps: 0,
+        clock: 0,
+    };
+    let centre = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+    let walk = crate::emu::radio_walk()?;
+    // the start's own work first: the pack, the pages, the dock's link
+    let mut wait = 20_000;
+    for (at, rest) in walk.to_dial {
+        s.record_drag(at, at, 0, wait);
+        wait = rest;
+    }
+    s.at_ms += wait;
+    let g = walk.dial;
+    let mut said = Vec::new();
+    let mut needle = 0i32;
+    for &(n, secs) in &plan {
+        let by = n as i32 - needle;
+        let reach = i32::from(g.w / 2 / rp_app_music::tuner::TICK) - 2;
+        if by.abs() > reach {
+            return Err(format!(
+                "radio-replay: station {n} is {by} from {needle}, past the dial's edge ({reach})"
+            ));
+        }
+        let x = i32::from(g.x + g.w / 2) + by * i32::from(rp_app_music::tuner::TICK) + 1;
+        s.record_drag((x as u16, g.y + 70), (x as u16, g.y + 70), 0, 0);
+        needle = n as i32;
+        said.push(format!("station {n} at {} s, for {secs} s", s.at_ms / 1000));
+        s.at_ms += secs * 1000;
+    }
+    let (l, r) = ((g.x + 60, g.y + 70), (g.right() - 60, g.y + 70));
+    s.record_drag(r, l, 40, 0);
+    s.record_drag(l, r, 40, 2_500);
+    said.push("the dial turned both ways".into());
+    s.record_drag(centre(rp_shell::START), centre(rp_shell::START), 0, 4_000);
+    let last = Shell::menu_entries(true, true) - 1;
+    let back = centre(s.shell.rect_of(Target::Menu(last)));
+    s.record_drag(back, back, 0, 1_500);
+    said.push(format!("{} taps, {} s", s.taps, s.at_ms / 1000));
+    let out = root.join(out);
+    std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(said)
+}
+
 /// A drawn stroke: from, to, the ms between samples, its name.
 type Stroke = ((u16, u16), (u16, u16), u32, &'static str);
 

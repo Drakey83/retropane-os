@@ -460,6 +460,9 @@ commands:
             refused, the sound test, a crash) a PASS or FAIL line
   fix-replay R914/R922's unattended run into target/fix-taps.txt: Weather
             light at rest (the word probe), Calendar's Agenda (the foot probe)
+  radio-replay <station>:<seconds>,...  the radio with no one at the X51v:
+            Popular's stations by their place on the dial, each played that
+            long at the test level, into target/radio-taps.txt
   motion-replay  R777's drags from the shell's layout (Weather's pages up
             and down fast, slow and flicked; Today both ways) into
             target/motion-taps.txt, for an image built with
@@ -717,6 +720,7 @@ fn run_command() -> ExitCode {
         | "card-check"
         | "motion-replay"
         | "fix-replay"
+        | "radio-replay"
         | "hl-bot"
         | "hl-tape"
         | "emu-xash-kit"
@@ -1488,6 +1492,17 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| emu::today_look(&workspace_root())),
         "emu-today-radar-card" => cross().and_then(|()| emu::today_radar_card(&workspace_root())),
         "look-replay" => lookcheck::make(&workspace_root()),
+        "radio-replay" => {
+            let out = "target/radio-taps.txt";
+            lookcheck::radio_recording(&workspace_root(), &args().nth(2).unwrap_or_default(), out).map(|said| {
+                for l in said {
+                    eprintln!("    {l}");
+                }
+                eprintln!(
+                    "    {out}: load it with RP_TODAY_REPLAY=1 RP_TODAY_REPLAY_NET=1 RP_TODAY_REPLAY_REALTIME=1 RP_TODAY_REPLAY_FILE={out} RP_TODAY_REPLAY_GAP_MS=65000 cargo xtask load rp-today",
+                );
+            })
+        }
         "fix-replay" => {
             let root = workspace_root();
             let set = std::fs::read(root.join("local/weather-settings.bin")).ok();

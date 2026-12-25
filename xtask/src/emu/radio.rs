@@ -314,6 +314,31 @@ fn place(t: Target, radio: bool) -> Result<rp_app::Rect, String> {
         .ok_or_else(|| format!("radio: the Music app drew no {t:?}"))
 }
 
+/// The taps from Today to the radio's dial, and the dial's place on screen.
+pub struct Walk {
+    /// Each tap, and how long its screen is given.
+    pub to_dial: [((u16, u16), u32); 5],
+    /// The dial.
+    pub dial: rp_app::Rect,
+}
+
+/// [`radio`]'s own way to the dial, for the X51v's unattended run
+/// ([`crate::lookcheck::radio_recording`]).
+pub fn walk() -> Result<Walk, String> {
+    let mid = |r: rp_app::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+    let [start, programs, music, record] = super::happy::music_taps()?;
+    Ok(Walk {
+        to_dial: [
+            (start, 2000),
+            (programs, 4000),
+            (music, 4000),
+            (record, 8000),
+            (mid(place(Target::Tuner, false)?), 6000),
+        ],
+        dial: place(Target::Dial, true)?,
+    })
+}
+
 /// What is wrong with the dial's scale on a screen (R1096), the dial at `g`:
 /// its ticks two pixels wide and [`rp_app_music::tuner::TICK`] apart, the
 /// same on every row of theirs, a tall one every tenth, none under them.
