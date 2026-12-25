@@ -192,6 +192,227 @@ impl Wall {
     }
 }
 
+/// Waits for the lines between two refreshes on which the plane may change
+/// and no refresh show it by halves: 644, 0 and 1 (runs blend-0016, -0018
+/// and -0021). Line 643 is clean too, but a write late in it is not
+/// (night-2700g-split's S3). A refresh at most; false if it never came.
+fn between(regs: &mut Mmio) -> bool {
+    let t = rt::ticks();
+    loop {
+        if matches!(regs.read32(disp::reg::DVLNUM) & 0xFFF, 644 | 0) {
+            return true;
+        }
+        if rt::ticks().wrapping_sub(t) > 2 * REFRESH {
+            return false;
+        }
+    }
+}
+
+/// The whole plane, its stream bit last (`on`) or left clear. A plane with
+/// its stream off still takes its place in the slots' order, so these
+/// writes belong [`between`] refreshes as much as the stream bit does.
+fn set_up(regs: &mut Mmio, plane: &VideoPlane, scale: Scale, on: bool) {
+    const ON: u32 = 1 << 31;
+    let gamma = regs.read32(disp::reg::GSCTRL) & 1 << 26 != 0;
+    let was = regs.read32(vreg::VSCADR);
+    regs.write32(vreg::VSCADR, was & !ON);
+    let clock = regs.read32(vreg::VOVRCLK);
+    regs.write32(vreg::VOVRCLK, clock | 1);
+    if plane.scales(scale) {
+        for (off, v) in plane.filter_words(scale) {
+            regs.write32(off, v);
+        }
+    }
+    for (off, v) in plane.registers_scaled(LAYER, gamma, scale) {
+        let v = match off {
+            // The chroma halves side by side: see `Screen::words`.
+            vreg::VUBASE => v & !ON,
+            vreg::VSCADR if !on => v & !ON,
+            _ => v,
+        };
+        regs.write32(off, v);
+    }
+}
+
+/// The plane on with no refresh mixed, in two steps: the chip takes the
+/// window's place and size only at line 643 (night-2700g-split's S2), the
+/// stream bit at once. So all of it with the stream off, then, a refresh
+/// later, the bit alone. Two refreshes at most.
+fn switch_on(regs: &mut Mmio, plane: &VideoPlane, scale: Scale) {
+    between(regs);
+    set_up(regs, plane, scale, false);
+    // Off these lines before they are waited for again.
+    rt::delay_us(1_000);
+    between(regs);
+    let on = regs.read32(vreg::VSCADR) | 1 << 31;
+    regs.write32(vreg::VSCADR, on);
+}
+
+/// The plane hidden, its window left small and elsewhere, as another
+/// program's would be: a switch-on that shows the window before last is
+/// then seen to.
+fn hide_elsewhere(regs: &mut Mmio) {
+    disp::video_hide(regs);
+    let stride = regs.read32(vreg::VSADR) & !0x3F_FFFF;
+    regs.write32(vreg::VSADR, stride | 64 << 11 | 64);
+    regs.write32(vreg::SSSIZE, 99 << 16 | 99);
+}
+
+/// How the control test switches the plane on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum On {
+    /// Set up between two refreshes, on between the next two: what the
+    /// films do.
+    Twice,
+    /// All of it between the same two refreshes.
+    Between,
+    /// Set up in the picture, on by the chip's list at line 643 (what run
+    /// night-film4-0001 did).
+    List,
+    /// Set up in the picture and never switched on: what the set-up alone
+    /// does.
+    Never,
+    /// Set up and switched on in the middle of the picture.
+    Middle,
+}
+
+/// The signature of the refresh the scan is in, read past line 3 of the
+/// next, where the display has published it (GC2DB). On lines 643 and 644
+/// it is the refresh just shown.
+fn signature(regs: &mut Mmio) -> u32 {
+    let t = rt::ticks();
+    let mut line = |want: core::ops::Range<u32>| {
+        while !want.contains(&(regs.read32(disp::reg::DVLNUM) & 0xFFF))
+            && rt::ticks().wrapping_sub(t) < 3 * REFRESH
+        {}
+    };
+    line(300..645);
+    line(3..300);
+    regs.read32(disp::sig::DSIG)
+}
+
+/// A still picture's signature, twice. The flags are cleared first: with
+/// the graphics plane's underrun latched the display may send nothing, and
+/// nothing reads 0 (docs/hw/2700g.md, runs S and N).
+fn settled(regs: &mut Mmio) -> [u32; 2] {
+    let _ = disp::ack_events(regs, event::UNDER_OVERRUN);
+    let _ = signature(regs);
+    let _ = signature(regs);
+    [signature(regs), signature(regs)]
+}
+
+/// The plane switched on and off over a still picture, five ways: what each
+/// of the four refreshes from the set-up on showed, the flags raised by the
+/// set-up apart from the rest, and the refreshes at the switch-off. For the
+/// log; the films' result doesn't lean on it.
+#[inline(never)]
+fn switches(gpu: &mut Gpu<'_>) {
+    const EACH_WAY: u32 = 20;
+    for (w, h) in [(480, 640), (240, 320)] {
+        let Some(f) = Frame420::new(w, h) else {
+            continue;
+        };
+        let found = Snapshot::take(gpu.regs);
+        // The still pictures: as found, with the plane, with it hidden.
+        let off = settled(gpu.regs);
+        let (plane, scale) = Screen::new(true).plane(&f, BASES[0]);
+        between(gpu.regs);
+        set_up(gpu.regs, &plane, scale, true);
+        let on = settled(gpu.regs);
+        between(gpu.regs);
+        hide_elsewhere(gpu.regs);
+        let hid = settled(gpu.regs);
+        log!(
+            "SWITCH TEST {w} x {h}: signatures, two refreshes each: as found {off:08x?}, on {on:08x?}, hidden {hid:08x?}"
+        );
+        // 0 on, 1 hidden, 2 as found, 3 nothing sent or black, 4 none.
+        let class = |s: u32| match s {
+            0 => 3,
+            s if s == on[0] => 0,
+            s if s == hid[0] => 1,
+            s if s == off[0] => 2,
+            _ => 4,
+        };
+        for way in [On::Twice, On::Between, On::List, On::Never, On::Middle] {
+            let mut seen = [[0u32; 5]; 4];
+            let mut gone = [[0u32; 5]; 2];
+            let mut raw = [0u32; 4];
+            let (mut early, mut flags, mut flagged) = (0, 0, [0u32; 2]);
+            let mut lines = (0, 0);
+            for trial in 0..EACH_WAY {
+                rt::check_in();
+                let _ = settled(gpu.regs);
+                let _ = disp::ack_events(gpu.regs, event::UNDER_OVERRUN);
+                if matches!(way, On::Twice | On::Between) {
+                    between(gpu.regs);
+                }
+                set_up(gpu.regs, &plane, scale, way == On::Between);
+                let line = gpu.regs.read32(disp::reg::DVLNUM) & 0xFFF;
+                lines = if trial == 0 {
+                    (line, line)
+                } else {
+                    (line.min(lines.0), line.max(lines.1))
+                };
+                rt::delay_us(60);
+                let e = disp::ack_events(gpu.regs, event::UNDER_OVERRUN) & event::UNDER_OVERRUN;
+                early |= e;
+                flagged[0] += u32::from(e != 0);
+                match way {
+                    On::Between | On::Never => {}
+                    On::Twice => {
+                        rt::delay_us(1_000);
+                        between(gpu.regs);
+                        let on = gpu.regs.read32(vreg::VSCADR) | 1 << 31;
+                        gpu.regs.write32(vreg::VSCADR, on);
+                    }
+                    On::List => {
+                        let mut screen = Screen::new(true);
+                        screen.post(gpu, Screen::words(&plane, scale));
+                        while !screen.ready(gpu) {}
+                    }
+                    On::Middle => {
+                        let t = rt::ticks();
+                        while gpu.regs.read32(disp::reg::DVLNUM) & 0xFFF != 320
+                            && rt::ticks().wrapping_sub(t) < 2 * REFRESH
+                        {}
+                        for (off, v) in Screen::words(&plane, scale) {
+                            gpu.regs.write32(off, v);
+                        }
+                    }
+                }
+                for (k, by) in seen.iter_mut().enumerate() {
+                    let s = signature(gpu.regs);
+                    by[class(s)] += 1;
+                    if trial == 0 {
+                        raw[k] = s;
+                    }
+                }
+                let e = disp::ack_events(gpu.regs, event::UNDER_OVERRUN) & event::UNDER_OVERRUN;
+                flags |= e;
+                flagged[1] += u32::from(e != 0);
+                // Off again: between refreshes, or here in the picture.
+                if matches!(way, On::Twice | On::Between) {
+                    between(gpu.regs);
+                }
+                hide_elsewhere(gpu.regs);
+                for by in &mut gone {
+                    by[class(signature(gpu.regs))] += 1;
+                }
+            }
+            log!(
+                "SWITCHED {way:?}, {w} x {h}, {EACH_WAY} times, [on, hidden, as found, zero, none of them] by refresh: {seen:?}; the first time's {raw:08x?}; flagged by the set-up {} (0x{early:x}), after it {} (0x{flags:x}); set up by lines {} to {}; switched off: {gone:?}",
+                flagged[0],
+                flagged[1],
+                lines.0,
+                lines.1
+            );
+        }
+        reglist::cancel(gpu.regs);
+        between(gpu.regs);
+        found.restore(gpu.regs);
+    }
+}
+
 /// The video plane on one frame after another. A change is three
 /// registers that must land together; the chip writes them itself at the
 /// first line of the blank, from a list posted at any time (run
@@ -279,21 +500,21 @@ impl Screen {
         let (plane, scale) = self.plane(f, at);
         let first = self.plane.replace((plane, scale)).is_none();
         if first {
-            // In the blanking: a plane switched on while the panel reads a
-            // row starts with nothing fetched, and its underrun bit set
-            // (once, 0.5 ms after the first picture: run night-film2-0001).
-            let t = rt::ticks();
-            while !disp::in_blanking(gpu.regs) && rt::ticks().wrapping_sub(t) < 2 * REFRESH {}
-            disp::video_show(gpu.regs, &plane, LAYER, scale);
+            switch_on(gpu.regs, &plane, scale);
             self.up = rt::ticks();
+            return;
         }
         let words = Self::words(&plane, scale);
-        if first || self.direct {
+        if self.direct {
             for (off, v) in words {
                 gpu.regs.write32(off, v);
             }
             return;
         }
+        self.post(gpu, words);
+    }
+
+    fn post(&mut self, gpu: &mut Gpu<'_>, words: [(usize, u32); 3]) {
         // Two lists by turns: the chip may still be at the last one.
         self.list ^= 1;
         let list = LISTS + self.list * 0x40;
@@ -802,6 +1023,7 @@ fn play(
     let _ = unit.wait();
     let regs = &mut *unit.port().regs;
     reglist::cancel(regs);
+    between(regs);
     disp::video_hide(regs);
     found.restore(regs);
     let mut dry = 0;
@@ -1062,6 +1284,10 @@ fn main() -> ! {
             plays += 1;
             went += u32::from(play(film, &mut parts, &mut unit, how));
         }
+    }
+    // Over what the last film left in the first frame: any still picture.
+    if !FILMS.is_empty() {
+        switches(unit.port());
     }
     drop(unit);
     reset(&mut regs);

@@ -56,7 +56,7 @@ row with every new ADR that decides an area of code.
 | boot/blend/ | 0022, 0034 |
 | boot/mbx/ | 0023 |
 | boot/mbx-blend/ | 0023, 0030 |
-| boot/mved/ | 0025 |
+| images/mved/ | 0025 |
 | images/film/ | 0025, 0042 |
 | boot/clocks/ | 0031, 0035 |
 | boot/noise/ | 0029 |

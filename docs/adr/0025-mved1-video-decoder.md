@@ -101,7 +101,8 @@ formats S4 makes worthwhile, and the media player on the ROADMAP.
 
 ## As built (S0-S2, 2026-10-14)
 
-`boot/mved` (`rp-mved`, 28.4 KiB, budget 31 KiB) and `drivers/mved`
+`images/mved` (`rp-mved`, in `boot/` until its S10 took the playback engine,
+2026-12-25, 28.4 KiB, budget 31 KiB) and `drivers/mved`
 (`rp-drv-mved`, pure, host-tested). Choices beyond the text above:
 
 - **Chroma varies across, not down.** The first chroma half is `0x40`

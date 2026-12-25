@@ -2479,7 +2479,9 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-radios",
         max_load: 300 * 1024,
-        max_zero: 40 * 1024,
+        // (2026-12-25: 41,624 B with its 20 KiB stack; the same number as
+        // the radios branch, whose receive buffers it has room for)
+        max_zero: 52 * 1024,
         device: OnDevice::Returns,
     },
     // R627 (2026-12-09, test image): the transmit chains and step 7's
