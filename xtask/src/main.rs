@@ -49,6 +49,7 @@ mod picture_mockups;
 mod pim_mockups;
 mod policy;
 mod profile;
+mod quick_mockups;
 mod radioseed;
 mod reminders;
 mod ring_pages_mockups;

@@ -2263,21 +2263,99 @@ fn base_apps() -> Vec<Mock> {
                 s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::Strip));
             }),
         },
-        // R940: LegacySync's app on the X51v, three layouts (sync_mockups.rs).
+        // R843: Bluetooth and Wi-Fi one tap away, designed again
+        // (quick_mockups.rs, docs/design/wireless-quick.md).
         Mock {
-            name: "r940-sync-a-status",
-            what: "LegacySync on the X51v (R940), A: the PC and how it is reached with SYNC NOW, what syncs as six tiles, what runs through the PC as rows",
-            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Status))),
+            name: "r843-quick-d-tiles",
+            what: "Bluetooth and Wi-Fi one tap away (R843), D: two glass tiles with the signal rings, tap the ring for on or off and the tile for its list, your headset under them",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::Tiles),
+                );
+            }),
         },
         Mock {
-            name: "r940-sync-b-tabs",
-            what: "LegacySync on the X51v (R940), B: Status / Sync / Through PC tabs; Status shows the dock, home Wi-Fi and away with the one in use lit, the last sync and SYNC NOW",
-            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Tabs))),
+            name: "r843-quick-e-list",
+            what: "Bluetooth and Wi-Fi one tap away (R843), E: one glass list hung from the mark: your devices and networks, one tap connects",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::List),
+                );
+            }),
         },
         Mock {
-            name: "r940-sync-c-classic",
-            what: "LegacySync on the X51v (R940), C: Windows Mobile's ActiveSync screen modernized: the state and time, SYNC and STOP, what the last syncs did",
-            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Classic))),
+            name: "r843-quick-f-map",
+            what: "Bluetooth and Wi-Fi one tap away (R843), F: the X51v in the middle, a lit line to all it is connected to, tap one to connect it",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::Map),
+                );
+            }),
+        },
+        // R940: LegacySync's app on the X51v, drawn again in the app frame
+        // (sync_mockups.rs, docs/design/legacysync-app.md).
+        Mock {
+            name: "r940-sync-a-link",
+            what: "LegacySync on the X51v (R940), A: the X51v and the PC drawn with the way between them lit, the four apps as tiles, what runs through the PC",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Link, true),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-a-link-away",
+            what: "LegacySync on the X51v (R940), A: the X51v and the PC drawn with the way between them lit, the four apps as tiles, what runs through the PC, the PC away",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Link, false),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-b-ring",
+            what: "LegacySync on the X51v (R940), B: the family's ring, came in / went out / waiting, a row for each app, tabs at the foot",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Ring, true),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-b-ring-away",
+            what: "LegacySync on the X51v (R940), B: the family's ring, came in / went out / waiting, a row for each app, tabs at the foot, the PC away",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Ring, false),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-c-day",
+            what: "LegacySync on the X51v (R940), C: the last sync's time large, the day as a ribbon with a mark for each sync, what each one moved",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Day, true),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-c-day-away",
+            what: "LegacySync on the X51v (R940), C: the last sync's time large, the day as a ribbon with a mark for each sync, what each one moved, the PC away",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Day, false),
+                );
+            }),
         },
         Mock {
             name: "r778-volume-muted",
