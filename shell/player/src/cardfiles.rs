@@ -141,7 +141,11 @@ fn is_kind(name: &[u8], kind: &[u8]) -> bool {
 
 /// Each entry of folder `dir` ("" the root): its name, size and whether
 /// it is a folder. A missing folder lists nothing.
-fn walk<D: BlockDevice>(vol: &mut AnyVolume<D>, dir: &str, take: &mut dyn FnMut(&[u8], u64, bool)) {
+pub(crate) fn walk<D: BlockDevice>(
+    vol: &mut AnyVolume<D>,
+    dir: &str,
+    take: &mut dyn FnMut(&[u8], u64, bool),
+) {
     let _ = match (&mut *vol, dir.is_empty()) {
         (AnyVolume::Fat(v), true) => v.for_each_root(|e| take(e.name, u64::from(e.size), e.is_dir)),
         (AnyVolume::Fat(v), false) => {

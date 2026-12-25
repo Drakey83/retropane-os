@@ -9,6 +9,7 @@
 //! - [`songcache`]: the song read ahead into RAM (R779 M1b);
 //! - [`cardfiles`], [`cardread`]: the card's music, its tags, covers and
 //!   lists, and the card's one scratch;
+//! - [`films`]: the films on the cards, and what is kept of each (R1111);
 //! - [`stream`]: the internet radio's station (R763);
 //! - [`live`]: the organizer kept the same as the PC's (R826);
 //! - [`engine`]: the player's state and its commands, the OS behind
@@ -29,6 +30,7 @@ pub mod cardread;
 pub mod coverart;
 pub mod dock;
 pub mod engine;
+pub mod films;
 pub mod hub;
 pub mod live;
 pub mod music;

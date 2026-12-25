@@ -1420,6 +1420,7 @@ dependencies = [
  "rp-net",
  "rp-opus",
  "rp-pim",
+ "rp-video",
  "rp-voice",
  "rp-vorbis",
 ]
