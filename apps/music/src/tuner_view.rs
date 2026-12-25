@@ -41,6 +41,9 @@ const GENRES: [&[u8]; 16] = [
     b"Vaporwave",
 ];
 
+/// The record's label for a card song with no cover: its sleeve's color,
+/// banded ([`tile_colors`]).
+pub const PLAIN: u32 = 8;
 /// Which of the eight tiles `group` has.
 pub fn tile_of(group: &[u8]) -> u32 {
     let k = GENRES
@@ -58,6 +61,9 @@ pub fn tile_of(group: &[u8]) -> u32 {
 /// The station playing's genre, if it was tuned here (its tile's colors,
 /// the same wherever it shows).
 pub fn playing_group(m: &Music) -> &[u8] {
+    if between(m) {
+        return Station::read(m.tune.pick.get()).group();
+    }
     let tuned = Station::read(m.tune.tuned.get());
     if !tuned.url.is_empty() && tuned.url == m.url.get() {
         tuned.group()
@@ -66,14 +72,16 @@ pub fn playing_group(m: &Music) -> &[u8] {
     }
 }
 
+/// Whether the station up is the one the dial goes to, not played yet
+/// ([`super::TUNED_NEXT`]): its own name and tile, never the last one's.
+#[must_use]
+pub fn between(m: &Music) -> bool {
+    m.station.is_some_and(|s| s.why == super::TUNED_NEXT)
+}
+
 /// Tile `k`'s band `t` of eight.
 fn band(k: u32, t: u32) -> u32 {
-    let (a, b) = tile_colors(k);
-    let c = |s: u32| {
-        let (x, y) = ((a >> s) & 0xFF, (b >> s) & 0xFF);
-        (x * (7 - t) + y * t) / 7
-    };
-    0xFF00_0000 | c(16) << 16 | c(8) << 8 | c(0)
+    rp_app::turn::band(tile_colors(k), t)
 }
 
 /// Tile `k` painted `side` a side at 16 bits (two pixels a word), its
@@ -101,8 +109,10 @@ pub fn paint_tile(k: u32, out: &mut [u32], side: usize) {
 }
 
 /// A tile's two colors (LegacySync's sleeve's, `radio::sleeve::colors`).
-fn tile_colors(k: u32) -> (u32, u32) {
+#[must_use]
+pub fn tile_colors(k: u32) -> (u32, u32) {
     match k {
+        PLAIN => (super::SLEEVE, 0xFF8A_7CB8),
         0 => (0xFFDB_42A8, 0xFF29_9EDB),
         1 => (0xFF1A_295C, 0xFFDB_9433),
         2 => (0xFF1F_334D, 0xFF9E_BDDB),
@@ -705,7 +715,7 @@ impl<H: Host> View<'_, H> {
     pub fn station_sleeve(&self, f: &mut Frame, cx: &Ctx, r: Rect) {
         let st = self.m.station;
         let tuned = Station::read(self.m.tune.tuned.get());
-        let ours = !tuned.url.is_empty() && tuned.url == self.m.url.get();
+        let ours = !tuned.url.is_empty() && tuned.url == self.m.url.get() && !between(self.m);
         let name: &[u8] = match (ours, &st) {
             (true, _) => tuned.name,
             (false, Some(s)) if !s.name.is_empty() => s.name.get(),
@@ -977,7 +987,7 @@ impl<H: Host> View<'_, H> {
     pub fn station_on_deck(&mut self, f: &mut Frame, cx: &Ctx, top: i32, s: super::Station) {
         let t = self.m.tune.tuned;
         let tuned = Station::read(t.get());
-        let ours = tuned.url == self.m.url.get() && !tuned.url.is_empty();
+        let ours = tuned.url == self.m.url.get() && !tuned.url.is_empty() && !between(self.m);
         let name: &[u8] = match (ours, s.name.is_empty()) {
             (true, _) => tuned.name,
             (false, false) => s.name.get(),
@@ -1024,8 +1034,11 @@ impl<H: Host> View<'_, H> {
         // (the sleeve held is this station's only once it was tuned here)
         // (R1051: a song's own cover, found by its title, is this song's
         // wherever the station was tuned)
-        self.m.sleeve_off = !self.m.song_art
-            && (!ours || self.m.song.n != Some(super::RADIO_SONG) || !self.m.hub_song.is_empty());
+        self.m.sleeve_off = between(self.m)
+            || !self.m.song_art
+                && (!ours
+                    || self.m.song.n != Some(super::RADIO_SONG)
+                    || !self.m.hub_song.is_empty());
         self.m.on_station = true;
         self.deck(f, cx, top, playing, Some(song));
         (self.m.sleeve_off, self.m.on_station) = (false, false);

@@ -347,43 +347,72 @@ fn a_big_picture_is_defined_a_share_a_frame_and_comes_back_whole() {
 
 /// A frame using the renderer's layers is never one that waits for its
 /// pictures (its op is state: a capture's part dropped left the replay's
-/// layer B holding the last app's window, 2026-12-06): its pictures are
-/// defined whole at once and every part is recorded.
+/// layer B holding the last app's window, 2026-12-06): every part is
+/// recorded, and never holds the screen for its pictures (today-0271, the
+/// owner's "fps slowdowns": 2.9 s in one frame): a share a frame, the rest
+/// while the screen is still, word for word.
 #[test]
-fn a_layers_frame_defines_its_pictures_whole_and_is_never_dropped() {
-    let (w, h) = (128u16, 96u16); // three frames' shares
+fn a_layers_frame_is_never_dropped_and_never_sends_all_its_pictures() {
+    let (w, h) = (480u16, 640u16); // a page of Today's
     let mut block = alloc::vec![0u32; Pics::words(&[(w, h, 1)])];
     let pics = Pics::new(&mut block, &[(w, h, 1)]);
     let pic = pics.alloc(w, h).unwrap();
-    pics.write(pic, |px| px.fill(0xFF12_3456));
+    // (as a photo: nothing to squeeze)
+    pics.write(pic, |px| {
+        let mut x = 0x2545_F491_u32;
+        for p in px.iter_mut() {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *p = x;
+        }
+    });
+    let want = pics.read(pic, <[u32]>::to_vec).unwrap();
     let words = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
     let mut file = Vec::new();
     let mut space = crate::Space::new();
     let mut rec = Recorder::new(space.room(), b"b", 0, &mut file).unwrap();
+    // recording already, as it was
+    rec.frame(0, &Frame::new(), 0..0, &words, &mut file);
     for part in 0..4u8 {
+        let before = rec.def_bytes;
         let mut f = Frame::new();
         f.push(Cmd::Pic { x: 0, y: 0, pic });
         f.push(Cmd::Layers {
             op: rp_draw::LayerOp::Capture { part, of: 4 },
         });
         rec.frame(33 * u64::from(part), &f, 0..0, &words, &mut file);
+        let sent = rec.def_bytes - before;
+        assert!(sent <= 5 * PIC_PART as u64, "{sent} bytes in one frame");
     }
     assert_eq!(rec.waited, 0, "no layers frame waited");
-    assert_eq!(rec.frames, 4, "every capture part recorded");
+    assert_eq!(rec.frames, 5, "every capture part recorded");
+    let mut passes = 0;
+    loop {
+        let before = rec.def_bytes;
+        let more = rec.catch_up(&words, &mut file);
+        assert!(rec.def_bytes - before <= 3 * PIC_PART as u64);
+        passes += 1;
+        if !more {
+            break;
+        }
+        assert!(passes < 2_000, "it ends");
+    }
     rec.end(1000, &mut file);
     let mut p = Player::new(&file).unwrap();
     let (mut defined, mut frames) = (false, 0);
     while let Some(item) = p.read().unwrap() {
         match item {
-            Item::Pic { .. } => defined = true,
-            Item::Frame { .. } => {
-                assert!(defined, "a frame before its picture");
-                frames += 1;
+            Item::Pic { key } => {
+                defined = true;
+                assert_eq!(p.pic(key).unwrap().words, want);
             }
+            Item::Frame { .. } => frames += 1,
             _ => {}
         }
     }
-    assert_eq!(frames, 4);
+    assert!(defined, "whole in the end, for the replay to read ahead");
+    assert_eq!(frames, 5);
 }
 
 /// R576: a held face's part comes back byte for byte after its head; a
@@ -770,7 +799,7 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
     use rp_draw::turn;
     const N: u16 = 96;
     let side = turn::SIDE as u16;
-    let classes = [(N / 2, N, 1), (side, side, 2)];
+    let classes = [(N / 2, N, 1), (side, side, 3)];
     let block: &'static mut [u32] =
         alloc::boxed::Box::leak(alloc::vec![0u32; Pics::words(&classes)].into_boxed_slice());
     let pics: &'static Pics<'static> =
@@ -800,6 +829,14 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
     let plain = pics.alloc_exact(side, side).unwrap();
     pics.write(plain, |out| turn::label(5, 1, |_, _| 0xFF3A_2E5C, out));
     pics.recipe(plain, turn::recipe(5, 0), 0xFF3A_2E5C, 0);
+    // (R1059: and one with a coverless station's bands)
+    let banded = pics.alloc_exact(side, side).unwrap();
+    let two = (0xFFF5_851A, 0xFFCC_2452);
+    pics.write(banded, |out| {
+        turn::from_recipe(turn::recipe(9, 0), two, None, out).unwrap();
+    });
+    pics.recipe(banded, turn::recipe(9, 0), two.0, two.1);
+    let banded_painted = pics.read(banded, <[u32]>::to_vec).unwrap();
     let plain_painted = pics.read(plain, <[u32]>::to_vec).unwrap();
     let read = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
     let mut file = Vec::new();
@@ -813,11 +850,16 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
         y: 0,
         pic: plain,
     });
+    f.push(Cmd::Pic {
+        x: 0,
+        y: 0,
+        pic: banded,
+    });
     // (the cover, past one frame's share, goes first over two frames)
     for t in 0..4 {
         rec.frame(1000 + t * 17, &f, 0..0, &read, &mut file);
     }
-    assert_eq!(rec.recipes_sent, 2);
+    assert_eq!(rec.recipes_sent, 3);
     rec.end(1100, &mut file);
     let mut p = Player::new(&file).unwrap();
     let mut got = alloc::collections::BTreeMap::new();
@@ -828,6 +870,7 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
     }
     assert_eq!(got.get(&pic.key()), Some(&painted));
     assert_eq!(got.get(&plain.key()), Some(&plain_painted));
+    assert_eq!(got.get(&banded.key()), Some(&banded_painted));
     assert_eq!(got.get(&cover.key()), Some(&words));
 }
 

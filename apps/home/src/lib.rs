@@ -1611,7 +1611,11 @@ impl Program for Pages {
                     self.lib.heal(cx);
                 }
                 let r = self.pen(e, cx);
-                let waits = self.lib.waits();
+                // (what plays on the card's deck keeps it asking, as the
+                // Music app: R1059)
+                let sounding =
+                    self.page() == MUSIC && self.lib.m.deck_playing().is_some_and(|p| !p.held);
+                let waits = self.lib.waits() || sounding;
                 // R883: waiting with nothing moving draws nothing (as Music)
                 let moves = self.lib.deck_moves(cx.ms, cx.levels);
                 Reply::moving(matches!(e, Event::Tick), r, moves, waits)

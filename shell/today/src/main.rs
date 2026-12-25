@@ -2648,9 +2648,10 @@ mod image {
         else {
             crash(format_args!("the windowless frames' room"))
         };
-        let Some((rec_room, rec_ring)) = rp_today::rec::carve(rec_words) else {
+        let Some((rec_room, rec_ring, rec_tap)) = rp_today::rec::carve(rec_words) else {
             crash(format_args!("the recorder's room"))
         };
+        radio_room(rec_tap);
         let Some(rec) = rp_capture::Recorder::idle(rec_room) else {
             crash(format_args!("the recorder's room"))
         };

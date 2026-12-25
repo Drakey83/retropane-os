@@ -390,6 +390,12 @@ impl Decoder {
         d
     }
 
+    /// The file's own width and height, once its header is read.
+    #[must_use]
+    pub const fn source(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     /// The words [`Decoder::feed`] adds into.
     #[must_use]
     pub const fn words(&self) -> usize {

@@ -102,7 +102,8 @@ fn isqrt(n: u32) -> u32 {
 
 /// The label's recipe ([`crate::pics::Pics::recipe`], R926): turned `a`,
 /// from a cover `n` texels a side (a [`crate::Cmd::Pic16`], its key the
-/// recipe's second word), or `n` 0: one color, the second word. The
+/// recipe's second word), or `n` 0: [`band`]s from the second word's color
+/// to the third's (0 there: one color). The
 /// owner 2026-12-20: the screen capture "definitely doesn't handle the
 /// music hero animation correctly at all": the label, renewed every frame,
 /// was 16 KB of picture a frame, the recorder's whole share, so the
@@ -122,16 +123,22 @@ pub const fn of_recipe(r: u32) -> Option<(u8, u16)> {
 }
 
 /// The label from its recipe `r` and `b` (the cover's words, two RGB565
-/// pixels a word, when `n` isn't 0; else `b` the color) into `out`
+/// pixels a word, when `n` isn't 0; else `b` the two colors) into `out`
 /// ([`SIDE`] x [`SIDE`]): the words the app made; `None` when the cover
 /// or `out` is the wrong size.
-pub fn from_recipe(r: u32, b: u32, cover: Option<&[u32]>, out: &mut [u32]) -> Option<()> {
+pub fn from_recipe(r: u32, b: (u32, u32), cover: Option<&[u32]>, out: &mut [u32]) -> Option<()> {
     let (a, n) = of_recipe(r)?;
     if out.len() < SIDE * SIDE {
         return None;
     }
     if n == 0 {
-        label(a, 1, |_, _| b, out);
+        if b.1 == 0 {
+            label(a, 1, |_, _| b.0, out);
+        } else {
+            // the bands made once, not a mix a pixel
+            let bands: [u32; 8] = core::array::from_fn(|t| band(b, t as u32));
+            label(a, 8, |_, y| bands[y & 7], out);
+        }
         return Some(());
     }
     let px = cover?;
@@ -146,6 +153,17 @@ pub fn from_recipe(r: u32, b: u32, cover: Option<&[u32]>, out: &mut [u32]) -> Op
         out,
     );
     Some(())
+}
+
+/// Band `t` of eight from color `a` to `b`: a sleeve's and a label's where
+/// there is no cover (R1059: one flat color turned looks still).
+#[must_use]
+pub fn band((a, b): (u32, u32), t: u32) -> u32 {
+    let c = |s: u32| {
+        let (x, y) = ((a >> s) & 0xFF, (b >> s) & 0xFF);
+        (x * (7 - t) + y * t) / 7
+    };
+    0xFF00_0000 | c(16) << 16 | c(8) << 8 | c(0)
 }
 
 /// An RGB565 pixel as RGB.

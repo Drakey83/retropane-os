@@ -460,6 +460,32 @@ what the compositor does outside a frame, as events:
 | `CARDS` | nothing (the task switcher's frame, R479) | its quads as set, over the open apps' pictures (`FACE` from 32 on), on the 3D core's model |
 | `FADE` | starts the look's 250 ms cross-fade (`Graphics::fade_begin`: the old screen on the video plane over the new look's frame) | the screen shown held over the next frame, then mixed over it once a refresh (60 a second) along the display's own curve (`rp_graphics::alpha_at`) and rounding, the new frame alone at 250 ms; a newer screen ends it at once, as on the X51v (R557, 2026-12-09) |
 | `LOOK`, `BACKDROP`, `WALLPAPER` | as before | as before |
+| `RADIO` | takes a station's bytes to play them (512 bytes an event) | the station's sound, decoded from its own bytes at the place `MUSIC` names |
+
+**A station's sound (the owner, 2026-12-24: "radio audio isnt being
+captured by the screen capture software").** A phone encodes the sound it
+plays a second time; the X51v copies the station's own compressed bytes as
+the player takes them (`radio_took`), about 1 MB a minute at 128K, with
+nothing encoded and nothing lost. So:
+
+- **Recording needs no LegacySync near and no dock.** On Wi-Fi or docked,
+  the recording is one file that holds the picture and the station.
+- **LegacySync makes the video** (as for every recording): it is the one
+  place that turns a recording into an MP4. It needs the file only.
+- Spotify through LegacySync's link is the exception: LegacySync keeps
+  that sound itself as it sends it, so its video is made on that PC.
+- A recording begun with a station already playing is silent for the
+  sound already in the X51v's hand (a second or two), then has it. An Ogg
+  station begun that way stays silent: its headers came before.
+
+**Pictures never hold the screen (today-0271, 2026-12-24).** Frames that
+use the renderer's layers (an app closing) sent every picture they named
+at once: 2.5 MB squeezed in one frame, the screen still for 2.9 and 2.4 s.
+They now send a share as every frame does, are never dropped, and the rest
+goes 4 ms at a time while nothing moves, or a piece each 100 ms while
+something does (`Recorder::catch_up`). A moving frame's own share is 8 KB
+squeezed (it was 16, about 18 ms). The replay reads ahead for them. SAVED's log line
+says the most any one call took.
 
 A recording starts with no kept screen and no page the replay has seen:
 the image draws every page again into it (their keys marked stale) and

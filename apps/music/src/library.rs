@@ -665,7 +665,15 @@ impl Media {
     pub fn dock_cover(&mut self, cx: &Ctx) {
         let Some(pics) = cx.pics else { return };
         let cover = match self.m.cover {
-            Thumb::Made(p) if p.h == kit::MUSIC_SLEEVE => Some(p),
+            // (the station's own, never the one before it on the dial, nor
+            // the card song's before the radio)
+            Thumb::Made(p)
+                if p.h == kit::MUSIC_SLEEVE
+                    && !crate::tuner_view::between(&self.m)
+                    && (self.m.station.is_none() || self.m.song.n == Some(super::RADIO_SONG)) =>
+            {
+                Some(p)
+            }
             _ => None,
         };
         // R1060: a station with no cover, the tile its card has, painted
@@ -715,13 +723,17 @@ fn small_of(
     let Some(c) = cover else { return true };
     *slot = pics.alloc_exact(side / 2, side).map(|pic| {
         if c.w == 0 {
+            // (a tile's number, never a picture's handle: read as one it
+            // found the store's first picture when that one's count was
+            // the tile's, and Music stopped)
             pics.write(pic, |out| {
                 crate::tuner_view::paint_tile(c.key(), out, usize::from(side));
             });
+        } else {
+            pics.read(c, |from: &[u32]| {
+                pics.write(pic, |out| shrink(from, kit::MUSIC_SLEEVE, out, side));
+            });
         }
-        pics.read(c, |from: &[u32]| {
-            pics.write(pic, |out| shrink(from, kit::MUSIC_SLEEVE, out, side));
-        });
         (pic, c)
     });
     slot.is_some()
@@ -757,6 +769,52 @@ pub fn shrink(from: &[u32], a: u16, out: &mut [u32], b: u16) {
 mod tests {
     use super::*;
     extern crate std;
+
+    /// Found drawing the station's hero (2026-12-24): a station's tile is
+    /// asked for by its number, 0 to 8, and the store's first picture may
+    /// have that count: the tile painted, never that picture read (Music
+    /// stopped, "index out of bounds").
+    #[test]
+    fn a_stations_tile_is_never_read_as_a_picture() {
+        let mut met = 0;
+        for tile in 0..=crate::tuner_view::PLAIN {
+            let words = rp_app::Pics::words(&kit::PIC_CLASSES);
+            let block = std::boxed::Box::leak(std::vec![0u32; words].into_boxed_slice());
+            let pics = rp_app::Pics::new(block, &kit::PIC_CLASSES);
+            // (the slot numbered 0, in use with each count a tile may be)
+            let size = kit::PIC_CLASSES
+                .iter()
+                .find(|&&(w, h, n)| {
+                    let of: std::vec::Vec<_> =
+                        (0..n).filter_map(|_| pics.alloc_exact(w, h)).collect();
+                    of.iter().for_each(|&p| pics.free(p));
+                    of.iter().any(|p| p.key() >> 16 == 0)
+                })
+                .unwrap();
+            // (the least free slot is taken first; the ones over 0 held)
+            let mut held = std::vec::Vec::new();
+            let first = loop {
+                let p = pics.alloc_exact(size.0, size.1).unwrap();
+                if p.key() >> 16 != 0 {
+                    held.push(p);
+                } else if p.key() >= tile {
+                    break p;
+                } else {
+                    pics.free(p);
+                }
+            };
+            held.into_iter().for_each(|p| pics.free(p));
+            met += u32::from(first.key() == tile);
+            let mut slot = None;
+            let from = Some(rp_app::Pic::of_key(tile, 0, 0));
+            assert!(small_of(&pics, &mut slot, from, DOCK_COVER), "tile {tile}");
+            let made = slot.unwrap().0;
+            assert!(pics.read(made, |w| w.iter().any(|&v| v != 0)).unwrap());
+            pics.free(made);
+            pics.free(first);
+        }
+        assert!(met >= 2, "{met} tiles met a picture of their number");
+    }
 
     /// Half black, half white keeps its halves.
     #[test]

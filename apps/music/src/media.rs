@@ -53,6 +53,8 @@ pub struct Media {
     /// (the station's sleeve, or the song before's) stays on the hero
     /// until it is in.
     pub song_swap: bool,
+    /// The song before's cover, to free at the next tick.
+    let_go: Option<Pic>,
     /// R923: when the deck's and the cover's pictures were last looked
     /// at ([`Self::heal`]); a piece refused for want of room, retried.
     pub healed_at: u32,
@@ -170,6 +172,9 @@ impl Media {
     /// card).
     pub fn heal(&mut self, cx: &Ctx) {
         let Some(pics) = cx.pics else { return };
+        if let Some(p) = self.let_go.take() {
+            pics.free(p);
+        }
         if cx.ms.wrapping_sub(self.healed_at) < 1000 {
             return;
         }
@@ -346,13 +351,14 @@ impl Media {
         self.cover_told && (self.m.cover == Thumb::No || self.song_swap)
     }
 
-    /// A cover lost: the hero's picture kept where a radio song's was
-    /// swapping in for it, else none.
+    /// A cover lost: the made sleeve shows. The picture a radio song's was
+    /// swapping in for is the song's before it: let go, never kept as
+    /// this one's.
     fn cover_lost(&mut self) {
-        if core::mem::take(&mut self.song_swap) && matches!(self.m.cover, Thumb::Made(_)) {
-            return;
+        self.song_swap = false;
+        if let Thumb::Made(p) = core::mem::replace(&mut self.m.cover, Thumb::Failed) {
+            self.let_go = Some(p);
         }
-        self.m.cover = Thumb::Failed;
     }
 
     /// R1051: one of the X51v's own stations is up (connecting or
@@ -629,6 +635,7 @@ impl Media {
         let named = id == RADIO_SONG && n == COVER;
         if ok && body.len() == whole {
             let made = cx.pics.and_then(|pics| {
+                self.make_way(n, pics);
                 let out = pics.alloc_exact(side / 2, side)?;
                 pics.write(out, |px| {
                     for (p, b) in px.iter_mut().zip(body.as_chunks::<4>().0) {
@@ -662,6 +669,18 @@ impl Media {
         self.art_key = None;
         if n >= music_app::SLEEVE0 && n != COVER {
             self.m.sleeve_read(false, n - music_app::SLEEVE0, id);
+        }
+    }
+
+    /// The hero's picture given back for the one just read, which takes its
+    /// place before anything is drawn: the store has one slot of its size
+    /// (62 KB), so a radio song's cover never took over from the one kept
+    /// till it came, and the hero kept the last song's (found 2026-12-24).
+    fn make_way(&mut self, n: u8, pics: &rp_app::Pics<'static>) {
+        if n == COVER
+            && let Thumb::Made(old) = self.m.cover
+        {
+            pics.free(old);
         }
     }
 
@@ -709,6 +728,7 @@ impl Media {
             cover_in: false,
             cover_ms: None,
             song_swap: false,
+            let_go: None,
             healed_at: 0,
             roomless: false,
             hub_busy: false,
@@ -1032,7 +1052,11 @@ impl Media {
         let last = self.reading + data.len() as u64 >= size;
         let mut got = Ok(rp_pim::jpeg::Progress::Done);
         let dec = &mut self.dec;
-        pics.write(acc, |px| got = dec.feed(data, last, px));
+        if !pics.write(acc, |px| got = dec.feed(data, last, px)) {
+            // (nothing decoded: never taken as a picture made)
+            self.no_room(b"a cover: its room gone, asked again (R923)");
+            return fail(self);
+        }
         match got {
             Ok(rp_pim::jpeg::Progress::More(k)) if k > 0 || !data.is_empty() => {
                 self.reading += k as u64;
@@ -1052,8 +1076,17 @@ impl Media {
                         return;
                     }
                 }
+                // (a radio song's cover found for it, never the user's own)
+                if n == COVER && self.m.song.n == Some(RADIO_SONG) && poor(&self.dec, acc, pics) {
+                    self.art_key = None;
+                    self.art_big = None;
+                    self.m.said =
+                        Text::of(b"radio: a cover too low in detail: the station's sleeve");
+                    return fail(self);
+                }
                 // Kept at 16 bits, two pixels a word (`Cmd::Pic16`), the
                 // 2 x 2 ordered dither hiding the steps.
+                self.make_way(n, pics);
                 let Some(out) = pics.alloc_exact(acc.w / 2, acc.w) else {
                     return fail(self);
                 };
@@ -1581,7 +1614,14 @@ impl Media {
                 }
                 // R763: a station is no card song: kept apart, every song
                 // path left alone
-                self.m.station = if ok { station_of(body) } else { self.m.station };
+                // (between two stations, the dial turned, the one tuned to
+                // stands in, coming on ([`TUNED_NEXT`]): the bar and the
+                // hero never blink to what played before the radio)
+                self.m.station = if ok {
+                    station_of(body).or_else(|| self.m.next_station())
+                } else {
+                    self.m.station
+                };
                 // R1059 (the owner, 2026-12-24: the hero "isnt animating
                 // for radio"; today-0266 had no line to tell why): each
                 // change of the station's phase in the log, with what the
@@ -2231,6 +2271,46 @@ impl Media {
             *p = if *b >= *p { *b } else { p.saturating_sub(3) };
         }
     }
+}
+
+/// Whether the picture just read is too poor for the hero (the owner,
+/// 2026-12-24: "one of the radio album covers was so low quality it should
+/// of just used the default one"): a file under 100 pixels a side, or a
+/// small picture blown up. Phones look at the file's size alone; the four
+/// covers of that run were 250 pixels each, so ours looks at what is in
+/// it: how much brightness changes from one pixel to the next against
+/// eight pixels on, over every fourth row. A cover blown up from 32 pixels
+/// has under 1/22 of it, the softest of 92 real covers 1/17; one from 48
+/// pixels is caught about 85 times in 100 (measured 2026-12-24 through
+/// this decoder and this check).
+#[optimize(size)]
+#[inline(never)]
+fn poor(dec: &rp_pim::jpeg::Decoder, acc: Pic, pics: &rp_app::Pics<'static>) -> bool {
+    let (w, h) = dec.source();
+    if w.min(h) < 100 {
+        return true;
+    }
+    let side = usize::from(acc.w);
+    let px = dec.pixels();
+    let (mut near, mut far) = (0u32, 0u32);
+    // (`write`, as the reader's own passes: once a picture is read it can't
+    // be written, and the reader's is used again for the next cover)
+    pics.write(acc, |sums| {
+        for y in (0..side).step_by(4) {
+            let mut last = [0i32; 8];
+            for x in 0..side {
+                let (r, g, b) = px.rgb(sums, x, y);
+                let l = (i32::from(r) + 2 * i32::from(g) + i32::from(b)) / 4;
+                if x >= 8 {
+                    near += (l - last[(x + 7) & 7]).pow(2) as u32;
+                    far += (l - last[x & 7]).pow(2) as u32;
+                }
+                last[x & 7] = l;
+            }
+        }
+    });
+    // (a picture of one color has no detail to lack)
+    far > 0 && near.saturating_mul(20) < far
 }
 
 /// A piece of a line [`Media::say`] writes: words, or a number in decimal.

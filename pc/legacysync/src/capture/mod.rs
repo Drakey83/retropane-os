@@ -1604,7 +1604,8 @@ pub fn no_songs(_: &[u8]) -> Option<Vec<u8>> {
 
 /// The music's changes in a recording ([`event::MUSIC`]): each one's time
 /// (ms), playing (1) / paused (2) / stopped (0), its place in the song
-/// (ms), and the song's path on the card (empty: a stream).
+/// (ms), and the song's path on the card (empty: a stream; [`STREAM`]:
+/// LegacySync's own).
 pub fn music(file: &[u8]) -> Result<Vec<MusicChange>, String> {
     let mut p = Player::new(file).map_err(|e| format!("the recording: {e:?}"))?;
     let mut out = Vec::new();
@@ -1617,10 +1618,67 @@ pub fn music(file: &[u8]) -> Result<Vec<MusicChange>, String> {
             && data.len() >= 6
         {
             let at = u32::from_le_bytes([data[2], data[3], data[4], data[5]]);
-            out.push((t, data[0], at, data[6..].to_vec()));
+            // (LegacySync's own link, whose sound this PC kept)
+            let path = if data[1] == 2 {
+                STREAM.as_bytes().to_vec()
+            } else {
+                data[6..].to_vec()
+            };
+            out.push((t, data[0], at, path));
         }
     }
     Ok(out)
+}
+
+/// The stations' own sound in a recording ([`event::RADIO`]).
+pub fn stations(file: &[u8]) -> Result<Vec<StationSound>, String> {
+    let mut p = Player::new(file).map_err(|e| format!("the recording: {e:?}"))?;
+    let mut out: Vec<StationSound> = Vec::new();
+    while let Ok(Some(i)) = p.read() {
+        if let Item::Event {
+            kind: event::RADIO,
+            data,
+            t,
+        } = i
+            && data.len() > 5
+        {
+            if data[0] == 1 || out.is_empty() {
+                out.push(StationSound {
+                    t,
+                    from_ms: u32::from_le_bytes([data[1], data[2], data[3], data[4]]),
+                    bytes: Vec::new(),
+                });
+            }
+            if let Some(s) = out.last_mut() {
+                s.bytes.extend_from_slice(&data[5..]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One station's sound as the X51v recorded it: when its first bytes came
+/// (ms), the place in the station's playing they are heard at (ms), and
+/// its bytes as the station sent them.
+pub struct StationSound {
+    /// When its first bytes came, ms.
+    pub t: u64,
+    /// The place in its playing they are heard at, ms.
+    pub from_ms: u32,
+    /// Its bytes.
+    pub bytes: Vec<u8>,
+}
+
+impl StationSound {
+    /// `ms` of it from place `at` in its playing, stereo at `rate`: silent
+    /// before the first byte recorded is heard.
+    fn pcm(&self, at: u32, ms: u64, rate: u32) -> Option<Vec<i16>> {
+        let quiet = u64::from(self.from_ms.saturating_sub(at)).min(ms);
+        let mut out = vec![0i16; (quiet * u64::from(rate) / 1000) as usize * 2];
+        let from = at.saturating_sub(self.from_ms);
+        out.extend(song_pcm(&self.bytes, from, ms - quiet, rate)?);
+        Some(out)
+    }
 }
 
 /// `file` (a song, any kind the X51v plays) from `from_ms` for `ms`,
@@ -1683,6 +1741,7 @@ pub const STREAM: &str = "\u{0}stream:";
 
 fn music_spans(
     changes: &[MusicChange],
+    stations: &[StationSound],
     end: u64,
     songs: Songs<'_>,
     rate: u32,
@@ -1694,7 +1753,22 @@ fn music_spans(
             continue;
         }
         let until = changes.get(k + 1).map_or(end, |c| c.0);
-        if path.is_empty() {
+        let hub = path == STREAM.as_bytes();
+        if path.is_empty() || hub {
+            // a station the X51v played itself: its sound is in the
+            // recording (its first bytes come a moment after it is asked
+            // for: the last one begun before this span ends)
+            if let Some(s) = stations.iter().rev().find(|s| !hub && s.t < until) {
+                match s.pcm(*at, until.saturating_sub(*t), rate) {
+                    Some(pcm) => out.push((*t, pcm)),
+                    None => eprintln!(
+                        "legacysync: the station at {} s: its sound in the recording ({} KB) couldn't be read",
+                        t / 1000,
+                        s.bytes.len() / 1024
+                    ),
+                }
+                continue;
+            }
             // R898: a stream (LegacySync's Spotify): its sound kept on this
             // PC as it was sent, asked by the recording's time
             let key = format!("{STREAM}{t}");
@@ -1834,8 +1908,9 @@ pub fn video_from<'a>(
     let changes = music(file)?;
     let rate =
         rate.or((!chimes.is_empty() || !changes.is_empty()).then(|| rp_audio::LINK_RATE.hz()));
+    let radio = stations(file)?;
     let sound = rate.map(|r| {
-        let songs = music_spans(&changes, end, songs, r);
+        let songs = music_spans(&changes, &radio, end, songs, r);
         (
             r,
             track(&line, &times, &game_sounds, &chimes, &songs, r, frames, fps),
@@ -1916,6 +1991,54 @@ mod tests {
     /// os-0041's recording ran a class out ("no room for a 88 x 220
     /// picture": no video at all): a full class gives up the picture drawn
     /// longest ago, never one drawn since.
+    /// The owner, 2026-12-24: "radio audio isnt being captured by the
+    /// screen capture software": a station's bytes in the recording come
+    /// back as its sound, from its place, the same samples its file gives;
+    /// one already playing as the recording began is silent until its
+    /// first recorded byte is heard; LegacySync's own link never takes a
+    /// station's sound.
+    #[test]
+    fn a_stations_sound_in_a_recording_is_in_its_video() {
+        const SONG: &[u8] = include_bytes!("../../../../lib/mp3/data/bench-128k.mp3");
+        let made = |pos: u32, kind: u8| {
+            let mut file = File(Vec::new());
+            let mut space = rp_capture::Space::new();
+            let mut rec =
+                rp_capture::Recorder::new(space.room(), b"t", 0, &mut file).expect("room");
+            let mut data = vec![1, kind];
+            data.extend(0u32.to_le_bytes());
+            rec.event(1_000, event::MUSIC, &data, &mut file);
+            for (k, part) in SONG.chunks(512).enumerate() {
+                let mut d = vec![u8::from(k == 0)];
+                d.extend(pos.to_le_bytes());
+                d.extend(part);
+                rec.event(1_100 + k as u64, event::RADIO, &d, &mut file);
+            }
+            rec.end(3_000, &mut file);
+            music_spans(
+                &music(&file.0).unwrap(),
+                &stations(&file.0).unwrap(),
+                3_000,
+                &no_songs,
+                44_100,
+            )
+        };
+        let whole = song_pcm(SONG, 0, 2_000, 44_100).expect("the song");
+        assert!(whole.iter().any(|&v| v.unsigned_abs() > 500), "a sound");
+        let got = made(0, 1);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, 1_000, "where it began to play");
+        assert!(got[0].1 == whole, "the station's own sound");
+        // half a second heard before the recording had its bytes
+        let late = made(500, 1);
+        let n = 22_050 * 2;
+        assert!(late[0].1[..n].iter().all(|&v| v == 0));
+        let heard = &late[0].1[n..];
+        let both = heard.len().min(whole.len());
+        assert!(both > 44_100 && heard[..both] == whole[..both]);
+        assert!(made(0, 2).is_empty(), "LegacySync's link: not this sound");
+    }
+
     #[test]
     fn a_full_picture_class_gives_up_the_one_drawn_longest_ago() {
         let classes = &[(64u16, 64u16, 2u8)];

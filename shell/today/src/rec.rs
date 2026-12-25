@@ -21,16 +21,21 @@ use rp_capture::Sink;
 use rp_fat::{AnyVolume, Error, Staged};
 use rp_hal_api::BlockDevice;
 
-/// The ring: 256 KiB (a minute of a busy screen's frames, or the first
+/// The ring: 224 KiB (a minute of a busy screen's frames, or the first
 /// pictures' definitions, held until the screen is still).
-pub const RING: usize = 256 * 1024;
+pub const RING: usize = 224 * 1024;
+
+/// A station's sound on its way into the ring: 32 KiB, over a second of a
+/// 192K station with the loop away (an app opening), out of the ring's 256
+/// so that recording a station takes no more RAM.
+pub const TAP: usize = 32 * 1024;
 
 /// The card's sector.
 const SECTOR: usize = 512;
 
 /// The words of the RAM pool the recorder takes: its working room
 /// (`rp_capture::Room`, ~33 KB) and the ring.
-pub const WORDS: usize = (rp_capture::ROOM_BUF + rp_capture::ROOM_OUT + RING) / 4
+pub const WORDS: usize = (rp_capture::ROOM_BUF + rp_capture::ROOM_OUT + RING + TAP) / 4
     + rp_capture::lz::TABLE / 2
     + rp_capture::PIC_ROOM;
 
@@ -42,24 +47,27 @@ pub const RESERVE: [usize; 4] = [64 << 20, 16 << 20, 4 << 20, 1 << 20];
 /// The folder recordings go in, at the card's root.
 pub const FOLDER: &str = "Recordings";
 
-/// The pool's words split into the recorder's room and the ring.
+/// The pool's words split into the recorder's room, the ring and the
+/// station's [`TAP`].
 #[must_use]
 #[optimize(size)]
-pub fn carve(words: &mut [u32]) -> Option<(rp_capture::Room<'_>, &mut [u8])> {
+pub fn carve(words: &mut [u32]) -> Option<(rp_capture::Room<'_>, &mut [u8], &mut [u8])> {
     let (pics, rest) = words.split_at_mut_checked(rp_capture::PIC_ROOM)?;
     let (table, rest) = rest.split_at_mut_checked(rp_capture::lz::TABLE / 2)?;
     let table = rp_hal_mem::bytes_as_pixels_mut(rp_hal_mem::words_as_bytes_mut(table))?;
     let bytes = rp_hal_mem::words_as_bytes_mut(rest);
     let (buf, rest) = bytes.split_at_mut_checked(rp_capture::ROOM_BUF)?;
     let (out, ring) = rest.split_at_mut_checked(rp_capture::ROOM_OUT)?;
-    (ring.len() >= RING).then_some((
+    let (ring, tap) = ring.split_at_mut_checked(RING)?;
+    (tap.len() >= TAP).then_some((
         rp_capture::Room {
             buf,
             out,
             table,
             pics,
         },
-        &mut ring[..RING],
+        ring,
+        &mut tap[..TAP],
     ))
 }
 
@@ -648,8 +656,8 @@ mod tests {
     #[test]
     fn the_pool_carves_into_a_whole_room_and_its_names_sort() {
         let mut words = vec![0u32; WORDS];
-        let (room, ring) = carve(&mut words).expect("carved");
-        assert_eq!(ring.len(), RING);
+        let (room, ring, tap) = carve(&mut words).expect("carved");
+        assert_eq!((ring.len(), tap.len()), (RING, TAP));
         let mut file = Vec::new();
         struct V<'a>(&'a mut Vec<u8>);
         impl Sink for V<'_> {

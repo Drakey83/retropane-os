@@ -134,6 +134,10 @@ pub struct Station {
     pub status: u16,
 }
 
+/// [`Station::why`] of a station the player has let go while the dial goes
+/// to the next: the screen keeps a station up, the tuner sees none.
+pub const TUNED_NEXT: u8 = 255;
+
 /// The `R` line of the player's answer, if a station plays or stopped.
 pub fn station_of(body: &[u8]) -> Option<Station> {
     let line = body.split(|&c| c == b'\n').find(|l| l.starts_with(b"R "))?;

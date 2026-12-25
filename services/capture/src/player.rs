@@ -352,7 +352,7 @@ impl<'a> Player<'a> {
                             .then(|| self.pics.get(&b).map(|p| p.words.as_slice()))
                             .flatten();
                         let mut out = vec![0u32; usize::from(w) * usize::from(h)];
-                        rp_draw::turn::from_recipe(a, b, cover, &mut out).map(|()| out)
+                        rp_draw::turn::from_recipe(a, (b, c), cover, &mut out).map(|()| out)
                     }
                     None => self.maker.as_ref().and_then(|m| m(a, b, c, w, h)),
                 };

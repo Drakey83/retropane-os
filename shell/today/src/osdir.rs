@@ -142,6 +142,10 @@ struct Dir {
     /// The words the search's file holds.
     found: ([u8; 64], u8),
     mirror: u8,
+    /// When Music last waited on a list not kept yet (ms).
+    polled: u32,
+    /// The day a gone station last had the lists read again, plus one.
+    gone_day: u32,
     /// R1055: the catalog's header, once looked for this run.
     cat: Option<dir::Catalog>,
     cat_looked: bool,
@@ -160,6 +164,8 @@ const IDLE: Dir = Dir {
     failed_at: 0,
     found: ([0; 64], 0),
     mirror: 0,
+    polled: 0,
+    gone_day: 0,
     cat: None,
     cat_looked: false,
 };
@@ -300,6 +306,7 @@ pub fn take(
             }
         }
         if !has || !(fresh || what != What::Find) {
+            d.polled = now as u32;
             return None;
         }
         // (stale, the list kept is shown while the new one is read)
@@ -811,6 +818,35 @@ pub fn wants() -> bool {
     WANTS.with(|x| *x)
 }
 
+/// Music opens LegacySync (Spotify): a list being read ahead, or one no
+/// page waits on any more, is let go for it (its file never linked, read
+/// again with the radio next open). False: Music itself waits on it now.
+/// The owner, 2026-12-24, kit 11: "spotify wouldnt connect to the internet
+/// even though it was in the dock": 12 refusals while the lists were read
+/// ahead one after another.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn give_way(now: u32) -> bool {
+    let gone = D.with(idle, |d| {
+        if d.on && now.wrapping_sub(d.polled) < 1_000 {
+            return false;
+        }
+        if core::mem::take(&mut d.on) {
+            crate::osradio::fetch_done();
+            let _ = rp_logln!(
+                RunLog,
+                "radio: {} let go for LegacySync at {now} ms",
+                d.fetch.what.path()
+            );
+        }
+        // (no list read ahead until the radio is opened again)
+        d.local = false;
+        true
+    });
+    note_reading();
+    gone.unwrap_or(false)
+}
+
 /// R1055: the last pass's station was gone (said once a failure).
 static GONE: rt::Global<bool> = rt::Global::new(false);
 
@@ -826,7 +862,12 @@ pub fn step(card: &mut Card, start: u32, now: u64) {
     );
     let fresh_gone = GONE.with(|g| !core::mem::replace(g, gone) && gone);
     D.with(idle, |d| {
-        if fresh_gone {
+        let day = today() + 1;
+        if fresh_gone && d.gone_day != day {
+            // (once a day: today-0271, every station gone since sent all
+            // three lists, about 50 parts, to be read again, and Spotify
+            // had no turn on the connection)
+            d.gone_day = day;
             for h in &mut d.heads[..3] {
                 h.day = 0;
             }

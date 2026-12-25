@@ -164,7 +164,8 @@ pub mod event {
     pub const CARDS: u8 = 20;
     /// The music as it changed (R898, the owner: "why doesnt the video
     /// record capture the music that is playing"): playing (1), paused (2)
-    /// or stopped (0); from a stream (1) or a file (0); its place in the
+    /// or stopped (0); from a file (0), a station (1, its sound in
+    /// [`RADIO`]) or LegacySync's own link (2); its place in the
     /// song (ms, 4 bytes); then the file's path on the card. A few bytes
     /// at each change, where its sound would be 176 KB a second: LegacySync
     /// plays the same file through the X51v's own player into the video.
@@ -182,6 +183,13 @@ pub mod event {
     /// dock relay's file for it (`rp_weather::rprn`), which LegacySync
     /// blends over the map as the X51v does.
     pub const RAIN: u8 = 23;
+    /// A station's sound as it came (the owner, 2026-12-24: "radio audio
+    /// isnt being captured by the screen capture software"): 1 where the
+    /// station begins (0: more of it), the place in its playing its first
+    /// recorded byte is heard (ms, 4 bytes), then its own bytes (MP3, AAC,
+    /// Ogg). Compressed as the station sent it, about 1 MB a minute at
+    /// 128K: nothing encoded, and no LegacySync near needed as it plays.
+    pub const RADIO: u8 = 24;
 }
 
 /// The task switcher's frames in a recording ([`event::CARDS`], R479): the
@@ -289,8 +297,16 @@ fn sum(words: &[u32]) -> u32 {
 /// Past it, the rest waits for the next frames, a picture resumed where it
 /// stopped, and the screen's frames are recorded again once all they use
 /// is defined: the recording starts a moment later, the screen never
-/// stalls. 4 parts (16 KB) a frame.
-pub const PIC_WORDS_A_FRAME: usize = 4 * PIC_PART / 4;
+/// stalls. 2 parts (8 KB squeezed, about 9 ms at 624 MHz) a frame; it was
+/// 4 until 2026-12-24 (today-0271: 193 of 215 slow answers in one
+/// recording over 50 ms), before [`Recorder::catch_up`] sent the rest.
+pub const PIC_WORDS_A_FRAME: usize = 2 * PIC_PART / 4;
+
+/// The picture words [`Recorder::catch_up`] spends a pass (each counted as
+/// a frame's are: 8 KB of pixels at least).
+pub const PIC_WORDS_STILL: usize = 2 * PIC_PART / 4 / 8;
+/// Pictures owed to frames already recorded, at most.
+const OWED: usize = 32;
 
 /// Why a recording stopped taking frames.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -452,6 +468,9 @@ pub struct Recorder<'a> {
     ahead: bool,
     /// The picture partly defined (its key, the words sent so far).
     part: Option<(u32, usize)>,
+    /// Pictures (key, sides) of frames recorded without them whole, still
+    /// to send ([`Self::catch_up`]); key 0: none.
+    owed: [(u32, u16, u16); OWED],
     /// Picture words this frame may still define (`usize::MAX`: no limit).
     budget: usize,
     /// R910: the picture (its place among the frame's pictures) the next
@@ -511,6 +530,7 @@ impl<'a> Recorder<'a> {
             early: 0,
             ahead: false,
             part: None,
+            owed: [(0, 0, 0); OWED],
             budget: usize::MAX,
             turn: 0,
             armed: false,
@@ -541,6 +561,7 @@ impl<'a> Recorder<'a> {
         self.def_bytes = 0;
         self.waited = 0;
         self.part = None;
+        self.owed = [(0, 0, 0); OWED];
         sink.put(MAGIC);
         record(sink, tag::HEADER, &|o| {
             o.var(build.len() as u32);
@@ -606,14 +627,18 @@ impl<'a> Recorder<'a> {
         if self.stopped.is_some() {
             return;
         }
-        // A screen frame defines a share of its pictures; a frame drawn
-        // elsewhere (named by the event just before it) all of them, and so
-        // does a frame using the renderer's layers: its op is state (a
-        // capture's part fills layer B, a land makes it the screen), so
-        // one dropped while waiting left every frame after it wrong (an
-        // app's opening replayed as the last app's window, 2026-12-06).
-        // A capture's frames show nothing, so defining them whole costs no
-        // visible stutter.
+        // A screen frame defines a share of what it uses; a frame drawn
+        // elsewhere (named by the event just before it) every font, image
+        // and art, and so does a frame using the renderer's layers: its op
+        // is state (a capture's part fills layer B, a land makes it the
+        // screen), so one dropped while waiting left every frame after it
+        // wrong (an app's opening replayed as the last app's window,
+        // 2026-12-06). Its pictures go by the share as any frame's
+        // (today-0271, the owner's "fps slowdowns": the frames that close
+        // a window over Today sent every picture of Today's at once, 2.5
+        // MB squeezed, and the screen stood still 2.9 and 2.4 s): the
+        // replay reads ahead for them (R890), and the still moments after
+        // send the rest ([`Self::catch_up`]).
         let layers = f.cmds().any(|c| matches!(c, Cmd::Layers { .. }));
         // Before the first frame recorded, every frame's share (a frame not
         // recorded yet carries no state to lose).
@@ -817,6 +842,9 @@ impl<'a> Recorder<'a> {
                     _ => None,
                 })
         };
+        if self.armed {
+            self.budget = self.budget.min(PIC_WORDS_A_FRAME);
+        }
         let n = keys().count();
         if n > 0 {
             // a picture half sent and still on screen goes on first; one
@@ -835,6 +863,9 @@ impl<'a> Recorder<'a> {
                 let got = self.pic(pic, pics, sink);
                 if self.armed {
                     self.ahead |= !got;
+                    if !got {
+                        self.owe(pic);
+                    }
                 } else {
                     whole &= got;
                 }
@@ -847,6 +878,48 @@ impl<'a> Recorder<'a> {
             }
         }
         Ok(whole)
+    }
+
+    /// `pic` to be sent whole later ([`Self::catch_up`]).
+    fn owe(&mut self, pic: Pic) {
+        let key = pic.key();
+        if self.owed.iter().any(|o| o.0 == key) {
+            return;
+        }
+        if let Some(o) = self.owed.iter_mut().find(|o| o.0 == 0) {
+            *o = (key, pic.w, pic.h);
+        }
+    }
+
+    /// While the screen is still: a small part of the pictures the frames
+    /// recorded so far still lack ([`PIC_WORDS_STILL`]). Whether more are
+    /// owed. Without it a picture only partly sent when the screen came to
+    /// rest was never finished, and the replay drew without it.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn catch_up(&mut self, pics: PicWords<'_>, sink: &mut dyn Sink) -> bool {
+        if self.stopped.is_some() || !self.armed {
+            return false;
+        }
+        self.budget = PIC_WORDS_STILL;
+        // the one partly sent goes on first (another begun loses its place)
+        if let Some((k, _)) = self.part
+            && let Some(i) = self.owed.iter().position(|o| o.0 == k)
+        {
+            self.owed.swap(0, i);
+        }
+        for i in 0..OWED {
+            let (key, w, h) = self.owed[i];
+            if key == 0 {
+                continue;
+            }
+            if self.budget == 0 {
+                return true;
+            }
+            if self.pic(Pic::of_key(key, w, h), pics, sink) {
+                self.owed[i].0 = 0;
+            }
+        }
+        self.owed.iter().any(|o| o.0 != 0)
     }
 
     fn font(&mut self, font: &'static Font, sink: &mut dyn Sink) -> Result<(), Stop> {
@@ -982,12 +1055,12 @@ impl<'a> Recorder<'a> {
                 // R906 (the owner, 2026-12-19: in Notes "the sketes kept
                 // dissapearing in screen recording"): the share charged by
                 // what goes to the card, the squeezed words, not the raw
-                // ones; an eighth of the raw at least, to hold the CPU's
-                // squeezing to 8x the share a frame. A note's ink layer
+                // ones; a sixteenth of the raw at least, to hold the CPU's
+                // squeezing to 16x the share a frame. A note's ink layer
                 // (79 KB, mostly empty, renewed at every stroke) went at
                 // 16 KB a frame and was renewed before it was whole, every
                 // time; squeezed it goes whole in the frame it was drawn
-                *budget = budget.saturating_sub((n / 4).max(part.len() / 8).max(1));
+                *budget = budget.saturating_sub((n / 4).max(part.len() / 16).max(1));
                 let squeezed = &out[..n];
                 bytes += record(sink, tag::PIC_DATA, &|o| {
                     o.u32(key);

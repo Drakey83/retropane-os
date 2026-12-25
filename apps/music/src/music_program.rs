@@ -103,6 +103,10 @@ impl MusicApp {
                     m.tune.go(Step::Stop, ms);
                 } else {
                     m.tune.go(Step::Page, ms);
+                    // (a card song before it: the station is up at once)
+                    if m.station.is_none() && m.playing.is_none() {
+                        m.station = m.next_station();
+                    }
                 }
             }
         }
@@ -110,7 +114,10 @@ impl MusicApp {
         match m.tune.step {
             Step::Idle => {}
             Step::Stop => {
-                if (m.want.is_none() && m.station.is_none_or(|s| s.phase == b'f')) || waited > 4_000
+                if (m.want.is_none()
+                    && m.station
+                        .is_none_or(|s| s.phase == b'f' || s.why == crate::shared::TUNED_NEXT))
+                    || waited > 4_000
                 {
                     m.tune.go(Step::Page, ms);
                 }
@@ -266,7 +273,11 @@ impl MusicApp {
                 // plain card, a page where nothing moves): the shell ticks
                 // a program only while it answers Animate or Wait, so an
                 // answer of Nothing left its state unasked until a tap
-                let sounding = self.lib.m.playing.is_some_and(|p| !p.held);
+                // (a station is one that plays too, R1059: a tick that found
+                // the deck's pictures not in yet, the app just opened or
+                // back warm, answered Nothing for it, and no tick came
+                // again: the hero stood still until a touch)
+                let sounding = self.lib.m.deck_playing().is_some_and(|p| !p.held);
                 let waits = self.cloud.waiting() || self.lib.waits() || tuning || sounding;
                 // R883: waiting with nothing moving draws nothing, only
                 // the next tick (its whole page every 30 ms, today-0179)

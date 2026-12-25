@@ -3682,7 +3682,12 @@ impl Music {
         // the bar under it still "The Dance, Garth Brooks" with Play): a
         // station on or coming on is what plays; the last card song waits
         // behind it, never shown in its place
-        if self.station.is_some_and(|s| matches!(s.phase, b'c' | b'p')) {
+        // (nor between two stations, the dial turned: the owner,
+        // 2026-12-24: the bar's cover "switched to the local garth brooks
+        // album when i was scrubbing through radio stations")
+        if self.station.is_some_and(|s| matches!(s.phase, b'c' | b'p'))
+            || self.tuning() && !self.tune.pick.is_empty()
+        {
             return None;
         }
         let (n, secs, len) = self.resume?;
@@ -3697,6 +3702,31 @@ impl Music {
             secs,
             part: (secs * 1000 / u32::from(len)) as u16,
             meters: [0; 8],
+        })
+    }
+
+    /// Whether the dial is on its way to a station (turned and not rested,
+    /// a step of the tuning under way, or its play not asked yet).
+    #[must_use]
+    pub fn tuning(&self) -> bool {
+        self.tune.turned.is_some() || self.tune.step != crate::tuner::Step::Idle || self.radio_go
+    }
+
+    /// The station the dial goes to, coming on, where the player has none
+    /// ([`crate::shared::TUNED_NEXT`]); none before one is picked.
+    #[must_use]
+    #[optimize(size)]
+    pub fn next_station(&self) -> Option<crate::shared::Station> {
+        if !self.tuning() || self.tune.pick.is_empty() {
+            return None;
+        }
+        Some(crate::shared::Station {
+            phase: b'c',
+            held: false,
+            name: Text::of(crate::tuner::Station::read(self.tune.pick.get()).name),
+            title: Text::EMPTY,
+            why: crate::shared::TUNED_NEXT,
+            status: 0,
         })
     }
 
@@ -3906,9 +3936,23 @@ impl<H: Host> View<'_, H> {
                             // turn and its cover, not 16 KB a frame
                             pics.recipe(pic, turn::recipe(turn, size), c.key(), 0);
                         }
+                        // R1059 (the owner, 2026-12-24, kit 11: "the radio
+                        // hero is NOT animating"): with no cover the label
+                        // was one flat color, so the turning record looked
+                        // still: now it has the bands of the station's tile
+                        // (a song's sleeve color, banded), and they turn
                         _ => {
-                            pics.write(pic, |out| turn::label(turn, 1, |_, _| SLEEVE, out));
-                            pics.recipe(pic, turn::recipe(turn, 0), SLEEVE, 0);
+                            let k = if self.m.on_station {
+                                crate::tuner_view::tile_of(crate::tuner_view::playing_group(self.m))
+                            } else {
+                                crate::tuner_view::PLAIN
+                            };
+                            let (a, b) = crate::tuner_view::tile_colors(k);
+                            let r = turn::recipe(turn, 0);
+                            pics.write(pic, |out| {
+                                let _ = turn::from_recipe(r, (a, b), None, out);
+                            });
+                            pics.recipe(pic, r, a, b);
                         }
                     }
                     (pic, turn)
@@ -4273,7 +4317,10 @@ impl<H: Host> View<'_, H> {
     /// at its head with the lamp's line down its left, a peak cap over it
     /// and its reflection in the glass under it. Four fills a bar.
     pub fn meters(&self, f: &mut Frame, card: Rect) {
-        if self.m.playing.is_none() {
+        // R1059 (the owner, 2026-12-24, kit 11: "the radio hero is NOT
+        // animating"): a station plays with no card song's state, so its
+        // bars, fed by its sound all along, were never drawn
+        if self.m.playing.is_none() && self.m.station.is_none() {
             return;
         }
         const PITCH: u16 = 14;

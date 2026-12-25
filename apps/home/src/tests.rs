@@ -711,6 +711,97 @@ fn the_playing_song_shows_its_words_and_its_cover() {
     );
 }
 
+/// R1059 (found on the preview, 2026-12-24: the hero drawn at two moments was
+/// the same picture): stepped as the shell steps a program, only while it
+/// answers Animate or Wait. A station playing as Today's card opens, its deck's
+/// pictures not in yet at the first tick: the record comes out, its bars
+/// follow the sound, and it goes on by itself.
+#[test]
+fn a_station_keeps_its_hero_moving_by_itself() {
+    let pool = pics();
+    let lev = |ms| Ctx {
+        levels: Some(0x5555_5555),
+        ..ctx_full(ms, Some(pool), None)
+    };
+    let mut p = on(super::MUSIC);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 12 0 00000000 0 0 0\nQ 0 \nR p Groove FM\tThe Artist - The Song\nV 40\n",
+        &lev(900),
+    );
+    p.lib.m.art = [Thumb::No; super::ART.len()];
+    let (mut ms, mut ticks) = (1_000, 0);
+    let mut next = true;
+    for k in 0..60 {
+        if k == 3 {
+            give_art(&mut p.lib, &lev(ms));
+        }
+        ms += 30;
+        if next {
+            ticks += 1;
+            next = matches!(p.event(Event::Tick, &lev(ms)), Reply::Animate | Reply::Wait);
+        }
+    }
+    assert_eq!(ticks, 60, "stepped to the end");
+    assert_eq!(p.lib.m.out, 100, "the record out");
+    assert!(p.lib.m.bars.iter().all(|&b| b > 0), "{:?}", p.lib.m.bars);
+}
+
+/// R1059 (the owner, 2026-12-24, kit 11: "the radio hero is NOT
+/// animating"): Today's music card with a station and no cover: from one
+/// moment to the next its label's pixels change and its eight bars follow
+/// the sound, and the page has room left for the shell's own commands.
+#[test]
+fn a_station_on_todays_card_is_seen_to_move() {
+    let pool = pics();
+    let lev = |ms, levels| Ctx {
+        levels: Some(levels),
+        ..ctx_full(ms, Some(pool), None)
+    };
+    let mut p = on(super::MUSIC);
+    give_art(&mut p.lib, &lev(0, 0));
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 12 0 00000000 0 0 0\nQ 0 \nR p Groove FM\tThe Artist - The Song\nV 40\n",
+        &lev(900, 0),
+    );
+    let mut ms = 1_000;
+    let mut seen: std::vec::Vec<(std::vec::Vec<u32>, std::vec::Vec<u16>)> = std::vec::Vec::new();
+    for (k, levels) in [0x1111_1111, 0xCCCC_CCCC, 0x4444_4444]
+        .into_iter()
+        .enumerate()
+    {
+        for _ in 0..(if k == 0 { 60 } else { 9 }) {
+            ms += 50;
+            assert_eq!(p.event(Event::Tick, &lev(ms, levels)), Reply::Animate);
+        }
+        let f = draw_in(&mut *p, &lev(ms, levels));
+        let n = f.cmds().count();
+        assert!(!f.overflowed() && n <= 216, "{n} commands");
+        let label = p.lib.m.label.expect("the label").0;
+        assert!(
+            f.cmds()
+                .any(|c| matches!(c, Cmd::Pic { pic, .. } if *pic == label))
+        );
+        let bars = f
+            .cmds()
+            .filter_map(|c| match c {
+                Cmd::Fill { r, .. } if r.w == 10 && r.x > 300 => Some(r.h),
+                _ => None,
+            })
+            .collect();
+        seen.push((pool.read(label, <[u32]>::to_vec).unwrap(), bars));
+    }
+    for w in seen.windows(2) {
+        let moved = w[0].0.iter().zip(&w[1].0).filter(|(a, b)| a != b).count();
+        assert!(moved > 800, "{moved} of the label's pixels moved");
+        assert_eq!((w[0].1.len(), w[1].1.len()), (8, 8), "eight bars");
+        assert_ne!(w[0].1, w[1].1, "the bars follow the sound");
+    }
+}
+
 /// K1 (R813): the deck and four albums whole on one page: those played
 /// lately but the one playing, then the library's; a tap plays one, LIBRARY
 /// opens the app on its albums; kept for the next opening.

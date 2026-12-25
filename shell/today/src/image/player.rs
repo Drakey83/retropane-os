@@ -449,6 +449,7 @@ impl rp_player::engine::Os for ImageOs {
         crate::oswifi::is_on() || crate::osradio::is_docked()
     }
     fn radio_open(&mut self, url: &[u8]) -> Result<(), crate::osradio::Why> {
+        super::recorder::radio_opened(url);
         crate::osradio::open(url)
     }
     fn radio_close(&mut self) {
@@ -468,7 +469,9 @@ impl rp_player::engine::Os for ImageOs {
         crate::osradio::names(name, title)
     }
     fn radio_read(&mut self, out: &mut [u8]) -> usize {
-        crate::osradio::read(out)
+        let n = crate::osradio::read(out);
+        super::recorder::radio_took(&out[..n]);
+        n
     }
     fn radio_key(&mut self, k: rp_player::hub::Key) -> bool {
         crate::osradio::key(k)
@@ -743,7 +746,11 @@ pub(super) fn card_asked_in(
             *tag = t;
             return Ok(1 + n);
         }
-        if verb == "open" && crate::osdir::wants() {
+        if verb == "open"
+            && !rest.is_empty()
+            && crate::osdir::wants()
+            && !crate::osdir::give_way(now)
+        {
             // (LegacySync's turn comes once the list is in: Music asks again)
             *tag = b'0';
             return Ok(1);
@@ -2377,10 +2384,21 @@ fn music_event(
     if recording.live.is_none() {
         // not recording: the next recording says the music from its start
         MUSIC_SAID.with(|m| *m = (u16::MAX, 0, 0, 0));
+        super::recorder::radio_tap(None);
         return;
     }
+    super::recorder::radio_out(recording, card, now_ms, false);
     let mut data = [0u8; 6 + 200];
     let got = sound::with(|p| {
+        // a station's sound copied from here on (both under the player's
+        // lock: no byte is taken between its place and the tap)
+        if !super::recorder::radio_tapped() {
+            let pos = p.music.as_ref().filter(|m| m.radio).map_or(0, |m| {
+                let rate = u64::from(m.player.rate().max(1));
+                (m.player.played() * 1000 / rate) as u32 + m.player.live_ms()
+            });
+            super::recorder::radio_tap(Some(pos));
+        }
         let m = p.music.as_ref()?;
         let (o, n) = m.song.as_ref()?;
         let at = (m.player.played() * 1000 / u64::from(m.player.rate().max(1))) as u32;
@@ -2402,7 +2420,7 @@ fn music_event(
     }
     MUSIC_SAID.with(|m| *m = (song, state, at, now_ms));
     data[0] = state;
-    data[1] = u8::from(song & 0x100 != 0);
+    data[1] = u8::from(song & 0x100 != 0) * (1 + u8::from(super::recorder::radio_hub()));
     data[2..6].copy_from_slice(&at.to_le_bytes());
     rec_event(
         recording,

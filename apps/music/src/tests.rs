@@ -2409,6 +2409,12 @@ static PLAYLIST50: std::sync::LazyLock<std::string::String> = std::sync::LazyLoc
     t
 });
 
+/// A 250-pixel cover as a radio song's comes (our own drawing), the same one
+/// blown up from 32 pixels, and as a 60-pixel file.
+const SHARP: &[u8] = include_bytes!("../data/cover-sharp.jpg");
+const BLOWN_UP: &[u8] = include_bytes!("../data/cover-blown-up.jpg");
+const TINY: &[u8] = include_bytes!("../data/cover-tiny.jpg");
+
 /// LegacySync and the OS's player, as far as Music asks them.
 #[derive(Default)]
 struct Pc {
@@ -2423,6 +2429,8 @@ struct Pc {
     no_radio: bool,
     /// R1051: a station playing alone (no LegacySync), the song it says.
     radio_title: std::string::String,
+    /// The picture its songs' covers are ([`SHARP`]).
+    song_cover: Option<&'static [u8]>,
 }
 
 impl Pc {
@@ -2531,7 +2539,7 @@ impl Pc {
                 // R1051: a radio song's cover is the X51v's own finder's,
                 // LegacySync or not
                 if q.starts_with("cover song:") {
-                    self.page = COVER_JPEG.to_vec();
+                    self.page = self.song_cover.unwrap_or(SHARP).to_vec();
                     return said("1");
                 }
                 said(if self.open { "1" } else { "0" })
@@ -2542,10 +2550,12 @@ impl Pc {
                 said("-")
             }
             (b"CARDHUB", ("take", _)) if self.page.is_empty() => said("!no cover"),
-            (b"CARDHUB", ("take", _)) => {
+            (b"CARDHUB", ("take", from)) => {
+                // (the whole length, then the rest from the place asked)
+                let from = from.parse::<usize>().unwrap_or(0).min(self.page.len());
                 let mut v = std::vec![b'+'];
                 v.extend((self.page.len() as u32).to_le_bytes());
-                v.extend(&self.page);
+                v.extend(&self.page[from..]);
                 Some(v)
             }
             _ => Some(self.player().into_bytes()),
@@ -3185,7 +3195,9 @@ fn every_song_of_a_spotify_playlist_plays_when_tapped() {
 fn spotify_is_searched_by_kind_and_its_rows_have_their_covers() {
     use crate::cloud::{List, Load};
     let mut ms = 1000;
-    let full = |ms| ctx_full(ms, Some(pics()), None);
+    // (one store throughout: a new one at each step decoded nothing)
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
     let mut p = music_program(&full(ms), 0);
     let mut pc = Pc::default();
     p.view().app_tab(Tab::Lists);
@@ -3826,6 +3838,41 @@ fn a_station_tuned_over_a_card_song_keeps_its_sleeve() {
     assert!(!p.lib.m.said.get().starts_with(b"Spotify's cover: in after"));
 }
 
+/// R1059 (found on the preview, 2026-12-24: the hero drawn at two moments was
+/// the same picture): stepped as the shell steps a program, only while it
+/// answers Animate or Wait. A station playing as Music opens, its deck's
+/// pictures not in yet at the first tick: the record comes out, its bars
+/// follow the sound, and it goes on by itself.
+#[test]
+fn a_station_keeps_its_hero_moving_by_itself() {
+    let pool = pics();
+    let lev = |ms| Ctx {
+        levels: Some(0x5555_5555),
+        ..ctx_full(ms, Some(pool), None)
+    };
+    let mut p = music_program(&lev(900), 0);
+    p.lib.m.playing = None;
+    p.lib.m.station = crate::shared::station_of(
+        b"P 255 12 0 00000000 0 0 0\nR p Groove FM\tThe Artist - The Song\n",
+    );
+    p.lib.m.art = [Thumb::No; super::ART.len()];
+    let (mut ms, mut ticks) = (1_000, 0);
+    let mut next = true;
+    for k in 0..60 {
+        if k == 3 {
+            give_art(&mut p.lib, &lev(ms));
+        }
+        ms += 30;
+        if next {
+            ticks += 1;
+            next = matches!(p.event(Event::Tick, &lev(ms)), Reply::Animate | Reply::Wait);
+        }
+    }
+    assert_eq!(ticks, 60, "stepped to the end");
+    assert_eq!(p.lib.m.out, 100, "the record out");
+    assert!(p.lib.m.bars.iter().all(|&b| b > 0), "{:?}", p.lib.m.bars);
+}
+
 /// R1059 (the owner, 2026-12-24: the hero "isnt animating for radio";
 /// today-0267's own lines: `station on the deck: c>p, a song playing too`):
 /// the player's real answer while a station plays (`P 255 ...` and the
@@ -3863,6 +3910,151 @@ fn a_playing_station_turns_the_record_on_the_hero() {
     );
     assert_eq!(p.lib.m.out, 100, "the record out of its sleeve");
     assert!(turned > 50, "the record turns every tick: {turned} of 60");
+}
+
+/// What the hero shows that moves: its label's pixels as the frame has
+/// them, and its meters' heights.
+fn hero_seen(m: &super::music_app::Music, f: &Frame, pool: &Pics<'static>) -> (Vec<u32>, Vec<u16>) {
+    let label = m.label.expect("the label made").0;
+    assert!(
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Pic { pic, .. } if *pic == label)),
+        "the label on the hero"
+    );
+    let px = pool.read(label, <[u32]>::to_vec).unwrap();
+    let (right, floor) = (super::shared::MARGIN + super::shared::WIDE - 16, 102 + 90);
+    let bars = f
+        .cmds()
+        .filter_map(|c| match c {
+            Cmd::Fill { r, .. } if r.w == 10 && r.x >= right - 112 && r.h < floor => Some(r.h),
+            _ => None,
+        })
+        .collect();
+    (px, bars)
+}
+
+/// R1059 (the owner, 2026-12-24, kit 11: "for the 350th time ive told you,
+/// the radio hero is NOT animating"): the test above counts the ticks, and
+/// passed while nothing on the glass moved: the label was one flat color
+/// and the meters were never drawn for a station. This one looks at what
+/// the hero shows: with no cover and with one, its label's pixels differ
+/// from one moment to the next and its eight bars follow the sound.
+#[test]
+fn a_station_on_the_hero_is_seen_to_move() {
+    for covered in [false, true] {
+        let pool = pics();
+        let mut ms = 1000;
+        let lev = move |ms, levels| Ctx {
+            levels: Some(levels),
+            ..ctx_full(ms, Some(pool), None)
+        };
+        let mut p = music_program(&lev(ms, 0), 0);
+        give_art(&mut p.lib, &lev(ms, 0));
+        p.lib.m.song.n = Some(RADIO_SONG);
+        p.lib.asking = Some(Ask::Player(Want::State));
+        p.net_answer(
+            true,
+            b"P 255 12 0 00000000 0 0 0\nQ 0 \nR p Groove FM\tThe Artist - The Song\nV 40\n",
+            &lev(ms, 0),
+        );
+        if covered {
+            let side = rp_app::kit::MUSIC_SLEEVE;
+            let c = pool.alloc_exact(side / 2, side).unwrap();
+            pool.write(c, |px| {
+                for (i, w) in px.iter_mut().enumerate() {
+                    *w = (i as u32).wrapping_mul(0x9E37_79B9);
+                }
+            });
+            p.lib.m.cover = Thumb::Made(c);
+            p.lib.m.song_art = true;
+        }
+        let mut seen = Vec::new();
+        for (k, levels) in [0x1111_1111, 0xCCCC_CCCC, 0x4444_4444]
+            .into_iter()
+            .enumerate()
+        {
+            for _ in 0..(if k == 0 { 60 } else { 9 }) {
+                ms += 50;
+                p.event(Event::Tick, &lev(ms, levels));
+            }
+            let f = draw_in(&mut p, &lev(ms, levels));
+            assert!(!f.overflowed(), "{} commands", f.cmds().count());
+            seen.push(hero_seen(&p.lib.m, &f, pool));
+        }
+        for w in seen.windows(2) {
+            let moved = w[0].0.iter().zip(&w[1].0).filter(|(a, b)| a != b).count();
+            assert!(
+                moved > 800,
+                "covered {covered}: {moved} of the label's pixels moved"
+            );
+            assert_eq!((w[0].1.len(), w[1].1.len()), (8, 8), "eight bars");
+            assert_ne!(
+                w[0].1, w[1].1,
+                "covered {covered}: the bars follow the sound"
+            );
+        }
+    }
+}
+
+/// The owner, 2026-12-24, kit 11: the bar's cover "switched to the local
+/// garth brooks album when i was scrubbing through radio stations": the
+/// dial turned from one station to the next, at every step until it plays
+/// the bar has a station, never the card song kept to play again; so too
+/// from a card song to the first station, once it is picked.
+#[test]
+fn the_dial_turned_never_brings_a_card_song_back() {
+    for first in [false, true] {
+        let mut ms = 1000;
+        let pool = pics();
+        let full = move |ms| ctx_full(ms, Some(pool), None);
+        let mut p = music_program(&full(ms), 0);
+        give_art(&mut p.lib, &full(ms));
+        let mut pc = Pc {
+            card: Some(6),
+            ..Pc::default()
+        };
+        pc.run_in(&mut p, &mut ms, 20, &full, true);
+        let card = p.lib.m.lib.songs[6].title.get().to_vec();
+        let len = p.lib.m.lib.songs[6].secs;
+        p.lib.m.resume = Some((6, 10, len));
+        pc.card = None;
+        p.lib.m.stations[0] = Text::of(b"http://a.example/1\tFirst FM\tLo-fi, Japan\t128K MP3\t");
+        p.lib.m.stations[1] = Text::of(b"http://a.example/2\tSecond FM\tJazz, Japan\t128K MP3\t");
+        if !first {
+            pc.radio_title = "Weezer - Buddy Holly".into();
+            pc.run_in(&mut p, &mut ms, 40, &full, true);
+            assert!(p.lib.m.station.is_some());
+        } else {
+            pc.run_in(&mut p, &mut ms, 40, &full, true);
+            assert!(p.lib.m.cued().is_some(), "the card song at rest");
+        }
+        p.lib.m.detail = Some(super::music_app::Detail::Radio);
+        // the dial turned, and the player lets the old station go
+        let now = p.lib.m.tune.now;
+        p.lib.m.tune.set(crate::tuner::Band::Saved, 1);
+        p.lib.m.tune.turned = Some(now.wrapping_sub(crate::tuner::SETTLE_MS));
+        pc.radio_title = "".into();
+        let mut played = false;
+        for _ in 0..60 {
+            pc.run_in(&mut p, &mut ms, 1, &full, true);
+            if !p.lib.m.tuning() {
+                played = true;
+                break;
+            }
+            let t = texts(&draw_in(&mut p, &full(ms)));
+            assert!(
+                !t.contains(&card),
+                "first {first}: the card song back: {t:?}"
+            );
+            assert!(p.lib.m.cued().is_none(), "first {first}: cued while tuning");
+            assert!(
+                p.lib.m.station.is_some(),
+                "first {first}: a station on the bar"
+            );
+        }
+        assert!(played, "the next station asked for: {:?}", pc.asked);
+        assert_eq!(p.lib.m.url.get(), b"http://a.example/2");
+    }
 }
 
 /// R1051 (the owner, 2026-12-24: "albums need to work on the hero too",
@@ -3927,10 +4119,52 @@ fn a_stations_song_has_its_cover_on_the_hero_without_legacysync() {
         pool.is_live(second),
         "the hero's new picture is held, never freed"
     );
-    assert!(
-        first == second || !pool.is_live(first),
-        "the picture before let go once the new one is in"
-    );
+    // (`first == second` passed here too, and hid that the store's one slot
+    // was still the old cover's, so no song's cover ever took over)
+    assert_ne!(first, second, "its own picture, not the one before");
+    assert!(!pool.is_live(first), "the picture before let go");
+}
+
+/// The owner, 2026-12-24, kit 11: "one of the radio album covers was so low
+/// quality it should of just used the default one": a small picture blown
+/// up, a tiny file, and a cover that isn't there each give the station's
+/// made sleeve, never the song before's cover; the next good one is shown.
+#[test]
+fn a_poor_radio_cover_gives_the_made_sleeve() {
+    for poor in [BLOWN_UP, TINY, b"" as &[u8]] {
+        let mut ms = 1000;
+        let pool = pics();
+        let full = move |ms| ctx_full(ms, Some(pool), None);
+        let mut p = music_program(&full(ms), 0);
+        give_art(&mut p.lib, &full(ms));
+        let mut pc = Pc::default();
+        pc.run_in(&mut p, &mut ms, 10, &full, true);
+        p.lib.m.song.n = Some(RADIO_SONG);
+        p.lib.m.cover = Thumb::Failed;
+        p.lib.m.station = crate::shared::station_of(b"P 255 0 0 00000000 0 0 0\nR c\n");
+        for (song, picture) in [
+            ("One Band - First", SHARP),
+            ("Two Band - Second", poor),
+            ("Three Band - Third", SHARP),
+        ] {
+            pc.radio_title = song.into();
+            pc.song_cover = Some(picture);
+            pc.run_in(&mut p, &mut ms, 60, &full, true);
+            let made = matches!(p.lib.m.cover, Thumb::Made(_));
+            assert_eq!(
+                made,
+                picture == SHARP,
+                "{song}, {} bytes: {:?}",
+                picture.len(),
+                p.lib.m.cover
+            );
+            // (its name along the foot of the made sleeve, nowhere else)
+            let named = texts(&draw_in(&mut p, &full(ms)))
+                .iter()
+                .any(|t| t == b"Groove FM");
+            assert_eq!(named, !made, "{song}: the station's sleeve");
+        }
+    }
 }
 
 /// R1051 (today-0268: the first station played with "another's words",
