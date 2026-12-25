@@ -10,6 +10,8 @@
 //! what is checked.
 
 pub mod avi;
+#[cfg(windows)]
+pub mod crop;
 pub mod jpeg;
 #[cfg(windows)]
 pub mod mp4;
@@ -823,7 +825,8 @@ pub static PROGRESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 /// When the video being made began (ms since 1970), for its time left.
 pub static PROGRESS_FROM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn progress(permille: u32) {
+/// How far the video being made is ([`rendering`]; 0: not begun).
+pub fn progress(permille: u32) {
     use std::sync::atomic::Ordering::Relaxed;
     if permille > 0 && PROGRESS.load(Relaxed) == 0 {
         PROGRESS_FROM.store(now_ms(), Relaxed);
@@ -1741,8 +1744,49 @@ pub(crate) fn song_pcm(file: &[u8], from_ms: u32, ms: u64, rate: u32) -> Option<
 /// The music's sound (R898): each span the X51v played a song, from its
 /// place, for as long as it played; `(start ms, stereo at rate)`.
 /// R898: a stream's span asks the songs for `STREAM`, its time in the
-/// recording and its place in its playing (`<ms>:<ms>`): the sound LegacySync kept as it sent it.
+/// recording, its place in its playing and its length (`<ms>:<ms>:<ms>`): the sound LegacySync kept as it sent it.
 pub const STREAM: &str = "\u{0}stream:";
+
+/// The video a recording had before, while it is made again
+/// ([`use_old`]): the sound of a span whose song or stream is gone.
+static OLD: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// The video the recording being made has already, its times the
+/// recording's own (none with a game played in, whose span is as long as
+/// its frames).
+pub fn use_old(video: Option<std::path::PathBuf>) {
+    if let Ok(mut o) = OLD.lock() {
+        *o = video;
+    }
+}
+
+/// `ms` of the old video's sound from `t`, stereo at `rate`; `None`: no
+/// old video, or it is silent there too.
+fn old_sound(t: u64, ms: u64, rate: u32) -> Option<Vec<i16>> {
+    #[cfg(windows)]
+    {
+        let old = OLD.lock().ok()?.clone()?;
+        let (r, samples) = crop::sound_of(&old, t, ms).ok()??;
+        if samples.iter().all(|v| v.unsigned_abs() < 64) {
+            return None;
+        }
+        eprintln!(
+            "legacysync: the sound at {} s: from the video before",
+            t / 1000
+        );
+        let s = crate::game::Sound {
+            rate: r,
+            channels: 2,
+            samples,
+        };
+        Some(stereo_at(&s, rate))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (t, ms, rate, &OLD);
+        None
+    }
+}
 
 fn music_spans(
     changes: &[MusicChange],
@@ -1758,6 +1802,7 @@ fn music_spans(
             continue;
         }
         let until = changes.get(k + 1).map_or(end, |c| c.0);
+        let long = until.saturating_sub(*t);
         let hub = path == STREAM.as_bytes();
         if path.is_empty() || hub {
             // a station the X51v played itself: its sound is in the
@@ -1776,7 +1821,7 @@ fn music_spans(
             }
             // R898: a stream (LegacySync's Spotify): its sound kept on this
             // PC as it was sent, asked by the recording's time
-            let key = format!("{STREAM}{t}:{at}");
+            let key = format!("{STREAM}{t}:{at}:{long}");
             // (said, never silent: R911, a video without Spotify's sound
             // and no word why)
             match songs(key.as_bytes()) {
@@ -1795,6 +1840,7 @@ fn music_spans(
                         file.len() / 1024
                     ),
                 },
+                None if let Some(pcm) = old_sound(*t, long, rate) => out.push((*t, pcm)),
                 None => eprintln!(
                     "legacysync: the stream at {} s ({} s of it) wasn't kept on this PC: the video goes without its sound",
                     t / 1000,
@@ -1805,6 +1851,10 @@ fn music_spans(
         }
         let file = files.entry(path.clone()).or_insert_with(|| songs(path));
         let Some(file) = file else {
+            if let Some(pcm) = old_sound(*t, long, rate) {
+                out.push((*t, pcm));
+                continue;
+            }
             eprintln!(
                 "legacysync: the song {} isn't on the card or in this PC's Music: the video goes without it",
                 String::from_utf8_lossy(path)

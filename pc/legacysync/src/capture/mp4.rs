@@ -184,6 +184,28 @@ unsafe extern "system" {
 pub(crate) struct Com(pub(crate) *mut c_void);
 
 impl Com {
+    pub(crate) fn get_u32(self, key: &Guid) -> Result<u32, String> {
+        let mut v = 0;
+        // SAFETY: IMFAttributes::GetUINT32 (7).
+        ok("GetUINT32", unsafe {
+            self.method::<unsafe extern "system" fn(*mut c_void, *const Guid, *mut u32) -> Hresult>(
+                7,
+            )(self.0, key, &mut v)
+        })?;
+        Ok(v)
+    }
+
+    pub(crate) fn get_u64(self, key: &Guid) -> Result<u64, String> {
+        let mut v = 0;
+        // SAFETY: IMFAttributes::GetUINT64 (8).
+        ok("GetUINT64", unsafe {
+            self.method::<unsafe extern "system" fn(*mut c_void, *const Guid, *mut u64) -> Hresult>(
+                8,
+            )(self.0, key, &mut v)
+        })?;
+        Ok(v)
+    }
+
     /// Method `k` of the object's table, as the type `F`.
     ///
     /// # Safety
@@ -259,6 +281,9 @@ pub(crate) struct Mf {
         *mut c_void,
         *mut *mut c_void,
     ) -> Hresult,
+    /// `MFCreateSourceReaderFromURL` (`capture::crop`).
+    pub(crate) reader:
+        unsafe extern "system" fn(*const u16, *mut c_void, *mut *mut c_void) -> Hresult,
     pub(crate) co_init: unsafe extern "system" fn(*mut c_void, u32) -> Hresult,
     /// `CoCreateInstance` (the hub's AAC stream makes the encoder itself).
     pub(crate) co_create: unsafe extern "system" fn(
@@ -309,6 +334,7 @@ pub(crate) fn load() -> Result<Mf, String> {
         sample: f(plat, b"MFCreateSample\0")?,
         buffer: f(plat, b"MFCreateMemoryBuffer\0")?,
         writer: f(rw, b"MFCreateSinkWriterFromURL\0")?,
+        reader: f(rw, b"MFCreateSourceReaderFromURL\0")?,
         co_init: f(ole, b"CoInitializeEx\0")?,
         co_create: f(ole, b"CoCreateInstance\0")?,
     })
@@ -392,6 +418,7 @@ pub struct Mp4 {
     w: u32,
     h: u32,
     fps: u32,
+    quality: u32,
     video: u32,
     /// The sound: the stream, the rate as given and as encoded, channels;
     /// its samples kept (resampled whole at the end when the rates differ).
@@ -410,6 +437,21 @@ impl Mp4 {
     /// # Errors
     /// Media Foundation isn't on this PC or refused the format.
     pub fn new(w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Self, String> {
+        Self::with_quality(w, h, fps, bitrate, QUALITY)
+    }
+
+    /// [`Mp4::new`] at a quality of its own (0 to 100) where the encoder
+    /// goes by quality.
+    ///
+    /// # Errors
+    /// As [`Mp4::new`].
+    pub fn with_quality(
+        w: u32,
+        h: u32,
+        fps: u32,
+        bitrate: u32,
+        quality: u32,
+    ) -> Result<Self, String> {
         let mf = load()?;
         // SAFETY: the SDK's functions, their own arguments.
         unsafe {
@@ -431,6 +473,7 @@ impl Mp4 {
             w,
             h,
             fps,
+            quality,
             video: 0,
             sound: None,
             pcm: Vec::new(),
@@ -486,7 +529,7 @@ impl Mp4 {
                 &CODECAPI_AVENC_COMMON_RATE_CONTROL_MODE,
                 RATE_CONTROL_QUALITY,
             );
-            let _ = enc.set_u32(&CODECAPI_AVENC_COMMON_QUALITY, QUALITY);
+            let _ = enc.set_u32(&CODECAPI_AVENC_COMMON_QUALITY, self.quality);
             let r = self.set_input_with(self.video, input, enc);
             enc.release();
             input.release();
@@ -721,11 +764,20 @@ impl Mp4 {
     /// # Errors
     /// The encoder refused it.
     pub fn frame(&mut self, rgb: &[u8]) -> Result<(), String> {
-        self.begin()?;
-        self.flush_held(self.n)?;
         let (w, h) = (self.w as usize, self.h as usize);
         let mut px = vec![0u8; w * h * 3 / 2];
         nv12(rgb, w, h, &mut px);
+        self.frame_nv12(px)
+    }
+
+    /// The next frame as the encoder takes it: `w * h` bytes of light,
+    /// then half as many of colour.
+    ///
+    /// # Errors
+    /// The encoder refused it.
+    pub fn frame_nv12(&mut self, px: Vec<u8>) -> Result<(), String> {
+        self.begin()?;
+        self.flush_held(self.n)?;
         self.held = Some((px, self.n));
         self.n += 1;
         Ok(())

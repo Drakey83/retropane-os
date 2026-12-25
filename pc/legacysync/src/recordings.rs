@@ -228,18 +228,37 @@ pub fn use_start(rpcap: &std::path::Path) {
 }
 
 /// The streamed sound `t` ms into the recording being made a video, `at`
-/// ms into its playing.
-fn stream_at(t: u64, at: u64) -> Option<Vec<u8>> {
+/// ms into its playing, `ms` of it: from the stream kept, and from then on
+/// from this span's own copy (R1081: the streams are kept three days, and
+/// a video made again after that had lost its Spotify).
+fn stream_at(t: u64, at: u64, ms: u64) -> Option<Vec<u8>> {
     let start = (*STARTED.lock().ok()?)?;
+    let name = format!("stream {start} {t}.aac");
+    let kept = songs_kept();
+    if let Some(b) = kept
+        .as_ref()
+        .and_then(|d| std::fs::read(d.join(&name)).ok())
+    {
+        return Some(b);
+    }
+    let b = stream_kept(start, t, at, ms)?;
+    if let Some(d) = kept {
+        keep_song(&d, &name, &b);
+    }
+    Some(b)
+}
+
+fn stream_kept(start: u64, t: u64, at: u64, ms: u64) -> Option<Vec<u8>> {
     #[cfg(windows)]
     return crate::stream::tee::from(
         (start + t).saturating_sub(at),
         start + t,
+        ms,
         &mut *LATE.lock().ok()?,
     );
     #[cfg(not(windows))]
     {
-        let _ = (start, t, at);
+        let _ = (start, t, at, ms);
         None
     }
 }
@@ -320,21 +339,18 @@ pub fn render_again(
         })
         .collect();
     all.sort();
-    // (2026-12-19: a Render pressed while a recording was being made a
-    // video waited its turn, then deleted the video just made and made it
-    // again; the owner saw the video come and go. Only a recording with no
-    // video, or one older than it or than this program, is made again)
-    let program = std::env::current_exe()
-        .and_then(std::fs::metadata)
-        .and_then(|m| m.modified())
-        .ok();
+    // (only a recording with no video, or one older than it. Until R1081
+    // also every video older than this program: each new LegacySync made
+    // all of them again at one press, "rendering in a never ending loop",
+    // and lost the sound of streams kept no longer. Remake is for those)
     all.retain(|p| match only {
         // ("<recording> with game.avi" and "(new)" are the recording's too)
-        Some(names) => p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|s| names.iter().any(|n| n.starts_with(s))),
-        None => !video_current(p, program),
+        Some(names) => p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+            names
+                .iter()
+                .any(|n| n.strip_prefix(s).is_some_and(|r| !r.starts_with(COPY)))
+        }),
+        None => !video_current(p),
     });
     let mut made = 0;
     let mut wrong = None;
@@ -349,8 +365,7 @@ pub fn render_again(
             .filter(|(_, g)| to.join(format!("{g}.dem")).exists())
             .count();
         let at = card.unwrap_or(to);
-        // the video before it gone first: a failed make leaves none
-        // rather than the broken one
+        // the video before it stays until the new one is whole (R1081)
         let drop = |but: Option<&std::path::Path>| {
             for ext in ["mp4", "avi"] {
                 let old = p.with_extension(ext);
@@ -359,10 +374,12 @@ pub fn render_again(
                 }
             }
         };
-        if only.is_none() {
-            drop(None);
-        }
-        match make_video(p, &bytes, &games, demos, at) {
+        let old = ["mp4", "avi"].map(|e| p.with_extension(e));
+        let old = old.into_iter().find(|v| games.is_empty() && v.exists());
+        crate::capture::use_old(old);
+        let new = make_video(p, &bytes, &games, demos, at);
+        crate::capture::use_old(None);
+        match new {
             Ok(new) => drop(Some(&new)),
             Err(e) => {
                 eprintln!("legacysync: {} couldn't be made a video: {e}", p.display());
@@ -378,14 +395,46 @@ pub fn render_again(
     }
 }
 
-/// Whether `rpcap` has a video made after it and after `program` was
-/// built (a video an older LegacySync made may be a broken one, R842).
-fn video_current(rpcap: &std::path::Path, program: Option<std::time::SystemTime>) -> bool {
+/// What a cropped copy's name has after its video's (R1077).
+pub const COPY: &str = " crop";
+
+/// `video`'s part `cut` saved beside it as a copy of its own, the video
+/// left as it is; the copy. `said`: how far, 0 to 1000.
+///
+/// # Errors
+/// The video can't be read, or the copy can't be written.
+#[cfg(windows)]
+pub fn crop_copy(
+    video: &std::path::Path,
+    cut: crate::capture::crop::Cut,
+    said: &dyn Fn(u32),
+) -> Result<PathBuf, String> {
+    unthrottled();
+    let made = crate::capture::crop::copy(video, cut, said)?;
+    let stem = video
+        .file_stem()
+        .ok_or("not a video")?
+        .to_string_lossy()
+        .into_owned();
+    let to = (1..)
+        .map(|n| match n {
+            1 => format!("{stem}{COPY}.mp4"),
+            n => format!("{stem}{COPY} {n}.mp4"),
+        })
+        .map(|n| video.with_file_name(n))
+        .find(|p| !p.exists())
+        .ok_or("no name left for the copy")?;
+    std::fs::write(&to, made).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(to)
+}
+
+/// Whether `rpcap` has a video made after it.
+fn video_current(rpcap: &std::path::Path) -> bool {
     let at = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let Some(rec) = at(rpcap) else { return false };
-    ["mp4", "avi"].iter().any(|e| {
-        at(&rpcap.with_extension(e)).is_some_and(|v| v >= rec && program.is_none_or(|p| v >= p))
-    })
+    ["mp4", "avi"]
+        .iter()
+        .any(|e| at(&rpcap.with_extension(e)).is_some_and(|v| v >= rec))
 }
 
 /// R842: a recording coming over the link (the X51v's `rec` and `bit`
@@ -839,8 +888,11 @@ fn game_video(rpcap: &std::path::Path, avi: &std::path::Path, card: &std::path::
 pub fn song_file(card: Option<&std::path::Path>, path: &[u8]) -> Option<Vec<u8>> {
     // R898: a stream's span: the sound kept as LegacySync sent it
     if let Some(t) = path.strip_prefix(crate::capture::STREAM.as_bytes()) {
-        let (t, at) = std::str::from_utf8(t).ok()?.split_once(':')?;
-        return stream_at(t.parse().ok()?, at.parse().ok()?);
+        let mut n = std::str::from_utf8(t)
+            .ok()?
+            .split(':')
+            .map(|n| n.parse().ok());
+        return stream_at(n.next()??, n.next()??, n.next()??);
     }
     let rel = String::from_utf8_lossy(path).replace('\\', "/");
     let rel = rel.trim_start_matches('/');
@@ -1410,16 +1462,11 @@ mod tests {
         let rpcap = dir.join("Screen Recording 1.rpcap");
         std::fs::write(&rpcap, &file.0).unwrap();
         std::fs::write(rpcap.with_extension("mp4"), b"the broken one").unwrap();
-        // made by an older LegacySync (before this program was built): made again
+        // made before the recording was whole: made again
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         std::fs::File::options()
             .write(true)
             .open(rpcap.with_extension("mp4"))
-            .and_then(|f| f.set_modified(old))
-            .unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&rpcap)
             .and_then(|f| f.set_modified(old))
             .unwrap();
         let mut seen = Vec::new();

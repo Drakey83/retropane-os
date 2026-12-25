@@ -95,18 +95,26 @@ impl Tee {
 /// local wall time `from` (ms) by the X51v's clock, in a stream the X51v
 /// began at `begin` by it. `late` is how far this PC's clock is ahead of
 /// the X51v's (ms), found at a recording's first stream and held for its
-/// others.
+/// others. `ms`: how much of it is wanted (a little more is given).
 #[must_use]
-pub fn from(begin: u64, from: u64, late: &mut Option<i64>) -> Option<Vec<u8>> {
+pub fn from(begin: u64, from: u64, ms: u64, late: &mut Option<i64>) -> Option<Vec<u8>> {
     let kept = kept();
     let list: Vec<(u64, Vec<Batch>)> = kept
         .iter()
         .map(|(t, _, idx)| (*t, batches(&std::fs::read(idx).unwrap_or_default())))
         .collect();
     let mut out = Vec::new();
-    for (k, at) in places(&list, begin, from, late) {
+    let places = places(&list, begin, from, late);
+    let until = from.saturating_add_signed(late.unwrap_or(0)) + ms + SAME_MS;
+    for (k, at) in places {
         let aac = std::fs::read(&kept[k].1).ok()?;
-        out.extend_from_slice(aac.get(usize::try_from(at).ok()?..)?);
+        let (t0, b) = &list[k];
+        if *t0 > until {
+            break;
+        }
+        let to = b.iter().find(|(t, _)| *t > until).map(|(_, to)| *to);
+        let to = to.map_or(aac.len(), |to| (to as usize).min(aac.len()));
+        out.extend_from_slice(aac.get(usize::try_from(at).ok()?..to)?);
     }
     (!out.is_empty()).then_some(out)
 }

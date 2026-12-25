@@ -2,6 +2,7 @@
 //! synced as it comes, its folders listed and copied. The window only ever
 //! reads what this last wrote, so it never waits for a card.
 
+use crate::capture::crop::Cut;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -42,6 +43,9 @@ pub(super) enum Job {
     Render,
     /// The videos picked made again from their recordings (R1079).
     Remake(Vec<String>),
+    /// A part of a video saved as a copy (R1077): the video by name, and
+    /// what of it.
+    Crop(String, Cut),
     /// The videos here listed again (R894: one made from a recording that
     /// came over the link).
     Videos,
@@ -436,6 +440,7 @@ impl Hand {
             Job::Remake(names) => {
                 self.render(card.as_ref().ok().map(PathBuf::as_path), Some(&names))
             }
+            Job::Crop(name, cut) => self.crop(&name, cut),
             Job::Videos => {
                 self.videos();
                 Ok(())
@@ -814,11 +819,28 @@ impl Hand {
         self.videos();
         // (R894: a Render that found nothing said nothing, and looked dead)
         match r {
+            Ok(0) if only.is_some_and(|o| o.iter().all(|n| n.contains(crate::recordings::COPY))) => Err("A cropped copy is made from its video: crop that video again instead".into()),
             Ok(0) if only.is_some() => Err("The recording this video was made from isn't on this PC any more, so it can't be made again".into()),
             Ok(0) if crate::recordings::making() > 0 => Err("A video is being made now: it shows here when it's done".into()),
             Ok(0) => Err("No recording here yet to make a video of. One still coming from the X51v is made a video by itself when it's whole".into()),
             r => r.map(|_| ()),
         }
+    }
+
+    /// The part `cut` of the video `name` saved as a copy beside it: one
+    /// the page was shown, by its name alone.
+    fn crop(&self, name: &str, cut: Cut) -> Result<(), String> {
+        if !self.share.lock().videos.iter().any(|v| v.file == name) {
+            return Err("That video isn't here any more".into());
+        }
+        crate::capture::progress(1);
+        let r = crate::recordings::crop_copy(&self.places.videos.join(name), cut, &|k| {
+            crate::capture::progress(600 + k * 2 / 5);
+        });
+        crate::capture::rendered();
+        self.videos();
+        r.map(|_| ())
+            .map_err(|e| format!("The copy couldn't be saved: {e}"))
     }
 
     /// The videos there are, the newest first.
