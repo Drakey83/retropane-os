@@ -128,17 +128,40 @@ pub struct Glyph {
     pub top: i8,
     /// How far the pen moves after this glyph.
     pub advance: u8,
-    /// Coverage, `w * h`; with [`Glyph::sub`], `(w - 1) * h`.
+    /// Coverage, `w * h`; with [`Glyph::sub`], `(w - 1) * h`; with
+    /// [`HALF`], two pixels a byte, `(w * h).div_ceil(2)`. Read through
+    /// [`Glyph::row_into`].
     pub cover: &'static [u8],
     /// Quarter pixels (0-3) the cover is moved right by inside its box
     /// (R565: a cloud that moves every frame by less than a pixel). With
     /// one, the box is one column wider than the cover, and each column is
     /// the cover's two neighbours mixed by the quarter
-    /// ([`Glyph::row_into`]). 0 for every ordinary glyph.
+    /// ([`Glyph::row_into`]). 0 for a plain glyph; [`HALF`] for a letter.
     pub sub: u8,
 }
 
+/// [`Glyph::sub`] of a glyph kept in 16 steps, two pixels a byte (the first
+/// in the high half), its rows run on with no padding: the fonts' letters.
+///
+/// Rule 0: FreeType, Windows and our own first tables keep a byte a pixel
+/// and the 2700G's driver throws half of each away at the upload
+/// ([`step16`]). The build does it instead: half the bytes, and an opaque
+/// word is the same picture to the dot (the owner's yes, 2026-12-25).
+pub const HALF: u8 = 0x80;
+
 impl Glyph {
+    /// Whether [`Self::cover`] holds the whole mask.
+    #[must_use]
+    pub const fn whole(&self) -> bool {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let need = match self.sub {
+            0 => w * h,
+            HALF => (w * h).div_ceil(2),
+            _ => w.saturating_sub(1) * h,
+        };
+        self.cover.len() >= need
+    }
+
     /// Row `y` of the glyph's mask, `w` bytes, into `out` (a [`Self::sub`]
     /// glyph's columns mixed from its cover's; any other's copied). The
     /// renderers and the recorder all read a moved glyph through this, so
@@ -154,6 +177,16 @@ impl Glyph {
                 return false;
             };
             out[..w].copy_from_slice(r);
+            return true;
+        }
+        if self.sub == HALF {
+            if !self.whole() {
+                return false;
+            }
+            for (i, o) in (y * w..).zip(&mut out[..w]) {
+                let b = self.cover[i / 2];
+                *o = (if i % 2 == 0 { b >> 4 } else { b & 0xF }) * 17;
+            }
             return true;
         }
         let cw = w - 1;

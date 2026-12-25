@@ -2846,12 +2846,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             0
         };
         let (w, h) = (usize::from(g.w) + pad, usize::from(g.h) + pad);
-        let cover_w = if g.sub == 0 {
-            w - pad
-        } else {
-            (w - pad).saturating_sub(1)
-        };
-        if w == pad || h == pad || w > 256 || g.cover.len() < cover_w * (h - pad) {
+        if w == pad || h == pad || w > 256 || !g.whole() {
             return None;
         }
         // a glow mask as 4 bpp coverage, its rows whole words (8 px): an
@@ -2946,8 +2941,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 self.mem.store(at + 4 * CHUNK * i0, &buf[..cover.len()]);
             }
         } else {
-            // Moved by quarter pixels (R565): each row mixed, then
-            // stored as any glyph's.
+            // Moved by quarter pixels (R565) or two pixels a byte (a
+            // letter): each row made, then stored as any glyph's.
             let mut row = [0u8; 256];
             for y in 0..h {
                 g.row_into(y, &mut row);

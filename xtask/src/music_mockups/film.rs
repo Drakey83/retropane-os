@@ -701,9 +701,11 @@ impl rp_app::Program for Page {
 fn words(out: &mut [u8], x: u16, baseline: u16, s: &[u8]) {
     let mut pen = i32::from(x);
     for g in s.iter().filter_map(|&c| rp_today::fonts::UI.glyph(c)) {
+        let mut row = [0u8; 256];
         for y in 0..i32::from(g.h) {
+            assert!(g.row_into(y as usize, &mut row));
             for k in 0..i32::from(g.w) {
-                let a = f32::from(g.cover[(y * i32::from(g.w) + k) as usize]) / 255.0;
+                let a = f32::from(row[k as usize]) / 255.0;
                 let px = pen + i32::from(g.left) + k;
                 let py = i32::from(baseline) - i32::from(g.top) + y;
                 lay(out, px, py, [0.94, 0.95, 0.96, a]);

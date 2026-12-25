@@ -4,8 +4,9 @@
 
 The font is Didact Gothic (SIL Open Font License 1.1; its licence text is
 committed next to the output, as the OFL requires). Each size becomes an
-`rp_draw::Font`: 8-bit coverage masks from FreeType's anti-aliasing (via
-Pillow), placed on the baseline. The output is deterministic, so it is
+`rp_draw::Font`: coverage masks from FreeType's anti-aliasing (via Pillow)
+in the 16 steps the 2700G draws (`rp_draw::step16`), two pixels a byte
+(`rp_draw::HALF`), placed on the baseline. The output is deterministic, so it is
 committed and regenerated only when sizes change; the TTF's SHA-256 is
 recorded in it.
 
@@ -56,6 +57,14 @@ def glyph(font, ch, tracking):
     return (x1 - x0, y1 - y0, x0 - pad, base - y0, advance, mask)
 
 
+def half(mask):
+    """Two pixels a byte, the first in the high half, each to the nearest
+    of 16 steps as `rp_draw::step16` has it."""
+    n = [min(15, (c + 8) // 17) for c in mask]
+    n += [0] * (len(n) % 2)
+    return bytes(a << 4 | b for a, b in zip(n[::2], n[1::2]))
+
+
 def main():
     ttf, out = sys.argv[1], sys.argv[2]
     data = open(ttf, "rb").read()
@@ -65,10 +74,10 @@ def main():
         "//! (SIL Open Font License 1.1: `OFL-DidactGothic.txt` in this crate),",
         f"//! `DidactGothic-Regular.ttf` SHA-256 {digest}. Do not edit.",
         "",
-        "use rp_draw::{Font, Glyph};",
+        "use rp_draw::{Font, Glyph, HALF};",
         "",
         "const fn g(w: u8, h: u8, left: i8, top: i8, advance: u8, cover: &'static [u8]) -> Glyph {",
-        "    Glyph { w, h, left, top, advance, cover, sub: 0 }",
+        "    Glyph { w, h, left, top, advance, cover, sub: HALF }",
         "}",
         "",
     ]
@@ -86,6 +95,7 @@ def main():
                 continue
             w, h, left, top, advance, mask = glyph(font, ch, tracking)
             assert w < 256 and h < 256 and -128 <= left < 128 and -128 <= top < 128 and advance < 256
+            mask = half(mask)
             total += len(mask)
             body = ",".join(str(b) for b in mask)
             entries.append(f"    g({w}, {h}, {left}, {top}, {advance}, &[{body}]),")

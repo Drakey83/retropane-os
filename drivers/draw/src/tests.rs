@@ -662,3 +662,45 @@ fn a_long_panel_past_the_top_keeps_its_rows() {
     assert_ne!(keys(400, 10, 4_000), keys(400, 10, 4_001));
     assert_ne!(keys(400, 10, 4_000), keys(400, 11, 4_000));
 }
+
+/// A letter kept in 16 steps, two pixels a byte, its rows run on: every row
+/// is the byte-a-pixel glyph's through [`step16`], its glow the same shape,
+/// and one cut short is refused, never read past.
+#[test]
+fn a_letter_of_two_pixels_a_byte_reads_as_its_own_steps() {
+    for (w, h) in [(1u8, 1u8), (3, 5), (7, 4), (8, 3), (11, 13)] {
+        let n = usize::from(w) * usize::from(h);
+        let full: std::vec::Vec<u8> = (0..n).map(|i| (i * 73 + 29) as u8).collect();
+        let half: std::vec::Vec<u8> = full
+            .chunks(2)
+            .map(|p| ((step16(p[0]) / 17) << 4) | p.get(1).map_or(0, |&c| step16(c) / 17))
+            .collect();
+        let steps: std::vec::Vec<u8> = full.iter().map(|&c| step16(c)).collect();
+        let g = |cover: std::vec::Vec<u8>, sub| Glyph {
+            w,
+            h,
+            left: 0,
+            top: 0,
+            advance: w,
+            cover: std::boxed::Box::leak(cover.into_boxed_slice()),
+            sub,
+        };
+        let short = g(half[..half.len() - 1].to_vec(), HALF);
+        let (a, b) = (g(half, HALF), g(steps, 0));
+        assert!(a.whole() && b.whole() && !short.whole());
+        let (mut x, mut y) = ([0u8; 64], [0u8; 64]);
+        for r in 0..usize::from(h) {
+            assert!(a.row_into(r, &mut x) && b.row_into(r, &mut y));
+            assert_eq!(x, y, "{w} x {h}, row {r}");
+            assert!(!short.row_into(r, &mut x));
+        }
+        assert!(!a.row_into(usize::from(h), &mut x));
+        let mut r = 0;
+        while a.glow_row(r, &mut x) {
+            assert!(b.glow_row(r, &mut y));
+            assert_eq!(x, y, "{w} x {h}, glow row {r}");
+            r += 1;
+        }
+        assert_eq!(r, usize::from(h) + 2 * usize::from(GLOW_PAD));
+    }
+}

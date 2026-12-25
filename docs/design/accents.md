@@ -47,8 +47,10 @@ draws every solid word in 16 steps (`rp_draw::step16`, R914: the 2700G's
 exact blend). Only see-through words on Today differ, in at most 0.5% of the
 dots, by at most 16 of 255 a color. 16 steps fitted to our font were tried:
 no better. Side by side:
-[mockups/letters-16-shades.png](mockups/letters-16-shades.png). The owner's
-yes is asked before it is built.
+[mockups/letters-16-shades.png](mockups/letters-16-shades.png). The owner,
+the same day: "Use them", then "i dont see a difference". **Built:**
+`rp_draw::HALF`, 31,247 bytes; with the lists' own savings the image is
+40,468 bytes under where it was before both.
 
 Code for UTF-8, composing, sorting and searching: about 4 to 6 KB
 (estimate).
