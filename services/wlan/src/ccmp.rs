@@ -157,6 +157,22 @@ impl Key {
         }
     }
 
+    /// The key's ID.
+    #[must_use]
+    pub fn id(&self) -> u8 {
+        self.id
+    }
+
+    /// The key ID a protected frame names in its CCMP header (`None`: not
+    /// one).
+    #[must_use]
+    pub fn id_of(f: &[u8]) -> Option<u8> {
+        let (n, _) = layout(f)?;
+        (f[1] & fc1::PROTECTED != 0)
+            .then(|| f.get(n + 3).map(|b| b >> 6))
+            .flatten()
+    }
+
     /// Seals the data frame in `buf[..len]` (its MAC header, then the
     /// body) in place: the CCMP header goes after the MAC header and the
     /// MIC at the end, the protected bit is set. The frame's new length.

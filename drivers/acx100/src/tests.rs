@@ -269,6 +269,31 @@ fn the_start_downloads_the_mac_checks_it_and_waits_for_the_firmware() {
     assert_eq!(chip.regs[&reg::GPIO_OUT] & (1 << 9), 1 << 9);
 }
 
+/// The firmware restarting itself (R652) shows in one read, without the
+/// bit being taken from the start that follows; that start waits for no
+/// command of the chip's last life and looks at none of its rings.
+#[test]
+fn a_restarted_firmware_is_seen_and_the_chip_starts_afresh() {
+    let image = mac();
+    let f = file(&image);
+    let img = Image::parse(&f).unwrap();
+    let mut w = Window::new(Chip::new(0x400), 0x400);
+    w.start(&img, &mut [0; 64], &mut || ()).unwrap();
+    assert!(!w.restarted());
+    w.pending = true;
+    w.rx_ring = (0x100, 4);
+    w.rx_reclaim = (2, 1);
+    w.bus.irq |= IRQ_FW_READY;
+    assert!(w.restarted());
+    assert!(w.restarted(), "left for the start to take");
+    w.start(&img, &mut [0; 64], &mut || ()).unwrap();
+    assert!(!w.restarted());
+    assert!(!w.pending);
+    assert_eq!((w.rx_ring, w.rx_reclaim), ((0, 0), (0, 0)));
+    w.bus.gone = true;
+    assert!(w.restarted(), "a chip gone from the bus too");
+}
+
 #[test]
 fn a_chip_that_isnt_an_acx100_or_isnt_there_is_left_untouched() {
     let f = file(&mac());

@@ -53,6 +53,8 @@ pub mod info {
     pub const VERSION2: u16 = 2;
     /// A pairwise key.
     pub const PAIRWISE: u16 = 1 << 3;
+    /// The key's index in frames of the first drafts (reserved since).
+    pub const INDEX: u16 = 3 << 4;
     /// Install the key.
     pub const INSTALL: u16 = 1 << 6;
     /// The access point wants an answer.
@@ -159,6 +161,16 @@ pub struct Keys {
     pub igtk: Option<Igtk>,
 }
 
+/// What a group key renewal brought: only what isn't in place already (a
+/// key sent again is answered, and named here no second time).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Renewed {
+    /// The new group key's index (1 to 3) and the key.
+    pub gtk: Option<(u8, [u8; 16])>,
+    /// Protected management frames' new group key.
+    pub igtk: Option<Igtk>,
+}
+
 /// Why a frame was dropped.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Drop {
@@ -211,12 +223,18 @@ pub struct Handshake<'a, K: KeyMgmt = Wpa2> {
     ptk: [u8; 48],
     replay: Option<u64>,
     state: State,
+    /// The group keys in place (the pairwise handshake's, then each
+    /// renewal's): one of these sent again is never named as new.
+    gtk: Gtk,
+    igtk: Option<Igtk>,
     akm: core::marker::PhantomData<K>,
 }
 
 impl<K: KeyMgmt> core::ops::Drop for Handshake<'_, K> {
     fn drop(&mut self) {
         self.pmk = core::hint::black_box([0; 32]);
+        self.gtk = core::hint::black_box((0, [0; 16]));
+        self.igtk = core::hint::black_box(None);
         self.ptk = core::hint::black_box([0; 48]);
     }
 }
@@ -274,6 +292,8 @@ impl<'a, K: KeyMgmt> Handshake<'a, K> {
             ptk: [0; 48],
             replay: None,
             state: State::Start,
+            gtk: (0, [0; 16]),
+            igtk: None,
             akm: core::marker::PhantomData,
         }
     }
@@ -338,17 +358,8 @@ impl<'a, K: KeyMgmt> Handshake<'a, K> {
             return Err(Drop::BadMic);
         }
         self.replay = Some(f.replay);
-        let kek: [u8; 16] = self.ptk[16..32].try_into().unwrap_or([0; 16]);
         let mut plain = [0u8; 256];
-        let data = f.data;
-        if data.len() < 24 || data.len() > plain.len() + 8 {
-            return Err(Drop::BadKeyData);
-        }
-        let plain = &mut plain[..data.len() - 8];
-        if !aes::unwrap(&kek, data, plain) {
-            return Err(Drop::BadKeyData);
-        }
-        let (rsn, gtk, igtk) = kdes(plain);
+        let (rsn, gtk, igtk) = kdes(self.key_data(f.data, &mut plain)?);
         // The RSN element must be byte for byte the advertised one.
         if rsn != self.ap_rsn.get(..usize::from(self.ap_len)) {
             return Err(Drop::RsnMismatch);
@@ -370,6 +381,9 @@ impl<'a, K: KeyMgmt> Handshake<'a, K> {
         )?;
         let first = self.state != State::Done;
         self.state = State::Done;
+        if first {
+            (self.gtk, self.igtk) = ((gtk_id, gtk), igtk);
+        }
         let keys = first.then(|| Keys {
             tk: self.ptk[32..48].try_into().unwrap_or([0; 16]),
             gtk,
@@ -379,7 +393,76 @@ impl<'a, K: KeyMgmt> Handshake<'a, K> {
         Ok((n, keys))
     }
 
-    /// An answer (message 2 or 4) written and signed.
+    /// The group key handshake's message 1 taken (§12.7.7.2: the access
+    /// point renews the group key, most routers once an hour): its answer
+    /// written into `out`, and the keys that are new. Unanswered, the
+    /// access point sends the station away, or leaves it unable to open
+    /// one broadcast frame more (ARP among them).
+    ///
+    /// Only once the pairwise keys are in place, only under their MIC, and
+    /// only with a replay counter that rose. A key already in place is
+    /// answered and not named again: installing it a second time would set
+    /// its replay counters back (KRACK's group key half, CVE-2017-13080).
+    pub fn group1(&mut self, frame: &[u8], out: &mut [u8]) -> Result<(usize, Renewed), Drop> {
+        let f = Frame::parse(frame)?;
+        let want = K::VERSION | info::ACK | info::MIC | info::SECURE | info::ENCRYPTED;
+        // the install bit and the old key-index bits are left out: some
+        // access points still set them here (802.11i's first draft)
+        if f.info & !(info::INSTALL | info::INDEX) != want || self.state != State::Done {
+            return Err(Drop::Unexpected);
+        }
+        if self.replay.is_some_and(|r| f.replay <= r) {
+            return Err(Drop::Replayed);
+        }
+        let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
+        if !mic_ok::<K>(&kck, frame) {
+            return Err(Drop::BadMic);
+        }
+        self.replay = Some(f.replay);
+        let mut plain = [0u8; 256];
+        let (_, gtk, igtk) = kdes(self.key_data(f.data, &mut plain)?);
+        let Some(gtk) = gtk else {
+            return Err(Drop::BadKeyData);
+        };
+        let n = self.answer(
+            out,
+            K::VERSION | info::MIC | info::SECURE,
+            f.replay,
+            None,
+            &[],
+        )?;
+        let new = gtk != self.gtk;
+        // the management key is the same one whatever packet number the
+        // access point has reached under it
+        let new_i = igtk.filter(|i| self.igtk.is_none_or(|o| (o.id, o.key) != (i.id, i.key)));
+        self.gtk = gtk;
+        if new_i.is_some() {
+            self.igtk = new_i;
+        }
+        Ok((
+            n,
+            Renewed {
+                gtk: new.then_some(gtk),
+                igtk: new_i,
+            },
+        ))
+    }
+
+    /// Key data unwrapped under the pairwise key-encryption key, into
+    /// `plain`.
+    fn key_data<'p>(&self, data: &[u8], plain: &'p mut [u8; 256]) -> Result<&'p [u8], Drop> {
+        let kek: [u8; 16] = self.ptk[16..32].try_into().unwrap_or([0; 16]);
+        if data.len() < 24 || data.len() > plain.len() + 8 {
+            return Err(Drop::BadKeyData);
+        }
+        let plain = &mut plain[..data.len() - 8];
+        if !aes::unwrap(&kek, data, plain) {
+            return Err(Drop::BadKeyData);
+        }
+        Ok(plain)
+    }
+
+    /// An answer (message 2 or 4, or the group key's) written and signed.
     fn answer(
         &self,
         out: &mut [u8],

@@ -44,6 +44,35 @@ so that what the test image learned the hard way can't be lost again.
   save follows the access point's TIM and DTIM; the service's idle draw
   is measured beside Windows Mobile's (R659) before it ships.
 
+The next four (2026-12-25, R935, R942: "says connected but reaches
+nothing"; Claude's calls, the owner's delegation 2026-11-30) are for a link
+that is dead while everything still says it is up:
+
+- **R7. The group key's renewal is answered.** Access points renew it
+  (commonly each hour) and send away a station that doesn't answer. The
+  4-way handshake is kept once the link is up; a renewal counts only
+  sealed by the pairwise key, its MIC and replay counter checked first;
+  the old group key opens frames still under its ID until the new one is
+  in use.
+- **R8. The chip's own restart is carried on from.** Its firmware
+  restarts itself when its ring goes unread some 150 ms and then neither
+  sends nor receives. `Radio::restarted` sees it; `Radio::reload` loads it
+  again under the association (the keys, packet numbers and address are the
+  host's), with no handshake (wifistart-85..90).
+- **R9. A silent access point is noticed.** Nothing heard for 2 s (some 20
+  beacons): it is asked (a null-data frame, acknowledged by its hardware),
+  six times 250 ms apart; none acknowledged is `Down::Lost`, and the
+  network is looked for at once. Frames of ours that are never acknowledged
+  for 10 s end the same way, though its beacons still come.
+- **R10. A bring-up that fails keeps the window.** The chip is powered off
+  and on and tried again (three times at most), and so is one whose whole
+  scan heard no frame at all, instead of being lost until the OS restarts.
+
+Rule 0: the textbook way is to take the interface down and join again:
+a new handshake, a new address request and every open connection lost. Ours
+keeps the association over a restart, so a download goes on, and asks a
+silent access point itself instead of trusting an event from the firmware.
+
 ## Rule 0
 
 Windows Mobile's stack answers ARP in TCP/IP, above the NDIS miniport,

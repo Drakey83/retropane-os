@@ -210,6 +210,8 @@ pub enum Stage {
     Memory,
     /// Our address given to the chip.
     Station,
+    /// Back on the network it was on ([`Radio::reload`]).
+    Rejoin,
 }
 
 /// The firmware's retry limits (settings `0x1005` and `0x1006`): 802.11's
@@ -239,6 +241,10 @@ pub struct Radio<B> {
     dozing: bool,
     /// The beacons each wake while dozing (0: every one).
     every: u8,
+    /// The network joined: its access point, and its frames' level, a
+    /// running average in 1/16 of the chip's step (0: none heard).
+    ap: [u8; 6],
+    level: u16,
 }
 
 /// The firmware's power block (setting `0x0002`, Windows Mobile's
@@ -251,7 +257,7 @@ const AID: u16 = 0x000A;
 const DOZE_BITS: u32 = 7;
 
 impl<B: RegisterBus> Radio<B> {
-    /// Brings the chip up as `rp-wifistart` proved it (steps 3-7): the ID,
+    /// Brings the chip in `slot` up as `rp-wifistart` proved it (steps 3-7): the ID,
     /// the MAC firmware (`back` its read-back room), the memory map, the
     /// radio's firmware, the memory and rings, our address `sta`, the
     /// retry limits, Windows Mobile's setup step, and the interrupt line
@@ -260,14 +266,110 @@ impl<B: RegisterBus> Radio<B> {
     ///
     /// # Errors
     ///
-    /// Where it stopped, and the chip's error there.
+    /// Where it stopped, and the chip's error there; the window is still
+    /// in `slot` (a chip that failed to start once is powered off and on
+    /// and tried again, not lost until the OS restarts).
     pub fn bring_up(
-        mut chip: Window<B>,
-        (mac, radio): (&Image<'_>, &Image<'_>),
+        slot: &mut Option<Window<B>>,
+        images: (&Image<'_>, &Image<'_>),
         back: &mut [u32],
         sta: [u8; 6],
         pause: fn(),
     ) -> Result<Self, (Stage, Error)> {
+        let chip = slot.as_mut().ok_or((Stage::Id, Error::Gone))?;
+        let (rings, oe_was) = Self::raise(chip, images, back, sta, pause)?;
+        let chip = slot.take().ok_or((Stage::Id, Error::Gone))?;
+        Ok(Self {
+            area: TxArea::new(&rings),
+            chip,
+            rings,
+            next: 0,
+            rate: None,
+            pause,
+            errors: 0,
+            bt_on: false,
+            dozing: false,
+            every: 0,
+            oe_was,
+            ap: [0; 6],
+            level: 0,
+        })
+    }
+
+    /// The chip started again under the association it held (its firmware
+    /// restarted itself, [`Radio::restarted`]): brought up as at first,
+    /// back on `bss`'s channel and JOINed to it, Bluetooth's coexistence
+    /// as it was. The keys, their packet numbers and the address live on
+    /// the host, so the session goes on with no handshake (the X51v,
+    /// wifistart-85..90: 359 ms, the same address). Awake after it: the
+    /// caller tells the access point so
+    /// ([`crate::session::Session::doze_frame`]) and dozes again when it
+    /// likes. Sends under way are lost, as on the air.
+    ///
+    /// # Errors
+    ///
+    /// Where it stopped, and the chip's error there.
+    #[inline(never)]
+    pub fn reload(
+        &mut self,
+        images: (&Image<'_>, &Image<'_>),
+        back: &mut [u32],
+        sta: [u8; 6],
+        bss: Option<&Bss>,
+    ) -> Result<(), (Stage, Error)> {
+        let (rings, _) = Self::raise(&mut self.chip, images, back, sta, self.pause)?;
+        self.area = TxArea::new(&rings);
+        self.rings = rings;
+        self.next = 0;
+        self.dozing = false;
+        self.every = 0;
+        let at = |e| (Stage::Rejoin, e);
+        if self.bt_on {
+            self.options().map_err(at)?;
+        }
+        if let Some(b) = bss {
+            // the transmitter and receiver on first: JOIN alone sent
+            // nothing (wifistart-83)
+            self.tune(b.channel).map_err(at)?;
+            let mut p = self.pause;
+            self.chip.join(b, &mut p).map_err(at)?;
+        }
+        Ok(())
+    }
+
+    /// Our address changed to `sta`, before a [`Radio::join`] (each network
+    /// has its own, R888).
+    ///
+    /// # Errors
+    ///
+    /// The command refused: the chip answers for the address it had.
+    pub fn station(&mut self, sta: [u8; 6]) -> Result<(), Error> {
+        let mut p = self.pause;
+        self.chip.station_id(sta, &mut p)
+    }
+
+    /// Whether the firmware restarted itself, or the chip has gone
+    /// ([`Window::restarted`]): [`Radio::reload`] is due.
+    pub fn restarted(&mut self) -> bool {
+        self.chip.restarted()
+    }
+
+    /// The joined access point's level now (the chip's byte), averaged over
+    /// its last frames; `None` before one is heard.
+    #[must_use]
+    pub fn level(&self) -> Option<u8> {
+        (self.level > 0).then_some((self.level / 16) as u8)
+    }
+
+    /// The bring-up itself: the rings laid, and the chip's pin direction
+    /// word as it was.
+    fn raise(
+        chip: &mut Window<B>,
+        (mac, radio): (&Image<'_>, &Image<'_>),
+        back: &mut [u32],
+        sta: [u8; 6],
+        pause: fn(),
+    ) -> Result<(Rings, u32), (Stage, Error)> {
         let mut p = pause;
         chip.check_id().map_err(|e| (Stage::Id, e))?;
         chip.start(mac, back, &mut p)
@@ -286,22 +388,10 @@ impl<B: RegisterBus> Radio<B> {
             // a refusal leaves the chip's own limit: joins take longer
             let _ = chip.command(cmd::CONFIGURE, &q, &mut [], 100, &mut p);
         }
-        let oe_was = setup(&mut chip, &mut p);
+        let oe_was = setup(chip, &mut p);
         chip.wait_for_interrupts(true);
         chip.interrupts_out(IRQ_WAKE);
-        Ok(Self {
-            area: TxArea::new(&rings),
-            chip,
-            rings,
-            next: 0,
-            rate: None,
-            pause,
-            errors: 0,
-            bt_on: false,
-            dozing: false,
-            every: 0,
-            oe_was,
-        })
+        Ok((rings, oe_was))
     }
 
     /// Listens on `channel` for `us` (`clock` in us), giving `heard` every
@@ -473,6 +563,7 @@ impl<B: RegisterBus> Radio<B> {
     /// The command refused.
     pub fn join(&mut self, bss: &Bss) -> Result<(), Error> {
         self.rate = None;
+        (self.ap, self.level) = (bss.bssid, 0);
         let mut p = self.pause;
         self.chip.join(bss, &mut p)
     }
@@ -554,10 +645,25 @@ impl<B: RegisterBus> Air for Radio<B> {
             let _ = self.chip.rx_give_back(&f, &mut p);
             self.next = (self.next + 1) % self.rings.rx_n;
             if n > 0 {
+                if f.signal > 0 && buf.get(10..16) == Some(&self.ap[..]) {
+                    self.level = averaged(self.level, f.signal);
+                }
                 return Some(n);
             }
         }
         None
+    }
+}
+
+/// `level` (1/16 steps, 0: none yet) with one more frame's `signal`: an
+/// eighth of the way there, so one frame's fade doesn't move the bars and
+/// a walk across a room does within a second of beacons.
+const fn averaged(level: u16, signal: u8) -> u16 {
+    let s = signal as u16 * 16;
+    if level == 0 {
+        s
+    } else {
+        level - level / 8 + s / 8
     }
 }
 
