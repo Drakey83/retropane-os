@@ -697,6 +697,20 @@ impl DmaEngine for Dma {
     }
 }
 
+impl rp_hal_api::DmaTake for Dma {
+    fn moved(&mut self) -> usize {
+        Self::moved(self).unwrap_or(0) as usize
+    }
+
+    fn take(&mut self, _: &mut [u8]) -> usize {
+        // the burst under way ends first: the address read after is final
+        self.halt();
+        let n = Self::moved(self).unwrap_or(0) as usize;
+        self.stop();
+        n
+    }
+}
+
 impl WindowDma for Dma {
     fn arm_from_window(&mut self, src: u32, window: usize, buf: &mut [u8]) -> bool {
         self.arm_copy_from_device_window(src, window, buf)

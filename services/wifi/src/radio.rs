@@ -222,6 +222,8 @@ const RETRIES: u8 = 7;
 const BASIC_RATE: u8 = 10;
 /// The most reclaim-only descriptors passed in one take.
 const RECLAIMS: u32 = 64;
+/// [`Radio::flush`]'s looks at the ring before it goes on regardless.
+const FLUSH_LOOKS: u32 = 16;
 
 /// The ACX100 as a session's [`Air`].
 pub struct Radio<B> {
@@ -520,6 +522,7 @@ impl<B: RegisterBus> Radio<B> {
     ///
     /// The channel not taken.
     pub fn tune(&mut self, channel: u8) -> Result<(), Error> {
+        self.flush()?;
         let mut p = self.pause;
         self.chip.enable(channel, &mut p)
     }
@@ -555,6 +558,36 @@ impl<B: RegisterBus> Radio<B> {
         Ok(n)
     }
 
+    /// Every frame waiting given back unread, and the chip left a moment to
+    /// take the descriptors again: before a channel's commands and a JOIN,
+    /// whose frames are the last channel's anyway. Those commands with the
+    /// ring part full left the firmware silent after 32 frames more (the
+    /// X51v 2026-12-25, night-radios-rp-radios-2: 3 of 12 as sent, with 4,
+    /// 12 and 14 of 16 held; none of 12 flushed first; every join that
+    /// failed that night had 43 ms of frames waiting). How many there were.
+    ///
+    /// # Errors
+    ///
+    /// The chip's error reading the ring.
+    pub fn flush(&mut self) -> Result<u32, Error> {
+        let mut p = self.pause;
+        let mut n = 0;
+        for _ in 0..FLUSH_LOOKS {
+            while n < 4 * RECLAIMS
+                && let Some(f) = self.chip.rx_take(self.rings.rx_desc(self.next), &mut p)?
+            {
+                let _ = self.chip.rx_give_back(&f, &mut p);
+                self.next = (self.next + 1) % self.rings.rx_n;
+                n += 1;
+            }
+            if self.chip.rx_state(&mut p)? == (0, 0) {
+                break;
+            }
+            p();
+        }
+        Ok(n)
+    }
+
     /// JOIN `bss` (the firmware follows it from here); its management
     /// frames go at 1 Mbit/s until [`Radio::joined`].
     ///
@@ -564,6 +597,7 @@ impl<B: RegisterBus> Radio<B> {
     pub fn join(&mut self, bss: &Bss) -> Result<(), Error> {
         self.rate = None;
         (self.ap, self.level) = (bss.bssid, 0);
+        self.flush()?;
         let mut p = self.pause;
         self.chip.join(bss, &mut p)
     }

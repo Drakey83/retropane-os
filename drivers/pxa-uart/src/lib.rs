@@ -13,6 +13,7 @@
 
 use rp_hal_api::{Field, RegisterBus};
 
+pub mod dmarx;
 pub mod dmatx;
 
 /// Register offsets (4-byte stride).
@@ -125,6 +126,11 @@ impl<B: RegisterBus> PxaUart<B> {
             }
         }
         self.bus.write32(reg::THR, u32::from(byte));
+    }
+
+    /// Whether a received byte waits in the FIFO.
+    pub fn waiting(&mut self) -> bool {
+        self.bus.read_field(reg::LSR, LSR_DR) != 0
     }
 
     /// Takes a received byte, if one is waiting (never blocks).

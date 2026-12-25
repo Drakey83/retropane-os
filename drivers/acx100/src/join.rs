@@ -145,6 +145,10 @@ pub enum Why {
     NoAssocAnswer,
     /// The access point refused the association (its status).
     AssocRefused(u16),
+    /// Refused for now: the access point still holds this station's last
+    /// association (protected management frames); ask again in this many
+    /// ms ([`frame::later_ms`]).
+    Later(u16),
     /// No 802.11b rate in common.
     NoRate,
     /// Protected in a way this station can't join (WEP, WPA, or an RSN
@@ -429,6 +433,9 @@ impl Join {
                 self.state = State::Joined { aid };
                 Do::Joined(aid)
             }
+            (State::Assoc { .. }, Answer::Assoc(frame::STATUS_LATER, _)) => {
+                self.fail(Why::Later(frame::later_ms(f)))
+            }
             (State::Assoc { .. }, Answer::Assoc(s, _)) => self.fail(Why::AssocRefused(s)),
             // an answer to a request no longer waited on
             _ => Do::Wait,
@@ -646,6 +653,14 @@ mod tests {
         assert_eq!(
             j.on_frame(&from_ap(ASSOC_RESPONSE, &[1, 0, 17, 0, 0, 0]), 2, &mut out),
             Do::Failed(Why::AssocRefused(17))
+        );
+        // refused for now: when to ask again, as the access point says
+        let (mut j, _) = Join::start(STA, bss(), 0, &mut out);
+        j.on_frame(&from_ap(AUTH, &[0, 0, 2, 0, 0, 0]), 1, &mut out);
+        let later = [1, 0, 30, 0, 0, 0, 56, 5, 3, 0xC8, 0, 0, 0];
+        assert_eq!(
+            j.on_frame(&from_ap(ASSOC_RESPONSE, &later), 2, &mut out),
+            Do::Failed(Why::Later(204))
         );
         // nothing in common: the association isn't even asked
         let g = Bss { rates: 0, ..bss() };

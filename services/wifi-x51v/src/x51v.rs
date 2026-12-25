@@ -9,7 +9,6 @@ use rp_drv_sdcard::{SdCard, mbr_partitions};
 use rp_fat::AnyVolume;
 use rp_hal_api::{BlockDevice, BlockError};
 use rp_hal_pxa27x::dma::Dma;
-use rp_hal_pxa27x::soc::irq;
 use rp_hal_pxa27x::{Mmio, rt};
 
 type Sd = SdCard<PxaMmc<Mmio, Dma>>;

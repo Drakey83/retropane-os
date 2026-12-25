@@ -1102,7 +1102,7 @@ pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
     let mut args = super::wm_cpld_table_args_radios(false, false);
     args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
     args.extend(super::air::air_args());
-    let ap = std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(240)));
+    let ap = std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(400)));
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = boot(
         root,
@@ -1116,7 +1116,7 @@ pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
             input: Some((&frame, "RPL END")),
             during: None,
             then: None,
-            timeout: BOOT_TIMEOUT + Duration::from_secs(240),
+            timeout: BOOT_TIMEOUT + Duration::from_secs(400),
         },
     );
     let seen = ap.join().unwrap_or_default();
@@ -1137,7 +1137,9 @@ pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
         "  on channel 1 (Ok(())): ended ",
         "  every 5th beacon (Ok(())): idle ",
         "  up and set up in ",
-        "  searching, both told: ",
+        "  searching whole again: ",
+        "  receive faults 0",
+        "  started 90 ms after its reset: up after Some(",
         "  search 3: asked true, status Some(0)",
         "  Bluetooth off again, as found",
         "  Wi-Fi off again, as found",

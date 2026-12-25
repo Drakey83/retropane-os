@@ -1304,6 +1304,31 @@ impl<B: RegisterBus> Window<B> {
         self.dropped
     }
 
+    /// The receive descriptors holding a frame, and those given back that
+    /// the chip has not made its own again.
+    ///
+    /// # Errors
+    ///
+    /// The chip gone from the bus.
+    pub fn rx_state(&mut self, pause: &mut dyn FnMut()) -> Result<(u16, u16), Error> {
+        let (base, n) = self.rx_ring;
+        let (mut held, mut back) = (0, 0);
+        for i in 0..n {
+            let mut c = [0u8; 1];
+            self.read_bytes(
+                base + u32::from(i) * RX_STRIDE + rx::CTL as u32,
+                &mut c,
+                pause,
+            )?;
+            if c[0] & rx::READY == rx::READY {
+                held += 1;
+            } else if c[0] != 0 {
+                back += 1;
+            }
+        }
+        Ok((held, back))
+    }
+
     /// A full receive ring emptied before a command: a command sent while
     /// every descriptor held a frame stopped the firmware for good (the
     /// X51v 2026-12-09, wifistart-31: 8 s at ~100 frames a second with no
