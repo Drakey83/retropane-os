@@ -2294,7 +2294,11 @@ mod tests {
     fn a_frame_recorded_before_its_picture_is_whole_plays_with_it() {
         use rp_draw::pics::Pics;
         use rp_draw::{Cmd, Rect};
-        let (w, h) = (128u16, 96u16); // three frames' shares
+        // four frames' shares each as it squeezes, so eight for both; the
+        // recording goes on four past that (six frames, kit 16's, ended
+        // with the second picture half sent: the test couldn't pass)
+        const LAST: u32 = 14;
+        let (w, h) = (128u16, 96u16);
         let block: &'static mut [u32] =
             Box::leak(vec![0u32; Pics::words(&[(w, h, 2)])].into_boxed_slice());
         let store: &'static Pics<'static> = Box::leak(Box::new(Pics::new(block, &[(w, h, 2)])));
@@ -2332,11 +2336,15 @@ mod tests {
         let mut space = Space::new();
         let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
         rec.frame(1, &frame(1, false), 0..0, &words, &mut file);
-        for n in 2..8u32 {
+        for n in 2..LAST {
             rec.frame(u64::from(n) * 33, &frame(n, true), 0..0, &words, &mut file);
         }
         assert_eq!(rec.stopped(), None);
-        assert_eq!((rec.frames, rec.waited), (7, 0), "every frame recorded");
+        assert_eq!(
+            (rec.frames, rec.waited),
+            (LAST - 1, 0),
+            "every frame recorded"
+        );
         assert!(rec.early >= 2, "{} before the picture was whole", rec.early);
         rec.end(1000, &mut file);
         let mut shown = Vec::new();
@@ -2347,7 +2355,7 @@ mod tests {
         })
         .unwrap();
         let after: Vec<_> = shown.iter().filter(|x| x.0 >= 66).collect();
-        assert_eq!(after.len(), 6, "{shown:?}");
+        assert_eq!(after.len(), LAST as usize - 2, "{shown:?}");
         assert!(
             after.iter().all(|x| x.1 > 240),
             "both pictures in each: {shown:?}"
