@@ -408,6 +408,10 @@ pub struct Starts {
     /// frame composed mid-opening ever lands on the shown screen, under
     /// the planes' picture of the screen before).
     pub shown_mid_depth: u32,
+    /// Looks at a 2D frame that found the engine still at it (V17: about
+    /// one per 200 us of each frame when polled, a missed wake's when its
+    /// end comes on the interrupt line).
+    pub two_d_looks: u32,
 }
 
 /// How a scene frame starts (R20).
@@ -452,6 +456,9 @@ pub enum Step {
 /// How long to wait before looking at the 2D engine again (it has no
 /// prediction; a full-screen 2D frame takes milliseconds).
 const TWO_D_POLL_US: u32 = 200;
+/// The same when the engine's end wakes the caller itself (V17,
+/// `Mbx2dRenderer::end_on_line`): only what a missed interrupt could cost.
+const TWO_D_LINE_US: u32 = 2_000;
 /// How long before the blanking a 2D flip waits on the CPU (R115, the
 /// owner's go 2026-10-30 on `docs/research/sheets/r115-flip-without-waiting.md`):
 /// the flip waits for the blanking without the CPU until then, and the
@@ -643,6 +650,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 flips_no_window: 0,
                 last_no_window_line: None,
                 shown_mid_depth: 0,
+                two_d_looks: 0,
             },
             layer: layer::LayerRec::default(),
             commits: Commits::default(),
@@ -2269,6 +2277,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
     }
 
+    /// Microseconds until the next look at a 2D frame in flight.
+    pub(crate) fn two_d_wait(&self) -> u32 {
+        if self.two_d.ends_on_line() {
+            TWO_D_LINE_US
+        } else {
+            TWO_D_POLL_US
+        }
+    }
+
     /// Drives the frame in flight (the staged commit: [`Self::poll`]).
     // Control code (the crate's profile builds it for size), but generic,
     // so compiled in the image's crate at its level: 7.6 KB at 3 in
@@ -2300,7 +2317,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                         self.job = Job::None;
                         Step::Idle
                     } else {
-                        Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US))
+                        self.starts.two_d_looks = self.starts.two_d_looks.wrapping_add(1);
+                        Step::Wait(clock.now_us().wrapping_add(self.two_d_wait()))
                     };
                 };
                 let mut drawn = [Rect::default(); MAX_DIRTY];

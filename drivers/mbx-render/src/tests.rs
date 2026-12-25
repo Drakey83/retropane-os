@@ -1088,6 +1088,40 @@ fn over_is_the_x51vs() {
 }
 
 #[test]
+fn each_frames_end_raises_the_line_once_its_fence_is_in() {
+    // V17: off, no edge; on, one for each frame, also when something (a
+    // core reset, the 3D core's set-up) took the enables away between two,
+    // and for a frame the engine is still at when the CPU first looks.
+    let (mut r, _) = gpu();
+    r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));
+    assert!(r.poll());
+    assert_eq!(r.parts().0.regs.edges, 0);
+    r.end_on_line(true);
+    for k in 1..=4u32 {
+        if k == 3 {
+            r.parts().0.regs.write32(MBX + reg::ENABLE, 0x0004);
+        }
+        r.parts().0.regs.hold = true;
+        r.draw(&fill_frame(
+            Rect::new(0, 600, 480, 40),
+            0xFF00_0000 | (k * 0x20_2020),
+        ));
+        assert!(!r.poll(), "the engine is still at it");
+        assert_eq!(r.parts().0.regs.edges, k - 1);
+        r.parts().0.regs.run_held();
+        assert_eq!(r.parts().0.regs.edges, k, "one edge a frame");
+        assert!(r.poll(), "the line woke the CPU with the fence in");
+    }
+    assert_eq!(
+        r.parts().0.regs.reg(MBX + reg::ENABLE),
+        0x8404,
+        "the 3D core's enable kept"
+    );
+    r.end_on_line(false);
+    assert_eq!(r.parts().0.regs.reg(MBX + reg::ENABLE), 0x0004);
+}
+
+#[test]
 fn a_posted_flip_lands_at_line_643_and_the_cpu_does_not_wait() {
     // R610: the scan mid-refresh; the flip returns with the scan where it
     // was (not one look at it), the old picture still shown; the chip takes

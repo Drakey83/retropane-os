@@ -414,7 +414,8 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let done = self.two_d.landed().is_some() || self.two_d.poll();
         let Some(src) = self.two_d.landed() else {
             if !done {
-                return Step::Wait(clock.now_us().wrapping_add(super::TWO_D_POLL_US));
+                self.starts.two_d_looks = self.starts.two_d_looks.wrapping_add(1);
+                return Step::Wait(clock.now_us().wrapping_add(self.two_d_wait()));
             }
             self.composed(at, false);
             self.job = Job::None;

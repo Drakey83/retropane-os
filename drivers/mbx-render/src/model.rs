@@ -81,6 +81,10 @@ pub struct Bus {
     pub ops: u32,
     /// Status reads still to report the FIFO full (a slow engine).
     pub full_reads: u32,
+    /// Status bits the engine has set (the job end's) and nobody cleared.
+    pub status: u32,
+    /// Job ends that raised the interrupt line.
+    pub edges: u32,
     /// A moving scan: `DVLNUM` advances this many lines a read (0: the
     /// scan always in the blanking, at line 642).
     pub scan_step: u32,
@@ -113,6 +117,8 @@ impl Bus {
             xy0: 0,
             ops: 0,
             full_reads: 0,
+            status: 0,
+            edges: 0,
             scan_step: 0,
             line: 0,
             flip_lines: Vec::new(),
@@ -183,6 +189,18 @@ impl Bus {
                     Want::Command
                 }
                 0x7 => Want::Command,
+                // the job-end mark: status bit 10, and the line's edge if
+                // nothing enabled holds it already (night-2700g-line, L2)
+                0xF if w == rp_drv_blit2d::JOB_END => {
+                    let end = rp_drv_blit2d::STATUS_JOB_END;
+                    let en = self.reg(MBX + reg::ENABLE);
+                    let up = en & (1 << 15) != 0 && self.reg(0x018) & 0x8004 == 0x8004;
+                    if up && en & end != 0 && self.status & en & 0x7FFF == 0 {
+                        self.edges += 1;
+                    }
+                    self.status |= end;
+                    Want::Command
+                }
                 0x8 => {
                     self.op = w;
                     if w & (1 << 16) != 0 {
@@ -392,7 +410,7 @@ impl RegisterBus for Bus {
                 self.full_reads -= 1;
                 return 0x00FF_0000 | 1 << 30; // 511 words used: no room
             }
-            return 0;
+            return self.status;
         }
         if offset == rp_drv_mbx_display::reg::DVLNUM {
             if self.scan_step == 0 {
@@ -416,6 +434,9 @@ impl RegisterBus for Bus {
         if offset == rp_drv_mbx_display::reg::GSCADR {
             let line = if self.scan_step == 0 { 642 } else { self.line };
             self.flip_lines.push(line);
+        }
+        if offset == MBX + reg::CLEAR {
+            self.status &= !value;
         }
         if (PORT..PORT + PORT_SIZE).contains(&offset) {
             if self.hold {

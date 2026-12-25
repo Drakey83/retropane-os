@@ -65,8 +65,17 @@
 pub mod model;
 
 use rp_draw::{Argb, Cmd, Drawn, Frame, LayerOp, MAX_CMDS, MAX_DIRTY, Rect, Renderer};
-use rp_drv_blit2d::{self as cmd, BLEND_DELL_TEXT, Engine, Format, OP_BLEND, ROP_SRCCOPY};
+use rp_drv_blit2d::{
+    self as cmd, BLEND_DELL_TEXT, Engine, Format, MBX, OP_BLEND, ROP_SRCCOPY, reg,
+};
 use rp_hal_api::RegisterBus;
+
+/// `0x130` bit 15: the MBX core's master interrupt enable.
+const IRQ_MASTER: u32 = 1 << 15;
+/// The 2700G's `MINTENABLE`, and the value that lets only the MBX core onto
+/// the line (bit 15 the master, bit 2 the core).
+const MINTENABLE: usize = 0x018;
+const MINT_MBX: u32 = 0x8004;
 
 /// Screen width.
 pub const W: u16 = 480;
@@ -737,6 +746,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// Where a flip's register list is kept ([`Self::post_flips`]; `None`:
     /// the CPU writes each flip in the blanking).
     flip_list: Option<usize>,
+    /// Each frame ends with the engine's job-end mark, raised on the
+    /// 2700G's interrupt line ([`Self::end_on_line`]).
+    line_end: bool,
     /// The background's hash (None: not built).
     bg_hash: Option<u32>,
     /// The hoisted commands the background holds: each one's key (its
@@ -937,6 +949,7 @@ macro_rules! renderer_start {
             pending: None,
             vsync_due: false,
             flip_list: None,
+            line_end: false,
             bg_hash: None,
             bg_keys: [(0, Rect::new(0, 0, 0, 0)); MAX_CMDS],
             bg_n: 0,
@@ -1385,12 +1398,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 self.copy_as(narrow(dst), narrow(if lit { floor.1 } else { floor.0 }), r);
             }
         });
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        self.last.words += fence.len() as u32;
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         if self.dropping {
             self.fresh = 2;
         }
@@ -1753,6 +1761,59 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             {}
         }
         self.flip_list = at;
+    }
+
+    /// From now on each frame's end also raises the 2700G's interrupt line
+    /// (GPIO85, a falling or rising edge the caller's to claim), so the
+    /// caller sleeps until the engine is done in place of looking for its
+    /// fence (V17: run night-2700g-line on the X51v, 400 of 400 jobs, never
+    /// before the fence, the CPU awake 4-8 us a job). The fence stays what
+    /// says a frame is done ([`Renderer::poll`]): the line only wakes, and
+    /// one that never comes must cost no more than the caller's own next
+    /// look. Off by default.
+    pub fn end_on_line(&mut self, on: bool) {
+        if self.line_end && !on {
+            let en = self.e.regs.read32(MBX + reg::ENABLE);
+            self.e
+                .regs
+                .write32(MBX + reg::ENABLE, en & !(IRQ_MASTER | cmd::STATUS_JOB_END));
+        }
+        self.line_end = on;
+    }
+
+    /// Whether frames end on the interrupt line ([`Self::end_on_line`]).
+    #[must_use]
+    pub const fn ends_on_line(&self) -> bool {
+        self.line_end
+    }
+
+    /// The end of a frame's commands: its fence (returned), and with
+    /// [`Self::end_on_line`] the job-end mark behind it, whose bit is
+    /// cleared first: left set, it would hide this frame's edge (L2). The
+    /// enables are written only when something took them away (a reset, the
+    /// 3D core's set-up), and only the MBX core's, so the display's events
+    /// can't hold the line.
+    fn seal(&mut self) -> u32 {
+        let n = self.e.next_fence();
+        // (sent for a frame being dropped too: its fence is what ends it)
+        let fence = cmd::fence(self.l.fence, n);
+        self.last.words += fence.len() as u32;
+        if self.e.submit(&fence).is_err() && !self.dropping {
+            self.drop_frame();
+        }
+        if self.line_end && !self.dropping {
+            const WANT: u32 = IRQ_MASTER | cmd::STATUS_JOB_END;
+            let en = self.e.regs.read32(MBX + reg::ENABLE);
+            if en & WANT != WANT {
+                self.e.regs.write32(MBX + reg::ENABLE, en | WANT);
+                self.e.regs.write32(MINTENABLE, MINT_MBX);
+            }
+            self.e.regs.write32(MBX + reg::CLEAR, cmd::STATUS_JOB_END);
+            // (the batch's end behind it: the emulator's fork, rp-v0.55.0,
+            // doesn't know the mark and skips to the next one)
+            self.submit(&[cmd::JOB_END, cmd::FLUSH]);
+        }
+        n
     }
 
     /// Points the plane at picture `k`, in the vertical blanking (R113 on
@@ -3517,11 +3578,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.depth = Some(d);
         self.depth_next = true;
         self.layer_held = [None; 2];
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         self.pending = Some((back, n, (self.now)()));
         self.pending_whole = false;
         self.pending_dropped = self.dropping;
@@ -3654,11 +3711,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if !band_on.is_empty() {
             self.copy_as(narrow(dst), narrow(inner), band_on);
         }
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         self.pending = Some((back, n, (self.now)()));
         let landing = card.is_none();
         // What the picture holds once this lands (nothing after a frame
@@ -4214,12 +4267,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // Queued even for a dropped frame: when it lands, the engine has
         // caught up (no reset needed); if it never does, `draw`'s wait
         // counts a stall and resets.
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        self.last.words += fence.len() as u32;
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         if self.dropping {
             // Its partial work may be in the background or a cached area
             // (marked made as the frame went on), and in the picture: all

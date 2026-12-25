@@ -294,6 +294,13 @@ pub(super) fn leave_pass(
             gfx.starts().flips_no_window,
             super::OptPair(gfx.copy_times())
         );
+        let _ = rp_logln!(
+            RunLog,
+            "gpu line (V17): 2D ends on it {}, {} wakes; {} looks found the 2D engine still at it",
+            gfx.two_d().ends_on_line(),
+            super::GPU_WAKES.with(|n| *n),
+            gfx.starts().two_d_looks
+        );
         for (line, rects, n, band) in &ls.windowless[..ls.windowless_n] {
             let _ = rp_logln!(
                 RunLog,
