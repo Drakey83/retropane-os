@@ -66,6 +66,10 @@ pub struct Pipe {
     /// R1051: the dock's second pipe (`RPNET PIPE2`), the side connection
     /// beside the station's (covers and lists while a station plays).
     pub lane2: bool,
+    /// The room the last question for bytes gave, and whether its answer
+    /// filled it (R1098: more waits at the PC).
+    gave: usize,
+    behind: bool,
 }
 
 impl Pipe {
@@ -86,6 +90,8 @@ impl Pipe {
             host: [0; HOST_MAX],
             host_n: 0,
             lane2: false,
+            gave: 0,
+            behind: false,
         }
     }
 
@@ -99,6 +105,7 @@ impl Pipe {
 
     fn clear(&mut self) {
         (self.out_n, self.in_at, self.in_n, self.call_n) = (0, 0, 0, 0);
+        (self.gave, self.behind) = (0, false);
         self.heard = None;
     }
 
@@ -136,7 +143,8 @@ impl Pipe {
                 let room = line.b.len().saturating_sub(32);
                 let n = self.out_n.min(room);
                 // (the answer's most: the room for the PC's bytes)
-                line.put(b"RPNET PIPE DATA ", &[n, self.room_in()]);
+                self.gave = self.room_in();
+                line.put(b"RPNET PIPE DATA ", &[n, self.gave]);
                 &self.out[..n]
             }
             State::Shut(false) => {
@@ -177,6 +185,7 @@ impl Pipe {
                 self.inb.copy_within(self.in_at..self.in_n, 0);
                 self.in_n -= self.in_at;
                 self.in_at = 0;
+                self.behind = self.gave > 0 && body.len() >= self.gave;
                 let k = body.len().min(ROOM - self.in_n);
                 self.inb[self.in_n..self.in_n + k].copy_from_slice(&body[..k]);
                 self.in_n += k;
@@ -192,6 +201,13 @@ impl Pipe {
     #[must_use]
     pub const fn room_in(&self) -> usize {
         ROOM - (self.in_n - self.in_at)
+    }
+
+    /// R1098: the last answer filled the room it was given: more of the
+    /// stream waits at the PC.
+    #[must_use]
+    pub const fn behind(&self) -> bool {
+        self.behind && matches!(self.state, State::Up(_))
     }
 
     /// Whether the stream is open and waits for no answer.
@@ -501,19 +517,29 @@ impl<const RX: usize> Net<RX> {
     }
 }
 
+/// The station's turns to the side's one while it is behind (R1098).
+pub const BEHIND_TURNS: u8 = 3;
+
 /// R1051 (kit 8's relay log: the side's search sent once, then never
 /// asked for its answer while a playing station had a question every
 /// turn): the relay's turn between the station's pipe and the side's, the
 /// one asked last going second; a pipe with nothing to ask gives its turn
-/// to the other. `last_side`: whose question went last, kept between
-/// turns; the answer: the question's length, and whether it is the side's.
+/// to the other. `since`: the station's questions since the side's last,
+/// kept between turns; the answer: the question's length, and whether it
+/// is the side's.
+///
+/// R1098 (kit 15, the owner: "radio started breaking up a bit"; a 320K
+/// station ran dry while its song's cover came on the side): a station
+/// with more waiting at the PC (`behind`) has [`BEHIND_TURNS`] turns to the
+/// side's one, so its sound goes first and the cover still comes.
 pub fn take_turns(
-    last_side: &mut bool,
+    since: &mut u8,
+    behind: bool,
     out: &mut [u8],
     station: impl FnOnce(&mut [u8]) -> Option<usize>,
     side: impl FnOnce(&mut [u8]) -> Option<usize>,
 ) -> Option<(usize, bool)> {
-    let got = if *last_side {
+    let got = if *since < if behind { BEHIND_TURNS } else { 1 } {
         match station(out) {
             Some(n) => Some((n, false)),
             None => side(out).map(|n| (n, true)),
@@ -524,8 +550,8 @@ pub fn take_turns(
             None => station(out).map(|n| (n, false)),
         }
     };
-    if let Some((_, s)) = got {
-        *last_side = s;
+    if let Some((_, side)) = got {
+        *since = if side { 0 } else { since.saturating_add(1) };
     }
     got
 }
@@ -536,20 +562,30 @@ mod tests {
     /// through every other turn; an idle side never costs the station one.
     #[test]
     fn the_two_pipes_take_turns() {
-        let mut last = false;
+        let mut last = 1;
         let mut out = [0u8; 4];
         let mut seen = std::vec::Vec::new();
         for _ in 0..6 {
             let (_, side) =
-                super::take_turns(&mut last, &mut out, |_| Some(1), |_| Some(2)).unwrap();
+                super::take_turns(&mut last, false, &mut out, |_| Some(1), |_| Some(2)).unwrap();
             seen.push(side);
         }
         assert_eq!(seen, [true, false, true, false, true, false]);
+        // R1098: behind, three of the station's to one of the side's
+        seen.clear();
+        for _ in 0..8 {
+            let (_, side) =
+                super::take_turns(&mut last, true, &mut out, |_| Some(1), |_| Some(2)).unwrap();
+            seen.push(side);
+        }
+        let one = [false, false, true, false, false, false, true, false];
+        assert_eq!(seen, one, "the side's still comes, one in four");
         for _ in 0..4 {
-            let (_, side) = super::take_turns(&mut last, &mut out, |_| Some(1), |_| None).unwrap();
+            let (_, side) =
+                super::take_turns(&mut last, true, &mut out, |_| Some(1), |_| None).unwrap();
             assert!(!side, "an idle side gives every turn to the station");
         }
-        assert!(super::take_turns(&mut last, &mut out, |_| None, |_| None).is_none());
+        assert!(super::take_turns(&mut last, true, &mut out, |_| None, |_| None).is_none());
     }
 
     use super::*;
@@ -557,6 +593,30 @@ mod tests {
     fn ask(p: &mut Pipe, poll: bool) -> Option<std::vec::Vec<u8>> {
         let mut out = [0u8; 600];
         p.ask(&mut out, poll).map(|n| out[..n].to_vec())
+    }
+
+    /// R1098: an answer that filled its room says more waits; a shorter one
+    /// says the stream is caught up, and a full buffer is not behind.
+    #[test]
+    fn a_full_answer_says_more_waits() {
+        let mut net = Net::<1024>::new([0; 6]);
+        net.dock = true;
+        assert!(net.dial(b"example.com"));
+        let s = net.connect(([0; 4], 80), 1, 2).unwrap();
+        ask(&mut net.pipe, false).unwrap();
+        net.pipe.answered(true, b"");
+        assert!(!net.pipe.behind());
+        ask(&mut net.pipe, true).unwrap();
+        net.pipe.answered(true, &[7; ROOM]);
+        assert!(net.pipe.behind());
+        ask(&mut net.pipe, true).unwrap();
+        net.pipe.answered(true, &[]);
+        assert!(!net.pipe.behind(), "no room given: full, not behind");
+        let mut b = [0u8; ROOM];
+        assert_eq!(net.tcp(s).unwrap().read(&mut b), ROOM);
+        ask(&mut net.pipe, true).unwrap();
+        net.pipe.answered(true, &[7; 100]);
+        assert!(!net.pipe.behind(), "all there was");
     }
 
     /// R1046: an internet host dialed over the dock (no lookup, no call):

@@ -1520,9 +1520,13 @@ pub(super) fn bt_pass(
     // its samples two ticks apart, through every frame of a drag in
     // the Wireless app for 4 s), the rest taken in the idle passes
     // (R888: 10 ms a pass while a join waits on it, done in seconds)
-    let ticks = if crate::oswifi::seed_wanted() {
+    // (R1099: a station waiting on it takes the join's pace in the idle
+    // passes, the ordinary one under frames)
+    let wanted = crate::osradio::active();
+    let frame = shell.needs_frame();
+    let ticks = if crate::oswifi::seed_wanted() || wanted && !frame {
         320
-    } else if shell.needs_frame() {
+    } else if frame && !wanted {
         24
     } else {
         96
@@ -1602,6 +1606,10 @@ pub(super) fn bt_pass(
     }
     out
 }
+
+/// When the generator's seeding begins by itself (R1099): the start's own
+/// reads and first frames are over.
+const SEED_AT_MS: u64 = 6_000;
 
 /// Wi-Fi once round the loop (R681): the Wireless app's asks (taken
 /// here when Bluetooth isn't there to read the queue), then the
@@ -1720,14 +1728,19 @@ pub(super) fn wifi_pass(
     // station's connection needs the generator (ports, sequence, TLS)
     // over the dock as over the air, and it was seeded only when Wi-Fi
     // switched on: seeded as soon as a station or a list is wanted
-    if crate::osradio::active()
+    // R1099 (kit 15, today-0275: I-Radio Jakarta "Connecting" till the
+    // owner turned the dial away, the station's answer 0.2 s from the PC;
+    // it waited for the generator, 4.4 s of work begun only once wanted):
+    // begun in the quiet after the start, so it is ready before a station,
+    // a join or a pairing asks
+    if (crate::osradio::active() || still && now_ms >= SEED_AT_MS)
         && let Some(b) = bt.as_deref_mut()
         && b.rng.is_none()
         && b.seeding.is_none()
     {
         let _ = writeln!(
             RunLog,
-            "radio: the generator seeded for the station (R1046)"
+            "radio: the generator's seeding began at {now_ms} ms (R1046, R1099)"
         );
         b.seeding = rp_wifi_x51v::Seeding::start(&mut RunLog);
     }

@@ -223,22 +223,32 @@ pub fn is_docked() -> bool {
 #[cfg_attr(target_os = "none", optimize(size))]
 pub fn pipe_ask(out: &mut [u8], poll: bool) -> Option<usize> {
     // R1051: the two take turns (`rp_player::dock::take_turns`)
-    let mut last = LAST_SIDE.with(|l| *l);
+    let mut since = SINCE_SIDE.with(|l| *l);
+    let behind = pipe_behind();
     let got = rp_player::dock::take_turns(
-        &mut last,
+        &mut since,
+        behind,
         out,
         |o| R.with(|r| r.station.pipe().ask(o, poll)),
         |o| side(|s| s.pipe().ask(o, poll)).flatten(),
     );
-    LAST_SIDE.with(|l| *l = last);
+    SINCE_SIDE.with(|l| *l = since);
     let (n, was_side) = got?;
     SIDE_ASKED.with(|a| *a = was_side);
     Some(n)
 }
 
-/// R1051: which lane the relay's last question was from (the next turn
-/// the other's first); [`SIDE_ASKED`] says whose answer is awaited.
-static LAST_SIDE: rt::Global<bool> = rt::Global::new(false);
+/// R1098: more of the station waits at the PC than its last answer held
+/// (asked for again at once, and before the side's).
+#[must_use]
+pub fn pipe_behind() -> bool {
+    R.with(|r| r.station.pipe().behind())
+}
+
+/// R1051: the station's questions to the relay since the side's last
+/// (`rp_player::dock::take_turns`); [`SIDE_ASKED`] says whose answer is
+/// awaited.
+static SINCE_SIDE: rt::Global<u8> = rt::Global::new(1);
 
 /// H1: the relay's answer to the pipe's question.
 #[cfg_attr(target_os = "none", optimize(size))]

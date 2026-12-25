@@ -1075,9 +1075,14 @@ pub fn play(
                 _ => {}
             },
             Item::Frame { t } => {
-                // Its pictures not defined yet, taken from further on.
+                // Its pictures not defined yet, taken from further on: every
+                // one of them (R1100, the owner, 2026-12-24: "the mini
+                // gartbrooks video player doesnt always display the album
+                // art": `frame` stops at the first it lacks, so a page that
+                // opened with two late pictures lost the second, and its
+                // layer kept the hole for as long as the page stood).
                 let missing = std::cell::RefCell::new(Vec::new());
-                let _ = p.frame(&mut frame, &|k| {
+                let _ = p.frame_without(&mut frame, &|k| {
                     let h = map.get(&k).copied();
                     if h.is_none() {
                         missing.borrow_mut().push(k);
@@ -2283,28 +2288,31 @@ mod tests {
     /// R890: a frame recorded before a big picture it shows is whole
     /// (the device sends a picture a share a frame, and no longer drops
     /// the frames meanwhile: up to 269 of 598 in the owner's recordings)
-    /// plays with the picture, read ahead from further on in the file.
+    /// plays with the picture, read ahead from further on in the file; and
+    /// with two such, both (R1100: the second was left out).
     #[test]
     fn a_frame_recorded_before_its_picture_is_whole_plays_with_it() {
         use rp_draw::pics::Pics;
         use rp_draw::{Cmd, Rect};
         let (w, h) = (128u16, 96u16); // three frames' shares
         let block: &'static mut [u32] =
-            Box::leak(vec![0u32; Pics::words(&[(w, h, 1)])].into_boxed_slice());
-        let store: &'static Pics<'static> = Box::leak(Box::new(Pics::new(block, &[(w, h, 1)])));
-        let pic = store.alloc(w, h).unwrap();
+            Box::leak(vec![0u32; Pics::words(&[(w, h, 2)])].into_boxed_slice());
+        let store: &'static Pics<'static> = Box::leak(Box::new(Pics::new(block, &[(w, h, 2)])));
+        let both = [store.alloc(w, h).unwrap(), store.alloc(w, h).unwrap()];
         // green under noise in the low bits: it doesn't squeeze, so it
         // still takes three frames' shares (R906 charges the squeezed
         // words; a plain fill went whole in the first)
-        store.write(pic, |px| {
-            let mut x = 0x1234_5678u32;
-            for p in px.iter_mut() {
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
-                *p = 0xFF00_FF00 | (x & 0x00FF_00FF) | (x >> 8 & 0x1F00);
-            }
-        });
+        let mut x = 0x1234_5678u32;
+        for pic in both {
+            store.write(pic, |px| {
+                for p in px.iter_mut() {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    *p = 0xFF00_FF00 | (x & 0x00FF_00FF) | (x >> 8 & 0x1F00);
+                }
+            });
+        }
         let words = |p, f: &mut dyn FnMut(&[u32])| store.read(p, |w| f(w)).is_some();
         let frame = |n: u32, with: bool| {
             let mut f = rp_draw::Frame::new();
@@ -2314,7 +2322,9 @@ mod tests {
                 color: 0xFF00_0000 | n,
             });
             if with {
-                f.push(Cmd::Pic { x: 0, y: 0, pic });
+                for (x, pic) in [(0, both[0]), (200, both[1])] {
+                    f.push(Cmd::Pic { x, y: 0, pic });
+                }
             }
             f
         };
@@ -2332,14 +2342,15 @@ mod tests {
         let mut shown = Vec::new();
         let wall = vec![0u8; rp_today::WALLPAPER_BYTES];
         play(&file.0, Some(&wall), new_pics(), &mut |t, s| {
-            shown.push((t, s[(10 * 480 + 10) * 3 + 1]));
+            let green = |x: usize| s[(10 * 480 + x) * 3 + 1];
+            shown.push((t, green(10).min(green(210))));
         })
         .unwrap();
         let after: Vec<_> = shown.iter().filter(|x| x.0 >= 66).collect();
         assert_eq!(after.len(), 6, "{shown:?}");
         assert!(
             after.iter().all(|x| x.1 > 240),
-            "the picture in each: {shown:?}"
+            "both pictures in each: {shown:?}"
         );
     }
 

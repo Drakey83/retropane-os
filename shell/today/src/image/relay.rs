@@ -239,8 +239,12 @@ pub(super) fn relay_pass(
             && n.got == l
         {
             crate::osradio::pipe_answered(true, &ls.net_buf[..l]);
+            // R1098: a station with more waiting is asked again at once
+            let behind = crate::osradio::pipe_behind();
             PIPE_GAP.with(|g| {
-                *g = if l > 0 {
+                *g = if behind {
+                    0
+                } else if l > 0 {
                     PIPE_POLL_MS
                 } else {
                     (*g * 2).min(PIPE_POLL_MAX_MS)

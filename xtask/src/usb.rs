@@ -1326,7 +1326,11 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
              benchmarks on the device. Add --force to send it anyway."
         ));
     }
-    if what == "rp-today" {
+    // R1097: a staged kit loaded by its file (`target/os/rp-today.bin`) is
+    // rp-today all the same: kit 15 went without its relay and its long
+    // wait, and the Axim had no internet for its first two minutes
+    let today = is_today(what);
+    if today {
         icon_packs(root)?;
     }
     if !force {
@@ -1340,7 +1344,7 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
     // internet: the owner, 2026-10-31). It ends when the image's port goes.
     // While it runs, a file says so, and the wait for the run's log
     // leaves the port to it (`load_script_opts`).
-    let shell = what == "rp-today" || wants_relay(&payload);
+    let shell = today || wants_relay(&payload);
     if shell {
         LONG_RUN_WAIT.store(SHELL_WAIT_SECS, std::sync::atomic::Ordering::Relaxed);
     }
@@ -2999,6 +3003,15 @@ mod format_tests {
         assert_eq!(autorun_icon(b"label=X51V"), None);
     }
 
+    /// R1097: a staged kit loaded by its file has rp-today's relay and wait.
+    #[test]
+    fn a_staged_kit_is_rp_today() {
+        assert!(super::is_today("rp-today"));
+        assert!(super::is_today("target/os/rp-today.bin"));
+        assert!(!super::is_today("target/os/os.bin"));
+        assert!(!super::is_today("rp-light"));
+    }
+
     #[test]
     fn an_image_that_asks_for_the_relay_gets_it_whatever_its_name() {
         assert!(super::wants_relay(
@@ -3206,6 +3219,13 @@ try {{
     }
     let _ = std::fs::remove_file(&req);
     Err("RetroPane didn't go back to the loader in 30 s (is a development image running with its USB up?)".into())
+}
+
+/// Whether `what` (an image's name, or its file) is rp-today (R1097).
+fn is_today(what: &str) -> bool {
+    Path::new(what)
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("rp-today"))
 }
 
 /// Whether an image waits for the dock's relay: it holds the line it logs
