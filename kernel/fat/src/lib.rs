@@ -2214,6 +2214,37 @@ impl<D: BlockDevice> Volume<D> {
         })
     }
 
+    /// Every run of a file's sectors, in the file's order: `f` is given
+    /// each one's first sector and how many, and says whether to go on.
+    /// The file's size. For a file read at any place for a long time (a
+    /// film): its chain is followed once, whatever pieces it lies in.
+    #[optimize(size)]
+    pub fn runs(&mut self, path: &str, f: &mut dyn FnMut(u32, u32) -> bool) -> Result<u64, Error> {
+        let file = self.find(path)?;
+        let size = u64::from(file.size);
+        let mut left = file.size.div_ceil(self.sectors_per_cluster * SECTOR as u32);
+        let mut c = file.first_cluster;
+        while left > 0 {
+            if !self.valid_cluster(c) {
+                return Err(Error::Corrupt);
+            }
+            let (first, mut run) = (c, 1);
+            left -= 1;
+            while left > 0 {
+                let n = self.next_cluster(c)?.ok_or(Error::Corrupt)?;
+                if n != c + 1 {
+                    c = n;
+                    break;
+                }
+                (c, run, left) = (n, run + 1, left - 1);
+            }
+            if !f(self.cluster_lba(first), run * self.sectors_per_cluster) {
+                break;
+            }
+        }
+        Ok(size)
+    }
+
     #[optimize(size)]
     fn put_fill(
         &mut self,
@@ -2810,6 +2841,15 @@ impl<D: BlockDevice> AnyVolume<D> {
         match self {
             Self::Fat(v) => v.extent(path),
             Self::ExFat(v) => v.extent(path),
+        }
+    }
+
+    /// Every run of a file's sectors, in order (`Volume::runs`).
+    #[optimize(size)]
+    pub fn runs(&mut self, path: &str, f: &mut dyn FnMut(u32, u32) -> bool) -> Result<u64, Error> {
+        match self {
+            Self::Fat(v) => v.runs(path, f),
+            Self::ExFat(v) => v.runs(path, f),
         }
     }
 

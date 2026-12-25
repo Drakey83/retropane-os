@@ -1061,6 +1061,47 @@ impl<D: BlockDevice> ExVolume<D> {
         })
     }
 
+    /// Every run of a file's sectors, in the file's order, as
+    /// [`crate::Volume::runs`] gives them.
+    #[optimize(size)]
+    pub fn runs(&mut self, path: &str, f: &mut dyn FnMut(u32, u32) -> bool) -> Result<u64, Error> {
+        let file = self.find(path)?;
+        if file.is_dir {
+            return Err(Error::NotFound);
+        }
+        let each = self.cluster_bytes() as u64;
+        let mut left = u32::try_from(file.size.div_ceil(each)).map_err(|_| Error::Corrupt)?;
+        if left > self.clusters {
+            return Err(Error::Corrupt);
+        }
+        let mut c = file.first_cluster;
+        while left > 0 {
+            if !self.valid_cluster(c) {
+                return Err(Error::Corrupt);
+            }
+            let (first, mut run) = (c, 1);
+            left -= 1;
+            if file.contiguous {
+                run += core::mem::take(&mut left);
+                if !self.valid_cluster(first + run - 1) {
+                    return Err(Error::Corrupt);
+                }
+            }
+            while left > 0 {
+                let n = self.fat_next(c)?.ok_or(Error::Corrupt)?;
+                if n != c + 1 {
+                    c = n;
+                    break;
+                }
+                (c, run, left) = (n, run + 1, left - 1);
+            }
+            if !f(self.cluster_lba(first), run * (each / SECTOR as u64) as u32) {
+                break;
+            }
+        }
+        Ok(file.size)
+    }
+
     /// Replaces or creates `path` (as [`Self::put`]) holding `bytes` zeros
     /// in one run of clusters, and returns where: see [`Reserved`]. A
     /// volume with no free run that long gives [`Error::Fragmented`] (the
