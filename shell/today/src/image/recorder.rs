@@ -610,8 +610,16 @@ pub(super) fn rec_stop(
         let flushed = ring.finish(&mut |at, d| rp_today::rec::piece(&mut *c, start, &st, at, d));
         flush = rt::ticks().wrapping_sub(t_end);
         // Cut to what it wrote either way (the run's rest freed).
-        let cut =
-            rp_today::rec::finish(&mut *c, start, rp_today::rec::path(&live.name), len).is_ok();
+        let cut = rp_today::cardread::with(|scratch| {
+            rp_today::rec::finish(
+                &mut *c,
+                start,
+                rp_today::rec::path(&live.name),
+                len,
+                scratch,
+            )
+        })
+        .is_ok();
         flushed && cut
     });
     let stop = rt::ticks().wrapping_sub(t_end);
@@ -631,7 +639,7 @@ pub(super) fn rec_stop(
     }
     let _ = rp_logln!(
         RunLog,
-        "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames, {} same skipped, {} before their pictures (R890), {} waited, tables restarted {}, {} defining before the first, {} bytes defined; CPU {} us a frame, {} us at most at once, card {} ms, the stop {} ms ({} of it the last of the ring); {} bytes of a station's sound lost{})",
+        "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames, {} same skipped, {} before their pictures (R890), {} waited, {} fonts and images made way, {} defining before the first, {} bytes defined; CPU {} us a frame, {} us at most at once, card {} ms, the stop {} ms ({} of it the last of the ring); {} bytes of a station's sound lost{})",
         if ok { "saved" } else { "NOT saved" },
         rp_today::rec::path(&live.name),
         r.rec.frames,

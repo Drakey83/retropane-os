@@ -2021,6 +2021,47 @@ fn a_run_found_a_step_at_a_time_is_claimed_whole_then_cut_to_its_length() {
     }
 }
 
+/// R1075: cut through a scratch, the card is byte for byte what the cut a
+/// sector at a time leaves, for a file in one run and for one in pieces
+/// (the slow way takes over at the jump), on every format.
+#[test]
+fn truncate_through_a_scratch_leaves_the_same_card() {
+    for (fs, sectors, cluster) in [
+        (crate::mkfs::Fs::Fat12, 4096, 512),
+        (crate::mkfs::Fs::Fat16, 64 * 1024 * 1024 / 512, 4096),
+        (crate::mkfs::Fs::Fat32, 64 * 1024 * 1024 / 512, 512),
+        (crate::mkfs::Fs::ExFat, 64 * 1024 * 1024 / 512, 4096),
+    ] {
+        for keep in [0u32, 1, 3 * cluster] {
+            let mut cards = Vec::new();
+            for room in [0usize, 512, 4096] {
+                let (d, base) = small_fat(fs, sectors, cluster);
+                let mut v = AnyVolume::mount(d, base).unwrap();
+                let mut scratch = vec![0u8; 4096];
+                // holes for the second file to be written into pieces
+                for n in 0..4u8 {
+                    let p = format!("h{n}.bin");
+                    v.put(&p, &pattern(9 * cluster as usize, n), &mut scratch)
+                        .unwrap();
+                }
+                v.remove("h0.bin").unwrap();
+                v.remove("h2.bin").unwrap();
+                let data = pattern(700 * cluster as usize, 3);
+                v.put("run.bin", &data, &mut scratch).unwrap();
+                v.put("two.bin", &data, &mut scratch).unwrap();
+                for f in ["run.bin", "two.bin"] {
+                    v.truncate_in(f, keep, &mut scratch[..room]).unwrap();
+                    assert_eq!(read_any(&mut v, f), data[..keep as usize], "{fs:?} {f}");
+                }
+                assert_eq!(read_any(&mut v, "h3.bin"), pattern(9 * cluster as usize, 3));
+                cards.push(any_health(&mut v).used);
+            }
+            assert_eq!(cards[0], cards[1], "{fs:?} {keep}");
+            assert_eq!(cards[0], cards[2], "{fs:?} {keep}");
+        }
+    }
+}
+
 /// `truncate`'s edges: no longer is a no-op, a cluster boundary keeps
 /// exactly those clusters, zero empties the file (no first cluster), a
 /// missing file or a folder is refused; the card clean after each.

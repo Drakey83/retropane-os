@@ -1080,8 +1080,19 @@ impl<D: BlockDevice> Volume<D> {
     /// Frees a chain from `head` (both FATs).
     #[optimize(size)]
     fn free_chain(&mut self, head: u32) -> Result<(), Error> {
-        let mut c = head;
-        let mut freed = 0u32;
+        self.free_chain_in(head, &mut [])
+    }
+
+    /// [`Self::free_chain`], the chain's first run (clusters one after the
+    /// other: a recording's claim, R1075) through `scratch`, as many FAT
+    /// sectors a command as it holds: a stop freed 64 MiB a sector at a
+    /// time, each written twice, 0.4 s with the screen waiting.
+    #[optimize(size)]
+    fn free_chain_in(&mut self, head: u32, scratch: &mut [u8]) -> Result<(), Error> {
+        let (mut c, mut freed) = self.free_run(head, scratch)?;
+        if c == 0 {
+            return self.fsinfo_adjust(i64::from(freed), None);
+        }
         while self.valid_cluster(c) {
             let next = self.fat_get(c)?;
             self.fat_set(c, 0)?;
@@ -1093,6 +1104,57 @@ impl<D: BlockDevice> Volume<D> {
         }
         self.fat_flush()?;
         self.fsinfo_adjust(freed as i64, None)
+    }
+
+    /// Frees the clusters following one another from `head`: the next of the
+    /// chain (0: it ended here) and how many were freed. None without a
+    /// sector of `scratch`, or on FAT12 (entries across two sectors).
+    #[optimize(size)]
+    fn free_run(&mut self, head: u32, scratch: &mut [u8]) -> Result<(u32, u32), Error> {
+        let per = (scratch.len() / SECTOR) as u32;
+        if self.kind == FatKind::Fat12 || per == 0 || !self.valid_cluster(head) {
+            return Ok((head, 0));
+        }
+        // The cache written out and let go: the span is written past it.
+        self.fat_flush()?;
+        self.fat_cached = None;
+        let wide = self.kind.width() == 4;
+        let (mut c, mut freed) = (head, 0);
+        loop {
+            let (sec, _) = self.fat_at(c)?;
+            let k = per.min(self.fat_sectors - sec);
+            let buf = &mut scratch[..k as usize * SECTOR];
+            self.dev.read_blocks(self.fat_start + sec, buf)?;
+            let hi = (2 + self.clusters).min(self.kind.first_at((sec + k) * SECTOR as u32));
+            let (from, mut next) = (c, c);
+            while next == c && c < hi {
+                let at = (self.kind.offset(c) - sec * SECTOR as u32) as usize;
+                let raw = if wide {
+                    le32(buf, at) & FAT_MASK
+                } else {
+                    u32::from(le16(buf, at))
+                };
+                entry_put(self.kind, buf, at, c, 0);
+                next = raw;
+                c += 1;
+                freed += 1;
+            }
+            // (only the sectors changed)
+            let (last, _) = self.fat_at(c - 1)?;
+            let used = &buf[..(last + 1 - sec) as usize * SECTOR];
+            for copy in 0..self.fats {
+                self.dev
+                    .write_blocks(self.fat_start + copy * self.fat_sectors + sec, used)?;
+            }
+            debug_assert!(c > from);
+            if next != c {
+                // its end, or a jump elsewhere for the slow way
+                return Ok((if self.valid_cluster(next) { next } else { 0 }, freed));
+            }
+            if !self.valid_cluster(c) {
+                return Ok((0, freed));
+            }
+        }
     }
 
     /// The first run of `need` (at least one) consecutive free clusters at
@@ -1293,6 +1355,16 @@ impl<D: BlockDevice> Volume<D> {
     /// [`Error::NotFound`], or the device's.
     #[optimize(size)]
     pub fn truncate(&mut self, path: &str, len: u32) -> Result<(), Error> {
+        self.truncate_in(path, len, &mut [])
+    }
+
+    /// [`Self::truncate`], the clusters freed through `scratch`
+    /// ([`Self::free_chain_in`]).
+    ///
+    /// # Errors
+    /// As [`Self::truncate`].
+    #[optimize(size)]
+    pub fn truncate_in(&mut self, path: &str, len: u32, scratch: &mut [u8]) -> Result<(), Error> {
         let f = self.find(path)?;
         if len >= f.size {
             return Ok(());
@@ -1312,7 +1384,7 @@ impl<D: BlockDevice> Volume<D> {
             return Ok(());
         }
         if keep == 0 {
-            return self.free_chain(f.first_cluster);
+            return self.free_chain_in(f.first_cluster, scratch);
         }
         let mut c = f.first_cluster;
         for _ in 1..keep {
@@ -1326,7 +1398,7 @@ impl<D: BlockDevice> Volume<D> {
         self.fat_set(c, EOC)?;
         self.fat_flush()?;
         if self.valid_cluster(next) {
-            self.free_chain(next)?;
+            self.free_chain_in(next, scratch)?;
         }
         Ok(())
     }
@@ -2684,8 +2756,17 @@ impl<D: BlockDevice> AnyVolume<D> {
     /// As [`Volume::truncate`].
     #[optimize(size)]
     pub fn truncate(&mut self, path: &str, len: u32) -> Result<(), Error> {
+        self.truncate_in(path, len, &mut [])
+    }
+
+    /// [`Self::truncate`] through `scratch` ([`Volume::truncate_in`]).
+    ///
+    /// # Errors
+    /// The card's.
+    #[optimize(size)]
+    pub fn truncate_in(&mut self, path: &str, len: u32, scratch: &mut [u8]) -> Result<(), Error> {
         match self {
-            Self::Fat(v) => v.truncate(path, len),
+            Self::Fat(v) => v.truncate_in(path, len, scratch),
             Self::ExFat(v) => v.truncate(path, u64::from(len)),
         }
     }

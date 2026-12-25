@@ -24,6 +24,8 @@ use rp_hal_api::BlockDevice;
 /// The ring: 224 KiB (a minute of a busy screen's frames, or the first
 /// pictures' definitions, held until the screen is still).
 pub const RING: usize = 224 * 1024;
+/// What the full ring writes to make room, in one card command.
+const FULL: usize = 32 * 1024;
 
 /// A station's sound on its way into the ring: 32 KiB, over a second of a
 /// 192K station with the loop away (an app opening), out of the ring's 256
@@ -268,8 +270,15 @@ pub fn claim<D: BlockDevice>(
 /// The card's.
 #[inline(never)]
 #[optimize(size)]
-pub fn finish<D: BlockDevice>(card: D, start: u32, path: &str, len: usize) -> Result<(), Error> {
-    AnyVolume::mount(card, start)?.truncate(path, u32::try_from(len).unwrap_or(u32::MAX))
+pub fn finish<D: BlockDevice>(
+    card: D,
+    start: u32,
+    path: &str,
+    len: usize,
+    scratch: &mut [u8],
+) -> Result<(), Error> {
+    let len = u32::try_from(len).unwrap_or(u32::MAX);
+    AnyVolume::mount(card, start)?.truncate_in(path, len, scratch)
 }
 
 /// A free run reserved for a recording at `path` (its folder made if
@@ -439,7 +448,9 @@ impl<'a> Ring<'a> {
         while !b.is_empty() {
             let free = r - (self.head - self.done);
             if free == 0 {
-                if !self.flush(w, SECTOR) {
+                // (R1075: it was one sector, 7 ms each on the card, 2.9 s
+                // for the fonts of one frame, today-0272)
+                if !self.flush(w, FULL) {
                     return;
                 }
                 continue;
@@ -564,6 +575,34 @@ mod tests {
         let end = want.len().div_ceil(512) * 512;
         assert!(card[want.len()..end].iter().all(|&b| b == 0), "padded");
         assert!(card[end..].iter().all(|&b| b == 0xEE), "nothing past it");
+    }
+
+    /// R1075: more than the ring holds, all at once (a frame's fonts, 412
+    /// KB, today-0272: 376 commands of one sector, 2.9 s): a few commands
+    /// of a good size, not one a sector.
+    #[test]
+    fn a_full_ring_writes_big_pieces_never_a_sector_at_a_time() {
+        let mut card = vec![0u8; 512 * 1024];
+        let mut writes = 0;
+        let mut w = |at: u32, d: &[u8]| {
+            let a = at as usize * 512;
+            card[a..a + d.len()].copy_from_slice(d);
+            writes += 1;
+            true
+        };
+        let mut buf = vec![0u8; RING];
+        let mut ring = Ring::new(&mut buf, 512 * 1024);
+        let want: Vec<u8> = (0..412 * 1024u32).map(|i| (i % 251) as u8).collect();
+        for glyph in want.chunks(90) {
+            ToCard {
+                ring: &mut ring,
+                write: &mut w,
+            }
+            .put(glyph);
+        }
+        assert!(ring.finish(&mut w));
+        assert_eq!(&card[..want.len()], &want[..]);
+        assert!(writes <= 412 / 32 + 4, "{writes} commands");
     }
 
     #[test]
@@ -759,7 +798,7 @@ mod tests {
         let mut whole = data.clone();
         whole.resize(data.len().div_ceil(512) * 512, 0);
         assert!(piece(&mut c, start, &s, 0, &whole));
-        if let Err(e) = finish(&mut c, start, p, data.len()) {
+        if let Err(e) = finish(&mut c, start, p, data.len(), &mut scratch) {
             panic!("cut: {}", e.name());
         }
         assert_eq!(read(&mut c, start, p), data);

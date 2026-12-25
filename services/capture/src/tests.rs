@@ -617,7 +617,8 @@ fn a_recording_never_stops_for_its_tables_filling() {
     }
     assert_eq!(rec.stopped(), None, "never stopped");
     assert_eq!(rec.frames as usize, fonts.len(), "every frame recorded");
-    assert!(rec.cleared >= 2, "started over {} times", rec.cleared);
+    // each past the table's room took one place, and nothing was sent twice
+    assert_eq!(rec.cleared as usize, 2 * FONTS, "places made");
     rec.end(10_000, &mut file);
     let mut p = Player::new(&file).unwrap();
     let mut got = 0;
@@ -642,6 +643,34 @@ fn a_recording_never_stops_for_its_tables_filling() {
         }
     }
     assert_eq!(got, fonts.len(), "every frame played back");
+}
+
+/// R1075: going between Today and apps sends each font once, never all
+/// of them again (today-0271 and 0272: 412 KB of fonts in one frame, seen
+/// in the owner's recordings, held the screen 2.3 to 2.9 s): four screens
+/// of six fonts each, round and round, drawn elsewhere too (the kept
+/// screen, which has no share).
+#[test]
+fn going_between_apps_never_sends_a_font_again() {
+    let fonts: Vec<&'static Font> = (0..24).map(|_| font()).collect();
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"r1075", 0, &mut file).unwrap();
+    let none = |_: Pic, _: &mut dyn FnMut(&[u32])| false;
+    let mut first = 0;
+    for n in 0..40usize {
+        let mut f = Frame::new();
+        for font in &fonts[n % 4 * 6..n % 4 * 6 + 6] {
+            f.text(0, 0, font, 0xFFFF_FFFF, b"words");
+        }
+        rec.frame_to(33 * n as u64, &f, &none, &mut file);
+        if n == 7 {
+            first = rec.def_bytes;
+        }
+    }
+    assert!(first > 0);
+    assert_eq!(rec.def_bytes, first, "nothing sent again");
+    assert_eq!((rec.cleared, rec.stopped()), (0, None));
 }
 
 /// R898, R899: a picture renewed with its rows said goes into the

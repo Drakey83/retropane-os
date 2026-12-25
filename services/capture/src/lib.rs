@@ -254,8 +254,11 @@ pub const BODY: usize = 8192;
 /// A picture's words squeezed a part at a time.
 pub const PIC_PART: usize = 4096;
 /// Fonts, images and panel arts a recording tells apart at once (each a
-/// slot of [`Recorder`]'s tables; full, they start over: R890).
-pub const FONTS: usize = 8;
+/// slot of [`Recorder`]'s tables; full, the one longest unused makes way:
+/// R1075). Fonts were 8, fewer than Today and one app draw with: every app
+/// opened sent them all again, 412 KB in one frame (today-0271 and 0272,
+/// the screen still for 2.3 to 2.9 s).
+pub const FONTS: usize = 48;
 /// See [`FONTS`].
 pub const IMAGES: usize = 64;
 /// See [`FONTS`].
@@ -335,28 +338,42 @@ impl<S: Sink + ?Sized> Out for To<'_, S> {
 /// The ids of what was defined, by address (statics) or key (pictures).
 struct Seen<const N: usize> {
     at: [usize; N],
+    /// The frame each was last used in.
+    used: [u32; N],
     n: usize,
 }
 
 impl<const N: usize> Seen<N> {
     const fn new() -> Self {
-        Self { at: [0; N], n: 0 }
-    }
-
-    /// Its id, and whether it is new; `None` when full.
-    fn id(&mut self, addr: usize) -> Option<(u16, bool)> {
-        if let Some(i) = self.at[..self.n].iter().position(|&a| a == addr) {
-            return Some((i as u16, false));
+        Self {
+            at: [0; N],
+            used: [0; N],
+            n: 0,
         }
-        let slot = self.at.get_mut(self.n)?;
-        *slot = addr;
-        self.n += 1;
-        Some(((self.n - 1) as u16, true))
     }
 
-    /// Every id given back (R890): the next ones defined afresh.
-    fn clear(&mut self) {
-        self.n = 0;
+    /// Its id for frame `now`, whether it is new, and whether another made
+    /// way for it (the one longest unused, never one this frame uses:
+    /// `None` when they all are).
+    fn id(&mut self, addr: usize, now: u32) -> Option<(u16, bool, bool)> {
+        let had = self.at[..self.n].iter().position(|&a| a == addr);
+        let (i, gone) = match had {
+            Some(i) => (i, false),
+            None if self.n < N => {
+                self.n += 1;
+                (self.n - 1, false)
+            }
+            None => {
+                // (by age, so the count may wrap)
+                let i = (0..N).max_by_key(|&i| now.wrapping_sub(self.used[i]))?;
+                if self.used[i] == now {
+                    return None;
+                }
+                (i, true)
+            }
+        };
+        (self.at[i], self.used[i]) = (addr, now);
+        Some((i as u16, had.is_none(), gone))
     }
 
     fn find(&self, addr: usize) -> Option<u16> {
@@ -450,9 +467,13 @@ pub struct Recorder<'a> {
     pub frames: u32,
     /// See [`Self::frames`].
     pub same: u32,
-    /// R890: times the font, image and art tables were full and started
-    /// over (an app's fonts are its own process's, at its own addresses).
+    /// R890, R1075: fonts, images and arts that made way for new ones, a
+    /// table full (an app's fonts are its own process's, at its own
+    /// addresses).
     pub cleared: u32,
+    /// Frames defined for so far: when each font, image and art was last
+    /// used ([`Seen::id`]).
+    uses: u32,
     /// Bytes of frame records (the rest is definitions and events).
     pub frame_bytes: u64,
     /// Bytes of definitions (fonts, images, arts, pictures).
@@ -524,6 +545,7 @@ impl<'a> Recorder<'a> {
             frames: 0,
             same: 0,
             cleared: 0,
+            uses: 0,
             frame_bytes: 0,
             def_bytes: 0,
             waited: 0,
@@ -648,19 +670,11 @@ impl<'a> Recorder<'a> {
             usize::MAX
         };
         self.ahead = false;
-        let mut got = self.define(f, &hide, pics, sink);
-        // R890: a table full (the owner's recording of 2026-12-17 stopped
-        // after a game, apps reopened with their fonts at new addresses):
-        // every id given back and this frame defined afresh; the player
-        // takes an id defined again as the new one. Only a frame using
-        // more than a table holds at once stops the recording.
-        if matches!(got, Err(Stop::TooManyStatics)) {
-            self.fonts.clear();
-            self.images.clear();
-            self.arts.clear();
-            self.cleared += 1;
-            got = self.define(f, &hide, pics, sink);
-        }
+        // R890, R1075: a table full gives the place longest unused to the
+        // newcomer; the player takes an id defined again as the new one.
+        // Only a frame using more than a table holds at once stops the
+        // recording.
+        let got = self.define(f, &hide, pics, sink);
         match got {
             Err(s) => {
                 self.stopped = Some(s);
@@ -788,6 +802,7 @@ impl<'a> Recorder<'a> {
         sink: &mut dyn Sink,
     ) -> Result<bool, Stop> {
         let mut whole = true;
+        self.uses = self.uses.wrapping_add(1);
         for (_, c) in f.cmds().enumerate().filter(|(i, _)| !hide.contains(i)) {
             // A font, image or art not defined yet waits for a frame with
             // share left, and is charged to the share as a picture is.
@@ -923,10 +938,11 @@ impl<'a> Recorder<'a> {
     }
 
     fn font(&mut self, font: &'static Font, sink: &mut dyn Sink) -> Result<(), Stop> {
-        let (id, new) = self
+        let (id, new, gone) = self
             .fonts
-            .id(core::ptr::from_ref(font) as usize)
+            .id(core::ptr::from_ref(font) as usize, self.uses)
             .ok_or(Stop::TooManyStatics)?;
+        self.cleared += u32::from(gone);
         if new {
             self.def_bytes += record(sink, tag::FONT, &|o| {
                 o.var(u32::from(id));
@@ -937,10 +953,11 @@ impl<'a> Recorder<'a> {
     }
 
     fn image(&mut self, img: &'static Image, sink: &mut dyn Sink) -> Result<u16, Stop> {
-        let (id, new) = self
+        let (id, new, gone) = self
             .images
-            .id(core::ptr::from_ref(img) as usize)
+            .id(core::ptr::from_ref(img) as usize, self.uses)
             .ok_or(Stop::TooManyStatics)?;
+        self.cleared += u32::from(gone);
         if new {
             self.def_bytes += record(sink, tag::IMAGE, &|o| {
                 o.var(u32::from(id));
@@ -951,7 +968,12 @@ impl<'a> Recorder<'a> {
     }
 
     fn art(&mut self, art: &'static PanelArt, sink: &mut dyn Sink) -> Result<(), Stop> {
-        if self.arts.find(core::ptr::from_ref(art) as usize).is_some() {
+        let (id, new, gone) = self
+            .arts
+            .id(core::ptr::from_ref(art) as usize, self.uses)
+            .ok_or(Stop::TooManyStatics)?;
+        self.cleared += u32::from(gone);
+        if !new {
             return Ok(());
         }
         // Its corners first.
@@ -959,10 +981,6 @@ impl<'a> Recorder<'a> {
         for (c, img) in corners.iter_mut().zip(art.corners) {
             *c = self.image(img, sink)?;
         }
-        let (id, _) = self
-            .arts
-            .id(core::ptr::from_ref(art) as usize)
-            .ok_or(Stop::TooManyStatics)?;
         self.def_bytes += record(sink, tag::ART, &|o| {
             o.var(u32::from(id));
             body::put_art(art, &corners, o);
