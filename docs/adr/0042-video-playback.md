@@ -91,6 +91,16 @@ in the host tests (6,000 rounds in `lib/mpeg4`, 240 whole films in
   faults the host tests had missed (2026-12-25): a seek one picture late,
   an AVI's seek just before a key picture, and the late-film jump firing in
   a seek's run-up; all 50 places of both test films are now tested.
+- **A seek in a long film reads little** (2026-12-25; host tests on made
+  two-hour files, not on the X51v). An MP4's place is worked out from its
+  tables' runs: 0.17 MB read for a seek near the end where stepping through
+  every sample read 2.2 MB, 1.5 MB against 3.5 with B pictures (their times
+  have no long runs). An AVI's index is read once, a window at a time while
+  the ring is full, and up to 96 key pictures along it are kept in 1.5 KB
+  of the room the clip already has: at most 0.2 MB a seek for up to 8.2. A
+  seek past what has been read so far still reads the index up to there,
+  once. An MP4 whose sound lies far from its pictures is read by time, not
+  by place, so neither runs dry.
 - **On the X51v (2026-12-25):** `rp-mved` S9 (edges, speed, the plane) and
   S10 (ten films decoded); `rp-film` played three films with sound, all
   seven plays as they must be: every picture shown, held up and sought in.
