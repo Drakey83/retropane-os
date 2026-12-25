@@ -31,6 +31,14 @@ impl<'a, S: Source> Near<'a, S> {
     }
 }
 
+impl<'a, S> Near<'a, S> {
+    /// The window it was lent, back.
+    #[must_use]
+    pub fn release(self) -> &'a mut [u8] {
+        self.window
+    }
+}
+
 impl<S: Source> Source for Near<'_, S> {
     fn read(&mut self, mut at: u64, mut out: &mut [u8]) -> bool {
         if at
@@ -129,8 +137,9 @@ pub enum Fetch {
 
 /// The ring.
 pub struct Ahead<'a> {
+    /// The packets' bytes, then their list from `list` on.
     bytes: &'a mut [u8],
-    held: &'a mut [Slot],
+    list: usize,
     /// The oldest packet held and the one after the newest, counted from
     /// the film's (or the seek's) start.
     first: u32,
@@ -147,11 +156,10 @@ impl<'a> Ahead<'a> {
     /// A ring in `bytes`, the list of its packets at their end.
     pub fn new(bytes: &'a mut [u8]) -> Self {
         let packets = (bytes.len() / PER_PACKET).min(PACKETS);
-        let (bytes, list) = bytes.split_at_mut(bytes.len() - packets * size_of::<Slot>());
-        let held = list.as_chunks_mut().0;
+        let list = bytes.len() - packets * size_of::<Slot>();
         Self {
             bytes,
-            held,
+            list,
             first: 0,
             end: 0,
             next: [0; 2],
@@ -180,21 +188,32 @@ impl<'a> Ahead<'a> {
         self.end - self.first
     }
 
+    fn slots(&self) -> &[Slot] {
+        self.bytes[self.list..].as_chunks().0
+    }
+
+    /// The memory it was lent, back.
+    #[must_use]
+    pub fn release(self) -> &'a mut [u8] {
+        self.bytes
+    }
+
     fn held(&self, n: u32) -> Held {
-        Held::unpack(&self.held[n as usize % self.held.len()])
+        Held::unpack(&self.slots()[n as usize % self.slots().len()])
     }
 
     fn hold(&mut self, n: u32, h: Held) {
-        let count = self.held.len();
-        self.held[n as usize % count] = h.pack();
+        let slots = self.bytes[self.list..].as_chunks_mut().0;
+        let count = slots.len();
+        slots[n as usize % count] = h.pack();
     }
 
     /// Where `len` bytes fit in one piece.
     fn room(&self, len: usize) -> Option<usize> {
         if self.first == self.end {
-            return (len <= self.bytes.len()).then_some(0);
+            return (len <= self.list).then_some(0);
         }
-        if self.end - self.first >= self.held.len() as u32 {
+        if self.end - self.first >= self.slots().len() as u32 {
             return None;
         }
         let last = self.held(self.end - 1);
@@ -204,7 +223,7 @@ impl<'a> Ahead<'a> {
         );
         // Strictly before the oldest, so head = tail is never "full".
         if last.at as usize >= tail {
-            if head + len <= self.bytes.len() {
+            if head + len <= self.list {
                 Some(head)
             } else {
                 (len < tail).then_some(0)
@@ -231,7 +250,7 @@ impl<'a> Ahead<'a> {
             if len == 0 {
                 continue;
             }
-            if len >= self.bytes.len() / 2 {
+            if len >= self.list / 2 {
                 self.lost += 1;
                 continue;
             }

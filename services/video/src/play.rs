@@ -17,16 +17,13 @@
 //! and a film that is [`BEHIND`] late jumps to the next key picture
 //! already read. The sound is never touched for a picture.
 
-use rp_drv_mved::{
-    Frame420,
-    unit::{Fault, Port, Unit},
-};
+use rp_drv_mved::{Frame420, unit::Fault};
 use rp_mpeg4::{Decoder, Error, Kind, Vol};
 
 use crate::{
     ahead::{Ahead, Fetch},
     clip::{Clip, Source, Stream},
-    draw::{Frames, Turn, picture},
+    draw::{Frames, Painter, Turn, picture},
 };
 
 /// Frames a player can have at most.
@@ -293,6 +290,21 @@ impl<'a> Player<'a> {
         })
     }
 
+    /// Its pictures drawn `turn`ed from here on: a [`Self::seek`] must
+    /// follow at once, no picture drawn the other way being of use. What is
+    /// on the plane stays there.
+    pub fn turned(&mut self, turn: Turn) {
+        self.turn = turn;
+        self.frame = None;
+        self.queued = 0;
+    }
+
+    /// The memory its clip and its ring were lent, back.
+    #[must_use]
+    pub fn release(self) -> (&'a mut [u8], &'a mut [u8]) {
+        (self.clip.release(), self.ahead.release())
+    }
+
     /// The film's picture and its frame's layout, once a picture was met.
     #[must_use]
     pub const fn picture(&self) -> Option<(Vol, Frame420)> {
@@ -367,11 +379,11 @@ impl<'a> Player<'a> {
     }
 
     /// Takes the unit's picture if it is whole.
-    fn settle<P: Port>(&mut self, unit: &mut Unit<P>) -> Result<bool, Stop> {
+    fn settle<P: Painter>(&mut self, unit: &mut P) -> Result<bool, Stop> {
         let Some(u) = self.under else {
             return Ok(true);
         };
-        match unit.finished() {
+        match unit.whole() {
             Ok(false) => return Ok(false),
             Ok(true) => {
                 self.row = 0;
@@ -387,8 +399,8 @@ impl<'a> Player<'a> {
         Ok(true)
     }
 
-    fn fault<P: Port>(&mut self, unit: &mut Unit<P>, e: Fault) -> Result<(), Stop> {
-        unit.recover();
+    fn fault<P: Painter>(&mut self, unit: &mut P, e: Fault) -> Result<(), Stop> {
+        unit.restart();
         self.counts.faults += 1;
         self.row += 1;
         if self.row >= FAULTS {
@@ -433,10 +445,10 @@ impl<'a> Player<'a> {
     /// The next picture to the decoder, if it is free and there is a
     /// frame for it; `now` is the film's time. Never waits but for room
     /// in the unit's queues.
-    pub fn draw<P: Port>(
+    pub fn draw<P: Painter>(
         &mut self,
         decoder: &mut Decoder,
-        unit: &mut Unit<P>,
+        unit: &mut P,
         vram_len: usize,
         now: i64,
     ) -> Result<Drawn, Stop> {
@@ -616,13 +628,13 @@ impl<'a> Player<'a> {
 /// run on the device and one on the PC hold each other's pictures against
 /// one another. Never late, so nothing is passed over. How many there
 /// were.
-pub fn through<P: Port>(
+pub fn through<P: Painter>(
     player: &mut Player<'_>,
     decoder: &mut Decoder,
-    unit: &mut Unit<P>,
+    unit: &mut P,
     vram_len: usize,
     file: &mut impl Source,
-    mut each: impl FnMut(&mut Unit<P>, &Frame420, Shown),
+    mut each: impl FnMut(&mut P, &Frame420, Shown),
 ) -> Result<u32, Stop> {
     let mut count = 0;
     let mut now = i64::MIN / 2;
