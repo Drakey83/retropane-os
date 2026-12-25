@@ -2469,8 +2469,9 @@ mod image {
         // in the pool too (R865's title-bar keys took the image past again)
         let (cards_words, rest) = rest.split_at_mut(
             (2 * core::mem::size_of::<Option<(Card, u32)>>()
-                + core::mem::size_of::<rp_today::cardfiles::Places>())
-            .div_ceil(4)
+                + core::mem::size_of::<rp_today::cardfiles::Places>()
+                + rp_today::coverart::ROOM)
+                .div_ceil(4)
                 + 6,
         );
         let (ahead_words, rest) = rest
@@ -5237,6 +5238,9 @@ mod image {
                 &mut *card,
                 now_ms,
             );
+            if !pen_down && !shell.animating() && !gfx.busy() {
+                art_keep_pass(&mut *card, now_ms);
+            }
             trace_mark(&mut ls, 26);
             serve_now = false;
             // (a movement over, its last frame long shown: loading takes the
