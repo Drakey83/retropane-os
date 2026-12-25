@@ -2799,6 +2799,13 @@ mod tests {
         assert!(s.station.active());
         s.step(t + 220_000, None, &mut body);
         assert!(!s.station.active() && !s.ask("page l=songs"));
+        // R1051: opened anew with the X51v up longer than that, a pass
+        // before its first ask doesn't end it (its clock began at 0 again,
+        // and Spotify over a station was "Your PC can't be reached")
+        s.app_open(url).unwrap();
+        s.step(t + 220_010, None, &mut body);
+        assert!(s.ask("page l=songs"), "closed the moment it opened");
+        s.app_close();
         // a station plays: the library waits for its end
         s.open(b"http://radio.example.org/live").unwrap();
         assert_eq!(s.app_open(url), Err(Why::BadUrl));
