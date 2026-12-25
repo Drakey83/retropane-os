@@ -98,6 +98,7 @@ in the host tests (6,000 rounds in `lib/mpeg4`, 240 whole films in
   twin's transform: with the chip's own, all 18 logged ones are the PC's
   byte for byte, and a second run held all 534: every one exact. The
   one underrun some plays flag is the plane's switch-on (a third run).
-  Not shown yet: that switching it on by the chip's list, at line 643,
-  ends it. Numbers in 2700g.md
+  Switching it on by the chip's list at line 643 does not end it (a
+  fourth run). Not shown yet: that setting it up between two refreshes
+  as well does. Numbers in 2700g.md
   "Whole films".
