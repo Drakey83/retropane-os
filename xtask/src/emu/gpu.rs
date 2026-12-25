@@ -2040,11 +2040,25 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
             12,
             "put back: the unit reset",
         ),
+        // The decoder isn't modelled: S9a's first frame times out, the
+        // rest is refused, S9d runs on the modelled planes.
+        (
+            "rp-mved",
+            "RP_MVED_S9",
+            "1",
+            "S9",
+            5,
+            "put back: the unit reset",
+        ),
         // The fork has no 3D core: V5 is checked to come up and return.
         ("rp-glesfeat", "RP_GLESFEAT_V", "2", "", 1, ""),
         // V again with the status word read before each case (R618).
         ("rp-glesfeat", "RP_GLESFEAT_V", "1", "", 1, ""),
     ] {
+        // `RETROPANE_MVED_ONLY=RP_MVED_S9` checks one of them.
+        if std::env::var("RETROPANE_MVED_ONLY").is_ok_and(|only| only != flag) {
+            continue;
+        }
         let bin = variant_image_with(root, image, (flag, value), None)?;
         let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
         let output = boot(

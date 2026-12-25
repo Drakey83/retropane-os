@@ -2170,7 +2170,10 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 42 -> 50 KiB on 2026-10-25 (test image): the on-screen
         // step label from the first moment (the owner's label-the-screen
         // rule) and the results screen's prompt; 45.8 KiB measured, +~10%.
-        max_load: 50 * 1024,
+        // Ratcheted 50 -> 73 KiB on 2026-12-25 (test image): the S9 build
+        // (the driver itself, the ideal transform, whole-frame feeds and the
+        // display's signature); 66.5 KiB measured, + ~10%.
+        max_load: 73 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

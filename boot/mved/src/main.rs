@@ -704,6 +704,14 @@ pub const S6_FIFTH_CASES: [S6Second; 16] = [
 /// off) runs last and only if nothing before it set bit 4.
 pub const S8: bool = option_env!("RP_MVED_S8").is_some();
 
+/// Whether this build runs S9 alone after S0 and S1 (`RP_MVED_S9`; device
+/// build `RP_MVED_S9=1 cargo xtask codegen-variant rp-mved s9`): the
+/// transform's exact arithmetic, vectors past the picture's edge, the
+/// speed of whole 320 x 240 and 640 x 480 frames, and the decoder's own
+/// frame layout on the display's video plane (`image/s9.rs`). Unattended,
+/// under a minute.
+pub const S9: bool = option_env!("RP_MVED_S9").is_some();
+
 /// S5's cases: the name, and whether the chip's transform is on.
 pub const S5_CASES: [(&str, bool); 13] = [
     ("a: prediction + one coefficient 400 in block 0", true),
@@ -855,6 +863,8 @@ mod image {
     macro_rules! log {
         ($($t:tt)*) => {{ let _ = writeln!(RunLog, $($t)*); }};
     }
+
+    mod s9;
 
     /// This image's version, in its first log line.
     const VERSION: u32 = 2;
@@ -2441,7 +2451,39 @@ mod image {
             stages[1].name()
         );
 
-        if super::S8 {
+        if super::S9 {
+            let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
+                width: 64,
+                height: 64,
+                stride: 256,
+            });
+            let mut v = [Outcome::NotRun; 4];
+            if stages[1].go_on() {
+                log!("S9: what a whole decoder needs: arithmetic, edges, speed, the video plane");
+                v = s9::run(&mut e.regs, vram, &frame, |vram, what| {
+                    label(vram, &screen, ["RP-MVED: VIDEO DECODER", what]);
+                });
+            } else {
+                log!("S1 didn't leave the unit idle: nothing tried");
+            }
+            label(vram, &screen, ["RP-MVED: DONE", "LOG ON THE CARD"]);
+            log!(
+                "{MARKER}: S0 {}, S1 {}, S9a transform {}, S9b edges {}, S9c speed {}, S9d plane {}",
+                stages[0].name(),
+                stages[1].name(),
+                v[0].name(),
+                v[1].name(),
+                v[2].name(),
+                v[3].name()
+            );
+            for (off, v) in RESET_SEQUENCE {
+                write(&mut e.regs, off, v);
+                rt::delay_us(10);
+            }
+            e.regs.write32(M24CLK, clk0);
+            log!("put back: the unit reset, M24CLK 0x{clk0:x}");
+            rp_image::finish()
+        } else if super::S8 {
             let mut s8v = Outcome::NotRun;
             if stages[1].go_on() {
                 label(
