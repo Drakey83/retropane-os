@@ -534,8 +534,7 @@ impl Program for Sync {
     }
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         let live: &[u8] = match (self.here, self.layout) {
-            (true, Layout::Link) => b"Up to date, synced 10:41 AM",
-            (true, _) => b"Up to date with DESKTOP-PC",
+            (true, _) => b"Up to date, synced 10:41 AM",
             (false, _) => b"Your PC can't be found, 3 waiting",
         };
         kit::large_title(f, cx, kit::BAND_TOP, b"LegacySync", live, TINT);

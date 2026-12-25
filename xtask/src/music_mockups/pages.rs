@@ -546,7 +546,7 @@ impl rp_app::Program for Shown {
                             x -= 8;
                         }
                     } else if t == b"0 playlists" {
-                        t = b"From your PC";
+                        t = b"9 playlists, 18 albums";
                     }
                     f.text(x, baseline, font, color, t);
                 }
