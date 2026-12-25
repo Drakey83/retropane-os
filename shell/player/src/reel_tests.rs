@@ -1,0 +1,299 @@
+//! The loop's part played whole on the PC: cards with films on them, the
+//! engine in place, the decoder's twin.
+
+use std::{boxed::Box, string::String, vec, vec::Vec};
+
+use rp_drv_mved::{twin::Twin, unit::Unit};
+use rp_fat::AnyVolume;
+use rp_hal_api::BlockError;
+use rp_video::call::{InPlace, WINDOW};
+
+use super::*;
+use crate::films::ROOM;
+
+const AVI: &[u8] = include_bytes!("../../../services/video/testdata/small.avi");
+const MP4: &[u8] = include_bytes!("../../../services/video/testdata/small.mp4");
+const EACH: usize = 256 * 96 * 3 / 2;
+
+type Chip = Twin<Vec<u8>>;
+
+impl Sees for Chip {
+    fn see(&self, at: usize, out: &mut [u8]) {
+        out.copy_from_slice(&self.memory[at..at + out.len()]);
+    }
+}
+
+struct Card {
+    data: Vec<u8>,
+    writes: usize,
+}
+
+impl BlockDevice for Card {
+    fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+        let at = lba as usize * 512;
+        let from = self.data.get(at..at + buf.len());
+        buf.copy_from_slice(from.ok_or(BlockError::OutOfRange)?);
+        Ok(())
+    }
+    fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+        self.writes += 1;
+        let at = lba as usize * 512;
+        let to = self.data.get_mut(at..at + buf.len());
+        to.ok_or(BlockError::OutOfRange)?.copy_from_slice(buf);
+        Ok(())
+    }
+}
+
+fn card(files: &[(&str, &[u8])]) -> (Card, u32) {
+    let data = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (64 << 20) / 512,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let start = u32::from_le_bytes([data[454], data[455], data[456], data[457]]);
+    let mut card = Card { data, writes: 0 };
+    let mut scratch = vec![0; 32 * 1024];
+    for (path, bytes) in files {
+        AnyVolume::mount(&mut card, start)
+            .unwrap()
+            .put(path, bytes, &mut scratch)
+            .unwrap();
+    }
+    (card, start)
+}
+
+struct Rig {
+    film: Film<Chip>,
+    engine: InPlace,
+    films: &'static mut Films,
+    file: &'static mut FilmFile,
+    sd: Option<(Card, u32)>,
+    cf: Option<(Card, u32)>,
+    room: Vec<u8>,
+    reel: Reel,
+    us: i64,
+    sleep: i64,
+    /// The pictures on the panel: their frame, and how many of the owner's
+    /// film came.
+    on: Vec<(usize, i64)>,
+    look: bool,
+}
+
+macro_rules! parts {
+    ($r:expr) => {
+        Parts {
+            film: &mut $r.film,
+            engine: &mut $r.engine,
+            films: &mut *$r.films,
+            file: &mut *$r.file,
+            cards: [
+                $r.sd.as_mut().map(|(c, s)| (c, *s)),
+                $r.cf.as_mut().map(|(c, s)| (c, *s)),
+            ],
+            room: &mut $r.room,
+            wall: $r.us,
+            now: ($r.us / 1000) as u32,
+        }
+    };
+}
+
+impl Rig {
+    fn new(sd: &[(&str, &[u8])], cf: Option<&[(&str, &[u8])]>) -> Self {
+        Self::on(card(sd), cf.map(card))
+    }
+
+    fn on(sd: (Card, u32), cf: Option<(Card, u32)>) -> Self {
+        let mut reel = Reel::new();
+        let bases: Vec<usize> = (0..6).map(|k| k * EACH).collect();
+        reel.lent(&bases, EACH);
+        Self {
+            film: Film::new(
+                Unit::new(Twin::new(vec![0; 6 * EACH])),
+                &[],
+                0,
+                6 * EACH,
+                vec![0; WINDOW].leak(),
+            ),
+            engine: InPlace::new(24 * 1024),
+            films: Films::make(Box::leak(Box::new_uninit())),
+            file: FilmFile::make(Box::leak(Box::new_uninit())),
+            sd: Some(sd),
+            cf,
+            room: vec![0; ROOM],
+            reel,
+            us: 3_000_000,
+            sleep: 0,
+            on: vec![],
+            look: true,
+        }
+    }
+
+    /// Both threads for `ms`.
+    fn run(&mut self, ms: u32) {
+        for _ in 0..ms {
+            if self.sleep <= 0 {
+                match self.film.turn(&mut self.engine, self.us) {
+                    Ok(next) => self.sleep = next.sleep.into(),
+                    Err(why) => {
+                        let mut p = parts!(self);
+                        self.reel.lost(&mut p, why);
+                    }
+                }
+            }
+            let mut k = 0;
+            let mut p = parts!(self);
+            self.reel.pass(&mut p, true, self.look, &mut || {
+                k += 1;
+                k < 4
+            });
+            if let Some((s, _)) = self.reel.picture(&self.film)
+                && self.on.last() != Some(&(s.at, s.time))
+            {
+                self.on.push((s.at, s.time));
+            }
+            self.us += 1000;
+            self.sleep -= 1000;
+        }
+    }
+
+    fn word(&mut self, w: Word) {
+        self.reel.word(w, &mut self.film, self.us);
+    }
+
+    fn says(&self) -> String {
+        let mut b = [0; 200];
+        let n = self.reel.say(&self.film, 0, &mut b);
+        String::from_utf8(b[..n].to_vec()).unwrap()
+    }
+}
+
+const JUNK: &[u8] = &[7; 5000];
+
+#[test]
+fn every_film_is_learned_once_and_the_last_one_stands_held_up() {
+    let mut r = Rig::new(
+        &[("a.avi", AVI), ("Trip/b.mp4", MP4), ("c.avi", JUNK)],
+        Some(&[("d.mp4", MP4)]),
+    );
+    r.word(Word::Last);
+    r.run(3000);
+    assert_eq!(r.films.len(), 4);
+    for row in 0..4 {
+        let n = r.films.row(row).unwrap();
+        match r.films.known(n) {
+            Known::Plays(a) => {
+                assert_eq!((a.size, a.each, a.length), ((96, 80), 40_000, 2000));
+                assert!(r.films.has_picture(n));
+                let mut pic = vec![0; ROOM];
+                let (c, s) = r.sd.as_mut().unwrap();
+                r.films.picture(c, *s, n, &mut pic).unwrap();
+                assert!(pic.iter().any(|&b| b != 0));
+            }
+            k => assert_eq!((row, k), (2, Known::No(Why::Kind))),
+        }
+    }
+    // The first that plays stands at its start.
+    assert!(r.says().starts_with("h "), "{}", r.says());
+    assert!(!r.reel.looking() && r.film.is_open());
+    // Known on the next start with nothing decoded.
+    let sd = r.sd.take().unwrap();
+    let writes = sd.0.writes;
+    let mut again = Rig::on(sd, r.cf.take());
+    again.run(100);
+    assert!(again.films.unknown().is_none() && !again.film.is_open());
+    assert_eq!(again.sd.unwrap().0.writes, writes);
+}
+
+#[test]
+fn a_film_held_up_keeps_its_picture_while_others_are_learned() {
+    let mut r = Rig::new(&[("a.avi", AVI), ("b.mp4", MP4), ("c.avi", AVI)], None);
+    r.look = false;
+    r.run(20);
+    r.word(Word::Open(r.films.row(0).unwrap() as u8));
+    // (nobody hears it here: it starts by the wall, 1.5 s on)
+    r.run(2100);
+    assert!(r.says().starts_with("p "), "{}", r.says());
+    r.word(Word::Go(false));
+    r.run(30);
+    let (said, on) = (r.says(), *r.on.last().unwrap());
+    assert!(said.starts_with("h ") && on.1 > 0, "{said}");
+    r.look = true;
+    r.run(1500);
+    assert!(r.films.unknown().is_none());
+    // The same words all the while, and at the end the same picture.
+    assert_eq!(r.says(), said);
+    assert_eq!(r.on.last().unwrap().1, on.1);
+    r.word(Word::Go(true));
+    r.run(2000);
+    assert!(r.says().starts_with("p ") && r.on.last().unwrap().1 > on.1);
+}
+
+#[test]
+fn a_touch_while_others_are_learned_is_answered_at_once() {
+    let mut r = Rig::new(&[("a.avi", AVI), ("b.mp4", MP4), ("c.avi", AVI)], None);
+    r.word(Word::Last);
+    // (into the first look)
+    while !r.reel.looking() {
+        r.run(1);
+    }
+    let n = r.films.row(1).unwrap() as u8;
+    r.word(Word::Open(n));
+    r.run(100);
+    assert!(!r.reel.looking());
+    assert!(
+        r.says().starts_with(&std::format!("p {n} ")),
+        "{}",
+        r.says()
+    );
+}
+
+#[test]
+fn a_film_is_left_where_it_was_and_goes_on_there() {
+    let mut r = Rig::new(&[("a.avi", AVI)], None);
+    r.run(500);
+    r.word(Word::Open(0));
+    r.run(2800);
+    let mut p = parts!(r);
+    r.reel.leave(&mut p);
+    assert!(!r.film.is_open() && r.says().starts_with("- "));
+    let Known::Plays(a) = r.films.known(0) else {
+        panic!()
+    };
+    assert!(a.place > 1000, "{}", a.place);
+    r.reel
+        .lent(&(0..6).map(|k| k * EACH).collect::<Vec<_>>(), EACH);
+    r.on.clear();
+    r.word(Word::Last);
+    r.run(200);
+    assert_eq!(r.on, [(r.on[0].0, i64::from(a.place) * 1000)]);
+    // Sought while it stands, shown full: the same place, turned.
+    r.word(Word::Seek(400));
+    r.word(Word::Full(true));
+    r.run(200);
+    let (s, _) = r.reel.picture(&r.film).unwrap();
+    assert_eq!((s.time, s.turn), (400_000, Turn::Left));
+    assert!(r.says().ends_with(" 1 0"), "{}", r.says());
+}
+
+#[test]
+fn a_film_that_cannot_play_says_why_and_is_not_tried_again() {
+    let mut r = Rig::new(&[("a.avi", JUNK), ("b.mp4", MP4)], None);
+    r.look = false;
+    r.run(20);
+    r.word(Word::Open(r.films.row(0).unwrap() as u8));
+    r.run(20);
+    assert!(r.says().starts_with("x ") && r.says().contains("Not an AVI"));
+    assert_eq!(r.films.unknown(), r.films.row(1));
+    // Its card gone: said, and not kept.
+    let gone = r.sd.take();
+    r.word(Word::Open(r.films.row(1).unwrap() as u8));
+    r.run(20);
+    assert!(r.says().contains("card can't be read"), "{}", r.says());
+    assert_eq!(r.films.unknown(), r.films.row(1));
+    r.sd = gone;
+    r.word(Word::Open(r.films.row(1).unwrap() as u8));
+    r.run(200);
+    assert!(r.says().starts_with("p "));
+}

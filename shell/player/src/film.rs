@@ -141,6 +141,13 @@ impl<P: Port> Film<P> {
         (self.unit, self.buffer)
     }
 
+    /// Other frames, `each` bytes at `bases`, for the next film opened.
+    pub fn frames(&mut self, bases: &[usize], each: usize) {
+        if self.on.is_none() {
+            self.guard = Guard::new(bases, each);
+        }
+    }
+
     /// The decoder's machine.
     pub fn port(&mut self) -> &mut P {
         self.unit.port()

@@ -462,6 +462,15 @@ impl Films {
         Ok(())
     }
 
+    /// Film `n` can't be played for now: known until the cards are walked
+    /// again, not kept.
+    pub fn know_not(&mut self, n: usize, why: Why) {
+        if let Some(f) = self.films[..self.n].get_mut(n) {
+            f.known = Known::No(why);
+            self.version += 1;
+        }
+    }
+
     /// Film `n` left at `place` (ms), for the next time.
     ///
     /// # Errors
@@ -589,4 +598,4 @@ fn find<D: BlockDevice>(card: &mut D, start: u32) -> Option<u32> {
 
 #[cfg(test)]
 #[path = "films_tests.rs"]
-mod tests;
+pub(crate) mod tests;

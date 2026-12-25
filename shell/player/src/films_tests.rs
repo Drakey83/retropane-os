@@ -65,6 +65,22 @@ fn walked(cards: &mut [(Card, u32)]) -> &'static mut Films {
     f
 }
 
+/// Three films of one card, found, nothing known of them.
+pub(crate) fn three_films() -> &'static mut Films {
+    let names = [("a.avi", 900), ("b.mp4", 901), ("c.avi", 902)];
+    let f = walked(&mut [card(&names)]);
+    let mut c = card(&names);
+    f.recall(&mut c.0, c.1);
+    f
+}
+
+impl Films {
+    /// What is known of film `n`, put as it is.
+    pub(crate) fn know(&mut self, n: usize, known: Known) {
+        self.films[n].known = known;
+    }
+}
+
 fn names(f: &Films) -> Vec<String> {
     (0..f.len())
         .map(|r| String::from_utf8(f.name(f.row(r).unwrap()).to_vec()).unwrap())

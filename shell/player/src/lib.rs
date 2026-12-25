@@ -11,6 +11,7 @@
 //!   lists, and the card's one scratch;
 //! - [`film`]: the film being played, its clock and its place on the panel;
 //! - [`films`]: the films on the cards, and what is kept of each (R1111);
+//! - [`filmwords`]: what Videos asks and is told;
 //! - [`stream`]: the internet radio's station (R763);
 //! - [`live`]: the organizer kept the same as the PC's (R826);
 //! - [`engine`]: the player's state and its commands, the OS behind
@@ -32,13 +33,16 @@ pub mod coverart;
 pub mod dock;
 pub mod engine;
 pub mod film;
+pub mod filmfile;
 pub mod films;
+pub mod filmwords;
 pub mod hub;
 pub mod live;
 pub mod music;
 pub mod near;
 pub mod queue;
 pub mod radiodir;
+pub mod reel;
 pub mod songcache;
 pub mod speaker;
 pub mod stream;
