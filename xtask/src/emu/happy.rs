@@ -903,7 +903,9 @@ pub fn btsound(root: &Path) -> Result<(), String> {
 /// its switch: the OS powers the chip by its own sequence, brings it up,
 /// scans channels 1-11 from its loop, then joins RetroPane-WPA2 (xtask's
 /// access point, air.rs) by WPA2 once the generator is seeded, and gets
-/// its address by DHCP; the switch again powers it down.
+/// its address by DHCP; then Bluetooth on beside it, whose search goes in
+/// slices (R673) with Wi-Fi still joined after; Wi-Fi's switch again powers
+/// it down.
 pub fn wifijoin(root: &Path) -> Result<(), String> {
     if !super::usblink::device_has(root, "x51v-cpld", "wifi-on") {
         return Err(format!(
@@ -927,6 +929,7 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
                 "RetroPane/wifi/network.txt",
                 b"RetroPane-WPA2\r\nretropane-test\r\n".to_vec(),
             ),
+            ("RetroPane/bt/TIInit_3_3_48.bts", super::loader::ti_script()),
         ],
     )?;
     let hands = Hands {
@@ -958,7 +961,7 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
         w.draw();
         // the access point on the air from now (the OS took minutes to
         // get here)
-        let ap = std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(240)));
+        let ap = std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(480)));
         hands.play(
             &mut qmp,
             &w.tap(rp_app_wireless::Hit::Switch(rp_app_wireless::Radio::WiFi))?,
@@ -971,6 +974,35 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
                 || l.contains("Wi-Fi stays off")
         })?;
         at_rest(&hands, "wifijoin-joined")?;
+        // Bluetooth beside it: its own page's search
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Chip(
+                rp_app_wireless::Radio::Bluetooth,
+            ))?,
+        )?;
+        at_rest(&hands, "wifijoin-bluetooth")?;
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Switch(
+                rp_app_wireless::Radio::Bluetooth,
+            ))?,
+        )?;
+        *seen.borrow_mut() = until(&hands, 180, "the search beside Wi-Fi", &|l| {
+            l.contains("bluetooth: SearchDone")
+                || l.contains("bluetooth: SearchFailed")
+                || l.contains("bluetooth: not started")
+        })?;
+        w.note(rp_app::radio::Note::Radios {
+            wifi: true,
+            bt: true,
+        });
+        at_rest(&hands, "wifijoin-searched")?;
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Chip(rp_app_wireless::Radio::WiFi))?,
+        )?;
+        at_rest(&hands, "wifijoin-back")?;
         // the switch off: left and powered down
         hands.play(
             &mut qmp,
@@ -986,7 +1018,17 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
     };
     let mut args = super::wm_cpld_table_args_radios(false, false);
     args.extend(super::air::air_args());
-    args.extend(["-icount", "shift=0"].map(String::from));
+    args.extend(
+        [
+            "-chardev",
+            "x51v-brf6150,id=bt",
+            "-serial",
+            "chardev:bt",
+            "-icount",
+            "shift=0",
+        ]
+        .map(String::from),
+    );
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     boot(
         root,
@@ -1018,6 +1060,9 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
         "wi-fi: joining \"RetroPane-WPA2\" on channel 6 by WPA2 (PSK)",
         "wi-fi: up: ",
         "address 192.168.80.23",
+        "bluetooth: found ",
+        "bluetooth: the search beside Wi-Fi: ",
+        "bluetooth: SearchDone",
         "wi-fi: asked WifiPower(false)",
         "wi-fi: left",
         "wi-fi: powered down",

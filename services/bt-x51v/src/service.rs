@@ -1183,6 +1183,20 @@ impl Service {
         self.searching
     }
 
+    /// Wi-Fi's state for a search's slices (R673), every pass: joined, and
+    /// quiet now. Whether the search wants it quiet.
+    pub fn search_beside(&mut self, joined: bool, quiet: bool) -> bool {
+        self.inq.beside_wifi(joined, quiet);
+        self.searching && self.inq.wants_quiet()
+    }
+
+    /// The last search's slices beside Wi-Fi, and the time looked in them
+    /// (ms).
+    #[must_use]
+    pub fn sliced(&self) -> (u16, u32) {
+        (self.inq.slices, self.inq.looked)
+    }
+
     /// Whether a pairing is under way.
     #[must_use]
     pub fn pairing(&self) -> bool {

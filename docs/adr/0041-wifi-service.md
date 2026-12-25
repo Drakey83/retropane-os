@@ -120,6 +120,17 @@ Rule 0: Windows Mobile's interrupt keeps its ring near empty, so it never
 met this; ours, polled, empties it exactly when it matters, for a few
 register reads.
 
+- **R14. Wi-Fi is quiet for a Bluetooth search's slices.** Asked by the
+  search (ADR-0033), a joined Wi-Fi tells the access point it dozes, by the
+  power save frame it already has, and holds its own sends until the slice
+  is over: a data frame says "awake". The search waits 200 ms at most for
+  it.
+
+Rule 0: the usual ways are to let the search take the air (5 s with no
+answer, measured) or a wire between the two chips, which can't make the air
+carry both; ours has the access point keep what would be lost, and lost
+none of it on the X51v (night-radios-rp-radios-5).
+
 ## Rule 0
 
 Windows Mobile's stack answers ARP in TCP/IP, above the NDIS miniport,

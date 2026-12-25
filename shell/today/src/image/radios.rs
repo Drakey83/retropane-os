@@ -1212,7 +1212,16 @@ pub(super) fn bt_events(
                     connected: false,
                 });
             }
-            Event::SearchDone | Event::SearchFailed(_) => shell.radio_note(Note::SearchDone),
+            Event::SearchDone | Event::SearchFailed(_) => {
+                let (n, looked) = b.svc.sliced();
+                if n > 0 {
+                    let _ = writeln!(
+                        RunLog,
+                        "bluetooth: the search beside Wi-Fi: {n} slices, looked {looked} ms"
+                    );
+                }
+                shell.radio_note(Note::SearchDone);
+            }
             Event::Paired(_) => {
                 bt_save_soon(b, ms);
                 shell.radio_note(Note::Paired);
@@ -2162,6 +2171,11 @@ pub(super) fn wifi_loop_pass(
             }
         }
         if let Some(w) = wifi.as_mut() {
+            let (joined, quiet) = w.quiet(now_ms);
+            let wants = bt
+                .as_deref_mut()
+                .is_some_and(|b| b.port.is_some() && b.svc.search_beside(joined, quiet));
+            w.hush(wants);
             w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()) && coex_trial().0);
             w.trial_rx(super::hs_music());
         }
