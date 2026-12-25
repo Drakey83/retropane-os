@@ -125,3 +125,20 @@ What Windows Media Player 10 Mobile offered for videos, a row each.
 | Properties: size, rate, length | on the film's row | built | apps/videos/src/lib.rs |
 | Files: WMV and ASF (also AVI and MPEG with others' decoders) | MPEG-4 in AVI and MP4; a WMV is listed with its reason. WMV itself comes after (ADR-0042 rule 1; R1114) | built | services/video/src/lib.rs |
 | Menu: About | the three-dot menu's | built | apps/videos/src/lib.rs |
+
+## Checks
+
+- **On the PC:** the app's, the shell's and the reel's tests; the real app's
+  pages beside the picked mock-ups (`RP_PREVIEW_ONLY=film cargo xtask
+  ui-preview`: `film-app*.png` against `film-b-edge*.png` and
+  `film-full-1.png`).
+- **In the emulator:** `cargo xtask emu-videos`: a card with a 24 s film, two
+  of 2 s and a file that is no film; opened from Start, a film played from
+  the list, the one before it by the bar's key, sought, held up, shown full,
+  its bar in and out, Back to the page as it was, and left. The decoder is
+  its software twin, built in for this check only. The emulator neither
+  enlarges a plane nor reads the chroma halves side by side, so sizes and
+  every second row's color are wrong there and say nothing of the X51v
+  (docs/hw/2700g.md has both, measured).
+- **On the X51v:** `cargo xtask film-replay` makes the unattended walk;
+  `RP_TODAY_FILM_WATCH=1` adds R1113's signatures.
