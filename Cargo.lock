@@ -1457,15 +1457,18 @@ dependencies = [
 name = "rp-power"
 version = "0.0.0"
 dependencies = [
+ "rp-bt-x51v",
  "rp-drv-battmeter",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
  "rp-drv-pxa-gpio",
  "rp-drv-pxa-pwm",
+ "rp-drv-tsc2046",
  "rp-hal-api",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
+ "rp-wifi-x51v",
 ]
 
 [[package]]

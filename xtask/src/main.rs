@@ -491,6 +491,7 @@ commands:
                 runs: bitpool 33 until the link settles, then the headset's 42
   emu-bthfp     only Bluetooth's call audio step's check (rp-bthfp, P-S5)
   emu-btpower   only Bluetooth's power-up check (rp-btpower, R667)
+  emu-power     only the docked power run's check (rp-power, RP_POWER_DOCKED)
   emu-crash-board  only the crash runs that change the board (rp-crash, C39)
   emu-today-bt  the OS's Bluetooth input: a bonded keyboard reconnects and
                 drives the Start menu (rp-today, R667)
@@ -782,6 +783,7 @@ fn run_command() -> ExitCode {
         | "emu-bta2dp-song"
         | "emu-bthfp"
         | "emu-btpower"
+        | "emu-power"
         | "emu-crash-board"
         | "emu-today-bt"
         | "emu-today-btpad"
@@ -1543,6 +1545,7 @@ fn run_step(step: &str) -> Result {
         "emu-bta2dp-song" => cross().and_then(|()| emu::boot_loader_bta2dp_song(&workspace_root())),
         "emu-bthfp" => cross().and_then(|()| emu::boot_loader_bthfp(&workspace_root())),
         "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
+        "emu-power" => cross().and_then(|()| emu::boot_loader_power(&workspace_root())),
         "emu-crash-board" => cross().and_then(|()| emu::boot_loader_crash_board(&workspace_root())),
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
         "emu-today-btpad" => cross().and_then(|()| emu::boot_loader_today_btpad(&workspace_root())),
@@ -1642,6 +1645,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_bta2dp_song", emu::boot_loader_bta2dp_song),
                 ("boot_loader_bthfp", emu::boot_loader_bthfp),
                 ("boot_loader_btpower", emu::boot_loader_btpower),
+                ("boot_loader_power", emu::boot_loader_power),
                 ("boot_loader_today_bt", emu::boot_loader_today_bt),
                 ("boot_loader_today_btpad", emu::boot_loader_today_btpad),
                 (

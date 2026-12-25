@@ -2502,7 +2502,10 @@ pub const BUDGETS: &[Budget] = &[
         // goes on to hang keeps its report; 46,764 B measured.
         // 47 KiB on 2026-12-15 (Claude's call): the alarm that is always
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
-        max_load: 47 * 1024,
+        // 47 -> 52 KiB on 2026-12-25 (test image, R659): step 5 turns
+        // the parts off one after another, the radios by their own
+        // drivers' power-off; 51,324 B measured.
+        max_load: 52 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

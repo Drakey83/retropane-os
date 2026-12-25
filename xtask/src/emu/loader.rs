@@ -1053,6 +1053,73 @@ pub fn boot_loader_btpower(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The power run nobody watches (`rp-power` with `RP_POWER_DOCKED`) under
+/// the loader: every step reached, every check passed, back by itself. The
+/// battery, the thermistor and the charger are not in the model, so their
+/// numbers mean nothing here (docs/hw/emulator.md).
+pub fn boot_loader_power(root: &Path) -> Result<(), String> {
+    power_run(root, "RP_POWER_DOCKED", "RETROPANE-POWER-DOCKED: ", "5")?;
+    // The standby run (R136, R372): the owner present on the device. The
+    // model stops the core at PWRMODE 2 until an interrupt, but its timer
+    // goes on and any interrupt ends it: the registers put back, the alarm
+    // and the image's way through are what this shows, never the wake.
+    power_run(root, "RP_POWER_STANDBY", "RETROPANE-POWER-STANDBY: ", "4")?;
+    // The watched run (R659), held for a second a state: every part turned
+    // off and back on once here before the owner stands by for it.
+    power_run(root, "RP_POWER_QUICK", "RETROPANE-POWER-WATCHED: ", "6")?;
+    eprintln!(
+        "    power OK: the watched run's parts off one after another and back; the docked run's five steps, the proven clocks taken and put back with memory kept, sleeps ended by the clock's alarm; four standbys ended by it with every power register put back; back at the loader"
+    );
+    Ok(())
+}
+
+/// One `rp-power` variant under the loader: its last line says `steps`
+/// steps, none bad, and the loader has the X51v again.
+fn power_run(root: &Path, env: &str, marker: &'static str, steps: &str) -> Result<(), String> {
+    let image = super::variant_image_envs(root, "rp-power", &[(env, "1")])?;
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let args = super::wm_cpld_table_args();
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &extra,
+            input: Some((&frame, marker)),
+            during: None,
+            then: Some("RPL END"),
+            timeout: BOOT_TIMEOUT + Duration::from_secs(180),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("power: no run log after the image returned")?;
+    if std::env::var_os("RP_EMU_SHOW").is_some() {
+        eprintln!("{log}");
+    }
+    // The model's clock ORs `RTSR`'s enables in and never clears one
+    // (pxa2xx.c, `pxa2xx_rtc_write`): that check alone may fail here, and
+    // must pass on the X51v.
+    let bad = log
+        .lines()
+        .filter(|l| l.starts_with("  BAD ") && !l.contains("the alarm's enable put back"))
+        .count();
+    if super::crashed(log) || bad != 0 || !log.contains(&format!("{marker}{steps} steps, ")) {
+        return Err(format!("power: a check failed or it crashed:{log}"));
+    }
+    Ok(())
+}
+
 /// The model's bonded keyboard's link key (`BRF_BOND_KEY` in the fork's
 /// `char-x51v-brf6150.c`, rp-v0.48.0).
 const BOND_KEY: [u8; 16] = *b"RetroPaneBondKey";

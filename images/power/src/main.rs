@@ -18,22 +18,34 @@
 //! 3. Busy: the same with the processor running flat out (what a wait
 //!    that spins costs: the kernel's idle checked by difference).
 //! 4. The backlight at 100, 70, 40, 20, 5 and 0 percent, asleep.
-//! 5. The parts, asleep with the light off: turbo off, the 104 MHz point,
-//!    the 2700G's core clocks stopped (R659: Windows Mobile idles at 50 mA
-//!    with its light off, ours at 218).
+//! 5. The parts turned off one after another, asleep with the light off:
+//!    the radios, the sound chip, the CompactFlash slot, the loader's extra
+//!    clocks, turbo, the 104 MHz point, the 2700G's cores (R659: Windows
+//!    Mobile idles at 50 mA with its light off, ours at ~464).
 //! 6. The power cable back in.
 //!
 //! Wi-Fi, Bluetooth and sound are as Windows Mobile left them (switch
 //! Wi-Fi off in Windows Mobile before the run for the "no Wi-Fi" figure).
 //! The meter switches CPLD `0x1E`'s AUX mux, which Dell's `battdrvr` owns:
-//! by the board-bit rule the run is watched by the owner. Nothing else is
-//! written but the backlight's duty (put back as found).
+//! by the board-bit rule the run is watched by the owner. Step 5 leaves the
+//! radios off (their drivers start them from off) and puts the rest back.
+//!
+//! Built with `RP_POWER_DOCKED` it is the unattended run instead (the
+//! `docked` module's docs): no draw, the times and wake-ups the power
+//! policy needs, on the dock with nobody there. Built with
+//! `RP_POWER_STANDBY` it is the standby and clock-wake run (the `standby`
+//! module's docs), with the owner present.
 
 #![cfg_attr(target_os = "none", no_std, no_main)]
 #![forbid(unsafe_code)]
 
 /// Printed once everything was reported.
 pub const MARKER: &str = "RETROPANE-POWER-OK";
+
+#[cfg(target_os = "none")]
+mod docked;
+#[cfg(target_os = "none")]
+mod standby;
 
 #[cfg(target_os = "none")]
 mod image {
@@ -59,7 +71,11 @@ mod image {
     const STEPS: u32 = 6;
     /// How long each state is held (the first second not counted: the
     /// state settles).
-    const HOLD_US: u64 = 10_000_000;
+    const HOLD_US: u64 = if QUICK { 1_500_000 } else { 10_000_000 };
+    /// `RP_POWER_QUICK`: the same steps held for a second and no wait for
+    /// the cable at the end, for the emulator (which has no cable and no
+    /// battery): that every part goes off and comes back, never a figure.
+    const QUICK: bool = option_env!("RP_POWER_QUICK").is_some();
     /// The backlight's levels measured, percent.
     const LEVELS: [u32; 6] = [100, 70, 40, 20, 5, 0];
 
@@ -121,7 +137,16 @@ mod image {
         }
     }
 
+    /// The clocks as found, on a crash: every step that changes them saves
+    /// them first, and nothing is done where none did (R969: a loader left
+    /// at a crashed image's slower clock).
+    fn put_back() {
+        rt::idle_turbo_off(false);
+        let _ = clocks::restore_saved();
+    }
+
     fn main() -> ! {
+        rp_image::on_crash(put_back);
         rt::init_mmu();
         let Some((regs, vram)) = rp_image::take_mbx() else {
             rp_image::fail("no display")
@@ -149,6 +174,21 @@ mod image {
             finish()
         };
         let (cpld, _) = Cpld::adopt(bus, table);
+        if option_env!("RP_POWER_DOCKED").is_some() {
+            let Some(ram) = devices::take_scratch() else {
+                let _ = writeln!(out, "no memory to check the clocks with");
+                finish()
+            };
+            let m = rp_drv_battmeter::Meter::new(Gpio::new(gpio_bus), cpld, ssp);
+            crate::docked::run(&mut out, m, ram);
+            finish()
+        }
+        if option_env!("RP_POWER_STANDBY").is_some() {
+            if let Some(ram) = devices::take_scratch() {
+                crate::standby::run(&mut out, ram);
+            }
+            finish()
+        }
         let mut m: Meter = rp_drv_battmeter::Meter::new(Gpio::new(gpio_bus), cpld, ssp);
         let mut light = Backlight::new(pwm);
         let found = light.level();
@@ -196,7 +236,8 @@ mod image {
             out,
             "step 5 of {STEPS}: the parts, asleep, the backlight off (10 s each)"
         );
-        let parts = parts(&mut m, &mut disp);
+        let (point, cken) = (clocks::read().point(), rt::clock_enables());
+        let parts = parts(&mut out, &mut m, &mut disp);
         light.fade_to(found, &mut |us| sleep(us));
         let mv = m.battery_mv(&mut settle);
 
@@ -204,7 +245,7 @@ mod image {
             out,
             "step 6 of {STEPS}: >>> PLUG THE DOCK'S POWER CABLE BACK IN NOW <<<"
         );
-        let back = m.wait_cable(true, 1800, &mut settle);
+        let back = m.wait_cable(true, if QUICK { 2 } else { 1800 }, &mut settle);
         let _ = writeln!(
             out,
             "R659 results (mA: mean, low, high, samples), battery {mv} mV after:"
@@ -228,39 +269,109 @@ mod image {
             "  the power cable back in: {back}; the mux as found: {:#X}",
             m.last.0
         );
+        let kept = clocks::read().point() == point && rt::clock_enables() == cken;
+        let _ = writeln!(
+            out,
+            "  {} the core's clock and the clock enables as found",
+            if kept { "ok " } else { "BAD" }
+        );
+        let _ = writeln!(out, "RETROPANE-POWER-WATCHED: {STEPS} steps, done");
         finish()
     }
 
-    /// The states of step 5, each adding one part to the one before.
-    const PARTS: [&str; 4] = [
-        "turbo on (as the OS idles today)",
+    /// The states of step 5, each adding one part to the ones before, the
+    /// parts likeliest to be the ~250 mA ours draws busy or idle first
+    /// (battery.md "The current's scale").
+    const PARTS: [&str; 9] = [
+        "as the loader leaves it",
+        "the Wi-Fi chip off (Dell's power-down)",
+        "Bluetooth off (Dell's power-down)",
+        "the sound chip and the speaker's amplifier off",
+        "the CompactFlash slot's power off (left on with a card in it)",
+        "the loader's USB host, serial and DMA clocks off",
         "turbo off while asleep (ADR-0031 rule 2)",
         "the 104 MHz point",
-        "104 MHz and the 2700G's core clocks stopped",
+        "the 2700G's core clocks stopped",
     ];
+    /// Each state's current: mean, low, high, samples.
+    type Parts = [(u32, u32, u32, u32); PARTS.len()];
 
-    /// Step 5: the backlight already at 0 (the last level of step 4). The
-    /// clocks are saved first and put back after, the 2700G's core clocks
-    /// only through `clock::stop_whole` (no core register touched while
-    /// they are off; the display keeps scanning, rp-gpubench run WG).
+    /// Step 5: the backlight already at 0 (the last level of step 4).
+    /// Every bit has a driver that switches it on the X51v already: the
+    /// radios by their own power-downs, the codec's and the amplifier's
+    /// bits, the CF slot's power; the 2700G's core clocks only through
+    /// `clock::stop_whole` (no core register touched while they are off;
+    /// the display keeps scanning, rp-gpubench run WG). The clocks are put
+    /// back after; the radios stay off (their drivers start them from off).
     fn parts<B: rp_hal_api::RegisterBus>(
+        out: &mut dyn Write,
         m: &mut Meter,
         disp: &mut Display<B>,
-    ) -> [(u32, u32, u32, u32); 4] {
-        let mut r = [(0u32, 0u32, 0u32, 0u32); 4];
+    ) -> Parts {
+        let mut r: Parts = [(0, 0, 0, 0); PARTS.len()];
+        let mut found = [0u16; 8];
+        for (f, o) in found
+            .iter_mut()
+            .zip([0x02, 0x10, 0x12, 0x14, 0x16, 0x18, 0x1A, 0x1C])
+        {
+            *f = m.cpld().shadow(o);
+        }
+        let cken = rt::clock_enables();
+        let _ = writeln!(
+            out,
+            "  CPLD 02/10/12/14/16/18/1A/1C {found:04x?}, CKEN {cken:08x}, the Wi-Fi reset (GPIO89) {}",
+            u8::from(m.gpio().read(rp_wifi_x51v::WIFI_RESET))
+        );
         r[0] = hold(m, sleep);
-        clocks::save();
-        clocks::set_turbo(false);
+        {
+            let (g, c) = m.board();
+            rp_wifi_x51v::power_down(g, c);
+        }
         r[1] = hold(m, sleep);
+        {
+            let (g, c) = m.board();
+            rp_bt_x51v::power_down(g, c);
+        }
+        r[2] = hold(m, sleep);
+        let sound = [(0x14, 1 << 1), (0x1C, 1 << 1)].map(|(o, bit)| {
+            let was = m.cpld().shadow(o) & bit;
+            m.cpld().clear(o, bit);
+            (o, was)
+        });
+        r[3] = hold(m, sleep);
+        if !m.cpld().cf_present() {
+            m.cpld().set_cf_power(false, &mut Wait);
+        }
+        r[4] = hold(m, sleep);
+        for bit in [rt::CKEN_UHC, rt::CKEN_FFUART, rt::CKEN_DMA] {
+            rt::disable_clock(bit);
+        }
+        r[5] = hold(m, sleep);
+        clocks::save();
+        let was = rt::idle_turbo_off(true);
+        r[6] = hold(m, sleep);
+        rt::idle_turbo_off(was);
         let slow = clocks::POINTS[0].1;
         if clocks::change(slow) {
-            r[2] = hold(m, sleep);
+            r[7] = hold(m, sleep);
             let stopped = clock::stop_whole(disp.regs());
-            r[3] = hold(m, sleep);
+            r[8] = hold(m, sleep);
             stopped.resume();
         }
         clocks::restore_saved();
+        rt::set_clock_enables(cken);
+        for (o, was) in sound {
+            m.cpld().set(o, was);
+        }
         r
+    }
+
+    /// The CPLD driver's waits.
+    struct Wait;
+    impl rp_drv_cpld::Delay for Wait {
+        fn delay_us(&mut self, us: u32) {
+            rt::delay_us(us);
+        }
     }
 
     fn finish() -> ! {
