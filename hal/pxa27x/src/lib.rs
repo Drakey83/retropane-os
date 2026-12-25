@@ -51,6 +51,8 @@ pub mod rt;
 #[path = "urt.rs"]
 pub mod rt;
 pub mod rtc;
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
+pub mod shared;
 pub mod soc;
 pub mod sram_map;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]

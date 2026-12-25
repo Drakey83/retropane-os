@@ -1,0 +1,21 @@
+[package]
+name = "rp-drv-pxa-uhc"
+description = "Driver for the PXA27x USB host controller (OHCI, ADR-0033 R4): control transfers and interrupt endpoints queued so the CPU never writes memory the controller may be using, and the USB connector handed between the device and host controllers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The PC's model of the controller and of the devices on it (std), for this
+# crate's tests and rp-usbhost's.
+model = []
+
+[dependencies]
+rp-hal-api = { path = "../../hal/api" }
+# the port 2 switch's register bits, proven on the X51v (rp-unplug run 3)
+rp-drv-pxa-udc = { path = "../pxa-udc" }
+
+[lints]
+workspace = true

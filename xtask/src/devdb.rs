@@ -9,6 +9,10 @@
 //!   sections (Apache 2.0), devices known to need a work-around, by
 //!   address, name, IDs or maker ([`rp_devdb::quirk`]).
 //!
+//! And two of our own, kept in the repo (`services/devdb/lists`), for the
+//! card's `RetroPane/usb/` (ADR-0033 R4): `usb.rpdb`, USB devices seen to
+//! need another way in, and `keys.rpdb`, what each country's keyboards type.
+//!
 //! The downloads stay under `local/` (never committed); the packed tables
 //! go to `local/devdb/`, and `--put` copies both to the card through the
 //! loader (`cargo xtask put`).
@@ -28,6 +32,21 @@ pub const NOTICES: [&str; 2] = ["NOTICE.txt", "LICENSE-APACHE-2.0.txt"];
 
 /// Files for the card: each one's path there and its bytes.
 pub type CardFiles = Vec<(String, Vec<u8>)>;
+
+/// The card's folder for the USB tables.
+const USB_CARD: &str = "RetroPane/usb";
+
+/// The two USB tables from the repo's own lists: (name, bytes).
+pub fn usb_files(root: &Path) -> Result<[(&'static str, Vec<u8>); 2], String> {
+    let read = |n: &str| {
+        let p = root.join("services/devdb/lists").join(n);
+        std::fs::read_to_string(&p).map_err(|e| format!("devdb: {}: {e}", p.display()))
+    };
+    Ok([
+        ("usb.rpdb", rp_devdb::pack::usb(&read("usb.txt")?)?),
+        ("keys.rpdb", rp_devdb::pack::keys(&read("keys.txt")?)?),
+    ])
+}
 
 /// Both tables packed from the downloads and checked as the device reads
 /// them: the card's files (`RetroPane/bt/<name>`, the tables and their
@@ -61,6 +80,11 @@ pub fn run(root: &Path, put: bool) -> Result<(), String> {
         let p = dir.join(name);
         std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()))?;
     }
+    let own = usb_files(root)?;
+    for (name, t) in &own {
+        let p = dir.join(name);
+        std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
     eprintln!("{line}");
     if put {
         for name in ["pads.rpdb", "quirks.rpdb"] {
@@ -69,6 +93,14 @@ pub fn run(root: &Path, put: bool) -> Result<(), String> {
                 root,
                 &local.to_string_lossy(),
                 Some(&format!("{CARD}/{name}")),
+            )?;
+        }
+        for (name, _) in &own {
+            let local = dir.join(name);
+            crate::usb::put(
+                root,
+                &local.to_string_lossy(),
+                Some(&format!("{USB_CARD}/{name}")),
             )?;
         }
         for n in NOTICES {

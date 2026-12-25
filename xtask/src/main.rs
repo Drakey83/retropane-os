@@ -210,8 +210,9 @@ commands:
             `usbbench trial [loader image] [runs]` tries a new loader from RAM
             (probe + benches), then loads the card's loader back
   devdb     pack the controller list (SDL_GameControllerDB) and the Bluetooth
-            quirks (Android's interop list) from local/dl into local/devdb
-            (--put copies both to the card's RetroPane/bt)
+            quirks (Android's interop list) from local/dl into local/devdb,
+            and our own USB lists (services/devdb/lists)
+            (--put copies them to the card's RetroPane/bt and RetroPane/usb)
   put       write a file to the X51v's SD card over USB through the resident
             loader (ADR-0013): cargo xtask put <file> [name on the card]
   install   put the kit's loader, HaRET and scripts on the card the same way
@@ -500,6 +501,10 @@ commands:
   emu-today-btpad  the OS's controller list: a bonded controller reconnects,
                 its map found by its Device ID, and its listed Start and A
                 drive the Start menu (rp-today, R670)
+  emu-today-usb  a USB keyboard and mouse behind a hub: the mouse opens
+                Start and a field, the keyboard types a task onto the card,
+                is pulled out and comes back (rp-today, RP_TODAY_USB_HOST;
+                ADR-0033 R4)
   emu-today-two-links  a bonded headset calls in while the OS calls it and
                 stays connected; a controller beside it drives the Start
                 menu (rp-today, R804)
@@ -789,6 +794,7 @@ fn run_command() -> ExitCode {
         | "emu-radios"
         | "emu-today-bt"
         | "emu-today-btpad"
+        | "emu-today-usb"
         | "emu-today-two-links"
         | "emu-today-btpair"
         | "emu-today-btsound"
@@ -1563,6 +1569,7 @@ fn run_step(step: &str) -> Result {
         "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
         "emu-today-btpad" => cross().and_then(|()| emu::boot_loader_today_btpad(&workspace_root())),
+        "emu-today-usb" => cross().and_then(|()| emu::boot_loader_today_usb(&workspace_root())),
         "emu-today-two-links" => {
             cross().and_then(|()| emu::boot_loader_today_two_links(&workspace_root()))
         }
@@ -1662,6 +1669,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_radios", emu::boot_loader_radios),
                 ("boot_loader_today_bt", emu::boot_loader_today_bt),
                 ("boot_loader_today_btpad", emu::boot_loader_today_btpad),
+                ("boot_loader_today_usb", emu::boot_loader_today_usb),
                 (
                     "boot_loader_today_two_links",
                     emu::boot_loader_today_two_links,

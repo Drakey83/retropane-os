@@ -26,6 +26,7 @@ pub const DEPTH: usize = 8;
 pub const MAX_REPORT: usize = 64;
 
 pub mod keymap;
+pub mod lights;
 
 /// Usage pages this OS acts on.
 pub mod page {
@@ -620,6 +621,27 @@ pub fn read(l: &Layout, report: &[u8]) -> Result<State, Skip> {
         }
     }
     if any { Ok(s) } else { Err(Skip::Malformed) }
+}
+
+/// Completes `now`, read from `report`, with what was held `before` and the
+/// report says nothing of: a keyboard sending its keys in one report ID and
+/// its media keys in another keeps a held Shift while its volume turns.
+/// Motion is each report's alone.
+pub fn keep(l: &Layout, report: &[u8], before: &State, now: &mut State) {
+    if !l.ids {
+        return;
+    }
+    let id = report.first().copied().unwrap_or(0);
+    let says = |page: u16| l.fields().iter().any(|f| f.id == id && f.page == page);
+    if !says(page::KEYS) {
+        now.keys = before.keys;
+    }
+    if !says(page::BUTTONS) {
+        now.buttons = before.buttons;
+    }
+    if !says(page::CONSUMER) {
+        now.media = before.media;
+    }
 }
 
 /// The keys pressed and released between two states, each once, in

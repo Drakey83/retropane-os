@@ -1037,7 +1037,7 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
 
 /// Polls the run log (from the guest's RAM) until `done` says so, for up
 /// to `secs`; the log.
-fn until(
+pub(super) fn until(
     hands: &Hands,
     secs: u32,
     what: &str,

@@ -28,6 +28,8 @@ row with every new ADR that decides an area of code.
 | drivers/cf/ | 0005, 0013 |
 | drivers/sdcard/ | 0005, 0013 |
 | drivers/pxa-keypad/ | 0033 |
+| drivers/pxa-uhc/ | 0033 |
+| services/usbhost/ | 0033 |
 | drivers/tsc2046/ | 0033 |
 | kernel/fat/ | 0005, 0013, 0036, 0037 |
 | kernel/mm/ | 0003, 0006, 0008, 0011, 0019 |

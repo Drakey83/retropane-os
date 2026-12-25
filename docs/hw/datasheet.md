@@ -629,7 +629,8 @@ watching.
   cause is open (R193). Page: [udc.md](udc.md) "The X50v".
 - **Host**: the OHCI controller; its port 2 shares that connector (the
   loader uses it for the unplug). Windows Mobile has **no USB host
-  drivers** on the X51v; power to a device (VBUS): unknown, to check
+  drivers** on the X51v; power to a device (VBUS): unknown, to check.
+  Ours is built, emulator-proven, off in normal images: [uhc.md](uhc.md)
   ([bluetooth.md](bluetooth.md),
   [../design/peripherals.md](../design/peripherals.md)).
 

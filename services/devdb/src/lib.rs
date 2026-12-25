@@ -1,7 +1,7 @@
 //! Device databases on the card (ADR-0033; the owner, 2026-12-10: "i want
 //! a database to be in the plans", then "work on both of these").
 //!
-//! Two tables, each a sorted run of fixed-size records after a 12-byte
+//! Tables, each a sorted run of fixed-size records after a 12-byte
 //! header, read a record at a time through a reader (a binary search
 //! touches about ten records), so nothing is held in memory:
 //!
@@ -17,6 +17,9 @@
 //!   (Apache 2.0, credited in About): devices needing a workaround, by
 //!   address prefix, name prefix, vendor and product, or maker, each with
 //!   the workarounds ([`quirk`]) that mean something on this radio.
+//!
+//! And two of our own for USB ([`usb`]): devices needing another way in,
+//! and what each country's keyboards type.
 //!
 //! Rule 0. SDL keeps its database as text parsed at start (hundreds of KB
 //! in memory); Android parses its list into memory at Bluetooth's start.
@@ -35,6 +38,7 @@ use rp_hid::{AXES, Axes, HAT_NONE, State};
 // run without xtask in the workspace (GitHub's coverage job) has no "pack".
 #[cfg(any(test, feature = "pack"))]
 pub mod pack;
+pub mod usb;
 
 /// A table's first four bytes.
 pub const MAGIC: &[u8; 4] = b"RPDB";
@@ -46,6 +50,10 @@ pub const HEADER: usize = 12;
 pub const KIND_PADS: u8 = 1;
 /// A quirks table.
 pub const KIND_QUIRKS: u8 = 2;
+/// A USB device quirks table ([`usb`]).
+pub const KIND_USB: u8 = 3;
+/// A keyboard layouts table ([`usb`]).
+pub const KIND_KEYS: u8 = 4;
 /// The longest table taken (bytes): far past either list's size.
 pub const MAX_TABLE: u32 = 4 << 20;
 

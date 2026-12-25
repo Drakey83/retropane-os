@@ -179,6 +179,26 @@ idle (no transfer, no sync, no loader command in flight), otherwise only
 after you confirm on screen; **the shell shows a notice on every switch**,
 either way.
 
+**Detail, proposed 2026-12-25, waiting for the owner** (built to try it
+out, before he asked that day to be part of every design decision; the
+numbers: [hw/uhc.md](../hw/uhc.md); his sheet: R1127). Not run on an X51v:
+
+1. **Off in every normal image** (`RP_TODAY_USB_HOST` builds one with it).
+   It stays off until P-S0 is answered, the role switch has been seen once
+   with the owner present, and the two screens below exist.
+2. **A device is there if it answers.** The board's fixed D+ pull-up keeps
+   the port's "connected" bit at 1, so the bit is not used.
+3. **One owner of the decision:** `rp_drv_pxa_uhc::port::Role`. The
+   connector goes back to the PC's side before a game and before the
+   loader.
+4. **No board pin is touched:** the PXA27x's host power pins are other
+   things on the X51v.
+5. **Unknown devices are named in the log and left alone**; keys typed are
+   never logged.
+6. **Still to design, the owner's looks:** the notice on a switch, the
+   question when the PC link is busy, and R6's question before a *new*
+   keyboard may type.
+
 ### R5. Audio over Bluetooth (with ADR-0032)
 A2DP output at 44.1 kHz SBC, high-quality setting (bitpool 53), no rate
 conversion; the headset's volume follows A3's per-output level (AVRCP

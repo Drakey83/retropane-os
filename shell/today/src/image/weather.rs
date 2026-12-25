@@ -14,8 +14,10 @@ pub(super) const TRACE: usize = 96;
 /// `cargo xtask net` for the Weather app's questions (settings, place
 /// search, forecasts, the station). Off in the replay (on
 /// with `RP_TODAY_REPLAY_NET`: the link checked unattended), or with
-/// `RP_TODAY_NO_NET`.
-pub(super) const NET: bool = option_env!("RP_TODAY_NO_NET").is_none()
+/// `RP_TODAY_NO_NET`; and off where the USB connector is a keyboard's
+/// (`RP_TODAY_USB_HOST`): it has one owner.
+pub(super) const NET: bool = !USB_HOST
+    && option_env!("RP_TODAY_NO_NET").is_none()
     && (!REPLAY || option_env!("RP_TODAY_REPLAY_NET").is_some());
 /// The default pack's file (pack 0, VClouds: its 250 px pictures only,
 /// ~1.41 MB), kept packed in RAM even with a card in (the owner's

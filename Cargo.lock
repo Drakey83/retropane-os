@@ -762,6 +762,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-drv-pxa-uhc"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-pxa-udc",
+ "rp-hal-api",
+]
+
+[[package]]
 name = "rp-drv-sdcard"
 version = "0.0.0"
 dependencies = [
@@ -1764,6 +1772,7 @@ dependencies = [
  "rp-drv-pxa-ssp",
  "rp-drv-pxa-uart",
  "rp-drv-pxa-udc",
+ "rp-drv-pxa-uhc",
  "rp-drv-sdcard",
  "rp-drv-tsc2046",
  "rp-fat",
@@ -1792,6 +1801,7 @@ dependencies = [
  "rp-shell",
  "rp-tls-relay",
  "rp-touch-cal",
+ "rp-usbhost",
  "rp-vorbis",
  "rp-vram-map",
  "rp-weather",
@@ -1859,6 +1869,17 @@ version = "0.0.0"
 dependencies = [
  "rp-fat",
  "rp-hal-api",
+]
+
+[[package]]
+name = "rp-usbhost"
+version = "0.0.0"
+dependencies = [
+ "rp-devdb",
+ "rp-drv-pxa-uhc",
+ "rp-hal-api",
+ "rp-hal-mem",
+ "rp-hid",
 ]
 
 [[package]]

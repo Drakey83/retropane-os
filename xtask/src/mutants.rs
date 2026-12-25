@@ -3686,6 +3686,34 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
+        name: "usb host: taken in an image that doesn't allow it",
+        file: "drivers/pxa-uhc/src/port.rs",
+        from: "            Side::Host if !self.allowed => Answer::Off,\n",
+        to: "",
+        check: Check::Host(&["-p", "rp-drv-pxa-uhc", "host_mode_is_off_unless_allowed"]),
+    },
+    Mutant {
+        name: "usb host: taken from a busy PC without asking",
+        file: "drivers/pxa-uhc/src/port.rs",
+        from: "link == Link::Busy && !confirmed",
+        to: "false && link == Link::Busy && !confirmed",
+        check: Check::Host(&["-p", "rp-drv-pxa-uhc", "host_mode_is_off_unless_allowed"]),
+    },
+    Mutant {
+        name: "usb host: the transceiver taken while the device controller drives it",
+        file: "drivers/pxa-uhc/src/port.rs",
+        from: "    udc.write32(UDCCR, cr & UDCCR_WRITABLE & !UDE);",
+        to: "    udc.write32(UDCCR, cr & UDCCR_WRITABLE);",
+        check: Check::Host(&["-p", "rp-drv-pxa-uhc", "the_connector_changes_hands"]),
+    },
+    Mutant {
+        name: "usb host: a media key's report lets go of the keys held",
+        file: "services/hid/src/lib.rs",
+        from: "    if !says(page::KEYS) {",
+        to: "    if false && !says(page::KEYS) {",
+        check: Check::Host(&["-p", "rp-usbhost", "media_keys_in_another_report"]),
+    },
+    Mutant {
         name: "udc: no retry for a PC silent after the plug-in (the loader waits forever)",
         file: "drivers/pxa-udc/src/unplug.rs",
         from: "        self.wait_ms = (self.wait_ms * 2).min(Self::MAX_MS);

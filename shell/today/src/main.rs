@@ -1507,6 +1507,11 @@ mod image {
     mod radios;
     #[allow(clippy::wildcard_imports)]
     use radios::*;
+    mod usbhost;
+    use usbhost::{
+        USB_HOST, USB_WORDS, usb_host_again, usb_host_pass, usb_host_start, usb_host_stop,
+        usb_host_wait,
+    };
     mod player;
     // The music decoders as a program of their own (os-slim F5).
     mod decode;
@@ -2392,6 +2397,10 @@ mod image {
         if !bt_rooms_in(rp_hal_mem::words_as_bytes_mut(bt_words)) {
             crash(format_args!("no room for Bluetooth's buffers"));
         }
+        // The USB host's room and state (ADR-0033 R4): none in a normal
+        // image.
+        let (usb_words, rest) =
+            rp_hal_mem::take_lines(rest, USB_WORDS).expect("the pool's DMA carves");
         // The song cache (R779 M1b), 256 KB: in the pool, not the image's.
         let (song_words, rest) =
             rp_hal_mem::take_lines(rest, SONG_CACHE / 4).expect("the pool's DMA carves");
@@ -3856,6 +3865,11 @@ mod image {
                 }
             }
         }
+        let usb = if USB_HOST {
+            usb_host_start(usb_words, 0)
+        } else {
+            None
+        };
         let _ = rp_logln!(
             RunLog,
             "touch: GPIO24 function {cs_found} as found, now a plain GPIO (chip select)"
@@ -4243,6 +4257,7 @@ mod image {
             spare_cpld,
             song_info,
             wifi,
+            usb,
             keys_irq,
             key_events,
             gauge,
@@ -4625,6 +4640,19 @@ mod image {
                 &mut *gfx,
                 &mut *ls.trail,
             );
+            if USB_HOST {
+                usb_host_pass(
+                    &mut ls.usb,
+                    &mut *shell,
+                    &mut *card,
+                    now_ms,
+                    &mut ls.input_ms,
+                    &mut back,
+                    &mut key_act,
+                    &mut key_redraw,
+                    &mut *gfx,
+                );
+            }
             battery_pass(
                 &mut audio,
                 &mut ls.spare_cpld,
@@ -6109,6 +6137,12 @@ mod image {
             // (R805) the radio's set-up is between two commands: its next
             // answer is a few milliseconds away
             let wait_ms = if BT_RISING.with(|r| *r) { 1 } else { wait_ms };
+            // (a USB device being set up, or a key held: ADR-0033 R4)
+            let wait_ms = if USB_HOST {
+                wait_ms.min(usb_host_wait(ls.usb.as_deref()))
+            } else {
+                wait_ms
+            };
             if REPLAY && wait_ms <= 1 {
                 let k = [
                     pen::pending() > 0,

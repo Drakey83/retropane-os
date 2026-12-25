@@ -13,7 +13,7 @@ the original requirement and questions.
 
 | Part | Known | To check |
 |---|---|---|
-| USB host | The PXA27x's OHCI host controller; its port 2 shares the sync connector's transceiver with the device controller (`UP2OCR.HXS`, measured 2026-10-16). **Windows Mobile ships no USB host drivers on the X51v** (hw/bluetooth.md) | Whether the X51v supplies VBUS (5 V) to a device on the connector or a powered hub / Y-cable is needed (ADR-0033 P-S0) |
+| USB host | The PXA27x's OHCI host controller; its port 2 shares the sync connector's transceiver with the device controller (`UP2OCR.HXS`, measured 2026-10-16). **Windows Mobile ships no USB host drivers on the X51v** (hw/bluetooth.md). Ours: built, emulator-proven, off in normal images (hw/uhc.md) | Whether the X51v supplies VBUS (5 V) to a device on the connector or a powered hub / Y-cable is needed (ADR-0033 P-S0) |
 | Bluetooth | **A TI BRF6150, Bluetooth 1.2, firmware 3.0.48** (2026-10-18, Dell's ROM: hw/bluetooth.md) on the BTUART at 921,600 baud; no Low Energy, PIN pairing only | Its power and reset lines (`BTControl.dll`), the HCI framing (H4, TI's low-power UART), whether its PCM voice port reaches the codec (ADR-0033 P-S0) |
 
 ## What the design must cover
