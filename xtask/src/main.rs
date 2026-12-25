@@ -1503,6 +1503,11 @@ fn run_step(step: &str) -> Result {
         "emu-mved" => cross().and_then(|()| emu::boot_loader_mved(&workspace_root())),
         "emu-clocks" => cross().and_then(|()| emu::boot_loader_clocks(&workspace_root())),
         "emu-noise" => cross().and_then(|()| emu::boot_loader_noise(&workspace_root())),
+        // (a few mock-ups alone draw from the images already built: the
+        // look's own code is in this program)
+        "ui-preview" if std::env::var_os("RP_PREVIEW_ONLY").is_some() => {
+            ui_preview::run(&workspace_root())
+        }
         "ui-preview" => cross().and_then(|()| ui_preview::run(&workspace_root())),
         "motion-cost" => cross().and_then(|()| motion_cost::run(&workspace_root())),
         "emu-today-steps" => cross().and_then(|()| emu::today_steps(&workspace_root())),

@@ -35,6 +35,7 @@ use crate::app_mockups::Mock;
 use crate::classic_mockups::{Bars, bars, icon};
 
 pub(crate) mod film;
+mod pages;
 mod radio;
 mod redesign;
 
@@ -2122,6 +2123,7 @@ pub fn mocks() -> Vec<Mock> {
     let mut all = redesign::mocks();
     all.extend(radio::mocks());
     all.extend(film::mocks());
+    all.extend(pages::mocks());
     for (suffix, look) in [
         ("", rp_weather::settings::Appearance::Light),
         ("-dark", rp_weather::settings::Appearance::Dark),

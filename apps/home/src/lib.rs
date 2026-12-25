@@ -1558,6 +1558,12 @@ impl Program for Pages {
             _ => return false,
         }
         self.lib.m.lately_read = false;
+        // R1143 (the owner, 2026-12-25, kit 19: out of the Music app with a
+        // station playing, the card said "01 Test tones.mp3, Ready: tap
+        // Play"): the player may have been started in another program, and
+        // the clock asks after only what is already known to play. The page
+        // the same as before asks too (`go` asks for another's alone).
+        self.lib.m.asked_player = false;
         true
     }
 

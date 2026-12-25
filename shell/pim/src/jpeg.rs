@@ -396,6 +396,15 @@ impl Decoder {
         (self.width, self.height)
     }
 
+    /// The width and height of what is read of it: the file's own, an eighth
+    /// of it for a progressive file (R1142: its first scan is all this
+    /// reads, so a 250-pixel cover has 31 pixels of detail).
+    #[must_use]
+    pub const fn detail(&self) -> (u32, u32) {
+        let by = if self.progressive { 8 } else { 1 };
+        (self.width / by, self.height / by)
+    }
+
     /// The words [`Decoder::feed`] adds into.
     #[must_use]
     pub const fn words(&self) -> usize {

@@ -131,3 +131,44 @@ pub fn bar(g: Glass, light: bool) -> Argb {
     let art = window(g, light);
     art.xf.apply(art.rows[32])
 }
+
+#[cfg(test)]
+mod tests {
+    /// WCAG's contrast of two opaque colours.
+    fn contrast(a: u32, b: u32) -> f64 {
+        let lum = |c: u32| {
+            let ch = |s: u32| {
+                let v = f64::from((c >> s) & 255) / 255.0;
+                if v <= 0.039_28 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+        };
+        let (a, b) = (lum(a), lum(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// R1140 (the owner, 2026-12-25, a search field on kit 19: "completely
+    /// unreadable"): the chosen key's glass is every app's lit tab, row and
+    /// field, and the words check never opened an app. Its own rows hold it
+    /// for all of them: white and the paler second line, wherever a word
+    /// stands on a key.
+    #[test]
+    fn the_chosen_keys_words_read() {
+        let rows = super::super::panel_art::ON.rows;
+        for (k, &row) in rows.iter().enumerate().take(54).skip(11) {
+            for ink in [0xF0_F2F4, 0xCC_D3DA] {
+                // over the brightest wallpaper there is, at the art's own
+                // transparency
+                let a = row >> 24;
+                let over = |s: u32| (((row >> s) & 255) * a + 255 * (255 - a)) / 255;
+                let under = over(16) << 16 | over(8) << 8 | over(0);
+                let c = contrast(ink, under);
+                assert!(c >= 4.5, "row {k}: {ink:06X} on {under:06X} reads {c:.2}:1");
+            }
+        }
+    }
+}

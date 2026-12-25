@@ -2399,7 +2399,7 @@ impl Media {
 
 /// Whether the picture just read is too poor for the hero (the owner,
 /// 2026-12-24: "one of the radio album covers was so low quality it should
-/// of just used the default one"): a file under 100 pixels a side, or a
+/// of just used the default one"): under 100 pixels a side read of it, or a
 /// small picture blown up. Phones look at the file's size alone; the four
 /// covers of that run were 250 pixels each, so ours looks at what is in
 /// it: how much brightness changes from one pixel to the next against
@@ -2410,7 +2410,8 @@ impl Media {
 #[optimize(size)]
 #[inline(never)]
 fn poor(dec: &rp_pim::jpeg::Decoder, acc: Pic, pics: &rp_app::Pics<'static>) -> bool {
-    let (w, h) = dec.source();
+    // (R1142: of what is read of the file, not the file's own size)
+    let (w, h) = dec.detail();
     if w.min(h) < 100 {
         return true;
     }

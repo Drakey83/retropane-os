@@ -2647,10 +2647,12 @@ static PLAYLIST50: std::sync::LazyLock<std::string::String> = std::sync::LazyLoc
 });
 
 /// A 250-pixel cover as a radio song's comes (our own drawing), the same one
-/// blown up from 32 pixels, and as a 60-pixel file.
+/// blown up from 32 pixels, as a 60-pixel file, and stored in passes
+/// (R1142: read at an eighth, the kit 19 radio's blocky cover).
 const SHARP: &[u8] = include_bytes!("../data/cover-sharp.jpg");
 const BLOWN_UP: &[u8] = include_bytes!("../data/cover-blown-up.jpg");
 const TINY: &[u8] = include_bytes!("../data/cover-tiny.jpg");
+const IN_PASSES: &[u8] = include_bytes!("../data/cover-in-passes.jpg");
 
 /// LegacySync and the OS's player, as far as Music asks them.
 #[derive(Default)]
@@ -4480,7 +4482,7 @@ fn a_stations_song_has_its_cover_on_the_hero_without_legacysync() {
 /// made sleeve, never the song before's cover; the next good one is shown.
 #[test]
 fn a_poor_radio_cover_gives_the_made_sleeve() {
-    for poor in [BLOWN_UP, TINY, b"" as &[u8]] {
+    for poor in [BLOWN_UP, TINY, IN_PASSES, b"" as &[u8]] {
         let mut ms = 1000;
         let pool = pics();
         let full = move |ms| ctx_full(ms, Some(pool), None);

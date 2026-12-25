@@ -4528,7 +4528,11 @@ impl<H: Host> View<'_, H> {
         let left = card.x + 16 + THUMB + 16;
         let wide = card.w - (left - card.x) - 16;
         let title = said.filter(|s| !s.title.get().is_empty());
+        // R1143: a station on has no card song: its own name and song,
+        // never the card's first song, "Ready"
+        let on = self.m.station.filter(|_| !video && playing.is_none());
         let name = match (playing, title.as_ref()) {
+            (None, _) if on.is_some() => on.as_ref().map_or(&b""[..], |s| s.name.get()),
             (Some(_), Some(s)) => s.title.get(),
             (Some(p), None) => song.name(usize::from(p.n)),
             // the first song cued for Play (R755), Music only
@@ -4561,6 +4565,10 @@ impl<H: Host> View<'_, H> {
                     between,
                     by.1,
                 ],
+            ),
+            (_, None) if on.is_some() => join(
+                &mut line,
+                &[on.as_ref().map_or(&b""[..], |s| s.title.get())],
             ),
             (_, None) if song.n > 0 => join(&mut line, &[b"Ready: tap Play"]),
             (_, None) => join(&mut line, &[b"No songs on the card"]),

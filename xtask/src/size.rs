@@ -2685,7 +2685,10 @@ pub const BUDGETS: &[Budget] = &[
         // 39 -> 40 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 40,696 B measured.
-        max_load: 40 * 1024,
+        // 40 -> 41 KiB on 2026-12-25 (test image, R847 and R1110 joined:
+        // one shared path for every lock, timed waits that end with the
+        // timer dead), as rp-refresh; 41,136 B measured.
+        max_load: 41 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
