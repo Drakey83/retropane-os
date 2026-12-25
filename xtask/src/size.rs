@@ -598,6 +598,9 @@ pub const BUDGETS: &[Budget] = &[
         // goes on to hang keeps its report; 41,732 B measured.
         // 41 -> 42 KiB on 2026-12-25 (test image, R847: one shared path
         // for every lock, as rp-refresh); 41,992 B measured.
+        // 41 -> 42 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 42,104 B measured.
         max_load: 42 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
@@ -2309,6 +2312,9 @@ pub const BUDGETS: &[Budget] = &[
         // goes on to hang keeps its report; 31,448 B measured.
         // 31 -> 32 KiB on 2026-12-25 (test image, R847: one shared path
         // for every lock, as rp-refresh); 31,856 B measured.
+        // 31 -> 32 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 31,932 B measured.
         max_load: 32 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
@@ -2541,7 +2547,10 @@ pub const BUDGETS: &[Budget] = &[
         // goes on to hang keeps its report; 46,764 B measured.
         // 47 KiB on 2026-12-15 (Claude's call): the alarm that is always
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
-        max_load: 47 * 1024,
+        // 47 -> 52 KiB on 2026-12-25 (test image, R659): step 5 turns
+        // the parts off one after another, the radios by their own
+        // drivers' power-off; 51,324 B measured.
+        max_load: 52 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2699,6 +2708,9 @@ pub const BUDGETS: &[Budget] = &[
         // 36 -> 37 KiB on 2026-12-25 (test image, R847): every lock taken
         // through one shared path, 10 KB off the OS image and ~200 B on
         // the smallest ones; 37,036 B measured.
+        // 36 -> 37 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 37,032 B measured.
         max_load: 37 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,

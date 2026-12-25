@@ -3315,11 +3315,18 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
             std::fs::copy(&pe, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         }
     }
+    // The loader as the main build makes it (ADR-0015): in ARM code it is
+    // 80 KB over its budget. rp-today's variants stay ARM, as they were.
+    let (spec, folder) = if image == "rp-loader" {
+        (crate::THUMB_TARGET_SPEC, "thumbv5te-x51v-none-eabi")
+    } else {
+        (crate::TARGET_SPEC, "armv5te-x51v-none-eabi")
+    };
     run(cmd.args([
         "build",
         "--release",
         "--target",
-        crate::TARGET_SPEC,
+        spec,
         "-Zbuild-std=core,alloc,compiler_builtins",
         "-Zjson-target-spec",
         "-q",
@@ -3328,10 +3335,7 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
         "--target-dir",
         &dir,
     ]))?;
-    let elf = root
-        .join(&dir)
-        .join("armv5te-x51v-none-eabi/release")
-        .join(image);
+    let elf = root.join(&dir).join(folder).join("release").join(image);
     crate::size::check_variant(&elf, image)?;
     crate::stacks::check_variant(&elf, image)?;
     let out = emu_dir(root)?.join(format!("{image}-{name}.bin"));

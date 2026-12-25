@@ -33,6 +33,8 @@ pub mod irq {
     pub const OST1: u32 = 27;
     /// OS timer match 2 (the spare channel, [`super::SpareTimer`]).
     pub const OST2: u32 = 28;
+    /// The real-time clock's alarm ([`crate::rtc`]).
+    pub const RTC_ALARM: u32 = 31;
 }
 
 /// The identifier a GPIO pin's edge interrupt is signalled under

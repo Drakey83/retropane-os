@@ -56,6 +56,7 @@ pub mod rtc;
 pub mod shared;
 pub mod soc;
 pub mod sram_map;
+pub mod standby;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod testprog;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]

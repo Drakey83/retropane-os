@@ -757,6 +757,26 @@ mod image {
             if fixed { ", turbo off: on" } else { "" }
         );
     }
+    /// R858: turbo off in every sleep of the OS's, back on at its wake
+    /// (`rt::idle_turbo_off`): 13 mA asleep by run power-0002's true scale,
+    /// no relock, both clocks proven on the X51v. Off until the docked
+    /// `rp-power` run says what each wake pays for it; the battery's
+    /// comparison image sets it.
+    const IDLE_SLOW: bool = option_env!("RP_TODAY_IDLE_SLOW").is_some();
+    /// The share asleep in the battery log (R659, R858): off until the
+    /// counted sleep has run on the X51v (`rt::count_sleeps`).
+    pub(crate) const SLEEP_LOG: bool = option_env!("RP_TODAY_SLEEP_LOG").is_some();
+    /// The charge rate's pin lowered while the battery is hot (R741): off,
+    /// the pin never written, until it has run with the owner present.
+    const CHARGE_CUT: bool = option_env!("RP_TODAY_CHARGE_CUT").is_some();
+    /// [`IDLE_SLOW`] while the OS has the X51v; never under a game, whose
+    /// frame waits are short.
+    pub(crate) fn idle_slow(on: bool) {
+        if IDLE_SLOW {
+            rt::idle_turbo_off(on);
+            let _ = rp_logln!(RunLog, "clock: turbo off while asleep: {on}");
+        }
+    }
     /// The display's underrun flag (`DINTRS` bit 4): a clock change parks
     /// the system clock on its reference a moment (G4).
     const GFX_UNDERRUN: u32 = 1 << 4;
@@ -1574,8 +1594,9 @@ mod image {
                 let (cs, ci, cf) = tenths(c);
                 let _ = rp_logln!(
                     RunLog,
-                    "battery: {ts}{ti}.{tf} C (raw {}), the touch chip {cs}{ci}.{cf} C{}",
+                    "battery: {ts}{ti}.{tf} C (raw {}), the touch chip {cs}{ci}.{cf} C by {} mV{}",
                     r.therm,
+                    r.ref_mv,
                     if now.deci_c.is_none() {
                         ": they disagree, not acted on"
                     } else {
@@ -1595,7 +1616,13 @@ mod image {
             let _ = rp_logln!(
                 RunLog,
                 "battery: {}",
-                if now.cut {
+                if !CHARGE_CUT {
+                    if now.cut {
+                        "over 45 C, the charge rate left alone"
+                    } else {
+                        "under 44 C again"
+                    }
+                } else if now.cut {
                     "over 45 C, the charge rate cut"
                 } else {
                     "under 44 C, the charge rate back"
@@ -1616,14 +1643,18 @@ mod image {
         }
     }
 
-    /// The charge rate's pin (R741, Dell's driver: GPIO68, the higher
+    /// The charge rate's pin (R741, Dell's driver: GPIO36, the higher
     /// current, cleared above 45 C): only ever lowered while hot and put
     /// back as found after; never raised by RetroPane (Dell raises it for
     /// one battery type only, and which type the owner's pack is isn't
-    /// confirmed), and never touched unless it is already an output.
+    /// confirmed), and never touched unless it is already an output. Only in
+    /// a build that asks for it ([`CHARGE_CUT`]).
     #[inline(never)]
     fn battery_rate(gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>, cut: bool, was: &mut Option<bool>) {
-        const RATE: u8 = 68;
+        const RATE: u8 = 36;
+        if !CHARGE_CUT {
+            return;
+        }
         let mut g = gpio.borrow_mut();
         if !g.is_output(RATE) {
             return;
@@ -2744,6 +2775,10 @@ mod image {
             Err(e) => crash(format_args!("the shell's RAM back to the kernel: {e}")),
         }
         core_full_speed("at start");
+        idle_slow(true);
+        if SLEEP_LOG {
+            rt::count_sleeps(true);
+        }
         // The radar's memory lent to the kernel until the radar first needs
         // it (os-slim R3): most sessions never open it.
         let radar_lent =

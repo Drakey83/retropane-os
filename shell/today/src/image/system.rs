@@ -398,6 +398,7 @@ pub(super) fn leave_pass(
         // R969: the loader gets the core at full speed, whatever the
         // standby screen left (a trip home from it left 208 MHz for every
         // image after).
+        idle_slow(false);
         core_full_speed("on the way home");
         rp_image::finish()
     }

@@ -526,6 +526,7 @@ pub(super) fn act_pass(
                     if CLOCK_TOP {
                         clock_wm(gfx, "for the game");
                     }
+                    idle_slow(false);
                     let chip = gfx.lend(cpu.scratch().get_mut(..rp_graphics::SHOWN_WORDS));
                     // The shell's suspend: the 2700G's queue run
                     // dry (its uploads are DMA from the shell's
@@ -742,6 +743,7 @@ pub(super) fn act_pass(
                     if CLOCK_TOP {
                         clock_top(gfx, "after the game");
                     }
+                    idle_slow(true);
                     rp_today::load_wallpaper(gfx.two_d(), ls.wallpaper, Depth::Rgb565, ls.wall);
                     shell.set_wall_hue(ls.wall.hue());
                     gfx.two_d().wallpaper_changed();

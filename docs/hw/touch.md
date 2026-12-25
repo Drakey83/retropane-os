@@ -308,7 +308,9 @@ on the X51v.**
   - **`TEMP1` is read since 2026-12-02 (R33, not yet on the X51v):**
     `Tsc2046::diode` averages 64 conversions of each after 64 to settle,
     and `Diode::celsius_x10` gives T = 2.573 K/mV x (V(TEMP1) - V(TEMP0))
-    - 273 against the internal 2.5 V reference, in integers (a multiply
+    - 273 against the internal reference (2.697 V on the X51v, not TI's
+    2.5 V: battery.md "The touch chip's reference", 2026-12-25; degrees
+    logged before that read about 22 too low), in integers (a multiply
     and a shift). TI's single-diode way needs a reading at a known
     temperature per chip; the two-current way cancels the part's own
     level, so one figure means the same degrees on every X51v. One count
