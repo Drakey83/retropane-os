@@ -97,6 +97,8 @@ pub struct Bus {
     /// once and hides a caller that waits wrongly: R395, run today-0013).
     pub hold: bool,
     held: Vec<u32>,
+    /// Blends as the emulator does ([`Self::emulator`]).
+    one_sum: bool,
 }
 
 impl Bus {
@@ -124,7 +126,31 @@ impl Bus {
             flip_lines: Vec::new(),
             hold: false,
             held: Vec::new(),
+            one_sum: false,
         }
+    }
+
+    /// The engine as the emulator has it (rp-v0.55.0), for the pictures its
+    /// screens are held to, pixel for pixel: a blend's two products cut
+    /// once, after their sum, not each as the X51v does (R135). Goes when
+    /// the fork blends by the X51v's rule (R1101).
+    #[must_use]
+    pub fn emulator(mem: Shared) -> Self {
+        Self {
+            one_sum: true,
+            ..Self::new(mem)
+        }
+    }
+
+    /// `s` blended onto `d` under the blend word set.
+    fn mix(&self, s: u32, d: u32) -> u32 {
+        if !self.one_sum {
+            return blend(self.blend, s, d);
+        }
+        let a = s >> 24;
+        let (fs, fd) = (factor(self.blend >> 20, a), factor(self.blend >> 24, a));
+        let ch = |sh: u32| ((((s >> sh) & 0xFF) * fs + ((d >> sh) & 0xFF) * fd) >> 8).min(255);
+        0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0)
     }
 
     /// The scan line now, without moving the scan.
@@ -308,7 +334,7 @@ impl Bus {
                             u32::from(m[usize::try_from(at).expect("model: address below 0")]);
                         let n = if i & 1 == 0 { byte >> 4 } else { byte & 15 };
                         let s = (n * 17) << 24 | (self.colour & 0x00FF_FFFF);
-                        blend(self.blend, s, rd(&m, d_at, dfmt))
+                        self.mix(s, rd(&m, d_at, dfmt))
                     }
                     (0xCCCC, b) => {
                         assert!(
@@ -323,7 +349,7 @@ impl Bus {
                             + (sx + (((x - x0) * kx) >> 5)) * spx;
                         let s = rd(&m, s_at, sfmt);
                         if b {
-                            blend(self.blend, s, rd(&m, d_at, dfmt))
+                            self.mix(s, rd(&m, d_at, dfmt))
                         } else {
                             s
                         }
