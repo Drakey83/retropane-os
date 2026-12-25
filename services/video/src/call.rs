@@ -153,8 +153,9 @@ pub enum Op {
     },
     /// Read ahead a little: one read of the card at most, more or less.
     Fetch,
-    /// A turn at `now` (the film's time): a picture to the decoder if
-    /// `draw`, and the one due.
+    /// A turn at `now` (the film's time): a picture to the decoder and the
+    /// one due if `draw`; else nobody sees the film from here on
+    /// ([`Player::unseen`]).
     Turn {
         /// The film's time.
         now: i64,
@@ -996,6 +997,8 @@ impl<'a> Program<'a> {
                 Ok(d) => drawn = Some(d),
                 Err(e) => return Reply::Refused(e.into()),
             }
+        } else {
+            player.unseen();
         }
         // Sound nobody took in its time stands in the pictures' way: the
         // ring is one. Let go once they want for it.

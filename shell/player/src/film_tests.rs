@@ -148,6 +148,73 @@ fn held_up_it_stands_and_goes_on_from_there() {
     assert!(next > at && next <= at + 2 * STEP, "{next} after {at}");
 }
 
+/// The app minimized and back (the owner 2026-12-25): one stream of sound
+/// all the while, no picture drawn or read, and the picture heard at the
+/// return is the first one seen.
+#[test]
+fn hidden_it_is_heard_on_and_comes_back_at_the_picture_heard() {
+    for file in [AVI, MP4] {
+        let mut r = Rig::open(file, 0, true);
+        r.run(500_000);
+        let (stream, before) = (r.film.stream(), r.shown.len());
+        let heard = r.bytes.len();
+        r.film.hide(&mut r.engine, r.wall).unwrap();
+        assert!(r.film.shown().is_none() && r.film.playing());
+        let drawn = r.film.counts().0.drawn;
+        r.run(700_000);
+        assert_eq!(r.shown.len(), before);
+        assert_eq!(r.film.stream(), stream, "no gap in its sound");
+        assert!(r.bytes.len() > heard, "{} then {heard}", r.bytes.len());
+        assert_eq!(r.film.counts().0.drawn, drawn);
+        let at = r.film.time();
+        assert!((1_000_000..1_250_000).contains(&at), "{at}");
+        assert_eq!(r.film.place(), at);
+        // Back, in other frames.
+        let bases: Vec<usize> = (0..6).rev().map(|k| k * EACH).collect();
+        r.shown.clear();
+        assert!(r.film.unhide(&bases, Turn::Upright, r.wall));
+        r.run(300_000);
+        let first = r.shown[0].1;
+        assert!(
+            (at - STEP..=at + 6 * STEP).contains(&first),
+            "{first} for {at}"
+        );
+        assert!(r.shown.len() > 3);
+        assert_eq!(r.film.counts().1, 0, "nothing refused");
+        r.run(1_500_000);
+        assert_eq!(r.shown.last().unwrap().1, 49 * STEP);
+    }
+}
+
+#[test]
+fn hidden_it_ends_in_its_time_and_a_seek_there_is_heard() {
+    for deaf in [false, true] {
+        let mut r = Rig::open(MP4, 0, true);
+        r.deaf = deaf;
+        r.run(200_000);
+        r.film.hide(&mut r.engine, r.wall).unwrap();
+        r.film.seek(1_000_000);
+        r.run(100_000);
+        assert!(r.film.time() >= 1_000_000 && r.film.playing());
+        r.run(3_000_000);
+        assert!(r.film.over() && r.film.place() == 0);
+        // (again, as the setting may say)
+        r.film.play(true, r.wall);
+        r.run(400_000);
+        assert!(r.film.playing() && r.film.time() < 500_000);
+        assert_eq!(r.shown.iter().filter(|s| s.1 > 300_000).count(), 0);
+        r.film.close(&mut r.engine);
+    }
+}
+
+#[test]
+fn with_fewer_frames_than_it_had_it_must_be_opened_again() {
+    let mut r = Rig::open(MP4, 0, true);
+    r.run(300_000);
+    r.film.hide(&mut r.engine, r.wall).unwrap();
+    assert!(!r.film.unhide(&[0; 5], Turn::Upright, r.wall));
+}
+
 #[test]
 fn a_drag_shows_the_newest_place_and_the_sound_starts_there() {
     for file in [AVI, MP4] {

@@ -867,7 +867,7 @@ pub const START: Rect = Rect::new(0, 0, 104, 36);
 const START_BOX: Rect = Rect::new(6, 4, 92, 28);
 const OK_BOX: Rect = Rect::new(W - 46, 4, 40, 28);
 /// A full-screen app's X and minimize (R865), the title bar's right end.
-const CAPTION_X: Rect = Rect::new(W - 38, 4, 34, 28);
+pub const CAPTION_X: Rect = Rect::new(W - 38, 4, 34, 28);
 // (32 wide and 6 px right of R865's first place: every app's and
 // Weather's title still fits beside a Bluetooth device's status)
 const CAPTION_MIN: Rect = Rect::new(W - 72, 4, 32, 28);
@@ -1525,6 +1525,9 @@ pub struct Shell {
     left_today: bool,
     /// The X closed Music: its music stops too (R865), told to the image.
     stop_music: bool,
+    /// Videos was closed (its X, a swipe in the switcher, Stop): its film
+    /// ends (R1111), told to the image. Minimized, it plays on.
+    stop_film: bool,
     from_kept: bool,
     /// The align screen, while it runs (over everything).
     align: Option<align::Align>,
@@ -1966,6 +1969,7 @@ macro_rules! shell_start {
             drawn_screen: None,
             left_today: false,
             stop_music: false,
+            stop_film: false,
             from_kept: false,
             align: None,
             standby: None,
@@ -3102,14 +3106,21 @@ impl Shell {
         self.weather_kept = None;
         self.go_today();
         if let Some(n) = n {
-            self.drop_warm(n);
-            self.recent.forget(n);
+            self.end_app(n);
             if rp_app::system::APPS.get(usize::from(n)) == Some(&"Music") {
                 self.stop_music = true;
             }
             self.tell_running();
         }
         Action::Redraw
+    }
+
+    /// App `n` ended by the owner: its warm copy and its place in the
+    /// switcher let go, and Videos' film with it.
+    pub(crate) fn end_app(&mut self, n: u8) {
+        self.drop_warm(n);
+        self.recent.forget(n);
+        self.stop_film |= n == rp_app::system::VIDEOS;
     }
 
     /// Whether the last frame returned to Today marking only where its list

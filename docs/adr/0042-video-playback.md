@@ -96,6 +96,10 @@ The look is the owner's (R1111: page B, full screen 1). The build is in
     there is no 3D scene (ADR-0034 amendment P rule 4) and the graphics
     service's own layer is off (ADR-0030). A film's frames are pool blocks
     under a quota (ADR-0027), given back at its end and before a game.
+14. **Minimized, a film is heard and not seen** (the owner, 2026-12-25;
+    closed, it ends). Its sound's stream goes on; its pictures' packets are
+    neither kept nor decoded; the plane, the frames and the decoder's clock
+    go back until the app does, which is a seek to the moment heard.
 
 ## Security
 

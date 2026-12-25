@@ -158,6 +158,39 @@ impl Rig {
         }
     }
 
+    /// The app minimized for `ms`, as the image's loop has it: whether a
+    /// film is still heard at the end of them.
+    fn hidden(&mut self, ms: u32) -> bool {
+        if !self.reel.hidden() {
+            let mut p = parts!(self);
+            if !self.reel.hide(&mut p) {
+                self.reel.leave(&mut p);
+                return false;
+            }
+            self.reel.lent(&[], 0);
+        }
+        for _ in 0..ms {
+            self.film.turn(&mut self.engine, self.us).unwrap();
+            let mut p = parts!(self);
+            if self.reel.unseen_pass(&mut p, &mut || false).is_none() {
+                self.reel.leave(&mut p);
+                return false;
+            }
+            assert!(self.reel.picture(&self.film).is_none());
+            self.us += 1000;
+        }
+        true
+    }
+
+    /// ... and back.
+    fn back(&mut self, frames: usize) {
+        let bases: Vec<usize> = (0..frames).map(|k| k * EACH).collect();
+        self.reel.lent(&bases, EACH);
+        let mut p = parts!(self);
+        self.reel.unhide(&mut p);
+        self.sleep = 0;
+    }
+
     fn word(&mut self, w: Word) {
         self.reel.word(w, &mut self.film, self.us);
     }
@@ -296,4 +329,78 @@ fn a_film_that_cannot_play_says_why_and_is_not_tried_again() {
     r.word(Word::Open(r.films.row(1).unwrap() as u8));
     r.run(200);
     assert!(r.says().starts_with("p "));
+}
+
+#[test]
+fn minimized_a_film_plays_on_and_is_seen_again_where_it_is() {
+    for frames in [6, 5] {
+        let mut r = Rig::new(&[("a.avi", AVI)], None);
+        r.look = false;
+        r.run(20);
+        r.word(Word::Open(0));
+        // (nobody hears it here: by the wall, 1.5 s on)
+        r.run(1700);
+        assert!(r.hidden(700));
+        assert!(r.says().starts_with("p "), "{}", r.says());
+        // Its small picture was made as it went, so its place can be kept.
+        assert!(matches!(r.films.known(0), Known::Plays(_)));
+        r.on.clear();
+        r.back(frames);
+        r.run(300);
+        let at = r.on[0].1;
+        assert!((700_000..1_300_000).contains(&at), "{at}");
+        assert!(r.says().starts_with("p ") && r.film.is_open());
+    }
+}
+
+#[test]
+fn closed_or_held_up_while_minimized_its_place_is_kept() {
+    let place = |r: &Rig| match r.films.known(0) {
+        Known::Plays(a) => a.place,
+        k => panic!("{k:?}"),
+    };
+    let mut r = Rig::new(&[("a.avi", AVI)], None);
+    r.run(500);
+    r.word(Word::Open(0));
+    r.run(1700);
+    assert!(r.hidden(1100));
+    let mut p = parts!(r);
+    r.reel.leave(&mut p);
+    assert!(!r.film.is_open() && !r.reel.hidden());
+    assert!(place(&r) > 800, "{}", place(&r));
+    // Held up, it is shut at once: nothing to hear.
+    r.back(6);
+    r.word(Word::Last);
+    r.run(200);
+    assert!(r.says().starts_with("h ") && !r.hidden(1));
+    assert!(!r.film.is_open() && place(&r) > 800);
+}
+
+#[test]
+fn an_end_nobody_sees_goes_by_the_setting() {
+    let films: &[(&str, &[u8])] = &[("a.avi", AVI), ("b.avi", JUNK), ("c.mp4", MP4)];
+    for after in 0..3 {
+        let mut r = Rig::new(films, None);
+        r.run(1500);
+        r.word(Word::After(after));
+        r.word(Word::Open(r.films.row(0).unwrap() as u8));
+        r.run(1700);
+        let heard = r.hidden(3500);
+        let up = r.reel.wants.film().map(usize::from);
+        match after {
+            0 => assert!(!heard && !r.film.is_open()),
+            1 => {
+                // Past the one that can't be played, and the last ends it.
+                assert!(heard && up == r.films.row(2), "{up:?}");
+                assert!(!r.hidden(4000));
+            }
+            _ => {
+                assert!(heard && up == r.films.row(0));
+                assert!(r.hidden(9000));
+                r.back(6);
+                r.run(300);
+                assert!(r.reel.picture(&r.film).is_some());
+            }
+        }
+    }
 }

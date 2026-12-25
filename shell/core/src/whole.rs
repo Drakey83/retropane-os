@@ -35,15 +35,17 @@ impl Shell {
     /// goes on while it is (under the Start menu too, heard).
     #[must_use]
     pub fn film_front(&self) -> bool {
-        self.film_open()
-            && self.lock.is_none()
-            && self.standby.is_none()
-            && self.align.is_none()
-            && self.switcher().is_none()
+        self.film_open() && self.lock.is_none() && self.standby.is_none() && self.align.is_none()
     }
 
-    /// Whether Videos is open at all: locked or with standby over it its
-    /// film stands held up; left, it is shut.
+    /// Whether Videos was closed since the last look (its X, a swipe in the
+    /// switcher, Stop): its film ends.
+    pub fn take_stop_film(&mut self) -> bool {
+        core::mem::take(&mut self.stop_film)
+    }
+
+    /// Whether Videos is the app open: locked or with standby over it its
+    /// film stands held up; minimized, a film that plays is heard on.
     #[must_use]
     pub fn film_open(&self) -> bool {
         self.screen == Screen::Program
@@ -164,6 +166,48 @@ mod tests {
         s.input(Input::PenDown { x: 20, y: 10 });
         s.input(Input::PenUp { x: 20, y: 10 });
         assert!(s.menu_open());
+    }
+
+    /// R1111 (the owner 2026-12-25: "minimized it should keep playing
+    /// closed it shud cut off"): only an end of the app's ends its film.
+    #[test]
+    fn minimized_a_film_goes_on_and_closed_it_ends() {
+        use crate::Target;
+        let mut s = crate::tests::shell(true);
+        s.use_programs(true);
+        let got: &'static _ = Box::leak(Box::default());
+        let videos = rp_app::system::VIDEOS;
+        let open = |s: &mut Shell| {
+            s.open_program_n(videos, Box::leak(Box::new(Film { whole: false, got })));
+            s.end_opening();
+            crate::tests::drawn(s);
+            assert!(s.film_open());
+        };
+        for home in [true, false] {
+            open(&mut s);
+            if home {
+                s.input(Input::Key(Key::Home));
+            } else {
+                crate::tests::tap_target(&mut s, Target::Minimize);
+            }
+            assert!(!s.film_open() && !s.take_stop_film(), "minimized");
+            assert!(s.is_warm(videos));
+        }
+        open(&mut s);
+        crate::tests::tap_target(&mut s, Target::CloseApp);
+        assert!(!s.film_open() && s.take_stop_film(), "closed");
+        assert!(!s.take_stop_film(), "once");
+        // Minimized and then ended from the list of open apps.
+        open(&mut s);
+        crate::tests::tap_target(&mut s, Target::Minimize);
+        s.stop_app(videos);
+        assert!(s.take_stop_film());
+        // Another app's X ends no film.
+        s.open_program_n(3, Box::leak(Box::new(Film { whole: false, got })));
+        s.end_opening();
+        crate::tests::drawn(&mut s);
+        crate::tests::tap_target(&mut s, Target::CloseApp);
+        assert!(!s.take_stop_film());
     }
 
     #[test]

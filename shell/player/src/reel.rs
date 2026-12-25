@@ -72,6 +72,9 @@ pub struct Reel {
     walked: bool,
     /// The film up has shown a picture.
     seen: bool,
+    /// The app is minimized: the film up is heard and not seen, with none
+    /// of the 2700G.
+    hidden: bool,
 }
 
 /// The parts a pass works with.
@@ -219,6 +222,7 @@ impl Reel {
             each: 0,
             walked: false,
             seen: false,
+            hidden: false,
         }
     }
 
@@ -292,6 +296,7 @@ impl Reel {
             Word::Full(on) => self.wants.full = on,
             Word::Bar(on) => self.wants.bar = on,
             Word::Room(r) => self.wants.room = r,
+            Word::After(k) => self.wants.after = k,
             Word::Seek(ms) if self.wants.opens() => self.at = Some(i64::from(ms) * 1000),
             Word::Go(on) => _ = self.wants.go_later(on),
             Word::Seek(_) | Word::State => {}
@@ -315,6 +320,7 @@ impl Reel {
             }
             Word::Bar(on) => self.wants.bar = on,
             Word::Room(r) => self.wants.room = r,
+            Word::After(k) => self.wants.after = k,
             Word::Seek(ms) => {
                 let us = i64::from(ms) * 1000;
                 if self.wants.opens() {
@@ -390,7 +396,111 @@ impl Reel {
             p.shut(n);
         }
         (self.still, self.at, self.frames) = (None, None, 0);
+        self.hidden = false;
+        p.film.seen();
         self.wants.leave();
+    }
+
+    /// The app minimized: a film that plays goes on, heard alone, its
+    /// frames free to be given back. False: nothing plays, and the rest is
+    /// [`Self::leave`]'s.
+    pub fn hide<P: Sees, E: Engine<P>, C: BlockDevice>(
+        &mut self,
+        p: &mut Parts<'_, P, E, C>,
+    ) -> bool {
+        let Some(n) = self.up.filter(|_| self.plays(p.film)) else {
+            return false;
+        };
+        if p.films.known(n.into()) == Known::NotYet {
+            // Its picture while there is one: its place is kept with it.
+            let ms = (p.film.place() / 1000) as u32;
+            p.learn(n, ms);
+        }
+        if let Err(why) = p.film.hide(p.engine, p.wall) {
+            self.lost(p, why);
+            return false;
+        }
+        (self.still, self.at) = (None, None);
+        (self.wants.full, self.wants.bar) = (false, false);
+        self.hidden = true;
+        true
+    }
+
+    /// Whether a film is heard and not seen.
+    #[must_use]
+    pub const fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// The loop's pass while it is: `Some(more to do at once)`, or None
+    /// when there is nothing left to hear.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn unseen_pass<P: Sees, E: Engine<P>, C: BlockDevice>(
+        &mut self,
+        p: &mut Parts<'_, P, E, C>,
+        time: &mut dyn FnMut() -> bool,
+    ) -> Option<bool> {
+        let n = self.up?;
+        self.seen |= p.film.time() > 0;
+        if p.film.over() {
+            match self.wants.after {
+                1 => self.next(p, n),
+                2 => p.film.play(true, p.wall),
+                _ => return None,
+            }
+            return self.up.map(|_| true);
+        }
+        loop {
+            match p.work(n) {
+                Ok(true) if time() => {}
+                Ok(more) => return Some(more),
+                Err(why) => {
+                    self.lost(p, why);
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// The next film down the list that can be played, after `n`'s end.
+    fn next<P: Sees, E: Engine<P>, C: BlockDevice>(&mut self, p: &mut Parts<'_, P, E, C>, n: u8) {
+        let rows = p.films.len();
+        let at = (0..rows).find(|&r| p.films.row(r) == Some(n.into()));
+        for r in at.map_or(rows, |r| r + 1)..rows {
+            if let Some(k) = p.films.row(r).and_then(|k| u8::try_from(k).ok())
+                && !matches!(p.films.known(k.into()), Known::No(_))
+            {
+                self.wants.open(k, true);
+                let _ = self.wants.take_open();
+                self.begin(p, k, true);
+                if self.up.is_some() {
+                    return;
+                }
+            }
+        }
+        // (the last of them: it is over)
+        if let Some(old) = self.up.take() {
+            p.shut(old);
+        }
+    }
+
+    /// The app is back and new frames were lent ([`Self::lent`]): the film
+    /// goes on where it is heard, seen.
+    pub fn unhide<P: Sees, E: Engine<P>, C: BlockDevice>(&mut self, p: &mut Parts<'_, P, E, C>) {
+        if !core::mem::take(&mut self.hidden) {
+            return;
+        }
+        let playing = p.film.playing();
+        if !p
+            .film
+            .unhide(&self.bases[..self.frames], self.turn(), p.wall)
+            && !self.wants.opens()
+            && let Some(n) = self.up
+        {
+            self.at = Some(p.film.time());
+            self.wants.open(n, playing);
+        }
     }
 
     /// A film given the frames, all but the one on the panel.
@@ -506,7 +616,9 @@ impl Reel {
             self.still = None;
         }
         self.seen = false;
-        self.give(p.film);
+        if !self.hidden {
+            self.give(p.film);
+        }
         let place = place.unwrap_or(match p.films.known(n.into()) {
             Known::Plays(a) => i64::from(a.place) * 1000,
             _ => 0,

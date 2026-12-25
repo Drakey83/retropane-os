@@ -148,6 +148,9 @@ pub struct Ahead<'a> {
     next: [u32; 2],
     waiting: Option<Packet>,
     over: bool,
+    /// Nobody sees the film: its pictures' packets are passed over unread,
+    /// so the card brings its sound alone and the ring is all sound's.
+    pub unseen: bool,
     /// Packets too big for the ring or unreadable, passed by.
     pub lost: u32,
 }
@@ -165,6 +168,7 @@ impl<'a> Ahead<'a> {
             next: [0; 2],
             waiting: None,
             over: false,
+            unseen: false,
             lost: 0,
         }
     }
@@ -249,6 +253,10 @@ impl<'a> Ahead<'a> {
             let len = packet.len as usize;
             if len == 0 {
                 continue;
+            }
+            if self.unseen && packet.stream == Stream::Video {
+                // (one a call: the caller counts what it has read)
+                return Fetch::Read;
             }
             if len >= self.list / 2 {
                 self.lost += 1;

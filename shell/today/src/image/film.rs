@@ -396,6 +396,8 @@ struct Shared {
     aside: bool,
     /// What the thread met.
     lost: Option<Why>,
+    /// The thread's turns since [`Side::cost`]'s time (ticks).
+    spent: u32,
 }
 
 /// The film once there has been one, else the machine it will be made over.
@@ -439,6 +441,13 @@ impl Shared {
         if !self.film.is_open() {
             return IDLE;
         }
+        let began = rt::ticks();
+        let us = self.turn();
+        self.spent = self.spent.wrapping_add(rt::ticks().wrapping_sub(began));
+        us
+    }
+
+    fn turn(&mut self) -> u32 {
         if !self.screen.ready(&mut self.film.port().regs) {
             return 2_000;
         }
@@ -579,6 +588,9 @@ struct Side {
     short: bool,
     /// How soon the loop is wanted back (ms).
     soon: u32,
+    /// What the film cost since it was opened, hidden or seen again: since
+    /// when (ms), the loop's part (ticks) and its passes.
+    cost: (u32, u32, u32),
 }
 
 static SIDE: rt::Global<Option<&'static mut Side>> = rt::Global::new(None);
@@ -640,6 +652,7 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
         asked: 0,
         short: false,
         soon: u32::MAX,
+        cost: (0, 0, 0),
     });
     SIDE.with(|s| *s = Some(side));
     let slot = slot.write(Kept {
@@ -756,6 +769,7 @@ impl Side {
                     blocks,
                     aside: false,
                     lost: None,
+                    spent: 0,
                 });
             }
             if let Some(f) = &mut s.live {
@@ -991,6 +1005,9 @@ pub(super) fn pass(
         s.soon = u32::MAX;
         let now = now_ms as u32;
         let open = shell.film_open();
+        // (closed by its X or from the list of open apps: its film ends;
+        // minimized, what plays is heard on)
+        let ended = shell.take_stop_film() && !open;
         // (picked on the ring: before the app asks for the last one)
         if open
             && let Some(n) = shell
@@ -999,17 +1016,22 @@ pub(super) fn pass(
         {
             s.reel.pick(n as u8);
         }
-        if !open && s.n > 0 {
-            s.leave(ls, gfx, card, now);
-        } else if !open {
+        if !open && (s.n > 0 || ended && s.reel.hidden()) {
+            if ended || !s.hide(ls, gfx, card, now) {
+                s.leave(ls, gfx, card, now);
+            }
+        } else if !open && !s.reel.hidden() {
             s.reel.wants.leave();
         }
-        let needs = open && s.reel.needs(s.films);
+        let needs = (open || s.reel.hidden()) && s.reel.needs(s.films);
         ENGINE.serve(shell, ls, card, needs, now);
         let mut ready = false;
-        if needs && (calm || s.reel.wants.opens() || s.n > 0) {
+        if open && needs && (calm || s.reel.wants.opens() || s.n > 0 || s.reel.hidden()) {
             if ENGINE.ready() {
                 ready = s.take(gfx, pc, pages, ls);
+                if ready && s.reel.hidden() {
+                    s.unhide(ls, card, now);
+                }
                 if s.short && s.reel.wants.opens() {
                     s.reel.wants.refused("Not enough video memory is free");
                 }
@@ -1018,6 +1040,10 @@ pub(super) fn pass(
             } else {
                 s.soon = 1;
             }
+        }
+        if s.reel.hidden() {
+            s.unseen(ls, gfx, card, now);
+            return;
         }
         // (with no film the cards are walked once the start is over)
         if !ready && !(calm && (open || now_ms > 20_000)) {
@@ -1080,6 +1106,7 @@ impl Side {
         (ready, calm, now): (bool, bool, u32),
         time: &mut dyn FnMut() -> bool,
     ) -> bool {
+        let began = rt::ticks();
         // (shut away meanwhile, locked: held up)
         if !shell.film_front() && f.film.playing() {
             f.film.play(false, wall());
@@ -1102,6 +1129,8 @@ impl Side {
         f.aside = self.reel.looking();
         self.display(f, shell, gfx);
         let slides = self.slide(f);
+        self.cost.1 = self.cost.1.wrapping_add(rt::ticks().wrapping_sub(began));
+        self.cost.2 += 1;
         let is = (f.film.playing(), f.film.seeking());
         let was = core::mem::replace(&mut self.was, is);
         if was != is || is.1 {
@@ -1136,7 +1165,109 @@ impl Side {
     }
 }
 
+/// The reel's parts of what `$s` and `$f` hold, over the cards.
+macro_rules! parts {
+    ($s:expr, $f:expr, $ls:expr, $card:expr, $now:expr) => {
+        reel::Parts {
+            film: &mut $f.film,
+            engine: &mut Behind,
+            films: &mut *$s.films,
+            file: &mut *$s.file,
+            cards: cards($card, $ls.cf),
+            room: &mut $ls.map_scratch[..ROOM],
+            wall: wall(),
+            now: $now,
+        }
+    };
+}
+
 impl Side {
+    /// What the film took since the last such line, and from here on.
+    #[optimize(size)]
+    fn cost(&mut self, f: &mut Shared, what: &str, now: u32) {
+        let (since, loop_, passes) = core::mem::replace(&mut self.cost, (now, 0, 0));
+        let thread = core::mem::take(&mut f.spent);
+        let _ = rp_logln!(
+            RunLog,
+            "films: {what} for {} ms: its thread {} us, the loop's part {} us in {passes} passes",
+            now.wrapping_sub(since),
+            thread / 13 * 4,
+            loop_ / 13 * 4
+        );
+    }
+
+    /// The app minimized: a film that plays is heard on, and everything of
+    /// the 2700G it had is given back (Today's motion needs the plane and
+    /// the flips, the apps' pictures the memory). False: none plays.
+    #[inline(never)]
+    #[optimize(size)]
+    fn hide(
+        &mut self,
+        ls: &mut Loop<'static>,
+        gfx: &mut Gfx,
+        card: &mut Option<(Card, u32)>,
+        now: u32,
+    ) -> bool {
+        while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+        rp_hal_x51v::cardsink::settle_sd();
+        let hid = live(|f| {
+            if !self.reel.hide(&mut parts!(self, f, ls, card, now)) {
+                return false;
+            }
+            self.full_off(f);
+            f.screen.hide(&mut f.film.port().regs);
+            self.cost(f, "seen", now);
+            true
+        }) == Some(true);
+        if hid {
+            self.give_back(gfx);
+        }
+        hid
+    }
+
+    /// The app back, the 2700G's part lent anew: the film seen again.
+    #[optimize(size)]
+    fn unhide(&mut self, ls: &mut Loop<'static>, card: &mut Option<(Card, u32)>, now: u32) {
+        let _ = live(|f| {
+            self.cost(f, "heard alone", now);
+            self.reel.unhide(&mut parts!(self, f, ls, card, now));
+        });
+        // (the wait for its picture is told as a seek's)
+        self.was = (false, false);
+        wake();
+    }
+
+    /// The loop's pass over a film nobody sees; over, or held up by a song
+    /// begun, it is shut.
+    #[inline(never)]
+    #[optimize(size)]
+    fn unseen(
+        &mut self,
+        ls: &mut Loop<'static>,
+        gfx: &mut Gfx,
+        card: &mut Option<(Card, u32)>,
+        now: u32,
+    ) {
+        rp_hal_x51v::cardsink::settle_sd();
+        let began = rt::ticks();
+        let had = self.sounds.is_some();
+        let more = live(|f| {
+            if f.lost.take().is_some() || !(f.film.playing() || f.film.over() || had) {
+                return None;
+            }
+            let mut p = parts!(self, f, ls, card, now);
+            self.reel
+                .unseen_pass(&mut p, &mut || rt::ticks().wrapping_sub(began) < SLICE)
+        })
+        .flatten();
+        self.cost.1 = self.cost.1.wrapping_add(rt::ticks().wrapping_sub(began));
+        self.cost.2 += 1;
+        match more {
+            Some(more) => self.soon = if more { 1 } else { u32::MAX },
+            None => self.leave(ls, gfx, card, now),
+        }
+    }
+
     /// The film shut, its place kept, and all it had given back.
     #[inline(never)]
     #[optimize(size)]
@@ -1154,17 +1285,9 @@ impl Side {
                 f.film.counts(),
                 (f.screen.taken, f.screen.slowest, f.screen.direct),
             );
-            let mut p = reel::Parts {
-                film: &mut f.film,
-                engine: &mut Behind,
-                films: &mut *self.films,
-                file: &mut *self.file,
-                cards: cards(card, ls.cf),
-                room: &mut ls.map_scratch[..ROOM],
-                wall: wall(),
-                now,
-            };
-            self.reel.leave(&mut p);
+            let hidden = self.reel.hidden();
+            self.cost(f, if hidden { "heard alone" } else { "seen" }, now);
+            self.reel.leave(&mut parts!(self, f, ls, card, now));
             f.aside = false;
             self.full_off(f);
             f.screen.hide(&mut f.film.port().regs);
@@ -1197,7 +1320,7 @@ pub(super) fn let_go(
     now: u32,
 ) {
     let _ = side(|s| {
-        if s.n > 0 {
+        if s.n > 0 || s.reel.hidden() {
             s.leave(ls, gfx, card, now);
         }
     });
@@ -1313,7 +1436,7 @@ pub(super) fn sound_read(out: &mut [u8]) -> usize {
 #[optimize(size)]
 pub(super) fn sound_pass(now: u32) {
     let _ = side(|s| {
-        if s.n == 0 && s.sounds.is_none() {
+        if s.n == 0 && s.sounds.is_none() && !s.reel.hidden() {
             return;
         }
         // (one lock at a time: the sound's thread takes the film's inside

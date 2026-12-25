@@ -352,6 +352,7 @@ impl<'a> Player<'a> {
     pub fn seek(&mut self, file: &mut impl Source, time: i64) -> Option<i64> {
         let to = self.clip.seek(file, time)?;
         self.ahead.clear();
+        self.ahead.unseen = false;
         self.forget();
         self.queued = 0;
         self.start = time.max(to);
@@ -368,6 +369,21 @@ impl<'a> Player<'a> {
         // The unit's own picture still finishes; nobody waits for it.
         if let Some(u) = &mut self.under {
             u.time = None;
+        }
+    }
+
+    /// Nobody sees the film now: its pictures are neither read nor drawn,
+    /// its sound goes on. Its frames are given up, the one on the plane
+    /// too, and the decoder is left alone (its owner has it still). A
+    /// [`Self::seek`] brings the pictures back, exact; without one, a
+    /// [`Self::draw`] does from the next key picture on.
+    pub fn unseen(&mut self) {
+        if !core::mem::replace(&mut self.ahead.unseen, true) {
+            self.forget();
+            (self.under, self.row, self.queued, self.on) = (None, 0, 0, [None; 2]);
+        }
+        while self.ahead.peek(Stream::Video, 0).is_some() {
+            self.next_packet();
         }
     }
 
@@ -466,6 +482,7 @@ impl<'a> Player<'a> {
         vram_len: usize,
         now: i64,
     ) -> Result<Drawn, Stop> {
+        self.ahead.unseen = false;
         if !self.settle(unit)? {
             return Ok(Drawn::Busy);
         }

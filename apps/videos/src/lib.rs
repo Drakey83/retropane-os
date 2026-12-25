@@ -119,6 +119,7 @@ enum Say {
     Full(bool),
     Bar(bool),
     Room(u16),
+    After(u8),
     Seek(u32),
     Go(bool),
     State,
@@ -132,6 +133,7 @@ impl Say {
             Self::Full(on) => (b"full ", on.into()),
             Self::Bar(on) => (b"bar ", on.into()),
             Self::Room(rows) => (b"room ", rows.into()),
+            Self::After(k) => (b"after ", k.into()),
             Self::Seek(ms) => (b"seek ", ms),
             Self::Go(on) => (b"go ", on.into()),
             Self::State => return Text::of(b"state"),
@@ -206,6 +208,9 @@ pub struct Videos {
     set_focus: Option<usize>,
     /// The film's free rows ([`Videos::room`]) as last told.
     roomed: u16,
+    /// The setting for a film's end as last told: the player goes by it
+    /// while this app is minimized and hears of no end.
+    after: u8,
     made: RefCell<Made>,
     /// The full screen's bar as the display takes it, and what it shows;
     /// `dirty`: rows of the bar not sent yet.
@@ -245,6 +250,7 @@ pub fn make_in(slot: &mut core::mem::MaybeUninit<Videos>, system: System) -> &mu
         set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
         set_focus: None,
         roomed: FILM.h,
+        after: 0,
         made: RefCell::new(Made {
             bar: None,
             shows: None,
@@ -1060,6 +1066,7 @@ impl Videos {
             .or((room != self.roomed).then_some(Say::Room(room)))
             .or(w.seek.map(Say::Seek))
             .or(w.go.map(Say::Go))
+            .or((self.prefs[0] != self.after).then_some(Say::After(self.prefs[0])))
             .or((self.ms.wrapping_sub(self.looked) >= LOOK_MS).then_some(Say::State))
     }
 
@@ -1127,7 +1134,7 @@ impl Program for Videos {
         (self.asked, self.out, self.known) = (false, None, false);
         (self.full, self.page) = (false, None);
         self.menu.close();
-        self.roomed = FILM.h;
+        (self.roomed, self.after) = (FILM.h, 0);
         if intent == rp_app::INTENT_SETTINGS {
             self.show_settings();
         }
@@ -1272,6 +1279,7 @@ impl Program for Videos {
             Say::Full(_) => w.full = None,
             Say::Bar(_) => w.bar = None,
             Say::Room(r) => self.roomed = r,
+            Say::After(k) => self.after = k,
             Say::Seek(_) => w.seek = None,
             Say::Go(_) => w.go = None,
             Say::State => {}

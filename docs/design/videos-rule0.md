@@ -68,6 +68,36 @@ the graphics pool and back when the app is left. Short of it, Today's pages
 lend their pictures, as they do to an app's lists; still short, the app
 says "Not enough video memory is free".
 
+## Minimized: heard, not seen
+
+The owner, 2026-12-25: "minimized it should keep playing closed it shud cut
+off", as Music does (R865). Minimized is the title bar's minimize, Home, or
+Back on the page; closed is its X, a swipe in the switcher, or Stop in
+Classic's list.
+
+- **What others do.** Windows Media Player on Windows Mobile went on with
+  the film's sound behind other programs, its decoding with it. Android and
+  iOS stop a film's pictures, but keep the player's decoder and its buffers
+  or ask the app to rebuild both.
+- **Ours.** The sound goes on in the same stream, so there is no gap when
+  the app goes. The pictures' packets are passed over by their headers and
+  not kept, none is decoded, and everything of the 2700G goes back: the
+  plane, the frames (3.2 MB), the bar's 720 KB, the decoder's clock, and the
+  posted flips Today's motion uses. The film's thread wakes five times a
+  second only to see its end. Come back, frames are taken anew (sound still
+  on) and the film is sought to the moment being heard: from the key picture
+  before it, exact. That return is a seek, so the sound stops while the
+  picture is drawn up to; each one's length is in the run log ("the picture
+  at ... ms after it was asked for").
+- **A film held up** has nothing to be heard: minimized, it is shut and its
+  place kept.
+- **Its end** goes by Settings > When a film ends: it stops, the next one
+  plays, or it plays again.
+- **A song or a station begun** shuts it, its place kept. **A game** does too,
+  before anything is lent to the game: Game Mode's budget sees none of it.
+- **What it costs** is in the run log at each change ("films: seen for",
+  "films: heard alone for": the thread's and the loop's time).
+
 ## Rules
 
 - **Planes** (ADR-0022, ADR-0023, ADR-0034). On page B the video plane lies
@@ -85,8 +115,9 @@ says "Not enough video memory is free".
   the seek bar step 10 s; on the page they walk the keys.
 - **Seeks:** a drag shows its time at once and moves the film when the
   decoder is free, the newest place only.
-- **Left:** the app put away or closed, a film stops and its place is kept;
-  opened again it starts there. A game stops it first and has its memory
+- **Left:** minimized, a film that plays is heard on (above); closed, it
+  stops and its place is kept, and opened again it starts there. Locked with
+  the app in front, it is held up. A game stops it first and has its memory
   and its 2700G memory back.
 - **Late pictures, damage, formats:** ADR-0042's.
 - **Not in the list:** RetroPane's own folders (`RPSYS`, `Ports`) and
@@ -115,7 +146,8 @@ What Windows Media Player 10 Mobile offered for videos, a row each.
 | Library: My Videos, by name | the list under the film, both cards, by itself | built | apps/videos/src/lib.rs, shell/player/src/films.rs |
 | Update Library, by hand | the cards walked by themselves | built | shell/player/src/films.rs |
 | Play, pause | the bar's middle key, the centre key | built | apps/videos/src/lib.rs |
-| Stop | Back key to the start; leaving the app keeps the place | built | apps/videos/src/lib.rs |
+| Stop | Back key to the start; the app's X stops it and keeps the place | built | apps/videos/src/lib.rs, shell/core/src/whole.rs |
+| Plays on behind other programs | minimized, heard on with no picture decoded | built | shell/player/src/reel.rs, shell/player/src/film.rs |
 | Previous, next, their long press winding | previous, next; left and right on the seek bar step 10 s | built | apps/videos/src/lib.rs |
 | Seek bar, elapsed and total time | the same, following the stylus | built | apps/videos/src/bar.rs |
 | Volume, mute | the speaker key: the seek bar is the level for 3 s, down to 0 | built | apps/videos/src/lib.rs |
@@ -135,7 +167,8 @@ What Windows Media Player 10 Mobile offered for videos, a row each.
 - **In the emulator:** `cargo xtask emu-videos`: a card with a 24 s film, two
   of 2 s and a file that is no film; opened from Start, a film played from
   the list, the one before it by the bar's key, sought, held up, shown full,
-  its bar in and out, Back to the page as it was, and left. The decoder is
+  its bar in and out, Back to the page as it was, minimized with its sound going on, come back
+  to where it is heard, and closed by its X. The decoder is
   its software twin, built in for this check only. The emulator neither
   enlarges a plane nor reads the chroma halves side by side, so sizes and
   every second row's color are wrong there and say nothing of the X51v

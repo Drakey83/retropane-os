@@ -572,12 +572,16 @@ fn a_film_that_ends_is_followed_by_the_next_when_set_to() {
         r.said.clone()
     };
     assert!(end(&mut r, 2).is_empty(), "stops, as set at first");
+    // (the player told too: minimized, an end is its to follow)
     r.app.prefs[0] = 1;
+    r.wait(300);
+    assert_eq!(r.said, ["after 1"]);
     assert_eq!(end(&mut r, 2), ["open 0"]);
     // Past the one that can't play; and the last one ends there.
     assert_eq!(end(&mut r, 0), ["open 1"]);
     assert!(end(&mut r, 1).is_empty());
     r.app.prefs[0] = 2;
+    r.wait(300);
     assert_eq!(end(&mut r, 1), ["seek 0", "go 1"]);
 }
 

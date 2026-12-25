@@ -16,8 +16,11 @@ const ROWS: usize = rp_app::system::APPS.len();
 /// The panel.
 const PANEL: Rect = Rect::new(8, 44, W - 16, 548);
 /// A row's place down the panel, and its height. Nine rows end above the
-/// keys, so every app open at once still fits with no scroll.
+/// keys; with a tenth (every app open at once) they stand closer, so all
+/// still fit with no scroll.
 const ROW: (u16, u16) = (47, 44);
+const CLOSER: (u16, u16) = (43, 40);
+const APART: u8 = 9;
 
 /// The list's keys, in order.
 const KEYS: [&[u8]; 3] = [b"Activate", b"Stop", b"Stop All"];
@@ -44,9 +47,11 @@ enum Hit {
     Glass,
 }
 
-const fn row(k: u8) -> Rect {
-    let y = PANEL.y + 58 + k as u16 * ROW.0;
-    Rect::new(PANEL.x + 8, y, PANEL.w - 16, ROW.1)
+/// Row `k` of `n`.
+const fn row(k: u8, n: u8) -> Rect {
+    let (pitch, high) = if n > APART { CLOSER } else { ROW };
+    let y = PANEL.y + 58 + k as u16 * pitch;
+    Rect::new(PANEL.x + 8, y, PANEL.w - 16, high)
 }
 
 const fn key_at(k: u8) -> Rect {
@@ -82,7 +87,7 @@ impl List {
     }
 
     fn hit(&self, x: u16, y: u16) -> Hit {
-        if let Some(k) = (0..self.n()).find(|&k| row(k).contains_point(x, y)) {
+        if let Some(k) = (0..self.n()).find(|&k| row(k, self.n()).contains_point(x, y)) {
             Hit::Row(k)
         } else if let Some(k) = (0..3).find(|&k| key_at(k).contains_point(x, y)) {
             Hit::Key(k)
@@ -187,7 +192,7 @@ impl Classic {
         f.tint(Rect::new(p.x + 8, p.y + 50, p.w - 16, 1), 0x40FF_FFFF);
         for (k, r) in l.rows.iter().flatten().enumerate() {
             let k = k as u8;
-            let b = row(k);
+            let b = row(k, l.n());
             if k == l.at || l.press == Some(Hit::Row(k)) {
                 kit::key(f, cx, b, KeyState::On);
             }
@@ -240,28 +245,30 @@ mod tests {
 
     #[test]
     fn every_app_open_fits_above_the_keys() {
-        assert!(row(ROWS as u8 - 1).bottom() <= key_at(0).y);
+        for n in [APART, ROWS as u8] {
+            assert!(row(n - 1, n).bottom() <= key_at(0).y);
+            assert!(row(0, n).bottom() < row(1, n).y);
+        }
         assert!(key_at(2).right() <= PANEL.right() && PANEL.bottom() <= VIEW.bottom());
-        assert!(row(0).bottom() < row(1).y);
     }
 
     #[test]
     fn the_stylus_chooses_activates_stops_and_leaves() {
         let mut l = up(&[3, 0, 8]);
-        assert_eq!(tap(&mut l, row(1)), Reply::Redraw);
+        assert_eq!(tap(&mut l, row(1, 3)), Reply::Redraw);
         assert_eq!(tap(&mut l, key_at(1)), Reply::Stop(0));
         assert_eq!(tap(&mut l, key_at(2)), Reply::Stop(STOP_ALL));
-        assert_eq!(tap(&mut l, row(1)), Reply::Open(Place::App(0)));
+        assert_eq!(tap(&mut l, row(1, 3)), Reply::Open(Place::App(0)));
         assert!(!l.up());
         let mut l = up(&[3, 0]);
         assert_eq!(tap(&mut l, key_at(0)), Reply::Open(Place::App(3)));
         // outside it leaves; slid off a row, nothing is chosen
         let mut l = up(&[3, 0]);
-        let r = row(1);
+        let r = row(1, 2);
         l.event(Event::PenDown { x: 100, y: r.y + 5 });
         l.event(Event::PenUp {
             x: 100,
-            y: row(0).y + 5,
+            y: row(0, 2).y + 5,
         });
         assert_eq!(l.at, 0);
         tap(&mut l, Rect::new(0, 300, 6, 6));

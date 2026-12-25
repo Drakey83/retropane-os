@@ -33,6 +33,9 @@ pub enum Word {
     Seek(u32),
     /// Played, or held up.
     Go(bool),
+    /// What follows a film's end while the app is minimized: nothing (0),
+    /// the next film (1), the same one again (2), as its settings say.
+    After(u8),
     /// Nothing: how it stands.
     State,
 }
@@ -64,6 +67,7 @@ impl Word {
             b"room" => Self::Room(n?.try_into().ok()?),
             b"seek" => Self::Seek(n?),
             b"go" => Self::Go(n? != 0),
+            b"after" => Self::After(n?.try_into().ok()?),
             b"state" => Self::State,
             _ => return None,
         })
@@ -230,6 +234,8 @@ pub struct Wants {
     pub bar: bool,
     /// The film's free rows on the page.
     pub room: u16,
+    /// What follows an end nobody sees ([`Word::After`]).
+    pub after: u8,
 }
 
 /// The film's rows on the page.
@@ -247,6 +253,7 @@ impl Wants {
         full: false,
         bar: false,
         room: PAGE_ROWS,
+        after: 0,
     };
 
     /// Film `n` to be opened.
@@ -257,7 +264,9 @@ impl Wants {
     }
 
     /// The last film wanted ([`Word::Last`]); [`Self::settle`] says which.
+    /// The app's first word: it says after it what its settings change.
     pub const fn last(&mut self) {
+        self.after = 0;
         if self.film.is_none() {
             self.last = true;
         }
@@ -390,6 +399,7 @@ mod tests {
             ("room 120", Word::Room(120)),
             ("seek 292000", Word::Seek(292_000)),
             ("go 1", Word::Go(true)),
+            ("after 2", Word::After(2)),
             ("state", Word::State),
         ] {
             assert_eq!(Word::read(w.as_bytes()), Some(is));

@@ -1,6 +1,6 @@
 //! `cargo xtask emu-videos` (R1111, ADR-0042): the Videos app on the image
 //! in the emulator, a film opened from its list, sought, shown full and
-//! left again, as the owner would do it.
+//! left again, minimized and closed, as the owner would do it.
 //!
 //! The emulator's 2700G models the video plane and not the decoder or the
 //! chip's register list, so the image is the check's own build
@@ -169,18 +169,25 @@ pub fn videos(root: &Path) -> Result<(), String> {
         let x = sx + sw * 3 / 4;
         hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
         logged("films: the picture at", n + 1)?;
-        let at: u32 = last(&log()?)
-            .split("the picture at ")
-            .nth(1)
-            .and_then(|r| r.split(' ').next()?.parse().ok())
-            .unwrap_or(0);
+        let place = |l: &str| -> u32 {
+            l.split("the picture at ")
+                .nth(1)
+                .and_then(|r| r.split(' ').next()?.parse().ok())
+                .unwrap_or(0)
+        };
+        let at = place(&last(&log()?));
         if !(15_000..=21_000).contains(&at) {
             return Err(format!(
                 "videos: sought to 3/4 of 24 s, it stands at {at} ms"
             ));
         }
         shot("sought")?;
-        // Held up, then full: turned, over the whole panel.
+        // Back near its start (room to play on), held up, then full:
+        // turned, over the whole panel.
+        let n = log()?.matches("films: the picture at").count();
+        let x = sx + sw / 8;
+        hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
+        logged("films: the picture at", n + 1)?;
         let go = bar::PAGE.rect(BarKey::Go);
         hands.play(qmp, &tap(Rect::new(BAR.x + go.x, BAR.y + go.y, go.w, go.h)))?;
         hands.hold(1500)?;
@@ -199,30 +206,61 @@ pub fn videos(root: &Path) -> Result<(), String> {
         until("full", &|s| {
             differ(s, &held, foot) > usize::from(foot.w) * 20
         })?;
-        hands.hold(8000)?;
-        let bare = shot("full-bare")?;
-        // A tap: the bar in; it goes by itself.
+        // Held up, the bar stays; played on, it goes by itself.
         let bar_at = Rect::new(FULL_AT.0, FULL_AT.1, 84, 616);
-        let mid = Rect::new(180, 300, 40, 40);
-        hands.play(qmp, &tap(mid))?;
-        until("full-bar", &|s| differ(s, &bare, bar_at) > 20_000)?;
-        // (played on, or the bar stays with a film held up)
-        let go = bar::FULL.rect(BarKey::Go);
+        let go_full = bar::FULL.rect(BarKey::Go);
         let turned = |r: Rect| Rect::new(FULL_AT.0 + r.y, FULL_AT.1 + 616 - r.x - r.w, r.h, r.w);
-        hands.play(qmp, &tap(turned(go)))?;
-        hands.hold(9000)?;
-        let on = shot("full-plays")?;
-        if colors(&on, bar_at) == 0 {
-            return Err("videos: nothing full".into());
+        hands.hold(4500)?;
+        if colors(&shot("full-held")?, bar_at) < 16 {
+            return Err("videos: the bar left a film held up".into());
         }
+        hands.play(qmp, &tap(turned(go_full)))?;
+        until("full-bare", &|s| colors(s, bar_at) < 4)?;
+        // A tap: the bar in again, and out.
+        hands.play(qmp, &tap(Rect::new(180, 300, 40, 40)))?;
+        until("full-bar", &|s| colors(s, bar_at) > 16)?;
+        until("full-plays", &|s| colors(s, bar_at) < 4)?;
         // Back leaves full screen first, the page as it was.
         hands.press_key(qmp, "f4")?;
         let page_part = Rect::new(VIEW.x + 110, VIEW.y + 4, 200, 120);
         until("back", &|s| differ(s, &held, page_part) == 0)?;
-        // Home: the app left, its film shut and all given back.
+        // Near its start again, playing; then Home: minimized, it is heard
+        // on (the owner 2026-12-25) with none of the 2700G.
+        let n = log()?.matches("films: the picture at").count();
+        let x = sx + sw / 8;
+        hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
+        logged("films: the picture at", n + 1)?;
+        let from = place(&last(&log()?));
+        let early = shot("early")?;
+        hands.hold(1500)?;
+        if differ(&early, &hands.dump("early-on")?, FILM) < 200 {
+            hands.play(qmp, &tap(Rect::new(BAR.x + go.x, BAR.y + go.y, go.w, go.h)))?;
+        }
         hands.press_key(qmp, "f4")?;
-        logged("films: shut at", 1)?;
+        logged("films: seen for", 1)?;
+        hands.hold(5000)?;
         shot("home")?;
+        if log()?.contains("films: shut at") {
+            return Err("videos: minimized, its film was shut".into());
+        }
+        // Back: on from what is heard.
+        let n = log()?.matches("films: the picture at").count();
+        hands.play(qmp, &tap(rp_shell::START))?;
+        hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
+        logged("films: heard alone for", 1)?;
+        logged("films: the picture at", n + 1)?;
+        let on = place(&last(&log()?));
+        if !(from + 4_000..from + 20_000).contains(&on) {
+            return Err(format!(
+                "videos: minimized at {from} ms for 5 s and more, it came back at {on} ms"
+            ));
+        }
+        until("returned", &|s| colors(s, FILM) > 16)?;
+        // Its X: the film ends, and all is given back.
+        hands.play(qmp, &tap(rp_shell::CAPTION_X))?;
+        logged("films: shut at", 1)?;
+        hands.hold(1500)?;
+        shot("closed")?;
         Ok(())
     };
     let run = || -> Result<(), String> {
@@ -274,7 +312,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
     }
     let (used, size) = check_stack(log)?.ok_or("videos: no stack depth in the log")?;
     eprintln!(
-        "    videos OK: a film opened from the list, sought, full and back; the stack's deepest {used} of {size}"
+        "    videos OK: a film opened from the list, sought, full and back, minimized and back, closed; the stack's deepest {used} of {size}"
     );
     Ok(())
 }

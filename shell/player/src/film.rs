@@ -31,6 +31,8 @@ const READING: i64 = 9_000;
 const SILENT: i64 = 1_500_000;
 /// Left within this of its end (us), a film starts over the next time.
 const NEARLY_OVER: i64 = 5_000_000;
+/// The thread's look at a film nobody sees (us): its end, and no more.
+const HIDDEN: u32 = 200_000;
 
 /// Whether the film's time runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +104,8 @@ struct On {
     full: bool,
     all_read: bool,
     counts: Counts,
+    /// Where it was at the last look while nobody saw it.
+    heard_at: Option<i64>,
 }
 
 /// The player's part the shell holds.
@@ -113,6 +117,9 @@ pub struct Film<P> {
     on: Option<On>,
     /// Streams so far: a new film's first is another's next.
     streams: u32,
+    /// Nobody sees the film ([`Self::hide`]): it has no frames, and the
+    /// decoder is not to be touched (its clock may be off).
+    hidden: bool,
 }
 
 impl<P: Port> Film<P> {
@@ -133,6 +140,7 @@ impl<P: Port> Film<P> {
             vram,
             on: None,
             streams: 0,
+            hidden: false,
         }
     }
 
@@ -186,7 +194,9 @@ impl<P: Port> Film<P> {
         (len, turn, place, playing): (u64, Turn, i64, bool),
     ) -> Result<(), Why> {
         self.on = None;
-        self.unit.recover();
+        if !self.hidden {
+            self.unit.recover();
+        }
         let op = Op::Open {
             len,
             frames: self.guard.frames,
@@ -220,6 +230,7 @@ impl<P: Port> Film<P> {
             full: false,
             all_read: false,
             counts: Counts::default(),
+            heard_at: None,
         });
         Ok(())
     }
@@ -229,9 +240,80 @@ impl<P: Port> Film<P> {
         let place = self.place();
         if self.on.take().is_some() {
             let _ = self.call(engine, Op::Close, None);
-            self.unit.recover();
+            if !self.hidden {
+                self.unit.recover();
+            }
         }
         place
+    }
+
+    /// Nobody sees the film from here on: its sound goes on in the same
+    /// stream, without a gap; no picture is read, drawn or due. The
+    /// decoder is still when this is back, its frames and its clock free
+    /// to be taken away.
+    ///
+    /// # Errors
+    /// Why the film can't go on: it is closed.
+    pub fn hide(&mut self, engine: &mut impl Engine<P>, wall: i64) -> Result<(), Why> {
+        if self.hidden {
+            return Ok(());
+        }
+        self.unit.recover();
+        self.hidden = true;
+        self.unseen(engine, wall)
+    }
+
+    /// The engine told so: once, and after each opening and seek since.
+    fn unseen(&mut self, engine: &mut impl Engine<P>, wall: i64) -> Result<(), Why> {
+        let Some(f) = &self.on else { return Ok(()) };
+        let now = f.clock.now(wall);
+        let said = self.call(engine, Op::Turn { now, draw: false }, None);
+        if !matches!(said, Some(Reply::Turned(_))) {
+            return Err(self.lost(engine, said));
+        }
+        if let Some(f) = &mut self.on {
+            (f.shown, f.next, f.heard_at) = (None, None, Some(now));
+            (f.full, f.turning) = (false, None);
+            // No first picture to wait for.
+            if f.run == Run::Picture {
+                f.begin(wall);
+            }
+        }
+        Ok(())
+    }
+
+    /// Seen again, drawn `turn`ed in frames at `bases`, the decoder's
+    /// clock back on: from the picture up at the time now heard. False:
+    /// there are fewer frames than it was opened with, and only another
+    /// opening shows it.
+    pub fn unhide(&mut self, bases: &[usize], turn: Turn, wall: i64) -> bool {
+        if core::mem::take(&mut self.hidden) {
+            self.unit.recover();
+        }
+        let Some(f) = &mut self.on else { return true };
+        let at = f.clock.now(wall);
+        f.heard_at = None;
+        f.seek = f.seek.or(Some(at.clamp(0, (f.length - 2 * f.each).max(0))));
+        f.turning = (f.turn != turn).then_some(turn);
+        let n = usize::from(self.guard.frames);
+        let Some(bases) = bases.get(..n) else {
+            return false;
+        };
+        self.guard.bases[..n].copy_from_slice(bases);
+        true
+    }
+
+    /// Whether nobody sees it.
+    #[must_use]
+    pub const fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// With no film open: the next one is seen.
+    pub fn seen(&mut self) {
+        if self.on.is_none() {
+            self.hidden = false;
+        }
     }
 
     /// Whether a film is open.
@@ -244,9 +326,10 @@ impl<P: Port> Film<P> {
     #[must_use]
     pub fn place(&self) -> i64 {
         self.on.as_ref().map_or(0, |on| {
-            let at = on.seek.unwrap_or(match (on.run, on.shown) {
-                (Run::Over, _) => 0,
-                (_, Some(s)) => s.time,
+            let at = on.seek.unwrap_or(match (on.run, on.heard_at, on.shown) {
+                (Run::Over, ..) => 0,
+                (_, Some(t), _) => t,
+                (_, _, Some(s)) => s.time,
                 _ => 0,
             });
             if at > on.length - NEARLY_OVER.min(on.length / 8) {
@@ -263,6 +346,7 @@ impl<P: Port> Film<P> {
     pub fn time(&self) -> i64 {
         self.on.as_ref().map_or(0, |on| {
             on.seek
+                .or(on.heard_at)
                 .or(on.shown.map(|s| s.time))
                 .unwrap_or(0)
                 .clamp(0, on.length)
@@ -368,7 +452,7 @@ impl<P: Port> Film<P> {
         let Some(f) = &mut self.on else {
             return Ok(false);
         };
-        if f.seek.is_some() || f.turning.is_some() {
+        if f.seek.is_some() || (f.turning.is_some() && !self.hidden) {
             let time = f.seek.unwrap_or_else(|| f.shown.map_or(0, |s| s.time));
             let turn = f.turning.unwrap_or(f.turn);
             let said = self.call(engine, Op::Seek { time, turn }, Some(file));
@@ -379,6 +463,16 @@ impl<P: Port> Film<P> {
                 }
                 _ => Err(self.lost(engine, said)),
             };
+        }
+        if self.hidden {
+            if f.run == Run::Picture {
+                self.unseen(engine, wall)?;
+                return Ok(true);
+            }
+            if !f.sounds {
+                // Neither seen nor heard: its time alone goes on.
+                return Ok(false);
+            }
         }
         let soon = f.run == Run::On && f.next.is_some_and(|t| t - f.clock.now(wall) < READING);
         if soon || f.full || f.all_read {
@@ -445,6 +539,18 @@ impl<P: Port> Film<P> {
         {
             f.clock.run(wall);
             f.run = Run::On;
+        }
+        if self.hidden {
+            let now = f.clock.now(wall);
+            f.heard_at = Some(now);
+            if f.run == Run::On && now >= f.length {
+                f.clock.hold(wall);
+                f.run = Run::Over;
+            }
+            return Ok(Next {
+                show: None,
+                sleep: HIDDEN,
+            });
         }
         // A seek comes first: what would be drawn now is given up by it.
         if f.seek.is_some() || f.turning.is_some() || f.run == Run::Over {
@@ -520,6 +626,15 @@ impl<P: Port> Film<P> {
 }
 
 impl On {
+    /// What it waited for is there.
+    fn begin(&mut self, wall: i64) {
+        if self.playing {
+            self.go(wall);
+        } else {
+            self.run = Run::Held;
+        }
+    }
+
     /// The clock let go: at once, or with the sound's first note.
     fn go(&mut self, wall: i64) {
         if self.sounds && !self.sound.over {
@@ -542,11 +657,7 @@ impl On {
         if show.is_some() {
             self.shown = show;
             if self.run == Run::Picture {
-                if self.playing {
-                    self.go(wall);
-                } else {
-                    self.run = Run::Held;
-                }
+                self.begin(wall);
             }
         }
         if t.done {
