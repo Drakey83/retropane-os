@@ -411,6 +411,7 @@ fn read_ahead(
         None => return,
         Some(Ahead::Songs(n)) => (b"CARDLIB", digits(n, &mut d)),
         Some(Ahead::Pack(name)) => (b"CARDPACK", name),
+        Some(Ahead::List) => (b"CARDFILES", rp_today::askcache::LIST),
         Some(Ahead::Covers) => {
             super::player::covers_found(card);
             return;
@@ -539,8 +540,7 @@ pub(super) fn card_asks_pass(
 ) {
     // 12 ms: under a frame at 60 a second, with what is left drawn in it.
     // Nothing moving, no frame is waited for: twice that, still far under
-    // the 50 ms a touch may wait (R1109: Music's first page drew itself
-    // again for each cover, about 15 ms of every frame's 34 asleep)
+    // the 50 ms a touch may wait (R1109)
     let art_pass = if card_free { 24 } else { 12 } * (rt::TICK_HZ / 1000);
     let pass = rt::ticks();
     loop {
@@ -676,8 +676,10 @@ pub(super) fn card_asks_pass(
             }
             // R1067: a finished cover is one short read and a copy, so
             // the next is asked in the same pass while the pass is short: a
-            // page's covers come together, not one a frame
-            if what == b"CARDART" && *serve > 1 && rt::ticks().wrapping_sub(pass) < art_pass {
+            // page's covers come together, not one a frame. The player's
+            // state reads nothing at all: what is asked after it goes on
+            let quick = what == b"CARDART" || (what, arg.get()) == (b"CARDPLAY", b"state");
+            if quick && *serve > 1 && rt::ticks().wrapping_sub(pass) < art_pass {
                 *serve -= 1;
                 continue;
             }

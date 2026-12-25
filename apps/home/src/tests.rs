@@ -1533,3 +1533,56 @@ fn system_shows_the_batterys_charge() {
         assert!(texts(&draw(&mut p)).contains(&word.to_vec()), "{charge:?}");
     }
 }
+
+/// R1109 (run 4 of 2026-12-25: the Music page at 26.5 fps as it came up): each
+/// thing asked of the card draws the page again, so all it asks before its
+/// covers is read ahead (`rp_today::askcache::AHEAD` and `LIST`; one added
+/// here belongs there too), and its covers come in one go.
+#[test]
+fn the_music_page_asks_only_for_what_is_read_ahead_then_all_its_covers() {
+    let store = pics();
+    let cx = ctx_full(0, Some(store), None);
+    let mut p = on(MUSIC);
+    let lib: std::string::String = (0..12)
+        .map(|k| format!("{k}|Song {k}|Who|Album {}|1|60\n", k / 2))
+        .collect();
+    p.lib.m.lib.add(0, lib.as_bytes());
+    p.lib.m.lib.got = super::Got::Yes;
+    p.lib.icons_got = super::Got::Yes;
+    give_art(&mut p.lib, &cx);
+    let (mut before, mut covers) = (Vec::new(), Vec::new());
+    for frame in 1..12 {
+        let cx = ctx_full(30 * frame, Some(store), None);
+        draw_in(&mut p, &cx);
+        p.event(Event::Tick, &cx);
+        let mut here = 0;
+        while let Some(a) = p.card_ask() {
+            let arg = std::string::String::from_utf8_lossy(a.arg.get()).into_owned();
+            let ask = format!("{} {arg}", std::string::String::from_utf8_lossy(a.what));
+            if a.what == b"CARDART" {
+                here += 1;
+                let side: usize = arg.split(' ').next().unwrap().parse().unwrap();
+                p.net_answer(true, &vec![5; side * side * 2], &cx);
+                continue;
+            }
+            before.push(ask);
+            match a.what {
+                b"CARDPLAY" => p.net_answer(true, b"S\n", &cx),
+                b"CARDFILES" => p.net_answer(true, b"0|a.mp3\n", &cx),
+                _ => p.net_answer(false, b"", &cx),
+            };
+            break;
+        }
+        if here > 0 {
+            covers.push(here);
+        }
+    }
+    let read_ahead = [
+        "CARDFILES mus",
+        "CARDPLAY state",
+        "CARDPACK MUS1B",
+        "CARDPACK MUS1W",
+    ];
+    assert_eq!(before, read_ahead);
+    assert_eq!(covers, [4], "its four covers in one frame");
+}

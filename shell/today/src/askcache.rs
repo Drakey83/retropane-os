@@ -22,11 +22,16 @@
 /// The picture packs read ahead while the OS stands still, so the first
 /// opening of Music after a start or a game has its pictures at once: kit
 /// os-0038 read them one a pass, the page drawn again for each, 13 in
-/// 1.3 s at 11.7 fps (R805).
-pub const AHEAD: [&[u8]; 16] = [
-    b"MUSRB", b"MUSRW", b"MUSSB", b"MUSSW", b"MUS0B", b"MUS0W", b"MUSOP", b"MUSOH", b"MUSOB",
-    b"MUSON", b"MUSMB", b"MUSMW", b"MUSBR", b"MUSQP", b"MUSQH", b"MUSQV",
+/// 1.3 s at 11.7 fps (R805). `MUS1`: the tonearm's next place, which the
+/// deck asks for as soon as it is whole (R1109: left out, its two layers
+/// were read with the page up, 24 ms and a drawing each).
+pub const AHEAD: [&[u8]; 18] = [
+    b"MUSRB", b"MUSRW", b"MUSSB", b"MUSSW", b"MUS0B", b"MUS0W", b"MUS1B", b"MUS1W", b"MUSOP",
+    b"MUSOH", b"MUSOB", b"MUSON", b"MUSMB", b"MUSMW", b"MUSBR", b"MUSQP", b"MUSQH", b"MUSQV",
 ];
+
+/// The list of songs a page of Music's asks for first (`CARDFILES`).
+pub const LIST: &[u8] = b"mus";
 
 /// What to read next while the OS stands still ([`AskCache::ahead`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +40,8 @@ pub enum Ahead {
     Songs(u16),
     /// Where the kept covers' file lies, the library read.
     Covers,
+    /// The card's songs, as [`LIST`] asks for them.
+    List,
     /// A picture pack (`CARDPACK`).
     Pack(&'static [u8]),
 }
@@ -91,7 +98,9 @@ pub struct AskCache<'a> {
     /// Entries in use, oldest first.
     n: usize,
     /// [`AHEAD`]'s packs tried, a bit each.
-    tried: u16,
+    tried: u32,
+    /// [`LIST`] tried since the card's lists were last forgotten.
+    listed: bool,
     /// The library's reading ahead (R1109).
     lib: Lib,
     /// Where the next answer goes in `buf`.
@@ -144,6 +153,7 @@ impl<'a> AskCache<'a> {
             n: 0,
             next: 0,
             tried: 0,
+            listed: false,
             lib: LIB_START,
         }
     }
@@ -183,6 +193,9 @@ impl<'a> AskCache<'a> {
         if self.lib == Lib::Covers {
             self.lib = Lib::Done;
             return Some(Ahead::Covers);
+        }
+        if !core::mem::replace(&mut self.listed, true) && self.get(b"CARDFILES", LIST).is_none() {
+            return Some(Ahead::List);
         }
         for (k, name) in AHEAD.iter().enumerate() {
             if self.tried & 1 << k == 0 {
@@ -256,6 +269,7 @@ impl<'a> AskCache<'a> {
             let k = &e.key[..usize::from(e.key_len)];
             !k.starts_with(b"CARDPACK ") && (songs || !k.starts_with(b"CARDLIB "))
         });
+        self.listed = false;
         if songs {
             self.lib = LIB_START;
         }
@@ -263,7 +277,7 @@ impl<'a> AskCache<'a> {
 
     /// Forgets every answer.
     pub fn clear(&mut self) {
-        (self.n, self.next, self.tried) = (0, 0, 0);
+        (self.n, self.next, self.tried, self.listed) = (0, 0, 0, false);
         self.lib = LIB_START;
     }
 
@@ -329,21 +343,27 @@ mod tests {
         let songs = [Ahead::Songs(0), Ahead::Songs(8), Ahead::Songs(16)];
         assert_eq!(got[..3], songs);
         assert_eq!(got[3], Ahead::Covers);
-        assert_eq!(got.len(), 4 + AHEAD.len());
+        assert_eq!(got[4], Ahead::List);
+        assert_eq!(got.len(), 5 + AHEAD.len());
         for n in [&b"0"[..], b"8", b"16"] {
             assert!(c.get(b"CARDLIB", n).is_some());
         }
         c.written(false);
         assert!(c.get(b"CARDLIB", b"8").is_some());
-        assert_eq!(c.ahead(), None);
+        // (its lists forgotten: the songs' read anew, once)
+        assert_eq!((c.ahead(), c.ahead()), (Some(Ahead::List), None));
         c.written(true);
         assert!(c.get(b"CARDLIB", b"8").is_none());
-        assert_eq!(read(&mut c), [&songs[..], &[Ahead::Covers]].concat());
+        assert_eq!(
+            read(&mut c),
+            [&songs[..], &[Ahead::Covers, Ahead::List]].concat()
+        );
         // Music asked first: only what is left is read
         c.clear();
         c.put(b"CARDLIB", b"0", b"0|One|\n+8\n");
         assert_eq!(c.ahead(), Some(Ahead::Songs(8)));
         // refused: not asked again, the packs go on
+        assert_eq!(c.ahead(), Some(Ahead::List));
         assert!(matches!(c.ahead(), Some(Ahead::Pack(_))));
     }
 
@@ -362,11 +382,12 @@ mod tests {
                     c.put(b"CARDLIB", digits(n, &mut [0; 5]), page.as_bytes());
                 }
                 Ahead::Pack(p) => c.put(b"CARDPACK", p, b"p"),
+                Ahead::List => c.put(b"CARDFILES", LIST, b"0|x\n"),
                 Ahead::Covers => {}
             }
         }
         assert_eq!(pages, usize::from(LIB_AHEAD));
-        assert_eq!(c.len(), pages + AHEAD.len());
+        assert_eq!(c.len(), pages + 1 + AHEAD.len());
         assert!(c.get(b"CARDLIB", b"0").is_some());
     }
 
@@ -390,6 +411,7 @@ mod tests {
         assert!(c.get(b"CARDFILES", b"mus").is_none());
         c.clear();
         assert_eq!(c.ahead(), Some(Ahead::Songs(0)));
+        assert_eq!(c.ahead(), Some(Ahead::List));
         assert_eq!(c.ahead(), Some(Ahead::Pack(AHEAD[0])));
     }
 

@@ -731,7 +731,10 @@ pub(super) fn card_asked_in(
                     (b'1', 0)
                 }
                 "shut" => (b'1', 0),
-                "ask" => (b'0' + u8::from(crate::osdir::open_ask(rest)), 0),
+                "ask" => {
+                    held::station_soon();
+                    (b'0' + u8::from(crate::osdir::open_ask(rest)), 0)
+                }
                 "state" => (b'S', 0),
                 "take" => {
                     let card = card.as_mut().map(|(c, s)| (c, *s));

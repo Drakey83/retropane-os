@@ -5229,6 +5229,9 @@ mod image {
                 now_ms,
             );
             serve_now = false;
+            if card_free {
+                held::station_ahead();
+            }
             system_pass(
                 &mut *shell,
                 &mut ls,
