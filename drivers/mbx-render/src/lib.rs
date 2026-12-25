@@ -1869,21 +1869,21 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         n
     }
 
-    /// Points the plane at picture `k`, in the vertical blanking (R113 on
-    /// the X51v: a `GSCADR` write shows at once, so one written mid-refresh
-    /// tore it, every time): it shows from the next refresh, whole. The
-    /// wait is at most a refresh (then late, counted, written anyway).
+    /// Points the plane at picture `k` on a line where that shows whole
+    /// ([`rp_drv_mbx_display::flip_line`]; R113 on the X51v: a `GSCADR`
+    /// write shows at once). The wait is at most a refresh (then late,
+    /// counted, written anyway).
     fn present(&mut self, k: usize) {
         self.unpost();
-        let t = (self.now)();
-        while !rp_drv_mbx_display::in_blanking(&mut self.e.regs) {
-            if self.us_since(t) > FLIP_WAIT_US {
-                self.late_flips += 1;
-                break;
-            }
+        let deep = core::mem::take(&mut self.depth_next);
+        if deep {
+            self.depth_ready();
+        }
+        if !self.wait_lines(rp_drv_mbx_display::flip_start) {
+            self.late_flips += 1;
         }
         let scadr = (1 << 31) | (self.l.screens[k] / 16) as u32;
-        let scadr = if core::mem::take(&mut self.depth_next) {
+        let scadr = if deep {
             self.depth_planes(scadr)
         } else {
             self.depth_off();
@@ -1893,21 +1893,72 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.front = k;
     }
 
-    /// The planes for an opening in depth's frame, written in the blanking
-    /// its flip waits for (all of it inside one: the graphics plane's new
-    /// picture, its place over the video plane and both alphas show from
-    /// the same refresh): the leaving screen's picture on the video plane
-    /// in the bottom slot, its alpha its brightness over the black
-    /// background colour; the graphics plane in the middle slot, its alpha
-    /// the arriving screen's opacity (P9c's arrangement, proven on the X51v
+    /// Waits for a scan line `ok` says yes to, a refresh at most: `false`
+    /// if none came.
+    fn wait_lines(&mut self, ok: impl Fn(u32) -> bool) -> bool {
+        let t = (self.now)();
+        while !ok(rp_drv_mbx_display::scan_line(&mut self.e.regs)) {
+            if self.us_since(t) > FLIP_WAIT_US {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Waits for a line on which the planes' registers may be written (the
+    /// window's place aside), a refresh at most.
+    pub fn wait_flip_lines(&mut self) {
+        let _ = self.wait_lines(rp_drv_mbx_display::flip_start);
+    }
+
+    /// Whether the held frame's flip puts the video plane on (an opening in
+    /// depth's first): its place must be written before line 643.
+    #[must_use]
+    pub const fn depth_starts(&self) -> bool {
+        self.depth_next && matches!(self.depth, Some(d) if !d.shown)
+    }
+
+    /// An opening in depth about to begin: the leaving screen's picture set
+    /// up on the video plane, unseen (its stream off, its slot not the
+    /// graphics plane's), for [`Self::depth_planes`] to switch on. Its place
+    /// is taken at line 643, so set up on a line past that it waits for the
+    /// next refresh's.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn depth_ready(&mut self) {
+        use rp_drv_mbx_display::layers::{Layer, VideoFormat, VideoPlane, reg as lreg};
+        if !matches!(self.depth, Some(d) if !d.shown) {
+            return;
+        }
+        let plane = VideoPlane::new(VideoFormat::Rgb565, W, H, self.l.work + SCREEN_BYTES);
+        let regs = &mut self.e.regs;
+        let gamma = regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
+        let v = regs.read32(lreg::VSCADR);
+        regs.write32(lreg::VSCADR, v & !(1 << 31));
+        let c = regs.read32(lreg::VOVRCLK);
+        regs.write32(lreg::VOVRCLK, c | 1);
+        regs.write32(lreg::BGCOLOR, 0);
+        for (offset, value) in plane.registers(Layer::SOLO, gamma) {
+            if offset != lreg::VSCADR {
+                regs.write32(offset, value);
+            }
+        }
+        let _ = self.wait_lines(|l| !rp_drv_mbx_display::flip_line(l));
+    }
+
+    /// The planes for an opening in depth's frame, written with its flip
+    /// (all of it on the flip lines: the graphics plane's new picture, its
+    /// place over the video plane and both alphas show from the same
+    /// refresh): the leaving screen's picture on the video plane in the
+    /// bottom slot, its alpha its brightness over the black background
+    /// colour; the graphics plane in the middle slot, its alpha the
+    /// arriving screen's opacity (P9c's arrangement, proven on the X51v
     /// 2026-10-24 with the graphics plane at alpha 0: `docs/hw/2700g.md`).
     /// Returns the graphics plane's `GSCADR` for `scadr`.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn depth_planes(&mut self, scadr: u32) -> u32 {
-        use rp_drv_mbx_display::layers::{
-            Blend, Layer, Slot, VideoFormat, VideoPlane, reg as lreg,
-        };
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot, reg as lreg};
         let Some(d) = self.depth else {
             return Self::solo(scadr);
         };
@@ -1916,29 +1967,16 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             slot: Slot::Middle,
             blend: Blend::Global(rp_draw::depth::alpha(q)),
         };
-        let under = Layer {
-            slot: Slot::Bottom,
-            blend: Blend::Global(rp_draw::depth::dim(q)),
-        };
-        if d.shown {
-            self.depth_alphas(q);
-        } else {
-            // The video plane on, as the look's fade puts it on (the
-            // stream off, the overlay clock, its registers, the stream
-            // last), over black.
-            let plane = VideoPlane::new(VideoFormat::Rgb565, W, H, self.l.work + SCREEN_BYTES);
+        if !d.shown {
+            let under = Layer {
+                slot: Slot::Bottom,
+                blend: Blend::Global(rp_draw::depth::dim(q)),
+            };
+            let from = (self.l.work + SCREEN_BYTES) / 16;
             let regs = &mut self.e.regs;
-            let gamma = regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
-            let v = regs.read32(lreg::VSCADR);
-            regs.write32(lreg::VSCADR, v & !(1 << 31));
-            let c = regs.read32(lreg::VOVRCLK);
-            regs.write32(lreg::VOVRCLK, c | 1);
-            regs.write32(lreg::BGCOLOR, 0);
             let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
             regs.write32(rp_drv_mbx_display::reg::GBBASE, over.bbase(g));
-            for (offset, value) in plane.registers(under, gamma) {
-                regs.write32(offset, value);
-            }
+            regs.write32(lreg::VSCADR, under.scadr(1 << 31 | from as u32));
             // The motion's clock starts as it first shows.
             self.depth = Some(Depth {
                 shown: true,
@@ -1946,11 +1984,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 ..d
             });
         }
+        self.depth_alphas(q);
         over.scadr(scadr)
     }
 
     /// Both planes' alphas for `q` of the way (register writes only; the
-    /// caller is in the blanking).
+    /// caller is on the flip lines).
     fn depth_alphas(&mut self, q: u8) {
         use rp_drv_mbx_display::layers::reg as lreg;
         let regs = &mut self.e.regs;
@@ -1968,7 +2007,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     /// The opening in depth's alphas for this refresh, between its frames
     /// (the fade and the dimming run at every refresh; the sizes change
-    /// with its frames). The caller is in the blanking. `false`: no opening
+    /// with its frames). The caller is on the flip lines. `false`: no opening
     /// is on the planes.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
@@ -2014,14 +2053,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     }
 
     /// Ends an opening in depth now (something else needs the video
-    /// plane): the planes put back in the blanking; the screen is then the
+    /// plane): the planes put back on the flip lines; the screen is then the
     /// near layer as last drawn until the caller's frame, drawn whole.
     pub fn depth_end(&mut self) {
         if self.depth.is_some() {
-            let t = (self.now)();
-            while !rp_drv_mbx_display::in_blanking(&mut self.e.regs)
-                && self.us_since(t) < FLIP_WAIT_US
-            {}
+            if self.depth_shown() {
+                self.wait_flip_lines();
+            }
             self.depth_off();
             self.depth_next = false;
         }
@@ -2036,7 +2074,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     /// The planes back to the graphics plane alone (opaque, bottom slot;
     /// the video plane off and parked), if an opening in depth had them.
-    /// The caller is in the blanking, or about to draw the screen whole.
+    /// The caller is on the flip lines, or about to draw the screen whole.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn depth_off(&mut self) {

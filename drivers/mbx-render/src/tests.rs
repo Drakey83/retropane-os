@@ -1055,10 +1055,9 @@ fn every_flip_is_written_in_the_blanking() {
     let lines = r.parts().0.regs.flip_lines.clone();
     assert!(lines.len() >= 3, "{lines:?}");
     for l in &lines {
-        // The panel's 640 shown lines end at 639 (`X51V_60HZ`): not the
-        // constant under test.
+        // Whole on the X51v (night-2700g-edge): not the constant under test.
         assert!(
-            (640..=644).contains(l),
+            matches!(l, 643 | 644 | 0..=2),
             "a flip written at line {l}: {lines:?}"
         );
     }
@@ -1197,9 +1196,11 @@ fn an_opening_in_depth_takes_back_a_flip_still_posted() {
 
 #[test]
 fn a_scan_that_never_reaches_the_blanking_flips_late_and_counts_it() {
-    // The scan stuck at line 0 (a stopped display): each flip waits a
+    // The scan stuck at line 320 (a stopped display): each flip waits a
     // refresh at most, then is written anyway, counted.
     let (mut r, _) = gpu();
+    r.parts().0.regs.scan_step = 320;
+    let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
     r.parts().0.regs.scan_step = 645;
     r.parts().0.regs.flip_lines.clear();
     r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));

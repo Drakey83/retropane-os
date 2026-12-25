@@ -1166,6 +1166,19 @@ mod image {
     /// `RP_GLESFEAT_EDGE=1 cargo xtask codegen-variant rp-glesfeat edge`):
     /// the scan lines on which a written flip is whole. Unattended.
     const TEST_EDGE: bool = option_env!("RP_GLESFEAT_EDGE").is_some();
+    /// Test S instead of A-M (`RP_GLESFEAT_SPLIT=1`; device build
+    /// `RP_GLESFEAT_SPLIT=1 cargo xtask codegen-variant rp-glesfeat split`):
+    /// a layer change in two parts, each plane's registers on the lines they
+    /// are whole on. Unattended.
+    const TEST_SPLIT: bool = option_env!("RP_GLESFEAT_SPLIT").is_some();
+    /// Test T instead of A-M (`RP_GLESFEAT_ENDS=1`; device build
+    /// `RP_GLESFEAT_ENDS=1 cargo xtask codegen-variant rp-glesfeat ends`):
+    /// a window's size, and planes put on and taken off. Unattended.
+    const TEST_ENDS: bool = option_env!("RP_GLESFEAT_ENDS").is_some();
+    /// Test U instead of A-M (`RP_GLESFEAT_OWN=1`; device build
+    /// `RP_GLESFEAT_OWN=1 cargo xtask codegen-variant rp-glesfeat own`):
+    /// the OS's own plane changes, its overlay clock included. Unattended.
+    const TEST_OWN: bool = option_env!("RP_GLESFEAT_OWN").is_some();
     /// Test V5 instead of V's four (`RP_GLESFEAT_V=2`, variant `v5`): see
     /// `v_sint`.
     const TEST_V5: bool =
@@ -7019,6 +7032,24 @@ mod image {
                 &["RP-GLESFEAT EDGE", "STEP 1 OF 1", "THE PICTURE'S LAST LINE"],
             );
             flip::edge(&mut e, vram);
+        } else if ready && TEST_SPLIT {
+            say(
+                vram,
+                &["RP-GLESFEAT SPLIT", "STEP 1 OF 1", "TWO PLANES, ONE CHANGE"],
+            );
+            flip::split(&mut e, vram);
+        } else if ready && TEST_ENDS {
+            say(
+                vram,
+                &["RP-GLESFEAT ENDS", "STEP 1 OF 1", "PLANES ON AND OFF"],
+            );
+            flip::ends(&mut e, vram);
+        } else if ready && TEST_OWN {
+            say(
+                vram,
+                &["RP-GLESFEAT OWN", "STEP 1 OF 1", "THE OS'S PLANE CHANGES"],
+            );
+            flip::own(&mut e, vram);
         } else if ready && TEST_V {
             say(
                 vram,

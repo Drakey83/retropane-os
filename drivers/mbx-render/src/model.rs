@@ -86,7 +86,7 @@ pub struct Bus {
     /// Job ends that raised the interrupt line.
     pub edges: u32,
     /// A moving scan: `DVLNUM` advances this many lines a read (0: the
-    /// scan always in the blanking, at line 642).
+    /// scan always in the blanking, on line 642 or 643).
     pub scan_step: u32,
     line: u32,
     /// The scan line each `GSCADR` write fell on.
@@ -440,7 +440,9 @@ impl RegisterBus for Bus {
         }
         if offset == rp_drv_mbx_display::reg::DVLNUM {
             if self.scan_step == 0 {
-                return 642;
+                // whichever is waited for: the place's lines or the flip's
+                self.line = if self.line == 642 { 643 } else { 642 };
+                return self.line;
             }
             let was = self.line;
             self.line = (self.line + self.scan_step) % 645;
@@ -458,8 +460,7 @@ impl RegisterBus for Bus {
 
     fn write32(&mut self, offset: usize, value: u32) {
         if offset == rp_drv_mbx_display::reg::GSCADR {
-            let line = if self.scan_step == 0 { 642 } else { self.line };
-            self.flip_lines.push(line);
+            self.flip_lines.push(self.line);
         }
         if offset == MBX + reg::CLEAR {
             self.status &= !value;

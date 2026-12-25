@@ -712,7 +712,7 @@ pub fn cursor_show<B: RegisterBus>(regs: &mut B, pic: CursorPic, x: u16, y: u16,
     // the blanking: at most a frame's worth of line reads (a refresh is
     // ~16.7 ms; each read of `DVLNUM` well over 0.5 us), then on anyway
     for _ in 0..40_000 {
-        if crate::in_blanking(regs) {
+        if crate::scan_line(regs) >= crate::FLIP_FROM {
             break;
         }
     }
