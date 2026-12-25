@@ -533,8 +533,11 @@ pub fn organizer(
     ORG.with(|o| {
         if o.read != Some(store.changes()) {
             o.read = Some(store.changes());
-            o.url = [0; 200];
+            let was = core::mem::replace(&mut o.url, [0; 200]);
             rp_app::menu::load_from(store, b"Music link", &mut o.url);
+            if o.url != was {
+                o.up.forget();
+            }
         }
         let n = o.url.iter().position(|&c| c == 0).unwrap_or(o.url.len());
         if n == 0 {

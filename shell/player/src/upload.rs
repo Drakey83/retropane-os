@@ -28,8 +28,14 @@ pub trait Files {
 
 /// The longest name kept (`rp_today::rec::name`'s are 40).
 pub const NAME: usize = 64;
-/// Recordings known to be whole on the PC, kept by their names' hash.
-const KNOWN: usize = 32;
+/// Recordings known to be whole on the PC, kept by their names' hash (R1119:
+/// 32 until 2026-12-25, the oldest let go for the newest: the owner's card
+/// has 57, so they were offered round and round for as long as the
+/// connection stood, three folders listed for each, 43 ms a pass). Full,
+/// nothing more is offered; never round again.
+const KNOWN: usize = 512;
+/// The recordings one look at the card's folders brings back.
+const FOUND: usize = 16;
 
 /// A file sent: a recording (`.rpcap`), or a game's demo or input tape
 /// (`rec-*.dem`, `rec-*.rpin`: the owner, 2026-12-17, "its not recording
@@ -78,6 +84,10 @@ pub struct Upload {
     /// Whole on the PC.
     known: [u32; KNOWN],
     known_n: usize,
+    /// Found on the card and not offered yet, the next one last: name, its
+    /// length, the file's size.
+    found: [([u8; NAME], usize, u32); FOUND],
+    found_n: usize,
     /// The card looked at again from this time (ms).
     look_at: u64,
     /// Recordings the PC took whole since this was last asked.
@@ -103,6 +113,8 @@ impl Upload {
             at: None,
             known: [0; KNOWN],
             known_n: 0,
+            found: [([0; NAME], 0, 0); FOUND],
+            found_n: 0,
             look_at: 0,
             sent: 0,
         }
@@ -119,6 +131,12 @@ impl Upload {
         self.look_at = 0;
     }
 
+    /// Another PC: what it has isn't known.
+    pub const fn forget(&mut self) {
+        (self.known_n, self.found_n, self.look_at) = (0, 0, 0);
+        (self.n, self.at, self.asked) = (0, None, None);
+    }
+
     /// Recordings the PC took whole since this was last asked.
     pub const fn taken(&mut self) -> u32 {
         core::mem::replace(&mut self.sent, 0)
@@ -129,11 +147,7 @@ impl Upload {
     }
 
     fn keep(&mut self, h: u32) {
-        if !self.known(h) {
-            if self.known_n == KNOWN {
-                self.known.copy_within(1.., 0);
-                self.known_n -= 1;
-            }
+        if !self.known(h) && self.known_n < KNOWN {
             self.known[self.known_n] = h;
             self.known_n += 1;
         }
@@ -152,12 +166,10 @@ impl Upload {
     ) {
         let link = line.there();
         if link != self.link {
-            // (another PC, or the same one again: it says what it has)
-            *self = Self {
-                link,
-                look_at: now,
-                ..Self::new()
-            };
+            // the same PC again (another: [`Self::forget`]): what it has
+            // whole it still has; the one being sent offered again, and it
+            // says how far that came
+            (self.link, self.at, self.asked) = (link, None, None);
         }
         if link == 0 {
             return;
@@ -176,8 +188,11 @@ impl Upload {
                 self.at = Some(h);
             }
         }
-        if self.n == 0 && now >= self.look_at {
-            self.offer(line, files, now);
+        if self.n == 0 {
+            self.offer(files, now);
+        }
+        if self.n > 0 && self.at.is_none() && self.asked.is_none() {
+            self.ask_offer(line, now);
         }
         if let Some(t) = self.asked
             && now.saturating_sub(t) >= ASK_AGAIN_MS
@@ -215,29 +230,38 @@ impl Upload {
         }
     }
 
-    /// The first recording on the card the PC isn't known to have whole,
-    /// offered.
-    fn offer(&mut self, line: &mut impl Line, files: &mut impl Files, now: u64) {
-        let mut pick: Option<([u8; NAME], usize, u32)> = None;
-        files.each(&mut |name, size| {
-            if pick.is_some()
-                || size == 0
-                || name.len() > NAME
-                || !sent_kind(name)
-                || self.known(hash(name))
-            {
-                return;
+    /// The next recording the PC isn't known to have whole, the card's
+    /// folders looked at only once those of the last look are through.
+    fn offer(&mut self, files: &mut impl Files, now: u64) {
+        if self.found_n == 0 && now >= self.look_at && self.known_n < KNOWN {
+            let (known, found) = (&self.known[..self.known_n], &mut self.found);
+            let mut n = 0;
+            files.each(&mut |name, size| {
+                if n < FOUND
+                    && size > 0
+                    && name.len() <= NAME
+                    && sent_kind(name)
+                    && !known.contains(&hash(name))
+                {
+                    let f = &mut found[n];
+                    f.0[..name.len()].copy_from_slice(name);
+                    (f.1, f.2) = (name.len(), size);
+                    n += 1;
+                }
+            });
+            // (in the card's order, though taken from the end: a game's
+            // files before the recording that names them)
+            found[..n].reverse();
+            self.found_n = n;
+            if n < FOUND {
+                // that was all of them
+                self.look_at = now + LOOK_AGAIN_MS;
             }
-            let mut n = [0u8; NAME];
-            n[..name.len()].copy_from_slice(name);
-            pick = Some((n, name.len(), size));
-        });
-        match pick {
-            Some((name, n, size)) => {
-                (self.name, self.n, self.size, self.at) = (name, n, size, None);
-                self.ask_offer(line, now);
-            }
-            None => self.look_at = now + LOOK_AGAIN_MS,
+        }
+        if let Some(k) = self.found_n.checked_sub(1) {
+            self.found_n = k;
+            (self.name, self.n, self.size) = self.found[k];
+            (self.at, self.asked) = (None, None);
         }
     }
 
@@ -445,6 +469,73 @@ mod tests {
             assert!(link.lines.is_empty(), "{:?}", link.lines);
             have = pc.hear(&mut link.lines);
         }
+    }
+
+    /// R1119: the owner's card, 2026-12-25: 57 files, all on the PC. Each is
+    /// offered once, the folders are looked at a few times, not once a
+    /// file, and a connection made again asks nothing twice.
+    #[test]
+    fn a_card_full_of_recordings_is_gone_through_once() {
+        struct Looks(Card, u32);
+        impl Files for Looks {
+            fn each(&mut self, f: &mut dyn FnMut(&[u8], u32)) {
+                self.1 += 1;
+                self.0.each(f);
+            }
+            fn read(&mut self, _: &[u8], _: u32, _: &mut [u8]) -> usize {
+                panic!("the PC has them all");
+            }
+        }
+        let names: Vec<String> = (0..57)
+            .map(|k| std::format!("Screen Recording {k}.rpcap"))
+            .collect();
+        let mut card = Looks(Card(names.iter().map(|n| (n.clone(), rec(9))).collect()), 0);
+        let mut link = Link {
+            there: 1,
+            lines: Vec::new(),
+            room: 4,
+        };
+        let (mut up, mut said, mut have) = (Upload::new(), Vec::new(), None);
+        for t in 0..400u64 {
+            if t == 200 {
+                link.there = 0;
+            }
+            if t == 210 {
+                link.there = 2;
+            }
+            link.room = 4;
+            up.step(&mut link, have, &mut card, t * 20);
+            have = (!link.lines.is_empty()).then_some(9);
+            said.append(&mut link.lines);
+        }
+        let want: Vec<String> = (0..57)
+            .map(|k| std::format!("1 rec Screen%20Recording%20{k}.rpcap 9"))
+            .collect();
+        assert_eq!(said, want);
+        assert!(card.1 <= 4, "{} looks", card.1);
+        // another PC: all of them again
+        up.forget();
+        link.room = 4;
+        up.step(&mut link, None, &mut card, 9_000);
+        assert_eq!(link.lines, want[..1]);
+    }
+
+    /// An offer the line had no room for is made again, never waited on
+    /// for good.
+    #[test]
+    fn an_offer_with_no_room_is_made_again() {
+        let mut card = Card(vec![("Screen Recording 1.rpcap".into(), rec(9))]);
+        let mut link = Link {
+            there: 1,
+            lines: Vec::new(),
+            room: 0,
+        };
+        let mut up = Upload::new();
+        up.step(&mut link, None, &mut card, 0);
+        assert!(link.lines.is_empty());
+        link.room = 1;
+        up.step(&mut link, None, &mut card, 20);
+        assert_eq!(link.lines, ["1 rec Screen%20Recording%201.rpcap 9"]);
     }
 
     /// A recording the PC already has whole is answered at once and never
