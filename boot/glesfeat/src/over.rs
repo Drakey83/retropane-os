@@ -22,12 +22,13 @@ const fn div255(v: u32) -> u32 {
 
 /// Every rule tried, named for the log. The first is `rp-mbx-render`'s.
 pub const RULES: [(&str, Rule); 14] = [
-    ("model: one sum, k and 256-k", |a, s, d| {
+    ("emulator rp-v0.55.0: one sum, k and 256-k", |a, s, d| {
         (s * k(a) + d * (256 - k(a))) >> 8
     }),
-    ("each product truncated, k and 256-k", |a, s, d| {
-        ((s * k(a)) >> 8) + ((d * (256 - k(a))) >> 8)
-    }),
+    (
+        "the X51v's: each product truncated, k and 256-k",
+        |a, s, d| ((s * k(a)) >> 8) + ((d * (256 - k(a))) >> 8),
+    ),
     ("source truncated, destination rounded up", |a, s, d| {
         ((s * k(a)) >> 8) + d - ((d * k(a)) >> 8)
     }),

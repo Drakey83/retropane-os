@@ -364,14 +364,25 @@ fn factor(code: u32, a: u32) -> u32 {
 }
 
 /// The engine's blend of `s` onto `d` under blend word `word`, 8-bit
-/// channels, saturating; the result's alpha byte is left opaque (the chip
-/// blends it too: not needed for an opaque picture).
+/// channels, saturating. **Each product is cut to 8 bits before the sum**
+/// (R135: run night-2700g-line on the X51v, 2026-12-25, 786,432 channels
+/// over every alpha, 0 wrong; one cut after the sum, as this model had it,
+/// was a level high in 384,865). The alpha byte of "over" is the source's
+/// alpha plus the destination's cut product: 255 over an opaque picture up
+/// to alpha 127, 254 from 128 to 254 (all 256 alphas); under another word
+/// it isn't measured and is left opaque.
 #[must_use]
 pub fn blend(word: u32, s: u32, d: u32) -> u32 {
     let a = s >> 24;
     let (fs, fd) = (factor(word >> 20, a), factor(word >> 24, a));
-    let ch = |sh: u32| ((((s >> sh) & 0xFF) * fs + ((d >> sh) & 0xFF) * fd) >> 8).min(255);
-    0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0)
+    let cut = |v: u32, sh: u32, f: u32| (((v >> sh) & 0xFF) * f) >> 8;
+    let ch = |sh: u32| (cut(s, sh, fs) + cut(d, sh, fd)).min(255);
+    let alpha = if word == 0x0910_0000 {
+        (a + cut(d, 24, fd)).min(255)
+    } else {
+        255
+    };
+    alpha << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
 }
 
 impl RegisterBus for Bus {

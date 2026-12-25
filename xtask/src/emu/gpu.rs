@@ -295,7 +295,7 @@ fn boot_loader_glesfeat_line(root: &Path) -> Result<(), String> {
             "L2 edges with bit 10 clear before the job",
             "us: naps hold",
             "L3 order, 400 jobs asleep on the line:",
-            "          0 model: one sum, k and 256-k",
+            "          0 emulator rp-v0.55.0: one sum, k and 256-k",
             "L5 256 KiB by words: ",
             "L5 256 KiB by cache lines, redrawn by the engine: ",
             "L: done, the enables and GPIO85 put back",

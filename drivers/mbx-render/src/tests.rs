@@ -132,16 +132,23 @@ impl Reference {
     }
 }
 
+/// How much further below the reference the engine may land. It cuts both
+/// of a blend's products before the sum (R135, measured on the X51v), the
+/// reference after it, so each blend is up to a level low and never high,
+/// and a stack of them adds up: one more is enough for every scene here but
+/// the text on a tinted panel over a backdrop picture, which needs two.
+const CUT_LOW: u32 = 2;
+
 /// Every pixel of the 16-bit screen `got` (widened) a truncation of the
 /// 32-bit reference within `tol` per channel: between `want - tol` and
-/// `want + tol`, each truncated to the channel's bits. Reports the first
-/// that isn't.
+/// `want + tol`, each truncated to the channel's bits, and [`CUT_LOW`] more
+/// below. Reports the first that isn't.
 fn same(got: &[u32], want: &[u32], tol: u32) -> Result<(), std::string::String> {
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         if [(0, 5), (8, 6), (16, 5)].iter().any(|&(sh, bits)| {
             let lost = 8 - bits;
             let (g, w) = ((g >> sh) & 0xFF, (w >> sh) & 0xFF);
-            let lo = w.saturating_sub(tol) >> lost;
+            let lo = w.saturating_sub(tol + CUT_LOW) >> lost;
             let hi = (w + tol).min(255) >> lost;
             !(lo..=hi).contains(&(g >> lost))
         }) {
@@ -1056,6 +1063,28 @@ fn every_flip_is_written_in_the_blanking() {
         );
     }
     assert_eq!(r.late_flips, 0);
+}
+
+/// R135: (source, destination, result) of run night-2700g-line's raw log:
+/// source alphas 0, 1, 2, 63, 127, 128, 129, 200, 254 and 255.
+const OVER_ON_THE_X51V: [(u32, u32, u32); 10] = [
+    (0x00AF_50FA, 0xFFA4_8136, 0xFFA4_8136),
+    (0x01AB_11D2, 0xFFE3_8AE9, 0xFFE2_89E8),
+    (0x027E_FAF8, 0xFF46_2A5E, 0xFF45_2A5E),
+    (0x3F5F_236E, 0xFF3C_870A, 0xFF44_6D22),
+    (0x7F09_3943, 0xFFB4_0843, 0xFF5E_2042),
+    (0x8040_78F5, 0xFFED_908C, 0xFE95_83C0),
+    (0x81EE_A419, 0xFFC8_2F3D, 0xFEDA_6A2A),
+    (0xC8AE_3CAF, 0xFF71_3FC2, 0xFEA0_3CB2),
+    (0xFE1E_5AA0, 0xFF14_4F34, 0xFE1D_599F),
+    (0xFFE2_12FF, 0xFF15_84D6, 0xFFE2_12FF),
+];
+
+#[test]
+fn over_is_the_x51vs() {
+    for (s, d, out) in OVER_ON_THE_X51V {
+        assert_eq!(model::over(s, d), out, "{s:08x} over {d:08x}");
+    }
 }
 
 #[test]
