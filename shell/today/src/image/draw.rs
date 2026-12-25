@@ -414,7 +414,14 @@ pub(super) fn frame_pass(
     // through the render and the copy (os-0037-paging-27). The frame is
     // handed in as built by the next pass that may draw; nothing else
     // draws into it before then.
+    // (Never one that puts a Weather page on its layer, changes it or takes
+    // it down: a frame built ahead goes in with no commit, so leaving
+    // Weather's settings, whose list was still rendering, showed Now's
+    // chrome over the bare wallpaper for a frame and the page the frame
+    // after, emu-today-look 2026-12-24. It waits for the engine and goes in
+    // with its page, one commit.)
     if matches!(gfx.job_kind(), 4..=6)
+        && shell.page_layer().map(|v| v.tab) == ls.shown_tab
         && commit.is_none()
         && !ls.revealing
         && !ring_due
