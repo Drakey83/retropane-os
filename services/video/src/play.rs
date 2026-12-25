@@ -231,6 +231,10 @@ pub struct Player<'a> {
     start: i64,
     row: u32,
     over: bool,
+    /// None shown yet since the film was opened or a place sought: the
+    /// first is due at once. Its owner's clock stands until it is up, and
+    /// a film's pictures may start later than its sound.
+    first: bool,
 }
 
 /// Whether a packet's first picture is a key one: read off its header.
@@ -301,6 +305,7 @@ impl<'a> Player<'a> {
             start: i64::MIN,
             row: 0,
             over: false,
+            first: true,
         })
     }
 
@@ -356,7 +361,7 @@ impl<'a> Player<'a> {
         self.forget();
         self.queued = 0;
         self.start = time.max(to);
-        self.over = false;
+        (self.over, self.first) = (false, true);
         self.times.last = to - self.times.each;
         Some(to)
     }
@@ -621,18 +626,20 @@ impl<'a> Player<'a> {
     }
 
     /// The picture due at `now`, once: the newest, any before it passed
-    /// by. The one it takes over from stays untouched until the next
-    /// call that gives a picture.
+    /// by; after an opening or a seek the first there is. The one it takes
+    /// over from stays untouched until the next call that gives a picture.
     pub fn show(&mut self, now: i64) -> Option<Shown> {
         let due = self.queue[..self.queued]
             .iter()
             .take_while(|q| q.1 <= now)
-            .count();
+            .count()
+            .max(usize::from(self.first && self.queued > 0));
         let (frame, time) = self.queue[due.checked_sub(1)?];
         self.queue.copy_within(due..self.queued, 0);
         self.queued -= due;
         self.counts.unseen += due as u32 - 1;
         self.counts.shown += 1;
+        self.first = false;
         self.on = [Some(frame), self.on[0]];
         Some(Shown {
             at: self.bases[frame],
