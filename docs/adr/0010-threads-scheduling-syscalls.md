@@ -127,7 +127,7 @@ Constraints and facts that shape the design:
   needed only for apps that bypass `coredll`; can be added in the personality
   layer if any are found.
   *(Corrected 2026-12-25: every program built with Microsoft's tools makes
-  one, to exit; how it is served is proposed in ADR-0043 rule 6.)*
+  one, to exit; served as ADR-0043 rule 6 says.)*
 
 ## Consequences
 

@@ -1,10 +1,8 @@
 # ADR-0043: Running a Windows Mobile program: our libraries beside it, in its own process
 
-- **Status:** Proposed, **waiting for the owner's pick** (2026-12-25: "I want
-  to be a part or anything that's a design decision"). Everything under
-  Decision is a recommendation. Rewritten that day from its first draft after
-  the research; a prototype interface crate and a loader experiment exist,
-  nothing of it is in a kit
+- **Status:** Accepted (2026-12-25, by the owner: "All six", to the sheet of
+  six choices below). A prototype interface crate and a loader experiment
+  exist; nothing of it is in a kit or has run on an X51v
 - **Date:** 2026-12-25
 - **Related:** ADR-0009 (PE images; its rule 5, imports, is carried out
   here), ADR-0010 (rule 6, and its note on trap addresses, corrected here),
@@ -40,7 +38,23 @@ programs share, or what must be checked, goes to the rest of the OS.
 | Darling | Began in the kernel, moved out after crashes | |
 | WSL 1 | Translated the lowest interface; replaced | Never finished, slow files |
 
-## Decision (recommended, not picked)
+## The owner's picks (2026-12-25)
+
+| Choice | Picked | Not picked |
+|---|---|---|
+| Where our functions run | Beside the program, in its own sandbox | Separate services; the user's own Windows Mobile inside RetroPane |
+| Where programs draw | Their own picture in ordinary memory, changes sent once a frame | Straight into the 2700G's memory |
+| How they run | Games in Game Mode, applications as windows among ours | Everything in Game Mode |
+| A function we lack | Start anyway, stop only if it is used | Refuse to start |
+| Programs that change their own code | Allowed | Blocked |
+| Files | Their own folder and the user's documents and cards; system files and settings changed in a private copy | Asking the first time; their own folder only |
+
+The rules below carry these out. Told to him beside the sheet, not one of the
+six: the numbers come from the published list (rule 2). Not put to him: how
+faults are served (rule 6), which follows from the first and fifth picks, and
+network use (R1125). Looks come with mock-ups (R1124).
+
+## Decision
 
 1. **One library image, `rp-ce`, in the program's process.** It holds the
    loader and every system library. The kernel reads only our own file, never
@@ -69,8 +83,9 @@ programs share, or what must be checked, goes to the rest of the OS.
    a directory of old windows; between programs only copies travel.
 8. **The wall is the kernel's calls and the services' checks.** The program
    and `rp-ce` share memory, so nothing in that process is protected or
-   trusted. It has no device. Files and registry are a view of its own over
-   ours.
+   trusted. It has no device. It reads and changes its own folder, the
+   user's documents and the cards; system files and the registry are a private
+   copy over ours, and RetroPane's own files are never seen.
 9. **When it costs.** The image is read when an old program starts and gone
    when the last ends.
 

@@ -500,13 +500,13 @@ runs, so phase 4's work no longer waits on the gate.
 - [ ] Registry and file-system semantics matching CE
 - [ ] CAB installer (Windows Mobile's `wceload`): cabinet unpack, `_setup.xml` and `000` setup scripts, registry keys, shortcuts, setup DLLs in the sandbox; installs from the card first (ADR-0028 L2; the parsers exist: `rp-cab`, `rp-ce-setup`)
 
-**The order of work, if the owner picks the recommended design** (proposed 2026-12-25, [design/legacy-layer.md](design/legacy-layer.md),
+**The order of work** (the design picked by the owner 2026-12-25, [design/legacy-layer.md](design/legacy-layer.md),
 [ADR-0043](adr/0043-running-windows-mobile-programs.md)): smallest program
 first, one stage at a time; each is done when its program runs in the
 emulator, and L3 and later also on the X51v. The function counts are new ones,
 from [research/legacy-layer.md](research/legacy-layer.md).
 
-- [ ] **Interface:** the published numbers, binding, trap calls and handles in one crate, `rp-ce-api` *(a prototype, 2026-12-25, tested on the PC only; waits for the owner's pick)*
+- [ ] **Interface:** the published numbers, binding, trap calls and handles in one crate, `rp-ce-api` *(a prototype, 2026-12-25, tested on the PC only; done when the loader and `hal/ce` use it)*
 - [ ] **L0, a program of ours starts and prints:** loader, tables, guards. *Proof:* `personality/ce/testprog/hello` (CeGCC)
 - [ ] **L1, a Microsoft-built program starts and ends cleanly:** binding by number, the fault hand-over, exceptions, threads, thread storage. *Proof:* a test program of ours for each, one of them making the exit jump itself, then `rp-wmwifi` (ours, 33 imports, made for Windows Mobile) up to its first refused device call
 - [ ] **L2, a window:** window half, message order, the picture, GDI fills, text and blits, one dialog. *Proof:* HaRET's own dialog shown and closed (124 functions; what it does beyond that needs kernel mode and is refused)

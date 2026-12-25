@@ -1,8 +1,5 @@
-//! **A prototype of a proposed design (ADR-0043, not picked by the owner
-//! yet): nothing may depend on it until he has. See its README.**
-//!
-//! What an old Windows Mobile program sees of the system
-//! (docs/design/legacy-layer.md): the one place the loader, the system
+//! What an old Windows Mobile program sees of the system (ADR-0043,
+//! docs/design/legacy-layer.md): the one place the loader, the system
 //! libraries (`hal/ce`) and the PC's tools read it from.
 //!
 //! - [`numbers`]: every function's published number, library by library.

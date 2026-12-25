@@ -2,8 +2,8 @@
 
 The architecture behind [ADR-0043](../adr/0043-running-windows-mobile-programs.md).
 Findings and sources: [research/legacy-layer.md](../research/legacy-layer.md).
-Written 2026-12-25. **A proposal: the owner has not picked yet**, and "chosen"
-or "now" below means recommended. **Nothing here has run on an X51v**; the only
+Written 2026-12-25. **The owner picked it the same day** (all
+six choices as recommended, listed in ADR-0043). **Nothing here has run on an X51v**; the only
 built part is a prototype of the interface, `personality/ce/api`, tested on the
 PC.
 
@@ -47,7 +47,7 @@ nothing else notices.
 | Battery | More switches for the same work | Fewest | Two systems' timers |
 | Security | An untrusted program talks to servers all day | The wall is a few requests | A good wall, an unmaintained system behind it |
 | Modernizing | Per server | Per function, anywhere | None: it is Windows Mobile |
-| **Verdict** | Loses on call cost and idle RAM | **Recommended, with the changes below** | Loses on RAM and on everything we want to improve; needs Microsoft's files |
+| **Verdict** | Loses on call cost and idle RAM | **Picked, with the changes below** | Loses on RAM and on everything we want to improve; needs Microsoft's files |
 
 A fourth, **rewriting programs on the PC when they are installed**
 (Rosetta's way), was dropped early: same processor, so there is nothing to
@@ -169,7 +169,8 @@ control of its own process.**
 **Never locked out:** no signature is asked for, writable code runs, and an
 unknown function is a refused call or a named stop, not a refused program.
 **Not protected:** the user's documents and cards, which such a program may
-change, as on Windows Mobile. Whether to ask first is R1125.
+change, as on Windows Mobile (the owner's pick, 2026-12-25). Network use is
+R1125.
 
 ## Budgets
 
