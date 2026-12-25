@@ -404,3 +404,31 @@ fn an_end_nobody_sees_goes_by_the_setting() {
         }
     }
 }
+
+/// The install's own card out, or none there is: the films of the other are
+/// found, learned once and played, their places known until the next start;
+/// with neither card there are none, and nothing is waited for.
+#[test]
+fn without_the_installs_card_the_other_ones_films_play() {
+    let mut r = Rig::new(&[], Some(&[("d.mp4", MP4), ("e.avi", JUNK)]));
+    r.sd = None;
+    r.word(Word::Last);
+    r.run(2000);
+    assert_eq!(r.films.len(), 2);
+    assert!(!r.films.forgetful() && r.films.unknown().is_none());
+    assert!(r.says().starts_with("h "), "{}", r.says());
+    r.word(Word::Go(true));
+    r.run(3100);
+    let mut p = parts!(r);
+    r.reel.leave(&mut p);
+    let n = r.films.row(0).unwrap();
+    assert!(matches!(r.films.known(n), Known::Plays(a) if a.place > 1000));
+
+    let mut r = Rig::new(&[], None);
+    r.sd = None;
+    r.word(Word::Last);
+    r.run(50);
+    assert!(r.films.is_empty() && r.says().starts_with("- "));
+    let mut p = parts!(r);
+    assert!(!r.reel.pass(&mut p, true, true, &mut || false), "at rest");
+}

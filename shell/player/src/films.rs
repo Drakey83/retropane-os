@@ -462,6 +462,21 @@ impl Films {
         Ok(())
     }
 
+    /// No card holds a kept list (the install's own is out): nothing is
+    /// known of the films found but what is learned from here on.
+    pub const fn none_kept(&mut self) {
+        self.matched = self.n;
+    }
+
+    /// What was learned of film `n`, until the next start alone: there is
+    /// no card to keep it on.
+    pub fn learned(&mut self, n: usize, known: Known) {
+        if let Some(f) = self.films[..self.n].get_mut(n) {
+            (f.known, f.slot) = (known, 0);
+            self.version += 1;
+        }
+    }
+
     /// Film `n` can't be played for now: known until the cards are walked
     /// again, not kept.
     pub fn know_not(&mut self, n: usize, why: Why) {

@@ -82,20 +82,24 @@ pub fn why(w: Why, out: &mut dyn Write) {
         Why::Broken => out.write_str("The file is damaged"),
         Why::NoVideo => out.write_str("It has no picture, only sound"),
         Why::Coding(name) => {
-            let known = match &name.map(|c| c.to_ascii_lowercase()) {
-                b"avc1" | b"h264" | b"x264" | b"avc3" => Some("H.264"),
-                b"hev1" | b"hvc1" | b"hevc" => Some("HEVC"),
-                b"wmv1" | b"wmv2" | b"wmv3" | b"wvc1" => Some("Windows Media"),
-                b"mpg1" | b"mpg2" | b"mpeg" => Some("MPEG-2"),
-                b"mjpg" => Some("Motion JPEG"),
-                b"cvid" => Some("Cinepak"),
-                b"av01" => Some("AV1"),
-                b"vp80" | b"vp90" | b"vp09" => Some("VP9"),
-                b"h263" | b"s263" => Some("H.263"),
-                _ => None,
+            // (the chip draws MPEG-4 and older; a newer kind has steps it
+            // hasn't, and the CPU alone is far too slow for them)
+            let (known, newer) = match &name.map(|c| c.to_ascii_lowercase()) {
+                b"avc1" | b"h264" | b"x264" | b"avc3" => ("H.264", true),
+                b"hev1" | b"hvc1" | b"hevc" => ("HEVC", true),
+                b"av01" => ("AV1", true),
+                b"vp80" | b"vp90" | b"vp09" => ("VP9", true),
+                b"wmv1" | b"wmv2" | b"wmv3" | b"wvc1" => ("Windows Media", false),
+                b"mpg1" | b"mpg2" | b"mpeg" => ("MPEG-2", false),
+                b"mjpg" => ("Motion JPEG", false),
+                b"cvid" => ("Cinepak", false),
+                b"h263" | b"s263" => ("H.263", false),
+                _ => ("", false),
             };
-            if let Some(k) = known {
-                write!(out, "{k} films aren't played yet")
+            if newer {
+                write!(out, "{known} is too new for the Axim's chip")
+            } else if !known.is_empty() {
+                write!(out, "{known} films aren't played yet")
             } else if name.iter().all(|c| c.is_ascii_alphanumeric()) {
                 let [a, b, c, d] = name.map(char::from);
                 write!(out, "Made with {a}{b}{c}{d}, not played yet")
@@ -509,7 +513,7 @@ mod tests {
         assert_eq!(lines[0], std::format!("3 0 {}", f.version));
         assert!(lines[1].contains("|-|?|"), "{}", lines[1]);
         assert!(lines[2].contains("|-|760|640|272|24|"), "{}", lines[2]);
-        assert!(lines[3].contains("|-|!H.264 films aren't played yet|"));
+        assert!(lines[3].contains("|-|!H.264 is too new for the Axim's chip|"));
         // Room for the head and two films: the third comes with the next.
         let short = lines[..3].iter().map(|l| l.len() + 1).sum::<usize>() + 4;
         let n = list(f, 0, false, &mut out[..short]);

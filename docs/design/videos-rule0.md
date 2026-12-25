@@ -120,6 +120,13 @@ Classic's list.
   the app in front, it is held up. A game stops it first and has its memory
   and its 2700G memory back.
 - **Late pictures, damage, formats:** ADR-0042's.
+- **Why a film can't play** is on its row, in words that say whose fault it
+  is: "H.264 is too new for the Axim's chip" for the kinds the 2700G hasn't
+  the steps for, "MPEG-2 films aren't played yet" for those it has. No word
+  of LegacySync until it can play one (the owner's decision 14, 2026-12-25).
+- **No card, or only the other one:** the app opens and says there are no
+  films; a CF card's are found and learned with the install's card out,
+  known until the next start.
 - **Not in the list:** RetroPane's own folders (`RPSYS`, `Ports`) and
   hidden ones.
 - **A film opened in full screen** (the setting) opens turned at once.

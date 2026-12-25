@@ -149,6 +149,8 @@ impl<P: Sees, E: Engine<P>, C: BlockDevice> Parts<'_, P, E, C> {
         if let Some((c, start)) = &mut self.cards[0] {
             // (not written: known until the next start)
             let _ = self.films.keep(*c, *start, n.into(), known, self.room);
+        } else {
+            self.films.learned(n.into(), known);
         }
     }
 
@@ -193,6 +195,9 @@ impl<P: Sees, E: Engine<P>, C: BlockDevice> Parts<'_, P, E, C> {
             Known::Plays(a) if a.place.abs_diff(ms) >= 1000 || ms == 0 => {
                 if let Some((c, start)) = &mut self.cards[0] {
                     let _ = self.films.left(*c, *start, n.into(), ms);
+                } else {
+                    let a = About { place: ms, ..a };
+                    self.films.learned(n.into(), Known::Plays(a));
                 }
             }
             _ => {}
@@ -592,6 +597,8 @@ impl Reel {
         if films.forgetful() {
             if let Some((c, start)) = &mut cards[0] {
                 films.recall(*c, *start);
+            } else {
+                films.none_kept();
             }
             return true;
         }
