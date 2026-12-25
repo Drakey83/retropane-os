@@ -245,6 +245,32 @@ fn it_opens_on_the_film_last_seen_and_lists_the_others_after_it() {
     assert!(at("Harbor at Dusk").is_none(), "the one open is above");
 }
 
+/// The page's bar as a renderer reads it: read, a picture is final, and the
+/// next is a new one of the same place (the emulator's first run stood at
+/// the bar's first picture for good).
+#[test]
+fn the_pages_bar_moves_on_once_it_has_been_shown() {
+    let mut r = Rig::opened();
+    let shown = |r: &mut Rig| -> Vec<Argb> {
+        let f = r.draw();
+        let pic = f.cmds().find_map(|c| match *c {
+            Cmd::Pic { pic, .. } if (pic.w, pic.h) == bar::PAGE.size => Some(pic),
+            _ => None,
+        });
+        let pics = r.cx.pics.unwrap();
+        pics.read(pic.unwrap(), <[Argb]>::to_vec).unwrap()
+    };
+    let first = shown(&mut r);
+    assert!(shown(&mut r) == first, "nothing changed");
+    r.state = "h 2 600000 760000 0 7".into();
+    r.wait(2_000);
+    let later = shown(&mut r);
+    assert!(later != first, "its bead and time");
+    r.state = "p 2 600000 760000 0 7".into();
+    r.wait(2_000);
+    assert!(shown(&mut r) != later, "its key");
+}
+
 #[test]
 fn what_is_read_once_is_not_asked_again() {
     let mut r = Rig::opened();

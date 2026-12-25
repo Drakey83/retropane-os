@@ -130,11 +130,12 @@ pub fn videos(root: &Path) -> Result<(), String> {
         let row = Rect::new(VIEW.x, VIEW.y, VIEW.w, ROW);
         hands.play(qmp, &tap(row))?;
         until("other", &|s| {
-            differ(s, &page, FILM) > usize::from(FILM.w) * 40
+            // (the emulator doesn't enlarge a plane: 160 x 120 against 96 x 80)
+            differ(s, &page, FILM) > 5_000
         })?;
         hands.hold(3000)?;
-        // The long one, wherever it stands: the first in the list again
-        // unless it is up.
+        // The long one again: the bar's previous (the list goes on from the
+        // film that is up, so it is its last row now).
         let long = |s: &str| s.contains("(160 x 120)");
         let last = |l: &str| -> String {
             l.lines()
@@ -143,7 +144,8 @@ pub fn videos(root: &Path) -> Result<(), String> {
                 .to_string()
         };
         if !long(&last(&log()?)) {
-            hands.play(qmp, &tap(row))?;
+            let k = bar::PAGE.rect(BarKey::Back);
+            hands.play(qmp, &tap(Rect::new(BAR.x + k.x, BAR.y + k.y, k.w, k.h)))?;
         }
         let playing = until("plays", &|s| colors(s, FILM) > 16)?;
         hands.hold(4000)?;
@@ -250,7 +252,9 @@ pub fn videos(root: &Path) -> Result<(), String> {
             input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
             during: Some(&run),
             then: Some("RPL END"),
-            timeout: Duration::from_secs(1200),
+            // (the image alone took 13 minutes to go over with two other
+            // emulators at work)
+            timeout: Duration::from_secs(3000),
         },
     )?;
     let log = out

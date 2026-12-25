@@ -821,6 +821,16 @@ impl Videos {
         };
         m.bar = Some(pic);
         if was != Some(shows) {
+            // (a picture once shown is final: its next is a new one there)
+            let Some(pic) = (if was.is_some() {
+                pics.renew(pic)
+            } else {
+                Some(pic)
+            }) else {
+                m.bar = None;
+                return;
+            };
+            m.bar = Some(pic);
             m.shows = Some(shows);
             let rows = match was {
                 Some(was) if was.playing == shows.playing => bar::PAGE.strip(),
@@ -840,11 +850,13 @@ impl Videos {
                 pics.rows(pic, rows.start, rows.end);
             }
         }
-        f.push(Cmd::Pic {
-            x: BAR.x,
-            y: BAR.y as i16,
-            pic,
-        });
+        if let Some(pic) = m.bar {
+            f.push(Cmd::Pic {
+                x: BAR.x,
+                y: BAR.y as i16,
+                pic,
+            });
+        }
     }
 
     fn draw_row(&self, f: &mut Frame, cx: &Ctx, k: usize, film: &Film) {
