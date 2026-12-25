@@ -528,6 +528,7 @@ pub(super) fn player_words_pass(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn card_asks_pass(
     card_free: bool,
+    ahead_free: bool,
     serve_now: bool,
     shell: &mut Shell,
     ls: &mut Loop<'static>,
@@ -555,7 +556,7 @@ pub(super) fn card_asks_pass(
             }
         }
         let Some((what, arg, len)) = asked else {
-            if card_free && now_ms.wrapping_sub(ls.ahead_at) >= AHEAD_PACE_MS {
+            if ahead_free && now_ms.wrapping_sub(ls.ahead_at) >= AHEAD_PACE_MS {
                 ls.ahead_at = now_ms;
                 read_ahead(ls, ask_cache, card, now_ms);
             }

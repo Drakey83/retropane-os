@@ -5181,8 +5181,7 @@ mod image {
             // Music page held behind Today reading its art packs in the
             // passes the lifted ring stood still): its faces are already
             // drawn, so nothing there needs the card until it closes.
-            let card_free = still
-                && shell.carousel_view().is_none()
+            let card_quiet = shell.carousel_view().is_none()
                 && shell.switcher().is_none()
                 && ls.net.as_ref().is_none_or(|n| {
                     !n.waiting
@@ -5193,12 +5192,24 @@ mod image {
                             && !shell.program_asking())
                         || (n.ping && n.hn == 0)
                 });
+            let card_free = still && card_quiet;
+            // R1109: what Music opens with is read ahead while only the
+            // living sky moves too, between two of its pictures (`sky_gap`,
+            // below): under rain Today never stands still, and kit 18 read
+            // nothing ahead in 22 s of it.
+            let ahead_free = card_free
+                || (card_quiet
+                    && shell.sky_live()
+                    && !pen_down
+                    && !gfx.busy()
+                    && now_ms.wrapping_sub(ls.kept_moving_ms) >= 200);
             // A program just opened has its kept answers before its first
             // frame (R541: a page's icons never pop in again); one not
             // kept is read from the card then, once.
             let mut serve = 16u8;
             card_asks_pass(
                 card_free,
+                ahead_free,
                 serve_now,
                 shell,
                 &mut ls,
