@@ -399,6 +399,10 @@ struct Organizer {
     told: (u32, Option<(u8, bool)>),
     /// The card's screen recordings sent to LegacySync (R842).
     up: rp_player::upload::Upload,
+    /// R1119: the longest pass of the sending, and of its card reads' parts
+    /// ([`Recs::most`]), ticks, since the last recording sent whole.
+    up_pass: u32,
+    up_most: [u32; 3],
 }
 
 /// The card's `Recordings` folder, as [`rp_player::upload`] reads it:
@@ -412,6 +416,9 @@ struct Recs<'a> {
     card: &'a mut crate::image::Card,
     start: u32,
     live: Option<&'a [u8]>,
+    /// R1119: the longest of each part of a read, ticks: the card's own
+    /// log settled, the file found, its bytes.
+    most: &'a mut [u32; 3],
 }
 
 impl rp_player::upload::Files for Recs<'_> {
@@ -466,10 +473,13 @@ impl rp_player::upload::Files for Recs<'_> {
         let Ok(path) = core::str::from_utf8(&path[..n]) else {
             return 0;
         };
+        let t0 = rt::ticks();
         rp_hal_x51v::cardsink::settle_sd();
+        let t1 = rt::ticks();
         let Ok(mut v) = rp_fat::AnyVolume::mount(&mut *self.card, self.start) else {
             return 0;
         };
+        let t2 = rt::ticks();
         let mut scratch = [0u8; 512];
         let mut got = 0;
         let r = v.read_range(
@@ -483,6 +493,14 @@ impl rp_player::upload::Files for Recs<'_> {
                 got += k;
             },
         );
+        let t3 = rt::ticks();
+        for (m, t) in self.most.iter_mut().zip([
+            t1.wrapping_sub(t0),
+            t2.wrapping_sub(t1),
+            t3.wrapping_sub(t2),
+        ]) {
+            *m = (*m).max(t);
+        }
         if r.is_ok() { got } else { 0 }
     }
 }
@@ -495,6 +513,8 @@ static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
     open: false,
     told: (0, None),
     up: rp_player::upload::Upload::new(),
+    up_pass: 0,
+    up_most: [0; 3],
 });
 
 /// The organizer's pass, its records loaded: the connection opened and let
@@ -562,6 +582,7 @@ pub fn organizer(
                 recs.filter(|_| !r.playing() && !crate::image::hs_music())
             {
                 let have = o.live.take_have();
+                let t0 = rt::ticks();
                 o.up.step(
                     r,
                     have,
@@ -569,10 +590,21 @@ pub fn organizer(
                         card: c,
                         start,
                         live,
+                        most: &mut o.up_most,
                     },
                     now,
                 );
+                o.up_pass = o.up_pass.max(rt::ticks().wrapping_sub(t0));
                 if o.up.taken() > 0 {
+                    // R1119: 41 ms of each pass went here (kit 18), and
+                    // nothing said on what
+                    let us = |t: u32| u64::from(t) * 4 / 13;
+                    let [settle, open, read] = core::mem::take(&mut o.up_most).map(us);
+                    let pass = us(core::mem::take(&mut o.up_pass));
+                    let _ = rp_logln!(
+                        rp_hal_x51v::devices::RunLog,
+                        "legacysync: its longest pass {pass} us; at most {settle} us the log's writes settled, {open} us the card opened, {read} us found and read (R1119)"
+                    );
                     let _ = rp_logln!(
                         rp_hal_x51v::devices::RunLog,
                         "legacysync: a screen recording sent whole to the PC at {now} ms (R842)"
