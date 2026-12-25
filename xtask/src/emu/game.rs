@@ -444,7 +444,11 @@ pub fn game_xash(
     })?;
     eprintln!("    {map}: {fit}");
     // R1043: the map's edict peak against the limit (each 25 said)
-    if let Some(l) = log.lines().filter(|l| l.contains("rp-edicts: ")).last() {
+    if let Some(l) = log
+        .lines()
+        .filter(|l| l.contains("rp-edicts: "))
+        .next_back()
+    {
         eprintln!("      {}", &l[l.find("rp-edicts: ").unwrap_or(0)..]);
     }
     // R1043: the whole run log kept, for the order of the heap's growth
@@ -459,7 +463,7 @@ pub fn game_xash(
             Some((rest.split(' ').next()?.parse().ok()?, rest.trim()))
         })
         .collect();
-    big.sort_by(|a, b| b.0.cmp(&a.0));
+    big.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, l) in big.iter().take(12) {
         eprintln!("      {l}");
     }
