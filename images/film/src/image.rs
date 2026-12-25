@@ -207,6 +207,8 @@ struct Screen {
     taken: u32,
     wrong: u32,
     slowest: u32,
+    /// When the plane was switched on, in ticks.
+    up: u32,
 }
 
 impl Screen {
@@ -220,6 +222,7 @@ impl Screen {
             taken: 0,
             wrong: 0,
             slowest: 0,
+            up: 0,
         }
     }
 
@@ -276,7 +279,13 @@ impl Screen {
         let (plane, scale) = self.plane(f, at);
         let first = self.plane.replace((plane, scale)).is_none();
         if first {
+            // In the blanking: a plane switched on while the panel reads a
+            // row starts with nothing fetched, and its underrun bit set
+            // (once, 0.5 ms after the first picture: run night-film2-0001).
+            let t = rt::ticks();
+            while !disp::in_blanking(gpu.regs) && rt::ticks().wrapping_sub(t) < 2 * REFRESH {}
             disp::video_show(gpu.regs, &plane, LAYER, scale);
+            self.up = rt::ticks();
         }
         let words = Self::words(&plane, scale);
         if first || self.direct {
@@ -601,6 +610,7 @@ fn play(
     let mut clock = Clock::at(0);
     let mut running = false;
     let mut wall = Wall::new();
+    let began = rt::ticks();
     let mut meter = Meter::new();
     let mut late = Late::default();
     let mut heard_at = 0;
@@ -845,7 +855,7 @@ fn play(
         us(u64::from(meter.worst[Task::Sound as usize]))
     );
     log!(
-        "  the plane: {} lists taken, the slowest after {} us, {} not as sent{}; under- and overruns 0x{:x} seen {} times, {} to {} us",
+        "  the plane: {} lists taken, the slowest after {} us, {} not as sent{}; under- and overruns 0x{:x} seen {} times, {} to {} us; the plane on at {} us",
         screen.taken,
         us(u64::from(screen.slowest)),
         screen.wrong,
@@ -857,7 +867,8 @@ fn play(
         starved.0,
         starved.1,
         starved.2,
-        starved.3
+        starved.3,
+        us(u64::from(screen.up.wrapping_sub(began)))
     );
     if let Err(e) = result {
         log!("  STOPPED: {e:?}");
