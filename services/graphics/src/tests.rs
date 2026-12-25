@@ -5904,6 +5904,39 @@ fn an_opening_in_depth_is_two_planes_with_alphas_written_in_the_blanking() {
 }
 
 #[test]
+fn a_frame_after_a_flip_the_cpu_wrote_starts_without_waiting_a_refresh() {
+    // Run radiorun19-fifth (X51v, 2026-12-25): each of an opening's frames
+    // spun up to 14.7 ms for scan-out to leave the old picture, 39.3 fps in
+    // place of 60. The flip, written from line 643 on, had cleared line
+    // 643's own event and the next frame waited for the next one's.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    let opening = r.clock.0.get();
+    for n in 0..20 {
+        let t0 = r.clock.0.get();
+        let depth = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+        assert_eq!(r.frame(&depth), Step::Shown);
+        let waited = r.g.two_d().last.wait_us;
+        assert!(waited < 200, "frame {n} waited {waited} us for scan-out");
+        let took = r.clock.0.get().wrapping_sub(t0);
+        assert!(n < 2 || took <= 17_000, "frame {n} took {took} us");
+    }
+    let took = r.clock.0.get().wrapping_sub(opening);
+    assert!(took <= 22 * 16_600, "20 frames in {took} us");
+    // The landing's flip is the CPU's too.
+    assert_eq!(r.frame(&layered(WHITE, LayerOp::Land)), Step::Shown);
+    let _ = r.frame(&fill(whole, BLUE));
+    let waited = r.g.two_d().last.wait_us;
+    assert!(waited < 200, "after the landing: {waited} us");
+    assert_eq!(mixed(&mut r), []);
+}
+
+#[test]
 fn an_opening_in_depth_gives_way_where_the_video_plane_is_taken() {
     // A scene's frames copy into the shown screen (and the page layer
     // owns the video plane): there the opening shows the arriving screen
