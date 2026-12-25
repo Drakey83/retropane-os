@@ -58,6 +58,8 @@ pub enum Op<'a, 'c, 's> {
     MapAnswer(MapAsk, Option<Pic>, &'a Ctx<'c, 's>),
     /// [`Program::card_ask`].
     CardAsk,
+    /// [`Program::player_ask`].
+    PlayerAsk,
     /// [`Program::net_body`].
     NetBody(usize, &'a mut [u8], &'a Ctx<'c, 's>),
     /// [`Home::start_draw`] (this and what follows: a desktop's alone).
@@ -102,6 +104,8 @@ pub struct Face {
     pub keyboard: Option<crate::Field>,
     /// [`Program::keyboard_next`].
     pub keyboard_next: bool,
+    /// [`Program::player_waits`].
+    pub player_waits: bool,
     /// [`Home::sky`].
     pub sky: bool,
     /// [`Home::press_opens`].
@@ -118,6 +122,7 @@ impl Face {
         shows_radios: false,
         keyboard: None,
         keyboard_next: false,
+        player_waits: false,
         sky: false,
         press_opens: None,
     };
@@ -135,6 +140,7 @@ impl Face {
                     shows_radios: p.shows_radios(),
                     keyboard: p.keyboard(),
                     keyboard_next: p.keyboard_next(),
+                    player_waits: p.player_waits(),
                     ..Self::NONE
                 }
             }
@@ -185,7 +191,8 @@ impl Answer {
             | u8::from(f.quick) << 1
             | u8::from(f.shows_radios) << 2
             | u8::from(f.keyboard_next) << 3
-            | u8::from(f.sky) << 4;
+            | u8::from(f.sky) << 4
+            | u8::from(f.player_waits) << 5;
         self.face
             .give(&Faced(told, f.accent, f.keyboard, f.press_opens));
     }
@@ -205,6 +212,7 @@ impl Answer {
             keyboard,
             keyboard_next: is(3),
             sky: is(4),
+            player_waits: is(5),
             press_opens,
         })
     }
@@ -637,6 +645,7 @@ impl Call<'_, '_, '_, '_> {
             Op::NetAsk => Op::NetAsk,
             Op::MapAsk => Op::MapAsk,
             Op::CardAsk => Op::CardAsk,
+            Op::PlayerAsk => Op::PlayerAsk,
             Op::StartOpened => Op::StartOpened,
             Op::KeptChanged => Op::KeptChanged,
         };
@@ -735,6 +744,7 @@ pub fn serve(p: &mut dyn Program, op: &mut Op<'_, '_, '_>, out: &mut Answer) {
         Op::MapAsk => out.give(p.map_ask()),
         Op::MapAnswer(a, m, cx) => out.give(p.map_answer(*a, *m, cx)),
         Op::CardAsk => out.give(p.card_ask()),
+        Op::PlayerAsk => out.give(p.player_ask()),
         Op::NetBody(at, b, cx) => out.give(p.net_body(*at, b, cx)),
         // (a desktop's: an app has no answer)
         _ => {}

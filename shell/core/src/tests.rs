@@ -5526,6 +5526,62 @@ fn motion_by_the_clock_steps_a_frame_of_the_screen() {
     }
 }
 
+/// R1049: a program's word for the player is taken while its own card
+/// question is still out, and the answer reaches it.
+#[test]
+fn a_word_for_the_player_never_waits_on_a_card_question() {
+    struct Both {
+        word: bool,
+        answers: &'static core::sync::atomic::AtomicU32,
+    }
+    impl rp_app::Program for Both {
+        fn title(&self) -> &'static str {
+            "Both"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+        fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+        fn card_ask(&mut self) -> Option<rp_app::NetAsk> {
+            Some(rp_app::NetAsk {
+                what: b"CARDFILES",
+                arg: rp_app::Text::of(b"mus"),
+            })
+        }
+        fn player_waits(&self) -> bool {
+            self.word
+        }
+        fn player_ask(&mut self) -> Option<rp_app::NetAsk> {
+            core::mem::take(&mut self.word).then(|| rp_app::NetAsk {
+                what: b"CARDPLAY",
+                arg: rp_app::Text::of(b"pause"),
+            })
+        }
+        fn net_answer(&mut self, ok: bool, body: &[u8], _cx: &rp_app::Ctx) -> rp_app::Reply {
+            assert_eq!((ok, body), (true, &b"H 0"[..]));
+            self.answers
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            rp_app::Reply::Redraw
+        }
+    }
+    static ANSWERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Both {
+        word: true,
+        answers: &ANSWERS,
+    })));
+    drawn(&mut s);
+    assert!(s.card_ask().is_some(), "a card question out");
+    let (what, arg) = s.player_ask().expect("the word, now");
+    assert_eq!((what, arg.get()), (&b"CARDPLAY"[..], &b"pause"[..]));
+    s.player_answer(true, b"H 0");
+    assert_eq!(ANSWERS.load(core::sync::atomic::Ordering::Relaxed), 1);
+    assert!(s.player_ask().is_none());
+}
+
 /// Motion a card answer starts gets its steps, as an event's does (the
 /// Music deck's record stayed in its sleeve: the answer's Animate was
 /// taken for a plain redraw, 2026-12-12).

@@ -1651,6 +1651,14 @@ impl Program for Pages {
         self.lib.card_ask()
     }
 
+    fn player_waits(&self) -> bool {
+        self.lib.player_next().is_some()
+    }
+
+    fn player_ask(&mut self) -> Option<NetAsk> {
+        self.lib.player_ask()
+    }
+
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         self.lib.net_answer(ok, body, cx)
     }

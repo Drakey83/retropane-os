@@ -295,6 +295,12 @@ impl Program for Guarded {
     fn card_ask(&mut self) -> Option<NetAsk> {
         self.poll(Poll::Card, Op::CardAsk, None, Option::is_some)
     }
+    fn player_waits(&self) -> bool {
+        self.face().player_waits
+    }
+    fn player_ask(&mut self) -> Option<NetAsk> {
+        self.ask(Op::PlayerAsk, None)
+    }
     fn net_body(&mut self, at: usize, buf: &mut [u8], cx: &Ctx) -> usize {
         let room = buf.len();
         self.ask(Op::NetBody(at, buf, cx), 0).min(room)
@@ -661,6 +667,54 @@ mod tests {
         // and again later
         assert!(g.reopen(1));
         assert_eq!((g.sound(), g.sound()), (Some(0), None));
+    }
+
+    /// R1049: a word for the player crosses the wall as itself, asked for
+    /// with no crossing of its own while there is none (the face says so).
+    #[test]
+    fn a_word_for_the_player_is_asked_only_when_there_is_one() {
+        struct Presser(bool);
+        impl Program for Presser {
+            fn title(&self) -> &'static str {
+                "Presser"
+            }
+            fn softkeys(&self) -> (&'static str, &'static str) {
+                ("", "")
+            }
+            fn draw(&mut self, _f: &mut Frame, _cx: &Ctx) {}
+            fn event(&mut self, _e: Event, _cx: &Ctx) -> Reply {
+                Reply::Nothing
+            }
+            fn reopen(&mut self, _n: u8) -> bool {
+                self.0 = true;
+                true
+            }
+            fn player_waits(&self) -> bool {
+                self.0
+            }
+            fn player_ask(&mut self) -> Option<NetAsk> {
+                core::mem::take(&mut self.0).then(|| NetAsk {
+                    what: b"CARDPLAY",
+                    arg: Text::of(b"pause"),
+                })
+            }
+        }
+        std::thread_local! {
+            static N: Cell<u32> = const { Cell::new(0) };
+        }
+        fn counted(c: &mut Call<'_, '_, '_, '_>) -> bool {
+            N.with(|n| n.set(n.get() + 1));
+            through_a_room(c)
+        }
+        let mut g = Guarded::new(Box::leak(Box::new(Presser(false))), counted);
+        for _ in 0..50 {
+            assert!(!g.player_waits());
+        }
+        assert_eq!(N.get(), 1, "its first look alone");
+        assert!(g.reopen(0) && g.player_waits());
+        let a = g.player_ask().expect("the word");
+        assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"pause"[..]));
+        assert!(!g.player_waits());
     }
 
     #[test]

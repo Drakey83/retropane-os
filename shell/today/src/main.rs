@@ -4855,7 +4855,9 @@ mod image {
                 _ => {}
             }
             if !matches!(ev, Pen::Nothing) {
-                ls.input_ms = now_ms;
+                // (the pen's own time: a pass that drew before it took the
+                // sample is part of the wait, R1049)
+                ls.input_ms = now_ms.saturating_sub(pen_age_ms);
             }
             let act = if shell.wants_raw() {
                 match ev {
@@ -5016,6 +5018,17 @@ mod image {
                 &mut *def_file,
             ) {
                 continue;
+            }
+            // R1049: a key pressed for the player acts now, and its sound
+            // stops or starts in this same pass
+            if player_words_pass(&mut *shell, &mut ls, &mut *card, now_ms) {
+                music_loop_pass(
+                    now_ms,
+                    &mut *shell,
+                    &mut audio,
+                    &mut *card,
+                    &mut ls.card_tried,
+                );
             }
 
             if crate::osradio::CHECKING && crate::osradio::check_over(now_ms) {

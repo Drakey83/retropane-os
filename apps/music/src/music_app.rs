@@ -3463,6 +3463,9 @@ pub struct Music {
     pub asked_player: bool,
     /// When a tick last let the player's state be asked again (ms).
     pub state_at: u32,
+    /// R1048: the place last shown (its song, ms), so it never steps back
+    /// for the player's coarser count ([`Self::place`]).
+    pub place_at: (u8, u32),
     /// The deck's motion has been brought to this ms ([`crate::media`]);
     /// `None` at rest.
     pub moved_at: Option<u32>,
@@ -3710,6 +3713,7 @@ impl Music {
             said: Text::EMPTY,
             asked_player: false,
             state_at: 0,
+            place_at: (0, 0),
             moved_at: None,
             song: Song::none(None),
             cover: Thumb::No,
@@ -4137,14 +4141,15 @@ impl<H: Host> View<'_, H> {
             let mut t = [0u8; 12];
             // played, or what is left (the Music app's Settings, R763)
             let total = self.song_total(p.n);
+            let (secs, part) = self.m.place(p, total, cx.ms);
             let k = if self.time_left() && total > 0 {
                 let mut left = [0u8; 12];
-                let n = clock_of(total.saturating_sub(p.secs), &mut left).min(11);
+                let n = clock_of(total.saturating_sub(secs), &mut left).min(11);
                 t[0] = b'-';
                 t[1..=n].copy_from_slice(&left[..n]);
                 n + 1
             } else {
-                clock_of(p.secs, &mut t)
+                clock_of(secs, &mut t)
             };
             crate::shared::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
             let mut words = 0;
@@ -4161,7 +4166,7 @@ impl<H: Host> View<'_, H> {
                 Rect::new(groove.x - 12, groove.y - 12, groove.w + 24, 32),
                 H::of(Target::Seek),
             );
-            let lit = (u32::from(groove.w) * u32::from(p.part) / 1000) as u16;
+            let lit = (u32::from(groove.w) * u32::from(part) / 1000) as u16;
             for (r, color) in [
                 (groove, 0x8C00_0000),
                 (Rect::new(groove.x, groove.y + 3, groove.w, 1), 0x4CFF_FFFF),
@@ -4477,6 +4482,28 @@ impl Music {
         } else {
             at + now.wrapping_sub(self.state_at).min(1500)
         }
+    }
+
+    /// R1048 (the owner: Now Playing's bar and time moved every 3 s or
+    /// so): song `p`'s place as the deck shows it, its time (s) and its
+    /// bar's thousandths, at every frame drawn: the player's last answer run
+    /// on by the clock ([`Self::sung_ms`]). The player counts in thousandths
+    /// of a song, so an answer can lie a few tenths of a second behind the
+    /// clock: held there, never stepped back; a seek or another song is
+    /// followed at once.
+    pub fn place(&mut self, p: Playing, total: u32, now: u32) -> (u32, u16) {
+        let mut at = self.sung_ms(p, total, now);
+        let (n, was) = self.place_at;
+        if n == p.n && at < was && was - at < 1000 {
+            at = was;
+        }
+        self.place_at = (p.n, at);
+        let part = if total > 0 {
+            u64::from(at) / u64::from(total)
+        } else {
+            u64::from(p.part)
+        };
+        (at / 1000, part.min(1000) as u16)
     }
 
     /// R1013: a station playing, as the deck plays a song (no card song

@@ -2575,7 +2575,9 @@ impl Pc {
             }
             p.event(Event::Tick, &cx);
             for _ in 0..6 {
-                let Some(a) = p.card_ask().or_else(|| p.net_ask()) else {
+                // (the player's words first, as the OS asks: R1049)
+                let a = p.player_ask().or_else(|| p.card_ask());
+                let Some(a) = a.or_else(|| p.net_ask()) else {
                     break;
                 };
                 let words: std::string::String = if matches!(a.what, b"CARDHUB" | b"CARDRADIO") {
@@ -3704,6 +3706,78 @@ fn the_decks_pictures_taken_back_are_read_again() {
     );
 }
 
+/// R1069 (the emulator's station, 2026-12-24: the dock's keys with no room,
+/// and a cover that couldn't be had searched for again every second, 27
+/// times in half a minute): a picture with no room is not read again until
+/// there is a slot for it, and what failed for another reason stays failed.
+#[test]
+fn a_picture_with_no_room_never_asks_for_the_others_again() {
+    let mut p = music_app(&ctx(0));
+    let pics = pics();
+    let at = |ms| ctx_full(ms, Some(pics), None);
+    give_art(&mut p.lib, &at(1_000));
+    let k = super::DOCK_GO;
+    let (_, w, h, _) = super::ART[k];
+    if let Thumb::Made(a) = p.lib.m.art[k] {
+        pics.free(a);
+    }
+    let full: Vec<_> = core::iter::from_fn(|| pics.alloc_exact(w, h)).collect();
+    let file = vec![0u8; usize::from(w) * usize::from(h) * 4];
+    p.lib.asking = Some(Ask::Art(k as u8));
+    p.lib.net_answer(true, &file, &at(1_000));
+    assert_eq!(p.lib.m.art[k], Thumb::Failed);
+    assert_eq!(
+        core::str::from_utf8(p.lib.m.said.get()).unwrap(),
+        "the deck's piece MUSQP: no room for it yet (R923)"
+    );
+    p.lib.m.cover = Thumb::Failed;
+    for s in 2..30 {
+        p.lib.heal(&at(s * 1_000));
+        assert_eq!(p.lib.m.art[k], Thumb::Failed, "not read again at {s} s");
+        assert_eq!(p.lib.m.cover, Thumb::Failed, "the cover left at {s} s");
+    }
+    full.into_iter().for_each(|f| pics.free(f));
+    p.lib.heal(&at(30_000));
+    assert_eq!(p.lib.m.art[k], Thumb::No, "room: asked again");
+    assert_eq!(p.lib.m.cover, Thumb::Failed);
+}
+
+/// R1069 (the emulator's screens, 2026-12-24: the bar's Pause a word, its
+/// record missing): with every 48 px slot Home's, Music's own two icons
+/// never take the dock's.
+#[test]
+fn musics_icons_never_take_the_docks_places() {
+    let pics = pics();
+    let icon = super::ICON;
+    let _homes: Vec<_> = core::iter::from_fn(|| pics.alloc_exact(icon, icon)).collect();
+    let mut p = Box::new(MusicApp::new(System::DEFAULT));
+    for ms in 0..200u32 {
+        let cx = ctx_full(ms * 20, Some(pics), None);
+        draw_in(&mut p, &cx);
+        let Some(a) = p.player_ask().or_else(|| p.card_ask()) else {
+            continue;
+        };
+        let stem = a.arg.get();
+        match (a.what, super::ART.iter().find(|t| t.0 == stem)) {
+            (b"CARDPACK", Some(&(_, w, h, _))) => {
+                let file = vec![1u8; usize::from(w) * usize::from(h) * 4];
+                p.net_answer(true, &file, &cx)
+            }
+            (b"CARDPACK", None) => {
+                let file = vec![1u8; usize::from(icon) * usize::from(icon) * 4 * super::ICONS];
+                p.net_answer(true, &file, &cx)
+            }
+            (b"CARDPLAY", _) => p.net_answer(true, b"H 0 0 0", &cx),
+            (b"CARDFILES", _) => p.net_answer(true, b"0|one.mp3\n", &cx),
+            _ => p.net_answer(false, b"", &cx),
+        };
+    }
+    for (k, a) in p.lib.m.art.iter().enumerate() {
+        assert!(matches!(a, Thumb::Made(_)), "piece {k}: {a:?}");
+    }
+    assert_eq!(p.lib.icons.iter().flatten().count(), 2, "and its icons");
+}
+
 /// R874, R915: a Spotify list asked, read or failed says so in the card
 /// log, with why (the owner's searches failed and no run's log said why).
 #[test]
@@ -4105,6 +4179,95 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     );
     draw_in(&mut p, &ctx_full(1_200, Some(pics()), None));
     assert_eq!(p.lib.m.lyrics.shown, Some(1));
+}
+
+/// R1049 (the owner, 2026-12-24: "the pause button still doesnt work right
+/// away"): a word for the player is taken at once, whatever question of the
+/// app's is still out (the PC's address, a cover looked for: up to 20 s),
+/// and that question's own answer is taken as its own when it comes.
+#[test]
+fn pause_never_waits_behind_a_question_still_out() {
+    let cx = ctx(1000);
+    let mut p = music_app(&cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 1 4 20 00000000 0 0 200\nQ 0 01\n", &cx);
+    for out in [Ask::Dock, Ask::FindAll] {
+        p.lib.asking = Some(out);
+        p.lib.m.want = Some(Want::Pause);
+        assert!(p.player_waits());
+        let a = p.player_ask().expect("the pause, now");
+        assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"pause"[..]));
+        // one at a time, and nothing else asked over it
+        assert!(!p.player_waits() && p.player_ask().is_none());
+        assert!(p.card_ask().is_none() && p.net_ask().is_none());
+        p.net_answer(true, b"H 1 4 20 00000000 0 0 200\nQ 0 01\n", &cx);
+        assert!(p.lib.m.playing.is_some_and(|p| p.held));
+        assert_eq!(p.lib.asking, Some(out), "still out");
+        p.net_answer(false, b"", &cx);
+        assert!(p.lib.asking.is_none());
+        assert!(p.lib.m.playing.is_some_and(|p| p.held), "its own answer");
+    }
+}
+
+/// R1048 (the owner, 2026-12-24: "the progress animation and text ...
+/// doesnt update in real time, it only does like every 3 seconds or so"):
+/// Now Playing's time and bar at every frame are where the song is by the
+/// clock, not where the player last said, and never step back when it says
+/// again.
+#[test]
+fn now_playings_time_and_bar_move_with_the_song() {
+    let t0 = 60_000;
+    let cx = ctx_full(t0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    give_art(&mut p.lib, &cx);
+    let lit = |f: &Frame| {
+        f.cmds()
+            .find_map(|c| match *c {
+                Cmd::Tint {
+                    r,
+                    color: 0xFF5A_C8FF,
+                } => Some(r.w),
+                _ => None,
+            })
+            .unwrap_or(0)
+    };
+    let says = |p: &mut MusicApp, secs: u32, ms: u32| {
+        p.lib.asking = Some(Ask::Player(Want::State));
+        let part = secs * 1000 / 60;
+        let line = std::format!("P 0 {secs} {part} 00000000 0 0 60\nQ 0 00\n");
+        p.net_answer(true, line.as_bytes(), &ctx_full(ms, Some(pics()), None));
+    };
+    p.lib.m.lib.add(0, b"0|Song one|Artist|Album|1|60\n");
+    says(&mut p, 10, t0);
+    let mut was = 0;
+    let mut seen = std::vec::Vec::new();
+    for k in 0..30u32 {
+        let ms = t0 + k * 100;
+        if k > 0 && k % 10 == 0 {
+            says(&mut p, 10 + k / 10, ms);
+        }
+        let f = draw_in(&mut p, &ctx_full(ms, Some(pics()), None));
+        let w = lit(&f);
+        assert!(w >= was, "stepped back at {k}: {was} to {w}");
+        was = w;
+        seen.push(w);
+        let secs = std::format!("0:{}", 10 + k / 10);
+        assert!(
+            texts(&f).contains(&secs.clone().into_bytes()),
+            "{k}: {secs}"
+        );
+    }
+    seen.dedup();
+    assert!(seen.len() > 12, "moves between the answers: {seen:?}");
+    // held: it stands
+    p.lib.m.playing = p
+        .lib
+        .m
+        .playing
+        .map(|q| super::shared::Playing { held: true, ..q });
+    let a = lit(&draw_in(&mut p, &ctx_full(t0 + 3_000, Some(pics()), None)));
+    let b = lit(&draw_in(&mut p, &ctx_full(t0 + 4_400, Some(pics()), None)));
+    assert_eq!(a, b);
 }
 
 /// R1060 (the owner's photos, 2026-12-24: the same station 104:30 on

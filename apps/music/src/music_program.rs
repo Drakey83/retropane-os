@@ -560,6 +560,14 @@ impl Program for MusicApp {
         None
     }
 
+    fn player_waits(&self) -> bool {
+        self.lib.player_next().is_some()
+    }
+
+    fn player_ask(&mut self) -> Option<NetAsk> {
+        self.lib.player_ask()
+    }
+
     // per event, not per frame: built small (R1014 made room, ADR-0005)
     #[optimize(size)]
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
