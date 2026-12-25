@@ -268,9 +268,10 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
         Ok("line") => return boot_loader_glesfeat_line(root),
         Ok("flip") => return boot_loader_glesfeat_flip(root),
         Ok("edge") => return boot_loader_glesfeat_edge(root),
+        Ok("split") => return boot_loader_glesfeat_split(root),
         Ok(other) => {
             return Err(format!(
-                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip, edge or p"
+                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip, edge, split or p"
             ));
         }
         Err(_) => {}
@@ -362,6 +363,33 @@ fn boot_loader_glesfeat_edge(root: &Path) -> Result<(), String> {
     })?;
     eprintln!("{log}");
     eprintln!("    glesfeat E OK: ran to its end, the plane put back, back at the loader");
+    Ok(())
+}
+
+/// Test S (`RP_GLESFEAT_SPLIT`: a layer change in two parts) run to its end
+/// before the X51v does; as test E's, the counts mean nothing here.
+fn boot_loader_glesfeat_split(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_SPLIT", |log| {
+        for want in [
+            "S1 the window at line 642, the flip at 3",
+            "S1 all nine video registers at line 642, the flip at 2",
+            "S2 the window alone at line 320",
+            "S3 the window alone 20 us into line 643",
+            "S2 the address alone, a window over the whole screen, at line 5",
+            "S7 the same three written at line 2 over the whole screen",
+            "S4 the video plane's alpha at line 320",
+            "S5 the graphics plane's alpha at line 320",
+            "S6 the video plane on or off at line 643, the graphics plane at 643",
+            "S: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat S OK: ran to its end, the planes put back, back at the loader");
     Ok(())
 }
 

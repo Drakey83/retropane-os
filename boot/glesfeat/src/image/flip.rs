@@ -654,3 +654,474 @@ fn wait_line(e: &mut Engine<Mmio>, w: &mut Watch, at: u32) {
         let _ = w.tick(&mut e.regs, rt::ticks());
     }
 }
+
+/// Test S's one way to land a change: up to three groups of registers, each
+/// written once the scan is on its line and `us` past that line's start.
+struct Part<'a> {
+    at: u32,
+    us: u32,
+    sets: [&'a [(usize, u32)]; 2],
+}
+
+/// Eight changes between the two looks, each written as `parts` say; what
+/// the refreshes showed, logged under `what`.
+fn cell(e: &mut Engine<Mmio>, f: &mut Flips, what: core::fmt::Arguments<'_>, parts: &[Part<'_>]) {
+    rt::check_in();
+    let mut w = f.watch(e);
+    let mut ended = 0;
+    for _ in 0..8 {
+        let k = f.front ^ 1;
+        for (n, p) in parts.iter().enumerate() {
+            wait_line(e, &mut w, p.at);
+            if p.us > 0 {
+                rt::delay_us(p.us);
+            }
+            if n == 0 {
+                let _ = f.next(&mut w);
+            }
+            for &(off, v) in p.sets[k] {
+                e.regs.write32(off, v);
+            }
+        }
+        ended = line(e);
+        watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+    }
+    log!(
+        "  {what} (ending on {ended}): refreshes of neither look {}, back {}, missed {}",
+        w.judge.torn,
+        w.judge.back,
+        w.missed
+    );
+}
+
+/// The two looks' signatures learned, look 0 left on screen.
+fn learn(e: &mut Engine<Mmio>, f: &mut Flips, what: &str, sets: [&[(usize, u32)]; 2]) {
+    for k in [1, 0] {
+        for &(off, v) in sets[k] {
+            e.regs.write32(off, v);
+        }
+        f.sigs[k] = sig::settled(&mut e.regs, rt::ticks, f.late / 3 * 2).unwrap_or(0);
+    }
+    f.front = 0;
+    log!("  {what}: the two looks' signatures {:08x?}", f.sigs);
+}
+
+/// Forty changes between the two looks, each posted as one register list
+/// from a scattered moment.
+fn posted(
+    e: &mut Engine<Mmio>,
+    vram: &mut [u8],
+    f: &mut Flips,
+    what: core::fmt::Arguments<'_>,
+    sets: [&[(usize, u32)]; 2],
+) {
+    rt::check_in();
+    let mut w = f.watch(e);
+    let mut never = 0;
+    for n in 0..40u32 {
+        if n == 20 {
+            rt::check_in();
+        }
+        watch_for(e, &mut w, n.wrapping_mul(0x9E37_79B1) >> 18);
+        let k = f.next(&mut w);
+        let word = reglist::write(vram, ON_DIE, sets[k]);
+        cpu::drain_write_buffer();
+        e.regs.write32(reglist::DLLCTRL, word);
+        let t0 = rt::ticks();
+        while reglist::pending(&mut e.regs) && us_since(t0) < GIVE_UP_US {
+            let _ = w.tick(&mut e.regs, rt::ticks());
+        }
+        if us_since(t0) >= GIVE_UP_US {
+            // never taken (the emulator): written, for the next look
+            never += 1;
+            reglist::cancel(&mut e.regs);
+            for &(off, v) in sets[k] {
+                e.regs.write32(off, v);
+            }
+        }
+        watch_for(e, &mut w, FRAME_US + 2_000);
+    }
+    log!(
+        "  {what} as one list, 40 changes: refreshes of neither look {}, back {}, missed {}, never taken {never}",
+        w.judge.torn,
+        w.judge.back,
+        w.missed
+    );
+}
+
+/// Test S (`RP_GLESFEAT_SPLIT`): a layer change in two parts, the video
+/// plane's registers before line 643 and the graphics plane's from it on.
+/// Test E showed a flip whole on lines 643 to 3, and a change of both planes
+/// only on line 643's first microseconds; run today-0048 (2026-11-01) had
+/// the OS's own changes, written later in that line, split. The older runs
+/// say more: the video plane's address acts at once, as the graphics
+/// plane's does (gpubench run C, W4), and was whole on lines 643 to 2 for a
+/// window clear of the last rows (run WG); so what is taken at one moment
+/// would be the window's place. Each is asked apart here, with the window
+/// at the bottom, in the middle and at the top. Unattended, about a minute
+/// and a half, every register put back.
+///
+/// - **S1:** place and address at 636-642, the flip at 643-3.
+/// - **S2:** the video plane alone, line by line: both, the place alone, the
+///   address alone, and the address of a window over the screen's bottom
+///   half, top half and the whole of it.
+/// - **S3:** how far into line 643 the video plane, and both, may come.
+/// - **S4, S5:** each plane's alpha alone (the look's fade, an opening).
+/// - **S6:** an opening's first and last change: the video plane on or off
+///   in the bottom slot, the graphics plane's slot, alpha and picture.
+/// - **S7:** the address by a posted list, for each of S2's windows and for
+///   a 4:2:0 picture's three (the video player's way).
+///
+/// *Stop rule, one run:* the OS writes each kind only on lines whose cells
+/// are all whole here.
+pub(super) fn split(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+    log!("S: a layer change in two parts, the video plane before line 643 (R610)");
+    let mut f = pictures(e, vram);
+    let sets = looks(e, vram);
+    let was = sets[0].map(|(off, _)| (off, e.regs.read32(off)));
+    let clock = e.regs.read32(lreg::VOVRCLK);
+    let bg = e.regs.read32(lreg::BGCOLOR);
+    let gb = e.regs.read32(dreg::GBBASE);
+    let hidden = e.regs.read32(lreg::VSCADR) & !(1 << 31);
+    e.regs.write32(lreg::VSCADR, hidden);
+    e.regs.write32(lreg::VOVRCLK, clock | 1);
+    e.regs.write32(lreg::BGCOLOR, 0);
+    learn(e, &mut f, "S1 window and picture", [&sets[0], &sets[1]]);
+    let pick =
+        |off: usize| [0, 1].map(|k| sets[k].into_iter().find(|r| r.0 == off).unwrap_or((off, 0)));
+    let (place, start) = (pick(lreg::VSADR), pick(lreg::VSCADR));
+    let few = [[place[0], start[0]], [place[1], start[1]]];
+    let few = [&few[0][..], &few[1][..]];
+    let nine = [&sets[0][..9], &sets[1][..9]];
+    let flip = [&sets[0][9..], &sets[1][9..]];
+    for a in [636, 640, 641, 642] {
+        for b in [643, 644, 0, 2, 3] {
+            cell(
+                e,
+                &mut f,
+                format_args!("S1 the window at line {a}, the flip at {b}"),
+                &[
+                    Part {
+                        at: a,
+                        us: 0,
+                        sets: few,
+                    },
+                    Part {
+                        at: b,
+                        us: 0,
+                        sets: flip,
+                    },
+                ],
+            );
+        }
+    }
+    for (a, b) in [(640, 643), (642, 643), (641, 0), (642, 2)] {
+        cell(
+            e,
+            &mut f,
+            format_args!("S1 all nine video registers at line {a}, the flip at {b}"),
+            &[
+                Part {
+                    at: a,
+                    us: 0,
+                    sets: nine,
+                },
+                Part {
+                    at: b,
+                    us: 0,
+                    sets: flip,
+                },
+            ],
+        );
+    }
+    let lines = || [320, 636].into_iter().chain(639..=644).chain(0..=5);
+    for us in [2, 4, 8, 12, 16, 20] {
+        cell(
+            e,
+            &mut f,
+            format_args!("S3 both {us} us into line 643"),
+            &[
+                Part {
+                    at: 643,
+                    us,
+                    sets: few,
+                },
+                Part {
+                    at: 643,
+                    us: 0,
+                    sets: flip,
+                },
+            ],
+        );
+    }
+    // The window alone, picture 0 under it throughout.
+    e.regs.write32(dreg::GSCADR, scadr(0));
+    learn(e, &mut f, "S2 the window alone", few);
+    for at in lines() {
+        cell(
+            e,
+            &mut f,
+            format_args!("S2 the window alone at line {at}"),
+            &[Part {
+                at,
+                us: 0,
+                sets: few,
+            }],
+        );
+    }
+    for us in [2, 4, 8, 12, 16, 20] {
+        cell(
+            e,
+            &mut f,
+            format_args!("S3 the window alone {us} us into line 643"),
+            &[Part {
+                at: 643,
+                us,
+                sets: few,
+            }],
+        );
+    }
+    // Its place alone, and its address alone: the middle window, then ones
+    // that reach the screen's last row, its first, and both.
+    learn(
+        e,
+        &mut f,
+        "S2 the window's place alone",
+        [&place[..1], &place[1..]],
+    );
+    for at in lines() {
+        cell(
+            e,
+            &mut f,
+            format_args!("S2 the window's place alone at line {at}"),
+            &[Part {
+                at,
+                us: 0,
+                sets: [&place[..1], &place[1..]],
+            }],
+        );
+    }
+    let gamma = e.regs.read32(dreg::GSCTRL) & 1 << 26 != 0;
+    let mid = Layer {
+        slot: Slot::Middle,
+        blend: Blend::Opaque,
+    };
+    for (name, y, h) in [
+        ("middle", 200u16, 160u16),
+        ("bottom half", 320, 320),
+        ("top half", 0, 320),
+        ("whole screen", 0, 640),
+    ] {
+        let full = PICS.map(|at| {
+            let v = VideoPlane::new(
+                VideoFormat::Rgb565,
+                480,
+                h,
+                at + usize::from(y) * LABEL_STRIDE,
+            );
+            v.registers_scaled(mid, gamma, Scale { y, ..Scale::NONE })
+        });
+        let at = full.map(|r| {
+            r.into_iter()
+                .find(|r| r.0 == lreg::VSCADR)
+                .unwrap_or((lreg::VSCADR, 0))
+        });
+        learn(e, &mut f, "S2 an address alone", [&full[0], &full[1]]);
+        for l in lines() {
+            cell(
+                e,
+                &mut f,
+                format_args!("S2 the address alone, a window over the {name}, at line {l}"),
+                &[Part {
+                    at: l,
+                    us: 0,
+                    sets: [&at[..1], &at[1..]],
+                }],
+            );
+        }
+        posted(
+            e,
+            vram,
+            &mut f,
+            format_args!("S7 the address, a window over the {name}"),
+            [&at[..1], &at[1..]],
+        );
+    }
+    // The video player's: a 4:2:0 picture's three addresses, one list.
+    for (name, y, h) in [("middle", 200u16, 160u16), ("whole screen", 0, 640)] {
+        let full = PICS.map(|at| {
+            let u = at + 480 * usize::from(h);
+            let v = VideoPlane {
+                format: VideoFormat::Yuv420,
+                width: 480,
+                height: h,
+                offset: at,
+                stride: 480,
+                u_offset: u,
+                v_offset: u + 120 * usize::from(h),
+            };
+            v.registers_scaled(mid, gamma, Scale { y, ..Scale::NONE })
+        });
+        let three = full.map(|r| {
+            [lreg::VSCADR, lreg::VUBASE, lreg::VVBASE]
+                .map(|off| r.into_iter().find(|r| r.0 == off).unwrap_or((off, 0)))
+        });
+        learn(e, &mut f, "S7 a 4:2:0 picture", [&full[0], &full[1]]);
+        posted(
+            e,
+            vram,
+            &mut f,
+            format_args!("S7 a 4:2:0 picture's three addresses over the {name}"),
+            [&three[0], &three[1]],
+        );
+        for l in [640, 642, 643, 644, 0, 2] {
+            cell(
+                e,
+                &mut f,
+                format_args!("S7 the same three written at line {l} over the {name}"),
+                &[Part {
+                    at: l,
+                    us: 0,
+                    sets: [&three[0], &three[1]],
+                }],
+            );
+        }
+    }
+    // The video plane's alpha alone (the look's fade: over the graphics).
+    let over = [255, 96].map(|a| Layer {
+        slot: Slot::Middle,
+        blend: Blend::Global(a),
+    });
+    let v = VideoPlane::new(VideoFormat::Rgb565, WIN.0, WIN.1, WIN_AT[0]);
+    let fade = over.map(|l| v.registers(l, gamma));
+    let vb = fade.map(|r| {
+        r.into_iter()
+            .find(|r| r.0 == lreg::VBBASE)
+            .unwrap_or((lreg::VBBASE, 0))
+    });
+    learn(
+        e,
+        &mut f,
+        "S4 the video plane's alpha",
+        [&fade[0], &fade[1]],
+    );
+    for at in lines() {
+        cell(
+            e,
+            &mut f,
+            format_args!("S4 the video plane's alpha at line {at}"),
+            &[Part {
+                at,
+                us: 0,
+                sets: [&vb[..1], &vb[1..]],
+            }],
+        );
+    }
+    // The graphics plane's alpha alone, the video plane under it.
+    let under = Layer {
+        slot: Slot::Bottom,
+        blend: Blend::Global(255),
+    };
+    let g = [255, 96].map(|a| Layer {
+        slot: Slot::Middle,
+        blend: Blend::Global(a),
+    });
+    let word = |l: Layer, k: usize| (dreg::GSCADR, l.scadr(1 << 31 | (PICS[k] / 16) as u32));
+    e.regs.write32(word(g[0], 0).0, word(g[0], 0).1);
+    for (off, val) in v.registers(under, gamma) {
+        e.regs.write32(off, val);
+    }
+    let ga = g.map(|l| (dreg::GBBASE, l.bbase(gb)));
+    learn(
+        e,
+        &mut f,
+        "S5 the graphics plane's alpha",
+        [&ga[..1], &ga[1..]],
+    );
+    for at in lines() {
+        cell(
+            e,
+            &mut f,
+            format_args!("S5 the graphics plane's alpha at line {at}"),
+            &[Part {
+                at,
+                us: 0,
+                sets: [&ga[..1], &ga[1..]],
+            }],
+        );
+    }
+    // An opening's ends: one plane alone, and both.
+    let shown = v.registers(under, gamma);
+    let mut away = shown;
+    for r in &mut away {
+        if r.0 == lreg::VSCADR {
+            r.1 &= !(1 << 31);
+        }
+    }
+    let solo = [
+        (dreg::GBBASE, Layer::SOLO.bbase(gb)),
+        (dreg::GSCADR, scadr(0)),
+    ];
+    let both = [(dreg::GBBASE, g[1].bbase(gb)), word(g[1], 1)];
+    for (off, val) in shown {
+        e.regs.write32(off, val);
+    }
+    // Learned in the order each is safe in: the slots never shared for long.
+    for (k, gfx, vid) in [(1, both, shown), (0, solo, away)] {
+        for (off, val) in vid.into_iter().chain(gfx) {
+            e.regs.write32(off, val);
+        }
+        f.sigs[k] = sig::settled(&mut e.regs, rt::ticks, f.late / 3 * 2).unwrap_or(0);
+    }
+    f.front = 0;
+    log!(
+        "  S6 an opening's ends: the two looks' signatures {:08x?}",
+        f.sigs
+    );
+    for (a, b) in [
+        (640, 640),
+        (640, 643),
+        (641, 643),
+        (642, 643),
+        (642, 0),
+        (642, 2),
+        (643, 643),
+    ] {
+        cell(
+            e,
+            &mut f,
+            format_args!("S6 the video plane on or off at line {a}, the graphics plane at {b}"),
+            &[
+                Part {
+                    at: a,
+                    us: 0,
+                    sets: [&away, &shown],
+                },
+                Part {
+                    at: b,
+                    us: 0,
+                    sets: [&solo, &both],
+                },
+            ],
+        );
+    }
+    let off = e.regs.read32(lreg::VSCADR) & !(1 << 31);
+    e.regs.write32(lreg::VSCADR, off);
+    e.regs.write32(dreg::GBBASE, gb);
+    for (off, v) in was {
+        let v = if off == lreg::VSCADR {
+            v & !(1 << 31)
+        } else {
+            v
+        };
+        e.regs.write32(off, v);
+    }
+    park_hidden_video(&mut e.regs);
+    e.regs.write32(lreg::VOVRCLK, clock);
+    e.regs.write32(lreg::BGCOLOR, bg);
+    log!(
+        "S: done, GSCADR back to 0x{:08x}, GBBASE 0x{:08x}, the video plane off",
+        e.regs.read32(dreg::GSCADR),
+        e.regs.read32(dreg::GBBASE)
+    );
+}

@@ -1166,6 +1166,11 @@ mod image {
     /// `RP_GLESFEAT_EDGE=1 cargo xtask codegen-variant rp-glesfeat edge`):
     /// the scan lines on which a written flip is whole. Unattended.
     const TEST_EDGE: bool = option_env!("RP_GLESFEAT_EDGE").is_some();
+    /// Test S instead of A-M (`RP_GLESFEAT_SPLIT=1`; device build
+    /// `RP_GLESFEAT_SPLIT=1 cargo xtask codegen-variant rp-glesfeat split`):
+    /// a layer change in two parts, each plane's registers on the lines they
+    /// are whole on. Unattended.
+    const TEST_SPLIT: bool = option_env!("RP_GLESFEAT_SPLIT").is_some();
     /// Test V5 instead of V's four (`RP_GLESFEAT_V=2`, variant `v5`): see
     /// `v_sint`.
     const TEST_V5: bool =
@@ -7019,6 +7024,12 @@ mod image {
                 &["RP-GLESFEAT EDGE", "STEP 1 OF 1", "THE PICTURE'S LAST LINE"],
             );
             flip::edge(&mut e, vram);
+        } else if ready && TEST_SPLIT {
+            say(
+                vram,
+                &["RP-GLESFEAT SPLIT", "STEP 1 OF 1", "TWO PLANES, ONE CHANGE"],
+            );
+            flip::split(&mut e, vram);
         } else if ready && TEST_V {
             say(
                 vram,
