@@ -101,7 +101,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         {
             return Err(NoFade::Busy);
         }
-        if self.layer().is_some() {
+        if self.layer().is_some() || self.plane_lent {
             return Err(NoFade::Layer);
         }
         if self.open().is_some() {
