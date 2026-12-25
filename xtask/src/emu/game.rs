@@ -461,9 +461,42 @@ pub fn game_xash(
         format!("emu-game --xash {map}: no `the C heap is` line in the run log:{log}")
     })?;
     eprintln!("    {map}: {fit}");
+    // R1043: the map's edict peak against the limit (each 25 said)
+    if let Some(l) = log.lines().rfind(|l| l.contains("rp-edicts: ")) {
+        eprintln!("      {}", &l[l.find("rp-edicts: ").unwrap_or(0)..]);
+    }
+    // R1043: the whole run log kept, for the order of the heap's growth
+    let kept = root.join("target").join(format!("emu-game-{map}.log"));
+    let _ = std::fs::write(&kept, &log);
+    // R1043: the map's largest engine requests, named by the engine
+    let mut big: Vec<(u64, &str)> = log
+        .lines()
+        .filter_map(|l| {
+            let at = l.find("rp-mem: ")?;
+            let rest = &l[at + 8..];
+            Some((rest.split(' ').next()?.parse().ok()?, rest.trim()))
+        })
+        .collect();
+    big.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, l) in big.iter().take(12) {
+        eprintln!("      {l}");
+    }
     if let Some(by) = fit.refused {
+        // R1043: what asked, from the engine's own words around it
+        let why: Vec<&str> = log
+            .lines()
+            .filter(|l| {
+                l.contains("heap:")
+                    || l.contains("Mem_")
+                    || l.contains("out of memory")
+                    || l.contains("Xash Error")
+                    || l.contains("Error:")
+                    || l.contains("Loading")
+            })
+            .collect();
         return Err(format!(
-            "emu-game --xash {map}: the heap refused a request for {by} bytes ({fit})"
+            "emu-game --xash {map}: the heap refused a request for {by} bytes ({fit}); the log's words:\n{}",
+            why.join("\n")
         ));
     }
     for bad in [
@@ -562,25 +595,38 @@ pub struct HeapFit {
     pub peak_mib: u64,
     /// The first request refused, in bytes.
     pub refused: Option<u64>,
+    /// R1043: the peak to the KiB, when the run said it at its end.
+    pub peak_kib: Option<u64>,
 }
 
 impl HeapFit {
     /// The room left at the peak, the least it can be (KiB).
     #[must_use]
     pub fn spare_kib(&self) -> i64 {
-        self.cap_kib as i64 - ((self.peak_mib as i64 + 1) << 10)
+        match self.peak_kib {
+            Some(k) => self.cap_kib as i64 - k as i64,
+            None => self.cap_kib as i64 - ((self.peak_mib as i64 + 1) << 10),
+        }
     }
 }
 
 impl std::fmt::Display for HeapFit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the heap at most {} MiB in use of {} KiB, at least {} KiB spare",
-            self.peak_mib,
-            self.cap_kib,
-            self.spare_kib().max(0)
-        )?;
+        match self.peak_kib {
+            Some(k) => write!(
+                f,
+                "the heap's peak {k} KiB of {} KiB, {} KiB spare",
+                self.cap_kib,
+                self.spare_kib().max(0)
+            )?,
+            None => write!(
+                f,
+                "the heap at most {} MiB in use of {} KiB, at least {} KiB spare",
+                self.peak_mib,
+                self.cap_kib,
+                self.spare_kib().max(0)
+            )?,
+        }
         if let Some(by) = self.refused {
             write!(f, "; a request for {by} bytes refused")?;
         }
@@ -603,7 +649,12 @@ pub fn heap_fit(log: &str) -> Option<HeapFit> {
         .find_map(|l| l.split("the C heap is the ").nth(1).and_then(num))?;
     let mut peak_mib = 0;
     let mut refused = None;
+    let mut peak_kib = None;
     for l in log.lines() {
+        if let Some(r) = l.split("heap: the peak ").nth(1) {
+            peak_kib = num(r);
+            continue;
+        }
         if let Some(r) = l.split("heap: a request for ").nth(1) {
             refused = refused.or_else(|| num(r));
             if let Some(k) = r.split(" refused with ").nth(1).and_then(num) {
@@ -620,6 +671,7 @@ pub fn heap_fit(log: &str) -> Option<HeapFit> {
         cap_kib,
         peak_mib,
         refused,
+        peak_kib,
     })
 }
 

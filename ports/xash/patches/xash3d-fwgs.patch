@@ -3360,7 +3360,7 @@ index ac16815..883f873 100644
  #endif
  
 diff --git a/engine/common/zone.c b/engine/common/zone.c
-index a0d9c23..2c1a891 100644
+index a0d9c23..9e0600b 100644
 --- a/engine/common/zone.c
 +++ b/engine/common/zone.c
 @@ -17,11 +17,16 @@ GNU General Public License for more details.
@@ -3503,7 +3503,19 @@ index a0d9c23..2c1a891 100644
  void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char *filename, int fileline )
  {
  	if( size <= 0 )
-@@ -258,11 +365,13 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+@@ -251,6 +358,11 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+ 	if( !pool )
+ 		return NULL;
+ 
++	// R1043: every request of 64 KiB or more named (its pool and its place),
++	// so a map's heap peak is read from its log, not guessed
++	if( size >= 65536 )
++		Con_Printf( "rp-mem: %u bytes in %s at %s:%i\n", (unsigned)size, pool->name, filename, fileline );
++
+ 	if( FBitSet( pool->flags, MEM_SMALL_ALLOC_OPT ) && size <= MEM_SMALL_MAX )
+ 	{
+ 		size_t blocksize = sizeof( memheader_small_t ) + size + sizeof( byte );
+@@ -258,11 +370,13 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
  
  		if( mem == NULL )
  		{
@@ -3517,7 +3529,7 @@ index a0d9c23..2c1a891 100644
  		Mem_PoolAdd( pool, size, blocksize );
  		Mem_PoolLinkAllocSmall( pool, mem );
  
-@@ -278,11 +387,13 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
+@@ -278,11 +392,13 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char
  
  		if( mem == NULL )
  		{
@@ -3531,7 +3543,7 @@ index a0d9c23..2c1a891 100644
  		Mem_PoolAdd( pool, size, blocksize );
  		Mem_PoolLinkAllocBig( pool, mem );
  
-@@ -308,6 +419,7 @@ static void Mem_FreeBlockBig( memheader_t *mem, const char *filename, int fileli
+@@ -308,6 +424,7 @@ static void Mem_FreeBlockBig( memheader_t *mem, const char *filename, int fileli
  		return;
  	}
  
@@ -3539,7 +3551,7 @@ index a0d9c23..2c1a891 100644
  	Mem_PoolSubtract( pool, mem->size, sizeof( memheader_t ) + mem->size + sizeof( byte ));
  	Mem_PoolUnlinkAllocBig( pool, mem );
  
-@@ -329,6 +441,7 @@ static void Mem_FreeBlockSmall( memheader_small_t *mem, const char *filename, in
+@@ -329,6 +446,7 @@ static void Mem_FreeBlockSmall( memheader_small_t *mem, const char *filename, in
  		return;
  	}
  
@@ -3547,7 +3559,7 @@ index a0d9c23..2c1a891 100644
  	Mem_PoolSubtract( pool, mem->size, sizeof( memheader_small_t ) + mem->size + sizeof( byte ));
  	Mem_PoolUnlinkAllocSmall( pool, mem );
  
-@@ -424,6 +537,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+@@ -424,6 +542,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
  
  		if( mem == NULL )
  		{
@@ -3555,7 +3567,7 @@ index a0d9c23..2c1a891 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -467,6 +581,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
+@@ -467,6 +586,7 @@ void *_Mem_Realloc( poolhandle_t poolptr, void *data, size_t size, qboolean clea
  
  		if( mem == NULL )
  		{
@@ -3563,7 +3575,7 @@ index a0d9c23..2c1a891 100644
  			Sys_Error( "%s: out of memory (alloc size %s at %s:%i)\n", __func__, Q_memprint( size ), filename, fileline );
  			return NULL;
  		}
-@@ -625,6 +740,80 @@ void _Mem_Check( const char *filename, int fileline )
+@@ -625,6 +745,80 @@ void _Mem_Check( const char *filename, int fileline )
  	}
  }
  
@@ -3644,7 +3656,7 @@ index a0d9c23..2c1a891 100644
  void Mem_PrintStats( void )
  {
  	size_t count = 0, size = 0, realsize = 0;
-@@ -688,6 +877,84 @@ static void Mem_PrintList( size_t minallocationsize )
+@@ -688,6 +882,84 @@ static void Mem_PrintList( size_t minallocationsize )
  	}
  }
  
@@ -3926,18 +3938,29 @@ index 3ff8edb..ceceaf1 100644
  	// always send servertime at new frame
  	MSG_BeginServerCmd( &msg, svc_time );
 diff --git a/engine/server/sv_game.c b/engine/server/sv_game.c
-index 37e79df..70275f6 100644
+index 37e79df..bd9efb5 100644
 --- a/engine/server/sv_game.c
 +++ b/engine/server/sv_game.c
-@@ -1050,6 +1050,7 @@ edict_t *GAME_EXPORT SV_AllocEdict( void )
+@@ -1050,6 +1050,18 @@ edict_t *GAME_EXPORT SV_AllocEdict( void )
  		Host_Error( "%s: no free edicts (max is %d)\n", __func__, GI->max_edicts );
  
  	svgame.numEntities++;
 +	SV_RpEdicts();
++	{
++		// RetroPane R1043: each 25 more edicts than ever before in this
++		// run said, so a sweep reads every map's need against the limit
++		static int rp_edict_peak;
++		if( svgame.numEntities > rp_edict_peak )
++		{
++			rp_edict_peak = svgame.numEntities;
++			if( rp_edict_peak % 25 == 0 )
++				Con_Printf( "rp-edicts: %d in use (the limit %d)\n", rp_edict_peak, GI->max_edicts );
++		}
++	}
  	e = SV_EdictNum( i );
  	SV_InitEdict( e );
  
-@@ -1311,10 +1312,31 @@ static int GAME_EXPORT pfnModelIndex( const char *m )
+@@ -1311,10 +1323,31 @@ static int GAME_EXPORT pfnModelIndex( const char *m )
  	Q_strncpy( name, m, sizeof( name ));
  	COM_FixSlashes( name );
  
@@ -3969,7 +3992,7 @@ index 37e79df..70275f6 100644
  	}
  
  	Con_Printf( S_ERROR "Cannot get index for model %s: not precached\n", name );
-@@ -1479,6 +1501,20 @@ static edict_t *GAME_EXPORT SV_FindEntityByString( edict_t *pStartEdict, const c
+@@ -1479,6 +1512,20 @@ static edict_t *GAME_EXPORT SV_FindEntityByString( edict_t *pStartEdict, const c
  
  	if( pStartEdict ) e = NUM_FOR_EDICT( pStartEdict );
  
@@ -3990,7 +4013,7 @@ index 37e79df..70275f6 100644
  	for( int i = 0; i < ARRAYSIZE( gEntvarsDescription ); i++ )
  	{
  		if( !Q_strcmp( pszField, gEntvarsDescription[i].fieldName ))
-@@ -1487,6 +1523,10 @@ static edict_t *GAME_EXPORT SV_FindEntityByString( edict_t *pStartEdict, const c
+@@ -1487,6 +1534,10 @@ static edict_t *GAME_EXPORT SV_FindEntityByString( edict_t *pStartEdict, const c
  			break;
  		}
  	}
@@ -4001,7 +4024,7 @@ index 37e79df..70275f6 100644
  
  	if( desc == NULL )
  	{
-@@ -1494,11 +1534,119 @@ static edict_t *GAME_EXPORT SV_FindEntityByString( edict_t *pStartEdict, const c
+@@ -1494,11 +1545,119 @@ static edict_t *GAME_EXPORT SV_FindEntityByString( edict_t *pStartEdict, const c
  		return svgame.edicts;
  	}
  
@@ -4121,7 +4144,7 @@ index 37e79df..70275f6 100644
  		if( !SV_IsValidEdict( ed )) continue;
  
  		if( e <= svs.maxclients && !SV_ClientFromEdict( ed, ( svs.maxclients != 1 )))
-@@ -1509,6 +1657,29 @@ static edict_t *GAME_EXPORT SV_FindEntityByString( edict_t *pStartEdict, const c
+@@ -1509,6 +1668,29 @@ static edict_t *GAME_EXPORT SV_FindEntityByString( edict_t *pStartEdict, const c
  		case FIELD_STRING:
  		case FIELD_MODELNAME:
  		case FIELD_SOUNDNAME:
@@ -4151,7 +4174,7 @@ index 37e79df..70275f6 100644
  			t = SV_GetString( *(string_t *)&((byte *)&ed->v)[desc->fieldOffset] );
  			if( t != NULL && t != svgame.globals->pStringBase )
  			{
-@@ -1877,6 +2048,177 @@ int GAME_EXPORT pfnDropToFloor( edict_t *e )
+@@ -1877,6 +2059,177 @@ int GAME_EXPORT pfnDropToFloor( edict_t *e )
  	return 1;
  }
  
@@ -4329,7 +4352,7 @@ index 37e79df..70275f6 100644
  /*
  ===============
  pfnWalkMove
-@@ -1891,6 +2233,10 @@ static int GAME_EXPORT pfnWalkMove( edict_t *ent, float yaw, float dist, int iMo
+@@ -1891,6 +2244,10 @@ static int GAME_EXPORT pfnWalkMove( edict_t *ent, float yaw, float dist, int iMo
  	if( !FBitSet( ent->v.flags, FL_FLY|FL_SWIM|FL_ONGROUND ))
  		return 0;
  
@@ -4340,7 +4363,7 @@ index 37e79df..70275f6 100644
  	yaw = DEG2RAD( yaw );
  	vec3_t move = { cos( yaw ) * dist, sin( yaw ) * dist, 0.0f };
  
-@@ -5330,6 +5676,7 @@ qboolean SV_LoadProgs( const char *name )
+@@ -5330,6 +5687,7 @@ qboolean SV_LoadProgs( const char *name )
  	svs.static_entities = Z_Calloc( sizeof( entity_state_t ) * MAX_STATIC_ENTITIES );
  	svs.baselines = Z_Calloc( sizeof( entity_state_t ) * GI->max_edicts );
  	svgame.numEntities = svs.maxclients + 1; // clients + world

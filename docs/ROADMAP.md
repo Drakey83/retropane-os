@@ -301,6 +301,20 @@ and ends by updating this section.
    Next: the sheet's morning kit on the X51v (expected ~32-34 fps), then
    R960 (TA done as an interrupt), R484 (SRAM, needs a section split),
    R961 (the overlap again).
+   **Where it stands (2026-12-22 night, paused here by the owner: "stop
+   for now once we've proven over 30, we can revisit it later"):** t0a0
+   proven over 30 on the X51v, run today-0238 (kit aa751e81): 31.8 fps
+   mean after the overlap's 50 s, every 5 s window 30.3-32.4 (was 27.9 at
+   today-0228). The steps: R994 the see-through faces blended (b01ab683,
+   dc381cce; 34.4 -> 25.1 ms a render), R995 c2a5f's memory (43b96148,
+   70bdaaa5), R970 the sampler drained in Game Mode (3462c4ba), R999 the
+   beside bound from the frame's own words (84447a6e), R1001 a beside TA
+   only in the render's first 2.5 ms (aa751e81; 1072 frames beside, 1
+   scene lost, against 22 lost a run before). Left (R998, R1001's
+   follow-ups): ~28% of frames still over 33.3 ms (slowest 43-46 ms in
+   each 5 s), the CPU's ~29.6 ms frame the next cap (~34 fps), a second
+   map, and the overlap and -rpbeside made the runner's default. Nothing
+   pushed or merged into `switcher` (the owner's or local_ff3c5b33's call).
 
 **The OS made small (the owner, 2026-12-21: "make it as optimized and as
 sleek as possible ... fit in ROM and run with the limited RAM"):** one
