@@ -70,7 +70,8 @@ impl<W: Write> Run<'_, W> {
         say!(self, "  {} {what}", if ok { "ok " } else { "BAD" });
     }
 
-    fn as_found(&mut self) {
+    /// False when the timer or its interrupt is dead: no sleep may follow.
+    fn as_found(&mut self) -> bool {
         let regs = clocks::power_snapshot();
         for (c, r) in POWER_REGS.chunks(4).zip(regs.chunks(4)) {
             let _ = self.out.write_str(" ");
@@ -122,7 +123,12 @@ impl<W: Write> Run<'_, W> {
         let t = rt::ticks();
         let ran = (0..1_000_000).any(|_| rt::ticks().wrapping_sub(t) > 1000);
         self.check("the 3.25 MHz timer runs", ran);
+        // and that its interrupt comes, awake: np-docked's first sleep was
+        // never ended by it (quality audit C126)
+        let came = ran && rt::tick_arrives();
+        self.check("the timer's interrupt comes", came);
         cardsink::flush();
+        came
     }
 
     /// The charger's pins: power in (11), charging (93), done (88), all 0
@@ -433,7 +439,13 @@ pub fn run(out: &mut impl Write, m: Meter, ram: &'static mut [u8]) {
         say!(r, "step {} of {N}: {name}", k + 1);
         cardsink::flush();
         match k {
-            0 => r.as_found(),
+            0 => {
+                if !r.as_found() {
+                    say!(r, "{MARKER}: ended at step 1, nothing could wake a sleep");
+                    cardsink::flush();
+                    return;
+                }
+            }
             1 => (0..3).for_each(|_| r.warmth_line()),
             2 => r.settling(),
             3 => r.clocks(),
