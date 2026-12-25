@@ -253,12 +253,14 @@ fn a_remembered_address_is_asked_for_at_once_and_a_nak_starts_over() {
     assert!(matches!(c.state(), State::Selecting { n: 1, .. }));
     let ack = srv.answer(&out[..n]).unwrap();
     assert!(matches!(c.on_packet(&ack, 9, &mut out), Do::Bound(_)));
-    // silence while rebooting: two tries, then selecting
+    // silence while rebooting: two tries half a second apart (R888), then
+    // selecting, a second lost at most
     let (mut c, _) = Client::start(MAC, 3, Some(ME), 0, &mut out);
+    assert_eq!(c.on_tick(499, &mut out), Do::Wait);
+    sent(c.on_tick(500, &mut out));
+    assert!(matches!(c.state(), State::Rebooting { n: 2, .. }));
     assert_eq!(c.on_tick(999, &mut out), Do::Wait);
     sent(c.on_tick(1000, &mut out));
-    assert!(matches!(c.state(), State::Rebooting { n: 2, .. }));
-    sent(c.on_tick(3000, &mut out));
     assert!(matches!(c.state(), State::Selecting { .. }));
 }
 

@@ -1,0 +1,30 @@
+[package]
+name = "rp-radios"
+description = "Both radios alone on the X51v, nobody there (ADR-0033, ADR-0041): scans, joins timed with the address remembered and not, the ACX100's own restart and a silent access point recovered from, power save, then the BRF6150 beside it: its start, the air shared, its send queue by the radio's own loopback, searches one after another; everything left as found"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+rp-drv-acx100 = { path = "../../drivers/acx100" }
+rp-drv-brf6150 = { path = "../../drivers/brf6150" }
+rp-bt = { path = "../../services/bt" }
+rp-bt-x51v = { path = "../../services/bt-x51v" }
+rp-crypto = { path = "../../lib/crypto" }
+rp-wlan = { path = "../../services/wlan" }
+rp-net = { path = "../../services/net" }
+rp-wifi = { path = "../../services/wifi" }
+rp-wifi-x51v = { path = "../../services/wifi-x51v" }
+
+[lints]
+workspace = true

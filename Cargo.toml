@@ -132,6 +132,7 @@ members = [
     "images/bta2dp",
     "images/bthfp",
     "images/btpower",
+    "images/radios",
     "services/audio",
     "images/audio-s1",
     "images/audio-s2",

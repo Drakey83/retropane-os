@@ -4097,7 +4097,16 @@ impl Wireless {
                 self.info = None;
                 self.details = false;
             }
-            radio::Note::WifiInfo(i) => self.info = Some(i),
+            radio::Note::WifiInfo(i) => {
+                // the joined network's bars follow its level now, not the
+                // last scan's (R635)
+                if i.dbm != 0
+                    && let Some(n) = self.nets.iter_mut().flatten().find(|n| n.joined)
+                {
+                    n.bars = bars_of(i16::from(i.dbm));
+                }
+                self.info = Some(i);
+            }
             radio::Note::WifiDoze(d) => self.doze = d,
             radio::Note::WifiAddress(set) => {
                 if let Some(a) = self.addressing.as_mut() {

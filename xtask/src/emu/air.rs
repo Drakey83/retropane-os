@@ -168,17 +168,24 @@ pub(crate) struct Seen {
 pub(crate) fn wpa2_ap(limit: Duration) -> Seen {
     let mut seen = Seen::default();
     let deadline = Instant::now() + limit;
-    let mut s = loop {
+    let connect = |seen: &mut Seen| loop {
         match TcpStream::connect(("127.0.0.1", usb_port(AIR_PORT))) {
-            Ok(s) => break s,
+            Ok(s) => {
+                let _ = s.set_read_timeout(Some(Duration::from_millis(10)));
+                return Some(s);
+            }
             Err(e) if Instant::now() > deadline => {
                 seen.lines.push(format!("never connected: {e}"));
-                return seen;
+                return None;
             }
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     };
-    let _ = s.set_read_timeout(Some(Duration::from_millis(10)));
+    let Some(mut s) = connect(&mut seen) else {
+        return seen;
+    };
+    // whether this emulator has said anything yet
+    let mut spoke = false;
     let mut ap = Ap::new();
     let mut inbuf = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -187,8 +194,23 @@ pub(crate) fn wpa2_ap(limit: Duration) -> Seen {
     // rp-wifi's link, ADR-0041 S2, keep pinging it), or the limit
     while Instant::now() < deadline {
         match s.read(&mut chunk) {
+            // hung up on before a word: the port still belonged to the last
+            // run's emulator, going down (emu-wifinet's second run heard
+            // nobody, 2026-12-25): the next one's is waited for
+            Ok(0) if !spoke => {
+                seen.lines
+                    .push("hung up on at once: connected again".into());
+                std::thread::sleep(Duration::from_millis(200));
+                match connect(&mut seen) {
+                    Some(n) => s = n,
+                    None => break,
+                }
+            }
             Ok(0) => break,
-            Ok(n) => inbuf.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                spoke = true;
+                inbuf.extend_from_slice(&chunk[..n]);
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -196,7 +218,13 @@ pub(crate) fn wpa2_ap(limit: Duration) -> Seen {
                 ) => {}
             Err(e) => {
                 seen.lines.push(format!("the air: {e}"));
-                break;
+                if spoke {
+                    break;
+                }
+                match connect(&mut seen) {
+                    Some(n) => s = n,
+                    None => break,
+                }
             }
         }
         while inbuf.len() >= 2 {
