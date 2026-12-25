@@ -1136,24 +1136,45 @@ struct Step<'a> {
 
 /// Eight changes each way between the two looks, `ways[k]` the steps to look
 /// `k` and `shows[k]` which of them changes what is seen. The bad refreshes
-/// are counted for each way apart.
+/// are counted for each way apart. `away`: where the hidden window waits
+/// before each change to look 1, so one that lands a refresh late shows.
 fn both_ways(
     e: &mut Engine<Mmio>,
     f: &mut Flips,
     what: core::fmt::Arguments<'_>,
     ways: [&[Step<'_>]; 2],
     shows: [usize; 2],
+    away: Option<&[(usize, u32)]>,
 ) {
     let mut w = f.watch(e);
     let mut bad = [0u32; 2];
+    let bits = rp_drv_mbx_display::event::UNDER_OVERRUN;
+    // `DINTRS`'s under- and overruns: from the set-up, and once shown.
+    let mut flags = [0u32; 2];
+    let park = |e: &mut Engine<Mmio>, w: &mut _| {
+        if let Some(set) = away {
+            wait_line(e, w, 320);
+            for &(off, v) in set {
+                e.regs.write32(off, v);
+            }
+            watch_for(e, w, FRAME_US + 2_000);
+        }
+    };
+    if f.front == 0 {
+        park(e, &mut w);
+    }
     for _ in 0..16 {
         rt::check_in();
         let k = f.front ^ 1;
         let before = w.judge.torn + w.judge.back;
+        rp_drv_mbx_display::ack_events(&mut e.regs, bits);
         for (n, s) in ways[k].iter().enumerate() {
             watch_for(e, &mut w, s.after);
             wait_line(e, &mut w, s.at);
             if n == shows[k] {
+                if k == 1 {
+                    flags[0] |= rp_drv_mbx_display::ack_events(&mut e.regs, bits) & bits;
+                }
                 let _ = f.next(&mut w);
             }
             for &(off, v) in s.set {
@@ -1161,13 +1182,20 @@ fn both_ways(
             }
         }
         watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+        if k == 1 {
+            flags[1] |= e.regs.read32(dreg::DINTRS) & bits;
+        } else {
+            park(e, &mut w);
+        }
         bad[k] += w.judge.torn + w.judge.back - before;
     }
     log!(
-        "  {what}: bad refreshes to look 1 {} of 8 changes, to look 0 {}; missed {}",
+        "  {what}: bad refreshes to look 1 {} of 8 changes, to look 0 {}; missed {}; flags 0x{:x} setting up, 0x{:x} shown",
         bad[1],
         bad[0],
-        w.missed
+        w.missed,
+        flags[0],
+        flags[1]
     );
 }
 
@@ -1332,9 +1360,23 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
                 format_args!("T2 {what}, at {a} and {b}"),
                 [&ways[0], &ways[1]],
                 [0, 0],
+                None,
             );
         }
     }
+    // Where the hidden window waits between: elsewhere, smaller, its stream
+    // off (the video session's point: left in place, one that lands a
+    // refresh late looks right).
+    let away = window(240, 100, 64, mid).map(|(off, v)| {
+        (
+            off,
+            if off == lreg::VSCADR {
+                v & !(1 << 31)
+            } else {
+                v
+            },
+        )
+    });
     // The layer on and off, its slot its own throughout.
     let on = window(480, 36, 604, mid);
     let base = on
@@ -1343,6 +1385,19 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
         .unwrap_or((lreg::VSCADR, 0));
     let off = [(lreg::VSCADR, base.1 & !(1 << 31))];
     let shown = [base];
+    let unlit = |r: [(usize, u32); 9]| {
+        r.map(|(off, v)| {
+            (
+                off,
+                if off == lreg::VSCADR {
+                    v & !(1 << 31)
+                } else {
+                    v
+                },
+            )
+        })
+    };
+    let ready = unlit(on);
     for k in [1, 0] {
         for (o, v) in on
             .into_iter()
@@ -1369,8 +1424,8 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
         (0, 0),
         (2, 2),
     ] {
-        let ways = [
-            [
+        let ways: [&[Step<'_>]; 2] = [
+            &[
                 Step {
                     after: 0,
                     at: a,
@@ -1382,9 +1437,14 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
                     set: &flip[0],
                 },
             ],
-            [
+            &[
                 Step {
                     after: 0,
+                    at: 320,
+                    set: &ready[..],
+                },
+                Step {
+                    after: FRAME_US / 2,
                     at: a,
                     set: &shown[..],
                 },
@@ -1399,8 +1459,9 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
             e,
             &mut f,
             format_args!("T3 the stream on or off at {a}, the flip at {b}"),
-            [&ways[0], &ways[1]],
-            [0, 0],
+            ways,
+            [0, 1],
+            Some(&away),
         );
     }
     // The video plane alone put on and off over the whole screen, no flip
@@ -1430,6 +1491,7 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
     };
     let stop = [(lreg::VSCADR, pick(&seen, lreg::VSCADR).1 & !(1 << 31))];
     let start = [pick(&seen, lreg::VSCADR)];
+    let ready = unlit(seen);
     let clear = [pick(&hid, lreg::VBBASE)];
     let solid = [pick(&seen, lreg::VBBASE)];
     for k in [1, 0] {
@@ -1467,27 +1529,36 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
             format_args!("T5 all registers at {at}"),
             [&ways[0], &ways[1]],
             [0, 0],
+            Some(&away),
         );
     }
     for at in [320, 636, 640, 642, 643, 644, 0, 1, 2] {
-        let ways = [
-            [Step {
+        let ways: [&[Step<'_>]; 2] = [
+            &[Step {
                 after: 0,
                 at,
                 set: &stop[..],
             }],
-            [Step {
-                after: 0,
-                at,
-                set: &start[..],
-            }],
+            &[
+                Step {
+                    after: 0,
+                    at: 320,
+                    set: &ready[..],
+                },
+                Step {
+                    after: FRAME_US / 2,
+                    at,
+                    set: &start[..],
+                },
+            ],
         ];
         both_ways(
             e,
             &mut f,
             format_args!("T5 the stream bit alone at {at}"),
-            [&ways[0], &ways[1]],
-            [0, 0],
+            ways,
+            [0, 1],
+            Some(&away),
         );
     }
     for at in [643, 644, 0, 2] {
@@ -1523,6 +1594,7 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
             format_args!("T5 unseen a refresh, its alpha at {at}"),
             [&ways[0], &ways[1]],
             [0, 1],
+            Some(&away),
         );
     }
     // An opening's ends. Closed: the graphics plane alone in the bottom
@@ -1607,6 +1679,7 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
             format_args!("T4 at once: the video plane at {a}, the graphics plane at {b}"),
             [&ways[0], &ways[1]],
             [0, 0],
+            Some(&away),
         );
     }
     for at in [643, 644, 0, 2] {
@@ -1652,6 +1725,7 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
             format_args!("T4 unseen a refresh before or after: the change at {at}"),
             [&ways[0], &ways[1]],
             [0, 1],
+            Some(&away),
         );
     }
     let v = e_off(e, lreg::VSCADR);
