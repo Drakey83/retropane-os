@@ -663,6 +663,12 @@ pub fn step(now: u64, mut draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
             r.step(now, d, b);
         });
     });
+    if R.with(|r| r.station.went_plain()) {
+        let _ = rp_logln!(
+            rp_hal_x51v::devices::RunLog,
+            "radio: the station refused TLS and is asked without it at {now} ms (R1084)"
+        );
+    }
     let _ = side(|s| {
         let d = draw
             .as_mut()

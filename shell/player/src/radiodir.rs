@@ -476,6 +476,38 @@ fn playlist_url(u: &[u8]) -> bool {
     has(b".m3u8") || has(b"/hls/") || ends(b".m3u") || ends(b".pls")
 }
 
+/// Servers that turned down every secure hello we have (R1084: the 1,431
+/// secure ones of the 1,500 most voted stations, asked from the PC on
+/// 2026-12-24).
+const REFUSING: [&str; 5] = [
+    "classicalradio.world",
+    "icecast.teveo.cu",
+    "jumpradio.de",
+    "net1-cope-rrcast.flumotion.com",
+    "uschineseradio.com",
+];
+
+/// Whether station `u`'s server is known to refuse a modern secure
+/// connection (or is one's subdomain): left out of every list (the owner,
+/// 2026-12-24: "could we potentially just remove/hide any channel that
+/// doesnt have the up to date encryption? I really just dont want it to not
+/// play if its selected"). A plain `http://` station plays, and stays.
+#[must_use]
+pub fn refuses(u: &[u8]) -> bool {
+    let Some(rest) = u.strip_prefix(b"https://") else {
+        return false;
+    };
+    let host = rest
+        .split(|&c| matches!(c, b'/' | b':' | b'?'))
+        .next()
+        .unwrap_or(rest);
+    REFUSING.iter().any(|h| {
+        host.len().checked_sub(h.len()).is_some_and(|k| {
+            host[k..].eq_ignore_ascii_case(h.as_bytes()) && (k == 0 || host[k - 1] == b'.')
+        })
+    })
+}
+
 /// StreamTheWorld's mount, for an address on one of its numbered nodes
 /// (`http://15113.live.streamtheworld.com/977_COUNTRY_SC`): a node the
 /// directory saw once, since moved (R1060: 4 of the 150 most played
@@ -510,7 +542,7 @@ pub fn line(r: &Reader, kind: Kind<'_>, out: &mut [u8]) -> Option<(usize, (usize
     let plays = [&b"MP3"[..], b"AAC", b"AAC+", b"OGG", b"FLAC"]
         .iter()
         .any(|c| c.eq_ignore_ascii_case(codec));
-    if !plays || r.count(HLS) != 0 || !safe_url(url) || playlist_url(url) {
+    if !plays || r.count(HLS) != 0 || !safe_url(url) || playlist_url(url) || refuses(url) {
         return None;
     }
     let (name, id) = (r.get(NAME).trim_ascii(), r.get(UUID).trim_ascii());
@@ -785,8 +817,8 @@ pub const OFFS: usize = 48;
 pub const GROUPS: usize = 24;
 const GROUP_NAME: usize = 29;
 // (2: R1060, playlists left out and StreamTheWorld by its redirect; a
-// list made before is made again)
-const MAGIC: &[u8; 5] = b"RPRD2";
+// list made before is made again; 3: R1084, servers that refuse us)
+const MAGIC: &[u8; 5] = b"RPRD3";
 
 /// A list's index, as the first [`HEAD`] bytes of its file.
 #[derive(Clone, Copy)]
@@ -1394,8 +1426,8 @@ pub const ENTRY: usize = KEY + 4;
 pub const FOUND_MAX: usize = 120;
 /// Candidates read for a search of more than one word.
 const TRIED_MAX: usize = 400;
-// (2: R1060, as the lists')
-const CAT_MAGIC: &[u8; 8] = b"RPCAT2\0\0";
+// (2: R1060, 3: R1084, as the lists')
+const CAT_MAGIC: &[u8; 8] = b"RPCAT3\0\0";
 
 /// The catalog's header (its first 512 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1654,6 +1686,25 @@ mod tests {
             });
         }
         (lines, r.done())
+    }
+
+    /// R1084: a station whose server refuses us is on no list; the same
+    /// station's plain address is, and a name only ending alike.
+    #[test]
+    fn a_station_that_refuses_us_is_never_listed() {
+        for (u, out) in [
+            ("https://jumpradio.de/live", true),
+            ("https://WWW.uschineseradio.com:443/a?b", true),
+            ("https://net1-cope-rrcast.flumotion.com/cope/x.mp3", true),
+            ("http://net1-cope-rrcast.flumotion.com/cope/x.mp3", false),
+            ("https://notjumpradio.de/live", false),
+            ("https://radio.plaza.one/jumpradio.de", false),
+        ] {
+            assert_eq!(refuses(u.as_bytes()), out, "{u}");
+            let json = SAMPLE.replace("https://radio.plaza.one/mp3", u);
+            let (lines, _) = read(&json, 64, Kind::Popular);
+            assert_eq!(lines.iter().any(|l| l.contains("Plaza")), !out, "{u}");
+        }
     }
 
     /// R1052: a list never kept is asked short first (its first page).

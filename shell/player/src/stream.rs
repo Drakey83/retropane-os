@@ -742,6 +742,8 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     /// A radio station Music plays ([`Station::radio`]): the only thing
     /// ever asked without TLS after a refusal.
     radio: bool,
+    /// It went on without TLS, not yet said ([`Station::went_plain`]).
+    plain: bool,
     phase: Phase,
     url: [u8; URL_MAX],
     url_n: usize,
@@ -817,6 +819,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             broken: None,
             spoke: 0,
             radio: false,
+            plain: false,
             phase: Phase::Idle,
             url: [0; URL_MAX],
             url_n: 0,
@@ -1006,6 +1009,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// without TLS if its server refuses it (R1084).
     pub const fn radio(&mut self) {
         self.radio = true;
+    }
+
+    /// Whether the station has just gone on without TLS, once each time:
+    /// for the run's log (R1084).
+    pub const fn went_plain(&mut self) -> bool {
+        core::mem::replace(&mut self.plain, false)
     }
 
     /// The station stopped (its connection closed).
@@ -1464,7 +1473,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// servers with only the key exchange TLS 1.3 dropped, which play
     /// without TLS). Whether it has one: never LegacySync's (its key is in
     /// the address), never a port of its own (only 443 has a known plain
-    /// twin, 80). A server that failed to prove its name never comes here.
+    /// twin, 80), and never one with words after a `?` or a name before an
+    /// `@`, which can be a listener's own key. A server that failed to prove its name never comes here.
     // cold: built small
     #[cfg_attr(target_os = "none", optimize(size))]
     fn unsecured(&mut self) -> bool {
@@ -1473,7 +1483,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         let mut to = [0u8; URL_MAX];
         let n = match self.url() {
-            Some(u) if u.secure && u.port == 443 => {
+            Some(u)
+                if u.secure
+                    && u.port == 443
+                    && !self.url[..self.url_n].contains(&b'?')
+                    && !self.url[..self.url_n].contains(&b'@') =>
+            {
                 let mut n = 0;
                 for part in ["http://", u.host, u.path] {
                     // (never longer than the `https://` one it came from,
@@ -1488,7 +1503,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             }
             _ => return false,
         };
-        (self.url, self.url_n) = (to, n);
+        (self.url, self.url_n, self.plain) = (to, n, true);
         true
     }
 
@@ -2011,18 +2026,19 @@ mod tests {
         };
         let alert = [REFUSAL, 3, 3, 0, 2, 2, 40];
         for url in [
-            "https://radio.example.org/live?q=1",
-            "https://radio.example.org:443/live?q=1",
+            "https://radio.example.org/live",
+            "https://radio.example.org:443/live",
         ] {
             let (sent, now) = run(url, &alert, true);
             assert!(sent.contains("RPNET PIPE DIAL 443 "), "{sent}");
             assert!(sent.contains("RPNET PIPE DIAL 80 "), "{sent}");
-            assert!(sent.contains("GET /live?q=1 HTTP/1.0"), "{sent}");
+            assert!(sent.contains("GET /live HTTP/1.0"), "{sent}");
             assert_eq!(now, Now::Connecting);
         }
         for (url, first, radio) in [
             ("https://hub.example.org/link?k=secret", &alert[..], true),
             ("https://radio.example.org:8443/live", &alert, true),
+            ("https://radio.example.org/live?token=secret", &alert, true),
             ("https://covers.example.org/a.jpg", &alert, false),
             ("https://radio.example.org/live", b"PR00F", true),
             ("https://radio.example.org/live", b"", true),

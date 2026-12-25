@@ -90,7 +90,10 @@ fn playable(codec: &str, hls: bool, url: &str) -> bool {
         codec.to_ascii_uppercase().as_str(),
         "MP3" | "AAC" | "AAC+" | "OGG" | "FLAC"
     );
-    ok && !hls && (url.starts_with("http://") || url.starts_with("https://")) && safe_url(url)
+    ok && !hls
+        && (url.starts_with("http://") || url.starts_with("https://"))
+        && safe_url(url)
+        && !rp_player::radiodir::refuses(url.as_bytes())
 }
 
 /// A URL the X51v can take as a row's first field (printable, no spaces).

@@ -3902,9 +3902,9 @@ mod tests {
             let mut scratch = vec![0u8; SCRATCH];
             for (at, _) in far.match_indices('/').chain([(far.len(), "")]) {
                 match &mut vol {
-                    AnyVolume::Fat(v) => drop(v.mkdir(&far[..at], &mut scratch)),
-                    AnyVolume::ExFat(v) => drop(v.mkdir(&far[..at], &mut scratch)),
-                }
+                    AnyVolume::Fat(v) => v.mkdir(&far[..at], &mut scratch).is_ok(),
+                    AnyVolume::ExFat(v) => v.mkdir(&far[..at], &mut scratch).is_ok(),
+                };
             }
             vol.put(&std::format!("{far}/Far.mp3"), &plain, &mut scratch)
                 .map(|_| ())
@@ -3921,7 +3921,6 @@ mod tests {
         let mut vol = AnyVolume::mount(&mut card, start).unwrap();
         let (n, _) = find(&mut vol, b"mus", 32, &mut path).unwrap();
         assert_eq!(path[..n], *std::format!("{album}/01 One.mp3").as_bytes());
-        drop(vol);
         let mut s = song(&mut card, start, 32).unwrap();
         assert_eq!(cover_of(&mut card, start, &mut s, 4096, 0), pic);
     }
