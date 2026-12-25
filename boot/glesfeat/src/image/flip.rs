@@ -1749,6 +1749,329 @@ pub(super) fn ends(e: &mut Engine<Mmio>, vram: &mut [u8]) {
     );
 }
 
+/// The plane changes test U makes as the OS does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Own {
+    /// `services/graphics`' `layer.rs`: `write_place`, then `apply_commit`.
+    Layer,
+    /// `fade.rs`: `fade_begin`, `fade_rise` with the flip, `fade_end`.
+    Fade,
+    /// `rp-mbx-render`: `depth_ready`, `depth_planes`, `depth_off`.
+    Depth,
+}
+
+/// One of test U's changes: what the video plane shows, and the graphics
+/// plane's part.
+struct OwnPlane {
+    kind: Own,
+    set: [(usize, u32); 9],
+    gb: u32,
+}
+
+impl OwnPlane {
+    fn video(&self) -> u32 {
+        self.set
+            .iter()
+            .find(|r| r.0 == lreg::VSCADR)
+            .map_or(0, |r| r.1)
+    }
+
+    /// The set-up, unseen: the overlay clock on first.
+    fn ready(&self, e: &mut Engine<Mmio>) {
+        if self.kind != Own::Layer {
+            let v = e_off(e, lreg::VSCADR);
+            e.regs.write32(lreg::VSCADR, v);
+        }
+        let c = e.regs.read32(lreg::VOVRCLK);
+        e.regs.write32(lreg::VOVRCLK, c | 1);
+        for (off, v) in self.set {
+            if off != lreg::VSCADR {
+                e.regs.write32(off, v);
+            } else if self.kind == Own::Fade {
+                e.regs.write32(off, v & !(1 << 31));
+            }
+        }
+    }
+
+    /// The stream on, with the graphics plane's change.
+    fn go(&self, e: &mut Engine<Mmio>) {
+        match self.kind {
+            Own::Layer => {
+                e.regs.write32(lreg::VSCADR, self.video());
+                e.regs.write32(dreg::GSCADR, scadr(1));
+            }
+            Own::Fade => {
+                let v = e.regs.read32(lreg::VSCADR);
+                e.regs.write32(lreg::VSCADR, v | 1 << 31);
+                e.regs.write32(dreg::GSCADR, scadr(1));
+            }
+            Own::Depth => {
+                let g = e.regs.read32(dreg::GBBASE);
+                e.regs.write32(dreg::GBBASE, OPEN.bbase(g));
+                e.regs.write32(lreg::VSCADR, self.video());
+                let g = e.regs.read32(dreg::GBBASE);
+                e.regs.write32(dreg::GBBASE, g);
+                let v = e.regs.read32(lreg::VBBASE);
+                e.regs
+                    .write32(lreg::VBBASE, (v & 0x00FF_FFFF) | OPEN_DIM << 24);
+                e.regs
+                    .write32(dreg::GSCADR, OPEN.scadr(1 << 31 | (PICS[0] / 16) as u32));
+            }
+        }
+    }
+
+    /// The plane off, picture 1 alone left.
+    fn end(&self, e: &mut Engine<Mmio>) {
+        if self.kind == Own::Depth {
+            let g = e.regs.read32(dreg::GBBASE);
+            e.regs.write32(dreg::GBBASE, Layer::SOLO.bbase(g));
+            let s = e.regs.read32(dreg::GSCADR);
+            e.regs.write32(dreg::GSCADR, Layer::SOLO.scadr(s));
+        }
+        rp_drv_mbx_display::video_hide(&mut e.regs);
+        e.regs.write32(dreg::GSCADR, scadr(1));
+    }
+
+    /// Picture 0 alone, the hidden window waiting elsewhere, so a set-up
+    /// that lands a refresh late shows; its clock off, as the OS leaves it,
+    /// or `kept` on.
+    fn rest(&self, e: &mut Engine<Mmio>, away: &[(usize, u32); 9], kept: bool) {
+        until_flip(e, None);
+        e.regs.write32(dreg::GSCADR, scadr(0));
+        e.regs.write32(dreg::GBBASE, self.gb);
+        let c = e.regs.read32(lreg::VOVRCLK);
+        e.regs.write32(lreg::VOVRCLK, c | 1);
+        for &(off, v) in away {
+            e.regs.write32(off, v);
+        }
+        rt::delay_us(2 * FRAME_US);
+        if !kept {
+            rp_drv_mbx_display::video_hide(&mut e.regs);
+        }
+    }
+}
+
+/// An opening's graphics plane part of the way in, and the brightness of the
+/// screen under it.
+const OPEN: Layer = Layer {
+    slot: Slot::Middle,
+    blend: Blend::Global(96),
+};
+const OPEN_DIM: u32 = 200;
+
+/// Spins for a line on which the OS begins a flip.
+fn until_flip(e: &mut Engine<Mmio>, mut w: Option<&mut Watch>) {
+    let t0 = rt::ticks();
+    while !rp_drv_mbx_display::flip_start(line(e)) && us_since(t0) < GIVE_UP_US {
+        if let Some(w) = w.as_deref_mut() {
+            let _ = w.tick(&mut e.regs, rt::ticks());
+        }
+    }
+}
+
+/// How one of test U's rows goes about it.
+struct OwnWay {
+    what: &'static str,
+    /// The set-up's line.
+    at: u32,
+    /// Everything on that one line, as the OS did before: the known bad.
+    once: bool,
+    /// The overlay clock left on while the plane is hidden.
+    kept: bool,
+    /// Refreshes the plane is off before each time.
+    off: u32,
+    times: u32,
+}
+
+/// Test U (`RP_GLESFEAT_OWN`): the OS's own plane changes, register for
+/// register and in its order (R610's fix, `07afb14a`). Test T kept the
+/// video plane's overlay clock on throughout; the OS has it off while the
+/// plane is hidden and switches it on with the set-up, as little as 77 us
+/// before the plane shows. Unattended, a minute or two, every register put
+/// back.
+///
+/// A layer of four sizes, a look's fade and an opening, each switched on
+/// from picture 0 and off onto picture 1, the set-up on each line the OS
+/// may make it on; then the clock kept on, the plane off for longer, and
+/// the old way, which must be caught or the test sees nothing.
+///
+/// *Stop rule, one run:* the OS's lines whole: its way stays. Whole only
+/// from line 320, or only with the clock kept on: the OS sets up that way.
+pub(super) fn own(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+    log!("U: the OS's own plane changes, its overlay clock included (R610)");
+    let mut f = pictures(e, vram);
+    let plain = f.sigs;
+    let gamma = e.regs.read32(dreg::GSCTRL) & 1 << 26 != 0;
+    let gb = e.regs.read32(dreg::GBBASE);
+    // Picture `k` from `row` on, in a window `h` rows high from `y`.
+    let window = |k: usize, row: usize, w: u16, y: u16, h: u16, l: Layer| {
+        let mut v = VideoPlane::new(VideoFormat::Rgb565, w, h, PICS[k] + row * LABEL_STRIDE);
+        v.stride = LABEL_STRIDE;
+        v.registers_scaled(l, gamma, Scale { y, ..Scale::NONE })
+    };
+    let mid = |blend| Layer {
+        slot: Slot::Middle,
+        blend,
+    };
+    let was = window(0, 0, 480, 0, 640, mid(Blend::Opaque)).map(|(o, _)| (o, e.regs.read32(o)));
+    let clock = e.regs.read32(lreg::VOVRCLK);
+    let bg = e.regs.read32(lreg::BGCOLOR);
+    e.regs.write32(lreg::BGCOLOR, 0);
+    let away = window(1, 100, 240, 100, 64, mid(Blend::Opaque)).map(|(o, v)| {
+        let on = if o == lreg::VSCADR { 1 << 31 } else { 0 };
+        (o, v & !on)
+    });
+    // (a layer's picture 8 rows off its place, so it is seen to be there)
+    let layer = |w, y: u16, h| window(0, usize::from(y) + 8, w, y, h, mid(Blend::Opaque));
+    let under = Layer {
+        slot: Slot::Bottom,
+        blend: Blend::Global(255),
+    };
+    let ways = [
+        ("the OS's way, set up at", 640, false, false, 2, 16),
+        ("the OS's way, set up at", 642, false, false, 2, 16),
+        ("set up at", 320, false, false, 2, 8),
+        ("set up at", 644, false, false, 2, 8),
+        ("the clock kept on, set up at", 640, false, true, 2, 8),
+        ("off for 40 refreshes, set up at", 640, false, false, 40, 4),
+        ("CONTROL, all of it as before at", 640, true, false, 2, 8),
+    ]
+    .map(|(what, at, once, kept, off, times)| OwnWay {
+        what,
+        at,
+        once,
+        kept,
+        off,
+        times,
+    });
+    for (name, kind, set) in [
+        (
+            "U1 a layer 480x604 from row 36",
+            Own::Layer,
+            layer(480, 36, 604),
+        ),
+        ("U1 a layer 480x640", Own::Layer, layer(480, 0, 640)),
+        (
+            "U1 a layer 480x320 from row 0",
+            Own::Layer,
+            layer(480, 0, 320),
+        ),
+        (
+            "U1 a layer 240x160 from row 240",
+            Own::Layer,
+            layer(240, 240, 160),
+        ),
+        (
+            "U2 a look's fade",
+            Own::Fade,
+            window(0, 0, 480, 0, 640, mid(Blend::Global(255))),
+        ),
+        (
+            "U3 an opening",
+            Own::Depth,
+            window(1, 0, 480, 0, 640, under),
+        ),
+    ] {
+        let p = OwnPlane { kind, set, gb };
+        p.rest(e, &away, false);
+        p.ready(e);
+        rt::delay_us(2 * FRAME_US);
+        p.go(e);
+        let shown = sig::settled(&mut e.regs, rt::ticks, f.late / 3 * 2).unwrap_or(0);
+        p.end(e);
+        let left = sig::settled(&mut e.regs, rt::ticks, f.late / 3 * 2).unwrap_or(0);
+        log!(
+            "  {name}: shown {shown:08x}, picture 0 {:08x}, picture 1 {:08x}; off leaves picture 1: {}",
+            plain[0],
+            plain[1],
+            left == plain[1]
+        );
+        // A fade's first refresh must look like the picture before it.
+        let same = shown == plain[0];
+        for way in &ways {
+            own_way(e, &mut f, &p, way, &away, (name, shown, same));
+        }
+    }
+    until_flip(e, None);
+    rp_drv_mbx_display::video_hide(&mut e.regs);
+    e.regs.write32(dreg::GSCADR, scadr(0));
+    e.regs.write32(dreg::GBBASE, gb);
+    for (off, v) in was {
+        let on = if off == lreg::VSCADR { 1 << 31 } else { 0 };
+        e.regs.write32(off, v & !on);
+    }
+    park_hidden_video(&mut e.regs);
+    e.regs.write32(lreg::VOVRCLK, clock);
+    e.regs.write32(lreg::BGCOLOR, bg);
+    log!(
+        "U: done, GSCADR back to 0x{:08x}, GBBASE 0x{:08x}, the video plane off",
+        e.regs.read32(dreg::GSCADR),
+        e.regs.read32(dreg::GBBASE)
+    );
+}
+
+/// One row of test U: change `p` made `way.times` times, every refresh from
+/// the set-up on judged.
+#[inline(never)]
+fn own_way(
+    e: &mut Engine<Mmio>,
+    f: &mut Flips,
+    p: &OwnPlane,
+    way: &OwnWay,
+    away: &[(usize, u32); 9],
+    (name, shown, same): (&str, u32, bool),
+) {
+    let (mut on, mut off, mut never, mut missed, mut late) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let mut us_max = 0;
+    for _ in 0..way.times {
+        rt::check_in();
+        p.rest(e, away, way.kept);
+        f.front = 0;
+        let mut w = f.watch(e);
+        watch_for(e, &mut w, way.off * FRAME_US);
+        wait_line(e, &mut w, way.at);
+        p.ready(e);
+        let t0 = rt::ticks();
+        if !way.once {
+            // (as `depth_ready`: set up past line 643, the next one's)
+            while rp_drv_mbx_display::flip_line(line(e)) && us_since(t0) < GIVE_UP_US {
+                let _ = w.tick(&mut e.regs, rt::ticks());
+            }
+            until_flip(e, Some(&mut w));
+        }
+        us_max = us_max.max(us_since(t0));
+        if !same {
+            f.seq += 1;
+            w.send(f.seq, shown);
+        }
+        p.go(e);
+        late += u32::from(!way.once && !rp_drv_mbx_display::flip_line(line(e)));
+        watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+        never += u32::from(!same && w.shown.is_none());
+        let before = w.judge.torn + w.judge.back;
+        on += before;
+        if way.once {
+            wait_line(e, &mut w, way.at);
+        } else {
+            until_flip(e, Some(&mut w));
+        }
+        f.seq += 1;
+        w.send(f.seq, f.sigs[1]);
+        p.end(e);
+        late += u32::from(!way.once && !rp_drv_mbx_display::flip_line(line(e)));
+        watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+        never += u32::from(w.shown.is_none());
+        off += w.judge.torn + w.judge.back - before;
+        missed += w.missed;
+    }
+    log!(
+        "  {name}, {} {}: bad refreshes coming on {on} of {} times, going off {off}; never shown {never}, missed {missed}, ended past the flip lines {late}; on at most {us_max} us after the set-up",
+        way.what,
+        way.at,
+        way.times
+    );
+}
+
 /// Stream register `off` as it stands, its stream off.
 fn e_off(e: &mut Engine<Mmio>, off: usize) -> u32 {
     e.regs.read32(off) & !(1 << 31)

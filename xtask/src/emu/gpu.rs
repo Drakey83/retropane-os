@@ -270,9 +270,10 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
         Ok("edge") => return boot_loader_glesfeat_edge(root),
         Ok("split") => return boot_loader_glesfeat_split(root),
         Ok("ends") => return boot_loader_glesfeat_ends(root),
+        Ok("own") => return boot_loader_glesfeat_own(root),
         Ok(other) => {
             return Err(format!(
-                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip, edge, split, ends or p"
+                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip, edge, split, ends, own or p"
             ));
         }
         Err(_) => {}
@@ -414,6 +415,28 @@ fn boot_loader_glesfeat_ends(root: &Path) -> Result<(), String> {
     })?;
     eprintln!("{log}");
     eprintln!("    glesfeat T OK: ran to its end, the planes put back, back at the loader");
+    Ok(())
+}
+
+/// Test U (`RP_GLESFEAT_OWN`: the OS's own plane changes) run to its end
+/// before the X51v does; as test E's, the counts mean nothing here.
+fn boot_loader_glesfeat_own(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_OWN", |log| {
+        for want in [
+            "U1 a layer 480x604 from row 36, the OS's way, set up at 642",
+            "U1 a layer 240x160 from row 240, CONTROL, all of it as before at 640",
+            "U2 a look's fade, off for 40 refreshes, set up at 640",
+            "U3 an opening, CONTROL, all of it as before at 640",
+            "U: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat U OK: ran to its end, the planes put back, back at the loader");
     Ok(())
 }
 
