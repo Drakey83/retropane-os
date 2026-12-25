@@ -202,3 +202,11 @@ each was proven on the X51v, not by the emulator.
   CPLD `0x1E`'s switch, and the chip's `TEMP0`/`TEMP1`, read back nothing
   meaningful. They are modellable: fixed values per switch setting, once
   measured on the X51v.
+- **Not modelled right (2026-12-25, `rp-power` docked and standby): the
+  PXA270's real-time clock and standby** (`hw/arm/pxa2xx.c`, for the next
+  release). `RTSR`'s write ORs the enables in, so none can be cleared; the
+  alarm is worked out from the value written, so clearing AL and setting
+  ALE in one write stops it; its time overflows 32 bits about 131 s after
+  the counter was last set. `PWRMODE` 2 is taken for deep idle: any
+  interrupt ends it, `PWER` isn't looked at, the 3.25 MHz timer runs on and
+  `PSSR` shows nothing. So a wake from standby is never shown there.

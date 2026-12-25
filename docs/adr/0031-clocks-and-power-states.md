@@ -143,6 +143,19 @@ PLL, which stops SD, USB, UART and I2S. Standby saves more and wakes on
 the same events, so deep idle has no niche unless step (c) shows standby's
 wake cost is too high for audio-off screen-off waits.
 
+**Standby built 2026-12-25, not run on the X51v (R136, R372):**
+`rp_hal_pxa27x::standby` (what is known of it: docs/hw/clocks.md section 3).
+One call always arms the real-time clock's alarm, at most an hour ahead, so
+it can't sleep without a way back; only the alarm and, if asked, the power
+button wake it; the power registers, the alarm and the interrupt masks are
+put back. `rp-power` with `RP_POWER_STANDBY` runs it four times, **with the
+owner present**: Dell never uses standby, so nothing has shown this board
+waking from it. Until then the OS sleeps in idle only.
+
+**Idle's turbo (D2 rule 2) built 2026-12-25:** `rt::idle_turbo_off` drops
+turbo around each sleep; in the OS behind `RP_TODAY_IDLE_SLOW` until the
+docked `rp-power` run gives the cost of each wake (R858).
+
 ### D4: timestamps: CP14 cycle counter where it fits, OS timer as the time base
 
 - **Wall time and deadlines stay on the OS timer** (OSCR0, 3.25 MHz, from
