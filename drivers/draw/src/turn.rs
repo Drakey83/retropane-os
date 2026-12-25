@@ -155,6 +155,32 @@ pub fn from_recipe(r: u32, b: (u32, u32), cover: Option<&[u32]>, out: &mut [u32]
     Some(())
 }
 
+/// The made sleeves' two colors: a station's tiles by its group (0 to 7),
+/// then a song's with no cover. No two begin with the same color, so the
+/// first alone names its pair ([`partner`]).
+pub const PAIRS: [(u32, u32); 9] = [
+    (0xFFDB_42A8, 0xFF29_9EDB),
+    (0xFF1A_295C, 0xFFDB_9433),
+    (0xFF1F_334D, 0xFF9E_BDDB),
+    (0xFF57_3D75, 0xFFF0_9E85),
+    (0xFF1A_0F4D, 0xFF33_DBC7),
+    (0xFF8F_4D1F, 0xFFF0_CC75),
+    (0xFF9E_141A, 0xFF33_3847),
+    (0xFFF5_851A, 0xFFCC_2452),
+    (0xFF3A_2E5C, 0xFF8A_7CB8),
+];
+
+/// The second color of the pair ([`PAIRS`]) `first` begins, 0 if none
+/// does. R1101 (the owner, 2026-12-24: "not all the music hero animation
+/// seem to show up in the recording but i think they showed up on the
+/// device ... its around the radio tests"): an app program's call carries
+/// a recipe's first two words alone, so a recording has the label's first
+/// color, and its turning bands played back as one flat color.
+#[must_use]
+pub fn partner(first: u32) -> u32 {
+    PAIRS.iter().find(|p| p.0 == first).map_or(0, |p| p.1)
+}
+
 /// Band `t` of eight from color `a` to `b`: a sleeve's and a label's where
 /// there is no cover (R1059: one flat color turned looks still).
 #[must_use]

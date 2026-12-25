@@ -111,17 +111,12 @@ pub fn paint_tile(k: u32, out: &mut [u32], side: usize) {
 /// A tile's two colors (LegacySync's sleeve's, `radio::sleeve::colors`).
 #[must_use]
 pub fn tile_colors(k: u32) -> (u32, u32) {
-    match k {
-        PLAIN => (super::SLEEVE, 0xFF8A_7CB8),
-        0 => (0xFFDB_42A8, 0xFF29_9EDB),
-        1 => (0xFF1A_295C, 0xFFDB_9433),
-        2 => (0xFF1F_334D, 0xFF9E_BDDB),
-        3 => (0xFF57_3D75, 0xFFF0_9E85),
-        4 => (0xFF1A_0F4D, 0xFF33_DBC7),
-        5 => (0xFF8F_4D1F, 0xFFF0_CC75),
-        6 => (0xFF9E_141A, 0xFF33_3847),
-        _ => (0xFFF5_851A, 0xFFCC_2452),
-    }
+    // (the recorder's player has the same table: R1101)
+    let pairs = &rp_app::turn::PAIRS;
+    pairs[match k {
+        PLAIN => 8,
+        k => k.min(7) as usize,
+    }]
 }
 
 /// The stations the dial holds, as it stands: the saved, or LegacySync's

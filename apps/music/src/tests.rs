@@ -288,6 +288,32 @@ fn library(n: u8) -> Vec<u8> {
     b
 }
 
+/// R1102 (the owner's card, 2026-12-24): an album whose name is longer than
+/// the list keeps is one album, not one a song; two that differ only past
+/// what is kept are two; artists the same.
+#[test]
+fn a_long_named_album_is_one_album() {
+    let long = "The Magic of Christmas: Songs From Call Me Claus";
+    let band = "The Philharmonic Orchestra of the Northern Isles";
+    let mut b = std::string::String::new();
+    for k in 0..14 {
+        b += &format!("{k}|Song {k}|{band}|{long}|{}|60\n", k + 1);
+    }
+    for (k, disc) in [(14, 1), (15, 2), (16, 1)] {
+        b += &format!("{k}|Song {k}|{band}|{long} (Live) Disc {disc}|{k}|60\n");
+    }
+    let mut lib = Box::new(core::mem::MaybeUninit::uninit());
+    let lib = crate::music_app::Library::make(&mut lib);
+    lib.take(b.as_bytes());
+    assert_eq!((lib.n, lib.na, lib.nr), (17, 3, 1));
+    let songs: Vec<u8> = lib.albums[..3].iter().map(|g| g.songs).collect();
+    assert_eq!(songs, [14, 2, 1]);
+    let mut out = [0; crate::FILES];
+    assert_eq!(lib.album_songs(0, &mut out), 14);
+    // one artist's albums, not "various artists"
+    assert!(lib.albums[..3].iter().all(|g| g.other == 0));
+}
+
 /// The menu opened as the page shows it: Now Playing's right softkey
 /// (R805), the band's three dots elsewhere.
 fn open_menu(p: &mut MusicApp) {
