@@ -204,6 +204,38 @@ mod image {
         let mut ran = false;
         let clean = rt::guarded(&mut || ran = true) && ran;
         let kept = core::hint::black_box(canary) == 0x5AFE_C0DE;
+        rp_image::catch_panics();
+        // R847: what a faulted call held is free again; a call inside
+        // another is its own (the fault comes back to it, the outer one
+        // still armed); a panic inside one ends it as a fault does.
+        static HELD: rt::Global<u32> = rt::Global::new(1);
+        static LENT: rt::Lend<u32> = rt::Lend::new();
+        let _ = LENT.put(2);
+        let probe = || {
+            let _ = core::hint::black_box(rt::fault_probe(core::hint::black_box(UNMAPPED)));
+        };
+        let held = !rt::guarded(&mut || {
+            HELD.with(|_| LENT.with(|_| probe()));
+        });
+        let again = HELD.with(|v| *v) == 1 && LENT.with(|v| *v) == Some(2);
+        let (mut inner, mut outer) = (false, false);
+        let nested = !rt::guarded(&mut || {
+            HELD.with(|_| inner = !rt::guarded(&mut || probe()));
+            outer = true;
+            probe();
+        }) && inner
+            && outer;
+        let panicked = !rt::guarded(&mut || {
+            HELD.with(|_| panic!("a guarded call's test panic"));
+        });
+        let (nk, _) = rt::guarded_fault();
+        let after = HELD.with(|v| *v) == 1 && !rt::in_guarded();
+        let _ = writeln!(
+            rp_hal_x51v::devices::RunLog,
+            "{MARKER}: guarded holds (R847): free after a fault {}, a call inside another its own {nested}, a panic caught {panicked} ({}), free after it {after}",
+            held && again,
+            nk.name()
+        );
         let _ = writeln!(
             rp_hal_x51v::devices::RunLog,
             "{MARKER}: guarded calls (R694): data abort caught {data}, prefetch abort caught {prefetch} ({} at {ppc:#010x}), undefined caught {undefined} ({}), a clean call returned {clean}, the caller's values kept {kept}",

@@ -1348,6 +1348,17 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
     if !log.contains("APPWALL PASS") {
         return Err(format!("today wall: not passed ({})", keep.display()));
     }
+    // The verdict is early in the run: an OS that froze or crashed after it
+    // passed here once (R847, a lock a faulted worker still held).
+    if let Some(l) = log
+        .lines()
+        .find(|l| l.starts_with("FAULT ") || l.contains("the image crashed"))
+    {
+        return Err(format!(
+            "today wall: the OS crashed after the check: {l} ({})",
+            keep.display()
+        ));
+    }
     // O5 P6b: the helper threads held to their grants, strictly, and none
     // touched a host outside them but the check's own one (R847): the
     // storage worker's first piece reads the display host's LCD controller,
@@ -1386,6 +1397,23 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
             "today wall: the storage worker's, the pen thread's and the sound thread's touches outside their hosts didn't each end their unit with the OS running on (R847) ({})",
             keep.display()
         ));
+    }
+    // R694, R847: a driver class's turn in the loop that faults, with the
+    // player's and Bluetooth's parts held, or fails a check: each ends that
+    // turn, rests as it should, and the loop runs on to its end
+    for want in [
+        "unit: Wi-Fi's turn ended by a DataAbort",
+        "(3 so far), the OS running on; again in 400 ms",
+        "PANIC the wall check's failed check",
+        "unit: the battery's reading ended by a Panic",
+        "hosts: the card left mid-read by a fault, read again: the same bytes",
+    ] {
+        if !log.contains(want) {
+            return Err(format!(
+                "today wall: no {want:?}: a driver's turn that faulted didn't end alone (R694) ({})",
+                keep.display()
+            ));
+        }
     }
     // and the grants are kept under the number each thread runs by (the
     // scheduler's: the loop 1, idle 2, helpers from 3): none on the loop or

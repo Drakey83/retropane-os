@@ -1024,6 +1024,8 @@ pub enum Fault {
     /// The program ran past the run limit its starter set (the soft
     /// watchdog, [`arm_run_limit`]) without checking in.
     RunLimit,
+    /// A panic inside a guarded call ([`abandon_guarded`]).
+    Panic,
 }
 
 impl Fault {
@@ -1036,6 +1038,7 @@ impl Fault {
             Self::PrefetchAbort => "PrefetchAbort",
             Self::DataAbort => "DataAbort",
             Self::RunLimit => "RunLimit",
+            Self::Panic => "Panic",
         }
     }
 }
@@ -1447,7 +1450,26 @@ static mut ABORT_HANDLER: Option<fn(Abort) -> bool> = None;
 /// instruction runs again. False reports it as a fault (the fault handler).
 /// The image must size an abort stack for it (`__abt_stack_size`, see
 /// `boot/link.x`).
+///
+/// # Panics
+/// It has none: an abort taken while the run limit reports would write over
+/// that report's own stack.
 pub fn set_abort_handler(f: fn(Abort) -> bool) {
+    unsafe extern "C" {
+        static __abt_stack_top: [u8; 0];
+        static __exc_stack_top: [u8; 0];
+    }
+    // SAFETY: linker symbols; only their addresses are taken.
+    let (abort, shared) = unsafe {
+        (
+            core::ptr::addr_of!(__abt_stack_top).addr(),
+            core::ptr::addr_of!(__exc_stack_top).addr(),
+        )
+    };
+    assert!(
+        core::hint::black_box(abort) != core::hint::black_box(shared),
+        "no abort stack"
+    );
     // SAFETY: called during setup, before any abort it could race with.
     unsafe { core::ptr::addr_of_mut!(ABORT_HANDLER).write(Some(f)) }
 }
@@ -1686,6 +1708,7 @@ pub(crate) fn report_fault(kind: Fault, addr: u32) -> ! {
         Fault::PrefetchAbort => 3,
         Fault::DataAbort => 4,
         Fault::RunLimit => 5,
+        Fault::Panic => 6,
     };
     rp_fault(code, addr)
 }
@@ -1697,6 +1720,7 @@ extern "C" fn rp_fault(kind: u32, addr: u32) -> ! {
         3 => Fault::PrefetchAbort,
         4 => Fault::DataAbort,
         5 => Fault::RunLimit,
+        6 => Fault::Panic,
         _ => Fault::Undefined,
     };
     // SAFETY: written once during setup, before any exception can occur.
@@ -3188,23 +3212,31 @@ rp_guard_call:
     @ never in QEMU, which doesn't check). r3 is scratch: kept for the
     @ count only.
     stmfd   sp!, {{r3-r11, lr}}
+    @ The guard this one is inside (R694: a loop's pass guarded, the apps
+    @ it calls guarded inside it): its way back and its catchers kept on
+    @ the stack.
     ldr     r2, =rp_guard_record
+    ldmia   r2, {{r4, r5}}
+    ldr     r12, =rp_guard
+    ldmia   r12, {{r6, r7}}
+    stmfd   sp!, {{r4-r7}}
     mrs     r3, cpsr
     stmia   r2, {{r3, sp}}
-    ldr     r2, =rp_guard
     adr     r3, rp_guard_undef
-    adr     r12, rp_guard_abort
-    stmia   r2, {{r3, r12}}             @ armed
+    adr     r4, rp_guard_abort
+    stmia   r12, {{r3, r4}}             @ armed
     mov     r3, r0
     mov     r0, r1
     blx     r3
     mov     r0, #1
-    @ The way out either way: disarmed, r0 the answer.
+    @ The way out either way: the outer guard back (none: disarmed), r0
+    @ the answer.
 rp_guard_out:
+    ldmfd   sp!, {{r4-r7}}
+    ldr     r2, =rp_guard_record
+    stmia   r2, {{r4, r5}}
     ldr     r2, =rp_guard
-    mov     r3, #0
-    mov     r12, #0
-    stmia   r2, {{r3, r12}}             @ disarmed
+    stmia   r2, {{r6, r7}}
     ldmfd   sp!, {{r3-r11, pc}}
     @ An undefined instruction inside (undefined mode, the faulting
     @ registers live, lr past the instruction): caught when it came from
@@ -3238,6 +3270,8 @@ rp_guard_abort:
     adr     lr, rp_guard_resume
     movs    pc, lr
     @ Back in SVC mode: the stack and interrupt mask as at the call.
+    .global rp_guard_resume
+    .type   rp_guard_resume, %function
 rp_guard_resume:
     ldr     r2, =rp_guard_record
     ldmia   r2, {{r3, sp}}
@@ -3270,8 +3304,36 @@ unsafe extern "C" {
 pub const GUARD_THREADS: usize = 16;
 
 /// Each thread's guarded call while another runs (R847): its catchers,
-/// its way back and its last fault, [`GUARD_ARMED`] then [`GUARD`].
-static mut GUARDS: [[u32; 6]; GUARD_THREADS] = [[0; 6]; GUARD_THREADS];
+/// its way back, its last fault and its token: [`GUARD_ARMED`], [`GUARD`],
+/// [`GUARD_NOW`].
+static mut GUARDS: [[u32; 7]; GUARD_THREADS] = [[0; 7]; GUARD_THREADS];
+
+/// The guarded call the running thread is in ([`crate::held::Live`]'s
+/// token; 0: in none). What it takes ([`crate::global`]) is marked with it,
+/// so a hold whose call a fault ended is known for what it is: nobody's.
+static mut GUARD_NOW: u32 = 0;
+
+/// The guarded calls under way, every thread's, nested ones too.
+static mut GUARD_LIVE: crate::held::Live = crate::held::Live::new();
+
+/// The mark of a hold taken now ([`crate::held`]).
+pub(crate) fn hold_mark() -> u32 {
+    // SAFETY: a word read; the switch keeps it the running thread's own.
+    // (Not volatile: in an image with no guarded calls nothing writes it,
+    // and the compiler drops the whole of this.)
+    crate::held::mark(unsafe { core::ptr::addr_of!(GUARD_NOW).read() })
+}
+
+/// Whether a hold so marked is someone's still: false once a fault ended
+/// the guarded call that took it. IRQs masked. (Inlined where it is asked,
+/// once: with no guarded calls in the image it is always so, and the
+/// compiler drops it.)
+#[inline]
+pub(crate) fn hold_live(mark: u32) -> bool {
+    // SAFETY: IRQs masked (the callers'): no guarded call begins or ends
+    // meanwhile.
+    unsafe { (*core::ptr::addr_of!(GUARD_LIVE)).live(mark) }
+}
 
 /// The guarded call is the running thread's alone (R847): at a switch
 /// from `from` to `to`, `from`'s kept and `to`'s put back. The record was
@@ -3293,6 +3355,7 @@ pub(crate) fn guard_switch(from: usize, to: usize) {
             (*record)[1],
             (*record)[2],
             (*record)[3],
+            core::ptr::addr_of!(GUARD_NOW).read(),
         ];
         if let Some(g) = (*core::ptr::addr_of_mut!(GUARDS)).get_mut(from) {
             *g = now;
@@ -3300,9 +3363,10 @@ pub(crate) fn guard_switch(from: usize, to: usize) {
         let next = (*core::ptr::addr_of!(GUARDS))
             .get(to)
             .copied()
-            .unwrap_or([0; 6]);
+            .unwrap_or([0; 7]);
         armed.write_volatile([next[0], next[1]]);
         record.write_volatile([next[2], next[3], next[4], next[5]]);
+        core::ptr::addr_of_mut!(GUARD_NOW).write_volatile(next[6]);
     }
 }
 
@@ -3328,20 +3392,31 @@ pub fn code_and_constants() -> core::ops::Range<usize> {
 }
 
 /// Runs `f` so that a fault inside it (a data or prefetch abort, an
-/// undefined instruction, in SVC mode) returns `false` here instead of
+/// undefined instruction, a panic, in SVC mode) returns `false` here instead of
 /// ending the image (R694; the owner, 2026-12-11: "make it restart instead
 /// of dying"): the stack goes back to where it was at the call, the
 /// callee-saved registers and the interrupt mask with it. What `f` had
 /// under way is abandoned: no destructor of its frames runs, so the caller
 /// must never call into what faulted again (`rp_app::guard::Guarded`).
-/// A guarded call inside another runs unguarded: the outer one covers it.
-/// Faults in IRQ or FIQ handlers, and the run limit, still end the image.
+/// What it held ([`crate::global::Global`], [`crate::global::Lend`]) is
+/// free again for the next to ask: a hold is marked with its guarded call,
+/// and a mark whose call has ended is nobody's. A guarded call inside
+/// another is its own: a fault in it comes back there, the outer one still
+/// armed. Faults in IRQ or FIQ handlers, and the run limit, still end the image.
 pub fn guarded(f: &mut dyn FnMut()) -> bool {
-    // SAFETY: a plain read; only this thread writes it.
-    if unsafe { core::ptr::addr_of!(GUARD_ARMED[0]).read_volatile() } != 0 {
-        f();
-        return true;
-    }
+    let was = irq_save();
+    // SAFETY: IRQs masked: the switch and other threads' guarded calls,
+    // these words' other users, can't run meanwhile.
+    let (outer, mine) = unsafe {
+        let now = core::ptr::addr_of_mut!(GUARD_NOW);
+        let outer = now.read_volatile();
+        // (none left: the call shares the outer one's mark, and what a
+        // fault in it held stays held, a panic at its next use)
+        let mine = (*core::ptr::addr_of_mut!(GUARD_LIVE)).begin();
+        now.write_volatile(mine.unwrap_or(outer));
+        (outer, mine)
+    };
+    irq_restore(was);
     let mut f = f;
     let context = core::ptr::addr_of_mut!(f).cast::<u8>();
     // SAFETY: `rp_guard_call` saves what AAPCS asks a callee to keep,
@@ -3350,7 +3425,66 @@ pub fn guarded(f: &mut dyn FnMut()) -> bool {
     // `rp_guard_resume`, which restores exactly that saved state and
     // returns 0 from the same call, so the Rust caller sees an ordinary
     // return either way.
-    unsafe { rp_guard_call(guard_trampoline, context) != 0 }
+    let ran = unsafe { rp_guard_call(guard_trampoline, context) != 0 };
+    let was = irq_save();
+    // SAFETY: as above.
+    unsafe {
+        if let Some(t) = mine {
+            (*core::ptr::addr_of_mut!(GUARD_LIVE)).end(t);
+        }
+        core::ptr::addr_of_mut!(GUARD_NOW).write_volatile(outer);
+    }
+    irq_restore(was);
+    ran
+}
+
+/// Ends the running thread's guarded call as a fault does (a panic inside
+/// it: `kind`, at `pc`): never returns then. Returns when there is no
+/// guarded call to end: none under way, or not the thread's own code (an
+/// interrupt or exception handler, whose fault still ends the image).
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub fn abandon_guarded(kind: Fault, pc: u32) {
+    let cpsr: u32;
+    // SAFETY: reading CPSR has no side effects.
+    unsafe { core::arch::asm!("mrs {}, cpsr", out(reg) cpsr, options(nostack, nomem)) };
+    // SAFETY: a plain read; the switch keeps it the running thread's own.
+    let armed = unsafe { core::ptr::addr_of!(GUARD_ARMED[0]).read_volatile() };
+    if armed == 0 || cpsr & 0x1F != 0x13 {
+        return;
+    }
+    note_guarded_fault(kind, pc);
+    // SAFETY: `rp_guard_resume` is the way back armed by this thread's innermost
+    // `rp_guard_call`, still on this stack: it restores the stack, the
+    // registers and the interrupt mask kept there, as after a fault. In SVC
+    // mode, as it expects.
+    unsafe { core::arch::asm!("b rp_guard_resume", options(noreturn)) }
+}
+
+/// What ends a guarded call that panicked: an image's crash path sets it if
+/// it runs guarded calls; in every other image nothing does, and the compiler
+/// drops the panic handler's question with all it would call.
+static mut UNIT_PANICKED: Option<fn(&core::panic::PanicInfo)> = None;
+
+/// `end` asked first at every panic ([`unit_panicked`]).
+pub fn set_unit_panicked(end: fn(&core::panic::PanicInfo)) {
+    // SAFETY: written during setup, before a panic could read it.
+    unsafe { core::ptr::addr_of_mut!(UNIT_PANICKED).write(Some(end)) }
+}
+
+/// The panic handler's first step: ends the guarded call the panic is in,
+/// never returning then; returns when the panic is the image's.
+pub fn unit_panicked(info: &core::panic::PanicInfo) {
+    // SAFETY: a plain read of a word written once during setup.
+    if let Some(end) = unsafe { core::ptr::addr_of!(UNIT_PANICKED).read() } {
+        end(info);
+    }
+}
+
+/// Whether the running thread is in a guarded call.
+#[must_use]
+pub fn in_guarded() -> bool {
+    // SAFETY: a plain read; the switch keeps it the running thread's own.
+    unsafe { core::ptr::addr_of!(GUARD_ARMED[0]).read_volatile() != 0 }
 }
 
 /// A fault of the guarded call's that its caller caught another way (an
@@ -3359,6 +3493,7 @@ pub fn note_guarded_fault(kind: Fault, pc: u32) {
     let k = match kind {
         Fault::Undefined => 1,
         Fault::PrefetchAbort => 3,
+        Fault::Panic => 6,
         _ => 4,
     };
     // SAFETY: plain writes of the record's last words, which only a guarded
@@ -3382,6 +3517,7 @@ pub fn guarded_fault() -> (Fault, u32) {
     let kind = match kind {
         1 => Fault::Undefined,
         3 => Fault::PrefetchAbort,
+        6 => Fault::Panic,
         _ => Fault::DataAbort,
     };
     (kind, pc)

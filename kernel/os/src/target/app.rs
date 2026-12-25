@@ -225,6 +225,7 @@ pub fn call_app(entry: u32, sp: u32, args: [u32; 4], asks: &mut user::Answer<'_>
         user::forget_call(me);
     }
     CALL.with(|c| c[me] = (true, false));
+    let held = super::game::holds();
     let back = ASKS[me].during(asks, || {
         rt::guarded(&mut || {
             let _ = user::call_user(me, entry, sp, args);
@@ -232,6 +233,8 @@ pub fn call_app(entry: u32, sp: u32, args: [u32; 4], asks: &mut user::Answer<'_>
     });
     if !back {
         user::forget_call(me);
+        // (a fault in the shell's own answer to a request)
+        super::game::let_go(held);
     }
     let faulted = CALL
         .with(|c| core::mem::replace(&mut c[me], (false, false)))

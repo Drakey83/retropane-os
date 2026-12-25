@@ -1491,6 +1491,7 @@ mod image {
     use checks::*;
     mod rooms;
     mod system;
+    mod turn;
     mod wall;
     mod walled;
     #[allow(clippy::wildcard_imports)]
@@ -2880,6 +2881,8 @@ mod image {
         if REPLAY_REALTIME {
             gfx.set_row_ticks(rt::ticks);
         }
+        // a panic in a driver's guarded turn ends that turn (R847)
+        rp_image::catch_panics();
         if CLOCK_TOP {
             rp_image::on_crash(clock_put_back);
             clock_top(gfx, "at start");
@@ -4353,6 +4356,7 @@ mod image {
             z_shell,
             z_compositor,
         };
+        use rp_today::units::Unit;
         loop {
             rt::check_in();
             // An app that faulted since the last pass: closed, and logged
@@ -4628,58 +4632,66 @@ mod image {
             {
                 sound::with(|p| sound::bt(|bt| music_button(w, p.music, card, bt, now_ms as u32)));
             }
-            bt_input_pass(
-                &mut audio,
-                &mut ls.spare_cpld,
-                &mut *shell,
-                &gpio,
-                &mut *card,
-                now_ms,
-                &mut ls.radio_us,
-                &mut ls.input_ms,
-                &mut back,
-                &mut key_act,
-                &mut key_redraw,
-                &mut *gfx,
-                &mut *ls.trail,
-            );
-            if USB_HOST {
-                usb_host_pass(
-                    &mut ls.usb,
+            let _ = turn::turn(Unit::Bluetooth, now_ms, || {
+                bt_input_pass(
+                    &mut audio,
+                    &mut ls.spare_cpld,
                     &mut *shell,
+                    &gpio,
                     &mut *card,
                     now_ms,
+                    &mut ls.radio_us,
                     &mut ls.input_ms,
                     &mut back,
                     &mut key_act,
                     &mut key_redraw,
                     &mut *gfx,
-                );
+                    &mut *ls.trail,
+                )
+            });
+            if USB_HOST {
+                let _ = turn::turn(Unit::Usb, now_ms, || {
+                    usb_host_pass(
+                        &mut ls.usb,
+                        &mut *shell,
+                        &mut *card,
+                        now_ms,
+                        &mut ls.input_ms,
+                        &mut back,
+                        &mut key_act,
+                        &mut key_redraw,
+                        &mut *gfx,
+                    )
+                });
             }
-            battery_pass(
-                &mut audio,
-                &mut ls.spare_cpld,
-                &mut ls.gauge,
-                now_ms,
-                &mut ls.batt_odd,
-                &mut ls.fuel,
-                &mut ls.heat,
-                &gpio,
-                &mut ls.rate_was,
-                &mut *shell,
-            );
+            let _ = turn::turn(Unit::Battery, now_ms, || {
+                battery_pass(
+                    &mut audio,
+                    &mut ls.spare_cpld,
+                    &mut ls.gauge,
+                    now_ms,
+                    &mut ls.batt_odd,
+                    &mut ls.fuel,
+                    &mut ls.heat,
+                    &gpio,
+                    &mut ls.rate_was,
+                    &mut *shell,
+                )
+            });
             trace_mark(&mut ls, 21);
-            wifi_loop_pass(
-                &mut ls.wifi,
-                &mut audio,
-                &mut ls.spare_cpld,
-                &mut *shell,
-                &gpio,
-                &mut *card,
-                now_ms,
-                &mut key_redraw,
-                &mut ls.radio_us,
-            );
+            let _ = turn::turn(Unit::Wifi, now_ms, || {
+                wifi_loop_pass(
+                    &mut ls.wifi,
+                    &mut audio,
+                    &mut ls.spare_cpld,
+                    &mut *shell,
+                    &gpio,
+                    &mut *card,
+                    now_ms,
+                    &mut key_redraw,
+                    &mut ls.radio_us,
+                )
+            });
             trace_mark(&mut ls, 22);
             if WALL_TEST && now_ms > 5000 {
                 back = true;
@@ -4708,13 +4720,15 @@ mod image {
                 now_ms as u32,
             );
             trace_mark(&mut ls, 23);
-            music_loop_pass(
-                now_ms,
-                &mut *shell,
-                &mut audio,
-                &mut *card,
-                &mut ls.card_tried,
-            );
+            let _ = turn::turn(Unit::Music, now_ms, || {
+                music_loop_pass(
+                    now_ms,
+                    &mut *shell,
+                    &mut audio,
+                    &mut *card,
+                    &mut ls.card_tried,
+                )
+            });
             trace_mark(&mut ls, 24);
             // Today's Wireless card (R665): the radios as they are now.
             let cpld = match audio.as_mut() {
@@ -5087,13 +5101,15 @@ mod image {
             // R1049: a key pressed for the player acts now, and its sound
             // stops or starts in this same pass
             if player_words_pass(&mut *shell, &mut ls, &mut *card, now_ms) {
-                music_loop_pass(
-                    now_ms,
-                    &mut *shell,
-                    &mut audio,
-                    &mut *card,
-                    &mut ls.card_tried,
-                );
+                let _ = turn::turn(Unit::Music, now_ms, || {
+                    music_loop_pass(
+                        now_ms,
+                        &mut *shell,
+                        &mut audio,
+                        &mut *card,
+                        &mut ls.card_tried,
+                    )
+                });
             }
 
             if crate::osradio::CHECKING && crate::osradio::check_over(now_ms) {
@@ -5159,13 +5175,16 @@ mod image {
                 }
                 (s, _) => s,
             });
-            let ringing = chime_pass(
-                &sound_now,
-                &mut audio,
-                &mut *ls.recording,
-                &mut *card,
-                now_ms,
-            );
+            let ringing = turn::turn(Unit::Chime, now_ms, || {
+                chime_pass(
+                    &sound_now,
+                    &mut audio,
+                    &mut *ls.recording,
+                    &mut *card,
+                    now_ms,
+                )
+            })
+            .unwrap_or(false);
             trace_mark(&mut ls, 25);
             leave_pass(
                 back,
@@ -5202,23 +5221,25 @@ mod image {
             // shown, else from the default (a pulled card: no gap, no box).
             let still = !pen_down && !shell.animating() && !shell.needs_frame() && !gfx.busy();
             let rest = still || (shell.sky_live() && !pen_down && !gfx.busy());
-            organiser_pass(
-                now_ms,
-                still,
-                rest,
-                &ls.org,
-                &mut *card,
-                &mut *shell,
-                &mut ls.org_load,
-                &mut *ls.org_buf,
-                &mut ls.org_saved,
-                &mut ls.org_stall_logged,
-                &ls.org_card,
-                ls.recording.live.as_ref().map(|l| {
-                    let n = l.name.iter().position(|&b| b == 0).unwrap_or(l.name.len());
-                    &l.name[..n]
-                }),
-            );
+            let _ = turn::turn(Unit::Card, now_ms, || {
+                organiser_pass(
+                    now_ms,
+                    still,
+                    rest,
+                    &ls.org,
+                    &mut *card,
+                    &mut *shell,
+                    &mut ls.org_load,
+                    &mut *ls.org_buf,
+                    &mut ls.org_saved,
+                    &mut ls.org_stall_logged,
+                    &ls.org_card,
+                    ls.recording.live.as_ref().map(|l| {
+                        let n = l.name.iter().position(|&b| b == 0).unwrap_or(l.name.len());
+                        &l.name[..n]
+                    }),
+                )
+            });
             // The open program's card question (rp_today::cardfiles: an
             // import's list of files, a file, an export written), answered
             // here with no dock, in the RAM pool while no network answer
@@ -5260,19 +5281,21 @@ mod image {
             // frame (R541: a page's icons never pop in again); one not
             // kept is read from the card then, once.
             let mut serve = 16u8;
-            card_asks_pass(
-                card_free,
-                ahead_free,
-                serve_now,
-                shell,
-                &mut ls,
-                &mut ask_cache,
-                &mut serve,
-                &mut *card,
-                now_ms,
-            );
+            let _ = turn::turn(Unit::Card, now_ms, || {
+                card_asks_pass(
+                    card_free,
+                    ahead_free,
+                    serve_now,
+                    shell,
+                    &mut ls,
+                    &mut ask_cache,
+                    &mut serve,
+                    &mut *card,
+                    now_ms,
+                )
+            });
             if !pen_down && !shell.animating() && !gfx.busy() {
-                art_keep_pass(&mut *card, now_ms);
+                let _ = turn::turn(Unit::Card, now_ms, || art_keep_pass(&mut *card, now_ms));
             }
             trace_mark(&mut ls, 26);
             serve_now = false;
@@ -5399,19 +5422,21 @@ mod image {
                 }
             }
 
-            relay_pass(
-                &mut ls,
-                now_ms,
-                shell,
-                &mut kept,
-                &mut radar,
-                &mut *def_file,
-                &mut *maker,
-                &mut radar_job,
-                &mut *gfx,
-                &mut spans_shown,
-                &mut *card,
-            );
+            let _ = turn::turn(Unit::Relay, now_ms, || {
+                relay_pass(
+                    &mut ls,
+                    now_ms,
+                    shell,
+                    &mut kept,
+                    &mut radar,
+                    &mut *def_file,
+                    &mut *maker,
+                    &mut radar_job,
+                    &mut *gfx,
+                    &mut spans_shown,
+                    &mut *card,
+                )
+            });
             trace_mark(&mut ls, 30);
             // The link's state for the open program: up, or down past the
             // grace (no relay yet, the cable out, no USB at all).

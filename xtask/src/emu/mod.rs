@@ -65,8 +65,13 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 pub const QEMU_RELEASE: &str = "rp-v0.55.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
-/// How long an image gets to print its success marker.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long an image gets to print its success marker. 60 s since
+/// 2026-12-25 (was 20; as R990): with four other sessions' emulators on the
+/// PC the loader alone took 17-22 s to say it was ready (551 ms by its own
+/// clock, with and without that day's change), and `emu-crash` stopped at
+/// another image each run. A hang still ends here; how fast an image starts
+/// is judged by its budget, not by this.
+const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Must match `rp_hello::MARKER`.
 const HELLO_MARKER: &str = "RETROPANE-HELLO-OK";

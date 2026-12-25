@@ -151,6 +151,17 @@ pub(crate) fn irq_save() -> bool {
     true
 }
 
+/// The mark of a hold ([`crate::held`]): a game has no guarded calls (a
+/// fault ends it whole), so every hold is live until given back.
+pub(crate) fn hold_mark() -> u32 {
+    crate::held::OUTSIDE
+}
+
+/// As [`hold_mark`]: always.
+pub(crate) fn hold_live(_: u32) -> bool {
+    true
+}
+
 /// Unmasks if `was_enabled`; a beat that came while masked runs now.
 pub(crate) fn irq_restore(was_enabled: bool) {
     if was_enabled {
@@ -465,6 +476,8 @@ pub enum Fault {
     DataAbort,
     /// The run limit.
     RunLimit,
+    /// A panic (the kernel ends the game).
+    Panic,
 }
 
 impl Fault {
@@ -477,6 +490,7 @@ impl Fault {
             Self::PrefetchAbort => "PrefetchAbort",
             Self::DataAbort => "DataAbort",
             Self::RunLimit => "RunLimit",
+            Self::Panic => "Panic",
         }
     }
 }

@@ -2252,7 +2252,11 @@ impl<T> ShellShared<T> {
     /// its mutex given back either way ([`rt::Lend::with_guarded`]).
     pub fn with_guarded<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<Option<R>> {
         let m = self.enter();
+        let held = holds();
         let r = self.cell.with_guarded(f);
+        if matches!(r, Some(None)) {
+            let_go(held);
+        }
         Self::leave(m);
         r
     }
@@ -2271,13 +2275,18 @@ impl<T> ShellShared<T> {
         let m = self.enter();
         let o = other.lock.with(|l| *l);
         let free = o.is_none_or(ShellMutex::try_lock);
+        let held = holds();
         let r = if free {
-            let r = self.cell.with_guarded_and(&other.cell, f);
-            Self::leave(o);
-            r
+            self.cell.with_guarded_and(&other.cell, f)
         } else {
             self.cell.with_guarded(|v| f(v, None))
         };
+        if matches!(r, Some(None)) {
+            let_go(held);
+        }
+        if free {
+            Self::leave(o);
+        }
         Self::leave(m);
         r
     }
@@ -2289,6 +2298,48 @@ impl<T> ShellShared<T> {
         if let Some(m) = m {
             m.unlock();
         }
+    }
+}
+
+/// The shell's mutexes the running thread holds now, for [`let_go`].
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn holds() -> u64 {
+    SCHED.with(|s| s.holds())
+}
+
+/// `f` as a guarded unit of work of the running thread's (R694, R847:
+/// a driver class's turn in the shell's loop): whether it returned. A fault
+/// or a panic in it ends it alone; every mutex and value it held is free
+/// again (`rt::guarded_fault` says what it was).
+///
+/// # Panics
+/// The fault was in the scheduler's own code.
+#[inline(never)]
+#[optimize(size)]
+pub fn guarded_unit(f: &mut dyn FnMut()) -> bool {
+    let held = holds();
+    let ran = rt::guarded(f);
+    if !ran {
+        let_go(held);
+    }
+    ran
+}
+
+/// The running thread's guarded unit of work ended by a fault (R847): the
+/// mutexes it took since `before` given back, or the next thread to ask
+/// for one waits for ever (storage's worker reads a song with the player's
+/// parts held). What they guard is free by its own mark ([`rt::Lend`]).
+///
+/// # Panics
+/// The fault was in the scheduler's own code: its queues may be half
+/// changed, so the OS starts again instead of running on them.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn let_go(before: u64) {
+    assert!(!SCHED.taken(), "a fault inside the scheduler");
+    if SCHED.with(|s| s.let_go(before)) {
+        reschedule_masked();
     }
 }
 

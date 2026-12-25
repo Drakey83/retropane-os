@@ -3683,7 +3683,11 @@ mod image {
         } else {
             None
         };
+        if restart.is_none() && last_run.as_ref().is_some_and(|r| r.crashed && !r.handover) {
+            let _ = uart.write_str("OS: it crashed, nothing is started again\n");
+        }
         if let Some(n) = restart {
+            let _ = uart.write_str("OS: it crashed, starting it again\n");
             let _ = writeln!(
                 log,
                 "RetroPane crashed: starting it again ({n} of {})",

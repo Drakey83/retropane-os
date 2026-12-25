@@ -4200,6 +4200,28 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
+        name: "R847: a faulted unit gives back what it held before it began too",
+        file: "kernel/sched/src/lib.rs",
+        from: "let mut since = self.holds() & !before;",
+        to: "let mut since = self.holds();",
+        check: Check::Host(&[
+            "-p",
+            "rp-kernel-sched",
+            "a_faulted_unit_gives_back_what_it_took_and_no_more",
+        ]),
+    },
+    Mutant {
+        name: "R847: a hold left by a faulted call still counts as held",
+        file: "hal/pxa27x/src/held.rs",
+        from: "mark == OUTSIDE || self.calls[(mark >> 1 & 0xF) as usize] == mark",
+        to: "mark != 0",
+        check: Check::Host(&[
+            "-p",
+            "rp-hal-pxa27x",
+            "a_hold_is_nobody_s_once_its_call_ends",
+        ]),
+    },
+    Mutant {
         name: "lz4: the compress loop inlined back into its caller's 8 KiB frame",
         file: "lib/lz4/src/lib.rs",
         from: "#[inline(never)]

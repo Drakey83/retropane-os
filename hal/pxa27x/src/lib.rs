@@ -39,6 +39,7 @@ pub mod handback;
 pub mod handoff;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod heap;
+pub(crate) mod held;
 pub mod hosts;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod iwmmxt;
