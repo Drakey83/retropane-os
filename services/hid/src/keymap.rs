@@ -134,6 +134,49 @@ const PUNCT: [(u8, u8); 12] = [
 ];
 const SHIFTED_DIGITS: &[u8; 10] = b"!@#$%^&*()";
 
+/// Keys a [`KeyMap`] names: usages 0x04-0x38, then 0x64 (the key beside the
+/// left Shift that US keyboards lack).
+pub const MAP_KEYS: usize = 54;
+
+/// A national layout: what each key types plain, with Shift and with AltGr
+/// (UTF-16 units, 0 for nothing). Without one, the US layout above.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyMap {
+    /// Plain, Shift, AltGr.
+    pub levels: [[u16; MAP_KEYS]; 3],
+}
+
+impl KeyMap {
+    /// Usage `u`'s place in a level.
+    #[must_use]
+    pub const fn slot(u: u8) -> Option<usize> {
+        match u {
+            0x04..=0x38 => Some((u - 0x04) as usize),
+            0x64 => Some(MAP_KEYS - 1),
+            _ => None,
+        }
+    }
+
+    /// The character for usage `u`. Caps Lock turns only letters (a pair
+    /// whose Shift is its own capital), as Windows' layouts do.
+    fn typed(&self, u: u8, shift: bool, caps: bool, altgr: bool) -> Option<u8> {
+        let i = Self::slot(u)?;
+        let (plain, upper) = (self.levels[0][i], self.levels[1][i]);
+        let letter =
+            matches!(plain, 0x61..=0x7A | 0xE0..=0xF6 | 0xF8..=0xFE) && plain - 0x20 == upper;
+        let c = if altgr {
+            self.levels[2][i]
+        } else if shift != (caps && letter) {
+            upper
+        } else {
+            plain
+        };
+        // the shell's text is ASCII so far (docs/reminders.md): a letter it
+        // can't hold types nothing rather than another letter
+        u8::try_from(c).ok().filter(|c| (0x20..0x7F).contains(c))
+    }
+}
+
 /// The keyboard's lights output report byte: Num Lock (bit 0), Caps Lock
 /// (bit 1).
 pub const LED_CAPS: u8 = 0x02;
@@ -169,11 +212,25 @@ impl Keys {
     /// A new state from the device at `ms`: the actions, in order; returns
     /// whether the lights changed (send [`Self::leds`]).
     pub fn report(&mut self, now: &State, ms: u32, out: &mut dyn FnMut(Action)) -> bool {
+        self.report_in(None, now, ms, out)
+    }
+
+    /// [`Self::report`] in a national layout: its letters, its AltGr (the
+    /// right Alt), and Ctrl's shortcuts by the letter on the key (Undo is
+    /// Ctrl and the key that types Z, wherever that is).
+    pub fn report_in(
+        &mut self,
+        map: Option<&KeyMap>,
+        now: &State,
+        ms: u32,
+        out: &mut dyn FnMut(Action),
+    ) -> bool {
         let before = self.last;
         let mut leds = false;
         let shift = Self::held(now, u::LSHIFT, u::RSHIFT);
         let ctrl = Self::held(now, u::LCTRL, u::RCTRL);
-        let alt = Self::held(now, u::LALT, u::RALT);
+        let altgr = map.is_some() && now.key(u::RALT);
+        let alt = now.key(u::LALT) || (now.key(u::RALT) && !altgr);
         let gui_now = Self::held(now, u::LGUI, u::RGUI);
         let gui_before = Self::held(&before, u::LGUI, u::RGUI);
         for (usage, pressed) in crate::changes(&before, now) {
@@ -199,7 +256,12 @@ impl Keys {
             let action = if alt && usage == u::TAB {
                 Some(Action::SwitchApps)
             } else if ctrl {
-                match usage {
+                // the US key that types the same letter
+                let letter = map
+                    .and_then(|m| m.typed(usage, false, false, false))
+                    .filter(u8::is_ascii_lowercase)
+                    .map_or(usage, |c| c - b'a' + u::A);
+                match letter {
                     0x06 => Some(Action::Copy),
                     0x1B => Some(Action::Cut),
                     0x19 => Some(Action::Paste),
@@ -210,7 +272,13 @@ impl Keys {
                 // Other Windows- and Alt-chords: nothing yet.
                 None
             } else {
-                self.plain(usage, shift)
+                match map {
+                    Some(m) if usage != u::SPACE && KeyMap::slot(usage).is_some() => m
+                        .typed(usage, shift, self.caps, altgr)
+                        .map(Action::Char)
+                        .or_else(|| self.control_key(usage)),
+                    _ => self.plain(usage, shift),
+                }
             };
             if let Some(a) = action {
                 out(a);
@@ -270,6 +338,14 @@ impl Keys {
                 self.repeat = Some((usage, a, next.wrapping_add(REPEAT_EVERY)));
             }
         }
+    }
+
+    /// Enter, Esc, Backspace and Tab: the same in every layout, among the
+    /// usages a [`KeyMap`] spans.
+    fn control_key(&self, usage: u8) -> Option<Action> {
+        matches!(usage, u::ENTER | u::ESC | u::BACKSPACE | u::TAB)
+            .then(|| self.plain(usage, false))
+            .flatten()
     }
 
     /// A key with no Ctrl, Alt or Windows key held.

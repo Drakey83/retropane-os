@@ -2,8 +2,10 @@
 //! and Android's `interop_database.conf` into the card's tables. Every row
 //! is accounted for: kept, merged, or skipped with its reason counted.
 
+use crate::usb::{ANY, KEYS_RECORD, Layout, USB_RECORD, Usb, flag};
 use crate::{
-    KIND_PADS, KIND_QUIRKS, NAMES, PAD_RECORD, Pad, QUIRK_RECORD, Quirk, by, header, quirk, source,
+    KIND_KEYS, KIND_PADS, KIND_QUIRKS, KIND_USB, NAMES, PAD_RECORD, Pad, QUIRK_RECORD, Quirk, by,
+    header, quirk, source,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -282,4 +284,123 @@ pub fn quirks(text: &str) -> (Vec<u8>, Report) {
     }
     rep.kept = out.len();
     (v, rep)
+}
+
+/// Our USB list (`lists/usb.txt`) packed: `vvvv:pppp flag... # why`, with
+/// `*` for every product of a vendor. A row with no reason is refused: the
+/// list holds only what a device was seen to need.
+pub fn usb(text: &str) -> Result<Vec<u8>, String> {
+    let mut out: BTreeMap<(u16, u16), Usb> = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        let bad = |why: &str| format!("the USB list, line {}: {why}", n + 1);
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (row, why) = line.split_once('#').unwrap_or((line, ""));
+        if why.trim().is_empty() {
+            return Err(bad("no reason given"));
+        }
+        let mut f = row.split_whitespace();
+        let (v, p) = f
+            .next()
+            .and_then(|i| i.split_once(':'))
+            .ok_or_else(|| bad("no vendor:product"))?;
+        let vendor = hex16(v).ok_or_else(|| bad("the vendor"))?;
+        let product = if p == "*" {
+            ANY
+        } else {
+            hex16(p)
+                .filter(|p| *p != ANY)
+                .ok_or_else(|| bad("the product"))?
+        };
+        let mut r = Usb {
+            vendor,
+            product,
+            flags: 0,
+            country: 0,
+        };
+        for w in f {
+            if let Some(c) = w.strip_prefix("country=") {
+                r.country = c.parse().map_err(|_| bad("the country"))?;
+            } else {
+                let i = flag::NAMES.iter().position(|x| *x == w);
+                r.flags |= 1 << i.ok_or_else(|| bad("a flag not known"))?;
+            }
+        }
+        if out.insert((vendor, product), r).is_some() {
+            return Err(bad("a second row for the same IDs"));
+        }
+    }
+    let mut b = header(KIND_USB, USB_RECORD, out.len() as u32).to_vec();
+    for r in out.values() {
+        b.extend_from_slice(&r.to_bytes());
+    }
+    Ok(b)
+}
+
+/// Each row of keys on a layout's drawing, by usage, left to right.
+const ROWS: [&[u8]; 4] = [
+    &[
+        0x35, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E,
+    ],
+    &[
+        0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30,
+    ],
+    &[
+        0x04, 0x16, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x32,
+    ],
+    &[
+        0x64, 0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38,
+    ],
+];
+
+/// Our layouts (`lists/keys.txt`) packed: `[name] country=n`, then twelve
+/// rows as the keys sit: the four rows plain, with Shift, with AltGr; a
+/// middle dot for a key that types nothing there.
+pub fn keys(text: &str) -> Result<Vec<u8>, String> {
+    let mut out: BTreeMap<u8, Layout> = BTreeMap::new();
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"));
+    while let Some(head) = lines.next() {
+        let (name, country) = head
+            .strip_prefix('[')
+            .and_then(|h| h.split_once("] country="))
+            .and_then(|(n, c)| Some((n, c.parse::<u8>().ok().filter(|c| *c > 0)?)))
+            .ok_or_else(|| format!("the layouts: not a heading: {head}"))?;
+        let mut l = Layout::new(country, name);
+        for (level, map) in l.map.levels.iter_mut().enumerate() {
+            for (r, keys) in ROWS.iter().enumerate() {
+                let bad = |why: &str| format!("the {name} layout, level {level} row {r}: {why}");
+                let row: Vec<char> = lines
+                    .next()
+                    .ok_or_else(|| bad("missing"))?
+                    .chars()
+                    .collect();
+                if row.len() != keys.len() {
+                    return Err(bad(&format!("{} keys, not {}", row.len(), keys.len())));
+                }
+                for (&c, &u) in row.iter().zip(*keys) {
+                    let c = if c == '\u{b7}' { '\0' } else { c };
+                    let v = u16::try_from(u32::from(c)).map_err(|_| bad("past UTF-16's units"))?;
+                    let slot = |u| rp_hid::keymap::KeyMap::slot(u).ok_or_else(|| bad("a usage"));
+                    map[slot(u)?] = v;
+                    if u == 0x32 {
+                        // keyboards say either for the same key
+                        map[slot(0x31)?] = v;
+                    }
+                }
+            }
+        }
+        if out.insert(country, l).is_some() {
+            return Err(format!("the layouts: country {country} twice"));
+        }
+    }
+    let mut b = header(KIND_KEYS, KEYS_RECORD, out.len() as u32).to_vec();
+    for l in out.values() {
+        b.extend_from_slice(&l.to_bytes());
+    }
+    Ok(b)
 }

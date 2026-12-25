@@ -1189,6 +1189,8 @@ What it means for us:
 
 ## USB host
 
+*The driver and what the X51v must still show: [uhc.md](uhc.md).*
+
 | Fact | Confidence | Evidence |
 |---|---|---|
 | **Windows Mobile has no USB host drivers on the X51v**: only the function side (`usbfndrv.dll`, `SerialUSBFn.dll`); no OHCI, hub or class drivers | confirmed (static) | (D) file list and registry |

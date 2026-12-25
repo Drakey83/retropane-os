@@ -1997,6 +1997,20 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
     mem: &mut M,
     epoch: u32,
 ) {
+    pointer_plane(&mut b.arrow, &mut b.shown, at, regs, mem, epoch);
+}
+
+/// [`bt_pointer`] for any mouse: `arrow` and `shown` are its owner's
+/// ([`Bt::arrow`], [`Bt::shown`]; the USB host's, ADR-0033 R4).
+#[inline]
+pub(super) fn pointer_plane<R: rp_hal_api::RegisterBus, M: LocalMem>(
+    arrow: &mut Option<u32>,
+    shown: &mut bool,
+    at: Option<(u16, u16, u8)>,
+    regs: &mut R,
+    mem: &mut M,
+    epoch: u32,
+) {
     use rp_drv_mbx_display::layers::{CursorPic, cursor_hide, cursor_move, cursor_show};
     let pic = CursorPic {
         at: rp_vram_map::CURSOR.at,
@@ -2004,9 +2018,9 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
     };
     match at {
         Some((x, y, alpha)) => {
-            if b.arrow != Some(epoch) {
+            if *arrow != Some(epoch) {
                 // after a game the cursor plane is set up again too
-                b.shown &= b.arrow.is_none();
+                *shown &= arrow.is_none();
                 // a row (16 words) at a time: no 2 KB array on the stack
                 for (r, row) in rp_shell::pointer::PICTURE
                     .chunks_exact(rp_shell::pointer::SIDE)
@@ -2018,14 +2032,14 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
                     }
                     mem.store(pic.at as usize + r * rp_shell::pointer::SIDE * 2, &words);
                 }
-                b.arrow = Some(epoch);
+                *arrow = Some(epoch);
             }
-            if b.shown {
+            if *shown {
                 cursor_move(regs, x, y, alpha);
             } else {
                 let before = rp_drv_mbx_display::layers::slots(regs);
                 let under = cursor_show(regs, pic, x, y, alpha);
-                b.shown = true;
+                *shown = true;
                 // R952: the planes' slots as the pointer appears (GSCADR,
                 // VSCADR, HCSIZE before, then after), and DINTRS's underrun
                 // bits as the plane went on (6 the cursor's: the flash)
@@ -2037,9 +2051,9 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
                 );
             }
         }
-        None if b.shown => {
+        None if *shown => {
             cursor_hide(regs);
-            b.shown = false;
+            *shown = false;
         }
         None => {}
     }

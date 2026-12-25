@@ -649,6 +649,10 @@ pub(super) fn act_pass(
                         w.bluetooth(false);
                         w.trial_rx(true);
                     }
+                    // the USB host writes into the shell's RAM, frozen next
+                    if USB_HOST {
+                        usb_host_stop(&mut ls.usb, shell);
+                    }
                     // (the game checks in in the loop's place: R796)
                     rt::loop_watch_off();
                     let (outcome, costs) = rp_kernel_os::run_game(&mut rp_kernel_os::Game {
@@ -674,6 +678,9 @@ pub(super) fn act_pass(
                             }
                         }
                     });
+                    if USB_HOST {
+                        usb_host_again(&mut ls.usb, now_ms as u32);
+                    }
                     if wifi_back {
                         crate::oswifi::queue(rp_app::radio::Ask::WifiPower(true));
                     }

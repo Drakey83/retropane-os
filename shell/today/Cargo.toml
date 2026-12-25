@@ -100,6 +100,9 @@ rp-audio-x51v = { path = "../../services/audio-x51v" }
 rp-bt = { path = "../../services/bt" }
 rp-bt-x51v = { path = "../../services/bt-x51v" }
 rp-devdb = { path = "../../services/devdb" }
+# USB keyboards and mice (ADR-0033 R4): in RP_TODAY_USB_HOST images only
+rp-usbhost = { path = "../../services/usbhost" }
+rp-drv-pxa-uhc = { path = "../../drivers/pxa-uhc" }
 rp-hid = { path = "../../services/hid" }
 # ADR-0029's generator for pairing (a keyboard's PIN, the device key, each
 # bond file's nonce), seeded from source A on first need

@@ -7,6 +7,9 @@ use rp_hal_api::RegisterBus;
 
 /// Interrupt sources used so far.
 pub mod irq {
+    /// USB host, the controller's own line (`IRQ_USBH1` in Linux's list: a
+    /// claim until the X51v's first host run).
+    pub const USB_HOST: u32 = 3;
     /// Keypad controller.
     pub const KEYPAD: u32 = 4;
     /// GPIO 0 edge detect.

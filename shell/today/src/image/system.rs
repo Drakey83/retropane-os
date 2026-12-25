@@ -163,6 +163,10 @@ pub(super) fn leave_pass(
                 m.stop("stopped: the run ended");
             }
         });
+        // The USB connector back to the PC's side, its controller in reset
+        if USB_HOST {
+            usb_host_stop(&mut ls.usb, shell);
+        }
         // Bluetooth powered down by Dell's sequence (the radio was
         // off when the OS started it), the pointer gone.
         sound::bt(|bt| {
