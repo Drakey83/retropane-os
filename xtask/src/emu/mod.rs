@@ -674,7 +674,7 @@ fn slice_dir(dir: PathBuf) -> PathBuf {
 }
 
 /// The raw-binary folder (`target/emu`), created here.
-fn emu_dir(root: &Path) -> Result<PathBuf, String> {
+pub(crate) fn emu_dir(root: &Path) -> Result<PathBuf, String> {
     let dir = slice_dir(root.join("target").join("emu"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
