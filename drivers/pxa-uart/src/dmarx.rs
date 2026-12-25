@@ -54,6 +54,9 @@ pub struct DmaRx<D: DmaTake> {
     /// The bytes of the other room read, and there.
     pos: u16,
     len: u16,
+    /// Bytes a stopped channel left in `room[at]`.
+    behind: u16,
+    held: bool,
     /// The most one take found (a full [`TAKE`]: the line was held).
     pub most: u16,
     /// Transfers the channel refused.
@@ -74,6 +77,8 @@ impl<D: DmaTake> DmaRx<D> {
             flying: false,
             pos: 0,
             len: 0,
+            behind: 0,
+            held: false,
             most: 0,
             faults: 0,
             early: 0,
@@ -93,7 +98,9 @@ impl<D: DmaTake> DmaRx<D> {
                 }
             }
             self.turn(uart);
-            self.start();
+            if !self.held {
+                self.start();
+            }
         }
         let b = (self.pos < self.len)
             .then(|| self.room[usize::from(self.at ^ 1)].0[usize::from(self.pos)])?;
@@ -101,19 +108,30 @@ impl<D: DmaTake> DmaRx<D> {
         Some(b)
     }
 
-    /// The channel stopped (the line changes, or its owner does); what it
-    /// took is still read by [`Self::next`], which starts it again.
-    pub fn stop<B: RegisterBus>(&mut self, uart: &mut PxaUart<B>) {
-        if self.pos == self.len {
-            self.turn(uart);
-        } else if self.flying {
-            // a room still being read: what came since is let go with the
-            // line that is changing
-            let _ = self
-                .dma
-                .take(&mut self.room[usize::from(self.at)].0[..TAKE]);
+    /// The channel stopped where it is; what it took is still read, in
+    /// order, by [`Self::next`], which starts it again unless
+    /// [`Self::hold`] says not to.
+    pub fn stop(&mut self) {
+        if self.flying {
+            let room = &mut self.room[usize::from(self.at)].0[..TAKE];
+            self.behind = self.dma.take(room).min(TAKE) as u16;
             self.flying = false;
         }
+    }
+
+    /// The channel stopped and kept so (`on`), the reading left to the CPU:
+    /// before the memory it fills is frozen or the line lent; or let go on.
+    pub fn hold(&mut self, on: bool) {
+        self.held = on;
+        if on {
+            self.stop();
+        }
+    }
+
+    /// Stopped, and whatever was taken forgotten: the line starts anew.
+    pub fn clear(&mut self) {
+        self.stop();
+        (self.pos, self.len, self.behind) = (0, 0, 0);
     }
 
     /// What came since the last turn made the room to read.
@@ -122,7 +140,7 @@ impl<D: DmaTake> DmaRx<D> {
         let mut n = if self.flying {
             self.dma.take(&mut room[..TAKE]).min(TAKE)
         } else {
-            0
+            usize::from(core::mem::take(&mut self.behind))
         };
         self.flying = false;
         while n < room.len()
@@ -336,17 +354,44 @@ mod tests {
         assert!(r.faults > 0);
     }
 
+    /// Stopped with one room half read and more in the other: every byte
+    /// still comes, in order; held, the channel stays off and the CPU reads
+    /// on (the OS's memory frozen under a game); let go, it takes over.
     #[test]
-    fn a_stop_keeps_what_came_and_frees_the_channel() {
+    fn a_hold_keeps_every_byte_in_order_and_the_channel_off() {
         let c = Chip::default();
-        c.0.borrow_mut().coming.extend(0..100u8);
+        let sent: Vec<u8> = (0..700u32).map(|i| (i * 3) as u8).collect();
+        c.0.borrow_mut().coming.extend(&sent);
         let (mut r, mut u) = (rx(&c), PxaUart::new(c.clone()));
         assert_eq!(r.next(&mut u), None);
-        c.0.borrow_mut().pass(100);
-        r.stop(&mut u);
+        c.0.borrow_mut().pass(200);
+        let mut got: Vec<u8> = (0..50).filter_map(|_| r.next(&mut u)).collect();
+        c.0.borrow_mut().pass(150);
+        r.hold(true);
         assert!(c.0.borrow().armed.is_none());
-        for i in 0..100u8 {
-            assert_eq!(r.next(&mut u), Some(i));
+        for _ in 0..4 {
+            got.extend(core::iter::from_fn(|| r.next(&mut u)));
+            assert!(c.0.borrow().armed.is_none(), "off while held");
+            c.0.borrow_mut().pass(40);
         }
+        r.hold(false);
+        for _ in 0..20 {
+            got.extend(core::iter::from_fn(|| r.next(&mut u)));
+            c.0.borrow_mut().pass(100);
+        }
+        assert!(got == sent, "{} of {}", got.len(), sent.len());
+        assert!(c.0.borrow().armed.is_some());
+    }
+
+    #[test]
+    fn a_line_started_anew_forgets_the_old_bytes() {
+        let c = Chip::default();
+        c.0.borrow_mut().coming.extend([9u8; 100]);
+        let (mut r, mut u) = (rx(&c), PxaUart::new(c.clone()));
+        assert_eq!(r.next(&mut u), None);
+        c.0.borrow_mut().pass(96);
+        r.clear();
+        c.0.borrow_mut().fifo.clear();
+        assert_eq!(r.next(&mut u), None);
     }
 }

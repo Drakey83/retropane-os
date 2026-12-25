@@ -706,8 +706,7 @@ pub(super) fn pair_and_chime(
     at_rest(hands, "btsound-opened")?;
     hands.play(qmp, &w.tap(rp_app_wireless::Hit::DevTest(i))?)?;
     *seen.borrow_mut() = until(hands, 60, "the test chime", &|l| {
-        l.contains("bluetooth: the chime sent to the headset")
-            || l.contains("bluetooth: no headset streaming")
+        l.contains("bluetooth: chime sent, ") || l.contains("bluetooth: no headset streaming")
     })?;
     at_rest(hands, "btsound-tested")?;
     Ok(w)
@@ -758,7 +757,9 @@ fn forget_and_pair_again(
     }
     let looks = count(&seen.borrow(), "bluetooth: asked Search");
     *seen.borrow_mut() = until(hands, 60, "the bond forgotten", &|l| {
-        l.contains("bluetooth: a bond forgotten (let go first), the store sealed on the card again")
+        // (sealed a moment after the tap, off its frame: 6169c92e)
+        l.contains("bluetooth: a bond forgotten (let go first)")
+            && l.contains("bluetooth: 0 bonds kept on the card, sealed")
     })?;
     w.note(rp_app::radio::Note::Forgot);
     // the app's own look right after finds it
@@ -878,7 +879,7 @@ pub fn btsound(root: &Path) -> Result<(), String> {
         "bluetooth: the device's known quirks ",
         "bluetooth: Streaming(",
         "bluetooth: asked TestSound",
-        "bluetooth: the chime sent to the headset, ",
+        "bluetooth: chime sent, ",
     ] {
         if !log.contains(want) {
             return Err(format!("btsound: no {want:?} in the run log:\n{log}"));

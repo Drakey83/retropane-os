@@ -108,17 +108,15 @@ const BTUART_RX: rp_hal_api::Port = rp_hal_api::Port {
 /// The BTUART's receives by DMA (R748): `rp_drv_pxa_uart::dmarx`.
 pub type Rx = rp_drv_pxa_uart::dmarx::DmaRx<Dma>;
 
-static RX_ROOMS: [rt::Slot<rp_drv_pxa_uart::dmarx::Room>; 2] = [rt::Slot::new(), rt::Slot::new()];
+pub use rp_drv_pxa_uart::dmarx::Room as RxRoom;
 
 static RX: rt::Slot<Rx> = rt::Slot::new();
 
-/// The receives' channel and buffers, once a start; for
+/// The receives' channel, filling `rooms`, once a start; for
 /// [`Uart::give_rx`]. In its own place: a port is made on the stack.
-pub fn rx_by_dma() -> Option<&'static mut Rx> {
-    let a = RX_ROOMS[0].put_with(rp_drv_pxa_uart::dmarx::Room::new)?;
-    let b = RX_ROOMS[1].put_with(rp_drv_pxa_uart::dmarx::Room::new)?;
+pub fn rx_by_dma(rooms: [&'static mut RxRoom; 2]) -> Option<&'static mut Rx> {
     let dma = rt::take_dma(rp_hal_pxa27x::dma_map::BTUART_RX)?;
-    RX.put_with(|| Rx::new(dma, BTUART_RX, [a, b]))
+    RX.put_with(|| Rx::new(dma, BTUART_RX, rooms))
 }
 
 /// The OS timer in microseconds, for the send pair's waits.
@@ -312,11 +310,20 @@ impl Uart {
         self.uart.dma(true);
     }
 
+    /// The receives' channel stopped and kept so while a game runs (the
+    /// memory it fills is frozen, the line may be the game's), or let go
+    /// on after it. What it had taken is still read, in order.
+    pub fn hold_rx(&mut self, on: bool) {
+        if let Some(r) = self.rx.as_mut() {
+            r.hold(on);
+        }
+    }
+
     /// The receives by the CPU again, the channel stopped: before the
     /// line is handed on or the radio powered down.
     pub fn take_rx(&mut self) -> Option<&'static mut Rx> {
         let r = self.rx.take()?;
-        r.stop(&mut self.uart);
+        r.clear();
         self.uart.dma(self.tx.is_some() || self.rx.is_some());
         Some(r)
     }
@@ -550,7 +557,7 @@ impl Port for Uart {
         // the bytes sent at the old speed first
         self.flush_tx();
         if let Some(r) = self.rx.as_mut() {
-            r.stop(&mut self.uart);
+            r.clear();
         }
         self.baud = baud;
         self.uart.init(baud);
