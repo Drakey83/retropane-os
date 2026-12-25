@@ -20,6 +20,7 @@ static ASKED: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 pub(super) fn organiser_pass(
     now_ms: u64,
     still: bool,
+    rest: bool,
     org: &Option<rp_today::organiser::Files>,
     card: &mut Option<(crate::image::Card, u32)>,
     shell: &mut Shell,
@@ -89,7 +90,7 @@ pub(super) fn organiser_pass(
             awake,
             s,
             *org_card,
-            Some((&mut *c, *start, rec_live)),
+            (&mut *c, *start, rec_live, rest),
         ) {
             // (what it changed goes to the card in the next passes)
             shell.pim_changed();
@@ -678,7 +679,11 @@ pub(super) fn card_asks_pass(
             // the next is asked in the same pass while the pass is short: a
             // page's covers come together, not one a frame. The player's
             // state reads nothing at all: what is asked after it goes on
-            let quick = what == b"CARDART" || (what, arg.get()) == (b"CARDPLAY", b"state");
+            // (never as a program opens: its first picture is captured then,
+            // and what the answers after it set moving ended the opening at
+            // its second capture frame, radiorun19-fifth)
+            let quick =
+                what == b"CARDART" || (card_free && (what, arg.get()) == (b"CARDPLAY", b"state"));
             if quick && *serve > 1 && rt::ticks().wrapping_sub(pass) < art_pass {
                 *serve -= 1;
                 continue;

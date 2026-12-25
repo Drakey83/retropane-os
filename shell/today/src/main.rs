@@ -5166,9 +5166,11 @@ mod image {
             // screens show, each picture decoded at its size from the pack
             // shown, else from the default (a pulled card: no gap, no box).
             let still = !pen_down && !shell.animating() && !shell.needs_frame() && !gfx.busy();
+            let rest = still || (shell.sky_live() && !pen_down && !gfx.busy());
             organiser_pass(
                 now_ms,
                 still,
+                rest,
                 &ls.org,
                 &mut *card,
                 &mut *shell,

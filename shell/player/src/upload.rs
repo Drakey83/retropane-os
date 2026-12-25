@@ -50,8 +50,9 @@ pub fn sent_kind(name: &[u8]) -> bool {
 /// An offer the PC hasn't answered asked again after this long (ms).
 const ASK_AGAIN_MS: u64 = 10_000;
 /// The card looked at again for recordings after this long (ms) when it
-/// had none to send.
-const LOOK_AGAIN_MS: u64 = 30_000;
+/// had none to send (R1119: 30 s until 2026-12-25, three folders listed
+/// each time; a recording just made is looked for at once, [`Upload::look`]).
+const LOOK_AGAIN_MS: u64 = 600_000;
 /// Bites sent in one pass at most (each [`live::BITE`]): the link's sound
 /// and pages keep their turn.
 const BITES: usize = 8;
@@ -111,6 +112,11 @@ impl Upload {
     #[must_use]
     pub fn sending(&self) -> Option<(&[u8], u32, u32)> {
         (self.n > 0).then(|| (&self.name[..self.n], self.at.unwrap_or(0), self.size))
+    }
+
+    /// The card has a new recording: looked for at the next pass.
+    pub const fn look(&mut self) {
+        self.look_at = 0;
     }
 
     /// Recordings the PC took whole since this was last asked.
@@ -464,5 +470,12 @@ mod tests {
         assert!(link.lines.is_empty());
         up.step(&mut link, None, &mut card, 20 + LOOK_AGAIN_MS);
         assert_eq!(link.lines, ["1 rec Screen%20Recording%202.rpcap 10"]);
+        link.lines.clear();
+        up.step(&mut link, Some(10), &mut card, 40 + LOOK_AGAIN_MS);
+        // one just made on the X51v: offered at once
+        card.0.push(("Screen Recording 3.rpcap".into(), rec(10)));
+        up.look();
+        up.step(&mut link, None, &mut card, 60 + LOOK_AGAIN_MS);
+        assert_eq!(link.lines, ["1 rec Screen%20Recording%203.rpcap 10"]);
     }
 }
