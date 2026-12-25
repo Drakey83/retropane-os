@@ -62,6 +62,24 @@ pub fn movements(log: &str) -> Vec<Movement> {
         .collect()
 }
 
+/// Each movement once: the log says most of them on two lines (the page's
+/// count and the shell's), and today-0277's one slow repaint was graded as
+/// two. The slower of its lines is the one kept.
+fn once_each(all: Vec<Movement>) -> Vec<Movement> {
+    let mut out: Vec<Movement> = Vec::new();
+    for m in all {
+        match out
+            .iter_mut()
+            .find(|o| (o.at_ms, &o.kind) == (m.at_ms, &m.kind))
+        {
+            Some(o) if m.period_us > o.period_us => *o = m,
+            Some(_) => {}
+            None => out.push(m),
+        }
+    }
+    out
+}
+
 /// The verdict as printed, and how many movements missed their target.
 #[must_use]
 /// The bytes the card log says it dropped (its closing line's count; 0
@@ -77,7 +95,7 @@ fn dropped(log: &str) -> u64 {
 }
 
 pub fn verdict(log: &str) -> (String, usize) {
-    let all = movements(log);
+    let all = once_each(movements(log));
     let mut out =
         String::from("motion verdict (interaction.md: 60 fps under the finger, 30 the floor):\n");
     let mut kinds: Vec<&str> = all.iter().map(|m| m.kind.as_str()).collect();
@@ -190,6 +208,22 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// One movement on two lines is one, at the slower of them; two
+    /// movements stay two.
+    #[test]
+    fn a_movement_said_twice_is_graded_once() {
+        let line = |at: u32, us: u32| {
+            format!(
+                "movement at {at} ms (repaint): 12 frames in 708 ms, period median {us} us of 10"
+            )
+        };
+        let of = |l: &[String]| verdict(&l.join("\n")).1;
+        assert_eq!(of(&[line(26139, 57972), line(26139, 57972)]), 1);
+        assert_eq!(of(&[line(26139, 20000), line(26139, 57972)]), 1);
+        assert_eq!(of(&[line(26139, 57972), line(26139, 20000)]), 1);
+        assert_eq!(of(&[line(26139, 57972), line(30000, 57972)]), 2);
     }
 
     #[test]
