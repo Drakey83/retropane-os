@@ -3118,6 +3118,16 @@ mod tests {
     use super::*;
     use rp_hal_api::BlockError;
 
+    /// R1109: the library's pages are kept in RAM through an app's writes
+    /// (`askcache::written`), which holds while none of them can be a song.
+    #[test]
+    fn no_file_an_app_may_write_is_a_song() {
+        for e in WRITABLE {
+            let name = [&b"name"[..], e].concat();
+            assert!(name_ok(&name) && !is_kind(&name, b"mus"));
+        }
+    }
+
     /// R756 (os-0027's watchdog after the library's first page): the
     /// device's own `library`, its FAT code included, page by page on the
     /// real card read raw (`RP_LIB_VOLUME`, e.g. `\\.\I:`, read only;

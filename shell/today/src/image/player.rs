@@ -1082,12 +1082,8 @@ fn art_ask(
             art::key_of(&mut |o, b| cover_bytes(info, card, at, k, o, b))?
         }
     };
-    let lies = ART_AT.with(|l| *l).or_else(|| {
-        let l = art::find(&mut *card, at);
-        ART_AT.with(|s| *s = l);
-        l
-    });
-    let mut had = |card: &mut Card, key, out: &mut [u8]| art::get(card, lies?, side, key, out).ok();
+    let lies = art_lies(card, at);
+    let had = |card: &mut Card, key, out: &mut [u8]| art::get(card, lies?, side, key, out).ok();
     if let Some(n) = had(card, key, out) {
         return Ok(n);
     }
@@ -1111,9 +1107,35 @@ fn art_ask(
     Ok(if small == key { 8 } else { 16 })
 }
 
-/// Where the kept covers' file lies on the card, once found: looked for
-/// again as the card's list is (another card, or one back from the PC).
-static ART_AT: rt::Global<Option<u32>> = rt::Global::new(None);
+/// Where the kept covers' file lies on the card, once looked for (`Some`;
+/// inside, that there is none: a miss is kept too, R1109): looked for again
+/// as the card's list is (another card, or one back from the PC).
+static ART_AT: rt::Global<Option<Option<u32>>> = rt::Global::new(None);
+
+/// [`ART_AT`], looked for the first time it is needed.
+#[inline(never)]
+fn art_lies(card: &mut Card, at: u32) -> Option<u32> {
+    ART_AT.with(|l| *l).unwrap_or_else(|| {
+        let l = rp_today::coverart::find(&mut *card, at);
+        ART_AT.with(|s| *s = Some(l));
+        l
+    })
+}
+
+/// [`ART_AT`] found while the OS stands still, before Music asks (R1109:
+/// its first cover waited 112 ms for it on the X51v, today-0277).
+pub(super) fn covers_found(card: &mut Option<(Card, u32)>) {
+    if let Some((c, at)) = card {
+        rp_hal_x51v::cardsink::settle_sd();
+        let t0 = rt::ticks();
+        let found = art_lies(c, *at).is_some();
+        let _ = rp_logln!(
+            RunLog,
+            "card files: the kept covers looked for ahead, there {found}, in {} us",
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+    }
+}
 
 /// `CARDSONG n` (its words), `CARDCOVER n offset` (a piece of its
 /// cover), `CARDKEEP length n` (a found cover kept for its album, its

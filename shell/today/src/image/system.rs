@@ -381,8 +381,8 @@ pub(super) fn leave_pass(
 /// How far apart the packs read ahead are (each is ~20 ms of the card).
 const AHEAD_PACE_MS: u64 = 400;
 
-/// One picture pack of [`rp_today::askcache::AHEAD`] read and kept, the
-/// card free and nothing asked.
+/// One thing Music's opening asks the card for, read and kept, the card
+/// free and nothing asked ([`rp_today::askcache::AskCache::ahead`]).
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 fn read_ahead(
@@ -394,25 +394,36 @@ fn read_ahead(
     if card.is_none() {
         return;
     }
-    let Some(name) = ask_cache.ahead() else {
-        return;
+    use rp_today::askcache::{Ahead, digits};
+    let mut d = [0u8; 5];
+    let (what, name): (&[u8], &[u8]) = match ask_cache.ahead() {
+        None => return,
+        Some(Ahead::Songs(n)) => (b"CARDLIB", digits(n, &mut d)),
+        Some(Ahead::Pack(name)) => (b"CARDPACK", name),
+        Some(Ahead::Covers) => {
+            super::player::covers_found(card);
+            return;
+        }
     };
+    let t0 = rt::ticks();
     let answer = card_asked(
         card,
         ls.song_info,
-        (b"CARDPACK", name, 0),
+        (what, name, 0),
         now_ms as u32,
         ls.net_buf,
         ls.map_scratch,
         &mut |_, _| 0,
     );
     if let Ok(n) = answer {
-        ask_cache.put(b"CARDPACK", name, &ls.net_buf[..n]);
+        ask_cache.put(what, name, &ls.net_buf[..n]);
     }
     let _ = rp_logln!(
         RunLog,
-        "card files: CARDPACK {} read ahead",
-        core::str::from_utf8(name).unwrap_or("?")
+        "card files: {} {} read ahead in {} us",
+        core::str::from_utf8(what).unwrap_or("?"),
+        core::str::from_utf8(name).unwrap_or("?"),
+        rt::ticks().wrapping_sub(t0) / 13 * 4
     );
 }
 
@@ -634,7 +645,7 @@ pub(super) fn card_asks_pass(
                 }
                 // (a cover kept is in no list: R1067)
                 (Ok(_), b"CARDPUT" | b"CARDDEL" | b"CARDPLSSAVE" | b"CARDPLSDROP") => {
-                    ask_cache.written();
+                    ask_cache.written(what == b"CARDDEL");
                 }
                 _ => {}
             }

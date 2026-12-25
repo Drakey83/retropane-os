@@ -28,6 +28,42 @@ pub const AHEAD: [&[u8]; 16] = [
     b"MUSON", b"MUSMB", b"MUSMW", b"MUSBR", b"MUSQP", b"MUSQH", b"MUSQV",
 ];
 
+/// What to read next while the OS stands still ([`AskCache::ahead`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ahead {
+    /// The library's page from this song (`CARDLIB`), kept as its answer.
+    Songs(u16),
+    /// Where the kept covers' file lies, the library read.
+    Covers,
+    /// A picture pack (`CARDPACK`).
+    Pack(&'static [u8]),
+}
+
+/// The library's pages read ahead at most (128 songs): with [`AHEAD`]'s
+/// packs under [`ENTRIES`], so none pushes out another. A longer library's
+/// other pages are read as Music asks for them.
+const LIB_AHEAD: u8 = 16;
+
+/// How far the library is read ahead.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lib {
+    /// The page from song `from`, `pages` read before it; `asked` once it
+    /// was given out.
+    Page {
+        from: u16,
+        pages: u8,
+        asked: bool,
+    },
+    Covers,
+    Done,
+}
+
+const LIB_START: Lib = Lib::Page {
+    from: 0,
+    pages: 0,
+    asked: false,
+};
+
 /// Questions kept at once.
 const ENTRIES: usize = 48;
 /// A question's bytes kept to compare (`what`, a space, the words).
@@ -56,6 +92,8 @@ pub struct AskCache<'a> {
     n: usize,
     /// [`AHEAD`]'s packs tried, a bit each.
     tried: u16,
+    /// The library's reading ahead (R1109).
+    lib: Lib,
     /// Where the next answer goes in `buf`.
     next: usize,
 }
@@ -74,6 +112,29 @@ fn key_of(what: &[u8], words: &[u8]) -> Option<([u8; KEY], u8)> {
     Some((k, n as u8))
 }
 
+/// `n` in digits, as an app asks with it.
+pub fn digits(n: u16, out: &mut [u8; 5]) -> &[u8] {
+    let (mut n, mut at) = (n, out.len());
+    loop {
+        at -= 1;
+        out[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return &out[at..];
+        }
+    }
+}
+
+/// The song the library goes on from after this page (its last line `+k`),
+/// `None` where it ends.
+fn next_page(page: &[u8]) -> Option<u16> {
+    let last = page.strip_suffix(b"\n")?.rsplit(|c| *c == b'\n').next()?;
+    core::str::from_utf8(last.strip_prefix(b"+")?)
+        .ok()?
+        .parse()
+        .ok()
+}
+
 impl<'a> AskCache<'a> {
     /// A cache in `buf`.
     pub fn new(buf: &'a mut [u8]) -> Self {
@@ -83,17 +144,51 @@ impl<'a> AskCache<'a> {
             n: 0,
             next: 0,
             tried: 0,
+            lib: LIB_START,
         }
     }
 
-    /// The next pack of [`AHEAD`] to read: each tried once (one the card
-    /// lacks isn't asked for again), none that is kept.
-    pub fn ahead(&mut self) -> Option<&'static [u8]> {
+    /// What to read next, each thing tried once (one the card lacks isn't
+    /// asked for again), none that is kept: the library first (R1109: its
+    /// pages and the first cover's search of the card held Music's opening
+    /// at 17 fps, 330 and 112 ms of them on the X51v, today-0277), then the
+    /// packs of [`AHEAD`].
+    pub fn ahead(&mut self) -> Option<Ahead> {
+        while let Lib::Page { from, pages, asked } = self.lib {
+            let mut d = [0u8; 5];
+            let Some(kept) = self.get(b"CARDLIB", digits(from, &mut d)) else {
+                // (tried: an answer kept moves on from here, a refusal
+                // ends it)
+                if asked {
+                    self.lib = Lib::Done;
+                    break;
+                }
+                self.lib = Lib::Page {
+                    from,
+                    pages,
+                    asked: true,
+                };
+                return Some(Ahead::Songs(from));
+            };
+            let pages = pages + 1;
+            self.lib = match next_page(kept) {
+                Some(next) if next > from && pages < LIB_AHEAD => Lib::Page {
+                    from: next,
+                    pages,
+                    asked: false,
+                },
+                _ => Lib::Covers,
+            };
+        }
+        if self.lib == Lib::Covers {
+            self.lib = Lib::Done;
+            return Some(Ahead::Covers);
+        }
         for (k, name) in AHEAD.iter().enumerate() {
             if self.tried & 1 << k == 0 {
                 self.tried |= 1 << k;
                 if self.get(b"CARDPACK", name).is_none() {
-                    return Some(name);
+                    return Some(Ahead::Pack(name));
                 }
             }
         }
@@ -154,13 +249,22 @@ impl<'a> AskCache<'a> {
     /// again. The system's picture packs stay: no app's write reaches them
     /// (R1067: every write forgot them too, and today-0270 has one album's
     /// cover kept, then all of Music's packs read from the card again).
-    pub fn written(&mut self) {
-        self.forget(|e| !e.key[..usize::from(e.key_len)].starts_with(b"CARDPACK "));
+    /// Nor the library's pages, unless a song itself went (`songs`): an
+    /// app's file or a playlist is in none of them (R1109).
+    pub fn written(&mut self, songs: bool) {
+        self.forget(|e| {
+            let k = &e.key[..usize::from(e.key_len)];
+            !k.starts_with(b"CARDPACK ") && (songs || !k.starts_with(b"CARDLIB "))
+        });
+        if songs {
+            self.lib = LIB_START;
+        }
     }
 
     /// Forgets every answer.
     pub fn clear(&mut self) {
         (self.n, self.next, self.tried) = (0, 0, 0);
+        self.lib = LIB_START;
     }
 
     /// Answers kept.
@@ -198,6 +302,74 @@ mod tests {
     use super::*;
     use std::vec;
 
+    /// R1109: the library is read ahead a page after another to its end,
+    /// then the covers' file found, once; Music's own asks find all of it
+    /// kept, an app's file written leaves it, and a song gone reads it anew.
+    #[test]
+    fn the_library_is_read_ahead_whole_before_music_opens() {
+        let mut buf = vec![0u8; 4096];
+        let mut c = AskCache::new(&mut buf);
+        let read = |c: &mut AskCache<'_>| {
+            let mut got = std::vec::Vec::new();
+            while let Some(a) = c.ahead() {
+                got.push(a);
+                if let Ahead::Songs(n) = a {
+                    let page = match n {
+                        0 => &b"0|One|\n+8\n"[..],
+                        8 => b"8|Nine|\n+16\n",
+                        _ => b"16|+3 more|\n",
+                    };
+                    c.put(b"CARDLIB", digits(n, &mut [0; 5]), page);
+                }
+                assert!(got.len() < 40, "never ends");
+            }
+            got
+        };
+        let got = read(&mut c);
+        let songs = [Ahead::Songs(0), Ahead::Songs(8), Ahead::Songs(16)];
+        assert_eq!(got[..3], songs);
+        assert_eq!(got[3], Ahead::Covers);
+        assert_eq!(got.len(), 4 + AHEAD.len());
+        for n in [&b"0"[..], b"8", b"16"] {
+            assert!(c.get(b"CARDLIB", n).is_some());
+        }
+        c.written(false);
+        assert!(c.get(b"CARDLIB", b"8").is_some());
+        assert_eq!(c.ahead(), None);
+        c.written(true);
+        assert!(c.get(b"CARDLIB", b"8").is_none());
+        assert_eq!(read(&mut c), [&songs[..], &[Ahead::Covers]].concat());
+        // Music asked first: only what is left is read
+        c.clear();
+        c.put(b"CARDLIB", b"0", b"0|One|\n+8\n");
+        assert_eq!(c.ahead(), Some(Ahead::Songs(8)));
+        // refused: not asked again, the packs go on
+        assert!(matches!(c.ahead(), Some(Ahead::Pack(_))));
+    }
+
+    /// A library past [`LIB_AHEAD`] pages stops there and leaves room for
+    /// every pack.
+    #[test]
+    fn a_long_library_never_pushes_the_packs_out() {
+        let mut buf = vec![0u8; 8192];
+        let mut c = AskCache::new(&mut buf);
+        let mut pages = 0;
+        while let Some(a) = c.ahead() {
+            match a {
+                Ahead::Songs(n) => {
+                    pages += 1;
+                    let page = std::format!("{n}|x|\n+{}\n", n + 8);
+                    c.put(b"CARDLIB", digits(n, &mut [0; 5]), page.as_bytes());
+                }
+                Ahead::Pack(p) => c.put(b"CARDPACK", p, b"p"),
+                Ahead::Covers => {}
+            }
+        }
+        assert_eq!(pages, usize::from(LIB_AHEAD));
+        assert_eq!(c.len(), pages + AHEAD.len());
+        assert!(c.get(b"CARDLIB", b"0").is_some());
+    }
+
     #[test]
     fn each_pack_is_read_ahead_once_and_never_one_kept() {
         let mut buf = vec![0u8; 4096];
@@ -205,6 +377,7 @@ mod tests {
         c.put(b"CARDPACK", AHEAD[1], b"kept already");
         let mut seen = std::vec::Vec::new();
         while let Some(n) = c.ahead() {
+            let Ahead::Pack(n) = n else { continue };
             seen.push(n);
             assert!(seen.len() <= AHEAD.len());
         }
@@ -212,12 +385,12 @@ mod tests {
         assert!(!seen.contains(&AHEAD[1]));
         // a file written: the packs kept, never read again; the lists are
         c.put(b"CARDFILES", b"mus", b"songs");
-        c.written();
+        c.written(true);
         assert_eq!(c.get(b"CARDPACK", AHEAD[1]), Some(&b"kept already"[..]));
         assert!(c.get(b"CARDFILES", b"mus").is_none());
-        assert_eq!(c.ahead(), None);
         c.clear();
-        assert_eq!(c.ahead(), Some(AHEAD[0]));
+        assert_eq!(c.ahead(), Some(Ahead::Songs(0)));
+        assert_eq!(c.ahead(), Some(Ahead::Pack(AHEAD[0])));
     }
 
     #[test]
