@@ -538,7 +538,7 @@ tested on the host.
 - [ ] MBX 3D: init → clear → triangle → textured → GLES 1.1 CL subset *(init, clear, triangle, textured, blending and depth proven on the device; our own renderer (ADR-0026) built and timed on the device; the GLES subset to do)*
 - [ ] `libGLES_CL.dll` + EGL in the CE Personality on MBX
 - [ ] Compositor moved to MBX at 60 fps
-- [ ] MVED1 video decoder driver; media player
+- [ ] MVED1 video decoder driver; media player *(2026-12-25, ADR-0042: the driver, an MPEG-4 parser, AVI and MP4 and the playback engine (sound as the clock, seeking, late pictures) built, and right in the emulator with the decoder's software twin; on the X51v shown so far: whole-frame speed, edges and the zero-copy plane (S9). Next, in order: read `night-video-mved-s10` and `night-video-film`'s logs; the app, once the owner picks its look (R1105); MPEG-2 and WMV9)*
 - [ ] Emulator models for all of the above (from the specs)
 
 **Exit:** **DoomGLES runs unmodified, at least as fast as on stock Windows Mobile.**
