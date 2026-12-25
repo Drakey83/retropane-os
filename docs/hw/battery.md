@@ -53,7 +53,7 @@ rule).
 | `0,1,0` | thermistor | temperature in tenths of a degree C (B = 3174 K, touch.md) | D |
 | `0,0,0` | battery voltage | x 1.5 (a divider), in mV | D; P |
 | `1,0,0` | battery current (discharge only; 0 on external power) | the IR-drop correction | D; P |
-| `1,1,0` | battery ID resistor | the type, below | D; P (755 raw on the owner's pack) |
+| `1,1,0` | battery ID resistor | the type, below | D; P (497 raw on battery, 505 on the dock, the owner's pack) |
 | `0,1,1` | unknown | read and kept, use not found yet | D |
 
 ## Battery types (the ID resistor)
@@ -70,9 +70,43 @@ resistance and voltage-to-percent table:
 
 Type 3 has the lowest resistance, its own low-battery levels (and its "low" flag below 10% where the others have 20%), and is
 the only type that gets GPIO68 (the higher charge current, likely the
-extended 2200 mAh pack; types 0 and 1 the standard 1100 mAh). Which
-type the owner's pack is: from its raw 755 reading, still to scale
-and confirm (R741).
+extended 2200 mAh pack; types 0 and 1 the standard 1100 mAh). **The
+owner's pack is type 0** (2026-12-25, from wifistart-104 to -110's seven
+surveys: raw 497-505, 3,640-3,699 scaled; an earlier note here gave the
+thermistor's 755 as the ID): GPIO68 stays low for it, so the 45 °C cut has
+nothing to lower on this unit.
+
+## The touch chip's reference (2026-12-25, P)
+
+Every reading above is a conversion against a reference, and the X51v has
+two: the board's 3.0 V (the chip's own switched off, command `0xE4`,
+Dell's way) and the chip's, switched on by the command's low two bits
+(`0xE7`; the chip's diodes need it). TI's sheet says the second is 2.5 V.
+**On the X51v it is 2.697 V:** the same signals read both ways in the
+seven surveys of 2026-12-09 differ by 1.1125, whatever the signal (717/798,
+505/562, 1047/1165, 1135/1263). The 3.0 V is right to about 1%: a full
+battery on the dock reads 4,153-4,193 mV by it in 672 readings (a lithium
+charger stops at 4.2 V). Two things of ours were wrong by this:
+
+- **The heat guard (R741) could never act.** It trusts the thermistor
+  only when the chip's own thermometer agrees within 15 °C. By 2.5 V the
+  chip read 25-31 °C under it (8-20 °C on a running X51v): **all 714
+  readings in the card logs were refused.** One gain of 1.097 fits them
+  all, the same from 8 to 19 °C. By 2.697 V the chip reads about 5 °C
+  under the charging battery and every one is trusted. The thermistor in
+  those logs: 35.8-48.8 °C, on the dock.
+- **Our current readings were 1.1125 times too high.** The current alone
+  was read with the internal reference on and scaled by 3.0 V. Windows
+  Mobile's gauge reads it with the reference off, so every comparison
+  (R655, R659) counted 11% against ours. R659's run of 2026-12-10 again:
+  idle as the OS idles, light off, 202 mA (was 225); turbo off 197; the
+  104 MHz point 184; the 2700G's clocks stopped too 181; idle with the
+  light at 80% 249, busy 325.
+
+Ours now: the current with the reference off, and the chip's reference
+measured with every temperature reading (one signal converted both ways,
+`rp_drv_battmeter::ref_mv`), so each device has its own and its drift is
+followed.
 
 ## The percentage (Dell's model)
 

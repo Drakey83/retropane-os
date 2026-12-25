@@ -12,8 +12,15 @@
 //! pen interrupt armed after each reading, as the touch driver leaves
 //! it. Each reading goes to the card log, so a drain is a trail to fit
 //! the gauge's curve to this exact hardware.
+//!
+//! The chip's own thermometer needs the reference its conversions really
+//! have, so each reading measures it (the thermistor converted with the
+//! internal reference off and on, `rp_drv_battmeter::ref_mv`). Taken as TI's
+//! 2.5 V, it put the chip 25 to 31 C under the thermistor in all 714
+//! readings of the X51v's card logs, so the check below refused every one
+//! and the heat guard could never act (2026-12-25).
 
-use rp_drv_battmeter::{AUX_DELL, SETTLE_US, mux};
+use rp_drv_battmeter::{AUX_DELL, AUX_REF, SETTLE_US, mux};
 
 /// One reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +36,8 @@ pub struct Reading {
     /// diode currents, TI's method: no calibration), if it has one: the
     /// check on the thermistor's conversion.
     pub chip: Option<i32>,
+    /// The reference that temperature was read by, mV.
+    pub ref_mv: u16,
 }
 
 /// Dell's thermistor conversion (R741, battery.md and touch.md: `battdrvr`
@@ -232,6 +241,12 @@ const SETTLE_MS: u64 = SETTLE_US as u64 / 1000;
 /// The touch chip to sleep, its pen interrupt armed (as the meter rests it).
 pub const REST: u8 = rp_drv_tsc2046::command(rp_drv_tsc2046::channel::X);
 
+/// Eight conversions of `cmd` summed, after one to settle the converter.
+fn eight(cmd: u8, convert: &mut dyn FnMut(u8) -> u16) -> u32 {
+    let _ = convert(cmd);
+    (0..8).map(|_| u32::from(convert(cmd))).sum()
+}
+
 impl Gauge {
     /// No reading yet.
     #[must_use]
@@ -278,16 +293,7 @@ impl Gauge {
                 if now_ms < t + SETTLE_MS {
                     return None;
                 }
-                // the meter's way: eight conversions' mean, the reference on
-                let cmd = rp_drv_tsc2046::command_single(
-                    rp_drv_tsc2046::single::AUX,
-                    rp_drv_tsc2046::PD_REF_ON,
-                );
-                let _ = convert(cmd);
-                let mut sum = 0u32;
-                for _ in 0..8 {
-                    sum += u32::from(convert(cmd));
-                }
+                let sum = eight(AUX_DELL, convert);
                 let _ = convert(REST);
                 mux(rp_drv_battmeter::mux::THERMISTOR);
                 self.phase = Phase::Temp(now_ms, mv, rp_drv_battmeter::ma((sum / 8) as u16));
@@ -297,9 +303,11 @@ impl Gauge {
                 if now_ms < t + SETTLE_MS {
                     return None;
                 }
-                // read as the voltage is (Dell's driver's way)
-                let _ = convert(AUX_DELL);
-                let therm = convert(AUX_DELL);
+                // read as the voltage is (Dell's driver's way), then with
+                // the internal reference on: the two give that reference
+                let off = eight(AUX_DELL, convert);
+                let therm = (off / 8) as u16;
+                let ref_mv = rp_drv_battmeter::ref_mv(off, eight(AUX_REF, convert));
                 // the chip's own diode at its two currents, 64 each
                 let diode = |ch: u8, convert: &mut dyn FnMut(u8) -> u16| {
                     let cmd = rp_drv_tsc2046::command_single(ch, rp_drv_tsc2046::PD_REF_ON);
@@ -312,7 +320,7 @@ impl Gauge {
                     temp0_sum: diode(rp_drv_tsc2046::single::TEMP0, convert),
                     temp1_sum: diode(rp_drv_tsc2046::single::TEMP1, convert),
                 }
-                .celsius_x10();
+                .celsius_x10_at(ref_mv);
                 let _ = convert(REST);
                 mux(self.was);
                 self.phase = Phase::Rest;
@@ -322,6 +330,7 @@ impl Gauge {
                     ma,
                     therm,
                     chip,
+                    ref_mv: ref_mv as u16,
                 })
             }
         }
@@ -340,6 +349,7 @@ mod tests {
             ma,
             therm: 0,
             chip: None,
+            ref_mv: 2_697,
         };
         assert!(!at(2_197, 588).plausible());
         assert!(!at(0, 0).plausible());
@@ -357,7 +367,7 @@ mod tests {
     /// The thermistor's raw reading at 25 C, and the chip's diode sums at
     /// 25 C (TEMP1 above TEMP0 by what reads 25.0).
     const THERM_25: u16 = 1380;
-    const DIODE_25: (u16, u16) = (880, 880 + 190);
+    const DIODE_25: (u16, u16) = (880, 880 + 176);
 
     fn run(gauge: &mut Gauge, b: &mut Board, now: u64, volt: u16, curr: u16) -> Option<Reading> {
         let bits = core::cell::Cell::new(b.bits);
@@ -370,16 +380,20 @@ mod tests {
             } else if cmd == AUX_DELL {
                 match bits.get() {
                     mux::VOLTAGE => volt,
+                    mux::CURRENT => curr,
                     mux::THERMISTOR => THERM_25,
                     m => panic!("the AUX read on setting {m}"),
                 }
+            } else if cmd == AUX_REF {
+                // the X51v's internal reference: 1.1125 times the count
+                assert_eq!(bits.get(), mux::THERMISTOR, "the reference's signal");
+                (u32::from(THERM_25) * 89 / 80) as u16
             } else if cmd == single(rp_drv_tsc2046::single::TEMP0) {
                 DIODE_25.0
             } else if cmd == single(rp_drv_tsc2046::single::TEMP1) {
                 DIODE_25.1
             } else {
-                assert_eq!(bits.get(), mux::CURRENT, "the current read on its setting");
-                curr
+                panic!("command {cmd:#x}")
             }
         });
         b.bits = bits.get();
@@ -418,6 +432,7 @@ mod tests {
             "{:?}",
             got[0].1.chip
         );
+        assert!((2_690..=2_704).contains(&got[0].1.ref_mv), "{:?}", got[0].1);
         assert!((3_895..=3_905).contains(&got[0].1.mv), "{:?}", got[0].1);
         assert_eq!(got[0].1.ma, rp_drv_battmeter::ma(curr));
         assert!(!got[0].1.docked());
@@ -462,6 +477,40 @@ mod tests {
         assert_eq!(deci_c(4095), None, "past -5 C: a fault");
     }
 
+    /// The card logs' own readings (thermistor raw, the chip as it was
+    /// logged by a 2.5 V reference): each one refused then, trusted by the
+    /// reference the X51v has.
+    #[test]
+    fn the_x51vs_logged_readings_are_trusted_by_its_own_reference() {
+        for (raw, logged) in [
+            (965, 85),
+            (983, 82),
+            (816, 142),
+            (679, 197),
+            (929, 100),
+            (886, 112),
+            (813, 144),
+        ] {
+            let was = Reading {
+                mv: 4_160,
+                ma: 0,
+                therm: raw,
+                chip: Some(logged),
+                ref_mv: 2_500,
+            };
+            assert_eq!(Heat::default().judge(&was).deci_c, None, "raw {raw}");
+            // the same counts by 2,697 mV
+            let now = Reading {
+                chip: Some((logged + 2_730) * 2_697 / 2_500 - 2_730),
+                ref_mv: 2_697,
+                ..was
+            };
+            let h = Heat::default().judge(&now);
+            assert!(h.deci_c.is_some(), "raw {raw}: {now:?}");
+            assert!(!h.hot);
+        }
+    }
+
     /// R741: the charge rate cut at 45 C and given back below 44; too hot
     /// only on two readings over 63 C, over until below 60; nothing acts
     /// on a reading the chip's own thermometer disagrees with.
@@ -478,6 +527,7 @@ mod tests {
             ma: 0,
             therm: raw_at(t),
             chip,
+            ref_mv: 2_697,
         };
         let mut h = Heat::default();
         h = h.judge(&at(300, Some(320)));

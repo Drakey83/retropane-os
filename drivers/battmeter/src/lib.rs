@@ -5,6 +5,14 @@
 //! reaches the TSC2046's AUX input, which is read single-ended (`0xE4`,
 //! Dell's command) after 100 ms to settle.
 //!
+//! Every reading is taken with the touch chip's internal reference off, so
+//! the board's 3.0 V is the scale, as Dell's is (a full battery on the dock
+//! reads 4,153-4,193 mV by it, a lithium charger's 4.2 V: 672 readings).
+//! Until 2026-12-25 the current alone was read with the internal reference
+//! on and still scaled by 3.0 V: every mA figure before that is 1.1125
+//! times too high (the same current read both ways: raw 1165 and 1047,
+//! wifistart-106), R659's table and R655's among them.
+//!
 //! Dell's scales (`0x023dec30`, measured against the X51v 2026-12-09,
 //! wifistart-106..110): the current `(raw x 3000 >> 12) x 0.4019` mA, the
 //! voltage `raw x 4500 / 4096` mV. The current line reads 0 while the dock
@@ -51,8 +59,31 @@ pub const TS_CS: u8 = 24;
 pub const SETTLE_US: u32 = 100_000;
 /// Dell's AUX command (single-ended, the reference off).
 pub const AUX_DELL: u8 = 0xE4;
-/// The AUX command with the internal 2.5 V reference on.
+/// The AUX command with the internal reference on, for measuring that
+/// reference only ([`ref_mv`]): a reading's scale is the board's 3.0 V.
 pub const AUX_REF: u8 = 0xE7;
+/// The board's reference, mV: the scale with the internal one off.
+pub const EXT_REF_MV: u32 = 3_000;
+
+/// The reference the touch chip's conversions have with its internal one
+/// switched on, mV, from one signal converted both ways (`off` and `on`,
+/// each the sum of as many conversions). Dell's driver never switches it on
+/// and TI's sheet says 2.5 V; on the X51v it settles near 2.70 V
+/// ([`rp_drv_tsc2046::REF_ON_MV`]). Measured with each temperature reading,
+/// so every device has its own and a drift with heat or charge is followed.
+/// A signal too small, or one that can't be a reference between the two
+/// (a reading that failed, the converter at its end), gives the X51v's.
+#[must_use]
+pub const fn ref_mv(off: u32, on: u32) -> u32 {
+    if on == 0 {
+        return rp_drv_tsc2046::REF_ON_MV;
+    }
+    let mv = (off * EXT_REF_MV + on / 2) / on;
+    if mv < 2_400 || mv > 3_000 {
+        return rp_drv_tsc2046::REF_ON_MV;
+    }
+    mv
+}
 
 /// A current reading in mA (Dell's scale).
 #[must_use]
@@ -212,12 +243,10 @@ impl<G: RegisterBus, P: RegisterBus, C: RegisterBus16, S: Shadow> Meter<G, P, C,
     /// The current now (the mux already on it): eight conversions' mean,
     /// in mA and raw, the touch chip powered down after.
     pub fn sample(&mut self) -> (u32, u16) {
-        let cmd =
-            rp_drv_tsc2046::command_single(rp_drv_tsc2046::single::AUX, rp_drv_tsc2046::PD_REF_ON);
-        let _ = self.convert(cmd);
+        let _ = self.convert(AUX_DELL);
         let mut sum = 0u32;
         for _ in 0..8 {
-            sum += u32::from(self.convert(cmd));
+            sum += u32::from(self.convert(AUX_DELL));
         }
         self.rest();
         let raw = (sum / 8) as u16;
@@ -234,7 +263,7 @@ pub mod fuel;
 
 #[cfg(test)]
 mod tests {
-    use super::{ma, mv};
+    use super::{ma, mv, ref_mv};
 
     #[test]
     fn dells_scales_hold_at_the_ends_and_in_between() {
@@ -243,10 +272,36 @@ mod tests {
         // full scale: 2999 tenths of a mV over the sense resistor
         assert_eq!(ma(4095), 1205);
         assert_eq!(mv(4095), 4498);
-        // wifistart-110's idle: about 276-281 mA
-        assert_eq!(ma(940), 276);
+        // wifistart-106: raw 1047 with the reference off is 308 mA (1165,
+        // the same current with it on, read as 342 before 2026-12-25)
+        assert_eq!(ma(1047), 307);
+        assert_eq!(ma(1165), 342);
         // a charged cell: about 4.0 V
         assert!((3990..=4010).contains(&mv(3645)));
+    }
+
+    /// The surveys of 2026-12-09: one signal both ways gives the
+    /// reference, the same from every signal; what can't be one gives the
+    /// X51v's own.
+    #[test]
+    fn one_signal_read_both_ways_gives_the_reference() {
+        for (off, on) in [
+            (717, 798),
+            (505, 562),
+            (1047, 1165),
+            (755, 840),
+            (1135, 1263),
+        ] {
+            let r = ref_mv(off * 8, on * 8);
+            assert!((2_690..=2_704).contains(&r), "{off} {on}: {r}");
+        }
+        let own = rp_drv_tsc2046::REF_ON_MV;
+        // no signal, none with it on, more with it off, the converter's end
+        assert_eq!(ref_mv(0, 0), own);
+        assert_eq!(ref_mv(700, 0), own);
+        assert_eq!(ref_mv(802, 721), own);
+        assert_eq!(ref_mv(0, 4095), own);
+        assert_eq!(ref_mv(8 * 4095, 8 * 4095), 3_000);
     }
 
     #[test]

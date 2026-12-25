@@ -1557,8 +1557,9 @@ mod image {
                 let (cs, ci, cf) = tenths(c);
                 let _ = rp_logln!(
                     RunLog,
-                    "battery: {ts}{ti}.{tf} C (raw {}), the touch chip {cs}{ci}.{cf} C{}",
+                    "battery: {ts}{ti}.{tf} C (raw {}), the touch chip {cs}{ci}.{cf} C by {} mV{}",
                     r.therm,
+                    r.ref_mv,
                     if now.deci_c.is_none() {
                         ": they disagree, not acted on"
                     } else {
