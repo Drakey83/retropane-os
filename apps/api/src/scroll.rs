@@ -258,6 +258,9 @@ pub struct List {
     under_kb: u16,
     /// The content's length ([`List::fit`]'s).
     content: u16,
+    /// Its page shows where it stands another way (Songs' letters, R1103):
+    /// no more-below key, the rows cut at the foot fade there at rest too.
+    pub fades: bool,
 }
 
 /// The rows the more-below key takes under a list at rest (R809).
@@ -301,6 +304,7 @@ impl List {
             more: None,
             under_kb: 0,
             content: 0,
+            fades: false,
         }
     }
 
@@ -460,7 +464,7 @@ impl List {
             dim,
             up: true,
         };
-        if self.dragging || self.moving() || left <= END_PX || win.h < 4 * CUE_H {
+        if self.fades || self.dragging || self.moving() || left <= END_PX || win.h < 4 * CUE_H {
             f.push(crate::Cmd::Clip { r: outer });
             if over > 0 {
                 f.push(top);
@@ -513,7 +517,7 @@ impl List {
 
     /// The window's foot while more lies below: the key's rows are its.
     fn foot(&self, bottom: i32, max_left: i32) -> i32 {
-        if max_left > END_PX {
+        if max_left > END_PX && !self.fades {
             bottom - i32::from(CUE_H)
         } else {
             bottom

@@ -657,7 +657,7 @@ impl Media {
             kit::MUSIC_SLEEVE,
             kit::MUSIC_ALBUM,
             kit::MUSIC_CARD,
-            kit::MUSIC_BESIDE,
+            kit::MUSIC_SONG,
         ];
         let named = n == COVER && id == RADIO_SONG;
         let at = if named { self.cover_at.get() } else { b"" };
@@ -683,6 +683,7 @@ impl Media {
     /// The card's answer: the finished picture, shown as it is; its key (8
     /// bytes), to be read and decoded this once; or no cover at all.
     #[inline(never)]
+    #[optimize(size)]
     fn kept_answer(&mut self, n: u8, id: u8, ok: bool, body: &[u8], cx: &Ctx) {
         let side = self.slot_side(n);
         let whole = usize::from(side) * usize::from(side) * 2;
@@ -2446,6 +2447,8 @@ impl Media {
     /// The line `bits` said (`m.said`), its numbers in decimal. Written by
     /// hand: `format_args!` brought in `core::fmt`, about 4.5 KB of Music's
     /// 320 KB file, for these four lines (R1024 needed the room).
+    #[optimize(size)]
+    #[inline(never)]
     pub(crate) fn say(&mut self, bits: &[Bit]) {
         let mut out = [0u8; 96];
         let mut k = 0;

@@ -279,6 +279,16 @@ pub struct DirEntry<'a> {
     pub first_cluster: u32,
     /// A subdirectory.
     pub is_dir: bool,
+    /// The day it came onto the card ([`came`]).
+    pub day: u16,
+}
+
+/// The day a file came onto the card, as FAT's date word (a later day is a
+/// larger number, on every format): when it was made there (a copy is made
+/// the day it is copied, its own date kept as the last change), else its
+/// last change; 0 when neither was recorded.
+pub(crate) const fn came(created: u16, modified: u16) -> u16 {
+    if created != 0 { created } else { modified }
 }
 
 /// What a replacement did.
@@ -1607,6 +1617,7 @@ impl<D: BlockDevice> Volume<D> {
                 size: le32(e, 28),
                 first_cluster: entry_first(e, kind),
                 is_dir: e[11] & ATTR_DIRECTORY != 0,
+                day: came(le16(e, 16), le16(e, 24)),
             });
             false
         })?;
