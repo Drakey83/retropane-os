@@ -57,6 +57,11 @@ pub const MINI_ONLY: bool = option_env!("RP_PROBE_MINI").is_some();
 /// register space, every word read twice, in place of the benchmarks.
 pub const HW_ONLY: bool = option_env!("RP_PROBE_HW").is_some();
 
+/// `RP_PROBE_MEM`: the memory backlog's open lines in one unattended run
+/// (`suite::memlines`: V1, C8, V8, T5 and C6's wallpaper rows) in place of
+/// the benchmark list.
+pub const MEM_ONLY: bool = option_env!("RP_PROBE_MEM").is_some();
+
 /// Which build produced a photo: set by `cargo xtask sdkit` (`RP_BUILD_ID`).
 pub const BUILD: &str = match option_env!("RP_BUILD_ID") {
     Some(b) => b,
@@ -95,6 +100,8 @@ mod image {
     /// Results kept (the suite's, the performance gate's included); any
     /// past it are counted, never lost unseen.
     const MAX_RESULTS: usize = 112;
+    /// Event counts kept (`RP_PROBE_MEM`'s are the most).
+    const MAX_COUNTS: usize = 72;
     /// Result lines a page (from page 4 on; the rest of each page holds its
     /// title and, on the last, the checks).
     const RESULTS_A_PAGE: usize = 30;
@@ -113,7 +120,7 @@ mod image {
         checks: [(&'static str, bool, [u8; 12]); 32],
         nc: usize,
         /// Event counts (the performance monitor's, C8).
-        counts: [(&'static str, u32); 32],
+        counts: [(&'static str, u32); MAX_COUNTS],
         ncount: usize,
         /// Results and checks that didn't fit their tables.
         dropped: u32,
@@ -226,7 +233,7 @@ mod image {
             n: 0,
             checks: [("", false, [b' '; 12]); 32],
             nc: 0,
-            counts: [("", 0); 32],
+            counts: [("", 0); MAX_COUNTS],
             ncount: 0,
             dropped: 0,
         };
@@ -380,6 +387,11 @@ mod image {
                 pages(&mut r);
             } else if super::WMHOP_ONLY {
                 wmhop(&mut r);
+            } else if super::MEM_ONLY {
+                if let Some(k) = card.as_mut() {
+                    k.host_mut().set_dma(true, false);
+                }
+                memlines(&mut r, card.as_mut(), bench_ram);
             } else {
                 suite::timer(&mut r);
                 suite::frames(&mut r);
@@ -552,7 +564,11 @@ mod image {
             let v = if *ok { "OK" } else { "FAIL" };
             rep.line(format_args!("check {name} {v} {d}"));
         }
-        for (name, n) in &results.counts[..results.ncount] {
+        for (k, (name, n)) in results.counts[..results.ncount].iter().enumerate() {
+            // The memory lines' counts outgrow the last results' page.
+            if super::MEM_ONLY && k % RESULTS_A_PAGE == 0 {
+                rep.on_page((5 + k / RESULTS_A_PAGE).min(report::PAGES - 1));
+            }
             rep.line(format_args!("count {name} {n}"));
         }
         if results.dropped > 0 {
@@ -780,6 +796,34 @@ mod image {
                 r.check(n.chase, false, "not mapped");
             }
         }
+    }
+
+    /// [`super::MEM_ONLY`]: `suite::memlines`, a line of the backlog each.
+    /// The SD card is only read; the channels are the CF card's and the
+    /// uploads' (neither used by the probe).
+    fn memlines<H: rp_drv_sdcard::SdHost>(
+        r: &mut suite::Runner,
+        card: Option<&mut SdCard<H>>,
+        ram: &mut [u8],
+    ) {
+        use suite::memlines as m;
+        let Some(words) = rp_hal_mem::bytes_as_words_mut(&mut ram[..2 << 20]) else {
+            r.check("memlines", false, "misaligned");
+            return;
+        };
+        m::icache_walk(r, &mut words[..16 << 10]);
+        m::wallpaper(r, &mut words[..64 << 10]);
+        let (src, dst) = words.split_at_mut(128 << 10);
+        m::reorder16(r, src, &mut dst[..128 << 10]);
+        m::counts(r, &mut ram[..512 << 10]);
+        let (Some(mut a), Some(mut b)) = (
+            rt::take_dma(rp_hal_pxa27x::dma_map::CF),
+            rt::take_dma(rp_hal_pxa27x::dma_map::UPLOAD),
+        ) else {
+            r.check("dma_beside", false, "no channels");
+            return;
+        };
+        m::contention(r, card, &mut a, &mut b, &mut ram[..512 << 10]);
     }
 
     /// [`super::PAGES_ONLY`]: the random hop over 8 MiB of the RAM pool by

@@ -1233,7 +1233,7 @@ mod target {
         }
     }
 
-    fn fnv(w: &[u32]) -> u32 {
+    pub(super) fn fnv(w: &[u32]) -> u32 {
         w.iter()
             .fold(0x811C_9DC5, |h, &v| (h ^ v).wrapping_mul(0x0100_0193))
     }
@@ -2007,6 +2007,9 @@ mod target {
 
 #[cfg(target_os = "none")]
 pub use target::*;
+
+#[cfg(target_os = "none")]
+pub mod memlines;
 
 #[cfg(target_os = "none")]
 mod render3d;

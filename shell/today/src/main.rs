@@ -671,7 +671,9 @@ mod image {
     /// in the loop's sleep between two frames of a movement.
     const STORAGE_PIECE: usize = 8 * 1024;
     /// R779 M1b-2: the sound thread on (`RP_TODAY_SOUND_THREAD=0` builds the
-    /// loop refilling alone, as before).
+    /// loop refilling alone, as before; with `RP_TODAY_SOUND_TEST` the
+    /// threads run and the sound's refills nothing, as the music's decoders
+    /// are a program only a scheduled thread may call since os-slim F5).
     /// R779 M1b-2's emulator check (`cargo xtask emu-today-sound`): song 0
     /// of the card played from 2 s, the loop held 2 s at 4 s into it (as
     /// os-0030's longest steps), stopped at 10 s and back to the loader.
@@ -3686,7 +3688,7 @@ mod image {
             ring: rp_hal_mem::words_as_bytes_mut(ring_words),
             bell: None,
         });
-        if SOUND_THREAD {
+        if SOUND_THREAD || SOUND_TEST {
             let _ = match sound::start(sound_stack) {
                 Ok(()) => rp_logln!(
                     RunLog,
@@ -5089,7 +5091,15 @@ mod image {
             // quiet, as a phone's does with headphones in.
             let sound_now = shell.take_chime();
             let sound_now = if SOUND_TEST {
-                sound_now.or_else(test_chime)
+                // At the test's level too, a real reminder's as well: an
+                // unattended run plays nothing louder (it was the song
+                // alone, the chime at 100%).
+                sound_now.or_else(test_chime).map(|mut s| {
+                    if let Some(v) = player::TEST_VOLUME {
+                        s.level = s.level.min(v as u8);
+                    }
+                    s
+                })
             } else {
                 sound_now
             };

@@ -1963,6 +1963,12 @@ pub(super) mod sound {
                 PARK.with(|p| p.1 = false);
                 continue;
             }
+            // (the check's build without the safety net: the loop refills
+            // alone, everything else as shipped)
+            if !super::super::SOUND_THREAD {
+                let _ = wake.wait(Some(rt::ticks().wrapping_add(200 * super::TICKS_MS)));
+                continue;
+            }
             count(0);
             let asked = rt::ticks();
             // R847 (O5 P6b): the wake one guarded unit over the parts and
@@ -2106,7 +2112,7 @@ pub(super) fn test_chime() -> Option<rp_shell::apps::Sound> {
 /// line has the counts) and the run ended.
 /// The sound test's level on the X51v (`RP_TODAY_SOUND_TEST_VOLUME`,
 /// 0-100), or the saved one.
-const TEST_VOLUME: Option<u32> = match option_env!("RP_TODAY_SOUND_TEST_VOLUME") {
+pub(super) const TEST_VOLUME: Option<u32> = match option_env!("RP_TODAY_SOUND_TEST_VOLUME") {
     Some(v) => match u32::from_str_radix(v, 10) {
         Ok(n) if n <= 100 => Some(n),
         _ => panic!("RP_TODAY_SOUND_TEST_VOLUME: 0-100"),

@@ -1544,6 +1544,17 @@ impl<'a> Mixer<'a> {
     /// Mixes `[from, to)` (whole blocks) into the ring.
     fn mix(&mut self, from: u64, to: u64, dma: &mut dyn DmaRing) {
         let mut b = from;
+        // Handed to the engine from `held` on, nearest first, each batch no
+        // longer than all handed before it: one block, one, two, four. The
+        // first block is there after one block's mixing, however long the
+        // stretch (the margin's rule), and a batch takes less time to mix
+        // than the engine takes to play what it already has, as long as
+        // mixing is faster than playing (30x on the X51v). Rule 0: a sound
+        // server hands over a whole period and pays for it in lead, and ours
+        // handed over every block and paid a call into the kernel for each
+        // from a game (128 cycles a frame of the wake's 772, run
+        // today-0275); this keeps the block's lead for a third of the calls.
+        let mut held = from;
         while b < to {
             if b.is_multiple_of(SNAP) {
                 self.keep(b);
@@ -1567,9 +1578,18 @@ impl<'a> Mixer<'a> {
                 self.state.run(&mut acc, self.speaker, out)
             };
             let t2 = self.clock.map_or(0, |c| c());
-            // Handed to the engine at once, nearest first: the margin need
-            // only cover one block's mixing, however long the stretch.
-            dma.filled(out);
+            let next = b + BLOCK as u64;
+            // The ring's end cuts a batch, and a stretch's last block (or a
+            // piece's, whose end may move the engine's below) closes it.
+            if next - held >= held - from
+                || next >= to
+                || ring_rem(next) == 0
+                || (self.ended && rem(next, self.piece) == 0)
+            {
+                let (at, n) = (ring_rem(held) as usize * 4, (next - held) as usize * 4);
+                dma.filled(&self.ring[at..at + n]);
+                held = next;
+            }
             let t3 = self.now();
             self.stats.cyc_add += u64::from(t1.wrapping_sub(t0));
             self.stats.cyc_chain += u64::from(t2.wrapping_sub(t1));

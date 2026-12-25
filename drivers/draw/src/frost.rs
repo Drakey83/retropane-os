@@ -289,21 +289,45 @@ pub fn row(small: &[u32; WORDS], y: usize, streaks: Option<Streaks>, out: &mut [
         gain: 0,
         ..Streaks::DARK
     });
-    for (x, o) in out.iter_mut().enumerate() {
+    // Between two cell centres a channel moves by the same step a pixel,
+    // so a pixel adds where it multiplied; a run is from one centre to the
+    // next (the first starts before the screen, clamped to its own cell).
+    let mut x = 0;
+    while x < W {
         let (x0, x1, fx) = pos(x, FW);
         let (left, right) = (&col[x0], &col[x1]);
-        let mix = |k: usize| left[k] * (256 - fx) + right[k] * fx;
-        let t = b[x & 3] * 2 + 1; // in 1/32 of a step
-        // No clamp: d255(v) <= 65536 and the dither < 65536, so <= max.
-        let q = |v: u32, max: u32| (d255(v) * max + (t << 11)) >> 16;
-        // The streak's light: toward white by its share, at 8 + 16 bits.
-        let k = u32::from(s.share(x + off));
-        let lit = |v: u32| v + d255((255 << 16) - v) * k;
-        let mut px = 0;
-        for (c, (sh, max)) in [(11, 31), (5, 63), (0, 31)].into_iter().enumerate() {
-            px |= q(lit(mix(c)), max) << sh;
+        let edge = x < CELL / 2;
+        let run = if edge { CELL / 2 } else { CELL.min(W - x) };
+        let first = |k: usize| left[k] * (256 - fx) + right[k] * fx;
+        let step = |k: usize| {
+            if edge {
+                0
+            } else {
+                right[k]
+                    .wrapping_sub(left[k])
+                    .wrapping_mul(256 / CELL as u32)
+            }
+        };
+        let (mut r, mut g, mut bl) = (first(0), first(1), first(2));
+        let (dr, dg, db) = (step(0), step(1), step(2));
+        for (i, o) in out[x..x + run].iter_mut().enumerate() {
+            let t = (b[(x + i) & 3] * 2 + 1) << 11; // in 1/32 of a step
+            // No clamp: d255(v) <= 65536 and the dither < 65536, so <= max.
+            let q = |v: u32, max: u32| (d255(v) * max + t) >> 16;
+            // The streak's light: toward white by its share, at 8 + 16
+            // bits; where it is 0 (much of the screen) nothing to add.
+            let k = u32::from(s.share(x + i + off));
+            let (mut lr, mut lg, mut lb) = (r, g, bl);
+            if k != 0 {
+                let lit = |v: u32| v + d255((255 << 16) - v) * k;
+                (lr, lg, lb) = (lit(r), lit(g), lit(bl));
+            }
+            *o = (q(lr, 31) << 11 | q(lg, 63) << 5 | q(lb, 31)) as u16;
+            r = r.wrapping_add(dr);
+            g = g.wrapping_add(dg);
+            bl = bl.wrapping_add(db);
         }
-        *o = px as u16;
+        x += run;
     }
 }
 

@@ -30,6 +30,8 @@ struct FakeDma {
     /// first (the time mixing took), recorded in `during`, as are the
     /// frames played while the race is waited for.
     lag: u64,
+    /// Stretches handed over (each a call into the kernel from a game).
+    calls: u64,
     during: Vec<(i16, i16)>,
     /// Frames the engine has played by the first look at its position.
     head_start: u64,
@@ -52,6 +54,7 @@ impl FakeDma {
             end: None,
             stop_loaded: false,
             lag: 0,
+            calls: 0,
             during: Vec::new(),
             head_start: 0,
             out: Vec::new(),
@@ -120,7 +123,15 @@ impl DmaRing for FakeDma {
     }
     fn filled(&mut self, part: &[u8]) {
         if self.started {
-            self.pass(self.lag);
+            // The time its blocks took to mix, however many come at once
+            // (a stretch cleared took one's).
+            let blocks = if part.iter().all(|&b| b == 0) {
+                1
+            } else {
+                (part.len() / (4 * BLOCK)).max(1)
+            };
+            self.pass(self.lag * blocks as u64);
+            self.calls += 1;
             let at = part.as_ptr() as usize - self.base;
             self.mem[at..at + part.len()].copy_from_slice(part);
         }
@@ -1723,4 +1734,23 @@ fn the_headsets_bass_is_the_users_setting_in_software() {
     let settled = r.heard[start + 30_000].0;
     let want = 2_000.0 * 2.818;
     assert!((f64::from(settled) - want).abs() < want * 0.02, "{settled}");
+}
+
+#[test]
+fn a_stretch_is_handed_over_in_a_few_batches() {
+    // Each stretch handed over is a call into the kernel from a game: the
+    // batches double, so far fewer than one a block, and the first is one
+    // block (the margin's rule, checked by the slow-CPU tests above).
+    let mut sim = Sim::new(false);
+    let mut f = music(&mut sim, 11, 8_000, 4);
+    sim.run(3_500, &mut |m, now| f.feed(m, now));
+    let s = sim.m.stats();
+    let (blocks, clears) = (s.mixed / BLOCK as u64, 2 * u64::from(s.wakes));
+    let batches = sim.dma.calls - clears.min(sim.dma.calls);
+    assert!(
+        batches * 2 < blocks,
+        "{batches} batches for {blocks} blocks in {} wakes",
+        s.wakes
+    );
+    assert_eq!(s.restarts, 0);
 }
