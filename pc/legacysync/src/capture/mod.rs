@@ -763,11 +763,15 @@ impl Fade {
 
 /// R898: the X51v's card (its root), where a replay finds the maps it
 /// kept ([`map_from_card`]); set by whoever makes the video from it.
-static CARD: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static CARD: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
 /// The card a recording's maps are read from (once; later calls keep it).
 pub fn use_card(root: &std::path::Path) {
-    let _ = CARD.set(root.to_path_buf());
+    // (the newest: a video made with the card away must not hold the rest
+    // of this run to that)
+    if let Ok(mut c) = CARD.lock() {
+        *c = Some(root.to_path_buf());
+    }
 }
 
 /// A map picture from its recipe ([`rp_shell::prog_map::map_recipe`],
@@ -801,7 +805,8 @@ fn map_from_card(a: u32, lat: u32, lon: u32, w: u16, h: u16) -> Option<Vec<u32>>
 fn layers_from_card(key: rp_weather::mapcard::Key) -> Option<Vec<u8>> {
     use rp_weather::{mapcard, maplayers};
     let path = key.path();
-    let file = std::fs::read(CARD.get()?.join(std::str::from_utf8(&path).ok()?)).ok()?;
+    let card = CARD.lock().ok()?.clone()?;
+    let file = std::fs::read(card.join(std::str::from_utf8(&path).ok()?)).ok()?;
     let head = mapcard::check(file.get(..mapcard::HEAD)?, key).ok()?;
     let map = file.get(mapcard::HEAD..mapcard::HEAD + head.len)?;
     mapcard::check_map(&head, map).ok()?;

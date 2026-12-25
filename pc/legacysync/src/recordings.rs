@@ -847,14 +847,53 @@ pub fn song_file(card: Option<&std::path::Path>, path: &[u8]) -> Option<Vec<u8>>
     if rel.is_empty() || rel.split('/').any(|c| c == ".." || c.contains(':')) {
         return None;
     }
+    let kept = songs_kept();
     if let Some(c) = card
         && let Ok(b) = std::fs::read(c.join(rel))
     {
+        if let Some(d) = &kept {
+            keep_song(d, rel, &b);
+        }
+        return Some(b);
+    }
+    if let Some(b) = kept.and_then(|d| std::fs::read(d.join(kept_name(rel))).ok()) {
         return Some(b);
     }
     let name = rel.rsplit('/').next()?;
     let music = std::path::PathBuf::from(std::env::var_os("USERPROFILE")?).join("Music");
     find_named(&music, name, 6)
+}
+
+/// Where the songs recordings played are kept on this PC (R1080): the
+/// owner took a song off the card, pressed Remake, and the video lost it.
+fn songs_kept() -> Option<PathBuf> {
+    // (a test's songs never in the owner's folder)
+    if cfg!(test) {
+        return None;
+    }
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    Some(base.join("RetroPane").join("LegacySync").join("songs-kept"))
+}
+
+/// The one file name a card's path is kept under: `rel` has no `..` or
+/// `:`, and its folders become part of the name.
+fn kept_name(rel: &str) -> String {
+    rel.replace('/', "~")
+}
+
+/// `song`, `rel` on the card, kept in `dir` (written once: again only when
+/// the card's has changed). A full disk costs only the copy.
+fn keep_song(dir: &std::path::Path, rel: &str, song: &[u8]) {
+    let to = dir.join(kept_name(rel));
+    if std::fs::read(&to).is_ok_and(|b| b == song) {
+        return;
+    }
+    // whole or not at all: a cut copy would be taken for the song
+    let part = to.with_extension("part");
+    let _ = std::fs::create_dir_all(dir);
+    if std::fs::write(&part, song).is_err() || std::fs::rename(&part, &to).is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
 }
 
 /// The first file named `name` (any case) under `dir`, `depth` folders
@@ -1271,6 +1310,19 @@ fn game_video_emu(rpcap: &std::path::Path, avi: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// R1080: a song kept is there whole under one name in the folder.
+    #[test]
+    fn a_song_a_recording_played_is_kept_for_its_remake() {
+        let dir = std::env::temp_dir().join(format!("rp-songs-kept-{}", std::process::id()));
+        for song in [&b"one"[..], b"one", b"another"] {
+            super::keep_song(&dir, "Music/MP3s/18 Song.mp3", song);
+            let at = dir.join("Music~MP3s~18 Song.mp3");
+            assert_eq!(std::fs::read(at).unwrap(), song);
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// R898: a recording's song path never reads outside the card or
     /// this PC's Music (a recording is the X51v's word, not trusted).
     #[test]

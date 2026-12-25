@@ -148,6 +148,13 @@ impl Work {
                     seen = 0;
                 }
                 had_card = has_card;
+                // (the owner 2026-12-24, a video replaced while the window
+                // was open: "why did the top left video turn black?": the
+                // folder listed again as it is, and the page asks for a
+                // changed video by a new address)
+                if job.is_none() {
+                    hand.videos();
+                }
                 match job {
                     Some(j) => hand.job(j),
                     None if hand.card().is_none() => {
