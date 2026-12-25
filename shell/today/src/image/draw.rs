@@ -1107,8 +1107,9 @@ pub(super) fn frame_pass(
                 || (!REPLAY || LOOK_CHECK) && (!moving || LOOK_CHECK))
             && {
                 let uploads = s.atlases + s.glyphs + s.images;
-                let alike = moving
-                    && uploads == 0
+                // (moving or not: the living sky is no movement, and kit 18
+                // wrote 5,506 of these, 3.7 MB, in three minutes of drizzle)
+                let alike = uploads == 0
                     && ls.slow_last.is_some_and(|(scr, w, t)| {
                         scr == shell.screen() && s.words.abs_diff(w) < 64 && us.abs_diff(t) * 10 < t
                     });
