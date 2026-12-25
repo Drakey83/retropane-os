@@ -25,7 +25,7 @@ pub fn local_ms() -> u64 {
 }
 
 fn dir() -> Option<PathBuf> {
-    let d = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+    let d = super::files()?
         .join("RetroPane")
         .join("LegacySync")
         .join("stream-kept");

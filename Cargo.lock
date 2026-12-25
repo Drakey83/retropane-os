@@ -2294,6 +2294,7 @@ dependencies = [
  "rp-hal-api",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
+ "rp-hublink",
  "rp-inflate",
  "rp-kernel-mm",
  "rp-kernel-pe",

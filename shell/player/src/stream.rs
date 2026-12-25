@@ -1172,8 +1172,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// The stream asked again, if retries are left (else `why`).
     fn again(&mut self, why: Why, now: u64) {
         if self.net.dock {
-            // R932: the dock's way broke: over the air next, near first
-            self.aired = true;
+            // R932: the dock's way broke: over the air next, near first; with
+            // no Wi-Fi the dock again (R1061: it never was, so the music
+            // stayed off till the app asked anew)
+            self.aired = self.up;
         } else {
             // (found here but not got through to: the long way, if it has one)
             self.far = self.near_by
@@ -2257,6 +2259,52 @@ mod tests {
             "not given up: {:?}",
             st.now()
         );
+    }
+
+    /// R1061 (`emu-radio`'s run with LegacySync's own server): docked with
+    /// Wi-Fi off, a stream the PC closed is asked for over the dock again;
+    /// with Wi-Fi there it goes over the air (R932).
+    #[test]
+    fn a_stream_lost_on_the_dock_comes_back_over_the_dock_with_no_wifi() {
+        const K: &str = "0123456789abcdef0123456789abcdef";
+        let home = std::format!("http://legacysync/link?k={K}");
+        for wifi in [false, true] {
+            let mut st = Station::<8192, Toy>::with(Toy::default());
+            st.link(MAC, wifi.then(lease));
+            st.pipe().docked = true;
+            st.open(home.as_bytes()).unwrap();
+            let mut draw = || [7u8; 32];
+            let (mut q, mut t) = ([0u8; 600], 0);
+            // the relay's next question, its line and body
+            let mut next = |st: &mut Station<8192, Toy>| {
+                for _ in 0..500 {
+                    t += 10;
+                    st.step(t, Some(&mut draw));
+                    if let Some(n) = st.pipe().ask(&mut q, true) {
+                        return q[..n].to_vec();
+                    }
+                }
+                Vec::new()
+            };
+            let call = next(&mut st);
+            assert!(call.starts_with(b"RPNET PIPE CALL "));
+            let at = call.iter().position(|&c| c == b'\n').unwrap() + 1;
+            let here = rp_hublink::near::answer(K.as_bytes(), &call[at..], 4000).unwrap();
+            st.pipe().answered(true, &here);
+            assert!(next(&mut st).starts_with(b"RPNET PIPE OPEN 4000"));
+            st.pipe().answered(true, b"");
+            assert!(next(&mut st).starts_with(b"RPNET PIPE DATA "));
+            // the PC closed it
+            st.pipe().answered(false, b"");
+            let again = next(&mut st);
+            assert_eq!(
+                again.starts_with(b"RPNET PIPE CALL "),
+                !wifi,
+                "Wi-Fi {wifi}: {}, {:?}",
+                String::from_utf8_lossy(&again),
+                st.now()
+            );
+        }
     }
 
     /// R1033 (today-0245: the radio's pages never came on the dock): the
