@@ -728,7 +728,9 @@ fn an_address_set_by_hand_is_probed_then_taken_with_its_name_servers() {
     };
     let a = Arp::parse(&ours(&out, n, None).1).unwrap();
     assert_eq!((a.spa, a.tpa), (SET, SET));
-    // never renewed: a day on, nothing to send
+    // never renewed: a day on, the network still there, nothing to send
+    let a = s.on_frame(&mut mgmt(0x80, &[0; 12]), 2410 + 86_400_000, &mut out);
+    assert_eq!(a, Act::Wait);
     assert_eq!(s.on_tick(2410 + 86_400_000, &mut out), Act::Wait);
     assert_eq!(s.renew(2410 + 86_400_001, &mut out), Act::Wait);
 }
@@ -827,4 +829,185 @@ fn power_save_keeps_bluetooths_coexistence_bit() {
     assert_eq!(bt & 7, 0);
     assert_eq!(power_block(true), [0x80, 0, 1, 0x1E, 0, 0]);
     assert_eq!(power_block(false), [0, 0, 1, 0x1E, 0, 0]);
+}
+
+/// A WPA2 session up with its access point's side, the pairwise key as
+/// the access point holds it, and the clock where it stands.
+fn wpa2_up<'a>(
+    b: &'a Bss,
+    out: &mut [u8; 1600],
+) -> (Session<'a>, Authenticator<'static>, ccmp::Key) {
+    let out: &mut [u8] = out;
+    let mut s = join(b, Secret::Psk(PMK), out);
+    let mut ap = Authenticator::new(PMK, AP, STA, [0x55; 32], &AP_RSN, &frame::STA_RSN, (1, GTK));
+    handshake(&mut s, &mut ap, out, false);
+    let tk = ap.tk().unwrap();
+    address_and_arp(
+        &mut s,
+        Some(ccmp::Key::new(&tk, 0)),
+        Some(ccmp::Key::new(&GTK, 1)),
+        out,
+    );
+    // the access point's own copy of the key, past the packet numbers
+    // the join used
+    let mut pk = ccmp::Key::new(&tk, 0);
+    for _ in 0..8 {
+        let mut f = [0u8; 64];
+        f[0] = 0x08;
+        pk.seal(&mut f, 24).unwrap();
+    }
+    (s, ap, pk)
+}
+
+/// Commit A of the "connected but reaches nothing" fixes: the group key
+/// renewed (hourly on most routers) is answered under the pairwise key,
+/// broadcasts open under the new key and, until the access point changes
+/// over, under the old one; the key sent again keeps its counters.
+#[test]
+fn a_renewed_group_key_is_answered_and_broadcasts_still_open() {
+    let b = bss(Protection::Rsn);
+    let mut out = [0u8; 1600];
+    let (mut s, mut ap, mut pk) = wpa2_up(&b, &mut out);
+    let mut e = [0u8; 256];
+    let new = [0x42; 16];
+    let m = ap.renew((2, new), None, &mut e).unwrap();
+    let mut f = data(STA, AP, snap::EAPOL, &e[..m], Some(&mut pk));
+    let Act::Send(n) = s.on_frame(&mut f, 6000, &mut out) else {
+        panic!("not answered")
+    };
+    let (t, a) = ours(&out, n, Some(&mut ccmp::Key::new(&ap.tk().unwrap(), 0)));
+    assert_eq!(t, snap::EAPOL);
+    ap.renewed(&a).expect("the answer checks out");
+    assert_eq!(s.renewals(), 1);
+    let ask = |s: &mut Session<'_>, key: &mut ccmp::Key, now: u64, out: &mut [u8]| {
+        let mut req = [0u8; arp::LEN];
+        Arp::request(GW_MAC, GW, LEASED).write(&mut req);
+        let mut f = data([0xFF; 6], GW_MAC, snap::ARP, &req, Some(key));
+        s.on_frame(&mut f, now, out)
+    };
+    // the old key, still in use at the access point (past its earlier
+    // packet numbers), then the new one
+    let mut old = ccmp::Key::new(&GTK, 1);
+    let mut skip = [0u8; 64];
+    skip[0] = 0x08;
+    for _ in 0..4 {
+        old.seal(&mut skip.clone(), 24).unwrap();
+    }
+    let mut key = ccmp::Key::new(&new, 2);
+    for (k, now) in [(&mut old, 6010), (&mut key, 6020)] {
+        let a = ask(&mut s, k, now, &mut out);
+        assert!(matches!(a, Act::Deliver { reply: Some(_), .. }), "{a:?}");
+    }
+    // the same key sent again: answered, but a broadcast already heard
+    // under it is still a replay
+    let m = ap.renew((2, new), None, &mut e).unwrap();
+    let mut f = data(STA, AP, snap::EAPOL, &e[..m], Some(&mut pk));
+    assert!(matches!(s.on_frame(&mut f, 6030, &mut out), Act::Send(_)));
+    assert_eq!(s.renewals(), 1);
+    let a = ask(&mut s, &mut ccmp::Key::new(&new, 2), 6040, &mut out);
+    assert_eq!(a, Act::Wait, "a replayed broadcast");
+}
+
+/// A group key handshake that came to a group address (any station holds
+/// the group key) is nobody's: never answered, never installed.
+#[test]
+fn a_renewal_under_the_group_key_is_ignored() {
+    let b = bss(Protection::Rsn);
+    let mut out = [0u8; 1600];
+    let (mut s, mut ap, _) = wpa2_up(&b, &mut out);
+    let mut e = [0u8; 256];
+    let m = ap.renew((2, [0x42; 16]), None, &mut e).unwrap();
+    let mut gk = ccmp::Key::new(&GTK, 1);
+    let mut skip = [0u8; 64];
+    skip[0] = 0x08;
+    for _ in 0..4 {
+        gk.seal(&mut skip.clone(), 24).unwrap();
+    }
+    let mut f = data([0xFF; 6], AP, snap::EAPOL, &e[..m], Some(&mut gk));
+    assert_eq!(s.on_frame(&mut f, 6000, &mut out), Act::Wait);
+    assert_eq!(s.renewals(), 0);
+}
+
+/// Silence from the access point is asked about, and only silence that
+/// goes on after the asks ends the association.
+#[test]
+fn a_silent_access_point_is_asked_then_given_up() {
+    let b = bss(Protection::Open);
+    let mut out = [0u8; 1600];
+    let mut s = join(&b, Secret::Open, &mut out);
+    address_and_arp(&mut s, None, None, &mut out);
+    // the last frame heard at 5000 ms
+    assert_eq!(s.on_tick(5000 + QUIET_MS - 1, &mut out), Act::Wait);
+    // dozing: the ask keeps the mode told
+    s.doze_frame(true, &mut out);
+    let mut t = 5000 + QUIET_MS;
+    assert_eq!(s.on_tick(t, &mut out), Act::Send(24));
+    assert_eq!((out[0], out[1]), (0x48, 0x11), "null data, still dozing");
+    assert_eq!(s.on_tick(t + 1, &mut out), Act::Wait, "one ask a turn");
+    // acknowledged: all is well for another two seconds
+    s.on_sent(true, t + 2, &mut out);
+    assert_eq!(s.on_tick(t + ASK_MS, &mut out), Act::Wait);
+    // a beacon counts as well as an acknowledgment
+    t += QUIET_MS;
+    s.on_frame(&mut mgmt(0x80, &[0; 12]), t, &mut out);
+    assert_eq!(s.on_tick(t + QUIET_MS - 1, &mut out), Act::Wait);
+    // another network's beacon doesn't
+    let mut other = mgmt(0x80, &[0; 12]);
+    other[15] ^= 1;
+    s.on_frame(&mut other, t + QUIET_MS - 1, &mut out);
+    t += QUIET_MS;
+    for _ in 0..ASKS {
+        assert_eq!(s.on_tick(t, &mut out), Act::Send(24));
+        s.on_sent(false, t + 5, &mut out);
+        t += ASK_MS;
+    }
+    assert_eq!(s.on_tick(t, &mut out), Act::Down(Down::Lost));
+    assert_eq!(s.down(), Some(Down::Lost));
+    assert!(QUIET_MS + u64::from(ASKS) * ASK_MS < 4000, "known in 4 s");
+}
+
+/// The OS away for ten seconds is not the network's silence: it is asked
+/// afresh, never given up on the first look back.
+#[test]
+fn a_stalled_host_never_blames_the_network() {
+    let b = bss(Protection::Open);
+    let mut out = [0u8; 1600];
+    let mut s = join(&b, Secret::Open, &mut out);
+    address_and_arp(&mut s, None, None, &mut out);
+    assert_eq!(s.on_tick(15_000, &mut out), Act::Send(24), "asked");
+    s.on_sent(true, 15_010, &mut out);
+    assert_eq!(s.on_tick(15_020, &mut out), Act::Wait);
+    // and the chip started again under it starts the count afresh
+    s.chip_restarted(30_000);
+    assert_eq!(s.on_tick(30_010, &mut out), Act::Wait);
+    assert!(s.up());
+}
+
+/// Beacons still heard, but nothing of ours acknowledged for ten seconds:
+/// the access point no longer hears us.
+#[test]
+fn an_access_point_that_hears_us_no_more_is_left() {
+    let b = bss(Protection::Open);
+    let mut out = [0u8; 1600];
+    let mut s = join(&b, Secret::Open, &mut out);
+    address_and_arp(&mut s, None, None, &mut out);
+    let beat = |s: &mut Session<'_>, t: u64, out: &mut [u8]| {
+        s.on_frame(&mut mgmt(0x80, &[0; 12]), t, out);
+        s.on_tick(t, out)
+    };
+    // unacknowledged now and then: never enough by itself
+    for i in 0..20u64 {
+        s.on_sent(i % 5 == 4, 5000 + i * 1000, &mut out);
+        assert_eq!(beat(&mut s, 5000 + i * 1000, &mut out), Act::Wait);
+    }
+    // every one for ten seconds
+    let t = 30_000;
+    for i in 0..10u64 {
+        s.on_sent(false, t + i * 1000, &mut out);
+        assert_eq!(beat(&mut s, t + i * 1000, &mut out), Act::Wait);
+    }
+    assert_eq!(
+        beat(&mut s, t + UNHEARD_MS, &mut out),
+        Act::Down(Down::Lost)
+    );
 }

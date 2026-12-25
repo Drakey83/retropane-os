@@ -706,8 +706,7 @@ pub(super) fn pair_and_chime(
     at_rest(hands, "btsound-opened")?;
     hands.play(qmp, &w.tap(rp_app_wireless::Hit::DevTest(i))?)?;
     *seen.borrow_mut() = until(hands, 60, "the test chime", &|l| {
-        l.contains("bluetooth: the chime sent to the headset")
-            || l.contains("bluetooth: no headset streaming")
+        l.contains("bluetooth: chime sent, ") || l.contains("bluetooth: no headset streaming")
     })?;
     at_rest(hands, "btsound-tested")?;
     Ok(w)
@@ -758,7 +757,9 @@ fn forget_and_pair_again(
     }
     let looks = count(&seen.borrow(), "bluetooth: asked Search");
     *seen.borrow_mut() = until(hands, 60, "the bond forgotten", &|l| {
-        l.contains("bluetooth: a bond forgotten (let go first), the store sealed on the card again")
+        // (sealed a moment after the tap, off its frame: 6169c92e)
+        l.contains("bluetooth: a bond forgotten (let go first)")
+            && l.contains("bluetooth: 0 bonds kept on the card, sealed")
     })?;
     w.note(rp_app::radio::Note::Forgot);
     // the app's own look right after finds it
@@ -878,7 +879,7 @@ pub fn btsound(root: &Path) -> Result<(), String> {
         "bluetooth: the device's known quirks ",
         "bluetooth: Streaming(",
         "bluetooth: asked TestSound",
-        "bluetooth: the chime sent to the headset, ",
+        "bluetooth: chime sent, ",
     ] {
         if !log.contains(want) {
             return Err(format!("btsound: no {want:?} in the run log:\n{log}"));
@@ -1386,12 +1387,20 @@ fn music_app(hands: &Hands, qmp: &mut crate::screen::Qmp, name: &str) -> Result<
 
 /// The full-screen Music app opened from Today, by its page's record.
 pub(super) fn music_opened(hands: &Hands, qmp: &mut crate::screen::Qmp) -> Result<(), String> {
+    for (at, rest) in music_taps()?.into_iter().zip([0, 2000, 2500, 3000]) {
+        hands.play(qmp, &tap_at(at))?;
+        if rest > 0 {
+            hands.hold(rest)?;
+        }
+    }
+    Ok(())
+}
+
+/// The taps from Today to the Music app: Start, Programs, the pages' Music,
+/// its record.
+pub(super) fn music_taps() -> Result<[(u16, u16); 4], String> {
     use rp_app_home::{MUSIC, Pages};
-    hands.play(qmp, &tap(rp_shell::START))?;
-    hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row(PROGRAMS_ROW))))?;
-    hands.hold(2000)?;
-    hands.play(qmp, &tap(SOFT_RIGHT))?;
-    hands.hold(2500)?;
+    let mid = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);
     // The record: the plain card's cover and the black-glass deck's sleeve
     // share this point (whichever the card's art gives the page).
     let cx = crate::app_mockups::mock_ctx();
@@ -1400,8 +1409,12 @@ pub(super) fn music_opened(hands: &Hands, qmp: &mut crate::screen::Qmp) -> Resul
     let r = m
         .spot(rp_app_home::Hit::Music(rp_app_home::Target::Full))
         .ok_or("happy: the Music page drew no record")?;
-    hands.play(qmp, &tap_at((r.x + 24, r.y + 24)))?;
-    hands.hold(3000)
+    Ok([
+        mid(rp_shell::START),
+        mid(Shell::menu_entry(Shell::menu_row(PROGRAMS_ROW))),
+        mid(SOFT_RIGHT),
+        (r.x + 24, r.y + 24),
+    ])
 }
 
 /// The pixels (below the status bar) two screens differ in, of all.

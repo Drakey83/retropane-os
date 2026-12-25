@@ -2173,7 +2173,10 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 42 -> 50 KiB on 2026-10-25 (test image): the on-screen
         // step label from the first moment (the owner's label-the-screen
         // rule) and the results screen's prompt; 45.8 KiB measured, +~10%.
-        max_load: 50 * 1024,
+        // Ratcheted 50 -> 73 KiB on 2026-12-25 (test image): the S9 build
+        // (the driver itself, the ideal transform, whole-frame feeds and the
+        // display's signature); 66.5 KiB measured, + ~10%.
+        max_load: 73 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2379,7 +2382,10 @@ pub const BUDGETS: &[Budget] = &[
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
-        max_zero: 29 * 1024,
+        // 32 KiB zeroed on 2026-12-25 (test image; Claude's call): the
+        // generator's ring, 2 KiB, filled by the crystal's interrupt
+        // (ADR-0029); 30,896 B measured.
+        max_zero: 32 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's sound step (ADR-0033 P-S4): rp-bthid's host, AVDTP,
@@ -2471,6 +2477,17 @@ pub const BUDGETS: &[Budget] = &[
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
         max_zero: 26 * 1024,
+        device: OnDevice::Returns,
+    },
+    // Both radios alone, unattended (the night of 2026-12-24, test image;
+    // Claude's call): rp-wifinet's join without its TCP stack, and
+    // rp-btpower's bring-up. Set at its first build, + ~10%. Zeroed 52 KiB
+    // (2026-12-25): its stack 16 -> 20 KiB (41,624 B), and Bluetooth's two
+    // receive buffers (R748, 4,224 B), + ~10%.
+    Budget {
+        image: "rp-radios",
+        max_load: 320 * 1024,
+        max_zero: 52 * 1024,
         device: OnDevice::Returns,
     },
     // R627 (2026-12-09, test image): the transmit chains and step 7's
@@ -2612,6 +2629,16 @@ pub const BUDGETS: &[Budget] = &[
         // up in steps; 105,536 B measured.
         max_load: 104 * 1024,
         max_zero: 20 * 1024,
+        device: OnDevice::Returns,
+    },
+    // Test image: films played whole (ADR-0042), this build without any
+    // (`RP_FILM` packs them in). Set at its first build on 2026-12-25:
+    // 81.9 KiB loaded, +~10%; 237.0 KiB zeroed (AAC's decoder and arena,
+    // MP3's and the film's decoder, all made in place), +~8%.
+    Budget {
+        image: "rp-film",
+        max_load: 90 * 1024,
+        max_zero: 256 * 1024,
         device: OnDevice::Returns,
     },
     // Test image: display calibration C1 (docs/design/display-calibration.md),
@@ -3177,6 +3204,20 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
     // the two had drifted apart, and a check's variant 5.5 KB over the OS
     // failed here while `check` passed it, 2026-12-17)
     let steps = if record != 0 { 8 * 1024 } else { 0 };
+    // The films' builds carry two small ones, and what plays them: the
+    // decoder bench its 60 KB of state; `rp-film` the engine and the three
+    // decoders with their tables, which its build without films leaves
+    // out (341 KB with the films; 2026-12-25).
+    let films = elf_path
+        .components()
+        .find_map(|c| match c.as_os_str().to_str() {
+            // 168 from 160 (2026-12-25): the chip's own transform beside the
+            // ideal one, 242,896 B measured.
+            Some("rp_mved_s10") => Some((64 * 1024, 168 * 1024)),
+            Some("rp_film") => Some((record, 376 * 1024)),
+            _ => None,
+        });
+    let (record, steps) = films.unwrap_or((record, steps));
     if s.load > b.max_load + steps || s.zero > b.max_zero + record {
         return Err(format!(
             "{} ({}) exceeds its size budget (ADR-0005): {} B loaded (budget {} + {steps} for a check's steps), {} B zeroed RAM (budget {} + {record})",

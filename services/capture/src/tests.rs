@@ -856,15 +856,19 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
     pics.recipe(pic, a, cover.key(), 0);
     let painted = pics.read(pic, <[u32]>::to_vec).unwrap();
     let plain = pics.alloc_exact(side, side).unwrap();
-    pics.write(plain, |out| turn::label(5, 1, |_, _| 0xFF3A_2E5C, out));
-    pics.recipe(plain, turn::recipe(5, 0), 0xFF3A_2E5C, 0);
+    pics.write(plain, |out| turn::label(5, 1, |_, _| 0xFF12_3456, out));
+    pics.recipe(plain, turn::recipe(5, 0), 0xFF12_3456, 0);
     // (R1059: and one with a coverless station's bands)
     let banded = pics.alloc_exact(side, side).unwrap();
     let two = (0xFFF5_851A, 0xFFCC_2452);
     pics.write(banded, |out| {
         turn::from_recipe(turn::recipe(9, 0), two, None, out).unwrap();
     });
-    pics.recipe(banded, turn::recipe(9, 0), two.0, two.1);
+    // (as Music's own call carries it: no word for the second, R1101)
+    pics.recipe(banded, turn::recipe(9, 0), two.0, 0);
+    for (k, p) in turn::PAIRS.iter().enumerate() {
+        assert_eq!(turn::partner(p.0), p.1, "pair {k} named by its first");
+    }
     let banded_painted = pics.read(banded, <[u32]>::to_vec).unwrap();
     let plain_painted = pics.read(plain, <[u32]>::to_vec).unwrap();
     let read = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();

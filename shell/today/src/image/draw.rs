@@ -1107,8 +1107,9 @@ pub(super) fn frame_pass(
                 || (!REPLAY || LOOK_CHECK) && (!moving || LOOK_CHECK))
             && {
                 let uploads = s.atlases + s.glyphs + s.images;
-                let alike = moving
-                    && uploads == 0
+                // (moving or not: the living sky is no movement, and kit 18
+                // wrote 5,506 of these, 3.7 MB, in three minutes of drizzle)
+                let alike = uploads == 0
                     && ls.slow_last.is_some_and(|(scr, w, t)| {
                         scr == shell.screen() && s.words.abs_diff(w) < 64 && us.abs_diff(t) * 10 < t
                     });
@@ -1253,7 +1254,12 @@ pub(super) fn trace_print(ls: &Loop<'static>) {
 /// K9: checkpoint `id` of the loop's pass (0 its start): a stretch of over
 /// 3 ms since the last checkpoint goes into the trace as 10 + `id`, timed
 /// at its start (the next entry is its end), so a long stall names the
-/// part of the pass it was in. Replay builds only.
+/// part of the pass it was in. 20 to 31 part the services between 1 and 2:
+/// 20 keys, 21 Bluetooth's input and the battery, 22 Wi-Fi, 23 the decoders
+/// and TLS, 24 the music, 25 the radios to the chime, 26 the organizer and
+/// the card's asks, 27 the system's changes, 28 the pack, 29 the still
+/// screen's work, 30 the relay, 31 the link and the covers. Replay builds
+/// only.
 pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
     if !REPLAY_REALTIME {
         return;

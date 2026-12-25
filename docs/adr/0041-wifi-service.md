@@ -44,6 +44,82 @@ so that what the test image learned the hard way can't be lost again.
   save follows the access point's TIM and DTIM; the service's idle draw
   is measured beside Windows Mobile's (R659) before it ships.
 
+The next four (2026-12-25, R935, R942: "says connected but reaches
+nothing"; Claude's calls, the owner's delegation 2026-11-30) are for a link
+that is dead while everything still says it is up:
+
+- **R7. The group key's renewal is answered.** Access points renew it
+  (commonly each hour) and send away a station that doesn't answer. The
+  4-way handshake is kept once the link is up; a renewal counts only
+  sealed by the pairwise key, its MIC and replay counter checked first;
+  the old group key opens frames still under its ID until the new one is
+  in use.
+- **R8. The chip's own restart is carried on from.** Its firmware
+  restarts itself when its ring goes unread some 150 ms and then neither
+  sends nor receives. `Radio::restarted` sees it; `Radio::reload` loads it
+  again under the association (the keys, packet numbers and address are the
+  host's), with no handshake (wifistart-85..90).
+- **R9. A silent access point is noticed.** Nothing heard for 2 s (some 20
+  beacons): it is asked (a null-data frame, acknowledged by its hardware),
+  six times 250 ms apart; none acknowledged is `Down::Lost`, and the
+  network is looked for at once. Frames of ours that are never acknowledged
+  for 10 s end the same way, though its beacons still come.
+- **R10. A bring-up that fails keeps the window.** The chip is powered off
+  and on and tried again (three times at most), and so is one whose whole
+  scan heard no frame at all, instead of being lost until the OS restarts.
+
+Rule 0: the textbook way is to take the interface down and join again:
+a new handshake, a new address request and every open connection lost. Ours
+keeps the association over a restart, so a download goes on, and asks a
+silent access point itself instead of trusting an event from the firmware.
+
+R888 (2026-12-25, Claude's call, the owner's delegation 2026-11-30):
+
+- **R11. Each network keeps its own address of ours, and we ask for the one
+  it gave.** A random station address each start made us a stranger to the
+  router every time: a new lease, found free first (1.4 to 5.1 s of a join
+  in today's logs). `RetroPane/wifi/last.bin` keeps, for the last eight
+  networks, a tag of the name (never the name), our random address there,
+  the one we were given and the channel; written only when one changed,
+  removed with FORGET. No two networks see the same address, so nothing
+  follows the owner from one to another. An address asked for and not
+  answered costs 1 s at most before any is asked for. To be shown on the
+  X51v: `rp-radios` step 4 times both ways.
+
+Rule 0: phones do keep an address a network (a finding), and ask for the
+last lease; ours does it in 128 bytes with the names left out, and waits
+1 s, not the RFC's doubling 3, when the router keeps silent.
+
+R888 (2026-12-25, Claude's call, the owner's delegation 2026-11-30), from
+night-radios-0001 on the X51v:
+
+- **R12. A join that failed for a reason that passes is made again at once,
+  not after 5 s and a scan.** Two such reasons, three tries between them
+  (then the rest and the scan as before): *refused for now* (status 30: the
+  access point still holds our last association under protected management
+  frames, as after a reset or a silence with no goodbye) is asked again
+  when its Timeout Interval element says, 1 s if it names none and 10 s at
+  most; *no answer at all* (to the join's frames, or to the chip's own
+  JOIN) starts the chip again first (0.36 s), since the network was heard a
+  moment before and the firmware is known to fall silent (R652; two of
+  eight joins that night). A wrong password and every other refusal stay
+  as they were.
+
+Rule 0: 802.11 names the comeback time and leaves the rest to the station;
+ours also suspects its own chip first, which no standard says, because it
+was the chip both times it was seen here.
+
+- **R13. The receive ring is flushed before a channel change or a JOIN.**
+  Frames of the channel being left are given back unread and the chip
+  takes its descriptors again before it is commanded: with the ring part
+  full ENABLE_RX silences the firmware (acx100.md: 7 of 9; none flushed
+  first). A join also sets its channel's receiver and transmitter before
+  JOIN, since a chip just started again sends nothing on JOIN alone.
+
+Rule 0: Windows Mobile's interrupt keeps its ring near empty, so it never
+met this; ours, polled, empties it exactly when it matters, for a few
+register reads.
+
 ## Rule 0
 
 Windows Mobile's stack answers ARP in TCP/IP, above the NDIS miniport,

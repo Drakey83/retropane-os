@@ -353,6 +353,18 @@ compiles nothing, so a load after a stage starts at once. rp-today
 the owner's "ready", motion verdict first (the dial must clear 30 fps,
 R1038), then with no LegacySync running: the radio's lists, a search,
 the dial's picks, and Find missing covers.
+2026-12-25, by 06:30 (nothing pushed): **kit 19 (8c359524) is on the X51v**
+for the owner to try: the whole-refresh plane changes with openings at
+60 fps (R610), the Music card's page read ahead (R1109), a recording's
+offers gone through once (R1119), a radio cover kept in pieces (R1120);
+`cargo xtask ci`, emu-today and the full radio route on the X51v passed.
+For the kit after: `claude/os-slim-next` has Bluetooth received by DMA
+(R748, emulator only so far; its kit's list needs a game started and left
+with Bluetooth on); the search in slices follows from the radios session
+(R673). Open here: R1120's two slow spots, and the owner's picks (Songs,
+the video player's looks, R62's words). The device runs that need him:
+R1107's held images and the new loader from RAM.
+
 2026-12-24 day (kits today-0264 to -0266; nothing pushed): the radio's
 lists read a page first, asks preempt (86387233); the whole station
 catalog (64,876 stations, 13.2 MB, a word index) staged with the kit and
@@ -459,7 +471,7 @@ gate.
 - [x] Touch (TSC2046 via SSP1 + GPIO), keypad buttons: drivers + emulator tests *(calibration UI still to do)*
 - [ ] Backlight (PWM), power button *(both done 2026-10-12 in the emulator: `rp-drv-pxa-pwm`, `cargo xtask backlight`, a press fades the screen off/on. On the device 2026-10-16: the backlight taken over from Windows Mobile and dimmed to 1/432 (`rp-handover`, `rp-nightlight`); power button device run to do)*
 - [ ] SD/SDIO with DMA and 4-bit mode: **SD, SDHC and SDXC** cards (beyond stock WM's 2 GB SD limit), plus a FAT32/exFAT file system *(polled, 4-bit, multi-block reads and writes with recovery for slow and failing blocks, hot swap and the lock switch; FAT32 read/create/replace (crash-safe), exFAT read and write (crash-safe, folders); the card as a USB drive (ADR-0014); folders; DMA for multi-block transfers, self-tested at start-up; all 2026-10-11/12. **On the device 2026-10-16** (`rp-storfast`): reads 4.2x faster by DMA (7.9 MB/s), writes 3.8x, a 430 MB soak with 0 errors, a card swap mid-soak; DMA writes on in the loader. To do: SDIO, the lock-switch step)*
-- [ ] **Card file systems and formatting on the device (ADR-0036, proposed 2026-10-25; R45, R26, R29)**, in order:
+- [x] **Card file systems and formatting on the device (ADR-0036, proposed 2026-10-25; R45, R26, R29)**, in order *(all six steps done, the last on the X51v, c7d77f3f; ticked 2026-12-25)*:
   - [x] 1. FAT12 and FAT16 in `rp-fat` (mount by cluster count, fixed root, 12/16-bit FAT entries; every operation), host tests and mutants
   - [x] 2. The boot-file guard for FAT12/16 and exFAT, host tests (every protected byte, split writes, Windows' allowed changes)
   - [x] 3. `rp_fat::mkfs` (no_std): FAT12/16/32 and exFAT, aligned, the recommended up-case table; every layout mounted, written and checked on the host
@@ -524,7 +536,7 @@ tested on the host.
 - [ ] **RE:** ACX100 trace analysis written up as `docs/hw/acx100.md`
 - [ ] Native ACX100 driver; firmware extracted by `romdump` *(the core built 2026-12-06, `drivers/acx100`: window, firmware check and download with read-back, start, command mailbox, radio upload; tested on a chip model; R569; 2026-12-09: the Wi-Fi service (ADR-0041) on the X51v, `rp-wifinet` alone: the owner's WPA3 network joined by SAE in 150 ms, an address at 511 ms, 10 of 10 pings, 10 s idle served from the chip's interrupt with the processor asleep 98.1%; 2026-12-10/11 the same service inside the OS: the Wireless app's switch powers the chip, scans, joins a known network by itself and shows it, emulator-proven, in kit os-0016 (R681))*
 - [ ] 802.11 MAC, scanning, WPA2-PSK in software *(WPA2-Personal's keys built 2026-12-06 in `rp-crypto`: SHA-1, HMAC-SHA1, the passphrase's PBKDF2 at two compressions a round, the PRF, the pairwise keys, the EAPOL-Key MIC; the IEEE's Annex J vectors pass; AES-128, CCMP's CCM and the group key's unwrap the same day, FIPS 197, RFC 3610 and RFC 3394 vectors pass; 2026-12-09 in the emulator: joining (JOIN, open authentication, association), WPA2-Personal's join and 4-way handshake against xtask's access point over the model's air, CCMP data frames in place (the IEEE's Annex J.6.4 vector) each way and by the group key)*
-- [ ] WPA3-Personal in software: SAE (H2E, constant-time) and PMF; first, RE whether the firmware allows host-built management frames *(RE'd 2026-12-09, acx100.md "Inside the MAC firmware": the firmware handles no management subtype itself and the receive filter is the host's word in the MAC's register, so host-built SAE and PMF frames are Likely; the device proof is R643; built 2026-12-09: constant-time P-256 and RFC 9380's SWU map in `rp-crypto`, SAE with hash-to-element and constant-time hunting and pecking in `rp_wlan::sae`, the 4-way handshake under AKM 8 (CMAC MICs, the SHA-256 KDF, PMF's IGTK required) with the key management a type (`rp_wlan::Wpa3`), the driver's SAE join (`Join::start_sae`), protected management frames (`rp_wlan::pmf`: BIP, CCMP on robust management frames, SA Query); a second implementation's check R644; the app calls WPA3 joinable after R643 and R644, R647)*
+- [x] WPA3-Personal in software: SAE (H2E, constant-time) and PMF; first, RE whether the firmware allows host-built management frames *(**done, ticked 2026-12-25 (Claude's call, the owner's delegation 2026-11-30):** the owner's access point joined by SAE on the X51v from wifistart-106 on, and by the OS itself in the December kits' logs, the secret made in 45 to 79 ms; R643, R644 and R647 closed. The network's own SA Query and group key renewal are host-tested only; RE'd 2026-12-09, acx100.md "Inside the MAC firmware": the firmware handles no management subtype itself and the receive filter is the host's word in the MAC's register, so host-built SAE and PMF frames are Likely; the device proof is R643; built 2026-12-09: constant-time P-256 and RFC 9380's SWU map in `rp-crypto`, SAE with hash-to-element and constant-time hunting and pecking in `rp_wlan::sae`, the 4-way handshake under AKM 8 (CMAC MICs, the SHA-256 KDF, PMF's IGTK required) with the key management a type (`rp_wlan::Wpa3`), the driver's SAE join (`Join::start_sae`), protected management frames (`rp_wlan::pmf`: BIP, CCMP on robust management frames, SA Query); a second implementation's check R644; the app calls WPA3 joinable after R643 and R644, R647)*
 - [ ] TCP/IP (IPv4/IPv6), DHCP, DNS, mDNS; TLS 1.3 *(`rp-net` started 2026-12-09: ARP and its cache, IPv4, ICMP echo, UDP, a DHCP client with Rapid Commit, INIT-REBOOT and renewal, host-tested; TCP's client 2026-12-09: IW10, ACK every second segment or 40 ms, RFC 6298 timing with a 200 ms floor, NewReno, RFC 5961's reset and SYN checks; DNS's stub resolver with a random ID and port and DNS-0x20; SACK both ways 2026-12-09; IPv6 2026-12-09: the packet layer (`rp_net::ip6`), Neighbor Discovery and SLAAC with RFC 7217 stable and RFC 8981 temporary addresses, optimistic DAD, RDNSS and MLDv2 reports (`rp_net::nd`), DNS's AAAA; mDNS 2026-12-09 (`rp_net::mdns`: the `.local` name claimed with RFC 6762's probes and tie-break, answered with known-answer suppression and NSEC, other devices' names asked for), host-tested; the interface's sockets 2026-12-09 (`rp_net::stack`: TCP connections, DNS lookups with a second server, echo answered, the next hop by ARP before a packet leaves its socket; ADR-0041 S3c), host-tested; TLS to do, on owner sheet item 10)*
 - [ ] Winsock in the CE Personality
 
@@ -538,7 +550,7 @@ tested on the host.
 - [ ] MBX 3D: init → clear → triangle → textured → GLES 1.1 CL subset *(init, clear, triangle, textured, blending and depth proven on the device; our own renderer (ADR-0026) built and timed on the device; the GLES subset to do)*
 - [ ] `libGLES_CL.dll` + EGL in the CE Personality on MBX
 - [ ] Compositor moved to MBX at 60 fps
-- [ ] MVED1 video decoder driver; media player
+- [ ] MVED1 video decoder driver; media player *(2026-12-25, ADR-0042: the driver, an MPEG-4 parser, AVI and MP4 and the playback engine (sound as the clock, seeking, late pictures) built, and right in the emulator with the decoder's software twin; on the X51v three films played with sound, no picture lost and all 534 exact (640 x 480 at 24 and 30 a second for 54 to 61 % of the CPU), and the chip's own transform found. Next, in order: with the player's app, look at the first refresh of a film shown enlarged (R1113; P11's last piece); the app, once the owner picks its look (R1111); MPEG-2 and WMV9)*
 - [ ] Emulator models for all of the above (from the specs)
 
 **Exit:** **DoomGLES runs unmodified, at least as fast as on stock Windows Mobile.**

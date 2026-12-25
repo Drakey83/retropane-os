@@ -460,6 +460,9 @@ commands:
             refused, the sound test, a crash) a PASS or FAIL line
   fix-replay R914/R922's unattended run into target/fix-taps.txt: Weather
             light at rest (the word probe), Calendar's Agenda (the foot probe)
+  radio-replay <station>:<seconds>,...  the radio with no one at the X51v:
+            Popular's stations by their place on the dial, each played that
+            long at the test level, into target/radio-taps.txt
   motion-replay  R777's drags from the shell's layout (Weather's pages up
             and down fast, slow and flicked; Today both ways) into
             target/motion-taps.txt, for an image built with
@@ -490,6 +493,7 @@ commands:
   emu-bta2dp-song  the same with a 60 s song on the card, as the owner's test
                 runs: bitpool 33 until the link settles, then the headset's 42
   emu-bthfp     only Bluetooth's call audio step's check (rp-bthfp, P-S5)
+  emu-radios    only the unattended two-radio run (rp-radios)
   emu-btpower   only Bluetooth's power-up check (rp-btpower, R667)
   emu-power     only the docked power run's check (rp-power, RP_POWER_DOCKED)
   emu-crash-board  only the crash runs that change the board (rp-crash, C39)
@@ -719,6 +723,7 @@ fn run_command() -> ExitCode {
         | "card-check"
         | "motion-replay"
         | "fix-replay"
+        | "radio-replay"
         | "hl-bot"
         | "hl-tape"
         | "emu-xash-kit"
@@ -785,6 +790,7 @@ fn run_command() -> ExitCode {
         | "emu-btpower"
         | "emu-power"
         | "emu-crash-board"
+        | "emu-radios"
         | "emu-today-bt"
         | "emu-today-btpad"
         | "emu-today-two-links"
@@ -1492,6 +1498,17 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| emu::today_look(&workspace_root())),
         "emu-today-radar-card" => cross().and_then(|()| emu::today_radar_card(&workspace_root())),
         "look-replay" => lookcheck::make(&workspace_root()),
+        "radio-replay" => {
+            let out = "target/radio-taps.txt";
+            lookcheck::radio_recording(&workspace_root(), &args().nth(2).unwrap_or_default(), out).map(|said| {
+                for l in said {
+                    eprintln!("    {l}");
+                }
+                eprintln!(
+                    "    {out}: load it with RP_TODAY_REPLAY=1 RP_TODAY_REPLAY_NET=1 RP_TODAY_REPLAY_REALTIME=1 RP_TODAY_REPLAY_FILE={out} RP_TODAY_REPLAY_GAP_MS=65000 cargo xtask load rp-today",
+                );
+            })
+        }
         "fix-replay" => {
             let root = workspace_root();
             let set = std::fs::read(root.join("local/weather-settings.bin")).ok();
@@ -1544,6 +1561,9 @@ fn run_step(step: &str) -> Result {
         "emu-bta2dp" => cross().and_then(|()| emu::boot_loader_bta2dp(&workspace_root())),
         "emu-bta2dp-song" => cross().and_then(|()| emu::boot_loader_bta2dp_song(&workspace_root())),
         "emu-bthfp" => cross().and_then(|()| emu::boot_loader_bthfp(&workspace_root())),
+        "emu-radios" => cross_one("rp-loader")
+            .and_then(|()| cross_one("rp-radios"))
+            .and_then(|()| emu::boot_loader_radios(&workspace_root())),
         "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
         "emu-power" => cross().and_then(|()| emu::boot_loader_power(&workspace_root())),
         "emu-crash-board" => cross().and_then(|()| emu::boot_loader_crash_board(&workspace_root())),
@@ -1646,6 +1666,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_bthfp", emu::boot_loader_bthfp),
                 ("boot_loader_btpower", emu::boot_loader_btpower),
                 ("boot_loader_power", emu::boot_loader_power),
+                ("boot_loader_radios", emu::boot_loader_radios),
                 ("boot_loader_today_bt", emu::boot_loader_today_bt),
                 ("boot_loader_today_btpad", emu::boot_loader_today_btpad),
                 (
@@ -1895,6 +1916,9 @@ fn codegen_variant(image: &str, rest: &[String]) -> Result {
         .join("armv5te-x51v-none-eabi/release")
         .join(image);
     let bin = root.join(&dir).join(format!("{image}.bin"));
+    // This is the way a bench image goes to the X51v: never one that must
+    // hang there.
+    stacks::check_variant(&elf, image)?;
     sdkit::raw_binary(&elf, &bin)?;
     let bytes = std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
     let s = size::measure(&bytes)?;

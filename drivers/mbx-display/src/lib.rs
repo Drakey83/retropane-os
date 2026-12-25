@@ -333,19 +333,37 @@ pub fn video_hide<B: RegisterBus>(regs: &mut B) {
     layers::video_clock(regs, false);
 }
 
-/// The scan lines of the vertical blanking on the X51v's 645-line refresh
-/// (640 shown, `rp_mbx3d_render::scan::X51V_60HZ`): a plane repoint
-/// written here shows from the next refresh, whole. R113 on the X51v
-/// (2026-10-29, gpubench-0221/0222): a `GSCADR` write takes effect at once,
-/// mid-refresh (180 of 180 flips at lines 100, 320, 600 tore), and no
-/// `DSCTRL` setting latches it to the refresh boundary (bit 24 holds it
-/// until `DUCTRL` = 1, which applies it at once just the same). Dell's
-/// flip is written at line 643, in the VEVENT0 interrupt.
-pub const BLANK_LINES: core::ops::RangeInclusive<u32> = 640..=644;
+/// The scan lines (of the X51v's 645) on which a shown window's place
+/// (`VSADR`: its corner and its rows' stride) is written. It is the one
+/// plane register the chip takes once a refresh, at the very start of line
+/// 643; every other acts at once (night-2700g-split and -ends2, 2026-12-25).
+/// So a change is written in two parts: the place here, the rest on the
+/// [`flip_line`]s that follow, and both show from the same refresh.
+pub const PLACE_LINES: core::ops::RangeInclusive<u32> = 640..=642;
 
-/// Whether the scan is in the vertical blanking ([`BLANK_LINES`]) now.
-pub fn in_blanking<B: RegisterBus>(regs: &mut B) -> bool {
-    BLANK_LINES.contains(&(regs.read32(reg::DVLNUM) & 0xFFF))
+/// The first of the [`flip_line`]s.
+pub const FLIP_FROM: u32 = 643;
+
+/// Whether a plane register that acts at once (an address, a size, an alpha,
+/// a stream's switch) written on scan line `line` shows whole. The line
+/// count runs ahead of the panel: on 636-642 the picture's last rows are
+/// still being sent, and 8 of 8 flips there mixed two pictures; on 643, 644
+/// and 0-2 none did (night-2700g-edge, -split, -ends2). Line 3 is whole for
+/// an address but not for an alpha.
+#[must_use]
+pub const fn flip_line(line: u32) -> bool {
+    line >= FLIP_FROM || line <= 2
+}
+
+/// [`flip_line`] with a line to spare: where a few writes may begin.
+#[must_use]
+pub const fn flip_start(line: u32) -> bool {
+    line >= FLIP_FROM || line <= 1
+}
+
+/// The scan line now.
+pub fn scan_line<B: RegisterBus>(regs: &mut B) -> u32 {
+    regs.read32(reg::DVLNUM) & 0xFFF
 }
 
 /// Clears the `handled` bits of `DINTRS` the only safe way: read the

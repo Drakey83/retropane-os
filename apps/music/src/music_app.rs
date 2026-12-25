@@ -219,13 +219,34 @@ impl LibSong {
 #[derive(Clone, Copy)]
 pub struct Group {
     pub name: Text<40>,
+    /// The whole name's [`whole`], for one longer than `name` keeps.
+    whole: [u8; 2],
     pub songs: u8,
     pub other: u8,
 }
 
+/// A whole name in two bytes. R1102 (the owner, 2026-12-24: "shouldent
+/// "albums" only scrub through albums and not the individual songs?"): a
+/// name past the 40 bytes a [`Group`] keeps was compared whole with its cut
+/// copy, so every song of a long-named album began an album of its own (14
+/// of them for one). Cut names alone would join two albums that differ only
+/// past the cut ("... Disc 1", "... Disc 2"); with this they stay two.
+fn whole(name: &[u8]) -> [u8; 2] {
+    let h = name.iter().fold(0x811C_9DC5u32, |h, &c| {
+        (h ^ u32::from(c)).wrapping_mul(0x0100_0193)
+    });
+    (((h >> 16) ^ h) as u16).to_le_bytes()
+}
+
 impl Group {
+    /// Whether this is the group named `name`, however long.
+    fn is(&self, name: &[u8]) -> bool {
+        self.whole == whole(name) && name.starts_with(self.name.get())
+    }
+
     const EMPTY: Self = Self {
         name: Text::EMPTY,
+        whole: [0; 2],
         songs: 0,
         other: 0,
     };
@@ -341,14 +362,12 @@ impl Library {
             let Some(a) = Self::find_or_add(&mut self.artists, &mut self.nr, artist) else {
                 continue;
             };
-            let fresh = !self.albums[..usize::from(self.na)]
-                .iter()
-                .any(|g| g.name.get() == album);
+            let had = self.na;
             let Some(al) = Self::find_or_add(&mut self.albums, &mut self.na, album) else {
                 continue;
             };
             let g = &mut self.albums[usize::from(al)];
-            if fresh {
+            if self.na > had {
                 g.other = a;
             } else if g.other != a {
                 g.other = VARIOUS;
@@ -425,16 +444,14 @@ impl Library {
     }
 
     fn find_or_add(groups: &mut [Group; FILES], len: &mut u8, name: &[u8]) -> Option<u8> {
-        if let Some(k) = groups[..usize::from(*len)]
-            .iter()
-            .position(|g| g.name.get() == name)
-        {
+        if let Some(k) = groups[..usize::from(*len)].iter().position(|g| g.is(name)) {
             return Some(k as u8);
         }
         let k = usize::from(*len);
         let g = groups.get_mut(k)?;
         *g = Group {
             name: Text::of(name),
+            whole: whole(name),
             songs: 0,
             other: 0,
         };
@@ -692,10 +709,7 @@ impl<H: Host> View<'_, H> {
     pub fn show_music_album(&mut self, library: &[u8], player: &[u8], album: &[u8]) {
         self.show_music_app(Tab::Albums, library, player);
         let na = usize::from(self.m.lib.na);
-        if let Some(k) = self.m.lib.albums[..na]
-            .iter()
-            .position(|g| g.name.get() == album)
-        {
+        if let Some(k) = self.m.lib.albums[..na].iter().position(|g| g.is(album)) {
             self.m.detail = Some(Detail::Album(k as u8));
         }
     }

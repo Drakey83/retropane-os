@@ -327,6 +327,7 @@ version = "0.0.0"
 dependencies = [
  "rp-aac",
  "rp-crypto",
+ "rp-draw",
  "rp-drv-mbx-display",
  "rp-drv-sdcard",
  "rp-flac",
@@ -787,6 +788,29 @@ name = "rp-fat"
 version = "0.0.0"
 dependencies = [
  "rp-hal-api",
+]
+
+[[package]]
+name = "rp-film"
+version = "0.0.0"
+dependencies = [
+ "rp-aac",
+ "rp-audio",
+ "rp-audio-x51v",
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-mved",
+ "rp-drv-pxa-gpio",
+ "rp-drv-wm8750",
+ "rp-hal-api",
+ "rp-hal-mem",
+ "rp-hal-pxa27x",
+ "rp-hal-simd",
+ "rp-hal-x51v",
+ "rp-image",
+ "rp-mp3",
+ "rp-mpeg4",
+ "rp-video",
 ]
 
 [[package]]
@@ -1284,6 +1308,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-mpeg4"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-mem",
+]
+
+[[package]]
 name = "rp-mved"
 version = "0.0.0"
 dependencies = [
@@ -1297,6 +1328,8 @@ dependencies = [
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
+ "rp-mpeg4",
+ "rp-video",
 ]
 
 [[package]]
@@ -1487,6 +1520,7 @@ dependencies = [
  "rp-drv-tsc2046",
  "rp-fat",
  "rp-hal-api",
+ "rp-hal-mem",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
@@ -1501,6 +1535,29 @@ dependencies = [
  "rp-hal-x51v",
  "rp-image",
  "rp-kernel-sched",
+]
+
+[[package]]
+name = "rp-radios"
+version = "0.0.0"
+dependencies = [
+ "rp-bt",
+ "rp-bt-x51v",
+ "rp-crypto",
+ "rp-drv-acx100",
+ "rp-drv-brf6150",
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-pxa-gpio",
+ "rp-hal-api",
+ "rp-hal-mem",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
+ "rp-net",
+ "rp-wifi",
+ "rp-wifi-x51v",
+ "rp-wlan",
 ]
 
 [[package]]
@@ -1805,6 +1862,16 @@ version = "0.0.0"
 dependencies = [
  "rp-fat",
  "rp-hal-api",
+]
+
+[[package]]
+name = "rp-video"
+version = "0.0.0"
+dependencies = [
+ "rp-aac",
+ "rp-drv-mved",
+ "rp-mp3",
+ "rp-mpeg4",
 ]
 
 [[package]]
@@ -2169,6 +2236,7 @@ dependencies = [
  "rp-usb-mtp",
  "rp-vram-map",
  "rp-weather",
+ "rp-wifi-x51v",
  "rp-wlan",
  "serde_json",
 ]

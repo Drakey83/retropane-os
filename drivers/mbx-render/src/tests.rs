@@ -132,16 +132,23 @@ impl Reference {
     }
 }
 
+/// How much further below the reference the engine may land. It cuts both
+/// of a blend's products before the sum (R135, measured on the X51v), the
+/// reference after it, so each blend is up to a level low and never high,
+/// and a stack of them adds up: one more is enough for every scene here but
+/// the text on a tinted panel over a backdrop picture, which needs two.
+const CUT_LOW: u32 = 2;
+
 /// Every pixel of the 16-bit screen `got` (widened) a truncation of the
 /// 32-bit reference within `tol` per channel: between `want - tol` and
-/// `want + tol`, each truncated to the channel's bits. Reports the first
-/// that isn't.
+/// `want + tol`, each truncated to the channel's bits, and [`CUT_LOW`] more
+/// below. Reports the first that isn't.
 fn same(got: &[u32], want: &[u32], tol: u32) -> Result<(), std::string::String> {
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         if [(0, 5), (8, 6), (16, 5)].iter().any(|&(sh, bits)| {
             let lost = 8 - bits;
             let (g, w) = ((g >> sh) & 0xFF, (w >> sh) & 0xFF);
-            let lo = w.saturating_sub(tol) >> lost;
+            let lo = w.saturating_sub(tol + CUT_LOW) >> lost;
             let hi = (w + tol).min(255) >> lost;
             !(lo..=hi).contains(&(g >> lost))
         }) {
@@ -1048,21 +1055,152 @@ fn every_flip_is_written_in_the_blanking() {
     let lines = r.parts().0.regs.flip_lines.clone();
     assert!(lines.len() >= 3, "{lines:?}");
     for l in &lines {
-        // The panel's 640 shown lines end at 639 (`X51V_60HZ`): not the
-        // constant under test.
+        // Whole on the X51v (night-2700g-edge): not the constant under test.
         assert!(
-            (640..=644).contains(l),
+            matches!(l, 643 | 644 | 0..=2),
             "a flip written at line {l}: {lines:?}"
         );
     }
     assert_eq!(r.late_flips, 0);
 }
 
+/// R135: (source, destination, result) of run night-2700g-line's raw log:
+/// source alphas 0, 1, 2, 63, 127, 128, 129, 200, 254 and 255.
+const OVER_ON_THE_X51V: [(u32, u32, u32); 10] = [
+    (0x00AF_50FA, 0xFFA4_8136, 0xFFA4_8136),
+    (0x01AB_11D2, 0xFFE3_8AE9, 0xFFE2_89E8),
+    (0x027E_FAF8, 0xFF46_2A5E, 0xFF45_2A5E),
+    (0x3F5F_236E, 0xFF3C_870A, 0xFF44_6D22),
+    (0x7F09_3943, 0xFFB4_0843, 0xFF5E_2042),
+    (0x8040_78F5, 0xFFED_908C, 0xFE95_83C0),
+    (0x81EE_A419, 0xFFC8_2F3D, 0xFEDA_6A2A),
+    (0xC8AE_3CAF, 0xFF71_3FC2, 0xFEA0_3CB2),
+    (0xFE1E_5AA0, 0xFF14_4F34, 0xFE1D_599F),
+    (0xFFE2_12FF, 0xFF15_84D6, 0xFFE2_12FF),
+];
+
+#[test]
+fn over_is_the_x51vs() {
+    for (s, d, out) in OVER_ON_THE_X51V {
+        assert_eq!(model::over(s, d), out, "{s:08x} over {d:08x}");
+    }
+}
+
+#[test]
+fn each_frames_end_raises_the_line_once_its_fence_is_in() {
+    // V17: off, no edge; on, one for each frame, also when something (a
+    // core reset, the 3D core's set-up) took the enables away between two,
+    // and for a frame the engine is still at when the CPU first looks.
+    let (mut r, _) = gpu();
+    r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));
+    assert!(r.poll());
+    assert_eq!(r.parts().0.regs.edges, 0);
+    r.end_on_line(true);
+    for k in 1..=4u32 {
+        if k == 3 {
+            r.parts().0.regs.write32(MBX + reg::ENABLE, 0x0004);
+        }
+        r.parts().0.regs.hold = true;
+        r.draw(&fill_frame(
+            Rect::new(0, 600, 480, 40),
+            0xFF00_0000 | (k * 0x20_2020),
+        ));
+        assert!(!r.poll(), "the engine is still at it");
+        assert_eq!(r.parts().0.regs.edges, k - 1);
+        r.parts().0.regs.run_held();
+        assert_eq!(r.parts().0.regs.edges, k, "one edge a frame");
+        assert!(r.poll(), "the line woke the CPU with the fence in");
+    }
+    assert_eq!(
+        r.parts().0.regs.reg(MBX + reg::ENABLE),
+        0x8404,
+        "the 3D core's enable kept"
+    );
+    r.end_on_line(false);
+    assert_eq!(r.parts().0.regs.reg(MBX + reg::ENABLE), 0x0004);
+}
+
+#[test]
+fn a_posted_flip_lands_at_line_643_and_the_cpu_does_not_wait() {
+    // R610: the scan mid-refresh; the flip returns with the scan where it
+    // was (not one look at it), the old picture still shown; the chip takes
+    // the list at line 643 and the new picture shows.
+    const AT: usize = 0x0083_2800;
+    let (mut r, mem) = gpu_ticking(1000);
+    r.post_flips(Some(AT));
+    r.parts().0.regs.scan_step = 7;
+    for c in [0xFFFF_0000u32, 0xFF00_FF00, 0xFF00_00FF] {
+        r.hold = true;
+        r.draw(&fill_frame(Rect::new(0, 600, 480, 40), c));
+        while r.landed().is_none() {
+            r.poll();
+        }
+        while !(100..300).contains(&r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM)) {}
+        let (before, line) = (shown(&mut r, &mem), r.parts().0.regs.scan_line());
+        r.parts().0.regs.flip_lines.clear();
+        assert!(r.post_flip() && r.flip_posted());
+        assert_eq!(r.parts().0.regs.scan_line(), line, "the CPU waited");
+        assert_eq!(shown(&mut r, &mem), before, "shown before the blanking");
+        while r.parts().0.regs.flip_lines.is_empty() {
+            let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+        }
+        assert_eq!(r.parts().0.regs.flip_lines, [643]);
+        assert_eq!(shown(&mut r, &mem)[620 * 480 + 9], c & 0x00FF_FFFF);
+    }
+    assert_eq!(r.late_flips, 0);
+}
+
+#[test]
+fn a_written_flip_is_never_undone_by_one_still_posted() {
+    // A flip posted, then another written: the plane must end on the last.
+    const AT: usize = 0x0083_2800;
+    let (mut r, mem) = gpu_ticking(1000);
+    r.parts().0.regs.scan_step = 7;
+    r.post_flips(Some(AT));
+    r.hold = true;
+    r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));
+    while r.landed().is_none() {
+        r.poll();
+    }
+    assert!(r.post_flip());
+    r.hold = false;
+    r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFF00_FF00));
+    while !r.poll() {}
+    for _ in 0..200 {
+        let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+    }
+    assert_eq!(shown(&mut r, &mem)[620 * 480 + 9], 0x0000_FF00);
+}
+
+#[test]
+fn an_opening_in_depth_takes_back_a_flip_still_posted() {
+    // Picture 1 posted at line 643 itself (it would land a refresh later),
+    // then picture 0 written by the CPU, as an opening's planes are: the
+    // posted one must not land over it.
+    let (mut r, _) = gpu_ticking(1000);
+    r.parts().0.regs.scan_step = 1;
+    r.post_flips(Some(0x0083_2800));
+    while r.parts().0.regs.scan_line() != 643 {
+        let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+    }
+    r.landed = Some(1);
+    assert!(r.post_flip());
+    r.depth_next = true;
+    r.present(0);
+    for _ in 0..1300 {
+        let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+    }
+    let g = r.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+    assert_eq!((g & 0x7F_FFFF) as usize * 16, Layout::X51V.screens[0]);
+}
+
 #[test]
 fn a_scan_that_never_reaches_the_blanking_flips_late_and_counts_it() {
-    // The scan stuck at line 0 (a stopped display): each flip waits a
+    // The scan stuck at line 320 (a stopped display): each flip waits a
     // refresh at most, then is written anyway, counted.
     let (mut r, _) = gpu();
+    r.parts().0.regs.scan_step = 320;
+    let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
     r.parts().0.regs.scan_step = 645;
     r.parts().0.regs.flip_lines.clear();
     r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));

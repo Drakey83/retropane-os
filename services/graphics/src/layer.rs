@@ -6,10 +6,11 @@
 //!
 //! - **One atomic commit a refresh** (the modern way: Linux's atomic mode
 //!   setting). The layer's picture, window and on/off, and the 2D
-//!   renderer's held flip, are staged and written together in scan lines
-//!   640-642 (run WG-R way D on the X51v; 643-2 at first, where the
-//!   owner's run of 2026-11-01 saw a write split across two refreshes),
-//!   the changed registers only. A newer window
+//!   renderer's held flip, are staged and written for one refresh, the
+//!   changed registers only: the window's place in scan lines 640-642, the
+//!   rest from 643 on (the chip takes the place once, as line 643 begins,
+//!   and everything else at once: night-2700g-split and -ends2 on the
+//!   X51v). A newer window
 //!   replaces a staged one: the latest wins, never a queue of stale frames.
 //!   A hand-off between the composed screen and the screen with its layer
 //!   is one commit, so it lands in one refresh (M4).
@@ -29,9 +30,8 @@ use rp_drv_mbx_display::layers::{self, Blend, Layer, Scale, Slot, VideoFormat, V
 use rp_hal_api::{Field, RegisterBus};
 use rp_mbx_render::LocalMem;
 use rp_mbx3d_render::Clock;
-use rp_mbx3d_render::scan;
 
-use super::{ClientId, Error, FLIP_LEAD_US, Graphics, Handle, Job, Step};
+use super::{ClientId, Error, Graphics, Handle, Job, Step};
 
 /// Page pictures at once, all clients together (a page, the next page, a
 /// turn's strip, the app composed ahead and its chrome), and the radar's
@@ -39,34 +39,28 @@ use super::{ClientId, Error, FLIP_LEAD_US, Graphics, Handle, Job, Step};
 /// handed out inside them by the radar itself).
 pub const PICTURES: usize = 9;
 
-/// The first scan line of the plane window: lines 640-642 of the 645-line
-/// refresh, the blanking's start (run WG-R way D: every Reveal refresh
-/// whole there). Not 643-2 as first built: the owner's run of 2026-11-01
-/// (today-0048, his video) had every hand-off written ending on line 643,
-/// and the refresh after one showed the window at its new place reading
-/// its old picture start (34 rows off, `DSIG` c2da691a for one refresh,
-/// the registers already read back final), as if the picture start is
-/// taken early in line 643 and the place later: a write there splits
-/// across two refreshes.
-const PLANE_FROM: u32 = 640;
-/// Its last line.
-const PLANE_TO: u32 = 642;
-/// The plane window's lines.
-const PLANE_LINES: u32 = 3;
+/// The lines the window's place is written on
+/// ([`rp_drv_mbx_display::PLACE_LINES`]): a commit that moves it, or puts the
+/// layer on, begins here and ends on the flip lines, 77 us later at most.
+/// Written wholly on 643 (as first built) the window came a refresh after
+/// its picture (today-0048); wholly on 640-642, a flip or a window reaching
+/// the last rows mixed two pictures (night-2700g-edge, -split).
+const PLACE: (u32, u32) = (
+    *rp_drv_mbx_display::PLACE_LINES.start(),
+    *rp_drv_mbx_display::PLACE_LINES.end(),
+);
+/// The layer's nine registers as last written, in the driver's order; while
+/// it is off none is known (a value none of them is ever given).
+#[derive(Clone, Copy, Debug)]
+struct Regs([u32; 9]);
+
+impl Default for Regs {
+    fn default() -> Self {
+        Self([!0; 9])
+    }
+}
 /// The screens' stride (RGB565, 480 wide): an app composed aside.
 const SCREEN_STRIDE: u32 = 960;
-
-/// Whether `line` is in the plane window.
-const fn in_window(line: u32) -> bool {
-    line >= PLANE_FROM && line <= PLANE_TO
-}
-
-/// Whether a commit may start on `line`: in the window but not its last
-/// line, so its few writes end inside it (the X51v's first run of the app:
-/// 17 of 1,309 commits ended outside).
-const fn may_start(line: u32) -> bool {
-    line >= PLANE_FROM && line < PLANE_TO
-}
 
 /// Where the layer shows on screen and what of its picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +153,7 @@ pub(crate) struct LayerRec {
     /// The layer on screen and its owner.
     shown: Option<(LayerState, u8)>,
     /// Its nine registers' values as last written (in the driver's order).
-    regs: [u32; 9],
+    regs: Regs,
     /// The commit waiting for the blanking.
     staged: Option<Staged>,
     /// The pictures the 2D renderer's wallpaper bands read (by slot):
@@ -414,7 +408,8 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let done = self.two_d.landed().is_some() || self.two_d.poll();
         let Some(src) = self.two_d.landed() else {
             if !done {
-                return Step::Wait(clock.now_us().wrapping_add(super::TWO_D_POLL_US));
+                self.starts.two_d_looks = self.starts.two_d_looks.wrapping_add(1);
+                return Step::Wait(clock.now_us().wrapping_add(self.two_d_wait()));
             }
             self.composed(at, false);
             self.job = Job::None;
@@ -1047,48 +1042,115 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         }
     }
 
-    /// The staged commit written once the scan is in the plane window (the
-    /// CPU waiting at most [`FLIP_LEAD_US`] for it), else a wait until it
-    /// nears. A clock with no measured scan commits at once.
-    // Control code, generic (compiled at the image crate's level):
-    // held to size as the crate's profile means (R427's class).
-    #[cfg_attr(target_os = "none", optimize(size))]
+    /// No layer on screen and none staged.
+    pub(crate) fn no_layer(&self) -> bool {
+        self.layer.shown.is_none() && self.layer.staged.is_none()
+    }
+
+    /// The staged commit written once the scan is on its lines (the CPU
+    /// waiting at most `FLIP_LEAD_US` for them), else a wait until it
+    /// nearly is. Part of it missing its lines waits for the next refresh's,
+    /// never written late. A clock with no measured scan writes at once.
     fn poll_commit<C: Clock>(&mut self, clock: &mut C) -> Step {
-        if let Some(sc) = self.scan() {
-            let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);
-            let t0 = clock.now_us();
-            loop {
-                let line = self.scan_line();
-                if may_start(line) {
-                    break;
+        // A flip still posted would land over the commit's own.
+        if self.two_d.flip_posted() {
+            return Step::Wait(self.when_line(super::POSTED_BY, clock));
+        }
+        let scan = self.scan().is_some();
+        let want = self.wanted();
+        if self.place_due(want.as_ref()) {
+            if scan && let Some(wait) = self.reach_line(PLACE.0, PLACE.1, clock) {
+                return wait;
+            }
+            self.write_place(want.as_ref());
+            if scan && !rp_drv_mbx_display::PLACE_LINES.contains(&self.scan_line()) {
+                // Not taken this refresh: the rest is the next one's too.
+                self.commits.late += 1;
+                while rp_drv_mbx_display::flip_line(self.scan_line()) {
+                    clock.delay_us(5);
                 }
-                let until = (PLANE_FROM + sc.total - line % sc.total) % sc.total;
-                if until > lead || clock.now_us().wrapping_sub(t0) > 2 * FLIP_LEAD_US {
-                    let early = (PLANE_FROM + sc.total - lead.min(until)) % sc.total;
-                    return Step::Wait(self.when_line(early, clock));
-                }
-                clock.delay_us(5);
             }
         }
-        self.apply_commit();
+        let (from, to) = super::FLIP_LINES;
+        if scan && let Some(wait) = self.reach_line(from, to, clock) {
+            return wait;
+        }
+        self.apply_commit(want);
         Step::Shown
     }
 
-    /// Writes the staged commit: the held frame flipped, then the layer's
-    /// changed registers in the driver's order (the stream bit last).
-    fn apply_commit(&mut self) {
+    /// The staged commit's layer: its registers, worked out when staged;
+    /// only an aside source not yet landed then is worked out here (never
+    /// shown half-checked: off if it can't be).
+    fn wanted(&mut self) -> Option<Wanted> {
+        let s = self.layer.staged?;
+        let (st, owner) = s.layer?;
+        match s.regs {
+            Some(r) => Some((r, st, owner)),
+            None => self.registers(owner, st).ok().map(|r| (r, st, owner)),
+        }
+    }
+
+    /// Whether register `off` belongs to a commit's first part: the place,
+    /// and all but the stream's own of a layer still off (unseen).
+    fn early(&self, off: usize) -> bool {
+        off == layers::reg::VSADR || (self.layer.shown.is_none() && off != layers::reg::VSCADR)
+    }
+
+    /// Whether the commit has a first part still to write.
+    fn place_due(&self, want: Option<&Wanted>) -> bool {
+        want.is_some_and(|(r, ..)| {
+            r.iter()
+                .zip(&self.layer.regs.0)
+                .any(|(&(off, v), &is)| v != is && self.early(off))
+        })
+    }
+
+    /// Writes the commit's first part.
+    fn write_place(&mut self, want: Option<&Wanted>) {
+        let Some((r, ..)) = want else { return };
+        if self.layer.shown.is_none() {
+            let regs = &mut self.two_d.parts().0.regs;
+            regs.modify(layers::reg::VOVRCLK, Field::bit(0), 1);
+        }
+        for (k, &(off, v)) in r.iter().enumerate() {
+            if v != self.layer.regs.0[k] && self.early(off) {
+                self.two_d.parts().0.regs.write32(off, v);
+                self.layer.regs.0[k] = v;
+            }
+        }
+    }
+
+    /// Writes the rest of the staged commit: the layer's changed registers
+    /// in the driver's order (the stream bit last), then the held frame
+    /// flipped.
+    fn apply_commit(&mut self, want: Option<Wanted>) {
         let Some(s) = self.layer.staged.take() else {
             return;
         };
-        // Worked out when staged; only an aside source not yet landed then
-        // is worked out here (never shown half-checked: off if it can't be).
-        let want = match s.layer {
-            Some((st, owner)) => match s.regs {
-                Some(r) => Some((r, st, owner)),
-                None => self.registers(owner, st).ok().map(|r| (r, st, owner)),
-            },
-            None => None,
-        };
+        let mut n = u32::from(s.flip);
+        let regs = &mut self.two_d.parts().0.regs;
+        match want {
+            Some((r, st, owner)) => {
+                for (k, &(off, v)) in r.iter().enumerate() {
+                    if self.layer.regs.0[k] != v {
+                        regs.write32(off, v);
+                        self.layer.regs.0[k] = v;
+                        n += 1;
+                    }
+                }
+                self.layer.shown = Some((st, owner));
+            }
+            None => {
+                // (or set up and never switched on)
+                if self.layer.regs.0 != Regs::default().0 {
+                    rp_drv_mbx_display::video_hide(regs);
+                    n += 1;
+                }
+                self.layer.shown = None;
+                self.layer.regs = Regs::default();
+            }
+        }
         if s.flip {
             self.two_d.flip();
             self.layer.aside = false;
@@ -1101,47 +1163,21 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
                 (g & !0x007F_FFFF) | (at / 16),
             );
         }
-        let mut n = u32::from(s.flip);
-        let was_on = self.layer.shown.is_some();
-        let regs = &mut self.two_d.parts().0.regs;
-        match want {
-            Some((r, st, owner)) => {
-                if !was_on {
-                    regs.modify(layers::reg::VOVRCLK, Field::bit(0), 1);
-                }
-                for (k, &(off, v)) in r.iter().enumerate() {
-                    if !was_on || self.layer.regs[k] != v {
-                        regs.write32(off, v);
-                        self.layer.regs[k] = v;
-                        n += 1;
-                    }
-                }
-                self.layer.shown = Some((st, owner));
-            }
-            None => {
-                if was_on {
-                    rp_drv_mbx_display::video_hide(regs);
-                    n += 1;
-                }
-                self.layer.shown = None;
-                self.layer.regs = [0; 9];
-            }
-        }
         let line = self.scan_line();
         self.commits.done += 1;
-        self.commits.late += u32::from(self.scan().is_some() && !in_window(line));
+        self.commits.late +=
+            u32::from(self.scan().is_some() && !rp_drv_mbx_display::flip_line(line));
         self.commits.last_line = Some(line);
         self.commits.last_regs = n;
     }
 }
 
-/// The plane window is three lines long, in the blanking (the scan
-/// model's check).
-const _: () = assert!(PLANE_TO - PLANE_FROM + 1 == PLANE_LINES && PLANE_TO < scan::X51V_60HZ.total);
+/// A layer to show: its registers, what it shows, whose it is.
+type Wanted = ([(usize, u32); 9], LayerState, u8);
 
 #[cfg(test)]
 pub(crate) const fn window_line(line: u32) -> bool {
-    in_window(line)
+    rp_drv_mbx_display::flip_line(line)
 }
 
 impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {

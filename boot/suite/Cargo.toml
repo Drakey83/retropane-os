@@ -23,6 +23,7 @@ rp-kernel-mm = { path = "../../kernel/mm" }
 rp-lz4 = { path = "../../lib/lz4" }
 rp-crypto = { path = "../../lib/crypto" }
 rp-gfx = { path = "../../drivers/gfx" }
+rp-draw = { path = "../../drivers/draw" }
 rp-hal-mem = { path = "../../hal/mem" }
 rp-hal-api = { path = "../../hal/api" }
 rp-mbx3d-render = { path = "../../drivers/mbx3d-render" }

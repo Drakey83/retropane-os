@@ -113,6 +113,9 @@ pub struct Link {
     sta: Mac,
     bssid: Mac,
     keys: Keys,
+    /// The group key before the last renewal: the access point goes on
+    /// sending under it until every station has the new one.
+    old_group: Option<ccmp::Key>,
     me: Option<Ip>,
     seq: u16,
     read_at: u64,
@@ -129,6 +132,7 @@ impl Link {
             sta,
             bssid,
             keys,
+            old_group: None,
             me: None,
             seq: 0,
             read_at: now_us,
@@ -142,10 +146,13 @@ impl Link {
         self.me = me;
     }
 
-    /// A new group key (the access point's rekey).
+    /// A new group key (the access point's renewal). The one before stays
+    /// for frames that still name it (the access point changes over once
+    /// its last station has answered), unless the new one took its ID.
     pub fn set_group_key(&mut self, group: ccmp::Key) {
         if let Keys::Ccmp { group: g, .. } = &mut self.keys {
-            *g = group;
+            let old = core::mem::replace(g, group);
+            self.old_group = (old.id() != g.id()).then_some(old);
         }
     }
 
@@ -278,7 +285,17 @@ impl Link {
                 if !protected {
                     return Err(Dropped::Unprotected);
                 }
-                let key = if group { g } else { pairwise };
+                let key = if !group {
+                    pairwise
+                } else if let Some(old) = self
+                    .old_group
+                    .as_mut()
+                    .filter(|o| ccmp::Key::id_of(f) == Some(o.id()))
+                {
+                    old
+                } else {
+                    g
+                };
                 key.open(f).map_err(Dropped::Refused)?
             }
         };
@@ -286,6 +303,7 @@ impl Link {
     }
 }
 
+pub mod last;
 pub mod low;
 pub mod manual;
 pub mod proxy;

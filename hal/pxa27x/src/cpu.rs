@@ -41,6 +41,50 @@ pub fn mul_chain(n: u32, k: u32, x: u32) -> u32 {
     x
 }
 
+/// Straight-line code made in RAM, for measuring the I-cache (the
+/// performance gate's V1): a run of moves of a register to itself, then the
+/// return. Nothing else can be put in it, so running it is safe.
+pub struct StraightCode<'a>(&'a mut [u32]);
+
+impl<'a> StraightCode<'a> {
+    /// The code made in `buf` and brought to where fetches see it: the
+    /// D-cache written back, the I-cache and branch targets discarded.
+    /// `None` when `buf` is empty or not on a cache line.
+    #[must_use]
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn new(buf: &'a mut [u32]) -> Option<Self> {
+        const NOP: u32 = 0xE1A0_0000; // mov r0, r0
+        const RETURN: u32 = 0xE12F_FF1E; // bx lr
+        let at = buf.as_ptr() as u32;
+        if at & (LINE - 1) != 0 {
+            return None;
+        }
+        buf.fill(NOP);
+        *buf.last_mut()? = RETURN;
+        clean_range(at, 4 * buf.len() as u32);
+        // SAFETY: cache maintenance only: the I-cache and the branch
+        // targets are fetched again from memory.
+        unsafe {
+            core::arch::asm!("mcr p15, 0, {z}, c7, c5, 0", z = in(reg) 0u32, options(nostack));
+        }
+        cpwait();
+        Some(Self(buf))
+    }
+
+    /// Runs it once.
+    #[inline(never)]
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn run(&self) {
+        // SAFETY: `new` filled the borrowed words with whole ARM
+        // instructions that change nothing and end by returning, and made
+        // them visible to fetches; nothing can write them since.
+        unsafe {
+            let f: extern "C" fn() = core::mem::transmute(self.0.as_ptr());
+            f();
+        }
+    }
+}
+
 /// D-cache line size.
 pub const LINE: u32 = 32;
 /// D-cache size (32-way, 32 sets of 32-byte lines).

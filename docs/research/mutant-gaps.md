@@ -252,10 +252,10 @@ range, caught by the next step's own check), not a gap.
 - `a_tap_outside_the_menu_closes_it_and_does_nothing_else` (shell/core/src/tests.rs)
 - `back_to_loader_only_in_test_images` (shell/core/src/tests.rs)
 
-## `boot/mved` (2)
+## `images/mved` (2)
 
-- `a_conversion_must_finish_inside_its_guards` (boot/mved/src/main.rs)
-- `only_a_pass_goes_on` (boot/mved/src/main.rs)
+- `a_conversion_must_finish_inside_its_guards` (images/mved/src/main.rs)
+- `only_a_pass_goes_on` (images/mved/src/main.rs)
 
 ## `boot/noise` (2)
 

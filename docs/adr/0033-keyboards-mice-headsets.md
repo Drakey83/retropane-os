@@ -330,6 +330,14 @@ ahead whatever P-S0 finds; only P-S1 and P-S6 wait on it.
 - ADR-0032's `Output` gains A2DP and HFP outputs; AVRCP feeds media keys.
 - P-S0 needs the owner (a multimeter on the connector) before USB host can
   be designed in detail.
+- **The BTUART receives by DMA (R748, 2026-12-25):** a channel fills a
+  2 KiB buffer between two looks, where a look by the CPU reads one 64-byte
+  FIFO and RTS holds the radio until the next. The X51v showed it in
+  `rp-radios` (night-radios-rp-radios-5: 168 pieces a second against 23 at a
+  look every 16 ms, none wrong), so the OS's port has it too, from the
+  moment the radio is up. Before any game the channel is stopped and what it
+  had taken is handled (it fills memory the game's run freezes, and the line
+  may be the game's); it starts again after.
 - **A plugged-in USB dongle and the USB link to the PC exclude each
   other** (one connector, one transceiver: host or device, never both).
   While the dongle is in, there is no LegacySync, no loader link and no

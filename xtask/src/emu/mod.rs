@@ -193,6 +193,7 @@ mod happy;
 pub use happy::{btpair, btsound, covers, happy, wifijoin};
 mod radio;
 pub use radio::radio;
+pub use radio::walk as radio_walk;
 mod rec;
 pub use rec::{rec, replay};
 mod dock;
@@ -3327,6 +3328,7 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
     ]))?;
     let elf = root.join(&dir).join(folder).join("release").join(image);
     crate::size::check_variant(&elf, image)?;
+    crate::stacks::check_variant(&elf, image)?;
     let out = emu_dir(root)?.join(format!("{image}-{name}.bin"));
     crate::sdkit::raw_binary(&elf, &out)?;
     // The ELF beside it, for its addresses (`check_chain`, `symbols`).
@@ -3576,7 +3578,12 @@ const PROBE_EMULATOR_LIMITS: &[(&str, &str)] = &[
 
 /// Boots the probe image (the real-device report), then checks every page
 /// line's checksum, that the report is complete, and that it's on screen.
+///
+/// `RETROPANE_PROBE=mem` checks the memory lines' variant alone.
 pub fn boot_probe(root: &Path) -> Result<(), String> {
+    if std::env::var("RETROPANE_PROBE").is_ok_and(|v| v == "mem") {
+        return probe_mem(root);
+    }
     let image = crate::arm_release(root).join("rp-probe");
     let shot = scratch(root, "probe-screen.ppm")?;
     let bin: Vec<u8> = (0..1500u32).map(|i| i as u8).collect();
@@ -3630,7 +3637,88 @@ pub fn boot_probe(root: &Path) -> Result<(), String> {
     eprintln!("    probe OK: {lines} report lines, all checksums valid, report on screen");
     probe_pages(root)?;
     probe_mini(root)?;
+    probe_mem(root)?;
     probe_wmhop(root)
+}
+
+/// The probe's `RP_PROBE_MEM` variant (the backlog's memory lines:
+/// `rp_bench_suite::memlines`) through the loader, a card in: every check
+/// right (the copies beside each other, the card's reads beside a copy,
+/// the reorder against the plain one), every row there, nothing cut. The
+/// emulator models no cache, no counters and no DMA priorities: the
+/// numbers are the device's.
+fn probe_mem(root: &Path) -> Result<(), String> {
+    let image = variant_image(root, "rp-probe", ("RP_PROBE_MEM", "1"))?;
+    let loader = emu_dir(root)?.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let sd = scratch(root, "sd-probe-mem.img")?;
+    std::fs::write(
+        &sd,
+        rp_fat::exfat::format::build((SD_IMAGE_BYTES / 512) as u32, 3, &[]),
+    )
+    .map_err(|e| format!("{}: {e}", sd.display()))?;
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &[],
+            input: Some((&rp_loadproto::frame(&payload), "RPL OK sha256")),
+            during: None,
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(600),
+        },
+    )?;
+    let output = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l.to_string())
+        .ok_or("probe mem: never came back to the loader")?;
+    let mut text = Vec::new();
+    for l in output
+        .lines()
+        .filter(|l| l.starts_with('P') && l.contains('|'))
+    {
+        check_report_line(l)?;
+        text.push(l);
+    }
+    let named = |n: &str| {
+        text.iter().any(|t| {
+            t.split_whitespace()
+                .any(|w| w == n || w.ends_with(&format!("|{n}")))
+        })
+    };
+    for n in [
+        "iwalk_4k",
+        "iwalk_64k",
+        "wall_vga_smooth",
+        "wall_vga_noise",
+        "frost_vga_streaks",
+        "frost_vga_plain",
+        "reorder16_table_512k",
+        "dma2_beside_4",
+        "dma4_beside_2",
+        "sd_dma_beside_2",
+        "sd_dma_beside_4",
+        "iwalk_64k_imiss",
+        "blend64_fetchstall",
+        "frostrow_fetchstall",
+    ] {
+        if !named(n) {
+            return Err(format!("probe mem: `{n}` missing:\n{output}"));
+        }
+    }
+    let bad = |l: &&&str| l.contains("FAIL") || l.contains("DROPPED") || l.contains("OVERFLOW");
+    if crashed(&output) || text.iter().any(|l| bad(&l)) {
+        return Err(format!(
+            "probe mem: a check failed or a line was lost:\n{output}"
+        ));
+    }
+    eprintln!("    probe mem OK: every row and count reported, every check right");
+    Ok(())
 }
 
 /// The probe's `RP_PROBE_MINI` variant (the CPU gate's V1 and C5): the

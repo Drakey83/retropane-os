@@ -1134,7 +1134,7 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "soft run limit not routed to FIQ (IRQs-off hangs reset the device)",
         file: "hal/pxa27x/src/rt.rs",
-        from: "    i.route_fiq(crate::soc::irq::OST_4_11, true);",
+        from: "    i.route_fiq(crate::soc::irq::OST_4_11, !jitter_on());",
         to: "    i.route_fiq(crate::soc::irq::OST_4_11, false);",
         check: Check::Emu(crate::emu::boot_loader_run_limit),
     },
@@ -1697,9 +1697,9 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "shared OS timer line never dispatched (a claimed channel 5-11 interrupt fires forever)",
         file: "hal/pxa27x/src/rt.rs",
-        from: "    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine);",
-        to: "    let other = pending
-        & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | 1 << crate::soc::irq::OST_4_11);",
+        from: "        pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | sampled);",
+        to: "        pending
+        & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | sampled | 1 << crate::soc::irq::OST_4_11);",
         check: Check::Emu(crate::emu::boot_loader_noise),
     },
     Mutant {

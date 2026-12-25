@@ -580,7 +580,8 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
         }
         args.extend(super::air::air_args());
         let ap = Some(std::thread::spawn(|| {
-            super::air::wpa2_ap(Duration::from_secs(90))
+            // past the longest run (it ends when the emulator closes the air)
+            super::air::wpa2_ap(Duration::from_secs(300))
         }));
         let extra: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = boot(
@@ -1117,6 +1118,116 @@ fn power_run(root: &Path, env: &str, marker: &'static str, steps: &str) -> Resul
     if super::crashed(log) || bad != 0 || !log.contains(&format!("{marker}{steps} steps, ")) {
         return Err(format!("power: a check failed or it crashed:{log}"));
     }
+    Ok(())
+}
+
+/// Both radios alone (`rp-radios`, the night of 2026-12-24) under the
+/// loader: both off at the hand-over, the network in the sealed store as
+/// the Wireless app keeps it (a made device key, a fixed nonce: a test
+/// card), RetroPane-WPA2 over the air and the fork's BRF6150. The image must
+/// open the store, join five times, carry the association on through three
+/// chip restarts, join again after the silent access point, power
+/// Bluetooth up beside it, and leave both radios off. No network's name may
+/// be in its log. What the fork's models don't do is only required to be
+/// said, not to work: the chip's own restart, the radio's loopback, and a
+/// frame nobody acknowledged (its ACX100 finishes every send as
+/// acknowledged, so the silent access point is never given up here; the
+/// session's host tests cover that, and the X51v is to show it).
+pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "radios: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-radios.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-radios"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let (file, radio) = wifi_firmware();
+    let sd = wifi_card(root, &file, &radio, "radios-card.img")?;
+    card_put(
+        &sd,
+        "RetroPane/bt/TIInit_3_3_48.bts",
+        &ti_script(),
+        "radios",
+    )?;
+    let key = [0x5Au8; rp_bt::bonds::KEY];
+    let mut store = rp_wifi_x51v::saved::Store::new();
+    store.put(
+        rp_wifi_x51v::saved::Net::new(b"RetroPane-WPA2", b"retropane-test")
+            .ok_or("radios: the test network refused")?,
+    );
+    let mut sealed = [0u8; rp_wifi_x51v::saved::FILE];
+    store.seal(&key, &[7; 12], &mut sealed);
+    card_put(&sd, rp_bt::bonds::KEY_PATH, &key, "radios")?;
+    card_put(&sd, rp_wifi_x51v::saved::PATH, &sealed, "radios")?;
+    let mut args = super::wm_cpld_table_args_radios(false, false);
+    args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
+    args.extend(super::air::air_args());
+    let ap = std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(400)));
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            timeout: BOOT_TIMEOUT + Duration::from_secs(400),
+        },
+    );
+    let seen = ap.join().unwrap_or_default();
+    let output =
+        output.map_err(|e| format!("radios: {e}\n    the access point: {:?}", seen.lines))?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("radios: no run log after the image returned")?;
+    std::fs::write(dir.join("radios-log.txt"), log).map_err(|e| format!("radios: {e}"))?;
+    for want in [
+        "  found: Wi-Fi off, Bluetooth off",
+        "  saved networks: 1 in the sealed store",
+        "both health tests passed",
+        "  scan 3: ",
+        "the address asked for",
+        "  3: the ring unread 400 ms",
+        "  on channel 1 (Ok(())): ended ",
+        "  every 5th beacon (Ok(())): idle ",
+        "  up and set up in ",
+        "  round 1: up true; device 1: whole Some(",
+        "  whole searches heard ",
+        "  receive faults 0",
+        "  started 90 ms after its reset: up after Some(",
+        "  search 3: asked true, status Some(0)",
+        "  Bluetooth off again, as found",
+        "  Wi-Fi off again, as found",
+        "RETROPANE-RADIOS-OK",
+    ] {
+        if !log.contains(want) {
+            return Err(format!(
+                "radios: no {want:?} in the run log (the access point saw {:?}):{log}",
+                seen.lines
+            ));
+        }
+    }
+    for never in ["RetroPane-WPA2", "retropane-test", "NOT up", "NO END"] {
+        if log.contains(never) {
+            return Err(format!("radios: {never:?} is in the run log:{log}"));
+        }
+    }
+    eprintln!(
+        "    radios OK: the network from the sealed store, five joins, three restarts of the chip carried on, joined again after its channel was left (a silent access point itself can't be shown here), power save three ways, Bluetooth up beside it and searching; both radios left off, no name in the log (radios-log.txt)"
+    );
     Ok(())
 }
 

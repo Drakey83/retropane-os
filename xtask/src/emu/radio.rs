@@ -314,9 +314,60 @@ fn place(t: Target, radio: bool) -> Result<rp_app::Rect, String> {
         .ok_or_else(|| format!("radio: the Music app drew no {t:?}"))
 }
 
+/// The taps from Today to the radio's dial, and the dial's place on screen.
+pub struct Walk {
+    /// Each tap, and how long its screen is given.
+    pub to_dial: [((u16, u16), u32); 5],
+    /// The dial.
+    pub dial: rp_app::Rect,
+}
+
+/// [`radio`]'s own way to the dial, for the X51v's unattended run
+/// ([`crate::lookcheck::radio_recording`]).
+pub fn walk() -> Result<Walk, String> {
+    let mid = |r: rp_app::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+    let [start, programs, music, record] = super::happy::music_taps()?;
+    Ok(Walk {
+        to_dial: [
+            (start, 2000),
+            (programs, 4000),
+            (music, 4000),
+            (record, 8000),
+            (mid(place(Target::Tuner, false)?), 6000),
+        ],
+        dial: place(Target::Dial, true)?,
+    })
+}
+
+/// The station the test's lists change genre at ([`lists`]): Jazz after
+/// three of Lo-fi, a tall tick of its own.
+const JAZZ: usize = 3;
+
+/// The first tall tick out of place, `tall` the columns lit on their rows:
+/// one every tenth station, and one at [`JAZZ`], where a name begins (kit
+/// 17's first run called that one wrong on 155 screens), with no station
+/// but the first's to its left. Any other is the block R1096 took out.
+fn tall_wrong(tall: &[usize]) -> Option<usize> {
+    let tick = usize::from(rp_app_music::tuner::TICK);
+    let mut edges = tall
+        .iter()
+        .copied()
+        .filter(|x| x.checked_sub(1).is_none_or(|b| !tall.contains(&b)));
+    // (counted from the right, where only tenths are)
+    let last = edges.clone().next_back()?;
+    let mut before = 0;
+    edges.find(|x| {
+        let off = (last - x) % (10 * tick);
+        let jazz = off == (10 - JAZZ) * tick && before <= 1;
+        before += 1;
+        off != 0 && !jazz
+    })
+}
+
 /// What is wrong with the dial's scale on a screen (R1096), the dial at `g`:
 /// its ticks two pixels wide and [`rp_app_music::tuner::TICK`] apart, the
-/// same on every row of theirs, a tall one every tenth, none under them.
+/// same on every row of theirs, the tall ones in their places
+/// ([`tall_wrong`]), none under them.
 fn scale_wrong(rgb: &[u8], g: rp_app::Rect) -> Option<String> {
     let amber = |x: usize, y: usize| {
         let p = &rgb[(y * rp_today::W + x) * 3..][..3];
@@ -350,7 +401,7 @@ fn scale_wrong(rgb: &[u8], g: rp_app::Rect) -> Option<String> {
         }
     }
     let tall = row(70);
-    if let Some(x) = tall.iter().find(|x| (**x + 60 - tall[0]) % 60 > 1) {
+    if let Some(x) = tall_wrong(&tall) {
         return Some(format!("a tall tick out of step at x {x}"));
     }
     (107..115)
@@ -559,6 +610,36 @@ mod tests {
             let r = place(t, radio);
             std::eprintln!("{t:?}: {r:?}");
             assert!(r.is_ok(), "{t:?}: {r:?}");
+        }
+    }
+
+    /// The tall ticks (two pixels each) starting at these columns.
+    fn at(edges: &[usize]) -> Vec<usize> {
+        edges.iter().flat_map(|x| [*x, x + 1]).collect()
+    }
+
+    /// The dial's tall ticks as drawn pass wherever it is turned; R1096's
+    /// block of them (each neighbour's genre named), and one out of place,
+    /// don't.
+    #[test]
+    fn a_name_s_tall_tick_is_right_and_a_block_of_them_is_not() {
+        // the first station, Jazz three on, then every tenth; the first two
+        // gone off the left; tenths alone; none
+        for right in [
+            &[228, 246, 288, 348, 408][..],
+            &[30, 72, 132, 192],
+            &[42, 102, 162],
+            &[],
+        ] {
+            assert_eq!(tall_wrong(&at(right)), None, "{right:?}");
+        }
+        for (wrong, x) in [
+            (&[24, 30, 36, 42, 48, 102, 162][..], 24),
+            (&[42, 102, 120, 162, 222], 120),
+            (&[228, 252, 288, 348], 252),
+            (&[228, 246, 252, 288, 348], 252),
+        ] {
+            assert_eq!(tall_wrong(&at(wrong)), Some(x), "{wrong:?}");
         }
     }
 }

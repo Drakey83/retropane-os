@@ -11,6 +11,8 @@ publish.workspace = true
 rp-drv-mved = { path = "../../drivers/mved" }
 
 [target.'cfg(target_os = "none")'.dependencies]
+rp-mpeg4 = { path = "../../lib/mpeg4" }
+rp-video = { path = "../../services/video" }
 rp-image = { path = "../../boot/image" }
 rp-hal-api = { path = "../../hal/api" }
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }

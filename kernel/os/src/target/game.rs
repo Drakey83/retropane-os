@@ -25,9 +25,9 @@ use rp_hal_user::{
     BOARD_LARGE_WORD, BOARD_QUIT_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT,
     DMA_RING_START, DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, HANDED_MOST,
     HANDED_READ, HANDED_WORDS, HANDED_WRITE, ICACHE_LOCK_MOST, LOG_MOST, PROFILE_DRAIN,
-    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_DMA_CHAIN,
-    SYS_DMA_CTL, SYS_EXIT, SYS_HANDED, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE,
-    SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
+    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SLEEP_GPU_LINE, SYS_CACHE, SYS_CLOCK, SYS_DMA,
+    SYS_DMA_CHAIN, SYS_DMA_CTL, SYS_EXIT, SYS_HANDED, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG,
+    SYS_PROFILE, SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
 };
 use rp_hal_x51v::devices;
 use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
@@ -1460,6 +1460,9 @@ fn prepare() -> Result<(), &'static str> {
         Some((shell, idle, done))
     });
     let (shell, idle, done) = threads.ok_or("no threads")?;
+    // (none left: the pump sleeps its beat, as before R960)
+    let gpu = SCHED.with(|s| s.create_event(false, false).ok());
+    GPU_EVENT.with(|e| *e = gpu);
     let idle_stack = pages.next().ok_or("no kernel pages")?;
     thread::prepare(idle.index(), idle_stack, idle_thread, 0);
     RUN.with(|r| {
@@ -1877,12 +1880,27 @@ extern "C" fn idle_thread(_: usize) -> ! {
     }
 }
 
+/// The 2700G's interrupt line (GPIO85, claimed by the shell; 1 when quiet).
+const GPU_LINE: u8 = 85;
+
+/// Set at each edge of [`GPU_LINE`] while a game runs (R960).
+static GPU_EVENT: Global<Option<Eid>> = Global::new(None);
+
 /// The preempt hook: a scheduling point while a game runs, or between
 /// the shell's own threads once they are on (R779 M1b-2).
 fn preempt() {
     SHELL_COUNTS.with(|c| c[0] = c[0].wrapping_add(1));
     // the shell napping (R779 M2): any interrupt wakes it
     if let (Some(e), true) = NAP.with(|n| *n) {
+        SCHED.with(|s| {
+            let _ = s.set_event(e);
+        });
+    }
+    // the 2700G's line, for the game's pump asleep on it (R960): the event
+    // set and the edge armed again, nothing of the chip touched here
+    if let (Some(e), true) = (GPU_EVENT.with(|e| *e), IN_GAME.with(|g| *g))
+        && rt::gpio_edge_again(GPU_LINE, rt::Edge::Falling)
+    {
         SCHED.with(|s| {
             let _ = s.set_event(e);
         });
@@ -2418,7 +2436,7 @@ fn on_syscall(f: &mut Frame) {
         SYS_REPORT if is_game() => end_game([f.r[0], f.r[1], f.r[2], f.r[3]]),
         SYS_CACHE => f.set_result(game_cache(f.arg(0), f.arg(1), f.arg(2))),
         SYS_DMA => f.set_result(game_dma(f.arg(0), f.arg(1), f.arg(2))),
-        SYS_SLEEP => f.set_result(sleep_call(f.arg(0))),
+        SYS_SLEEP => f.set_result(sleep_call(f.arg(0), f.arg(1))),
         SYS_ICACHE => f.set_result(game_icache(f.arg(0), f.arg(1), f.arg(2))),
         SYS_THREAD => {
             f.set_result(game_thread(f.arg(0), f.arg(1)));
@@ -2941,9 +2959,15 @@ fn game_dma_ctl(r0: u32, a: u32, b: u32, c3: u32) -> u32 {
 }
 
 #[inline(never)]
-fn sleep_call(ticks: u32) -> u32 {
+fn sleep_call(ticks: u32, until: u32) -> u32 {
     if ticks == 0 || ticks > 3_250_000 {
         return ERR_BAD_CALL;
+    }
+    if until == SLEEP_GPU_LINE
+        && is_game()
+        && let Some(e) = GPU_EVENT.with(|e| *e)
+    {
+        return u32::from(ShellEvent(e).wait(Some(rt::ticks().wrapping_add(ticks))));
     }
     nap(ticks);
     0

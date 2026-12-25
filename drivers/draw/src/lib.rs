@@ -2074,6 +2074,7 @@ pub mod pics;
 pub mod shrink;
 pub mod sleeve;
 pub mod turn;
+pub mod wall;
 
 /// Adds `r` to the changed rectangles `list[..*n]` so no pixel is listed
 /// twice where it can be helped, and as few pixels as can be drawn that

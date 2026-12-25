@@ -608,7 +608,13 @@ extern "C" fn pump(_: u32) -> ! {
         let period = PERIOD.get();
         let asked = if period == 0 { TICK_HZ / 100 } else { period };
         let slept = ticks();
-        let _ = sys::sleep(asked);
+        // (R960) up to a beat, or until the 2700G's line: the TA's done is
+        // then looked at within microseconds, not at the next beat
+        let line = if period == 0 {
+            sys::sleep(asked)
+        } else {
+            sys::sleep_or_gpu(asked)
+        };
         let woke = ticks();
         if first {
             first = false;
@@ -617,6 +623,7 @@ extern "C" fn pump(_: u32) -> ! {
         if period == 0 {
             continue;
         }
+        rec.line += u32::from(line == 1);
         let ran = try_take();
         if ran {
             if let Some(f) = TICK_HOOK.with(|h| *h) {
@@ -696,6 +703,8 @@ struct BeatRecord {
     latest: u32,
     last_ran: u32,
     longest_gap: u32,
+    /// Beats the 2700G's line woke (R960).
+    line: u32,
     /// The running counts at the window's start.
     seen: [u32; 5],
 }
@@ -711,6 +720,7 @@ impl BeatRecord {
             latest: 0,
             last_ran: now,
             longest_gap: 0,
+            line: 0,
             seen: Self::running(),
         }
     }
@@ -749,9 +759,10 @@ impl BeatRecord {
         let _ = core::fmt::Write::write_fmt(
             &mut line,
             format_args!(
-                "rt: R959 the pump's last {} ms: {} beats due, {} run, {} left for the unmask ({} run there, the longest wait {} us); {} woke over 2 ms late, the latest {} us; the longest between beats run {} us; the kernel's frame calls: {} chains ({} us each, the longest {} us), {} cache ({} us each, the longest {} us)\n",
+                "rt: R959 the pump's last {} ms: {} beats due ({} woken by the GPU's line, R960), {} run, {} left for the unmask ({} run there, the longest wait {} us); {} woke over 2 ms late, the latest {} us; the longest between beats run {} us; the kernel's frame calls: {} chains ({} us each, the longest {} us), {} cache ({} us each, the longest {} us)\n",
                 us(now.wrapping_sub(self.from)) / 1000,
                 self.due,
+                self.line,
                 self.ran,
                 self.left,
                 d(0),

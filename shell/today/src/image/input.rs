@@ -626,6 +626,7 @@ pub(super) fn act_pass(
                     }
                     let hs_len = sound::bt(|bt| {
                         bt.map_or(0, |b| {
+                            bt_line_held(b);
                             let hs = (&mut handed[..rp_bt::handover::LEN]).try_into();
                             hs.map_or(0, |hs| hs_to_game(b, hs))
                         })
@@ -666,13 +667,14 @@ pub(super) fn act_pass(
                         swap,
                         handed: &mut handed[..handed_len],
                     });
-                    if hs_len > 0 {
-                        sound::bt(|bt| {
-                            if let Some(b) = bt {
+                    sound::bt(|bt| {
+                        if let Some(b) = bt {
+                            bt_line_back(b);
+                            if hs_len > 0 {
                                 hs_from_game(b, &handed[..hs_len], now_ms as u32);
                             }
-                        });
-                    }
+                        }
+                    });
                     if wifi_back {
                         crate::oswifi::queue(rp_app::radio::Ask::WifiPower(true));
                     }

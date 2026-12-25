@@ -399,6 +399,13 @@ struct Organizer {
     told: (u32, Option<(u8, bool)>),
     /// The card's screen recordings sent to LegacySync (R842).
     up: rp_player::upload::Upload,
+    /// R1119: the longest pass of the sending, and of its card reads' parts
+    /// ([`Recs::most`]), ticks, since the last recording sent whole.
+    up_pass: u32,
+    up_most: [u32; 2],
+    up_place: rp_today::program::FilePlace,
+    /// A screen recording was being made at the last pass.
+    recording: bool,
 }
 
 /// The card's `Recordings` folder, as [`rp_player::upload`] reads it:
@@ -412,6 +419,12 @@ struct Recs<'a> {
     card: &'a mut crate::image::Card,
     start: u32,
     live: Option<&'a [u8]>,
+    /// The card's number, and where the recording being sent lies on it.
+    id: u32,
+    place: &'a mut rp_today::program::FilePlace,
+    /// R1119: the longest of each part of a read, ticks: the card's own
+    /// log settled, the bytes read.
+    most: &'a mut [u32; 2],
 }
 
 impl rp_player::upload::Files for Recs<'_> {
@@ -466,24 +479,26 @@ impl rp_player::upload::Files for Recs<'_> {
         let Ok(path) = core::str::from_utf8(&path[..n]) else {
             return 0;
         };
+        let t0 = rt::ticks();
         rp_hal_x51v::cardsink::settle_sd();
-        let Ok(mut v) = rp_fat::AnyVolume::mount(&mut *self.card, self.start) else {
-            return 0;
-        };
-        let mut scratch = [0u8; 512];
-        let mut got = 0;
-        let r = v.read_range(
+        let t1 = rt::ticks();
+        let got = self.place.read(
+            &mut *self.card,
+            self.start,
+            self.id,
             path,
             u64::from(at),
-            out.len() as u64,
-            &mut scratch,
-            &mut |b| {
-                let k = b.len().min(out.len() - got);
-                out[got..got + k].copy_from_slice(&b[..k]);
-                got += k;
-            },
+            out,
         );
-        if r.is_ok() { got } else { 0 }
+        let t2 = rt::ticks();
+        for (m, t) in self
+            .most
+            .iter_mut()
+            .zip([t1.wrapping_sub(t0), t2.wrapping_sub(t1)])
+        {
+            *m = (*m).max(t);
+        }
+        got
     }
 }
 
@@ -495,6 +510,10 @@ static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
     open: false,
     told: (0, None),
     up: rp_player::upload::Upload::new(),
+    up_pass: 0,
+    up_most: [0; 2],
+    up_place: rp_today::program::FilePlace::new(),
+    recording: false,
 });
 
 /// The organizer's pass, its records loaded: the connection opened and let
@@ -509,13 +528,16 @@ pub fn organizer(
     awake: bool,
     store: &mut rp_pim::store::Store<'_>,
     card: u32,
-    recs: Option<(&mut crate::image::Card, u32, Option<&[u8]>)>,
+    recs: (&mut crate::image::Card, u32, Option<&[u8]>, bool),
 ) -> bool {
     ORG.with(|o| {
         if o.read != Some(store.changes()) {
             o.read = Some(store.changes());
-            o.url = [0; 200];
+            let was = core::mem::replace(&mut o.url, [0; 200]);
             rp_app::menu::load_from(store, b"Music link", &mut o.url);
+            if o.url != was {
+                o.up.forget();
+            }
         }
         let n = o.url.iter().position(|&c| c == 0).unwrap_or(o.url.len());
         if n == 0 {
@@ -536,6 +558,7 @@ pub fn organizer(
             // R1046: the radio's station list first: the organizer gives
             // way while it is read (its records keep: it opens after)
             let open = open && !crate::osdir::wants();
+            let t = rt::ticks();
             if open && !r.live() {
                 let _ = r.live_open(url);
             } else if !open && r.live() {
@@ -550,7 +573,10 @@ pub fn organizer(
                 );
             }
             // (Music's or the player's connection serves as well)
+            crate::image::slow_piece("LegacySync's connection opened or let go", t);
+            let t = rt::ticks();
             o.live.step(r, store, card, now);
+            crate::image::slow_piece("the organizer's records", t);
             // R895 (kit 61ca29de: Spotify cutting out on the speaker and the
             // headset while a recording came over the same connection, its
             // bites beside the stream's): a recording waits while a stream
@@ -558,10 +584,16 @@ pub fn organizer(
             // And while music goes to a headset (today-0180: a card song on
             // the A50 at level 17, 0.5-0.7 s behind again and again, while
             // 155919 came over Wi-Fi in the same minutes)
-            if let Some((c, start, live)) =
-                recs.filter(|_| !r.playing() && !crate::image::hs_music())
-            {
+            let (c, start, live, rest) = recs;
+            // (one just made: offered at the next chance, no wait)
+            if core::mem::replace(&mut o.recording, live.is_some()) && live.is_none() {
+                o.up.look();
+            }
+            // R1119: its bites only while nothing but the living sky moves
+            // and no pen is down (`rest`): never in a movement's frame
+            if rest && !r.playing() && !crate::image::hs_music() {
                 let have = o.live.take_have();
+                let t0 = rt::ticks();
                 o.up.step(
                     r,
                     have,
@@ -569,10 +601,24 @@ pub fn organizer(
                         card: c,
                         start,
                         live,
+                        id: card,
+                        place: &mut o.up_place,
+                        most: &mut o.up_most,
                     },
                     now,
                 );
+                o.up_pass = o.up_pass.max(rt::ticks().wrapping_sub(t0));
+                crate::image::slow_piece("a recording's sending", t0);
                 if o.up.taken() > 0 {
+                    // R1119: 41 ms of each pass went here (kit 18), and
+                    // nothing said on what
+                    let us = |t: u32| u64::from(t) * 4 / 13;
+                    let [settle, read] = core::mem::take(&mut o.up_most).map(us);
+                    let pass = us(core::mem::take(&mut o.up_pass));
+                    let _ = rp_logln!(
+                        rp_hal_x51v::devices::RunLog,
+                        "legacysync: its longest pass {pass} us; at most {settle} us the log's writes settled, {read} us the card read (R1119)"
+                    );
                     let _ = rp_logln!(
                         rp_hal_x51v::devices::RunLog,
                         "legacysync: a screen recording sent whole to the PC at {now} ms (R842)"
@@ -676,7 +722,7 @@ pub fn step(now: u64, mut draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     if R.with(|r| r.station.went_plain()) {
         let _ = rp_logln!(
             rp_hal_x51v::devices::RunLog,
-            "radio: the station refused TLS and is asked without it at {now} ms (R1084)"
+            "radio: the station goes on without TLS at {now} ms (R1084, R1106)"
         );
     }
     let _ = side(|s| {

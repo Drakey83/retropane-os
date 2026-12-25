@@ -1160,6 +1160,11 @@ impl<B: RegisterBus> Window<B> {
         scratch: &mut [u32],
         pause: &mut dyn FnMut(),
     ) -> Result<(), Error> {
+        // a chip started again knows nothing of the last one's command
+        // or rings: neither waited for nor looked at while it comes up
+        self.pending = false;
+        self.rx_ring = (0, 0);
+        self.rx_reclaim = (0, 0);
         self.clear(reg::GPIO_2A0, 1 << 9);
         self.set(reg::GPIO_OUT, 1 << 9);
         self.check_id()?;
@@ -1180,7 +1185,16 @@ impl<B: RegisterBus> Window<B> {
             })
     }
 
-    /// Waits for `bit` in the IRQ status, acknowledging it.
+    /// Whether the chip must be started again: its firmware restarted
+    /// itself since [`Self::start`] (the "up" bit set once more, the rings,
+    /// the network and our address forgotten: R652, wifistart-85), or the
+    /// chip has gone from the bus. One register read; the bit is left for
+    /// [`Self::start`] to take.
+    pub fn restarted(&mut self) -> bool {
+        let s = self.read(reg::IRQ_STATUS);
+        s == GONE || s & IRQ_FW_READY != 0
+    }
+
     /// The served bits ([`IRQ_SERVED`]) acknowledged if set.
     fn ack_served(&mut self) {
         // gated, the receive and send bits are the gates' to take
@@ -1195,6 +1209,7 @@ impl<B: RegisterBus> Window<B> {
         }
     }
 
+    /// Waits for `bit` in the IRQ status, acknowledging it.
     fn wait_irq(&mut self, bit: u32, waits: u32, pause: &mut dyn FnMut()) -> Result<(), Error> {
         for _ in 0..waits {
             let s = self.read(reg::IRQ_STATUS);
@@ -1287,6 +1302,31 @@ impl<B: RegisterBus> Window<B> {
     #[must_use]
     pub fn rx_dropped(&self) -> u32 {
         self.dropped
+    }
+
+    /// The receive descriptors holding a frame, and those given back that
+    /// the chip has not made its own again.
+    ///
+    /// # Errors
+    ///
+    /// The chip gone from the bus.
+    pub fn rx_state(&mut self, pause: &mut dyn FnMut()) -> Result<(u16, u16), Error> {
+        let (base, n) = self.rx_ring;
+        let (mut held, mut back) = (0, 0);
+        for i in 0..n {
+            let mut c = [0u8; 1];
+            self.read_bytes(
+                base + u32::from(i) * RX_STRIDE + rx::CTL as u32,
+                &mut c,
+                pause,
+            )?;
+            if c[0] & rx::READY == rx::READY {
+                held += 1;
+            } else if c[0] != 0 {
+                back += 1;
+            }
+        }
+        Ok((held, back))
     }
 
     /// A full receive ring emptied before a command: a command sent while

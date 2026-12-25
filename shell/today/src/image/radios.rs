@@ -60,6 +60,8 @@ pub(super) struct Bt {
     /// The radio's DMA sender kept while it is powered down (taken
     /// once a start: R731).
     pub(super) tx_kept: Option<rp_bt_x51v::Tx>,
+    /// The DMA receiver between the radio's power-ups (R748).
+    pub(super) rx_kept: Option<&'static mut rp_bt_x51v::Rx>,
     /// A chime going to the headset (M6): its samples made as they
     /// go, when it began (ms) and the frames sent.
     pub(super) hs: Option<(rp_audio::chime::Sound, u32, u32)>,
@@ -271,6 +273,7 @@ pub(super) fn bt_make_in(
         rise_at: 0,
         rising: None,
         tx_kept: None,
+        rx_kept: None,
         hs: None,
         hs_idle: None,
         hs_fill: false,
@@ -466,6 +469,16 @@ fn bt_rise(
             if !up || !b.svc.start(&mut log, port) {
                 return Some(false);
             }
+            // its line received by DMA from here (R748): a look by the CPU
+            // reads one 64-byte FIFO, the radio held until the next
+            if let Some(r) = b.rx_kept.take().or_else(|| {
+                BT_RX_ROOMS
+                    .with(Option::take)
+                    .and_then(rp_bt_x51v::rx_by_dma)
+            }) {
+                port.give_rx(r);
+                let _ = writeln!(log, "bluetooth: receives by DMA (channel 7)");
+            }
             // (swapped in place: its framer is 1 KB, never on the stack)
             core::mem::swap(&mut b.port, &mut b.rising);
             return Some(true);
@@ -516,6 +529,14 @@ pub(super) fn bt_power(
             // the DMA sender kept for the next start (R731)
             if let Some(t) = port.take_tx() {
                 b.tx_kept = Some(t);
+            }
+            if let Some(r) = port.take_rx() {
+                let _ = writeln!(
+                    RunLog,
+                    "bluetooth: receives by DMA: the most one look found {} bytes, faults {}, looks before the channel started {}",
+                    r.most, r.faults, r.early
+                );
+                b.rx_kept = Some(r);
             }
             rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
             rt::give_btuart(port.uart.into_inner());
@@ -571,7 +592,7 @@ pub(super) fn bt_rng(b: &mut Bt) -> Option<&mut rp_crypto::drbg::Generator> {
         // bytes asked before it was done), else the whole of it
         b.rng = match b.seeding.take() {
             Some(mut s) => {
-                s.run(u32::MAX, &mut log);
+                s.run_whole();
                 s.finish(&mut log)
             }
             None => rp_wifi_x51v::generator(&mut log),
@@ -1514,25 +1535,11 @@ pub(super) fn bt_pass(
     if bt_events(b, &evs, shell, card, ms) {
         out.act = Some(Action::OpenProgram(rp_shell::WIRELESS_PROGRAM));
     }
-    // ~3 ms of the generator's seeding a pass (96 ticks of the 32 kHz
-    // crystal), so the screen keeps moving (C113); a quarter
-    // of that while a frame is due (kit os-0025's log: 6 ms a pass,
-    // its samples two ticks apart, through every frame of a drag in
-    // the Wireless app for 4 s), the rest taken in the idle passes
-    // (R888: 10 ms a pass while a join waits on it, done in seconds)
-    // (R1099: a station waiting on it takes the join's pace in the idle
-    // passes, the ordinary one under frames)
-    let wanted = crate::osradio::active();
-    let frame = shell.needs_frame();
-    let ticks = if crate::oswifi::seed_wanted() || wanted && !frame {
-        320
-    } else if frame && !wanted {
-        24
-    } else {
-        96
-    };
+    // the generator's samples come by the timer's own interrupt, 2 s in
+    // all; the loop hashes what came since its last pass (C113, R888,
+    // R1099)
     if let Some(s) = b.seeding.as_mut()
-        && s.run(ticks, &mut RunLog)
+        && s.run()
         && let Some(s) = b.seeding.take()
     {
         b.rng = s.finish(&mut RunLog);
@@ -2170,16 +2177,31 @@ pub(super) fn wifi_loop_pass(
 /// handed to the port the first time it opens, its sender kept after.
 static BT_ROOMS: rt::Global<Option<[&'static mut rp_bt_x51v::Room; 2]>> = rt::Global::new(None);
 
-/// The two send buffers made in `bytes` (the pool's, on cache lines):
+/// The receiver's two (R748), taken the first time the radio is up.
+static BT_RX_ROOMS: rt::Global<Option<[&'static mut rp_bt_x51v::RxRoom; 2]>> =
+    rt::Global::new(None);
+
+/// The four buffers made in `bytes` (the pool's, on cache lines):
 /// whether they fit.
 #[inline(never)]
 pub(crate) fn bt_rooms_in(bytes: &'static mut [u8]) -> bool {
     let Some((a, rest)) = rp_hal_mem::uninit_in::<rp_bt_x51v::Room>(bytes) else {
         return false;
     };
-    let Some((b, _)) = rp_hal_mem::uninit_in::<rp_bt_x51v::Room>(rest) else {
+    let Some((b, rest)) = rp_hal_mem::uninit_in::<rp_bt_x51v::Room>(rest) else {
         return false;
     };
+    let Some((c, rest)) = rp_hal_mem::uninit_in::<rp_bt_x51v::RxRoom>(rest) else {
+        return false;
+    };
+    let Some((d, _)) = rp_hal_mem::uninit_in::<rp_bt_x51v::RxRoom>(rest) else {
+        return false;
+    };
+    let rx = [
+        c.write(rp_bt_x51v::RxRoom::new()),
+        d.write(rp_bt_x51v::RxRoom::new()),
+    ];
+    BT_RX_ROOMS.with(|r| *r = Some(rx));
     let rooms = [
         a.write(rp_bt_x51v::Room::new()),
         b.write(rp_bt_x51v::Room::new()),

@@ -662,7 +662,7 @@ mod image {
         let t0 = rt::ticks();
         out.hold(true);
         let mut r = match Radio::bring_up(
-            Window::new(common, board::DIRECT_BELOW),
+            &mut Some(Window::new(common, board::DIRECT_BELOW)),
             (&mac, &radio),
             back,
             sta,

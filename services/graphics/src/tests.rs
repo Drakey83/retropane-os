@@ -57,7 +57,9 @@ fn rig() -> Rig {
     let mem = m2::memory();
     let clock = SimClock::default();
     let bus = both(&mem, &clock);
-    let mut two = Mbx2dRenderer::new(bus, held(&mem), Layout::X51V, now, 1);
+    // (a look at the clock 1 us, as the modelled scan's: a wait for a line
+    // gives up after a refresh, not after 18 looks)
+    let mut two = Mbx2dRenderer::new(bus, held(&mem), Layout::X51V, now, 1000);
     let row = [GREY; 480];
     for y in 0..640 {
         two.wallpaper_row(y, &row);
@@ -681,6 +683,67 @@ fn at_line(r: &Rig, line: u64) -> u32 {
 }
 
 #[test]
+fn a_2d_flip_is_the_chips_own_where_the_plane_is_alone() {
+    // R610: a 2D frame done early in the scan is posted at once; the old
+    // picture shows until line 643, the caller sleeps past it, and a wake
+    // most of a refresh late loses nothing.
+    let mut r = rig();
+    r.g.copies.reset();
+    r.g.two_d()
+        .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
+    let mut before = r.shown().at;
+    for late in [0u32, 5_000, 12_000] {
+        r.clock.set(at_line(&r, 100));
+        let t0 = r.clock.0.get();
+        let step =
+            r.g.frame(&fill(Rect::new(0, 0, 480, 32), WHITE), &mut r.clock)
+                .unwrap();
+        assert!(r.clock.0.get() - t0 < 100, "the CPU waited");
+        let Step::Wait(t) = step else {
+            panic!("{step:?}: not posted");
+        };
+        assert!(
+            t.abs_diff(t0 + 544 * LINE_NS as u32 / 1000) <= 60,
+            "{t0} {t}"
+        );
+        r.clock.set(t - 100);
+        assert!(matches!(r.g.poll(&mut r.clock), Step::Wait(_)));
+        assert_eq!(r.shown().at, before, "the old picture until line 643");
+        assert!(r.g.busy());
+        r.clock.set(t + late);
+        assert_eq!(r.g.poll(&mut r.clock), Step::Shown);
+        assert_ne!(r.shown().at, before, "flipped");
+        before = r.shown().at;
+        assert!(!r.g.busy());
+    }
+    let st = r.g.starts();
+    assert_eq!((st.flips_posted, st.flips_waited), (3, 3));
+    assert_eq!(r.g.two_d().late_flips, 0);
+}
+
+#[test]
+fn a_display_that_ignores_lists_gets_its_flips_written() {
+    // The emulator's (rp-v0.55.0): the first posted flip is written by the
+    // CPU two refreshes later, and every one after it as before R610.
+    let mut r = rig();
+    r.g.copies.reset();
+    r.g.two_d()
+        .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
+    r.g.two_d().parts().0.regs.no_lists = true;
+    for k in 0..3 {
+        r.clock.set(at_line(&r, 100));
+        let (before, t0) = (r.shown().at, r.clock.0.get());
+        assert_eq!(r.frame(&fill(Rect::new(0, 0, 480, 32), WHITE)), Step::Shown);
+        assert_ne!(r.shown().at, before, "flip {k}");
+        let most = if k == 0 { 4 } else { 1 } * REFRESH_US;
+        assert!(r.clock.0.get() - t0 <= most, "flip {k}");
+        r.g.copies.reset();
+    }
+    let st = r.g.starts();
+    assert_eq!((st.flips_posted, st.flips_refused), (0, 1));
+}
+
+#[test]
 fn a_2d_flip_waits_for_the_blanking_without_the_cpu() {
     // R115 (the owner's go 2026-10-30): a 2D frame (no scene) done early in
     // the scan isn't flipped by spinning until the blanking: the poll
@@ -698,18 +761,18 @@ fn a_2d_flip_waits_for_the_blanking_without_the_cpu() {
             .unwrap();
     let lead = u64::from(FLIP_LEAD_US * 1000).div_ceil(LINE_NS);
     assert_eq!(lead, 86);
-    let from = at_line(&r, 640 - lead) - 645 * LINE_NS as u32 / 1000 - 1;
+    let from = at_line(&r, 643 - lead) - 645 * LINE_NS as u32 / 1000 - 1;
     let Step::Wait(t) = step else {
         panic!("{step:?}: the flip spun the CPU");
     };
     assert!(
         t.abs_diff(from) <= 1,
-        "{t} against {from}: a wait until line 554"
+        "{t} against {from}: a wait until line 557"
     );
     assert!(r.g.busy());
     assert_eq!(r.shown().at, before, "not flipped yet");
     assert_eq!(r.g.two_d().late_flips, late);
-    // Polled again before line 554 (a pass of the caller's loop): still
+    // Polled again before line 557 (a pass of the caller's loop): still
     // waiting, nothing written.
     r.clock.set(t - 1_000);
     assert!(matches!(r.g.poll(&mut r.clock), Step::Wait(_)));
@@ -718,6 +781,7 @@ fn a_2d_flip_waits_for_the_blanking_without_the_cpu() {
     r.clock
         .set(at_line(&r, 641) - 645 * LINE_NS as u32 / 1000 - 1);
     assert_eq!(r.g.poll(&mut r.clock), Step::Shown);
+    assert_eq!(mixed(&mut r), [], "never on the lines still being sent");
     assert_ne!(r.shown().at, before, "flipped");
     assert_eq!(r.g.two_d().late_flips, late, "in the blanking");
     assert!(!r.g.busy());
@@ -919,7 +983,9 @@ fn the_service_stays_small() {
     // 1,768 later the same day: a list slid on the layer (R524), its
     // switch, picture, place and counts, 24 bytes (its glass, 1.3 KiB, in
     // the lent 3D state).
-    assert!(size <= 1768, "{size} bytes");
+    // 1,784 since 2026-12-25: a posted flip's moment and two counts (R610),
+    // and the looks that found the engine busy (V17), 16 bytes.
+    assert!(size <= 1784, "{size} bytes");
 }
 
 #[test]
@@ -2048,6 +2114,11 @@ fn settle_commit(r: &mut Rig) {
     panic!("the commit never landed");
 }
 
+/// The plane writes so far that the X51v would show a mixed refresh for.
+fn mixed(r: &mut Rig) -> std::vec::Vec<(usize, u32)> {
+    core::mem::take(&mut r.g.two_d().parts().0.regs.mixed)
+}
+
 /// The Weather page's window over a 480 x 1,332 picture, scrolled.
 const fn page_win(scroll: u16) -> Window {
     Window {
@@ -2461,6 +2532,77 @@ fn a_client_reads_back_only_its_own_pixels_unless_granted() {
 }
 
 #[test]
+fn a_layer_goes_on_moves_grows_and_goes_off_without_a_mixed_refresh() {
+    let (mut r, c, h) = page_rig(0xF00F_F00F);
+    let at = |win| LayerState {
+        src: Source::Picture(h),
+        win,
+    };
+    // Grown to the last row, its top edge moving; then scrolled alone.
+    let tall = Window {
+        x: 0,
+        y: 36,
+        w: 480,
+        h: 604,
+        row: 20,
+        col: 0,
+    };
+    for asked in [0, 100, 554, 600, 640, 641, 642, 643, 644, 2, 3] {
+        let _ = mixed(&mut r);
+        let done = r.g.commits();
+        for want in [Some(at(page_win(0))), Some(at(tall)), None] {
+            to_line(&mut r, asked);
+            r.g.frame_commit(c, &Frame::new(), want, false, &mut r.clock)
+                .unwrap();
+            settle_commit(&mut r);
+            assert_eq!(r.g.layer(), want);
+            assert_eq!(mixed(&mut r), [], "asked on line {asked}: {want:?}");
+        }
+        let cm = r.g.commits();
+        assert_eq!((cm.done, cm.late), (done.done + 3, done.late));
+    }
+    // A window already at its place only waits for the flip lines.
+    r.g.frame_commit(c, &Frame::new(), Some(at(page_win(0))), false, &mut r.clock)
+        .unwrap();
+    settle_commit(&mut r);
+    to_line(&mut r, 644);
+    r.g.move_layer(c, page_win(8)).unwrap();
+    assert_eq!(r.g.poll(&mut r.clock), Step::Shown);
+    assert_eq!(mixed(&mut r), []);
+}
+
+#[test]
+fn a_window_whose_place_misses_its_line_waits_a_refresh_and_is_whole() {
+    // The CPU held up 100 us in the place's own write: past line 643, so
+    // the chip takes it a refresh later. The rest waits with it.
+    let (mut r, c, h) = page_rig(0xF00F_F00F);
+    let st = LayerState {
+        src: Source::Picture(h),
+        win: page_win(0),
+    };
+    r.g.frame_commit(c, &Frame::new(), Some(st), false, &mut r.clock)
+        .unwrap();
+    settle_commit(&mut r);
+    let (_, late) = (mixed(&mut r), r.g.commits().late);
+    to_line(&mut r, 640);
+    r.g.two_d().parts().0.regs.write_us = 100;
+    let win = Window {
+        y: 60,
+        ..page_win(0)
+    };
+    r.g.move_layer(c, win).unwrap();
+    let t0 = r.clock.0.get();
+    assert!(matches!(r.g.poll(&mut r.clock), Step::Wait(_)));
+    r.g.two_d().parts().0.regs.write_us = 0;
+    settle_commit(&mut r);
+    assert_eq!(r.g.layer().unwrap().win, win);
+    assert_eq!(mixed(&mut r), []);
+    assert_eq!(r.g.commits().late, late + 1, "counted");
+    let took = r.clock.0.get() - t0;
+    assert!((16_000..18_000).contains(&took), "{took} us: one refresh");
+}
+
+#[test]
 fn the_layer_takes_the_screens_gamma_and_never_starts_on_the_windows_last_line() {
     let (mut r, c, h) = page_rig(0);
     // The screen's gamma on (the owner's look): the layer's too.
@@ -2801,9 +2943,9 @@ fn a_dropped_frame_ends_the_plane_paths_compose_and_commit() {
     let drop_next = |r: &mut Rig| {
         let regs = &mut r.g.two_d().parts().0.regs.two;
         regs.hold = true;
-        // ~100 readings time a command out (1 ms each); 150 leave the FIFO
-        // room again by the frame's fence (the renderer's own test).
-        regs.full_reads = 150;
+        // ~100,000 readings time a command out (1 us each); 150,000 leave
+        // the FIFO room again by the frame's fence (the renderer's own test).
+        regs.full_reads = 150_000;
     };
     let release = |r: &mut Rig| r.g.two_d().parts().0.regs.two.run_held();
 
@@ -5618,13 +5760,15 @@ fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
     let old = r.shown().at;
     r.g.fade_begin().unwrap();
     assert!(r.g.fading());
-    assert_eq!(r.video(), (true, 255));
+    // Set up unseen; it goes on with the new look's flip.
+    assert_eq!(r.video(), (false, 255));
     assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF, "nothing changed yet");
     assert_eq!(r.g.fade_begin(), Err(NoFade::Fading));
     // The new look's frame, whole: flipped under the old picture (never
     // copied into it), the glass still the old look.
     assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
     assert_ne!(r.shown().at, old, "flipped");
+    assert_eq!(r.video(), (true, 255));
     assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF);
     assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF);
     // The fade: every write in the blanking, the alpha only falling, the
@@ -5636,7 +5780,7 @@ fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
         if on && a != last {
             let line = r.g.scan_line();
             assert!(
-                rp_drv_mbx_display::BLANK_LINES.contains(&line),
+                rp_drv_mbx_display::flip_line(line),
                 "alpha {a} written at line {line}"
             );
             assert!(a < last, "{a} after {last}");
@@ -5655,8 +5799,9 @@ fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
     }
     let took = r.clock.0.get() - t0;
     assert!(
-        (FADE_US..=FADE_US + 17_000).contains(&took),
-        "{took} us: the fade's 250 ms, ended at the blanking after it"
+        (FADE_US - 7_000..=FADE_US + 17_000).contains(&took),
+        "{took} us: the fade's 250 ms (its last alpha rounds to 0 up to 6.4 \
+         ms before), ended at the blanking after it"
     );
     assert!(
         (13..=16).contains(&writes),
@@ -5664,6 +5809,7 @@ fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
     );
     assert!(!r.g.fading());
     assert!(!r.video().0, "the plane off at the end");
+    assert_eq!(mixed(&mut r), []);
     assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
 }
 
@@ -5727,13 +5873,13 @@ fn an_opening_in_depth_is_two_planes_with_alphas_written_in_the_blanking() {
     };
     let (mut last, mut writes) = (galpha(&mut r), 0);
     for _ in 0..40 {
-        NOW.with(|n| n.set(n.get().wrapping_add(16)));
+        NOW.with(|n| n.set(n.get().wrapping_add(16_000)));
         let t = r.g.depth_poll(&mut r.clock).expect("an opening is shown");
         let a = galpha(&mut r);
         if a != last {
             let line = r.g.scan_line();
             assert!(
-                rp_drv_mbx_display::BLANK_LINES.contains(&line),
+                rp_drv_mbx_display::flip_line(line),
                 "alpha {a} written at line {line}"
             );
             assert!(a > last, "{a} after {last}");
@@ -5751,9 +5897,43 @@ fn an_opening_in_depth_is_two_planes_with_alphas_written_in_the_blanking() {
     // The landing: one plane again, the app whole.
     assert_eq!(r.frame(&layered(WHITE, LayerOp::Land)), Step::Shown);
     assert!(!r.video().0);
+    assert_eq!(mixed(&mut r), []);
     assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
     assert_eq!(r.g.depth_poll(&mut r.clock), None);
     assert!(r.g.fade_begin().is_ok(), "the video plane is free again");
+}
+
+#[test]
+fn a_frame_after_a_flip_the_cpu_wrote_starts_without_waiting_a_refresh() {
+    // Run radiorun19-fifth (X51v, 2026-12-25): each of an opening's frames
+    // spun up to 14.7 ms for scan-out to leave the old picture, 39.3 fps in
+    // place of 60. The flip, written from line 643 on, had cleared line
+    // 643's own event and the next frame waited for the next one's.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    let opening = r.clock.0.get();
+    for n in 0..20 {
+        let t0 = r.clock.0.get();
+        let depth = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+        assert_eq!(r.frame(&depth), Step::Shown);
+        let waited = r.g.two_d().last.wait_us;
+        assert!(waited < 200, "frame {n} waited {waited} us for scan-out");
+        let took = r.clock.0.get().wrapping_sub(t0);
+        assert!(n < 2 || took <= 17_000, "frame {n} took {took} us");
+    }
+    let took = r.clock.0.get().wrapping_sub(opening);
+    assert!(took <= 22 * 16_600, "20 frames in {took} us");
+    // The landing's flip is the CPU's too.
+    assert_eq!(r.frame(&layered(WHITE, LayerOp::Land)), Step::Shown);
+    let _ = r.frame(&fill(whole, BLUE));
+    let waited = r.g.two_d().last.wait_us;
+    assert!(waited < 200, "after the landing: {waited} us");
+    assert_eq!(mixed(&mut r), []);
 }
 
 #[test]

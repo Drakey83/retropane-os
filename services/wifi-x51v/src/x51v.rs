@@ -9,7 +9,6 @@ use rp_drv_sdcard::{SdCard, mbr_partitions};
 use rp_fat::AnyVolume;
 use rp_hal_api::{BlockDevice, BlockError};
 use rp_hal_pxa27x::dma::Dma;
-use rp_hal_pxa27x::soc::irq;
 use rp_hal_pxa27x::{Mmio, rt};
 
 type Sd = SdCard<PxaMmc<Mmio, Dma>>;
@@ -168,112 +167,54 @@ fn read_one<D: BlockDevice>(
 /// (Claude's call: margin while the restart test, R651, is still to run).
 pub const NOISE_SAMPLES: u32 = 65_536;
 
-/// OS timer channel 5 counts the 32 kHz clock only with OMCR bit 6
-/// (entropy.md): 0xC1.
-const NOISE_CH: u8 = 5;
-const NOISE_MODE: u32 = 0xC1;
-/// 10 ms at 624 MHz: hundreds of ticks.
-const NOISE_TIMEOUT: u32 = 6_240_000;
-
-/// Waits for the next tick's interrupt, up to [`NOISE_TIMEOUT`].
-fn noise_wait(line: &mut rt::IrqLine) -> bool {
-    let t = rt::cycles();
-    while !line.take() {
-        if rt::cycles().wrapping_sub(t) > NOISE_TIMEOUT {
-            return false;
-        }
-    }
-    true
-}
-
-/// Syncs to a fresh tick: the match armed `margin` ticks past the count
-/// read, 2 first and doubled to 64 while the count has already reached it
-/// when it's armed (an interrupt or a slow bus between the read and the
-/// write; the emulator's time is the PC's). A passed match never fires, so
-/// each try is checked as it's armed ([`OstChannels::arm_match_ahead`])
-/// instead of waited out (R669: one try lost every emulator run; the
-/// emulator's rp-v0.50.0 timer, met only on the wrap as the PXA27x does,
-/// left even four tries failing, 2026-12-10). The tick's time is `at`.
-///
-/// [`OstChannels::arm_match_ahead`]: rp_hal_pxa27x::soc::OstChannels::arm_match_ahead
-fn noise_sync(
-    ost: &mut rp_hal_pxa27x::soc::OstChannels<Mmio>,
-    line: &mut rt::IrqLine,
-    at: &mut u32,
-) -> bool {
-    let mut margin = 2u32;
-    while margin <= 64 {
-        rt::irq_disable();
-        *at = ost.count(NOISE_CH).wrapping_add(margin);
-        let ahead = ost.arm_match_ahead(NOISE_CH, *at);
-        line.done();
-        rt::irq_enable();
-        if ahead && noise_wait(line) {
-            return true;
-        }
-        margin *= 2;
-    }
-    false
-}
-
-/// Misses in a row after which the crystal's ticks count as stopped.
-const MISSES_IN_ROW: u32 = 100;
-
-/// ADR-0029's generator from source A, seeded a slice at a time
-/// (quality audit C113): the 32 kHz crystal's ticks taken as interrupts,
-/// each timed by the core clock as the IRQ path is entered (`rp-noise`
-/// run 4's way, 0.0629 bit a sample on the X51v), into the SHA-256 pool
-/// under both health tests. A program with a screen to keep moving (the
-/// OS) runs a few milliseconds of it a pass and starts it before the
-/// bytes are needed; a test image runs it whole ([`generator`]).
+/// ADR-0029's generator from source A, seeded beside the program (quality
+/// audit C113): the 32 kHz crystal's ticks timed by the core clock in the
+/// timer's own interrupt ([`rp_hal_pxa27x::jitter`]; `rp-noise` run 4's
+/// way, 0.0629 bit a sample on the X51v), into the SHA-256 pool under both
+/// health tests. A program with a screen to keep moving (the OS) hashes
+/// what came a pass and starts it before the bytes are needed; a test
+/// image runs it whole ([`generator`]).
 ///
 /// Iterate: Windows Mobile seeds its generator from whatever the kernel
 /// gathered and never says how much; Linux credits interrupt timing in its
 /// interrupt path. Ours counts each sample's measured entropy and both
-/// health tests before a key is made, and (this slicing) spends those 2 s
-/// of sampling beside the screen instead of freezing it.
+/// health tests before a key is made, and spends none of the loop's time
+/// waiting for a tick (4.4 s of it until 2026-12-25).
 pub struct Seeding {
-    ost: rp_hal_pxa27x::soc::OstChannels<Mmio>,
-    line: rt::IrqLine,
     pool: Pool,
-    missed: u32,
-    pace: crate::pace::Pace,
     failed: bool,
+    /// When a sample last came, and the times in a row the sampler was
+    /// started again with none since.
+    heard: u32,
+    dry: u8,
+    began: u32,
     busy: u32,
 }
 
+/// See [`Seeding::run`].
+const DRY: u8 = 4;
+
 impl Seeding {
-    /// The timer channel and its interrupt taken, the pool empty; `None`
-    /// (said in `out`) if either is already taken.
+    /// The timer channel taken and sampling, the pool empty; `None` (said
+    /// in `out`) if it is already taken or doesn't count.
     #[inline(never)]
     pub fn start(out: &mut dyn Write) -> Option<Self> {
         rt::cycle_counter_start();
-        let Some(mut ost) = rt::take_ost_channels() else {
+        if rt::take_ost_channels().is_none() {
             let _ = writeln!(out, "  the generator: no OS timer channels");
             return None;
-        };
-        // the run limit (channel 4) shares the interrupt: off while it is
-        // claimed, as each slice does
-        let limit = rt::run_limit_ms();
-        rt::disarm_run_limit();
-        let line = rt::take_irq(irq::OST_4_11);
-        if let Some(ms) = limit {
-            rt::arm_run_limit(ms);
         }
-        let Some(line) = line else {
-            let _ = writeln!(out, "  the generator: the timer interrupt taken");
+        if !rt::jitter_start() {
+            let _ = rt::jitter_stop();
+            let _ = writeln!(out, "  the generator: the 32 kHz channel doesn't count");
             return None;
-        };
-        ost.set_mode(NOISE_CH, 0);
-        ost.set_mode(NOISE_CH, NOISE_MODE);
-        ost.set_count(NOISE_CH, 0);
+        }
         Some(Self {
-            ost,
-            line,
             pool: Pool::new(drbg::SOURCE_A_MILLIBITS),
-            missed: 0,
-            pace: crate::pace::Pace::new(),
             failed: false,
+            heard: rt::ticks(),
+            dry: 0,
+            began: rt::ticks(),
             busy: 0,
         })
     }
@@ -284,87 +225,49 @@ impl Seeding {
         self.failed || self.pool.samples() >= NOISE_SAMPLES
     }
 
-    /// More samples for `ticks` of the crystal at most (32 a millisecond);
-    /// true once [`done`](Self::done). Bounded by time, not by samples:
-    /// those can be 16 ticks apart, and a pass of 96 took 47 ms for 3 (kit
-    /// os-0038). The slice syncs to a fresh tick first (the
-    /// time between slices is never a sample) and hands the run limit back
-    /// as it found it.
+    /// What came since the last pass hashed in; true once
+    /// [`done`](Self::done). A sampler that stopped (the loop away for 2 s,
+    /// a game's run) or fell silent for a second is started again;
+    /// [`DRY`] starts in a row with no sample and the source is refused.
     #[inline(never)]
-    pub fn run(&mut self, ticks: u32, out: &mut dyn Write) -> bool {
-        if self.done() {
-            return true;
-        }
+    pub fn run(&mut self) -> bool {
         let t0 = rt::ticks();
-        let was = rt::irqs_enabled_now();
-        let limit = rt::run_limit_ms();
-        rt::disarm_run_limit();
-        let (ost, line) = (&mut self.ost, &mut self.line);
-        let _ = line.take();
-        let mut at = 0;
-        let mut ok = noise_sync(ost, line, &mut at);
-        if !ok {
-            // what the timer saw: is the channel counting, did it match,
-            // may it interrupt, and did the controller see it
-            let now = ost.count(NOISE_CH);
-            let (ossr, oier) = ost.status();
-            let _ = writeln!(
-                out,
-                "  the generator: no tick interrupt: channel {NOISE_CH} count {now}, match {at}, OSSR {ossr:#05x}, OIER {oier:#05x}"
-            );
-        }
-        let mut prev = rt::last_irq_cycles();
-        let from = at;
-        // misses in a row: the ticks have stopped only when many come with
-        // no sample between (a total over the whole seed failed a seed
-        // whenever the core was busy for a while: emu-bthid 2026-12-10,
-        // 100 misses by sample 47,902 under the PC's load)
-        let mut in_row = 0u32;
-        // ticks between samples: 1, doubled (to 16) at each miss and halved
-        // again once none is missed (`Pace`), so a core
-        // that can't take every tick (a busy bus; the emulator, whose time
-        // is the PC's) still samples; a sample across k ticks holds at
-        // least one tick's jitter, so the credit a sample stays as measured
-        // (R669)
-        while ok && self.pool.samples() < NOISE_SAMPLES && at.wrapping_sub(from) < ticks {
-            rt::irq_disable();
-            at = at.wrapping_add(self.pace.step());
-            let ahead = ost.arm_match_ahead(NOISE_CH, at);
-            line.done();
-            rt::irq_enable();
-            if self.pool.samples() % 4096 == 0 {
-                rt::check_in();
+        let mut some = [0u16; 128];
+        while !self.done() {
+            let (n, on) = rt::jitter_drain(&mut some);
+            for s in &some[..n] {
+                self.pool.add(*s);
             }
-            // a match the count had already reached never fires (it would
-            // wait for the counter to wrap): known at once, not waited out
-            if !ahead || !noise_wait(line) {
-                // resynchronised, not counted
-                self.missed += 1;
-                in_row += 1;
-                self.pace.missed();
-                ok = in_row < MISSES_IN_ROW && noise_sync(ost, line, &mut at);
-                prev = rt::last_irq_cycles();
-                continue;
+            if n > 0 {
+                (self.heard, self.dry) = (t0, 0);
             }
-            in_row = 0;
-            self.pace.took();
-            let c = rt::last_irq_cycles();
-            self.pool.add(c.wrapping_sub(prev) as u16);
-            prev = c;
-        }
-        rt::irq_disable();
-        ost.disarm_match(NOISE_CH);
-        if !ok {
-            self.failed = true;
-        }
-        if let Some(ms) = limit {
-            rt::arm_run_limit(ms);
-        }
-        if was {
-            rt::irq_enable();
+            if n < some.len() {
+                let silent = n == 0 && t0.wrapping_sub(self.heard) > rt::TICK_HZ;
+                if (!on || silent) && !self.done() {
+                    self.dry += 1;
+                    self.heard = t0;
+                    let _ = rt::jitter_stop();
+                    self.failed = !rt::jitter_start() && self.dry >= DRY || self.dry > DRY;
+                }
+                break;
+            }
         }
         self.busy = self.busy.wrapping_add(rt::ticks().wrapping_sub(t0));
         self.done()
+    }
+
+    /// The rest of it now, waited for (2 s at most from the start).
+    #[inline(never)]
+    pub fn run_whole(&mut self) {
+        let was = rt::irqs_enabled_now();
+        rt::irq_enable();
+        while !self.run() {
+            rt::check_in();
+            rt::delay_us(1000);
+        }
+        if !was {
+            rt::irq_disable();
+        }
     }
 
     /// The generator from the pool, every other IRQ's timing so far mixed
@@ -372,7 +275,7 @@ impl Seeding {
     /// failed or the ticks didn't come. What happened goes to `out`.
     #[inline(never)]
     pub fn finish(mut self, out: &mut dyn Write) -> Option<Generator> {
-        self.ost.set_mode(NOISE_CH, 0);
+        let (missed, lost) = rt::jitter_stop();
         let (words, n) = rt::irq_pool();
         for w in words {
             self.pool.mix(&w.to_le_bytes());
@@ -380,8 +283,8 @@ impl Seeding {
         self.pool.mix(&n.to_le_bytes());
         self.pool.mix(&rt::ticks().to_le_bytes());
         let (samples, credited) = (self.pool.samples(), self.pool.credited());
-        let (missed, step) = (self.missed, self.pace.step());
-        let us = u64::from(self.busy) * 1_000_000 / u64::from(rt::TICK_HZ);
+        let us = |t: u32| u64::from(t) * 1_000_000 / u64::from(rt::TICK_HZ);
+        let (took, busy) = (us(rt::ticks().wrapping_sub(self.began)), us(self.busy));
         if self.failed {
             let _ = writeln!(
                 out,
@@ -393,7 +296,7 @@ impl Seeding {
             Ok(seed) => {
                 let _ = writeln!(
                     out,
-                    "  the generator: {samples} samples of the 32 kHz crystal's jitter, {credited} bits credited (256 needed), both health tests passed, {missed} ticks resynchronised (sampled every {step} at the end), in {us} us"
+                    "  the generator: {samples} samples of the 32 kHz crystal's jitter, {credited} bits credited (256 needed), both health tests passed, {missed} ticks resynchronised, {lost} lost to a full ring, in {took} us, {busy} us of them the loop's"
                 );
                 Some(Generator::new(seed))
             }
@@ -415,6 +318,6 @@ impl Seeding {
 #[inline(never)]
 pub fn generator(out: &mut dyn Write) -> Option<Generator> {
     let mut s = Seeding::start(out)?;
-    s.run(u32::MAX, out);
+    s.run_whole();
     s.finish(out)
 }

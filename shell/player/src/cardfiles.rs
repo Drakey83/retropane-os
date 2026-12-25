@@ -2429,6 +2429,8 @@ pub fn library<D: BlockDevice>(
         let lba = one_run(&mut vol, &e[..len], size);
         e[PATH + 9..].copy_from_slice(&lba.to_le_bytes());
     }
+    // the page's songs with no picture of their own: their albums' names
+    let mut bare = [None; LIB_PAGE];
     for k in from.min(end)..end {
         let e = &room[k * ONE..(k + 1) * ONE];
         let len = usize::from(e[PATH]);
@@ -2447,6 +2449,9 @@ pub fn library<D: BlockDevice>(
             |offset: u64, buf: &mut [u8]| part(&mut *card, start, &file, offset, buf).unwrap_or(0);
         let tags = tags_of(size, &mut read);
         let secs = secs_of(size, &mut read);
+        if tags.cover.is_none() && ogg_cover(&mut read).is_none() {
+            bare[k - from] = Some(cover_key(&tags, &file));
+        }
         places.put(
             k,
             tags.cover
@@ -2496,6 +2501,17 @@ pub fn library<D: BlockDevice>(
         o.copy_from_slice(&line[..n]);
         at += n;
     }
+    if bare.iter().any(Option::is_some) {
+        no_covers(
+            &mut *card,
+            start,
+            &room[from * ONE..end * ONE],
+            &bare,
+            &mut |i| {
+                places.put(from + i, Some((0, 0, 0)));
+            },
+        );
+    }
     if end < count {
         let mut num = [0u8; 10];
         let d = dec(end as u32, &mut num);
@@ -2507,6 +2523,58 @@ pub fn library<D: BlockDevice>(
         }
     }
     Ok(at)
+}
+
+/// Which of a library page's songs have no cover anywhere, told to `none`
+/// (R1109: Music asked for one's, and the X51v walked the card 73 ms to say
+/// no, at every start): the kept covers looked through once for the page,
+/// and each album's folder once. `rows` are the page's paths as [`library`]
+/// holds them, `bare` the names a cover would be kept by, for those with no
+/// picture of their own. One with a picture that may be its cover is not
+/// told of: it is found when asked for, as before.
+#[optimize(size)]
+#[inline(never)]
+fn no_covers<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    rows: &[u8],
+    bare: &[Option<[u8; 14]>; LIB_PAGE],
+    none: &mut dyn FnMut(usize),
+) {
+    let Ok(mut vol) = AnyVolume::mount(card, start) else {
+        return;
+    };
+    let mut may = [false; LIB_PAGE];
+    walk(&mut vol, COVERS, &mut |name, _, dir| {
+        for (m, key) in may.iter_mut().zip(bare) {
+            *m |= !dir && key.is_some_and(|k| name.eq_ignore_ascii_case(&k));
+        }
+    });
+    let mut last: (&[u8], bool) = (b"", false);
+    for (i, e) in rows.as_chunks::<{ PATH + 13 }>().0.iter().enumerate() {
+        if may[i] || bare[i].is_none() {
+            continue;
+        }
+        let path = &e[..usize::from(e[PATH])];
+        let dir = path
+            .iter()
+            .rposition(|&c| c == b'/')
+            .map_or(&b""[..], |c| &path[..c]);
+        // (a page's songs lie by album: each folder walked once)
+        if last.0 != dir {
+            let mut pic = false;
+            let Ok(d) = core::str::from_utf8(dir) else {
+                continue;
+            };
+            walk(&mut vol, d, &mut |name, _, dir| {
+                pic |= !dir && FOLDER_PICS.iter().any(|w| name.eq_ignore_ascii_case(w));
+            });
+            last = (dir, pic);
+        }
+        if !last.1 {
+            none(i);
+        }
+    }
 }
 
 /// A cover bigger than this (bytes) is read from its album's kept small
@@ -3117,6 +3185,16 @@ mod os_text_tests {
 mod tests {
     use super::*;
     use rp_hal_api::BlockError;
+
+    /// R1109: the library's pages are kept in RAM through an app's writes
+    /// (`askcache::written`), which holds while none of them can be a song.
+    #[test]
+    fn no_file_an_app_may_write_is_a_song() {
+        for e in WRITABLE {
+            let name = [&b"name"[..], e].concat();
+            assert!(name_ok(&name) && !is_kind(&name, b"mus"));
+        }
+    }
 
     /// R756 (os-0027's watchdog after the library's first page): the
     /// device's own `library`, its FAT code included, page by page on the
@@ -4593,6 +4671,54 @@ mod tests {
         );
     }
 
+    /// R1109: a listed song with no cover is known to have none from the
+    /// list's read; one with a picture beside it, or one kept for its album,
+    /// is not, and is found when asked for.
+    #[test]
+    fn a_listed_song_with_no_cover_is_never_looked_for() {
+        let say = |album| tagged(&[(b"TIT2", "S"), (b"TALB", album)], None, false);
+        let (one, two, three) = (say("One"), say("Two"), say("Three"));
+        let jpeg = picture(900);
+        let (mut card, start) = card_of(&[
+            ("LOOSE.MP3", &one),
+            ("Music/Two/A.MP3", &two),
+            ("Music/Two/folder.jpg", &jpeg),
+            ("Music/Three/B.MP3", &three),
+        ]);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut places = Places::NEW;
+        library(&mut card, start, 0, &mut buf, &mut places).unwrap();
+        for n in 0..3 {
+            let long = song(&mut card, start, n).unwrap();
+            let said = places.piece(&mut card, n, 0, &mut buf);
+            match long.cover() {
+                None => assert_eq!(said, Some(Err("no cover")), "song {n}"),
+                Some(_) => assert_eq!(said, None, "song {n}"),
+            }
+        }
+        // a cover kept for the loose one's album: not said to have none
+        let loose = (0..3)
+            .find(|&n| song(&mut card, start, n).unwrap().tags.album.get() == b"One")
+            .unwrap();
+        let s = song(&mut card, start, loose).unwrap();
+        keep_cover(
+            &mut card,
+            start,
+            &s,
+            jpeg.len(),
+            &mut vec![0u8; SCRATCH],
+            &mut vec![0u8; 4096],
+            &mut |at, out| {
+                let n = out.len().min(jpeg.len() - at);
+                out[..n].copy_from_slice(&jpeg[at..at + n]);
+                n
+            },
+        )
+        .unwrap();
+        library(&mut card, start, 0, &mut buf, &mut places).unwrap();
+        assert_eq!(places.piece(&mut card, loose, 0, &mut buf), None);
+    }
+
     /// R801: the library's read leaves each cover's place, read from then on
     /// as the long way reads it and with nothing else of the card; a song
     /// found to have none is said so without looking again.
@@ -4619,10 +4745,7 @@ mod tests {
                 .unwrap();
             assert_eq!((g, &got[..g]), (w, &want[..w]), "from {offset}");
         }
-        // the song with none: not known from its tag (one may lie beside
-        // it), known once looked for
-        assert!(places.piece(&mut card, 1, 0, &mut buf).is_none());
-        places.keep(1, &song(&mut card, start, 1).unwrap());
+        // the song with none: the list's read said so already (R1109)
         assert_eq!(
             places.piece(&mut card, 1, 0, &mut buf),
             Some(Err("no cover"))

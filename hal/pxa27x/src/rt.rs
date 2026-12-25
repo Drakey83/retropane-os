@@ -1213,8 +1213,11 @@ pub fn disarm_run_limit() {
     t.write32(OMCR4, 0);
     t.write32(OSSR, 1 << 4);
     let mut i = intc();
-    i.disable(crate::soc::irq::OST_4_11);
-    i.route_fiq(crate::soc::irq::OST_4_11, false);
+    // (the generator's sampler shares the line: left to it while it runs)
+    if !jitter_on() {
+        i.disable(crate::soc::irq::OST_4_11);
+        i.route_fiq(crate::soc::irq::OST_4_11, false);
+    }
     if was {
         irq_enable();
     }
@@ -1223,9 +1226,13 @@ pub fn disarm_run_limit() {
 /// Routes the run limit's interrupt to FIQ and unmasks it. FIQ, not IRQ:
 /// a program spinning with interrupts off (IRQ masked) is still stopped,
 /// since RetroPane code never masks FIQ once its vectors are in place.
+///
+/// While the generator's sampler runs (2 s after a start, [`jitter_start`])
+/// the line it shares is an IRQ and the limit is seen there: a program
+/// stuck with IRQs masked in those seconds is the hardware watchdog's.
 fn route_run_limit() {
     let mut i = intc();
-    i.route_fiq(crate::soc::irq::OST_4_11, true);
+    i.route_fiq(crate::soc::irq::OST_4_11, !jitter_on());
     i.enable(crate::soc::irq::OST_4_11);
 }
 
@@ -2329,6 +2336,91 @@ pub fn irq_pool() -> ([u32; 8], u32) {
     out
 }
 
+/// ADR-0029's source A taken by the timer's interrupt ([`crate::jitter`]);
+/// touched only with IRQs masked.
+static mut JITTER: Option<crate::jitter::Jitter<'static>> = None;
+
+/// Runs `f` on the sampler and its channel, IRQs masked.
+fn with_jitter<T>(
+    f: impl FnOnce(&mut Option<crate::jitter::Jitter<'static>>, &mut crate::soc::OstChannels<Mmio>) -> T,
+) -> T {
+    let was = irq_save();
+    // SAFETY: IRQs masked, so the handler (its only other user) can't run;
+    // `OstChannels` touches channel 5 alone here.
+    let r = f(
+        unsafe { &mut *core::ptr::addr_of_mut!(JITTER) },
+        &mut crate::soc::OstChannels(ost_block()),
+    );
+    irq_restore(was);
+    r
+}
+
+/// Whether the sampler has the timer's shared line.
+fn jitter_on() -> bool {
+    with_jitter(|j, _| j.as_ref().is_some_and(crate::jitter::Jitter::on))
+}
+
+/// The line back to the run limit's way: FIQ if one is armed, else off.
+fn jitter_line_back() {
+    if run_limit_armed() {
+        route_run_limit();
+    } else {
+        intc().disable(crate::soc::irq::OST_4_11);
+    }
+}
+
+/// The samples between two drains: 31 ms of the crystal, a late frame's
+/// worth; more are lost, never waited for. (Only a program that samples
+/// carries it: the linker leaves it out of the rest.)
+static mut JITTER_RING: [u16; 1024] = [0; 1024];
+
+/// Starts sampling the 32 kHz crystal's ticks by interrupt
+/// (the caller holds [`take_ost_channels`]); false if its count can't be
+/// met. The cycle counter must run ([`cycle_counter_start`]).
+pub fn jitter_start() -> bool {
+    ensure_intc();
+    let was = irq_save();
+    // The line off FIQ before the first match is armed: it may still be
+    // the run limit's, and a match met there, IRQs masked or not, is an
+    // FIQ nobody asked for: a crash (emu-radios, 2026-12-25).
+    intc().route_fiq(crate::soc::irq::OST_4_11, false);
+    let on = with_jitter(|j, ost| {
+        // the sampler before, if any, gone first: the ring has one borrower
+        *j = None;
+        // SAFETY: borrowed only by the sampler in `JITTER`, just dropped.
+        let ring = unsafe { &mut *core::ptr::addr_of_mut!(JITTER_RING) };
+        j.insert(crate::jitter::Jitter::start(ring, ost)).on()
+    });
+    if on {
+        intc().enable(crate::soc::irq::OST_4_11);
+    } else {
+        jitter_line_back();
+    }
+    irq_restore(was);
+    on
+}
+
+/// The samples taken since the last call into `out`: how many, and whether
+/// the sampler still runs.
+pub fn jitter_drain(out: &mut [u16]) -> (usize, bool) {
+    with_jitter(|j, _| j.as_mut().map_or((0, false), |j| (j.drain(out), j.on())))
+}
+
+/// The sampler stopped and its line given back: the ticks missed and the
+/// samples lost to a full ring.
+pub fn jitter_stop() -> (u32, u32) {
+    let was = irq_save();
+    let r = with_jitter(|j, ost| {
+        j.take().map_or((0, 0), |mut j| {
+            j.stop(ost);
+            (j.missed, j.lost)
+        })
+    });
+    jitter_line_back();
+    irq_restore(was);
+    r
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn rp_irq_frame(frame: *const u32) {
     // First, before any dispatch: the timestamp, stirred into the pool.
@@ -2515,6 +2607,21 @@ fn rp_irq(frame: *const u32) {
         // SAFETY: as above.
         report_fault(Fault::RunLimit, unsafe { frame.add(16).read() });
     }
+    // The generator's sampler: its channel's match, on the same line.
+    let mut sampled = 0;
+    if pending & (1 << crate::soc::irq::OST_4_11) != 0 && jitter_on() {
+        sampled = 1 << crate::soc::irq::OST_4_11;
+        let c = last_irq_cycles();
+        let still = with_jitter(|j, ost| {
+            j.as_mut().is_some_and(|j| {
+                j.tick(ost, c);
+                j.on()
+            })
+        });
+        if !still {
+            jitter_line_back();
+        }
+    }
     if pending & (1 << crate::soc::irq::OST1) != 0 {
         // SAFETY: the IRQ handler is the only writer of TICKS (main code only
         // reads it), and TICK_PERIOD is set before the tick interrupt is enabled.
@@ -2575,7 +2682,8 @@ fn rp_irq(frame: *const u32) {
     } else {
         0
     };
-    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine);
+    let other =
+        pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | sampled);
     if other != 0 {
         // SAFETY: we're in the IRQ handler with IRQs masked, and main code
         // only touches DISPATCH with IRQs masked, so this access is exclusive.
@@ -2707,6 +2815,18 @@ pub fn take_gpio_irq(pin: u8, edge: Edge) -> Option<IrqLine> {
     Some(IrqLine {
         src: Src::Gpio(pin, edge),
     })
+}
+
+/// Whether claimed GPIO `pin`'s edge came since the last look, taking it
+/// and arming `edge` again: for the kernel in its preempt hook, while the
+/// line's owner is frozen under a game (R960).
+#[inline(never)]
+pub fn gpio_edge_again(pin: u8, edge: Edge) -> bool {
+    let came = with_dispatch(|d| d.take_gpio_signal(pin));
+    if came {
+        gpio_edges().arm(pin, edge);
+    }
+    came
 }
 
 impl IrqLine {
@@ -2974,6 +3094,66 @@ pub fn map_test_section(virt: u32, phys: u32) -> bool {
         crate::cpu::clean_range(entry as u32, 4);
     }
     crate::cpu::invalidate_tlb_all();
+    true
+}
+
+/// Reads 2700G local memory from byte `offset` into `dst` through a cached
+/// view, so the bus sees 32-byte line fills in place of single words (R25).
+/// The view is one MiB at a time at `0xC0000000` (an address the bring-up
+/// map leaves unmapped), made for the copy and taken away after it. Only
+/// reads go through it, and its lines are discarded before and after, so no
+/// line can be stale or ever written back over the chip's picture. False
+/// (nothing read) unless `offset` and `dst` are whole cache lines, the range
+/// lies in the 16 MiB, and the view's address is free.
+pub fn read_local_by_lines(offset: u32, dst: &mut [u32]) -> bool {
+    const VIEW: u32 = 0xC000_0000;
+    const CS3: u32 = 0x0C00_0000;
+    const MIB: u32 = 1 << 20;
+    let Ok(len) = u32::try_from(4 * dst.len()) else {
+        return false;
+    };
+    let line = crate::cpu::LINE - 1;
+    if (offset | len | dst.as_ptr() as u32) & line != 0
+        || offset.checked_add(len).is_none_or(|end| end > 16 * MIB)
+    {
+        return false;
+    }
+    let entry = crate::mmu::L1_TABLE as usize + 4 * (VIEW >> 20) as usize;
+    let entry = entry as *mut u32;
+    // SAFETY: a word of the bring-up table (reserved SDRAM, identity
+    // mapped, boot/link.x), only read here.
+    if unsafe { entry.read_volatile() } != 0 {
+        return false;
+    }
+    let map = |word: u32| {
+        // SAFETY: the same word, for an address nothing else maps or uses
+        // (checked above): no running code's view moves.
+        unsafe { entry.write_volatile(word) };
+        crate::cpu::clean_range(entry as u32, 4);
+        crate::cpu::drain_write_buffer();
+        crate::cpu::invalidate_tlb_all();
+    };
+    let mut at = 0;
+    while at < len {
+        let from = offset + at;
+        let n = (len - at).min(MIB - from % MIB);
+        let view = VIEW + from % MIB;
+        map(crate::mmu::section(CS3 + from, crate::mmu::Memory::Normal));
+        crate::cpu::invalidate_range(view, n);
+        // SAFETY: `view..view + n` is mapped to local memory just above and
+        // is plain memory to read; `dst` holds `len` bytes, `at + n <= len`,
+        // and SDRAM never overlaps chip select 3.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                view as *const u32,
+                dst.as_mut_ptr().add(at as usize / 4),
+                n as usize / 4,
+            );
+        }
+        crate::cpu::invalidate_range(view, n);
+        map(0);
+        at += n;
+    }
     true
 }
 
