@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
+rp-ce-api = { path = "../../personality/ce/api" }
 rp-hal-api = { path = "../api" }
 rp-hal-mem = { path = "../mem" }
 rp-hal-user = { path = "../user" }

@@ -506,8 +506,8 @@ first, one stage at a time; each is done when its program runs in the
 emulator, and L3 and later also on the X51v. The function counts are new ones,
 from [research/legacy-layer.md](research/legacy-layer.md).
 
-- [ ] **Interface:** the published numbers, binding, trap calls and handles in one crate, `rp-ce-api` *(a prototype, 2026-12-25, tested on the PC only; done when the loader and `hal/ce` use it)*
-- [ ] **L0, a program of ours starts and prints:** loader, tables, guards. *Proof:* `personality/ce/testprog/hello` (CeGCC)
+- [x] **Interface:** the published numbers, binding, trap calls and handles in one crate, `rp-ce-api` *(2026-12-25: the loader and `hal/ce` bind through it; its trap calls and handles wait for their users in L1 and L2)*
+- [x] **L0, a program of ours starts and prints:** loader, tables, guards. *Proof:* `personality/ce/testprog/hello` (CeGCC) *(2026-12-25, emulator only, `cargo xtask emu-game --ce`: bound by number, twice, every check of its own passed, one of them code that rewrites itself. The program is built into `rp-ce`; reading one from storage a page at a time comes with L1)*
 - [ ] **L1, a Microsoft-built program starts and ends cleanly:** binding by number, the fault hand-over, exceptions, threads, thread storage. *Proof:* a test program of ours for each, one of them making the exit jump itself, then `rp-wmwifi` (ours, 33 imports, made for Windows Mobile) up to its first refused device call
 - [ ] **L2, a window:** window half, message order, the picture, GDI fills, text and blits, one dialog. *Proof:* HaRET's own dialog shown and closed (124 functions; what it does beyond that needs kernel mode and is refused)
 - [ ] **L3, a 2D game:** files, sound, GAPI, `GetProcAddress` misses, the 240 x 320 picture enlarged. *Proof:* Virtual Pool (software; the first Microsoft-built program to start, play and exit), then Stuntcar Extreme and Toy Golf (about 300 functions in all)

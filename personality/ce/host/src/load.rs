@@ -1,6 +1,6 @@
 //! Loads a Windows Mobile program into its own process (ADR-0043 rules 1
 //! to 5): its pages laid out and moved if they must be, every import
-//! written into its table, then code made code and constants constant.
+//! written into its table, then each page given the rights its file asks for.
 //!
 //! Rule 0. Windows Mobile refuses a program with one import it can't find,
 //! before it runs a line. Here such an import points at a guard of its own
@@ -15,6 +15,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+use rp_ce_api::Key;
 use rp_kernel_pe::{FillError, Image, Import, PAGE, Relocations, dir, for_each_import};
 
 /// Where every program loads (`rp_hal_user::PROGRAM_VA`).
@@ -26,8 +27,8 @@ pub const GUARD: u32 = 16;
 pub trait Memory {
     /// `bytes` written at `off`: whether they fit.
     fn write(&mut self, off: u32, bytes: &[u8]) -> bool;
-    /// Whole pages that can only be read and run from now on.
-    fn code(&mut self, off: u32, len: u32) -> bool;
+    /// Whole pages that are run from now on; `write`: written too.
+    fn code(&mut self, off: u32, len: u32, write: bool) -> bool;
     /// Whole pages that can only be read from now on.
     fn constants(&mut self, off: u32, len: u32) -> bool;
 }
@@ -76,6 +77,15 @@ pub struct Loaded<M> {
     pub missing: u32,
 }
 
+/// What a page is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Data,
+    Constants,
+    Code,
+    Both,
+}
+
 /// Reads the file.
 fn reader(file: &[u8]) -> impl FnMut(u32, &mut [u8]) -> Result<(), ()> + '_ {
     move |off, buf| {
@@ -89,7 +99,7 @@ fn reader(file: &[u8]) -> impl FnMut(u32, &mut [u8]) -> Result<(), ()> + '_ {
     }
 }
 
-/// Calls `f(number, dll in lower case, import, slot)` for every import.
+/// Calls `f(place, dll, import, slot)` for every import.
 fn imports(
     img: &Image,
     file: &[u8],
@@ -97,27 +107,17 @@ fn imports(
 ) -> Result<(), Refused> {
     let mut n = 0;
     for_each_import(img, reader(file), |dll, what, slot| {
-        let mut lower = [0u8; rp_kernel_pe::MAX_NAME];
-        let name = &mut lower[..dll.len()];
-        name.copy_from_slice(dll);
-        name.make_ascii_lowercase();
-        f(n, name, what, slot);
+        f(n, dll, what, slot);
         n += 1;
     })
     .map_err(|_: FillError<()>| Refused::Damaged)
 }
 
-/// Our function for an import, by `resolve(dll, name)`. A number has no
-/// name here yet: where `coredll`'s numbers may come from is ADR-0043's
-/// open question.
-fn ours(
-    resolve: &impl Fn(&[u8], &[u8]) -> Option<u32>,
-    dll: &[u8],
-    what: Import<'_>,
-) -> Option<u32> {
+/// How an import asks for its function.
+fn key(what: Import<'_>) -> Key<'_> {
     match what {
-        Import::Name { name, .. } => resolve(dll, name),
-        Import::Ordinal(_) => None,
+        Import::Name { name, .. } => Key::Name(name),
+        Import::Ordinal(n) => Key::Number(n),
     }
 }
 
@@ -137,7 +137,7 @@ fn relocations<'a>(img: &Image, file: &'a [u8]) -> Option<&'a [u8]> {
 }
 
 /// Loads `file`. `pages(len)` makes the program's memory, zeroed;
-/// `resolve` is our function for a name; `guard(number)` the code an
+/// `resolve(dll, key)` is our function for an import; `guard(place)` the code an
 /// import with none points at.
 ///
 /// # Errors
@@ -145,7 +145,7 @@ fn relocations<'a>(img: &Image, file: &'a [u8]) -> Option<&'a [u8]> {
 pub fn load<M: Memory>(
     file: &[u8],
     pages: impl FnOnce(u32) -> Option<M>,
-    resolve: impl Fn(&[u8], &[u8]) -> Option<u32>,
+    resolve: impl Fn(&[u8], Key<'_>) -> Option<u32>,
     guard: impl Fn(u32) -> [u32; 4],
 ) -> Result<Loaded<M>, Refused> {
     let img = Image::parse(file).map_err(|_| Refused::Damaged)?;
@@ -168,7 +168,7 @@ pub fn load<M: Memory>(
     let (mut all, mut missing, mut inside) = (0, 0, true);
     imports(&img, file, |_, dll, what, slot| {
         all += 1;
-        missing += u32::from(ours(&resolve, dll, what).is_none());
+        missing += u32::from(resolve(dll, key(what)).is_none());
         inside &= slot.is_multiple_of(4) && slot.checked_add(4).is_some_and(|e| e <= size);
     })?;
     if !inside {
@@ -195,7 +195,7 @@ pub fn load<M: Memory>(
     }
     let (mut at, mut wrote) = (size, true);
     imports(&img, file, |n, dll, what, slot| {
-        let to = ours(&resolve, dll, what).unwrap_or_else(|| {
+        let to = resolve(dll, key(what)).unwrap_or_else(|| {
             for (i, w) in (0u32..).zip(guard(n)) {
                 wrote &= mem.write(at + 4 * i, &w.to_le_bytes());
             }
@@ -208,13 +208,14 @@ pub fn load<M: Memory>(
         return Err(Refused::Memory);
     }
 
-    // Each run of pages alike at once. A page both written and run (old
-    // linkers put the import table in the code) is code: its table is
-    // written already, and what writes to it after that is ended.
+    // Each run of pages alike at once. Both written and run stays both
+    // (ADR-0043 rule 4: packed programs, and those that make code; ARMv5
+    // runs any page it can read, so refusing would protect nothing).
     let kind = |n: u32| match img.page_protection(n) {
-        Some(p) if p.exec => 2u8,
-        Some(p) if p.write => 0,
-        _ => 1,
+        Some(p) if p.exec && p.write => Kind::Both,
+        Some(p) if p.exec => Kind::Code,
+        Some(p) if p.write => Kind::Data,
+        _ => Kind::Constants,
     };
     let mut from = 0;
     while from < img.pages() {
@@ -224,16 +225,17 @@ pub fn load<M: Memory>(
             .unwrap_or(img.pages());
         let (off, len) = (from * PAGE, (end - from) * PAGE);
         let done = match k {
-            2 => mem.code(off, len),
-            1 => mem.constants(off, len),
-            _ => true,
+            Kind::Both => mem.code(off, len, true),
+            Kind::Code => mem.code(off, len, false),
+            Kind::Constants => mem.constants(off, len),
+            Kind::Data => true,
         };
         if !done {
             return Err(Refused::Memory);
         }
         from = end;
     }
-    if guards != 0 && !mem.code(size, guards) {
+    if guards != 0 && !mem.code(size, guards, false) {
         return Err(Refused::Memory);
     }
     Ok(Loaded {
@@ -280,8 +282,11 @@ pub fn describe(file: &[u8], number: u32, mut put: impl FnMut(&[u8])) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rp_ce_api::{Dll, Entry, Library, entry, sorted};
 
+    /// The same program, its imports by name and by number.
     const HELLO: &[u8] = include_bytes!("../../testprog/hello.wmexe");
+    const BY_NUMBER: &[u8] = include_bytes!("../../testprog/hello-n.wmexe");
 
     /// Pages as the kernel keeps them: a right given up stays so.
     #[derive(Debug, PartialEq, Eq)]
@@ -316,16 +321,17 @@ mod tests {
             self.0[off as usize..off as usize + bytes.len()].copy_from_slice(bytes);
             true
         }
-        fn code(&mut self, off: u32, len: u32) -> bool {
-            self.set(off, len, b'x')
+        fn code(&mut self, off: u32, len: u32, write: bool) -> bool {
+            self.set(off, len, if write { b'b' } else { b'x' })
         }
         fn constants(&mut self, off: u32, len: u32) -> bool {
             self.set(off, len, b'r')
         }
     }
 
-    fn known(dll: &[u8], name: &[u8]) -> Option<u32> {
-        (dll == b"coredll.dll" && name == b"malloc").then_some(0x7800_1000)
+    fn known(dll: &[u8], what: Key<'_>) -> Option<u32> {
+        static OURS: [Entry<u32>; 1] = sorted([entry(Dll::Coredll, "malloc", 0x7800_1000)]);
+        Library::new(Dll::named(dll)?, &OURS).find(what)
     }
 
     fn guard(n: u32) -> [u32; 4] {
@@ -336,10 +342,10 @@ mod tests {
     fn a_real_program_is_laid_out_bound_and_guarded() {
         let img = Image::parse(HELLO).ok().unwrap();
         let got = load(HELLO, Ram::new, known, guard).unwrap();
-        assert_eq!((got.entry, got.imports, got.missing), (img.entry, 29, 28));
+        assert_eq!((got.entry, got.imports, got.missing), (img.entry, 30, 29));
         let ram = &got.pages;
-        // Its code can't be written, though its linker asked for both.
-        assert_eq!(ram.1[(got.entry / PAGE) as usize], b'x');
+        // CeGCC's linker asks for code that can be written: it stays so.
+        assert_eq!(ram.1[(got.entry / PAGE) as usize], b'b');
         assert_eq!(*ram.1.last().unwrap(), b'x', "the guards");
         assert!(ram.1.contains(&b'w'), "its data");
         // Every slot holds our function, or its own guard with its number.
@@ -362,7 +368,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!((bound, guards), (1, 28));
+        assert_eq!((bound, guards), (1, 29));
         // The bytes are the file's.
         let text = img.sections().next().unwrap();
         let (r, f, n) = (
@@ -374,15 +380,35 @@ mod tests {
     }
 
     #[test]
+    fn a_function_is_found_by_its_number() {
+        let img = Image::parse(BY_NUMBER).ok().unwrap();
+        let (mut by_number, mut malloc) = (0, 0);
+        let got = load(BY_NUMBER, Ram::new, known, guard).unwrap();
+        imports(&img, BY_NUMBER, |_, _, what, slot| {
+            by_number += u32::from(matches!(what, Import::Ordinal(_)));
+            if got.pages.word(slot) == 0x7800_1000 {
+                assert!(matches!(what, Import::Ordinal(1041)));
+                malloc += 1;
+            }
+        })
+        .unwrap();
+        assert_eq!((by_number, malloc), (got.imports, 1));
+        let mut s = Vec::new();
+        describe(BY_NUMBER, 0, |b| s.extend_from_slice(b));
+        let s = String::from_utf8(s).unwrap();
+        assert!(s.starts_with("COREDLL.dll @"), "{s}");
+    }
+
+    #[test]
     fn a_missing_function_is_named() {
         let name = |n| {
             let mut s = Vec::new();
             describe(HELLO, n, |b| s.extend_from_slice(b));
             String::from_utf8(s).unwrap()
         };
-        assert!(name(0).starts_with("coredll.dll "));
+        assert!(name(0).starts_with("COREDLL.dll "));
         assert_ne!(name(0), name(1));
-        assert_eq!(name(29), "", "past the last");
+        assert_eq!(name(30), "", "past the last");
     }
 
     #[test]

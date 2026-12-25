@@ -12,6 +12,7 @@ name = "rp_ce_load"
 path = "src/load.rs"
 
 [dependencies]
+rp-ce-api = { path = "../api" }
 rp-kernel-pe = { path = "../../../kernel/pe" }
 
 [target.'cfg(target_os = "none")'.dependencies]

@@ -25,10 +25,10 @@ use rp_hal_user::{
     BOARD_LARGE_WORD, BOARD_QUIT_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT,
     DMA_RING_START, DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, HANDED_MOST,
     HANDED_READ, HANDED_WORDS, HANDED_WRITE, ICACHE_LOCK_MOST, LOG_MOST, PROFILE_DRAIN,
-    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, PROGRAM_CODE, PROGRAM_CONST, PROGRAM_PAGES,
-    PROGRAM_VA, SLEEP_GPU_LINE, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_DMA_CHAIN, SYS_DMA_CTL,
-    SYS_EXIT, SYS_HANDED, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE, SYS_PROGRAM,
-    SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
+    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, PROGRAM_BOTH, PROGRAM_CODE, PROGRAM_CONST,
+    PROGRAM_PAGES, PROGRAM_VA, SLEEP_GPU_LINE, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_DMA_CHAIN,
+    SYS_DMA_CTL, SYS_EXIT, SYS_HANDED, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE,
+    SYS_PROGRAM, SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
 };
 use rp_hal_x51v::devices;
 use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
@@ -2786,8 +2786,9 @@ const _: () = assert!(PROGRAM_VA == layout::PROCESS_IMAGE_BASE);
 
 /// `SYS_PROGRAM` (ADR-0043 rule 3): the game's own pages where a Windows
 /// Mobile program sits, then their rights. Its own slot only; a region
-/// there already (its image, a device window) refuses the pages, and
-/// rights only ever go down, so no page is both written and run.
+/// there already (its image, a device window) refuses the pages. Pages both
+/// written and run are ADR-0009 rule 4's legacy opt-in, for these alone:
+/// ours keep code unwritable.
 #[inline(never)]
 fn game_program(op: u32, va: u32, len: u32) -> u32 {
     if !is_game() {
@@ -2817,6 +2818,7 @@ fn game_program(op: u32, va: u32, len: u32) -> u32 {
         let prot = match op {
             PROGRAM_CODE => Prot::RX,
             PROGRAM_CONST => Prot::R,
+            PROGRAM_BOTH => Prot::RWX,
             _ => return ERR_BAD_CALL,
         };
         let inside = va
@@ -2825,6 +2827,9 @@ fn game_program(op: u32, va: u32, len: u32) -> u32 {
             .is_some_and(|end| end <= r.program);
         if !inside || !va.is_multiple_of(4096) {
             return ERR_NOT_YOURS;
+        }
+        if op == PROGRAM_BOTH {
+            r.space.allow_write_exec();
         }
         match vm.protect(&mut r.space, base + va, len, prot) {
             Ok(()) => 0,

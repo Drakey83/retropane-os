@@ -178,7 +178,8 @@ pub const SYS_APP: u32 = 21;
 /// where a Windows Mobile program sits, for a program that loads one.
 /// `r0` [`PROGRAM_PAGES`]: `r2` bytes of zeroed pages there, once a run;
 /// [`PROGRAM_CODE`] and [`PROGRAM_CONST`]: the pages `r1`, `r2` bytes among
-/// them are from now on code, or constants; neither can be written again.
+/// them are from now on code, or constants; [`PROGRAM_BOTH`]: code that can
+/// still be written, for a program whose file asks for it (ADR-0043 rule 4).
 /// 0 or an error code.
 pub const SYS_PROGRAM: u32 = 22;
 /// [`SYS_PROGRAM`]: make the pages.
@@ -187,6 +188,8 @@ pub const PROGRAM_PAGES: u32 = 0;
 pub const PROGRAM_CODE: u32 = 1;
 /// [`SYS_PROGRAM`]: pages to read.
 pub const PROGRAM_CONST: u32 = 2;
+/// [`SYS_PROGRAM`]: pages to run that the program writes too.
+pub const PROGRAM_BOTH: u32 = 3;
 /// Where a Windows Mobile program is linked and loaded
 /// (`rp_kernel_mm::layout::PROCESS_IMAGE_BASE`; the kernel checks they
 /// agree).

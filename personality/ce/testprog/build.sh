@@ -1,8 +1,22 @@
 #!/bin/sh
-# Builds hello.wmexe from hello.c with CeGCC (in WSL here; ~/cegcc), as any
-# homebrew Windows CE program is built. Its file is kept beside it, so a
+# Builds hello.c with CeGCC (in WSL here; ~/cegcc), as any homebrew Windows
+# CE program is built: hello.wmexe, its imports by name, CeGCC's own way, and
+# hello-n.wmexe, by number, as Microsoft's tools do and every game has them
+# (the numbers from ../api/src/numbers). The files are kept beside this, so a
 # build of RetroPane needs no CeGCC.
-cd "$(dirname "$0")" || exit 1
-"${CEGCC:-$HOME/cegcc/bin/arm-mingw32ce-gcc}" -O2 -mcpu=xscale -Wall -s \
-    -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 \
-    -o hello.wmexe hello.c
+set -e
+cd "$(dirname "$0")"
+bin="${CEGCC:-$HOME/cegcc/bin}/arm-mingw32ce"
+flags="-O2 -mcpu=xscale -Wall -s
+    -Wl,--major-subsystem-version,5,--minor-subsystem-version,1"
+lib=$(mktemp -d)
+trap 'rm -r "$lib"' EXIT
+{
+    echo "LIBRARY COREDLL.dll"
+    echo "EXPORTS"
+    grep -o '("[A-Za-z_][A-Za-z0-9_]*",[1-9][0-9]*)' ../api/src/numbers/coredll.rs |
+        sed 's/("\(.*\)",\(.*\))/\1 @ \2 NONAME/'
+} > "$lib/coredll.def"
+"$bin-dlltool" -d "$lib/coredll.def" -l "$lib/libcoredll.a"
+"$bin-gcc" $flags -o hello.wmexe hello.c
+"$bin-gcc" $flags -L"$lib" -o hello-n.wmexe hello.c

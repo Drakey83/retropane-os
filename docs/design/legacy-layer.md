@@ -3,9 +3,12 @@
 The architecture behind [ADR-0043](../adr/0043-running-windows-mobile-programs.md).
 Findings and sources: [research/legacy-layer.md](../research/legacy-layer.md).
 Written 2026-12-25. **The owner picked it the same day** (all
-six choices as recommended, listed in ADR-0043). **Nothing here has run on an X51v**; the only
-built part is a prototype of the interface, `personality/ce/api`, tested on the
-PC.
+six choices as recommended, listed in ADR-0043). **Nothing here has run on an X51v.**
+Built: the interface (`personality/ce/api`), the loader
+(`personality/ce/host`), 75 of `coredll`'s functions (`hal/ce`) and
+the kernel's pages for a program; our own test program runs on them in the
+emulator (`cargo xtask emu-game --ce`), and nothing in the shell starts an
+old program yet.
 
 ## In plain words
 

@@ -42,6 +42,22 @@ static void call_cost(void)
     OutputDebugStringW(line);
 }
 
+/* Code that changes itself, as packed programs do: it answers 1, is
+ * written over to answer 42, and the system is told. */
+__asm__(".text\n.align 2\n.global changed\nchanged:\n"
+        ".word 0xE3A00001\n.word 0xE12FFF1E\n");
+extern int changed(void);
+
+static void changes_itself(void)
+{
+    volatile DWORD *code = (volatile DWORD *)changed;
+
+    check(changed() == 1);
+    code[0] = 0xE3A0002A;
+    check(FlushInstructionCache(GetCurrentProcess(), (void *)code, 8));
+    check(changed() == 42);
+}
+
 int WINAPI WinMain(HINSTANCE me, HINSTANCE prev, LPWSTR line, int show)
 {
     static CRITICAL_SECTION cs;
@@ -81,6 +97,7 @@ int WINAPI WinMain(HINSTANCE me, HINSTANCE prev, LPWSTR line, int show)
     wcscpy(w, L"hello from a Windows CE program\r\n");
     check(wcslen(w) == 33);
     OutputDebugStringW(L"hello from a Windows CE program\r\n");
+    changes_itself();
     call_cost();
     return 0x600D0000 | fails;
 }

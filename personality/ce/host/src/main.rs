@@ -18,7 +18,7 @@ mod host {
     rp_hal_user::entry!(main);
     rp_hal_ce::missing!(missing);
 
-    static PROGRAM: &[u8] = include_bytes!("../../testprog/hello.wmexe");
+    static PROGRAM: &[u8] = include_bytes!("../../testprog/hello-n.wmexe");
 
     /// The report of a program that wasn't loaded, or called a function
     /// that isn't here.
@@ -31,8 +31,8 @@ mod host {
         fn write(&mut self, off: u32, bytes: &[u8]) -> bool {
             self.0.write(off, bytes)
         }
-        fn code(&mut self, off: u32, len: u32) -> bool {
-            self.0.code(off, len)
+        fn code(&mut self, off: u32, len: u32, write: bool) -> bool {
+            self.0.code(off, len, write)
         }
         fn constants(&mut self, off: u32, len: u32) -> bool {
             self.0.constants(off, len)

@@ -148,6 +148,6 @@ with mock-ups (R1124).
 
 - ADR-0009's rule 5 moves out of the kernel. ADR-0010's "trap-address calls:
   only for apps that bypass `coredll`" is wrong and is corrected there.
-- The kernel gains two things only: pages at `0x10000` (being built) and the
-  fault hand-over (not built).
+- The kernel gains two things only: pages at `0x10000` (`SYS_PROGRAM`, built)
+  and the fault hand-over (not built).
 - Every request from such a process is outside input.

@@ -1,7 +1,9 @@
 //! The program's own pages (`SYS_PROGRAM`), filled by the loader, then
 //! started.
 
-use rp_hal_user::{PROGRAM_CODE, PROGRAM_CONST, PROGRAM_PAGES, PROGRAM_VA, cache, is_err, program};
+use rp_hal_user::{
+    PROGRAM_BOTH, PROGRAM_CODE, PROGRAM_CONST, PROGRAM_PAGES, PROGRAM_VA, cache, is_err, program,
+};
 
 /// The longest piece one cache call takes (`rp_kernel_gamemode::dma`).
 const PIECE: u32 = 64 * 1024;
@@ -42,21 +44,13 @@ impl Pages {
 
     /// The pages `off..off + len` are code from now on: their bytes sent
     /// to memory, where instructions are fetched from, then the right to
-    /// write them given up.
+    /// write them given up, unless the program is to keep it (`write`).
     #[must_use]
-    pub fn code(&mut self, off: u32, len: u32) -> bool {
-        if self.at(off, len as usize).is_none() {
-            return false;
-        }
-        let mut done = 0;
-        while done < len {
-            let n = PIECE.min(len - done);
-            if is_err(cache(2, PROGRAM_VA + off + done, n)) {
-                return false;
-            }
-            done += n;
-        }
-        program(PROGRAM_CODE, PROGRAM_VA + off, len)
+    pub fn code(&mut self, off: u32, len: u32, write: bool) -> bool {
+        let op = if write { PROGRAM_BOTH } else { PROGRAM_CODE };
+        self.at(off, len as usize).is_some()
+            && fresh(PROGRAM_VA + off, len)
+            && program(op, PROGRAM_VA + off, len)
     }
 
     /// The pages `off..off + len` can't be written from now on.
@@ -66,6 +60,21 @@ impl Pages {
     }
 }
 
+/// The process's own bytes `va..va + len`, just written, made what the
+/// processor runs there: sent to memory, and no older copy kept.
+#[must_use]
+pub fn fresh(va: u32, len: u32) -> bool {
+    let mut done = 0;
+    while done < len {
+        let n = PIECE.min(len - done);
+        if is_err(cache(2, va.wrapping_add(done), n)) {
+            return false;
+        }
+        done += n;
+    }
+    true
+}
+
 /// Starts the program loaded in `pages` at `entry` (an RVA in its code) as
 /// Windows starts one: the module's handle (its base), no previous one, an
 /// empty command line, shown as normal. What it returns.
@@ -73,6 +82,7 @@ pub fn start(pages: Pages, entry: u32) -> u32 {
     type Entry = extern "C" fn(u32, u32, *const u16, u32) -> u32;
     static NO_LINE: [u16; 1] = [0];
     const SW_SHOWNORMAL: u32 = 1;
+    crate::calls::pages_are(pages.len);
     let at = (PROGRAM_VA + entry.min(pages.len - 1)) as usize;
     // SAFETY: code inside the program's own pages, by the platform's
     // calling convention. What it does is bounded by this process, not by
