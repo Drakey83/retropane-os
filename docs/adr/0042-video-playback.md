@@ -91,6 +91,11 @@ in the host tests (6,000 rounds in `lib/mpeg4`, 240 whole films in
   faults the host tests had missed (2026-12-25): a seek one picture late,
   an AVI's seek just before a key picture, and the late-film jump firing in
   a seek's run-up; all 50 places of both test films are now tested.
-- **On the X51v:** `rp-mved` S9 (edges, speed, the plane: run) and S10
-  (whole films, byte for byte against the twin). See 2700g.md for what each
-  run showed; nothing here "works" beyond that.
+- **On the X51v (2026-12-25):** `rp-mved` S9 (edges, speed, the plane) and
+  S10 (ten films decoded); `rp-film` played three films with sound, all
+  seven plays as they must be: every picture shown, held up and sought in.
+  Its pictures were a level off the twin's here and there, which was the
+  twin's transform: with the chip's own, all 18 logged ones are the PC's
+  byte for byte. Not shown yet: the films' other pictures, and why three
+  plays flagged an under- or overrun of a plane. Numbers in 2700g.md
+  "Whole films".
