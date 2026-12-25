@@ -1655,6 +1655,11 @@ impl Service {
     /// The headset that missed a page, paged again once its listening gap
     /// has passed ([`Airtime::due`](rp_bt::airtime::Airtime::due)).
     fn sink_page_due(&mut self, port: &mut Uart, now: u32) {
+        // (never inside a search, whole or in slices: the search ended the
+        // call as it began, and one begun since waits for its end)
+        if self.searching {
+            return;
+        }
         let Some(s) = self.sink.as_mut() else { return };
         if !s.air.due(now) || s.stage() != crate::sink::Stage::Connecting || s.link.is_some() {
             return;
@@ -1689,6 +1694,11 @@ impl Service {
             Note::Refused(a, reason::KEY_REFUSED) if a == s.addr => {
                 self.host.end_pairing();
                 s.give_up("it refused this X51v's key: pair it again");
+                true
+            }
+            // (a search begun since its key was refused comes first)
+            Note::Gone(h, _) if s.link == Some(h) && s.rekeyed == 1 && self.searching => {
+                s.give_up("a search asked");
                 true
             }
             Note::Gone(h, _) if s.link == Some(h) && s.rekeyed == 1 => {

@@ -1563,9 +1563,11 @@ pub(super) fn bt_pass(
         );
     }
     bt_tell(b, shell);
-    // the headset that didn't answer, called again when its time comes
+    // the headset that didn't answer, called again when its time comes (a
+    // search under way first: the call would end it)
     if let Some((slot, at, gap)) = b.recall
         && b.port.is_some()
+        && !b.svc.searching()
         && b.deferred.is_none()
         && ms.wrapping_sub(at) < u32::MAX / 2
         && b.svc

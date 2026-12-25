@@ -1075,7 +1075,7 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
         return Err("wifijoin: the passphrase reached the run log".into());
     }
     eprintln!(
-        "    wifijoin OK: Settings' Wi-Fi row opened Wireless; its switch powered the chip by the OS's own sequence and brought it up, the OS scanned channels 1-11 from its loop, joined RetroPane-WPA2 by WPA2 and got 192.168.80.23 by DHCP; the switch off left and powered down; the passphrase never logged"
+        "    wifijoin OK: Settings' Wi-Fi row opened Wireless; its switch powered the chip by the OS's own sequence and brought it up, the OS scanned channels 1-11 from its loop, joined RetroPane-WPA2 by WPA2 and got 192.168.80.23 by DHCP; Bluetooth beside it searched in slices; the switch off left and powered down; the passphrase never logged"
     );
     Ok(())
 }
