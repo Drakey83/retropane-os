@@ -338,6 +338,11 @@ ahead whatever P-S0 finds; only P-S1 and P-S6 wait on it.
   moment the radio is up. Before any game the channel is stopped and what it
   had taken is handled (it fills memory the game's run freezes, and the line
   may be the game's); it starts again after.
+- **A search goes in slices beside a joined Wi-Fi (R673, 2026-12-25):** a
+  whole inquiry leaves the ACX100 nothing for 5 s. The search asks Wi-Fi for
+  quiet, looks 640 ms, and gives the air back for 640; its names are asked
+  after the slice that found them, and it still lasts 30 s. With no Wi-Fi
+  joined it stays whole. Wi-Fi's half is ADR-0041's R14.
 - **A plugged-in USB dongle and the USB link to the PC exclude each
   other** (one connector, one transceiver: host or device, never both).
   While the dongle is in, there is no LegacySync, no loader link and no
