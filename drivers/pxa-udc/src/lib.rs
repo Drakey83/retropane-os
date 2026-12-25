@@ -348,6 +348,9 @@ pub struct Udc<B> {
     /// Per slot: an IN packet was written and its packet-complete not yet
     /// seen (one-in-flight mode).
     in_wait: [bool; SLOTS],
+    /// R1092: the serial port's last packet was a full one with nothing
+    /// behind it: an empty packet is owed to end the transfer.
+    in_owed: bool,
     /// Per slot: DMA serves the endpoint (`DME` set): the CPU paths leave
     /// its FIFO alone, and every status write carries `DME`.
     dma: [bool; SLOTS],
@@ -378,6 +381,7 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
             rx: Ring::new(),
             tx: Ring::new(),
             in_wait: [false; SLOTS],
+            in_owed: false,
             dma: [false; SLOTS],
             halted: [false; SLOTS],
             halt_cleared: false,
@@ -646,6 +650,7 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
         self.rx.clear();
         self.tx.clear();
         self.in_wait = [false; SLOTS];
+        self.in_owed = false;
         self.dma = [false; SLOTS];
         self.halted = [false; SLOTS];
         self.msc_reset = true;
@@ -966,6 +971,7 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
             }
         }
         self.in_wait[SLOT_IN] = false;
+        self.in_owed = false;
     }
 
     fn csr_write(&mut self, slot: usize, bits: u32) {
@@ -1168,10 +1174,16 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
         }
     }
 
-    /// Bulk IN: packets while [`Udc::in_room`] allows.
+    /// Bulk IN: packets while [`Udc::in_room`] allows. Bytes that end on a
+    /// full packet are followed by an empty one once nothing is behind them
+    /// (R1092): the PC hands a program what it read only at a short packet
+    /// or a full buffer, so a question of exactly 256 bytes (the TLS hello
+    /// to listen.181fm.com, today-0274) lay in Windows' driver unread, and
+    /// the radio waited 20 s for its answer, every station after it too.
     fn poll_in(&mut self) {
         for _ in 0..2 {
-            if self.tx.len() == 0 || self.dma[SLOT_IN] || !self.in_room(SLOT_IN) {
+            if (self.tx.len() == 0 && !self.in_owed) || self.dma[SLOT_IN] || !self.in_room(SLOT_IN)
+            {
                 return;
             }
             let n = self.tx.len().min(usb::BULK_SIZE);
@@ -1179,7 +1191,8 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
             for b in &mut pkt[..n] {
                 *b = self.tx.pop().unwrap_or(0);
             }
-            self.write_packet(SLOT_IN, &pkt[..n]);
+            let short = self.write_packet(SLOT_IN, &pkt[..n]);
+            self.in_owed = !short && self.tx.len() == 0;
         }
     }
 }

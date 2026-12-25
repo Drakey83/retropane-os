@@ -214,6 +214,15 @@ impl Page {
         self.n
     }
 
+    /// R1093: its stations, from its first row to its first jump.
+    #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn stations(&self) -> u32 {
+        (0..self.n)
+            .take_while(|&i| self.row(i).is_some_and(|r| r.kind == Kind::Station))
+            .count() as u32
+    }
+
     /// Whether it has none.
     #[must_use]
     pub const fn is_empty(&self) -> bool {

@@ -781,7 +781,7 @@ fn a_sleeve_goes_as_its_recipe_and_comes_back_word_for_word() {
             *x = (i as u32).wrapping_mul(0x9E37_79B9);
         }
     });
-    let a = sleeve::recipe(w, 40, true, N);
+    let a = sleeve::recipe(w, 40, true, true, N);
     let pic = pics.alloc(w / 2, sleeve::TALL).unwrap();
     let words = pics.read(cover, <[u32]>::to_vec).unwrap();
     pics.write(pic, |out| {

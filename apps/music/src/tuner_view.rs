@@ -547,7 +547,7 @@ impl<H: Host> View<'_, H> {
     #[optimize(size)]
     #[inline(never)]
     fn dial_layers(&mut self, cx: &Ctx) -> Option<([Pic; 3], Option<Pic>)> {
-        use crate::dial_art::{DIAL_H, DIAL_WORDS, TEN_H, TEN_W, paint, paint_ten};
+        use crate::dial_art::{DIAL_H, DIAL_WORDS, TEN_H, TEN_WORDS, paint, paint_ten};
         let pics = cx.pics?;
         if let Some(d) = self.m.dial {
             let all = d.0.iter().chain(&d.1);
@@ -574,7 +574,7 @@ impl<H: Host> View<'_, H> {
         for (k, p) in [a, b, c].into_iter().enumerate() {
             pics.write(p, |px| paint(k, px));
         }
-        let ten = pics.alloc_exact(TEN_W, TEN_H);
+        let ten = pics.alloc_exact(TEN_WORDS, TEN_H);
         match ten {
             Some(p) => {
                 pics.write(p, paint_ten);
@@ -707,10 +707,11 @@ impl<H: Host> View<'_, H> {
                 && tenth(d)
                 && d + 9 <= last
             {
-                f.push(Cmd::Pic {
+                f.push(Cmd::Cover {
                     x: at(d) as u16,
                     y,
                     pic,
+                    color: ink,
                 });
                 for m in names {
                     if (d + 1..d + 10).contains(&m.0) {

@@ -19,32 +19,52 @@ pub const DIAL_H: u16 = 150;
 /// A layer's row, in words (eight pixels a word).
 pub const DIAL_WORDS: u16 = DIAL_W / 8;
 
-/// Ten stations' ticks as one picture (R1068): their pixels' size, the
-/// first a tall one ([`TALL`], every tenth station), nine [`SHORT`].
-pub const TEN_W: u16 = 10 * crate::tuner::TICK;
-/// Their picture's rows, those past the tall tick's empty and never drawn
-/// (`kit::PIC_CLASSES` says why it has them).
-pub const TEN_H: u16 = 72;
+/// Ten stations' ticks as one picture (R1068): how far it takes the dial,
+/// the first a tall one ([`TALL`], every tenth station), nine [`SHORT`].
+pub const TEN: u16 = 10 * crate::tuner::TICK;
+/// Its words a row (eight pixels each: the last four pixels empty, under
+/// the next ten's first tick), and its rows.
+pub const TEN_WORDS: u16 = TEN.div_ceil(8);
+pub const TEN_H: u16 = TALL.1;
 /// A tall tick's place down the dial and its height, and a short one's.
 pub const TALL: (u16, u16) = (66, 51);
 pub const SHORT: (u16, u16) = (78, 27);
-/// The scale's amber.
-pub const SCALE_INK: u32 = rp_app::kit::keep(0xF2FF_BD52);
+/// The scale's amber: the mock's (`0xF2FF_BD52`) as it falls on the glass
+/// under it, solid, so a tick drawn alone and one of a picture of ten are
+/// the one color on the 2D engine.
+pub const SCALE_INK: u32 = rp_app::kit::keep(0xFFF4_B54F);
 
-/// [`TEN_W`] by [`TEN_H`]: the ten ticks, each two pixels wide.
+/// [`TEN_WORDS`] by [`TEN_H`]: the ten ticks, each two pixels wide, as
+/// coverage at 4 bits (the layers' kind, [`paint`]).
 ///
 /// Iterate: a skin's dial is one long bitmap of its scale (a radio's 500
-/// stations: 3,000 pixels, 600 KB) or, ours until now, a rectangle a tick
-/// (72 commands of a frame's 256). Ten ticks repeat for ever: 17 KB laid
-/// along the dial eight times, the same pixels, 60 commands fewer.
+/// stations: 3,000 pixels, 600 KB) or, ours until R1068, a rectangle a tick
+/// (72 commands of a frame's 256). Ten ticks repeat for ever, laid along
+/// the dial eight times, 60 commands fewer. As 32-bit pixels at first (17
+/// KB, kit 14: the owner saw a second row of ticks blink at the dial's
+/// left, R1096); as coverage they are under 2 KB, drawn by the one blend
+/// measured exact on the X51v at every level, as the dial's glass is.
 pub fn paint_ten(px: &mut [u32]) {
     let (from, to) = (SHORT.0 - TALL.0, SHORT.0 - TALL.0 + SHORT.1);
-    for (at, p) in px.iter_mut().enumerate() {
-        let (x, y) = (at as u16 % TEN_W, at as u16 / TEN_W);
-        let there =
-            x % crate::tuner::TICK < 2 && ((x < 2 && y < TALL.1) || (from..to).contains(&y));
-        *p = if there { SCALE_INK } else { 0 };
+    for (at, word) in px.iter_mut().enumerate() {
+        let (wx, y) = (at as u16 % TEN_WORDS, at as u16 / TEN_WORDS);
+        *word = 0;
+        for i in 0..8u16 {
+            let x = wx * 8 + i;
+            let there = x < TEN
+                && x % crate::tuner::TICK < 2
+                && ((x < 2 && y < TALL.1) || (from..to).contains(&y));
+            if there {
+                *word |= 15 << nibble(i);
+            }
+        }
     }
+}
+
+/// Where pixel `i` of a word's eight lies: the first in the high half of
+/// the first byte.
+const fn nibble(i: u16) -> u32 {
+    8 * (i as u32 / 2) + if i.is_multiple_of(2) { 4 } else { 0 }
 }
 
 /// The layers' colours, in their order: the glass, the lamp, the pane and
@@ -128,9 +148,7 @@ pub fn paint(k: usize, px: &mut [u32]) {
                 let a = coverage(k, x, y);
                 let th = u32::from(BAYER[usize::from(y & 3)][usize::from(x & 3)]) * 16 + 8;
                 let level = ((a * 15 + th) / 255).min(15);
-                // the first pixel in the high half of the first byte
-                let shift = 8 * u32::from(i / 2) + if i % 2 == 0 { 4 } else { 0 };
-                word |= level << shift;
+                word |= level << nibble(i);
             }
             if let Some(w) = px.get_mut(usize::from(y) * usize::from(DIAL_WORDS) + usize::from(wx))
             {

@@ -1023,12 +1023,20 @@ impl Media {
         if let Some(n) = self.shrunk_wait {
             return Some(Ask::Shrink(n));
         }
+        // R1095: Albums' row under the finger or on its way has the frame's
+        // time to itself: keeping a cover took the card 75 ms (today-0274),
+        // and one flown past is never looked at. Both once it rests.
+        let row = (self.here == MUSIC
+            && self.m.detail.is_none()
+            && self.m.app() == Some(music_app::Tab::Albums))
+        .then_some(&self.m.flow);
         // R1067: a cover just decoded, kept finished
         if self.art_put.is_some() {
-            return Some(Ask::KeepArt);
+            return (!row.is_some_and(crate::flow::Flow::busy)).then_some(Ask::KeepArt);
         }
         // the album covers on the screen, the app's and the card's
         if self.here == MUSIC
+            && !row.is_some_and(crate::flow::Flow::flying)
             && let Some(a) = self.m.sleeve_ask()
         {
             return match a {

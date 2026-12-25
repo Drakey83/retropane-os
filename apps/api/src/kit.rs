@@ -320,11 +320,11 @@ pub const PIC_CLASSES: [(u16, u16, u8); 30] = [
     // its glass, lamp and pane as three 4-bit coverage layers of 464 x 150
     // (`Cmd::Cover`), 104 KB while the tuner is up.
     (58, 150, 3),
-    // and ten ticks of its scale, laid along it (R1068), 17 KB: 21 rows
-    // more than they fill, so it is larger than a 64 px slot and the 48 px
-    // icons past their own slots go there first (at 60 x 51 Home's took it
-    // behind Music, emu-radio 2026-12-24).
-    (60, 72, 1),
+    // and ten ticks of its scale, laid along it (R1068, R1096), 2 KB, a
+    // coverage layer too: eight words wide, so no icon past its own slots
+    // fits there (at 60 x 51 pixels Home's took it behind Music, emu-radio
+    // 2026-12-24).
+    (8, 51, 1),
 ];
 
 /// The black-glass Music page's transport bar, in pixels.

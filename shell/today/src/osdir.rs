@@ -350,10 +350,8 @@ fn answer(
         match what {
             What::List(_) => dir::page(h, q, &mut read, out).ok(),
             What::Find => {
-                let n = dir::page(h, b"from=0", &mut read, out).ok()?;
-                let t = out[..n].iter().position(|&c| c == b'\n')? + 1;
                 let places = Some(&d.heads[2]).filter(|h| h.total > 0);
-                let k = dir::found(words, h.total as usize, t, n - t, places, out);
+                let k = dir::found_page(h, words, q, &mut read, places, out);
                 (k > 0).then_some(k)
             }
         }

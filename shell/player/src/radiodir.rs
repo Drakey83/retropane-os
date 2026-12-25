@@ -1188,8 +1188,39 @@ pub fn page(
 pub const MARKS: usize = 12;
 const MARK_REACH: usize = 40;
 
-/// A search's answer laid out in `out`: its `n` station lines lie from
-/// `out[at..at + len]`; the genres and places (`places`, the places list's
+/// The page `query` asks of a search's file (index `h`), as [`page`], its
+/// jumps after it ([`found`]): its length, 0 if it couldn't be read.
+///
+/// R1093 (the owner, 2026-12-24: "radio stopped playing music"): this was
+/// always the first fifty whatever was asked for, so the dial past them
+/// asked again and again for a page that never came (28 times in 20 s,
+/// today-0274), the station it had been turned to waiting on it.
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn found_page(
+    h: &Head,
+    words: &[u8],
+    query: &[u8],
+    read: &mut dyn FnMut(u32, &mut [u8]) -> usize,
+    places: Option<&Head>,
+    out: &mut [u8],
+) -> usize {
+    let Ok(n) = page(h, query, read, out) else {
+        return 0;
+    };
+    let Some(t) = out[..n].iter().position(|&c| c == b'\n').map(|t| t + 1) else {
+        return 0;
+    };
+    // (the marks' lines are a list's: a search's file has no groups)
+    let from = out[..t]
+        .split(|&c| c == b'\t')
+        .nth(2)
+        .and_then(|f| core::str::from_utf8(f).ok()?.parse().ok())
+        .unwrap_or(0);
+    found(words, h.total as usize, from, t, n - t, places, out)
+}
+
+/// A search's answer laid out in `out`: of its `n` stations those from
+/// `from` on lie as lines in `out[at..at + len]`; the genres and places (`places`, the places list's
 /// index when the card has it) whose names hold the words are added as
 /// jumps on the dial, and the count line put first: the answer's length.
 #[must_use]
@@ -1197,6 +1228,7 @@ const MARK_REACH: usize = 40;
 pub fn found(
     words: &[u8],
     n: usize,
+    from: usize,
     at: usize,
     len: usize,
     places: Option<&Head>,
@@ -1251,7 +1283,9 @@ pub fn found(
     let mut d = [0u8; 10];
     t.put(b"T\t");
     t.put(digits((n + k) as u32, &mut d));
-    t.put(b"\t0\t\n");
+    t.put(b"\t");
+    t.put(digits(from as u32, &mut d));
+    t.put(b"\t\n");
     let tn = t.n;
     let all = tn + len + jn;
     if all > out.len() || at + len > out.len() {
@@ -1963,12 +1997,31 @@ mod tests {
         let mut out = [0u8; 512];
         let rows = b"Z\thttp://a/\tA\t\t\t0\tradio:a\n";
         out[100..100 + rows.len()].copy_from_slice(rows);
-        let n = found(b"hop", 1, 100, rows.len(), None, &mut out);
+        let n = found(b"hop", 1, 0, 100, rows.len(), None, &mut out);
         let s = core::str::from_utf8(&out[..n]).unwrap();
         assert_eq!(
             s,
             "T\t2\t0\t\nZ\thttp://a/\tA\t\t\t0\tradio:a\nQ\tr=genres&at=Hip-hop\tHip-hop\tGenre\t\t0\t\n"
         );
+        // R1093: a long search gives the page asked for, each station at
+        // its own place whatever page it came on
+        let (f, h) = file(120, &[]);
+        let mut read = |off: u32, b: &mut [u8]| {
+            let s = &f[(off as usize).min(f.len())..];
+            let k = s.len().min(b.len());
+            b[..k].copy_from_slice(&s[..k]);
+            k
+        };
+        for (from, rows) in [(0, 50), (57, 50), (95, 25)] {
+            let mut out = std::vec![0u8; 32 * 1024];
+            let q = std::format!("r=find&q=hop&from={from}");
+            let n = found_page(&h, b"hop", q.as_bytes(), &mut read, None, &mut out);
+            let s = core::str::from_utf8(&out[..n]).unwrap();
+            let first = std::format!("T\t121\t{from}\t\nZ\thttp://s/{from}\t");
+            assert!(s.starts_with(&first), "{from}: {s}");
+            assert_eq!(s.lines().filter(|l| l.starts_with('Z')).count(), rows);
+            assert!(s.contains("\nQ\tr=genres&at=Hip-hop\t"), "{s}");
+        }
         let mut q = [0u8; 64];
         let n = find_of(b"r=find&q=lo%20fi+x", &mut q).unwrap();
         assert_eq!(&q[..n], b"lo fi x");

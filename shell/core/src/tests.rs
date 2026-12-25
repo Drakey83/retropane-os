@@ -11104,6 +11104,60 @@ fn heavy_rain_plays_once_every_frame_is_in_though_not_all_fit() {
     assert!(!s.radar_step(at + 5_000));
 }
 
+/// A program whose words come by the clock (Music's lyrics): a line of its
+/// own each second, its ticks answered `Wait` (nothing to draw).
+struct Sung;
+
+impl rp_app::Program for Sung {
+    fn title(&self) -> &'static str {
+        "Sung"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, f: &mut Frame, cx: &rp_app::Ctx) {
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 300, 40 + (cx.ms / 1000 % 8) as u16 * 40, 8),
+            color: 0xFF40_4040,
+        });
+    }
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Wait
+    }
+}
+
+/// R1094 (the owner, 2026-12-24: "lyrics showed the incorrect last half of
+/// one line of the lyrics, like the page didnt update"): a frame made for
+/// something else (the clock's minute) draws the program's list again too;
+/// what changed in it since is marked with it, never kept as shown while
+/// the screen has the old line.
+#[test]
+fn a_frame_for_the_clock_marks_what_the_program_changed() {
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.keep_lists(std::vec![0; SHOWN_WORDS].leak());
+    s.open_program(Box::leak(Box::new(Sung)));
+    let mut f = Frame::new();
+    for _ in 0..80 {
+        s.frame(&mut f);
+        s.tick(s.now + 16);
+    }
+    s.settle();
+    s.frame(&mut f);
+    // the line changes; only the title bar's clock is marked
+    s.now += 1_000;
+    s.dirty(Rect::new(400, 4, 60, 20));
+    s.frame(&mut f);
+    let line = Rect::new(60, 300, 1, 1);
+    let all = f.dirty().iter().any(|d| !d.intersect(&line).is_empty())
+        || f.dirty().iter().any(|d| d.y <= 300 && d.bottom() >= 308);
+    assert!(all, "the new line never drawn: {:?}", f.dirty());
+    // nothing changed: the clock's place alone
+    s.dirty(Rect::new(400, 4, 60, 20));
+    s.frame(&mut f);
+    assert_eq!(f.dirty(), [Rect::new(400, 4, 60, 20)]);
+}
+
 /// Tiles [`Tiler`] has still to make.
 static TILES_LEFT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 

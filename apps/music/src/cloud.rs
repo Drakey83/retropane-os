@@ -369,6 +369,13 @@ impl Cloud {
         self.load();
     }
 
+    /// R1093: whether the page up is the answer to [`Self::dial`] from row
+    /// `from`, no genre or place jumped to.
+    #[must_use]
+    pub fn is_from(&self, from: u32) -> bool {
+        self.jump.is_empty() && self.from == from
+    }
+
     /// The connection opened afresh (a station had it), [`Cloud::linked`]
     /// once it is.
     pub fn connect(&mut self) {

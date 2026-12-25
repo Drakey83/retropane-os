@@ -1718,6 +1718,9 @@ pub struct Shell {
     /// Where the open program's commands began and ended in the last frame
     /// (for the run log's line on a full frame, R1011).
     prog_span: core::cell::Cell<(u16, u16)>,
+    /// The same, counted in the kept list's keys (R1094; `None`: another
+    /// screen was up).
+    prog_keys: Option<(usize, usize)>,
     /// The host paints window backdrops ([`Self::use_backdrops`]).
     backdrops: bool,
     /// The previews' panels left out (mock-ups composite their own).
@@ -2065,6 +2068,7 @@ macro_rules! shell_start {
             floor_was: None,
             dropped: false,
             prog_span: core::cell::Cell::new((0, 0)),
+            prog_keys: None,
             backdrops: false,
             panels_off: false,
             preview_home: NO_PREVIEW_HOME,
@@ -6467,7 +6471,27 @@ impl Shell {
         self.dropped = f.overflowed();
         // The list kept for the next frame, and a restatement's areas:
         // where this list differs from the last one drawn.
+        // R1094 (the owner, 2026-12-24: "lyrics showed the incorrect last
+        // half of one line"): a program's list is made again in every
+        // frame, whoever asked for it (the clock's minute, the battery), and
+        // what a program shows may have moved on by itself since (a lyric's
+        // time come, a page's stations in). Kept as shown with only the
+        // clock's place marked, its old pixels stayed under the new until
+        // that spot next changed. So a program's own part of the list is
+        // always compared (its alone: the shell marks what it changes, and
+        // a volume drag over an app stays its band's 38,000 pixels).
         let restated = core::mem::take(&mut self.restated);
+        let program = (self.screen == Screen::Program).then(|| {
+            let (from, to) = self.prog_span.get();
+            let keys = |n: u16| {
+                f.cmds()
+                    .take(usize::from(n))
+                    .filter(|c| !matches!(c, Cmd::Clip { .. } | Cmd::Moving { .. }))
+                    .count()
+            };
+            (keys(from), keys(to))
+        });
+        let program_was = core::mem::replace(&mut self.prog_keys, program);
         let Some(shown) = self.shown.as_deref_mut() else {
             if restated {
                 f.damage(Rect::new(0, 0, W, H));
@@ -6529,6 +6553,18 @@ impl Shell {
                 if r.w > 0 && r.h > 0 {
                     f.damage(r);
                 }
+            }
+        } else if let (Some((a, b)), Some((c, d)), Some(m), Some(n)) =
+            (program_was, program, self.shown_n, n)
+        {
+            if let (Some(old), Some(new)) = (
+                last[..m * k].get(a * k..b * k),
+                now[..n * k].get(c * k..d * k),
+            ) {
+                rp_draw::changes::changed_areas(old, new, |r| f.damage(r));
+            }
+            for &(_, _, r) in &renewed[..nr] {
+                f.damage(r);
             }
         }
         for &(i, key, _) in &renewed[..nr] {

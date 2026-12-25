@@ -43,6 +43,9 @@ const STATIONS: [(&str, &str, &str); 6] = [
     ("six", "Rainy Room", "Slow Glass - Window Seat"),
 ];
 
+/// Stations after those, never played: a dial long enough to scrub.
+const MORE: usize = 240;
+
 /// One of the X51v's connections as the relay holds it.
 struct Lane {
     host: String,
@@ -259,6 +262,15 @@ fn lists() -> Result<Vec<(&'static str, Vec<u8>)>, String> {
                     return Err(format!("radio: {name} not on the list"));
                 }
             }
+            for k in 0..MORE {
+                let line = format!(
+                    "Z\thttp://station.test/more{k}\tFar Station {k}\tJazz, Finland\t128K MP3\t{}\tradio:more{k}\n",
+                    80 - k / 4
+                );
+                if !w.add(line.as_bytes(), b"Jazz", &mut put) {
+                    return Err(format!("radio: station {k} not on the list"));
+                }
+            }
             let n = w.finish(60_000, &mut put).ok_or("radio: no list")?;
             file.truncate(n);
             Ok((list.path(), file))
@@ -300,6 +312,109 @@ fn place(t: Target, radio: bool) -> Result<rp_app::Rect, String> {
     m.draw(&mut Box::new(rp_draw::Frame::new()), &cx);
     m.spot(Spot::Music(t))
         .ok_or_else(|| format!("radio: the Music app drew no {t:?}"))
+}
+
+/// What is wrong with the dial's scale on a screen (R1096), the dial at `g`:
+/// its ticks two pixels wide and [`rp_app_music::tuner::TICK`] apart, the
+/// same on every row of theirs, a tall one every tenth, none under them.
+fn scale_wrong(rgb: &[u8], g: rp_app::Rect) -> Option<String> {
+    let amber = |x: usize, y: usize| {
+        let p = &rgb[(y * rp_today::W + x) * 3..][..3];
+        p[0] > 190 && (130..=215).contains(&p[1]) && p[2] < 140
+    };
+    let (left, right) = (usize::from(g.x) + 4, usize::from(g.right()) - 4);
+    let mid = usize::from(g.x + g.w / 2);
+    // (the needle's own columns aside)
+    let row = |y: u16| -> Vec<usize> {
+        (left..right)
+            .filter(|x| !(mid - 3..mid + 4).contains(x) && amber(*x, usize::from(g.y + y)))
+            .collect()
+    };
+    let short = row(90);
+    if short.len() < 20 {
+        return Some(format!("only {} px of ticks", short.len()));
+    }
+    let phase = mid % 6;
+    if let Some(x) = short.iter().find(|x| (**x + 6 - phase) % 6 > 1) {
+        return Some(format!("a tick out of step at x {x}"));
+    }
+    for y in 79..104 {
+        let other = row(y);
+        if other != short {
+            let x = other
+                .iter()
+                .chain(&short)
+                .filter(|x| other.contains(x) != short.contains(x))
+                .min();
+            return Some(format!("row {y} unlike row 90 from x {x:?}"));
+        }
+    }
+    let tall = row(70);
+    if let Some(x) = tall.iter().find(|x| (**x + 60 - tall[0]) % 60 > 1) {
+        return Some(format!("a tall tick out of step at x {x}"));
+    }
+    (107..115)
+        .find(|y| row(*y) != tall)
+        .map(|y| format!("row {y} unlike the tall ticks' top"))
+        .or_else(|| {
+            (119..128)
+                .find(|y| !row(*y).is_empty())
+                .map(|y| format!("ticks under the scale, row {y}"))
+        })
+}
+
+/// The dial scrubbed as the owner did (R1096, 2026-12-24: "its when the dial
+/// is being scrubbed to the right, it glitches on the left side"): out along
+/// the scale, then back to the right, each move's screens looked at as they
+/// come, mid-frame too. Every wrong one is kept.
+///
+/// Iterate: a look check compares a rested screen with a picture kept by
+/// hand; a flicker is never in a rested screen. The scale's own rule (a
+/// tick every six pixels, every row alike) judges any moment, so each frame
+/// of a scrub is checked with nothing kept.
+fn scrubbed(hands: &Hands, qmp: &mut crate::screen::Qmp, g: rp_app::Rect) -> Result<(), String> {
+    let y = g.y + 90;
+    let (mut looked, mut wrong) = (0, Vec::new());
+    for sweep in 0..8 {
+        let right = sweep >= 3;
+        for i in 0..=14u16 {
+            let x = if right { 60 + i * 23 } else { 400 - i * 23 };
+            touch(qmp, &Action::TouchDown(x, y))?;
+            for k in 0..4 {
+                hands.hold(9)?;
+                let rgb = hands.dump_now("radio-scrub")?;
+                looked += 1;
+                if let Some(w) = scale_wrong(&rgb, g) {
+                    let name = format!("scrub-wrong-{}", wrong.len());
+                    if wrong.len() < 12 {
+                        hands.dump(&format!("radio-{name}"))?;
+                        let at = scratch(hands.root, &format!("apps-radio-{name}.png"))?;
+                        let png = crate::ui_preview::png_rgb(480, 640, &rgb);
+                        std::fs::write(&at, png).map_err(|e| e.to_string())?;
+                    }
+                    let way = if right { "right" } else { "left" };
+                    wrong.push(format!("{way}, sweep {sweep} move {i} look {k}: {w}"));
+                }
+            }
+        }
+        touch(qmp, &Action::TouchUp)?;
+        hands.hold(300)?;
+    }
+    eprintln!(
+        "    radio: the dial scrubbed, {looked} screens, {} wrong",
+        wrong.len()
+    );
+    for w in wrong.iter().take(40) {
+        eprintln!("      {w}");
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "radio: the dial's scale wrong on {} screens",
+            wrong.len()
+        ))
+    }
 }
 
 /// `cargo xtask emu-radio`: the owner's sequence of kit 10's photos on the
@@ -373,6 +488,10 @@ pub fn radio(root: &Path) -> Result<(), String> {
         hands.play(&mut qmp, &tap(place(Target::Player(1), false)?))?;
         hands.hold(6000)?;
         shot("7-on")?;
+        hands.play(&mut qmp, &tap(place(Target::Tuner, false)?))?;
+        hands.hold(4000)?;
+        shot("8-dial-again")?;
+        scrubbed(&hands, &mut qmp, g)?;
         Ok(())
     };
     let run = || -> Result<(), String> {

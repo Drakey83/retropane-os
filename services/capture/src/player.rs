@@ -338,7 +338,7 @@ impl<'a> Player<'a> {
                 let (w, h) = (r.var16()?, r.var16()?);
                 let (a, b, c) = (r.u32()?, r.u32()?, r.u32()?);
                 let words = match rp_draw::sleeve::of_recipe(a) {
-                    Some((_, _, _, n)) => {
+                    Some((.., n)) => {
                         let cover = (n != 0)
                             .then(|| self.pics.get(&b).map(|p| p.words.as_slice()))
                             .flatten();

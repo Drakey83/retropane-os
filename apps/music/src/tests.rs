@@ -2522,6 +2522,18 @@ impl Pc {
                     "page l=search&t=track&q=road&from=0" => "T\t0\t0\t\n",
                     // R1014: the radio's dial
                     q if q.starts_with("page r=popular") && !self.no_radio => RADIO_PAGE,
+                    // R1093: a long search, a page of fifty at a time
+                    q if q.starts_with("page r=find&q=long&from=") => {
+                        let from: usize = q.rsplit('=').next().unwrap().parse().unwrap();
+                        let from = from.min(119);
+                        let mut t = std::format!("T\t121\t{from}\t\n");
+                        for i in from..(from + 50).min(120) {
+                            t += &std::format!("Z\thttp://s/{i}\tStation {i}\tPop\t\t0\t\n");
+                        }
+                        t += "Q\tr=genres&at=Pop\tPop\tGenre\t\t0\t\n";
+                        (self.page, self.wait) = (t.into_bytes(), 1);
+                        return said(if self.open { "1" } else { "0" });
+                    }
                     q if q.starts_with("page r=find&q=jazz") => {
                         "T\t2\t0\t\nZ\thttp://j.example/live\tJazz Radio\tJazz, France\t128K MP3\t9\tradio:j\n\
                          Q\tr=genres&at=Jazz\tJazz\tGenre\t\t0\t\n"
@@ -2994,6 +3006,32 @@ fn the_tuner_turns_rests_and_plays_the_station_with_its_sleeve() {
     let t = texts(&draw_in(&mut p, &ctx(ms)));
     for w in ["Jazz Radio", "GENRES AND PLACES", "Genre"] {
         assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+}
+
+/// R1093 (the owner, 2026-12-24: "radio stopped playing music"): a search's
+/// dial past its first page plays the station it rests on, each page asked
+/// for once; a genre under the needle ends the wait at once.
+#[test]
+fn a_search_plays_past_its_first_fifty_and_asks_a_page_once() {
+    for (needle, plays) in [(60, true), (100, true), (119, true), (120, false)] {
+        let mut ms = 1000;
+        let mut p = music_program(&ctx(ms), 0);
+        let mut pc = Pc::default();
+        p.show_radio();
+        pc.run(&mut p, &mut ms, 10);
+        p.lib.m.typing_url = true;
+        p.lib.m.find = rp_app::Text::of(b"long");
+        p.event(Event::Done, &ctx(ms));
+        pc.run(&mut p, &mut ms, 10);
+        pc.asked.clear();
+        p.view().tune_turn(needle, ms);
+        pc.run(&mut p, &mut ms, 60);
+        let pages = pc.asked.iter().filter(|a| a.contains("ask page")).count();
+        assert_eq!(pages, 1, "{needle}: {:?}", pc.asked);
+        let want = std::format!("CARDRADIO http://s/{needle}");
+        assert_eq!(pc.asked.contains(&want), plays, "{needle}: {:?}", pc.asked);
+        assert_eq!(p.lib.m.tune.step, crate::tuner::Step::Idle, "{needle}");
     }
 }
 
@@ -4603,12 +4641,18 @@ fn the_dials_scale_is_the_same_from_pictures() {
                         put(i32::from(r.x) + x as i32, i32::from(r.y) + y as i32);
                     }
                 }
-                Cmd::Pic { x, y, pic } if Some(pic) == ten => {
-                    let w = usize::from(pic.w);
+                Cmd::Cover { x, y, pic, color } if Some(pic) == ten => {
+                    assert_eq!(color, SCALE_INK);
+                    let w = usize::from(pic.w) * 8;
                     pool.read(pic, |px| {
-                        for (i, _) in px.iter().enumerate().filter(|(_, p)| **p != 0) {
-                            assert_eq!(px[i], SCALE_INK);
-                            put(i32::from(x) + (i % w) as i32, i32::from(y) + (i / w) as i32);
+                        for i in 0..px.len() * 8 {
+                            // (a byte two pixels, the first in its high half)
+                            let byte = px[i / 8].to_le_bytes()[i % 8 / 2];
+                            let level = if i % 2 == 0 { byte >> 4 } else { byte & 15 };
+                            assert!(level == 0 || level == 15);
+                            if level > 0 {
+                                put(i32::from(x) + (i % w) as i32, i32::from(y) + (i / w) as i32);
+                            }
                         }
                     });
                 }
@@ -4683,7 +4727,7 @@ fn the_dials_glass_never_waits_on_its_ticks() {
 
     let pool = pics();
     let cx = ctx_full(0, Some(pool), None);
-    let (w, h) = (crate::dial_art::TEN_W, crate::dial_art::TEN_H);
+    let (w, h) = (crate::dial_art::TEN_WORDS, crate::dial_art::TEN_H);
     pool.alloc_exact(w, h).unwrap();
     let mut p = music_app(&cx);
     p.show_music_tuner(few, 3, &[]);
@@ -4937,4 +4981,35 @@ fn a_reading_apps_settings_are_kept_after_its_call() {
     let marks = store.borrow().as_ref().unwrap().marks();
     assert!(call(&[b"second"], false, true));
     assert_eq!(store.borrow().as_ref().unwrap().marks(), marks);
+}
+
+/// R1095: Albums' row under the finger or on its way keeps no cover on the
+/// card (75 ms of it, today-0274), and one flying past asks for none; both
+/// once it rests, and on any other page as before.
+#[test]
+fn a_moving_album_row_leaves_the_card_alone() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    p.view().app_tab(Tab::Albums);
+    draw_in(&mut p, &cx);
+    let pic = cx.pics.unwrap().alloc(64, 128).unwrap();
+    p.lib.art_put = Some((pic, 9));
+    let kept = |p: &MusicApp| p.lib.next_ask() == Some(Ask::KeepArt);
+    p.lib.asking = None;
+    // (what comes before a cover, answered)
+    let before = p.lib.next_ask();
+    if before != Some(Ask::KeepArt) {
+        panic!("{before:?} first");
+    }
+    let n = p.lib.m.lib.na;
+    p.lib.m.flow.down(300, 10);
+    assert!(kept(&p), "a finger resting");
+    p.lib.m.flow.drag(260, n, 20);
+    assert!(!kept(&p), "dragged");
+    p.lib.m.flow.up(n, 30);
+    assert!(!kept(&p), "settling");
+    for k in 0..200 {
+        p.lib.m.flow.step(30 + k * 16);
+    }
+    assert!(kept(&p), "at rest");
 }

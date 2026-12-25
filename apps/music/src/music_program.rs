@@ -134,9 +134,16 @@ impl MusicApp {
                 match band.list() {
                     Some(list) => {
                         let c = &mut self.cloud;
-                        let (from, n) = (c.page.from, c.page.len() as u32);
+                        // (its stations: a search's genres and places
+                        // follow them, no station's place on the dial)
+                        let (from, n) = (c.page.from, c.page.stations());
                         let read = c.list == list && c.load == Load::Ready;
-                        if read && needle >= from && needle < from + n {
+                        // R1093: the page asked for is in and hasn't it (a
+                        // jump under the needle, a list grown shorter):
+                        // asked again, the same page would come for ever
+                        let at = needle.saturating_sub(25);
+                        let asked = read && from == at && c.is_from(at);
+                        if read && (asked || needle >= from && needle < from + n) {
                             let here =
                                 station_at(m, Some(&self.cloud), band, needle).map(|s| s.record());
                             match here {
@@ -159,7 +166,7 @@ impl MusicApp {
                         } else if !matches!(c.load, Load::Due | Load::Asked) || c.list != list {
                             // (the page with the needle at its middle; read
                             // again where a station had the connection)
-                            c.dial(list, needle.saturating_sub(25), b"");
+                            c.dial(list, at, b"");
                         }
                     }
                     None => {

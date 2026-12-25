@@ -1094,3 +1094,178 @@ fn print_3d(frames: &[Priced]) {
 /// A moving frame: its 2D price (us), blits, the two-layer 3D price
 /// ([`price_3d`]) and its list's tile kinds ([`Sorter::sort`]).
 type Priced = (u32, u32, (u32, u32), Option<Kinds>);
+
+/// R1094 (the owner, 2026-12-24: "it shows two rows of dials with the second
+/// one glitching", "lyrics showed the incorrect last half of one line"):
+/// Music's dial and its lyrics moved as he moved them, through the image's
+/// shell and the 2D engine's model, each screen compared with the same
+/// frame drawn whole by a second renderer.
+///
+/// Iterate: the emulator's looks compare a picture with one kept by hand;
+/// here the screen is its own reference, so any page can be walked through
+/// hundreds of frames with nothing kept, in seconds.
+#[cfg(test)]
+mod stale {
+    use super::*;
+
+    struct Rig {
+        gpu: Mbx2dRenderer<Bus, Mem>,
+        mem: model::Shared,
+        shown: Option<rp_weather::maplayers::Look>,
+        window: Option<rp_app::aurora::Backdrop>,
+    }
+
+    impl Rig {
+        fn new(wall: &[u8]) -> Self {
+            let mem = model::memory();
+            let mut gpu = Mbx2dRenderer::new(
+                Bus::new(mem.clone()),
+                Mem(mem.clone()),
+                Layout::X51V,
+                || 0,
+                1,
+            );
+            gpu.set_pics(crate::emu::preview_pics());
+            rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+            Self {
+                gpu,
+                mem,
+                shown: None,
+                window: None,
+            }
+        }
+
+        fn draw(&mut self, shell: &rp_shell::Shell, wall: &[u8], f: &Frame) -> Vec<u16> {
+            crate::emu::backdrop(&mut self.gpu, shell, wall, None, &mut self.shown);
+            crate::emu::window_backdrop(&mut self.gpu, &self.mem, shell, f, &mut self.window);
+            self.gpu.draw(f);
+            while !self.gpu.poll() {}
+            let at = self.gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+            let base = ((at & 0x7F_FFFF) * 16) as usize;
+            self.mem.borrow()[base..base + rp_mbx_render::SCREEN_BYTES]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes(*p))
+                .collect()
+        }
+    }
+
+    /// `app` open, `steps` played (an input, or a tick alone, and whether
+    /// something of the shell's own is marked): every frame alike.
+    fn walk(name: &str, app: rp_app_music::MusicApp, steps: &[(Option<Input>, bool)]) {
+        let wall = vec![0u8; 480 * 640 * 2];
+        let (mut a, mut b) = (Rig::new(&wall), Rig::new(&wall));
+        let mut shell =
+            rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+        shell.use_backdrops(true);
+        shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+        shell.give_pics(crate::emu::preview_pics());
+        shell.open_program(Box::leak(Box::new(app)));
+        let mut f = Frame::new();
+        let mut now = 1000u32;
+        let (mut wrong, mut moved) = (0, 0);
+        let mut last = Vec::new();
+        for (k, (input, own)) in [(None, false); 40].iter().chain(steps).enumerate() {
+            if let Some(i) = input {
+                let _ = shell.input(*i);
+            }
+            now += 33;
+            let _ = shell.tick(now);
+            if *own {
+                shell.set_battery(rp_shell::Battery {
+                    mv: 3900,
+                    level: 80 - (k % 3) as u8 * 20,
+                    docked: false,
+                });
+            }
+            if !shell.needs_frame() {
+                continue;
+            }
+            shell.frame(&mut f);
+            assert!(!f.overflowed(), "{name} {k}: the frame is full");
+            let got = a.draw(&shell, &wall, &f);
+            f.damage(rp_draw::Rect::new(0, 0, 480, 640));
+            let want = b.draw(&shell, &wall, &f);
+            if k < 40 {
+                continue;
+            }
+            moved += u32::from(last != want);
+            if k % 25 == 0 {
+                let rgb: Vec<u8> = got.iter().flat_map(|p| crate::emu::shown_565(*p)).collect();
+                let _ = std::fs::write(
+                    format!("../target/stale-{}-{k}.png", name.replace(' ', "-")),
+                    crate::ui_preview::png_rgb(480, 640, &rgb),
+                );
+            }
+            last.clone_from(&want);
+            let off: Vec<usize> = (0..got.len()).filter(|&i| got[i] != want[i]).collect();
+            if !off.is_empty() {
+                wrong += 1;
+                let xs = off.iter().map(|i| i % 480);
+                let ys = off.iter().map(|i| i / 480);
+                println!(
+                    "{name} step {k}: {} px stale, x {:?}..{:?}, y {:?}..{:?}",
+                    off.len(),
+                    xs.clone().min(),
+                    xs.max(),
+                    ys.clone().min(),
+                    ys.max()
+                );
+            }
+        }
+        println!("{name}: {moved} frames changed the screen");
+        assert!(moved > 20, "{name}: it never moved");
+        assert_eq!(wrong, 0, "{name}: frames with stale pixels");
+    }
+
+    fn music() -> rp_app_music::MusicApp {
+        rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT)
+    }
+
+    #[test]
+    fn the_dial_turned_leaves_nothing_old() {
+        let page = b"T\t1900\t0\t50\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n\
+            G\t0\tLo-fi\nG\t7\tJazz\nG\t30\tRock\nG\t33\tTalk\nG\t94\tFolk\n";
+        for needle in [0, 30, 900] {
+            let mut p = music();
+            p.show_music_tuner(page, needle, &[]);
+            let y = 300;
+            let mut steps = Vec::new();
+            for sweep in 0..4 {
+                let x = |i: i32| (240 + if sweep % 2 == 0 { -i * 7 } else { i * 7 }) as u16;
+                steps.push((Some(Input::PenDown { x: 240, y }), false));
+                for i in 1..=30 {
+                    steps.push((Some(Input::PenMove { x: x(i), y }), i % 5 == 0));
+                }
+                steps.push((Some(Input::PenUp { x: x(30), y }), false));
+                steps.extend([(None, false); 40]);
+            }
+            walk(&format!("dial at {needle}"), p, &steps);
+        }
+    }
+
+    #[test]
+    fn the_lyrics_sung_leave_nothing_old() {
+        const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n";
+        const PLAYER: &[u8] = b"P 0 0 214\nQ 0 \n";
+        let mut lrc = String::new();
+        for i in 0..60 {
+            let words = [
+                "short",
+                "a longer line of made up words here",
+                "middling words",
+            ][i % 3];
+            lrc += &format!("[00:{:02}.{:02}]{words} {i}\n", i / 2, i % 2 * 50);
+        }
+        let mut p = music();
+        p.show_music_app(rp_app_music::Tab::Now, LIB, PLAYER);
+        p.show_music_lyrics(
+            b"Blue Hour\nNorthwind\nHarbor Lights\n0 - -\n",
+            lrc.as_bytes(),
+            true,
+        );
+        let steps: Vec<_> = (0..300).map(|k| (None, k % 7 == 0)).collect();
+        walk("lyrics", p, &steps);
+    }
+}

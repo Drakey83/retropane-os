@@ -1120,7 +1120,7 @@ impl<'a> Recorder<'a> {
     ) -> bool {
         // (a sleeve's or a turning label's cover first, R926)
         let cover = rp_draw::sleeve::of_recipe(a)
-            .map(|(_, _, _, n)| n)
+            .map(|(.., n)| n)
             .or_else(|| rp_draw::turn::of_recipe(a).map(|(_, n)| n));
         if let Some(n) = cover
             && n != 0
