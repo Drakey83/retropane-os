@@ -751,6 +751,28 @@ pub enum Action {
     Recorder(recorder::RecAct),
 }
 
+impl Action {
+    /// Whether the pen's next waiting sample may be given in the same pass
+    /// (R1049): nothing here for the caller to do but draw, and one frame
+    /// draws them all.
+    #[must_use]
+    pub const fn takes_more(self) -> bool {
+        matches!(self, Self::Nothing | Self::Redraw)
+    }
+
+    /// This answer and the `next` sample's as one: what the caller must do
+    /// is never lost to a frame to draw.
+    #[must_use]
+    pub const fn and(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::Nothing, _) => next,
+            (Self::Redraw, Self::Nothing) => self,
+            (Self::Redraw, _) => next,
+            _ => self,
+        }
+    }
+}
+
 /// Wall-clock time as the shell shows it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Time {

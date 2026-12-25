@@ -5021,8 +5021,12 @@ mod image {
             // first was; the screen is drawn once for them all, so it is
             // never more than a frame behind the pen and the stroke keeps
             // every point.
+            // (R1049: a move answered with a frame to draw ended it, so
+            // under a slow frame a press's small moves went one a pass and
+            // its lift waited behind them: a Pause heard 146 ms after it on
+            // the X51v, today-0274. Only what the caller must do ends it.)
             let mut act = act;
-            if pen::on() && !REPLAY && !shell.wants_raw() && filter.down() {
+            if pen::on() && !REPLAY && !shell.wants_raw() && filter.down() && act.takes_more() {
                 let mut taken = 0u32;
                 while taken < 128 && pen::pending() > 0 {
                     let Some((s, at)) = pen::next() else { break };
@@ -5039,6 +5043,9 @@ mod image {
                         (now_ms.saturating_sub(age) & 0xFFFF_FFFF) as u32,
                     );
                     pen_record(&raw2, ev2, was, &mut ls.recorded, now_ms, &s);
+                    if !matches!(ev2, Pen::Nothing) {
+                        ls.input_ms = now_ms.saturating_sub(age);
+                    }
                     let a = match ev2 {
                         Pen::Move(rx, ry) => {
                             let (x, y) = map(rx, ry);
@@ -5059,11 +5066,9 @@ mod image {
                         }
                         Pen::Hold(..) | Pen::Nothing => Action::Nothing,
                     };
-                    if act == Action::Nothing {
-                        act = a;
-                    }
-                    // a lift, or an answer that isn't a move's: the rest wait
-                    if !filter.down() || a != Action::Nothing {
+                    act = act.and(a);
+                    // a lift, or something to do: the rest wait
+                    if !filter.down() || !act.takes_more() {
                         break;
                     }
                 }

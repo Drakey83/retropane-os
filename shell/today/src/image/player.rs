@@ -1423,7 +1423,7 @@ pub(super) fn music_ask(
 ) -> Result<usize, &'static str> {
     let (n, rest) = rp_player::engine::ask(m, card, at, words, now, out)?;
     if rest {
-        QUIET_FROM.with(|q| *q = Some(PRESSED_MS.with(|p| *p)));
+        QUIET_FROM.with(|q| *q = Some((PRESSED_MS.with(|p| *p), now)));
     }
     if let (true, Some(b)) = (rest, bt) {
         // (R1049: the headset's stream held on its next pass, not
@@ -1436,8 +1436,11 @@ pub(super) fn music_ask(
 
 /// When the last key or tap for the player was let go (ms).
 static PRESSED_MS: rt::Global<u32> = rt::Global::new(0);
-/// A pause or a stop acted on and not yet heard: its press (ms).
-static QUIET_FROM: rt::Global<Option<u32>> = rt::Global::new(None);
+/// A pause or a stop acted on and not yet heard: the last touch before it,
+/// and when it was asked (ms). The two apart: a station tuned stops the one
+/// before it as the dial settles, 700 ms after the touch, and today-0274
+/// read as pauses that slow.
+static QUIET_FROM: rt::Global<Option<(u32, u32)>> = rt::Global::new(None);
 
 /// A word for the player, asked for by the key or the tap of `ms`.
 pub(super) fn pressed(ms: u32) {
@@ -1449,11 +1452,12 @@ pub(super) fn pressed(ms: u32) {
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 fn silent(road: &str) {
-    if let Some(at) = QUIET_FROM.with(Option::take) {
+    if let Some((at, asked)) = QUIET_FROM.with(Option::take) {
         let now = music_ms();
         let _ = rp_logln!(
             RunLog,
-            "music: the {road} silent {} ms after the press, at {now} ms (R1049)",
+            "music: the {road} silent {} ms after it was asked, {} ms after the last touch, at {now} ms (R1049)",
+            now.wrapping_sub(asked),
             now.wrapping_sub(at)
         );
     }

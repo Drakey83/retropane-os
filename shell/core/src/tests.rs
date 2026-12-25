@@ -11402,3 +11402,17 @@ fn the_low_power_face_names_the_weathers_place_over_its_icon() {
         "over the icon: {place_y} {icon_y}"
     );
 }
+
+/// R1049 (today-0274 on the X51v: a Pause's lift waited behind its press's
+/// small moves, one a pass): the pen's waiting samples go on past a frame to
+/// draw, stop at something to do, and never lose it to a frame.
+#[test]
+fn waiting_pen_samples_stop_only_at_something_to_do() {
+    use Action::{BackToLoader, Nothing, OpenProgram, Redraw};
+    assert!(Nothing.takes_more() && Redraw.takes_more());
+    assert!(!OpenProgram(2).takes_more() && !BackToLoader.takes_more());
+    assert_eq!(Nothing.and(Redraw), Redraw);
+    assert_eq!(Redraw.and(Nothing), Redraw);
+    assert_eq!(Redraw.and(OpenProgram(2)), OpenProgram(2));
+    assert_eq!(OpenProgram(2).and(Redraw), OpenProgram(2));
+}
