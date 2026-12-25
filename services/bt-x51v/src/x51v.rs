@@ -97,6 +97,30 @@ pub const BTUART_TX: rp_hal_api::Port = rp_hal_api::Port {
     width: Width::Byte,
 };
 
+/// The FIFO's other side: receive request 4 (DRCMR4), the RBR at the
+/// same address.
+const BTUART_RX: rp_hal_api::Port = rp_hal_api::Port {
+    request: 4,
+    addr: 0x4020_0000,
+    width: Width::Byte,
+};
+
+/// The BTUART's receives by DMA (R748): `rp_drv_pxa_uart::dmarx`.
+pub type Rx = rp_drv_pxa_uart::dmarx::DmaRx<Dma>;
+
+static RX_ROOMS: [rt::Slot<rp_drv_pxa_uart::dmarx::Room>; 2] = [rt::Slot::new(), rt::Slot::new()];
+
+static RX: rt::Slot<Rx> = rt::Slot::new();
+
+/// The receives' channel and buffers, once a start; for
+/// [`Uart::give_rx`]. In its own place: a port is made on the stack.
+pub fn rx_by_dma() -> Option<&'static mut Rx> {
+    let a = RX_ROOMS[0].put_with(rp_drv_pxa_uart::dmarx::Room::new)?;
+    let b = RX_ROOMS[1].put_with(rp_drv_pxa_uart::dmarx::Room::new)?;
+    let dma = rt::take_dma(rp_hal_pxa27x::dma_map::BTUART_RX)?;
+    RX.put_with(|| Rx::new(dma, BTUART_RX, [a, b]))
+}
+
 /// The OS timer in microseconds, for the send pair's waits.
 fn now_us() -> u64 {
     us_since(0)
@@ -135,6 +159,8 @@ pub struct Uart {
     /// The sends by DMA, when the channel and its buffers were free
     /// (else every byte by the CPU).
     pub tx: Option<Tx>,
+    /// The receives by DMA (`None`: the CPU reads the FIFO).
+    pub rx: Option<&'static mut Rx>,
     /// The send being watched (its count started) and since when (us):
     /// one that never ends (kit os-0022: the test chimes choppy, then
     /// never finished) is given up while the radio says it's ready, and
@@ -212,7 +238,7 @@ impl Uart {
         self.uart.init(BAUD);
         self.uart.fifo(true);
         self.uart.flow(true);
-        self.uart.dma(self.tx.is_some());
+        self.uart.dma(self.tx.is_some() || self.rx.is_some());
         self.link = rp_drv_brf6150::ll::Link::new();
         self.framer = Framer::default();
         self.ready = None;
@@ -259,7 +285,10 @@ impl Uart {
     /// The bytes waiting read until a whole packet is framed (its length,
     /// left in the framer) or none are left; sleep bytes answered.
     fn next(&mut self) -> Result<Option<usize>, Error> {
-        while let Some(b) = self.uart.read_byte() {
+        while let Some(b) = match self.rx.as_mut() {
+            Some(r) => r.next(&mut self.uart),
+            None => self.uart.read_byte(),
+        } {
             self.heard += 1;
             if let Some(n) = self.framer.push(b)? {
                 if n == 1 {
@@ -277,6 +306,21 @@ impl Uart {
         Ok(None)
     }
 
+    /// The receives by DMA from here on (R748).
+    pub fn give_rx(&mut self, rx: &'static mut Rx) {
+        self.rx = Some(rx);
+        self.uart.dma(true);
+    }
+
+    /// The receives by the CPU again, the channel stopped: before the
+    /// line is handed on or the radio powered down.
+    pub fn take_rx(&mut self) -> Option<&'static mut Rx> {
+        let r = self.rx.take()?;
+        r.stop(&mut self.uart);
+        self.uart.dma(self.tx.is_some() || self.rx.is_some());
+        Some(r)
+    }
+
     /// Every send finished (the line handed to a game, M7b: it sends on
     /// the same FIFO).
     pub fn finish_sends(&mut self) {
@@ -292,7 +336,7 @@ impl Uart {
     pub fn take_tx(&mut self) -> Option<Tx> {
         self.flush_tx();
         let t = self.tx.take();
-        self.uart.dma(false);
+        self.uart.dma(self.rx.is_some());
         t
     }
 
@@ -306,7 +350,7 @@ impl Uart {
         if self.tx.is_none() {
             self.tx = kept.take();
         }
-        self.uart.dma(self.tx.is_some());
+        self.uart.dma(self.tx.is_some() || self.rx.is_some());
         self.tx.is_some()
     }
 
@@ -505,11 +549,14 @@ impl Port for Uart {
     fn serial(&mut self, baud: u32, flow: bool) -> Result<(), Error> {
         // the bytes sent at the old speed first
         self.flush_tx();
+        if let Some(r) = self.rx.as_mut() {
+            r.stop(&mut self.uart);
+        }
         self.baud = baud;
         self.uart.init(baud);
         self.uart.fifo(true);
         self.uart.flow(flow);
-        self.uart.dma(self.tx.is_some());
+        self.uart.dma(self.tx.is_some() || self.rx.is_some());
         Ok(())
     }
 
@@ -872,6 +919,7 @@ pub fn open_port_with(
         card: None,
         fat: &mut [],
         board: None,
+        rx: None,
         // sends by DMA when the channel and its buffers are free
         tx: match rooms {
             Some(r) => rt::take_dma(rp_hal_pxa27x::dma_map::BTUART)

@@ -154,6 +154,16 @@ pub trait DmaRing {
     fn end_at(&mut self, at: usize) -> RingEnd;
 }
 
+/// An engine whose transfer from a device can be ended early and its bytes
+/// kept: a receive of unknown length (a UART's).
+pub trait DmaTake: DmaEngine {
+    /// Bytes the armed transfer has moved so far (0 with none armed).
+    fn moved(&mut self) -> usize;
+    /// Ends the armed transfer where it is: the bytes now in `buf`, the
+    /// buffer it was armed with (0 with none armed), which the CPU may read.
+    fn take(&mut self, buf: &mut [u8]) -> usize;
+}
+
 /// A device's FIFO looped into a ring in memory: [`DmaRing`]'s other
 /// direction (a microphone's samples coming in). The engine writes the
 /// ring round and round; the CPU reads behind it, a part at a time.

@@ -112,7 +112,7 @@ was the chip both times it was seen here.
 - **R13. The receive ring is flushed before a channel change or a JOIN.**
   Frames of the channel being left are given back unread and the chip
   takes its descriptors again before it is commanded: with the ring part
-  full those commands silenced the firmware (acx100.md; none of 12 flushed
+  full ENABLE_RX silences the firmware (acx100.md: 7 of 9; none flushed
   first). A join also sets its channel's receiver and transmitter before
   JOIN, since a chip just started again sends nothing on JOIN alone.
 
