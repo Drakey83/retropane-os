@@ -70,6 +70,13 @@ pub enum Kind {
 /// moment.
 pub const BOARD: bool = option_env!("RP_CRASH_BOARD").is_some();
 
+/// Built with `RP_CRASH_BOARD_DOCKED`: the same for an X51v with nobody
+/// beside it (quality audit C39's crash on the device). Only what the OS
+/// changes there every day: the backlight, the gamma table, the 3D clock
+/// and the decoder's clock on or off, their dividers kept. No CPLD bit:
+/// the amplifier could pop, and `0x1C` bit 2 is not proven.
+pub const BOARD_DOCKED: bool = option_env!("RP_CRASH_BOARD_DOCKED").is_some();
+
 /// The crash this build makes, from the build switches (the first set wins,
 /// in the order data, prefetch, undefined, SWI, run limit).
 pub const KIND: Kind = if option_env!("RP_CRASH_DATA").is_some() {
@@ -96,7 +103,7 @@ mod image {
     use rp_drv_pxa_uart::PxaUart;
     use rp_hal_pxa27x::rt;
 
-    use super::{BOARD, EIGHT, KIND, Kind, MARKER, UNMAPPED};
+    use super::{BOARD, BOARD_DOCKED, EIGHT, KIND, Kind, MARKER, UNMAPPED};
 
     /// `RP_CRASH_BOARD`: every kind of kept board state changed (see
     /// [`BOARD`]); `regs` the 2700G's window.
@@ -136,6 +143,38 @@ mod image {
         );
     }
 
+    /// `RP_CRASH_BOARD_DOCKED`: see [`BOARD_DOCKED`]. What was found is
+    /// logged beside what was written.
+    fn change_docked(regs: &mut rp_hal_pxa27x::Mmio) {
+        use rp_drv_mbx_display::{clock, reg};
+        use rp_drv_mved::{M24CLK, m24clk_on};
+        use rp_hal_api::RegisterBus;
+        let duty = rt::take_pwm0().map(|mut p| {
+            let was = p.read32(rp_drv_pxa_pwm::reg::DCR);
+            p.write32(rp_drv_pxa_pwm::reg::DCR, was / 2);
+            (was, p.read32(rp_drv_pxa_pwm::reg::DCR))
+        });
+        let g = regs.read32(reg::GFXGAM0);
+        regs.write32(reg::GFXGAM0, g ^ 0x0001_0101);
+        let m = regs.read32(clock::MBXCLK);
+        let other = if clock::has_3d(m) {
+            clock::two_d_only(m)
+        } else {
+            clock::with_3d(m)
+        };
+        clock::restore(regs, other);
+        let v = regs.read32(M24CLK);
+        regs.write32(M24CLK, if v & 1 == 0 { m24clk_on(v) } else { v & !1 });
+        let _ = writeln!(
+            rp_hal_x51v::devices::RunLog,
+            "{MARKER}: the board changed, (found, now): the backlight's duty {duty:x?}, gamma word 0 ({g:x}, {:x}), MBXCLK ({m:x}, {:x}), M24CLK ({v:x}, {:x})",
+            regs.read32(reg::GFXGAM0),
+            regs.read32(clock::MBXCLK),
+            regs.read32(M24CLK)
+        );
+        rp_hal_x51v::cardsink::flush();
+    }
+
     rp_image::entry!(main);
 
     fn main() -> ! {
@@ -156,12 +195,22 @@ mod image {
             if BOARD {
                 change_board(&mut regs);
             }
+            if BOARD_DOCKED {
+                change_docked(&mut regs);
+                // The plane is left alone: Windows Mobile's own is there.
+                crash()
+            }
             let wm = Plane {
                 offset: 0,
                 ..Plane::fullscreen(&X51V_VGA, PixelFormat::Rgb565)
             };
             Display::new(regs).enable(&X51V_VGA, &wm);
         }
+        crash()
+    }
+
+    /// The crash this build makes.
+    fn crash() -> ! {
         match KIND {
             Kind::Panic => panic!("deliberate test panic"),
             Kind::DataAbort => {

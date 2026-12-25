@@ -2990,7 +2990,29 @@ pub(crate) const BOARD_KINDS: [&str; 6] = [
 /// loader, recording the board at its first start, must put each kind back
 /// on the return and read it back as recorded.
 pub(crate) fn crash_board(root: &Path, loader: &Path) -> Result<(), String> {
-    let image = variant_image(root, "rp-crash", ("RP_CRASH_BOARD", "1"))?;
+    crash_board_with(root, loader, &[("RP_CRASH_BOARD", "1")], &BOARD_KINDS)?;
+    // The unattended device runs' two images: a panic, and a spin with
+    // interrupts off that only the run limit's FIQ ends.
+    let docked = &BOARD_KINDS[2..];
+    let on = ("RP_CRASH_BOARD_DOCKED", "1");
+    crash_board_with(root, loader, &[on], docked)?;
+    crash_board_with(root, loader, &[on, ("RP_CRASH_RUN_LIMIT", "1")], docked)
+}
+
+/// [`crash_board`] on its own (`emu-crash` runs it with the rest).
+pub fn boot_loader_crash_board(root: &Path) -> Result<(), String> {
+    let loader = raw_image(root, "rp-loader")?;
+    crash_board(root, &loader)
+}
+
+/// [`crash_board`] for one build: `kinds` must be put back, no other.
+fn crash_board_with(
+    root: &Path,
+    loader: &Path,
+    envs: &[(&str, &str)],
+    kinds: &[&str],
+) -> Result<(), String> {
+    let image = super::variant_image_envs(root, "rp-crash", envs)?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let output = boot(
@@ -3018,8 +3040,10 @@ pub(crate) fn crash_board(root: &Path, loader: &Path) -> Result<(), String> {
         .find(|l| l.contains("board: put back"))
         .ok_or_else(|| format!("crash board: nothing put back on the return:{output}"))?;
     for kind in BOARD_KINDS {
-        if !line.contains(&format!(" {kind};")) {
-            return Err(format!("crash board: `{kind}` not put back: {line}"));
+        if line.contains(&format!(" {kind};")) != kinds.contains(&kind) {
+            return Err(format!(
+                "crash board: `{kind}` put back, or not, against {kinds:?}: {line}"
+            ));
         }
     }
     if !line.ends_with("read back: as recorded") {
