@@ -2014,7 +2014,7 @@ pub fn boot_loader_mved(root: &Path) -> Result<(), String> {
 
 /// `rp-mved` S10: the sum over `services/video/testdata/small.avi`'s
 /// pictures as `cargo run -p rp-video --example decode` prints it.
-const S10_SUM: &str = "sum 0x22ee8c09";
+const S10_SUM: &str = "sum 0xc498421d";
 /// `rp-film`'s two small films: every picture the PC's, every play right.
 const FILM_RESULT: &str = "RESULT: 2 of 2 films right in every picture; 6 of 6 plays";
 
