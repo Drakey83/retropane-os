@@ -5077,3 +5077,74 @@ fn populars_dial_has_a_tall_tick_every_tenth_alone() {
         assert!(tall <= 1, "{tall} tall ones drawn alone at {needle}");
     }
 }
+
+/// R1112 (the owner, 2026-12-24: "its when the dial is being scrubbed to the
+/// right, it glitches on the left side"; `emu-radio`, 2026-12-25): on a list
+/// in its genres' order a tall tick stood at the dial's left edge wherever it
+/// was turned, and at the first station read while its page came. At every
+/// place on the dial, whichever page is read: a tall one at a tenth station
+/// and where a genre is known to begin, nowhere else.
+#[test]
+fn a_grouped_dials_tall_ticks_turn_with_it() {
+    use crate::dial_art::SCALE_INK;
+    const MID: i32 = 240;
+    let kind = |k: u32| match k {
+        0..=2 => "Lo-fi",
+        3..=77 => "Jazz",
+        _ => "Rock",
+    };
+    let (mut looked, mut began) = (0, 0);
+    for from in [0u32, 25, 50, 75, 100] {
+        let mut page = std::format!("T\t150\t{from}\t{}\t\n", from + 50);
+        for k in from..from + 50 {
+            page += &std::format!(
+                "Z\thttp://a/{k}\tSt {k}\t{}, Spain\t128K\t1\tradio:{k}\n",
+                kind(k)
+            );
+        }
+        for needle in from.saturating_sub(30)..(from + 60).min(150) {
+            let cx = ctx_full(0, Some(pics()), None);
+            let mut p = music_app(&cx);
+            p.show_music_tuner(page.as_bytes(), needle, &[]);
+            let f = draw_in(&mut p, &cx);
+            let mut stand = std::vec::Vec::new();
+            for c in f.cmds() {
+                let Cmd::Tint {
+                    r,
+                    color: SCALE_INK,
+                } = c
+                else {
+                    continue;
+                };
+                // (drawn tall, or a picture's tick made tall)
+                if r.w != 2 || !matches!(r.h, 12 | 51) {
+                    continue;
+                }
+                looked += 1;
+                stand.push(needle as i32 + (i32::from(r.x) - MID) / 6);
+                let off = i32::from(r.x) - MID;
+                assert_eq!(off % 6, 0, "off the scale at {needle}, x {}", r.x);
+                let k = needle as i32 + off / 6;
+                let starts = [0, 3, 78].contains(&k);
+                began += u32::from(starts);
+                assert!(
+                    k % 10 == 0 || starts,
+                    "station {k} is tall, the needle at {needle}, read from {from}"
+                );
+            }
+            // (one that begins on the dial, the station before it read)
+            for k in [3u32, 78] {
+                let on = k.abs_diff(needle) <= 36 && k > from && k < from + 50;
+                assert_eq!(
+                    stand.contains(&(k as i32)),
+                    on,
+                    "station {k}'s mark, the needle at {needle}, read from {from}"
+                );
+            }
+        }
+    }
+    assert!(
+        looked > 100 && began > 100,
+        "{looked} looked at, {began} begin"
+    );
+}
