@@ -1216,7 +1216,6 @@ impl Wifi {
                 // the generator still seeding: the join next pass
                 None => {
                     self.best = Some((bss, level));
-                    SEED_WANTED.store(true, core::sync::atomic::Ordering::Relaxed);
                 }
             }
         }
@@ -1852,15 +1851,6 @@ pub(crate) fn air() -> (u32, u32, bool) {
 }
 /// Whether Wi-Fi is on, for the radios' note Bluetooth sends.
 static ON: rt::Global<bool> = rt::Global::new(false);
-/// R888: a join held for the generator's seeding (today-0179: the saved
-/// network heard at 4.5 s, joined at 19 s, the seeding a quarter-slice a
-/// pass under the start's frames): its slices taken bigger meanwhile.
-static SEED_WANTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// Whether a join waits on the generator's seeding (R888).
-pub fn seed_wanted() -> bool {
-    SEED_WANTED.load(core::sync::atomic::Ordering::Relaxed)
-}
 /// The low battery's hold on the radio (`rp_wifi::low`).
 static LOW: rt::Global<rp_wifi::low::Guard> = rt::Global::new(rp_wifi::low::Guard::NEW);
 /// The owner's last switch of Wi-Fi, to be kept on the card.

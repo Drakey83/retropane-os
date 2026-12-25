@@ -571,7 +571,7 @@ pub(super) fn bt_rng(b: &mut Bt) -> Option<&mut rp_crypto::drbg::Generator> {
         // bytes asked before it was done), else the whole of it
         b.rng = match b.seeding.take() {
             Some(mut s) => {
-                s.run(u32::MAX, &mut log);
+                s.run_whole();
                 s.finish(&mut log)
             }
             None => rp_wifi_x51v::generator(&mut log),
@@ -1514,25 +1514,11 @@ pub(super) fn bt_pass(
     if bt_events(b, &evs, shell, card, ms) {
         out.act = Some(Action::OpenProgram(rp_shell::WIRELESS_PROGRAM));
     }
-    // ~3 ms of the generator's seeding a pass (96 ticks of the 32 kHz
-    // crystal), so the screen keeps moving (C113); a quarter
-    // of that while a frame is due (kit os-0025's log: 6 ms a pass,
-    // its samples two ticks apart, through every frame of a drag in
-    // the Wireless app for 4 s), the rest taken in the idle passes
-    // (R888: 10 ms a pass while a join waits on it, done in seconds)
-    // (R1099: a station waiting on it takes the join's pace in the idle
-    // passes, the ordinary one under frames)
-    let wanted = crate::osradio::active();
-    let frame = shell.needs_frame();
-    let ticks = if crate::oswifi::seed_wanted() || wanted && !frame {
-        320
-    } else if frame && !wanted {
-        24
-    } else {
-        96
-    };
+    // the generator's samples come by the timer's own interrupt, 2 s in
+    // all; the loop hashes what came since its last pass (C113, R888,
+    // R1099)
     if let Some(s) = b.seeding.as_mut()
-        && s.run(ticks, &mut RunLog)
+        && s.run()
         && let Some(s) = b.seeding.take()
     {
         b.rng = s.finish(&mut RunLog);

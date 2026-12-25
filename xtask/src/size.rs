@@ -2373,7 +2373,10 @@ pub const BUDGETS: &[Budget] = &[
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
-        max_zero: 29 * 1024,
+        // 32 KiB zeroed on 2026-12-25 (test image; Claude's call): the
+        // generator's ring, 2 KiB, filled by the crystal's interrupt
+        // (ADR-0029); 30,896 B measured.
+        max_zero: 32 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's sound step (ADR-0033 P-S4): rp-bthid's host, AVDTP,

@@ -1208,8 +1208,11 @@ pub fn disarm_run_limit() {
     t.write32(OMCR4, 0);
     t.write32(OSSR, 1 << 4);
     let mut i = intc();
-    i.disable(crate::soc::irq::OST_4_11);
-    i.route_fiq(crate::soc::irq::OST_4_11, false);
+    // (the generator's sampler shares the line: left to it while it runs)
+    if !jitter_on() {
+        i.disable(crate::soc::irq::OST_4_11);
+        i.route_fiq(crate::soc::irq::OST_4_11, false);
+    }
     if was {
         irq_enable();
     }
@@ -1218,9 +1221,13 @@ pub fn disarm_run_limit() {
 /// Routes the run limit's interrupt to FIQ and unmasks it. FIQ, not IRQ:
 /// a program spinning with interrupts off (IRQ masked) is still stopped,
 /// since RetroPane code never masks FIQ once its vectors are in place.
+///
+/// While the generator's sampler runs (2 s after a start, [`jitter_start`])
+/// the line it shares is an IRQ and the limit is seen there: a program
+/// stuck with IRQs masked in those seconds is the hardware watchdog's.
 fn route_run_limit() {
     let mut i = intc();
-    i.route_fiq(crate::soc::irq::OST_4_11, true);
+    i.route_fiq(crate::soc::irq::OST_4_11, !jitter_on());
     i.enable(crate::soc::irq::OST_4_11);
 }
 
@@ -2324,6 +2331,91 @@ pub fn irq_pool() -> ([u32; 8], u32) {
     out
 }
 
+/// ADR-0029's source A taken by the timer's interrupt ([`crate::jitter`]);
+/// touched only with IRQs masked.
+static mut JITTER: Option<crate::jitter::Jitter<'static>> = None;
+
+/// Runs `f` on the sampler and its channel, IRQs masked.
+fn with_jitter<T>(
+    f: impl FnOnce(&mut Option<crate::jitter::Jitter<'static>>, &mut crate::soc::OstChannels<Mmio>) -> T,
+) -> T {
+    let was = irq_save();
+    // SAFETY: IRQs masked, so the handler (its only other user) can't run;
+    // `OstChannels` touches channel 5 alone here.
+    let r = f(
+        unsafe { &mut *core::ptr::addr_of_mut!(JITTER) },
+        &mut crate::soc::OstChannels(ost_block()),
+    );
+    irq_restore(was);
+    r
+}
+
+/// Whether the sampler has the timer's shared line.
+fn jitter_on() -> bool {
+    with_jitter(|j, _| j.as_ref().is_some_and(crate::jitter::Jitter::on))
+}
+
+/// The line back to the run limit's way: FIQ if one is armed, else off.
+fn jitter_line_back() {
+    if run_limit_armed() {
+        route_run_limit();
+    } else {
+        intc().disable(crate::soc::irq::OST_4_11);
+    }
+}
+
+/// The samples between two drains: 31 ms of the crystal, a late frame's
+/// worth; more are lost, never waited for. (Only a program that samples
+/// carries it: the linker leaves it out of the rest.)
+static mut JITTER_RING: [u16; 1024] = [0; 1024];
+
+/// Starts sampling the 32 kHz crystal's ticks by interrupt
+/// (the caller holds [`take_ost_channels`]); false if its count can't be
+/// met. The cycle counter must run ([`cycle_counter_start`]).
+pub fn jitter_start() -> bool {
+    ensure_intc();
+    let was = irq_save();
+    // The line off FIQ before the first match is armed: it may still be
+    // the run limit's, and a match met there, IRQs masked or not, is an
+    // FIQ nobody asked for: a crash (emu-radios, 2026-12-25).
+    intc().route_fiq(crate::soc::irq::OST_4_11, false);
+    let on = with_jitter(|j, ost| {
+        // the sampler before, if any, gone first: the ring has one borrower
+        *j = None;
+        // SAFETY: borrowed only by the sampler in `JITTER`, just dropped.
+        let ring = unsafe { &mut *core::ptr::addr_of_mut!(JITTER_RING) };
+        j.insert(crate::jitter::Jitter::start(ring, ost)).on()
+    });
+    if on {
+        intc().enable(crate::soc::irq::OST_4_11);
+    } else {
+        jitter_line_back();
+    }
+    irq_restore(was);
+    on
+}
+
+/// The samples taken since the last call into `out`: how many, and whether
+/// the sampler still runs.
+pub fn jitter_drain(out: &mut [u16]) -> (usize, bool) {
+    with_jitter(|j, _| j.as_mut().map_or((0, false), |j| (j.drain(out), j.on())))
+}
+
+/// The sampler stopped and its line given back: the ticks missed and the
+/// samples lost to a full ring.
+pub fn jitter_stop() -> (u32, u32) {
+    let was = irq_save();
+    let r = with_jitter(|j, ost| {
+        j.take().map_or((0, 0), |mut j| {
+            j.stop(ost);
+            (j.missed, j.lost)
+        })
+    });
+    jitter_line_back();
+    irq_restore(was);
+    r
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn rp_irq_frame(frame: *const u32) {
     // First, before any dispatch: the timestamp, stirred into the pool.
@@ -2510,6 +2602,21 @@ fn rp_irq(frame: *const u32) {
         // SAFETY: as above.
         report_fault(Fault::RunLimit, unsafe { frame.add(16).read() });
     }
+    // The generator's sampler: its channel's match, on the same line.
+    let mut sampled = 0;
+    if pending & (1 << crate::soc::irq::OST_4_11) != 0 && jitter_on() {
+        sampled = 1 << crate::soc::irq::OST_4_11;
+        let c = last_irq_cycles();
+        let still = with_jitter(|j, ost| {
+            j.as_mut().is_some_and(|j| {
+                j.tick(ost, c);
+                j.on()
+            })
+        });
+        if !still {
+            jitter_line_back();
+        }
+    }
     if pending & (1 << crate::soc::irq::OST1) != 0 {
         // SAFETY: the IRQ handler is the only writer of TICKS (main code only
         // reads it), and TICK_PERIOD is set before the tick interrupt is enabled.
@@ -2570,7 +2677,8 @@ fn rp_irq(frame: *const u32) {
     } else {
         0
     };
-    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine);
+    let other =
+        pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | sampled);
     if other != 0 {
         // SAFETY: we're in the IRQ handler with IRQs masked, and main code
         // only touches DISPATCH with IRQs masked, so this access is exclusive.

@@ -42,6 +42,7 @@ pub mod heap;
 pub mod hosts;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod iwmmxt;
+pub mod jitter;
 pub mod mmu;
 pub mod pmu;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
