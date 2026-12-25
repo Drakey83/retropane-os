@@ -580,7 +580,8 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
         }
         args.extend(super::air::air_args());
         let ap = Some(std::thread::spawn(|| {
-            super::air::wpa2_ap(Duration::from_secs(90))
+            // past the longest run (it ends when the emulator closes the air)
+            super::air::wpa2_ap(Duration::from_secs(300))
         }));
         let extra: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = boot(
