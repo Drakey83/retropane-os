@@ -96,7 +96,8 @@ in the host tests (6,000 rounds in `lib/mpeg4`, 240 whole films in
   seven plays as they must be: every picture shown, held up and sought in.
   Its pictures were a level off the twin's here and there, which was the
   twin's transform: with the chip's own, all 18 logged ones are the PC's
-  byte for byte, and a second run held all 534: every one exact. Not
-  shown yet: that the one underrun some plays flag is only the plane's
-  switch-on. Numbers in 2700g.md
+  byte for byte, and a second run held all 534: every one exact. The
+  one underrun some plays flag is the plane's switch-on (a third run).
+  Not shown yet: that switching it on by the chip's list, at line 643,
+  ends it. Numbers in 2700g.md
   "Whole films".
