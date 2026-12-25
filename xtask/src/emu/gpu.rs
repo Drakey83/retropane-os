@@ -2012,6 +2012,10 @@ pub fn boot_loader_mved(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `rp-mved` S10: the sum over `services/video/testdata/small.avi`'s
+/// pictures as `cargo run -p rp-video --example decode` prints it.
+const S10_SUM: &str = "sum 0x22ee8c09";
+
 /// `rp-mved`'s two unattended runs for R618 and `rp-glesfeat`'s V5
 /// (`RP_GLESFEAT_V=2`), before any goes to the device: S6's fifth (`RP_MVED_S6=5`: the set-up word's size code 0 with
 /// select bits 3 and 5) and S8 (`RP_MVED_S8`: what sets `SINTSTAT`'s
@@ -2048,6 +2052,16 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
             "1",
             "S9",
             5,
+            "put back: the unit reset",
+        ),
+        // S10's two small films; the chip draws nothing here, its twin does
+        // (the sum of its pictures is checked below).
+        (
+            "rp-mved",
+            "RP_MVED_S10",
+            "small",
+            "S10 small",
+            2,
             "put back: the unit reset",
         ),
         // The fork has no 3D core: V5 is checked to come up and return.
@@ -2089,6 +2103,15 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
         // its whole frame as changed and the 64 KB run log fills: its
         // "put back" line is then among what was dropped.
         let full = log.contains("run log full");
+        // The film path and the twin, end to end: the sum `decode` gives on
+        // the PC (`services/video/examples/decode.rs`).
+        if flag == "RP_MVED_S10"
+            && !(log.contains(S10_SUM) && log.contains("by the twin: ran true, exact true"))
+        {
+            return Err(format!(
+                "mved {flag}: the twin's pictures are not the PC's:{log}"
+            ));
+        }
         if seen < count || !(full || log.contains(back)) {
             return Err(format!(
                 "mved {flag}: {seen} of {count} {want:?} lines, or the unit not put back:{log}"

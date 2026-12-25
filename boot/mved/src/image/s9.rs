@@ -43,7 +43,7 @@ use super::{
 };
 
 /// The decoder's registers through the 2700G's.
-struct Regs<'a>(&'a mut Mmio);
+pub(super) struct Regs<'a>(pub(super) &'a mut Mmio);
 
 impl Port for Regs<'_> {
     const TICKS_PER_MS: u32 = 3_250;
@@ -186,7 +186,7 @@ fn coefficients(
     (block, order, count)
 }
 
-fn fault(what: &str, e: Fault) {
+pub(super) fn fault(what: &str, e: Fault) {
     log!(
         "    {what}: {}",
         match e {
@@ -235,7 +235,7 @@ fn whole_macroblock(col: u32, row: u32, intra: bool) -> ([u32; 18], usize) {
     )
 }
 
-fn fill(vram: &mut [u8], at: usize, bytes: usize, v: u8) {
+pub(super) fn fill(vram: &mut [u8], at: usize, bytes: usize, v: u8) {
     let w = u32::from_le_bytes([v; 4]);
     for at in (at..at + bytes).step_by(4) {
         let _ = store32_volatile(vram, at, w);
@@ -245,13 +245,22 @@ fn fill(vram: &mut [u8], at: usize, bytes: usize, v: u8) {
 
 /// S9a. Whether every frame finished, and every sample was the ideal
 /// one's nearest level (ties aside).
-fn transform(unit: &mut Unit<Regs>, vram: &mut [u8], f: &Frame420) -> (bool, bool) {
+///
+/// Over any [`Port`], so the twin goes through it too: run mved-s9-0001
+/// read the screen instead of the frame, which no check without a decoder
+/// could see. `see` reads a byte of the memory the unit draws in; the
+/// reference there is all 128.
+pub(super) fn transform<P: Port>(
+    unit: &mut Unit<P>,
+    vram: &mut [u8],
+    f: &Frame420,
+    see: impl Fn(&mut Unit<P>, &[u8], usize) -> u8,
+) -> (bool, bool) {
     let job = Decode {
         frame: *f,
         out: OUT,
         reference: REF,
     };
-    fill(vram, REF, f.bytes(), 128);
     let mut exact = true;
     for (name, intra, n, most, seed) in TRANSFORMS {
         rt::check_in();
@@ -294,9 +303,9 @@ fn transform(unit: &mut Unit<Regs>, vram: &mut [u8], f: &Frame420) -> (bool, boo
         for b in 0..96 {
             let (block, ..) = coefficients((intra, n, most), b, &mut s);
             let want = idct::ideal(&block);
-            let at = place(f, b);
+            let at = OUT + place(f, b);
             for (k, &w) in want.iter().enumerate() {
-                let got = i32::from(byte(vram, at + (k / 8) * f.stride as usize + k % 8));
+                let got = i32::from(see(unit, vram, at + (k / 8) * f.stride as usize + k % 8));
                 let (near, tie) = idct::nearest(w);
                 let near = near + base;
                 if !(0..=255).contains(&near) {
@@ -323,7 +332,7 @@ fn transform(unit: &mut Unit<Regs>, vram: &mut [u8], f: &Frame420) -> (bool, boo
         if n == 0 {
             let _ = write!(RunLog, "    each block's first pixel:");
             for b in 0..96 {
-                let _ = write!(RunLog, " {}", byte(vram, place(f, b)));
+                let _ = write!(RunLog, " {}", see(unit, vram, OUT + place(f, b)));
             }
             log!();
         }
@@ -741,7 +750,8 @@ pub(super) fn run(
     };
     let mut unit = Unit::new(Regs(&mut *regs));
     step(vram, "STEP 1 OF 4: TRANSFORM");
-    let (ran, right) = transform(&mut unit, vram, f);
+    fill(vram, REF, f.bytes(), 128);
+    let (ran, right) = transform(&mut unit, vram, f, |_, vram, at| byte(vram, at));
     let a = judged(ran, right);
     step(vram, "STEP 2 OF 4: PICTURE EDGES");
     let (ran, right) = edges(&mut unit, vram, f);

@@ -712,6 +712,14 @@ pub const S8: bool = option_env!("RP_MVED_S8").is_some();
 /// under a minute.
 pub const S9: bool = option_env!("RP_MVED_S9").is_some();
 
+/// Whether this build runs S10 alone after S0 and S1 (`RP_MVED_S10`;
+/// device build `python tools/video/clips.py`, then `RP_MVED_S10=1 cargo
+/// xtask codegen-variant rp-mved s10`): ten generated films decoded on
+/// the chip, every picture compared with its software twin byte for byte,
+/// then timed as a player feeds them (`image/s10.rs`). Unattended, a few
+/// minutes.
+pub const S10: bool = option_env!("RP_MVED_S10").is_some();
+
 /// S5's cases: the name, and whether the chip's transform is on.
 pub const S5_CASES: [(&str, bool); 13] = [
     ("a: prediction + one coefficient 400 in block 0", true),
@@ -864,6 +872,7 @@ mod image {
         ($($t:tt)*) => {{ let _ = writeln!(RunLog, $($t)*); }};
     }
 
+    mod s10;
     mod s9;
 
     /// This image's version, in its first log line.
@@ -2451,7 +2460,32 @@ mod image {
             stages[1].name()
         );
 
-        if super::S9 {
+        if super::S10 {
+            let mut v = [Outcome::NotRun; 3];
+            if stages[1].go_on() {
+                v = s10::run(&mut e.regs, vram, |vram, what| {
+                    label(vram, &screen, ["RP-MVED: FILMS", what]);
+                });
+            } else {
+                log!("S1 didn't leave the unit idle: nothing tried");
+            }
+            label(vram, &screen, ["RP-MVED: DONE", "LOG ON THE CARD"]);
+            log!(
+                "{MARKER}: S0 {}, S1 {}, S10 drawn {}, exact {}, speed {}",
+                stages[0].name(),
+                stages[1].name(),
+                v[0].name(),
+                v[1].name(),
+                v[2].name()
+            );
+            for (off, v) in RESET_SEQUENCE {
+                write(&mut e.regs, off, v);
+                rt::delay_us(10);
+            }
+            e.regs.write32(M24CLK, clk0);
+            log!("put back: the unit reset, M24CLK 0x{clk0:x}");
+            rp_image::finish()
+        } else if super::S9 {
             let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
                 width: 64,
                 height: 64,

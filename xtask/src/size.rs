@@ -3168,6 +3168,16 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
     // the two had drifted apart, and a check's variant 5.5 KB over the OS
     // failed here while `check` passed it, 2026-12-17)
     let steps = if record != 0 { 8 * 1024 } else { 0 };
+    // The films' build carries two small ones and the decoder's 60 KB of
+    // state: a test's data, no image's code (2026-12-25).
+    let films = elf_path
+        .components()
+        .any(|c| c.as_os_str() == "rp_mved_s10");
+    let (record, steps) = if films {
+        (64 * 1024, 160 * 1024)
+    } else {
+        (record, steps)
+    };
     if s.load > b.max_load + steps || s.zero > b.max_zero + record {
         return Err(format!(
             "{} ({}) exceeds its size budget (ADR-0005): {} B loaded (budget {} + {steps} for a check's steps), {} B zeroed RAM (budget {} + {record})",
