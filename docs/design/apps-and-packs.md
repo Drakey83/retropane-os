@@ -673,7 +673,8 @@ Taliscale app is not needed at all". So way C is wanted now, with these addition
   once, not through LegacySync's sealed link first). So its way out is any exit
   node of his tailnet: LegacySync's own node, or a PC with the official app.
   A dropped tunnel stops everything and says so (his pick, the same day).
-  Asked, not answered yet: when it is on.
+  When it is on: a plain switch, and an "Automatic away from home" setting that
+  starts off (his pick, the same day).
 - **To prove first:** that an embedded node can be an exit node (search results
   show forks doing it, no Tailscale document found); the Axim's RAM, speed and
   battery with every byte encrypted; that it fits in ROM.
