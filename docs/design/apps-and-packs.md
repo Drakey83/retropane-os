@@ -672,7 +672,8 @@ Taliscale app is not needed at all". So way C is wanted now, with these addition
   through Tailscale app"; and the Axim is a **real Tailscale device** (way C at
   once, not through LegacySync's sealed link first). So its way out is any exit
   node of his tailnet: LegacySync's own node, or a PC with the official app.
-  Asked, not answered yet: what a dropped tunnel does, and when it is on.
+  A dropped tunnel stops everything and says so (his pick, the same day).
+  Asked, not answered yet: when it is on.
 - **To prove first:** that an embedded node can be an exit node (search results
   show forks doing it, no Tailscale document found); the Axim's RAM, speed and
   battery with every byte encrypted; that it fits in ROM.
