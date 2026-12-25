@@ -130,7 +130,7 @@ pub fn deci_c(raw: u16) -> Option<i32> {
 }
 
 /// What the battery's heat asks of the OS (R741, Dell's driver's jobs as
-/// the floor, R740): its charge rate cut above 45 C (GPIO68 cleared, as
+/// the floor, R740): its charge rate cut above 45 C (GPIO36 cleared, as
 /// Dell's driver does), and above 63 C on two readings in a row the device
 /// put to rest (Dell forces a suspend; ours, which has no suspend yet, puts
 /// the screen out and says why). Nothing acts on a reading the touch

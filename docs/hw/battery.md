@@ -24,7 +24,7 @@ gauge and the charger's supervisor**. It loops forever, roughly every
 2. Works out the battery type, temperature, voltage and current.
 3. Reads the charger's state pins and the external power pin.
 4. Computes the percentage (its own model, below) and smooths it.
-5. Sets the main charge rate (GPIO68) and, every 30 s, the backup
+5. Sets the main charge rate (GPIO36) and, every 30 s, the backup
    cell's charger (CPLD `0x1A` bit `0x0002`).
 6. Raises the low, very low, critical and over-temperature notices.
 
@@ -35,7 +35,7 @@ gauge and the charger's supervisor**. It loops forever, roughly every
 | External power | GPIO11 level (driver's GPIO table) | 0 = external power in (the dock's power cable) | D; P on the X50v (udc.md) |
 | Charging | GPIO93 level (`GPLR2` `0xA8E00008` bit 29) | 0 = the charger is charging | D |
 | Charger idle / on battery | GPIO88 level (`GPLR2` bit 24) | with external power in and GPIO93 high: 0 = charge done (the driver shows 100%) | D |
-| Charge current select | GPIO68 output (`GPSR2`/`GPCR2` bit 4) | set only for battery type 3, and cleared above 45.0 °C; clear for the other types | D |
+| Charge current select | GPIO36 output (`GPSR1` `0x40E0001C` / `GPCR1` `0x40E00028`, bit 4; `FUN_023e2fb8`, and the OAL's `0x8c2536b8`) | set only for battery type 3, and cleared above 45.0 °C; clear for the other types | D |
 | **Backup battery charger (most likely)** | CPLD `0x1A` bit `0x0002` (shadow slot 6) | 1 = charging. Read from the machine code: `FUN_023e2f8c` passes slot 6, mask 2 to the board-bit set/clear helpers; its only caller is the routine that fills Windows' **backup** battery fields (`BackupBatteryVoltage`, `BackupBatteryLifePercent`, `BackupBatteryFlag`, offsets `0x30`, `0x0E`, `0x0D` of the power status at `0xAC006100`) | D (code) |
 
 **Warning (cpld.md, 2026-10-16):** clearing CPLD `0x1A` bit `0x0002` (or `0x14` bit 3: that run cleared both, so which is unknown)
@@ -69,12 +69,21 @@ resistance and voltage-to-percent table:
 | 3 | 6280-10950 | `0xA5` = 165 | 12% | 7% | 3.510 3.673 3.695 3.750 3.850 V |
 
 Type 3 has the lowest resistance, its own low-battery levels (and its "low" flag below 10% where the others have 20%), and is
-the only type that gets GPIO68 (the higher charge current, likely the
+the only type that gets GPIO36 (the higher charge current, likely the
 extended 2200 mAh pack; types 0 and 1 the standard 1100 mAh). **The
 owner's pack is type 0** (2026-12-25, from wifistart-104 to -110's seven
 surveys: raw 497-505, 3,640-3,699 scaled; an earlier note here gave the
-thermistor's 755 as the ID): GPIO68 stays low for it, so the 45 °C cut has
+thermistor's 755 as the ID): GPIO36 stays low for it, so the 45 °C cut has
 nothing to lower on this unit.
+
+**Corrected 2026-12-25: the rate's pin is GPIO36, not GPIO68** (this page
+and the OS had 68 since 2026-12-12: the register taken for the third GPIO
+bank's). Checked by the same block's voltage pins: the OAL sets GPIO38 with
+bit 6 of the same `0x40E0001C`. It agrees with cf.md: Windows Mobile leaves
+GPIO36 an output at 0 on this unit (type 0), and the Axim wiki saw it go to
+1 with the charger. The heat guard never acted on 68 in a kit: until
+ae6b0c51 no reading was trusted, and that commit's branch holds this fix
+too (merge them together).
 
 ## The touch chip's reference (2026-12-25, P)
 
@@ -180,7 +189,7 @@ until the pack is replaced; milliamps do.
 |---|---|---|---|---|
 | over-temperature | 63.0 °C, two passes in a row | below 60.0 °C | **the device is forced to sleep**: at the end of that pass the driver waits 3 s (`Sleep(3000)`) then calls `SetSystemPowerState(NULL, POWER_STATE_SUSPEND, POWER_FORCE)` (`0x200000`, `0x1000`, read from the machine code at `0x23e1404`); `BatteryOverTempNotification` names it to the shell | D (code) |
 | hot | 48.0 °C | below 48.0 °C | still to trace | D |
-| charge-current cut | 45.0 °C | below 45.0 °C | GPIO68 cleared (slower charging when hot) | D |
+| charge-current cut | 45.0 °C | below 45.0 °C | GPIO36 cleared (slower charging when hot) | D |
 | cold | below -1.0 °C | above -1.0 °C | still to trace (charging below 0 °C damages a lithium cell) | D |
 
 **RetroPane's (R741, 2026-12-12, `shell/today/src/osbatt.rs`):** the
@@ -193,7 +202,7 @@ is checked against the touch chip's own two-current thermometer
 it is logged and not acted on, so the divider (the one part of the
 conversion still to prove on the X51v) can never slow the charger or
 rest the device by mistake. The limits are Dell's: over 45 C the charge
-rate's pin (GPIO68) is lowered if it was high and put back as found
+rate's pin (GPIO36) is lowered if it was high and put back as found
 under 44 C (RetroPane never raises it: Dell does for battery type 3
 only, and the owner's pack's type is unconfirmed); over 63 C on two
 readings in a row the device rests (the standby face, the light down,
@@ -222,7 +231,7 @@ the pack out), and that the bit is the backup cell's charger.
 **The main charger** has no switch in this driver: the charge itself
 runs in hardware whenever external power is in. The driver reads its
 two state pins (GPIO93 charging, GPIO88 done), sets the charge rate
-(GPIO68, battery type 3 only, cut above 45 °C), shows 99% until done,
+(GPIO36, battery type 3 only, cut above 45 °C), shows 99% until done,
 and forces the device to sleep above 63 °C. Whether the hardware also
 stops charging when hot or cold by itself is still to find (the
 charger chip is unidentified).
@@ -347,11 +356,9 @@ CPU governor, the backup cell's charger. Still open:
   2026-12-25);
 - the "hot" (48 °C) and "cold" (-1 °C) flags: set, and no reader found
   in this driver (they reach Windows' power status, or nothing);
-- requester 2 (who sends it: not a8's battdrvr or nleddrvr; the OAL
-  itself, or a driver through another path) and what each pattern
-  looks like (a watched run with photos);
-- the OAL's suspend and resume (clocks.md section 3 has the sleep
-  modes; the wake set-up is still unread). `PowerStateManager.dll` is
+- what each light pattern looks like (a watched run with photos).
+  Requester 2 is found (`0x8c257c60`, below);
+- `PowerStateManager.dll` is
   not a power path: it is HTC's media helper, keeping Windows Mobile in
   "unattended" mode (screen off, music on) while a wired headset or a
   Bluetooth A2DP headset is connected (its strings; the floor for
@@ -359,6 +366,22 @@ CPU governor, the backup cell's charger. Still open:
 - every fact above proven on the X51v by a watched run: the charger's
   pins as the dock's power goes in and out, the backup cell's reading
   with the pack out, the governor's speeds against the meter.
+
+## The kernel's own charging, while the device sleeps (D, code, 2026-12-25)
+
+The driver is stopped in suspend, so the OAL wakes for the charger's pins and
+does the charging itself (`0x8c257c60`, from the suspend's wake path):
+
+- the light's requests: **2 = charging, 3 = charged**, 3 + n = the charger's
+  fault n (`0xAC00615B`);
+- the rate's pin (GPIO36): high below 45.0 C, low from 45.0 C, high again at
+  41.9 C or less. A wider band than the driver's own, which has none;
+- the driver's percentage is kept and set to 100 when the charger says done
+  above 4,099 mV.
+
+**For ours:** the guard's release at 44 C is narrower than this; no change
+until the X51v shows the rate flapping. Charging in our own standby needs no
+wake for the rate on a type 0 pack, whose pin stays low.
 
 ## How we beat it (rule 0, the owner 2026-12-12: best battery life)
 

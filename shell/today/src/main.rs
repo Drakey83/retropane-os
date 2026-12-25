@@ -1600,14 +1600,14 @@ mod image {
         }
     }
 
-    /// The charge rate's pin (R741, Dell's driver: GPIO68, the higher
+    /// The charge rate's pin (R741, Dell's driver: GPIO36, the higher
     /// current, cleared above 45 C): only ever lowered while hot and put
     /// back as found after; never raised by RetroPane (Dell raises it for
     /// one battery type only, and which type the owner's pack is isn't
     /// confirmed), and never touched unless it is already an output.
     #[inline(never)]
     fn battery_rate(gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>, cut: bool, was: &mut Option<bool>) {
-        const RATE: u8 = 68;
+        const RATE: u8 = 36;
         let mut g = gpio.borrow_mut();
         if !g.is_output(RATE) {
             return;
