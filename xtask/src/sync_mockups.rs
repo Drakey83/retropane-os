@@ -14,6 +14,7 @@
 //! Each with the PC there and with it away.
 #![allow(
     clippy::too_many_lines,
+    clippy::type_complexity,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss

@@ -12,6 +12,7 @@
 //!   connected to; a tap on one connects or drops it.
 #![allow(
     clippy::too_many_lines,
+    clippy::type_complexity,
     clippy::cast_precision_loss,
     clippy::many_single_char_names
 )] // mock-up drawing: one sheet a function; pictures painted on the PC
