@@ -48,11 +48,14 @@ programs share, or what must be checked, goes to the rest of the OS.
 | A function we lack | Start anyway, stop only if it is used | Refuse to start |
 | Programs that change their own code | Allowed | Blocked |
 | Files | Their own folder and the user's documents and cards; system files and settings changed in a private copy | Asking the first time; their own folder only |
+| Network | Allowed without asking (told the same day, after the six) | |
+| Looks | As the program's designers made it, not restyled (the same) | Our glass around or inside it |
 
 The rules below carry these out. Told to him beside the sheet, not one of the
 six: the numbers come from the published list (rule 2). Not put to him: how
-faults are served (rule 6), which follows from the first and fifth picks, and
-network use (R1125). Looks come with mock-ups (R1124).
+faults are served (rule 6), which follows from the first and fifth picks. The
+message when a program stops, and a small program's place on the screen, come
+with mock-ups (R1124).
 
 ## Decision
 

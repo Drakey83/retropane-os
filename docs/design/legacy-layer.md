@@ -13,9 +13,9 @@ An old program is a file that asks for numbered functions of Windows Mobile.
 We put the program in a sandbox of its own and lay our versions of those
 functions **right beside it**, so most of what it asks is an ordinary
 function call: no message, no waiting for another part of the OS. It draws
-into a picture of its own. The shell shows that picture as one of its
-windows, with our glass around it, and stays in charge: if the program hangs
-or crashes, its last picture stays up, the close button still works, and
+into a picture of its own. The shell shows that picture as the program's
+designers made it, unchanged, and stays in charge: if the program hangs
+or crashes, its last picture stays up, it can still be closed, and
 nothing else notices.
 
 ```
@@ -169,8 +169,9 @@ control of its own process.**
 **Never locked out:** no signature is asked for, writable code runs, and an
 unknown function is a refused call or a named stop, not a refused program.
 **Not protected:** the user's documents and cards, which such a program may
-change, as on Windows Mobile (the owner's pick, 2026-12-25). Network use is
-R1125.
+change, as on Windows Mobile (the owner's pick, 2026-12-25). **The network**
+it may use without asking (the owner, 2026-12-25: "yes they can use the
+network"); that goes through our own stack, whose checks hold for it too.
 
 ## Budgets
 
@@ -219,9 +220,14 @@ and its `HI_RES_AWARE` exception, setup DLLs' four functions.
 In [ROADMAP](../ROADMAP.md) phase 4 (L0 to L8), smallest program first, each
 with the program that proves it.
 
-## For the owner: looks only
+## Looks
 
-Nothing to pick yet. Three things will need mock-ups when their stage comes
-(R1124): an old program's window in Modern and in Classic glass; the message
-when a program stops or needs something we lack; how a 240 x 320 program sits
-on the 480 x 640 screen with our bars.
+**An old program looks as its designers made it** (the owner, 2026-12-25:
+"they should look like how their designers created them to look"). Its
+windows, menus, buttons and dialogs are not restyled, in Modern or in
+Classic. The standard ones, which Windows Mobile drew for it, are drawn by us
+as such programs expect them, with our own artwork (CLEANROOM.md).
+
+Two things are RetroPane's own and need mock-ups when their stage comes
+(R1124): the message when a program stops or needs something we lack, and how
+a 240 x 320 program sits on the 480 x 640 screen with our bars.
