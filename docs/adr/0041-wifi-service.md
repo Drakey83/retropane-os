@@ -90,6 +90,25 @@ Rule 0: phones do keep an address a network (a finding), and ask for the
 last lease; ours does it in 128 bytes with the names left out, and waits
 1 s, not the RFC's doubling 3, when the router keeps silent.
 
+R888 (2026-12-25, Claude's call, the owner's delegation 2026-11-30), from
+night-radios-0001 on the X51v:
+
+- **R12. A join that failed for a reason that passes is made again at once,
+  not after 5 s and a scan.** Two such reasons, three tries between them
+  (then the rest and the scan as before): *refused for now* (status 30: the
+  access point still holds our last association under protected management
+  frames, as after a reset or a silence with no goodbye) is asked again
+  when its Timeout Interval element says, 1 s if it names none and 10 s at
+  most; *no answer at all* (to the join's frames, or to the chip's own
+  JOIN) starts the chip again first (0.36 s), since the network was heard a
+  moment before and the firmware is known to fall silent (R652; two of
+  eight joins that night). A wrong password and every other refusal stay
+  as they were.
+
+Rule 0: 802.11 names the comeback time and leaves the rest to the station;
+ours also suspects its own chip first, which no standard says, because it
+was the chip both times it was seen here.
+
 ## Rule 0
 
 Windows Mobile's stack answers ARP in TCP/IP, above the NDIS miniport,

@@ -555,6 +555,31 @@ impl<B: RegisterBus> Radio<B> {
         Ok(n)
     }
 
+    /// Every frame waiting given back unread and the chip left up to 5 ms
+    /// to take the descriptors again, so the command that follows doesn't
+    /// meet a full ring (R652). How many there were.
+    ///
+    /// # Errors
+    ///
+    /// The chip's error reading the ring.
+    pub fn flush(&mut self, clock: fn() -> u64) -> Result<u32, Error> {
+        let mut p = self.pause;
+        let (mut n, t) = (0, clock());
+        loop {
+            while n < 4 * RECLAIMS
+                && let Some(f) = self.chip.rx_take(self.rings.rx_desc(self.next), &mut p)?
+            {
+                let _ = self.chip.rx_give_back(&f, &mut p);
+                self.next = (self.next + 1) % self.rings.rx_n;
+                n += 1;
+            }
+            if self.chip.rx_state(&mut p)? == (0, 0) || clock().wrapping_sub(t) > 5_000 {
+                return Ok(n);
+            }
+            p();
+        }
+    }
+
     /// JOIN `bss` (the firmware follows it from here); its management
     /// frames go at 1 Mbit/s until [`Radio::joined`].
     ///

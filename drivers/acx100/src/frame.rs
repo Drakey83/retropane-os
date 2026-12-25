@@ -690,9 +690,53 @@ pub fn parse_answer(f: &[u8], sta: &[u8; 6], bssid: &[u8; 6]) -> Option<Answer> 
     }
 }
 
+/// The status that means "refused for now" (802.11-2020 9.4.1.9: the
+/// station is still associated here under protected management frames).
+pub const STATUS_LATER: u16 = 30;
+
+/// How long the association response `f` asks to be left before the next
+/// request, in ms: its Timeout Interval element (56) of the kind
+/// "association comeback" (3), in 1,024 us units; 1 s where it names none,
+/// and never more than 10 s (a hostile value can't put the network off).
+#[must_use]
+pub fn later_ms(f: &[u8]) -> u16 {
+    let mut at = HEADER + 6;
+    while let Some(&[id, len]) = f.get(at..at + 2) {
+        let Some(v) = f.get(at + 2..at + 2 + usize::from(len)) else {
+            break;
+        };
+        if let (56, &[3, a, b, c, d]) = (id, v) {
+            let ms = u64::from(u32::from_le_bytes([a, b, c, d])) * 1024 / 1000;
+            return ms.clamp(50, 10_000) as u16;
+        }
+        at += 2 + usize::from(len);
+    }
+    1000
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_for_now_says_how_long_and_can_t_say_for_ever() {
+        let mut f = vec![0u8; HEADER];
+        f[0] = ASSOC_RESPONSE;
+        f.extend_from_slice(&[1, 0, 30, 0, 0, 0]);
+        assert_eq!(later_ms(&f), 1000, "none named");
+        f.extend_from_slice(&[1, 2, 0x82, 0x84]);
+        let bare = f.clone();
+        f.extend_from_slice(&[56, 5, 3, 0xC8, 0, 0, 0]);
+        assert_eq!(later_ms(&f), 204, "200 units");
+        let n = f.len();
+        f[n - 1] = 0xFF;
+        assert_eq!(later_ms(&f), 10_000);
+        f.truncate(n - 1);
+        assert_eq!(later_ms(&f), 1000, "cut short: not read past its end");
+        let mut other = bare;
+        other.extend_from_slice(&[56, 5, 1, 0xC8, 0, 0, 0]);
+        assert_eq!(later_ms(&other), 1000, "another kind of interval");
+    }
 
     fn heard(rates: &[u8], cap: u16) -> Bss {
         let mut el = vec![0, 4];

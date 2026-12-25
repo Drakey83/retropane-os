@@ -7,14 +7,17 @@
 //!    store the Wireless app writes, else `network.txt`) from the card.
 //! 2. ADR-0029's generator, timed.
 //! 3. The chip up; three whole scans (R942: a start that hears nothing).
+//!    Then a command sent after the receive ring was left unread, as the
+//!    driver sends it and with the ring flushed first: which of them the
+//!    firmware falls silent after (R652, met in this image's first run).
 //! 4. Five joins of the saved network, timed part by part (R888): asking
 //!    for any address, twice for the one it had, for any again, and as a new
 //!    station (our address changed without a new bring-up).
 //! 5. Pings; a look round the other channels while joined, the access point
 //!    told we doze meanwhile (R888: whether a quick join can leave the list
-//!    of networks for later); then the ring left unread 400 ms, which makes the chip's
-//!    firmware restart itself, and the association carried on (R935), three
-//!    times.
+//!    of networks for later); then the ring left unread until the chip's
+//!    firmware restarts itself (3 s at most: the first run's 400 ms didn't),
+//!    and the association carried on (R935), three times.
 //! 6. The access point gone quiet (the receiver put on another channel):
 //!    how long until the session says so, and the join after it (R935).
 //! 7. Power save off, every beacon, every fifth (R693): pings, and how much
@@ -48,6 +51,7 @@ mod image {
     use rp_bt_x51v::{Power, Uart, ask, ask_with, bring_up_on};
     use rp_crypto::drbg::Generator;
     use rp_drv_acx100::frame::Bss;
+    use rp_drv_acx100::join::Why;
     use rp_drv_acx100::{Image, MAX_FRAME, Window};
     use rp_drv_brf6150::{Port, h4, hci};
     use rp_drv_cpld::Cpld;
@@ -60,7 +64,7 @@ mod image {
     use rp_net::arp::{self, Arp};
     use rp_net::ip;
     use rp_wifi::radio::{self, Air, Counts, Event, Out, Radio};
-    use rp_wifi::session::Session;
+    use rp_wifi::session::{Down, Session};
     use rp_wifi_x51v as board;
     use rp_wlan::ccmp::snap;
 
@@ -89,7 +93,7 @@ mod image {
     const RUN_MS: u64 = 6 * 60 * 1000;
     /// The ring left unread this long restarts the firmware (acx100.md:
     /// about 150 ms with frames arriving).
-    const UNREAD_MS: u32 = 400;
+    const UNREAD_MS: u32 = 3000;
     /// The pings' payloads: small, and nearly a whole Ethernet frame.
     const DATA: [u8; 1400] = {
         let mut a = [0u8; 1400];
@@ -175,6 +179,7 @@ mod image {
     }
 
     static BUFS: rt::Slot<Bufs> = rt::Slot::new();
+    static PORT: rt::Slot<Uart> = rt::Slot::new();
     static SESSION: rt::Slot<Option<Session<'static>>> = rt::Slot::new();
 
     /// The saved network's passphrase, wiped at the end.
@@ -276,6 +281,17 @@ mod image {
             }
         }
 
+        /// The frames heard in `ms`, no session: how many.
+        fn count(&mut self, ms: u64) -> u32 {
+            let (mut n, end) = (0, now_ms() + ms);
+            while now_ms() < end {
+                n += self.r.hear(&mut self.bufs.rx, &mut |_, _| {}).unwrap_or(0);
+                rt::delay_us(1000);
+                rt::check_in();
+            }
+            n
+        }
+
         /// The chip started again under the session (R8).
         #[inline(never)]
         fn heal(&mut self) -> Result<u64, (radio::Stage, rp_drv_acx100::Error)> {
@@ -370,6 +386,34 @@ mod image {
                 self.counts
             );
             up && self.gateway(out)
+        }
+
+        /// [`Self::join`] as the OS does it: refused for now, the time
+        /// the access point names waited out; no answer at all, the chip
+        /// started again; six tries at most.
+        #[inline(never)]
+        fn join_well(&mut self, out: &mut Log<'_, '_>, ask: Option<[u8; 4]>) -> bool {
+            for _ in 0..6 {
+                if self.join(out, ask) {
+                    return true;
+                }
+                match self.s.as_ref().and_then(Session::down) {
+                    Some(Down::Join(Why::Later(ms))) => {
+                        let _ = writeln!(out, "  refused for now: again in {ms} ms");
+                        let end = now_ms() + u64::from(ms);
+                        while now_ms() < end {
+                            let _ = self.r.flush(clock_us);
+                            nap(NAP_US);
+                        }
+                    }
+                    down => {
+                        *self.s = None;
+                        let e = self.heal();
+                        let _ = writeln!(out, "  ({down:?}) the chip started again: {e:?} us");
+                    }
+                }
+            }
+            false
         }
 
         /// The gateway's address on the link.
@@ -858,6 +902,7 @@ mod image {
     /// Steps 4 to 7.
     #[inline(never)]
     fn wifi_steps<B: RegisterBus>(out: &mut Log<'_, '_>, w: &mut Wifi<B>) {
+        full_ring(out, w);
         out.step(4, "five joins, timed");
         let mut had = None;
         for (ask, new) in [
@@ -877,12 +922,12 @@ mod image {
                 let e = w.r.station(w.sta);
                 let _ = writeln!(out, "  a new station now ({e:?}):");
             }
-            let up = w.join(out, had.filter(|_| ask));
+            let up = w.join_well(out, had.filter(|_| ask));
             if up {
                 had = Some(w.addr);
             }
         }
-        if !w.s.as_ref().is_some_and(Session::up) && !w.join(out, None) {
+        if !w.s.as_ref().is_some_and(Session::up) && !w.join_well(out, None) {
             let _ = writeln!(out, "  no join: the steps that need one left out");
             return;
         }
@@ -892,15 +937,18 @@ mod image {
         look_round(out, w);
         for k in 1..=3 {
             let heals = w.heals;
-            for _ in 0..UNREAD_MS / 10 {
+            // until it restarts, seen by its one status bit
+            let (mut fell, mut ms) = (false, 0);
+            while !fell && ms < UNREAD_MS {
                 rt::delay_us(10_000);
                 rt::check_in();
+                ms += 10;
+                fell = w.r.restarted();
             }
-            let fell = w.r.restarted();
             let r = w.heal();
             let _ = writeln!(
                 out,
-                "  {k}: the ring unread {UNREAD_MS} ms: the chip {}, started again: {r:?} us",
+                "  {k}: the ring unread {ms} ms: the chip {}, started again: {r:?} us",
                 if fell { "restarted" } else { "kept running" }
             );
             w.pings(out, "after it", 10);
@@ -927,11 +975,7 @@ mod image {
             w.s.as_ref().and_then(Session::down),
             (clock_us() - t) / 1000
         );
-        for _ in 0..3 {
-            if w.join(out, had) {
-                break;
-            }
-        }
+        w.join_well(out, had);
         if w.s.as_ref().is_some_and(Session::up) {
             w.pings(out, "after it", 10);
         }
@@ -974,6 +1018,52 @@ mod image {
         {
             let _ = w.r.send(&w.bufs.out[..n]);
         }
+    }
+
+    /// What a command does when the receive ring is full or nearly (R652's
+    /// silence, met twice in night-radios-0001): the network's channel
+    /// heard, the ring left unread, then the channel's two commands, as
+    /// the driver sends them or with the ring flushed and taken back first.
+    #[inline(never)]
+    fn full_ring<B: RegisterBus>(out: &mut Log<'_, '_>, w: &mut Wifi<B>) {
+        let ch = w.bss.channel;
+        let mut pause = || rt::check_in();
+        // (runs, silent after) for each way
+        let mut sums = [(0u32, 0u32); 2];
+        for unread in [0u64, 60, 120, 180, 240, 400] {
+            for way in [0usize, 1, 0, 1] {
+                let _ = w.r.tune(ch);
+                let before = w.count(200);
+                rt::delay_us(1000 * unread as u32);
+                let held = w.r.chip().rx_state(&mut pause);
+                let fell = w.r.restarted();
+                let flushed = (way == 1).then(|| w.r.flush(clock_us));
+                let after_flush = w.r.chip().rx_state(&mut pause);
+                let e = w.r.tune(ch);
+                let first = w.count(400);
+                let then = w.count(400);
+                let silent = e.is_err() || then == 0;
+                sums[way].0 += 1;
+                sums[way].1 += u32::from(silent);
+                if silent || fell || unread >= 180 {
+                    let _ = writeln!(
+                        out,
+                        "    unread {unread} ms, {}: heard {before}; (held, given back) {held:?}, restarted {fell}; flushed {flushed:?} {after_flush:?}; the command {e:?}; then {first} and {then} frames, restarted {}",
+                        if way == 1 { "flushed" } else { "as sent" },
+                        w.r.restarted()
+                    );
+                }
+                if silent || w.r.restarted() {
+                    let _ = w.heal();
+                }
+                rt::check_in();
+            }
+        }
+        let _ = writeln!(
+            out,
+            "  a command after an unread ring: as the driver sends it {} silent of {}, flushed first {} of {}",
+            sums[0].1, sums[0].0, sums[1].1, sums[1].0
+        );
     }
 
     /// Every other channel listened to for a beacon interval while joined:
@@ -1044,9 +1134,7 @@ mod image {
             rp_bt_x51v::power_down(gpio, cpld);
         }
         let t = clock_us();
-        let Some(mut port) =
-            bring_up_on(out, 5, gpio, cpld, room, Power::Up, Some(&mut Read(script)))
-        else {
+        let Some(port) = port_up(out, gpio, cpld, script, room) else {
             let _ = writeln!(out, "  Bluetooth didn't come up");
             return;
         };
@@ -1054,22 +1142,22 @@ mod image {
         if let Some(w) = w.as_deref_mut() {
             // its ring went unread while Bluetooth started
             w.serve(200, &mut |_| false, &mut || {});
-            shared(out, &mut port, w);
+            shared(out, port, w);
         }
         out.step(9, "Bluetooth's send queue, by its own loopback");
-        loopback(out, &mut port, w.as_deref_mut());
+        loopback(out, port, w.as_deref_mut());
         out.step(10, "three searches");
         for k in 1..=3 {
             let mut hunt = Hunt::default();
             let t = clock_us();
-            let asked = hunt.start(&mut port, 4);
+            let asked = hunt.start(port, 4);
             while !hunt.over && clock_us() - t < 8_000_000 {
                 match w.as_deref_mut() {
                     Some(w) => {
-                        w.serve(10, &mut |_| false, &mut || hunt.pump(&mut port));
+                        w.serve(10, &mut |_| false, &mut || hunt.pump(port));
                     }
                     None => {
-                        hunt.pump(&mut port);
+                        hunt.pump(port);
                         rt::delay_us(5_000);
                     }
                 }
@@ -1091,6 +1179,20 @@ mod image {
             port.stuck, port.held_ms, port.cts_wakes, port.slept
         );
         port.finish_sends();
+    }
+
+    /// The radio up, its port in its own room: the steps after it run deep
+    /// (the stack rule).
+    #[inline(never)]
+    fn port_up(
+        out: &mut Log<'_, '_>,
+        gpio: &mut BoardGpio,
+        cpld: &mut rp_bt_x51v::BoardCpld,
+        script: &[u8],
+        room: &mut [u8],
+    ) -> Option<&'static mut Uart> {
+        let port = bring_up_on(out, 5, gpio, cpld, room, Power::Up, Some(&mut Read(script)))?;
+        PORT.put_with(|| port)
     }
 
     /// An inquiry: its answers counted, nobody named or called.
@@ -1224,20 +1326,38 @@ mod image {
                 return;
             }
         };
-        let r = ask_with(port, WRITE_LOOPBACK, &[1], &mut b).map(<[u8]>::len);
-        let _ = writeln!(
-            out,
-            "  the radio holds {held} pieces of {len} bytes; loopback: {r:?}"
-        );
-        // its connections come as events: the first asynchronous one
-        let (mut handle, t) = (None, clock_us());
-        while r.is_ok() && handle.is_none() && clock_us() - t < 1_000_000 {
-            if let Ok(Some(n)) = port.framed(&mut b, 20)
-                && let [h4::EVENT, 0x03, _, 0, l, h, _, _, _, _, _, _, 1, ..] = b[..n]
-            {
-                handle = Some(u16::from_le_bytes([l, h]) & 0x0FFF);
+        // its connections come as events, before the command's own answer or
+        // after it: every packet looked at (`ask` drops what comes first,
+        // night-radios-0001's "no loopback connection")
+        let mut c = [0u8; 8];
+        let sent = rp_drv_brf6150::command(WRITE_LOOPBACK, &[1], &mut c)
+            .is_some_and(|n| port.send(&c[..n]).is_ok());
+        let (mut handle, mut answer, mut links, t) = (None, None, 0u32, clock_us());
+        while sent && (handle.is_none() || answer.is_none()) && clock_us() - t < 2_000_000 {
+            rt::check_in();
+            let Ok(Some(n)) = port.framed(&mut b, 20) else {
+                continue;
+            };
+            match b[..n] {
+                [h4::EVENT, 0x0E, _, _, l, h, status, ..]
+                    if u16::from_le_bytes([l, h]) == WRITE_LOOPBACK =>
+                {
+                    answer = Some(status);
+                }
+                [h4::EVENT, 0x03, _, status, l, h, _, _, _, _, _, _, kind, ..] => {
+                    links += 1;
+                    if status == 0 && kind == 1 {
+                        handle = Some(u16::from_le_bytes([l, h]) & 0x0FFF);
+                    }
+                }
+                _ => {}
             }
         }
+        let _ = writeln!(
+            out,
+            "  the radio holds {held} pieces of {len} bytes; loopback: {answer:?}, {links} connections told, one for data {}",
+            handle.is_some()
+        );
         match handle {
             Some(handle) if held > 0 => {
                 // the other connections' events first

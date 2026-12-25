@@ -1133,7 +1133,7 @@ pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
         "both health tests passed",
         "  scan 3: ",
         "the address asked for",
-        "  3: the ring unread 400 ms",
+        "  3: the ring unread 3000 ms",
         "  on channel 1 (Ok(())): ended ",
         "  every 5th beacon (Ok(())): idle ",
         "  up and set up in ",
