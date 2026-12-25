@@ -15,6 +15,7 @@ Run with `-I` (isolated): the TTF is downloaded data.
 
 import hashlib
 import sys
+import unicodedata
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -39,6 +40,63 @@ SIZES = [
     # 2026-11-14): the app's name and a contact's name at 30 px.
     ("TITLE", 30, 0x20, 0x7E, 0, None),
 ]
+
+
+# The letters past ASCII (docs/design/accents.md; the owner, 2026-12-25: "All
+# of Europe"): Latin-1's letters and signs, every Latin alphabet of Europe
+# (Welsh and Romanian's comma letters among them), and the signs text comes
+# with. Four rare letters the font hasn't are left out.
+MORE = sorted(
+    [c for c in list(range(0xA1, 0xAD)) + list(range(0xAE, 0x180)) if chr(c) not in "Ĳĳŉſ"]
+    + [ord(c) for c in "ȘșȚțẞẀẁẂẃẄẅỲỳƒ–—‘’‚“”„†‡•…‰‹›€™"]
+)
+# What a letter goes on where Unicode doesn't say (a stroke through it).
+ON = dict(zip("ŁłĐđÐĦħŦŧØøĿŀ", "LlDdDHhTtOoLl"))
+DOTLESS = 1
+
+
+def steps(font, ch):
+    """`ch`'s pixels that aren't blank, in 16 steps, by their place from the
+    pen and the baseline."""
+    w, h, left, top, _, mask = glyph(font, ch, 0)
+    return {(left + i % w, i // w - top): (c + 8) // 17 for i, c in enumerate(mask) if c >= 9}
+
+
+def boxed(px):
+    """The smallest box holding `px`: (w, h, left, top, its steps)."""
+    xs, ys = [x for x, _ in px], [y for _, y in px]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    rows = [px.get((x, y), 0) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+    return x1 - x0 + 1, y1 - y0 + 1, x0, -y0, rows
+
+
+def extra(font, code, tracking):
+    """A letter past ASCII: the plain letter it goes on and the pixels that
+    differ from it (`rp_draw::letters`), or a whole picture where the plain
+    letter doesn't lie inside it exactly or saves nothing."""
+    ch = chr(code)
+    real = steps(font, ch)
+    advance = round(font.getlength(ch)) + tracking
+    best = (0, boxed(real))
+    parts = unicodedata.normalize("NFD", ch)
+    on = ON.get(ch) or (parts[0] if len(parts) > 1 else None)
+    if on == "i" and ch != "į":
+        on, base = "ı", DOTLESS
+    elif on is not None and on.isascii():
+        base = ord(on)
+    else:
+        on = None
+    if on is not None:
+        under = steps(font, on)
+        if all(real.get(k, 0) >= v for k, v in under.items()):
+            own = {k: v for k, v in real.items() if v != under.get(k, 0)}
+            part = boxed(own)
+            if len(part[4]) < len(best[1][4]):
+                best = (base, part)
+                made = {k: max(own.get(k, 0), under.get(k, 0)) for k in own.keys() | under.keys()}
+                assert made == real, ch
+    base, (w, h, left, top, rows) = best
+    return base, w, h, left, top, advance, half([c * 17 for c in rows])
 
 
 def glyph(font, ch, tracking):
@@ -74,11 +132,18 @@ def main():
         "//! (SIL Open Font License 1.1: `OFL-DidactGothic.txt` in this crate),",
         f"//! `DidactGothic-Regular.ttf` SHA-256 {digest}. Do not edit.",
         "",
-        "use rp_draw::{Font, Glyph, HALF};",
+        "use rp_draw::{Extra, Font, Glyph, HALF, More};",
         "",
         "const fn g(w: u8, h: u8, left: i8, top: i8, advance: u8, cover: &'static [u8]) -> Glyph {",
         "    Glyph { w, h, left, top, advance, cover, sub: HALF }",
         "}",
+        "",
+        "const fn e(at: u16, w: u8, h: u8, left: i8, top: i8, advance: u8, base: u8) -> Extra {",
+        "    Extra { at, w, h, left, top, advance, base }",
+        "}",
+        "",
+        "/// The letters past ASCII, the same in every font that has them.",
+        f"pub static MORE: [u16; {len(MORE)}] = {MORE};",
         "",
     ]
     total = 0
@@ -100,14 +165,36 @@ def main():
             body = ",".join(str(b) for b in mask)
             entries.append(f"    g({w}, {h}, {left}, {top}, {advance}, &[{body}]),")
         n = last - first + 1
+        more = "None"
+        if only is None:
+            more = f"Some(&{name}_MORE)"
+            cover, seen, extras = b"", {}, []
+            for code in MORE:
+                base, w, h, left, top, advance, mask = extra(font, code, tracking)
+                if mask not in seen:
+                    seen[mask] = len(cover)
+                    cover += mask
+                assert advance < 256 and -128 <= left < 128 and -128 <= top < 128
+                extras.append(f"    e({seen[mask]}, {w}, {h}, {left}, {top}, {advance}, {base}),")
+            assert len(cover) < 65536
+            total += len(cover)
+            print(f"{name}: {len(MORE)} letters past ASCII, {len(cover)} bytes of pictures")
         lines.append(f"/// Didact Gothic {px} px" + (f", tracking +{tracking}" if tracking else "") + ".")
-        lines.append(f"pub static {name}: Font = Font {{ line: {ascent + descent}, ascent: {ascent}, first: {first}, glyphs: &{name}_GLYPHS, glow: Some(&{name}_GLOW), glows: false }};")
+        lines.append(f"pub static {name}: Font = Font {{ line: {ascent + descent}, ascent: {ascent}, first: {first}, glyphs: &{name}_GLYPHS, glow: Some(&{name}_GLOW), glows: false, more: {more} }};")
         lines.append("/// The same, with Aero's glow behind its words (the glass over the wallpaper).")
-        lines.append(f"pub static {name}_GLOW: Font = Font {{ line: {ascent + descent}, ascent: {ascent}, first: {first}, glyphs: &{name}_GLYPHS, glow: None, glows: true }};")
+        lines.append(f"pub static {name}_GLOW: Font = Font {{ line: {ascent + descent}, ascent: {ascent}, first: {first}, glyphs: &{name}_GLYPHS, glow: None, glows: true, more: {more} }};")
         lines.append(f"static {name}_GLYPHS: [Glyph; {n}] = [")
         lines.extend(entries)
         lines.append("];")
         lines.append("")
+        if only is None:
+            body = ",".join(str(b) for b in cover)
+            lines.append(f"static {name}_MORE: More = More {{ codes: &MORE, extras: &{name}_EXTRAS, cover: &{name}_COVER }};")
+            lines.append(f"static {name}_EXTRAS: [Extra; {len(MORE)}] = [")
+            lines.extend(extras)
+            lines.append("];")
+            lines.append(f"static {name}_COVER: [u8; {len(cover)}] = [{body}];")
+            lines.append("")
     with open(out, "w", newline="\n") as f:
         f.write("\n".join(lines))
     print(f"{out}: {total} bytes of coverage")

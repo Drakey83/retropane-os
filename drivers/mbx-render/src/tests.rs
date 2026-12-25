@@ -210,6 +210,7 @@ static FONT: Font = Font {
     glyphs: &GLYPHS,
     glow: None,
     glows: false,
+    more: None,
 };
 
 /// A glass panel: rows darkening down, a lit rim, corners of their own.
@@ -1667,6 +1668,7 @@ fn big_font(n: usize, seed: u8) -> &'static Font {
         glyphs: std::boxed::Box::leak(glyphs.into_boxed_slice()),
         glow: None,
         glows: false,
+        more: None,
     }))
 }
 
@@ -3130,4 +3132,89 @@ fn the_backdrop_behind_a_slid_list_is_exact_and_drawing_goes_on_after_it() {
     r.draw(&frame(c, &[Rect::new(0, 0, 2, 2)]));
     assert!(r.poll());
     assert!(shown(&mut r, &mem) == want, "the second");
+}
+
+/// Letters past ASCII (R1124): each a plain letter and its own part, drawn
+/// as the CPU draws them, in opaque and see-through words; more of them at
+/// once than the table holds ([`MORE`]) still all draw, and a pair given up
+/// for room comes back right.
+#[test]
+fn letters_past_ascii_draw_as_the_cpu_draws_them_past_their_table_too() {
+    use rp_draw::{Extra, HALF, More};
+    const N: usize = 249;
+    let leak = |v: Vec<u8>| -> &'static [u8] { Box::leak(v.into_boxed_slice()) };
+    let codes: Vec<u16> = (0..N as u16).map(|k| 0xA1 + k).collect();
+    let extras: Vec<Extra> = (0..N)
+        .map(|k| Extra {
+            at: k as u16,
+            w: 2 + (k % 5) as u8,
+            h: 1 + (k % 4) as u8,
+            left: (k % 6) as i8 - 2,
+            top: 10 + (k % 3) as i8,
+            advance: 9,
+            base: if k % 7 == 0 { 0 } else { b'A' },
+        })
+        .collect();
+    let more: &'static More = Box::leak(Box::new(More {
+        codes: Box::leak(codes.into_boxed_slice()),
+        extras: Box::leak(extras.into_boxed_slice()),
+        cover: leak((0..N + 16).map(|k| (k * 57 + 13) as u8).collect()),
+    }));
+    let glyphs: &'static [Glyph] = Box::leak(Box::new([Glyph {
+        w: 7,
+        h: 8,
+        left: 0,
+        top: 8,
+        advance: 9,
+        cover: leak((0..28).map(|k| (k * 91 + 5) as u8).collect()),
+        sub: HALF,
+    }]));
+    let font: &'static Font = Box::leak(Box::new(Font {
+        line: 18,
+        ascent: 14,
+        first: b'A',
+        glyphs,
+        glow: None,
+        glows: false,
+        more: Some(more),
+    }));
+    let words: Vec<std::string::String> = (0..N as u32)
+        .map(|k| char::from_u32(0xA1 + k).unwrap())
+        .collect::<Vec<char>>()
+        .chunks(40)
+        .map(|c| c.iter().collect())
+        .collect();
+    let frame = |colors: &[u32], words: &[std::string::String]| {
+        let mut f = Frame::new();
+        let mut y = 20;
+        for &color in colors {
+            for w in words {
+                f.text(20, y, font, color, w.as_bytes());
+                y += 20;
+            }
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        f
+    };
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    // (first a pair with none of them, the oldest when their table fills:
+    // giving it up makes no room there, so the next goes too)
+    let plain = [std::string::String::from("A")];
+    for (colors, words) in [
+        (&[0xFF40_8040][..], &plain[..]),
+        (&[0xFFE0_E0E0], &words[..2]),
+        (&[0x9020_4060], &words[..]),
+        (&[0xFFE0_E0E0, 0x9020_4060, 0xFF10_2030], &words[..]),
+        (&[0xFFE0_E0E0], &words[..2]),
+    ] {
+        let f = frame(colors, words);
+        r.draw(&f);
+        assert!(r.poll());
+        let want = cpu.draw(&f);
+        same(&shown(&mut r, &mem), &want, 2).unwrap();
+        assert_ne!(want, cpu.draw(&frame(&[], &[])), "the words show");
+        cpu.draw(&f);
+    }
+    assert_eq!((r.stalls, r.refused), (0, 0));
 }

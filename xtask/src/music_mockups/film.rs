@@ -700,7 +700,7 @@ impl rp_app::Program for Page {
 /// Words laid on `out` (640 wide RGB) from the font's own coverage.
 fn words(out: &mut [u8], x: u16, baseline: u16, s: &[u8]) {
     let mut pen = i32::from(x);
-    for g in s.iter().filter_map(|&c| rp_today::fonts::UI.glyph(c)) {
+    for (_, g) in rp_today::fonts::UI.letters(s) {
         let mut row = [0u8; 256];
         for y in 0..i32::from(g.h) {
             assert!(g.row_into(y as usize, &mut row));

@@ -126,11 +126,14 @@ const GCHUNK: usize = 2048;
 const GCHUNKS: usize = 192;
 /// Glyphs a font may have (a font with more draws nothing on the engine:
 /// rp-today checks every shipped font against this as it builds).
-// 133: the largest shipped font has 133 (BIG, 0x2C to 0xB0, since the
-// calculator's point, comma and minus joined the clock's digits, R399; UI
-// and LABEL 97), and every slot's table is this long (32 slots: the RAM is
-// the slots' tables, 6 bytes more each than at 130).
-pub const GLYPHS: usize = 133;
+// 97: UI's and LABEL's, the most of a shipped font since BIG lost its empty
+// ones (133), and every slot's table is this long (32 slots). The letters
+// past ASCII are in one table every pair shares ([`MORE`]): a table of all
+// 249 a pair would be 16 KB of RAM for the few on the screen.
+pub const GLYPHS: usize = 97;
+/// Letters past ASCII kept uploaded, of every (font, colour) together: past
+/// it the pair drawn with longest ago gives its own up, as for memory.
+const MORE: usize = 128;
 /// Areas kept in the cache at once.
 const CACHED: usize = 8;
 /// Keys of areas drawn recently: an area is kept the second time it's
@@ -261,6 +264,24 @@ impl Atlas {
             at: [0; GLYPHS],
         }
     }
+}
+
+/// One letter past ASCII uploaded: its pair's slot plus 1 (0: free), its
+/// place among its font's ([`rp_draw::letters::MORE`]), and where, as
+/// [`Atlas::at`] has it.
+#[derive(Clone, Copy)]
+struct Past {
+    slot: u8,
+    idx: u8,
+    at: u16,
+}
+
+impl Past {
+    const NONE: Self = Self {
+        slot: 0,
+        idx: 0,
+        at: 0,
+    };
 }
 
 /// The first run of `k` free chunks (owner 0) below `n`.
@@ -693,6 +714,8 @@ pub struct Mbx2dRenderer<R, M> {
     /// nothing).
     pics: Option<&'static rp_draw::pics::Pics<'static>>,
     atlases: [Option<Atlas>; ATLASES],
+    /// The letters past ASCII uploaded.
+    more: [Past; MORE],
     /// Each glyph-memory chunk's pair: its slot + 1, 0 free.
     chunk_owner: [u8; GCHUNKS],
     /// Frames drawn (stamps the atlases' last use).
@@ -928,6 +951,7 @@ macro_rules! renderer_start {
             dial_seen: rp_draw::DialMap::NONE,
             pics: None,
             atlases: [None; ATLASES],
+            more: [Past::NONE; MORE],
             chunk_owner: [0; GCHUNKS],
             frame_no: 0,
             late_flips: 0,
@@ -1686,6 +1710,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.row = 0;
         self.images = [None; IMAGES];
         self.atlases = [None; ATLASES];
+        self.more = [Past::NONE; MORE];
         self.chunk_owner = [0; GCHUNKS];
         self.landed = None;
         self.drawn_n = 0;
@@ -2808,6 +2833,45 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 *o = 0;
             }
         }
+        for m in &mut self.more {
+            if usize::from(m.slot) == k + 1 {
+                *m = Past::NONE;
+            }
+        }
+    }
+
+    /// Room made for a glyph of slot `slot`: the pair drawn with longest
+    /// ago dropped, or, with this frame's own filling the memory, the
+    /// engine let finish and every pair's glyphs dropped.
+    fn glyph_room(&mut self, slot: usize) {
+        if let Some(o) = self.oldest_atlas(Some(slot)) {
+            self.drop_atlas(o);
+            return;
+        }
+        self.wait();
+        for o in 0..ATLASES {
+            if o != slot && self.atlases[o].is_some() {
+                self.drop_atlas(o);
+            }
+        }
+        if let Some(b) = self.atlases[slot] {
+            self.drop_atlas(slot);
+            self.last.atlases_evicted -= 1;
+            self.atlases[slot] = Some(Atlas::new(b.font, b.color, b.used));
+        }
+    }
+
+    /// Where the letter with `key` is, uploaded for slot `slot`; `None`
+    /// when it isn't yet.
+    fn uploaded(&self, slot: usize, key: u16) -> Option<usize> {
+        let at = match key.checked_sub(rp_draw::letters::MORE) {
+            None => self.atlases[slot]?.at[usize::from(key)],
+            Some(i) => {
+                let is = |m: &&Past| usize::from(m.slot) == slot + 1 && u16::from(m.idx) == i;
+                self.more.iter().find(is)?.at
+            }
+        };
+        (at != 0).then(|| self.l.glyphs.0 + (usize::from(at) - 1) * 16)
     }
 
     /// The slot of the pair drawn with longest ago that this frame doesn't
@@ -2826,19 +2890,23 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             .map(|(_, k)| k)
     }
 
-    /// Glyph `idx` of `font` in slot `slot`'s colour: its address in 2700G
+    /// `g`, the letter with `key` in its font, in slot `slot`'s colour: its address in 2700G
     /// memory, uploaded first if this pair hasn't drawn it before. A small
     /// glyph goes into the pair's open chunk if it fits, else into a free
     /// chunk that becomes the open one; a big one into a run of free
     /// chunks. With none free, the pairs drawn with longest ago give theirs
     /// up one at a time; if this frame's own glyphs fill the memory, the
     /// engine is let finish and every other pair is dropped.
-    fn glyph_at(&mut self, slot: usize, font: &'static rp_draw::Font, idx: usize) -> Option<usize> {
-        let g = font.glyphs.get(idx)?;
-        let a = self.atlases[slot]?;
-        if a.at[idx] != 0 {
-            return Some(self.l.glyphs.0 + (usize::from(a.at[idx]) - 1) * 16);
+    fn glyph_at(&mut self, slot: usize, g: &rp_draw::Letter, key: u16) -> Option<usize> {
+        if let Some(at) = self.uploaded(slot, key) {
+            return Some(at);
         }
+        let past = key.checked_sub(rp_draw::letters::MORE);
+        // (again until one is free: the oldest pair may hold none of them)
+        while past.is_some() && self.more.iter().all(|m| m.slot != 0) {
+            self.glyph_room(slot);
+        }
+        let a = self.atlases[slot]?;
         let glow = a.font & 1 == 1;
         let pad = if glow {
             2 * usize::from(rp_draw::GLOW_PAD)
@@ -2867,23 +2935,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 if let Some(i) = free_run(&self.chunk_owner, n, k) {
                     break i;
                 }
-                if let Some(o) = self.oldest_atlas(Some(slot)) {
-                    self.drop_atlas(o);
-                } else {
-                    // This frame's own glyphs fill the memory: let the
-                    // engine finish what's queued, then start again.
-                    self.wait();
-                    for o in 0..ATLASES {
-                        if o != slot && self.atlases[o].is_some() {
-                            self.drop_atlas(o);
-                        }
-                    }
-                    if let Some(b) = self.atlases[slot] {
-                        self.drop_atlas(slot);
-                        self.last.atlases_evicted -= 1;
-                        self.atlases[slot] = Some(Atlas::new(b.font, b.color, b.used));
-                    }
-                }
+                self.glyph_room(slot);
             };
             for o in &mut self.chunk_owner[first..first + k] {
                 *o = slot as u8 + 1;
@@ -2899,7 +2951,17 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if k == 1 && off / GCHUNK == usize::from(b.open) {
             b.fill = (off % GCHUNK + bytes) as u16;
         }
-        b.at[idx] = (off / 16 + 1) as u16;
+        let at = (off / 16 + 1) as u16;
+        match past {
+            None => b.at[usize::from(key)] = at,
+            Some(i) => {
+                *self.more.iter_mut().find(|m| m.slot == 0)? = Past {
+                    slot: slot as u8 + 1,
+                    idx: i as u8,
+                    at,
+                };
+            }
+        }
         let color = b.color;
         let (rgb, alpha) = (color & 0x00FF_FFFF, color >> 24);
         let at = self.l.glyphs.0 + off;
@@ -2933,16 +2995,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 }
                 self.mem.store(at + y * stride4, &buf[..words]);
             }
-        } else if g.sub == 0 {
-            for (i0, cover) in g.cover[..w * h].chunks(CHUNK).enumerate() {
-                for (p, &c) in buf.iter_mut().zip(cover) {
-                    *p = div255(alpha * u32::from(c)) << 24 | rgb;
-                }
-                self.mem.store(at + 4 * CHUNK * i0, &buf[..cover.len()]);
-            }
         } else {
-            // Moved by quarter pixels (R565) or two pixels a byte (a
-            // letter): each row made, then stored as any glyph's.
+            // each row made (a cloud moved by quarter pixels, R565; a
+            // letter's two pixels a byte), then stored
             let mut row = [0u8; 256];
             for y in 0..h {
                 g.row_into(y, &mut row);
@@ -3487,19 +3542,15 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         let pad = if glow { rp_draw::GLOW_PAD } else { 0 };
         let four = four_bpp(glow, color);
         let mut pen = x;
-        for &ch in text {
-            let Some(g) = font.glyph(ch) else {
-                continue;
-            };
+        for (key, g) in font.letters(text) {
             let gx = pen + i32::from(g.left) - i32::from(pad);
             let gy = baseline - i32::from(g.top) - i32::from(pad);
             pen += i32::from(g.advance);
-            let idx = usize::from(ch - font.first);
             let p2 = 2 * u16::from(pad);
             let (w, h) = (u16::from(g.w) + p2, u16::from(g.h) + p2);
             // Uploaded only if some of it shows.
             if let Some((to, sx, sy)) = place(w, h, gx, gy, clip) {
-                let Some(at) = self.glyph_at(k, font, idx) else {
+                let Some(at) = self.glyph_at(k, &g, key) else {
                     continue;
                 };
                 if four {

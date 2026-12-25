@@ -20,6 +20,7 @@ static FONT: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 static CORNER: Image = Image {
     w: 0,

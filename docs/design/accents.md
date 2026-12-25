@@ -55,6 +55,19 @@ the same day: "Use them", then "i dont see a difference". **Built:**
 Code for UTF-8, composing, sorting and searching: about 4 to 6 KB
 (estimate).
 
+**Built, step 1 (2026-12-25): 249 letters and signs in 18,423 bytes of
+pictures** (UI 4,588, labels 2,822, titles 11,013), not 41 KB. The plan was a
+plain letter and one of 28 shared accents, moved to its place; the build now
+draws each letter with the real font and keeps only **the dots that differ
+from its plain letter** (`rp_draw::letters`), so nothing is approximated:
+all 747 pictures, put together again from the finished table by a second
+program, equal the font's own in 16 steps. The nine or so a size that don't
+lie on their plain letter exactly (ç, ø, ą...) keep a picture of their own.
+A table of 2 bytes a letter (one for every size) and 8 a letter a size finds
+them: 28,760 bytes of the image in all, code included. The 2700G keeps up to 128 of them uploaded in one table for every
+color (`MORE`), since a slot each a color would be 16 KB of RAM. Screen
+recordings carry them too, at the end of a font's record.
+
 ## What changes, and where
 
 | Part | Now | Change |
@@ -86,5 +99,5 @@ and lookup are what they need too.
 ## The owner's choices
 
 1. **Which letters: decided 2026-12-25, all of Europe's Latin alphabets**
-   ("All of Europe"), about 41 KB, less if the half-byte pictures pass.
+   ("All of Europe"): 18,423 bytes of pictures as built.
 2. **How accents are typed on screen:** mock-ups when step 3 comes.

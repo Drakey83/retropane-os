@@ -507,6 +507,7 @@ mod tests {
         glyphs: &[A, A, A],
         glow: None,
         glows: false,
+        more: None,
     };
 
     fn keys(f: &Frame) -> std::vec::Vec<u32> {

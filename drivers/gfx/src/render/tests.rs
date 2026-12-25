@@ -21,6 +21,7 @@ static FONT: Font = Font {
     glyphs: &[DOT],
     glow: None,
     glows: false,
+    more: None,
 };
 static ICON: Image = Image {
     w: 2,

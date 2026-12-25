@@ -14,6 +14,7 @@ static FONT: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 static CORNER: Image = Image {
     w: 0,
@@ -427,6 +428,7 @@ fn the_answer_is_large_and_the_sum_s_line_stays_clear_of_it() {
         glyphs: &[],
         glow: None,
         glows: false,
+        more: None,
     };
     let mut cx = ctx();
     let fonts = Fonts {

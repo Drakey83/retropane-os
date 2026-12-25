@@ -21,6 +21,7 @@ static FONT: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 
 /// The small font, its own as on the device (a list's rows are told by it).
@@ -31,6 +32,7 @@ static LABEL: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 
 static CORNER: Image = Image {

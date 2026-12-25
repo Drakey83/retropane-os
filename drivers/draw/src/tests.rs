@@ -16,6 +16,7 @@ static FONT: Font = Font {
     glyphs: &[A],
     glow: None,
     glows: false,
+    more: None,
 };
 
 #[test]
@@ -257,6 +258,7 @@ fn text_bounds_hold_a_glyph_left_of_its_pen() {
         glyphs: &GLYPHS,
         glow: None,
         glows: false,
+        more: None,
     };
     let mut f = Frame::new();
     f.text(300, 100, &CLOUD, 0xFFFF_FFFF, b"A");
@@ -534,6 +536,7 @@ fn a_words_glow_is_its_own_glyphs_round_it_inside_its_bounds() {
         glyphs: &[A],
         glow: None,
         glows: true,
+        more: None,
     };
     // a plain font, or a clear word: none
     assert_eq!(glow_ring(&FONT, 0xFFFF_FFFF, b"AA"), None);
@@ -585,6 +588,7 @@ fn glow_words_swaps_to_the_twin_unless_skipped_and_adds_nothing() {
         glyphs: &[A],
         glow: None,
         glows: true,
+        more: None,
     };
     static PLAIN: Font = Font {
         line: 10,
@@ -593,6 +597,7 @@ fn glow_words_swaps_to_the_twin_unless_skipped_and_adds_nothing() {
         glyphs: &[A],
         glow: Some(&TWIN),
         glows: false,
+        more: None,
     };
     let mut f = Frame::new();
     f.text(0, 20, &PLAIN, 0xFFFF_FFFF, b"A");
@@ -703,4 +708,110 @@ fn a_letter_of_two_pixels_a_byte_reads_as_its_own_steps() {
         }
         assert_eq!(r, usize::from(h) + 2 * usize::from(GLOW_PAD));
     }
+}
+
+/// [`char_at`] reads what Rust's own decoder reads, and any bytes at all
+/// are walked to their end, a step of one to four bytes at a time.
+#[test]
+fn characters_read_as_utf_8_and_any_bytes_end() {
+    for c in (1..=0x7F).chain(0xA0..=0x2FFF).chain(0x1_F600..0x1_F610) {
+        let c = char::from_u32(c).unwrap();
+        let mut b = [0u8; 4];
+        let t = c.encode_utf8(&mut b).as_bytes();
+        assert_eq!(char_at(t), (u32::from(c), t.len()));
+        // cut short: no letter, and nothing past its end
+        for n in 1..t.len() {
+            assert_eq!(char_at(&t[..n]), (0, n));
+        }
+    }
+    assert_eq!(char_at(&[]), (0, 0));
+    assert_eq!(char_at(&[0x80]), (0x80, 1), "the fonts' middle dot");
+    assert_eq!(char_at(&[0xE0, 0x80, 0x80]), (0, 3), "an overlong one");
+    let mut seed = 0x1234_5678u32;
+    for _ in 0..20_000 {
+        let mut t = [0u8; 9];
+        for b in &mut t {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *b = (seed >> 24) as u8;
+        }
+        let mut at = 0;
+        while at < t.len() {
+            let n = char_at(&t[at..]).1;
+            assert!((1..=4).contains(&n) && at + n <= t.len());
+            at += n;
+        }
+    }
+}
+
+/// A letter past ASCII is its plain letter with its own part on it, one
+/// box round both; a font without them takes a byte a glyph as before.
+#[test]
+fn an_accented_letter_is_its_plain_one_with_its_accent() {
+    static O: [Glyph; 1] = [Glyph {
+        w: 3,
+        h: 2,
+        left: 1,
+        top: 2,
+        advance: 5,
+        cover: &[0x12, 0x34, 0x56],
+        sub: HALF,
+    }];
+    // an accent 2 px wide, two rows over the letter; a sign of its own
+    static M: More = More {
+        codes: &[0xA9, 0xF6],
+        extras: &[
+            Extra {
+                at: 0,
+                w: 1,
+                h: 1,
+                left: 0,
+                top: 1,
+                advance: 7,
+                base: 0,
+            },
+            Extra {
+                at: 1,
+                w: 2,
+                h: 1,
+                left: 0,
+                top: 4,
+                advance: 5,
+                base: b'o',
+            },
+        ],
+        cover: &[0xF0, 0xAB],
+    };
+    static F: Font = Font {
+        line: 6,
+        ascent: 5,
+        first: b'o',
+        glyphs: &O,
+        glow: None,
+        glows: false,
+        more: Some(&M),
+    };
+    let t = "oö©ż".as_bytes();
+    assert_eq!(F.width(t), 5 + 5 + 7, "a letter it lacks takes nothing");
+    let l: std::vec::Vec<Letter> = F.letters(t).map(|(_, l)| l).collect();
+    assert_eq!(l.len(), 3);
+    let o = l[1];
+    assert_eq!((o.w, o.h, o.left, o.top, o.advance), (4, 4, 0, 4, 5));
+    let mut rows = [[0u8; 4]; 4];
+    for (y, r) in rows.iter_mut().enumerate() {
+        assert!(o.row_into(y, r));
+    }
+    let v = |s: [u8; 4]| s.map(|c| c * 17);
+    assert_eq!(
+        rows,
+        [
+            v([10, 11, 0, 0]),
+            v([0; 4]),
+            v([0, 1, 2, 3]),
+            v([0, 4, 5, 6])
+        ]
+    );
+    assert!(!o.row_into(4, &mut rows[0]) && !o.row_into(0, &mut [0; 3]));
+    assert_eq!(F.width(&t[..2]), 5, "a letter cut in half takes nothing");
+    let plain = Font { more: None, ..F };
+    assert_eq!(plain.width("oö".as_bytes()), 5);
 }

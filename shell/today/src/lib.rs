@@ -2007,6 +2007,31 @@ mod tests {
         );
     }
 
+    /// Every letter past ASCII (R1124) draws in all three text sizes: its
+    /// pictures whole, its plain letter there, no wider than its row buffers.
+    #[test]
+    fn every_european_letter_is_in_the_text_fonts() {
+        for f in [&fonts::UI, &fonts::LABEL, &fonts::TITLE] {
+            for font in [Some(f), f.glow].into_iter().flatten() {
+                assert!(fonts::MORE.is_sorted());
+                for &c in &fonts::MORE {
+                    let mut b = [0u8; 4];
+                    let t = char::from_u32(u32::from(c)).unwrap().encode_utf8(&mut b);
+                    let l: std::vec::Vec<_> = font.letters(t.as_bytes()).collect();
+                    assert_eq!(l.len(), 1, "{t}");
+                    let l = l[0].1;
+                    assert!(l.whole() && l.w > 0 && usize::from(l.w) <= rp_draw::GLOW_MAX_W);
+                    assert_eq!(font.width(t.as_bytes()), u16::from(l.advance), "{t}");
+                    let mut row = [0u8; 256];
+                    assert!(
+                        (0..usize::from(l.h)).all(|y| l.row_into(y, &mut row)),
+                        "{t}"
+                    );
+                }
+            }
+        }
+    }
+
     /// The text a storm's Today frame draws, by day and by night, fits the
     /// glyph memory (384 KiB since the owner's ruling of 2026-11-10): each
     /// (font, colour) pair holds the glyphs it draws (R172: uploaded as

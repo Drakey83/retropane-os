@@ -20,6 +20,7 @@ static FONT: Font = Font {
     glyphs: &GLYPHS,
     glow: Some(&FONT_GLOW),
     glows: false,
+    more: None,
 };
 static FONT_GLOW: Font = Font {
     line: 12,
@@ -28,6 +29,7 @@ static FONT_GLOW: Font = Font {
     glyphs: &GLYPHS,
     glow: None,
     glows: true,
+    more: None,
 };
 
 /// A picture for every slot: the frame holds as many commands as the
@@ -9746,6 +9748,7 @@ fn no_glow_is_a_box_behind_big_text() {
         glyphs,
         glow: None,
         glows: true,
+        more: None,
     };
     let (big, small) = (font(&TALL, 101), font(&SMALL, 24));
     assert!(
@@ -9804,6 +9807,7 @@ fn a_glow_hugs_its_letters_never_a_box() {
         let plain: &'static Font = Box::leak(Box::new(Font {
             glow: None,
             glows: false,
+            more: None,
             ..*twin
         }));
         for word in [&b"Contacts"[..], b"Settings", b"Weather"] {

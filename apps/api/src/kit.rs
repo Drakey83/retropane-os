@@ -837,7 +837,9 @@ pub fn wrap(font: &Font, t: &[u8], max: u16, f: &mut dyn FnMut(&[u8])) -> u16 {
     while start < t.len() {
         let (mut end, mut w, mut space) = (start, 0u16, None);
         while end < t.len() {
-            let cw = font.width(&t[end..end + 1]);
+            // (a whole letter at a time: one past ASCII is two or three bytes)
+            let n = rp_draw::char_at(&t[end..]).1;
+            let cw = font.width(&t[end..end + n]);
             if w + cw > max && end > start {
                 break;
             }
@@ -845,7 +847,7 @@ pub fn wrap(font: &Font, t: &[u8], max: u16, f: &mut dyn FnMut(&[u8])) -> u16 {
             if t[end] == b' ' {
                 space = Some(end);
             }
-            end += 1;
+            end += n;
         }
         let cut = if end < t.len() {
             space.filter(|&s| s > start).map_or(end, |s| s + 1)
@@ -2132,6 +2134,7 @@ mod clip_tests {
         glyphs: &GLYPHS,
         glow: None,
         glows: false,
+        more: None,
     };
 
     fn frame() -> std::boxed::Box<Frame> {

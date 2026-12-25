@@ -349,6 +349,7 @@ mod tests {
             glyphs: &[],
             glow,
             glows: false,
+            more: None,
         }
     }
     static DOT: rp_draw::Image = rp_draw::Image {

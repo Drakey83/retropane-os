@@ -2718,12 +2718,56 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mbx-render: a full glyph memory drops every atlas (R172)",
         file: "drivers/mbx-render/src/lib.rs",
-        from: "                if let Some(o) = self.oldest_atlas(Some(slot)) {",
-        to: "                if let Some(o) = self.oldest_atlas(Some(slot)).filter(|_| false) {",
+        from: "        if let Some(o) = self.oldest_atlas(Some(slot)) {",
+        to: "        if let Some(o) = self.oldest_atlas(Some(slot)).filter(|_| false) {",
         check: Check::Host(&[
             "-p",
             "rp-mbx-render",
             "a_look_switch_uploads_only_its_new_atlases",
+        ]),
+    },
+    Mutant {
+        name: "mbx-render: one pair given up for room though it held no letter past ASCII (R1124)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "        while past.is_some() && self.more",
+        to: "        if past.is_some() && self.more",
+        check: Check::Host(&[
+            "-p",
+            "rp-mbx-render",
+            "letters_past_ascii_draw_as_the_cpu_draws_them_past_their_table_too",
+        ]),
+    },
+    Mutant {
+        name: "mbx-render: a letter past ASCII taken from another color's (R1124)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "usize::from(m.slot) == slot + 1 && u16::from(m.idx) == i",
+        to: "u16::from(m.idx) == i",
+        check: Check::Host(&[
+            "-p",
+            "rp-mbx-render",
+            "letters_past_ascii_draw_as_the_cpu_draws_them_past_their_table_too",
+        ]),
+    },
+    Mutant {
+        name: "letters: an accent drawn without its plain letter (R1124)",
+        file: "drivers/draw/src/letters.rs",
+        from: "for g in [base, &self.own] {",
+        to: "for g in [&self.own, &self.own] {",
+        check: Check::Host(&[
+            "-p",
+            "rp-draw",
+            "an_accented_letter_is_its_plain_one_with_its_accent",
+        ]),
+    },
+    Mutant {
+        name: "letters: a letter cut short read past its end (R1124)",
+        file: "drivers/draw/src/letters.rs",
+        from: "            _ => return (0, k),",
+        to: "            _ => return (0, n),",
+        check: Check::Host(&[
+            "-p",
+            "rp-draw",
+            "characters_read_as_utf_8_and_any_bytes_end",
         ]),
     },
     Mutant {
