@@ -234,10 +234,37 @@ fn set_up(regs: &mut Mmio, plane: &VideoPlane, scale: Scale, on: bool) {
     }
 }
 
+/// The plane on with no refresh mixed, in two steps: the chip takes the
+/// window's place and size only at line 643 (night-2700g-split's S2), the
+/// stream bit at once. So all of it with the stream off, then, a refresh
+/// later, the bit alone. Two refreshes at most.
+fn switch_on(regs: &mut Mmio, plane: &VideoPlane, scale: Scale) {
+    between(regs);
+    set_up(regs, plane, scale, false);
+    // Off these lines before they are waited for again.
+    rt::delay_us(1_000);
+    between(regs);
+    let on = regs.read32(vreg::VSCADR) | 1 << 31;
+    regs.write32(vreg::VSCADR, on);
+}
+
+/// The plane hidden, its window left small and elsewhere, as another
+/// program's would be: a switch-on that shows the window before last is
+/// then seen to.
+fn hide_elsewhere(regs: &mut Mmio) {
+    disp::video_hide(regs);
+    let stride = regs.read32(vreg::VSADR) & !0x3F_FFFF;
+    regs.write32(vreg::VSADR, stride | 64 << 11 | 64);
+    regs.write32(vreg::SSSIZE, 99 << 16 | 99);
+}
+
 /// How the control test switches the plane on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum On {
-    /// All of it between two refreshes: what the films do.
+    /// Set up between two refreshes, on between the next two: what the
+    /// films do.
+    Twice,
+    /// All of it between the same two refreshes.
     Between,
     /// Set up in the picture, on by the chip's list at line 643 (what run
     /// night-film4-0001 did).
@@ -274,7 +301,7 @@ fn settled(regs: &mut Mmio) -> [u32; 2] {
     [signature(regs), signature(regs)]
 }
 
-/// The plane switched on and off over a still picture, four ways: what each
+/// The plane switched on and off over a still picture, five ways: what each
 /// of the four refreshes from the set-up on showed, the flags raised by the
 /// set-up apart from the rest, and the refreshes at the switch-off. For the
 /// log; the films' result doesn't lean on it.
@@ -293,7 +320,7 @@ fn switches(gpu: &mut Gpu<'_>) {
         set_up(gpu.regs, &plane, scale, true);
         let on = settled(gpu.regs);
         between(gpu.regs);
-        disp::video_hide(gpu.regs);
+        hide_elsewhere(gpu.regs);
         let hid = settled(gpu.regs);
         log!(
             "SWITCH TEST {w} x {h}: signatures, two refreshes each: as found {off:08x?}, on {on:08x?}, hidden {hid:08x?}"
@@ -306,7 +333,7 @@ fn switches(gpu: &mut Gpu<'_>) {
             s if s == off[0] => 2,
             _ => 4,
         };
-        for way in [On::Between, On::List, On::Never, On::Middle] {
+        for way in [On::Twice, On::Between, On::List, On::Never, On::Middle] {
             let mut seen = [[0u32; 5]; 4];
             let mut gone = [[0u32; 5]; 2];
             let mut raw = [0u32; 4];
@@ -316,7 +343,7 @@ fn switches(gpu: &mut Gpu<'_>) {
                 rt::check_in();
                 let _ = settled(gpu.regs);
                 let _ = disp::ack_events(gpu.regs, event::UNDER_OVERRUN);
-                if way == On::Between {
+                if matches!(way, On::Twice | On::Between) {
                     between(gpu.regs);
                 }
                 set_up(gpu.regs, &plane, scale, way == On::Between);
@@ -332,6 +359,12 @@ fn switches(gpu: &mut Gpu<'_>) {
                 flagged[0] += u32::from(e != 0);
                 match way {
                     On::Between | On::Never => {}
+                    On::Twice => {
+                        rt::delay_us(1_000);
+                        between(gpu.regs);
+                        let on = gpu.regs.read32(vreg::VSCADR) | 1 << 31;
+                        gpu.regs.write32(vreg::VSCADR, on);
+                    }
                     On::List => {
                         let mut screen = Screen::new(true);
                         screen.post(gpu, Screen::words(&plane, scale));
@@ -358,10 +391,10 @@ fn switches(gpu: &mut Gpu<'_>) {
                 flags |= e;
                 flagged[1] += u32::from(e != 0);
                 // Off again: between refreshes, or here in the picture.
-                if way == On::Between {
+                if matches!(way, On::Twice | On::Between) {
                     between(gpu.regs);
                 }
-                disp::video_hide(gpu.regs);
+                hide_elsewhere(gpu.regs);
                 for by in &mut gone {
                     by[class(signature(gpu.regs))] += 1;
                 }
@@ -467,8 +500,7 @@ impl Screen {
         let (plane, scale) = self.plane(f, at);
         let first = self.plane.replace((plane, scale)).is_none();
         if first {
-            between(gpu.regs);
-            set_up(gpu.regs, &plane, scale, true);
+            switch_on(gpu.regs, &plane, scale);
             self.up = rt::ticks();
             return;
         }
