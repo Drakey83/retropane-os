@@ -136,9 +136,8 @@ fn load(e: &mut Engine<Mmio>, vram: &[u8], last: &mut u32) {
     }
 }
 
-pub(super) fn run(e: &mut Engine<Mmio>, vram: &mut [u8]) {
-    log!("P: a flip posted as a register list beside today's (R610)");
-    let found = [dreg::GSCADR, reglist::DLLCTRL].map(|r| e.regs.read32(r));
+/// The two pictures drawn, and their signatures learned.
+fn pictures(e: &mut Engine<Mmio>, vram: &mut [u8]) -> Flips {
     // The label's picture twice, a thin strip down the right edge at another
     // place in each: every row differs, so a refresh torn at any line is
     // neither picture; faint, so nothing flashes.
@@ -177,6 +176,13 @@ pub(super) fn run(e: &mut Engine<Mmio>, vram: &mut [u8]) {
             "NOT distinct: torn and shown below mean nothing"
         }
     );
+    f
+}
+
+pub(super) fn run(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+    log!("P: a flip posted as a register list beside today's (R610)");
+    let found = [dreg::GSCADR, reglist::DLLCTRL].map(|r| e.regs.read32(r));
+    let mut f = pictures(e, vram);
     let taken = lines(e, vram, &mut f);
     rt::check_in();
     many(e, vram, &mut f, Way::Spin);
@@ -377,9 +383,8 @@ enum Land {
     Ahead,
 }
 
-/// P5: 120 layer changes a way, each between two whole looks.
-#[inline(never)]
-fn layer(e: &mut Engine<Mmio>, vram: &mut [u8], f: &mut Flips, lists: bool) {
+/// P5's two looks: every register of the video plane, then the flip.
+fn looks(e: &mut Engine<Mmio>, vram: &mut [u8]) -> [[(usize, u32); 10]; 2] {
     let gamma = e.regs.read32(dreg::GSCTRL) & 1 << 26 != 0;
     let over = Layer {
         slot: Slot::Middle,
@@ -408,6 +413,13 @@ fn layer(e: &mut Engine<Mmio>, vram: &mut [u8], f: &mut Flips, lists: bool) {
         all
     });
     cpu::drain_write_buffer();
+    sets
+}
+
+/// P5: 120 layer changes a way, each between two whole looks.
+#[inline(never)]
+fn layer(e: &mut Engine<Mmio>, vram: &mut [u8], f: &mut Flips, lists: bool) {
+    let sets = looks(e, vram);
     let found = sets[0].map(|(off, _)| (off, e.regs.read32(off)));
     let clock = e.regs.read32(lreg::VOVRCLK);
     let hidden = e.regs.read32(lreg::VSCADR) & !(1 << 31);
@@ -498,4 +510,147 @@ fn layer(e: &mut Engine<Mmio>, vram: &mut [u8], f: &mut Flips, lists: bool) {
     }
     park_hidden_video(&mut e.regs);
     e.regs.write32(lreg::VOVRCLK, clock);
+}
+
+/// Test E (`RP_GLESFEAT_EDGE`): on which scan lines a written flip, and a
+/// written layer change, shows whole. Test P's run (night-2700g-flip)
+/// judged every flip the CPU wrote at line 640 as a refresh of neither
+/// picture and every posted one (line 643) whole; runs blend-0018 and GC2DB
+/// put the clean window at lines 643 to 1 or 3. If so the display's line
+/// count runs a few lines ahead of the picture, and the OS's window (lines
+/// 640-644, layer changes 640-642) tears the last rows of every flip.
+/// Unattended, about 40 seconds, every register put back.
+///
+/// *Stop rule, one run:* the driver's window becomes the lines whose cells
+/// are all whole, for a flip and for a layer change apart.
+pub(super) fn edge(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+    log!("E: the scan lines on which a written flip or layer change is whole (R610)");
+    let found = e.regs.read32(dreg::GSCADR);
+    let mut f = pictures(e, vram);
+    let lines = || (636..=644).chain(0..=8).chain([320]);
+    for at in lines() {
+        rt::check_in();
+        let mut w = f.watch(e);
+        for _ in 0..8 {
+            wait_line(e, &mut w, at);
+            let k = f.next(&mut w);
+            e.regs.write32(dreg::GSCADR, scadr(k));
+            watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+        }
+        log!(
+            "  E1 a flip written at line {at}, 8 of them: refreshes of neither picture {}, back {}, missed {}",
+            w.judge.torn,
+            w.judge.back,
+            w.missed
+        );
+    }
+    let sets = looks(e, vram);
+    let was = sets[0].map(|(off, _)| (off, e.regs.read32(off)));
+    let clock = e.regs.read32(lreg::VOVRCLK);
+    let hidden = e.regs.read32(lreg::VSCADR) & !(1 << 31);
+    e.regs.write32(lreg::VSCADR, hidden);
+    e.regs.write32(lreg::VOVRCLK, clock | 1);
+    let frame = f.late / 3 * 2;
+    for k in [1, 0] {
+        let mut w = Watch::new(RefreshJudge::new(0, 0), 0, rt::ticks(), f.late);
+        wait_line(e, &mut w, 643);
+        for (off, v) in sets[k] {
+            e.regs.write32(off, v);
+        }
+        f.sigs[k] = sig::settled(&mut e.regs, rt::ticks, frame).unwrap_or(0);
+    }
+    f.front = 0;
+    // The registers the two looks differ in, the flip last.
+    let mut few = [[(0usize, 0u32); 10]; 2];
+    let mut n = 0;
+    for i in 0..10 {
+        if sets[0][i].1 != sets[1][i].1 {
+            few[0][n] = sets[0][i];
+            few[1][n] = sets[1][i];
+            n += 1;
+        }
+    }
+    log!(
+        "  E2 the two layer looks' signatures {:08x?}, {n} registers apart: {:04x?}",
+        f.sigs,
+        few[0].map(|r| r.0)
+    );
+    for (what, set, len) in [
+        ("all ten registers", &sets, 10),
+        ("only those apart", &few, n),
+    ] {
+        for at in lines() {
+            rt::check_in();
+            let mut w = f.watch(e);
+            let mut ended = 0;
+            for _ in 0..8 {
+                wait_line(e, &mut w, at);
+                let k = f.next(&mut w);
+                for &(off, v) in &set[k][..len] {
+                    e.regs.write32(off, v);
+                }
+                ended = line(e);
+                watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+            }
+            log!(
+                "  E2 {what} written at line {at} (ending on {ended}), 8 changes: refreshes of neither look {}, back {}, missed {}",
+                w.judge.torn,
+                w.judge.back,
+                w.missed
+            );
+        }
+    }
+    // The same registers as one list, and how long the chip takes over it.
+    let mut w = f.watch(e);
+    let mut longest = 0;
+    for _ in 0..40 {
+        rt::check_in();
+        wait_line(e, &mut w, 300);
+        let k = f.next(&mut w);
+        let word = reglist::write(vram, ON_DIE, &few[k][..n]);
+        cpu::drain_write_buffer();
+        e.regs.write32(reglist::DLLCTRL, word);
+        let t0 = rt::ticks();
+        while reglist::pending(&mut e.regs) && us_since(t0) < GIVE_UP_US {
+            let _ = w.tick(&mut e.regs, rt::ticks());
+        }
+        let t0 = rt::ticks();
+        while e.regs.read32(dreg::GSCADR) != scadr(k) && us_since(t0) < GIVE_UP_US {}
+        longest = longest.max(us_since(t0));
+        watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+    }
+    log!(
+        "  E3 those {n} as one list, 40 changes: refreshes of neither look {}, back {}, missed {}; the last register in at most {longest} us after the list was taken",
+        w.judge.torn,
+        w.judge.back,
+        w.missed
+    );
+    reglist::cancel(&mut e.regs);
+    let off = e.regs.read32(lreg::VSCADR) & !(1 << 31);
+    e.regs.write32(lreg::VSCADR, off);
+    for (off, v) in was {
+        if off != dreg::GSCADR {
+            let v = if off == lreg::VSCADR {
+                v & !(1 << 31)
+            } else {
+                v
+            };
+            e.regs.write32(off, v);
+        }
+    }
+    park_hidden_video(&mut e.regs);
+    e.regs.write32(lreg::VOVRCLK, clock);
+    e.regs.write32(dreg::GSCADR, found);
+    log!(
+        "E: done, GSCADR back to 0x{:08x}, the video plane off",
+        e.regs.read32(dreg::GSCADR)
+    );
+}
+
+/// Ticks the watch until the scan is on line `at`.
+fn wait_line(e: &mut Engine<Mmio>, w: &mut Watch, at: u32) {
+    let t0 = rt::ticks();
+    while line(e) != at && us_since(t0) < GIVE_UP_US {
+        let _ = w.tick(&mut e.regs, rt::ticks());
+    }
 }

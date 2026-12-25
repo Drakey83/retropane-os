@@ -1162,6 +1162,10 @@ mod image {
     /// `RP_GLESFEAT_FLIP=1 cargo xtask codegen-variant rp-glesfeat flip`):
     /// a flip posted as a register list beside today's (R610). Unattended.
     const TEST_FLIP: bool = option_env!("RP_GLESFEAT_FLIP").is_some();
+    /// Test E instead of A-M (`RP_GLESFEAT_EDGE=1`; device build
+    /// `RP_GLESFEAT_EDGE=1 cargo xtask codegen-variant rp-glesfeat edge`):
+    /// the scan lines on which a written flip is whole. Unattended.
+    const TEST_EDGE: bool = option_env!("RP_GLESFEAT_EDGE").is_some();
     /// Test V5 instead of V's four (`RP_GLESFEAT_V=2`, variant `v5`): see
     /// `v_sint`.
     const TEST_V5: bool =
@@ -7009,6 +7013,12 @@ mod image {
         } else if ready && TEST_FLIP {
             say(vram, &["RP-GLESFEAT FLIP", "STEP 1 OF 1", "THE CHIP FLIPS"]);
             flip::run(&mut e, vram);
+        } else if ready && TEST_EDGE {
+            say(
+                vram,
+                &["RP-GLESFEAT EDGE", "STEP 1 OF 1", "THE PICTURE'S LAST LINE"],
+            );
+            flip::edge(&mut e, vram);
         } else if ready && TEST_V {
             say(
                 vram,

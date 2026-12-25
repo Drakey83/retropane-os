@@ -267,9 +267,10 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
         Ok("p") => return boot_loader_glesfeat_p(root),
         Ok("line") => return boot_loader_glesfeat_line(root),
         Ok("flip") => return boot_loader_glesfeat_flip(root),
+        Ok("edge") => return boot_loader_glesfeat_edge(root),
         Ok(other) => {
             return Err(format!(
-                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip or p"
+                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip, edge or p"
             ));
         }
         Err(_) => {}
@@ -338,6 +339,29 @@ fn boot_loader_glesfeat_flip(root: &Path) -> Result<(), String> {
     })?;
     eprintln!("{log}");
     eprintln!("    glesfeat P OK: ran to its end, the plane put back, back at the loader");
+    Ok(())
+}
+
+/// Test E (`RP_GLESFEAT_EDGE`: the scan lines on which a written flip is
+/// whole) run to its end before the X51v does: the fork doesn't model the
+/// signature, so only that every cell ran and the plane went back.
+fn boot_loader_glesfeat_edge(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_EDGE", |log| {
+        for want in [
+            "E1 a flip written at line 636, 8 of them",
+            "E1 a flip written at line 320, 8 of them",
+            "E2 all ten registers written at line 320 ",
+            "E2 only those apart written at line 320 ",
+            "E: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat E OK: ran to its end, the plane put back, back at the loader");
     Ok(())
 }
 
