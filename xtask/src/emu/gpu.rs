@@ -265,8 +265,13 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
         Ok("g20") => return boot_loader_glesfeat_g(root, 20),
         Ok("g21") => return boot_loader_glesfeat_g(root, 21),
         Ok("p") => return boot_loader_glesfeat_p(root),
+        Ok("line") => return boot_loader_glesfeat_line(root),
+        Ok("flip") => return boot_loader_glesfeat_flip(root),
+        Ok("edge") => return boot_loader_glesfeat_edge(root),
         Ok(other) => {
-            return Err(format!("RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21 or p"));
+            return Err(format!(
+                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip, edge or p"
+            ));
         }
         Err(_) => {}
     }
@@ -276,6 +281,129 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
     boot_loader_glesfeat_g(root, 3)?;
     boot_loader_glesfeat_g(root, 4)?;
     boot_loader_glesfeat_p(root)
+}
+
+/// Test L (`RP_GLESFEAT_LINE`: the interrupt line, the 2D waits, "over",
+/// the read-back ways) run to its end before the X51v does: what the fork
+/// models must come out as modelled (render done on the line, the polled
+/// waits, the model's own "over" at 0 wrong, every read right); what it
+/// doesn't (the TA's end and the 2D job's end on the line) is the run's
+/// question.
+fn boot_loader_glesfeat_line(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_LINE", |log| {
+        for want in [
+            "L1 0x130 0x8000+, MINTENABLE 0x800f, 2: TA done true",
+            "L2 edges with bit 10 clear before the job",
+            "us: naps hold",
+            "L3 order, 400 jobs asleep on the line:",
+            "          0 emulator rp-v0.55.0: one sum, k and 256-k",
+            "L5 256 KiB by words: ",
+            "L5 256 KiB by cache lines, redrawn by the engine: ",
+            "L: done, the enables and GPIO85 put back",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        match log
+            .lines()
+            .find(|l| l.contains("L5 256 KiB by") && !l.contains("ran true, right true"))
+        {
+            Some(l) => Err(format!("a read-back way is wrong: {l}")),
+            None => Ok(()),
+        }
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat L OK: every step ran, every read-back right, back at the loader");
+    Ok(())
+}
+
+/// Test P (`RP_GLESFEAT_FLIP`: a flip posted as a register list) run to its
+/// end before the X51v does. The fork models neither the list nor the
+/// display's signature: today's two ways run, the posted ones must be
+/// given up cleanly, and the plane and the loader come back.
+fn boot_loader_glesfeat_flip(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_FLIP", |log| {
+        for want in [
+            "P1 posted at line 2 ",
+            "P2 written, spun for from the asking",
+            "P2 written, spun for from 2.2 ms before",
+            "P5 written at lines 640-641: 120 layer changes",
+            "P: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat P OK: ran to its end, the plane put back, back at the loader");
+    Ok(())
+}
+
+/// Test E (`RP_GLESFEAT_EDGE`: the scan lines on which a written flip is
+/// whole) run to its end before the X51v does: the fork doesn't model the
+/// signature, so only that every cell ran and the plane went back.
+fn boot_loader_glesfeat_edge(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_EDGE", |log| {
+        for want in [
+            "E1 a flip written at line 636, 8 of them",
+            "E1 a flip written at line 320, 8 of them",
+            "E2 all ten registers written at line 320 ",
+            "E2 only those apart written at line 320 ",
+            "E: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat E OK: ran to its end, the plane put back, back at the loader");
+    Ok(())
+}
+
+/// An unattended rp-glesfeat variant loaded over the loader and run until
+/// the loader is back: its run log, `check`ed.
+fn glesfeat_variant(
+    root: &Path,
+    var: &str,
+    check: impl Fn(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    let loader = raw_image(root, "rp-loader")?;
+    let bin = variant_image(root, "rp-glesfeat", (var, "1"))?;
+    let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let press = || -> Result<(), String> {
+        let mut mon = crate::screen::Monitor::connect(monitor_port())?;
+        mon.query("sendkey ret 200")?;
+        Ok(())
+    };
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&rp_loadproto::frame(&payload), "RETROPANE-GLESFEAT: DONE")),
+            during: Some(&press),
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(600),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or_else(|| format!("{var}: never came back to the loader"))?;
+    if crashed(log) || log.contains("did not return") {
+        return Err(format!("{var}: didn't return cleanly:{log}"));
+    }
+    check(log).map_err(|e| format!("{var}: {e}:{log}"))?;
+    Ok(log.to_string())
 }
 
 /// rp-glesfeat's own cases (the alpha test, depth, grey textures), each

@@ -2686,6 +2686,12 @@ mod tests {
         assert_eq!((n, worst), (3 + 2 * KEPT as u32, 30_000));
     }
 
+    /// How much darker than the reference the 2700G may draw before a
+    /// difference counts: it cuts both of a blend's products before the sum
+    /// (R135, measured on the X51v), the reference after it, so it is never
+    /// brighter for it. The brighter side has no allowance.
+    const CUT_LOW: u8 = 2;
+
     /// The Today screen through the GPU renderer (on the engine model)
     /// against the CPU renderer's layer over the same wallpaper, frame
     /// after frame through a tap on Start, the menu and back: within 3
@@ -2797,7 +2803,7 @@ mod tests {
                         let d = if want < lo {
                             lo - want
                         } else {
-                            want.saturating_sub(hi)
+                            want.saturating_sub(hi).saturating_sub(CUT_LOW)
                         };
                         worst = worst.max(d);
                         over2 += usize::from(d > 2);
@@ -2920,7 +2926,7 @@ mod tests {
                         let d = if want < lo {
                             lo - want
                         } else {
-                            want.saturating_sub(hi)
+                            want.saturating_sub(hi).saturating_sub(CUT_LOW)
                         };
                         worst = worst.max(d);
                         if d > 2 {

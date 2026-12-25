@@ -681,6 +681,67 @@ fn at_line(r: &Rig, line: u64) -> u32 {
 }
 
 #[test]
+fn a_2d_flip_is_the_chips_own_where_the_plane_is_alone() {
+    // R610: a 2D frame done early in the scan is posted at once; the old
+    // picture shows until line 643, the caller sleeps past it, and a wake
+    // most of a refresh late loses nothing.
+    let mut r = rig();
+    r.g.copies.reset();
+    r.g.two_d()
+        .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
+    let mut before = r.shown().at;
+    for late in [0u32, 5_000, 12_000] {
+        r.clock.set(at_line(&r, 100));
+        let t0 = r.clock.0.get();
+        let step =
+            r.g.frame(&fill(Rect::new(0, 0, 480, 32), WHITE), &mut r.clock)
+                .unwrap();
+        assert!(r.clock.0.get() - t0 < 100, "the CPU waited");
+        let Step::Wait(t) = step else {
+            panic!("{step:?}: not posted");
+        };
+        assert!(
+            t.abs_diff(t0 + 544 * LINE_NS as u32 / 1000) <= 60,
+            "{t0} {t}"
+        );
+        r.clock.set(t - 100);
+        assert!(matches!(r.g.poll(&mut r.clock), Step::Wait(_)));
+        assert_eq!(r.shown().at, before, "the old picture until line 643");
+        assert!(r.g.busy());
+        r.clock.set(t + late);
+        assert_eq!(r.g.poll(&mut r.clock), Step::Shown);
+        assert_ne!(r.shown().at, before, "flipped");
+        before = r.shown().at;
+        assert!(!r.g.busy());
+    }
+    let st = r.g.starts();
+    assert_eq!((st.flips_posted, st.flips_waited), (3, 3));
+    assert_eq!(r.g.two_d().late_flips, 0);
+}
+
+#[test]
+fn a_display_that_ignores_lists_gets_its_flips_written() {
+    // The emulator's (rp-v0.55.0): the first posted flip is written by the
+    // CPU two refreshes later, and every one after it as before R610.
+    let mut r = rig();
+    r.g.copies.reset();
+    r.g.two_d()
+        .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
+    r.g.two_d().parts().0.regs.no_lists = true;
+    for k in 0..3 {
+        r.clock.set(at_line(&r, 100));
+        let (before, t0) = (r.shown().at, r.clock.0.get());
+        assert_eq!(r.frame(&fill(Rect::new(0, 0, 480, 32), WHITE)), Step::Shown);
+        assert_ne!(r.shown().at, before, "flip {k}");
+        let most = if k == 0 { 4 } else { 1 } * REFRESH_US;
+        assert!(r.clock.0.get() - t0 <= most, "flip {k}");
+        r.g.copies.reset();
+    }
+    let st = r.g.starts();
+    assert_eq!((st.flips_posted, st.flips_refused), (0, 1));
+}
+
+#[test]
 fn a_2d_flip_waits_for_the_blanking_without_the_cpu() {
     // R115 (the owner's go 2026-10-30): a 2D frame (no scene) done early in
     // the scan isn't flipped by spinning until the blanking: the poll
@@ -919,7 +980,9 @@ fn the_service_stays_small() {
     // 1,768 later the same day: a list slid on the layer (R524), its
     // switch, picture, place and counts, 24 bytes (its glass, 1.3 KiB, in
     // the lent 3D state).
-    assert!(size <= 1768, "{size} bytes");
+    // 1,784 since 2026-12-25: a posted flip's moment and two counts (R610),
+    // and the looks that found the engine busy (V17), 16 bytes.
+    assert!(size <= 1784, "{size} bytes");
 }
 
 #[test]

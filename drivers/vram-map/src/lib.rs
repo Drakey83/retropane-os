@@ -161,13 +161,17 @@ pub const FROST: Region = r("frost", 0x0079_C000, SCREEN_BYTES, 0x1000);
 /// when a mouse first connects; in the 64 KiB between the frost and the
 /// pool.
 pub const CURSOR: Region = r("pointer", 0x0083_2000, 32 * 32 * 2, 16);
+/// A posted flip's register list (one pair, R610): off the die, so never
+/// posted while the 3D core draws (ADR-0034). The chip read it whole here
+/// and on the die alike, the 2D engine busy or not (night-2700g-flip).
+pub const FLIP_LIST: Region = r("flip list", 0x0083_2800, 16, 16);
 /// The 2D engine's fence word (its page).
 pub const FENCE: Region = r("2D fence", 0x00FF_F000, 0x1000, 4);
 
 /// Every fixed region, in address order.
-pub const MAP: [Region; 18] = [
+pub const MAP: [Region; 19] = [
     SCREENS[0], PLANES, PM_TABLE, PARAMS, KEPT, SCREENS[1], WORK, WALLPAPER, ROWS, IMAGES, GLYPHS,
-    BACKGROUND, DITHER, CACHE, FROST, CURSOR, POOL, FENCE,
+    BACKGROUND, DITHER, CACHE, FROST, CURSOR, FLIP_LIST, POOL, FENCE,
 ];
 
 /// Screen 0 inside the safe region, the video band after it, and nothing

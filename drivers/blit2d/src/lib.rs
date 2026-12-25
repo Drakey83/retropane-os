@@ -70,6 +70,13 @@ pub const ROP_PATCOPY: u32 = 0xF0F0;
 pub const ROP_SRCCOPY: u32 = 0xCCCC;
 /// Ends a batch of commands (not a completion signal).
 pub const FLUSH: u32 = 0x7000_0000;
+/// The job-end mark: the engine sets status bit 10 ([`STATUS_JOB_END`]) when
+/// it reaches this word, in order with the drawing (`rp-mbx-blend` B13a on
+/// the X51v, 2026-12-07).
+pub const JOB_END: u32 = 0xF000_0000;
+/// Status bit 10: the engine reached a [`JOB_END`]; cleared through
+/// [`reg::CLEAR`].
+pub const STATUS_JOB_END: u32 = 1 << 10;
 /// The FIFO's capacity in words.
 pub const FIFO_WORDS: u32 = 0x1FE;
 /// No scaling: the driver sends it once at start-up.

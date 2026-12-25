@@ -1,0 +1,656 @@
+//! Test P (`RP_GLESFEAT_FLIP`): a flip as one posted register list beside
+//! today's (R610 item 1). Unattended, about 40 seconds, every refresh judged
+//! by the display's own signature, every register put back.
+//!
+//! Today a flip is a `GSCADR` write the CPU must make inside the blanking (5
+//! lines of 645, 129 us): the graphics service waits until 2.2 ms before it
+//! and spins the rest, and a CPU that comes late waits a refresh more. The
+//! chip can make the write itself: the CPU posts it on any line and goes on.
+//!
+//! - **P1:** posted at 13 chosen lines: when the chip takes it, whether any
+//!   refresh tears, which refresh shows it, and which event marks it.
+//! - **P2:** 240 flips a way, asked for at scattered moments: the CPU each
+//!   costs and the refreshes until the picture shows.
+//! - **P3:** P2's posted way with the 2D engine copying whole screens all
+//!   along, the list on die and in local memory.
+//! - **P4:** a posted flip replaced before it lands: only the last shows.
+//! - **P5:** a layer change (the video plane's window moved onto another
+//!   picture, nine registers, with a flip) that must land in one refresh:
+//!   written at lines 640-641 as the graphics service does, as one list, and
+//!   as two chained lists with the picture's start a frame ahead. The
+//!   service's own note (`PLANE_FROM`) says a change written on line 643
+//!   split across two refreshes, and 643 is where the chip takes a list.
+//!
+//! *Stop rule, one run:* one torn refresh in a posted way that today's way
+//! doesn't have, or a list not taken at the next blanking, and the OS keeps
+//! today's flip.
+
+use super::*;
+use rp_drv_mbx_display::layers::{
+    Blend, Scale, Slot, VideoFormat, VideoPlane, park_hidden_video, reg as lreg,
+};
+use rp_drv_mbx_display::reglist;
+use rp_drv_mbx_display::sig::{self, RefreshJudge, Watch};
+
+/// The two pictures (RGB565) flipped between.
+const PICS: [usize; 2] = [0x0020_0000, 0x0030_0000];
+/// Each picture's strip: its first word in a row (12 pixels wide).
+const STRIPS: [usize; 2] = [220, 230];
+const _: () = assert!(STRIPS[1] + 6 <= LABEL_STRIDE / 4);
+/// The list's place: on die, after a 16-bit screen; or local memory.
+const ON_DIE: usize = 0x0009_6000;
+const LOCAL: usize = 0x00EA_0000;
+/// Two refreshes and a half: a posted list not taken by then never will be.
+const GIVE_UP_US: u32 = 42_000;
+/// What the graphics service spins at most (`FLIP_LEAD_US`).
+const LEAD_US: u32 = 2_200;
+
+fn line(e: &mut Engine<Mmio>) -> u32 {
+    e.regs.read32(dreg::DVLNUM) & 0xFFF
+}
+
+fn scadr(k: usize) -> u32 {
+    Layer::SOLO.scadr(1 << 31 | (PICS[k] / 16) as u32)
+}
+
+/// Picture `k`'s flip as a one-pair list at `at`, posted.
+fn post(e: &mut Engine<Mmio>, vram: &mut [u8], at: usize, k: usize) {
+    store(vram, at, &[dreg::GSCADR as u32, scadr(k)]);
+    cpu::drain_write_buffer();
+    reglist::post(&mut e.regs, at, 1);
+}
+
+/// Today's flip: spins until the blanking, then writes.
+fn write(e: &mut Engine<Mmio>, w: &mut Watch, k: usize) {
+    let t0 = rt::ticks();
+    while !rp_drv_mbx_display::in_blanking(&mut e.regs) && us_since(t0) < GIVE_UP_US {
+        let _ = w.tick(&mut e.regs, rt::ticks());
+    }
+    e.regs.write32(dreg::GSCADR, scadr(k));
+}
+
+/// Ticks the watch for `us`.
+fn watch_for(e: &mut Engine<Mmio>, w: &mut Watch, us: u32) {
+    let t0 = rt::ticks();
+    while us_since(t0) < us {
+        let _ = w.tick(&mut e.regs, rt::ticks());
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// Spun for from the asking.
+    Spin,
+    /// The graphics service's: idle until [`LEAD_US`] before the blanking,
+    /// then spun for.
+    Lead,
+    Posted(usize),
+}
+
+struct Flips {
+    sigs: [u32; 2],
+    front: usize,
+    seq: u32,
+    late: u32,
+    /// The engine copies whole screens all along.
+    busy: bool,
+}
+
+impl Flips {
+    fn watch(&mut self, e: &mut Engine<Mmio>) -> Watch {
+        self.seq += 1;
+        let l = line(e);
+        let judge = RefreshJudge::new(self.seq, self.sigs[self.front]);
+        Watch::new(judge, l, rt::ticks(), self.late)
+    }
+
+    /// The other picture sent towards the screen.
+    fn next(&mut self, w: &mut Watch) -> usize {
+        self.front ^= 1;
+        self.seq += 1;
+        w.send(self.seq, self.sigs[self.front]);
+        self.front
+    }
+}
+
+/// Keeps the 2D engine copying: another whole-screen copy when the last
+/// one's fence has landed.
+fn load(e: &mut Engine<Mmio>, vram: &[u8], last: &mut u32) {
+    if *last != 0 && load32_volatile(vram, FENCE) != Some(*last) {
+        return;
+    }
+    let (copy, n) = rp_image::need(
+        cmd::copy(
+            Format::BPP32,
+            (0x0040_0000, 1920),
+            (0x0080_0000, 1920),
+            (0, 0),
+            (0, 0, 480, 640),
+            0,
+        ),
+        "a 2D rectangle",
+    );
+    let f = e.next_fence();
+    if e.submit(&copy[..n]).is_ok() && e.submit(&cmd::fence(FENCE, f)).is_ok() {
+        *last = f;
+    }
+}
+
+/// The two pictures drawn, and their signatures learned.
+fn pictures(e: &mut Engine<Mmio>, vram: &mut [u8]) -> Flips {
+    // The label's picture twice, a thin strip down the right edge at another
+    // place in each: every row differs, so a refresh torn at any line is
+    // neither picture; faint, so nothing flashes.
+    for y in 0..H as usize {
+        let mut row = [0u32; LABEL_STRIDE / 4];
+        for (x, w) in row.iter_mut().enumerate() {
+            *w = load32_volatile(vram, label_at() + y * LABEL_STRIDE + 4 * x).unwrap_or(0);
+        }
+        for (k, at) in PICS.into_iter().enumerate() {
+            let mut r = row;
+            r[STRIPS[k]..STRIPS[k] + 6].fill(0x0018_0018);
+            store(vram, at + y * LABEL_STRIDE, &r);
+        }
+    }
+    cpu::drain_write_buffer();
+    let frame = FRAME_US * (rt::TICK_HZ / 1000) / 1000;
+    let mut f = Flips {
+        sigs: [0; 2],
+        front: 0,
+        seq: 0,
+        late: frame + frame / 2,
+        busy: false,
+    };
+    for k in [1, 0] {
+        let mut w = Watch::new(RefreshJudge::new(0, 0), 0, rt::ticks(), f.late);
+        write(e, &mut w, k);
+        f.sigs[k] = sig::settled(&mut e.regs, rt::ticks, frame).unwrap_or(0);
+    }
+    let told = f.sigs[0] != f.sigs[1] && f.sigs[0] != 0 && f.sigs[1] != 0;
+    log!(
+        "  P0 the two pictures' signatures {:08x?}: {}",
+        f.sigs,
+        if told {
+            "distinct, every refresh judged"
+        } else {
+            "NOT distinct: torn and shown below mean nothing"
+        }
+    );
+    f
+}
+
+pub(super) fn run(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+    log!("P: a flip posted as a register list beside today's (R610)");
+    let found = [dreg::GSCADR, reglist::DLLCTRL].map(|r| e.regs.read32(r));
+    let mut f = pictures(e, vram);
+    let taken = lines(e, vram, &mut f);
+    rt::check_in();
+    many(e, vram, &mut f, Way::Spin);
+    many(e, vram, &mut f, Way::Lead);
+    if taken {
+        many(e, vram, &mut f, Way::Posted(ON_DIE));
+        many(e, vram, &mut f, Way::Posted(LOCAL));
+        f.busy = true;
+        for way in [Way::Spin, Way::Posted(ON_DIE), Way::Posted(LOCAL)] {
+            many(e, vram, &mut f, way);
+        }
+        let _ = e.finish_with(200_000, |at| load32_volatile(vram, at));
+        f.busy = false;
+        replaced(e, vram, &mut f);
+    } else {
+        log!("  the posted ways, P3 and P4 not run: no list was taken");
+    }
+    layer(e, vram, &mut f, taken);
+    reglist::cancel(&mut e.regs);
+    let t0 = rt::ticks();
+    while !rp_drv_mbx_display::in_blanking(&mut e.regs) && us_since(t0) < GIVE_UP_US {}
+    e.regs.write32(dreg::GSCADR, found[0]);
+    log!(
+        "P: done, GSCADR back to 0x{:08x}, DLLCTRL found 0x{:08x} and left with nothing posted",
+        e.regs.read32(dreg::GSCADR),
+        found[1]
+    );
+}
+
+/// P1. Whether any list was taken.
+#[inline(never)]
+fn lines(e: &mut Engine<Mmio>, vram: &mut [u8], f: &mut Flips) -> bool {
+    let mut any = false;
+    for at in [
+        2, 100, 320, 600, 630, 637, 638, 639, 640, 641, 642, 643, 644,
+    ] {
+        rt::check_in();
+        let mut w = f.watch(e);
+        let (mut never, mut shown_late) = (0u32, 0u32);
+        let (mut us_min, mut us_max) = (u32::MAX, 0u32);
+        let (mut l_min, mut l_max) = (u32::MAX, 0u32);
+        let (mut posted_max, mut event) = (0u32, 0u32);
+        for _ in 0..8 {
+            let t0 = rt::ticks();
+            while line(e) != at && us_since(t0) < GIVE_UP_US {
+                let _ = w.tick(&mut e.regs, rt::ticks());
+            }
+            let k = f.next(&mut w);
+            rp_drv_mbx_display::ack_events(&mut e.regs, rp_drv_mbx_display::event::VEVENT0);
+            let t0 = rt::ticks();
+            post(e, vram, ON_DIE, k);
+            posted_max = posted_max.max(line(e));
+            while reglist::pending(&mut e.regs) && us_since(t0) < GIVE_UP_US {
+                let _ = w.tick(&mut e.regs, rt::ticks());
+            }
+            let (us, l) = (us_since(t0), line(e));
+            if us >= GIVE_UP_US {
+                never += 1;
+                reglist::cancel(&mut e.regs);
+                break;
+            }
+            any = true;
+            // Set by the time the list is taken: the event may stand for it.
+            event +=
+                u32::from(e.regs.read32(dreg::DINTRS) & rp_drv_mbx_display::event::VEVENT0 != 0);
+            (us_min, us_max) = (us_min.min(us), us_max.max(us));
+            (l_min, l_max) = (l_min.min(l), l_max.max(l));
+            // The refresh just begun shows it; its signature comes after it.
+            watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+            shown_late += u32::from(w.shown.is_none());
+        }
+        log!(
+            "  P1 posted at line {at} (by line {posted_max} at the latest): taken after {us_min} to {us_max} us, seen gone at lines {l_min} to {l_max}, never {never}; VEVENT0 set by then {event}; torn {}, back {}, missed {}, not shown two refreshes on {shown_late}",
+            w.judge.torn,
+            w.judge.back,
+            w.missed
+        );
+        if !any {
+            return false;
+        }
+    }
+    any
+}
+
+/// P2 and P3: 240 flips one `way`, each asked for at a scattered moment.
+#[inline(never)]
+fn many(e: &mut Engine<Mmio>, vram: &mut [u8], f: &mut Flips, way: Way) {
+    let mut w = f.watch(e);
+    let mut cost = [0u16; 240];
+    let mut shown = [0u16; 240];
+    let (mut last, mut never) = (0u32, 0u32);
+    for n in 0..240u32 {
+        if n % 40 == 0 {
+            rt::check_in();
+        }
+        // Scattered over a refresh, the same moments for every way.
+        let wait = n.wrapping_mul(0x9E37_79B1) >> 18;
+        let t0 = rt::ticks();
+        while us_since(t0) < wait {
+            if f.busy {
+                load(e, vram, &mut last);
+            }
+            let _ = w.tick(&mut e.regs, rt::ticks());
+        }
+        let asked = rt::ticks();
+        if way == Way::Lead {
+            let from = 640 - LEAD_US * 1000 / 25_690;
+            while !(from..=644).contains(&line(e)) && us_since(asked) < GIVE_UP_US {
+                let _ = w.tick(&mut e.regs, rt::ticks());
+            }
+        }
+        let k = f.next(&mut w);
+        let t0 = rt::ticks();
+        match way {
+            Way::Spin | Way::Lead => write(e, &mut w, k),
+            Way::Posted(at) => post(e, vram, at, k),
+        }
+        cost[n as usize] = us_since(t0).min(65_535) as u16;
+        // Until a refresh showed it whole and its signature is out.
+        let t0 = rt::ticks();
+        while w.shown.is_none() && us_since(t0) < 4 * FRAME_US {
+            if f.busy {
+                load(e, vram, &mut last);
+            }
+            let _ = w.tick(&mut e.regs, rt::ticks());
+        }
+        match w.shown {
+            Some(at) => {
+                let ticks = (at.wrapping_sub(asked) as i32).max(0).unsigned_abs();
+                shown[n as usize] = (ticks / 13 * 4).min(65_535) as u16;
+            }
+            None => never += 1,
+        }
+    }
+    cost.sort_unstable();
+    shown.sort_unstable();
+    let (what, at) = match way {
+        Way::Spin => ("written, spun for from the asking", 0),
+        Way::Lead => ("written, spun for from 2.2 ms before (the service's)", 0),
+        Way::Posted(at) => ("posted", at),
+    };
+    log!(
+        "  {} {what} (list at 0x{at:x}): the CPU held median {} us, worst {}, {} in all; asked to shown median {} us, worst {}; torn {}, back {}, missed {}, never shown {never}",
+        if f.busy { "P3 the engine busy," } else { "P2" },
+        cost[120],
+        cost[239],
+        cost.iter().map(|&c| u32::from(c)).sum::<u32>(),
+        shown[120],
+        shown[239],
+        w.judge.torn,
+        w.judge.back,
+        w.missed
+    );
+}
+
+/// P4: a flip posted, then the one after it over it, long before the
+/// blanking: the first must never show.
+#[inline(never)]
+fn replaced(e: &mut Engine<Mmio>, vram: &mut [u8], f: &mut Flips) {
+    let mut w = f.watch(e);
+    let (mut moved, mut never) = (0u32, 0u32);
+    for _ in 0..40 {
+        rt::check_in();
+        let t0 = rt::ticks();
+        while line(e) != 200 && us_since(t0) < GIVE_UP_US {
+            let _ = w.tick(&mut e.regs, rt::ticks());
+        }
+        // The other picture, then the one on screen again, at another place.
+        post(e, vram, ON_DIE, f.front ^ 1);
+        rt::delay_us(1_000);
+        post(e, vram, ON_DIE + 16, f.front);
+        let t0 = rt::ticks();
+        while reglist::pending(&mut e.regs) && us_since(t0) < GIVE_UP_US {
+            let _ = w.tick(&mut e.regs, rt::ticks());
+        }
+        never += u32::from(us_since(t0) >= GIVE_UP_US);
+        moved += u32::from(e.regs.read32(dreg::GSCADR) != scadr(f.front));
+    }
+    watch_for(e, &mut w, 2 * FRAME_US);
+    log!(
+        "  P4 40 flips replaced before the blanking: the replaced one landed {moved} times, shown {} times (torn or not the last), never taken {never}",
+        w.judge.torn + w.judge.back
+    );
+}
+
+/// P5's window: the video plane's size, its two places and its pictures.
+const WIN: (u16, u16) = (480, 160);
+const WIN_Y: [u16; 2] = [140, 360];
+const WIN_AT: [usize; 2] = [0x0090_0000, 0x0098_0000];
+
+/// How a layer change lands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Land {
+    Written,
+    List,
+    /// The picture's start in one list, which posts the rest for the frame
+    /// after.
+    Ahead,
+}
+
+/// P5's two looks: every register of the video plane, then the flip.
+fn looks(e: &mut Engine<Mmio>, vram: &mut [u8]) -> [[(usize, u32); 10]; 2] {
+    let gamma = e.regs.read32(dreg::GSCTRL) & 1 << 26 != 0;
+    let over = Layer {
+        slot: Slot::Middle,
+        blend: Blend::Opaque,
+    };
+    // Every row of each picture its own faint grey, so a picture shown from
+    // the wrong row, or a window at the wrong place, is another signature.
+    let sets = [0, 1].map(|k| {
+        for y in 0..usize::from(WIN.1) {
+            let g = (y / 4 % 8 + k) as u32;
+            let px = 0x2104 + (g << 11 | g << 6 | g);
+            store(
+                vram,
+                WIN_AT[k] + y * LABEL_STRIDE,
+                &[px | px << 16; LABEL_STRIDE / 4],
+            );
+        }
+        let v = VideoPlane::new(VideoFormat::Rgb565, WIN.0, WIN.1, WIN_AT[k]);
+        let scale = Scale {
+            y: WIN_Y[k],
+            ..Scale::NONE
+        };
+        let r = v.registers_scaled(over, gamma, scale);
+        let mut all = [(dreg::GSCADR, scadr(k)); 10];
+        all[..9].copy_from_slice(&r);
+        all
+    });
+    cpu::drain_write_buffer();
+    sets
+}
+
+/// P5: 120 layer changes a way, each between two whole looks.
+#[inline(never)]
+fn layer(e: &mut Engine<Mmio>, vram: &mut [u8], f: &mut Flips, lists: bool) {
+    let sets = looks(e, vram);
+    let found = sets[0].map(|(off, _)| (off, e.regs.read32(off)));
+    let clock = e.regs.read32(lreg::VOVRCLK);
+    let hidden = e.regs.read32(lreg::VSCADR) & !(1 << 31);
+    e.regs.write32(lreg::VSCADR, hidden);
+    e.regs.write32(lreg::VOVRCLK, clock | 1);
+    let land = |e: &mut Engine<Mmio>, w: &mut Watch, k: usize| {
+        let t0 = rt::ticks();
+        while !(640..=641).contains(&line(e)) && us_since(t0) < GIVE_UP_US {
+            let _ = w.tick(&mut e.regs, rt::ticks());
+        }
+        for (off, v) in sets[k] {
+            e.regs.write32(off, v);
+        }
+    };
+    let frame = f.late / 3 * 2;
+    let mut sigs = [0u32; 2];
+    for k in [1, 0] {
+        let mut w = Watch::new(RefreshJudge::new(0, 0), 0, rt::ticks(), f.late);
+        land(e, &mut w, k);
+        sigs[k] = sig::settled(&mut e.regs, rt::ticks, frame).unwrap_or(0);
+    }
+    f.front = 0;
+    let alone = core::mem::replace(&mut f.sigs, sigs);
+    log!("  P5 the two layer looks' signatures {sigs:08x?} (the plain pictures' {alone:08x?})");
+    for (what, way) in [
+        ("written at lines 640-641", Land::Written),
+        ("one list", Land::List),
+        ("two lists, the picture's start a frame ahead", Land::Ahead),
+    ] {
+        if way != Land::Written && !lists {
+            continue;
+        }
+        let mut w = f.watch(e);
+        let (mut never, mut held) = (0u32, 0u32);
+        for n in 0..120u32 {
+            if n % 40 == 0 {
+                rt::check_in();
+            }
+            watch_for(e, &mut w, n.wrapping_mul(0x9E37_79B1) >> 18);
+            let k = f.next(&mut w);
+            let t0 = rt::ticks();
+            match way {
+                Land::Written => land(e, &mut w, k),
+                Land::List => {
+                    let word = reglist::write(vram, ON_DIE, &sets[k]);
+                    cpu::drain_write_buffer();
+                    e.regs.write32(reglist::DLLCTRL, word);
+                }
+                Land::Ahead => {
+                    let start = sets[k]
+                        .into_iter()
+                        .find(|&(off, _)| off == lreg::VSCADR)
+                        .unwrap_or(sets[k][0]);
+                    let second = reglist::write(vram, ON_DIE + 0x100, &sets[k]);
+                    let first = reglist::write(vram, ON_DIE, &[start, (reglist::DLLCTRL, second)]);
+                    cpu::drain_write_buffer();
+                    e.regs.write32(reglist::DLLCTRL, first);
+                }
+            }
+            held += us_since(t0);
+            let t0 = rt::ticks();
+            while w.shown.is_none() && us_since(t0) < 5 * FRAME_US {
+                let _ = w.tick(&mut e.regs, rt::ticks());
+            }
+            never += u32::from(w.shown.is_none());
+        }
+        log!(
+            "  P5 {what}: 120 layer changes, refreshes showing neither look {}, back {}, missed {}, never shown {never}; the CPU held {} us each",
+            w.judge.torn,
+            w.judge.back,
+            w.missed,
+            held / 120
+        );
+    }
+    // The window off, then its registers as found (its stream stays off),
+    // all while the plane's clock still runs.
+    let off = e.regs.read32(lreg::VSCADR) & !(1 << 31);
+    e.regs.write32(lreg::VSCADR, off);
+    for (off, v) in found {
+        if off != dreg::GSCADR {
+            let v = if off == lreg::VSCADR {
+                v & !(1 << 31)
+            } else {
+                v
+            };
+            e.regs.write32(off, v);
+        }
+    }
+    park_hidden_video(&mut e.regs);
+    e.regs.write32(lreg::VOVRCLK, clock);
+}
+
+/// Test E (`RP_GLESFEAT_EDGE`): on which scan lines a written flip, and a
+/// written layer change, shows whole. Test P's run (night-2700g-flip)
+/// judged every flip the CPU wrote at line 640 as a refresh of neither
+/// picture and every posted one (line 643) whole; runs blend-0018 and GC2DB
+/// put the clean window at lines 643 to 1 or 3. If so the display's line
+/// count runs a few lines ahead of the picture, and the OS's window (lines
+/// 640-644, layer changes 640-642) tears the last rows of every flip.
+/// Unattended, about 40 seconds, every register put back.
+///
+/// *Stop rule, one run:* the driver's window becomes the lines whose cells
+/// are all whole, for a flip and for a layer change apart.
+pub(super) fn edge(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+    log!("E: the scan lines on which a written flip or layer change is whole (R610)");
+    let found = e.regs.read32(dreg::GSCADR);
+    let mut f = pictures(e, vram);
+    let lines = || (636..=644).chain(0..=8).chain([320]);
+    for at in lines() {
+        rt::check_in();
+        let mut w = f.watch(e);
+        for _ in 0..8 {
+            wait_line(e, &mut w, at);
+            let k = f.next(&mut w);
+            e.regs.write32(dreg::GSCADR, scadr(k));
+            watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+        }
+        log!(
+            "  E1 a flip written at line {at}, 8 of them: refreshes of neither picture {}, back {}, missed {}",
+            w.judge.torn,
+            w.judge.back,
+            w.missed
+        );
+    }
+    let sets = looks(e, vram);
+    let was = sets[0].map(|(off, _)| (off, e.regs.read32(off)));
+    let clock = e.regs.read32(lreg::VOVRCLK);
+    let hidden = e.regs.read32(lreg::VSCADR) & !(1 << 31);
+    e.regs.write32(lreg::VSCADR, hidden);
+    e.regs.write32(lreg::VOVRCLK, clock | 1);
+    let frame = f.late / 3 * 2;
+    for k in [1, 0] {
+        let mut w = Watch::new(RefreshJudge::new(0, 0), 0, rt::ticks(), f.late);
+        wait_line(e, &mut w, 643);
+        for (off, v) in sets[k] {
+            e.regs.write32(off, v);
+        }
+        f.sigs[k] = sig::settled(&mut e.regs, rt::ticks, frame).unwrap_or(0);
+    }
+    f.front = 0;
+    // The registers the two looks differ in, the flip last.
+    let mut few = [[(0usize, 0u32); 10]; 2];
+    let mut n = 0;
+    for i in 0..10 {
+        if sets[0][i].1 != sets[1][i].1 {
+            few[0][n] = sets[0][i];
+            few[1][n] = sets[1][i];
+            n += 1;
+        }
+    }
+    log!(
+        "  E2 the two layer looks' signatures {:08x?}, {n} registers apart: {:04x?}",
+        f.sigs,
+        few[0].map(|r| r.0)
+    );
+    for (what, set, len) in [
+        ("all ten registers", &sets, 10),
+        ("only those apart", &few, n),
+    ] {
+        for at in lines() {
+            rt::check_in();
+            let mut w = f.watch(e);
+            let mut ended = 0;
+            for _ in 0..8 {
+                wait_line(e, &mut w, at);
+                let k = f.next(&mut w);
+                for &(off, v) in &set[k][..len] {
+                    e.regs.write32(off, v);
+                }
+                ended = line(e);
+                watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+            }
+            log!(
+                "  E2 {what} written at line {at} (ending on {ended}), 8 changes: refreshes of neither look {}, back {}, missed {}",
+                w.judge.torn,
+                w.judge.back,
+                w.missed
+            );
+        }
+    }
+    // The same registers as one list, and how long the chip takes over it.
+    let mut w = f.watch(e);
+    let mut longest = 0;
+    for _ in 0..40 {
+        rt::check_in();
+        wait_line(e, &mut w, 300);
+        let k = f.next(&mut w);
+        let word = reglist::write(vram, ON_DIE, &few[k][..n]);
+        cpu::drain_write_buffer();
+        e.regs.write32(reglist::DLLCTRL, word);
+        let t0 = rt::ticks();
+        while reglist::pending(&mut e.regs) && us_since(t0) < GIVE_UP_US {
+            let _ = w.tick(&mut e.regs, rt::ticks());
+        }
+        let t0 = rt::ticks();
+        while e.regs.read32(dreg::GSCADR) != scadr(k) && us_since(t0) < GIVE_UP_US {}
+        longest = longest.max(us_since(t0));
+        watch_for(e, &mut w, 2 * FRAME_US + 2_000);
+    }
+    log!(
+        "  E3 those {n} as one list, 40 changes: refreshes of neither look {}, back {}, missed {}; the last register in at most {longest} us after the list was taken",
+        w.judge.torn,
+        w.judge.back,
+        w.missed
+    );
+    reglist::cancel(&mut e.regs);
+    let off = e.regs.read32(lreg::VSCADR) & !(1 << 31);
+    e.regs.write32(lreg::VSCADR, off);
+    for (off, v) in was {
+        if off != dreg::GSCADR {
+            let v = if off == lreg::VSCADR {
+                v & !(1 << 31)
+            } else {
+                v
+            };
+            e.regs.write32(off, v);
+        }
+    }
+    park_hidden_video(&mut e.regs);
+    e.regs.write32(lreg::VOVRCLK, clock);
+    e.regs.write32(dreg::GSCADR, found);
+    log!(
+        "E: done, GSCADR back to 0x{:08x}, the video plane off",
+        e.regs.read32(dreg::GSCADR)
+    );
+}
+
+/// Ticks the watch until the scan is on line `at`.
+fn wait_line(e: &mut Engine<Mmio>, w: &mut Watch, at: u32) {
+    let t0 = rt::ticks();
+    while line(e) != at && us_since(t0) < GIVE_UP_US {
+        let _ = w.tick(&mut e.regs, rt::ticks());
+    }
+}

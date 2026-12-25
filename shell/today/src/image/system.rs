@@ -294,6 +294,15 @@ pub(super) fn leave_pass(
             gfx.starts().flips_no_window,
             super::OptPair(gfx.copy_times())
         );
+        let _ = rp_logln!(
+            RunLog,
+            "gpu line (V17): 2D ends on it {}, {} wakes; {} looks found the 2D engine still at it; flips the chip made (R610) {}, refused {}",
+            gfx.two_d().ends_on_line(),
+            super::GPU_WAKES.with(|n| *n),
+            gfx.starts().two_d_looks,
+            gfx.starts().flips_posted,
+            gfx.starts().flips_refused
+        );
         for (line, rects, n, band) in &ls.windowless[..ls.windowless_n] {
             let _ = rp_logln!(
                 RunLog,
@@ -369,6 +378,8 @@ pub(super) fn leave_pass(
             );
             let _ = rp_logln!(RunLog, "clock: Windows Mobile's put back: {a:?}");
         }
+        // (a flip still posted would land over the loader's screen)
+        gfx.two_d().post_flips(None);
         before.restore(&mut gfx.two_d().parts().0.regs);
         // R969: the loader gets the core at full speed, whatever the
         // standby screen left (a trip home from it left 208 MHz for every
