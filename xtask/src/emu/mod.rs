@@ -208,6 +208,8 @@ mod typing;
 pub use typing::typing;
 mod buttons;
 pub use buttons::{buttons, slow as buttons_slow};
+mod lyrics;
+pub use lyrics::lyrics;
 mod radio;
 pub use radio::radio;
 pub use radio::walk as radio_walk;

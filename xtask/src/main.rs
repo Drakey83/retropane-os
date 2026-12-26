@@ -451,6 +451,8 @@ commands:
             slider moved on System and every card's face taken again (R560)
   emu-covers  covers decoded once, ever (R1067): the OS started twice on one
             card of songs with covers, none read or decoded the second time
+  emu-lyrics  a song's synced lyrics rolling (R1064): paused, Calendar over
+            them and back, a seek, a new song; the motion verdict on its log
   emu-radio   a station played on the emulator over the dock's relay (R1061):
             a card song, a station from the dial, Pause, each screen kept
             --lists: a card without the station lists: read from the
@@ -743,6 +745,7 @@ fn run_command() -> ExitCode {
         | "forecast-convert"
         | "emu-happy"
         | "emu-covers"
+        | "emu-lyrics"
         | "emu-radio"
         | "emu-rec"
         | "cc"
@@ -1482,6 +1485,7 @@ fn run_step(step: &str) -> Result {
             let lists = args().nth(2).as_deref() == Some("--lists");
             emu::radio(&workspace_root(), lists)
         }),
+        "emu-lyrics" => cross().and_then(|()| emu::lyrics(&workspace_root())),
         "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
         "xash-eval" => xash::eval(&workspace_root()),

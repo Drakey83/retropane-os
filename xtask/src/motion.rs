@@ -200,6 +200,16 @@ fn roll(log: &str) -> (String, usize, bool) {
     (out, fails, frames.is_none() || !whole)
 }
 
+/// Whether the lyrics rolled evenly by the log, judged whole; what was
+/// wrong else.
+pub fn rolled_even(log: &str) -> Result<(), String> {
+    match roll(log) {
+        (said, 0, false) if !said.is_empty() => Ok(()),
+        (said, ..) if said.is_empty() => Err("the log says nothing of the roll".into()),
+        (said, ..) => Err(format!("the roll isn't even, or can't be judged:\n{said}")),
+    }
+}
+
 pub fn verdict(log: &str) -> (String, usize) {
     let all = once_each(movements(log));
     let mut out =

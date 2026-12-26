@@ -710,6 +710,11 @@ fn place(t: Target, radio: bool) -> Result<rp_app::Rect, String> {
             b"P 0 4 60 0 0 0 153\nQ 0 0\n",
         );
     }
+    spot_in(m, t).map_err(|e| format!("radio: {e}"))
+}
+
+/// Where `m` draws `t`.
+pub(super) fn spot_in(mut m: MusicApp, t: Target) -> Result<rp_app::Rect, String> {
     // (the deck's pieces as the card gives them: without them the page
     // waits, its keys not drawn)
     let mut cx = crate::app_mockups::mock_ctx();
@@ -727,7 +732,7 @@ fn place(t: Target, radio: bool) -> Result<rp_app::Rect, String> {
     });
     m.draw(&mut Box::new(rp_draw::Frame::new()), &cx);
     m.spot(Spot::Music(t))
-        .ok_or_else(|| format!("radio: the Music app drew no {t:?}"))
+        .ok_or_else(|| format!("the Music app drew no {t:?}"))
 }
 
 /// The taps from Today to the radio's dial, and the dial's place on screen.
