@@ -1877,7 +1877,10 @@ pub const BUDGETS: &[Budget] = &[
         // 240 KiB on 2026-12-19 (test image; Claude's call): the
         // renderer draws a renewed picture's newest version (R906, Notes'
         // ink blinking); 244,880 B measured.
-        max_load: 240 * 1024,
+        // 242 KiB on 2026-12-25 (test image): letters past ASCII in both
+        // renderers (R1128, `Font::more`) met kit 20's code (246,512 B
+        // measured), then kit 21's corners (R1210); 247,472 B measured.
+        max_load: 242 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list
@@ -2399,7 +2402,11 @@ pub const BUDGETS: &[Budget] = &[
         // 212 KiB on 2026-12-21 (test image; Claude's call): R945's link
         // events, 8 channels a link and the authentication asked again,
         // shared with the OS; 214,188 B measured.
-        max_load: 212 * 1024,
+        // 216 KiB on 2026-12-25 (test image; the owner's ruling: the device
+        // lists inside the OS, never on the card): the controllers' and
+        // Bluetooth quirks' lists, 8,727 B, are part of the image now, the
+        // card's streaming reader gone; 217,848 B measured.
+        max_load: 216 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of

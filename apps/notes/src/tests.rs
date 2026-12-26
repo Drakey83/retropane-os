@@ -20,6 +20,7 @@ static FONT: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 static CORNER: Image = Image {
     w: 0,
@@ -205,13 +206,15 @@ fn typing_a_list_adds_items_and_return_starts_the_next() {
     );
     assert_eq!(n.keyboard(), Some(Field::Sentence));
     for &c in b"Eggs" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     n.event(Event::Done, &cx);
-    for &c in b"Tea" {
+    for c in "Théé".chars() {
         n.event(Event::Char(c), &cx);
     }
-    assert_eq!(note_text(pim).0, b"\x01\n[ ] Eggs\n[ ] Tea");
+    // (a letter past ASCII goes whole, R1128)
+    n.event(Event::Delete, &cx);
+    assert_eq!(note_text(pim).0, "\x01\n[ ] Eggs\n[ ] Thé".as_bytes());
 }
 
 #[test]
@@ -269,7 +272,7 @@ fn search_finds_by_title_and_text_and_the_menu_pins_papers_and_deletes() {
         &cx,
     );
     for &c in b"toma" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     draw(&mut n, &cx);
     assert_eq!(n.n_cards, 1);
@@ -741,10 +744,10 @@ fn the_dpad_reaches_an_open_note_s_tools_colours_sizes_and_menu() {
 
 #[test]
 fn a_search_s_match_is_found_for_the_highlighter() {
-    assert_eq!(match_at(b"Plant tomatoes", b"TOMA"), Some(6));
-    assert_eq!(match_at(b"Plant tomatoes", b"plant"), Some(0));
-    assert_eq!(match_at(b"Plant", b"plants"), None);
-    assert_eq!(match_at(b"Plant", b""), None);
+    assert_eq!(rp_app::words::find(b"Plant tomatoes", b"TOMA"), Some(6..10));
+    assert_eq!(rp_app::words::find(b"Plant tomatoes", b"plant"), Some(0..5));
+    assert_eq!(rp_app::words::find(b"Plant", b"plants"), None);
+    assert_eq!(rp_app::words::find(b"Plant", b""), None);
 }
 
 #[test]
@@ -811,7 +814,7 @@ fn redo_puts_back_what_undo_took_strokes_and_typing() {
     // Typing: letters undone and put back.
     tap(&mut n, 3);
     for &c in b"Milk" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     let text = |pim: &core::cell::RefCell<Option<Store<'static>>>| {
         let g = pim.borrow();
@@ -936,7 +939,7 @@ fn a_note_full_of_ink_still_takes_typing() {
     );
     for _ in 0..40 {
         for &c in b"Bread and butter, milk, eggs. " {
-            n.event(Event::Char(c), &cx);
+            n.event(Event::Char(char::from(c)), &cx);
         }
     }
     assert!(!n.text_full);
@@ -1153,7 +1156,7 @@ fn the_whole_sheet_takes_ink_a_layer_a_colour() {
         &cx,
     );
     for &c in b"Milk" {
-        n.event(Event::Char(c), &cx);
+        n.event(Event::Char(char::from(c)), &cx);
     }
     n.event(Event::Done, &cx);
     let r = tool_key(0);

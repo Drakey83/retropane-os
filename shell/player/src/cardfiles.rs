@@ -1243,9 +1243,10 @@ fn put_on<D: BlockDevice>(
     // The folder made when missing, its parents first (`RetroPane`, then
     // `RetroPane/covers`).
     for (at, _) in dir.match_indices('/').chain([(dir.len(), "")]) {
+        let up = dir.get(..at).unwrap_or(dir);
         let made = match &mut *vol {
-            AnyVolume::Fat(v) => v.mkdir(&dir[..at], scratch),
-            AnyVolume::ExFat(v) => v.mkdir(&dir[..at], scratch),
+            AnyVolume::Fat(v) => v.mkdir(up, scratch),
+            AnyVolume::ExFat(v) => v.mkdir(up, scratch),
         };
         if !matches!(made, Ok(()) | Err(Error::Exists)) {
             return Err("the folder not made");

@@ -833,9 +833,6 @@ fn check(
     let sd = scratch(root, "game-card.img")?;
     std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
     let headset = matches!(which, Which::Runner { headset: true, .. });
-    if headset {
-        super::loader::quirks_on_card(&sd, super::loader::HEADSET_QUIRKS, "game")?;
-    }
     let hands = Hands {
         root,
         wsl: matches!(emulator(root)?, Emulator::Wsl),

@@ -3162,6 +3162,7 @@ mod moving {
         glyphs: &[DOT, DOT, DOT],
         glow: None,
         glows: false,
+        more: None,
     };
 
     /// The list's window: off the 4-pixel grid at the top, an odd height.

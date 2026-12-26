@@ -191,36 +191,8 @@ impl<'a> Player<'a> {
             }
             tag::FONT => {
                 let id = r.var()? as usize;
-                let (line, ascent, first) = (r.u8()?, r.u8()?, r.u8()?);
-                let n = r.var()? as usize;
-                let mut glyphs = Vec::with_capacity(n.min(256));
-                for _ in 0..n {
-                    let (w, h, left, top, advance) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?);
-                    let len = r.var()? as usize;
-                    let cover: &'static [u8] = Box::leak(r.bytes(len)?.into());
-                    glyphs.push(Glyph {
-                        w,
-                        h,
-                        left: left as i8,
-                        top: top as i8,
-                        advance,
-                        cover,
-                        sub: 0,
-                    });
-                }
-                let glyphs: &'static [Glyph] = Box::leak(glyphs.into_boxed_slice());
-                set(
-                    &mut self.fonts,
-                    id,
-                    &*Box::leak(Box::new(Font {
-                        line,
-                        ascent,
-                        first,
-                        glyphs,
-                        glow: None,
-                        glows: false,
-                    })),
-                );
+                let f = font(r)?;
+                set(&mut self.fonts, id, f);
                 None
             }
             tag::IMAGE => {
@@ -570,5 +542,61 @@ fn image(r: &mut Reader<'_>) -> Option<&'static Image> {
         w,
         h,
         px: Box::leak(px.into_boxed_slice()),
+    })))
+}
+
+/// A font whole, as [`crate::body::put_font`] has it.
+pub(crate) fn font(r: &mut Reader<'_>) -> Option<&'static Font> {
+    let (line, ascent, first) = (r.u8()?, r.u8()?, r.u8()?);
+    let n = r.var()? as usize;
+    let mut glyphs = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        let (w, h, left, top, advance) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?);
+        let len = r.var()? as usize;
+        let cover: &'static [u8] = Box::leak(r.bytes(len)?.into());
+        glyphs.push(Glyph {
+            w,
+            h,
+            left: left as i8,
+            top: top as i8,
+            advance,
+            cover,
+            sub: 0,
+        });
+    }
+    let glyphs: &'static [Glyph] = Box::leak(glyphs.into_boxed_slice());
+    // the letters past ASCII, if it was made with them (R1128)
+    let more = match r.var() {
+        None => None,
+        Some(n) => {
+            let (mut codes, mut extras) = (Vec::new(), Vec::new());
+            for _ in 0..n {
+                codes.push(r.var16()?);
+                extras.push(rp_draw::Extra {
+                    at: r.var16()?,
+                    w: r.u8()?,
+                    h: r.u8()?,
+                    left: r.u8()? as i8,
+                    top: r.u8()? as i8,
+                    advance: r.u8()?,
+                    base: r.u8()?,
+                });
+            }
+            let len = r.var()? as usize;
+            Some(&*Box::leak(Box::new(rp_draw::More {
+                codes: Box::leak(codes.into_boxed_slice()),
+                extras: Box::leak(extras.into_boxed_slice()),
+                cover: Box::leak(r.bytes(len)?.into()),
+            })))
+        }
+    };
+    Some(Box::leak(Box::new(Font {
+        line,
+        ascent,
+        first,
+        glyphs,
+        glow: None,
+        glows: false,
+        more,
     })))
 }

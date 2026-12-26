@@ -16,6 +16,7 @@ static FONT: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 static CORNER: Image = Image {
     w: 0,
@@ -388,7 +389,7 @@ fn the_find_line_leaves_the_applets_named() {
     tap_hit(&mut s, Hit::Find);
     assert_eq!(s.keyboard(), Some(Field::Line));
     for &c in b"wall" {
-        s.event(Event::Char(c), &ctx());
+        s.event(Event::Char(char::from(c)), &ctx());
     }
     draw(&mut s);
     assert!(s.hits.find(Hit::Applet(0)).is_some());
@@ -401,7 +402,7 @@ fn the_find_line_leaves_the_applets_named() {
     let mut s = app();
     tap_hit(&mut s, Hit::Find);
     for &c in b"proxy" {
-        s.event(Event::Char(c), &ctx());
+        s.event(Event::Char(char::from(c)), &ctx());
     }
     draw(&mut s);
     let wifi = (0..APPLETS.len())
@@ -1326,7 +1327,7 @@ fn owner_keeps_who_it_belongs_to_as_typed() {
     assert_eq!(s.keyboard(), Some(Field::Phone), "a phone's pad");
     let cx = ctx();
     for c in *b"555-0100x" {
-        s.event(Event::Char(c), &cx);
+        s.event(Event::Char(char::from(c)), &cx);
     }
     s.event(Event::Delete, &cx);
     s.event(Event::Done, &cx);
@@ -1335,7 +1336,7 @@ fn owner_keeps_who_it_belongs_to_as_typed() {
     // a name past the field's room stops at it
     tap_hit(&mut s, Hit::OwnerField(0));
     for _ in 0..50 {
-        s.event(Event::Char(b'a'), &cx);
+        s.event(Event::Char('a'), &cx);
     }
     assert_eq!(s.owner[0].get().len(), 40);
     // the record and back
@@ -1540,6 +1541,45 @@ fn buttons_and_input_chooses_what_start_lists() {
             .map(|x| x.start_hidden),
         Some(rp_app::system::START_HIDEABLE)
     );
+}
+
+/// R1128: the on-screen keyboard's size, a chip each, by the stylus and by
+/// the D-pad.
+#[test]
+fn buttons_and_input_sizes_the_keyboard() {
+    use rp_app::system::KeySize;
+    let mut home = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Buttons & input")
+        .unwrap() as u8;
+    tap_hit(&mut home, Hit::Applet(at));
+    let s = &mut home;
+    draw(s);
+    for (i, want) in [
+        (1, KeySize::Medium),
+        (2, KeySize::Large),
+        (0, KeySize::Small),
+    ] {
+        tap_hit(s, Hit::KeySize(i));
+        assert_eq!(settle(s), [Change::Keys(want)]);
+        assert_eq!(s.sys.keys, want);
+        draw(s);
+    }
+    let on = |s: &Settings, i| {
+        s.focus
+            .rect()
+            .is_some_and(|r| s.nav.find(Hit::KeySize(i)) == Some(r))
+    };
+    for k in [Key::Down; 20].into_iter().chain([Key::Right; 2]) {
+        if (k == Key::Down) != (0..3).any(|i| on(s, i)) && !on(s, 2) {
+            s.event(Event::Key(k), &ctx());
+            draw(s);
+        }
+    }
+    assert!(on(s, 2), "the D-pad reaches each chip");
+    s.event(Event::Key(Key::Enter), &ctx());
+    assert_eq!(settle(s), [Change::Keys(KeySize::Large)]);
 }
 
 /// A context holding a store of its own (the alarms', the zone's).

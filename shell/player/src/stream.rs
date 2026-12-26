@@ -114,8 +114,10 @@ pub fn never_proxied(host: &str) -> bool {
             (10 | 127, _) | (169, 254) | (192, 168) | (172, 16..=31) | (100, 64..=127)
         );
     }
+    let h = host.as_bytes();
     let low = |end: &str| {
-        host.len() >= end.len() && host[host.len() - end.len()..].eq_ignore_ascii_case(end)
+        let at = h.len().checked_sub(end.len());
+        at.is_some_and(|i| h[i..].eq_ignore_ascii_case(end.as_bytes()))
     };
     !host.contains('.') || low(".local") || low(".ts.net") || low(".localhost")
 }
@@ -203,29 +205,35 @@ impl<'a> Url<'a> {
         if s.is_empty() || s.len() > URL_MAX {
             return Err(Bad::Form);
         }
-        let low = |p: &str| s.len() >= p.len() && s[..p.len()].eq_ignore_ascii_case(p);
+        // Cut with `get` and searched as bytes: a `str` index or search
+        // brings 6 KB of Unicode tables and code for text that is ASCII.
+        let b = s.as_bytes();
+        let low = |p: &str| {
+            b.get(..p.len())
+                .is_some_and(|b| b.eq_ignore_ascii_case(p.as_bytes()))
+        };
         let secure = low("https://");
         let rest = if low("http://") {
-            &s[7..]
+            s.get(7..).ok_or(Bad::Form)?
         } else if secure {
-            &s[8..]
-        } else if s.contains("://") {
+            s.get(8..).ok_or(Bad::Form)?
+        } else if b.windows(3).any(|w| w == b"://") {
             return Err(Bad::NotHttp);
         } else {
             s
         };
         let (auth, path) = rest
             .find('/')
-            .map_or((rest, "/"), |i| (&rest[..i], &rest[i..]));
-        let (host, port) = match auth.rfind(':') {
-            Some(i) => {
-                let p = &auth[i + 1..];
+            .and_then(|i| rest.split_at_checked(i))
+            .unwrap_or((rest, "/"));
+        let (host, port) = match auth.rsplit_once(':') {
+            Some((host, p)) => {
                 let port = p
                     .parse::<u16>()
                     .ok()
                     .filter(|&n| n > 0 && !p.starts_with('+'))
                     .ok_or(Bad::Form)?;
-                (&auth[..i], port)
+                (host, port)
             }
             None => (auth, if secure { 443 } else { 80 }),
         };

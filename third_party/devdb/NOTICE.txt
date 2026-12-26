@@ -1,19 +1,18 @@
-RetroPane OS: Bluetooth device lists
-====================================
+RetroPane OS: device lists
+==========================
 
-RetroPane's Bluetooth service reads two lists from the card's
-RetroPane/bt folder. Both are other projects' work, repacked by
-`cargo xtask devdb` into RetroPane's own table format (changed: only the
-rows and sections the X51v can use are kept, and their text turned into
-fixed-size records).
+RetroPane OS carries two lists inside it. Both are other projects' work,
+repacked by `cargo xtask devdb` into RetroPane's own table format (changed:
+only the rows and sections the X51v can use are kept, without the
+controllers' names, and a few rows of RetroPane's own added to the first).
 
-pads.rpdb: SDL_GameControllerDB
+pads.bin: SDL_GameControllerDB
   The game controller mappings of SDL (Simple DirectMedia Layer).
   https://github.com/mdqinc/SDL_GameControllerDB
   Licence: zlib (below). This is an altered version of the original:
   repacked, Windows rows only.
 
-quirks.rpdb: Android's Bluetooth interop database
+quirks.bin: Android's Bluetooth interop database
   interop_database.conf from the Android Open Source Project's Bluetooth
   module (packages/modules/Bluetooth).
   Copyright The Android Open Source Project.

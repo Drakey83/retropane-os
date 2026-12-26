@@ -947,7 +947,7 @@ pub(super) fn card_asked_in(
             // once, found only from the card's raw entries)
             let _ = rp_logln!(
                 RunLog,
-                "settings: game {:?} deleting: {went} entries went{}",
+                "settings: game \"{}\" deleting: {went} entries went{}",
                 core::str::from_utf8(rest).unwrap_or("?"),
                 if gone { ", the whole of it gone" } else { "" }
             );
@@ -1163,8 +1163,13 @@ fn art_ask(
             let kept = art::also(&mut *card, at, side, key, out);
             let _ = rp_logln!(
                 RunLog,
-                "card files: song {}'s kept cover known by its big one too: {kept:?} (R1109)",
-                song.unwrap_or(0)
+                "card files: song {}'s kept cover known by its big one too: {} (R1109)",
+                song.unwrap_or(0),
+                match kept {
+                    Ok(true) => "yes",
+                    Ok(false) => "already",
+                    Err(e) => e,
+                }
             );
             return Ok(n);
         }

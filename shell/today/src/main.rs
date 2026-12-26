@@ -4782,7 +4782,6 @@ mod image {
                     usb_host_pass(
                         &mut ls.usb,
                         &mut *shell,
-                        &mut *card,
                         now_ms,
                         &mut ls.input_ms,
                         &mut back,

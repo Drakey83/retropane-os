@@ -10,6 +10,9 @@ use crate::app_mockups::{self as mock, DIAL, Mock, open};
 
 /// Longer than any field is wide.
 const LONG: &[u8] = b"christmas jazz from new york city";
+/// The same with accents, and an ending two letters of three bytes would be
+/// cut in (R1128).
+const ACCENTS: &str = "\u{17d}lu\u{165}ou\u{10d}k\u{fd} k\u{16f}\u{148} \u{e9}\u{e8}\u{ea} Stra\u{df}e \u{141}\u{f3}d\u{17a} \u{1e83}\u{1ef3}";
 const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n1|Coastline|Northwind|Harbor Lights|2|188\n2|Driftwood|Juniper Lane|Open Roads|1|240\n3|First Light|Northwind|Harbor Lights|3|176\n";
 const PLAYER: &[u8] = b"P 0 61 214 1 1 1 220\nQ 0 00010203\n";
 
@@ -56,7 +59,7 @@ fn scroll_to(s: &mut Shell, w: &[u8]) {
 }
 
 fn types(s: &mut Shell, words: &[u8]) {
-    for &c in words {
+    for c in std::str::from_utf8(words).unwrap().chars() {
         s.typed(rp_shell::hwkeys::Typed::Char(c));
     }
 }
@@ -215,27 +218,49 @@ const PAGES: &[Page] = &[
 ];
 
 pub fn mocks() -> Vec<Mock> {
+    use rp_app::system::KeySize;
     use rp_weather::settings::Appearance;
     let mut all = Vec::new();
     for &(name, field, words, to) in PAGES {
         for (tail, look) in [("", Appearance::Light), ("-dark", Appearance::Dark)] {
-            for long in [false, true] {
-                // (an address takes digits only)
-                if long && (!field || words.is_empty() || name == "wifi-ping") {
-                    continue;
+            for (size, keys) in KeySize::ALL.into_iter().zip(["", "-medium", "-large"]) {
+                for (end, long) in [
+                    ("", None),
+                    ("-long", Some(LONG)),
+                    ("-accents", Some(ACCENTS.as_bytes())),
+                    // the most a frame holds: a held letter's choices too
+                    ("-held", Some(ACCENTS.as_bytes())),
+                ] {
+                    // (an address takes digits only)
+                    if long.is_some() && (!field || words.is_empty() || name == "wifi-ping") {
+                        continue;
+                    }
+                    all.push(Mock {
+                        name: Box::leak(format!("typing-{name}{end}{keys}{tail}").into_boxed_str()),
+                        what: "R1140: words typed in",
+                        prepare: Box::new(move |s| {
+                            kit::set_plain(true);
+                            s.set_appearance(look);
+                            s.use_backdrops(true);
+                            let mut sys = s.system();
+                            sys.keys = size;
+                            s.set_system(sys);
+                            to(s);
+                            types(s, long.unwrap_or(words));
+                            if end == "-held" {
+                                // E
+                                let (x, y) = match size {
+                                    KeySize::Small => (124, 476),
+                                    KeySize::Medium => (124, 454),
+                                    KeySize::Large => (124, 420),
+                                };
+                                s.input(rp_shell::Input::PenDown { x, y });
+                                settle(s);
+                                settle(s);
+                            }
+                        }),
+                    });
                 }
-                let end = if long { "-long" } else { "" };
-                all.push(Mock {
-                    name: Box::leak(format!("typing-{name}{end}{tail}").into_boxed_str()),
-                    what: "R1140: words typed in",
-                    prepare: Box::new(move |s| {
-                        kit::set_plain(true);
-                        s.set_appearance(look);
-                        s.use_backdrops(true);
-                        to(s);
-                        types(s, if long { LONG } else { words });
-                    }),
-                });
             }
         }
     }
@@ -247,6 +272,81 @@ mod tests {
     use super::*;
     use rp_app::typed;
 
+    /// Every page typed on can be typed on with the D-pad alone, in every
+    /// size: the centre on the field comes to the keyboard, the arrows to a
+    /// letter, the centre types it.
+    #[test]
+    fn every_typing_page_types_by_the_d_pad() {
+        use rp_shell::key_map::Way;
+        let icons = crate::emu::today_icons();
+        let ends = |s: &mut Shell, c: u8| {
+            s.redraw_all();
+            let mut f = Box::new(Frame::new());
+            s.frame(&mut f);
+            f.cmds()
+                .filter(|q| match **q {
+                    Cmd::Text { text, .. } => f
+                        .text_of(text)
+                        .last()
+                        .is_some_and(|l| l.eq_ignore_ascii_case(&c)),
+                    _ => false,
+                })
+                .count()
+        };
+        let mut bad = Vec::new();
+        for m in mocks() {
+            if ["-dark", "-long", "-accents", "-held"]
+                .iter()
+                .any(|t| m.name.contains(t))
+            {
+                continue;
+            }
+            let mut s = Box::new(Shell::new(rp_today::shell_fonts(), icons, true));
+            crate::emu::preview_pics().clear();
+            (m.prepare)(&mut s);
+            settle(&mut s);
+            // (a letter no word on these pages ends with; a pad has digits)
+            let key = |s: &Shell| {
+                (*b"j7")
+                    .into_iter()
+                    .find_map(|c| s.way_to_key(c).map(|w| (c, w)))
+            };
+            // The centre on the field, or Down past the page's own.
+            s.input(Input::Key(rp_shell::Key::Enter));
+            settle(&mut s);
+            let mut downs = 0;
+            while key(&s).is_none() && downs < 40 {
+                s.input(Input::Key(rp_shell::Key::Down));
+                settle(&mut s);
+                downs += 1;
+            }
+            let Some((c, _)) = key(&s) else {
+                bad.push(format!("{}: Down never comes to the keyboard", m.name));
+                continue;
+            };
+            let before = ends(&mut s, c);
+            for _ in 0..40 {
+                match s.way_to_key(c) {
+                    Some(Way::Go(k)) => {
+                        s.input(Input::Key(k));
+                    }
+                    _ => break,
+                }
+            }
+            if s.way_to_key(c) != Some(Way::There) {
+                bad.push(format!("{}: the arrows never come to its key", m.name));
+                continue;
+            }
+            s.input(Input::Key(rp_shell::Key::Enter));
+            settle(&mut s);
+            // (Calendar says what it read of the line, too)
+            if ends(&mut s, c) <= before {
+                bad.push(format!("{}: Enter typed nothing ({downs} Downs)", m.name));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     /// Every page typed on shows its words in the one field: the large
     /// letters, the solid cursor after them, all of it over the keyboard and
     /// inside its field, and the page whole in its frame.
@@ -254,6 +354,7 @@ mod tests {
     fn every_typing_page_draws_the_one_field() {
         let icons = crate::emu::today_icons();
         let mut bad = Vec::new();
+        let mut most = (0, "");
         for m in mocks() {
             let mut s = Box::new(Shell::new(rp_today::shell_fonts(), icons, true));
             // (a store of its own to each: the dial's glass is pictures)
@@ -286,11 +387,31 @@ mod tests {
                     _ => None,
                 })
                 .collect();
+            if m.name.contains("-held") {
+                // (ę is in none of the words typed here; a name's is a capital)
+                let up = f.cmds().any(|c| match *c {
+                    Cmd::Text { text, .. } => ["\u{119}", "\u{118}"]
+                        .contains(&std::str::from_utf8(f.text_of(text)).unwrap_or("")),
+                    _ => false,
+                });
+                if !up {
+                    bad.push(format!("{}: no accents up", m.name));
+                }
+            }
+            most = most.max((f.cmds().count(), m.name));
             let [(cur, clip)] = cursors[..] else {
                 bad.push(format!("{}: {} cursors", m.name, cursors.len()));
                 continue;
             };
-            if cur.intersect(&clip) != cur || cur.bottom() > 392 {
+            // (Medium's and Large's row of words stands 34 px over the keys;
+            // Music suggests none, so its Songs keeps its field right there)
+            let row = m.name.contains("-medium") || m.name.contains("-large");
+            let top = if row && !m.name.contains("songs") {
+                358
+            } else {
+                392
+            };
+            if cur.intersect(&clip) != cur || cur.bottom() > top {
                 bad.push(format!("{}: the cursor cut, {cur:?}", m.name));
             }
             if m.name.contains("empty") {
@@ -320,6 +441,7 @@ mod tests {
                 bad.push(format!("{}: no large words at {cur:?}: {said:?}", m.name));
             }
         }
+        println!("the fullest frame: {} commands, {}", most.0, most.1);
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 }

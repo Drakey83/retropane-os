@@ -2009,6 +2009,76 @@ mod tests {
         );
     }
 
+    /// Every letter past ASCII (R1128) draws in all three text sizes: its
+    /// pictures whole, its plain letter there, no wider than its row buffers.
+    #[test]
+    fn every_european_letter_is_in_the_text_fonts() {
+        for f in [&fonts::UI, &fonts::LABEL, &fonts::TITLE] {
+            for font in [Some(f), f.glow].into_iter().flatten() {
+                assert!(fonts::MORE.is_sorted());
+                for &c in &fonts::MORE {
+                    let mut b = [0u8; 4];
+                    let t = char::from_u32(u32::from(c)).unwrap().encode_utf8(&mut b);
+                    let l: std::vec::Vec<_> = font.letters(t.as_bytes()).collect();
+                    assert_eq!(l.len(), 1, "{t}");
+                    let l = l[0].1;
+                    assert!(l.whole() && l.w > 0 && usize::from(l.w) <= rp_draw::GLOW_MAX_W);
+                    assert_eq!(font.width(t.as_bytes()), u16::from(l.advance), "{t}");
+                    let mut row = [0u8; 256];
+                    assert!(
+                        (0..usize::from(l.h)).all(|y| l.row_into(y, &mut row)),
+                        "{t}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The typing field (R1140) with accents in it (R1128): the words large,
+    /// their end kept in the room there is, and no letter cut in two where
+    /// the first of them fade, at every width.
+    #[test]
+    fn the_typing_field_never_cuts_a_letter_in_two() {
+        use rp_app::{Cmd, Frame, Rect, typed};
+        let fonts = rp_app::Fonts {
+            ui: &fonts::UI,
+            label: &fonts::LABEL,
+            big: &fonts::BIG,
+            num: &fonts::NUM,
+            title: &fonts::TITLE,
+        };
+        let words = "\u{17d}lu\u{165}ou\u{10d}k\u{fd} k\u{16f}\u{148} \u{e9}\u{e8}\u{ea} Stra\u{df}e \u{141}\u{f3}d\u{17a}";
+        for light in [false, true] {
+            for w in 40..460 {
+                let mut f = std::boxed::Box::new(Frame::new());
+                let field = typed::Typed {
+                    r: Rect::new(10, 60, w, 44),
+                    words: words.as_bytes(),
+                    hint: b"",
+                    on: true,
+                    black: false,
+                    word: None,
+                };
+                field.draw(&mut f, &fonts, light);
+                let mut shown = std::vec::Vec::new();
+                for c in f.cmds() {
+                    if let Cmd::Text { text, font, .. } = *c {
+                        let t = f.text_of(text);
+                        assert!(core::str::from_utf8(t).is_ok(), "{w}: {t:?}");
+                        assert!(core::ptr::eq(font, &raw const fonts::TITLE), "{w}: small");
+                        shown.extend_from_slice(t);
+                    }
+                }
+                assert!(words.as_bytes().ends_with(&shown), "{w}: its end");
+                let room = w - 12 - typed::CURSOR_W - 2;
+                assert!(fonts::TITLE.width(&shown) <= room, "{w}: too wide");
+                if w == 459 {
+                    assert_eq!(shown, words.as_bytes(), "all of it where it fits");
+                }
+            }
+        }
+    }
+
     /// The text a storm's Today frame draws, by day and by night, fits the
     /// glyph memory (384 KiB since the owner's ruling of 2026-11-10): each
     /// (font, colour) pair holds the glyphs it draws (R172: uploaded as
@@ -3011,7 +3081,7 @@ mod tests {
         // every sign the calculator's large answer and a below-zero
         // temperature draw (the point, comma and minus were missing: the
         // answer drew "12.5" as "125", R399).
-        for c in b"0123456789:\xb0.,-" {
+        for c in b"0123456789:;.,-" {
             assert!(
                 fonts::BIG.glyph(*c).is_some_and(|g| g.w > 0),
                 "{}",

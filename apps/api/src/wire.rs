@@ -283,6 +283,7 @@ cases!(Place {
 });
 cases!(system::Desktop { 0 Modern, 1 Classic });
 cases!(system::Motion { 0 Full, 1 Calm, 2 None });
+cases!(system::KeySize { 0 Small, 1 Medium, 2 Large });
 cases!(system::Light { 0 Auto, 1 Light, 2 Dark });
 cases!(system::Wallpaper { 0 BuiltIn, 1 Pack(n), 2 Own });
 cases!(system::Color { 0 Wallpaper, 1 Graphite, 2 Hue(h) });
@@ -296,6 +297,7 @@ cases!(system::Change {
     10 BackdropLightness(v), 11 LightLevel(v), 12 Tint(v), 13 Streaks(v), 14 Contrast(v),
     15 Original(v), 16 Today(v), 17 Volume(v), 18 Mute(v), 19 Sounds(v), 20 Power(v),
     21 Buttons(v), 22 SlideLists(v), 23 StartHidden(v), 24 ClockSet(v),
+    25 Keys(v),
 });
 cases!(radio::Ask {
     0 Power(v), 1 Search, 2 Pair { id, pin, len }, 3 Stop, 4 Connect(v), 5 Disconnect(v),
@@ -440,6 +442,7 @@ mod tests {
             Change::Buttons(system::Buttons::DEFAULT),
             Change::SlideLists(true),
             Change::StartHidden(0x0105),
+            Change::Keys(system::KeySize::Large),
             Change::ClockSet(29_000_000),
         ] {
             same(Some(c));

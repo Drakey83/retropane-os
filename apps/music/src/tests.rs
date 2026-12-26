@@ -22,6 +22,7 @@ static FONT: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 
 /// The small font, its own as on the device (a list's rows are told by it).
@@ -32,6 +33,7 @@ static LABEL: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 
 static CORNER: Image = Image {
@@ -352,7 +354,7 @@ fn the_search_line_is_its_own_never_the_stations_address() {
     p.view().act(Spot::Music(Target::Url));
     assert!(p.lib.m.typing_url && !p.lib.m.address);
     for &c in b"smooth jazz" {
-        p.event(Event::Char(c), &cx);
+        p.event(Event::Char(char::from(c)), &cx);
     }
     assert_eq!(p.lib.m.find.get(), b"smooth jazz");
     assert_eq!(
@@ -369,7 +371,7 @@ fn a_touch_or_an_arrow_while_an_address_is_typed_puts_the_keyboard_away_and_acts
         let mut p = music_app(&cx);
         p.view().show_music_open_url(&[b"http://a.b/c"]);
         (p.lib.m.typing_url, p.lib.m.address) = (true, true);
-        p.event(Event::Char(b'h'), &cx);
+        p.event(Event::Char('h'), &cx);
         draw(&mut p);
         p
     };
@@ -1915,7 +1917,7 @@ fn songs_search_finds_by_any_word() {
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
     for c in b"depe" {
-        p.event(Event::Char(*c), &cx);
+        p.event(Event::Char(char::from(*c)), &cx);
     }
     let t = texts(&draw(&mut p));
     assert!(
@@ -1939,7 +1941,7 @@ fn songs_search_finds_by_any_word() {
         p.event(Event::Delete, &cx);
     }
     for c in b"zzz" {
-        p.event(Event::Char(*c), &cx);
+        p.event(Event::Char(char::from(*c)), &cx);
     }
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"No songs match".to_vec()), "{t:?}");
@@ -1949,7 +1951,7 @@ fn songs_search_finds_by_any_word() {
     assert!(p.keyboard().is_none() && p.spot(key_of(Tab::Albums)).is_some());
     // and Back, from another search, before it leaves the library
     tap_on(&mut p, Spot::Music(Target::Search));
-    p.event(Event::Char(b'h'), &cx);
+    p.event(Event::Char('h'), &cx);
     key(&mut p, Key::SoftLeft);
     assert_eq!((p.tab(), p.lib.m.query_n), (Some(Tab::Songs), 0));
 }
@@ -2015,7 +2017,7 @@ fn playlists_listed_opened_saved_and_deleted() {
         p.event(Event::Delete, &cx);
     }
     for c in b"Gym/" {
-        p.event(Event::Char(*c), &cx);
+        p.event(Event::Char(char::from(*c)), &cx);
     }
     p.event(Event::Done, &cx);
     assert!(p.keyboard().is_none());
@@ -2287,7 +2289,7 @@ fn open_url_plays_a_station_and_keeps_it() {
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
     for &c in url {
-        p.event(Event::Char(c), &cx);
+        p.event(Event::Char(char::from(c)), &cx);
     }
     p.event(Event::Done, &cx);
     // (R1020: the dial's lists asked of the X51v's own directory, with no
@@ -2311,7 +2313,7 @@ fn open_url_plays_a_station_and_keeps_it() {
     assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
     assert!(p.lib.m.url.get().is_empty(), "its own line");
     for &c in url {
-        p.event(Event::Char(c), &cx);
+        p.event(Event::Char(char::from(c)), &cx);
     }
     p.event(Event::Done, &cx);
     assert_eq!(p.keyboard(), None);
@@ -3489,7 +3491,7 @@ fn spotify_is_searched_by_kind_and_its_rows_have_their_covers() {
     press(&mut p, Target::CloudFind, ms);
     assert!(p.keyboard().is_some() && p.cloud.typing);
     for c in b"road" {
-        p.event(Event::Char(*c), &full(ms));
+        p.event(Event::Char(char::from(*c)), &full(ms));
     }
     let t = texts(&draw_in(&mut p, &full(ms)));
     assert!(t.contains(&b"road".to_vec()), "{t:?}");
@@ -3736,7 +3738,7 @@ fn one_done_puts_the_keys_away_whatever_field_was_left_standing() {
     p.cloud.typing = true;
     p.lib.m.searching = true;
     assert!(p.keyboard().is_some());
-    p.event(Event::Char(b'a'), &full(ms));
+    p.event(Event::Char('a'), &full(ms));
     assert_eq!(p.lib.m.query_n, 0, "typed into the search not shown");
     p.event(Event::Done, &full(ms));
     assert!(p.keyboard().is_none(), "the keys still up");

@@ -905,7 +905,9 @@ pub fn wrap(font: &Font, t: &[u8], max: u16, f: &mut dyn FnMut(&[u8])) -> u16 {
     while start < t.len() {
         let (mut end, mut w, mut space) = (start, 0u16, None);
         while end < t.len() {
-            let cw = font.width(&t[end..end + 1]);
+            // (a whole letter at a time: one past ASCII is two or three bytes)
+            let n = rp_draw::char_at(&t[end..]).1;
+            let cw = font.width(&t[end..end + n]);
             if w + cw > max && end > start {
                 break;
             }
@@ -913,7 +915,7 @@ pub fn wrap(font: &Font, t: &[u8], max: u16, f: &mut dyn FnMut(&[u8])) -> u16 {
             if t[end] == b' ' {
                 space = Some(end);
             }
-            end += 1;
+            end += n;
         }
         let cut = if end < t.len() {
             space.filter(|&s| s > start).map_or(end, |s| s + 1)
@@ -1973,22 +1975,22 @@ pub fn disc(pics: &Pics, size: u16, fill: Argb, ring: Option<Argb>) -> Option<Pi
 /// The initials of a name: the first letter of its first two words, in
 /// capitals ("Grace Hopper" is "GH").
 #[must_use]
-pub fn initials(name: &[u8]) -> ([u8; 2], usize) {
-    let mut out = [0u8; 2];
+pub fn initials(name: &[u8]) -> crate::Text<6> {
+    let mut out = crate::Text::EMPTY;
     let mut n = 0;
-    let mut start = true;
-    for &b in name {
-        if b == b' ' {
-            start = true;
-        } else if start {
-            if n < 2 && b.is_ascii_alphanumeric() {
-                out[n] = b.to_ascii_uppercase();
-                n += 1;
-            }
-            start = false;
+    for w in name.split(|&b| b == b' ').filter(|w| !w.is_empty()) {
+        let letter = crate::words::folded(w)
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+        if n < 2
+            && letter
+            && let Some(c) = char::from_u32(rp_draw::char_at(w).0)
+        {
+            out.put(crate::words::upper(c));
+            n += 1;
         }
     }
-    (out, n)
+    out
 }
 
 /// An avatar: the disc picture `pic` (in the person's colour) at x, y with
@@ -2009,9 +2011,9 @@ pub fn avatar(
             pic,
         });
     }
-    let (ini, n) = initials(name);
+    let ini = initials(name);
     let base = y + size / 2 + u16::from(font.ascent) * 2 / 5;
-    centred(f, Rect::new(x, y, size, size), base, font, TEXT, &ini[..n]);
+    centred(f, Rect::new(x, y, size, size), base, font, TEXT, ini.get());
 }
 
 /// The round tick box at x, y (24 px): `ring` open, `full` ticked (both
@@ -2200,6 +2202,7 @@ mod clip_tests {
         glyphs: &GLYPHS,
         glow: None,
         glows: false,
+        more: None,
     };
 
     fn frame() -> std::boxed::Box<Frame> {

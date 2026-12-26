@@ -213,10 +213,9 @@ commands:
             16 MiB unbuffered file written, read back and compared on the card;
             `usbbench trial [loader image] [runs]` tries a new loader from RAM
             (probe + benches), then loads the card's loader back
-  devdb     pack the controller list (SDL_GameControllerDB) and the Bluetooth
-            quirks (Android's interop list) from local/dl into local/devdb,
-            and our own USB lists (services/devdb/lists)
-            (--put copies them to the card's RetroPane/bt and RetroPane/usb)
+  devdb     pack the device lists inside the OS (controllers, Bluetooth and
+            USB work-arounds, keyboard layouts) from local/dl and
+            services/devdb/lists into services/devdb/data
   put       write a file to the X51v's SD card over USB through the resident
             loader (ADR-0013): cargo xtask put <file> [name on the card]
   install   put the kit's loader, HaRET and scripts on the card the same way
@@ -418,7 +417,11 @@ commands:
             Start opens the menu, Back to loader returns with latencies
   emu-apps  the organiser's app programs (version 2) on the image: each
             read from the card, loaded, hosted, its screen pixel-exact
-            against the PC's model
+            against the PC's model; then the lists' drags (emu-lists)
+  emu-lists Contacts', Music's Songs' and Videos' lists, longer than their
+            page on a made card, dragged slowly and flicked: each list's
+            frames by the 3D core and by the 2D path with each reason's
+            count, each movement's rate and worst frame
   emu-videos  Videos (R1111): a film opened from the list on the card,
             sought, shown full and left again, the decoder's twin drawing
   emu-game  Game Mode from the shell (os-build.md O4b): Classic's Half-Life
@@ -724,6 +727,7 @@ fn run_command() -> ExitCode {
         | "coverage"
         | "emu"
         | "emu-apps"
+        | "emu-lists"
         | "emu-videos"
         | "rec-replay"
         | "worktree-remove"
@@ -997,7 +1001,7 @@ fn run_command() -> ExitCode {
             }
         }
         // the device database's tables from the downloaded lists (R670)
-        "devdb" => devdb::run(&workspace_root(), flag == "--put"),
+        "devdb" => devdb::run(&workspace_root()),
         "put" => {
             eprintln!("==> put {flag}");
             if flag.is_empty() {
@@ -1389,7 +1393,10 @@ fn run_step(step: &str) -> Result {
         "cross" => cross(),
         "stacks" => stack_check(),
         "scope" => scope_check(),
-        "emu-apps" => cross().and_then(|()| emu::apps(&workspace_root())),
+        "emu-apps" => cross()
+            .and_then(|()| emu::apps(&workspace_root()))
+            .and_then(|()| emu::lists(&workspace_root())),
+        "emu-lists" => cross().and_then(|()| emu::lists(&workspace_root())),
         "emu-videos" => cross().and_then(|()| emu::videos(&workspace_root())),
         "worktree-remove" => args()
             .nth(2)

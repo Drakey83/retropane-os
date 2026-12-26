@@ -743,10 +743,7 @@ impl<'a> CpuRenderer<'a> {
     ) {
         let pad = i32::from(rp_draw::GLOW_PAD);
         let mut pen = x;
-        for &c in text {
-            let Some(g) = font.glyph(c) else {
-                continue;
-            };
+        for (_, g) in font.letters(text) {
             let gx = pen + i32::from(g.left) - pad;
             let gy = baseline - i32::from(g.top) - pad;
             pen += i32::from(g.advance);
@@ -789,10 +786,7 @@ impl<'a> CpuRenderer<'a> {
         // an opaque word in 16 coverage steps, as the 2700G keeps it
         // (`rp_draw::step16`, R914): the same picture on both
         let steps = color >> 24 == 0xFF;
-        for &c in text {
-            let Some(g) = font.glyph(c) else {
-                continue;
-            };
+        for (_, g) in font.letters(text) {
             let gx = pen + i32::from(g.left);
             let gy = baseline - i32::from(g.top);
             pen += i32::from(g.advance);

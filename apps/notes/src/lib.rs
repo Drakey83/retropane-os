@@ -432,16 +432,6 @@ fn last_stroke(cx: &Ctx, rec: u32, out: &mut [u8; STROKE_MAX]) -> usize {
     }
 }
 
-/// Where `text` holds the search `q`, whatever its capitals.
-fn match_at(text: &[u8], q: &[u8]) -> Option<usize> {
-    (!q.is_empty() && text.len() >= q.len())
-        .then(|| {
-            text.windows(q.len())
-                .position(|w| w.eq_ignore_ascii_case(q))
-        })
-        .flatten()
-}
-
 /// `text` on a note's paper as [`kit::fitted`] draws it, the part that
 /// holds the search `q` marked first as a highlighter marks paper (a
 /// yellow band under the letters: a search's matches were found but not
@@ -455,11 +445,9 @@ fn marked(
     max: u16,
     q: &[u8],
 ) {
-    if let Some(m) = match_at(text, q) {
-        let x0 = font.width(&text[..m]);
-        let w = font
-            .width(&text[m..m + q.len()])
-            .min(max.saturating_sub(x0));
+    if let Some(m) = rp_app::words::find(text, q) {
+        let x0 = font.width(&text[..m.start]);
+        let w = font.width(&text[m]).min(max.saturating_sub(x0));
         if w > 0 {
             f.push(rp_app::Cmd::Fill {
                 r: Rect::new(
@@ -1883,10 +1871,9 @@ impl Notes {
         for row in self.rows.iter_mut().flatten() {
             row.found = q.is_empty()
                 || row.folder.get().eq_ignore_ascii_case(q)
-                || store.get(row.id).is_some_and(|r| {
-                    let t = r.text(tag::TITLE);
-                    t.len() >= q.len() && t.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q))
-                })
+                || store
+                    .get(row.id)
+                    .is_some_and(|r| rp_app::words::find(r.text(tag::TITLE), q).is_some())
                 || doc::holds(store, row.id, q);
         }
     }
@@ -3789,12 +3776,12 @@ impl Notes {
     }
 
     /// Text typed into the note at the caret.
-    fn type_char(&mut self, cx: &Ctx, id: u32, c: u8) {
+    fn type_char(&mut self, cx: &Ctx, id: u32, c: char) {
         let Some(k) = self.typing_line(cx, id) else {
             self.text_full = true;
             return;
         };
-        self.text_full = !append(cx, id, k, &[c]);
+        self.text_full = !append(cx, id, k, c.encode_utf8(&mut [0; 4]).as_bytes());
         self.follow = true;
     }
 
@@ -5273,14 +5260,13 @@ impl Notes {
                 self.opened();
                 Reply::Redraw
             }
-            (Event::Char(c), View::Home) if self.searching && self.query_n < self.query.len() => {
-                self.query[self.query_n] = c;
-                self.query_n += 1;
+            (Event::Char(c), View::Home) if self.searching => {
+                rp_app::words::put(&mut self.query, &mut self.query_n, c);
                 self.first_page();
                 Reply::Redraw
             }
             (Event::Delete, View::Home) if self.searching => {
-                self.query_n = self.query_n.saturating_sub(1);
+                rp_app::words::rub(&self.query, &mut self.query_n);
                 self.first_page();
                 Reply::Redraw
             }
@@ -5666,23 +5652,14 @@ impl Notes {
     /// a tap elsewhere) keeps it, a suggested folder taken whole.
     fn naming_event(&mut self, e: Event, cx: &Ctx) -> Option<Reply> {
         match e {
-            Event::Char(c) if c != b'\n' && c != b'\r' => {
-                if self.name_n < self.name.len() {
-                    self.name[self.name_n] = c;
-                    self.name_n += 1;
-                }
+            Event::Char(c) if c != '\n' && c != '\r' => {
+                rp_app::words::put(&mut self.name, &mut self.name_n, c);
             }
-            Event::Char(_) | Event::Done | Event::Key(Key::SoftLeft | Key::Enter) => {
+            Event::Char(_) | Event::Done | Event::Key(Key::SoftLeft) => {
                 self.keep_name(cx);
             }
             Event::Delete => {
-                // A whole UTF-8 letter.
-                while self.name_n > 0 {
-                    self.name_n -= 1;
-                    if self.name[self.name_n] & 0xC0 != 0x80 {
-                        break;
-                    }
-                }
+                rp_app::words::rub(&self.name, &mut self.name_n);
             }
             Event::Suggestion(k) => {
                 let s = self.folder_suggestions()[usize::from(k).min(2)];

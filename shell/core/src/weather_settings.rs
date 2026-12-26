@@ -195,8 +195,21 @@ impl Shell {
 
     /// A switch's segment as the apps' Aero keys (the owner, 2026-11-14:
     /// one cohesive system, Aero not Metro): the chosen one the blue glow,
-    /// the others the look's own key, graphite or frosted.
+    /// the others the graphite key (dark) or the frosted glass a shade down
+    /// (light: the graphite key read as a hole in the white). The volume's
+    /// and the shade's, a look he picked (glass): Weather's own page has
+    /// [`Self::own_segment`].
     pub(crate) fn segment(&self, f: &mut Frame, r: Rect, lit: bool) {
+        if !lit && self.light() {
+            super::panel::draw_pressed(f, r, self.glass, true);
+        } else {
+            self.own_segment(f, r, lit);
+        }
+    }
+
+    /// Weather's own switches (R1261): the unlit ones the look's own key,
+    /// where its words read in its window.
+    fn own_segment(&self, f: &mut Frame, r: Rect, lit: bool) {
         f.push(Cmd::Panel {
             r,
             art: if lit {
@@ -268,7 +281,11 @@ impl Shell {
         }
         if self.has_keyboard() {
             self.forget_typed();
-            self.kb = keyboard::Keyboard::default();
+            self.kb = keyboard::Keyboard {
+                size: self.system.keys,
+                ..keyboard::Keyboard::default()
+            };
+            self.keys_let_go();
             self.n_found = 0;
             self.search_at = None;
         }
@@ -447,7 +464,7 @@ impl Shell {
             Cap::Char(c) => self.type_bytes(&[c]),
             // a held DEL's lift: its deletes are made (R1026)
             Cap::Delete if core::mem::take(&mut self.del_swallow) => {}
-            Cap::Delete => self.typed_n = self.typed_n.saturating_sub(1),
+            Cap::Delete => rp_app::words::rub(&self.typed, &mut self.typed_n),
             Cap::Done => return self.field_done(),
             Cap::Paste => self.show_notice("Clipboard empty"),
             Cap::FromPc => {
@@ -465,15 +482,20 @@ impl Shell {
         self.dirty(r);
     }
 
-    /// Bytes into the field (printable ASCII, as many as fit).
+    /// Text into the field, as much as fits: a place's name in any letters,
+    /// a key's printable ASCII.
     pub(crate) fn type_bytes(&mut self, b: &[u8]) {
         let max = if self.screen == Screen::KeyEntry {
             KEY_MAX
         } else {
             40
         };
-        for &c in b.iter().filter(|c| (0x20..0x7F).contains(*c)) {
-            if self.typed_n >= max {
+        let key = self.screen == Screen::KeyEntry;
+        for c in b.utf8_chunks().flat_map(|c| c.valid().chars()) {
+            if c < ' ' || c == '\x7F' || (key && !c.is_ascii()) {
+                continue;
+            }
+            if !rp_app::words::put(&mut self.typed[..max], &mut self.typed_n, c) {
                 self.show_notice(if max == KEY_MAX {
                     "64 at most"
                 } else {
@@ -481,8 +503,6 @@ impl Shell {
                 });
                 break;
             }
-            self.typed[self.typed_n] = c;
-            self.typed_n += 1;
         }
     }
 
@@ -610,7 +630,7 @@ impl Shell {
                 let lr = Rect::new(r.x - 2, r.y - LABEL_H - 2, w, LABEL_H);
                 // (the key's glass: a card's this small is mostly its shaded
                 // edge, too dark under the light look's words: R1261)
-                self.segment(f, lr, false);
+                self.own_segment(f, lr, false);
                 // In Weather's tint, as the apps' section labels.
                 centre_in(f, lr, label, rp_app::kit::tint::WEATHER, s);
             }
@@ -714,7 +734,7 @@ impl Shell {
                 for (i, a) in Appearance::ALL.iter().enumerate() {
                     let seg = self.look_segment(i as u8);
                     let lit = i == shown;
-                    self.segment(f, seg, lit);
+                    self.own_segment(f, seg, lit);
                     self.press_under(f, Target::Look(i as u8));
                     centre_in(
                         f,
@@ -733,7 +753,7 @@ impl Shell {
                 for (on, name) in [(true, b"On" as &[u8]), (false, b"Off")] {
                     let seg = Rect::new(x, r.y + 7, 58, r.h - 14);
                     let lit = on == s.living_sky;
-                    self.segment(f, seg, lit);
+                    self.own_segment(f, seg, lit);
                     centre_in(f, seg, label, if lit { ON_TEXT } else { DIM }, name);
                     x += 58;
                 }
@@ -757,7 +777,7 @@ impl Shell {
                 for (twelve, name) in [(true, b"12-hour" as &[u8]), (false, b"24-hour")] {
                     let seg = Rect::new(x, r.y + 7, 76, r.h - 14);
                     let lit = twelve == s.clock12;
-                    self.segment(f, seg, lit);
+                    self.own_segment(f, seg, lit);
                     centre_in(f, seg, label, if lit { ON_TEXT } else { DIM }, name);
                     x += 76;
                 }
@@ -964,7 +984,7 @@ impl Shell {
                 for (k, m) in [(2u8, self.wset.light_from), (3, self.wset.dark_from)] {
                     let t = Target::LookSheet(k);
                     let kr = self.look_choice(k);
-                    self.segment(f, kr, false);
+                    self.own_segment(f, kr, false);
                     self.press_under(f, t);
                     centre_in(f, kr, label, TEXT, at(m).as_bytes());
                     self.decorate(f, t);
@@ -1092,7 +1112,7 @@ impl Shell {
                 }
                 _ => (true, b"Done"),
             };
-            self.segment(f, k, lit);
+            self.own_segment(f, k, lit);
             self.press_under(f, t);
             centre_in(f, k, label, if lit { ON_TEXT } else { TEXT }, text);
             self.decorate(f, t);
@@ -1166,17 +1186,10 @@ impl Shell {
 
     /// The keyboard, its pressed key and focus.
     fn keyboard_scene(&self, f: &mut Frame) {
-        let cap = |t: Option<Target>| match t {
-            Some(Target::Cap(i)) => Some(i),
-            _ => None,
-        };
-        self.kb.draw(
-            f,
-            (self.fonts.ui, self.fonts.label),
-            cap(self.pressed),
-            cap(self.focus),
-            FOCUS,
-        );
+        self.with_keys(|kb, face| {
+            kb.draw(f, face);
+            kb.draw_over(f, face);
+        });
     }
 
     /// T2: the field, Near your dock PC, the matches, the keyboard.

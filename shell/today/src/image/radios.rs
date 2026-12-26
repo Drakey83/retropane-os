@@ -610,52 +610,26 @@ pub(super) fn bt_rng(b: &mut Bt) -> Option<&mut rp_crypto::drbg::Generator> {
     b.rng.as_mut()
 }
 
-/// The controller list (SDL_GameControllerDB, packed by `cargo xtask
-/// devdb`) on the card.
-pub(super) const PADS_PATH: &str = "RetroPane/bt/pads.rpdb";
-
-/// The controller at `a`'s map from the controller list, by its bond's
-/// IDs, streamed from the card a piece at a time (the list is 87 KB;
-/// no buffer for it). Not listed, no IDs, or no list: its buttons in
-/// the PS4's order, as before.
+/// The controller at `a`'s map from the controller list inside the OS
+/// ([`rp_devdb::PADS`]), by its bond's IDs. Not listed, or no IDs: its
+/// buttons in the PS4's order, as before.
 #[inline(never)]
 #[optimize(size)]
-pub(super) fn bt_map(b: &mut Bt, card: &mut Option<(Card, u32)>, a: rp_bt::Addr) {
+pub(super) fn bt_map(b: &mut Bt, a: rp_bt::Addr) {
     let Some((v, p)) = b.svc.host.bonds.get(&a).and_then(|d| d.ids) else {
         b.svc.set_map(&a, None);
         return;
     };
-    let mut stream = |each: &mut dyn FnMut(&[u8])| -> bool {
-        let Some((c, start)) = card.as_mut() else {
-            return false;
-        };
-        rp_hal_x51v::cardsink::settle_sd();
-        let Ok(mut vol) = AnyVolume::mount(&mut *c, *start) else {
-            return false;
-        };
-        rp_today::cardread::with(|scratch| {
-            vol.read_range(PADS_PATH, 0, u64::MAX, scratch, &mut |chunk| each(chunk))
-                .is_ok()
-        })
-    };
-    let map = rp_devdb::find_pad_streamed(&mut stream, v, p)
-        .ok()
-        .flatten();
-    match &map {
-        Some(m) => {
-            let _ = writeln!(
-                RunLog,
-                "bluetooth: controller {v:04x}:{p:04x} in the list: {}",
-                m.name()
-            );
+    let map = rp_devdb::find_pad(v, p);
+    let _ = writeln!(
+        RunLog,
+        "bluetooth: controller {v:04x}:{p:04x} {}",
+        if map.is_some() {
+            "in the list"
+        } else {
+            "not in the list: the PS4's order"
         }
-        None => {
-            let _ = writeln!(
-                RunLog,
-                "bluetooth: controller {v:04x}:{p:04x} not in the list: the PS4's order"
-            );
-        }
-    }
+    );
     b.svc.set_map(&a, map);
 }
 
@@ -801,7 +775,7 @@ pub(super) fn bt_ask(
                 .map(|d| (d.addr, *d));
             let ok = match (b.port.is_some() && up && id >= 0x80, bond) {
                 (true, Some((addr, d))) => {
-                    let q = bt_quirks(card, &addr, d.name());
+                    let q = bt_quirks(&addr, d.name());
                     let Some(port) = b.port.as_mut() else { return };
                     // a search under way first ended: the radio can't
                     // page while it inquires (R727: kit os-0020's
@@ -1030,7 +1004,7 @@ pub(super) fn bt_file_answer(
         "bluetooth: the file offered {}",
         if yes { "accepted" } else { "declined" }
     );
-    bt_events(b, &evs, shell, card, now);
+    bt_events(b, &evs, shell, now);
 }
 
 /// A file offered (R677) as the open program's note: the sender's
@@ -1065,39 +1039,20 @@ pub(super) fn bt_offer_note(
     })
 }
 
-/// A device's known quirks (Android's interop list on the card, by its
-/// address and name), 0 if the list isn't there.
+/// A device's known quirks (Android's interop list, by its address and
+/// name).
 #[inline(never)]
-pub(super) fn bt_quirks(card: &mut Option<(Card, u32)>, addr: &rp_bt::Addr, name: &[u8]) -> u32 {
+#[optimize(size)]
+pub(super) fn bt_quirks(addr: &rp_bt::Addr, name: &[u8]) -> u32 {
     let mut msb = *addr;
     // ours least significant byte first (HCI's order), the list's most
     msb.reverse();
-    let known = rp_devdb::Known {
+    let q = rp_devdb::quirks(&rp_devdb::Known {
         addr: Some(msb),
         name: Some(name).filter(|n| !n.is_empty()),
         ids: None,
         maker: None,
-    };
-    let mut stream = |each: &mut dyn FnMut(&[u8])| -> bool {
-        let Some((c, start)) = card.as_mut() else {
-            return false;
-        };
-        rp_hal_x51v::cardsink::settle_sd();
-        let Ok(mut vol) = AnyVolume::mount(&mut *c, *start) else {
-            return false;
-        };
-        rp_today::cardread::with(|scratch| {
-            vol.read_range(
-                rp_bt_x51v::host::QUIRKS_PATH,
-                0,
-                u64::MAX,
-                scratch,
-                &mut |chunk| each(chunk),
-            )
-            .is_ok()
-        })
-    };
-    let q = rp_devdb::quirks_streamed(&mut stream, &known).unwrap_or(0);
+    });
     let _ = writeln!(RunLog, "bluetooth: the device's known quirks {q:#x}");
     q
 }
@@ -1151,7 +1106,6 @@ pub(super) fn bt_events(
     b: &mut Bt,
     evs: &[Option<rp_bt_x51v::service::Event>],
     shell: &mut Shell,
-    card: &mut Option<(Card, u32)>,
     ms: u32,
 ) -> bool {
     use rp_app::radio::Note;
@@ -1240,18 +1194,18 @@ pub(super) fn bt_events(
             }
             Event::Described(a) => {
                 bt_save_soon(b, ms);
-                bt_map(b, card, a);
+                bt_map(b, a);
             }
             Event::Connected(a, rp_bt::bonds::Kind::Controller) => {
                 b.acts_said = 0;
-                bt_map(b, card, a);
+                bt_map(b, a);
                 bt_bonds_note(b, shell);
             }
             // a headset (M6): its quirks for the session; its stream's
             // start and end told to the program
             Event::Connected(a, rp_bt::bonds::Kind::Audio) => {
                 let name = b.svc.host.bonds.get(&a).map(|d| *d);
-                let q = bt_quirks(card, &a, name.as_ref().map_or(&[][..], |d| d.name()));
+                let q = bt_quirks(&a, name.as_ref().map_or(&[][..], |d| d.name()));
                 b.svc.set_sink_quirks(&a, q);
             }
             Event::Streaming(_) | Event::SinkOver(..) | Event::Connected(..) | Event::Gone(_) => {
@@ -1541,7 +1495,7 @@ pub(super) fn bt_pass(
     if SOUND_TEST_HS && let Some(a) = hs_test_ask(b, &evs, ms) {
         bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
     }
-    if bt_events(b, &evs, shell, card, ms) {
+    if bt_events(b, &evs, shell, ms) {
         out.act = Some(Action::OpenProgram(rp_shell::WIRELESS_PROGRAM));
     }
     // the generator's samples come by the timer's own interrupt, 2 s in

@@ -94,7 +94,8 @@ struct Kinds {
     /// Damage outside the list's window (px): the 2D frame's.
     outside_px: u32,
     /// Frames the built compose would leave to the 2D path
-    /// (`rp_graphics::compose::eligible`), and the last reason.
+    /// (`rp_graphics::compose::eligible`, and rows not ready:
+    /// [`Sorter::cold`]), and the last reason.
     by_2d: u32,
     why: Option<rp_graphics::compose::Why>,
 }
@@ -144,19 +145,48 @@ impl Kinds {
 struct Sorter {
     now: Vec<u32>,
     last: Vec<u32>,
+    /// Each content row's key as last drawn: the rows the 3D core keeps.
+    held: std::collections::HashMap<i32, u64>,
 }
 
 impl Sorter {
+    /// Whether over half of `frame`'s rows in `area` are new to the frames
+    /// before it: the 3D core leaves such a frame to the 2D engine
+    /// (`Why::Cold`), which `eligible` alone can't say (R1152: 24 of 24
+    /// "by the 3D core" for a list that never was). The first frame's rows
+    /// count as drawn: the image draws them while the list is still.
+    fn cold(
+        &mut self,
+        frame: &Frame,
+        win: rp_draw::Rect,
+        offset: i32,
+        area: rp_draw::Rect,
+    ) -> bool {
+        let c0 = i32::from(area.y) - i32::from(win.y) + offset;
+        let mut keys = vec![0u32; 2 * usize::from(area.h)];
+        let _ = rp_draw::changes::content_keys(frame, c0, &mut keys);
+        let first = self.held.is_empty();
+        let mut new = 0;
+        for (i, k) in keys.as_chunks::<2>().0.iter().enumerate() {
+            let k = u64::from(k[1]) << 32 | u64::from(k[0]);
+            new += usize::from(self.held.insert(c0 + i as i32, k) != Some(k));
+        }
+        !first && new > usize::from(area.h) / 2
+    }
+
     fn new() -> Self {
         Self {
             now: vec![0; 480 * 640],
             last: vec![0; 480 * 640],
+            held: std::collections::HashMap::new(),
         }
     }
 
     /// `frame`'s list sorted into [`Kinds`]; `None` without a list.
     fn sort(&mut self, frame: &Frame) -> Option<Kinds> {
         use rp_gfx::Rect as R;
+        let cold = rp_graphics::compose::eligible(frame)
+            .is_ok_and(|(win, offset, area)| self.cold(frame, win, offset, area));
         std::mem::swap(&mut self.now, &mut self.last);
         let layer = rp_gfx::layer::Layer::new(&mut self.now, 480, 640, 480)?;
         let mut cpu = rp_gfx::render::CpuRenderer::new(
@@ -180,6 +210,9 @@ impl Sorter {
         if let Err(why) = lit {
             k.by_2d = 1;
             k.why = Some(why);
+        } else if cold {
+            k.by_2d = 1;
+            k.why = Some(rp_graphics::compose::Why::Cold);
         }
         let mut tiles = std::collections::BTreeSet::new();
         for d in frame.dirty() {
@@ -785,7 +818,8 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
     if let Some(s) = shell.pim() {
         for k in 0..60u8 {
             let first = [b'A' + k % 26, b'a' + k / 26];
-            let last = [b'A' + ((u16::from(k) * 7) % 26) as u8, b'k'];
+            // ten a letter: a letter's card taller than the window (R1152)
+            let last = [b'A' + k / 10, b'k'];
             let _ = s.put(
                 Kind::Contact,
                 None,
@@ -1069,7 +1103,7 @@ fn print_3d(frames: &[Priced]) {
         sum.outside_px / n,
     );
     println!(
-        "    the built compose (rp_graphics::compose::eligible): {} of {n} frames by the 3D core{}",
+        "    the built compose (rp_graphics::compose::eligible, its rows ready): {} of {n} frames by the 3D core{}",
         n - sum.by_2d,
         sum.why.map_or(String::new(), |w| format!(
             ", the rest by the 2D path ({w:?})"

@@ -374,19 +374,19 @@ impl Addressing {
     /// A character typed into field `k`, if it may go there: digits and
     /// dots in an address, a host's letters, digits, dots and dashes in the
     /// proxy, digits in its port.
-    fn push(&mut self, k: usize, c: u8) -> bool {
+    fn push(&mut self, k: usize, c: char) -> bool {
         let (buf, len): (&mut [u8], &mut u8) = match k {
-            PROXY_FIELD if c.is_ascii_alphanumeric() || c == b'.' || c == b'-' => {
+            PROXY_FIELD if c.is_ascii_alphanumeric() || c == '.' || c == '-' => {
                 (&mut self.proxy, &mut self.plen)
             }
             PORT_FIELD if c.is_ascii_digit() => (&mut self.port, &mut self.port_len),
-            0..=4 if c.is_ascii_digit() || c == b'.' => (&mut self.text[k], &mut self.lens[k]),
+            0..=4 if c.is_ascii_digit() || c == '.' => (&mut self.text[k], &mut self.lens[k]),
             _ => return false,
         };
         let Some(slot) = buf.get_mut(usize::from(*len)) else {
             return false;
         };
-        *slot = c.to_ascii_lowercase();
+        *slot = c.to_ascii_lowercase() as u8;
         *len += 1;
         true
     }
@@ -3496,21 +3496,14 @@ impl Program for Wireless {
         if let Some((_, name, len)) = self.renaming.as_mut() {
             match e {
                 Event::Char(c) => {
-                    if usize::from(*len) < name.len() && (0x20..0x7F).contains(&c) {
-                        name[usize::from(*len)] = c;
-                        *len += 1;
+                    let mut n = usize::from(*len);
+                    if c >= ' ' && rp_app::words::put(name, &mut n, c) {
+                        *len = n as u8;
                     }
                     return Reply::Redraw;
                 }
-                // (a whole character: a name its search answered may be
-                // UTF-8)
                 Event::Delete => {
-                    while *len > 0 {
-                        *len -= 1;
-                        if name[usize::from(*len)] & 0xC0 != 0x80 {
-                            break;
-                        }
-                    }
+                    *len = rp_app::words::back(name, usize::from(*len)) as u8;
                     return Reply::Redraw;
                 }
                 Event::Done => {
@@ -3523,8 +3516,8 @@ impl Program for Wireless {
         if let Some(p) = self.pinging.as_mut() {
             match e {
                 Event::Char(c) => {
-                    if usize::from(p.alen) < p.addr.len() && (c.is_ascii_digit() || c == b'.') {
-                        p.addr[usize::from(p.alen)] = c;
+                    if usize::from(p.alen) < p.addr.len() && (c.is_ascii_digit() || c == '.') {
+                        p.addr[usize::from(p.alen)] = c as u8;
                         p.alen += 1;
                         p.bad = false;
                     }
@@ -3546,14 +3539,14 @@ impl Program for Wireless {
         {
             match e {
                 Event::Char(c) => {
-                    if usize::from(j.net.len) < 32 && (0x20..0x7F).contains(&c) {
-                        j.net.name[usize::from(j.net.len)] = c;
-                        j.net.len += 1;
+                    let mut n = usize::from(j.net.len);
+                    if c >= ' ' && rp_app::words::put(&mut j.net.name[..32], &mut n, c) {
+                        j.net.len = n as u8;
                     }
                     return Reply::Redraw;
                 }
                 Event::Delete => {
-                    j.net.len = j.net.len.saturating_sub(1);
+                    j.net.len = rp_app::words::back(&j.net.name, usize::from(j.net.len)) as u8;
                     return Reply::Redraw;
                 }
                 // the name typed: on to the password
@@ -3567,8 +3560,8 @@ impl Program for Wireless {
         if let Some(j) = self.joining.as_mut() {
             match e {
                 Event::Char(c) => {
-                    if usize::from(j.plen) < radio::PASS && (0x20..0x7F).contains(&c) {
-                        j.pass[usize::from(j.plen)] = c;
+                    if usize::from(j.plen) < radio::PASS && (' '..='~').contains(&c) {
+                        j.pass[usize::from(j.plen)] = c as u8;
                         j.plen += 1;
                     }
                     return Reply::Redraw;

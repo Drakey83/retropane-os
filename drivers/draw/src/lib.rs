@@ -27,7 +27,10 @@
 /// An ARGB8888 colour, `0xAARRGGBB`, straight alpha (0 clear, 255 solid).
 pub type Argb = u32;
 
+pub mod letters;
 pub mod look;
+
+pub use letters::{Extra, Letter, More, char_at};
 
 /// A rectangle: `x..x + w` by `y..y + h`. Empty when `w` or `h` is 0.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -128,17 +131,40 @@ pub struct Glyph {
     pub top: i8,
     /// How far the pen moves after this glyph.
     pub advance: u8,
-    /// Coverage, `w * h`; with [`Glyph::sub`], `(w - 1) * h`.
+    /// Coverage, `w * h`; with [`Glyph::sub`], `(w - 1) * h`; with
+    /// [`HALF`], two pixels a byte, `(w * h).div_ceil(2)`. Read through
+    /// [`Glyph::row_into`].
     pub cover: &'static [u8],
     /// Quarter pixels (0-3) the cover is moved right by inside its box
     /// (R565: a cloud that moves every frame by less than a pixel). With
     /// one, the box is one column wider than the cover, and each column is
     /// the cover's two neighbours mixed by the quarter
-    /// ([`Glyph::row_into`]). 0 for every ordinary glyph.
+    /// ([`Glyph::row_into`]). 0 for a plain glyph; [`HALF`] for a letter.
     pub sub: u8,
 }
 
+/// [`Glyph::sub`] of a glyph kept in 16 steps, two pixels a byte (the first
+/// in the high half), its rows run on with no padding: the fonts' letters.
+///
+/// Rule 0: FreeType, Windows and our own first tables keep a byte a pixel
+/// and the 2700G's driver throws half of each away at the upload
+/// ([`step16`]). The build does it instead: half the bytes, and an opaque
+/// word is the same picture to the dot (the owner's yes, 2026-12-25).
+pub const HALF: u8 = 0x80;
+
 impl Glyph {
+    /// Whether [`Self::cover`] holds the whole mask.
+    #[must_use]
+    pub const fn whole(&self) -> bool {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let need = match self.sub {
+            0 => w * h,
+            HALF => (w * h).div_ceil(2),
+            _ => w.saturating_sub(1) * h,
+        };
+        self.cover.len() >= need
+    }
+
     /// Row `y` of the glyph's mask, `w` bytes, into `out` (a [`Self::sub`]
     /// glyph's columns mixed from its cover's; any other's copied). The
     /// renderers and the recorder all read a moved glyph through this, so
@@ -154,6 +180,15 @@ impl Glyph {
                 return false;
             };
             out[..w].copy_from_slice(r);
+            return true;
+        }
+        if self.sub == HALF {
+            if !self.whole() {
+                return false;
+            }
+            for (i, o) in (y * w..).zip(&mut out[..w]) {
+                *o = self.half_at(i);
+            }
             return true;
         }
         let cw = w - 1;
@@ -172,65 +207,20 @@ impl Glyph {
         true
     }
 
-    /// Row `y` of this glyph's glow mask ([`glow_ring`]): a box
-    /// [`GLOW_PAD`] pixels larger on every side, each pixel the alpha the
-    /// ring's strokes at [`GLOW_STROKE`] give together (`1 - (1 - a)...`,
-    /// once, not twelve blends, so the CPU and the 2700G draw the same
-    /// picture and the engine blends once), in 16 steps. `false` past its
-    /// last row or with `out` short (the glow's width is
-    /// `w + 2 * GLOW_PAD`).
+    /// Row `y` of this glyph's glow mask ([`Letter::glow_row`]).
     pub fn glow_row(&self, y: usize, out: &mut [u8]) -> bool {
-        let (w, h) = (usize::from(self.w), usize::from(self.h));
-        let pad = usize::from(GLOW_PAD);
-        let gw = w + 2 * pad;
-        if out.len() < gw || y >= h + 2 * pad || w > GLOW_MAX_W {
-            return false;
-        }
-        // the source rows the ring reaches from this one (seven rows of
-        // the widest glowing glyph: 448 B on the caller's stack, which on
-        // the CPU path is the OS's main loop, CI's stack rule)
-        let mut rows = [[0u8; GLOW_MAX_W]; 2 * GLOW_PAD as usize + 1];
-        let mut have = [false; 2 * GLOW_PAD as usize + 1];
-        for (k, r) in rows.iter_mut().enumerate() {
-            // glow row y sits on glyph row y - pad; offsets -pad..=pad
-            if let Some(sy) = (y + k).checked_sub(2 * pad) {
-                have[k] = sy < h && self.row_into(sy, r);
-            }
-        }
-        for (x, o) in out[..gw].iter_mut().enumerate() {
-            // the share of the light left through each stroke, 16-bit
-            let mut t: u32 = 0xFFFF;
-            for &(dx, dy, wt) in &GLOW_RING {
-                // the stroke at (dx, dy) covers glow pixel (x, y) with the
-                // glyph's pixel at (x - pad - dx, y - pad - dy)
-                let k = (pad as i32 - i32::from(dy)) as usize;
-                let Some(sx) = (x as i32 - pad as i32 - i32::from(dx))
-                    .try_into()
-                    .ok()
-                    .filter(|&sx: &usize| sx < w)
-                else {
-                    continue;
-                };
-                if !have[k] {
-                    continue;
-                }
-                let c = u32::from(rows[k][sx]);
-                if c != 0 {
-                    let a = GLOW_STROKE * u32::from(wt) * c / 255;
-                    t = t * (255 * 255 - a) / (255 * 255);
-                }
-            }
-            // in 16 steps: the 2700G keeps a glow as 4 bpp coverage, and
-            // the CPU draws the same steps (the same picture on both)
-            // (to the nearest step: the faint edge of the fade kept)
-            let a = 255 - (t * 255 + 0x7FFF) / 0xFFFF;
-            *o = ((a + 8) / 17).min(15) as u8 * 17;
-        }
-        true
+        Letter::of(*self).glow_row(y, out)
+    }
+
+    /// Pixel `i` of a [`HALF`] cover, widened to a byte.
+    fn half_at(&self, i: usize) -> u8 {
+        let b = self.cover[i / 2];
+        (if i.is_multiple_of(2) { b >> 4 } else { b & 0xF }) * 17
     }
 }
 
-/// A font at one size: printable ASCII from `first`, made on the PC.
+/// A font at one size: printable ASCII from `first`, and the letters past it
+/// ([`More`]), made on the PC.
 #[derive(Debug)]
 pub struct Font {
     /// Line height.
@@ -246,6 +236,8 @@ pub struct Font {
     pub glow: Option<&'static Font>,
     /// This is a glowing twin: each word drawn over its glow ([`glow_ring`]).
     pub glows: bool,
+    /// The letters past ASCII, if it has them.
+    pub more: Option<&'static More>,
 }
 
 impl Font {
@@ -253,14 +245,6 @@ impl Font {
     #[must_use]
     pub fn glyph(&self, c: u8) -> Option<&Glyph> {
         self.glyphs.get(usize::from(c.checked_sub(self.first)?))
-    }
-
-    /// The width `text` takes (characters it lacks take nothing).
-    #[must_use]
-    pub fn width(&self, text: &[u8]) -> u16 {
-        text.iter()
-            .filter_map(|&c| self.glyph(c))
-            .fold(0u16, |w, g| w.saturating_add(u16::from(g.advance)))
     }
 
     /// Where `text`'s glyphs' masks fall, from the pen and the baseline:
@@ -271,7 +255,7 @@ impl Font {
     pub fn ink(&self, text: &[u8]) -> Option<(i32, i32, i32, i32)> {
         let mut pen = 0i32;
         let mut ink: Option<(i32, i32, i32, i32)> = None;
-        for g in text.iter().filter_map(|&c| self.glyph(c)) {
+        for (_, g) in self.letters(text) {
             if g.w > 0 && g.h > 0 {
                 let x0 = pen + i32::from(g.left);
                 let y0 = -i32::from(g.top);

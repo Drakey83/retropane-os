@@ -499,24 +499,16 @@ impl Cloud {
     }
 
     /// A letter typed in the search (`None`: the last one taken back) at
-    /// `ms`. Spotify's words are UTF-8; the keys' are Latin-1.
-    pub fn letter(&mut self, c: Option<u8>, ms: u32) {
-        let (mut b, old) = ([0u8; 42], self.find);
-        let mut n = old.get().len();
-        b[..n].copy_from_slice(old.get());
+    /// `ms`.
+    pub fn letter(&mut self, c: Option<char>, ms: u32) {
         match c {
-            Some(c) if n + 2 <= 40 => n += char::from(c).encode_utf8(&mut b[n..]).len(),
-            Some(_) => return,
-            None => {
-                while n > 0 {
-                    n -= 1;
-                    if b[n] & 0xC0 != 0x80 {
-                        break;
-                    }
+            Some(c) => {
+                if !self.find.put(c) {
+                    return;
                 }
             }
+            None => self.find.rub(),
         }
-        self.find = Text::of(&b[..n]);
         (self.typed, self.from) = (Some(ms), 0);
     }
 
@@ -1124,7 +1116,7 @@ mod tests {
         c.search(b"");
         assert!(c.typing && c.load == Load::Idle && c.next(false).is_none());
         for (i, l) in b"bj\xF6rx".iter().enumerate() {
-            c.letter(Some(*l), 100 * i as u32);
+            c.letter(Some(char::from(*l)), 100 * i as u32);
         }
         c.letter(None, 500);
         assert_eq!(c.find.get(), "bj\u{f6}r".as_bytes());
@@ -1166,7 +1158,7 @@ mod tests {
         assert!(!c.turn(true));
         // the field never takes more than it has room for, nor half a letter
         for _ in 0..60 {
-            c.letter(Some(0xE9), 0);
+            c.letter(Some('é'), 0);
         }
         assert!(core::str::from_utf8(c.find.get()).is_ok());
         c.name = Text::of(&[0xC3; 64]);

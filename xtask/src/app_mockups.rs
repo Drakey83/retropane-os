@@ -844,6 +844,73 @@ fn offer(look: rp_app_wireless::OfferLook, done: Option<bool>) -> rp_app_wireles
     w
 }
 
+/// The on-screen keyboard as the OS draws it (R1128), in the owner's three
+/// sizes: a new person's form over it, each thing it does.
+fn keyboard_screens() -> Vec<Mock> {
+    use rp_app::system::{Change, KeySize};
+    use rp_shell::Input;
+    let mut all = Vec::new();
+    for size in KeySize::ALL {
+        for show in ["idle", "held", "words", "signs", "more", "number"] {
+            if show == "more" && size != KeySize::Large {
+                continue;
+            }
+            let word = String::from_utf8_lossy(size.name()).to_lowercase();
+            all.push(Mock {
+                name: Box::leak(format!("r1124-keys-{word}-{show}").into_boxed_str()),
+                what: Box::leak(format!("The on-screen keyboard, {word}: {show}").into_boxed_str()),
+                prepare: Box::new(move |s| {
+                    sample_people(s);
+                    let sys = s.system().with(Change::Keys(size)).expect("a size");
+                    s.set_system(sys);
+                    let at = if show == "number" {
+                        EditField::Mobile
+                    } else {
+                        EditField::First
+                    };
+                    let mut c = contacts(rp_app_contacts::View::Edit(at));
+                    if show != "number" {
+                        c.typed_field(EditField::First, b"Zo");
+                    }
+                    open(s, c);
+                    s.settle();
+                    let mut tap = |x, y| {
+                        s.input(Input::PenDown { x, y });
+                        s.input(Input::PenUp { x, y });
+                    };
+                    // E's row, the first letters' and the last's
+                    let (e, second, low, foot) = match size {
+                        KeySize::Small => (476, 509, 542, 575),
+                        KeySize::Medium => (454, 493, 532, 571),
+                        KeySize::Large => (420, 469, 518, 567),
+                    };
+                    match show {
+                        // a letter some name in the store starts with
+                        "words" => {
+                            tap(440, low);
+                            tap(440, low);
+                            tap(50, second);
+                        }
+                        "signs" => tap(36, foot),
+                        "more" => {
+                            tap(36, foot);
+                            tap(36, low);
+                        }
+                        "held" => {
+                            s.tick(1_000);
+                            s.input(Input::PenDown { x: 124, y: e });
+                            s.tick(2_000);
+                            s.input(Input::PenMove { x: 252, y: e });
+                        }
+                        _ => {}
+                    }
+                }),
+            });
+        }
+    }
+    all
+}
+
 pub(crate) fn open<P: rp_app::Program + 'static>(shell: &mut rp_shell::Shell, c: P) {
     // A page drawn here for a sheet is no app: no wall before it. Every
     // shipped app's screens go through the wall.
@@ -1626,6 +1693,7 @@ fn banner(s: &mut rp_shell::Shell, task: bool) {
 fn base() -> Vec<Mock> {
     let mut all = base_apps();
     all.extend(backdrop_mocks());
+    all.extend(keyboard_screens());
     all.extend(r663_mocks());
     all.extend(r809_mocks());
     all.extend(r865_mocks());
@@ -2965,6 +3033,18 @@ fn base_apps() -> Vec<Mock> {
                 open(s, c);
             }),
         },
+        // R1128: the real page the choices of typing an accent are drawn on
+        // (docs/design/mockups/accents-typing.png)
+        Mock {
+            name: "r1124-accents-page",
+            what: "Contacts: a name being typed, for the accents on the keyboard",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut c = contacts(rp_app_contacts::View::Edit(EditField::First));
+                c.typed_field(EditField::First, b"Zo");
+                open(s, c);
+            }),
+        },
         Mock {
             name: "v3-contacts-editor-label",
             what: "Contacts: an extra number's label typed, or picked from the strip over the keyboard",
@@ -4266,7 +4346,7 @@ impl rp_app::Program for LockMock {
             b'B' => {
                 let sheet = Rect::new(32, 70, 416, 500);
                 kit::panel(f, cx, sheet);
-                let (ini, n) = kit::initials(Self::NAME);
+                let ini = kit::initials(Self::NAME);
                 if let Some(d) = cx
                     .pics
                     .and_then(|p| kit::gloss_disc(p, 64, kit::colour_of(b"blue")))
@@ -4279,7 +4359,7 @@ impl rp_app::Program for LockMock {
                     134,
                     cx.fonts.title,
                     kit::TEXT,
-                    &ini[..n],
+                    ini.get(),
                 );
                 kit::centred(f, sheet, 186, cx.fonts.title, kit::TEXT, Self::NAME);
                 kit::centred(

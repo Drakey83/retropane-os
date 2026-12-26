@@ -325,8 +325,35 @@ Didact Gothic, four cuts (`shell/today/src/fonts.rs`), ASCII for now:
 - **The smallest stylus target is 30 x 30** (the keyboard's keys); anything
   a thumb should hit (softkeys, calculator keys, the header) is 40 or more.
 - A text field is a 40 px panel with the focus ring while typing and a
-  cyan caret. The keyboard (K1 compact, 208 px) docks above the softkey bar;
-  the field and what it changes stay visible above it.
+  cyan caret. The keyboard (208 px in every size) docks above the
+  softkey bar; the field and what it changes stay visible above it.
+
+## The keyboard's sizes and accents (R1128)
+
+The owner, 2026-12-25: "i dont like this wasted space. design the keyboard
+better", then of the three layouts (`mockups/keyboard-again.png`) "B", then
+"can we have the option to switch between those sizes? ... some people might
+need bigger keyboards and some need smaller". Settings > Buttons & input >
+ON-SCREEN KEYBOARD (`mockups/keyboard-sizes.png`, `shell/core/src/keyboard.rs`):
+
+| Size | Keys | Rows | Words | Digits |
+|---|---|---|---|---|
+| **Small** (a new device's) | 30 px | six | in the strip between PASTE and FROM PC; signs there while there are none | their own row |
+| **Medium** | 35 px | five | over the keyboard, only while there are any | their own row |
+| **Large** | 45 px | four | as Medium | hold the top row, or ?123 (two pages) |
+
+- The panel is the same 208 px in all three, so no page is laid out again;
+  keys are the kit's glass. Medium and Large have PASTE in the bottom row and
+  FROM PC in its place under ?123.
+- **No blank places:** a word's key is there only with a word in it, and the
+  words share the row's whole width.
+- **Accents and more signs:** hold a key 0.45 s; what it offers comes up over
+  it, the commonest beside the key. Slide along the key or along them, and
+  lift; lift without sliding for the first; slide well away for nothing. Every
+  letter and sign the fonts draw is on some key in every size (a test).
+- **D-pad:** Down past an app's last field comes to the keyboard, Up past its
+  top goes back; Enter types, Enter held brings the accents up, Left and Right
+  choose, Enter takes one, Up or Down puts them away.
 
 ## The keyboard knows the field (version 2)
 
@@ -343,8 +370,8 @@ done this since about 2010; Windows Mobile did none of it.
 | Number | the number pad with `.` and `-` | n/a | the region's decimal mark |
 | Link | letters with `/` `.` `:` keys | none | Paste offered first |
 
-- **The strip above the keys** (where PASTE and FROM PC sat) shows three
-  suggestions for the field's kind; Paste and From PC move to its ends.
+- **Up to three suggestions** for the field's kind, where the size has them
+  (above).
 - **Address suggestions** come through the network service over whatever
   connection there is (Wi-Fi when it works, the dock's PC relay now):
   Photon (OpenStreetMap data, built for search as you type) asked after a

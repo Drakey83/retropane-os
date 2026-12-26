@@ -129,6 +129,19 @@ pub struct Question {
 /// was what kept the build over the loader's 928 KiB image area. Every
 /// other build, and the shipped OS, reads them.
 const NET_FORECAST: bool = option_env!("RP_TODAY_LOOK_CHECK").is_none();
+
+/// Whether `c`, past ASCII, may be part of a place's name: not a control or
+/// a sign (Latin-1's, the punctuation and symbol blocks, private use,
+/// pictures). The relay has Unicode's own tables and checks each again; the
+/// same tables here would take 2.8 KB for this one question.
+const fn letter(c: char) -> bool {
+    !matches!(c,
+        '\0'..='\u{A9}' | '\u{AB}'..='\u{B4}' | '\u{B6}'..='\u{B9}' | '\u{BB}'..='\u{BF}'
+        | '\u{D7}' | '\u{F7}' | '\u{2000}'..='\u{2BFF}' | '\u{3000}'..='\u{3004}'
+        | '\u{3008}'..='\u{3020}' | '\u{E000}'..='\u{F8FF}' | '\u{FE00}'..='\u{FE6F}'
+        | '\u{FF00}'..='\u{FF0F}' | '\u{1F000}'..='\u{1FAFF}' | '\u{E0000}'..)
+}
+
 impl Question {
     /// The line to send.
     #[must_use]
@@ -162,7 +175,8 @@ impl Question {
         }
     }
 
-    /// A program's argument (UTF-8) onto the line: ASCII letters, digits
+    /// Typed words (UTF-8: a program's argument, a place to find) onto the
+    /// line: ASCII letters, digits
     /// and ` -',.#/` as they are; a letter of any other script (Zürich,
     /// Málaga, Kraków, 東京) as its UTF-8 bytes in `%XX`, whole or not at all,
     /// room for the line's end kept; anything else left out. The relay
@@ -178,7 +192,7 @@ impl Question {
                     if (c.is_ascii_alphanumeric() || b" -',.#/".contains(&c)) && room >= 1 {
                         self.push(&[c]);
                     }
-                } else if ch.is_alphabetic() || ch.is_numeric() {
+                } else if letter(ch) {
                     let mut b = [0u8; 4];
                     let bytes = ch.encode_utf8(&mut b).as_bytes();
                     if room < 3 * bytes.len() {
@@ -278,13 +292,9 @@ impl Shell {
             }
             Ask::Find => {
                 q.push(b"FIND ");
-                // Only what a place name holds: the relay checks again.
-                let t = &self.typed[..self.typed_n];
-                for &c in t {
-                    if c.is_ascii_alphanumeric() || b" -',.".contains(&c) {
-                        q.push(&[c]);
-                    }
-                }
+                // Only what a place name holds, in any letters ("Zürich"
+                // was asked as "Zrich"): the relay checks again.
+                q.push_arg(&self.typed[..self.typed_n]);
             }
             Ask::Here => q.push(b"HERE"),
             Ask::Hub => q.push(b"HUB "),
@@ -681,6 +691,9 @@ impl Shell {
                         }
                         None => self.show_notice("No key copied"),
                     }
+                } else if self.prog_field.is_some() {
+                    self.pc_clip_typed(body);
+                    self.restate();
                 } else if self.has_keyboard() {
                     // A place: the first line.
                     let line = body

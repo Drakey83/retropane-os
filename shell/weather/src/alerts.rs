@@ -7,7 +7,7 @@
 //! readers (R125, weather-flows.md "International").
 
 use super::json::Json;
-use super::{Name, fold_into};
+use super::{Name, text_into};
 
 /// Longer text kept by value, up to `N` bytes (a headline, an alert's
 /// description).
@@ -31,9 +31,9 @@ impl<const N: usize> Long<N> {
     /// Empty.
     pub const EMPTY: Self = Self { buf: [0; N], n: 0 };
 
-    /// A source's text folded to printable ASCII ([`Name::from_text`]'s
-    /// rules: escapes and Latin letters folded, control bytes dropped,
-    /// line breaks a space), cut at `N` bytes.
+    /// A source's text ([`Name::from_text`]'s rules: escapes undone, what
+    /// no screen draws dropped, line breaks a space), cut at `N` bytes,
+    /// no letter in two.
     #[must_use]
     pub fn from_text(raw: &[u8]) -> Self {
         let mut out = Self::EMPTY;
@@ -43,7 +43,7 @@ impl<const N: usize> Long<N> {
 
     /// [`Self::from_text`] in place (no copy of `N` bytes on the stack).
     pub fn set_text(&mut self, raw: &[u8]) {
-        self.n = fold_into(raw, &mut self.buf) as u16;
+        self.n = text_into(raw, &mut self.buf) as u16;
     }
 
     /// The text.

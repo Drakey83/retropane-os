@@ -385,6 +385,50 @@ pub struct System {
     /// The Start menu's entries left out (bit `i` for
     /// [`START_MENU`]`[i]`; Settings never: [`START_HIDEABLE`]).
     pub start_hidden: u16,
+    /// The on-screen keyboard's size (Settings > Buttons & input, R1128).
+    pub keys: KeySize,
+}
+
+/// The on-screen keyboard's size (R1128; the owner, 2026-12-25: "some
+/// people might need bigger keyboards and some need smaller"). Windows
+/// Mobile had two, "large keys" or not, behind its keyboard's own options;
+/// ours is three layouts, each filling the same panel, so the bigger the
+/// key the fewer the rows, and no page has less room for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
+pub enum KeySize {
+    /// 30 px keys, six rows: digits, and a strip of words or signs.
+    #[default]
+    Small,
+    /// 35 px keys, five rows: digits; words come up over the keyboard.
+    Medium,
+    /// 45 px keys, a phone's four rows: digits on a held top row.
+    Large,
+}
+
+impl KeySize {
+    /// Every size, smallest first.
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// Its name in Settings.
+    #[must_use]
+    pub const fn name(self) -> &'static [u8] {
+        match self {
+            Self::Small => b"Small",
+            Self::Medium => b"Medium",
+            Self::Large => b"Large",
+        }
+    }
+
+    /// The size kept as `b` (one that isn't: Small).
+    #[must_use]
+    pub const fn of(b: u8) -> Self {
+        match b {
+            1 => Self::Medium,
+            2 => Self::Large,
+            _ => Self::Small,
+        }
+    }
 }
 
 /// The program each of the Axim's three program buttons opens (Settings >
@@ -955,6 +999,7 @@ impl System {
         buttons: Buttons::DEFAULT,
         slide_lists: false,
         start_hidden: 0,
+        keys: KeySize::Small,
     };
 
     /// The glass's shade in the look shown now ([`Self::lit`]).
@@ -1022,6 +1067,7 @@ impl System {
             Change::Buttons(b) => s.buttons = b,
             Change::SlideLists(v) => s.slide_lists = v,
             Change::StartHidden(v) => s.start_hidden = v & START_HIDEABLE,
+            Change::Keys(v) => s.keys = v,
             // An act, not a setting: nothing kept here (the image sets
             // its clock).
             Change::ClockSet(_) => {}
@@ -1100,6 +1146,7 @@ impl System {
             power: Power::DEFAULT,
             charge: None,
             buttons: Buttons::DEFAULT,
+            keys: KeySize::Small,
             slide_lists: false,
             start_hidden: 0,
         })
@@ -1167,6 +1214,8 @@ pub enum Change {
     /// The Start menu's entries left out ([`System::start_hidden`];
     /// Windows Mobile's Settings > Menus).
     StartHidden(u16),
+    /// The on-screen keyboard's size (R1128).
+    Keys(KeySize),
     /// The clock set by hand (Settings > Clock & alarms): the local
     /// minute since 1970 it is now. The image takes it as it takes the
     /// PC's time over the dock (anchored to the real-time clock and the

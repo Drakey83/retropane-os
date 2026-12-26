@@ -262,6 +262,7 @@ pub static SKY: Font = Font {
     glyphs: &GLYPHS,
     glow: None,
     glows: false,
+    more: None,
 };
 
 const RAIN: u8 = b' ' + 7;
@@ -278,6 +279,7 @@ pub const fn clouds_font(glyphs: &'static [Glyph]) -> Font {
         glyphs,
         glow: None,
         glows: false,
+        more: None,
     }
 }
 

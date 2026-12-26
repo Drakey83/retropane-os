@@ -593,7 +593,7 @@ pub(super) fn frame_pass(
                 let (from, to) = shell.program_span();
                 let _ = rp_logln!(
                     RunLog,
-                    "frame {}: full ({} commands), the rest dropped on {:?} {:?}: the shell's first {}, the program's {} from there",
+                    "frame {}: full ({} commands), the rest dropped on {:?} \"{}\": the shell's first {}, the program's {} from there",
                     ls.frames + 1,
                     rp_draw::MAX_CMDS,
                     shell.screen(),

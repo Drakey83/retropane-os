@@ -32,6 +32,7 @@ fn font() -> &'static Font {
         glyphs: Box::leak(glyphs.into_boxed_slice()),
         glow: None,
         glows: false,
+        more: None,
     }))
 }
 
@@ -931,4 +932,70 @@ fn a_rain_frame_comes_back_as_its_number_and_its_file() {
     assert_eq!(got[0].1[0], 3);
     assert_eq!(got[0].1[1..], file_bytes[..]);
     assert_eq!(got[1], (20, vec![3]));
+}
+
+/// A font's letters past ASCII come back from a recording as they draw
+/// (R1128), its plain ones unpacked; a font without them still ends where
+/// it always did.
+#[test]
+fn a_font_keeps_its_letters_past_ascii() {
+    static M: rp_draw::More = rp_draw::More {
+        codes: &[0xE9],
+        extras: &[rp_draw::Extra {
+            at: 0,
+            w: 2,
+            h: 1,
+            left: 1,
+            top: 6,
+            advance: 4,
+            base: b' ',
+        }],
+        cover: &[0x5A],
+    };
+    static PLAIN: [Glyph; 1] = [Glyph {
+        w: 3,
+        h: 2,
+        left: 0,
+        top: 2,
+        advance: 4,
+        cover: &[0x12, 0x34, 0x56],
+        sub: rp_draw::HALF,
+    }];
+    let base = Font {
+        line: 12,
+        ascent: 9,
+        first: 32,
+        glyphs: &PLAIN,
+        glow: None,
+        glows: false,
+        more: None,
+    };
+    let with = Font {
+        more: Some(&M),
+        ..base
+    };
+    let (mut short, mut long) = (Vec::new(), Vec::new());
+    body::put_font(&base, &mut To(&mut short));
+    body::put_font(&with, &mut To(&mut long));
+    assert!(long.starts_with(&short));
+    for (f, bytes) in [(&base, &short), (&with, &long)] {
+        let back = player::font(&mut wire::Reader::new(bytes)).expect("whole");
+        let t = "é é".as_bytes();
+        assert_eq!(back.width(t), f.width(t));
+        let (a, b): (Vec<_>, Vec<_>) = (f.letters(t).collect(), back.letters(t).collect());
+        assert_eq!(a.len(), b.len());
+        for ((ka, a), (kb, b)) in a.iter().zip(&b) {
+            assert_eq!((ka, a.w, a.h, a.left, a.top), (kb, b.w, b.h, b.left, b.top));
+            let (mut x, mut y) = ([0u8; 8], [0u8; 8]);
+            for r in 0..usize::from(a.h) {
+                assert!(a.row_into(r, &mut x) && b.row_into(r, &mut y));
+                assert_eq!(x, y, "row {r}");
+            }
+        }
+    }
+    let cut = &long[..long.len() - 1];
+    assert!(
+        player::font(&mut wire::Reader::new(cut)).is_none(),
+        "cut short"
+    );
 }

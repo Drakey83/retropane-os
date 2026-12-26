@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// The main checkout's root, from a worktree's `.git` file (its text:
 /// `gitdir: <main>/.git/worktrees/<name>`); `None` for anything else.
-fn main_checkout(git_file: &str) -> Option<PathBuf> {
+pub(crate) fn main_checkout(git_file: &str) -> Option<PathBuf> {
     let dir = git_file.lines().next()?.strip_prefix("gitdir:")?.trim();
     let mut up = Path::new(dir).ancestors();
     // <main>/.git/worktrees/<name>: the name, "worktrees", ".git", main.

@@ -3700,8 +3700,9 @@ while ($true) {{
                 Answer @()
             }}
             'FIND' {{
-                $q = $line.Substring(11)
-                if ($q -notmatch "^[A-Za-z0-9 ,.'-]{{2,40}}$") {{ Refuse 400 'not a place name'; continue }}
+                # Any country's letters, as ADDR's (R1128).
+                $q = Address-Text $line.Substring(11)
+                if ($null -eq $q) {{ Refuse 400 'not a place name'; continue }}
                 if ($canned) {{ Answer ([IO.File]::ReadAllBytes("$data\open-meteo-find-perryville.json")); continue }}
                 $b = Fetch "https://geocoding-api.open-meteo.com/v1/search?name=$([uri]::EscapeDataString($q))&count=8&language=en&format=json"
                 "FOUND for '$q': $($b.Length) bytes"

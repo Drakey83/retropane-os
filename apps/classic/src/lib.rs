@@ -1448,7 +1448,13 @@ impl Classic {
                     kit::text(f, r.x + 16, ty, cx.fonts.label, DIM, &head[..n]);
                 }
                 if let Some(ty) = at(96) {
-                    f.text(r.x + 14, ty, cx.fonts.big, TEXT, deg.get());
+                    // the big digits' font has its sign after the colon
+                    // (rp_weather::DEG_BIG)
+                    let mut big = [0u8; 12];
+                    let n = deg.get().len();
+                    big[..n].copy_from_slice(deg.get());
+                    big[n - 1] = b';';
+                    f.text(r.x + 14, ty, cx.fonts.big, TEXT, &big[..n]);
                 }
                 if let Some(ty) = at(124) {
                     kit::text(f, r.x + 18, ty, cx.fonts.ui, TEXT, w.sky.get());
@@ -2673,9 +2679,7 @@ impl Classic {
         let q = self.find.get();
         (0..N_ITEMS as u8).filter(move |&id| {
             let l = ITEMS[usize::from(id)].label;
-            !q.is_empty()
-                && l.windows(q.len())
-                    .any(|w| w.iter().zip(q).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+            rp_app::words::find(l, q).is_some()
         })
     }
 
@@ -3034,19 +3038,12 @@ impl Home for Classic {
                 Reply::Nothing
             }
             Event::Char(c) => {
-                let mut b = [0u8; 24];
-                let q = self.find.get();
-                if q.len() < 24 {
-                    b[..q.len()].copy_from_slice(q);
-                    b[q.len()] = c;
-                    self.find = Text::of(&b[..=q.len()]);
-                }
+                self.find.put(c);
                 self.sfsel = None;
                 Reply::Redraw
             }
             Event::Delete => {
-                let q = self.find.get();
-                self.find = Text::of(&q[..q.len().saturating_sub(1)]);
+                self.find.rub();
                 Reply::Redraw
             }
             Event::Done => {

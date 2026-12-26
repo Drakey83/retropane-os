@@ -149,7 +149,7 @@ impl DayPage {
             r.y + 66,
             cx.fonts.title,
             TEXT,
-            b"High 61\xB0  Low 48\xB0",
+            b"High 61\xC2\xB0  Low 48\xC2\xB0",
         );
         kit::text(
             f,

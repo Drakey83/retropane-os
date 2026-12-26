@@ -52,8 +52,8 @@ impl core::fmt::Debug for Net {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
-            "Net({:?}, a passphrase of {} characters{})",
-            core::str::from_utf8(self.name()).unwrap_or("?"),
+            "Net(\"{}\", a passphrase of {} characters{})",
+            self.name().escape_ascii(),
             self.pass_len,
             if self.hidden { ", hidden" } else { "" }
         )

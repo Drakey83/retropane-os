@@ -805,8 +805,8 @@ fn bt_card_of(root: &Path, script: &[u8], name: &str, bytes: usize) -> Result<Pa
     Ok(sd)
 }
 
-/// `data` written to `path` on the card image `sd` (the quirk list, the
-/// controller list).
+/// `data` written to `path` on the card image `sd` (a song, a sealed
+/// store).
 pub(crate) fn card_put(sd: &Path, path: &str, data: &[u8], name: &str) -> Result<(), String> {
     let mut vol = rp_fat::AnyVolume::mount(
         Disk(std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?),
@@ -817,37 +817,6 @@ pub(crate) fn card_put(sd: &Path, path: &str, data: &[u8], name: &str) -> Result
         .map_err(|e| format!("{name}: {}", e.name()))?;
     std::fs::write(sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))
 }
-
-/// A quirk list in Android's `interop_database.conf` form, packed as
-/// `cargo xtask devdb` packs the whole list, onto the card image `sd`:
-/// so each check proves the lookup by the device's address (the list's
-/// order reversed from HCI's).
-pub(crate) fn quirks_on_card(sd: &Path, conf: &str, name: &str) -> Result<(), String> {
-    let (q, rep) = rp_devdb::pack::quirks(conf);
-    if rep.kept == 0 {
-        return Err(format!(
-            "{name}: the check's quirk list wasn't packed: {}",
-            rep.line()
-        ));
-    }
-    card_put(sd, "RetroPane/bt/quirks.rpdb", &q, name)
-}
-
-/// The emulated headset's entries in Android's list (by its address's
-/// first four bytes): it has no HF indicators and no AVRCP, so the checks
-/// run as before with the lookup proved.
-pub(crate) const HEADSET_QUIRKS: &str = "[INTEROP_DISABLE_ABSOLUTE_VOLUME]
-02:52:50:53 = Address_Based
-[INTEROP_DISABLE_HF_INDICATOR]
-02:52:50:53 = Address_Based
-";
-
-/// The emulated controller's row in SDL_GameControllerDB's form: its
-/// vendor 0x5250 and product 0x4B01 in the GUID (little-endian), button 1
-/// as A, button 2 as B, button 3 as Start (in the PS4's order Circle,
-/// Back: `emu-today-btpad` reaches its end only through this map), its
-/// stick as the left one.
-const PADS_ROW: &str = "0300000050520000014b000000000000,RetroPane Controller,a:b0,b:b1,start:b2,leftx:a0,lefty:a1,platform:Windows,";
 
 /// Bluetooth's keyboard and controller step (`rp-bthid`, ADR-0033 P-S3)
 /// under the loader, on the fork's BRF6150 with its connections
@@ -876,19 +845,8 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let sd = bt_card(root, &ti_script(), "bthid-card.img")?;
-    // the controller list: one row in SDL_GameControllerDB's own form for
-    // the emulated controller's Device ID (5250:4B01), packed as `cargo
-    // xtask devdb` packs the whole list
-    let (pads, rep) = rp_devdb::pack::pads(PADS_ROW);
-    if rep.kept != 1 {
-        return Err(format!(
-            "bthid: the check's controller row wasn't packed: {}",
-            rep.line()
-        ));
-    }
-    card_put(&sd, "RetroPane/bt/pads.rpdb", &pads, "bthid")?;
-    // the headset's quirks only: the keyboard and controller have none
-    quirks_on_card(&sd, HEADSET_QUIRKS, "bthid")?;
+    // the emulated controller's row (5250:4B01) is one of our own in the
+    // image's list (`services/devdb/lists/pads.txt`)
     let runs: [(&str, &str, &[&str]); 2] = [
         (
             "keyboard",
@@ -936,7 +894,7 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
                 "  its Device ID: vendor 5250, product 4b01",
                 "  channel 0x0011 open",
                 "  channel 0x0013 open",
-                "  in the controller list: RetroPane Controller",
+                "  in the controller list",
                 // one named line an action (57654ac9), the list's name for
                 // a game beneath each button
                 "  left stick 128 128\n  Square\n    (a game sees: a)\n  left stick 255 128\n  left stick 128 128\n  Cross\n    (a game sees: b)",
@@ -1276,9 +1234,9 @@ pub fn boot_loader_today_two_links(root: &Path) -> Result<(), String> {
 
 /// The OS's controller list (R670) under the loader: as
 /// [`boot_loader_today_bt`], the bond a controller's (kind, report
-/// descriptor and its Device ID 5250:4B01, a version 3 store) and the
-/// card holding the controller list with its row (button 3 Start, button 1
-/// A). The fork's bonded controller (chardev id `btpadbond`, rp-v0.52.0)
+/// descriptor and its Device ID 5250:4B01, a version 3 store). Its row is
+/// one of our own in the OS's list (`services/devdb/lists/pads.txt`: button
+/// 3 Start, button 1 A). The fork's bonded controller (chardev id `btpadbond`, rp-v0.52.0)
 /// reconnects and presses button 3, pushes its stick down 24 times and
 /// presses button 1: in the PS4's order those are Back and nothing, so the
 /// OS reaches "Back to loader" only through the list's map.
@@ -1338,7 +1296,9 @@ fn today_bt(root: &Path, who: Bonded) -> Result<(), String> {
             input: Some((&frame, "RPL END")),
             during: None,
             then: None,
-            timeout: BOOT_TIMEOUT + Duration::from_secs(300),
+            // (the whole run: 303 s with five other emulators on the PC,
+            // 2026-12-25; one stopped at 311 s, its menu still moving)
+            timeout: BOOT_TIMEOUT + Duration::from_secs(900),
         },
     )?;
     let log = output
@@ -1360,9 +1320,9 @@ fn today_bt(root: &Path, who: Bonded) -> Result<(), String> {
         } else {
             "Keyboard) at "
         },
-        // the controller's map from the list on the card, by its bond's IDs
+        // the controller's map from the OS's list, by its bond's IDs
         if pad {
-            "bluetooth: controller 5250:4b01 in the list: RetroPane Controller"
+            "bluetooth: controller 5250:4b01 in the list"
         } else {
             "reports read; powered down"
         },
@@ -1401,7 +1361,7 @@ fn today_bt(root: &Path, who: Bonded) -> Result<(), String> {
         );
     } else if pad {
         eprintln!(
-            "    today btpad OK: the OS opened its sealed version 3 bond, the bonded controller reconnected, its map found in the controller list on the card by its Device ID, and its list buttons (Start, A; Back and nothing in the PS4's order) drove the Start menu to Back to loader ({reports} reports); powered down"
+            "    today btpad OK: the OS opened its sealed version 3 bond, the bonded controller reconnected, its map found in the controller list by its Device ID, and its list buttons (Start, A; Back and nothing in the PS4's order) drove the Start menu to Back to loader ({reports} reports); powered down"
         );
     } else {
         eprintln!(
@@ -1462,7 +1422,7 @@ const PAD_DESC: [u8; 46] = [
 
 /// The OS's card (`today_card`) with TI's script and one sealed bond
 /// under a made device key: the model's keyboard, or (`pad`) its
-/// controller with its descriptor and IDs and the controller list.
+/// controller with its descriptor and IDs.
 fn today_bt_card(root: &Path, release: &Path, who: Bonded) -> Result<PathBuf, String> {
     let pad = who != Bonded::Keyboard;
     let base = super::today::today_card(root, release)?.ok_or("today-bt: no OS card")?;
@@ -1490,7 +1450,7 @@ fn today_bt_card(root: &Path, release: &Path, who: Bonded) -> Result<PathBuf, St
     }
     store.add(bond);
     if who == Bonded::Both {
-        // the model's headset (no quirks on this card: it has absolute
+        // the model's headset (no quirks in the OS's list: it has absolute
         // volume, as the A50)
         store.add(rp_bt::bonds::Bond::new(
             [0x02, 0x48, 0x53, 0x50, 0x52, 0x02],
@@ -1500,21 +1460,11 @@ fn today_bt_card(root: &Path, release: &Path, who: Bonded) -> Result<PathBuf, St
     }
     let mut sealed = [0u8; rp_bt::bonds::FILE];
     store.seal(&key, &[7; rp_bt::bonds::NONCE], &mut sealed);
-    let (pads, rep) = rp_devdb::pack::pads(PADS_ROW);
-    if rep.kept != 1 {
-        return Err(format!(
-            "today-btpad: the controller row wasn't packed: {}",
-            rep.line()
-        ));
-    }
-    let mut files = vec![
+    let files = [
         ("RetroPane/bt/TIInit_3_3_48.bts", ti_script()),
         (rp_bt::bonds::KEY_PATH, key.to_vec()),
         (rp_bt::bonds::PATH, sealed.to_vec()),
     ];
-    if pad {
-        files.push(("RetroPane/bt/pads.rpdb", pads));
-    }
     for (path, data) in files {
         vol.put(path, &data, &mut work)
             .map_err(|e| format!("today-bt: {path}: {}", e.name()))?;
@@ -1578,7 +1528,6 @@ fn bta2dp_run(root: &Path, song: bool) -> Result<(), String> {
     } else {
         bt_card(root, &ti_script(), "bta2dp-card.img")?
     };
-    quirks_on_card(&sd, HEADSET_QUIRKS, "bta2dp")?;
     if song {
         // 60 s, as the owner's (the image refuses a longer one)
         card_put(&sd, "RetroPane/bt/song.pcm", &made_song(60), "bta2dp")?;
@@ -1702,7 +1651,6 @@ pub fn boot_loader_bthfp(root: &Path) -> Result<(), String> {
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let sd = bt_card(root, &ti_script(), "bthfp-card.img")?;
-    quirks_on_card(&sd, HEADSET_QUIRKS, "bthfp")?;
     let hf_wants: &[&str] = &[
         "  a headset: 02:52:50:53:48:02 \"RetroPane Headset\" class 200404 -62 dBm",
         "  known quirks (Android's list): no absolute volume; no HF indicators;",
