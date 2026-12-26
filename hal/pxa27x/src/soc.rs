@@ -221,8 +221,6 @@ pub struct Dispatch {
     claimed_gpio: [u32; 4],
     signalled: u64,
     signalled_gpio: [u32; 4],
-    watched_gpio: [u32; 4],
-    moved_gpio: [u32; 4],
     /// Unowned interrupt-controller sources that fired (now masked).
     pub unclaimed: u64,
     /// Unowned GPIO edges that fired (edge detection now off).
@@ -241,8 +239,6 @@ impl Dispatch {
             claimed_gpio: [0; 4],
             signalled: 0,
             signalled_gpio: [0; 4],
-            watched_gpio: [0; 4],
-            moved_gpio: [0; 4],
             unclaimed: 0,
             unclaimed_gpio: [0; 4],
         }
@@ -285,18 +281,15 @@ impl Dispatch {
             return false;
         }
         let (b, bit) = (usize::from(pin / 32), 1u32 << (pin % 32));
-        if self.claimed_gpio[b] & bit != 0 {
-            return false;
-        }
-        self.watched_gpio[b] |= bit;
-        self.moved_gpio[b] &= !bit;
-        true
+        // (an edge nobody claimed is recorded already: that is the record)
+        self.unclaimed_gpio[b] &= !bit;
+        self.claimed_gpio[b] & bit == 0
     }
 
     /// Whether watched GPIO `pin`'s edge came since it was watched.
     #[must_use]
     pub fn gpio_moved(&self, pin: u8) -> bool {
-        self.moved_gpio[usize::from(pin / 32) & 3] & (1 << (pin % 32)) != 0
+        self.unclaimed_gpio[usize::from(pin / 32) & 3] & (1 << (pin % 32)) != 0
     }
 
     /// The first-level handler for the `pending` sources (the caller has
@@ -322,8 +315,6 @@ impl Dispatch {
                     if self.claimed_gpio[b] & (1 << i) != 0 {
                         self.signalled_gpio[b] |= 1 << i;
                         signalled(gpio_line((b as u32 * 32 + i) as u8));
-                    } else if self.watched_gpio[b] & (1 << i) != 0 {
-                        self.moved_gpio[b] |= 1 << i;
                     } else {
                         self.unclaimed_gpio[b] |= 1 << i;
                     }
@@ -813,8 +804,8 @@ mod tests {
         );
     }
 
-    /// R1168: a watched pin's edge is kept until it is watched again, wakes
-    /// nobody and isn't counted as nobody's.
+    /// R1168: a watched pin's edge is kept until it is watched again, and
+    /// wakes nobody.
     #[test]
     fn a_watched_pin_keeps_its_edge_and_wakes_nobody() {
         let mut d = Dispatch::new();
@@ -832,7 +823,6 @@ mod tests {
             woken.push(n)
         });
         assert!(woken.is_empty() && !d.any_signalled());
-        assert_eq!(d.unclaimed_gpio, [0; 4]);
         assert_eq!(gpio.0.value(gpio_reg::GRER[0]), 0, "one edge is enough");
         assert!(d.gpio_moved(12) && d.gpio_moved(12), "kept");
         assert!(!d.gpio_moved(13));

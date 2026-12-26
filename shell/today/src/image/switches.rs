@@ -181,9 +181,12 @@ pub(super) fn sd_back(
     // the card has just had power from the slot's contacts: the loader's wait
     // for it, proven on the X51v
     rt::delay_us(10_000);
-    let (mut c, failed) = c.restart();
+    let (c, failed) = c.restart();
     let was = SD_WAS.with(|w| *w);
     let blocks = c.blocks();
+    // (read as the shell's card, by its one door: the driver's own type
+    // would bring a second copy of the file systems, 5 KB)
+    let mut c = Card::Sd(c);
     let now = first_volume(&mut c).and_then(|at| rp_today::cardback::seen(&mut c, at, blocks));
     let mut held = [("", 0u32); 5];
     let mut n = 0;
@@ -224,19 +227,21 @@ pub(super) fn sd_back(
         ours.then_some(())
             .ok_or("ours, but changed in another device")
     });
+    let Card::Sd(sd) = &mut c else {
+        return "Restart to use card";
+    };
     if said.is_ok() {
         ls.switches.sd_known();
         // records changed meanwhile go to the card now, not at the minute
         if let Some(s) = shell.pim() {
             s.retry();
         }
-        c.set_read_only(ls.switches.no_writes());
-        let id = c.identity();
+        sd.set_read_only(ls.switches.no_writes());
+        let id = sd.identity();
         rp_hal_x51v::cardsink::sd_back(id.rca, id.high_capacity, id.wide, id.blocks);
     } else {
-        c.shut();
+        sd.shut();
     }
-    let mut c = Card::Sd(c);
     if said.is_ok() {
         forget_sectors();
         let _ = find_places(&mut c, start);

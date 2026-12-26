@@ -1156,10 +1156,11 @@ mod image {
         let start = mbr_partitions(&block)
             .and_then(|p| p[0])
             .map_or(0, |p| p.start);
+        let mut cf = Card::Cf(cf);
+        forget_sectors();
         let was = rp_today::cardback::seen(&mut cf, start, sectors);
         CF_WAS.with(|w| *w = was);
-        forget_sectors();
-        Some((Card::Cf(cf), start))
+        Some((cf, start))
     }
 
     /// R788: Game Mode's swap file found or made, on the CF card when one
@@ -1503,10 +1504,11 @@ mod image {
             .and_then(|p| p[0])
             .map_or(0, |p| p.start);
         let blocks = card.blocks();
+        let mut card = Card::Sd(card);
+        forget_sectors();
         let was = rp_today::cardback::seen(&mut card, start, blocks);
         SD_WAS.with(|w| *w = was);
-        forget_sectors();
-        Some((Card::Sd(card), start))
+        Some((card, start))
     }
 
     /// The SD card the system started with, to know it again (R740).
