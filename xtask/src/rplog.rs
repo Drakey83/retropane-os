@@ -156,6 +156,55 @@ pub fn find_build(root: &Path, id: &str) -> Option<PathBuf> {
         .find(|p| std::fs::read(p).ok().and_then(|e| build_id(&e)).as_deref() == Some(id))
 }
 
+/// Where every OS build's words are kept by build id: the main checkout's
+/// `local/words`, one place for all of its worktrees. A kit is often built in
+/// one checkout and its log read in another, and `local/builds` names a
+/// build by its commit, so the next build of that commit takes its place
+/// (kit 20, 2026-12-25: both at once, and its log couldn't be read).
+fn words_dir(root: &Path) -> Option<PathBuf> {
+    let o = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let common = PathBuf::from(String::from_utf8(o.stdout).ok()?.trim());
+    Some(common.parent()?.join("local").join("words"))
+}
+
+/// Keeps the words of the build `elf` (about 32 KB) in `dir` under its id.
+fn keep_in(dir: &Path, elf: &[u8]) -> Option<PathBuf> {
+    let (id, (at, bytes)) = (build_id(elf)?, section(elf, ".rplog")?);
+    let to = dir.join(format!("{id}.words"));
+    std::fs::create_dir_all(dir).ok()?;
+    std::fs::write(&to, [&at.to_le_bytes()[..], &bytes].concat()).ok()?;
+    Some(to)
+}
+
+/// The words kept in `dir` for the build `id`.
+fn kept_in(dir: &Path, id: &str) -> Option<Words> {
+    // an id off a log is a file's name only when it is one
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let file = std::fs::read(dir.join(format!("{id}.words"))).ok()?;
+    let (at, bytes) = file.split_first_chunk::<8>()?;
+    Some(Words {
+        at: u64::from_le_bytes(*at),
+        bytes: bytes.to_vec(),
+    })
+}
+
+/// Keeps the words of the OS build `elf` for good, for any checkout.
+pub fn keep_words(root: &Path, elf: &Path) {
+    let kept = words_dir(root)
+        .zip(std::fs::read(elf).ok())
+        .and_then(|(d, e)| keep_in(&d, &e));
+    if kept.is_none() {
+        eprintln!("    its log's words not kept: another checkout can't read its log");
+    }
+}
+
 /// The words of the build `id`, each build's read once a process (the
 /// readers that take a whole log at a time decode it again at each read).
 fn words_of_build(root: &Path, id: &str) -> Option<Words> {
@@ -164,7 +213,10 @@ fn words_of_build(root: &Path, id: &str) -> Option<Words> {
     if let Some((_, w)) = known.iter().find(|(k, _)| k == id) {
         return Some(w.clone());
     }
-    let w = Words::of(&find_build(root, id)?);
+    let w = match words_dir(root).and_then(|d| kept_in(&d, id)) {
+        Some(w) => w,
+        None => Words::of(&find_build(root, id)?),
+    };
     known.push((id.to_owned(), w.clone()));
     Some(w)
 }
@@ -285,6 +337,19 @@ mod tests {
             at: 0x100,
             bytes: b"tls: loaded in {} us, {x:>5} {{ok}}\0none\0".to_vec(),
         }
+    }
+
+    #[test]
+    fn a_build_s_words_are_found_by_its_id_alone() {
+        let d = std::env::temp_dir().join(format!("rp-words-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut file = 0x100u64.to_le_bytes().to_vec();
+        file.extend_from_slice(&words().bytes);
+        std::fs::write(d.join("c01c.words"), file).unwrap();
+        let w = kept_in(&d, "c01c").unwrap();
+        assert_eq!((w.at, w.bytes), (words().at, words().bytes));
+        assert!(kept_in(&d, "c01d").is_none() && kept_in(&d, "../c01c").is_none());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

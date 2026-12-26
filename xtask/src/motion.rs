@@ -123,7 +123,10 @@ pub fn verdict(log: &str) -> (String, usize) {
             fps(*p.last().unwrap_or(&1)),
         );
     }
-    if all.is_empty() {
+    // Lines whose words weren't found hold movements nobody can read: kit
+    // 20's log (2026-12-25) was graded PASS with 52 movements hidden so.
+    let unread = log.lines().filter(|l| l.contains("[rplog ?] ")).count();
+    if all.is_empty() && unread == 0 {
         out.push_str("  no movement under its target was logged\n");
     }
     // full: the log says it dropped bytes, or it reached a run file's
@@ -171,6 +174,12 @@ pub fn verdict(log: &str) -> (String, usize) {
             format!(
                 "FAIL: {strokes} strokes replayed and no movement logged: the screen stood still"
             )
+        } else if unread > 0 {
+            let known = fails;
+            fails = fails.max(1);
+            format!(
+                "COULD NOT JUDGE: {unread} lines of the log can't be read (their build's words weren't found); {known} movements under their target in the rest"
+            )
         } else if fails == 0 {
             "PASS: no logged movement under its target".to_owned()
         } else {
@@ -187,6 +196,18 @@ mod tests {
     const OLD: &str = "movement at 479662 ms: 7 frames in 1169 ms, period median 199000 us (~5.0 fps), worst 213000 us; CPU median 26944 us";
     const NEW: &str = "movement at 5000 ms (finger): 30 frames in 600 ms, period median 20000 us (~50.0 fps), worst 21000 us; CPU median 9000 us";
     const OK: &str = "movement at 9000 ms (opening): 12 frames in 360 ms, period median 30000 us (~33.3 fps), worst 31000 us";
+
+    #[test]
+    fn a_log_that_cannot_be_read_is_never_a_pass() {
+        let hidden = "[rplog ?] 2554|8874941|610860|29164|97";
+        for log in [hidden.to_owned(), format!("{OK}\n{hidden}\n")] {
+            let (said, fails) = verdict(&log);
+            assert!(said.contains("COULD NOT JUDGE: 1 lines"), "{said}");
+            assert!(!said.contains("PASS") && !said.contains("no movement under"));
+            assert_eq!(fails, 1);
+        }
+        assert!(verdict(OK).0.contains("PASS"));
+    }
 
     #[test]
     fn both_line_forms_are_read() {
