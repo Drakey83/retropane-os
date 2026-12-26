@@ -100,7 +100,7 @@ impl Track {
     }
 
     /// The oldest change waiting.
-    pub fn next(&mut self) -> Option<Change> {
+    pub fn oldest(&mut self) -> Option<Change> {
         if self.len == 0 {
             return None;
         }
@@ -145,7 +145,7 @@ mod tests {
 
     fn events(k: &mut Keys, t: &mut Track) -> Vec<(Button, Kind)> {
         let mut out = Vec::new();
-        while let Some(c) = t.next() {
+        while let Some(c) = t.oldest() {
             k.update(c.at, c.scan, &mut |e| out.push((e.button, e.kind)));
         }
         out
@@ -303,7 +303,7 @@ mod tests {
                 pad.hold(held);
             }
             if now > long.0 && now < long.1 {
-                if thread && (now - long.0) % 5 == 0 {
+                if thread && (now - long.0).is_multiple_of(5) {
                     looks += 1;
                     if let Some(s) = look(&mut kp, true) {
                         track.look(s, now);
@@ -316,7 +316,7 @@ mod tests {
             }
             if thread {
                 track.look(look(&mut kp, false).expect("always read"), now);
-                while let Some(c) = track.next() {
+                while let Some(c) = track.oldest() {
                     keys.update(c.at, c.scan, &mut |e| heard.push((c.at, e.button, e.kind)));
                 }
                 let held = Scan {

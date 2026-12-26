@@ -204,7 +204,7 @@ pub(super) fn forget_keys() {
 
 /// The oldest change of the buttons the loop hasn't had.
 pub(super) fn next_key() -> Option<Change> {
-    KEYS.with(KeyTrack::next)
+    KEYS.with(KeyTrack::oldest)
 }
 
 /// What is held as of the last look, how many changes wait, and how many

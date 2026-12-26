@@ -3097,7 +3097,7 @@ mod tests {
             now += 3_600_000;
             s.tick(now);
             assert!(s.on_standby());
-            while let Some(c) = t.next() {
+            while let Some(c) = t.oldest() {
                 keys.update(c.at, c.scan, &mut |e| {
                     if e.kind == Kind::Down {
                         let a = s.input(rp_shell::Input::Key(rp_shell::Key::Enter));
