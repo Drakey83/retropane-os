@@ -52,6 +52,8 @@ plan is in [../weather.md](../weather.md).
   Aurora over the boreal forest (NPS Photo / Tim Rains);
   San Rafael Swell and Canyon, Wedgepanel (BLMUtah);
   Morning Reflections at Lake McDonald (GlacierNPS, National Park Service).
+  The sunset over black trees, the default wallpaper and the one on the front
+  page's screens: Bureau of Land Management (My Public Lands), 2015.
 - **Optional icon packs (`optional-packs.jpg`):** Golden Hour, Frosted, Noir, Aurora
   and Chrome, made by the project owner, who holds the right to distribute them
   (confirmed by the owner, 2026-10-17). The licence they will ship under is the

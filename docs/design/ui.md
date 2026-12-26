@@ -893,6 +893,13 @@ wallpaper candidate. Checked through Commons' own records:
 | 42 | `File:Sunset reflection on Lower Twin Lake (46171178422).jpg` | BLM Oregon & Washington: public domain (federal agency work) | **approved** |
 | 45 | `File:The Delong Mountains are reflected in the clear, clean water of Desperation Lake in the northern part of Noatak National (936b4940-1dd8-b71c-070e-3b979ec0a573).jpg` | NPS Photo: public domain (federal agency work) | **approved** |
 
+**The default wallpaper, number 46** (cut from the ten as a pack, but the photo
+the OS is built with today): `File:-conservationlands15 Social Media Takeover,
+Oct 15th, Top 15 Bucket List Adventures (21586256194).jpg`, U.S. Bureau of Land
+Management (mypubliclands), 2015: public domain (federal agency work), checked
+2026-12-26 through Commons' own record. The same photo is tagged CC BY 2.0 from
+its Flickr page, so it is credited either way.
+
 That is the ten (goal met). Each is cropped to 3:4 from an original at least 1600
 pixels wide, so none looks soft. The owner's taste, from three reference pictures:
 photographic and cinematic, real depth and leading lines, dramatic skies, warm earth
