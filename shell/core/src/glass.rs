@@ -62,7 +62,9 @@ pub const STEPS: usize = 11;
 /// The sets made: every (shade, transparency) pair.
 pub const GRID: usize = STEPS * STEPS;
 
-fn source(i: usize) -> &'static PanelArt {
+/// The approved art of panel `i`: each [`Which`] twice, dark then light.
+#[must_use]
+pub fn source(i: usize) -> &'static PanelArt {
     match i {
         0 => &pa::DARK,
         1 => &pa::LIGHT,

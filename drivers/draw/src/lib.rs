@@ -786,6 +786,30 @@ pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {
     false
 }
 
+/// Where the blurred backdrop under a glass panel ends at a corner of
+/// radius `k`: a 45-degree line taking this many pixels off the corner's
+/// outermost row, one fewer each row in ([`corner_from`]). One line for
+/// both engines, so a corner is the same moving (the 3D core's three quads
+/// a panel can only cut it straight) and at rest (the 2D engine's copies).
+/// Each had its own until kit 21, and the 2D one's change alone left a
+/// corner's edge 8 to 10 pixels different as a page stopped (R1172).
+/// Fitted to the shell's own corners (`shell/core/src/panel_art.rs`, all of
+/// radius 12): 7 takes in no clear pixel, where the backdrop would show
+/// outside the curve, and leaves out none past 7 of alpha's 255. (A pixel
+/// less, the 3D core's own until then, took in two clear ones a corner.)
+#[must_use]
+pub const fn corner_line(k: u16) -> u16 {
+    (7 * k + 6) / 12
+}
+
+/// The first pixel in from the side that has the blurred backdrop, on row
+/// `row` in from the top or bottom of a corner of radius `k`
+/// ([`corner_line`]).
+#[must_use]
+pub const fn corner_from(k: u16, row: u16) -> u16 {
+    corner_line(k).saturating_sub(row + 1)
+}
+
 /// Panel `r` in `art` as fills and images, each passed to `emit`: first
 /// the body's area (all but the corners) cleared, as fills of
 /// [`CLEAR`]; then the body row by row (rows of one colour joined), the

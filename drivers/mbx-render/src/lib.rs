@@ -3308,50 +3308,33 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// over it. (The whole square had the frost and then the bare backdrop
     /// back outside the curve: a dark wedge at every corner of a key on a
     /// card and of a card on a page's wash, the owner's photo of kit 20,
-    /// 2026-12-25.) Few copies: the frost may end anywhere between one and
-    /// three eighths of the glass's alpha, where the edge hides it, so rows
-    /// of the curve share one; farther in, it left the 3D core's cut of the
-    /// same corner (`rp_graphics::compose::cut`) by more than 2 pixels.
+    /// 2026-12-25.) It ends on the line the 3D core cuts a moving panel's
+    /// corner by (`rp_draw::corner_line`), so nothing changes there as a
+    /// page stops: a copy a row down the line, one for the rows past it.
+    /// `right` and `bottom` say which corner of radius `k` it is.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
-    fn frost_corner(&mut self, dst: usize, x: u16, y: u16, img: &rp_draw::Image, clip: Rect) {
-        let most = img.px.iter().map(|&p| p >> 24).max().unwrap_or(0).max(1);
-        // The run so far: its rows, and where its left side and its right
-        // may lie (each at least, at most).
-        let mut run: Option<([usize; 2], [usize; 2], [usize; 2])> = None;
-        let w = usize::from(img.w).max(1);
-        let rows = img.px.chunks_exact(w).map(|row| {
-            let at = |eighths: u32| move |&p: &u32| 8 * (p >> 24) >= eighths * most;
-            Some((
-                [row.iter().position(at(1))?, row.iter().position(at(3))?],
-                [
-                    row.iter().rposition(at(3))? + 1,
-                    row.iter().rposition(at(1))? + 1,
-                ],
-            ))
-        });
-        for (ry, now) in rows.chain([None]).enumerate() {
-            if let (Some((r, a, b)), Some((l, m))) = (&mut run, &now) {
-                let both = |p: &[usize; 2], q: &[usize; 2]| [p[0].max(q[0]), p[1].min(q[1])];
-                let (na, nb) = (both(a, l), both(b, m));
-                if na[0] <= na[1] && nb[0] <= nb[1] {
-                    (r[1], *a, *b) = (ry + 1, na, nb);
-                    continue;
-                }
+    fn frost_corner(
+        &mut self,
+        dst: usize,
+        (x, y, k): (u16, u16, u16),
+        (right, bottom): (bool, bool),
+        clip: Rect,
+    ) {
+        let cut = rp_draw::corner_line(k).max(1) - 1;
+        for row in 0..=cut {
+            let h = if row < cut { 1 } else { k - cut };
+            let off = rp_draw::corner_from(k, row);
+            let t = rp_draw::across(
+                if right { x } else { x.wrapping_add(off) },
+                if bottom { y + k - row - h } else { y + row },
+                k - off,
+                h,
+            )
+            .intersect(&clip);
+            if !t.is_empty() {
+                self.frost_under(dst, t);
             }
-            if let Some((r, a, b)) = run.take() {
-                let t = rp_draw::across(
-                    x.wrapping_add(a[0] as u16),
-                    y + r[0] as u16,
-                    (b[1] - a[0]) as u16,
-                    (r[1] - r[0]) as u16,
-                )
-                .intersect(&clip);
-                if !t.is_empty() {
-                    self.frost_under(dst, t);
-                }
-            }
-            run = now.map(|(l, m)| ([ry, ry + 1], l, m));
         }
     }
 
@@ -3423,7 +3406,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                             && self.frost_rows == H
                             && !rp_draw::on_drawn(frame, c, r, false)
                         {
-                            self.frost_corner(dst, x, y, img, clip);
+                            let k = art.radius;
+                            let far = (
+                                x == r.right().wrapping_sub(k),
+                                y == r.bottom().wrapping_sub(k),
+                            );
+                            self.frost_corner(dst, (x, y, k), far, clip);
                         }
                         self.corner(art, x, y, img, clip, dst);
                     }

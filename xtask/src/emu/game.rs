@@ -343,11 +343,11 @@ pub(super) fn below_bar_differ(got: &[u8], want: &[u8]) -> usize {
 }
 
 /// Pixels a screen may be off by more than one RGB565 step and still be
-/// the same screen: a glass panel's corners as the 3D core rounds them
-/// (`rp-graphics`' guard `a_list_over_the_wallpaper_itself_is_composed_as_the_2d_paths`
-/// allows 8 a panel; emu-happy's Classic, 2026-12-07: 6, all at the
-/// weather card's four corners). A picture or a glyph put back wrong is
-/// hundreds.
+/// the same screen: a glass panel's corners, where the 3D core and the 2D
+/// engine parted by a few pixels (emu-happy's Classic, 2026-12-07: 6) and
+/// share one line since R1172 (`rp_draw::corner_line`; `rp-graphics`'
+/// `every_real_corner_is_the_same_moving_and_at_rest` allows none). A
+/// picture or a glyph put back wrong is hundreds.
 pub(super) const CORNER_PX: usize = 32;
 
 /// The same screen drawn by another path, below the top bar: (pixels

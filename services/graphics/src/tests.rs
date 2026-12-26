@@ -4260,8 +4260,8 @@ mod moving {
         assert!(r.g.check_compose(&g).is_err());
     }
 
-    /// An Aero panel's art (radius 12, its corners cut as the shell's
-    /// are), made once.
+    /// An Aero panel's art (radius 12, its corners' edge the shell's own),
+    /// made once.
     fn aero() -> &'static rp_draw::PanelArt {
         // Made once, as a shell's art is (its address is in the rows' keys:
         // made again each frame, every row read as changed).
@@ -4271,24 +4271,21 @@ mod moving {
 
     fn aero_made() -> &'static rp_draw::PanelArt {
         use std::boxed::Box;
+        // The shell's own corners, each pixel's share of the glass kept (a
+        // made-up edge, one soft pixel a row, let the 2D engine's frost and
+        // the 3D core's cut part by 10 pixels a corner of the real one, whose
+        // edge fades over two or three: kit 21's `emu-game --swap`, R1172).
+        let real =
+            rp_shell::glass::Glass::at(None, [50, 50], 50).art(rp_shell::glass::Which::Panel, true);
         let corner = |fx: bool, fy: bool| -> &'static rp_draw::Image {
-            let mut px = std::vec![0u32; 144];
-            for j in 0..12i32 {
-                for i in 0..12i32 {
-                    let (x, y) = (if fx { 11 - i } else { i }, if fy { 11 - j } else { j });
-                    // The shell's Aero corners' shape (`panel_art.rs`): each
-                    // row's first pixels clear, a soft pixel, then glass.
-                    let lead = [6, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0][y as usize];
-                    let cov = if x < lead {
-                        0.0
-                    } else if x == lead {
-                        0.4
-                    } else {
-                        1.0
-                    };
-                    px[(j * 12 + i) as usize] = ((96.0 * cov) as u32) << 24 | 0x0040_5060;
-                }
-            }
+            let img = real.corners[usize::from(fx) + 2 * usize::from(fy)];
+            assert_eq!((img.w, img.h), (12, 12));
+            let body = img.px[if fy { 0 } else { 11 * 12 } + if fx { 0 } else { 11 }] >> 24;
+            let px: std::vec::Vec<u32> = img
+                .px
+                .iter()
+                .map(|&p| (96 * (p >> 24)).div_ceil(body).min(255) << 24 | 0x0040_5060)
+                .collect();
             Box::leak(Box::new(rp_draw::Image {
                 w: 12,
                 h: 12,
@@ -4458,7 +4455,7 @@ mod moving {
                 // (Over the page's black glass the three paths part at the
                 // corners, each its own way: R829.)
                 assert!(
-                    dim != 0 || bad <= 2 * 4 * panels.len(),
+                    dim != 0 || bad <= 7 * panels.len(),
                     "{dim:x} {n}: {bad} corner pixels"
                 );
             }
@@ -4840,11 +4837,86 @@ mod moving {
                     off += 1;
                 }
             }
-            assert!(off <= 2 * 4 * panels.len(), "frame {n}: {off} off");
+            assert_eq!(off, 0, "frame {n}: pixels off");
             for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
                 let c = r.g.check_compose(&f).expect("checked");
                 assert_eq!(c.wrong, 0, "frame {n}: {c:?}");
             }
+        }
+    }
+
+    /// R1172 (emu-game --swap on kit 21, 2026-12-26: 68 pixels round
+    /// Today's panes, the 3D core's before a game and the 2D engine's
+    /// after it): all 32 real corners of the shell's Aero panels, both
+    /// looks', at rest and pressed, are the same moving and at rest, over a
+    /// black wallpaper blurred white and a white one blurred black; and
+    /// where a corner is clear neither path lets the blur show.
+    #[test]
+    fn every_real_corner_is_the_same_moving_and_at_rest() {
+        let rig_wall = |wall: u32, blur: u16| {
+            let mut r = rig();
+            r.g.two_d().dither = true;
+            for y in 0..640 {
+                r.g.two_d().wallpaper_row(y, &[wall; 480]);
+                r.g.two_d().frost_row(y, &[blur; 480]);
+            }
+            r.g.two_d().wallpaper_changed();
+            let words =
+                std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
+            assert!(r.g.lend_rows(words));
+            r
+        };
+        let panes: Vec<_> = (0..8)
+            .map(|i| {
+                let r = Rect::new(16, 110 + 48 * i, 448, 40);
+                (r, rp_shell::glass::source(usize::from(i)))
+            })
+            .collect();
+        let frame = || {
+            let mut f = Frame::new();
+            f.damage(Rect::new(0, 0, 480, 640));
+            f.push(Cmd::Moving { r: WIN, offset: 0 });
+            for &(r, art) in &panes {
+                f.push(Cmd::Panel {
+                    r,
+                    art,
+                    cut: 0,
+                    left: 0,
+                });
+            }
+            f.push(Cmd::Clip { r: NO_CLIP });
+            f
+        };
+        for (wall, blur) in [(0xFF00_0000, 0xFFFF), (0xFFFF_FFFF, 0)] {
+            let (mut moving, mut still) = (rig_wall(wall, blur), rig_wall(wall, blur));
+            assert_eq!(moving.frame_moving(&mut frame()), Step::Shown);
+            still.frame(&frame());
+            let (mut off, mut shows) = (Vec::new(), Vec::new());
+            for (i, &(r, art)) in panes.iter().enumerate() {
+                assert!(art.frost && art.radius == 12, "panel {i}");
+                for (c, img) in art.corners.iter().enumerate() {
+                    let x0 = if c % 2 == 0 { r.x } else { r.right() - 12 };
+                    let y0 = if c < 2 { r.y } else { r.bottom() - 12 };
+                    for (k, p) in img.px.iter().enumerate() {
+                        let (x, y) = (u32::from(x0) + k as u32 % 12, u32::from(y0) + k as u32 / 12);
+                        let (a, b) = (moving.on_screen(x, y), still.on_screen(x, y));
+                        if !near565(a, b) {
+                            off.push((i, c, k % 12, k / 12, a, b));
+                        }
+                        if p >> 24 == 0 && [a, b].iter().any(|&v| !near565(v, wall & 0xFF_FFFF)) {
+                            shows.push((i, c, k % 12, k / 12, a, b));
+                        }
+                    }
+                }
+            }
+            assert!(
+                off.is_empty() && shows.is_empty(),
+                "wallpaper {wall:08X}: {} pixels of 32 corners differ, {} show the blur outside the curve; the first (panel, corner, x, y, moving, still) {:x?} {:x?}",
+                off.len(),
+                shows.len(),
+                off.first(),
+                shows.first()
+            );
         }
     }
 
@@ -5253,13 +5325,9 @@ mod moving {
                 }
             }
             // The 2D path's glass has the streaks (the test sees them),
-            // and the composed one is its pixels but a few a corner.
+            // and the composed one is its pixels, corners and all (R1172).
             assert!(streaks > 20_000, "frame {n}: no streaks to see ({streaks})");
-            assert!(
-                off <= 2 * 4 * panels.len(),
-                "frame {n}: {off} pixels off at {} panels' corners",
-                panels.len()
-            );
+            assert_eq!(off, 0, "frame {n}: pixels off at the corners");
             std::println!("frame {n}: {off} corner pixels off, {streaks} lit");
             // The device's check reads the lit backdrop under the glass.
             for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
@@ -5453,31 +5521,30 @@ mod moving {
         // one's three.
         assert_eq!(compose::lit_pieces(&f, AREA, &mut out), Ok(5));
         let lit = |x, y| out[..5].iter().filter(|p| p.covers(x, y)).count();
-        assert_eq!(compose::cut(12), 6);
+        assert_eq!(rp_draw::corner_line(12), 7);
         // The body: the panel's whole width, no pixel twice.
         assert_eq!(
             (lit(16, 104), lit(463, 104), lit(15, 104), lit(464, 104)),
             (1, 1, 0, 0)
         );
         assert_eq!((lit(16, 103), lit(240, 142)), (0, 0));
-        // A corner: row 0 from the 6th pixel, a pixel more a row.
+        // A corner: row 0 from its 7th pixel, a pixel more a row.
         assert_eq!(
-            (lit(20, 200), lit(21, 200), lit(458, 200), lit(459, 200)),
+            (lit(21, 200), lit(22, 200), lit(457, 200), lit(458, 200)),
             (0, 1, 1, 0)
         );
-        assert_eq!((lit(16, 204), lit(16, 205), lit(16, 206)), (0, 1, 1));
+        assert_eq!((lit(16, 205), lit(16, 206), lit(16, 207)), (0, 1, 1));
         assert_eq!(
-            (lit(21, 257), lit(20, 257), lit(16, 252), lit(240, 258)),
+            (lit(22, 257), lit(21, 257), lit(16, 251), lit(240, 258)),
             (1, 0, 1, 0)
         );
-        // Against the 2D path's rule (each corner row lit from its first
-        // pixel that isn't clear): within two pixels a row.
-        for (j, row) in art.corners[0].px.as_chunks::<12>().0.iter().enumerate() {
-            let lead = row.iter().position(|&p| p >> 24 != 0).unwrap_or(12) as i32;
+        // The 2D path's line, to the pixel.
+        for j in 0..12u16 {
+            let lead = i32::from(rp_draw::corner_from(12, j));
             let ours = (0..12)
-                .position(|i| lit(16 + i, 200 + j as i32) == 1)
+                .position(|i| lit(16 + i, 200 + i32::from(j)) == 1)
                 .unwrap_or(12) as i32;
-            assert!((lead - ours).abs() <= 2, "row {j}: {lead} vs {ours}");
+            assert_eq!(lead, ours, "row {j}");
         }
         // A panel across the area's side: not composed.
         let mut g = Frame::new();
