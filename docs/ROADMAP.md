@@ -161,8 +161,9 @@ In order (the gate's own steps; the backlog runs alongside, top first):
 Where the work stands; the detail is in
 [reports/kit-21-2026-12-26.md](reports/kit-21-2026-12-26.md).
 
-1. **Kit 21 (1f97d9ae) to the owner.** `cargo xtask ci` passed and it ran
-   9 minutes unattended on the X51v. Before he gets it: `emu-apps` passes.
+1. **Kit 21 (1f97d9ae) to the owner.** `cargo xtask ci` and its emulator runs
+   passed (what didn't is in the report), and it ran 9 minutes unattended on
+   the X51v. It loads on his "ready".
 2. **Kit 21 into `main`**, after he has tried it and says yes. Until then its
    code is on GitHub as its own branch only.
 3. **Kit 22**, its pieces built on their own branches and joined one at a
