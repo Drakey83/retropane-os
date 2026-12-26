@@ -726,7 +726,7 @@ pub(super) fn act_pass(
                             other => other,
                         };
                     }
-                    if let Some(said) = switches::cf_watch(ls, now_ms, audio, true) {
+                    if let Some(said) = switches::cf_watch(ls, now_ms, audio, shell, true) {
                         shell.tell(said);
                     }
                     // moved in its slot during the game: it may be another

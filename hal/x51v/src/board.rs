@@ -20,6 +20,11 @@
 
 /// CPLD `0x14`'s bits kept (the speaker amplifier).
 pub const CPLD14_BITS: u16 = 0x0002;
+/// The SD slot's card line (low: a card is in; docs/hw/sd.md).
+pub const SD_DETECT: u8 = 12;
+/// The CF slot's card line (low: a card is in; it stays high after a
+/// removal until the slot is reset: docs/hw/cf.md).
+pub const CF_DETECT: u8 = 13;
 /// CPLD `0x1C`'s bits kept (the codec's power, the USB/dock bits).
 pub const CPLD1C_BITS: u16 = 0x000E;
 

@@ -221,6 +221,8 @@ pub struct Dispatch {
     claimed_gpio: [u32; 4],
     signalled: u64,
     signalled_gpio: [u32; 4],
+    watched_gpio: [u32; 4],
+    moved_gpio: [u32; 4],
     /// Unowned interrupt-controller sources that fired (now masked).
     pub unclaimed: u64,
     /// Unowned GPIO edges that fired (edge detection now off).
@@ -239,6 +241,8 @@ impl Dispatch {
             claimed_gpio: [0; 4],
             signalled: 0,
             signalled_gpio: [0; 4],
+            watched_gpio: [0; 4],
+            moved_gpio: [0; 4],
             unclaimed: 0,
             unclaimed_gpio: [0; 4],
         }
@@ -271,6 +275,30 @@ impl Dispatch {
         true
     }
 
+    /// GPIO `pin` watched, not claimed: its next edge is kept
+    /// ([`gpio_moved`](Self::gpio_moved)) and nobody woken for it, so a
+    /// line nobody serves for hours (a card's, under a game: R1168) can't
+    /// keep every sleep from starting, as an unserved claim would. An edge
+    /// kept before is forgotten. False if the pin is claimed.
+    pub fn watch_gpio(&mut self, pin: u8) -> bool {
+        if pin > MAX_GPIO {
+            return false;
+        }
+        let (b, bit) = (usize::from(pin / 32), 1u32 << (pin % 32));
+        if self.claimed_gpio[b] & bit != 0 {
+            return false;
+        }
+        self.watched_gpio[b] |= bit;
+        self.moved_gpio[b] &= !bit;
+        true
+    }
+
+    /// Whether watched GPIO `pin`'s edge came since it was watched.
+    #[must_use]
+    pub fn gpio_moved(&self, pin: u8) -> bool {
+        self.moved_gpio[usize::from(pin / 32) & 3] & (1 << (pin % 32)) != 0
+    }
+
     /// The first-level handler for the `pending` sources (the caller has
     /// already serviced its own, e.g. the tick, and left them out). Each
     /// claimed source or pin that fires is masked, recorded, and passed to
@@ -294,6 +322,8 @@ impl Dispatch {
                     if self.claimed_gpio[b] & (1 << i) != 0 {
                         self.signalled_gpio[b] |= 1 << i;
                         signalled(gpio_line((b as u32 * 32 + i) as u8));
+                    } else if self.watched_gpio[b] & (1 << i) != 0 {
+                        self.moved_gpio[b] |= 1 << i;
                     } else {
                         self.unclaimed_gpio[b] |= 1 << i;
                     }
@@ -781,6 +811,33 @@ mod tests {
             intc.0.log().is_empty(),
             "the summary interrupt stays enabled"
         );
+    }
+
+    /// R1168: a watched pin's edge is kept until it is watched again, wakes
+    /// nobody and isn't counted as nobody's.
+    #[test]
+    fn a_watched_pin_keeps_its_edge_and_wakes_nobody() {
+        let mut d = Dispatch::new();
+        assert!(d.claim_gpio(94));
+        assert!(!d.watch_gpio(94), "claimed: its owner's");
+        assert!(d.watch_gpio(12));
+        assert!(!d.gpio_moved(12));
+        let mut intc = Intc(MockBus::new());
+        let mut gpio = GpioEdges(MockBus::new());
+        gpio.0
+            .preset(gpio_reg::GEDR[0], 1 << 12)
+            .preset(gpio_reg::GRER[0], 1 << 12);
+        let mut woken = Vec::new();
+        d.handle(&mut intc, &mut gpio, 1 << irq::GPIO_X, &mut |n| {
+            woken.push(n)
+        });
+        assert!(woken.is_empty() && !d.any_signalled());
+        assert_eq!(d.unclaimed_gpio, [0; 4]);
+        assert_eq!(gpio.0.value(gpio_reg::GRER[0]), 0, "one edge is enough");
+        assert!(d.gpio_moved(12) && d.gpio_moved(12), "kept");
+        assert!(!d.gpio_moved(13));
+        assert!(d.watch_gpio(12));
+        assert!(!d.gpio_moved(12), "watched afresh");
     }
 
     #[test]

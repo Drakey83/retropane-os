@@ -27,6 +27,10 @@
   the tab locked, or once a card has left, every write is refused in the driver
   before a command goes out: the tab is only a switch in the slot, and the card
   that comes back may be another. Not run yet.
+- **The slot's edge:** GPIO12's and GPIO13's edges are kept by the interrupt layer
+  (`rt::watch_gpio`), a game included. The GPIO block's own latch can't be: once any
+  pin of its shared interrupt is claimed, that layer clears and disarms every edge of
+  a pin nobody claimed (read in `soc.rs`, 2026-12-25). Not shown on the X51v.
 - **The card back in its slot (R1168):** it goes on without a restart only if it is
   the same volume, every file the system writes by its place is still there, and the
   settings and the organiser's records in them are the ones last read or written

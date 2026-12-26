@@ -423,6 +423,9 @@ commands:
             RAM frozen and thawed; the probe's checks and the screen after.
             --cf: a CF card in too (R788): the swap file made on it, the
             store out to it and back for both games
+            --swap: the SD card changed for another with the desktop up and
+            during a game (R1168): the other left to the byte, the first
+            taken up again
             --ce: a Windows CE program of our own on the Windows Mobile
             personality (ADR-0043)
             --xash: the real game (O4c-8), built by xash-os, on a card with
@@ -1424,6 +1427,9 @@ fn run_step(step: &str) -> Result {
         }
         "emu-game" if args().nth(2).as_deref() == Some("--cf") => {
             cross().and_then(|()| emu::game_cf(&workspace_root()))
+        }
+        "emu-game" if args().nth(2).as_deref() == Some("--swap") => {
+            cross().and_then(|()| emu::game_swap(&workspace_root()))
         }
         "emu-game" if args().nth(2).as_deref() == Some("--ce") => {
             cross().and_then(|()| emu::game_ce(&workspace_root()))

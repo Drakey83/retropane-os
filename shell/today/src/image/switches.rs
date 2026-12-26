@@ -8,7 +8,54 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use rp_drv_switches::{SD_DETECT_GPIO, SD_LOCK_GPIO, Slot};
+use rp_drv_switches::{SD_LOCK_GPIO, Slot};
+use rp_hal_x51v::board::{CF_DETECT, SD_DETECT};
+
+/// Both slots' lines watched by the interrupt layer, from the first card
+/// taken on. (The GPIO block's own edge latch is no use here: that layer
+/// clears and disarms every edge of a pin nobody claimed, so a card changed
+/// during a game would have gone unseen, R1168.)
+static WATCHED: rt::Global<bool> = rt::Global::new(false);
+
+pub(super) fn watch() {
+    if WATCHED.with(|w| core::mem::replace(w, true)) {
+        return;
+    }
+    for pin in [SD_DETECT, CF_DETECT] {
+        if !rt::watch_gpio(pin) {
+            let _ = rp_logln!(RunLog, "card slots: GPIO{pin} can't be watched");
+        }
+    }
+}
+
+/// Whether `card`'s slot moved and hasn't been looked at since: asked
+/// before every read and write.
+pub(super) fn moved(card: &Card) -> bool {
+    rt::gpio_moved(match card {
+        Card::Sd(_) => SD_DETECT,
+        Card::Cf(_) => CF_DETECT,
+    })
+}
+
+/// Whether the SD slot's line moved since this was last asked.
+fn sd_edge() -> bool {
+    rt::gpio_moved(SD_DETECT) && rt::watch_gpio(SD_DETECT)
+}
+
+/// The pictures kept only on the card that left let go, `cf` or the SD one:
+/// its file may hold another device's by the time it is back.
+fn frozen_gone(shell: &Shell, cf: bool) {
+    let was = FROZEN_CARD.with(|f| {
+        let was = f.0.is_some_and(|(_, _, on_cf)| on_cf == cf);
+        if was {
+            (f.0, f.1) = (None, false);
+        }
+        was
+    });
+    if was && let Some(z) = shell.frozen() {
+        z.card_gone();
+    }
+}
 
 /// The slots as last read.
 #[derive(Default)]
@@ -18,8 +65,6 @@ pub(super) struct Switches {
     cf: Slot,
     /// A card came into the SD slot, not started yet.
     sd_came: bool,
-    /// The slot line's edge latch armed.
-    armed: bool,
 }
 
 impl Switches {
@@ -42,11 +87,9 @@ impl Switches {
     /// card moved in its slot meanwhile (the pass then finds out which is
     /// in).
     pub(super) fn sd_moved(&mut self, now_ms: u64, gpio: &rp_audio_x51v::SharedGpio) -> bool {
-        let mut g = gpio.borrow_mut();
-        let edge = g.take_edge(SD_DETECT_GPIO);
-        let _ = self
-            .slot
-            .update(now_ms as u32, g.read(SD_DETECT_GPIO), edge);
+        let edge = sd_edge();
+        let level = gpio.borrow_mut().read(SD_DETECT);
+        let _ = self.slot.update(now_ms as u32, level, edge);
         edge
     }
 
@@ -67,14 +110,24 @@ pub(super) fn cf_watch(
     ls: &mut Loop<'static>,
     now_ms: u64,
     audio: &mut Option<rp_audio_x51v::Service<'_>>,
+    shell: &Shell,
     after_game: bool,
 ) -> Option<&'static str> {
     if CF_OUT.with(|o| *o) {
         return None;
     }
-    let seen = super::radios::cpld_of(audio, &mut ls.spare_cpld).and_then(|c| c.cf_seen())?;
-    let left = ls.switches.cf.left_now(!seen);
-    let _ = ls.switches.cf.update(now_ms as u32, !seen, false);
+    // its own line stays high from a removal on, whatever is put in after
+    // (docs/hw/cf.md), so one changed while the OS slept is seen too; a
+    // slot empty at the start has no card to lose
+    let moved = rt::gpio_moved(CF_DETECT)
+        && rp_hal_x51v::cardsink::current().is_some_and(|s| s.cf_sectors > 0);
+    let seen = super::radios::cpld_of(audio, &mut ls.spare_cpld).and_then(|c| c.cf_seen());
+    let left = moved
+        || seen.is_some_and(|seen| {
+            let left = ls.switches.cf.left_now(!seen);
+            let _ = ls.switches.cf.update(now_ms as u32, !seen, false);
+            left
+        });
     let other = after_game
         && ls.cf.as_mut().is_some_and(|(c, start)| {
             forget_sectors();
@@ -89,6 +142,7 @@ pub(super) fn cf_watch(
     rp_hal_x51v::cardsink::cf_gone();
     let used = ls.cf.take().is_some();
     ls.swap_place = ls.swap_place.filter(|s| s.1 == 0);
+    frozen_gone(shell, true);
     forget_sectors();
     rp_fat::card_left();
     let _ = rp_logln!(
@@ -107,12 +161,19 @@ pub(super) fn sd_back(
     ls: &mut Loop<'static>,
     card: &mut Option<(Card, u32)>,
     shell: &mut Shell,
+    now_ms: u64,
 ) -> &'static str {
     let t0 = rt::ticks();
     let Some((Card::Sd(c), start)) = card.take() else {
         // none at the start: the controller was never taken over
         return "Restart to use card";
     };
+    // a recording under way ends (its place was claimed before the card
+    // left), and nothing found on the card before is gone by
+    rec_stop(&mut *ls.recording, &mut None, shell, now_ms);
+    ls.recording.ahead = rp_today::rec::Ahead::new();
+    places_gone();
+    frozen_gone(shell, false);
     // a stage from before is free space a PC may have filled
     rp_fat::card_left();
     SENT.with(|s| *s = false);
@@ -124,7 +185,7 @@ pub(super) fn sd_back(
     let was = SD_WAS.with(|w| *w);
     let blocks = c.blocks();
     let now = first_volume(&mut c).and_then(|at| rp_today::cardback::seen(&mut c, at, blocks));
-    let mut held = [("", 0u32); 6];
+    let mut held = [("", 0u32); 5];
     let mut n = 0;
     let mut hold = |path, lba: Option<u32>| {
         if let Some(lba) = lba {
@@ -141,8 +202,6 @@ pub(super) fn sd_back(
     }
     let swap = ls.swap_place.filter(|s| s.1 == 0).map(|s| s.0.lba);
     hold(rp_today::swapfile::PATH, swap);
-    let frozen = FROZEN_CARD.with(|f| f.0).filter(|f| !f.2).map(|f| f.0);
-    hold(rp_today::swapfile::FROZEN_PATH, frozen);
     let log = rp_hal_x51v::cardsink::current().map_or(0, |s| s.files[0].lba);
     let logs = (
         rp_hal_x51v::cardlog::SLOTS,
@@ -177,7 +236,12 @@ pub(super) fn sd_back(
     } else {
         c.shut();
     }
-    *card = Some((Card::Sd(c), start));
+    let mut c = Card::Sd(c);
+    if said.is_ok() {
+        forget_sectors();
+        let _ = find_places(&mut c, start);
+    }
+    *card = Some((c, start));
     let _ = rp_logln!(
         RunLog,
         "SD slot: the card {} ({} files looked at) in {} us",
@@ -206,17 +270,11 @@ pub(super) fn slots_pass(
 ) -> bool {
     let now = now_ms as u32;
     let (level, lock, edge) = {
+        watch();
+        // (the edge first: one after it is the next pass's)
+        let edge = sd_edge();
         let mut g = gpio.borrow_mut();
-        if !sw.armed {
-            sw.armed = true;
-            g.watch_edges(SD_DETECT_GPIO, true, true);
-            let _ = g.take_edge(SD_DETECT_GPIO);
-        }
-        (
-            g.read(SD_DETECT_GPIO),
-            g.read(SD_LOCK_GPIO),
-            g.take_edge(SD_DETECT_GPIO),
-        )
+        (g.read(SD_DETECT), g.read(SD_LOCK_GPIO), edge)
     };
     let mut told = false;
     if let Some(came) = sw.slot.update(now, level, edge) {

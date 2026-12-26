@@ -55,6 +55,8 @@ enum Which {
     /// `rp-game-probe`: every grant and call a game has, each checked;
     /// `cf` (`--cf`, R788): a CF card in too, the swap file on it.
     Probe { cf: bool },
+    /// The probe with a CF card in, the SD card changed (`--swap`, R1168).
+    Swap,
     /// `rp-ce` (`--ce`, ADR-0043): the Windows Mobile personality, which
     /// loads our own Windows CE program and starts it.
     Ce,
@@ -83,7 +85,7 @@ impl Which {
     /// cards are).
     fn file_and_card(&self, root: &Path, release: &Path) -> Result<(Vec<u8>, usize), String> {
         let (pe, bytes) = match self {
-            Self::Probe { .. } => (release.join("rp-game-probe.pe"), CARD_BYTES),
+            Self::Probe { .. } | Self::Swap => (release.join("rp-game-probe.pe"), CARD_BYTES),
             Self::Ce => (release.join("rp-ce.pe"), CARD_BYTES),
             Self::Runner { folder, valve, .. } => {
                 let game: u64 = valve
@@ -144,7 +146,7 @@ fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
         let mut vol = rp_fat::AnyVolume::mount(&mut disk, start)
             .map_err(|e| format!("game: the card: {}", e.name()))?;
         let own: Vec<(String, std::path::PathBuf)> = match which {
-            Which::Probe { .. } | Which::Ce => own_icon_files()
+            Which::Probe { .. } | Which::Swap | Which::Ce => own_icon_files()
                 .into_iter()
                 .map(|(n, p)| (n.to_string(), p))
                 .collect(),
@@ -384,6 +386,75 @@ pub fn game_ce(root: &Path) -> Result<(), String> {
         "    game --ce OK: a Windows CE program built with an ordinary CE toolchain ran twice in user mode on our own loader and coredll (emulator)"
     );
     Ok(())
+}
+
+/// `cargo xtask emu-game --swap` (R1168): the SD card taken out and another
+/// put in, with the desktop up and then during a game (the swap file on a
+/// CF card, so the shell comes back without the SD card). The shell must
+/// let it go, leave the other card alone to the byte, and go on with its
+/// own when that is back, a second game started from it.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_swap(root: &Path) -> Result<(), String> {
+    let other = scratch(root, "game-other.img")?;
+    super::card::cardlog_card(&other, b"another card", 7)?;
+    let before = std::fs::read(&other).map_err(|e| format!("{}: {e}", other.display()))?;
+    let (log, _) = check(root, &Which::Swap, 2, 180, 1200)?;
+    let after = std::fs::read(&other).map_err(|e| format!("{}: {e}", other.display()))?;
+    if before != after {
+        let n = before
+            .chunks(512)
+            .zip(after.chunks(512))
+            .filter(|(a, b)| a != b)
+            .count();
+        return Err(format!(
+            "game --swap: {n} sectors of the other card were written:\n{log}"
+        ));
+    }
+    for l in log.lines().filter(|l| l.contains("SD slot: ")) {
+        eprintln!("    {l}");
+    }
+    eprintln!(
+        "    game --swap OK: the SD card changed for another with the desktop up and during a game: the other left as it was to the byte, the first taken up again each time (emulator)"
+    );
+    Ok(())
+}
+
+/// The card changed for the other one and back ([`game_swap`]), `during` a
+/// game until it is out: each step waited for in the run log.
+fn swap_card(root: &Path, hands: &Hands<'_>, turn: usize, other: bool) -> Result<String, String> {
+    let sd = |cmd: &str| {
+        crate::screen::Monitor::connect(monitor_port())?
+            .query(cmd)
+            .and_then(|a| {
+                if a.contains("rror") {
+                    Err(format!("monitor: `{cmd}`: {a}"))
+                } else {
+                    Ok(())
+                }
+            })
+    };
+    let file = scratch(
+        root,
+        if other {
+            "game-other.img"
+        } else {
+            "game-card.img"
+        },
+    )?;
+    let arg = super::card::drive_arg(root, "sd", &file)?;
+    let path = arg.split("file=").nth(1).unwrap_or("").replace('\\', "/");
+    sd("eject -f sd0")?;
+    hands.hold(700)?;
+    sd(&format!("change sd0 \"{path}\" raw"))?;
+    let want = if other {
+        "SD slot: the card another card"
+    } else {
+        "SD slot: the card is the same, and goes on"
+    };
+    // (during a game the shell looks once it is out)
+    until_log(hands, 180, want, &|l| l.matches(want).count() >= turn)
 }
 
 fn probe_games(root: &Path, cf: bool) -> Result<(), String> {
@@ -823,6 +894,12 @@ fn check(
             before = hands.dump("game-rec-desktop")?;
             shots.borrow_mut().push(("desktop".into(), before.clone()));
         }
+        let swap = matches!(which, Which::Swap);
+        if swap {
+            *seen.borrow_mut() = swap_card(root, &hands, 1, true)?;
+            *seen.borrow_mut() = swap_card(root, &hands, 1, false)?;
+            before = hands.dump("game-up")?;
+        }
         let (x, y) = classic_icon("Half-Life")?;
         // Twice: the second run reads its game and writes the swap through
         // the card as the kernel started it again after the first game, and
@@ -864,6 +941,14 @@ fn check(
                 power(true)?;
                 hands.hold(3500)?;
                 power(false)?;
+            }
+            if swap && round == 1 {
+                until_log(&hands, 120, "the game read in", &|l| {
+                    l.contains("game: Half-Life read in")
+                })?;
+                hands.hold(1500)?;
+                *seen.borrow_mut() = swap_card(root, &hands, 2, true)?;
+                *seen.borrow_mut() = swap_card(root, &hands, 2, false)?;
             }
             // The game's run: the run log says when Game Mode is out.
             let mut out = false;
@@ -949,7 +1034,7 @@ fn check(
     extra.extend(["-icount", "shift=0"].map(String::from));
     // R788: a CF card beside the SD card (FAT, the loader attaches it for
     // its card log): the swap file goes on it
-    let cf = matches!(which, Which::Probe { cf: true });
+    let cf = matches!(which, Which::Probe { cf: true } | Which::Swap);
     if cf {
         let img = scratch(root, "game-cf.img")?;
         super::card::cardlog_card(&img, b"the CF card", 0)?;
@@ -1016,7 +1101,7 @@ game: the run log so far:
     // The game's own lines through `SYS_LOG` (ports/game-probe LOG_LINE;
     // the runner's banner).
     let logged = want(match which {
-        Which::Probe { .. } => "probe: the run log takes a game's line",
+        Which::Probe { .. } | Which::Swap => "probe: the run log takes a game's line",
         Which::Ce => "hello from a Windows CE program",
         Which::Runner { .. } => XASH_BANNER,
     })?;
@@ -1025,7 +1110,7 @@ game: the run log so far:
     // back both times, the card started again after each and the second
     // game read through it.
     let made = want("game: Game Mode's swap file made at block")?;
-    let on = if matches!(which, Which::Probe { cf: true }) {
+    let on = if cf {
         "on the CF card"
     } else {
         "on the SD card"
@@ -1077,7 +1162,7 @@ game: the run log so far:
     }
     // (on the CF card the SD card isn't the tier's: started again only if
     // the game held it)
-    if restarts != rounds && !matches!(which, Which::Probe { cf: true }) {
+    if restarts != rounds && !cf {
         return Err(format!(
             "game: the card wasn't started again after each game ({restarts} of {rounds})"
         ));

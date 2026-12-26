@@ -1718,6 +1718,13 @@ pub(super) static WAIT_JOBS: rt::Global<[u32; 10]> = rt::Global::new([0; 10]);
 static PLACES: rt::Global<[Option<Option<(u32, u64)>>; rp_today::program::PROGRAMS.len()]> =
     rt::Global::new([None; rp_today::program::PROGRAMS.len()]);
 
+/// The places on the card kept here forgotten (the card was out of its
+/// slot, R1168): the programs' files and the songs' covers.
+pub(super) fn places_gone() {
+    PLACES.with(|p| p.fill(None));
+    covers_clear();
+}
+
 /// Program `ni`'s file to read, from its place if found (every piece one
 /// read straight off the card, the first too: a press's read-ahead fits
 /// the pen's 4 ms sleeps).

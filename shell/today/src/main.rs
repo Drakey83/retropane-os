@@ -1023,6 +1023,10 @@ mod image {
 
     impl rp_hal_api::BlockDevice for Card {
         fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), rp_hal_api::BlockError> {
+            // a card that has just left its slot is no card (R1168)
+            if switches::moved(self) {
+                return Err(rp_hal_api::BlockError::Device);
+            }
             self.settle_sent();
             let Some(kept) = KEPT_SECTORS.with(Option::take) else {
                 return match self {
@@ -1038,6 +1042,9 @@ mod image {
             r
         }
         fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), rp_hal_api::BlockError> {
+            if switches::moved(self) {
+                return Err(rp_hal_api::BlockError::Device);
+            }
             self.settle_sent();
             self.wrote(lba, buf.len());
             match self {
@@ -1086,6 +1093,9 @@ mod image {
         /// waited for ([`log_ready`](Self::log_ready) before the next); the
         /// CF card's written as before.
         pub(crate) fn send_log(&mut self, lba: u32, sector: &[u8; BLOCK]) -> bool {
+            if switches::moved(self) {
+                return false;
+            }
             self.settle_sent();
             self.wrote(lba, BLOCK);
             match self {
@@ -1119,7 +1129,8 @@ mod image {
     /// partition's start.
     #[inline(never)]
     fn take_cf_card() -> Option<(Card, u32)> {
-        if CF_OUT.with(|o| *o) {
+        switches::watch();
+        if CF_OUT.with(|o| *o) || rt::gpio_moved(rp_hal_x51v::board::CF_DETECT) {
             return None;
         }
         let sectors = rp_hal_x51v::cardsink::current()
@@ -1442,6 +1453,7 @@ mod image {
     /// else started fresh; and its first partition's start.
     #[optimize(size)]
     fn take_card() -> Option<(Card, u32)> {
+        switches::watch();
         let id = rp_hal_x51v::cardsink::current().map(|s| Identity {
             rca: s.sd.rca as u16,
             high_capacity: s.sd.flags & 1 != 0,
@@ -4681,12 +4693,14 @@ mod image {
             let mut media: Option<&'static [u8]> = None;
             let music_on = sound::with(|p| p.music.as_ref().is_some_and(|m| m.song.is_some()));
             key_redraw |= switches::slots_pass(&mut ls.switches, now_ms, &gpio, &mut *shell);
-            if let Some(said) = switches::cf_watch(&mut ls, now_ms, &mut audio, false) {
+            if let Some(said) = switches::cf_watch(&mut ls, now_ms, &mut audio, &*shell, false) {
                 shell.tell(said);
                 key_redraw = true;
             }
             if ls.switches.sd_came() {
-                let said = switches::sd_back(&mut ls, card, &mut *shell);
+                // a kept map half written: its place was free space
+                kept.step = MapStep::Idle;
+                let said = switches::sd_back(&mut ls, card, &mut *shell, now_ms);
                 shell.tell(said);
                 key_redraw = true;
             }

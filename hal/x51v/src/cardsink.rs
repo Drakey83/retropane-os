@@ -611,7 +611,9 @@ impl Io for Program {
     fn free(&mut self, unit: usize) -> bool {
         match unit {
             SD => rt::mmc_if_untaken().is_some(),
-            _ => devices::cf_if_untaken().is_some(),
+            // (a CF card taken out is never written by its place again: the
+            // next one in the slot answers to the same, R1168)
+            _ => !rt::gpio_moved(crate::board::CF_DETECT) && devices::cf_if_untaken().is_some(),
         }
     }
     fn write(&mut self, unit: usize, lba: u32, sector: &[u8; SECTOR]) -> bool {
