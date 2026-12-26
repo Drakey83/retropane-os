@@ -655,11 +655,12 @@ fn a_film_is_turned_only_once_the_full_screen_has_its_memory() {
     assert!(r.says().starts_with("p "), "{}", r.says());
     assert_eq!(turn(&r), Turn::Upright);
     // Refused: the app is told, the film as it was.
-    r.word(Word::Full(false));
+    r.reel.narrow(NOT_FULL[0], &mut r.film, r.us);
     r.run(100);
-    assert!(turn(&r) == Turn::Upright && r.says().contains(" 0 "));
+    assert!(turn(&r) == Turn::Upright && r.says().ends_with(NOT_FULL[0]));
     // Given: turned; and the page again.
     r.word(Word::Full(true));
+    assert!(!r.says().contains(NOT_FULL[0]), "asked again");
     r.reel.widen(true, &mut r.film);
     r.run(300);
     assert_eq!(turn(&r), Turn::Left);

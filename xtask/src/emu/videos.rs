@@ -227,7 +227,10 @@ pub fn videos(root: &Path) -> Result<(), String> {
         hands.hold(1500)?;
         let before = shot("refused-before")?;
         hands.play(qmp, &tap(whole))?;
-        hands.hold(4000)?;
+        hands.hold(3000)?;
+        shot("refused-note")?;
+        // (the words gone, the film has all its rows again)
+        hands.hold(6000)?;
         let after = shot("refused")?;
         let (was, is) = (
             differ(&playing, &before, FILM),

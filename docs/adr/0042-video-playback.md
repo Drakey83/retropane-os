@@ -126,6 +126,10 @@ The look is the owner's (R1111: page B, full screen 1). The build is in
     20's plane was refused is worked out from its log (no line of the bar's
     slide), not seen. Decision 15 alone may not have been enough: by the
     log's figures 2.5 minutes later, about 678 KB would have been left.
+    The page says a refusal for 6 seconds over the film's top rows, the film
+    playing on below. With nothing left to lend, a film's sixth frame gives
+    way to the bar: on the PC five play with no late picture, and after a
+    hold-up of the player catch up a picture (40 ms) later than six.
 
 ## Security
 

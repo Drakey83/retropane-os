@@ -228,6 +228,8 @@ pub struct Wants {
     failed: Option<Why>,
     /// Why none can be now, in words.
     refused: Option<&'static str>,
+    /// Why the full screen last asked for isn't up: the film plays on.
+    pub narrow: Option<&'static str>,
     /// The last one is wanted, once the films are found.
     last: bool,
     /// The film last up, this session.
@@ -252,6 +254,7 @@ impl Wants {
         open: None,
         failed: None,
         refused: None,
+        narrow: None,
         last: false,
         seen: None,
         full: false,
@@ -265,6 +268,7 @@ impl Wants {
         self.film = Some(n);
         self.seen = Some(n);
         (self.open, self.failed, self.refused, self.last) = (Some(playing), None, None, false);
+        self.narrow = None;
     }
 
     /// The last film wanted ([`Word::Last`]); [`Self::settle`] says which.
@@ -381,7 +385,7 @@ impl Wants {
         if let Some(x) = self.failed {
             let _ = w.write_str("\n");
             why(x, &mut w);
-        } else if let Some(x) = self.refused {
+        } else if let Some(x) = self.refused.or(self.narrow) {
             let _ = write!(w, "\n{x}");
         }
         w.len()

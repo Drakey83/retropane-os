@@ -36,6 +36,12 @@ const NO_PICTURE_MS: u32 = 8_000;
 
 /// What the owner reads when a film's frames find no room.
 pub const NO_ROOM: &str = "Not enough video memory is free";
+/// Why the full screen can't be had (48 bytes at most, a line of the page).
+pub const NOT_FULL: [&str; 3] = [
+    "Not enough video memory free for full screen",
+    "This film can't be shown in full screen",
+    "The screen was busy. Try full screen again",
+];
 
 /// The decoder's machine, whose frames can be read back.
 pub trait Sees: Port {
@@ -348,6 +354,13 @@ impl Reel {
         }
     }
 
+    /// The full screen asked for can't be had, in words for the page: the
+    /// film stays there as it was, or comes back to it.
+    pub fn narrow<P: Port>(&mut self, why: &'static str, film: &mut Film<P>, wall: i64) {
+        self.word(Word::Full(false), film, wall);
+        self.wants.narrow = Some(why);
+    }
+
     /// The film shut meanwhile back, at `at` (us) or where it stood.
     fn back(&mut self, at: Option<i64>, playing: bool) {
         if let (Some(s), Some(n)) = (self.still, self.wants.film()) {
@@ -393,7 +406,7 @@ impl Reel {
             Word::Last => self.wants.last(),
             Word::Open(n) => self.pick(n),
             Word::Full(on) => {
-                self.wants.full = on;
+                (self.wants.full, self.wants.narrow) = (on, None);
                 if up {
                     film.turned(self.turn());
                 } else if !self.wants.opens() {

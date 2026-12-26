@@ -941,7 +941,7 @@ impl Side {
                 }
                 self.reel.widen(true, &mut f.film);
             } else {
-                self.reel.word(Word::Full(false), &mut f.film, wall());
+                self.reel.narrow(reel::NOT_FULL[0], &mut f.film, wall());
             }
         });
         wake();
@@ -1016,7 +1016,11 @@ impl Side {
                                 "the 2700G busy for 2 s"
                             }
                         );
-                        self.reel.word(Word::Full(false), &mut s.film, wall());
+                        self.reel.narrow(
+                            reel::NOT_FULL[2 - usize::from(none)],
+                            &mut s.film,
+                            wall(),
+                        );
                     }
                     return;
                 };
