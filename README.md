@@ -11,6 +11,15 @@ The weather icons are by **VClouds**, used with his permission
 ([credits](#credits)); the wallpapers are public-domain photographs. Wallpapers
 and icon packs are swappable from the SD or CF card.
 
+**Startup and shutdown** (a design, not in the OS yet):
+
+<p>
+<img src="docs/design/mockups/r860/retropane-startup.webp" width="48%" alt="Startup: the RetroPane globe on a dark polished floor, then gliding up into the empty Start button as the Today screen appears">
+<img src="docs/design/mockups/r860/retropane-shutdown.webp" width="48%" alt="Shutdown: the globe leaves the Start button, grows onto the dark floor, and its light goes out">
+</p>
+
+[Hear them with their sounds](https://github.com/Drakey83/retropane-os/releases/tag/preview-startup-shutdown). The globe is a stand-in until the final logo.
+
 ## What we are building
 
 These are the goals. What works today is under [Status](#status).

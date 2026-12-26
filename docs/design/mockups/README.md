@@ -11,6 +11,7 @@ still in design.
 | `hl-files-steps.png`, `hl-files-short.png`, `hl-controls-doomgles.png`, `hl-controls-strafe.png` (each also `-dark`) | Half-Life (2026-11-15), drawn by the device's own shell and 2D renderer code (`RP_PREVIEW_ONLY=hl- cargo xtask ui-preview`, `xtask/src/hl_mockups.rs`): the pop-up when its icon is opened with no game files on the card (as three steps, or short), and the default controls in landscape (as DoomGLES, or the D-pad stepping sideways); the owner picked the steps and the DoomGLES layout, 2026-11-15; the pop-up names `Ports > valve` since his ruling the same day ([../half-life-readiness.md](../half-life-readiness.md)) |
 | `themes-montage.jpg` | Six screens over six wallpapers (the picture on the front page) |
 | `today-clear.jpg` | Clear sky |
+| `r860/retropane-startup.webp`, `r860/retropane-shutdown.webp` | Startup and shutdown (R860, the owner's picks, 2026-12-25), moving; on the front page. Drawn on the PC, not in the OS yet |
 | `today-heavy-rain.jpg` | Heavy rain, a black-and-white wallpaper |
 | `today-night-clear.jpg` | Clear night |
 | `today-thunderstorm.jpg` | Thunderstorm |
