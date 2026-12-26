@@ -4192,6 +4192,22 @@ pub(crate) fn unreadable_words(
     };
     for look in [Appearance::Dark, Appearance::Light] {
         s.wset.appearance = look;
+        // In its own window, as the X51v draws it: the backdrop the host
+        // paints is what lies under the glass, not a wallpaper (R1261: the
+        // check drew the wallpaper's glass over one flat color there).
+        let window = s.backdrops.then(|| s.backdrop_key()).flatten().map(|b| {
+            let mut px = vec![0u16; W as usize * H as usize];
+            rp_app::aurora::paint(&mut px, b);
+            px
+        });
+        // (the radar's: its map's darkest and lightest ground)
+        let map = s.backdrop().filter(|_| s.backdrops).map(|l| {
+            use rp_weather::maplayers::{Look, water};
+            match l {
+                Look::Night => [water(l), 0xFF38_4048],
+                Look::Paper | Look::Ink => [water(l), 0xFFFF_FFFF],
+            }
+        });
         let mut g = as_framed(s);
         s.scene(&mut g);
         s.look(&mut g);
@@ -4393,7 +4409,19 @@ pub(crate) fn unreadable_words(
                     let i = (yy as usize * W as usize + xx as usize) * 4;
                     let p =
                         u32::from_le_bytes([plane[i], plane[i + 1], plane[i + 2], plane[i + 3]]);
-                    for wall in [0xFF00_0000, 0xFFFF_FFFF] {
+                    let walls = match (&window, map) {
+                        (Some(px), _) => {
+                            let c = u32::from(px[yy as usize * W as usize + xx as usize]);
+                            let (r, g, b) = (c >> 11, c >> 5 & 63, c & 31);
+                            [0xFF00_0000
+                                | (r << 3 | r >> 2) << 16
+                                | (g << 2 | g >> 4) << 8
+                                | (b << 3 | b >> 2); 2]
+                        }
+                        (None, Some(m)) => m,
+                        (None, None) => [0xFF00_0000, 0xFFFF_FFFF],
+                    };
+                    for wall in walls {
                         let under = over_rgb(p, wall);
                         ks.push((contrast(over_rgb(color, under), under), under, wall));
                     }
@@ -4481,6 +4509,8 @@ fn every_word_reads_in_both_looks() {
             Screen::AddPlace,
             Screen::WeatherFrom,
             Screen::KeyEntry,
+            Screen::Alert,
+            Screen::WeatherAbout,
         ] {
             let mut s = weather(0);
             set(&mut s);
@@ -4489,6 +4519,100 @@ fn every_word_reads_in_both_looks() {
         }
     }
     assert!(words > 200, "only {words} words checked");
+    assert!(
+        bad.is_empty(),
+        "{} of {words} words below WCAG AA:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+/// R1261 (the owner, 2026-12-25, kit 20: "the light grey text on the light
+/// glass pane looks fixed on the today screen but i still see it on the
+/// weather app"): every screen of Weather as the X51v draws it, in its
+/// window over the painted backdrop, with his own settings from that run's
+/// log and at the sliders' ends; and no dark word of it with a white ring.
+#[test]
+fn every_weather_word_reads_in_its_window_and_wears_no_white_ring() {
+    let storm: &[u8] = br#"{"current_conditions": {"time": 1761900000,
+      "air_temperature": 20.0, "relative_humidity": 61, "wind_avg": 12.9, "wind_gust": 33.8,
+      "sea_level_pressure": 1016.4, "pressure_trend": "rising", "uv": 6,
+      "lightning_strike_count_last_3hr": 4, "lightning_strike_last_distance": 10}}"#;
+    let sets = glass::make(Box::leak(Box::new(glass::Grid {
+        sets: [glass::NO_SET; glass::GRID],
+        glows: crate::glass::NO_GLOWS,
+    })));
+    let (mut bad, mut words) = (Vec::new(), 0);
+    for (glass_at, tints, streaks, level) in [
+        // his glass (kit 20's log; the page background's lightness isn't
+        // in it: as shipped, and both ends)
+        (60, [50, 40], 20, 50),
+        (60, [50, 40], 20, 100),
+        (60, [50, 40], 20, 0),
+        (60, [50, 50], 50, 50),
+        (70, [0, 0], 0, 50),
+        (80, [20, 10], 40, 50),
+        (100, [100, 100], 100, 100),
+        (100, [0, 0], 0, 0),
+        (50, [0, 100], 100, 0),
+    ] {
+        let at = format!("glass {glass_at} shades {tints:?} streaks {streaks} background {level}");
+        let page = |tab: u8, screen: Screen| {
+            let mut s = weather(tab);
+            s.use_backdrops(true);
+            s.give_glass(Some(sets));
+            let mut sys = s.system();
+            (sys.glass, sys.tints, sys.streaks) = (glass_at, tints, streaks);
+            sys.backdrop.lightness = level;
+            s.set_system(sys);
+            s.set_station_from_tempest(storm);
+            // (an alert in force: its chip in the band, its page's words)
+            s.set_alerts_from_nws(include_bytes!(
+                "../../weather/tests/data/nws-alerts-two.json"
+            ));
+            if screen != Screen::Weather {
+                s.open(screen);
+            }
+            s
+        };
+        for (tab, screen) in (0..4).map(|t| (t, Screen::Weather)).chain(
+            [
+                Screen::Station,
+                Screen::WeatherSettings,
+                Screen::WeatherPlaces,
+                Screen::AddPlace,
+                Screen::WeatherFrom,
+                Screen::KeyEntry,
+                Screen::Alert,
+                Screen::WeatherAbout,
+            ]
+            .map(|w| (0, w)),
+        ) {
+            let mut s = page(tab, screen);
+            unreadable_words(
+                &mut s,
+                &format!("{screen:?} {tab}, {at}"),
+                &mut bad,
+                &mut words,
+            );
+            s.wset.appearance = rp_weather::settings::Appearance::Light;
+            let f = drawn(&mut s);
+            for c in f.cmds() {
+                if let Cmd::Text {
+                    font, color, text, ..
+                } = *c
+                {
+                    assert_ne!(
+                        rp_draw::glow_ring(font, color, f.text_of(text)),
+                        Some(0xFFFF_FFFF),
+                        "{screen:?} {tab}: a white ring round {:?}",
+                        String::from_utf8_lossy(f.text_of(text))
+                    );
+                }
+            }
+        }
+    }
+    assert!(words > 1000, "only {words} words checked");
     assert!(
         bad.is_empty(),
         "{} of {words} words below WCAG AA:\n{}",
@@ -11132,6 +11256,95 @@ fn heavy_rain_plays_once_every_frame_is_in_though_not_all_fit() {
     // Room again (a lighter refresh): back to waiting for every frame.
     s.set_radar_full(false);
     assert!(!s.radar_step(at + 5_000));
+}
+
+/// A radar open on Seattle with its 13 frames in and `full` told.
+fn radar_in(full: bool) -> Shell {
+    let mut s = weather(0);
+    while s.next_ask().is_some() {
+        s.net_answer(false, b"");
+    }
+    s.set_tab(weather_app::RADAR);
+    s.tick(s.now + 10);
+    let list: Vec<u8> = (0..13u32)
+        .map(|k| (1_793_450_000 + 600 * k).to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .into_bytes();
+    s.next_ask().expect("the frames");
+    s.net_answer(true, &list);
+    while s.next_ask().is_some() {
+        s.net_answer(true, b"");
+    }
+    assert!(s.radar_complete());
+    s.set_radar_ready(if full {
+        0b1_1110_0000_0000
+    } else {
+        0b1_1111_1111_1111
+    });
+    s.set_radar_full(full);
+    s
+}
+
+/// R1260, the owner's own touches on kit 20 (2026-12-25, 48 of 143 band
+/// slots): "the radar animation isnt playing". Every frame was in at
+/// 8,885.0 s and the loop playing; its key showed a play triangle, he
+/// pressed it at (47, 509), and that paused it; his next press landed at
+/// (58, 502) and lifted at (55, 473), a pixel above the key, and did
+/// nothing; every later visit was still paused.
+#[test]
+fn the_radar_plays_through_the_owners_touches_on_kit_20() {
+    let shows_play = |s: &mut Shell| {
+        drawn(s)
+            .cmds()
+            .any(|c| matches!(c, Cmd::Image { img, .. } if weather_app::is_play_icon(img)))
+    };
+    for full in [true, false] {
+        let mut s = radar_in(full);
+        // Every frame in: the first step comes at once, not a hold later.
+        let (t, newest) = (s.now, s.radar_frame);
+        assert_eq!(newest, 12);
+        s.tick(t + 1);
+        assert_eq!(s.radar_frame, 0, "it plays the moment it can");
+        assert!(!shows_play(&mut s), "playing, the key offers pause");
+        // His first press pauses, and the key then offers play.
+        s.input(Input::PenDown { x: 47, y: 509 });
+        s.input(Input::PenUp { x: 53, y: 513 });
+        assert!(!s.radar_play);
+        assert!(shows_play(&mut s), "paused, the key offers play");
+        s.tick(t + 9_000);
+        assert_eq!(s.radar_frame, 0, "paused: it stays");
+        // His second, lifted a pixel above the key, plays, at once.
+        s.input(Input::PenDown { x: 58, y: 502 });
+        s.input(Input::PenMove { x: 57, y: 488 });
+        s.input(Input::PenMove { x: 55, y: 473 });
+        s.input(Input::PenUp { x: 55, y: 473 });
+        assert!(s.radar_play, "a press that wandered is a press");
+        s.tick(t + 9_001);
+        assert_eq!(s.radar_frame, 1, "no wait after the key");
+        // Paused and left, it plays when opened again.
+        tap_t(&mut s, Target::Play);
+        assert!(!s.radar_play);
+        s.set_tab(2);
+        s.tick(t + 10_000);
+        s.set_tab(weather_app::RADAR);
+        s.tick(t + 11_000);
+        assert!(s.radar_play, "a pause lasts while the page is up");
+    }
+}
+
+/// A stroke past the slop still slides off its key.
+#[test]
+fn a_press_dragged_away_is_no_press() {
+    let mut s = radar_in(false);
+    s.input(Input::PenDown { x: 48, y: 500 });
+    s.input(Input::PenMove { x: 48, y: 440 });
+    s.input(Input::PenUp { x: 48, y: 440 });
+    assert!(s.radar_play);
+    // Lifted far off with no move reported between: no press either.
+    s.input(Input::PenDown { x: 48, y: 500 });
+    s.input(Input::PenUp { x: 48, y: 440 });
+    assert!(s.radar_play);
 }
 
 /// A program whose words come by the clock (Music's lyrics): a line of its
