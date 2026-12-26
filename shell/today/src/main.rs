@@ -5236,6 +5236,7 @@ mod image {
                     &mut audio,
                     &mut *ls.recording,
                     &mut *card,
+                    shell.on_standby(),
                     now_ms,
                 )
             })
