@@ -408,6 +408,14 @@ pub struct Text<const N: usize> {
     n: usize,
 }
 
+impl<const N: usize> PartialEq for Text<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl<const N: usize> Eq for Text<N> {}
+
 impl<const N: usize> Text<N> {
     /// No text.
     pub const EMPTY: Self = Self { b: [0; N], n: 0 };
@@ -677,6 +685,12 @@ pub trait Program {
     /// each frame). A motion counted in ticks says `false`, or it would run
     /// twice as fast.
     fn quick(&self) -> bool {
+        false
+    }
+    /// Whether the program has the whole screen now (Videos' full screen,
+    /// R1111): the shell draws nothing and hands it every touch, at the
+    /// panel's own places, and every key, the soft keys too.
+    fn whole(&self) -> bool {
         false
     }
     /// Whether the program shows the radios' steps itself (the Wireless

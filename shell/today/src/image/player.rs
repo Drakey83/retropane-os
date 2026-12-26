@@ -260,6 +260,7 @@ fn speaker_tick(
     ring: &mut [u8],
     now: u32,
 ) {
+    m.ring_taken();
     let was = a.level();
     let _ = a.set_level(out_level(m.volume));
     let len = ring.len().min(TICK_RING);
@@ -472,6 +473,9 @@ impl rp_player::engine::Os for ImageOs {
     }
     fn decoders(&mut self) -> bool {
         super::decode::ready()
+    }
+    fn film_read(&mut self, out: &mut [u8]) -> usize {
+        super::film::sound_read(out)
     }
     fn worker(&self) -> bool {
         crate::storage::on()
@@ -687,6 +691,15 @@ pub(super) fn card_asked_in(
             m.radio(&url[..got]);
             Ok(m.state(out))
         });
+    }
+    // R1111: Videos' player and its films (the pictures from the card it is
+    // on, the rest from memory)
+    if matches!(
+        what,
+        b"CARDFILM" | b"CARDFILMS" | b"CARDFILMPIC" | b"CARDFILMBAR"
+    ) || what == b"CARDFILES" && words == b"vid"
+    {
+        return super::film::asked(card, (what, words), out, body);
     }
     // K12's LegacySync: "length", the words as the body (an address and a
     // song with its playlist are longer than an ask's argument): "open
@@ -1415,7 +1428,7 @@ pub(super) fn music_ask(
 ) -> Result<usize, &'static str> {
     let (n, rest) = rp_player::engine::ask(m, card, at, words, now, out)?;
     if rest {
-        QUIET_FROM.with(|q| *q = Some(PRESSED_MS.with(|p| *p)));
+        QUIET_FROM.with(|q| *q = Some((PRESSED_MS.with(|p| *p), now)));
     }
     if let (true, Some(b)) = (rest, bt) {
         // (R1049: the headset's stream held on its next pass, not
@@ -1428,8 +1441,11 @@ pub(super) fn music_ask(
 
 /// When the last key or tap for the player was let go (ms).
 static PRESSED_MS: rt::Global<u32> = rt::Global::new(0);
-/// A pause or a stop acted on and not yet heard: its press (ms).
-static QUIET_FROM: rt::Global<Option<u32>> = rt::Global::new(None);
+/// A pause or a stop acted on and not yet heard: the last touch before it,
+/// and when it was asked (ms). The two apart: a station tuned stops the one
+/// before it as the dial settles, 700 ms after the touch, and today-0274
+/// read as pauses that slow.
+static QUIET_FROM: rt::Global<Option<(u32, u32)>> = rt::Global::new(None);
 
 /// A word for the player, asked for by the key or the tap of `ms`.
 pub(super) fn pressed(ms: u32) {
@@ -1441,11 +1457,12 @@ pub(super) fn pressed(ms: u32) {
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 fn silent(road: &str) {
-    if let Some(at) = QUIET_FROM.with(Option::take) {
+    if let Some((at, asked)) = QUIET_FROM.with(Option::take) {
         let now = music_ms();
         let _ = rp_logln!(
             RunLog,
-            "music: the {road} silent {} ms after the press, at {now} ms (R1049)",
+            "music: the {road} silent {} ms after it was asked, {} ms after the last touch, at {now} ms (R1049)",
+            now.wrapping_sub(asked),
             now.wrapping_sub(at)
         );
     }
@@ -1550,6 +1567,57 @@ static HOSTS_ENDED: rt::Global<[u32; 3]> = rt::Global::new([0; 3]);
 static WALL_STRAY: rt::Global<bool> = rt::Global::new(false);
 static HOSTS_GRANTS_SAID: rt::Global<bool> = rt::Global::new(false);
 
+/// The wall check's card left mid-read (R847): the first two sectors read
+/// and summed, a multi-block read of them begun and its piece ended by a
+/// fault before it is stopped (the card still sending), then the same two
+/// read again: the driver must find the card so, stop it and read the same
+/// bytes. Reads only.
+#[cold]
+#[inline(never)]
+fn wall_card(slot: &mut crate::storage::Slot) {
+    use rp_drv_sdcard::{Command, Response, SdHost};
+    use rp_hal_api::BlockDevice;
+    static STEP: rt::Global<(u8, u32)> = rt::Global::new((0, 0));
+    static SECTORS: rt::Global<[u8; 1024]> = rt::Global::new([0; 1024]);
+    let Some((super::Card::Sd(c), _)) = slot.as_mut() else {
+        return;
+    };
+    let mut read = || {
+        SECTORS.with(|b| {
+            b.fill(0);
+            let ok = c.read_blocks(0, b).is_ok();
+            let sum = b
+                .iter()
+                .fold(1u32, |s, &x| s.wrapping_mul(16_777_619) ^ u32::from(x));
+            ok.then_some(sum)
+        })
+    };
+    match STEP.with(|s| *s) {
+        (0, _) => {
+            let Some(sum) = read() else {
+                return;
+            };
+            STEP.with(|s| *s = (1, sum));
+            let _ = c.host_mut().command(Command::new(18, 0, Response::R1));
+            let _ = core::hint::black_box(rt::fault_probe(core::hint::black_box(0x1000)));
+        }
+        (1, was) => {
+            let got = read();
+            STEP.with(|s| s.0 = 2);
+            let _ = rp_logln!(
+                RunLog,
+                "hosts: the card left mid-read by a fault, read again: {}",
+                match got {
+                    Some(s) if s == was => "the same bytes",
+                    Some(_) => "OTHER BYTES",
+                    None => "NOT READ",
+                }
+            );
+        }
+        _ => {}
+    }
+}
+
 /// R779 M2: storage's job in the loop's sleeps: a program's file pressed
 /// (M3b) first, a piece sized to the time left, then the song read ahead
 /// by one bounded piece; whether more is wanted.
@@ -1563,7 +1631,12 @@ pub(super) fn storage_job(
     // host's, outside its grants: refused, the piece ended by its guard,
     // the card handed back, the OS running on (`emu-today-wall` checks)
     if super::WALL_TEST && !WALL_STRAY.with(|w| core::mem::replace(w, true)) {
-        let _ = rp_hal_pxa27x::hosts::touch(0x4400_0000);
+        // (with the player's parts held, as a song's read ahead holds them:
+        // both must be free after, or the loop waits for them for ever)
+        sound::with(|_| rp_hal_pxa27x::hosts::touch(0x4400_0000));
+    }
+    if super::WALL_TEST {
+        wall_card(slot);
     }
     // K9 (os-0037 on the X51v): a read started while the card still
     // programs the last card log sector (R795) waits out that programming
@@ -2544,6 +2617,46 @@ static WAKE: rt::Global<(u8, [u16; 3], u32)> = rt::Global::new((0, [0; 3], 0));
 /// paused (2), its place (ms), and when (ms).
 static MUSIC_SAID: rt::Global<(u16, u8, u32, u64)> = rt::Global::new((u16::MAX, 0, 0, 0));
 
+/// The last song counted as played: where its file lies and its size.
+static COUNTED: rt::Global<(u32, u64)> = rt::Global::new((0, 0));
+
+/// R1103: the song playing counted as played, for Songs' Unplayed: 20 s of
+/// it heard, or half of a shorter one (one skipped past isn't). Kept here
+/// and not by the Music app, so a song played with it closed counts too;
+/// the card is written once in a song's life, not once a play.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn played_pass(shell: &mut Shell) {
+    const HEARD: u32 = 20;
+    let due = sound::with(|p| {
+        let m = p.music.as_ref().filter(|m| !m.radio)?;
+        let (o, _) = m.song.as_ref().filter(|(o, _)| !o.path().is_empty())?;
+        let file = (o.lba, o.size);
+        if COUNTED.with(|c| *c == file) {
+            return None;
+        }
+        let at = (m.player.played() / u64::from(m.player.rate().max(1))) as u32;
+        let half = m.player.secs() / 2;
+        (at >= HEARD || (half > 0 && at >= half))
+            .then(|| (file, rp_today::cardfiles::path_key(o.path())))
+    });
+    let Some((file, key)) = due else { return };
+    // (the organizer not read yet: at a later pass)
+    let Some(store) = shell.pim().filter(|s| s.loaded()) else {
+        return;
+    };
+    COUNTED.with(|c| *c = file);
+    let mut b = [0u8; rp_today::cardfiles::LIST_MAX * 4];
+    let _ = rp_app::menu::load_from(store, b"Music played", &mut b);
+    let key = key.to_le_bytes();
+    if !b.as_chunks::<4>().0.contains(&key) {
+        // (the oldest falls out: a library has no more songs than it holds)
+        b.rotate_right(4);
+        b[..4].copy_from_slice(&key);
+        let _ = rp_app::menu::save_to(store, b"Music played", &b);
+    }
+}
+
 /// R898: the music's changes into the recording ([`rp_capture::event::MUSIC`]):
 /// a new song, play or pause, a jump in its place (a seek), or its end.
 #[inline(never)]
@@ -2565,13 +2678,17 @@ fn music_event(
         // a station's sound copied from here on (both under the player's
         // lock: no byte is taken between its place and the tap)
         if !super::recorder::radio_tapped() {
-            let pos = p.music.as_ref().filter(|m| m.radio).map_or(0, |m| {
-                let rate = u64::from(m.player.rate().max(1));
-                (m.player.played() * 1000 / rate) as u32 + m.player.live_ms()
-            });
+            let pos = p
+                .music
+                .as_ref()
+                .filter(|m| m.radio && m.film.is_none())
+                .map_or(0, |m| {
+                    let rate = u64::from(m.player.rate().max(1));
+                    (m.player.played() * 1000 / rate) as u32 + m.player.live_ms()
+                });
             super::recorder::radio_tap(Some(pos));
         }
-        let m = p.music.as_ref()?;
+        let m = p.music.as_ref().filter(|m| m.film.is_none())?;
         let (o, n) = m.song.as_ref()?;
         let at = (m.player.played() * 1000 / u64::from(m.player.rate().max(1))) as u32;
         let path = o.path();
@@ -2877,9 +2994,18 @@ pub(super) fn music_speaker_in(
     card_tried: &mut bool,
 ) {
     if m.song.is_none() || m.paused {
-        if m.spk.take().is_some() {
+        if m.spk.is_some() {
+            let pos = dma.position();
             dma.stop();
+            // R1111: a film held up keeps what it has decoded
+            if let (Some(pos), true) = (pos, m.film.is_some()) {
+                m.film_held(ring, pos / (ring.len() / SPK_PARTS));
+                dma.filled(ring);
+            }
+            m.spk = None;
             silent("speaker");
+        } else if m.film.is_some() && m.spk_pre > 0 {
+            m.film_kept = Some(m.spk_pre);
         }
         m.spk_pre = 0;
         return;
@@ -2909,6 +3035,10 @@ pub(super) fn music_speaker_in(
             let Some(to) = a.heading() else { return };
             let speaker = to == rp_audio::Output::Speaker;
             m.spk_speaker = speaker;
+            // (a film goes on from the parts it was held up with)
+            if let Some(k) = m.film_kept.take() {
+                m.spk_pre = k;
+            }
             let pre = usize::from(m.spk_pre);
             if pre < speaker::PRE {
                 let part = &mut ring[pre * part_len..(pre + 1) * part_len];
@@ -2923,17 +3053,19 @@ pub(super) fn music_speaker_in(
                 return;
             }
             // (silence past them, should nobody come)
-            let rest = &mut ring[speaker::PRE * part_len..];
+            let pre = usize::from(m.spk_pre).min(SPK_PARTS);
+            let rest = &mut ring[pre * part_len..];
             rest.fill(0);
             dma.filled(rest);
             if !dma.start(rp_drv_pxa_i2s::TX_PORT, ring) {
                 m.stop("stopped: the speaker's ring was refused");
                 return;
             }
-            m.spk = Some(speaker::PRE);
+            let pre = pre % SPK_PARTS;
+            m.spk = Some(pre);
             m.spk_pre = 0;
             (m.spk_seen, m.spk_gap, m.spk_lapped, m.spk_rescued) = (rt::ticks(), 0, 0, 0);
-            m.spk_fed = fed_at(speaker::PRE, 0, part_ticks);
+            m.spk_fed = fed_at(pre, 0, part_ticks);
             (m.spk_pos, m.spk_moved) = (usize::MAX, m.spk_seen);
             (m.spk_looks, m.spk_stalest) = (0, 0);
             // (what it ran dry before this song isn't this song's)
@@ -3585,6 +3717,9 @@ fn ring_pass(p: &mut sound::Parts, a: &mut rp_audio_x51v::Service<'_>, now: u32)
             return true;
         } else {
             let up = a.up_step();
+            if let Some(m) = p.music.as_mut() {
+                m.ring_taken();
+            }
             let ready = r.bell.ready(p.ring);
             match up {
                 Err(_) => Some("the speaker didn't come up"),

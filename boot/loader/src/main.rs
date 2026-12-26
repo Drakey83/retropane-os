@@ -685,6 +685,22 @@ mod image {
     /// `drive status`, so tests can see long commands do).
     static KEPT_ALIVE: rt::Global<u32> = rt::Global::new(0);
 
+    /// Built with `RP_LOADER_LOSE_TICK` (the emulator's check of quality
+    /// audit C126): the timer's interrupt never reaches this loader, as a
+    /// state left behind by an image might have it. Never on a card.
+    const LOSE_TICK: bool = option_env!("RP_LOADER_LOSE_TICK").is_some();
+
+    /// A stage of the start-up done (C126): the watchdog an image's run
+    /// left armed gets a minute for the next, so slow cards (each wait
+    /// capped, by a count) can't add up to a reset. A hang still ends in
+    /// one.
+    fn stage_done() {
+        let mut w = rt::watchdog();
+        if w.armed() {
+            w.feed(2 * RUN_LIMIT);
+        }
+    }
+
     fn keep_alive() {
         KEPT_ALIVE.with(|k| *k = k.wrapping_add(1));
         let mut w = rt::watchdog();
@@ -3204,6 +3220,7 @@ mod image {
         lun.refresh_guard();
         lun.dirty_found = lun.dirty_flag();
         stages[1] = rt::since_start();
+        stage_done();
         // The CF card too, before the pull-up (the owner's flaky "USB Drive
         // (J:)" with no size, 2026-10-15): attached later in the loop, it
         // was "no medium" when the PC enumerated, then away for seconds,
@@ -3243,6 +3260,7 @@ mod image {
         // A card new to this loader: its timings now, before the PC looks
         // (after the attach's stage, which `emu-cf` times for a power cycle).
         cf_attached(&mut *cf, &mut fat_scratch[..SCRATCH]);
+        stage_done();
 
         let Some((mut regs, vram)) = devices::take_mbx() else {
             halt()
@@ -3277,6 +3295,18 @@ mod image {
         // The previous program's run: if it crashed or hung, the crash
         // screen goes above the log.
         // The previous run's card log first: its run log is still open.
+        // C126: whether the timer's interrupt reaches the core, asked awake.
+        // Nothing before here waits for it; the main loop does, and stays
+        // awake without it. Said in the run's log, on the card with it.
+        let tick_ok = !LOSE_TICK && rt::tick_arrives();
+        if !tick_ok {
+            const LOST: &str = "[loader: the timer's interrupt does not come: staying awake]";
+            let _ = writeln!(uart, "{LOST}");
+            if devices::log_flags().is_some() {
+                devices::log_append(LOST.as_bytes());
+                devices::log_append(b"\n");
+            }
+        }
         let logged = card_log_finish(&mut LogCards(&mut *lun, &mut *cf));
         let mut pending = devices::log_take();
         // Kept for `log`: a log sent while Windows was re-finding the
@@ -3429,6 +3459,11 @@ mod image {
         let _ = writeln!(log, "SD DMA {}", dma.verdict);
         let _ = writeln!(log, "waiting for an image: cargo xtask load");
 
+        if !tick_ok {
+            let _ = writeln!(log, "timer interrupt lost: staying awake");
+        }
+        stage_done();
+
         // The previous run's log (an image this loader started, now back):
         // to the FFUART at once, and over USB once the PC has the port open
         // again (the device reconnected when it came back).
@@ -3486,6 +3521,12 @@ mod image {
         // next 1 ms tick instead of spinning (battery and heat), so traffic
         // runs at full speed and a waiting loader is mostly asleep.
         rt::start_tick(1000);
+        if LOSE_TICK {
+            rt::lose_tick_probe();
+        }
+        // Only while the ticks arrive (C126): a loop asleep on a tick that
+        // never comes is a device that needs hands.
+        let mut tick_watch = rp_hal_pxa27x::elapsed::TickWatch::new(rt::tick_count());
         let mut active = rt::ticks();
         let mut msc_seen = 0u32;
         let (mut asleep, mut idle_pct) = (0u32, 0u32);
@@ -3683,7 +3724,11 @@ mod image {
         } else {
             None
         };
+        if restart.is_none() && last_run.as_ref().is_some_and(|r| r.crashed && !r.handover) {
+            let _ = uart.write_str("OS: it crashed, nothing is started again\n");
+        }
         if let Some(n) = restart {
+            let _ = uart.write_str("OS: it crashed, starting it again\n");
             let _ = writeln!(
                 log,
                 "RetroPane crashed: starting it again ({n} of {})",
@@ -3732,7 +3777,8 @@ mod image {
             {
                 watchdog.feed(RUN_LIMIT);
             }
-            if rt::ticks().wrapping_sub(active) > QUIET {
+            let may_sleep = tick_watch.may_sleep(rt::tick_count(), rt::ticks());
+            if may_sleep && rt::ticks().wrapping_sub(active) > QUIET {
                 // R52: a nap counts against the loader only when the
                 // controller holds work for it (a packet waiting, or room
                 // for the data it has to send); waiting on a slow PC (an

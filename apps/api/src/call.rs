@@ -106,6 +106,8 @@ pub struct Face {
     pub keyboard_next: bool,
     /// [`Program::player_waits`].
     pub player_waits: bool,
+    /// [`Program::whole`].
+    pub whole: bool,
     /// [`Home::sky`].
     pub sky: bool,
     /// [`Home::press_opens`].
@@ -123,6 +125,7 @@ impl Face {
         keyboard: None,
         keyboard_next: false,
         player_waits: false,
+        whole: false,
         sky: false,
         press_opens: None,
     };
@@ -141,6 +144,7 @@ impl Face {
                     keyboard: p.keyboard(),
                     keyboard_next: p.keyboard_next(),
                     player_waits: p.player_waits(),
+                    whole: p.whole(),
                     ..Self::NONE
                 }
             }
@@ -192,7 +196,8 @@ impl Answer {
             | u8::from(f.shows_radios) << 2
             | u8::from(f.keyboard_next) << 3
             | u8::from(f.sky) << 4
-            | u8::from(f.player_waits) << 5;
+            | u8::from(f.player_waits) << 5
+            | u8::from(f.whole) << 6;
         self.face
             .give(&Faced(told, f.accent, f.keyboard, f.press_opens));
     }
@@ -213,6 +218,7 @@ impl Answer {
             keyboard_next: is(3),
             sky: is(4),
             player_waits: is(5),
+            whole: is(6),
             press_opens,
         })
     }

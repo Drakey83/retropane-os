@@ -695,6 +695,10 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             return Err(Error::Busy);
         }
         // A commit draws into the picture not on screen: a fade's old one.
+        if !self.planes_clear(clock) {
+            self.seed = seed;
+            return Err(Error::Busy);
+        }
         self.fade_frame(false);
         // The compose's scene is only a speed-up: a layer takes the 3D
         // core from it, as a client's own scene and a one-off render do
@@ -703,6 +707,9 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         // through the Reveal; every commit refused, the screen still).
         if layer.is_some() {
             self.compose_yield();
+        }
+        if layer.is_some() && self.plane_lent {
+            return Err(Error::Busy);
         }
         if layer.is_some() && self.scene_open() {
             return Err(Error::LayerAnd3d);
@@ -974,9 +981,9 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     }
 
     /// Whether a layer is due: a commit pending, or one held for the next
-    /// 2D frame after a drop (E6). A 3D scene waits for either.
+    /// 2D frame after a drop (E6); or the plane is a film's. A 3D scene waits for either.
     pub(crate) fn layer_due(&self) -> bool {
-        self.layer.staged.is_some() || matches!(self.job, Job::Commit { .. })
+        self.layer.staged.is_some() || self.plane_wanted || matches!(self.job, Job::Commit { .. })
     }
 
     /// The commit held by a drop (E6) released to the next 2D frame, which
@@ -1044,7 +1051,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
 
     /// No layer on screen and none staged.
     pub(crate) fn no_layer(&self) -> bool {
-        self.layer.shown.is_none() && self.layer.staged.is_none()
+        self.layer.shown.is_none() && self.layer.staged.is_none() && !self.plane_lent
     }
 
     /// The staged commit written once the scan is on its lines (the CPU

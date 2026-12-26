@@ -17,16 +17,13 @@
 //! and a film that is [`BEHIND`] late jumps to the next key picture
 //! already read. The sound is never touched for a picture.
 
-use rp_drv_mved::{
-    Frame420,
-    unit::{Fault, Port, Unit},
-};
+use rp_drv_mved::{Frame420, unit::Fault};
 use rp_mpeg4::{Decoder, Error, Kind, Vol};
 
 use crate::{
     ahead::{Ahead, Fetch},
     clip::{Clip, Source, Stream},
-    draw::{Frames, Turn, picture},
+    draw::{Frames, Painter, Turn, picture},
 };
 
 /// Frames a player can have at most.
@@ -234,6 +231,10 @@ pub struct Player<'a> {
     start: i64,
     row: u32,
     over: bool,
+    /// None shown yet since the film was opened or a place sought: the
+    /// first is due at once. Its owner's clock stands until it is up, and
+    /// a film's pictures may start later than its sound.
+    first: bool,
 }
 
 /// Whether a packet's first picture is a key one: read off its header.
@@ -255,12 +256,26 @@ impl<'a> Player<'a> {
         each: usize,
         turn: Turn,
     ) -> Result<Self, Stop> {
+        Self::new_in(clip, decoder, ring, bases, each, turn).map_err(|(e, ..)| e)
+    }
+
+    /// [`Self::new`], the clip and the ring back with a film it can't play.
+    // The clip is what is given back: large, and once a film.
+    #[allow(clippy::result_large_err)]
+    pub fn new_in(
+        clip: Clip<'a>,
+        decoder: &mut Decoder,
+        ring: &'a mut [u8],
+        bases: &[usize],
+        each: usize,
+        turn: Turn,
+    ) -> Result<Self, (Stop, Clip<'a>, &'a mut [u8])> {
         if bases.len() < FEWEST_FRAMES || bases.len() > MOST_FRAMES || ring.len() < LEAST_RING {
-            return Err(Stop::Size);
+            return Err((Stop::Size, clip, ring));
         }
-        decoder
-            .find(clip.video_setup(), &mut 0)
-            .map_err(Stop::Refused)?;
+        if let Err(e) = decoder.find(clip.video_setup(), &mut 0) {
+            return Err((Stop::Refused(e), clip, ring));
+        }
         let mut at = [0; MOST_FRAMES];
         at[..bases.len()].copy_from_slice(bases);
         let times = Times {
@@ -290,7 +305,23 @@ impl<'a> Player<'a> {
             start: i64::MIN,
             row: 0,
             over: false,
+            first: true,
         })
+    }
+
+    /// Its pictures drawn `turn`ed from here on: a [`Self::seek`] must
+    /// follow at once, no picture drawn the other way being of use. What is
+    /// on the plane stays there.
+    pub fn turned(&mut self, turn: Turn) {
+        self.turn = turn;
+        self.frame = None;
+        self.queued = 0;
+    }
+
+    /// The memory its clip and its ring were lent, back.
+    #[must_use]
+    pub fn release(self) -> (&'a mut [u8], &'a mut [u8]) {
+        (self.clip.release(), self.ahead.release())
     }
 
     /// The film's picture and its frame's layout, once a picture was met.
@@ -326,10 +357,11 @@ impl<'a> Player<'a> {
     pub fn seek(&mut self, file: &mut impl Source, time: i64) -> Option<i64> {
         let to = self.clip.seek(file, time)?;
         self.ahead.clear();
+        self.ahead.unseen = false;
         self.forget();
         self.queued = 0;
         self.start = time.max(to);
-        self.over = false;
+        (self.over, self.first) = (false, true);
         self.times.last = to - self.times.each;
         Some(to)
     }
@@ -342,6 +374,21 @@ impl<'a> Player<'a> {
         // The unit's own picture still finishes; nobody waits for it.
         if let Some(u) = &mut self.under {
             u.time = None;
+        }
+    }
+
+    /// Nobody sees the film now: its pictures are neither read nor drawn,
+    /// its sound goes on. Its frames are given up, the one on the plane
+    /// too, and the decoder is left alone (its owner has it still). A
+    /// [`Self::seek`] brings the pictures back, exact; without one, a
+    /// [`Self::draw`] does from the next key picture on.
+    pub fn unseen(&mut self) {
+        if !core::mem::replace(&mut self.ahead.unseen, true) {
+            self.forget();
+            (self.under, self.row, self.queued, self.on) = (None, 0, 0, [None; 2]);
+        }
+        while self.ahead.peek(Stream::Video, 0).is_some() {
+            self.next_packet();
         }
     }
 
@@ -367,11 +414,11 @@ impl<'a> Player<'a> {
     }
 
     /// Takes the unit's picture if it is whole.
-    fn settle<P: Port>(&mut self, unit: &mut Unit<P>) -> Result<bool, Stop> {
+    fn settle<P: Painter>(&mut self, unit: &mut P) -> Result<bool, Stop> {
         let Some(u) = self.under else {
             return Ok(true);
         };
-        match unit.finished() {
+        match unit.whole() {
             Ok(false) => return Ok(false),
             Ok(true) => {
                 self.row = 0;
@@ -387,8 +434,8 @@ impl<'a> Player<'a> {
         Ok(true)
     }
 
-    fn fault<P: Port>(&mut self, unit: &mut Unit<P>, e: Fault) -> Result<(), Stop> {
-        unit.recover();
+    fn fault<P: Painter>(&mut self, unit: &mut P, e: Fault) -> Result<(), Stop> {
+        unit.restart();
         self.counts.faults += 1;
         self.row += 1;
         if self.row >= FAULTS {
@@ -433,13 +480,14 @@ impl<'a> Player<'a> {
     /// The next picture to the decoder, if it is free and there is a
     /// frame for it; `now` is the film's time. Never waits but for room
     /// in the unit's queues.
-    pub fn draw<P: Port>(
+    pub fn draw<P: Painter>(
         &mut self,
         decoder: &mut Decoder,
-        unit: &mut Unit<P>,
+        unit: &mut P,
         vram_len: usize,
         now: i64,
     ) -> Result<Drawn, Stop> {
+        self.ahead.unseen = false;
         if !self.settle(unit)? {
             return Ok(Drawn::Busy);
         }
@@ -578,18 +626,20 @@ impl<'a> Player<'a> {
     }
 
     /// The picture due at `now`, once: the newest, any before it passed
-    /// by. The one it takes over from stays untouched until the next
-    /// call that gives a picture.
+    /// by; after an opening or a seek the first there is. The one it takes
+    /// over from stays untouched until the next call that gives a picture.
     pub fn show(&mut self, now: i64) -> Option<Shown> {
         let due = self.queue[..self.queued]
             .iter()
             .take_while(|q| q.1 <= now)
-            .count();
+            .count()
+            .max(usize::from(self.first && self.queued > 0));
         let (frame, time) = self.queue[due.checked_sub(1)?];
         self.queue.copy_within(due..self.queued, 0);
         self.queued -= due;
         self.counts.unseen += due as u32 - 1;
         self.counts.shown += 1;
+        self.first = false;
         self.on = [Some(frame), self.on[0]];
         Some(Shown {
             at: self.bases[frame],
@@ -616,13 +666,13 @@ impl<'a> Player<'a> {
 /// run on the device and one on the PC hold each other's pictures against
 /// one another. Never late, so nothing is passed over. How many there
 /// were.
-pub fn through<P: Port>(
+pub fn through<P: Painter>(
     player: &mut Player<'_>,
     decoder: &mut Decoder,
-    unit: &mut Unit<P>,
+    unit: &mut P,
     vram_len: usize,
     file: &mut impl Source,
-    mut each: impl FnMut(&mut Unit<P>, &Frame420, Shown),
+    mut each: impl FnMut(&mut P, &Frame420, Shown),
 ) -> Result<u32, Stop> {
     let mut count = 0;
     let mut now = i64::MIN / 2;

@@ -387,6 +387,8 @@ impl Program for MusicApp {
     /// Settings' YOUR APPS opens its Settings page.
     fn reopen(&mut self, intent: u8) -> bool {
         self.cloud.opened();
+        // R1143: the card may have started or stopped something meanwhile
+        self.lib.m.asked_player = false;
         match intent {
             0 => {
                 self.lib.m.lately_read = false;

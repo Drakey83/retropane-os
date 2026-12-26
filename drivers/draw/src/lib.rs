@@ -1340,6 +1340,64 @@ impl Frame {
         self.n == 0
     }
 
+    /// The words and marks from command `start` that lie on a panel `lit`
+    /// picks, their colors passed through `keep` (R1147): such a panel is
+    /// one color in every look, so a word made for it stays as made while
+    /// the look's pass ([`Self::map_colors_from`]) turns the others. A word
+    /// on something laid over the panel since (a sheet, a menu) isn't on
+    /// it. Only the lit panels are followed, a few a screen.
+    pub fn keep_on(
+        &mut self,
+        start: usize,
+        lit: impl Fn(&PanelArt) -> bool,
+        keep: impl Fn(Argb) -> Argb,
+    ) {
+        for p in start..self.n {
+            let Some(Cmd::Panel { r: on, art, .. }) = self.cmds[p] else {
+                continue;
+            };
+            if !lit(art) {
+                continue;
+            }
+            for i in p + 1..self.n {
+                let Some(c) = self.cmds[i] else { continue };
+                if !matches!(
+                    c,
+                    Cmd::Text { .. } | Cmd::Cover { .. } | Cmd::Fill { .. } | Cmd::Tint { .. }
+                ) {
+                    continue;
+                }
+                let b = c.bounds(self);
+                let (x, y) = (b.x + b.w / 2, b.y + b.h / 2);
+                let has = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+                // (a fill as large as the key is a cover, not a mark on it)
+                if !has(on) || b.w > on.w || b.h >= on.h {
+                    continue;
+                }
+                let covered = self.cmds[p + 1..i].iter().flatten().any(|k| match *k {
+                    Cmd::Panel { r, .. } => has(r),
+                    Cmd::Fill { r, color } | Cmd::Tint { r, color } => {
+                        color >> 24 >= 0x80 && has(r)
+                    }
+                    _ => false,
+                });
+                if covered {
+                    continue;
+                }
+                if let Some(
+                    Cmd::Text { color, .. }
+                    | Cmd::Cover { color, .. }
+                    | Cmd::Fill { color, .. }
+                    | Cmd::Tint { color, .. },
+                ) = &mut self.cmds[i]
+                {
+                    *color = keep(*color);
+                }
+            }
+        }
+        self.changed();
+    }
+
     /// Every word from command `start` drawn with Aero's glow
     /// ([`glow_ring`]): its font swapped for the font's glowing twin
     /// ([`Font::glow`]), where it has one, unless `skip` says (a sky's
@@ -1370,17 +1428,20 @@ impl Frame {
                 | Cmd::Fade { dim: color, .. } => {
                     *color = f(*color, false);
                 }
-                Cmd::Text { color, .. } => *color = f(*color, true),
+                // (A coverage picture is lettering or a mark: it turns as a
+                // word does. Left alone, Calendar's marks and Songs' letters
+                // stayed white on the light glass; ink on paper, the deck
+                // and the radio dial keep theirs by their colour's own mark,
+                // `rp_app::kit::keep`.)
+                Cmd::Text { color, .. } | Cmd::Cover { color, .. } => *color = f(*color, true),
                 Cmd::HGradient { left, right, .. } => {
                     *left = f(*left, false);
                     *right = f(*right, false);
                 }
-                // (Ink keeps its colour in every look, as paper does.)
                 Cmd::Image { .. }
                 | Cmd::Pic { .. }
                 | Cmd::Pic16 { .. }
                 | Cmd::Layers { .. }
-                | Cmd::Cover { .. }
                 | Cmd::Clip { .. }
                 | Cmd::Moving { .. }
                 | Cmd::Panel { .. } => {}

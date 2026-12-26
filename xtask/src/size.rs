@@ -265,6 +265,15 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 256,
         device: OnDevice::NeverReturns,
     },
+    // The Windows Mobile personality (ADR-0043), a file on storage read
+    // only when an old program starts, never part of the OS image. A
+    // first budget, set from what it measures.
+    Budget {
+        image: "rp-ce",
+        max_load: 64 * 1024,
+        max_zero: 4096,
+        device: OnDevice::NeverReturns,
+    },
     // Threads test harness (ADR-0010): scheduler tables (~4 KiB, .bss) and
     // the harness itself; one image per subsystem's test keeps each budget
     // honest instead of piling every test into one image.
@@ -587,7 +596,12 @@ pub const BUDGETS: &[Budget] = &[
         // 40 -> 41 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 41,732 B measured.
-        max_load: 41 * 1024,
+        // 41 -> 42 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 41,992 B measured.
+        // 41 -> 42 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 42,104 B measured.
+        max_load: 42 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1894,7 +1908,9 @@ pub const BUDGETS: &[Budget] = &[
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 61.7 KiB measured, +~10%.
         max_load: 68 * 1024,
-        max_zero: 20 * 1024,
+        // 20 -> 21 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 20,500 B measured.
+        max_zero: 21 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (renderer step 1, ADR-0022): the blend-state and display-
@@ -1910,7 +1926,9 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 57 -> 65 KiB on 2026-10-21 (test image): quality
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 58.6 KiB measured, +~10%.
-        max_load: 65 * 1024,
+        // 65 -> 66 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 66,564 B measured.
+        max_load: 66 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1996,7 +2014,9 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-noise",
         max_load: 130 * 1024,
-        max_zero: 20 * 1024,
+        // 20 -> 21 KiB on 2026-12-25 (test image, R847): 12 B more than
+        // it had, the locks' words; 20,492 B measured.
+        max_zero: 21 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (ADR-0026): RetroPane's own 3D renderer through its API,
@@ -2231,7 +2251,10 @@ pub const BUDGETS: &[Budget] = &[
         // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 36,576 B measured.
-        max_load: 36 * 1024,
+        // 36 -> 37 KiB on 2026-12-25 (test image, R847): every lock taken
+        // through one shared path, 10 KB off the OS image and ~200 B on
+        // the smallest ones; 36,872 B measured.
+        max_load: 37 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2287,7 +2310,12 @@ pub const BUDGETS: &[Budget] = &[
         // 30 -> 31 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 31,448 B measured.
-        max_load: 31 * 1024,
+        // 31 -> 32 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 31,856 B measured.
+        // 31 -> 32 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 31,932 B measured.
+        max_load: 32 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2523,7 +2551,10 @@ pub const BUDGETS: &[Budget] = &[
         // goes on to hang keeps its report; 46,764 B measured.
         // 47 KiB on 2026-12-15 (Claude's call): the alarm that is always
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
-        max_load: 47 * 1024,
+        // 47 -> 52 KiB on 2026-12-25 (test image, R659): step 5 turns
+        // the parts off one after another, the radios by their own
+        // drivers' power-off; 51,324 B measured.
+        max_load: 52 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2623,7 +2654,9 @@ pub const BUDGETS: &[Budget] = &[
         // 101 -> 104 KiB on 2026-12-16 (test image, R801): the codec brought
         // up in steps; 105,536 B measured.
         max_load: 104 * 1024,
-        max_zero: 20 * 1024,
+        // 20 -> 21 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 20,488 B measured.
+        max_zero: 21 * 1024,
         device: OnDevice::Returns,
     },
     // Test image: films played whole (ADR-0042), this build without any
@@ -2656,7 +2689,10 @@ pub const BUDGETS: &[Budget] = &[
         // 39 -> 40 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 40,696 B measured.
-        max_load: 40 * 1024,
+        // 40 -> 41 KiB on 2026-12-25 (test image, R847 and R1110 joined:
+        // one shared path for every lock, timed waits that end with the
+        // timer dead), as rp-refresh; 41,136 B measured.
+        max_load: 41 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2676,7 +2712,13 @@ pub const BUDGETS: &[Budget] = &[
         // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 36,696 B measured.
-        max_load: 36 * 1024,
+        // 36 -> 37 KiB on 2026-12-25 (test image, R847): every lock taken
+        // through one shared path, 10 KB off the OS image and ~200 B on
+        // the smallest ones; 37,036 B measured.
+        // 36 -> 37 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 37,032 B measured.
+        max_load: 37 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2720,6 +2762,15 @@ pub const BUDGETS: &[Budget] = &[
         image: "rp-tls-program",
         max_load: 448 * 1024,
         max_zero: 128 * 1024,
+        device: OnDevice::NeverReturns,
+    },
+    // R1111 (2026-12-25): the film engine as its own program, its ring
+    // (384 KB), the decoder's 60 KB of tables and the mail in its `.bss`.
+    // Never started by the loader.
+    Budget {
+        image: "rp-film-program",
+        max_load: 128 * 1024,
+        max_zero: 480 * 1024,
         device: OnDevice::NeverReturns,
     },
     Budget {

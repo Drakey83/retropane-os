@@ -79,10 +79,10 @@ alternate function. Directions are as the board uses them.
 | 30 | 1 | out | **I2S data out** (to the codec) | confirmed | [audio.md](audio.md) |
 | 31 | 1 | out | **I2S frame sync** | confirmed | [audio.md](audio.md) |
 | 32 | MMCLK | out | SD clock (seen toggling every ~16 µs) | likely | [2700g.md](2700g.md), [sd.md](sd.md) |
-| 36 | — | — | **not** the CF reset (AxDroid's guess); a charger/cradle line, perhaps | unknown | [cf.md](cf.md) |
+| 36 | 0 | out | **charge current select** (R741, `battdrvr` `0x23e2fb8` and the OAL: high for battery type 3 only, cleared above 45 °C; Windows Mobile leaves it at 0 on this X51v). Not the CF reset (AxDroid's guess) | likely (code) | [battery.md](battery.md), [cf.md](cf.md) |
 | 42, 44 | 1 | in | **BTUART** receive (42) and CTS (44), the Bluetooth radio | confirmed (code) | [bluetooth.md](bluetooth.md) |
 | 43, 45 | 2 | out | **BTUART** transmit (43) and RTS (45) | confirmed (code) | [bluetooth.md](bluetooth.md) |
-| 68 | 0 | out | **charge current select** (R741, `battdrvr`: set for battery type 3 only, cleared above 45 °C) | likely (code) | [battery.md](battery.md) |
+| 68 | — | — | unknown (called the charge current select until 2026-12-25: that is GPIO36) | unknown | [battery.md](battery.md) |
 | 82 | 0 | out | **codec I2C gate**: high during each codec transfer, low after (never left high: shared) | confirmed | [audio.md](audio.md) |
 | 83 | 0 | in | **headphone jack**, high = plugged in, valid only while the codec is powered and set up | confirmed | [audio.md](audio.md) |
 | 84 | 0 | in | **CF slot powered / ready**, high | confirmed | [cf.md](cf.md) |
@@ -657,8 +657,8 @@ watching.
   a firmware restart recovers in 0.4 s with no handshake; power save is
   the association ID (setting `0x000A`), the power block (`0x0002`) and
   option bits 0-2 together; protected management frames open under the
-  pairwise key. The battery current on battery, Wi-Fi idle: 359 mA, 342
-  mA with power save (CPLD `0x1E` setting 1 through the TSC2046's AUX,
+  pairwise key. The battery current on battery, Wi-Fi idle: 765 mA, 729
+  mA with power save (359 and 342 by the scale before 2026-12-25; CPLD `0x1E` setting 1 through the TSC2046's AUX,
   measured; 0 on the dock's power).
   From Windows Mobile's driver (2026-12-01, Likely/Claim until the X51v
   run): chip memory through `0x14` (address), the word at `0x18` (data)

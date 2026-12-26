@@ -56,6 +56,9 @@ pub enum Place {
     /// The Music app on Radio's dial (the Music card's STATIONS while a
     /// station plays, R1060).
     MusicRadio,
+    /// Videos on the film in row `n` of the cards' list (the ring's Videos
+    /// page shows the same one), played at once (R1111).
+    Film(u8),
     /// Settings on its Sounds & notifications page (the title bar's volume
     /// sheet's SETTINGS, R781).
     Sounds,
@@ -138,7 +141,7 @@ impl Name {
 
 /// The Start menu's entries, in order (docs/design/ui.md): each one can be
 /// left out in Settings' Buttons & input but Settings itself.
-pub const START_MENU: [&str; 13] = [
+pub const START_MENU: [&str; 14] = [
     "Today",
     "Calendar",
     "Contacts",
@@ -148,6 +151,8 @@ pub const START_MENU: [&str; 13] = [
     // owner, kit os-0031: "start menu has no music app, like the rest of
     // the other apps have").
     "Music",
+    // R1111: beside Music, as the ring has it.
+    "Videos",
     "Calculator",
     "Documents",
     "File Explorer",
@@ -159,11 +164,31 @@ pub const START_MENU: [&str; 13] = [
 /// The entries that can be left out: all but Settings (the way back to
 /// this choice is never hidden).
 pub const START_HIDEABLE: u16 = (1 << (START_MENU.len() - 1)) - 1;
+/// Videos' entry, and its bit on the card: the first one free when it
+/// came, so what was left out before it came stays left out.
+pub const START_VIDEOS: u32 = 6;
+const START_VIDEOS_KEPT: u32 = 12;
+
+/// [`System::start_hidden`] as the card keeps it.
+#[must_use]
+pub const fn start_kept(hidden: u16) -> u16 {
+    let low = (1 << START_VIDEOS) - 1;
+    let rest = (hidden & START_HIDEABLE) >> (START_VIDEOS + 1) << START_VIDEOS;
+    (hidden & low) | rest | (hidden >> START_VIDEOS & 1) << START_VIDEOS_KEPT
+}
+
+/// [`start_kept`] read back.
+#[must_use]
+pub const fn start_from_kept(kept: u16) -> u16 {
+    let low = (1 << START_VIDEOS) - 1;
+    let rest = kept & ((1 << START_VIDEOS_KEPT) - 1) & !low;
+    ((kept & low) | rest << 1 | (kept >> START_VIDEOS_KEPT & 1) << START_VIDEOS) & START_HIDEABLE
+}
 
 /// The app programs a [`Place::App`] names, in the Start menu's order:
 /// the shell's table of card files keeps this order
 /// (`rp_today::program::PROGRAMS`, checked by a test there).
-pub const APPS: [&str; 9] = [
+pub const APPS: [&str; 10] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -179,6 +204,8 @@ pub const APPS: [&str; 9] = [
     // The full-screen Music app (R763): opened from the Music page's
     // record, never a Start menu row of its own.
     "Music",
+    // The films on the cards (R1111).
+    "Videos",
 ];
 
 /// [`APPS`]' index of the ring's pages program.
@@ -187,6 +214,8 @@ pub const PAGES: u8 = 6;
 pub const WIRELESS: u8 = 7;
 /// [`APPS`]' index of the full-screen Music app.
 pub const MUSIC: u8 = 8;
+/// [`APPS`]' index of Videos.
+pub const VIDEOS: u8 = 9;
 
 /// The ring's pages after Today, in its order (the pages program's titles;
 /// `Place::Page(n)` opens `RING_PAGES[n]`, the carousel's card `n + 1`).

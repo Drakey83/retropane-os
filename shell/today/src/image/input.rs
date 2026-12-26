@@ -496,6 +496,9 @@ pub(super) fn act_pass(
                     if !sound::with(|p| p.music.as_ref().is_some_and(|m| m.song.is_some())) {
                         decode::let_go("a game starts");
                     }
+                    // R1111: a film shut, its frames, its plane and the
+                    // engine's memory back before the 2700G is lent
+                    film::let_go(ls, gfx, card, now_ms as u32);
                     let away = rooms::before_game(shell, ls.prog_scratch);
                     // The radar's memory (os-slim R3) the game's too: given
                     // back, not frozen (its rain is packed already and
@@ -532,6 +535,7 @@ pub(super) fn act_pass(
                     if CLOCK_TOP {
                         clock_wm(gfx, "for the game");
                     }
+                    idle_slow(false);
                     let chip = gfx.lend(cpu.scratch().get_mut(..rp_graphics::SHOWN_WORDS));
                     // The shell's suspend: the 2700G's queue run
                     // dry (its uploads are DMA from the shell's
@@ -616,6 +620,9 @@ pub(super) fn act_pass(
                     if !pen::park() {
                         let _ = rp_logln!(RunLog, "pen: its thread didn't park before the game");
                     }
+                    if !film::park() {
+                        let _ = rp_logln!(RunLog, "films: the thread didn't park before the game");
+                    }
                     if !crate::storage::park() {
                         let _ =
                             rp_logln!(RunLog, "storage: its worker didn't park before the game");
@@ -695,6 +702,7 @@ pub(super) fn act_pass(
                     }
                     rooms::after_game(shell, away, ls.prog_scratch);
                     sound::resume();
+                    film::resume();
                     crate::storage::resume();
                     crate::ostls::resume();
                     pen::resume();
@@ -744,6 +752,7 @@ pub(super) fn act_pass(
                     if CLOCK_TOP {
                         clock_top(gfx, "after the game");
                     }
+                    idle_slow(true);
                     rp_today::load_wallpaper(gfx.two_d(), ls.wallpaper, Depth::Rgb565, ls.wall);
                     shell.set_wall_hue(ls.wall.hue());
                     gfx.two_d().wallpaper_changed();

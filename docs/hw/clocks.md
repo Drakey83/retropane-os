@@ -68,10 +68,26 @@ The other fields are the same in every entry: LCCR3 0x04F00001. MDCNFG 0x0ACB2BC
 | Sleep | PWRMODE=3 in a loop (8c246424). Before it: PSPR = checksum; MDREFR &= 0xFFFFF000 (DRI=0); 32 KB D-cache clean (0x8A600000, 0x400 lines); PCFR=0x5031; PSLR=0xCC400004; PSSR=1; ICMR=0; 0x80000000 written to 0xA8000000-0xA800003C (DMA DCSR0-15); 0xD2 written to 0xBB900000 (board/debug port) | 8c246314-8c246424 | high |
 | Deep sleep (PWRMODE=7) at 8c246894 | before it: PWER \|= 1; PRER \|= 0x7801; PFER \|= 0x5803; PEDR = 0x7803; then the same MDREFR, cache, PCFR=0x5031, PSLR=0xCC400004 and PSSR=1 sequence | 8c246720-8c246894 | high |
 | "Power off" deep sleep (magic 'sOpF' = 0x46704F73 at 0xAC0013C4) | PFER bit 0 cleared; PCFR = 0x81; PSLR = 0xCC400004; PFER bit 1, PRER bit 1 and PWER bit 1 cleared; PWRMODE=7 | 8c249838-8c2498b0 | high |
-| PCFR 0x5031 decode | bits 0 (OPDE), 4 (GPR_EN), 5, 12 (GPROD?), 14 (PO?). PI2C_EN and DC_EN are clear. Check the bit names against the PXA27x manual. | | medium |
+| PCFR 0x5031 decode | bits 0 (OPDE), 4 (GPR_EN), 5, 12 (GPROD?), 14 (PO?). PI2C_EN and DC_EN are clear. **Names checked 2026-12-25** against Linux's `pxa2xx-regs.h`: OPDE 0, FP 1, FS 2, DS 3, GPR_EN 4, PI2CEN 6, DC_EN 7, FVC 10, L1_EN 11, GPROD 12, PO 14, RO 15; it names no bit 5. | | high, bit 5 unknown |
 | PSLR 0xCC400004 | raw value. Upper byte 0xCC (SYS_DEL/PWR_DEL fields), bit 22, bit 2 (SL_PI). Check the names against the manual. | | raw high, names medium |
-| Normal-suspend wake set-up (PWER/PRER/PFER/PKWR) | computed at runtime from saved variables (8c25216c-8c252184; PKWR from 0xAC001058 with bit 10 conditionally cleared at 8c2495b0). **Values not extracted.** | | low |
+| Normal-suspend wake set-up (PWER/PRER/PFER/PKWR) | computed at runtime from saved variables (8c25216c-8c252184; PKWR from 0xAC001058 with bit 10 conditionally cleared at 8c2495b0). **Read 2026-12-25 (`0x8c2520f0`, `0x8c249464`):** PWER `0x80007803` (GPIO 0, 1, 11-14 and the RTC), PRER `0x6803` (rising: 0, 1, 11, 13, 14), PFER `0x5803` (falling: 0, 1, 11, 12, 14); first the CPLD's `0x00` written `0x3FF` (every pending flag cleared) and its `0x02` written `0x2FD`. PKWR's keys come from two settings (`0x2C300` and `0x40000`). With no usable battery only GPIO0, 11, 14 (PWER `0x4801`, the RTC too in one case) | 8c2520f0, 8c249464, 8c24a33c | high (code) |
 | Debug/POST port | phys 0x14000000 receives 0xA1-0xA6 (exceptions), 0xAA-0xAC (boot) and 0xC3 (deep sleep) | 8c201020ff, 8c24688c | high |
+
+**Standby (`PWRMODE` 2), from Linux's working PXA27x code (facts only, read
+2026-12-25: `mach-pxa/standby.S`, `pxa27x.c`, `pxa2xx-regs.h`; Intel's manual
+could not be fetched that night).** Dell never uses it.
+
+- Before: `PCFR` FVC (bit 10) off, "which hangs" otherwise; `PEDR`
+  (`0x40F00018`) cleared; the wake sources in `PWER` (GPIO n at bit n, the
+  RTC's alarm bit 31, USB bit 26), their edges in `PRER` and `PFER`; keypad
+  pins in `PKWR` (`0x40F00050`).
+- The entry is one CP14 write. `MDREFR` isn't touched, so the memory
+  controller does the self-refresh itself (inferred).
+- The core goes on at the next instruction (inferred: that code clears
+  `PSSR` right after), then `PSSR` PH (bit 4) and STS (bit 3) are cleared.
+- `PSSR`: SSS 0, BFS 1, VFS 2, STS 3, PH 4, RDH 5, OTGPH 6.
+
+Ours: `rp_hal_pxa27x::standby`. **Not run on the X51v:** the owner present.
 
 ## 4. Policy
 | Fact | Value | Where | Conf. |
@@ -90,7 +106,7 @@ The other fields are the same in every entry: LCCR3 0x04F00001. MDCNFG 0x0ACB2BC
 - PMIC part, I2C slave address and register bytes: none exist in the OAL. Voltage is set by 3 GPIO VID pins. The voltage each pin pattern produces is unmeasured; the mV labels are Dell's numbers.
 - Oddities: 1470 mV (idx 4/5) gives the same pin pattern as 1364; 1467 gives the same pattern as 1574.
 - ~~The automatic load-based policy constants.~~ Found in `battdrvr.dll` (R741, battery.md).
-- Normal-suspend wake-enable values (computed at runtime).
+- ~~Normal-suspend wake-enable values.~~ Read 2026-12-25 (section 3).
 - The VA for 0x8A536000 and the board-ID register 0xBB80001E were not resolved through OEMAddressTable.
 - `drivers-a08/PowerStateManager.dll` is HTC "Raphael" code (qtv_mp4_decoder / headset / A2DP hooks) and `battdrvr.dll` is an HTC-style SSP battery driver. Neither touches clock or voltage hardware: neither imports VirtualCopy/MmMapIoSpace, and battdrvr only uses KernelIoControl and GetIdleTime. (2026-12-12: that KernelIoControl and GetIdleTime are the automatic CPU speed policy itself: battery.md.)
 

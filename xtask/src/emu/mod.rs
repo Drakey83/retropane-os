@@ -65,8 +65,13 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 pub const QEMU_RELEASE: &str = "rp-v0.55.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
-/// How long an image gets to print its success marker.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long an image gets to print its success marker. 60 s since
+/// 2026-12-25 (was 20; as R990): with four other sessions' emulators on the
+/// PC the loader alone took 17-22 s to say it was ready (551 ms by its own
+/// clock, with and without that day's change), and `emu-crash` stopped at
+/// another image each run. A hang still ends here; how fast an image starts
+/// is judged by its budget, not by this.
+const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Must match `rp_hello::MARKER`.
 const HELLO_MARKER: &str = "RETROPANE-HELLO-OK";
@@ -187,8 +192,10 @@ mod today;
 pub(crate) use today::*;
 mod apps;
 pub use apps::apps;
+mod videos;
+pub use videos::videos;
 mod game;
-pub use game::{game, game_cf, game_xash, rec_slice, rec_video};
+pub use game::{game, game_ce, game_cf, game_xash, rec_slice, rec_video};
 mod happy;
 mod usbin;
 pub use happy::{btpair, btsound, covers, happy, wifijoin};
@@ -3316,11 +3323,18 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
             std::fs::copy(&pe, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         }
     }
+    // The loader as the main build makes it (ADR-0015): in ARM code it is
+    // 80 KB over its budget. rp-today's variants stay ARM, as they were.
+    let (spec, folder) = if image == "rp-loader" {
+        (crate::THUMB_TARGET_SPEC, "thumbv5te-x51v-none-eabi")
+    } else {
+        (crate::TARGET_SPEC, "armv5te-x51v-none-eabi")
+    };
     run(cmd.args([
         "build",
         "--release",
         "--target",
-        crate::TARGET_SPEC,
+        spec,
         "-Zbuild-std=core,alloc,compiler_builtins",
         "-Zjson-target-spec",
         "-q",
@@ -3329,10 +3343,7 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
         "--target-dir",
         &dir,
     ]))?;
-    let elf = root
-        .join(&dir)
-        .join("armv5te-x51v-none-eabi/release")
-        .join(image);
+    let elf = root.join(&dir).join(folder).join("release").join(image);
     crate::size::check_variant(&elf, image)?;
     crate::stacks::check_variant(&elf, image)?;
     let out = emu_dir(root)?.join(format!("{image}-{name}.bin"));

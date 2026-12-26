@@ -62,6 +62,7 @@ use rp_vram_map::Pool;
 
 pub mod compose;
 mod fade;
+mod film;
 #[cfg(any(test, feature = "host"))]
 pub mod host;
 mod layer;
@@ -321,6 +322,10 @@ enum Job {
         from: u32,
         to: u32,
     },
+    /// The planes going back to one before a frame that needs them (an
+    /// opening in depth or the look's fade ended part-way), waiting for the
+    /// flip lines ([`Graphics::planes_clear`]).
+    Clear,
     /// A commit's 2D frame drawing ([`Graphics::frame_commit`]): once it
     /// lands it is kept aside (`aside`) or flipped with the layer.
     Commit {
@@ -595,6 +600,10 @@ pub struct Graphics<'a, R, M> {
     /// The page layer (ADR-0034 C4 as changed, L2).
     layer: layer::LayerRec,
     commits: Commits,
+    /// The video plane is a film's ([`Self::lend_plane`]).
+    plane_lent: bool,
+    /// ... or is asked for.
+    plane_wanted: bool,
     /// The look's cross-fade (R442 L4, [`Self::fade_begin`]).
     fade: Option<fade::Fade>,
     /// Tests: the copy (1 = the next) before which the hook runs (it makes
@@ -671,6 +680,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             },
             layer: layer::LayerRec::default(),
             commits: Commits::default(),
+            plane_lent: false,
+            plane_wanted: false,
             fade: None,
             epoch: 0,
             #[cfg(test)]
@@ -828,7 +839,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         match self.job {
             Job::None => 0,
             Job::TwoD => 1,
-            Job::Flip { .. } => 2,
+            Job::Flip { .. } | Job::Clear => 2,
             Job::Armed { .. } => 3,
             Job::ThreeD => 4,
             Job::Aside { .. } => 5,
@@ -1041,25 +1052,30 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             };
             return Step::Wait(self.when_line(POSTED_BY, clock));
         } else if let Some(sc) = self.scan() {
-            let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);
-            let from = rp_drv_mbx_display::FLIP_FROM.saturating_sub(lead);
-            let line = self.scan_line();
-            // An opening's first flip puts the video plane on, its place
-            // written before line 643; any other has the flip lines too.
-            let go = if self.two_d.depth_starts() {
-                (from..=*rp_drv_mbx_display::PLACE_LINES.start()).contains(&line)
-            } else {
-                line >= from || rp_drv_mbx_display::flip_start(line)
-            };
-            if !go {
+            // An opening's first flip puts the video plane on: set up
+            // unseen as soon as the scan allows, apart from the flip, which
+            // is then like any other (set up just before it, a caller held
+            // up between the two spun a whole refresh on the CPU).
+            if !self.two_d.depth_place() {
+                let from = *rp_mbx_render::PLACE_FROM.start();
                 return Step::Wait(self.when_line(from, clock));
             }
-        }
-        self.job = Job::None;
-        if posted.is_none() {
+            if let Some(wait) = self.reach_line(FLIP_LINES.0, FLIP_LINES.1, clock) {
+                return wait;
+            }
+            // (put on again if the flip misses: it is the picture shown)
+            self.fade_rise();
+            if !self.two_d.try_flip() {
+                // Held up since the look at the line: the next refresh's.
+                let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);
+                let from = rp_drv_mbx_display::FLIP_FROM.saturating_sub(lead);
+                return Step::Wait(self.when_line(from, clock));
+            }
+        } else {
             self.fade_rise();
             self.two_d.flip();
         }
+        self.job = Job::None;
         self.fade_flipped(clock);
         self.starts.flips_waited += 1;
         if clock.now_us().wrapping_sub(since) > REFRESH_US {
@@ -1788,6 +1804,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Err(Error::No3d);
         }
         // A scene's frames copy into the shown screen: no fade under it.
+        if self.job == Job::None && !self.planes_alone() {
+            self.job = Job::Clear;
+            return Err(Error::Busy);
+        }
         self.fade_frame(false);
         if self.job == Job::None {
             self.compose_yield();
@@ -2046,7 +2066,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Err(Error::Busy);
         }
         // The look's fade draws its one frame under the old picture; any
-        // later frame ends it first (it would draw into that picture).
+        // later frame ends it first (it would draw into that picture), and
+        // so does any but its own frames an opening in depth: on the flip
+        // lines, slept to, the caller's frame then asked for again.
+        if !self.make_way(frame, clock) {
+            self.seed = seed;
+            return Err(Error::Busy);
+        }
         self.fade_frame(true);
         // A carry put off, and the scene has no frame of its own coming:
         // screen 1 level before 2D draws into it.
@@ -2067,7 +2093,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // An app opening in depth needs the video plane: free unless the
         // page layer, a scene or the look's fade has it (then its frames
         // land at once).
-        let free = self.layer().is_none() && self.open().is_none() && self.fade.is_none();
+        let free = self.no_layer() && self.open().is_none() && self.fade.is_none();
         self.two_d.allow_depth(free);
         let t0 = self.row_ticks()();
         self.two_d.draw(frame);
@@ -2349,6 +2375,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     fn poll_job<C: Clock>(&mut self, clock: &mut C) -> Step {
         match self.job {
             Job::None => Step::Idle,
+            Job::Clear => self.clear_poll(clock),
             Job::Compose { at } => self.compose_landed(at, clock),
             Job::Commit { aside } => match self.commit_landed(aside) {
                 Some(true) => Step::Idle,

@@ -757,6 +757,26 @@ mod image {
             if fixed { ", turbo off: on" } else { "" }
         );
     }
+    /// R858: turbo off in every sleep of the OS's, back on at its wake
+    /// (`rt::idle_turbo_off`): 13 mA asleep by run power-0002's true scale,
+    /// no relock, both clocks proven on the X51v. Off until the docked
+    /// `rp-power` run says what each wake pays for it; the battery's
+    /// comparison image sets it.
+    const IDLE_SLOW: bool = option_env!("RP_TODAY_IDLE_SLOW").is_some();
+    /// The share asleep in the battery log (R659, R858): off until the
+    /// counted sleep has run on the X51v (`rt::count_sleeps`).
+    pub(crate) const SLEEP_LOG: bool = option_env!("RP_TODAY_SLEEP_LOG").is_some();
+    /// The charge rate's pin lowered while the battery is hot (R741): off,
+    /// the pin never written, until it has run with the owner present.
+    const CHARGE_CUT: bool = option_env!("RP_TODAY_CHARGE_CUT").is_some();
+    /// [`IDLE_SLOW`] while the OS has the X51v; never under a game, whose
+    /// frame waits are short.
+    pub(crate) fn idle_slow(on: bool) {
+        if IDLE_SLOW {
+            rt::idle_turbo_off(on);
+            let _ = rp_logln!(RunLog, "clock: turbo off while asleep: {on}");
+        }
+    }
     /// The display's underrun flag (`DINTRS` bit 4): a clock change parks
     /// the system clock on its reference a moment (G4).
     const GFX_UNDERRUN: u32 = 1 << 4;
@@ -1491,6 +1511,7 @@ mod image {
     use checks::*;
     mod rooms;
     mod system;
+    mod turn;
     mod wall;
     mod walled;
     #[allow(clippy::wildcard_imports)]
@@ -1515,6 +1536,8 @@ mod image {
     mod player;
     // The music decoders as a program of their own (os-slim F5).
     mod decode;
+    // Videos' player (R1111, ADR-0042).
+    mod film;
     // A program the shell holds while something needs it (os-slim F5, F6).
     pub(crate) mod held;
     #[allow(clippy::wildcard_imports)]
@@ -1571,8 +1594,9 @@ mod image {
                 let (cs, ci, cf) = tenths(c);
                 let _ = rp_logln!(
                     RunLog,
-                    "battery: {ts}{ti}.{tf} C (raw {}), the touch chip {cs}{ci}.{cf} C{}",
+                    "battery: {ts}{ti}.{tf} C (raw {}), the touch chip {cs}{ci}.{cf} C by {} mV{}",
                     r.therm,
+                    r.ref_mv,
                     if now.deci_c.is_none() {
                         ": they disagree, not acted on"
                     } else {
@@ -1592,7 +1616,13 @@ mod image {
             let _ = rp_logln!(
                 RunLog,
                 "battery: {}",
-                if now.cut {
+                if !CHARGE_CUT {
+                    if now.cut {
+                        "over 45 C, the charge rate left alone"
+                    } else {
+                        "under 44 C again"
+                    }
+                } else if now.cut {
                     "over 45 C, the charge rate cut"
                 } else {
                     "under 44 C, the charge rate back"
@@ -1613,14 +1643,18 @@ mod image {
         }
     }
 
-    /// The charge rate's pin (R741, Dell's driver: GPIO68, the higher
+    /// The charge rate's pin (R741, Dell's driver: GPIO36, the higher
     /// current, cleared above 45 C): only ever lowered while hot and put
     /// back as found after; never raised by RetroPane (Dell raises it for
     /// one battery type only, and which type the owner's pack is isn't
-    /// confirmed), and never touched unless it is already an output.
+    /// confirmed), and never touched unless it is already an output. Only in
+    /// a build that asks for it ([`CHARGE_CUT`]).
     #[inline(never)]
     fn battery_rate(gpio: &RefCell<Gpio<rp_hal_pxa27x::Mmio>>, cut: bool, was: &mut Option<bool>) {
-        const RATE: u8 = 68;
+        const RATE: u8 = 36;
+        if !CHARGE_CUT {
+            return;
+        }
         let mut g = gpio.borrow_mut();
         if !g.is_output(RATE) {
             return;
@@ -2411,6 +2445,12 @@ mod image {
         // K12b: TLS's worker's stack (its work and heap are its own
         // program's, os-slim F6)
         let (tls_stack, rest) = rest.split_at_mut(crate::ostls::STACK_WORDS);
+        // Videos' thread's stack, its buffer and what it knows of the films
+        let (film_stack, rest) = rest.split_at_mut(film::STACK_WORDS);
+        let Some((film_words, rest)) = rp_hal_mem::take_lines(rest, film::WORDS) else {
+            crash(format_args!("no room for the films"))
+        };
+        let film_ready = film::put(film_words);
         let (station_words, rest) = rest.split_at_mut(crate::osradio::WORDS);
         if !crate::osradio::give(station_words) {
             crash(format_args!("no room for the stations"))
@@ -2735,6 +2775,10 @@ mod image {
             Err(e) => crash(format_args!("the shell's RAM back to the kernel: {e}")),
         }
         core_full_speed("at start");
+        idle_slow(true);
+        if SLEEP_LOG {
+            rt::count_sleeps(true);
+        }
         // The radar's memory lent to the kernel until the radar first needs
         // it (os-slim R3): most sessions never open it.
         let radar_lent =
@@ -2880,6 +2924,8 @@ mod image {
         if REPLAY_REALTIME {
             gfx.set_row_ticks(rt::ticks);
         }
+        // a panic in a driver's guarded turn ends that turn (R847)
+        rp_image::catch_panics();
         if CLOCK_TOP {
             rp_image::on_crash(clock_put_back);
             clock_top(gfx, "at start");
@@ -3714,6 +3760,10 @@ mod image {
             if let Err(e) = crate::ostls::start(tls_stack) {
                 let _ = rp_logln!(RunLog, "tls: no worker ({e}): https stations refused");
             }
+            // R1111: the film's thread, between the sound and the loop
+            if film_ready && let Err(e) = film::start(film_stack) {
+                let _ = rp_logln!(RunLog, "films: no thread ({e}): none is played");
+            }
             // R779 M2: storage's worker, in the loop's sleeps
             let _ = match crate::storage::start(storage_stack, storage_job) {
                 Ok(()) => rp_logln!(
@@ -4353,6 +4403,7 @@ mod image {
             z_shell,
             z_compositor,
         };
+        use rp_today::units::Unit;
         loop {
             rt::check_in();
             // An app that faulted since the last pass: closed, and logged
@@ -4612,6 +4663,9 @@ mod image {
             if key_event {
                 ls.keys_irq.done();
             }
+            if music_on {
+                played_pass(&mut *shell);
+            }
             // R865: Music closed by its X ends its music too
             if shell.take_stop_music() {
                 media = Some(b"stop");
@@ -4625,57 +4679,65 @@ mod image {
             {
                 sound::with(|p| sound::bt(|bt| music_button(w, p.music, card, bt, now_ms as u32)));
             }
-            bt_input_pass(
-                &mut audio,
-                &mut ls.spare_cpld,
-                &mut *shell,
-                &gpio,
-                &mut *card,
-                now_ms,
-                &mut ls.radio_us,
-                &mut ls.input_ms,
-                &mut back,
-                &mut key_act,
-                &mut key_redraw,
-                &mut *gfx,
-                &mut *ls.trail,
-            );
-            if USB_HOST {
-                usb_host_pass(
-                    &mut ls.usb,
+            let _ = turn::turn(Unit::Bluetooth, now_ms, || {
+                bt_input_pass(
+                    &mut audio,
+                    &mut ls.spare_cpld,
                     &mut *shell,
+                    &gpio,
                     now_ms,
+                    &mut ls.radio_us,
                     &mut ls.input_ms,
                     &mut back,
                     &mut key_act,
                     &mut key_redraw,
                     &mut *gfx,
-                );
+                    &mut *ls.trail,
+                )
+            });
+            if USB_HOST {
+                let _ = turn::turn(Unit::Usb, now_ms, || {
+                    usb_host_pass(
+                        &mut ls.usb,
+                        &mut *shell,
+                        &mut *card,
+                        now_ms,
+                        &mut ls.input_ms,
+                        &mut back,
+                        &mut key_act,
+                        &mut key_redraw,
+                        &mut *gfx,
+                    )
+                });
             }
-            battery_pass(
-                &mut audio,
-                &mut ls.spare_cpld,
-                &mut ls.gauge,
-                now_ms,
-                &mut ls.batt_odd,
-                &mut ls.fuel,
-                &mut ls.heat,
-                &gpio,
-                &mut ls.rate_was,
-                &mut *shell,
-            );
+            let _ = turn::turn(Unit::Battery, now_ms, || {
+                battery_pass(
+                    &mut audio,
+                    &mut ls.spare_cpld,
+                    &mut ls.gauge,
+                    now_ms,
+                    &mut ls.batt_odd,
+                    &mut ls.fuel,
+                    &mut ls.heat,
+                    &gpio,
+                    &mut ls.rate_was,
+                    &mut *shell,
+                )
+            });
             trace_mark(&mut ls, 21);
-            wifi_loop_pass(
-                &mut ls.wifi,
-                &mut audio,
-                &mut ls.spare_cpld,
-                &mut *shell,
-                &gpio,
-                &mut *card,
-                now_ms,
-                &mut key_redraw,
-                &mut ls.radio_us,
-            );
+            let _ = turn::turn(Unit::Wifi, now_ms, || {
+                wifi_loop_pass(
+                    &mut ls.wifi,
+                    &mut audio,
+                    &mut ls.spare_cpld,
+                    &mut *shell,
+                    &gpio,
+                    &mut *card,
+                    now_ms,
+                    &mut key_redraw,
+                    &mut ls.radio_us,
+                )
+            });
             trace_mark(&mut ls, 22);
             if WALL_TEST && now_ms > 5000 {
                 back = true;
@@ -4703,14 +4765,17 @@ mod image {
                 crate::ostls::busy(),
                 now_ms as u32,
             );
+            film::sound_pass(now_ms as u32);
             trace_mark(&mut ls, 23);
-            music_loop_pass(
-                now_ms,
-                &mut *shell,
-                &mut audio,
-                &mut *card,
-                &mut ls.card_tried,
-            );
+            let _ = turn::turn(Unit::Music, now_ms, || {
+                music_loop_pass(
+                    now_ms,
+                    &mut *shell,
+                    &mut audio,
+                    &mut *card,
+                    &mut ls.card_tried,
+                )
+            });
             trace_mark(&mut ls, 24);
             // Today's Wireless card (R665): the radios as they are now.
             let cpld = match audio.as_mut() {
@@ -4955,8 +5020,12 @@ mod image {
             // first was; the screen is drawn once for them all, so it is
             // never more than a frame behind the pen and the stroke keeps
             // every point.
+            // (R1049: a move answered with a frame to draw ended it, so
+            // under a slow frame a press's small moves went one a pass and
+            // its lift waited behind them: a Pause heard 146 ms after it on
+            // the X51v, today-0274. Only what the caller must do ends it.)
             let mut act = act;
-            if pen::on() && !REPLAY && !shell.wants_raw() && filter.down() {
+            if pen::on() && !REPLAY && !shell.wants_raw() && filter.down() && act.takes_more() {
                 let mut taken = 0u32;
                 while taken < 128 && pen::pending() > 0 {
                     let Some((s, at)) = pen::next() else { break };
@@ -4973,6 +5042,9 @@ mod image {
                         (now_ms.saturating_sub(age) & 0xFFFF_FFFF) as u32,
                     );
                     pen_record(&raw2, ev2, was, &mut ls.recorded, now_ms, &s);
+                    if !matches!(ev2, Pen::Nothing) {
+                        ls.input_ms = now_ms.saturating_sub(age);
+                    }
                     let a = match ev2 {
                         Pen::Move(rx, ry) => {
                             let (x, y) = map(rx, ry);
@@ -4993,11 +5065,9 @@ mod image {
                         }
                         Pen::Hold(..) | Pen::Nothing => Action::Nothing,
                     };
-                    if act == Action::Nothing {
-                        act = a;
-                    }
-                    // a lift, or an answer that isn't a move's: the rest wait
-                    if !filter.down() || a != Action::Nothing {
+                    act = act.and(a);
+                    // a lift, or something to do: the rest wait
+                    if !filter.down() || !act.takes_more() {
                         break;
                     }
                 }
@@ -5083,13 +5153,15 @@ mod image {
             // R1049: a key pressed for the player acts now, and its sound
             // stops or starts in this same pass
             if player_words_pass(&mut *shell, &mut ls, &mut *card, now_ms) {
-                music_loop_pass(
-                    now_ms,
-                    &mut *shell,
-                    &mut audio,
-                    &mut *card,
-                    &mut ls.card_tried,
-                );
+                let _ = turn::turn(Unit::Music, now_ms, || {
+                    music_loop_pass(
+                        now_ms,
+                        &mut *shell,
+                        &mut audio,
+                        &mut *card,
+                        &mut ls.card_tried,
+                    )
+                });
             }
 
             if crate::osradio::CHECKING && crate::osradio::check_over(now_ms) {
@@ -5155,14 +5227,23 @@ mod image {
                 }
                 (s, _) => s,
             });
-            let ringing = chime_pass(
-                &sound_now,
-                &mut audio,
-                &mut *ls.recording,
-                &mut *card,
-                now_ms,
-            );
+            let ringing = turn::turn(Unit::Chime, now_ms, || {
+                chime_pass(
+                    &sound_now,
+                    &mut audio,
+                    &mut *ls.recording,
+                    &mut *card,
+                    now_ms,
+                )
+            })
+            .unwrap_or(false);
             trace_mark(&mut ls, 25);
+            if back {
+                film::let_go(&mut ls, &mut *gfx, &mut *card, now_ms as u32);
+                if !film::park() {
+                    let _ = rp_logln!(RunLog, "films: the thread didn't park on the way back");
+                }
+            }
             leave_pass(
                 back,
                 &mut ls,
@@ -5196,25 +5277,32 @@ mod image {
             // reads its table from the card; the store keeps what the
             // screens show, each picture decoded at its size from the pack
             // shown, else from the default (a pulled card: no gap, no box).
-            let still = !pen_down && !shell.animating() && !shell.needs_frame() && !gfx.busy();
+            // (R1111: a frame wanted under an app with the whole screen isn't
+            // drawn until it gives the screen back: nothing moves for it)
+            let still = !pen_down
+                && !shell.animating()
+                && (!shell.needs_frame() || shell.whole())
+                && !gfx.busy();
             let rest = still || (shell.sky_live() && !pen_down && !gfx.busy());
-            organiser_pass(
-                now_ms,
-                still,
-                rest,
-                &ls.org,
-                &mut *card,
-                &mut *shell,
-                &mut ls.org_load,
-                &mut *ls.org_buf,
-                &mut ls.org_saved,
-                &mut ls.org_stall_logged,
-                &ls.org_card,
-                ls.recording.live.as_ref().map(|l| {
-                    let n = l.name.iter().position(|&b| b == 0).unwrap_or(l.name.len());
-                    &l.name[..n]
-                }),
-            );
+            let _ = turn::turn(Unit::Card, now_ms, || {
+                organiser_pass(
+                    now_ms,
+                    still,
+                    rest,
+                    &ls.org,
+                    &mut *card,
+                    &mut *shell,
+                    &mut ls.org_load,
+                    &mut *ls.org_buf,
+                    &mut ls.org_saved,
+                    &mut ls.org_stall_logged,
+                    &ls.org_card,
+                    ls.recording.live.as_ref().map(|l| {
+                        let n = l.name.iter().position(|&b| b == 0).unwrap_or(l.name.len());
+                        &l.name[..n]
+                    }),
+                )
+            });
             // The open program's card question (rp_today::cardfiles: an
             // import's list of files, a file, an export written), answered
             // here with no dock, in the RAM pool while no network answer
@@ -5256,19 +5344,29 @@ mod image {
             // frame (R541: a page's icons never pop in again); one not
             // kept is read from the card then, once.
             let mut serve = 16u8;
-            card_asks_pass(
-                card_free,
-                ahead_free,
-                serve_now,
-                shell,
-                &mut ls,
-                &mut ask_cache,
-                &mut serve,
-                &mut *card,
-                now_ms,
+            // R1111: the films, before their app's questions (it takes the
+            // memory those draw into) and before the frame (a page the
+            // shell takes back is under it by then)
+            film::pass(
+                shell, &mut ls, &mut *gfx, pc, &mut pages, &mut *card, card_free, now_ms,
             );
+            let _ = turn::turn(Unit::Card, now_ms, || {
+                card_asks_pass(
+                    card_free,
+                    ahead_free,
+                    // (the full screen's bar goes to its plane as a finger
+                    // moves it: no card in that)
+                    serve_now || shell.whole(),
+                    shell,
+                    &mut ls,
+                    &mut ask_cache,
+                    &mut serve,
+                    &mut *card,
+                    now_ms,
+                )
+            });
             if !pen_down && !shell.animating() && !gfx.busy() {
-                art_keep_pass(&mut *card, now_ms);
+                let _ = turn::turn(Unit::Card, now_ms, || art_keep_pass(&mut *card, now_ms));
             }
             trace_mark(&mut ls, 26);
             serve_now = false;
@@ -5395,19 +5493,21 @@ mod image {
                 }
             }
 
-            relay_pass(
-                &mut ls,
-                now_ms,
-                shell,
-                &mut kept,
-                &mut radar,
-                &mut *def_file,
-                &mut *maker,
-                &mut radar_job,
-                &mut *gfx,
-                &mut spans_shown,
-                &mut *card,
-            );
+            let _ = turn::turn(Unit::Relay, now_ms, || {
+                relay_pass(
+                    &mut ls,
+                    now_ms,
+                    shell,
+                    &mut kept,
+                    &mut radar,
+                    &mut *def_file,
+                    &mut *maker,
+                    &mut radar_job,
+                    &mut *gfx,
+                    &mut spans_shown,
+                    &mut *card,
+                )
+            });
             trace_mark(&mut ls, 30);
             // The link's state for the open program: up, or down past the
             // grace (no relay yet, the cable out, no USB at all).
@@ -5667,7 +5767,7 @@ mod image {
                 .is_some_and(|v| pages[usize::from(v.tab)].is_some());
             let layer_down = ls.shown_tab.is_some() && !want_held;
             // a frame built ahead (K9) is the loop's frame until handed in
-            if !ls.frame_prepared {
+            if !ls.frame_prepared && !shell.whole() {
                 plane_pass(
                     pc,
                     pages_ready,
@@ -5888,6 +5988,8 @@ mod image {
                 &mut *ahead,
                 &mut held,
             );
+            // (an app with the whole screen: nothing of the shell's drawn)
+            let held = held || shell.whole();
             // The screen recorder (R554): the carousel's changes and faces
             // (R576; its notes dropped while none runs), the layer and the
             // 3D area as shown, the time so far, the ring written out while
@@ -5927,13 +6029,19 @@ mod image {
                     now_ms,
                 );
             }
-            if commit.is_some() || (shell.needs_frame() || ring_due) && !ls.revealing {
+            // (R1111: an app with the whole screen: no frame of the shell's
+            // is waited for)
+            let whole = shell.whole();
+            if whole {
+                pending = None;
+            }
+            if commit.is_some() || (shell.needs_frame() && !whole || ring_due) && !ls.revealing {
                 ls.want_ticks.get_or_insert_with(rt::ticks);
             } else {
                 ls.want_ticks = None;
             }
             // (R777) a wanted frame held this pass, by what
-            if commit.is_some() || shell.needs_frame() || ring_due {
+            if commit.is_some() || shell.needs_frame() && !whole || ring_due {
                 let k = if ls.revealing && commit.is_none() {
                     Some(3)
                 } else if gfx.busy() {
@@ -6133,6 +6241,8 @@ mod image {
             // Never past the next check-in: sleeping through the loader's
             // run limit returns us to it (or worse, the watchdog resets).
             let wait_ms = wait_ms.min(rt::check_in_every_ms()).max(1);
+            // (R1111) a film's next work
+            let wait_ms = wait_ms.min(film::soon());
             // (R805) the radio's set-up is between two commands: its next
             // answer is a few milliseconds away
             let wait_ms = if BT_RISING.with(|r| *r) { 1 } else { wait_ms };

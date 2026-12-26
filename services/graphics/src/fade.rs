@@ -101,7 +101,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         {
             return Err(NoFade::Busy);
         }
-        if self.layer().is_some() {
+        if self.layer().is_some() || self.plane_lent {
             return Err(NoFade::Layer);
         }
         if self.open().is_some() {
@@ -178,8 +178,58 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         Some(self.when_line(start, clock))
     }
 
+    /// Whether the graphics plane is alone on screen, or the video plane is
+    /// only set up, unseen: nothing of a fade or an opening in depth to end
+    /// before a frame that needs the planes.
+    #[must_use]
+    pub const fn planes_alone(&self) -> bool {
+        !matches!(self.fade, Some(Fade::Fading(_))) && !self.two_d.depth_shown()
+    }
+
+    /// The planes back to one before a frame, a scene or a commit that needs
+    /// them (a tap during the look's fade; anything that ends an app's
+    /// opening part-way): `true` if they are. Else it is begun as a job of
+    /// its own, done on the next flip lines: the caller asks again once
+    /// [`Self::busy`] is over, asleep meanwhile. (Ended where the scan
+    /// stood, the fade showed one mixed refresh; an opening spun for the
+    /// lines, up to a refresh of the CPU.)
+    pub fn planes_clear<C: Clock>(&mut self, clock: &mut C) -> bool {
+        if self.planes_alone() {
+            return true;
+        }
+        if self.job == Job::None {
+            self.job = Job::Clear;
+            self.poll_job(clock);
+        }
+        self.planes_alone()
+    }
+
+    /// [`Self::planes_clear`] for a 2D frame: an opening in depth's own
+    /// frames go on; any other's planes are cleared first.
+    pub(crate) fn make_way<C: Clock>(&mut self, frame: &rp_draw::Frame, clock: &mut C) -> bool {
+        let ends = matches!(self.fade, Some(Fade::Fading(_))) || self.two_d.ends_depth(frame);
+        !ends || self.planes_clear(clock)
+    }
+
+    /// [`Job::Clear`]'s step.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(crate) fn clear_poll<C: Clock>(&mut self, clock: &mut C) -> Step {
+        let (start, end) = super::FLIP_LINES;
+        if !self.planes_alone()
+            && self.scan().is_some()
+            && let Some(wait) = self.reach_line(start, end, clock)
+        {
+            return wait;
+        }
+        self.job = Job::None;
+        self.fade_end();
+        self.two_d.depth_end();
+        Step::Idle
+    }
+
     /// Ends the fade: the video plane off (parked, its clock off). At once:
-    /// a frame after the fade's first is about to draw into the old picture.
+    /// the caller is on the flip lines, or the plane isn't on yet.
     // Control code, once a pass or a look change: held to size (R427's
     // class), out of line so the frame paths stay as they were.
     #[cfg_attr(target_os = "none", optimize(size))]
@@ -213,11 +263,10 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     }
 
     /// The fade's frame is about to flip: the old picture's plane on first,
-    /// on the flip lines both (the caller flips at once), so the old look
-    /// stays what is seen.
+    /// so the old look stays what is seen. The caller is on the flip lines
+    /// and flips at once.
     pub(crate) fn fade_rise(&mut self) {
         if self.fade == Some(Fade::Drawn) {
-            self.two_d.wait_flip_lines();
             let (e, _) = self.two_d.parts();
             let v = e.regs.read32(lreg::VSCADR);
             e.regs.write32(lreg::VSCADR, v | 1 << 31);

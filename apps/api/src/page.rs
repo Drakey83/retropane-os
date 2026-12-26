@@ -27,7 +27,7 @@ pub struct Surface<H: Copy + PartialEq, const N: usize> {
     /// the list at rest).
     pub spots: Hits<H, N>,
     /// The fixed targets over the page (screen rows).
-    pub dots: Hits<H, 12>,
+    pub dots: Hits<H, 16>,
     /// The D-pad's focus.
     pub fsel: Option<H>,
     /// The target under the pen.

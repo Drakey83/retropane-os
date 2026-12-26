@@ -420,6 +420,36 @@ fn an_exiting_owner_passes_its_mutexes_on() {
 }
 
 #[test]
+fn a_faulted_unit_gives_back_what_it_took_and_no_more() {
+    let mut s = sched();
+    let low = s.create(2, 200).unwrap();
+    assert_eq!(s.schedule(0), Some(low));
+    let outer = s.create_mutex(false).unwrap();
+    let inner = s.create_mutex(false).unwrap();
+    let other = s.create_mutex(false).unwrap();
+    assert_eq!(s.wait(outer, None), Ok(Some(WaitResult::Signalled)));
+    let before = s.holds();
+    // taken inside the unit, one of them twice
+    assert_eq!(s.wait(inner, None), Ok(Some(WaitResult::Signalled)));
+    assert_eq!(s.wait(inner, None), Ok(Some(WaitResult::Signalled)));
+    let high = s.create(2, 90).unwrap();
+    assert_eq!(s.schedule(1), Some(high));
+    // another thread's hold is never this one's to give
+    assert_eq!(s.wait(other, None), Ok(Some(WaitResult::Signalled)));
+    assert_eq!(s.wait(inner, None), Ok(None));
+    assert_eq!(s.schedule(2), Some(low));
+    assert_eq!(s.priority(low), 90, "lent by the waiter");
+    // the unit faults here
+    assert!(s.let_go(before), "a waiter was ready");
+    assert_eq!(s.mutex_owner_of(inner), Some(high), "handed on");
+    assert_eq!(s.mutex_owner_of(outer), Some(low), "taken before it: kept");
+    assert_eq!(s.mutex_owner_of(other), Some(high));
+    assert_eq!(s.priority(low), 200, "the lent priority given back");
+    assert_eq!(s.schedule(3), Some(high));
+    assert!(!s.let_go(u64::MAX), "nothing new: nothing given back");
+}
+
+#[test]
 fn mutexes_are_not_events() {
     let mut s = sched();
     let a = s.create(2, NORMAL).unwrap();

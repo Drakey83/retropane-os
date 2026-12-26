@@ -170,6 +170,40 @@ what is parked; ADRs keep the votes on architecture.
   november?"; "I already said so"): work goes to GitHub and a PR to main
   after `cargo xtask ci` passes, not kept on the PC for weeks.
 
+## What works with no card in
+
+The owner's rulings in one table (2026-12-25: "some features get cut or
+changed if there is no SD card available ... like we said the port for HL
+wouldnt show up and there are less icon weather options available"). The
+OS itself is whole in the flash; a card adds choices and big extras. Look
+here before asking him what the ROM rule covers.
+
+**The rule in his words (2026-12-25):** "I want a defalt theme, defult
+font, default weather icon, default icon pack, default pack, everything
+like that, the base funtionality, to all install and work out of box on
+when installed on the ROM, but once an SD or CF card is inserted I want it
+to be able to open up new features that will add extra funtionality and
+customization through what is going to be a full screen app app store".
+So the flash holds one default of each kind; the rest comes with a card,
+through the store.
+
+| Part | No card in | With an SD or CF card | Decided in |
+|---|---|---|---|
+| The OS, its drivers, settings and its own apps | All of it works, from flash | The same | [ADR-0018](../adr/0018-optional-packs.md) |
+| Weather icons | VClouds only; Settings says more packs need a card | The owner's packs and the user's own | [weather.md](weather.md), [weather-rule0.md](weather-rule0.md) P2a |
+| Wallpapers | One default, and the one last picked (copied into flash) | All ten, and the user's pictures | [ui.md](ui.md) "Where they live" |
+| Fonts | One (Didact Gothic), and the one last picked | The font packs | [ui.md](ui.md) "Fonts the same way" |
+| Themes and the desktop's icons | One default of each | More from the store | the owner, 2026-12-25 |
+| The store, a full-screen app (later) | To design: what it shows with no card in | Opens the extras: apps, ports, packs, icons, themes | the owner, 2026-12-25; R1137 |
+| Game ports (Half-Life and the rest) | The Start entry is hidden | Shown; the game's files are the user's own | [porting-guide.md](porting-guide.md), R251, R258 |
+| Keyboard layouts | All of them, in the OS | The same | the owner, 2026-12-25 (10.B) |
+| Radio stations | All 64,785, in the OS | The same | the owner, 2026-12-25 (23.A) |
+| Optional apps and packs | None by default; ADR-0018 also allows a pack in flash: a question for the store's design | Installed there | [apps-and-packs.md](apps-and-packs.md) §5, ADR-0018 |
+
+So "put it on the card" is never the way to save space on the OS's own
+parts, and the extras above never count against the flash. A new feature
+says which row it belongs to; one that fits none is the owner's to place.
+
 ## The game ports
 
 - **Half-Life in the OS as its showcase** (2026-11-15), started in **Game

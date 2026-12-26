@@ -158,6 +158,7 @@ pub mod snap;
 pub mod swapfile;
 pub mod syscard;
 pub mod trail;
+pub mod units;
 
 use rp_draw::Image;
 use rp_draw::pics::{Pic, Pics};

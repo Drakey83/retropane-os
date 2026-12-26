@@ -936,11 +936,7 @@ impl Shell {
                 rr.x + rr.w.saturating_sub(w) / 2,
                 rr.y + rr.h / 2 + 5,
                 label,
-                if k == 3 {
-                    super::keyboard::DONE_TEXT
-                } else {
-                    TEXT
-                },
+                TEXT,
                 word,
             );
         }
@@ -1070,11 +1066,7 @@ impl Shell {
                 rr.x + rr.w.saturating_sub(w) / 2,
                 rr.y + rr.h / 2 + 5,
                 label,
-                if k == 0 {
-                    super::keyboard::DONE_TEXT
-                } else {
-                    TEXT
-                },
+                TEXT,
                 word,
             );
         }

@@ -24,7 +24,7 @@ use rp_kernel_pe::{Image, MACHINE_ARM, PAGE, Relocations, dir, scn};
 
 /// The programs, in the Start menu's order: the name and the card file's
 /// stem (`<stem>A.PAK`, ... as `cargo xtask load` puts them).
-pub const PROGRAMS: [(&str, [u8; 5]); 9] = [
+pub const PROGRAMS: [(&str, [u8; 5]); 10] = [
     ("Calendar", *b"APCAL"),
     ("Contacts", *b"APCON"),
     ("Tasks", *b"APTSK"),
@@ -37,6 +37,8 @@ pub const PROGRAMS: [(&str, [u8; 5]); 9] = [
     ("Wireless", *b"APWLS"),
     // The full-screen Music app (R763), the pages' crate's Music app.
     ("Music", *b"APMUS"),
+    // The films on the cards (R1111).
+    ("Videos", *b"APVID"),
 ];
 
 /// The desktops that are programs (docs/design/classic-desktop.md C1):

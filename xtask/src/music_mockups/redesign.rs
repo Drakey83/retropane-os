@@ -164,7 +164,7 @@ fn stand(k: usize, size: u16) -> &'static Image {
 }
 
 /// Album `k`'s small flat cover for a row.
-fn thumb(k: usize, size: u16) -> &'static Image {
+pub(super) fn thumb(k: usize, size: u16) -> &'static Image {
     kept(format!("r813thumb{k}-{size}"), || {
         let n = f32::from(size);
         painted(size, size, |x, y| {

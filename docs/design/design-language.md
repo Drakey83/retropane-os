@@ -527,7 +527,10 @@ keeps Windows Mobile's two softkeys and gives each one job for good:
   **Delete** (a confirmation that deletes; Back is its no),
   **Refresh** (Weather and its station: the forecast fetched again;
   added 2026-12-18 when Weather took the rule, its old right softkey
-  "Menu" now the band's three dots alone).
+  "Menu" now the band's three dots alone), **Full screen** (Videos, in
+  the mock-up the owner picked, 2026-12-25), **Sync** (LegacySync's app:
+  sync now, the owner's pick 2026-12-25,
+  [legacysync-app.md](legacysync-app.md)).
 
 Built 2026-12-18 in every app (Calendar, Contacts, Tasks, Settings,
 Wireless, Music, Calculator, Notes): Cancel became Back, Add and Set

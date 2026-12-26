@@ -1083,11 +1083,7 @@ impl Player {
             }
         }
         let bytes = (self.have - self.at) as u64;
-        let bps = if self.bitrate > 0 {
-            u64::from(self.bitrate)
-        } else {
-            128_000
-        };
+        let bps = self.live_bps();
         (
             decoded + u32::try_from(bytes * 8_000 / bps).unwrap_or(u32::MAX),
             0,
@@ -1134,15 +1130,30 @@ impl Player {
                     / u64::from(self.ds.aac.0.rate.max(1))) as u32
             }
             _ => {
-                let bps = if self.bitrate > 0 {
-                    u64::from(self.bitrate)
-                } else {
-                    128_000
-                };
+                let bps = self.live_bps();
                 (room * 8_000 / bps) as u32
             }
         };
         LIVE_MAX_MS.min(fits)
+    }
+
+    /// A live stream just opened starts with `ms` in hand: its source is no
+    /// network ([`LIVE_START_MS`] is for one).
+    pub const fn live_from(&mut self, ms: u32) {
+        self.cushion = ms;
+    }
+
+    /// A live stream's bits a second: its samples' own size, its first
+    /// frame's word, or a guess before that.
+    fn live_bps(&self) -> u64 {
+        if self.kind == Kind::Wav && self.wav.per_block == 0 && self.wav.align > 0 {
+            u64::from(self.wav.align) * 8 * u64::from(self.wav.rate)
+        } else if self.bitrate > 0 {
+            u64::from(self.bitrate)
+        } else {
+            128_000
+        }
+        .max(1)
     }
 
     /// A live stream's cushion now (ms) and the times it ran dry mid-play.

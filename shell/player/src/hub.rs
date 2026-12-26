@@ -421,7 +421,12 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
         self.station.open(url)?;
         self.station.radio();
         self.on = is_hub(url);
+        // (all of the last one's forgotten but the time: from 0 again,
+        // Music's open looked two minutes unused and closed at the next
+        // pass, R1051)
+        let now = self.hub.now;
         self.hub = Hub::new();
+        self.hub.now = now;
         Ok(())
     }
 

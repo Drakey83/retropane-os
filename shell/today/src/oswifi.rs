@@ -75,6 +75,10 @@ const _: () = assert!(
 const LEVEL_STEP: u8 = 4;
 /// Wi-Fi's power save kept on the card: one byte ([`Doze::byte`]).
 const DOZE_PATH: &str = "RetroPane/wifi/power.bin";
+/// The frame telling the access point to keep ours is gone this long after
+/// it was given to the chip (the X51v's slices waited as long:
+/// night-radios-rp-radios-5).
+const HUSH_MS: u64 = 10;
 /// *Auto* dozes this long after the OS's last exchange (a check, a ping)
 /// or the address coming (wireless.md "Power save": each change is three
 /// firmware commands and a frame, so a weather fetch's whole exchange
@@ -162,6 +166,10 @@ pub struct Wifi {
     /// What the chip was told of Bluetooth on the air (R673; `None`
     /// since its bring-up).
     bt_air: Option<bool>,
+    /// A Bluetooth search wants the air (R673); and the access point told
+    /// to keep our frames for it, since when (ms).
+    hush: bool,
+    hushed: Option<u64>,
     /// R850's trial: the receive filter set to our network only.
     rx_ours: bool,
     /// The lease while [`Phase::Up`] (the connection check's router and
@@ -334,6 +342,8 @@ impl Wifi {
             join_at: 0,
             addr: [0; 4],
             bt_air: None,
+            hush: false,
+            hushed: None,
             rx_ours: false,
             light: (0, 0, 0),
             light_at: (0, 0),
@@ -405,6 +415,23 @@ impl Wifi {
         self.rx_ours = ours;
         let got = r.rx_ours_only(ours);
         let _ = rp_logln!(RunLog, "wi-fi: ours-only {ours}: {}", got.is_ok());
+    }
+
+    /// A Bluetooth search wants the air or not (R673), every pass: while it
+    /// does, the access point keeps our frames and nothing of ours is sent
+    /// (a data frame says "awake").
+    pub fn hush(&mut self, on: bool) {
+        self.hush = on;
+    }
+
+    /// Whether joined, and whether quiet for a search at `now` (the frame
+    /// that said so gone).
+    pub fn quiet(&self, now: u64) -> (bool, bool) {
+        let up = self.phase == Phase::Up;
+        let quiet = self
+            .hushed
+            .is_some_and(|t| now.saturating_sub(t) >= HUSH_MS);
+        (up, up && quiet)
     }
 
     /// Bluetooth's radio powered or not (R673): the chip's combo mode
@@ -1597,6 +1624,7 @@ impl Wifi {
         self.proxy = rp_player::stream::Proxy::new(p.host(), p.port);
         self.bss = Some(bss);
         self.joined_at = None;
+        self.hushed = None;
         self.join_at = now;
         self.phase = Phase::Join { at: now };
         if let Some(r) = self.radio.as_mut() {
@@ -1663,7 +1691,18 @@ impl Wifi {
         } else {
             0
         };
-        if doze != r.dozing() || every != r.every() {
+        // R673: a search's slice: told to keep our frames (dozing already, it
+        // does), and awake behind it
+        let hush = self.hush && s.up();
+        if hush != self.hushed.is_some() {
+            self.hushed = hush.then_some(now);
+            if !r.dozing()
+                && let Some(n) = s.doze_frame(hush, out)
+            {
+                let _ = rp_wifi::radio::Air::send(r, &out[..n]);
+            }
+        }
+        if !hush && (doze != r.dozing() || every != r.every()) {
             let was = r.dozing();
             let told = r.power_save_every(self.aid, doze, every);
             if told.is_ok()
@@ -1711,7 +1750,7 @@ impl Wifi {
             },
             &mut self.counts,
         );
-        if station {
+        if station && !hush {
             while let Some((to, et, n)) = crate::osradio::poll(now, rx) {
                 if let Some(m) = s.send(to, et, &rx[..n], out) {
                     let _ = rp_wifi::radio::Air::send(r, &out[..m]);
@@ -1719,7 +1758,7 @@ impl Wifi {
             }
         }
         if let Some(c) = check.as_mut() {
-            while let Some((to, et, n)) = c.poll(now, rx) {
+            while !hush && let Some((to, et, n)) = c.poll(now, rx) {
                 if let Some(m) = s.send(to, et, &rx[..n], out) {
                     let _ = rp_wifi::radio::Air::send(r, &out[..m]);
                 }
@@ -1736,7 +1775,7 @@ impl Wifi {
             }
         }
         if let Some((pg, told)) = ping.as_mut() {
-            while let Some((to, et, n)) = pg.poll(now, rx) {
+            while !hush && let Some((to, et, n)) = pg.poll(now, rx) {
                 if let Some(m) = s.send(to, et, &rx[..n], out) {
                     let _ = rp_wifi::radio::Air::send(r, &out[..m]);
                 }

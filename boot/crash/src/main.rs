@@ -70,6 +70,18 @@ pub enum Kind {
 /// moment.
 pub const BOARD: bool = option_env!("RP_CRASH_BOARD").is_some();
 
+/// Built with `RP_CRASH_BOARD_DOCKED`: the same for an X51v with nobody
+/// beside it (quality audit C39's crash on the device). Only what the OS
+/// changes there every day: the backlight, the gamma table, the 3D clock
+/// and the decoder's clock on or off, their dividers kept. No CPLD bit:
+/// the amplifier could pop, and `0x1C` bit 2 is not proven.
+pub const BOARD_DOCKED: bool = option_env!("RP_CRASH_BOARD_DOCKED").is_some();
+
+/// Built with `RP_CRASH_DEAD_TIMER` (quality audit C126): the OS timer
+/// stands still for this image from just before the crash, and the crash
+/// must still get home. The loader reads the real timer again.
+pub const DEAD_TIMER: bool = option_env!("RP_CRASH_DEAD_TIMER").is_some();
+
 /// The crash this build makes, from the build switches (the first set wins,
 /// in the order data, prefetch, undefined, SWI, run limit).
 pub const KIND: Kind = if option_env!("RP_CRASH_DATA").is_some() {
@@ -96,7 +108,7 @@ mod image {
     use rp_drv_pxa_uart::PxaUart;
     use rp_hal_pxa27x::rt;
 
-    use super::{BOARD, EIGHT, KIND, Kind, MARKER, UNMAPPED};
+    use super::{BOARD, BOARD_DOCKED, DEAD_TIMER, EIGHT, KIND, Kind, MARKER, UNMAPPED};
 
     /// `RP_CRASH_BOARD`: every kind of kept board state changed (see
     /// [`BOARD`]); `regs` the 2700G's window.
@@ -136,6 +148,38 @@ mod image {
         );
     }
 
+    /// `RP_CRASH_BOARD_DOCKED`: see [`BOARD_DOCKED`]. What was found is
+    /// logged beside what was written.
+    fn change_docked(regs: &mut rp_hal_pxa27x::Mmio) {
+        use rp_drv_mbx_display::{clock, reg};
+        use rp_drv_mved::{M24CLK, m24clk_on};
+        use rp_hal_api::RegisterBus;
+        let duty = rt::take_pwm0().map(|mut p| {
+            let was = p.read32(rp_drv_pxa_pwm::reg::DCR);
+            p.write32(rp_drv_pxa_pwm::reg::DCR, was / 2);
+            (was, p.read32(rp_drv_pxa_pwm::reg::DCR))
+        });
+        let g = regs.read32(reg::GFXGAM0);
+        regs.write32(reg::GFXGAM0, g ^ 0x0001_0101);
+        let m = regs.read32(clock::MBXCLK);
+        let other = if clock::has_3d(m) {
+            clock::two_d_only(m)
+        } else {
+            clock::with_3d(m)
+        };
+        clock::restore(regs, other);
+        let v = regs.read32(M24CLK);
+        regs.write32(M24CLK, if v & 1 == 0 { m24clk_on(v) } else { v & !1 });
+        let _ = writeln!(
+            rp_hal_x51v::devices::RunLog,
+            "{MARKER}: the board changed, (found, now): the backlight's duty {duty:x?}, gamma word 0 ({g:x}, {:x}), MBXCLK ({m:x}, {:x}), M24CLK ({v:x}, {:x})",
+            regs.read32(reg::GFXGAM0),
+            regs.read32(clock::MBXCLK),
+            regs.read32(M24CLK)
+        );
+        rp_hal_x51v::cardsink::flush();
+    }
+
     rp_image::entry!(main);
 
     fn main() -> ! {
@@ -151,10 +195,17 @@ mod image {
         if KIND != Kind::Panic {
             rt::init_mmu();
             guarded_faults();
+        } else if DEAD_TIMER {
+            rt::init_mmu();
         }
         if let Some((mut regs, _vram)) = rp_image::take_mbx() {
             if BOARD {
                 change_board(&mut regs);
+            }
+            if BOARD_DOCKED {
+                change_docked(&mut regs);
+                // The plane is left alone: Windows Mobile's own is there.
+                crash()
             }
             let wm = Plane {
                 offset: 0,
@@ -162,6 +213,24 @@ mod image {
             };
             Display::new(regs).enable(&X51V_VGA, &wm);
         }
+        if DEAD_TIMER {
+            // the scratch area is nobody else's in this image
+            let dead = rt::dead_timer_probe(rp_hal_x51v::devices::SCRATCH_BASE as u32);
+            let t = rt::ticks();
+            let still = (0..100_000).all(|_| rt::ticks() == t);
+            let _ = writeln!(
+                rp_hal_x51v::devices::RunLog,
+                "{MARKER}: the timer stands still: {}",
+                dead && still
+            );
+        }
+        crash()
+    }
+
+    /// The crash this build makes. In `main`'s own frame, so the run
+    /// limit's chain is `spin`, then `main` (`emu-crash` checks it).
+    #[inline(always)]
+    fn crash() -> ! {
         match KIND {
             Kind::Panic => panic!("deliberate test panic"),
             Kind::DataAbort => {
@@ -204,6 +273,38 @@ mod image {
         let mut ran = false;
         let clean = rt::guarded(&mut || ran = true) && ran;
         let kept = core::hint::black_box(canary) == 0x5AFE_C0DE;
+        rp_image::catch_panics();
+        // R847: what a faulted call held is free again; a call inside
+        // another is its own (the fault comes back to it, the outer one
+        // still armed); a panic inside one ends it as a fault does.
+        static HELD: rt::Global<u32> = rt::Global::new(1);
+        static LENT: rt::Lend<u32> = rt::Lend::new();
+        let _ = LENT.put(2);
+        let probe = || {
+            let _ = core::hint::black_box(rt::fault_probe(core::hint::black_box(UNMAPPED)));
+        };
+        let held = !rt::guarded(&mut || {
+            HELD.with(|_| LENT.with(|_| probe()));
+        });
+        let again = HELD.with(|v| *v) == 1 && LENT.with(|v| *v) == Some(2);
+        let (mut inner, mut outer) = (false, false);
+        let nested = !rt::guarded(&mut || {
+            HELD.with(|_| inner = !rt::guarded(&mut || probe()));
+            outer = true;
+            probe();
+        }) && inner
+            && outer;
+        let panicked = !rt::guarded(&mut || {
+            HELD.with(|_| panic!("a guarded call's test panic"));
+        });
+        let (nk, _) = rt::guarded_fault();
+        let after = HELD.with(|v| *v) == 1 && !rt::in_guarded();
+        let _ = writeln!(
+            rp_hal_x51v::devices::RunLog,
+            "{MARKER}: guarded holds (R847): free after a fault {}, a call inside another its own {nested}, a panic caught {panicked} ({}), free after it {after}",
+            held && again,
+            nk.name()
+        );
         let _ = writeln!(
             rp_hal_x51v::devices::RunLog,
             "{MARKER}: guarded calls (R694): data abort caught {data}, prefetch abort caught {prefetch} ({} at {ppc:#010x}), undefined caught {undefined} ({}), a clean call returned {clean}, the caller's values kept {kept}",

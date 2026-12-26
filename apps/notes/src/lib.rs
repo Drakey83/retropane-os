@@ -3011,7 +3011,7 @@ impl Notes {
                         x: ix,
                         y: iy as i16,
                         pic,
-                        color: colour,
+                        color: kit::keep(colour),
                     });
                 }
             }

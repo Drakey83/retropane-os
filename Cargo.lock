@@ -234,6 +234,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-app-videos"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+]
+
+[[package]]
 name = "rp-app-wireless"
 version = "0.0.0"
 dependencies = [
@@ -468,6 +478,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-ce"
+version = "0.0.0"
+dependencies = [
+ "rp-ce-api",
+ "rp-hal-ce",
+ "rp-hal-user",
+ "rp-kernel-pe",
+]
+
+[[package]]
+name = "rp-ce-api"
+version = "0.0.0"
+
+[[package]]
 name = "rp-ce-setup"
 version = "0.0.0"
 dependencies = [
@@ -586,6 +610,13 @@ name = "rp-devdb"
 version = "0.0.0"
 dependencies = [
  "rp-hid",
+]
+
+[[package]]
+name = "rp-devlink"
+version = "0.0.0"
+dependencies = [
+ "rp-crypto",
 ]
 
 [[package]]
@@ -822,6 +853,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-film-program"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-user",
+ "rp-mpeg4",
+ "rp-video",
+]
+
+[[package]]
 name = "rp-flac"
 version = "0.0.0"
 dependencies = [
@@ -913,6 +953,16 @@ name = "rp-hal-cabi"
 version = "0.0.0"
 dependencies = [
  "rp-hal-pxa27x",
+]
+
+[[package]]
+name = "rp-hal-ce"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-api",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-heap",
 ]
 
 [[package]]
@@ -1409,6 +1459,7 @@ dependencies = [
  "rp-app",
  "rp-audio",
  "rp-decode-call",
+ "rp-drv-mved",
  "rp-fat",
  "rp-flac",
  "rp-hal-api",
@@ -1419,6 +1470,7 @@ dependencies = [
  "rp-net",
  "rp-opus",
  "rp-pim",
+ "rp-video",
  "rp-voice",
  "rp-vorbis",
 ]
@@ -1498,15 +1550,18 @@ dependencies = [
 name = "rp-power"
 version = "0.0.0"
 dependencies = [
+ "rp-bt-x51v",
  "rp-drv-battmeter",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
  "rp-drv-pxa-gpio",
  "rp-drv-pxa-pwm",
+ "rp-drv-tsc2046",
  "rp-hal-api",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
+ "rp-wifi-x51v",
 ]
 
 [[package]]
@@ -1764,6 +1819,7 @@ dependencies = [
  "rp-drv-cf",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
+ "rp-drv-mved",
  "rp-drv-pxa-gpio",
  "rp-drv-pxa-i2s",
  "rp-drv-pxa-keypad",
@@ -1802,6 +1858,7 @@ dependencies = [
  "rp-tls-relay",
  "rp-touch-cal",
  "rp-usbhost",
+ "rp-video",
  "rp-vorbis",
  "rp-vram-map",
  "rp-weather",
@@ -1888,6 +1945,7 @@ version = "0.0.0"
 dependencies = [
  "rp-aac",
  "rp-drv-mved",
+ "rp-hal-mem",
  "rp-mp3",
  "rp-mpeg4",
 ]
@@ -2219,6 +2277,7 @@ dependencies = [
  "rp-app-notes",
  "rp-app-settings",
  "rp-app-tasks",
+ "rp-app-videos",
  "rp-app-wireless",
  "rp-bt",
  "rp-capture",
@@ -2235,6 +2294,7 @@ dependencies = [
  "rp-hal-api",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
+ "rp-hublink",
  "rp-inflate",
  "rp-kernel-mm",
  "rp-kernel-pe",

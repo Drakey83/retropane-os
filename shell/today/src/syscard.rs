@@ -107,7 +107,8 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     b[LISTS] = u8::from(s.slide_lists);
     // What Start leaves out, in the lists' spare bytes (zeros before it
     // was kept: nothing left out).
-    b[LISTS + 1..LISTS + 3].copy_from_slice(&s.start_hidden.to_le_bytes());
+    b[LISTS + 1..LISTS + 3]
+        .copy_from_slice(&rp_app::system::start_kept(s.start_hidden).to_le_bytes());
     // The keyboard's size, in the last of them (zero: Small).
     b[LISTS + 3] = s.keys as u8;
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
@@ -165,7 +166,7 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
             rp_app::system::Buttons::of(&b[BUTTONS..POWER])
                 .unwrap_or(rp_app::system::Buttons::DEFAULT),
             b[LISTS] == 1,
-            u16::from_le_bytes([b[LISTS + 1], b[LISTS + 2]]) & rp_app::system::START_HIDEABLE,
+            rp_app::system::start_from_kept(u16::from_le_bytes([b[LISTS + 1], b[LISTS + 2]])),
             rp_app::system::KeySize::of(b[LISTS + 3]),
         ),
     ))

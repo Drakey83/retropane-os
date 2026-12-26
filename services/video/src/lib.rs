@@ -7,10 +7,11 @@
 //! software twin (`rp_drv_mved::twin`). [`play`] is the engine
 //! (ADR-0042); [`ahead`] its reading and [`sound`] its samples.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_os = "none", no_std)]
 #![forbid(unsafe_code)]
 
 pub mod ahead;
+pub mod call;
 pub mod clip;
 pub mod draw;
 pub mod play;

@@ -111,7 +111,9 @@ pub struct AskCache<'a> {
 /// keep.
 fn key_of(what: &[u8], words: &[u8]) -> Option<([u8; KEY], u8)> {
     let n = what.len() + 1 + words.len();
-    if n > KEY {
+    // (the films are the shell's own list, whole only once both cards were
+    // walked: never kept)
+    if n > KEY || words == b"vid" {
         return None;
     }
     let mut k = [0u8; KEY];

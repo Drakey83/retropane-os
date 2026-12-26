@@ -1237,7 +1237,11 @@ pub(super) fn pen_record(
     // With no card log the lines have the run log's 64 KiB alone, and the
     // run's own words come after them (R990: 3,042 samples filled it in
     // emu-today, and all it said from there on was lost).
-    let most = if rp_hal_x51v::cardsink::current().is_some() {
+    // The emulator's film check reads the run log alone, card log or not
+    // (2026-12-25: 2,311 samples filled it, and its last lines were lost).
+    let most = if rp_hal_x51v::cardsink::current().is_some()
+        && option_env!("RP_TODAY_FILM_TWIN").is_none()
+    {
         RECORD
     } else {
         RECORD_IN_RAM

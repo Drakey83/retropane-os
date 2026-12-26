@@ -1012,6 +1012,73 @@ pub fn boot_loader_btpower(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The power run nobody watches (`rp-power` with `RP_POWER_DOCKED`) under
+/// the loader: every step reached, every check passed, back by itself. The
+/// battery, the thermistor and the charger are not in the model, so their
+/// numbers mean nothing here (docs/hw/emulator.md).
+pub fn boot_loader_power(root: &Path) -> Result<(), String> {
+    power_run(root, "RP_POWER_DOCKED", "RETROPANE-POWER-DOCKED: ", "5")?;
+    // The standby run (R136, R372): the owner present on the device. The
+    // model stops the core at PWRMODE 2 until an interrupt, but its timer
+    // goes on and any interrupt ends it: the registers put back, the alarm
+    // and the image's way through are what this shows, never the wake.
+    power_run(root, "RP_POWER_STANDBY", "RETROPANE-POWER-STANDBY: ", "4")?;
+    // The watched run (R659), held for a second a state: every part turned
+    // off and back on once here before the owner stands by for it.
+    power_run(root, "RP_POWER_QUICK", "RETROPANE-POWER-WATCHED: ", "6")?;
+    eprintln!(
+        "    power OK: the watched run's parts off one after another and back; the docked run's steps with no clock changed, sleeps ended by the clock's alarm; four standbys ended by it with every power register put back; back at the loader"
+    );
+    Ok(())
+}
+
+/// One `rp-power` variant under the loader: its last line says `steps`
+/// steps, none bad, and the loader has the X51v again.
+fn power_run(root: &Path, env: &str, marker: &'static str, steps: &str) -> Result<(), String> {
+    let image = super::variant_image_envs(root, "rp-power", &[(env, "1")])?;
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let args = super::wm_cpld_table_args();
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &extra,
+            input: Some((&frame, marker)),
+            during: None,
+            then: Some("RPL END"),
+            timeout: BOOT_TIMEOUT + Duration::from_secs(180),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("power: no run log after the image returned")?;
+    if std::env::var_os("RP_EMU_SHOW").is_some() {
+        eprintln!("{log}");
+    }
+    // The model's clock ORs `RTSR`'s enables in and never clears one
+    // (pxa2xx.c, `pxa2xx_rtc_write`): that check alone may fail here, and
+    // must pass on the X51v.
+    let bad = log
+        .lines()
+        .filter(|l| l.starts_with("  BAD ") && !l.contains("the alarm's enable put back"))
+        .count();
+    if super::crashed(log) || bad != 0 || !log.contains(&format!("{marker}{steps} steps, ")) {
+        return Err(format!("power: a check failed or it crashed:{log}"));
+    }
+    Ok(())
+}
+
 /// Both radios alone (`rp-radios`, the night of 2026-12-24) under the
 /// loader: both off at the hand-over, the network in the sealed store as
 /// the Wireless app keeps it (a made device key, a fixed nonce: a test
@@ -2999,6 +3066,23 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
                 "crash {switch}: a fault in a guarded call did not come back as one (R694):{log}"
             ));
         }
+        // R847: what a faulted call held is free, a call inside another
+        // comes back by itself, and a panic ends the call, not the image.
+        let holds = "guarded holds (R847): free after a fault true, a call inside another its \
+                     own true, a panic caught true (Panic), free after it true";
+        let Some((caught, crash)) = log
+            .split_once(holds)
+            .filter(|(before, _)| before.contains("PANIC a guarded call's test panic"))
+        else {
+            return Err(format!(
+                "crash {switch}: a guarded call's holds, nesting or panic went wrong (R847):{log}"
+            ));
+        };
+        // The caught panic says its own calls, one line of them; the
+        // image's crash, after it, says its own below.
+        let elf = image.with_extension("elf");
+        let caught_as = format!("{switch}, its caught panic");
+        check_chain(root, &elf, caught, &caught_as, None, (MAIN, false))?;
         // The SPSR names the mode the fault came from (quality audit C44:
         // the abort entries reported 0, on the X51v): an image runs in SVC
         // or SYS mode.
@@ -3023,7 +3107,7 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
             .split(line)
             .nth(1)
             .and_then(|rest| u32::from_str_radix(rest.strip_prefix("0x")?.get(..8)?, 16).ok());
-        check_chain(root, &image.with_extension("elf"), log, switch, at, want)?;
+        check_chain(root, &elf, crash, switch, at, want)?;
         eprintln!(
             "    crash path OK: `{}` came back to the loader as a crash",
             line.trim_end()
@@ -3049,7 +3133,113 @@ pub(crate) const BOARD_KINDS: [&str; 6] = [
 /// loader, recording the board at its first start, must put each kind back
 /// on the return and read it back as recorded.
 pub(crate) fn crash_board(root: &Path, loader: &Path) -> Result<(), String> {
-    let image = variant_image(root, "rp-crash", ("RP_CRASH_BOARD", "1"))?;
+    crash_board_with(root, loader, &[("RP_CRASH_BOARD", "1")], &BOARD_KINDS)?;
+    // The unattended device runs' two images: a panic, and a spin with
+    // interrupts off that only the run limit's FIQ ends.
+    let docked = &BOARD_KINDS[2..];
+    let on = ("RP_CRASH_BOARD_DOCKED", "1");
+    crash_board_with(root, loader, &[on], docked)?;
+    crash_board_with(root, loader, &[on, ("RP_CRASH_RUN_LIMIT", "1")], docked)?;
+    crash_dead_timer(root, loader)?;
+    loader_without_tick(root)
+}
+
+/// C126: a loader the timer's interrupt never reaches still closes a
+/// crashed run's log, says so in it, and its loop still runs seconds later.
+fn loader_without_tick(root: &Path) -> Result<(), String> {
+    let loader = super::variant_image_envs(root, "rp-loader", &[("RP_LOADER_LOSE_TICK", "1")])?;
+    let image = raw_image(root, "rp-crash")?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    // Long past the 50 ms after which its loop would sleep on the tick.
+    let quiet = || {
+        guest_hold(
+            &mut crate::screen::Monitor::connect(monitor_port())?,
+            4000,
+            "loader without its tick",
+        )
+    };
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&frame, "RPL END")),
+            during: Some(&quiet),
+            then: None,
+            timeout: BOOT_TIMEOUT,
+        },
+    )
+    .map_err(|e| format!("loader without its tick: {e}"))?;
+    let (_, log) = output
+        .rsplit_once("RPL LOG")
+        .ok_or_else(|| format!("loader without its tick: no run log:{output}"))?;
+    for want in ["the timer's interrupt does not come", "[the image crashed"] {
+        if !log.contains(want) {
+            return Err(format!("loader without its tick: no `{want}`:{log}"));
+        }
+    }
+    let ready = log
+        .split_once("RPL END")
+        .map_or(0, |(_, after)| after.matches(LOADER_MARKER).count());
+    if ready < 2 {
+        return Err(format!(
+            "loader without its tick: {ready} READY lines in the 4 s after the log: its loop stopped:{log}"
+        ));
+    }
+    eprintln!("    loader without its tick OK: closed the log, said so, {ready} READY lines after");
+    Ok(())
+}
+
+/// C126: a crash gets home with the OS timer standing still in the image
+/// (every timed wait on the crash path must end without it).
+fn crash_dead_timer(root: &Path, loader: &Path) -> Result<(), String> {
+    let image = super::variant_image_envs(root, "rp-crash", &[("RP_CRASH_DEAD_TIMER", "1")])?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let output = boot(
+        root,
+        &Boot {
+            image: loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&frame, "RETROPANE-CRASH-TEST")),
+            during: None,
+            then: Some("RPL END"),
+            timeout: BOOT_TIMEOUT,
+        },
+    )
+    .map_err(|e| format!("crash with a dead timer: {e}"))?;
+    for want in ["the timer stands still: true", "[the image crashed"] {
+        if !output.contains(want) {
+            return Err(format!("crash with a dead timer: no `{want}`:{output}"));
+        }
+    }
+    eprintln!("    crash with a dead timer OK: back at the loader");
+    Ok(())
+}
+
+/// [`crash_board`] on its own (`emu-crash` runs it with the rest).
+pub fn boot_loader_crash_board(root: &Path) -> Result<(), String> {
+    let loader = raw_image(root, "rp-loader")?;
+    crash_board(root, &loader)
+}
+
+/// [`crash_board`] for one build: `kinds` must be put back, no other.
+fn crash_board_with(
+    root: &Path,
+    loader: &Path,
+    envs: &[(&str, &str)],
+    kinds: &[&str],
+) -> Result<(), String> {
+    let image = super::variant_image_envs(root, "rp-crash", envs)?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let output = boot(
@@ -3077,8 +3267,10 @@ pub(crate) fn crash_board(root: &Path, loader: &Path) -> Result<(), String> {
         .find(|l| l.contains("board: put back"))
         .ok_or_else(|| format!("crash board: nothing put back on the return:{output}"))?;
     for kind in BOARD_KINDS {
-        if !line.contains(&format!(" {kind};")) {
-            return Err(format!("crash board: `{kind}` not put back: {line}"));
+        if line.contains(&format!(" {kind};")) != kinds.contains(&kind) {
+            return Err(format!(
+                "crash board: `{kind}` put back, or not, against {kinds:?}: {line}"
+            ));
         }
     }
     if !line.ends_with("read back: as recorded") {
@@ -3428,6 +3620,32 @@ pub fn boot_loader_os(root: &Path) -> Result<(), String> {
     )?;
     if out.contains("OS: the PC sent a command") {
         return Err(format!("os: stray bytes kept the loader:\n{out}"));
+    }
+    // (5) R694: an OS that crashes (a test image that takes a data abort) is
+    // started again from the card with nobody there, three times, then
+    // left at the crash screen, not in a loop.
+    let crash = super::variant_image(root, "rp-crash", ("RP_CRASH_DATA", "1"))?;
+    let os = std::fs::read(&crash).map_err(|e| format!("{}: {e}", crash.display()))?;
+    let manifest = crate::osbuild::manifest(&[(OS_IMAGE.to_string(), os.clone())]);
+    let crashes = scratch(root, "os-card-crash.img")?;
+    files_card(
+        &crashes,
+        &[(OS_IMAGE, &os), (OS_MANIFEST, manifest.as_bytes())],
+    )?;
+    let out = run(
+        &crashes,
+        "OS: starting from the card",
+        None,
+        // (the fourth crash's report is on the serial line before the loader
+        // is back and says READY)
+        Some("OS: it crashed, nothing is started again"),
+    )?;
+    let starts = out.matches("OS: starting from the card").count();
+    let again = out.matches("OS: it crashed, starting it again").count();
+    if starts != 4 || again != 3 {
+        return Err(format!(
+            "os: an OS that crashes was started {starts} times and said to be started again {again} times, not 4 and 3 (R694):\n{out}"
+        ));
     }
     eprintln!(
         "    os OK: the card's OS checked against its manifest ({} bytes) and started with no PC; a copy one byte off refused; a PC load during the countdown kept the loader; stray bytes did not",

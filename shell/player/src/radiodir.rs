@@ -1438,6 +1438,12 @@ pub fn song_cover_url(answer: &[u8], out: &mut [u8; 240]) -> usize {
         n += 1;
         i += 1;
     }
+    // R1142: the last number is how the file is stored. As answered, 20 of
+    // 24 songs' covers came in passes (progressive), whose first, 31 pixels
+    // a side, is all our reader takes; with a 1 all 24 came whole and sharp.
+    if out[..n].ends_with(b"-0-0.jpg") {
+        out[n - 5] = b'1';
+    }
     if out[..n].starts_with(b"http://") {
         n
     } else {
@@ -1695,8 +1701,12 @@ mod tests {
         let n = song_cover_url(a, &mut u);
         assert_eq!(
             &u[..n],
-            b"http://cdn-images.dzcdn.net/images/cover/97/250x250-000000-80-0-0.jpg"
+            b"http://cdn-images.dzcdn.net/images/cover/97/250x250-000000-80-0-1.jpg"
         );
+        // (another form of address is asked for as it was given)
+        let b = br#"{"cover_medium":"http:\/\/covers.test\/7.jpg"}"#;
+        let n = song_cover_url(b, &mut u);
+        assert_eq!(&u[..n], b"http://covers.test/7.jpg");
         assert_eq!(song_cover_url(br#"{"data":[],"total":0}"#, &mut u), 0);
     }
 

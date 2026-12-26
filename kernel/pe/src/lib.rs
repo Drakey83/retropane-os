@@ -34,8 +34,11 @@ pub const MACHINE_ARM: u16 = 0x01C0;
 /// `IMAGE_FILE_MACHINE_THUMB` (ARM with Thumb interworking: WM's ARMV4I).
 pub const MACHINE_THUMB: u16 = 0x01C2;
 
-/// Most sections an image may have (bounded, ADR-0005 rule 9).
-pub const MAX_SECTIONS: usize = 16;
+/// Most sections an image may have (bounded, ADR-0005 rule 9). Measured, not
+/// the PE format's 96: of about 1,600 Windows Mobile images the most is 18
+/// (`THPS2.exe`, whose maths routines each have one of their own); a slot
+/// costs 28 bytes wherever a parsed image is held.
+pub const MAX_SECTIONS: usize = 24;
 
 /// Why an image was refused.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,6 +145,8 @@ pub mod dir {
     pub const EXPORT: usize = 0;
     /// Imports.
     pub const IMPORT: usize = 1;
+    /// The signature. Its "RVA" is an offset in the file: it is never loaded.
+    pub const SECURITY: usize = 4;
     /// Base relocations.
     pub const BASERELOC: usize = 5;
 }
@@ -258,8 +263,10 @@ impl Image {
                 .ok_or(Error::BadLayout)?;
             prev_end = end;
         }
-        for d in &self.dirs {
-            if d.size != 0 {
+        for (i, d) in self.dirs.iter().enumerate() {
+            // (a signature lies past the sections in the file, so past the
+            // view of an image with little zeroed RAM: `rsaenh.dll`)
+            if d.size != 0 && i != dir::SECURITY {
                 let end = d.rva.checked_add(d.size).ok_or(Error::BadLayout)?;
                 if end > view_end {
                     return Err(Error::BadLayout);
@@ -623,8 +630,10 @@ pub enum Import<'a> {
     },
 }
 
-/// Longest DLL or function name the loader accepts.
-pub const MAX_NAME: usize = 64;
+/// Longest DLL or function name the loader accepts, its NUL included: C++
+/// names carry their types (MFC's reach 71 characters in the ROM's
+/// `olece300.dll`).
+pub const MAX_NAME: usize = 128;
 
 /// Calls `f(dll, import, iat_rva)` for every imported function, where
 /// `iat_rva` is the import address table slot the loader fills with the

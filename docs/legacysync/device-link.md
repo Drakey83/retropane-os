@@ -5,8 +5,10 @@ K2 encrypted (Noise XX then KK), K3 kept across resets (in the built-in
 flash at the end state, on the card as the SD-stage stand-in), K4 as described, with
 the owner's review points worked in (named Noise patterns, the RNG
 dependency, a signed partnership list, the email scope, transport-agnostic
-framing). Nothing here is built; nothing is sent to the Axim until the
-owner says go.
+framing). **Built 2026-12-25, host-tested, used by nothing yet:** the frames
+and the Noise `XX` and `KK` handshakes with the sealed session
+(`lib/devlink`, order of work steps 1 and 2 but the list's signature).
+Nothing is sent to the Axim until the owner says go.
 
 ## In plain words
 
@@ -95,8 +97,20 @@ security properties differ by pattern):
 Both: fresh ephemeral keys every session, so recording traffic and later
 stealing a long-term key doesn't reveal past sessions (forward secrecy);
 the Noise prologue carries `RPS1` and the protocol version, so a
-downgrade or a frame from another protocol fails the handshake. The
-6-digit code is the first 20 bits of an HMAC-SHA256, keyed with the
+downgrade or a frame from another protocol fails the handshake.
+
+**Open for the owner (found 2026-12-25, before any code was built):** the
+code as written below doesn't hold. A man in the middle sends the last
+`XX` message to one side after learning the other side's finished hash, so
+it can try new keys or payloads offline until 20 bits match (about a
+million tries: seconds on a PC). The usual cure (Bluetooth's numeric
+comparison) keeps the screens the same: after the handshake, sealed, the
+device commits to a random number by its hash, the PC sends its own, the
+device shows what it committed to, and the code comes from the handshake
+hash and both numbers, so each attempt is one guess in a million again. Also 20
+bits can exceed six digits: take 64 bits modulo 1,000,000.
+
+The 6-digit code is the first 20 bits of an HMAC-SHA256, keyed with the
 handshake hash, over the label "LegacySync pairing", shown as 6 decimal
 digits. Revoking a partnership (Settings) removes the PC's key, so its
 next `KK` fails and it must pair again through `XX`.

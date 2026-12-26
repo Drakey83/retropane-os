@@ -244,7 +244,7 @@ fn menu_entries_close_the_menu_and_today_says_nothing() {
     assert!(!s.menu_open());
     assert_eq!(s.notice(), None);
     tap(&mut s, START);
-    tap(&mut s, Shell::menu_entry(12)); // Settings (after Music, kit os-0031)
+    tap(&mut s, Shell::menu_entry(Shell::menu_row("Settings")));
     assert_eq!(s.notice(), Some("Not yet: Settings"));
 }
 
@@ -4197,6 +4197,9 @@ pub(crate) fn unreadable_words(
         let mut g = as_framed(s);
         s.scene(&mut g);
         s.look(&mut g);
+        if s.preview_home.is_some() {
+            s.home_over(&mut g);
+        }
         // The same frame without its words: what lies behind each (a
         // glowing word's glow blended on after, as the renderers blend
         // it with the word: as commands, nine a word, they overran the
@@ -4299,7 +4302,8 @@ pub(crate) fn unreadable_words(
                 || color >> 24 < 0x80
                 || color == weather_app::SHADOW_LIGHT
                 || color == weather_app::SHADOW_DARK
-                || color == keyboard::LIT_SHADOW
+                // (`kit::gel`'s shadow under a lit key's word)
+                || color & 0x00FF_FFFF == 0x00_1030
             {
                 continue;
             }
@@ -4493,6 +4497,31 @@ fn every_word_reads_in_both_looks() {
         bad.len(),
         bad.join("\n")
     );
+}
+
+/// R1147 (R1140's rest): what every app draws its chosen keys with, held
+/// to the same check in both looks: the blue glass is one color in both,
+/// and its words turned dark in the light look until then.
+#[test]
+fn the_words_on_a_lit_key_read_in_both_looks() {
+    use rp_app::kit;
+    fn page(f: &mut Frame, cx: &rp_app::Ctx) {
+        kit::panel(f, cx, rp_app::CONTENT);
+        let r = |y| Rect::new(24, y, 432, 52);
+        kit::chips(f, cx, r(90), &[b"DAY", b"WEEK", b"MONTH"], 1, kit::TEXT);
+        kit::gel(f, cx, r(160), b"TURN OFF TUNNEL", true);
+        kit::gel(f, cx, r(230), b"DONE", false);
+        kit::key(f, cx, r(300), kit::KeyState::On);
+        kit::text(f, 40, 322, cx.fonts.ui, kit::TEXT, b"A chosen row");
+        kit::text(f, 40, 342, cx.fonts.label, kit::DIM, b"and its note");
+        kit::foot_keys(f, cx, &[b"Sync", b"VPN"], 1);
+    }
+    let (mut bad, mut words) = (Vec::new(), 0);
+    let mut s = shell(true);
+    s.preview_home(Some(page));
+    unreadable_words(&mut s, "a page of lit keys", &mut bad, &mut words);
+    assert!(words >= 18, "only {words} words checked");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// WCAG's relative luminance of an RGB colour.
@@ -11375,4 +11404,18 @@ fn the_low_power_face_names_the_weathers_place_over_its_icon() {
         i32::from(place_y) < i32::from(icon_y),
         "over the icon: {place_y} {icon_y}"
     );
+}
+
+/// R1049 (today-0274 on the X51v: a Pause's lift waited behind its press's
+/// small moves, one a pass): the pen's waiting samples go on past a frame to
+/// draw, stop at something to do, and never lose it to a frame.
+#[test]
+fn waiting_pen_samples_stop_only_at_something_to_do() {
+    use Action::{BackToLoader, Nothing, OpenProgram, Redraw};
+    assert!(Nothing.takes_more() && Redraw.takes_more());
+    assert!(!OpenProgram(2).takes_more() && !BackToLoader.takes_more());
+    assert_eq!(Nothing.and(Redraw), Redraw);
+    assert_eq!(Redraw.and(Nothing), Redraw);
+    assert_eq!(Redraw.and(OpenProgram(2)), OpenProgram(2));
+    assert_eq!(OpenProgram(2).and(Redraw), OpenProgram(2));
 }

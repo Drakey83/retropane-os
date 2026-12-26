@@ -665,9 +665,8 @@ fn the_playing_song_shows_its_words_and_its_cover() {
     let Thumb::Made(rb) = p.lib.m.art[0] else {
         unreachable!()
     };
-    assert!(has(
-        &|c| matches!(c, Cmd::Cover { pic, color: 0xFF00_0000, .. } if *pic == rb)
-    ));
+    assert!(has(&|c| matches!(c, Cmd::Cover { pic, color, .. }
+            if *pic == rb && *color == rp_app::kit::keep(0xFF00_0000))));
     let (label, turn) = p.lib.m.label.expect("the label turned");
     assert!(has(&|c| matches!(c, Cmd::Pic { pic, .. } if *pic == label)));
     assert!(
@@ -1586,4 +1585,56 @@ fn the_music_page_asks_only_for_what_is_read_ahead_then_all_its_covers() {
     ];
     assert_eq!(before, read_ahead);
     assert_eq!(covers, [4], "its four covers in one frame");
+}
+
+/// R1143 (the owner, 2026-12-25, kit 19: "backing out of the fulscreen
+/// music app, while the radio is playing", the card said "01 Test
+/// tones.mp3, Ready: tap Play"): a station tuned in the app while the card
+/// waited behind it is on the card once it is back, with no key pressed.
+#[test]
+fn a_station_started_in_the_app_is_on_the_card_when_it_comes_back() {
+    // on the deck, and on the plain card of a card without its pieces
+    for deck in [true, false] {
+        station_from_the_app(deck);
+    }
+}
+
+fn station_from_the_app(deck: bool) {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    p.lib.m.playing = None;
+    if deck {
+        give_art(&mut p.lib, &cx);
+    }
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Ready: tap Play".to_vec()), "{t:?}");
+    // the app over it, a station tuned there; the card on the same page
+    let music = rp_app::INTENT_PAGE + MUSIC;
+    for intent in [0, music] {
+        p.lib.m.asked_player = true;
+        assert!(p.reopen(intent), "{intent}");
+        assert!(!p.lib.m.asked_player, "the player asked again");
+    }
+    for ms in (0..4_000).step_by(16) {
+        let cx = ctx_full(ms, cx.pics, None);
+        p.event(Event::Tick, &cx);
+        draw_in(&mut p, &cx);
+        while let Some(a) = p.card_ask() {
+            if a.what == b"CARDPLAY" {
+                p.net_answer(
+                    true,
+                    b"P 255 12 0 35a7c2e1 0 0 0\nQ 0 \nR p Groove FM\tOne Band - First\nV 40\n",
+                    &cx,
+                );
+            } else {
+                p.net_answer(false, b"", &cx);
+            }
+        }
+    }
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(!t.contains(&b"Ready: tap Play".to_vec()), "{t:?}");
+    assert!(
+        t.iter().any(|t| t.windows(9).any(|w| w == b"Groove FM")),
+        "the station on the card: {t:?}"
+    );
 }

@@ -1,7 +1,7 @@
 //! The library's frame and its list pages (R813, the owner's pick B):
 //! the tabs and the search key along the top, the player in a dock along
 //! the foot, both standing still while the list between them moves; Songs
-//! with each album's songs beside its sleeve; Lists, the card's playlists.
+//! is [`super::songs`]; Lists, the card's playlists.
 //!
 //! Iterate, don't imitate (rule 0): Windows Media Player Mobile's library
 //! was five menus deep with no player in sight; iTunes and Windows Media
@@ -13,8 +13,8 @@
 //! player always in reach, and only the list is drawn again as it moves.
 
 use super::media::Media;
-use super::music_app::{Host, Library, TABS, Tab, Target, VARIOUS, View, playlist_title, plural};
-use super::{SLEEVE, clock_of, join, num};
+use super::music_app::{Host, TABS, Tab, Target, VARIOUS, View, playlist_title, plural};
+use super::{SLEEVE, join, num};
 use crate::{Argb, Cmd, Ctx, FILES, Frame, Got, Key, KeyState, Rect, TEXT, Thumb, W, kit};
 use rp_app::kit::DIM;
 
@@ -40,11 +40,6 @@ pub const OPEN_VIEW: Rect = Rect::new(0, super::VIEW.y, W, DOCK.y - 4 - super::V
 /// The lists' left edge and width.
 pub const LX: u16 = 8;
 pub const LW: u16 = W - 16;
-/// A song's row beside its sleeve, the least a group is tall, and the gap
-/// between two.
-const SLIM: u16 = 44;
-const GROUP_H: u16 = 140;
-const GROUP_GAP: u16 = 5;
 /// The dock's cover, a side.
 pub const DOCK_COVER: u16 = kit::MUSIC_DOCK;
 
@@ -378,6 +373,8 @@ impl<H: Host> View<'_, H> {
                 self.s.fsel = None;
                 self.s.step_focus(k) || self.focus_foot()
             }
+            // (Songs' keys: the ⋯ over them)
+            Key::Up if from.y < view.y => self.focus_menu(),
             // the tabs, the last row: the dock over them
             Key::Down if from.y == BAR.y => false,
             Key::Up if from.y == BAR.y => {
@@ -427,7 +424,12 @@ impl<H: Host> View<'_, H> {
             .fsel
             .and_then(H::music)
             .is_some_and(|t| matches!(t, Target::Album(_)));
-        (!on_sleeve && self.focus_sleeve()) || self.focus_menu()
+        (!on_sleeve && self.focus_sleeve()) || self.focus_keys() || self.focus_menu()
+    }
+
+    /// The focus to Songs' keys over its list.
+    pub fn focus_keys(&mut self) -> bool {
+        self.focus_frame(&[H::of(Target::SongSort)], true)
     }
 
     /// The focus to the ⋯ (R864: on every page, Now Playing's too, where
@@ -496,8 +498,8 @@ impl<H: Host> View<'_, H> {
         g.bottom() + 8
     }
 
-    /// Songs: each album's songs beside its sleeve, the albums in their
-    /// order; or a search's matches.
+    /// Songs: the list as its keys have it ([`super::songs`]); or a search's
+    /// matches.
     pub fn songs_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         if self.m.lib.got != Got::Yes {
             return self.reading(f, cx, top, 0);
@@ -505,82 +507,7 @@ impl<H: Host> View<'_, H> {
         if self.m.query_n > 0 {
             return self.found_page(f, cx, top);
         }
-        let mut y = 0;
-        let (mut drawn, mut nd) = ([u8::MAX; 12], 0);
-        for i in 0..usize::from(self.m.lib.na) {
-            let al = self.m.lib.album_order[i];
-            let g = Rect::new(LX, y, LW, self.group_h(al));
-            y += g.h + GROUP_GAP;
-            if !self.near(g) {
-                continue;
-            }
-            if nd < drawn.len() {
-                drawn[nd] = al;
-                nd += 1;
-            }
-            self.group(f, cx, top, g, al);
-        }
-        self.sleeves_end(cx, &drawn[..nd]);
-        y
-    }
-
-    /// Album `al`'s group's height in Songs.
-    fn group_h(&self, al: u8) -> u16 {
-        let n = self.m.lib.albums[usize::from(al)].songs;
-        GROUP_H.max(u16::from(n) * SLIM + 8)
-    }
-
-    /// One album of Songs: its sleeve (the way to its page), its names,
-    /// its songs by track.
-    fn group(&mut self, f: &mut Frame, cx: &Ctx, top: i32, g: Rect, al: u8) {
-        self.s.panel(f, cx, g);
-        let side = kit::MUSIC_BESIDE;
-        let h = H::of(Target::Album(al));
-        self.s
-            .spot_at(Rect::new(g.x + 4, g.y + 6, side + 8, GROUP_H - 12), h);
-        let r = Rect::new(g.x + 8, g.y + 10, side, side);
-        self.sleeve(f, cx, r, al, self.s.state(h));
-        let a = self.m.lib.albums[usize::from(al)];
-        for (word, y, ink) in [(a.name.get(), 116, TEXT), (self.by(al), 132, DIM)] {
-            let font = cx.fonts.label;
-            crate::shared::fitted(f, top, g.x + 10, g.y + y, font, ink, word, 112);
-        }
-        let mut songs = [0u8; FILES];
-        let n = self.m.lib.album_songs(al, &mut songs);
-        for (j, &s) in songs[..n].iter().enumerate() {
-            let row = Rect::new(g.x + 126, g.y + 4 + j as u16 * SLIM, g.w - 130, SLIM);
-            if !self.near(row) {
-                continue;
-            }
-            let h = H::of(Target::Song(s));
-            self.s.spot_at(row, h);
-            let Some(r) = self.s.screen(row) else {
-                continue;
-            };
-            let st = match self.s.state(h) {
-                KeyState::Rest if self.m.playing.is_some_and(|p| p.n == s) => KeyState::On,
-                st => st,
-            };
-            if st != KeyState::Rest {
-                kit::row_key(f, cx, r, st);
-            }
-            if r.h != row.h {
-                continue;
-            }
-            let x = &self.m.lib.songs[usize::from(s)];
-            let mut b = [0u8; 12];
-            let tn = match x.secs {
-                0 => 0,
-                secs => clock_of(u32::from(secs), &mut b),
-            };
-            let title = match x.title.get() {
-                b"" => self.files[0].name(usize::from(s)),
-                t => t,
-            };
-            let (y, small) = (r.y + 28, cx.fonts.label);
-            kit::fitted(f, r.x + 12, y, cx.fonts.ui, TEXT, title, r.w - 84);
-            kit::right(f, r.right() - 12, y, small, DIM, &b[..tn]);
-        }
+        self.songs_list(f, cx, top)
     }
 
     /// The matches of the search (R763: the words in a song's title, its
@@ -608,42 +535,11 @@ impl<H: Host> View<'_, H> {
         }
     }
 
-    /// Every song in Songs' own order: the albums', each by track (what a
-    /// song tapped there plays on into).
+    /// The songs as Songs shows them (what one tapped there plays on into).
     pub fn songs_order(&self, out: &mut [u8; FILES]) -> usize {
-        let mut n = 0;
-        for &al in &self.m.lib.album_order[..usize::from(self.m.lib.na)] {
-            let mut songs = [0u8; FILES];
-            let k = self.m.lib.album_songs(al, &mut songs);
-            let end = (n + k).min(FILES);
-            out[n..end].copy_from_slice(&songs[..end - n]);
-            n = end;
-        }
-        n
-    }
-
-    /// Where the albums under the letter after (or before) the one at the
-    /// list's top begin in Songs.
-    pub fn letter_beside(&self, after: bool) -> Option<u16> {
-        let off = self.s.list.offset().max(0) as u16;
-        let mut y = 0;
-        // (the last letter begun at or above the top, and the one before)
-        let (mut here, mut before) = (None::<(u8, u16)>, None);
-        for &al in &self.m.lib.album_order[..usize::from(self.m.lib.na)] {
-            let l = Library::letter(self.m.lib.albums[usize::from(al)].name.get());
-            if here.is_none_or(|(k, _)| k != l) {
-                if y > off + 4 {
-                    if after {
-                        return Some(y);
-                    }
-                    break;
-                }
-                before = here;
-                here = Some((l, y));
-            }
-            y += self.group_h(al) + GROUP_GAP;
-        }
-        before.filter(|_| !after).map(|(_, y)| y)
+        let shown = self.m.sl.shown();
+        out[..shown.len()].copy_from_slice(shown);
+        shown.len()
     }
 
     /// Tab `t`'s count in words ("12 albums").
@@ -657,8 +553,23 @@ impl<H: Host> View<'_, H> {
             Tab::Genres => (lib.ng, b" genre", b" genres"),
             Tab::Lists => (self.m.npls, b" playlist", b" playlists"),
         };
-        let mut d = [0u8; 4];
-        join(out, &[num(usize::from(n), &mut d), plural(n, one, many)])
+        let (mut d, mut e) = ([0u8; 4], [0u8; 4]);
+        // (a filter on: how many of them it leaves)
+        let left = self.m.sl.shown().len();
+        let of: [&[u8]; 2] = if t == Tab::Songs && self.by_letter() && self.m.sl.only != 0 {
+            [num(left, &mut e), b" of "]
+        } else {
+            [b"", b""]
+        };
+        join(
+            out,
+            &[
+                of[0],
+                of[1],
+                num(usize::from(n), &mut d),
+                plural(n, one, many),
+            ],
+        )
     }
 }
 

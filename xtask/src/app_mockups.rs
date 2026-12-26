@@ -1693,6 +1693,7 @@ fn base() -> Vec<Mock> {
     all.extend(r663_mocks());
     all.extend(r809_mocks());
     all.extend(r865_mocks());
+    all.extend(r1103_mocks());
     all
 }
 
@@ -1717,6 +1718,45 @@ fn r809_mocks() -> Vec<Mock> {
         });
     }
     all
+}
+
+/// Songs and the playing screen's stars as built (R1103, R1104).
+fn r1103_mocks() -> Vec<Mock> {
+    // (made-up songs: 26 over eight albums, one of them long, as his card)
+    const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n1|Coastline|Northwind|Harbor Lights|2|188\n2|Driftwood|Juniper Lane|Open Roads|1|240\n3|Evening Train|Juniper Lane|Open Roads|2|201\n4|First Light|Northwind|Harbor Lights|3|176\n5|Golden Fields|The Tidelines|Summer Static|1|233\n6|Highway Song|The Tidelines|Summer Static|2|219\n7|Lanterns|Juniper Lane|Open Roads|3|205\n8|Bells at Midnight|Carol Rivers|Winter Songs for a Small Town|1|180\n9|Candle in the Hall|Carol Rivers|Winter Songs for a Small Town|2|195\n10|December Road|Carol Rivers|Winter Songs for a Small Town|3|222\n11|Evergreen|Carol Rivers|Winter Songs for a Small Town|4|201\n12|Frost on the Glass|Carol Rivers|Winter Songs for a Small Town|5|188\n13|Home by Seven|Carol Rivers|Winter Songs for a Small Town|6|240\n14|Mittens|Carol Rivers|Winter Songs for a Small Town|7|164\n15|North Star|Carol Rivers|Winter Songs for a Small Town|8|210\n16|Paper Snow|Carol Rivers|Winter Songs for a Small Town|9|199\n17|Quiet Street|Carol Rivers|Winter Songs for a Small Town|10|207\n18|Sleds|Carol Rivers|Winter Songs for a Small Town|11|172\n19|Afterglow|Mesa Verde|Desert Radio|1|251\n20|Tin Roof|Mesa Verde|Desert Radio|2|230\n21|Radio Tower|Mesa Verde|Desert Radio|3|226\n22|Slow River|Hollis Grant|Slow River|1|244\n23|Under the Bridge Lights|Hollis Grant|Slow River|2|236\n24|Wildfire Season|Ada Moreno|Wildfire Season|1|218\n25|Yellow House|Ada Moreno|Wildfire Season|2|205\n";
+    const PLAYER: &[u8] = b"P 1 61 188 1 1 1 220\nQ 0 0001020304050607\n";
+    const RATED: [(u8, u8); 11] = [
+        (1, 5),
+        (2, 3),
+        (4, 4),
+        (8, 5),
+        (10, 4),
+        (11, 2),
+        (13, 5),
+        (16, 3),
+        (19, 4),
+        (22, 5),
+        (25, 1),
+    ];
+    use rp_app_music::Tab::{Now, Songs};
+    [
+        ("r1103-songs", Songs, None, false),
+        ("r1103-letters", Songs, Some(16), false),
+        ("r1103-sorts", Songs, None, true),
+        ("r1104-stars", Now, None, false),
+    ]
+    .into_iter()
+    .map(|(name, tab, held, open)| Mock {
+        name,
+        what: "R1103, R1104 as built (the owner's pick D): Songs by its letters, and stars",
+        prepare: Box::new(move |s| {
+            let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+            p.show_music_app(tab, LIB, PLAYER);
+            p.show_songs(&RATED, held, open);
+            open_music(s, p);
+        }),
+    })
+    .collect()
 }
 
 /// R865 and R864 as built: a full-screen app's title-bar minimize and X
@@ -2291,21 +2331,99 @@ fn base_apps() -> Vec<Mock> {
                 s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::Strip));
             }),
         },
-        // R940: LegacySync's app on the X51v, three layouts (sync_mockups.rs).
+        // R843: Bluetooth and Wi-Fi one tap away, designed again
+        // (quick_mockups.rs, docs/design/wireless-quick.md).
         Mock {
-            name: "r940-sync-a-status",
-            what: "LegacySync on the X51v (R940), A: the PC and how it is reached with SYNC NOW, what syncs as six tiles, what runs through the PC as rows",
-            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Status))),
+            name: "r843-quick-d-tiles",
+            what: "Bluetooth and Wi-Fi one tap away (R843), D: two glass tiles with the signal rings, tap the ring for on or off and the tile for its list, your headset under them",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::Tiles),
+                );
+            }),
         },
         Mock {
-            name: "r940-sync-b-tabs",
-            what: "LegacySync on the X51v (R940), B: Status / Sync / Through PC tabs; Status shows the dock, home Wi-Fi and away with the one in use lit, the last sync and SYNC NOW",
-            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Tabs))),
+            name: "r843-quick-e-list",
+            what: "Bluetooth and Wi-Fi one tap away (R843), E: one glass list hung from the mark: your devices and networks, one tap connects",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::List),
+                );
+            }),
         },
         Mock {
-            name: "r940-sync-c-classic",
-            what: "LegacySync on the X51v (R940), C: Windows Mobile's ActiveSync screen modernized: the state and time, SYNC and STOP, what the last syncs did",
-            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Classic))),
+            name: "r843-quick-f-map",
+            what: "Bluetooth and Wi-Fi one tap away (R843), F: the X51v in the middle, a lit line to all it is connected to, tap one to connect it",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::Map),
+                );
+            }),
+        },
+        // R940: LegacySync's app on the X51v, drawn again in the app frame
+        // (sync_mockups.rs, docs/design/legacysync-app.md).
+        Mock {
+            name: "r940-sync-a-link",
+            what: "LegacySync on the X51v (R940), A: the X51v and the PC drawn with the way between them lit, the four apps as tiles, what runs through the PC",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Link, true),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-a-link-away",
+            what: "LegacySync on the X51v (R940), A: the X51v and the PC drawn with the way between them lit, the four apps as tiles, what runs through the PC, the PC away",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Link, false),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-b-ring",
+            what: "LegacySync on the X51v (R940), B: the family's ring, came in / went out / waiting, a row for each app, tabs at the foot",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Ring, true),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-b-ring-away",
+            what: "LegacySync on the X51v (R940), B: the family's ring, came in / went out / waiting, a row for each app, tabs at the foot, the PC away",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Ring, false),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-c-day",
+            what: "LegacySync on the X51v (R940), C: the last sync's time large, the day as a ribbon with a mark for each sync, what each one moved",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Day, true),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-c-day-away",
+            what: "LegacySync on the X51v (R940), C: the last sync's time large, the day as a ribbon with a mark for each sync, what each one moved, the PC away",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Day, false),
+                );
+            }),
         },
         Mock {
             name: "r778-volume-muted",

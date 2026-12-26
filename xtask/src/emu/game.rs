@@ -55,6 +55,9 @@ enum Which {
     /// `rp-game-probe`: every grant and call a game has, each checked;
     /// `cf` (`--cf`, R788): a CF card in too, the swap file on it.
     Probe { cf: bool },
+    /// `rp-ce` (`--ce`, ADR-0043): the Windows Mobile personality, which
+    /// loads our own Windows CE program and starts it.
+    Ce,
     /// The runner's user build (`cargo xtask xash-os`, os-build.md O4c-8)
     /// with its folder (`folder`: path on the card, bytes) and the owner's
     /// `valve` (`valve`: path on the card, file on this PC; read only).
@@ -81,6 +84,7 @@ impl Which {
     fn file_and_card(&self, root: &Path, release: &Path) -> Result<(Vec<u8>, usize), String> {
         let (pe, bytes) = match self {
             Self::Probe { .. } => (release.join("rp-game-probe.pe"), CARD_BYTES),
+            Self::Ce => (release.join("rp-ce.pe"), CARD_BYTES),
             Self::Runner { folder, valve, .. } => {
                 let game: u64 = valve
                     .iter()
@@ -140,7 +144,7 @@ fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
         let mut vol = rp_fat::AnyVolume::mount(&mut disk, start)
             .map_err(|e| format!("game: the card: {}", e.name()))?;
         let own: Vec<(String, std::path::PathBuf)> = match which {
-            Which::Probe { .. } => own_icon_files()
+            Which::Probe { .. } | Which::Ce => own_icon_files()
                 .into_iter()
                 .map(|(n, p)| (n.to_string(), p))
                 .collect(),
@@ -368,6 +372,20 @@ pub fn game_cf(root: &Path) -> Result<(), String> {
     probe_games(root, true)
 }
 
+/// `cargo xtask emu-game --ce` (ADR-0043): our own Windows CE program
+/// (`personality/ce/testprog`) loaded and run by the personality, twice,
+/// every check of its own passed.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_ce(root: &Path) -> Result<(), String> {
+    check(root, &Which::Ce, GAMES, 180, 1200)?;
+    eprintln!(
+        "    game --ce OK: a Windows CE program built with an ordinary CE toolchain ran twice in user mode on our own loader and coredll (emulator)"
+    );
+    Ok(())
+}
+
 fn probe_games(root: &Path, cf: bool) -> Result<(), String> {
     check(root, &Which::Probe { cf }, GAMES, 180, 1200)?;
     eprintln!(
@@ -443,9 +461,42 @@ pub fn game_xash(
         format!("emu-game --xash {map}: no `the C heap is` line in the run log:{log}")
     })?;
     eprintln!("    {map}: {fit}");
+    // R1043: the map's edict peak against the limit (each 25 said)
+    if let Some(l) = log.lines().rfind(|l| l.contains("rp-edicts: ")) {
+        eprintln!("      {}", &l[l.find("rp-edicts: ").unwrap_or(0)..]);
+    }
+    // R1043: the whole run log kept, for the order of the heap's growth
+    let kept = root.join("target").join(format!("emu-game-{map}.log"));
+    let _ = std::fs::write(&kept, &log);
+    // R1043: the map's largest engine requests, named by the engine
+    let mut big: Vec<(u64, &str)> = log
+        .lines()
+        .filter_map(|l| {
+            let at = l.find("rp-mem: ")?;
+            let rest = &l[at + 8..];
+            Some((rest.split(' ').next()?.parse().ok()?, rest.trim()))
+        })
+        .collect();
+    big.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, l) in big.iter().take(12) {
+        eprintln!("      {l}");
+    }
     if let Some(by) = fit.refused {
+        // R1043: what asked, from the engine's own words around it
+        let why: Vec<&str> = log
+            .lines()
+            .filter(|l| {
+                l.contains("heap:")
+                    || l.contains("Mem_")
+                    || l.contains("out of memory")
+                    || l.contains("Xash Error")
+                    || l.contains("Error:")
+                    || l.contains("Loading")
+            })
+            .collect();
         return Err(format!(
-            "emu-game --xash {map}: the heap refused a request for {by} bytes ({fit})"
+            "emu-game --xash {map}: the heap refused a request for {by} bytes ({fit}); the log's words:\n{}",
+            why.join("\n")
         ));
     }
     for bad in [
@@ -544,25 +595,38 @@ pub struct HeapFit {
     pub peak_mib: u64,
     /// The first request refused, in bytes.
     pub refused: Option<u64>,
+    /// R1043: the peak to the KiB, when the run said it at its end.
+    pub peak_kib: Option<u64>,
 }
 
 impl HeapFit {
     /// The room left at the peak, the least it can be (KiB).
     #[must_use]
     pub fn spare_kib(&self) -> i64 {
-        self.cap_kib as i64 - ((self.peak_mib as i64 + 1) << 10)
+        match self.peak_kib {
+            Some(k) => self.cap_kib as i64 - k as i64,
+            None => self.cap_kib as i64 - ((self.peak_mib as i64 + 1) << 10),
+        }
     }
 }
 
 impl std::fmt::Display for HeapFit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the heap at most {} MiB in use of {} KiB, at least {} KiB spare",
-            self.peak_mib,
-            self.cap_kib,
-            self.spare_kib().max(0)
-        )?;
+        match self.peak_kib {
+            Some(k) => write!(
+                f,
+                "the heap's peak {k} KiB of {} KiB, {} KiB spare",
+                self.cap_kib,
+                self.spare_kib().max(0)
+            )?,
+            None => write!(
+                f,
+                "the heap at most {} MiB in use of {} KiB, at least {} KiB spare",
+                self.peak_mib,
+                self.cap_kib,
+                self.spare_kib().max(0)
+            )?,
+        }
         if let Some(by) = self.refused {
             write!(f, "; a request for {by} bytes refused")?;
         }
@@ -585,7 +649,12 @@ pub fn heap_fit(log: &str) -> Option<HeapFit> {
         .find_map(|l| l.split("the C heap is the ").nth(1).and_then(num))?;
     let mut peak_mib = 0;
     let mut refused = None;
+    let mut peak_kib = None;
     for l in log.lines() {
+        if let Some(r) = l.split("heap: the peak ").nth(1) {
+            peak_kib = num(r);
+            continue;
+        }
         if let Some(r) = l.split("heap: a request for ").nth(1) {
             refused = refused.or_else(|| num(r));
             if let Some(k) = r.split(" refused with ").nth(1).and_then(num) {
@@ -602,6 +671,7 @@ pub fn heap_fit(log: &str) -> Option<HeapFit> {
         cap_kib,
         peak_mib,
         refused,
+        peak_kib,
     })
 }
 
@@ -944,6 +1014,7 @@ game: the run log so far:
     // the runner's banner).
     let logged = want(match which {
         Which::Probe { .. } => "probe: the run log takes a game's line",
+        Which::Ce => "hello from a Windows CE program",
         Which::Runner { .. } => XASH_BANNER,
     })?;
     // Game Mode's full tier (O4c-6c): the swap file made at the first game
@@ -979,6 +1050,13 @@ game: the run log so far:
         .filter(|l| l.contains("game: the card started again after the game"))
         .count();
     for l in [kernel, read, logged, ended, costs, made] {
+        eprintln!("    {}", l.trim());
+    }
+    // ADR-0043's costs: the load, the pages, a call
+    for l in log
+        .lines()
+        .filter(|l| l.contains("ce: ") || l.contains("hello: "))
+    {
         eprintln!("    {}", l.trim());
     }
     for l in &tiers {
@@ -1024,9 +1102,15 @@ game: the run log so far:
             "game: {reads} of the {rounds} games were read from the card"
         ));
     }
+    // (the personality's program answers 0x600D and its failed checks)
+    let good = if matches!(which, Which::Ce) {
+        "0x600d0000"
+    } else {
+        "0x0"
+    };
     let report_lines = log
         .lines()
-        .filter(|l| l.contains(&format!("{end_line}0x0 ")))
+        .filter(|l| l.contains(&format!("{end_line}{good} ")))
         .count();
     if report_lines != rounds {
         return Err(format!(
@@ -1041,7 +1125,12 @@ game: the run log so far:
         .filter_map(|w| u32::from_str_radix(w.trim().trim_start_matches("0x"), 16).ok())
         .collect();
     match report.first() {
-        Some(0) => {}
+        Some(0) if !matches!(which, Which::Ce) => {}
+        // (its WinMain's answer: 0x600D, and how many checks failed)
+        Some(0x600D_0000) if matches!(which, Which::Ce) => {}
+        Some(code) if matches!(which, Which::Ce) => {
+            return Err(format!("game: the CE program ended with {code:#x}:{log}"));
+        }
         Some(code) if matches!(which, Which::Runner { .. }) => {
             return Err(format!("game: the runner ended with {code:#x}:{log}"));
         }

@@ -123,61 +123,106 @@ fn head() -> [u8; 512] {
 
 /// The file's first sector if the card has it, ours and whole (nothing is
 /// written: a card never shown a cover has none).
-#[optimize(size)]
-#[inline(never)]
 pub fn find<D: BlockDevice>(card: &mut D, start: u32) -> Option<u32> {
-    let run = AnyVolume::mount(&mut *card, start)
-        .ok()?
-        .extent(PATH)
-        .ok()
-        .filter(|r| r.sectors >= BLOCKS)?;
-    ours(card, run.lba).then_some(run.lba)
+    find_run(card, start, (PATH, BLOCKS), &head())
 }
 
 /// Whether this card has the kept covers' file at `lba`.
-#[optimize(size)]
-#[inline(never)]
 fn ours<D: BlockDevice>(card: &mut D, lba: u32) -> bool {
-    let mut h = [0u8; 512];
-    card.read_blocks(lba, &mut h).is_ok() && h == head()
+    is_ours(card, lba, &head())
 }
 
-/// [`find`], or the file made: its clusters linked in one run with nothing
-/// written into them, its lists emptied, and last the sector that says so.
-///
-/// # Errors
-/// The card not writable, or no run of free clusters that long (covers are
-/// then decoded each time, as before).
+/// [`find`], or the file made.
+fn open<D: BlockDevice>(card: &mut D, start: u32, scratch: &mut [u8]) -> Result<u32, &'static str> {
+    make_run(
+        card,
+        start,
+        (PATH, BLOCKS),
+        &head(),
+        LISTS..PICTURES,
+        scratch,
+    )
+}
+
+/// The first sector of the kept file at `file` (its path and sectors) if
+/// the card has it whole and its first sector is `head`.
 #[optimize(size)]
 #[inline(never)]
-fn open<D: BlockDevice>(card: &mut D, start: u32, scratch: &mut [u8]) -> Result<u32, &'static str> {
-    if let Some(lba) = find(card, start) {
+pub(crate) fn find_run<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    file: (&str, u32),
+    head: &[u8; 512],
+) -> Option<u32> {
+    let run = AnyVolume::mount(&mut *card, start)
+        .ok()?
+        .extent(file.0)
+        .ok()
+        .filter(|r| r.sectors >= file.1)?;
+    is_ours(card, run.lba, head).then_some(run.lba)
+}
+
+#[optimize(size)]
+#[inline(never)]
+fn is_ours<D: BlockDevice>(card: &mut D, lba: u32, head: &[u8; 512]) -> bool {
+    let mut h = [0u8; 512];
+    card.read_blocks(lba, &mut h).is_ok() && h == *head
+}
+
+/// [`make_run`] with the card's own scratch.
+pub(crate) fn kept_run<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    file: (&str, u32),
+    head: &[u8; 512],
+    lists: core::ops::Range<u32>,
+) -> Result<u32, &'static str> {
+    crate::cardread::with(|scratch| make_run(card, start, file, head, lists, scratch))
+}
+
+/// [`find_run`], or the file made: its clusters linked in one run with
+/// nothing written into them, its `lists` emptied, and last the sector that
+/// says so.
+///
+/// # Errors
+/// The card not writable, or no run of free clusters that long (what it
+/// would keep is then made each time, as before).
+#[optimize(size)]
+#[inline(never)]
+fn make_run<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    (path, blocks): (&str, u32),
+    head: &[u8; 512],
+    lists: core::ops::Range<u32>,
+    scratch: &mut [u8],
+) -> Result<u32, &'static str> {
+    if let Some(lba) = find_run(card, start, (path, blocks), head) {
         return Ok(lba);
     }
     let said = |e| match e {
-        Error::Fragmented | Error::NoRoom => "no room on the card for the kept covers",
+        Error::Fragmented | Error::NoRoom => "no room on the card for the kept pictures",
         _ => "the card not writable",
     };
     let lba = {
         let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
-        match vol.extent(PATH) {
-            Ok(r) if r.sectors >= BLOCKS => r.lba,
+        match vol.extent(path) {
+            Ok(r) if r.sectors >= blocks => r.lba,
             _ => {
                 let st = vol
-                    .stage(PATH, BLOCKS as usize * 512, scratch)
+                    .stage(path, blocks as usize * 512, scratch)
                     .map_err(said)?;
                 let lba = st.lba;
-                vol.commit(PATH, st, scratch).map_err(said)?;
+                vol.commit(path, st, scratch).map_err(said)?;
                 lba
             }
         }
     };
-    let empty = [0u8; 512];
-    for k in LISTS..PICTURES {
-        card.write_blocks(lba + k, &empty)
+    for k in lists {
+        card.write_blocks(lba + k, &[0u8; 512])
             .map_err(|_| "the card not writable")?;
     }
-    card.write_blocks(lba, &head())
+    card.write_blocks(lba, head)
         .map_err(|_| "the card not writable")?;
     Ok(lba)
 }
@@ -694,7 +739,7 @@ mod tests {
         let (mut c, start) = card(16);
         assert_eq!(
             keep(&mut c, start, 88, 3, &p),
-            Err("no room on the card for the kept covers")
+            Err("no room on the card for the kept pictures")
         );
     }
 

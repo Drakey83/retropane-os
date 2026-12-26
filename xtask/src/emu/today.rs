@@ -1297,6 +1297,12 @@ pub(crate) const PRESS_ANSWER: Duration = Duration::from_secs(60);
 /// (its pen filter lands a press in ~30 ms of samples).
 pub(crate) const TAP_GUEST_MS: u32 = 150;
 
+/// The hosts each helper thread of Today's may open (P6b), in order: the
+/// storage worker's card; the pen thread's screen; the secure stations'
+/// program; the film thread's 2700G and program; the sound thread's speaker,
+/// radio and program.
+const HELPER_HOSTS: [&str; 5] = ["0x01", "0x02", "0x20", "0x22", "0x2c"];
+
 /// O5 P2's proof (docs/design/app-processes.md): the OS built with
 /// `RP_TODAY_WALL_TEST` runs code the way an app will run and tries every
 /// way out of its own memory (`shell/today/src/image/wall.rs`); its verdict
@@ -1348,6 +1354,17 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
     if !log.contains("APPWALL PASS") {
         return Err(format!("today wall: not passed ({})", keep.display()));
     }
+    // The verdict is early in the run: an OS that froze or crashed after it
+    // passed here once (R847, a lock a faulted worker still held).
+    if let Some(l) = log
+        .lines()
+        .find(|l| l.starts_with("FAULT ") || l.contains("the image crashed"))
+    {
+        return Err(format!(
+            "today wall: the OS crashed after the check: {l} ({})",
+            keep.display()
+        ));
+    }
     // O5 P6b: the helper threads held to their grants, strictly, and none
     // touched a host outside them but the check's own one (R847): the
     // storage worker's first piece reads the display host's LCD controller,
@@ -1387,22 +1404,38 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
             keep.display()
         ));
     }
+    // R694, R847: a driver class's turn in the loop that faults, with the
+    // player's and Bluetooth's parts held, or fails a check: each ends that
+    // turn, rests as it should, and the loop runs on to its end
+    for want in [
+        "unit: Wi-Fi's turn ended by a DataAbort",
+        "(3 so far), the OS running on; again in 400 ms",
+        "PANIC the wall check's failed check",
+        "unit: the battery's reading ended by a Panic",
+        "hosts: the card left mid-read by a fault, read again: the same bytes",
+    ] {
+        if !log.contains(want) {
+            return Err(format!(
+                "today wall: no {want:?}: a driver's turn that faulted didn't end alone (R694) ({})",
+                keep.display()
+            ));
+        }
+    }
     // and the grants are kept under the number each thread runs by (the
     // scheduler's: the loop 1, idle 2, helpers from 3): none on the loop or
-    // idle, four helpers granted (2026-12-17: grants kept one number off,
-    // the sound thread's on idle's 2, passed this check with nothing touching
-    // outside here, and failed on the X51v)
-    let granted: Vec<&str> = log
+    // idle (2026-12-17: grants kept one number off, the sound thread's on
+    // idle's 2, passed this check with nothing touching outside here, and
+    // failed on the X51v). Each helper's grants are named, not counted: one
+    // more helper, or one more host for any, is said here.
+    let mut granted: Vec<(&str, &str)> = log
         .lines()
-        .filter_map(|l| {
-            l.strip_prefix("hosts: thread ")?
-                .split_once(" granted ")
-                .map(|(n, _)| n)
-        })
+        .filter_map(|l| l.strip_prefix("hosts: thread ")?.split_once(" granted "))
         .collect();
-    if granted.len() != 4 || granted.iter().any(|n| *n == "0" || *n == "1" || *n == "2") {
+    granted.sort_by_key(|&(_, g)| g);
+    let hosts: Vec<&str> = granted.iter().map(|&(_, g)| g).collect();
+    if hosts != HELPER_HOSTS || granted.iter().any(|(n, _)| matches!(*n, "0" | "1" | "2")) {
         return Err(format!(
-            "today wall: the helpers' grants kept under {granted:?}, not their running numbers (3 on) ({})",
+            "today wall: the helpers' (thread, grants) are {granted:?}, not {HELPER_HOSTS:?} on threads 3 on ({})",
             keep.display()
         ));
     }

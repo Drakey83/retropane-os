@@ -37,13 +37,27 @@ pub const IMAGES: &[&str] = &[
     "rp-app-wireless",
     // The full-screen Music app (R763).
     "rp-app-music",
+    // The films on the cards (R1111).
+    "rp-app-videos",
     // The music decoders (os-slim F5): loaded by the shell when music
     // first needs them, let go after a minute of none.
     "rp-decode",
     // TLS (os-slim F6): loaded by the shell when a station first asks
     // for https://, let go after a minute with none.
     "rp-tls-program",
+    // What runs a Windows Mobile program (ADR-0043), as Game Mode's one
+    // program, above the program it loads ([`base`]).
+    "rp-ce",
+    // The film engine (R1111, ADR-0042 rule 10): loaded by the shell when
+    // a film is wanted, let go when Videos is left.
+    "rp-film-program",
 ];
+
+/// Where a program of ours is linked: at [`BASE`], but the one that loads
+/// others there itself (its `build.rs`; `layout::LARGE_BASE`).
+fn base(name: &str) -> u32 {
+    if name == "rp-ce" { 0x7800_0000 } else { BASE }
+}
 
 const SHT_REL: u32 = 9;
 const SHT_RELA: u32 = 4;
@@ -184,6 +198,7 @@ fn sections(d: &[u8]) -> Result<(u32, Vec<Section<'_>>), String> {
 }
 
 /// The PE file for the ELF `elf`.
+#[cfg(test)]
 pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
     package_at(elf, BASE)
 }
@@ -341,10 +356,10 @@ pub fn package_all(release: &Path) -> Result<(), String> {
     for name in IMAGES {
         let elf_path = release.join(name);
         let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
-        let pe = package(&elf).map_err(|e| format!("{name}: {e}"))?;
+        let pe = package_at(&elf, base(name)).map_err(|e| format!("{name}: {e}"))?;
         // The programs the shell calls are laid out as they are read
         // (R1057), so no buffer bounds them.
-        let called = matches!(*name, "rp-tls-program" | "rp-decode");
+        let called = matches!(*name, "rp-tls-program" | "rp-decode" | "rp-film-program");
         // The shell reads an app whole into one buffer: a file past it
         // never opens (R414, 2026-11-25: Calendar past the old file buffer
         // was only caught by emu-apps, as "no file on the card").

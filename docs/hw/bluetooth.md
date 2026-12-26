@@ -1219,9 +1219,10 @@ of 0.32 to 2.56 s, with every echo caught by a slice lost.
 With the ACX100 told to doze before each slice the access point keeps our
 frames: 640 ms slices 640 ms apart lost nothing (143 round trips in 11 s,
 twice), and 14 of 16 answers asked for right before a slice came after it
-(night-radios-rp-radios-5). Not known yet: whether each inquiry begins on
-the same half of the 32 channels, which would hide the other half's devices
-from short slices.
+(night-radios-rp-radios-5). An inquiry doesn't always begin on the same
+half of the 32 channels: over 10 fresh starts of the radio, eight such
+slices found both devices nearby every time, the four times too that the
+whole search first heard one after 2.56 s (night-radios-rp-radios-6).
 
 ## The BTUART's receive trigger and RTS (measured 2026-12-21, R945)
 

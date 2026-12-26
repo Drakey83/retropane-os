@@ -106,6 +106,76 @@ pub fn emergency_mbx() -> Option<(Mmio, &'static mut [u8])> {
     Some((regs, vram))
 }
 
+static mut FILM_TAKEN: bool = false;
+
+/// The 2700G's local memory by copies alone, beside its owner's slice
+/// ([`film_mbx`]): no reference into it is ever made here.
+pub struct MbxCopies {
+    base: usize,
+}
+
+impl MbxCopies {
+    /// The bytes at `at` copied into `out`, a word at a time where they lie
+    /// so; those past the memory's end left as they were.
+    pub fn read(&self, at: usize, out: &mut [u8]) {
+        let end = MBX_VRAM_SIZE as usize;
+        for (k, o) in out.chunks_mut(4).enumerate() {
+            let from = at.saturating_add(4 * k);
+            if from.is_multiple_of(4) && o.len() == 4 && from + 4 <= end {
+                // SAFETY: a word inside CS3's 16 MiB of 2700G memory,
+                // aligned; a volatile read of device memory through the raw
+                // pointer, no reference made.
+                let v = unsafe { ((self.base + from) as *const u32).read_volatile() };
+                o.copy_from_slice(&v.to_le_bytes());
+                continue;
+            }
+            for (i, b) in o.iter_mut().enumerate() {
+                if from + i < end {
+                    // SAFETY: as above, a byte.
+                    *b = unsafe { ((self.base + from + i) as *const u8).read_volatile() };
+                }
+            }
+        }
+    }
+
+    /// Word `v` at `at`; nothing where that isn't a word of the memory.
+    pub fn write(&mut self, at: usize, v: u32) {
+        if at.is_multiple_of(4) && at + 4 <= MBX_VRAM_SIZE as usize {
+            // SAFETY: as in `read`; the caller was lent the block `at` lies
+            // in by the memory's owner.
+            unsafe { ((self.base + at) as *mut u32).write_volatile(v) }
+        }
+    }
+}
+
+/// The 2700G as the film's thread needs it (ADR-0042), once, after
+/// [`take_mbx`]: a second handle on its registers and its memory by copies.
+///
+/// The two owners never want the same thing: the decoder's registers are the
+/// film's alone, the video plane's and the chip's register list whoever the
+/// graphics service lent them to (`rp_graphics::Graphics::lend_plane`), and
+/// the memory's blocks the ones it lent. Every access is one volatile load
+/// or store on a single core, so a thread switch between two of them tears
+/// nothing.
+#[must_use]
+pub fn film_mbx() -> Option<(Mmio, MbxCopies)> {
+    // SAFETY: plain reads and a write of two flags; single core, called from
+    // the start-up before any thread runs.
+    unsafe {
+        if !core::ptr::addr_of!(MBX_TAKEN).read()
+            || core::ptr::addr_of_mut!(FILM_TAKEN).replace(true)
+        {
+            return None;
+        }
+    }
+    let cs3 = va(region("cs3_2700g")?.base as usize);
+    let regs = NonNull::new((cs3 + MBX_REG_OFFSET as usize) as *mut u32)?;
+    // SAFETY: the register window `take_mbx` handed out, mapped for good;
+    // see above for why the two handles don't disturb each other.
+    let regs = unsafe { Mmio::new(regs, MBX_REG_SIZE as usize) };
+    Some((regs, MbxCopies { base: cs3 }))
+}
+
 /// Where a plane the display scans out can start, as far as the beacon
 /// needs to know: offset 0 (what Windows Mobile leaves, confirmed on the
 /// owner's X51v) or the conventional `0x60000` (docs/hw/2700g.md). The
@@ -846,6 +916,15 @@ pub fn quit_asked() -> bool {
 /// sends the run log to the PC); otherwise returns, and the caller halts.
 #[inline(never)]
 pub fn return_to_loader() {
+    log_stack();
+    // The loader's drivers find the cards ready (quality audit C59).
+    crate::cardsink::settle();
+    leave();
+}
+
+/// The deepest stack into the run log.
+#[inline(never)]
+fn log_stack() {
     // Every image reports its deepest stack (the class of silent overflows:
     // nothing guards the 16 KiB SVC stack).
     {
@@ -869,8 +948,10 @@ pub fn return_to_loader() {
         let _ = RunLog.write_str(warn);
         let _ = RunLog.write_char('\n');
     }
-    // The loader's drivers find the cards ready (quality audit C59).
-    crate::cardsink::settle();
+}
+
+/// The hand-back itself, if a loader started this run.
+fn leave() {
     if loader_present() {
         // SAFETY: the run log's flags word (valid: checked just above).
         unsafe { log_word(2).write_volatile(log_word(2).read_volatile() | 2) };
@@ -890,7 +971,12 @@ pub fn crash_return() {
     if loader_present() {
         // SAFETY: the run log's flags word (valid: checked just above).
         unsafe { log_word(2).write_volatile(log_word(2).read_volatile() | 4) };
-        return_to_loader();
+        log_stack();
+        // On the card before the hand-back: a crash's log that ends before
+        // this line stopped in the program, one that ends with it stopped
+        // in the loader (C126). It waits for the cards too (C59).
+        crate::cardsink::flush();
+        leave();
     }
 }
 

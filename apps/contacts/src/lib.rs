@@ -2016,7 +2016,7 @@ impl Contacts {
                 // The whole card, cut only by the screen's edge ([`panel_at`]
                 // keeps its shading and its rows' keys): cut to the window
                 // it was a new card each frame of a drag, every row on it
-                // new with it, and a letter of 7 or more people left the
+                // new with it, and letters of four or more people left the
                 // 3D core for the 2D engine all the way (R1152).
                 kit::panel_at(f, cx, MARGIN, y, WIDE - 24, h as u16);
             }

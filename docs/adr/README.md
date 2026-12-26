@@ -39,12 +39,13 @@ Every decision record, generated from the records themselves by `cargo xtask adr
 | [0033](0033-keyboards-mice-headsets.md) | Keyboards, mice and headsets over USB and Bluetooth | Accepted | 2026-10-18 |  |
 | [0034](0034-compositor.md) | The compositor: layers, frame modes and the frame budget | Accepted | 2026-10-19 | 1 |
 | [0035](0035-2700g-clocks.md) | The 2700G's clocks: past Dell's, through a self-test on every device | Accepted | 2026-10-22 | 2 |
-| [0036](0036-card-file-systems-and-formatting.md) | Card file systems (exFAT, FAT32, FAT16, FAT12) and formatting on the device | Proposed | 2026-10-25 |  |
+| [0036](0036-card-file-systems-and-formatting.md) | Card file systems (exFAT, FAT32, FAT16, FAT12) and formatting on the device | Accepted | 2026-10-25 |  |
 | [0037](0037-pc-file-access-mtp-and-drives.md) | Files to the PC: MTP for Windows (and Linux), drives kept for every other computer | Accepted | 2026-10-25 |  |
 | [0038](0038-game-render-path.md) | The game path: three routes, chosen per frame | Accepted | 2026-10-29 |  |
 | [0039](0039-big-programs-and-their-libraries.md) | A big program (a game port): Game Mode's one program, its libraries placed at build time | Accepted | 2026-11-15 | 1 |
 | [0040](0040-our-own-game-core.md) | Our own game core, Xash as the starting point | Accepted | 2026-11-18 | 1 |
 | [0041](0041-wifi-service.md) | The Wi-Fi service: one owner of the ACX100, the link layer answering for us | Accepted | 2026-12-09 |  |
 | [0042](0042-video-playback.md) | Playing films: the 2700G draws, the sound keeps time, the display takes the decoder's own frames | Accepted | 2026-12-25 |  |
+| [0043](0043-running-windows-mobile-programs.md) | Running a Windows Mobile program: our libraries beside it, in its own process | Accepted | 2026-12-25 |  |
 
-42 records: 39 accepted, 3 proposed, 0 superseded, 0 rejected.
+43 records: 41 accepted, 2 proposed, 0 superseded, 0 rejected.

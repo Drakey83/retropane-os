@@ -174,7 +174,9 @@ pub fn station_of(body: &[u8]) -> Option<Station> {
 #[must_use]
 pub fn station_why(s: &Station) -> &'static [u8] {
     match s.why {
-        0 => b"Wi-Fi isn't connected",
+        // (R1141: on the dock with nothing sharing the PC's internet it
+        // blamed Wi-Fi alone, the owner's kit 19)
+        0 => b"No internet from Wi-Fi or the dock",
         1 => b"That station can't be played securely",
         2 => b"That isn't a station's address",
         // R1055 (the owner, 2026-12-24: a station out of date gives "an

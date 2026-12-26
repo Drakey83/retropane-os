@@ -49,6 +49,7 @@ mod picture_mockups;
 mod pim_mockups;
 mod policy;
 mod profile;
+mod quick_mockups;
 mod radioseed;
 mod reminders;
 mod ring_pages_mockups;
@@ -107,7 +108,7 @@ pub(crate) fn target_dir(root: &Path) -> PathBuf {
         .map_or_else(|| root.join("target"), |d| root.join(d))
 }
 /// The Thumb variant of the target (ADR-0015: cold code as Thumb).
-const THUMB_TARGET_SPEC: &str = "targets/thumbv5te-x51v-none-eabi.json";
+pub(crate) const THUMB_TARGET_SPEC: &str = "targets/thumbv5te-x51v-none-eabi.json";
 /// Images built as Thumb (ADR-0015); empty it to go back to all-ARM.
 const THUMB_IMAGES: &[&str] = &["rp-loader", "rp-today"];
 /// Images built with frame pointers (ADR-0001, "The crash-screen backtrace
@@ -418,11 +419,15 @@ commands:
             page on a made card, dragged slowly and flicked: each list's
             frames by the 3D core and by the 2D path with each reason's
             count, each movement's rate and worst frame
+  emu-videos  Videos (R1111): a film opened from the list on the card,
+            sought, shown full and left again, the decoder's twin drawing
   emu-game  Game Mode from the shell (os-build.md O4b): Classic's Half-Life
             icon runs the probe game as the one user process, the shell's
             RAM frozen and thawed; the probe's checks and the screen after.
             --cf: a CF card in too (R788): the swap file made on it, the
             store out to it and back for both games
+            --ce: a Windows CE program of our own on the Windows Mobile
+            personality (ADR-0043)
             --xash: the real game (O4c-8), built by xash-os, on a card with
             RETROPANE_HL_FILES' valve: its first map played, its clean end
             --xash --maps a,b,c: each map in turn in Game Mode's own heap
@@ -467,6 +472,8 @@ commands:
   radio-replay <station>:<seconds>,...  the radio with no one at the X51v:
             Popular's stations by their place on the dial, each played that
             long at the test level, into target/radio-taps.txt
+  film-replay  R1111's walk through Videos (films played, sought, shown
+            full, left and opened again) as a recording rp-today replays
   motion-replay  R777's drags from the shell's layout (Weather's pages up
             and down fast, slow and flicked; Today both ways) into
             target/motion-taps.txt, for an image built with
@@ -499,6 +506,8 @@ commands:
   emu-bthfp     only Bluetooth's call audio step's check (rp-bthfp, P-S5)
   emu-radios    only the unattended two-radio run (rp-radios)
   emu-btpower   only Bluetooth's power-up check (rp-btpower, R667)
+  emu-power     only the docked power run's check (rp-power, RP_POWER_DOCKED)
+  emu-crash-board  only the crash runs that change the board (rp-crash, C39)
   emu-today-bt  the OS's Bluetooth input: a bonded keyboard reconnects and
                 drives the Start menu (rp-today, R667)
   emu-today-btpad  the OS's controller list: a bonded controller reconnects,
@@ -706,6 +715,7 @@ fn run_command() -> ExitCode {
         | "emu"
         | "emu-apps"
         | "emu-lists"
+        | "emu-videos"
         | "rec-replay"
         | "worktree-remove"
         | "emu-game"
@@ -729,6 +739,7 @@ fn run_command() -> ExitCode {
         | "hl-bot-map"
         | "card-check"
         | "motion-replay"
+        | "film-replay"
         | "fix-replay"
         | "radio-replay"
         | "hl-bot"
@@ -795,6 +806,8 @@ fn run_command() -> ExitCode {
         | "emu-bta2dp-song"
         | "emu-bthfp"
         | "emu-btpower"
+        | "emu-power"
+        | "emu-crash-board"
         | "emu-radios"
         | "emu-today-bt"
         | "emu-today-btpad"
@@ -1368,6 +1381,7 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| emu::apps(&workspace_root()))
             .and_then(|()| emu::lists(&workspace_root())),
         "emu-lists" => cross().and_then(|()| emu::lists(&workspace_root())),
+        "emu-videos" => cross().and_then(|()| emu::videos(&workspace_root())),
         "worktree-remove" => args()
             .nth(2)
             .ok_or_else(|| "worktree-remove: the worktree's folder".to_string())
@@ -1414,6 +1428,9 @@ fn run_step(step: &str) -> Result {
         }
         "emu-game" if args().nth(2).as_deref() == Some("--cf") => {
             cross().and_then(|()| emu::game_cf(&workspace_root()))
+        }
+        "emu-game" if args().nth(2).as_deref() == Some("--ce") => {
+            cross().and_then(|()| emu::game_ce(&workspace_root()))
         }
         "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
         "rec-video" => rec_video(),
@@ -1493,6 +1510,11 @@ fn run_step(step: &str) -> Result {
         "emu-mved" => cross().and_then(|()| emu::boot_loader_mved(&workspace_root())),
         "emu-clocks" => cross().and_then(|()| emu::boot_loader_clocks(&workspace_root())),
         "emu-noise" => cross().and_then(|()| emu::boot_loader_noise(&workspace_root())),
+        // (a few mock-ups alone draw from the images already built: the
+        // look's own code is in this program)
+        "ui-preview" if std::env::var_os("RP_PREVIEW_ONLY").is_some() => {
+            ui_preview::run(&workspace_root())
+        }
         "ui-preview" => cross().and_then(|()| ui_preview::run(&workspace_root())),
         "motion-cost" => cross().and_then(|()| motion_cost::run(&workspace_root())),
         "emu-today-steps" => cross().and_then(|()| emu::today_steps(&workspace_root())),
@@ -1525,6 +1547,19 @@ fn run_step(step: &str) -> Result {
                 for l in said {
                     eprintln!("    {l}");
                 }
+            })
+        }
+        "film-replay" => {
+            let root = workspace_root();
+            let set = std::fs::read(root.join("local/weather-settings.bin")).ok();
+            let out = lookcheck::FILM_RECORDING;
+            lookcheck::film_recording(&root, set.as_deref(), out).map(|said| {
+                for l in said {
+                    eprintln!("    {l}");
+                }
+                eprintln!(
+                    "    {out}: load it with RP_TODAY_REPLAY=1 RP_TODAY_REPLAY_REALTIME=1 RP_TODAY_REPLAY_FILE={out} RP_TODAY_REPLAY_GAP_MS=12000 cargo xtask load rp-today",
+                );
             })
         }
         "motion-replay" => {
@@ -1574,6 +1609,8 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| cross_one("rp-radios"))
             .and_then(|()| emu::boot_loader_radios(&workspace_root())),
         "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
+        "emu-power" => cross().and_then(|()| emu::boot_loader_power(&workspace_root())),
+        "emu-crash-board" => cross().and_then(|()| emu::boot_loader_crash_board(&workspace_root())),
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
         "emu-today-btpad" => cross().and_then(|()| emu::boot_loader_today_btpad(&workspace_root())),
         "emu-today-usb" => cross().and_then(|()| emu::boot_loader_today_usb(&workspace_root())),
@@ -1673,6 +1710,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_bta2dp_song", emu::boot_loader_bta2dp_song),
                 ("boot_loader_bthfp", emu::boot_loader_bthfp),
                 ("boot_loader_btpower", emu::boot_loader_btpower),
+                ("boot_loader_power", emu::boot_loader_power),
                 ("boot_loader_radios", emu::boot_loader_radios),
                 ("boot_loader_today_bt", emu::boot_loader_today_bt),
                 ("boot_loader_today_btpad", emu::boot_loader_today_btpad),

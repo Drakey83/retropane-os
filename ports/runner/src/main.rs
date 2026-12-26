@@ -138,6 +138,9 @@ mod image {
     const SAMPLE_ROOM: usize = 512 * 1024;
     /// Samples a second.
     const SAMPLE_HZ: u32 = 1000;
+    /// R1044: the frames' table ([`super::gfx::SampleFrames`]): 3,072
+    /// frames, the ~62 s the samples cover at 20 fps or faster.
+    const SAMPLE_FRAMES_ROOM: usize = 3072 * super::gfx::SampleFrames::ENTRY;
     /// R346: free play keeps one sample in this many (a 15-minute play's
     /// ~37,500 of [`SAMPLE_ROOM`]'s 65,536), and every sample of a frame
     /// this long or longer (the hitches, run 279: 259 frames over 50 ms in
@@ -1425,7 +1428,20 @@ mod image {
             head[8 + 4 * k..12 + 4 * k].copy_from_slice(&w.to_le_bytes());
         }
         let body = &buf[..taken as usize * rt::SAMPLE_BYTES];
-        let put = write_card(SAMPLE_FILE, &[&head, body]);
+        // R1044: then each frame's end in them (`RPFRAME1`, frames, 0,
+        // then the table), when the run kept them
+        let frames = super::gfx::SAMPLE_FRAMES.with(Option::take);
+        let mut fhead = [0u8; 16];
+        fhead[..8].copy_from_slice(b"RPFRAME1");
+        let table: &[u8] = match &frames {
+            Some(f) => {
+                fhead[8..12].copy_from_slice(&(f.len() as u32).to_le_bytes());
+                f.bytes()
+            }
+            None => &[],
+        };
+        let tail: &[u8] = if frames.is_some() { &fhead } else { &[] };
+        let put = write_card(SAMPLE_FILE, &[&head, body, tail, table]);
         let _ = writeln!(
             Out,
             "runner: {taken} samples ({full} more found the room full; one in {keep} kept but frames of {} ms or more whole), the steps at samples {:?}: {}",
@@ -2948,6 +2964,9 @@ mod image {
             }
             None => (samples, None),
         };
+        // R1044: each frame's end in the samples, from the room's end
+        // (the samples then cover ~3% less of the run)
+        let (samples, frame_marks) = samples.split_at_mut(samples.len() - SAMPLE_FRAMES_ROOM);
         // ADR-0040 step 7g6's probe of the strip header's bits.
         for (word, mode) in [
             (&b"-rpta17"[..], 1u32),
@@ -3358,6 +3377,13 @@ mod image {
                     rt::start_event_sampling(samples, event, every);
                 }
                 None => rt::start_sampling(samples, SAMPLE_HZ),
+            }
+            // R1044: by frame, unless free play thins the samples by frame
+            // (R346 moves them, so a count taken at a frame's end would
+            // not stay where it pointed)
+            if !args[..arg_count].iter().any(|a| a.to_bytes() == b"-rpplay") {
+                super::gfx::SAMPLE_FRAMES
+                    .with(|f| *f = Some(super::gfx::SampleFrames::new(frame_marks)));
             }
             if args[..arg_count].iter().any(|a| a.to_bytes() == b"-rpplay") {
                 // R346: free play's minutes fit (one in 24), its slow

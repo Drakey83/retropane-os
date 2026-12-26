@@ -224,9 +224,6 @@ impl Health {
     /// The log's lines for this sound, appended to LegacySync's stream
     /// log (kept under a megabyte).
     fn end(&self) {
-        if cfg!(test) {
-            return;
-        }
         let secs = self.start.elapsed().as_secs_f64();
         let had = self.frames as f64 / f64::from(self.rate.max(1));
         let mut t = format!(
@@ -241,12 +238,10 @@ impl Health {
             t.push_str(l);
             t.push('\n');
         }
-        let Some(dir) = std::env::var_os("LOCALAPPDATA") else {
+        let Some(dir) = super::files() else {
             return;
         };
-        let p = std::path::PathBuf::from(dir)
-            .join("LegacySync")
-            .join("stream-log.txt");
+        let p = dir.join("LegacySync").join("stream-log.txt");
         if std::fs::metadata(&p).is_ok_and(|m| m.len() > 1 << 20) {
             let _ = std::fs::remove_file(&p);
         }

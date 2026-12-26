@@ -79,7 +79,7 @@ this repository.
 | GLES for games: our own 3D renderer, the binary GLES layer for closed games, native ports for open engines | [ADR-0026](../adr/0026-own-mbx-3d-renderer.md), [research/gles-games.md](../research/gles-games.md), the whole 2700G 3D library: [research/3d-games-catalogue.md](../research/3d-games-catalogue.md), Quake 3 measured and projected: [research/quake3-on-the-x51v.md](../research/quake3-on-the-x51v.md), the clocks' and drivers' gains for the shell and games: [research/performance-outlook.md](../research/performance-outlook.md) |
 | Sound: the audio service (mixing, volumes per output and kind, headphones unplugged, tone controls, the microphone's permission); **decided 2026-10-18** | [ADR-0032](../adr/0032-audio-service.md) |
 | Keyboards, mice and headsets over USB and Bluetooth; **decided 2026-10-18** (P1-P5 all A) | [ADR-0033](../adr/0033-keyboards-mice-headsets.md), [peripherals.md](peripherals.md) |
-| Legacy apps: unmodified WM5/WM6 programs, CAB installs | [DESIGN.md](../DESIGN.md) §6 CE Personality, [ROADMAP](../ROADMAP.md) Phase 4 |
+| Legacy apps: unmodified WM5/WM6 programs, CAB installs | **[legacy-layer.md](legacy-layer.md)** (the architecture, picked by the owner 2026-12-25), [ADR-0043](../adr/0043-running-windows-mobile-programs.md), [DESIGN.md](../DESIGN.md) §6, [ROADMAP](../ROADMAP.md) Phase 4 |
 | LegacySync: the Windows 11 companion doing ActiveSync's jobs | [ADR-0028](../adr/0028-legacysync.md), [legacysync/](../legacysync/) |
 | A faster Quake 3 port | [ROADMAP](../ROADMAP.md) "At the end: a faster Quake 3 port" |
 | Security every design respects (internet-connected device, signed packs, legacy never locked out) | [security.md](../security.md) |

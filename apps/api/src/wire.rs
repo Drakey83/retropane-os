@@ -279,7 +279,7 @@ cases!(Reply { 0 Nothing, 1 Redraw, 2 Animate, 3 Close, 4 Open(p), 5 Stop(n), 6 
 cases!(Place {
     0 Home, 1 Weather, 2 App(n), 3 Wallpaper, 4 AppSettings(n), 5 WeatherSettings, 6 Tool(n),
     7 Game(n), 8 Page(n), 9 Ring(n), 10 Sounds, 11 Bluetooth, 12 PageBack(n), 13 NotYet(n),
-    14 Lock(n), 15 MusicLibrary, 16 MusicRadio,
+    14 Lock(n), 15 MusicLibrary, 16 MusicRadio, 17 Film(n),
 });
 cases!(system::Desktop { 0 Modern, 1 Classic });
 cases!(system::Motion { 0 Full, 1 Calm, 2 None });
@@ -312,7 +312,7 @@ cases!(radio::Doze { 0 Auto, 1 On, 2 Off });
 /// Every question an app can put to the card or the network
 /// ([`NetAsk::what`]): one that isn't here is never asked. A new one is
 /// added here, or no app gets an answer to it.
-pub const QUESTIONS: [&[u8]; 33] = [
+pub const QUESTIONS: [&[u8]; 37] = [
     b"ADDR",
     b"RATES",
     b"ICAL",
@@ -349,6 +349,12 @@ pub const QUESTIONS: [&[u8]; 33] = [
     // its key, or two), and one kept there by it
     b"CARDART",
     b"CARDARTPUT",
+    // R1111: the film's keys and its state; the films on the cards, one's
+    // small picture; the full screen's bar
+    b"CARDFILM",
+    b"CARDFILMS",
+    b"CARDFILMPIC",
+    b"CARDFILMBAR",
 ];
 
 impl Wire for NetAsk {

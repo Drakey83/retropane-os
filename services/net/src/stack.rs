@@ -327,6 +327,18 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
                     Ok(_) => self.resolved = Some(Ok(addrs[0])),
                     // not ours (another ID or question): still waiting
                     Err(dns::Error::NotOurs) => return,
+                    // this server can't say (it failed, or refused): the
+                    // next one is asked at once; only "no such name" (3)
+                    // is the name's own answer
+                    Err(dns::Error::Server(c))
+                        if c != 3 && l.dns.iter().skip(q.server + 1).any(Option::is_some) =>
+                    {
+                        if let Some(q) = self.query.as_mut() {
+                            q.tries = DNS_TRIES;
+                            q.at = None;
+                        }
+                        return;
+                    }
                     Err(e) => self.resolved = Some(Err(Error::Dns(e))),
                 }
                 self.query = None;

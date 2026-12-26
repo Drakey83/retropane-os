@@ -298,6 +298,9 @@ impl Program for Guarded {
     fn player_waits(&self) -> bool {
         self.face().player_waits
     }
+    fn whole(&self) -> bool {
+        self.face().whole
+    }
     fn player_ask(&mut self) -> Option<NetAsk> {
         self.ask(Op::PlayerAsk, None)
     }

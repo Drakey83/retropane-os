@@ -110,7 +110,7 @@ struct Applet {
 const GROUPS: [&[u8]; 4] = [b"PERSONAL", b"SYSTEM", b"CONNECTIONS", b"YOUR APPS"];
 
 /// Every applet (docs/design/core-apps-list.md batches 3, 4 and 7).
-const APPLETS: [Applet; 20] = [
+const APPLETS: [Applet; 21] = [
     Applet {
         name: b"Wallpaper",
         note: b"Your picture under the glass",
@@ -252,6 +252,13 @@ const APPLETS: [Applet; 20] = [
         // `rp_app::system::APPS`' Music (R775: every app with settings
         // under YOUR APPS, full-screen-apps.md F6)
         opens: Some(Place::AppSettings(8)),
+    },
+    Applet {
+        name: b"Videos",
+        note: b"When a film ends, its controls",
+        group: 3,
+        page: None,
+        opens: Some(Place::AppSettings(rp_app::system::VIDEOS)),
     },
 ];
 

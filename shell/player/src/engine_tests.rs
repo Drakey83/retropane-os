@@ -116,6 +116,9 @@ impl Os for Pc {
         self.read += n;
         n
     }
+    fn film_read(&mut self, out: &mut [u8]) -> usize {
+        self.radio_read(out)
+    }
 }
 
 /// A player in the fake OS, its decoder, queue and a 64 KB cache leaked
@@ -386,4 +389,72 @@ fn a_station_on_the_speaker_is_read_while_its_parts_wait() {
     assert!(m.os.read > 0, "the stream was read");
     assert!(filled > 20, "parts filled: {filled}");
     assert!(loud, "the parts are sound");
+}
+
+/// R1111: a film's sound (samples behind a WAV header, as an AVI's come):
+/// it starts with its small cushion measured in its own rate, a hold keeps
+/// what the ring still has and goes on from it with no sample lost, and it
+/// is no song of Music's.
+#[test]
+fn a_film_held_up_goes_on_from_the_sample_it_stopped_at() {
+    use crate::speaker::{PARTS, PRE, ahead};
+    const PART: usize = 1_024 * 4;
+    let mut wav = b"RIFF\xFF\xFF\xFF\x7FWAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
+    wav.extend(44_100u32.to_le_bytes());
+    wav.extend((44_100u32 * 4).to_le_bytes());
+    wav.extend(b"\x04\0\x10\0data\xDB\xFF\xFF\x7F");
+    // Each frame its own number, small enough to pass any gain unchanged.
+    wav.extend((0..200_000u32).flat_map(|n| (n % 60_000 + 1).to_le_bytes()));
+    let mut m = player(Pc {
+        came: usize::MAX,
+        sound: wav,
+        ..Pc::default()
+    });
+    let mut c = card(2, 60_000);
+    m.film(7);
+    assert!(m.sounding() && m.film == Some(7));
+    assert!(say(&mut m, &mut c, "state", 0).0[0].starts_with('S'));
+    let mut none = None;
+    let mut ring = std::vec![0u8; PART * PARTS];
+    let mut next = 0;
+    while next < 20 {
+        let part = &mut ring[next * PART..(next + 1) * PART];
+        if music_fill(&mut m, part, &mut none, &mut true, false, false) {
+            next += 1;
+        }
+    }
+    let frame = |ring: &[u8], k: usize| {
+        u32::from_le_bytes([
+            ring[4 * k],
+            ring[4 * k + 1],
+            ring[4 * k + 2],
+            ring[4 * k + 3],
+        ])
+    };
+    let first = frame(&ring, 0);
+    // Held up 5 parts and 100 frames in.
+    m.spk = Some(next);
+    let heard = m.film_heard(5 * PART + 400, ring.len()).unwrap();
+    assert!((heard - (5 * 1_024 + 100) * 1_000_000 / 44_100).abs() < 30);
+    assert!(say(&mut m, &mut c, "pause", 0).1 || m.film_key);
+    m.paused = true;
+    m.film_held(&mut ring, 5);
+    assert_eq!((m.film_kept, m.spk), (Some(15), None));
+    assert_eq!(frame(&ring, 0), first + 5 * 1_024, "the part it was in");
+    // On from there: the parts kept, then new ones.
+    m.paused = false;
+    let kept = usize::from(m.film_kept.take().unwrap());
+    assert!(kept >= PRE && ahead(kept, 0) == kept);
+    let part = &mut ring[kept * PART..(kept + 1) * PART];
+    assert!(music_fill(&mut m, part, &mut none, &mut true, false, false));
+    for k in 0..(kept + 1) * 1_024 {
+        assert_eq!(frame(&ring, k), first + (5 * 1_024 + k) as u32, "{k}");
+    }
+    // A volume's tick in the ring: the film has to find its place again.
+    m.film_kept = Some(15);
+    m.ring_taken();
+    assert_eq!(m.film_kept, Some(0));
+    // A song asked for takes the sound; no station is closed for it.
+    say(&mut m, &mut c, "1", 0);
+    assert!(m.film.is_none() && !m.radio && m.song.unwrap().1 == 1);
 }

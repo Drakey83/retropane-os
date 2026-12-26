@@ -16,10 +16,10 @@ use crate::{
     sound::{Room, Voice},
 };
 
-const AVI: &[u8] = include_bytes!("../testdata/small.avi");
-const MP4: &[u8] = include_bytes!("../testdata/small.mp4");
-const EACH: i64 = 40_000;
-const ROOM: usize = 256 * 80 * 3 / 2;
+pub(crate) const AVI: &[u8] = include_bytes!("../testdata/small.avi");
+pub(crate) const MP4: &[u8] = include_bytes!("../testdata/small.mp4");
+pub(crate) const EACH: i64 = 40_000;
+pub(crate) const ROOM: usize = 256 * 80 * 3 / 2;
 
 /// What a clip reads its tables in: nothing of another film's in it.
 fn room() -> &'static mut [u8] {
@@ -34,7 +34,7 @@ fn chip(frames: usize) -> Chip {
 
 /// The film's pictures in the order they are shown, by the shortest loop
 /// there is.
-fn straight(film: &[u8]) -> Vec<u32> {
+pub(crate) fn straight(film: &[u8]) -> Vec<u32> {
     let mut file = film;
     let mut clip = Clip::open(&mut file, room()).unwrap();
     let mut decoder = Box::new(Decoder::new());
@@ -157,6 +157,35 @@ fn every_picture_is_shown_in_order_at_its_time() {
                 assert_eq!(what, want[k], "picture {k}");
             }
             assert!(run.sound.is_sorted() && run.sound.len() > 70);
+        }
+    }
+}
+
+/// A clock standing before the film's first picture, as the shell's does
+/// until one is up (a film's sound may start first): that picture is given
+/// all the same, on opening and after a seek; the next waits for its time.
+#[test]
+fn a_film_whose_pictures_start_late_starts() {
+    for film in [AVI, MP4] {
+        let mut file = film;
+        let clip = Clip::open(&mut file, room()).unwrap();
+        let mut decoder = Box::new(Decoder::new());
+        let mut ring = vec![0; 24 * 1024];
+        let bases: Vec<usize> = (0..6).map(|k| k * ROOM).collect();
+        let mut player =
+            Player::new(clip, &mut decoder, &mut ring, &bases, ROOM, Turn::Upright).unwrap();
+        let mut unit = chip(6);
+        for seek in [false, true] {
+            if seek {
+                player.seek(&mut file, 0).unwrap();
+            }
+            let shown = (0..20).find_map(|_| {
+                while player.fetch(&mut file) == Fetch::Read {}
+                player.draw(&mut decoder, &mut unit, 6 * ROOM, 0).unwrap();
+                player.show(-1)
+            });
+            assert!(shown.is_some_and(|s| s.time > -1), "seek {seek}: {shown:?}");
+            assert_eq!(player.show(-1), None, "seek {seek}");
         }
     }
 }

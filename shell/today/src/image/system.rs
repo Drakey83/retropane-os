@@ -224,6 +224,13 @@ pub(super) fn leave_pass(
             pen::counts()[1],
             pen::counts()[2]
         );
+        let (spin, late) = (gfx.two_d().line_wait_worst, gfx.two_d().late_flips);
+        let _ = rp_logln!(
+            RunLog,
+            "the planes: the CPU's longest spin for a line to write them on {} us, {} written late",
+            spin,
+            late
+        );
         let (made, unsettled, off, checked, (ax, ay)) = pen::spread_counts();
         let _ = rp_logln!(
             RunLog,
@@ -391,6 +398,7 @@ pub(super) fn leave_pass(
         // R969: the loader gets the core at full speed, whatever the
         // standby screen left (a trip home from it left 208 MHz for every
         // image after).
+        idle_slow(false);
         core_full_speed("on the way home");
         rp_image::finish()
     }
@@ -481,7 +489,7 @@ pub(super) fn player_words_pass(
             break;
         };
         let words = arg.get();
-        let look = what == b"CARDPLAY" && words == b"state";
+        let look = matches!(what, b"CARDPLAY" | b"CARDFILM") && words == b"state";
         if !look {
             acted = true;
             super::player::pressed(ls.input_ms as u32);
@@ -598,7 +606,8 @@ pub(super) fn card_asks_pass(
             // it ends), so a hang inside one names it.
             // (a cover's later pieces not: twenty-five of them filled the
             // log, its first names the song)
-            let piece = what == b"CARDCOVER" && !words.ends_with(b" 0");
+            // (nor the full screen's bar: a piece a finger's step)
+            let piece = what == b"CARDCOVER" && !words.ends_with(b" 0") || what == b"CARDFILMBAR";
             // the same ask again (Music's polls of LegacySync, every few
             // ms: today-0177's 1,950 of 3,915 lines, the loader's copy cut
             // by them) counted, not said; said again once it changes, with
