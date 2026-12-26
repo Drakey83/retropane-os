@@ -122,13 +122,19 @@ pub fn buttons(root: &Path) -> Result<(), String> {
                 .transpose()
         };
         let still = |page: &str| -> Result<(), String> {
-            let mut mon = crate::screen::Monitor::connect(monitor_port())?;
-            let mut clock = super::audio::GuestClock::start(&mut mon, "buttons")?;
-            let (a, from) = (count()?, clock.ms()?);
-            while clock.ms()? < from + 10_000 {
-                poll_pause(Duration::from_millis(50));
-            }
-            let (b, to) = (count()?, clock.ms()?);
+            // The monitor takes one connection: the clock's is shut before
+            // the count opens its own (the two at once hung the run).
+            let a = count()?;
+            let (from, to) = {
+                let mut mon = crate::screen::Monitor::connect(monitor_port())?;
+                let mut clock = super::audio::GuestClock::start(&mut mon, "buttons")?;
+                let from = clock.ms()?;
+                while clock.ms()? < from + 10_000 {
+                    poll_pause(Duration::from_millis(50));
+                }
+                (from, clock.ms()?)
+            };
+            let b = count()?;
             if let (Some(a), Some(b)) = (a, b) {
                 eprintln!(
                     "    buttons: {page}, nothing touched: {} looks by the pen's thread in {} ms",
