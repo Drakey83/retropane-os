@@ -1801,6 +1801,68 @@ fn a_full_picture_cache_evicts_the_oldest_picture_not_the_whole_cache() {
     }
 }
 
+/// A list's edge fade (R1111: the volume over a film, a wrong band across
+/// the list for as long as it was up): its two ramps and the page set aside
+/// are three pictures, and room made for one when this frame's own pictures
+/// fill the cache took the place of another already in hand.
+#[test]
+fn a_fade_with_the_picture_cache_full_has_its_own_ramps() {
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let pic = |w: u16, h: u16, k: u32| -> &'static Image {
+        let px: &'static [u32] = Box::leak(
+            (0..u32::from(w) * u32::from(h))
+                .map(|i| 0xFF00_0000 | ((i % 251) << 16) | ((k * 60) << 8) | (i % 7))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
+        Box::leak(Box::new(Image { w, h, px }))
+    };
+    // 100 KB drawn once, then 150 and 130 KB beside the fade: the first
+    // gives its place to a ramp, and nothing is left for the next.
+    let (a, b, c) = (pic(200, 125, 1), pic(250, 150, 2), pic(200, 162, 3));
+    let frame = |imgs: &[&'static Image], fade: bool| {
+        let mut f = Frame::new();
+        f.clear();
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 640),
+            color: 0xFF10_2030,
+        });
+        for (k, &img) in imgs.iter().enumerate() {
+            f.push(Cmd::Image {
+                x: 20 + k as u16 * 10,
+                y: 20 + k as u16 * 200,
+                img,
+            });
+        }
+        if fade {
+            f.push(Cmd::Fill {
+                r: Rect::new(8, 500, 464, 96),
+                color: 0xFFB0_B0A8,
+            });
+            for (y, up) in [(500, true), (564, false)] {
+                f.push(Cmd::Fade {
+                    r: Rect::new(8, y, 464, 32),
+                    dim: 0,
+                    up,
+                });
+            }
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        f
+    };
+    for f in [
+        frame(&[a, b], false),
+        frame(&[b, c], true),
+        frame(&[b, c], true),
+    ] {
+        r.draw(&f);
+        assert!(r.poll());
+        same(&shown(&mut r, &mem), &cpu.draw(&f), 3).unwrap();
+    }
+    assert_eq!((r.stalls, r.refused), (0, 0));
+}
+
 /// An app's own window (R201): with a floor every command still matches
 /// the CPU renderer (glass over the window, not the wallpaper), and with
 /// it gone a change drawn later is over the wallpaper again.

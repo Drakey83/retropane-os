@@ -2561,32 +2561,45 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             return;
         }
         // Black, its alpha `fade_alpha` of the row: downward, then upward
-        // (which is also what is left of the other: the two add to 255).
-        // Keys ending in 3: no picture's.
+        // (which is also what is left of the other: the two add to 255),
+        // then the page aside. Keys ending in 3: no picture's.
+        const KEYS: [usize; 3] = [3, 7, 11];
         let rows = usize::from(rp_draw::FADE_H);
         let bytes = rows * STRIDE;
-        let mut ramp = [0; 2];
-        for (way, at) in ramp.iter_mut().enumerate() {
-            let key = way << 2 | 3;
-            let Some(a) = self.cached(key).or_else(|| {
-                let a = self.reserve(key, bytes)?;
-                for k in 0..rows {
+        let mut at = [0; 3];
+        // Room made for one can empty a cache this frame's own pictures fill
+        // and lie over another just asked for: then all three again, which
+        // the emptied cache has room for.
+        let mut held = false;
+        for _ in 0..2 {
+            for (way, (a, key)) in at.iter_mut().zip(KEYS).enumerate() {
+                if let Some(kept) = self.cached(key) {
+                    *a = kept;
+                    continue;
+                }
+                let Some(new) = self.reserve(key, bytes) else {
+                    return;
+                };
+                *a = new;
+                for k in 0..if way < 2 { rows } else { 0 } {
                     let row = if way == 0 { k } else { rows - 1 - k };
                     let line = [rp_draw::fade_alpha(row as u16) << 24; 48];
                     for x in (0..STRIDE).step_by(4 * line.len()) {
-                        self.mem.store(a + k * STRIDE + x, &line);
+                        self.mem.store(new + k * STRIDE + x, &line);
                     }
                 }
                 self.mem.sync();
-                Some(a)
-            }) else {
-                return;
-            };
-            *at = a;
+            }
+            held = KEYS.iter().zip(at).all(|(&k, a)| self.cached(k) == Some(a));
+            if held {
+                break;
+            }
         }
-        let Some(aside) = self.cached(11).or_else(|| self.reserve(11, bytes)) else {
+        if !held {
             return;
-        };
+        }
+        let [down, back, aside] = at;
+        let ramp = [down, back];
         // (the page copied aside where a whole screen's row `r.y` would be)
         let page = aside.wrapping_sub(usize::from(r.y) * STRIDE);
         self.under(page, t, false);
