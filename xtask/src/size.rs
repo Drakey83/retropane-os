@@ -1877,7 +1877,10 @@ pub const BUDGETS: &[Budget] = &[
         // 240 KiB on 2026-12-19 (test image; Claude's call): the
         // renderer draws a renewed picture's newest version (R906, Notes'
         // ink blinking); 244,880 B measured.
-        max_load: 240 * 1024,
+        // 241 KiB on 2026-12-25 (test image): letters past ASCII in both
+        // renderers (R1128, `Font::more`) met kit 20's code; 246,512 B
+        // measured.
+        max_load: 241 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list

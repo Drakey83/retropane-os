@@ -70,11 +70,14 @@ const AC_SYMS: [[u8; 162]; 2] = [
     ],
 ];
 
-/// A table's codes by symbol: (code, length), built at compile time.
-type Codes = [(u16, u8); 256];
+/// A table's codes by symbol: (code, length), built at compile time, with
+/// room for the symbols it has: a DC one is a size (0 to 11), an AC one a
+/// byte. (All four were 256 long: 1,952 bytes of nothing in every app that
+/// keeps a cover.)
+type Codes<const N: usize> = [(u16, u8); N];
 
-const fn codes(counts: &[u8; 16], syms: &[u8]) -> Codes {
-    let mut out = [(0u16, 0u8); 256];
+const fn codes<const N: usize>(counts: &[u8; 16], syms: &[u8]) -> Codes<N> {
+    let mut out = [(0u16, 0u8); N];
     let mut code = 0u16;
     let mut k = 0;
     let mut len = 0;
@@ -92,11 +95,11 @@ const fn codes(counts: &[u8; 16], syms: &[u8]) -> Codes {
     out
 }
 
-static DC_CODES: [Codes; 2] = [
+static DC_CODES: [Codes<12>; 2] = [
     codes(&DC_COUNTS[0], &DC_SYMS),
     codes(&DC_COUNTS[1], &DC_SYMS),
 ];
-static AC_CODES: [Codes; 2] = [
+static AC_CODES: [Codes<256>; 2] = [
     codes(&AC_COUNTS[0], &AC_SYMS[0]),
     codes(&AC_COUNTS[1], &AC_SYMS[1]),
 ];
@@ -236,7 +239,8 @@ fn block<S: Sink + ?Sized>(
     // DC.
     let diff = z[0] - *pred;
     *pred = z[0];
-    let n = size(diff);
+    // (samples of -128 to 127 differ by 2,040 at most, 11 bits)
+    let n = size(diff).min(11);
     let (code, len) = DC_CODES[chroma][n as usize];
     o.bits(u32::from(code), u32::from(len));
     o.bits(amp(diff, n), n);
@@ -456,7 +460,8 @@ mod tests {
     #[test]
     fn its_huffman_tables_are_the_standard_prefix_codes() {
         // Every code fits its length and no two symbols share a code.
-        for t in DC_CODES.iter().chain(&AC_CODES) {
+        let dc = DC_CODES.iter().map(|t| &t[..]);
+        for t in dc.chain(AC_CODES.iter().map(|t| &t[..])) {
             let used: std::vec::Vec<_> = t.iter().filter(|c| c.1 > 0).collect();
             for (k, a) in used.iter().enumerate() {
                 assert!(u32::from(a.0) < 1 << a.1);

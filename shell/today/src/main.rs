@@ -4685,6 +4685,7 @@ mod image {
                     &mut ls.spare_cpld,
                     &mut *shell,
                     &gpio,
+                    &mut *card,
                     now_ms,
                     &mut ls.radio_us,
                     &mut ls.input_ms,
@@ -4700,7 +4701,6 @@ mod image {
                     usb_host_pass(
                         &mut ls.usb,
                         &mut *shell,
-                        &mut *card,
                         now_ms,
                         &mut ls.input_ms,
                         &mut back,

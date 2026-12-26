@@ -1004,7 +1004,7 @@ pub(super) fn bt_file_answer(
         "bluetooth: the file offered {}",
         if yes { "accepted" } else { "declined" }
     );
-    bt_events(b, &evs, shell, card, now);
+    bt_events(b, &evs, shell, now);
 }
 
 /// A file offered (R677) as the open program's note: the sender's
@@ -1106,7 +1106,6 @@ pub(super) fn bt_events(
     b: &mut Bt,
     evs: &[Option<rp_bt_x51v::service::Event>],
     shell: &mut Shell,
-    card: &mut Option<(Card, u32)>,
     ms: u32,
 ) -> bool {
     use rp_app::radio::Note;
@@ -1496,7 +1495,7 @@ pub(super) fn bt_pass(
     if SOUND_TEST_HS && let Some(a) = hs_test_ask(b, &evs, ms) {
         bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
     }
-    if bt_events(b, &evs, shell, card, ms) {
+    if bt_events(b, &evs, shell, ms) {
         out.act = Some(Action::OpenProgram(rp_shell::WIRELESS_PROGRAM));
     }
     // the generator's samples come by the timer's own interrupt, 2 s in
