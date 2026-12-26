@@ -726,7 +726,19 @@ pub(super) fn act_pass(
                             other => other,
                         };
                     }
-                    keep_claims(card, "after the game");
+                    if let Some(said) = switches::cf_watch(ls, now_ms, audio, true) {
+                        shell.tell(said);
+                    }
+                    // moved in its slot during the game: it may be another
+                    if ls.switches.sd_moved(now_ms, gpio)
+                        && let Some((Card::Sd(c), _)) = card.as_mut()
+                    {
+                        // nor read: the kernel has started whatever is in
+                        // there, and it answers
+                        c.shut();
+                    } else {
+                        keep_claims(card, "after the game");
+                    }
                     // Whatever was pressed meanwhile was the game's.
                     let _ = pen_irq.take();
                     // The brightness's backlight written again.

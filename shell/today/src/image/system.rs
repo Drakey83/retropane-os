@@ -1003,7 +1003,9 @@ fn system_save(
     ls.sys.save |= shell.system_owed();
     // (R884, the Wi-Fi switch's class: a card write inside a movement held
     // its frame; written at the first pass nothing moves)
-    if ls.sys.save && super::draw::at_rest(shell) {
+    // (with the card out of its slot, or locked, it waits: tried at once it
+    // was dropped, and the setting gone at the next start, R740)
+    if ls.sys.save && !ls.switches.no_writes() && super::draw::at_rest(shell) {
         ls.sys.save = false;
         if let (Some(k), Some((c, _))) = (ls.sys.kept.as_mut(), card.as_mut()) {
             rp_hal_x51v::cardsink::settle_sd();

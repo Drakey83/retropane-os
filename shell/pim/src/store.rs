@@ -374,6 +374,11 @@ pub struct Store<'a> {
     active: u8,
     generation: u32,
     tail: u32,
+    /// The last whole group's first sector in that log and its bytes, to
+    /// know the log again by ([`Self::stands`]); no bytes: none yet.
+    last: (u32, usize),
+    /// The CRC-32 a group cut short at the log's end names (0: none there).
+    torn: u32,
     /// Arena bytes on the card (in `target`'s slot).
     flushed: usize,
     /// The slot being written when it isn't `active` yet, and its
@@ -492,6 +497,8 @@ impl<'a> Store<'a> {
             active: 0,
             generation: 0,
             tail: 1,
+            last: (0, 0),
+            torn: 0,
             flushed: 0,
             switching: None,
             group: None,
@@ -729,6 +736,8 @@ impl<'a> Store<'a> {
         self.flushed = 0;
         self.group = None;
         self.tail = 1;
+        self.last = (0, 0);
+        self.torn = 0;
         let (slot, generation) = match self.switching {
             // A switch under way starts again in its slot.
             Some(s) => s,
@@ -962,6 +971,8 @@ impl<'a> Store<'a> {
         self.n = 0;
         self.flushed = 0;
         self.tail = 1;
+        self.last = (0, 0);
+        self.torn = 0;
         self.group = None;
         match picked {
             Some((slot, generation)) => {
@@ -1037,6 +1048,8 @@ impl<'a> Store<'a> {
         let take = (len - got).min(SECTOR - from);
         self.buf[self.used + got..self.used + got + take].copy_from_slice(&s[from..from + take]);
         let got = got + take;
+        // cut short until its end is read and found right
+        self.torn = crc;
         if got < len {
             self.loading = Some(Loading {
                 group: Some((len, crc, got)),
@@ -1061,7 +1074,9 @@ impl<'a> Store<'a> {
         self.used = end;
         if self.switching.is_none() {
             self.flushed = end;
+            self.last = (self.tail, len);
         }
+        self.torn = 0;
         self.tail += (GROUP_HEAD + len).div_ceil(SECTOR) as u32;
         self.loading = Some(Loading { group: None });
         self.changes = self.changes.wrapping_add(1);
@@ -1075,6 +1090,63 @@ impl<'a> Store<'a> {
         if self.loaded && self.switching.is_none() {
             self.pack();
         }
+    }
+
+    /// The sectors [`Store::stands`] looks at beside the two headers: the
+    /// last group's first, and the one after the log. The card is looked at
+    /// in the slot its headers name (`pick`'s).
+    #[must_use]
+    pub const fn ends(&self) -> [u32; 2] {
+        [self.last.0, self.tail]
+    }
+
+    /// Whether the card, back in its slot, still holds the log this store
+    /// goes on from (R1168): a card that was in another device meanwhile has
+    /// more after it, one restored from a copy has less, and writing on
+    /// would lose records either way. `picked`: [`pick`]'s answer now; the
+    /// other two: the sectors [`Store::ends`] names (`None`: past the slot).
+    #[must_use]
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
+    pub fn stands(
+        &self,
+        picked: Option<(u8, u32)>,
+        last: &[u8; SECTOR],
+        next: Option<&[u8; SECTOR]>,
+    ) -> bool {
+        if !self.loaded || self.doubtful {
+            return false;
+        }
+        let ours = (self.generation != 0).then_some((self.active, self.generation));
+        if self.switching.is_some() {
+            if picked == ours {
+                // the other slot is being written, and starts again there
+                return true;
+            }
+            if picked != self.switching {
+                return false;
+            }
+            // its header went in though the card said nothing as it left
+        } else if picked != ours {
+            return false;
+        }
+        let generation = picked.map_or(0, |p| p.1);
+        let group = |s: &[u8; SECTOR]| {
+            (le32(s, 0) == GROUP_MAGIC && le32(s, 4) == generation)
+                .then(|| (le32(s, 8) as usize, le32(s, 12)))
+        };
+        let (_, len) = self.last;
+        let held = len == 0
+            || self
+                .flushed
+                .checked_sub(len)
+                .and_then(|from| self.buf.get(from..self.flushed))
+                .is_some_and(|b| group(last) == Some((len, crc32(b))));
+        // after it: nothing, what was cut short there, or our own group
+        // whose writing the pull interrupted
+        let more = next.and_then(group).is_some_and(|(_, crc)| {
+            crc != self.torn && self.group.as_ref().is_none_or(|g| g.crc != crc)
+        });
+        held && !more
     }
 
     // ---- Over a link --------------------------------------------------
@@ -1286,6 +1358,8 @@ impl<'a> Store<'a> {
                 g.sent += 1;
                 if g.sent == g.sectors {
                     self.flushed += g.len;
+                    self.last = (self.tail, g.len);
+                    self.torn = 0;
                     self.tail += g.sectors;
                     self.group = None;
                 } else {

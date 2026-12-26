@@ -1013,6 +1013,7 @@ impl<D: BlockDevice> ExVolume<D> {
             clusters: need,
             len: bytes,
             cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
+            left: crate::left(),
         })
     }
 
@@ -1024,6 +1025,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// the device's.
     #[optimize(size)]
     pub fn stage_write(&mut self, st: &crate::Staged, at: u32, data: &[u8]) -> Result<(), Error> {
+        st.alive()?;
         let n = u32::try_from(data.len() / SECTOR).map_err(|_| Error::NoRoom)?;
         if !data.len().is_multiple_of(SECTOR) || at.checked_add(n).is_none_or(|e| e > st.sectors) {
             return Err(Error::NoRoom);
@@ -1044,6 +1046,7 @@ impl<D: BlockDevice> ExVolume<D> {
         st: crate::Staged,
         scratch: &mut [u8],
     ) -> Result<Written, Error> {
+        st.alive()?;
         self.put_fill(path, Fill::Staged(st), scratch)
     }
 
@@ -1565,6 +1568,7 @@ impl<D: BlockDevice> ExVolume<D> {
                 clusters: need,
                 len: search.bytes,
                 cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
+                left: crate::left(),
             })),
             Err(run) if stop < hi => {
                 (search.at, search.run) = (stop, run);

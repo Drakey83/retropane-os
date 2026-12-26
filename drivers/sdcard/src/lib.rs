@@ -182,6 +182,9 @@ pub enum Error {
     /// the capacity is unknown): refused before any command, since an
     /// SDSC card's byte address would wrap onto another block.
     OutOfRange,
+    /// A write while the card is not to be written
+    /// ([`SdCard::set_read_only`]): refused before any command.
+    ReadOnly,
 }
 
 impl Error {
@@ -196,6 +199,7 @@ impl Error {
             Self::BadInterfaceCondition => "bad CMD8 echo",
             Self::CardStatus(_) => "card status error",
             Self::OutOfRange => "block out of range",
+            Self::ReadOnly => "read only",
         }
     }
 }
@@ -303,6 +307,16 @@ pub struct Identity {
     pub blocks: u32,
 }
 
+impl Identity {
+    /// No card: no blocks, so nothing can be read or written.
+    const NONE: Self = Self {
+        rca: 0,
+        high_capacity: false,
+        wide: false,
+        blocks: 0,
+    };
+}
+
 /// An initialised, selected SD card.
 #[derive(Debug)]
 pub struct SdCard<H> {
@@ -315,6 +329,8 @@ pub struct SdCard<H> {
     wide: bool,
     /// Capacity in 512-byte blocks, from the CSD register.
     blocks: u32,
+    /// No write goes out ([`set_read_only`](Self::set_read_only)).
+    read_only: bool,
     /// Clock ticks the card took to power up (first ACMD41 to not busy),
     /// and the clock's rate; `(0, 0)` without a clock or for an adopted
     /// card.
@@ -362,6 +378,7 @@ impl<H: SdHost> SdCard<H> {
                 high_capacity,
                 wide,
                 blocks,
+                read_only: false,
                 power_up,
                 last_error: None,
                 reads: 0,
@@ -396,6 +413,7 @@ impl<H: SdHost> SdCard<H> {
             high_capacity: id.high_capacity,
             wide: id.wide,
             blocks: id.blocks,
+            read_only: false,
             power_up: (0, 0),
             last_error: None,
             reads: 0,
@@ -409,6 +427,28 @@ impl<H: SdHost> SdCard<H> {
             weak_len: 0,
             weak_next: 0,
         }
+    }
+
+    /// Starts whatever card is in the slot now, after one left it: a card
+    /// put in has forgotten its address and answers nothing until then. It
+    /// can't be written until [`set_read_only`](Self::set_read_only) says
+    /// so. One that doesn't start is a card of no blocks: nothing on it is
+    /// read or written, and the next one can still be tried.
+    #[optimize(size)]
+    pub fn restart(self) -> (Self, Option<Error>) {
+        let (mut card, e) = match Self::try_init(self.host) {
+            Ok(card) => (card, None),
+            Err((e, host)) => (Self::adopt(host, Identity::NONE), Some(e)),
+        };
+        card.read_only = true;
+        (card, e)
+    }
+
+    /// Nothing on the card is read or written from now on: it isn't the one
+    /// everything kept in memory speaks of.
+    #[optimize(size)]
+    pub fn shut(&mut self) {
+        self.blocks = 0;
     }
 
     /// What [`SdCard::adopt`] needs to take this card over.
@@ -581,6 +621,23 @@ impl<H: SdHost> SdCard<H> {
             .and_then(|n| lba.checked_add(n))
             .is_some_and(|end| end <= self.blocks);
         if fits { Ok(()) } else { Err(Error::OutOfRange) }
+    }
+
+    /// Whether every write is refused from now on: the lock tab is a switch
+    /// in the slot and the card itself never looks at it, and a card that
+    /// left the slot may not be the one that comes back (R740).
+    #[optimize(size)]
+    pub const fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
+    }
+
+    /// [`on_card`](Self::on_card) for a write.
+    #[optimize(size)]
+    fn may_write(&self, lba: u32, count: usize) -> Result<(), Error> {
+        if self.read_only {
+            return Err(Error::ReadOnly);
+        }
+        self.on_card(lba, count)
     }
 
     #[optimize(size)]
@@ -887,7 +944,7 @@ impl<H: SdHost> SdCard<H> {
     /// Writes block `lba` (512 bytes).
     #[optimize(size)]
     pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {
-        self.on_card(lba, 1)?;
+        self.may_write(lba, 1)?;
         let addr = self.address(lba);
         check(
             self.host
@@ -905,7 +962,7 @@ impl<H: SdHost> SdCard<H> {
     /// other caller uses [`write`](Self::write), which waits).
     #[optimize(size)]
     pub fn send(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {
-        self.on_card(lba, 1)?;
+        self.may_write(lba, 1)?;
         let addr = self.address(lba);
         check(
             self.host
@@ -962,7 +1019,7 @@ impl<H: SdHost> SdCard<H> {
     #[optimize(size)]
     pub fn write_many(&mut self, lba: u32, buf: &[u8]) -> Result<(), Error> {
         assert_eq!(buf.len() % BLOCK, 0, "not a whole number of blocks");
-        self.on_card(lba, buf.len() / BLOCK)?;
+        self.may_write(lba, buf.len() / BLOCK)?;
         if buf.len() > BLOCK && self.host.can_write_multiple() {
             self.announce_write((buf.len() / BLOCK) as u32);
             let addr = self.address(lba);
@@ -1900,6 +1957,24 @@ mod tests {
         assert_eq!(card.write(0, &one), Err(Error::OutOfRange));
     }
 
+    /// Not one command leaves for a write to a locked card; reads go on.
+    #[test]
+    fn a_read_only_card_is_read_and_never_written() {
+        let mut card = SdCard::init(FakeCard::new(true, true)).unwrap();
+        card.set_read_only(true);
+        let mut two = [0u8; 2 * BLOCK];
+        let one = [7u8; BLOCK];
+        let before = card.host().log.len();
+        assert_eq!(card.write(3, &one), Err(Error::ReadOnly));
+        assert_eq!(card.send(3, &one), Err(Error::ReadOnly));
+        assert_eq!(card.write_many(3, &two), Err(Error::ReadOnly));
+        assert_eq!(card.write_blocks(3, &two), Err(BlockError::Device));
+        assert_eq!(card.host().log.len(), before);
+        card.read_many(3, &mut two).unwrap();
+        card.set_read_only(false);
+        card.write(3, &one).unwrap();
+    }
+
     #[test]
     fn capacity_comes_from_the_csd() {
         let card = SdCard::init(FakeCard::new(true, true)).unwrap();
@@ -2106,5 +2181,26 @@ mod tests {
         assert_eq!(p[1], None);
         b[511] = 0;
         assert!(mbr_partitions(&b).is_none());
+    }
+
+    #[test]
+    fn another_card_is_started_and_not_written_until_known() {
+        let card = SdCard::init(FakeCard::new(true, true)).unwrap();
+        let (mut card, e) = card.restart();
+        assert_eq!((e, card.blocks()), (None, 1024));
+        assert_eq!(card.host().log.iter().filter(|c| c.0 == 3).count(), 2);
+        assert_eq!(card.write(1, &[7; BLOCK]), Err(Error::ReadOnly));
+        let mut b = [0; BLOCK];
+        card.read(1, &mut b).unwrap();
+        assert_eq!(b, [1; BLOCK]);
+        card.shut();
+        assert_eq!(card.read(1, &mut b), Err(Error::OutOfRange));
+        // one that never gets ready: no blocks, and the next can be tried
+        card.host_mut().busy_rounds = u32::MAX;
+        let (mut card, e) = card.restart();
+        assert_eq!(e, Some(Error::InitTimeout));
+        assert_eq!(card.read(0, &mut b), Err(Error::OutOfRange));
+        card.host_mut().busy_rounds = 0;
+        assert_eq!(card.restart().1, None);
     }
 }

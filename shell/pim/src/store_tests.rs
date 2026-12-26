@@ -759,3 +759,79 @@ fn a_store_lent_to_read_refuses_every_change() {
     );
     assert!(!s.lend().read_only(), "a writer's lend writes");
 }
+
+/// Whether `c` still holds the log `s` goes on from, as the image asks.
+fn stands(c: &Card, s: &Store) -> bool {
+    let picked = pick([&c.slots[0][0], &c.slots[1][0]]);
+    let slot = &c.slots[usize::from(picked.map_or(0, |p| p.0))];
+    let [last, next] = s.ends();
+    s.stands(picked, &slot[last as usize], slot.get(next as usize))
+}
+
+/// R1168: the card back in its slot is gone on with only while its log is
+/// the one in memory; one another device added to, or an older copy put
+/// back, would lose records.
+#[test]
+fn a_card_whose_log_moved_on_or_back_is_told_from_ours() {
+    let (mut m, mut m2) = (memory(4096), memory(4096));
+    let mut c = Card::new(12);
+    let mut s = fresh(&mut m, 12);
+    assert!(stands(&c, &s), "a new card, nothing written yet");
+    let note = |s: &mut Store, t: &[u8]| {
+        s.put(Kind::Note, None, &[(tag::TEXT, t)]).unwrap();
+    };
+    let mut older = Vec::new();
+    // through more than one packing of the 12-sector slot
+    for k in 0..40u8 {
+        let id = s.all(Kind::Note).next().map(|r| r.id);
+        s.put(Kind::Note, id, &[(tag::TEXT, &[k; 300])]).unwrap();
+        assert!(stands(&c, &s), "a change waiting, {k}");
+        c.flush(&mut s);
+        assert!(stands(&c, &s), "saved, {k}");
+        older.push(c.slots.clone());
+    }
+    for (k, old) in older.iter().rev().skip(1).enumerate() {
+        let now = core::mem::replace(&mut c.slots, old.clone());
+        assert!(!stands(&c, &s), "a copy {k} changes older");
+        c.slots = now;
+    }
+    // another device reads it and adds one note
+    let mut other = Store::sized(&mut m2, 12);
+    c.load(&mut other);
+    assert!(stands(&c, &other), "as loaded");
+    note(&mut other, b"theirs");
+    c.flush(&mut other);
+    assert!(stands(&c, &other));
+    assert!(!stands(&c, &s), "more on it than ours");
+}
+
+/// The card pulled at every write of ours, the write landing or not: it is
+/// still ours, and a group a power cut tore before this start is not taken
+/// for another device's.
+#[test]
+fn a_card_pulled_mid_write_and_a_torn_group_are_still_ours() {
+    let (mut m, mut m2) = (memory(8192), memory(8192));
+    let mut c = Card::new(12);
+    let mut s = fresh(&mut m, 12);
+    let mut out = [0u8; SECTOR];
+    for k in 0..30u8 {
+        let id = s.all(Kind::Note).next().map(|r| r.id);
+        s.put(Kind::Note, id, &[(tag::TEXT, &[k; 900])]).unwrap();
+        while let Some(at) = s.next_write(&mut out) {
+            for landed in [false, true] {
+                if landed {
+                    c.slots[usize::from(at.slot)][at.sector as usize] = out;
+                }
+                assert!(stands(&c, &s), "{k}, {at:?}, landed {landed}");
+            }
+            s.written(true);
+        }
+    }
+    // a group's first sector only, then a restart
+    s.put(Kind::Note, None, &[(tag::TEXT, &[9; 900])]).unwrap();
+    let at = s.next_write(&mut out).unwrap();
+    c.slots[usize::from(at.slot)][at.sector as usize] = out;
+    let mut again = Store::sized(&mut m2, 12);
+    c.load(&mut again);
+    assert!(stands(&c, &again));
+}

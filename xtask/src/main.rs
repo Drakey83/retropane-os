@@ -520,6 +520,8 @@ commands:
   emu-today-wifi  the OS's own Wi-Fi: Settings' Wi-Fi row, Wireless's switch
                 powers the chip, the OS scans and joins the test network by
                 WPA2 and gets its address; off again (R681; ~5 min)
+  emu-today-cards  the SD and CF cards lifted while the OS runs, the same
+                one back and another put in (R740, R1168)
   emu-today-btpair  pairing inside the OS: the OS card, Settings' Bluetooth
                 row, Wireless finds the keyboard and pairs it with the PIN
                 the app drew, the bond sealed on the card (R667; ~5 min)
@@ -810,6 +812,7 @@ fn run_command() -> ExitCode {
         | "emu-today-usb"
         | "emu-today-two-links"
         | "emu-today-btpair"
+        | "emu-today-cards"
         | "emu-today-btsound"
         | "emu-today-wifi"
         | "emu-kernel-loader"
@@ -1610,6 +1613,7 @@ fn run_step(step: &str) -> Result {
         "emu-today-two-links" => {
             cross().and_then(|()| emu::boot_loader_today_two_links(&workspace_root()))
         }
+        "emu-today-cards" => cross().and_then(|()| emu::cards_lifted(&workspace_root())),
         "emu-today-btpair" => cross().and_then(|()| emu::btpair(&workspace_root())),
         "emu-today-btsound" => cross().and_then(|()| emu::btsound(&workspace_root())),
         "emu-today-wifi" => cross().and_then(|()| emu::wifijoin(&workspace_root())),

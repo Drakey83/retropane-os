@@ -15,6 +15,28 @@
 | Write protect | GPIO27, high = locked | likely (reads 0 with the owner's unlocked card) |
 | Card types | SD, SDHC (the user's 4 GB card works under WM6.1); SDXC to be verified | confirmed for SDHC |
 
+## What Dell's driver does with the slot, and ours (R740, 2026-12-25)
+
+- Dell's `pxa27x_sdhc.dll` watches GPIO12 for a card coming or going, reads the
+  tab on GPIO27, and switches the slot's power (CPLD `0x16` bit 0) off when it
+  is empty or the device sleeps | D (code)
+- An SDIO card's interrupt comes on GPIO109 | D (code)
+- 82 saved start logs of the X51v: GPIO12 low in 78 and high in 4; GPIO27 low in
+  79 and high in 3 | P
+- **Ours:** both lines watched while the OS runs (200 ms for the contacts). With
+  the tab locked, or once a card has left, every write is refused in the driver
+  before a command goes out: the tab is only a switch in the slot, and the card
+  that comes back may be another. Not run yet.
+- **The card back in its slot (R1168):** it goes on without a restart only if it is
+  the same volume, every file the system writes by its place is still there, and the
+  settings and the organiser's records in them are the ones last read or written
+  here: a card that was in another device meanwhile may have more. After a game
+  that a card moved in, nothing is read or written until that look, since the
+  kernel has already started whichever card is there. A setting changed while the
+  card is out waits for it. The card's own number (CID) is not asked: an exact
+  copy of a card differs in nothing else, and its files are the same files. Built,
+  tested on the PC, not run.
+
 ## Controller registers (M)
 
 | Register | Offset | Fields used |

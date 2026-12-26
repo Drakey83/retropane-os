@@ -64,6 +64,21 @@ const DIR_MAX_BYTES: usize = 65_536 * 32;
 const EOC: u32 = 0x0FFF_FFFF;
 const EOC_MIN: u32 = 0x0FFF_FFF8;
 const FAT_MASK: u32 = 0x0FFF_FFFF;
+/// How often a card has left its slot. A staged run is clusters still free,
+/// so a PC may have filled them while the card was out: every stage made
+/// before it left is dead (R740). One count for every card: a stage on the
+/// other one is only made again.
+static LEFT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// A card left its slot: no stage made until now may be written or linked.
+pub fn card_left() {
+    LEFT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn left() -> u32 {
+    LEFT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Longest file name (the FAT limit is 255; this is what's stored).
 pub const NAME_MAX: usize = 64;
 const ATTR_DIRECTORY: u8 = 0x10;
@@ -377,9 +392,20 @@ pub struct Staged {
     clusters: u32,
     len: usize,
     cluster_bytes: u32,
+    /// [`LEFT`] as it was staged.
+    left: u32,
 }
 
 impl Staged {
+    /// Refuses a stage from before a card left its slot.
+    fn alive(&self) -> Result<(), Error> {
+        if self.left == left() {
+            Ok(())
+        } else {
+            Err(Error::Fragmented)
+        }
+    }
+
     /// The file's length as staged (or shortened).
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -1351,6 +1377,7 @@ impl<D: BlockDevice> Volume<D> {
             clusters: need,
             len: bytes,
             cluster_bytes: u32::try_from(self.cluster_bytes()).map_err(|_| Error::Corrupt)?,
+            left: left(),
         })
     }
 
@@ -2168,6 +2195,7 @@ impl<D: BlockDevice> Volume<D> {
             clusters: need,
             len: bytes,
             cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
+            left: left(),
         })
     }
 
@@ -2179,6 +2207,7 @@ impl<D: BlockDevice> Volume<D> {
     /// the device's.
     #[optimize(size)]
     pub fn stage_write(&mut self, s: &Staged, at: u32, data: &[u8]) -> Result<(), Error> {
+        s.alive()?;
         let n = u32::try_from(data.len() / SECTOR).map_err(|_| Error::NoRoom)?;
         if !data.len().is_multiple_of(SECTOR) || at.checked_add(n).is_none_or(|e| e > s.sectors) {
             return Err(Error::NoRoom);
@@ -2195,6 +2224,7 @@ impl<D: BlockDevice> Volume<D> {
     /// stage (the old file stays whole), or as [`Self::put`].
     #[optimize(size)]
     pub fn commit(&mut self, path: &str, s: Staged, scratch: &mut [u8]) -> Result<Written, Error> {
+        s.alive()?;
         self.put_fill(path, Fill::Staged(s), scratch)
     }
 

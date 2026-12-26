@@ -194,6 +194,8 @@ mod apps;
 pub use apps::apps;
 mod videos;
 pub use videos::videos;
+mod cards_lifted;
+pub use cards_lifted::cards_lifted;
 mod game;
 pub use game::{game, game_ce, game_cf, game_xash, rec_slice, rec_video};
 mod happy;

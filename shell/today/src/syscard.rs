@@ -244,6 +244,26 @@ pub fn open<D: BlockDevice>(
     })
 }
 
+/// Whether the card, back in its slot, holds the settings last read or
+/// written here (R1168): another device's, or an older copy put back, are
+/// not written over.
+#[optimize(size)]
+pub fn stands<D: BlockDevice>(card: &mut D, kept: &Kept) -> bool {
+    let mut newest: Option<(u32, u8)> = None;
+    for k in 0..2u8 {
+        let mut b = [0u8; SECTOR];
+        if card.read_blocks(kept.lba + u32::from(k), &mut b).is_err() {
+            return false;
+        }
+        if let Some((seq, ..)) = read_sector(&b)
+            && newest.is_none_or(|(q, _)| seq.wrapping_sub(q) as i32 > 0)
+        {
+            newest = Some((seq, k));
+        }
+    }
+    newest.map_or(kept.seq == 0, |n| n == (kept.seq, kept.newer))
+}
+
 /// `s` and the desktop's arrangement written into the older sector (one
 /// sector, in place).
 ///
@@ -309,6 +329,24 @@ mod tests {
         });
         let start = u32::from_le_bytes([img[454], img[455], img[456], img[457]]);
         (Card(img, false), start)
+    }
+
+    /// R1168: one change made in another X51v, or an older copy, is seen.
+    #[test]
+    fn settings_changed_elsewhere_are_not_gone_on_with() {
+        let (mut c, start) = card();
+        let mut scratch = [0u8; 4096];
+        let (mut ours, _) = open(&mut c, start, &mut scratch, 10).unwrap();
+        assert!(stands(&mut c, &ours), "a new file");
+        save(&mut c, &mut ours, &System::DEFAULT, &Desk::NONE).unwrap();
+        let (was, copy) = (ours, c.0.clone());
+        save(&mut c, &mut ours, &System::DEFAULT, &Desk::NONE).unwrap();
+        assert!(stands(&mut c, &ours));
+        assert!(!stands(&mut c, &was), "changed once elsewhere");
+        c.0 = copy;
+        assert!(!stands(&mut c, &ours), "an older copy put back");
+        c.0[was.lba as usize * 512..][..1024].fill(0);
+        assert!(!stands(&mut c, &ours), "emptied");
     }
 
     #[test]
