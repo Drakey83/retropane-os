@@ -4,12 +4,12 @@
 //! bonds), as `rp_bt::obex::Files`.
 //!
 //! Rule 0. Windows Mobile's Widcomm wrote a pushed file as it came and
-//! left the part on the card when a transfer broke; ours finds one free
-//! run as long as the file first (`stage`: the sender's Length, which
-//! every phone and Windows send, and Android requires), writes whole
-//! sectors into it as the packets come, and links the file only once it is
-//! whole (`commit`): a broken transfer leaves nothing on the card, and the
-//! FAT is written once, not per packet.
+//! left the part on the card when a transfer broke; ours claims one
+//! free run as long as the file first ([`claimed`]: the sender's Length,
+//! which every phone and Windows send, and Android requires), writes whole
+//! sectors into it as the packets come, and gives it the file's name only
+//! once it is whole: a broken transfer leaves nothing in the folder, and
+//! the FAT is not written per packet.
 //!
 //! The work area (the path being written or read, the staged run, a
 //! partial sector) lives with the session in Bluetooth's scratch
@@ -18,6 +18,7 @@
 use rp_bt::obex::{Dir, Entry, Fail, Files, Name};
 use rp_fat::AnyVolume;
 use rp_hal_api::BlockDevice;
+use rp_today::claimed::{self, Claim, Of};
 
 /// The shared folder at the volume's root.
 pub const ROOT: &str = "Bluetooth";
@@ -29,7 +30,7 @@ const PATH: usize = 2400;
 pub struct Work {
     path: [u8; PATH],
     plen: u16,
-    staged: Option<rp_fat::Staged>,
+    staged: Option<Claim>,
     /// A zero-length file asked for (nothing to stage).
     empty: bool,
     sector: [u8; SECTOR],
@@ -106,6 +107,7 @@ impl<D: BlockDevice> Shared<'_, D> {
         f: impl FnOnce(&mut AnyVolume<&mut D>, &mut [u8], &mut Work) -> Result<R, Fail>,
     ) -> Result<R, Fail> {
         let (d, start) = self.dev.as_mut().ok_or(Fail::Io)?;
+        #[cfg(target_os = "none")]
         rp_hal_x51v::cardsink::settle_sd();
         let mut v = AnyVolume::mount(&mut **d, *start).map_err(|_| Fail::Io)?;
         let w = &mut *self.work;
@@ -208,7 +210,8 @@ impl<D: BlockDevice> Files for Shared<'_, D> {
             w.staged = None;
             if len > 0 {
                 let p = core::str::from_utf8(&w.path[..n]).map_err(|_| Fail::Io)?;
-                w.staged = Some(v.stage(p, len as usize, scratch).map_err(fail)?);
+                w.staged =
+                    Some(claimed::claim(v, Of::Share, p, len as usize, scratch).map_err(fail)?);
             }
             Ok(())
         })
@@ -222,7 +225,7 @@ impl<D: BlockDevice> Files for Shared<'_, D> {
                 if fill == 0 && bytes.len() >= SECTOR {
                     // whole sectors straight from the packet
                     let k = bytes.len() / SECTOR * SECTOR;
-                    v.stage_write(&s, w.at, &bytes[..k]).map_err(fail)?;
+                    claimed::piece(v, &s, w.at, &bytes[..k]).map_err(fail)?;
                     w.at += (k / SECTOR) as u32;
                     bytes = &bytes[k..];
                     continue;
@@ -232,7 +235,7 @@ impl<D: BlockDevice> Files for Shared<'_, D> {
                 w.fill += k as u16;
                 bytes = &bytes[k..];
                 if usize::from(w.fill) == SECTOR {
-                    v.stage_write(&s, w.at, &w.sector).map_err(fail)?;
+                    claimed::piece(v, &s, w.at, &w.sector).map_err(fail)?;
                     w.at += 1;
                     w.fill = 0;
                 }
@@ -248,20 +251,25 @@ impl<D: BlockDevice> Files for Shared<'_, D> {
             if w.empty {
                 return v.put(p, &[], scratch).map(|_| ()).map_err(fail);
             }
-            let s = w.staged.take().ok_or(Fail::Io)?;
+            let s = w.staged.ok_or(Fail::Io)?;
             let fill = usize::from(w.fill);
             if fill > 0 {
                 w.sector[fill..].fill(0);
-                v.stage_write(&s, w.at, &w.sector).map_err(fail)?;
+                claimed::piece(v, &s, w.at, &w.sector).map_err(fail)?;
                 w.fill = 0;
             }
-            v.commit(p, s, scratch).map(|_| ()).map_err(fail)
+            claimed::link(v, s, p, scratch).map_err(fail)?;
+            w.staged = None;
+            Ok(())
         })
     }
 
     fn discard(&mut self) {
-        // a staged run is never linked: nothing of the file on the card
-        self.work.staged = None;
+        // the space it held freed at once (it may be most of the card's);
+        // a card that doesn't answer keeps it till the next start's sweep
+        if let Some(s) = self.work.staged.take() {
+            let _ = self.vol(|v, _, _| claimed::give_up(v, s).map_err(fail));
+        }
         self.work.empty = false;
         self.work.fill = 0;
     }
@@ -313,7 +321,7 @@ impl<D: BlockDevice> Files for Shared<'_, D> {
     }
 
     fn copy(&mut self, dir: &Dir, name: &Name, to: &Dir, to_name: &Name) -> Result<(), Fail> {
-        // a copy is a read of the one into a staged run of the other, a
+        // a copy is a read of the one into the claimed run of the other, a
         // piece at a time through the partial sector's room
         let len = self.open(dir, name)?;
         self.create(to, to_name, Some(len))?;
@@ -332,5 +340,108 @@ impl<D: BlockDevice> Files for Shared<'_, D> {
             at += k as u32;
         }
         self.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rp_hal_api::BlockError;
+
+    struct Card(Vec<u8>);
+    impl BlockDevice for Card {
+        fn read_blocks(&mut self, lba: u32, b: &mut [u8]) -> Result<(), BlockError> {
+            let o = lba as usize * 512;
+            b.copy_from_slice(self.0.get(o..o + b.len()).ok_or(BlockError::OutOfRange)?);
+            Ok(())
+        }
+        fn write_blocks(&mut self, lba: u32, b: &[u8]) -> Result<(), BlockError> {
+            let o = lba as usize * 512;
+            let d = self.0.get_mut(o..o + b.len());
+            d.ok_or(BlockError::OutOfRange)?.copy_from_slice(b);
+            Ok(())
+        }
+    }
+
+    /// A blank card of 64 MB, FAT or exFAT.
+    fn blank(fs: rp_fat::mkfs::Fs) -> (Card, u32) {
+        let sectors = 64 * 1024 * 1024 / 512;
+        let o = rp_fat::mkfs::Options {
+            fs: Some(fs),
+            cluster_bytes: Some(4096),
+            align_sectors: None,
+            label: "SHARE",
+            serial: 1,
+        };
+        let l = rp_fat::mkfs::plan(sectors, &o).expect("a layout");
+        let mut c = Card(vec![0; sectors as usize * 512]);
+        rp_fat::mkfs::write(&mut c, &l, &mut vec![0u8; 16 * 1024]).expect("formatted");
+        (c, l.part_start)
+    }
+
+    fn read(c: &mut Card, start: u32, path: &str) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        AnyVolume::mount(c, start)
+            .ok()?
+            .read_range(path, 0, u64::MAX, &mut [0u8; 512], &mut |b| {
+                out.extend_from_slice(b);
+            })
+            .ok()?;
+        Some(out)
+    }
+
+    /// R1162: a file coming by Bluetooth, the first the card's folder ever
+    /// had, a packet at a time with settings saved between every two; then
+    /// one broken off, and one that replaces the first.
+    #[test]
+    fn a_file_received_and_everything_saved_meanwhile_stay_whole() {
+        use rp_fat::mkfs::Fs;
+        for fs in [Fs::Fat16, Fs::ExFat] {
+            let (mut c, start) = blank(fs);
+            let mut slot = Box::new(core::mem::MaybeUninit::uninit());
+            let work = Work::make(&mut slot);
+            let dir = Dir::ROOT;
+            let name = Name::new(b"photo.jpg").unwrap();
+            let photo = |n: usize| (0..n).map(|i| (i * 7 + i / 300) as u8).collect::<Vec<_>>();
+            for (round, len) in [(0u8, 70_001usize), (1, 50_000), (2, 33_333)] {
+                let file = photo(len);
+                let mut share = Shared {
+                    dev: Some((&mut c, start)),
+                    work,
+                };
+                assert!(share.create(&dir, &name, Some(len as u32)).is_ok());
+                for (i, packet) in file.chunks(1_003).enumerate() {
+                    let mut share = Shared {
+                        dev: Some((&mut c, start)),
+                        work,
+                    };
+                    assert!(share.write(packet).is_ok());
+                    let mut v = AnyVolume::mount(&mut c, start).unwrap();
+                    v.put(
+                        &std::format!("Saved/{i}.bin"),
+                        &[i as u8 ^ round; 5_000],
+                        &mut [0u8; 4096],
+                    )
+                    .unwrap();
+                }
+                let mut share = Shared {
+                    dev: Some((&mut c, start)),
+                    work,
+                };
+                let want = if round == 1 {
+                    share.discard();
+                    photo(70_001)
+                } else {
+                    assert!(share.finish().is_ok());
+                    file.clone()
+                };
+                assert_eq!(read(&mut c, start, "Bluetooth/photo.jpg").unwrap(), want);
+                assert_eq!(read(&mut c, start, Of::Share.name()), None, "none held");
+                for i in 0..file.len().div_ceil(1_003) {
+                    let got = read(&mut c, start, &std::format!("Saved/{i}.bin")).unwrap();
+                    assert!(got == [i as u8 ^ round; 5_000], "saved {i}");
+                }
+            }
+        }
     }
 }

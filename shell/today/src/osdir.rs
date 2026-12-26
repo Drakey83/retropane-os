@@ -11,7 +11,7 @@
 //! wanting it takes it back at once, the read given up (begun again the
 //! next time a page asks), and a station playing never waits for a list.
 
-use rp_fat::{AnyVolume, Staged};
+use rp_fat::AnyVolume;
 use rp_hal_pxa27x::rt;
 use rp_hal_x51v::devices::RunLog;
 use rp_player::radiodir::{self as dir, Head, Kind, List, Reader, Writer};
@@ -88,7 +88,7 @@ struct Fetch {
     kept: usize,
     reader: Reader,
     writer: Writer,
-    staged: Option<Staged>,
+    staged: Option<rp_today::claimed::Claim>,
     places: [Place; dir::PLACES],
     n_places: u8,
     /// A search's words.
@@ -587,7 +587,17 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
         return end(d, Some(b"The card can't be read"), now);
     };
     if f.staged.is_none() {
-        let st = rp_today::cardread::with(|scratch| v.stage(f.what.path(), f.what.most(), scratch));
+        let st = rp_today::cardread::with(|scratch| {
+            // (its space its own from here on: a read takes minutes, and
+            // other files are put on the card meanwhile, R1162)
+            rp_today::claimed::claim(
+                &mut v,
+                rp_today::claimed::Of::Radio,
+                f.what.path(),
+                f.what.most(),
+                scratch,
+            )
+        });
         match st {
             Ok(s) => (f.staged, f.since) = (Some(s), now),
             Err(_) => return end(d, Some(b"The card has no room for the stations"), now),
@@ -633,7 +643,7 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
     let mut put = |sector: u32, b: &[u8]| {
         staged
             .as_ref()
-            .is_some_and(|s| v.stage_write(s, sector, b).is_ok())
+            .is_some_and(|s| rp_today::claimed::piece(&mut v, s, sector, b).is_ok())
     };
     // (1 KB a read, so the pass's frame keeps under the stack rule's 4 KB)
     let mut buf = [0u8; 1024];
@@ -767,14 +777,16 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
     let len = f.writer.finish(day, &mut |sector, b| {
         staged
             .as_ref()
-            .is_some_and(|s| v.stage_write(s, sector, b).is_ok())
+            .is_some_and(|s| rp_today::claimed::piece(&mut v, s, sector, b).is_ok())
     });
     let (Some(len), Some(mut s)) = (len, staged) else {
         return end(d, Some(b"The station directory gave no stations"), now);
     };
     let path = f.what.path();
     let linked = s.shorten(len).is_ok()
-        && rp_today::cardread::with(|scratch| v.commit(path, s, scratch).is_ok());
+        && rp_today::cardread::with(|scratch| {
+            rp_today::claimed::link(&mut v, s, path, scratch).is_ok()
+        });
     end(
         d,
         (!linked).then_some(&b"The card couldn't keep the stations"[..]),
