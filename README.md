@@ -3,6 +3,21 @@
 A new, open-source operating system for the **Dell Axim X51v**: a modern take
 on Windows Mobile. The first release is **RetroPane 26**.
 
+<img src="docs/img/look/hero.webp" width="100%" alt="Four screens in smoked glass: the Today screen with a large forecast over a sunset, the standby clock, an alarm card with a big Stop button over the lock page, and the Headphones page with its sound curve">
+
+<img src="docs/img/look/new.webp" width="100%" alt="Four more: Contacts with softly colored initials, Videos playing a film over its list, Music as a turntable with a glass sleeve and level meters, and Wireless with a signal gauge">
+
+**Real glass, real weather, and a turntable for your music, on a 2005 pocket
+PC.** The alarm card over the lock page, the Headphones page and the softer
+colors in Contacts are brand new designs, coming in the next build.
+
+### Weather you can watch
+
+<img src="docs/img/look/today-weather.webp" width="100%" alt="Moving picture of the Today screen: rain falling behind light glass by day, and a thunderstorm with lightning behind dark glass at night, over a sunset wallpaper">
+
+The forecast is the desktop. Rain falls behind the glass, snow drifts, lightning
+strikes, and clouds pass, in a light look and a dark one.
+
 ### The standby clock
 
 <img src="docs/img/look/standby-clock.webp" width="100%" alt="The standby clock under four skies: partly cloudy at 72 degrees, a clear night at 48, rain at 55 and snow at 28. Each is a thin white weather symbol over the time and the date, on black">
@@ -23,13 +38,6 @@ Coming next is the same clock when the battery runs out. It adds one calm line,
 goes dark to protect your files with the power that's left.
 
 <br clear="both">
-
-### Weather you can watch
-
-<img src="docs/img/look/today-weather.webp" width="100%" alt="Moving picture of the Today screen: rain falling behind light glass by day, and a thunderstorm with lightning behind dark glass at night, over a sunset wallpaper">
-
-The forecast is the desktop. Rain falls behind the glass, snow drifts, lightning
-strikes, and clouds pass, in a light look and a dark one.
 
 ### One glass, light and dark
 
