@@ -1027,8 +1027,14 @@ pub(super) fn frame_pass(
         // its own, said on its own "sky:" line; stepping under 250
         // ms apart it chained 10 s of Today into the Weather
         // opening that followed and graded both at 18.5 fps).
+        // Nor does a step of the lyrics' slow roll with nothing else moving
+        // (R1064), whose evenness its own line gives: joined, a drag beside
+        // it would read as smoother than it was. (A finger's own frames in
+        // the middle of one are still the finger's.)
+        ls.roll_frame = shell.only_rolled();
+        let apart = sky_only || ls.roll_frame;
         ls.burst = match ls.burst {
-            b if sky_only => b,
+            b if apart => b,
             Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
                 let asked = ls.want_ticks.unwrap_or(t0);
                 let finger = pen_down || ls.burst_pen;
@@ -1073,7 +1079,7 @@ pub(super) fn frame_pass(
         };
         ls.want_ticks = None;
         ls.mark_worst = (0, 0);
-        if !sky_only {
+        if !apart {
             ls.burst_ticks = t0;
             ls.burst_pen = pen_down;
             burst_cpu.add(us);
@@ -1281,6 +1287,20 @@ pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
     ls.mark_t = now;
 }
 
+/// The lyrics' roll's frames so far (R1064; `cargo xtask motion` grades
+/// them): none said when there were none.
+pub(super) fn roll_line(t: &rp_app::steady::Steady<4000>) {
+    if t.n > 0 {
+        let _ = rp_logln!(
+            RunLog,
+            "lyrics roll frames: {}, median {} us, worst {} us",
+            t.n,
+            t.median(),
+            t.worst
+        );
+    }
+}
+
 pub(super) fn burst_log(
     ls: &mut Loop<'static>,
     gfx: &rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
@@ -1288,6 +1308,13 @@ pub(super) fn burst_log(
     showing: &mut Option<u32>,
     burst_cpu: &mut Latency,
 ) {
+    // How long the lyrics' roll's frames took, at 64 and each doubling.
+    if ls.roll_time.n >= ls.roll_next {
+        roll_line(&ls.roll_time);
+        while ls.roll_next <= ls.roll_time.n {
+            ls.roll_next = ls.roll_next.saturating_mul(2);
+        }
+    }
     // A movement over (no frame for a while): its one summary line.
     if let Some((first, last)) = ls.burst
         && now_ms - last > BURST_GAP_MS

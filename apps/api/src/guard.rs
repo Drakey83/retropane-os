@@ -252,6 +252,9 @@ impl Program for Guarded {
     fn shows_radios(&self) -> bool {
         self.face().shows_radios
     }
+    fn rolls(&self) -> bool {
+        self.face().rolls
+    }
     fn quick(&self) -> bool {
         self.face().quick
     }

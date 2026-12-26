@@ -11387,3 +11387,39 @@ fn waiting_pen_samples_stop_only_at_something_to_do() {
     assert_eq!(Redraw.and(OpenProgram(2)), OpenProgram(2));
     assert_eq!(OpenProgram(2).and(Redraw), OpenProgram(2));
 }
+
+/// A program whose every frame is its slow roll's (the lyrics).
+struct Lyrical;
+
+impl rp_app::Program for Lyrical {
+    fn title(&self) -> &'static str {
+        "Lyrical"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Animate
+    }
+    fn rolls(&self) -> bool {
+        true
+    }
+}
+
+/// R1064: a slow roll's frame joins no movement, but only by itself: with
+/// the app opening, a notice over it or another screen up, it is theirs.
+#[test]
+fn a_slow_rolls_frame_is_apart_only_by_itself() {
+    let mut s = shell(false);
+    assert!(!s.only_rolled(), "Today");
+    s.open_program(std::boxed::Box::leak(std::boxed::Box::new(Lyrical)));
+    if s.opening_app() {
+        assert!(!s.only_rolled(), "opening");
+    }
+    s.settle();
+    drawn(&mut s);
+    assert!(s.only_rolled(), "by itself");
+    s.show_notice("Battery low: dock it");
+    assert!(!s.only_rolled(), "a notice over it");
+}

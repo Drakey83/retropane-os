@@ -540,6 +540,21 @@ impl Shell {
                 .all(|d| AREA.intersect(d) == *d)
     }
 
+    /// Whether the frame just drawn was only a step of the open app's slow
+    /// roll ([`rp_app::Program::rolls`]): no finger on it, nothing opening
+    /// or moving, no notice over it. Such a frame joins no movement.
+    #[must_use]
+    pub fn only_rolled(&self) -> bool {
+        self.screen == Screen::Program
+            && !self.animating()
+            && self.notice.is_none()
+            && self
+                .program
+                .borrow()
+                .as_ref()
+                .is_some_and(rp_app::Program::rolls)
+    }
+
     /// The sky's next step if due at `now`: what it changes marked to
     /// draw. Rain or snow move every step: the whole area. Clouds alone
     /// move a whole pixel every few steps: only where a cloud was and is

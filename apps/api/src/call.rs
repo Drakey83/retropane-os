@@ -100,6 +100,8 @@ pub struct Face {
     pub quick: bool,
     /// [`Program::shows_radios`].
     pub shows_radios: bool,
+    /// [`Program::rolls`].
+    pub rolls: bool,
     /// [`Program::keyboard`].
     pub keyboard: Option<crate::Field>,
     /// [`Program::keyboard_next`].
@@ -122,6 +124,7 @@ impl Face {
         over_wallpaper: false,
         quick: false,
         shows_radios: false,
+        rolls: false,
         keyboard: None,
         keyboard_next: false,
         player_waits: false,
@@ -141,6 +144,7 @@ impl Face {
                     over_wallpaper: p.over_wallpaper(),
                     quick: p.quick(),
                     shows_radios: p.shows_radios(),
+                    rolls: p.rolls(),
                     keyboard: p.keyboard(),
                     keyboard_next: p.keyboard_next(),
                     player_waits: p.player_waits(),
@@ -197,7 +201,8 @@ impl Answer {
             | u8::from(f.keyboard_next) << 3
             | u8::from(f.sky) << 4
             | u8::from(f.player_waits) << 5
-            | u8::from(f.whole) << 6;
+            | u8::from(f.whole) << 6
+            | u8::from(f.rolls) << 7;
         self.face
             .give(&Faced(told, f.accent, f.keyboard, f.press_opens));
     }
@@ -214,6 +219,7 @@ impl Answer {
             over_wallpaper: is(0),
             quick: is(1),
             shows_radios: is(2),
+            rolls: is(7),
             keyboard,
             keyboard_next: is(3),
             sky: is(4),

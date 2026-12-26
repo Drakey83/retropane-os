@@ -51,6 +51,7 @@ macro_rules! music_start {
             stroke: None,
             air: Air::NONE,
             ms: 0,
+            rolling: false,
         })
     };
 }
@@ -64,6 +65,8 @@ pub struct MusicApp {
     stroke: Option<Stroke>,
     air: Air,
     ms: u32,
+    /// This tick moved the lyrics' roll and nothing else.
+    rolling: bool,
 }
 
 impl MusicApp {
@@ -301,10 +304,72 @@ impl MusicApp {
                 let waits = self.cloud.waiting() || self.lib.waits() || tuning || sounding;
                 // R883: waiting with nothing moving draws nothing, only
                 // the next tick (its whole page every 30 ms, today-0179)
-                let moves = self.lib.deck_moves(cx.ms, cx.levels) || self.lib.m.lyrics_due(cx.ms);
+                let deck = self.lib.deck_moves(cx.ms, cx.levels);
+                let due = self.lib.m.lyrics_due(cx.ms);
+                if due && !deck && matches!((e, r), (Event::Tick, Reply::Nothing | Reply::Wait)) {
+                    self.rolling = true;
+                    self.lib.m.lyrics.judge.ask(crate::lyrics::Judge::ROLL);
+                }
+                let moves = deck || due;
                 Reply::moving(matches!(e, Event::Tick), r, moves, waits)
             }
             _ => Reply::Nothing,
+        }
+    }
+
+    /// [`Program::net_answer`], its frame not yet counted.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
+    fn answered(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        // R1051: LegacySync's open refused while one of the X51v's own
+        // stations holds the connection: the station stopped, Spotify's
+        // open asked again (the radio gives way to Spotify)
+        let refused = !(ok && body.first() == Some(&b'1'));
+        if self.lib.asking == Some(Ask::Hub(Hub::Open))
+            && refused
+            && self.lib.station_holds_link()
+            && self.cloud.open_after_station()
+        {
+            self.lib.asking = None;
+            self.lib.m.want = Some(crate::shared::Want::Stop);
+            return Reply::Animate;
+        }
+        // R1119: "not in yet" changes nothing shown: asked again, no frame
+        // (the page was drawn eight times a second while a station's list
+        // was on its way, X51v 2026-12-25)
+        let not_yet = ok
+            && body.first() == Some(&b'-')
+            && matches!(
+                self.lib.asking,
+                Some(Ask::Hub(Hub::Taken | Hub::CoverTaken | Hub::RowTaken))
+            );
+        match self.lib.asking {
+            Some(Ask::Hub(q)) => self.cloud.answer(q, ok, body, self.ms),
+            Some(Ask::Dock) => self.cloud.dock(ok, body),
+            _ => {}
+        }
+        match self.lib.net_answer(ok, body, cx) {
+            Reply::Redraw if not_yet => Reply::Wait,
+            Reply::Redraw if self.cloud.waiting() || self.lib.waits() => Reply::Animate,
+            r => r,
+        }
+    }
+
+    /// A frame drawn, told to the lyrics' judge: their page, or another.
+    fn drew(&mut self) {
+        let m = &mut self.lib.m;
+        let page = m.detail == Some(crate::music_app::Detail::Lyrics) && m.mpage.is_none();
+        let l = &mut m.lyrics;
+        let steady = page && l.roll.on && !l.roll.seeks();
+        l.judge.drew(steady);
+    }
+
+    /// What `r` asks a frame for, told to the lyrics' judge: a tick on
+    /// which nothing but the roll moved has told it already.
+    fn asks(&mut self, r: Reply) {
+        let j = &mut self.lib.m.lyrics.judge;
+        if !matches!(r, Reply::Nothing | Reply::Wait) && !core::mem::take(&mut self.rolling) {
+            j.ask(crate::lyrics::Judge::OTHER);
         }
     }
 
@@ -420,6 +485,11 @@ impl Program for MusicApp {
         let said = match core::mem::replace(&mut self.lib.m.said, Text::EMPTY) {
             t if t.is_empty() => {
                 let c = core::mem::replace(&mut self.cloud.said, Text::EMPTY);
+                if c.is_empty() {
+                    // (and how the lyrics rolled, when neither has a word)
+                    let open = self.lib.m.detail == Some(crate::music_app::Detail::Lyrics);
+                    return self.lib.m.lyrics.judge.say(open, out);
+                }
                 Text::of(c.get())
             }
             t => t,
@@ -483,23 +553,36 @@ impl Program for MusicApp {
         v.keep_resume(cx);
         v.keep_lately(cx);
         if v.music_alone_draw(f, cx) {
+            self.drew();
             return;
         }
         let tall = v.app_draw(f, cx);
         self.s.tall = tall;
         self.s.list.fit(tall, self.s.view.h);
         self.s.focus_ring(f);
+        self.drew();
     }
 
     fn quick(&self) -> bool {
         self.lib.quick()
     }
 
+    fn rolls(&self) -> bool {
+        self.lib.m.lyrics.judge.rolled
+    }
+
     // per event, not per frame: built small (R1014 made room, ADR-0005)
     #[optimize(size)]
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        match e {
+            Event::PenDown { .. } => self.lib.m.lyrics.judge.pen = true,
+            Event::PenUp { .. } => self.lib.m.lyrics.judge.pen = false,
+            _ => {}
+        }
         let typing = self.keyboard().is_some();
+        self.rolling = false;
         let r = self.routed(e, cx);
+        self.asks(r);
         // DONE always puts the keys away (kit os-0041: "they keyboard close
         // button isnt working"), whatever field was left standing
         if e == Event::Done && typing && self.keyboard().is_some() {
@@ -519,6 +602,8 @@ impl Program for MusicApp {
     }
 
     fn system(&mut self, _s: &System) -> Reply {
+        self.rolling = false;
+        self.asks(Reply::Redraw);
         Reply::Redraw
     }
 
@@ -615,41 +700,10 @@ impl Program for MusicApp {
         self.lib.player_ask()
     }
 
-    // per event, not per frame: built small (R1014 made room, ADR-0005)
-    #[optimize(size)]
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
-        // R1051: LegacySync's open refused while one of the X51v's own
-        // stations holds the connection: the station stopped, Spotify's
-        // open asked again (the radio gives way to Spotify)
-        let refused = !(ok && body.first() == Some(&b'1'));
-        if self.lib.asking == Some(Ask::Hub(Hub::Open))
-            && refused
-            && self.lib.station_holds_link()
-            && self.cloud.open_after_station()
-        {
-            self.lib.asking = None;
-            self.lib.m.want = Some(crate::shared::Want::Stop);
-            return Reply::Animate;
-        }
-        // R1119: "not in yet" changes nothing shown: asked again, no frame
-        // (the page was drawn eight times a second while a station's list
-        // was on its way, X51v 2026-12-25)
-        let not_yet = ok
-            && body.first() == Some(&b'-')
-            && matches!(
-                self.lib.asking,
-                Some(Ask::Hub(Hub::Taken | Hub::CoverTaken | Hub::RowTaken))
-            );
-        match self.lib.asking {
-            Some(Ask::Hub(q)) => self.cloud.answer(q, ok, body, self.ms),
-            Some(Ask::Dock) => self.cloud.dock(ok, body),
-            _ => {}
-        }
-        match self.lib.net_answer(ok, body, cx) {
-            Reply::Redraw if not_yet => Reply::Wait,
-            Reply::Redraw if self.cloud.waiting() || self.lib.waits() => Reply::Animate,
-            r => r,
-        }
+        let r = self.answered(ok, body, cx);
+        self.asks(r);
+        r
     }
 
     fn net_ask(&mut self) -> Option<NetAsk> {

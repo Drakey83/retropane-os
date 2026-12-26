@@ -4281,6 +4281,9 @@ mod image {
             opens,
             movements_quiet,
             repaints,
+            roll_frame: false,
+            roll_time: rp_app::steady::Steady::EMPTY,
+            roll_next: 64,
             slow_alike,
             slow_alike_worst,
             slow_last,
@@ -4494,6 +4497,12 @@ mod image {
                     ls.windowless[ls.windowless_n] = (line, rects, drawn.len(), band);
                     ls.windowless_n += 1;
                 }
+            }
+            // A step of the lyrics' roll, landed: no input asked for it, so
+            // it is timed here and not with the answers below (R1064).
+            if flip_due.is_none() && core::mem::take(&mut ls.roll_frame) {
+                let us = gfx.two_d().last.engine_us;
+                ls.roll_time.add(ls.last_frame_us.saturating_add(us));
             }
             if flip_due.is_none()
                 && let Some(at) = showing.take()

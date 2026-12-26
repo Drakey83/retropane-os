@@ -4699,6 +4699,33 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     );
     draw_in(&mut p, &ctx_full(1_200, Some(pics()), None));
     assert_eq!(p.lib.m.lyrics.shown, Some(1));
+    // a tick that only rolls gives a frame of the roll's own; the stylus
+    // down, or an answer that draws, and the frame is theirs (R1064)
+    assert!(!p.rolls(), "drawn, not asked for by the roll");
+    // (the song sought a second on just above: its glide over first)
+    (at.secs, at.ms) = (5, 5_700);
+    p.lib.m.playing = Some(at);
+    p.lib.m.placed_at = 1_700;
+    let mut t = 1_700;
+    draw_in(&mut p, &ctx_full(t, Some(pics()), None));
+    let mut roll = |p: &mut MusicApp| {
+        // (the line's own lighting over; its next pixel due)
+        p.lib.m.lyrics.moved = 0;
+        while !p.lib.m.lyrics_due(t) {
+            t += 16;
+            assert!(t < 3_200, "no pixel came due");
+        }
+        let cx = ctx_full(t, Some(pics()), None);
+        p.event(Event::Tick, &cx);
+        cx
+    };
+    let cx = roll(&mut p);
+    draw_in(&mut p, &cx);
+    assert!(p.rolls(), "the roll's alone");
+    let cx = roll(&mut p);
+    p.system(&rp_app::system::System::DEFAULT);
+    draw_in(&mut p, &cx);
+    assert!(!p.rolls(), "something else's too");
 }
 
 /// R1049 (the owner, 2026-12-24: "the pause button still doesnt work right

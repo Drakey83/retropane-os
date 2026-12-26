@@ -166,6 +166,12 @@ pub(super) struct Loop<'a> {
     pub(super) opens: u32,
     pub(super) movements_quiet: u32,
     pub(super) repaints: u32,
+    /// The lyrics' slow roll (R1064): the frame handed in is a step of it;
+    /// each such frame's time, the CPU's and the 2700G's (us); and how
+    /// many there are when it is next said.
+    pub(super) roll_frame: bool,
+    pub(super) roll_time: rp_app::steady::Steady<4000>,
+    pub(super) roll_next: u32,
     pub(super) slow_alike: u32,
     pub(super) slow_alike_worst: u32,
     pub(super) slow_last: Option<(rp_shell::Screen, u32, u32)>,

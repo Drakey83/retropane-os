@@ -1361,9 +1361,7 @@ impl<H: Host> View<'_, H> {
         let now = l.lit(ms);
         // (the page just opened: its line lit already)
         let opened = !l.roll.on;
-        l.roll = l.roll.step(l, cx.ms, ms, p.held);
-        let y = l.roll.px(l, cx.ms);
-        l.roll.drawn = y;
+        let y = l.roll_to(cx.ms, ms, p.held);
         if now != l.shown {
             let lit_at = if opened {
                 cx.ms.wrapping_sub(LIGHT_MS)

@@ -45,6 +45,8 @@ pub struct Lyrics {
     pub was: Option<usize>,
     /// Where the page has rolled to.
     pub roll: Roll,
+    /// How evenly it did.
+    pub judge: Judge,
 }
 
 /// A line's height on the page.
@@ -113,6 +115,11 @@ impl Roll {
         self
     }
 
+    /// Whether a seek still carries it to its line.
+    pub const fn seeks(&self) -> bool {
+        self.err != 0 && self.ms.wrapping_sub(self.since) < SEEK_MS
+    }
+
     /// Sixteenths of a pixel from the first line's middle to the page's.
     fn offset(&self, l: &Lyrics, now: u32) -> i32 {
         let left = SEEK_MS - now.wrapping_sub(self.since).min(SEEK_MS);
@@ -127,7 +134,137 @@ impl Roll {
     }
 }
 
+/// A step later than this after its pixel was due is a stutter.
+const LATE_MS: u32 = 33;
+/// A step of two pixels or more is a jump when the first of them was due
+/// longer ago than a frame of the screen.
+const FRAME_MS: u32 = 17;
+/// A page not drawn for this long was not on the screen (another over it).
+const AWAY_MS: u32 = 1000;
+
+/// How evenly the page rolls, judged a step at a time as it is drawn
+/// (R1064). Iterate: every grader we had counts frames a second, and this
+/// motion is right at ten; what the eye catches is a pixel that comes late
+/// or two that come at once, so each step is held to the moment its own
+/// pixel was due on the song's path.
+pub struct Judge {
+    late: rp_app::steady::Steady<4>,
+    stutters: u32,
+    /// Frames the roll asked for with the song paused.
+    held: u32,
+    /// Times the page was away in the middle of its roll.
+    away: u32,
+    /// What asked for the frame to come: the roll ([`Self::ROLL`]), or
+    /// anything else.
+    asked: u8,
+    /// The frame last drawn was the roll's alone.
+    pub rolled: bool,
+    /// The stylus is on the page; it was at the last frame.
+    pub pen: bool,
+    was_pen: bool,
+    /// The steps when it was last said, and at which it is said again.
+    said: u32,
+    next: u32,
+}
+
+impl Judge {
+    const EMPTY: Self = Self {
+        late: rp_app::steady::Steady::EMPTY,
+        stutters: 0,
+        held: 0,
+        away: 0,
+        asked: 0,
+        rolled: false,
+        pen: false,
+        was_pen: false,
+        said: 0,
+        next: 64,
+    };
+    /// [`Self::asked`]: a tick on which only the roll moved.
+    pub const ROLL: u8 = 1;
+    /// Anything else.
+    pub const OTHER: u8 = 2;
+
+    /// A frame asked for by `what`.
+    pub fn ask(&mut self, what: u8) {
+        self.asked |= what;
+    }
+
+    /// The app drew a frame, `page` its lyrics rolling (no seek).
+    pub fn drew(&mut self, page: bool) {
+        self.rolled = page && self.asked == Self::ROLL;
+        (self.asked, self.was_pen) = (0, self.pen);
+    }
+
+    /// The line for the log when one is due: after 64 steps, at each
+    /// doubling, and as the page is left (`open`: it is still up). All
+    /// counts since the app began, so the last line holds them all.
+    pub fn say(&mut self, open: bool, out: &mut [u8]) -> usize {
+        let n = self.late.n;
+        if n == self.said || (open && n < self.next) {
+            return 0;
+        }
+        self.said = n;
+        while self.next <= n {
+            self.next = self.next.saturating_mul(2);
+        }
+        let mut b = rp_app::Bytes::new(out);
+        let _ = core::fmt::Write::write_fmt(
+            &mut b,
+            format_args!(
+                "lyrics roll: {n} steps, median {} ms late, worst {} ms, {} stutters, {} paused, {} away",
+                self.late.median(),
+                self.late.worst,
+                self.stutters,
+                self.held,
+                self.away
+            ),
+        );
+        b.len()
+    }
+}
+
 impl Lyrics {
+    /// The page's step at the app's `now`, the song at `sung`: judged
+    /// against when its pixel was due, unless it is a seek's or the
+    /// stylus was on the page. The pixel to draw at.
+    pub fn roll_to(&mut self, now: u32, sung: u32, held: bool) -> i32 {
+        let was = self.roll;
+        self.roll = was.step(self, now, sung, held);
+        let y = self.roll.px(self, now);
+        self.roll.drawn = y;
+        let alone = was.on && !was.seeks() && !self.roll.seeks();
+        if alone && y != was.drawn && !self.judge.pen && !self.judge.was_pen {
+            // when the first of its pixels was due: the path never goes
+            // back, so halved down to its millisecond
+            let (mut lo, mut hi) = (was.ms, now);
+            while hi.wrapping_sub(lo) > 1 {
+                let mid = lo.wrapping_add(hi.wrapping_sub(lo) / 2);
+                let then = if held {
+                    sung
+                } else {
+                    sung.saturating_sub(now.wrapping_sub(mid))
+                };
+                if was.step(self, mid, then, held).px(self, mid) == was.drawn {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let late = now.wrapping_sub(hi);
+            let j = &mut self.judge;
+            if now.wrapping_sub(was.ms) > AWAY_MS && late > AWAY_MS {
+                j.away += 1;
+            } else {
+                j.late.add(late);
+                let jump = (y - was.drawn).abs() > 1 && late > FRAME_MS;
+                j.stutters += u32::from(late > LATE_MS || jump);
+                j.held += u32::from(held);
+            }
+        }
+        y
+    }
+
     /// None read.
     pub const EMPTY: Self = Self {
         of: None,
@@ -141,6 +278,7 @@ impl Lyrics {
         moved: 0,
         was: None,
         roll: Roll::EMPTY,
+        judge: Judge::EMPTY,
     };
 
     /// Song `of`'s `.lrc` (empty: it has none) read into lines.
@@ -460,6 +598,100 @@ mod tests {
                 (ms, r.px(l, ms))
             })
             .collect()
+    }
+
+    /// `l` rolled a frame each 16 ms from 4 s to 12 s, the frames `skip`
+    /// names not drawn: its (steps, worst, stutters, paused).
+    fn judged(l: &mut Lyrics, held: bool, skip: impl Fn(u32) -> bool) -> (u32, u32, u32, u32) {
+        for ms in (4_000..12_000).step_by(16).filter(|&t| !skip(t)) {
+            l.roll_to(ms, if held { 6_000 } else { ms }, held);
+        }
+        let j = &l.judge;
+        (j.late.n, j.late.worst, j.stutters, j.held)
+    }
+
+    fn slow_song() -> Box<Lyrics> {
+        read(b"[00:02.00]a\n[00:05.00]b\n[00:08.00]c\n[00:11.00]d\n[00:14.00]e\n[00:17.00]f\n")
+    }
+
+    #[test]
+    fn an_even_roll_has_no_stutter() {
+        let (n, worst, stutters, held) = judged(&mut slow_song(), false, |_| false);
+        assert!(n > 90, "{n} steps");
+        assert!(worst <= 16, "{worst} ms");
+        assert_eq!((stutters, held), (0, 0));
+    }
+
+    /// A frame missed for a little over two of the screen's: one step late,
+    /// one stutter. Missed for longer: its pixels come together.
+    #[test]
+    fn a_step_late_and_a_step_of_two_pixels_are_stutters() {
+        let mut l = slow_song();
+        l.roll_to(7_984, 7_984, false);
+        let y = l.roll.drawn;
+        let due = (7_984..).find(|&t| l.roll.step(&l, t, t, false).px(&l, t) != y);
+        let due = due.unwrap();
+        l.roll_to(due + 40, due + 40, false);
+        assert_eq!((l.judge.late.worst, l.judge.stutters), (40, 1));
+        assert_eq!(l.roll.drawn, y + 1, "one pixel");
+        let mut l = slow_song();
+        l.roll_to(4_000, 4_000, false);
+        let y = l.roll.drawn;
+        let two = (4_000..).find(|&t| l.roll.step(&l, t, t, false).px(&l, t) == y + 2);
+        let two = two.unwrap();
+        assert_eq!(l.roll_to(two, two, false), y + 2);
+        assert_eq!(l.judge.stutters, 1, "two pixels at once");
+    }
+
+    /// Paused, nothing moves; a page that moved all the same is counted.
+    #[test]
+    fn a_frame_while_paused_is_counted() {
+        let mut l = slow_song();
+        assert_eq!(judged(&mut l, true, |_| false), (0, 0, 0, 0));
+        l.roll.drawn -= 1;
+        l.roll_to(12_016, 6_000, true);
+        assert_eq!(l.judge.held, 1);
+    }
+
+    /// A seek's glide and the stylus on the page are graded as movements,
+    /// never as the roll.
+    #[test]
+    fn a_seek_and_a_drag_are_not_the_rolls() {
+        let mut l = slow_song();
+        l.roll_to(4_000, 4_000, false);
+        for t in (4_016..4_400).step_by(16) {
+            l.roll_to(t, t + 9_000, false);
+        }
+        assert_eq!(l.judge.late.n, 0, "a seek");
+        let mut l = slow_song();
+        l.judge.pen = true;
+        for t in (4_000..6_000).step_by(16) {
+            l.roll_to(t, t, false);
+            l.judge.ask(Judge::OTHER);
+            l.judge.drew(true);
+            assert!(!l.judge.rolled, "the finger's frame");
+        }
+        assert_eq!(l.judge.late.n, 0, "the stylus on it");
+    }
+
+    #[test]
+    fn the_roll_is_said_at_each_doubling_and_as_the_page_is_left() {
+        let mut l = slow_song();
+        let mut b = [0u8; 96];
+        assert_eq!(l.judge.say(false, &mut b), 0, "nothing rolled");
+        for _ in 0..63 {
+            l.judge.late.add(9);
+        }
+        assert_eq!(l.judge.say(true, &mut b), 0);
+        let n = l.judge.say(false, &mut b);
+        assert_eq!(
+            &b[..n],
+            b"lyrics roll: 63 steps, median 9 ms late, worst 9 ms, 0 stutters, 0 paused, 0 away"
+        );
+        l.judge.late.add(9);
+        assert!(l.judge.say(true, &mut b) > 0, "64");
+        l.judge.late.add(9);
+        assert_eq!(l.judge.say(true, &mut b), 0, "the next at 128");
     }
 
     /// Close together, far apart, sung at once, and a wait of a minute: the
