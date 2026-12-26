@@ -193,8 +193,22 @@ impl Drop for Stream {
     }
 }
 
+// (the link is built on Windows alone, as LegacySync is; the station's
+// own reading below it builds and is checked everywhere)
+#[cfg(windows)]
 impl crate::stream::serve::Source for Stream {
     fn read(&mut self, out: &mut Vec<i16>, wait_ms: u32) -> Result<usize, String> {
+        self.next(out, wait_ms)
+    }
+}
+
+impl Stream {
+    /// The next decoded piece put on `out`, waited for up to `wait_ms`:
+    /// its frames, 0 when none came.
+    ///
+    /// # Errors
+    /// None today: a station that stopped is silence.
+    pub fn next(&mut self, out: &mut Vec<i16>, wait_ms: u32) -> Result<usize, String> {
         // (a station that stopped is silence, its reason in the state:
         // the link, with the X51v's pages on it, goes on)
         if self.ended {
