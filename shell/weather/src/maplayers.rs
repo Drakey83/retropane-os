@@ -269,29 +269,59 @@ fn mix(a: u32, b: u32, t: u32) -> u32 {
 }
 
 /// Row `y` of the map in `look` from `layers` (as [`unpack`] leaves them)
-/// into `row` (opaque ARGB).
+/// into `row` (opaque ARGB); a layer that isn't there is 0.
 pub fn colour_row(layers: &[u8], y: usize, look: Look, row: &mut [u32]) {
+    colour_with(&lit(look), layers, y, look, row);
+}
+
+/// The land's colour in `look` at each of the terrain's 256 lights.
+fn lit(look: Look) -> [u32; 256] {
     let p = palette(look);
-    let at = |l: Layer, x: usize| {
-        u32::from(
-            layers
-                .get(l as usize * W * H + y * W + x)
-                .copied()
-                .unwrap_or(0),
-        )
-    };
-    for (x, out) in row.iter_mut().enumerate().take(W) {
-        let lit = p.lo + p.span * at(Layer::Shade, x) / 255;
+    core::array::from_fn(|shade| {
+        let lit = p.lo + p.span * shade as u32 / 255;
         let ch = |s: u32| (((p.land >> s) & 0xFF) * lit / 256).min(255) << s;
-        let land = ch(16) | ch(8) | ch(0);
-        let mut c = mix(p.water, land, at(Layer::Land, x));
-        for (k, &(colour, alpha)) in p.lines.iter().enumerate() {
-            let cover = at(LINES[k], x);
-            if cover != 0 {
-                c = mix(c, colour, alpha * cover / 255);
+        ch(16) | ch(8) | ch(0)
+    })
+}
+
+/// [`colour_row`], the land's colours made beforehand ([`lit`]).
+///
+/// The usual way (and ours until R1155) works out every layer at every
+/// pixel: the X51v's loop stood still for 510 to 560 ms as Radar opened
+/// (kit 20), over 1,300 clocks a pixel. A map is mostly plain land or plain
+/// water with no line on it, so ours looks a light up, blends only at a
+/// shore, and asks four pixels at once whether a line layer has anything
+/// there. The same pixels, bit for bit.
+fn colour_with(land: &[u32; 256], layers: &[u8], y: usize, look: Look, row: &mut [u32]) {
+    let p = palette(look);
+    let line = |l: Layer| -> &[u8; W] {
+        const NONE: [u8; W] = [0; W];
+        layers
+            .get(l as usize * PLANE + y * W..)
+            .and_then(|r| r.first_chunk())
+            .unwrap_or(&NONE)
+    };
+    let (land_at, shade) = (line(Layer::Land), line(Layer::Shade));
+    for ((out, &on), &s) in row.iter_mut().zip(land_at).zip(shade) {
+        let c = match on {
+            255 => land[usize::from(s)],
+            0 => p.water,
+            t => mix(p.water, land[usize::from(s)], u32::from(t)),
+        };
+        *out = 0xFF00_0000 | c;
+    }
+    for (&l, &(colour, alpha)) in LINES.iter().zip(&p.lines) {
+        let fours = line(l).as_chunks::<4>().0;
+        for (four, out) in fours.iter().zip(row.chunks_mut(4)) {
+            if u32::from_ne_bytes(*four) == 0 {
+                continue;
+            }
+            for (&cover, out) in four.iter().zip(out) {
+                if cover != 0 {
+                    *out = 0xFF00_0000 | mix(*out, colour, alpha * u32::from(cover) / 255);
+                }
             }
         }
-        *out = 0xFF00_0000 | c;
     }
 }
 
@@ -330,8 +360,9 @@ pub fn rain_over(m: u32, c: u32, look: Look) -> u32 {
 
 /// The whole view in `look` into `out` ([`W`] x [`H`]).
 pub fn colour(layers: &[u8], look: Look, out: &mut [u32]) {
+    let land = lit(look);
     for (y, row) in out.as_chunks_mut::<W>().0.iter_mut().enumerate().take(H) {
-        colour_row(layers, y, look, row);
+        colour_with(&land, layers, y, look, row);
     }
 }
 
@@ -357,6 +388,62 @@ mod tests {
         }
         l[plane(Layer::Text) + 100 * W + 350] = 255;
         l
+    }
+
+    /// [`colour_row`] as it was until R1155, every layer at every pixel.
+    fn every_layer(layers: &[u8], y: usize, look: Look, row: &mut [u32]) {
+        let p = palette(look);
+        let at = |l: Layer, x: usize| {
+            u32::from(
+                layers
+                    .get(l as usize * W * H + y * W + x)
+                    .copied()
+                    .unwrap_or(0),
+            )
+        };
+        for (x, out) in row.iter_mut().enumerate().take(W) {
+            let lit = p.lo + p.span * at(Layer::Shade, x) / 255;
+            let ch = |s: u32| (((p.land >> s) & 0xFF) * lit / 256).min(255) << s;
+            let land = ch(16) | ch(8) | ch(0);
+            let mut c = mix(p.water, land, at(Layer::Land, x));
+            for (k, &(colour, alpha)) in p.lines.iter().enumerate() {
+                let cover = at(LINES[k], x);
+                if cover != 0 {
+                    c = mix(c, colour, alpha * cover / 255);
+                }
+            }
+            *out = 0xFF00_0000 | c;
+        }
+    }
+
+    /// The quick way's pixels are the slow way's: every light, shores,
+    /// lines alone and crossing at any place, a layer cut short.
+    #[test]
+    fn the_quick_colouring_is_the_whole_one_bit_for_bit() {
+        let mut l = layers();
+        let mut r = 0x1234_5678u32;
+        for (i, b) in l.iter_mut().enumerate() {
+            r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let (plane, y) = (i / PLANE, i % PLANE / W);
+            let v = (r >> 24) as u8;
+            match plane {
+                // (rows of noise, of shores and of plain land and water)
+                0 if y % 3 == 0 => *b = v,
+                1 => *b = v,
+                2.. if y % 2 == 0 && r >> 16 & 7 == 0 => *b = v,
+                _ => {}
+            }
+        }
+        for look in [Look::Night, Look::Paper, Look::Ink] {
+            for cut in [BYTES, 6 * PLANE + 40 * W] {
+                let (mut a, mut b) = (vec![0u32; W], vec![0u32; W]);
+                for y in 0..H {
+                    every_layer(&l[..cut], y, look, &mut a);
+                    colour_row(&l[..cut], y, look, &mut b);
+                    assert!(a == b, "{look:?}, {cut} bytes, row {y}");
+                }
+            }
+        }
     }
 
     #[test]

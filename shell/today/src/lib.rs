@@ -704,10 +704,9 @@ pub fn show_window<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     window: Option<rp_app::aurora::Backdrop>,
 ) {
     if let Some(b) = window {
-        rp_app::aurora::rows(b, |y, row| {
-            if y < usize::from(MAP_TOP) || y >= usize::from(MAP_TOP) + MAP_H {
-                r.wallpaper_row565(y as u16, row);
-            }
+        let map = usize::from(MAP_TOP);
+        rp_app::aurora::rows_round(b, map..map + MAP_H, |y, row| {
+            r.wallpaper_row565(y as u16, row);
         });
         r.wallpaper_changed();
     }
