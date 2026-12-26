@@ -254,6 +254,20 @@ impl Qmp {
         }))
     }
 
+    /// A key tapped by QEMU itself: `ms` of the guest's own time down, then
+    /// as long up before the next (its input queue's timer is on the virtual
+    /// clock), however slow the PC's round trips are. Answers at once; taps
+    /// sent meanwhile wait their turn.
+    pub fn tap_key(&mut self, qcode: &str, ms: u32) -> Result<(), String> {
+        self.execute(&serde_json::json!({
+            "execute": "send-key",
+            "arguments": {
+                "keys": [{ "type": "qcode", "data": qcode }],
+                "hold-time": ms
+            }
+        }))
+    }
+
     /// Stylus down at absolute pointer position `(x, y)` (0..0x7FFF), or up.
     pub fn touch(&mut self, at: Option<(u32, u32)>) -> Result<(), String> {
         let mut events = Vec::new();

@@ -104,7 +104,7 @@ fn find(root: &Path, what: &str) -> Result<PathBuf, String> {
 }
 
 /// The toolchain's `llvm-nm`.
-fn nm() -> Result<PathBuf, String> {
+pub(crate) fn nm() -> Result<PathBuf, String> {
     let o = Command::new("rustc")
         .args(["--print", "sysroot"])
         .output()

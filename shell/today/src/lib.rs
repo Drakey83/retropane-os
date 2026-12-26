@@ -145,6 +145,7 @@ pub mod facecard;
 pub mod fcard;
 pub mod gameicon;
 pub mod kept;
+pub mod keytrack;
 pub mod link;
 pub mod logpace;
 pub mod look;
@@ -3065,6 +3066,48 @@ mod tests {
         let b = frame_key(&f, KEY_START);
         s.page_band(2, &mut f, PAGE_BAND, PAGE_BAND);
         assert_ne!(frame_key(&f, KEY_START), b, "another page");
+    }
+
+    /// R1151: a tap kept from a busy pass goes through the clock face as any
+    /// press does: it wakes, and only wakes; nothing of it is left for the
+    /// screen under it. What waited when the face came up is one such press.
+    #[test]
+    fn a_kept_press_wakes_the_clock_face_and_no_more() {
+        use crate::keytrack::Track;
+        use rp_drv_pxa_keypad::keys::{Keys, Kind, Timing};
+        use rp_drv_pxa_keypad::{Button, Pressed, Scan};
+        let mut s = rp_shell::Shell::new(shell_fonts(), host_icons(), true);
+        s.set_battery(rp_shell::Battery {
+            mv: 3_800,
+            docked: false,
+            level: 64,
+        });
+        let (mut t, mut keys) = (Track::new(), Keys::new(Timing::DEFAULT));
+        let mut now = 1000;
+        s.tick(now);
+        for _ in 0..2 {
+            // the middle button tapped inside the pass that brings the face
+            for held in [Pressed::NONE.with(Button::Enter), Pressed::NONE] {
+                let scan = Scan {
+                    held,
+                    activity: true,
+                };
+                t.look(scan, now);
+            }
+            now += 3_600_000;
+            s.tick(now);
+            assert!(s.on_standby());
+            while let Some(c) = t.next() {
+                keys.update(c.at, c.scan, &mut |e| {
+                    if e.kind == Kind::Down {
+                        let a = s.input(rp_shell::Input::Key(rp_shell::Key::Enter));
+                        assert_eq!(a, rp_shell::Action::Redraw);
+                    }
+                });
+            }
+            assert!(!s.on_standby() && !s.menu_open());
+            assert_eq!(t.waiting(), 0);
+        }
     }
 
     #[test]

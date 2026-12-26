@@ -708,6 +708,7 @@ pub(super) fn act_pass(
                     pen::resume();
                     // (M4a) samples from before the game are stale
                     while pen::next().is_some() {}
+                    pen::forget_keys();
                     log_game(name, &outcome, &costs);
                     swap_judged(&mut ls.swap_place, &costs);
                     rec_after_game(&mut *ls.recording, now_ms);
