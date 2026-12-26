@@ -3,13 +3,44 @@
 A new, open-source operating system for the **Dell Axim X51v**: a modern take
 on Windows Mobile. The first release is **RetroPane 26**.
 
-<img src="docs/img/look/hero.webp" width="100%" alt="Four screens in smoked glass: the Today screen with a large forecast over a sunset, the standby clock, an alarm card with a big Stop button over the lock page, and the Headphones page with its sound curve">
+<img src="docs/img/look/hero.webp" width="100%" alt="Four screens in glass over a sunset: Today with a large forecast, the Videos card with a snowy peak on top and three films under it, System with three round dials for the battery, memory and card, and a map of everything the X51v is connected to">
 
-<img src="docs/img/look/new.webp" width="100%" alt="Four more: Contacts with softly colored initials, Videos playing a film over its list, Music as a turntable with a glass sleeve and level meters, and Wireless with a signal gauge">
+**Real glass, real weather, and a ring of pages you can spin, on a 2005 pocket
+PC.** These are the newest looks, and most of them arrive in the next build.
 
-**Real glass, real weather, and a turntable for your music, on a 2005 pocket
-PC.** The alarm card over the lock page, the Headphones page and the softer
-colors in Contacts are brand new designs, coming in the next build.
+### Spin it, and put it in your order
+
+<img src="docs/img/look/carousel.webp" width="100%" alt="Moving picture, light and dark: Today shrinks back into a ring of eight pages over a glossy floor, the ring spins round, the Music card lifts out and moves one place along, and Today comes forward again">
+
+Swipe between pages, or pull back and see all eight at once. Hold a card to lift
+it out, move it where you want it, and let go.
+
+### Every open app, one swipe away
+
+<img src="docs/img/look/apps-switch.webp" width="100%" alt="Moving picture, light and dark: a swipe up from the bottom turns Calendar into a card on a stack of open apps, the stylus drags through the stack to Contacts and Songs, a tap opens one, and a quick flick up goes home to Today">
+
+Swipe up from the bottom bar, and the app becomes a card on a stack. Drag through
+the stack, tap the one you want, or flick up to go home.
+
+### Startup and shutdown
+
+<p>
+<img src="docs/design/mockups/r860/retropane-startup.webp" width="48%" alt="Startup: the RetroPane globe on a dark polished floor, then gliding up into the empty Start button as the Today screen appears">
+<img src="docs/design/mockups/r860/retropane-shutdown.webp" width="48%" alt="Shutdown: the globe leaves the Start button, grows onto the dark floor, and its light goes out">
+</p>
+
+The globe rises while the system loads, then flies into the Start button. On the
+way out, it leaves the button and its light sets.
+[Hear them with their sounds](https://github.com/Drakey83/retropane-os/releases/tag/preview-startup-shutdown).
+The globe is a stand-in until the final logo.
+
+### A classic desktop, with widgets
+
+<img src="docs/img/look/widgets.webp" width="100%" alt="Four pages of the Classic desktop: a clock, month, battery dial, timer, note and people; dials for memory and the card with a sliding puzzle; the weather and music over the program icons; and the page where a widget is chosen">
+
+Prefer icons? The Classic look has a desktop with as many pages as you like, and
+widgets you can move and resize: dials, a timer, notes, people, even a sliding
+puzzle.
 
 ### Weather you can watch
 
@@ -17,6 +48,10 @@ colors in Contacts are brand new designs, coming in the next build.
 
 The forecast is the desktop. Rain falls behind the glass, snow drifts, lightning
 strikes, and clouds pass, in a light look and a dark one.
+
+### Radar, radio, your PC, and your sound
+
+<img src="docs/img/look/new.webp" width="100%" alt="Four apps in the dark look: rain radar over Puget Sound, internet radio with a lit tuning dial, LegacySync showing the X51v joined to a PC, and the Headphones page with its sound curve">
 
 ### The standby clock
 
@@ -43,41 +78,26 @@ goes dark to protect your files with the power that's left.
 
 <img src="docs/img/look/apps-dark.webp" width="100%" alt="Calendar, Tasks, Notes and Contacts in the dark look: smoked glass panels with fine bright edges, each app over its own color">
 
-<img src="docs/img/look/apps-light.webp" width="100%" alt="The same four apps in the light look: frosted glass with dark text">
+<img src="docs/img/look/apps-light.webp" width="100%" alt="The light look: Calendar's week, the day's tasks, the calculator, and Contacts with the keyboard's three sizes">
 
 Calendar, Tasks, Notes and Contacts are cut from the same glass, and each has a
 color of its own. They follow the light or dark look, and work with the stylus
 or the D-pad.
 
-<img src="docs/img/look/more-dark.webp" width="100%" alt="The Today screen with the day's appointments, the lock page with the owner's details and a PIN pad, Music's lyrics with the current line lit, and the calculator">
+<img src="docs/img/look/more-dark.webp" width="100%" alt="Lyrics with the current line lit, the calculator with its paper trail, the keyboard under a search, and an alarm over the lock page">
 
-Today, the lock page, lyrics that follow the song, and a calculator with a paper
-trail.
+Lyrics that follow the song, a calculator with a paper trail, a keyboard in three
+sizes, and an alarm you can stop half asleep.
 
-<sub>These screens are drawn on a PC by RetroPane's own drawing code, at the
-X51v's 480 x 640, with sample people and weather. They aren't photographs of the
-device. What runs on a real X51v is under [Status](#status).</sub>
-
-### Six wallpapers, one design
-
-The design mock-ups it all started from:
-
-<img src="docs/design/mockups/themes-montage.jpg" width="100%" alt="Six mock-ups of the RetroPane Today screen: smoked-glass panels with a large weather forecast, a five-day row, today's calendar and quick buttons, over six different wallpapers, with VClouds' weather icons">
+<sub>These screens are drawn on a PC by RetroPane's own drawing code and motion,
+at the X51v's 480 x 640, with sample people, weather and readings. The film
+pictures are public-domain photographs set into the page. They aren't photographs
+of the device, and most of these looks haven't been on a real X51v yet. What runs
+on one today is under [Status](#status).</sub>
 
 The weather icons are by **VClouds**, used with his permission
 ([credits](#credits)); the wallpapers are public-domain photographs. Wallpapers
 and icon packs are swappable from the SD or CF card.
-
-### Startup and shutdown
-
-A design, not in the OS yet:
-
-<p>
-<img src="docs/design/mockups/r860/retropane-startup.webp" width="48%" alt="Startup: the RetroPane globe on a dark polished floor, then gliding up into the empty Start button as the Today screen appears">
-<img src="docs/design/mockups/r860/retropane-shutdown.webp" width="48%" alt="Shutdown: the globe leaves the Start button, grows onto the dark floor, and its light goes out">
-</p>
-
-[Hear them with their sounds](https://github.com/Drakey83/retropane-os/releases/tag/preview-startup-shutdown). The globe is a stand-in until the final logo.
 
 ## What we are building
 
@@ -103,7 +123,7 @@ These are the goals. What works today is under [Status](#status).
 
 ## Status
 
-**2026-12-25: pre-alpha, not yet for everyday use.**
+**2026-12-26: pre-alpha, not yet for everyday use.**
 
 **Runs on a real X51v,** from the SD card:
 
@@ -115,7 +135,10 @@ These are the goals. What works today is under [Status](#status).
   controller).
 - Half-Life, at about 32 frames a second in a recently measured scene. About
   a third of its frames are still slower than our floor of 30.
-- MPEG-4 films on the 2700G's video decoder, from a test image.
+- MPEG-4 films in the Videos app, on the 2700G's own video decoder. Some
+  films don't open yet, and moving through a film isn't reliable.
+- The standby clock, lyrics that follow the song, and the keyboard in three
+  sizes.
 
 **Works in the emulator only so far:** USB keyboards and mice, and the first
 small Windows CE test programs. No Windows Mobile app or game runs yet.
@@ -130,8 +153,6 @@ small Windows CE test programs. No Windows Mobile app or game runs yet.
 - There is no true sleep, no web browser, and no signing of updates or packs.
 
 See the [roadmap](docs/ROADMAP.md).
-
-<img src="docs/img/emulator-boot-log.png" width="160" alt="RetroPane 26 boot log on the emulated X51v screen">
 
 Everything is judged through four lenses: 🔁 **iterate** · ✨ **modernize** ·
 🗄️ **legacy support** · ⚡ **better/faster**.

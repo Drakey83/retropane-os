@@ -25,6 +25,8 @@ playing on the X51v can be paused or skipped from the PC.
 
 ![The Spotify page: the cover, the song, the keys, the sound's quality and where it plays](screenshots/spotify.png)
 
+<sub>The album's own cover is replaced by a public-domain photograph here.</sub>
+
 Spotify plays on the X51v through the PC. LegacySync runs the player on
 the PC (signed in once, in the browser) and streams its sound to the
 X51v's Music app over the home network, with the cover, the title and the
