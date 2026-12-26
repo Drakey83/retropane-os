@@ -698,6 +698,8 @@ impl Program for MusicApp {
         self.lib.player_ask()
     }
 
+    // (marked as what it calls is: put inside it, the call takes this one's)
+    #[optimize(size)]
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         let r = self.answered(ok, body, cx);
         self.asks(r);
