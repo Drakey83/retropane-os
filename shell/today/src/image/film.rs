@@ -1624,6 +1624,8 @@ pub(super) fn sound_read(out: &mut [u8]) -> usize {
 pub(super) fn sound_pass(now: u32) {
     let _ = side(|s| {
         if s.n == 0 && s.sounds.is_none() && !s.reel.hidden() {
+            // (closed amid a seek, its sound was gone before it)
+            player::FILM_OPEN.with(|o| *o = false);
             return;
         }
         // (one lock at a time: the sound's thread takes the film's inside
@@ -1631,9 +1633,11 @@ pub(super) fn sound_pass(now: u32) {
         let at = live(|f| {
             let own = !f.aside;
             let stream = f.film.stream().filter(|_| own && f.film.is_open());
-            (stream, f.film.playing() && own, f.film.time())
+            let open = own && f.film.has_sound();
+            (stream, f.film.playing() && own, f.film.time(), open)
         });
-        let (stream, playing, time) = at.unwrap_or((None, false, 0));
+        let (stream, playing, time, open) = at.unwrap_or((None, false, 0, false));
+        player::FILM_OPEN.with(|o| *o = open);
         let had = s.sounds;
         let mut heard = None;
         let mut hold = None;
