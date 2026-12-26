@@ -114,12 +114,36 @@ pub fn videos(root: &Path) -> Result<(), String> {
             Err(format!("videos: {name} never came"))
         };
         hands.hold(3000)?;
+        // The owner's case on kit 20: four apps open already, each with its
+        // picture for the switcher in the 2700G's memory.
+        for app in ["Music", "Contacts", "Calculator", "Weather"] {
+            hands.play(qmp, &tap(rp_shell::START))?;
+            hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row(app))))?;
+            hands.hold(2500)?;
+            shot(app)?;
+            hands.press_key(qmp, "f4")?;
+            hands.hold(1500)?;
+        }
         // Start, Videos: it opens on a film, held up, the rest learned.
         hands.play(qmp, &tap(rp_shell::START))?;
         hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
         until("page", &|s| colors(s, FILM) > 16)?;
         hands.hold(6000)?;
         let page = shot("page")?;
+        let lent = log()?;
+        if lent.contains("films: no room") || !lent.contains("films: 6 frames of 184320 bytes") {
+            return Err("videos: with four apps open a small film has no six frames".into());
+        }
+        // Both rows on the page have their film's picture.
+        let pictures = (0..VIEW.h / ROW)
+            .map(|k| Rect::new(VIEW.x + 8, VIEW.y + k * ROW + 5, 96, 54))
+            .filter(|&r| colors(&page, r) > 16)
+            .count();
+        if pictures != 2 {
+            return Err(format!(
+                "videos: {pictures} of the list's 2 rows have their film's picture"
+            ));
+        }
         // Still: held up, nothing on it moves.
         hands.hold(1500)?;
         let again = hands.dump("again")?;
