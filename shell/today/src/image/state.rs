@@ -251,8 +251,9 @@ pub(super) struct Loop<'a> {
     pub(super) burst_rows: u32,
     pub(super) burst_reused: u32,
     /// R817: its frames' parts summed (us): the list built, what is made
-    /// ready, the graphics service, the lines after; and the frames.
-    pub(super) burst_parts: [u32; 5],
+    /// ready, the graphics service, the lines after; the frames; and the 2D
+    /// engine's share of the service (us) and its blits (R1300).
+    pub(super) burst_parts: [u32; 7],
     /// The 3D compose's list rows drawn and its frames as the movement
     /// began ([`rp_graphics::compose::Stats`]; R813).
     pub(super) burst_list: [u32; 2],

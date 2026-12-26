@@ -687,6 +687,18 @@ impl DialMap {
 /// A panel's clear (fully see-through): see [`panel_cmds`].
 pub const CLEAR: Argb = 0;
 
+/// The ground of a sheet of glass `r` in `art`: a [`Cmd::Tint`] of it
+/// pushed before the panel says the sheet covers what is up, a card's glass
+/// too, and never shows it through ([`on_drawn`]: a key laid on a card
+/// does). It stops the corners' width from the sheet's sides, all of it
+/// under the panel's own clears, so none of it ever shows: laid under the
+/// whole rectangle it stood out past the round corners as a square.
+#[must_use]
+pub const fn ground(r: Rect, art: &PanelArt) -> Rect {
+    let k = art.radius;
+    Rect::new(r.x + k, r.y, r.w.saturating_sub(2 * k), r.h)
+}
+
 /// Whether `r`, drawn by command `c` of `frame`, lies wholly on the glass
 /// of an Aero panel (`PanelArt::frost`) drawn before it, off the panel's
 /// corner squares. A see-through fill or gradient writes the backdrop
@@ -710,6 +722,12 @@ pub fn on_drawn(frame: &Frame, c: &Cmd, r: Rect, fills: bool) -> bool {
     for (k, clip) in frame.cmds_clipped() {
         if core::ptr::eq(k, c) {
             return on;
+        }
+        // A sheet's own ground ([`ground`]): it lies on no glass.
+        if matches!((k, c), (Cmd::Tint { r: g, .. }, Cmd::Panel { art, .. }) if *g == ground(r, art))
+        {
+            on = false;
+            continue;
         }
         let p = match *k {
             Cmd::Panel {
@@ -1272,6 +1290,8 @@ pub struct Frame {
     /// The contrast dial's setting for the glass panels' art
     /// ([`Self::set_dial`]).
     dial: Option<DialKey>,
+    /// Where what hides the page begins ([`Self::hide_below`]).
+    foot: u16,
 }
 
 impl Default for Frame {
@@ -1298,6 +1318,7 @@ impl Frame {
             streak_look: frost::Streaks::DARK,
             epoch: 0,
             dial: None,
+            foot: u16::MAX,
         }
     }
 
@@ -1320,6 +1341,7 @@ impl Frame {
             streak_look: frost::Streaks::DARK,
             epoch: 0,
             dial: None,
+            foot: u16::MAX,
         })
     }
 
@@ -1386,14 +1408,20 @@ impl Frame {
                 let b = c.bounds(self);
                 let (x, y) = (b.x + b.w / 2, b.y + b.h / 2);
                 let has = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-                // (a fill as large as the key is a cover, not a mark on it)
-                if !has(on) || b.w > on.w || b.h >= on.h {
+                // (a fill as large as the key is a cover, not a mark on it;
+                // a word's font may well be as tall as its key)
+                let cover = !matches!(c, Cmd::Text { .. }) && (b.w > on.w || b.h >= on.h);
+                if !has(on) || cover {
                     continue;
                 }
                 let covered = self.cmds[p + 1..i].iter().flatten().any(|k| match *k {
                     Cmd::Panel { r, .. } => has(r),
                     Cmd::Fill { r, color } | Cmd::Tint { r, color } => {
                         color >> 24 >= 0x80 && has(r)
+                    }
+                    // (the keyboard's bed)
+                    Cmd::HGradient { r, left, right } => {
+                        (left >> 24).min(right >> 24) >= 0x80 && has(r)
                     }
                     _ => false,
                 });
@@ -1475,6 +1503,17 @@ impl Frame {
         self.floor = None;
         self.floor_picture = false;
         self.streak_look = frost::Streaks::DARK;
+        self.foot = u16::MAX;
+    }
+
+    /// Nothing wholly below `y` is taken until this is called again
+    /// (`None`: all of it is); what held before, to put back. A page drawn
+    /// with the keyboard over its foot spent the frame's commands on what
+    /// nobody sees, and lost what it drew last (R1140: Radio, Songs,
+    /// Contacts, Notes and Calendar).
+    pub fn hide_below(&mut self, y: Option<u16>) -> Option<u16> {
+        let was = core::mem::replace(&mut self.foot, y.unwrap_or(u16::MAX));
+        (was != u16::MAX).then_some(was)
     }
 
     /// The glass streaks drawn at the light look's strength or the dark
@@ -1608,6 +1647,21 @@ impl Frame {
     /// Adds a command (ignored once the frame is full: [`Self::overflowed`]).
     #[cfg_attr(feature = "audit", track_caller)]
     pub fn push(&mut self, c: Cmd) {
+        let top = match c {
+            Cmd::Fill { r, .. }
+            | Cmd::HGradient { r, .. }
+            | Cmd::Tint { r, .. }
+            | Cmd::Outline { r, .. }
+            | Cmd::Panel { r, .. } => r.y,
+            Cmd::Image { y, .. } => y,
+            Cmd::Pic { y, .. } | Cmd::Cover { y, .. } | Cmd::Pic16 { y, .. } => {
+                u16::try_from(y).unwrap_or(0)
+            }
+            _ => 0,
+        };
+        if top >= self.foot {
+            return;
+        }
         #[cfg(feature = "audit")]
         if self.n < MAX_CMDS {
             let by = AUDIT_LENT.with(|l| l.borrow_mut().pop_front());
@@ -1626,6 +1680,9 @@ impl Frame {
     /// Stores `text` and adds a run of it (bytes outside printable ASCII
     /// are kept; the font draws only what it has).
     pub fn text(&mut self, x: u16, baseline: u16, font: &'static Font, color: Argb, text: &[u8]) {
+        if text.is_empty() || baseline.saturating_sub(u16::from(font.ascent) + 4) >= self.foot {
+            return;
+        }
         let end = self.tn + text.len();
         let (Some(store), Ok(start), Ok(len)) = (
             self.text.get_mut(self.tn..end),

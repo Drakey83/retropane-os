@@ -41,6 +41,45 @@ fn cos(a: u8) -> i32 {
     sin(a.wrapping_add(64))
 }
 
+/// Outside the label or in its hole: nothing drawn.
+const NONE: u8 = u8::MAX;
+
+/// How each pixel of a quarter of the label is lit, the same at every turn:
+/// (its darkening in 256ths, 0 to 90, or [`NONE`]; its alpha),
+/// worked out by the compiler. Each frame did it again for every pixel, a
+/// square root by division included, on a CPU with no divide.
+const LIT: [[(u8, u8); SIDE / 2]; SIDE / 2] = {
+    let mut t = [[(NONE, 0u8); SIDE / 2]; SIDE / 2];
+    let half = (SIDE as i32) * 8;
+    let hole = half / 11;
+    let rim = half - half * 3 / 40;
+    let mut i = 0;
+    while i < SIDE * SIDE / 4 {
+        let (x, y) = (i % (SIDE / 2), i / (SIDE / 2));
+        let (dx, dy) = (x as i32 * 16 + 8, y as i32 * 16 + 8);
+        let r2 = dx * dx + dy * dy;
+        if r2 < half * half && r2 >= hole * hole {
+            let r = isqrt(r2 as u32) as i32;
+            // Pressed in: 35% darker over its outer 3/40.
+            let past = if r > rim { r - rim } else { 0 };
+            let dark = past * 90 / (half - rim);
+            // A pixel of soft edge, outside and round the hole.
+            let edge = if half - r < r - hole {
+                half - r
+            } else {
+                r - hole
+            };
+            let edge = if edge > 16 { 16 } else { edge };
+            t[y][x] = (
+                if dark > 90 { 90 } else { dark } as u8,
+                (edge * 255 / 16) as u8,
+            );
+        }
+        i += 1;
+    }
+    t
+};
+
 /// The label turned `a` 256ths of a turn into `out` ([`SIDE`] x [`SIDE`]
 /// ARGB, rows [`SIDE`] apart), from a square picture `src_side` pixels
 /// across whose pixel (x, y) `src` gives as RGB. Round: outside the
@@ -50,9 +89,6 @@ pub fn label(a: u8, src_side: usize, src: impl Fn(usize, usize) -> u32, out: &mu
     let (s, c) = (sin(a), cos(a));
     // Coordinates in 16ths of a pixel from the label's middle.
     let half = (SIDE as i32) * 8;
-    let r2_max = half * half;
-    let hole = half / 11;
-    let rim = half - half * 3 / 40;
     for (y, row) in out
         .as_chunks_mut::<SIDE>()
         .0
@@ -61,10 +97,12 @@ pub fn label(a: u8, src_side: usize, src: impl Fn(usize, usize) -> u32, out: &mu
         .enumerate()
     {
         let dy = (y as i32) * 16 + 8 - half;
+        let mid = |k: usize| k.max(SIDE - 1 - k) - SIDE / 2;
+        let lit = &LIT[mid(y)];
         for (x, px) in row.iter_mut().enumerate() {
             let dx = (x as i32) * 16 + 8 - half;
-            let r2 = dx * dx + dy * dy;
-            if r2 >= r2_max || r2 < hole * hole {
+            let (dark, alpha) = lit[mid(x)];
+            if dark == NONE {
                 *px = 0;
                 continue;
             }
@@ -74,20 +112,16 @@ pub fn label(a: u8, src_side: usize, src: impl Fn(usize, usize) -> u32, out: &mu
             let fx = ((rx + half) * src_side as i32 / (2 * half)).clamp(0, src_side as i32 - 1);
             let fy = ((ry + half) * src_side as i32 / (2 * half)).clamp(0, src_side as i32 - 1);
             let rgb = src(fx as usize, fy as usize);
-            let r = isqrt(r2 as u32) as i32;
-            // Pressed in: 35% darker over its outer 3/40.
-            let k = 256 - (((r - rim).max(0) * 90) / (half - rim)).min(90);
+            let k = 256 - i32::from(dark);
             let ch = |v: u32| (((v & 0xFF) as i32 * k) >> 8) as u32;
-            let dark = (ch(rgb >> 16) << 16) | (ch(rgb >> 8) << 8) | ch(rgb);
-            // A pixel of soft edge, outside and round the hole.
-            let edge = (half - r).min(r - hole).clamp(0, 16) as u32;
-            *px = (edge * 255 / 16) << 24 | dark;
+            let rgb = (ch(rgb >> 16) << 16) | (ch(rgb >> 8) << 8) | ch(rgb);
+            *px = u32::from(alpha) << 24 | rgb;
         }
     }
 }
 
 /// The integer square root (Newton's way from above).
-fn isqrt(n: u32) -> u32 {
+const fn isqrt(n: u32) -> u32 {
     if n < 2 {
         return n;
     }
@@ -248,6 +282,47 @@ mod tests {
         // a half turn: top left shows the bottom right's white
         label(128, 96, quarters, &mut out);
         assert_eq!(at(&out, 20, 20), 0xFF_FF_FF);
+    }
+
+    /// [`label`] as it was until kit 21, all of it worked out each frame.
+    fn label_the_long_way(a: u8, n: usize, src: impl Fn(usize, usize) -> u32, out: &mut [u32]) {
+        let (s, c) = (sin(a), cos(a));
+        let half = (SIDE as i32) * 8;
+        let hole = half / 11;
+        let rim = half - half * 3 / 40;
+        for (i, px) in out.iter_mut().enumerate() {
+            let dx = ((i % SIDE) as i32) * 16 + 8 - half;
+            let dy = ((i / SIDE) as i32) * 16 + 8 - half;
+            let r2 = dx * dx + dy * dy;
+            if r2 >= half * half || r2 < hole * hole {
+                *px = 0;
+                continue;
+            }
+            let rx = (dx * c + dy * s) >> 15;
+            let ry = (-dx * s + dy * c) >> 15;
+            let fx = ((rx + half) * n as i32 / (2 * half)).clamp(0, n as i32 - 1);
+            let fy = ((ry + half) * n as i32 / (2 * half)).clamp(0, n as i32 - 1);
+            let rgb = src(fx as usize, fy as usize);
+            let r = isqrt(r2 as u32) as i32;
+            let k = 256 - (((r - rim).max(0) * 90) / (half - rim)).min(90);
+            let ch = |v: u32| (((v & 0xFF) as i32 * k) >> 8) as u32;
+            let dark = (ch(rgb >> 16) << 16) | (ch(rgb >> 8) << 8) | ch(rgb);
+            let edge = (half - r).min(r - hole).clamp(0, 16) as u32;
+            *px = (edge * 255 / 16) << 24 | dark;
+        }
+    }
+
+    #[test]
+    fn the_label_lit_from_its_table_is_the_same_at_every_turn() {
+        let src = |x: usize, y: usize| (x as u32 * 0x02_0503) ^ (y as u32 * 0x07_0211) & 0xFF_FFFF;
+        let (mut new, mut old) = (vec![1u32; SIDE * SIDE], vec![2u32; SIDE * SIDE]);
+        for n in [1, 8, 96, 176] {
+            for a in 0..=255 {
+                label(a, n, src, &mut new);
+                label_the_long_way(a, n, src, &mut old);
+                assert_eq!(new, old, "turn {a}, from {n}");
+            }
+        }
     }
 
     #[test]

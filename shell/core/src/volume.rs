@@ -603,13 +603,7 @@ impl Shell {
             return;
         }
         let (ui, label) = (self.fonts.ui, self.fonts.label);
-        // The banner's color tinted under the glass (it reads over any
-        // screen; the shade's way, R755).
-        f.push(Cmd::Tint {
-            r: CARD,
-            color: super::APP_TITLE_LEFT,
-        });
-        super::panel::draw(f, CARD, self.glass, self.light());
+        super::panel::draw_sheet(f, CARD, self.glass, self.light());
         f.text(CARD.x + 16, CARD.y + 30, label, DIM, b"VOLUME");
         // the level in numerals, or MUTED
         let mut s = [0u8; 3];

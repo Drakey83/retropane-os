@@ -99,11 +99,7 @@ impl Shell {
 
     /// The glass a sheet lies on (the volume's way, R755).
     fn sheet_glass(&self, f: &mut Frame, r: Rect) {
-        f.push(Cmd::Tint {
-            r,
-            color: super::APP_TITLE_LEFT,
-        });
-        super::panel::draw(f, r, self.glass, self.light());
+        super::panel::draw_sheet(f, r, self.glass, self.light());
     }
 
     /// The layout picked for the preview over the screen.

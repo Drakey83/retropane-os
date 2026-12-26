@@ -136,6 +136,12 @@ pub(crate) fn graph_hour(x: u16) -> Option<u8> {
         .then(|| (x.saturating_sub(GRAPH_X0) / HOUR_W).min(GRAPH_HOURS as u16 - 1) as u8)
 }
 
+/// Whether `img` is the radar's play mark.
+#[cfg(test)]
+pub(crate) fn is_play_icon(img: &rp_draw::Image) -> bool {
+    core::ptr::eq(img, &raw const PLAY_ICON)
+}
+
 /// Hourly's graph's picture (its line and the band under it), from the
 /// panel's first inner column and [`GRAPH_CUT`] rows below its top: width,
 /// height (to the band's foot). Painted once a forecast by
@@ -962,14 +968,14 @@ impl Shell {
         }
         if let Some((r, a)) = self.alert_chip() {
             let r = Rect::new(r.x, r.y - lift, r.w, r.h);
-            f.push(Cmd::Fill {
-                r,
-                color: ALERT_BACK,
-            });
+            // Amber on its dark plate in both looks, as made (R1261: the
+            // light look turned its words dark on a plate it left dark).
+            let (amber, back) = (kit::keep(ALERT), kit::keep(ALERT_BACK));
+            f.push(Cmd::Fill { r, color: back });
             self.press_under(f, Target::Alert);
-            f.push(Cmd::Outline { r, color: ALERT });
-            f.text(r.x + 9, r.y + 18, ui, ALERT, b"!");
-            f.text(r.x + 24, r.y + 17, label, ALERT, a.as_bytes());
+            f.push(Cmd::Outline { r, color: amber });
+            f.text(r.x + 9, r.y + 18, ui, amber, b"!");
+            f.text(r.x + 24, r.y + 17, label, amber, a.as_bytes());
             self.decorate(f, Target::Alert);
         }
         let line = if self.came_at.is_some() {
@@ -1987,8 +1993,18 @@ impl Shell {
         // No real radar yet: nothing loops (the sample's rain is gone: the
         // owner, run today-0055).
         let held = self.radar_real().is_none() || self.radar_waiting();
-        if self.screen != super::Screen::Weather || self.tab != RADAR || !self.radar_play || held {
+        if self.screen != super::Screen::Weather || self.tab != RADAR {
+            // R1260: left, the radar plays again when it is opened again. A
+            // pause was kept for good, through every later visit (kit 20).
+            self.radar_play = true;
             self.radar_at = now;
+            return false;
+        }
+        if !self.radar_play || held {
+            // Its newest frame has been up all this while: the loop's
+            // first step comes the moment it may, not a hold later (kit
+            // 20: 1.2 s still with every frame in, and he pressed the key).
+            self.radar_at = now.wrapping_sub(RADAR_HOLD_MS);
             return false;
         }
         let last = self.radar_frames() - 1;
@@ -2109,11 +2125,14 @@ impl Shell {
             }
         }
         self.glass(f, TIME_PANEL, super::MENU_LEFT, super::MENU_RIGHT);
-        // Play or pause: a smooth triangle (one picture made at build
-        // time), or two bars.
+        // What the key does, as Music's and every player's: two bars while
+        // it plays, a smooth triangle (one picture made at build time)
+        // while it is paused. It showed the state until kit 20, so the
+        // owner pressed "play" on a radar already playing, and that
+        // stopped it (R1260).
         self.press_under(f, Target::Play);
         let (px, py) = (PLAY.x + 20, PLAY.y + 20);
-        if self.radar_play {
+        if !self.radar_play {
             f.push(Cmd::Image {
                 x: px,
                 y: py,

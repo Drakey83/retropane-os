@@ -18,7 +18,7 @@
 //! Ours keeps the source's codes and the user's units apart, so a new
 //! source, a new pack or a new region is one table, not a new app.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "pc")), no_std)]
 #![forbid(unsafe_code)]
 #![cfg_attr(target_os = "none", feature(optimize_attribute))]
 

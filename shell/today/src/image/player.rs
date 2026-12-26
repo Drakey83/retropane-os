@@ -2314,7 +2314,9 @@ pub(super) fn sound_test(
     // M4's proof (R765): an app's load on the card while the song plays,
     // the same read a press on a program starts (M3b), read by storage's
     // worker in the loop's sleeps beside the song's pieces
-    const LOAD: usize = rp_today::program::PROGRAMS.len() - 1;
+    // (Music's by its name: the one program the check puts on its card;
+    // the last of the list was another once Videos came, never found)
+    const LOAD: usize = rp_today::program::at(*b"APMUS");
     if step.0 == 1 && now.wrapping_sub(step.1) >= 1_000 && LOAD_SEEN.with(|s| !*s) {
         LOAD_SEEN.with(|s| *s = true);
         let (name, stem) = rp_today::program::PROGRAMS[LOAD];

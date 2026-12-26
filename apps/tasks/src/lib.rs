@@ -1018,14 +1018,8 @@ impl Tasks {
             tint::TASKS,
         );
         kit::panel(f, cx, ADD_LINE);
-        if self.typing {
-            f.push(rp_app::Cmd::Outline {
-                r: ADD_LINE,
-                color: kit::FOCUS,
-            });
-        }
         let line = &self.line[..self.line_n];
-        if line.is_empty() {
+        {
             let hint: &[u8] = if self.renaming.is_some() {
                 b"Its new name"
             } else if self.n_lists == self.lists.len() {
@@ -1033,9 +1027,7 @@ impl Tasks {
             } else {
                 b"+ New list: its name"
             };
-            kit::text(f, ADD_LINE.x + 14, ADD_LINE.y + 27, ui, DIM, hint);
-        } else {
-            kit::text(f, ADD_LINE.x + 14, ADD_LINE.y + 27, ui, TEXT, line);
+            kit::typed(f, cx, ADD_LINE, line, hint, self.typing);
         }
         // Every list a row of one grouped card (R469; eight fit above the
         // foot tabs: 46 px rows).
@@ -1820,10 +1812,7 @@ impl Tasks {
         }
         // The caret after the last letter.
         let cy = y.saturating_sub(24 + 17);
-        f.push(rp_app::Cmd::Fill {
-            r: Rect::new(last_end + 1, cy, 2, 22),
-            color: kit::FOCUS,
-        });
+        rp_app::typed::cursor(f, last_end + 1, cy, 22, cx.look.light);
     }
 
     /// The note page's keys: letters and Return write, Delete takes one
@@ -1911,60 +1900,47 @@ impl Tasks {
         // The add line, the understood words in the tint.
         let field = ADD_LINE;
         kit::panel(f, cx, field);
-        if self.line_n == 0 {
-            kit::text(
-                f,
-                field.x + 14,
-                field.y + 27,
-                cx.fonts.ui,
-                DIM,
-                if find {
-                    b"A word of the task"
-                } else if self.revealed.is_some() {
-                    b"+ Add a step to this task"
-                } else {
-                    b"+ Add a task: Pay rent every fri 3pm !"
-                },
-            );
+        let hint: &[u8] = if find {
+            b"A word of the task"
+        } else if self.revealed.is_some() {
+            b"+ Add a step to this task"
         } else {
-            let mut x = field.x + 14;
-            let rep = Self::repeat_words(&self.line[..self.line_n]);
-            for (i, w) in self.line[..self.line_n]
+            b"+ Add a task: Pay rent every fri 3pm !"
+        };
+        let rep = Self::repeat_words(q);
+        let understood = |at: usize| {
+            let i = q[..at]
                 .split(|&b| b == b' ')
                 .filter(|w| !w.is_empty())
-                .enumerate()
-            {
-                let understood = !find
-                    && (rep.is_some_and(|(a, b, _)| i >= a && i <= b)
-                        || w.starts_with(b"!")
-                        || w.starts_with(b"#")
-                        || [
-                            &b"today"[..],
-                            b"tomorrow",
-                            b"mon",
-                            b"tue",
-                            b"wed",
-                            b"thu",
-                            b"fri",
-                            b"sat",
-                            b"sun",
-                        ]
-                        .contains(&w));
-                kit::text(
-                    f,
-                    x,
-                    field.y + 27,
-                    cx.fonts.ui,
-                    if understood { colour } else { TEXT },
-                    w,
-                );
-                x += cx.fonts.ui.width(w) + cx.fonts.ui.width(b" ");
-            }
-            f.push(rp_app::Cmd::Outline {
-                r: field,
-                color: kit::FOCUS,
-            });
-        }
+                .count();
+            let w = q[at..].split(|&b| b == b' ').next().unwrap_or(b"");
+            let days = [
+                &b"today"[..],
+                b"tomorrow",
+                b"mon",
+                b"tue",
+                b"wed",
+                b"thu",
+                b"fri",
+                b"sat",
+                b"sun",
+            ];
+            (!find
+                && (rep.is_some_and(|(a, b, _)| i >= a && i <= b)
+                    || w.starts_with(b"!")
+                    || w.starts_with(b"#")
+                    || days.contains(&w)))
+            .then_some(colour)
+        };
+        kit::typed_words(
+            f,
+            cx,
+            field,
+            q,
+            hint,
+            self.typing || self.line_n > 0,
+            &understood,
+        );
         let y = field.y + field.h + 8;
         let mine = |t: &&Task| match which {
             _ if find => holds(t.title.get(), q).is_some(),

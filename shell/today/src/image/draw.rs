@@ -1069,7 +1069,7 @@ pub(super) fn frame_pass(
                 ls.burst_idle = 0;
                 ls.burst_cost = cost::now();
                 (ls.burst_bg_px, ls.burst_rows, ls.burst_reused) = (0, 0, 0);
-                ls.burst_parts = [0; 5];
+                ls.burst_parts = [0; 7];
                 // (after this first frame's own rows)
                 ls.burst_spent = gfx.compose_stats().map_or([0; SPENT], |t| t.spent);
                 ls.burst_list = gfx.compose_stats().map_or([0; 2], |t| [t.rows, t.frames]);
@@ -1105,6 +1105,9 @@ pub(super) fn frame_pass(
                 *p = p.wrapping_add(e[1].wrapping_sub(e[0]) / 13 * 4);
             }
             ls.burst_parts[4] += 1;
+            // (R1300: the 2D engine's own share, as it counted it)
+            ls.burst_parts[5] = ls.burst_parts[5].wrapping_add(s.queue_us);
+            ls.burst_parts[6] = ls.burst_parts[6].wrapping_add(s.blits);
         }
         let moving = shell.animating() || burst_cpu.summary().0 > 1;
         if us > SLOW_FRAME_US
@@ -1416,6 +1419,7 @@ pub(super) fn burst_log(
                 }),
                 idle: ls.burst_idle as u64,
             });
+            hand_in_line(first as u64, ls.burst_parts);
             // R813: where the list rows' CPU time went
             if REPLAY_REALTIME && let Some(t) = gfx.compose_stats() {
                 let mut us = t.spent;
@@ -1437,18 +1441,6 @@ pub(super) fn burst_log(
                     t.warm_end,
                     super::Seq(&t.aheads),
                     super::Seq(&t.ahead_whys)
-                );
-                let [a, b, c, d, n] = ls.burst_parts;
-                let n1 = n.max(1);
-                let _ = rp_logln!(
-                    RunLog,
-                    "movement at {first} ms: handing a frame in took, on average over {n}: its list {} us, its backdrop and fade {} us, the service {} us (the 2D engine's part {} us, the scene's lists {} us), the lines after {} us (R817)",
-                    a / n1,
-                    b / n1,
-                    c / n1,
-                    us[7] / n1,
-                    us[8] / n1,
-                    d / n1
                 );
             }
             if (kind == "finger" || long_repaint) && REPLAY_REALTIME {

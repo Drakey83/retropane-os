@@ -72,11 +72,13 @@ pub fn row_key(f: &mut Frame, cx: &Ctx, r: Rect, st: KeyState) {
 /// The arrow that says there is more: 18 px wide about `x`, its top at
 /// `y`; down for what opens, up for what closes.
 pub fn arrow(f: &mut Frame, x: u16, y: u16, down: bool, color: Argb) {
-    for k in 0..9u16 {
-        let dy = if down { k / 2 } else { 4 - k / 2 };
-        for x in [x - 9 + k, x + 8 - k] {
+    // (a step's two columns are one tint: the frame holds 256 commands)
+    for k in 0..5u16 {
+        let dy = if down { k } else { 4 - k };
+        let w = if k < 4 { 3 } else { 2 };
+        for x in [x - 9 + 2 * k, x + 10 - w - 2 * k] {
             f.push(Cmd::Tint {
-                r: Rect::new(x, y + dy, 2, 3),
+                r: Rect::new(x, y + dy, w, 3),
                 color,
             });
         }
@@ -177,6 +179,27 @@ pub fn window_twin(c: Argb, text: bool) -> Option<Argb> {
         .iter()
         .find(|t| t.0 & 0x00FF_FFFF == rgb)
         .map(|t| (c & 0xFF00_0000) | (if text { t.2 } else { t.1 } & 0x00FF_FFFF))
+}
+
+/// A word in an accent on the dark look's glass: the accent taken toward
+/// white, each as far as it needs to read there (0.7 of white's light,
+/// gamma taken as 2; a green needs less than a coral). The accents were
+/// muted against glass of (64, 52, 56); with the streaks, the owner's
+/// shade and a card's lit rows it is up to twice as bright, and the small
+/// capitals read 3.4 to 4.4:1 on it (every app's page measured, R1211).
+/// The marks (bars, dots, rings) keep the accent.
+#[must_use]
+pub fn dark_word(c: Argb) -> Argb {
+    if light_twin(c, true).is_none() || kept(c) {
+        return c;
+    }
+    let (mut r, mut g, mut b) = (c >> 16 & 0xFF, c >> 8 & 0xFF, c & 0xFF);
+    while (2126 * r * r + 7152 * g * g + 722 * b * b) / (255 * 255) < 7200 {
+        r += (0xFF - r).div_ceil(16);
+        g += (0xFF - g).div_ceil(16);
+        b += (0xFF - b).div_ceil(16);
+    }
+    (c & 0xFF00_0000) | r << 16 | g << 8 | b
 }
 
 /// An accent's light-look twin (`text` for lettering), its alpha kept;
@@ -604,6 +627,34 @@ pub fn fitted(f: &mut Frame, x: u16, y: u16, font: &'static Font, c: Argb, s: &[
     buf[..n].copy_from_slice(&s[..n]);
     buf[n..n + 2].copy_from_slice(b"..");
     f.text(x, y, font, c, &buf[..n + 2]);
+}
+
+/// Words typed into `r` on the page's glass ([`crate::typed`], the one
+/// typing field): `hint` while there are none, `on` while typed in.
+pub fn typed(f: &mut Frame, cx: &Ctx, r: Rect, words: &[u8], hint: &[u8], on: bool) {
+    typed_words(f, cx, r, words, hint, on, &|_| None);
+}
+
+/// [`typed`], a word its own color where `word` (told where it starts)
+/// gives one: what a line's reader understood.
+pub fn typed_words(
+    f: &mut Frame,
+    cx: &Ctx,
+    r: Rect,
+    words: &[u8],
+    hint: &[u8],
+    on: bool,
+    word: &dyn Fn(usize) -> Option<Argb>,
+) {
+    crate::typed::Typed {
+        r: Rect::new(r.x + 8, r.y, r.w.saturating_sub(16), r.h),
+        words,
+        hint,
+        on,
+        black: false,
+        word: Some(word),
+    }
+    .draw(f, cx.fonts, cx.look.light);
 }
 
 /// How far (px) a tap that touches no target may be from one and still

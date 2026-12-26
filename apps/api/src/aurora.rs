@@ -957,14 +957,27 @@ pub fn paint(out: &mut [u16], b: Backdrop) {
 /// number: the X51v writes them straight into the renderer's picture and
 /// never holds the picture in RAM (600 KB).
 pub fn rows(b: Backdrop, mut emit: impl FnMut(usize, &[u16; W])) {
-    rows_to(b, &mut emit);
+    rows_to(b, 0..0, &mut emit);
+}
+
+/// [`rows`] but those in `hidden` (the radar's map lies over them): never
+/// painted, the others bit for bit as [`rows`] gives them. Painted and
+/// thrown away, they were most of the 101 ms the X51v's loop stood still
+/// for as Weather's Radar opened (kit 20).
+pub fn rows_round(
+    b: Backdrop,
+    hidden: core::ops::Range<usize>,
+    mut emit: impl FnMut(usize, &[u16; W]),
+) {
+    rows_to(b, hidden, &mut emit);
 }
 
 /// [`rows`], one copy in an image however many places paint; out of line,
 /// its rows in its own frame, not its caller's (the stack rule).
 #[inline(never)]
-fn rows_to(b: Backdrop, emit: &mut dyn FnMut(usize, &[u16; W])) {
+fn rows_to(b: Backdrop, hidden: core::ops::Range<usize>, emit: &mut dyn FnMut(usize, &[u16; W])) {
     let mut p = Painter::new(b);
+    p.hidden = hidden;
     p.bands(BANDS, emit);
 }
 
@@ -982,6 +995,8 @@ pub struct Painter {
     gy: usize,
     above: [[i32; 3]; GW],
     grain: Grain,
+    /// Rows not painted ([`rows_round`]).
+    hidden: core::ops::Range<usize>,
 }
 
 impl Painter {
@@ -997,6 +1012,7 @@ impl Painter {
             gy: 0,
             above,
             grain: Grain::new(b),
+            hidden: 0..0,
         }
     }
 
@@ -1023,7 +1039,14 @@ impl Painter {
             for (gx, node_below) in below.iter_mut().enumerate() {
                 *node_below = node(gx, self.gy + 1, self.b);
             }
-            band(&self.above, &below, self.gy, &mut self.grain, emit);
+            band(
+                &self.above,
+                &below,
+                self.gy,
+                &mut self.grain,
+                &self.hidden,
+                emit,
+            );
             self.above = below;
             self.gy += 1;
         }
@@ -1040,6 +1063,7 @@ fn band(
     below: &[[i32; 3]; GW],
     gy: usize,
     grain: &mut Grain,
+    hidden: &core::ops::Range<usize>,
     emit: &mut dyn FnMut(usize, &[u16; W]),
 ) {
     let mut row = [0u16; W];
@@ -1051,7 +1075,11 @@ fn band(
     for cy in 0..CELL {
         let y = gy * CELL + cy;
         if textured {
+            // (a hidden row's too: the next row's grain is made from it)
             grain.row(y, &mut mul, &mut add);
+        }
+        if hidden.contains(&y) {
+            continue;
         }
         // Down the cell first: this row's own nodes (x CELL, exact),
         // GW blends a row instead of one a pixel.
@@ -1248,6 +1276,30 @@ mod tests {
                     let sum: i32 = (-20..=20).map(|d| noise(x as i32 + d, y as i32, 7)).sum();
                     assert_eq!(i32::from(a), ((sum * k) >> 10).clamp(-127, 127), "{x} {y}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn round_a_map_its_rows_are_the_whole_backdrops() {
+        for style in Style::ALL {
+            for light in [false, true] {
+                let b = Backdrop {
+                    style,
+                    light,
+                    tint: crate::kit::tint::NOTES,
+                    lightness: 70,
+                    streaks: 50,
+                };
+                let mut whole = vec![0u16; W * H];
+                paint(&mut whole, b);
+                let mut n = 0;
+                rows_round(b, 70..532, |y, row| {
+                    assert!(!(70..532).contains(&y), "{style:?}: row {y}");
+                    assert!(row[..] == whole[y * W..(y + 1) * W], "{style:?}: row {y}");
+                    n += 1;
+                });
+                assert_eq!(n, H - 462);
             }
         }
     }

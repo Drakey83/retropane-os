@@ -41,6 +41,26 @@ pub const PROGRAMS: [(&str, [u8; 5]); 10] = [
     ("Videos", *b"APVID"),
 ];
 
+/// Where the program of `stem` stands in [`PROGRAMS`]: an index worked out
+/// by the compiler, so a program added to the list moves nobody's.
+///
+/// # Panics
+///
+/// No program has the name (a build that asks for one stops).
+#[must_use]
+pub const fn at(stem: [u8; 5]) -> usize {
+    let mut i = 0;
+    while i < PROGRAMS.len() {
+        let s = PROGRAMS[i].1;
+        // (the stems share their first two letters)
+        if s[2] == stem[2] && s[3] == stem[3] && s[4] == stem[4] {
+            return i;
+        }
+        i += 1;
+    }
+    panic!("no program has this name")
+}
+
 /// The desktops that are programs (docs/design/classic-desktop.md C1):
 /// Classic's card file. Modern is the shell's own.
 pub const CLASSIC: (&str, [u8; 5]) = ("Classic", *b"DKCLS");
@@ -811,6 +831,14 @@ mod tests {
     use super::*;
 
     /// A card holding `files` (name, bytes) and its volume's first sector.
+    #[test]
+    fn a_program_is_found_by_its_name_wherever_it_stands() {
+        for (i, (name, stem)) in PROGRAMS.iter().enumerate() {
+            assert_eq!(at(*stem), i, "{name}");
+        }
+        assert_eq!(PROGRAMS[at(*b"APMUS")].0, "Music");
+    }
+
     #[test]
     fn the_card_logs_pieces_follow_what_a_sector_took() {
         let ms = 3250;

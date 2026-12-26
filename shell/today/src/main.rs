@@ -461,6 +461,23 @@ mod image {
         );
     }
 
+    /// Where a slow movement's frames' CPU went, on average (R817; in the
+    /// kits too since R1300: Music's page spent 10 ms a frame in no line).
+    #[inline(never)]
+    fn hand_in_line(first: u64, [a, b, c, d, n, queued, blits]: [u32; 7]) {
+        let n1 = n.max(1);
+        let _ = rp_logln!(
+            RunLog,
+            "movement at {first} ms: handing a frame in took, on average over {n}: its list {} us, its backdrop and fade {} us, the service {} us (the 2D engine's part {} us, {} blits), the lines after {} us (R817)",
+            a / n1,
+            b / n1,
+            c / n1,
+            queued / n1,
+            blits / n1,
+            d / n1
+        );
+    }
+
     /// The Reveal's glide as a graded movement (R777: `cargo xtask
     /// cardlog`'s verdict reads it as an opening, target 30 fps): its
     /// commits' periods (`gaps`, us, sorted here), and its frames' CPU
@@ -4078,7 +4095,7 @@ mod image {
         // radar map (Some(ink)).
         let backdrop_shown: Option<rp_weather::maplayers::Look> = None;
         let (burst_bg_px, burst_rows, burst_reused) = (0u64, 0u32, 0u32);
-        let burst_parts = [0u32; 5];
+        let burst_parts = [0u32; 7];
         let burst_list = [0u32; 2];
         let burst_spent = [0u32; rp_graphics::compose::SPENT];
         let frames = 0u32;

@@ -469,6 +469,9 @@ impl Program for MusicApp {
         false
     }
 
+    // the page laid out as commands, its pixels rp-draw's: built small, as
+    // `app_draw` (the typing field made room for, ADR-0005)
+    #[optimize(size)]
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
         self.lib.dock_cover(cx);

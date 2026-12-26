@@ -54,6 +54,17 @@ pub fn draw_window_pressed(f: &mut Frame, r: Rect, g: Glass, light: bool) {
     draw_art(f, r, art, art.xf.apply(art.rows[32]));
 }
 
+/// Draws `r` as a sheet of glass over whatever is up (a drop-down, a
+/// banner, a card): what is under it, another card's glass too, never shows
+/// through ([`rp_draw::ground`]).
+pub fn draw_sheet(f: &mut Frame, r: Rect, g: Glass, light: bool) {
+    f.push(Cmd::Tint {
+        r: rp_draw::ground(r, art(g, light)),
+        color: crate::APP_TITLE_LEFT,
+    });
+    draw(f, r, g, light);
+}
+
 /// Draws box `r` as glass in the look.
 pub fn draw(f: &mut Frame, r: Rect, g: Glass, light: bool) {
     let art = art(g, light);

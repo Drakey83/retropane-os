@@ -40,6 +40,7 @@ pub mod scroll;
 pub mod sheet;
 pub mod system;
 pub mod timepad;
+pub mod typed;
 /// (in `rp_draw`, so a recording's replay makes the label too: R926)
 pub use rp_draw::turn;
 pub mod wire;

@@ -465,7 +465,7 @@ fn the_drop_down_opens_over_classic_s_home() {
         let sheet = all
             .iter()
             .position(|c| {
-                matches!(c, rp_draw::Cmd::Tint { r, .. } if r.x == crate::shade::SHEET.x && r.y == crate::shade::SHEET.y)
+                matches!(c, rp_draw::Cmd::Panel { r, .. } if r.x == crate::shade::SHEET.x && r.y == crate::shade::SHEET.y)
             })
             .expect("the shade's glass");
         for (k, c) in all.iter().enumerate().skip(sheet) {
