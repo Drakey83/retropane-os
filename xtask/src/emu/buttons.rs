@@ -27,6 +27,55 @@ fn after(log: &str, mark: &str) -> Option<u32> {
     n.parse().ok()
 }
 
+/// Made-up people for the card, so Contacts opens on a list.
+const PEOPLE: [(&[u8], &[u8], &[u8]); 4] = [
+    (b"Anna", b"Example", b"+12025550101"),
+    (b"Ben", b"Sample", b"+12025550102"),
+    (b"Carla", b"Placeholder", b"+12025550103"),
+    (b"Dan", b"Testman", b"+12025550104"),
+];
+
+/// [`PEOPLE`] put in the card's organiser as the OS itself saves them.
+fn with_people(disk: &mut card::Disk, start: u32) -> Result<(), String> {
+    use rp_pim::store::{Kind, tag};
+    use rp_today::organiser;
+    let (files, _) = organiser::find(&mut *disk, start, &mut vec![0u8; 32 * 1024])?;
+    let mut memory = vec![0u8; rp_pim::store::MEMORY];
+    let mut store = rp_pim::store::Store::new(&mut memory);
+    store.load_start(None);
+    for (first, last, mobile) in PEOPLE {
+        let fields = [
+            (tag::FIRST, first),
+            (tag::LAST, last),
+            (tag::MOBILE, mobile),
+        ];
+        store
+            .put(Kind::Contact, None, &fields)
+            .map_err(|e| format!("buttons: {e:?}"))?;
+    }
+    loop {
+        match organiser::save(&mut *disk, &files, &mut store, 64) {
+            (_, true) => return Err("buttons: the people not written".into()),
+            (0, false) => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+/// Where the image keeps the count of the pen's thread's looks at the
+/// buttons (`image::pen::BUSY`); `None`: an image from before it had one.
+fn looks_at(root: &Path) -> Result<Option<usize>, String> {
+    let o = Command::new(crate::builds::nm()?)
+        .arg("-C")
+        .arg(crate::arm_release(root).join("rp-today"))
+        .output()
+        .map_err(|e| format!("llvm-nm: {e}"))?;
+    Ok(String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .find(|l| l.ends_with("rp_today::image::pen::BUSY"))
+        .and_then(|l| usize::from_str_radix(l.split(' ').next()?, 16).ok()))
+}
+
 /// The walk.
 pub fn buttons(root: &Path) -> Result<(), String> {
     let release = crate::arm_release(root);
@@ -36,7 +85,9 @@ pub fn buttons(root: &Path) -> Result<(), String> {
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
     crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let (disk, _) = card(&release, 64 << 20)?;
+    let (mut disk, start) = card(&release, 64 << 20)?;
+    with_people(&mut disk, start)?;
+    let looks_at = looks_at(root)?;
     let sd = scratch(root, "buttons-card.img")?;
     std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
     let hands = Hands {
@@ -54,6 +105,36 @@ pub fn buttons(root: &Path) -> Result<(), String> {
             while clock.ms()? < ms {}
             Ok(())
         };
+        // Nothing touched, no music: the pen's thread's looks over 10 s of
+        // the image's time, each one its 5 ms run out. Said, not judged (the
+        // battery session's): a loop asleep leaves the thread untimed. On
+        // Today, whose sky moves, and on a still app below.
+        let count = || -> Result<Option<u32>, String> {
+            looks_at
+                .map(|at| {
+                    let b = super::game::guest_ram(root, hands.wsl, at, 4, "buttons-looks.bin")?;
+                    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                })
+                .transpose()
+        };
+        let still = |page: &str| -> Result<(), String> {
+            let mut mon = crate::screen::Monitor::connect(monitor_port())?;
+            let mut clock = super::audio::GuestClock::start(&mut mon, "buttons")?;
+            let (a, from) = (count()?, clock.ms()?);
+            while clock.ms()? < from + 10_000 {
+                poll_pause(Duration::from_millis(50));
+            }
+            let (b, to) = (count()?, clock.ms()?);
+            if let (Some(a), Some(b)) = (a, b) {
+                eprintln!(
+                    "    buttons: {page}, nothing touched: {} looks by the pen's thread in {} ms",
+                    b.wrapping_sub(a),
+                    to - from
+                );
+            }
+            Ok(())
+        };
+        still("Today")?;
         for app in APPS {
             key(app, true, 15)?;
             key(app, false, 1)?;
@@ -91,6 +172,9 @@ pub fn buttons(root: &Path) -> Result<(), String> {
                 }
                 hands.hold(4000)?;
                 let n = ends.len();
+                if n == 0 {
+                    still(name)?;
+                }
                 ends.push(hands.dump(&format!("buttons-{name}-{n}-{presses}"))?);
                 key("f4", true, 60)?;
                 key("f4", false, 60)?;

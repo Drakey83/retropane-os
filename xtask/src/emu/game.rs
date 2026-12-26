@@ -213,7 +213,13 @@ fn own_icon_files() -> Vec<(&'static str, std::path::PathBuf)> {
 /// holds a line back until its sector fills.
 /// `len` bytes of the guest's RAM at `at` (QEMU's `pmemsave`), through
 /// the scratch file `name`.
-fn guest_ram(root: &Path, wsl: bool, at: usize, len: usize, name: &str) -> Result<Vec<u8>, String> {
+pub(super) fn guest_ram(
+    root: &Path,
+    wsl: bool,
+    at: usize,
+    len: usize,
+    name: &str,
+) -> Result<Vec<u8>, String> {
     let dump = scratch(root, name)?;
     let _ = std::fs::remove_file(&dump);
     // QEMU's monitor reads a quoted path's backslashes as escapes.
