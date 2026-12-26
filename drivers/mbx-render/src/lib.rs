@@ -2555,6 +2555,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// drawn darkened to the rest, the two added. Four blits with one small
     /// ramp picture and no pixel of the CPU's (it would read the page back
     /// from the 2700G's memory, 4 ms an edge).
+    // Four blits built once an edge, no pixel loop once the ramps stand:
+    // built small (unrolled, it cost rp-scene 896 bytes).
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn fade(&mut self, dst: usize, (r, dim, up): (Rect, Argb, bool), t: Rect) {
         if t.is_empty() || r.h > rp_draw::FADE_H {
