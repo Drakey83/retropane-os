@@ -351,7 +351,7 @@ pub struct Starts {
     pub screen1_cured: u32,
     /// Frames of a steady scene that outran the band they were planned
     /// for (seen still rendering past its slow side): each may have torn
-    /// for a refresh, and puts the spike rule back for eight frames.
+    /// for a refresh, and puts the spike rule back for [`rp_mbx3d_render::scan::GUARD`] frames.
     pub outran: u32,
     /// Frames on screen 0 whose carry into screen 1 was put off.
     pub carries_put_off: u32,
@@ -2350,7 +2350,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 let planned = core::mem::take(&mut self.planned_slow);
                 if planned != 0 && st.running_us > planned {
                     self.starts.outran += 1;
-                    self.spike_guard = 8;
+                    self.spike_guard = scan::GUARD;
                 }
             }
             Poll::Recovered => self.sched.reset(),
