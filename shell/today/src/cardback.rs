@@ -42,6 +42,9 @@ pub type Logs = (usize, fn(usize, &mut [u8; 32]) -> usize);
 ///
 /// # Errors
 /// Why not, for the run log.
+// (kept apart: `sd_back` asks three such in turn, and their buffers together
+// were a 5.8 KB frame)
+#[inline(never)]
 #[optimize(size)]
 pub fn same<D: BlockDevice>(
     card: &mut D,

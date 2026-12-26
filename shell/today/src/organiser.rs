@@ -76,6 +76,9 @@ fn make<D: BlockDevice>(
 
 /// Whether the card, back in its slot, still holds the log `store` goes on
 /// from ([`Store::stands`]): four sectors read.
+// (kept apart: `sd_back` asks three such in turn, and their buffers together
+// were a 5.8 KB frame)
+#[inline(never)]
 #[optimize(size)]
 pub fn stands<D: BlockDevice>(card: &mut D, files: &Files, store: &Store<'_>) -> bool {
     let mut read = |slot: u8, sector: u32| {

@@ -247,6 +247,9 @@ pub fn open<D: BlockDevice>(
 /// Whether the card, back in its slot, holds the settings last read or
 /// written here (R1168): another device's, or an older copy put back, are
 /// not written over.
+// (kept apart: `sd_back` asks three such in turn, and their buffers together
+// were a 5.8 KB frame)
+#[inline(never)]
 #[optimize(size)]
 pub fn stands<D: BlockDevice>(card: &mut D, kept: &Kept) -> bool {
     let mut newest: Option<(u32, u8)> = None;
