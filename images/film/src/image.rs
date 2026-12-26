@@ -44,6 +44,9 @@ macro_rules! log {
     ($($t:tt)*) => {{ let _ = writeln!(RunLog, $($t)*); }};
 }
 
+#[path = "widths.rs"]
+mod widths;
+
 /// One film and what the PC says each of its pictures comes to.
 struct Film {
     name: &'static str,
@@ -211,7 +214,7 @@ fn between(regs: &mut Mmio) -> bool {
 /// The whole plane, its stream bit last (`on`) or left clear. A plane with
 /// its stream off still takes its place in the slots' order, so these
 /// writes belong [`between`] refreshes as much as the stream bit does.
-fn set_up(regs: &mut Mmio, plane: &VideoPlane, scale: Scale, on: bool) {
+fn set_up(regs: &mut Mmio, plane: &VideoPlane, scale: Scale, on: bool, layer: Layer) {
     const ON: u32 = 1 << 31;
     let gamma = regs.read32(disp::reg::GSCTRL) & 1 << 26 != 0;
     let was = regs.read32(vreg::VSCADR);
@@ -223,7 +226,7 @@ fn set_up(regs: &mut Mmio, plane: &VideoPlane, scale: Scale, on: bool) {
             regs.write32(off, v);
         }
     }
-    for (off, v) in plane.registers_scaled(LAYER, gamma, scale) {
+    for (off, v) in plane.registers_scaled(layer, gamma, scale) {
         let v = match off {
             // The chroma halves side by side: see `Screen::words`.
             vreg::VUBASE => v & !ON,
@@ -240,7 +243,7 @@ fn set_up(regs: &mut Mmio, plane: &VideoPlane, scale: Scale, on: bool) {
 /// later, the bit alone. Two refreshes at most.
 fn switch_on(regs: &mut Mmio, plane: &VideoPlane, scale: Scale) {
     between(regs);
-    set_up(regs, plane, scale, false);
+    set_up(regs, plane, scale, false, LAYER);
     // Off these lines before they are waited for again.
     rt::delay_us(1_000);
     between(regs);
@@ -317,7 +320,7 @@ fn switches(gpu: &mut Gpu<'_>) {
         let off = settled(gpu.regs);
         let (plane, scale) = Screen::new(true).plane(&f, BASES[0]);
         between(gpu.regs);
-        set_up(gpu.regs, &plane, scale, true);
+        set_up(gpu.regs, &plane, scale, true, LAYER);
         let on = settled(gpu.regs);
         between(gpu.regs);
         hide_elsewhere(gpu.regs);
@@ -346,7 +349,7 @@ fn switches(gpu: &mut Gpu<'_>) {
                 if matches!(way, On::Twice | On::Between) {
                     between(gpu.regs);
                 }
-                set_up(gpu.regs, &plane, scale, way == On::Between);
+                set_up(gpu.regs, &plane, scale, way == On::Between, LAYER);
                 let line = gpu.regs.read32(disp::reg::DVLNUM) & 0xFFF;
                 lines = if trial == 0 {
                     (line, line)
@@ -718,7 +721,7 @@ fn every(film: &Film, parts: &mut Parts<'_>, unit: &mut Unit<Gpu<'_>>) -> bool {
         log!("FILM {}: not a film", film.name);
         return false;
     };
-    let player = Player::new(clip, parts.decoder, parts.ring, &BASES, EACH, Turn::Right);
+    let player = Player::new(clip, parts.decoder, parts.ring, &BASES, EACH, SUMMED);
     let Ok(mut player) = player else {
         log!("FILM {}: refused", film.name);
         return false;
@@ -1266,14 +1269,8 @@ fn main() -> ! {
         log!("FILM {}: {} bytes", film.name, film.bytes.len());
         right += u32::from(every(film, &mut parts, &mut unit));
         // Full screen, lying down; the small film doubled by the display.
-        let mut runs = [
-            Some((Turn::Right, true, Plan::Straight)),
-            None,
-            None,
-            None,
-            None,
-        ];
-        if k == 0 {
+        let mut runs = [Some((SUMMED, true, Plan::Straight)), None, None, None, None];
+        if k == 0 && !WIDTHS {
             runs[1] = Some((Turn::Upright, false, Plan::Straight));
             runs[2] = Some((Turn::Left, true, Plan::HeldUp));
         }
@@ -1286,7 +1283,10 @@ fn main() -> ! {
         }
     }
     // Over what the last film left in the first frame: any still picture.
-    if !FILMS.is_empty() {
+    if WIDTHS {
+        let (right, of) = widths::widths(unit.port());
+        log!("WIDTHS: {right} of {of} controls as they must be");
+    } else if !FILMS.is_empty() {
         switches(unit.port());
     }
     drop(unit);

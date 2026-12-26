@@ -2288,6 +2288,16 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
             2,
             "put back: the decoder",
         ),
+        // R1154: every width at every size gone through and put back (the
+        // fork has no signature, so what the lines say means nothing here).
+        (
+            "rp-film",
+            "RP_FILM",
+            "widths-small",
+            "WIDTH ",
+            41,
+            "put back: the decoder",
+        ),
         // The fork has no 3D core: V5 is checked to come up and return.
         ("rp-glesfeat", "RP_GLESFEAT_V", "2", "", 1, ""),
         // V again with the status word read before each case (R618).
