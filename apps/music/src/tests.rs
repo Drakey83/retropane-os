@@ -11,6 +11,7 @@ use rp_app::{Fonts, Look, Now, PanelArt, Pics, Shapes};
 use rp_draw::{Font, Image};
 use std::boxed::Box;
 use std::format;
+use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
 
@@ -21,6 +22,7 @@ static FONT: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 
 /// The small font, its own as on the device (a list's rows are told by it).
@@ -31,6 +33,7 @@ static LABEL: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 
 static CORNER: Image = Image {
@@ -288,6 +291,32 @@ fn library(n: u8) -> Vec<u8> {
     b
 }
 
+/// R1102 (the owner's card, 2026-12-24): an album whose name is longer than
+/// the list keeps is one album, not one a song; two that differ only past
+/// what is kept are two; artists the same.
+#[test]
+fn a_long_named_album_is_one_album() {
+    let long = "The Magic of Christmas: Songs From Call Me Claus";
+    let band = "The Philharmonic Orchestra of the Northern Isles";
+    let mut b = std::string::String::new();
+    for k in 0..14 {
+        b += &format!("{k}|Song {k}|{band}|{long}|{}|60\n", k + 1);
+    }
+    for (k, disc) in [(14, 1), (15, 2), (16, 1)] {
+        b += &format!("{k}|Song {k}|{band}|{long} (Live) Disc {disc}|{k}|60\n");
+    }
+    let mut lib = Box::new(core::mem::MaybeUninit::uninit());
+    let lib = crate::music_app::Library::make(&mut lib);
+    lib.take(b.as_bytes());
+    assert_eq!((lib.n, lib.na, lib.nr), (17, 3, 1));
+    let songs: Vec<u8> = lib.albums[..3].iter().map(|g| g.songs).collect();
+    assert_eq!(songs, [14, 2, 1]);
+    let mut out = [0; crate::FILES];
+    assert_eq!(lib.album_songs(0, &mut out), 14);
+    // one artist's albums, not "various artists"
+    assert!(lib.albums[..3].iter().all(|g| g.other == 0));
+}
+
 /// The menu opened as the page shows it: Now Playing's right softkey
 /// (R805), the band's three dots elsewhere.
 fn open_menu(p: &mut MusicApp) {
@@ -313,14 +342,36 @@ fn music_app(cx: &Ctx) -> Box<MusicApp> {
     p
 }
 
+/// R1025 (the owner, 2026-12-24: "Search magnifying glass is filled in
+/// with a url by default, this is confusing"; "url have their own
+/// search"): the search's line is its own, never the station's address,
+/// and takes spaces.
+#[test]
+fn the_search_line_is_its_own_never_the_stations_address() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    p.lib.m.url = rp_app::Text::of(b"http://radio.example/stream");
+    p.view().act(Spot::Music(Target::Url));
+    assert!(p.lib.m.typing_url && !p.lib.m.address);
+    for &c in b"smooth jazz" {
+        p.event(Event::Char(char::from(c)), &cx);
+    }
+    assert_eq!(p.lib.m.find.get(), b"smooth jazz");
+    assert_eq!(
+        p.lib.m.url.get(),
+        b"http://radio.example/stream",
+        "the address kept"
+    );
+}
+
 #[test]
 fn a_touch_or_an_arrow_while_an_address_is_typed_puts_the_keyboard_away_and_acts() {
     let cx = ctx(0);
     let typing = || {
         let mut p = music_app(&cx);
         p.view().show_music_open_url(&[b"http://a.b/c"]);
-        p.lib.m.typing_url = true;
-        p.event(Event::Char(b'h'), &cx);
+        (p.lib.m.typing_url, p.lib.m.address) = (true, true);
+        p.event(Event::Char('h'), &cx);
         draw(&mut p);
         p
     };
@@ -434,14 +485,13 @@ fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
     let mut p = music_app(&cx);
     tap_on(&mut p, key_of(Tab::Songs));
     draw(&mut p);
-    // the first album's songs by track, beside its sleeve
+    // the songs by title, as they are listed
     let mut all = [0u8; super::FILES];
     assert_eq!(p.view().songs_order(&mut all), 40);
     let mut each = all[..40].to_vec();
     each.sort_unstable();
     assert_eq!(each, (0..40).collect::<Vec<u8>>(), "every song once");
-    let al = p.lib.m.lib.songs[usize::from(all[0])].album;
-    assert_eq!(al, p.lib.m.lib.album_order[0]);
+    assert_eq!(all[..40], p.lib.m.lib.by_title[..40]);
     let s = all[1];
     tap_on(&mut p, Spot::Music(Target::Song(s)));
     let a = p.card_ask().unwrap();
@@ -460,25 +510,298 @@ fn a_song_tapped_in_songs_sends_the_list_as_the_queue() {
     );
 }
 
+/// Ten songs for Songs' own tests: letters A (two), B, M (three), S, W, X
+/// and `#`; two came long before the rest; each with its plays' key.
+const TEN: &[u8] = b"0|Amber|Zed|One|1|60||23000|100
+1|Apple|Yan|Two|1|61||23000|101
+2|Bell|Zed|One|2|62||23000|102
+3|Moss|Yan|Two|2|63||23000|103
+4|Mist|Ann|Six|1|64||23000|104
+5|The Moor|Ann|Six|2|65||23002|105
+6|Sand|Bob|Ten|1|66||23002|106
+7|Wind|Bob|Ten|2|67||23002|107
+8|Xylo|Bob|Ten|3|68||20000|108
+9|99 Nights|Bob|Ten|4|69||20000|109
+";
+
+fn ten(cx: &Ctx) -> Box<MusicApp> {
+    let mut p = music_program(cx, 0);
+    p.lib.m.lib.take(TEN);
+    p.view().app_tab(Tab::Songs);
+    draw_in(&mut p, cx);
+    p
+}
+
+fn marks_of(p: &MusicApp) -> Vec<(String, u8, u8)> {
+    let word = |m: &crate::songs::Mark| String::from_utf8(m.word().to_vec()).unwrap();
+    let marks = p.lib.m.sl.marks().iter();
+    marks.map(|m| (word(m), m.first, m.songs)).collect()
+}
+
+/// R1103: left and right a letter at a time, its first song in focus, so
+/// the letters past where the list ends are reached too; the letters grow
+/// as they move and go away by themselves.
 #[test]
 fn the_d_pad_steps_songs_a_letter_at_a_time() {
     let cx = ctx(0);
-    let mut p = music_program(&cx, 0);
-    p.lib.m.lib.take(
-        b"0|a|A|Amber|1|60|\n1|b|A|Apple|1|60|\n2|c|A|Moss|1|60|\n3|d|A|Night|1|60|\n4|e|A|Nest|1|60|\n5|f|A|Open|1|60|\n6|g|A|Pine|1|60|\n7|h|A|Quay|1|60|\n",
+    let mut p = ten(&cx);
+    let words: String = marks_of(&p).into_iter().map(|m| m.0).collect();
+    assert_eq!(words, "ABMSWX#", "only letters with songs, # last");
+    let mut at = Vec::new();
+    for _ in 0..6 {
+        assert_eq!(p.event(Event::Key(Key::Right), &ctx(100)), Reply::Animate);
+        draw(&mut p);
+        at.push(p.s.fsel.and_then(crate::music_app::Host::music));
+    }
+    let song = |n| Some(Target::Song(n));
+    assert_eq!(at, [2, 4, 6, 7, 8, 9].map(song));
+    assert_eq!(p.lib.m.sl.held, Some(6), "the letter grown");
+    p.event(Event::Tick, &ctx(500));
+    assert_eq!(p.lib.m.sl.held, Some(6));
+    p.event(Event::Tick, &ctx(1001));
+    assert_eq!(p.lib.m.sl.held, None, "gone by itself");
+    key(&mut p, Key::Left);
+    assert_eq!(p.s.fsel.and_then(crate::music_app::Host::music), song(8));
+    // from inside a letter, first back to its own beginning
+    p.s.fsel = Some(Spot::Music(Target::Song(5)));
+    key(&mut p, Key::Left);
+    assert_eq!(p.s.fsel.and_then(crate::music_app::Host::music), song(4));
+}
+
+/// R1103: a finger down the letters: the list follows, the five round it
+/// drawn grown with the songs under the middle one, none left up after.
+#[test]
+fn a_finger_on_the_letters_moves_the_list_and_grows_them() {
+    let cx = ctx(0);
+    let mut p = ten(&cx);
+    let view = p.s.view;
+    let (x, top) = (450, view.y + 8);
+    p.event(Event::PenDown { x, y: top }, &cx);
+    assert_eq!((p.lib.m.sl.held, p.s.list.offset()), (Some(0), 0));
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"2 songs".to_vec()), "A's: {t:?}");
+    // on down, past the strip's side and its foot: still the letters'
+    let mut seen = vec![0];
+    for y in (top..620).step_by(6) {
+        p.event(Event::PenMove { x: 300, y }, &cx);
+        draw(&mut p);
+        seen.push(p.lib.m.sl.held.unwrap());
+    }
+    seen.dedup();
+    assert_eq!(seen, [0, 1, 2, 3, 4, 5, 6], "every letter, none skipped");
+    assert!(p.s.list.offset() > 0, "the list went along");
+    p.event(Event::PenUp { x: 300, y: 610 }, &cx);
+    assert_eq!(p.lib.m.sl.held, None);
+    assert!(
+        p.card_ask().is_none_or(|a| a.what != b"CARDQUEUE"),
+        "no song played"
     );
+}
+
+/// The strip painted as one picture is the same letters drawn as words, dot
+/// for dot, by the renderer: they were read a byte a dot from fonts that
+/// keep two in one, and stood twice at half width with every test passing.
+#[test]
+fn the_strip_s_letters_are_the_font_s() {
+    use rp_draw::Renderer;
+    use rp_gfx::layer::{Layer, PlaneFormat};
+    use rp_gfx::render::CpuRenderer;
+    // no two dots of a letter alike beside each other, an odd width: a dot
+    // out of its place shows
+    static UNEVEN: [rp_draw::Glyph; 95] = [rp_draw::Glyph {
+        w: 7,
+        h: 3,
+        left: 1,
+        top: 9,
+        advance: 9,
+        cover: &[
+            0x1F, 0x28, 0xC4, 0x9E, 0x63, 0xB5, 0x7D, 0x2F, 0x81, 0xA6, 0xE0,
+        ],
+        sub: rp_draw::HALF,
+    }; 95];
+    static LETTERS: Font = Font {
+        glyphs: &UNEVEN,
+        ..FONT
+    };
+    static ALL: Fonts = Fonts {
+        ui: &LETTERS,
+        label: &LETTERS,
+        ..FONTS
+    };
+    let store = pics();
+    let mut cx = ctx_full(0, Some(store), None);
+    cx.fonts = &ALL;
+    let mut p = ten(&cx);
+    let shown = |p: &mut MusicApp| {
+        let mut f = Box::new(Frame::new());
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 640),
+            color: 0xFF00_0000,
+        });
+        p.view().songs_over(&mut f, &cx);
+        f.damage(Rect::new(0, 0, 480, 640));
+        let (mut px, mut plane) = (vec![0u32; 480 * 640], vec![0u8; 480 * 640 * 4]);
+        let layer = Layer::new(&mut px, 480, 640, 480).unwrap();
+        let mut cpu = CpuRenderer::new(layer, &mut plane, 480 * 4, PlaneFormat::Argb8888);
+        cpu.set_pics(store);
+        let _ = cpu.draw(&f);
+        let words = f.cmds().filter(|c| matches!(c, Cmd::Text { .. })).count();
+        (px, words)
+    };
+    assert!(p.lib.m.sl.letters.is_some() && p.lib.m.sl.marks().len() > 1);
+    let (picture, words) = shown(&mut p);
+    assert_eq!(words, 0, "one picture");
+    p.lib.m.sl.letters = None;
+    let (drawn, words) = shown(&mut p);
+    assert!(words > 1);
+    let lit = drawn.iter().filter(|&&p| p == TEXT).count();
+    assert!(lit > 0, "the renderer drew them");
+    let off = picture.iter().zip(&drawn).filter(|(a, b)| a != b).count();
+    assert_eq!(off, 0, "dots unlike the words'");
+}
+
+/// R1103: the sorts' list picks how Songs is sorted, by the pen and by the
+/// D-pad; the filters work together over any sort; all of it kept.
+#[test]
+fn songs_sorts_and_filters_work_together_and_are_kept() {
+    use rp_pim::store::Store;
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    // songs 0, 3 and 6 played before
+    let mut heard = [0u8; super::FILES * 4];
+    for (k, key) in [106u32, 103, 100].into_iter().enumerate() {
+        heard[k * 4..k * 4 + 4].copy_from_slice(&key.to_le_bytes());
+    }
+    assert!(rp_app::menu::save_to(&mut s, b"Music played", &heard));
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = ten(&cx);
+    let shown = |p: &MusicApp| p.lib.m.sl.shown().to_vec();
+    assert_eq!(shown(&p), [0, 1, 2, 4, 5, 3, 6, 7, 8, 9]);
+    for (song, stars) in [(1, 5), (4, 4), (7, 2)] {
+        p.view().rate(song, stars, &cx);
+    }
+    // the key, then "By artist" in its list
+    let tap_it = |p: &mut MusicApp, t: Target| {
+        let r = p.spot(Spot::Music(t)).expect("its key");
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        p.event(Event::PenDown { x, y }, &cx);
+        p.event(Event::PenUp { x, y }, &cx);
+        texts(&draw_in(p, &cx))
+    };
+    let t = tap_it(&mut p, Target::SongSort);
+    assert!(t.contains(&b"Newest".to_vec()), "{t:?}");
+    let (x, y) = (60, p.s.view.y + 48 + 20);
+    p.event(Event::PenDown { x, y }, &cx);
+    p.event(Event::PenUp { x, y }, &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"By artist".to_vec()) && !t.contains(&b"Newest".to_vec()));
+    // Ann, Bob, Yan, Zed, each album by track
+    assert_eq!(shown(&p), [4, 5, 6, 7, 8, 9, 1, 3, 0, 2]);
+    let words: String = marks_of(&p).into_iter().map(|m| m.0).collect();
+    assert_eq!(words, "ABYZ", "the letters follow the sort");
+    // by stars, by the D-pad
+    tap_it(&mut p, Target::SongSort);
+    p.event(Event::Key(Key::Down), &cx);
+    p.event(Event::Key(Key::Enter), &cx);
+    draw_in(&mut p, &cx);
+    assert_eq!(shown(&p), [1, 4, 7, 0, 2, 5, 3, 6, 8, 9]);
+    let m = |w: &str, a, b| (w.to_string(), a, b);
+    assert_eq!(
+        marks_of(&p),
+        [m("5", 0, 1), m("4", 1, 1), m("2", 2, 1), m("-", 3, 7)]
+    );
+    // newest, and what is New: all but the two that came long before
+    tap_it(&mut p, Target::SongSort);
+    p.event(Event::Key(Key::Down), &cx);
+    p.event(Event::Key(Key::Enter), &cx);
+    draw_in(&mut p, &cx);
+    assert_eq!(shown(&p)[..3], [5, 6, 7]);
+    let t = tap_it(&mut p, Target::SongOnly(2));
+    assert_eq!(shown(&p).len(), 8);
+    assert!(t.contains(&b"8 of 10 songs".to_vec()), "{t:?}");
+    // and not played, and of those the ones with four stars
+    tap_it(&mut p, Target::SongOnly(4));
+    assert_eq!(shown(&p), [5, 7, 1, 2, 4]);
+    tap_it(&mut p, Target::SongOnly(1));
+    assert_eq!(shown(&p), [1, 4]);
+    // a song tapped plays on into what is shown
+    p.view().queue_from(1);
+    assert_eq!(p.lib.m.qn, 2);
+    // opened again: as it was left
+    let q = ten(&cx);
+    assert_eq!((q.lib.m.sl.sort, q.lib.m.sl.only), (3, 7));
+    assert_eq!(shown(&q), [1, 4]);
+}
+
+/// R1103: the D-pad reaches the keys over the list, and nothing on the
+/// page passes the frame's commands with the letters grown.
+#[test]
+fn songs_keys_by_the_d_pad_and_its_commands_fit() {
+    let cx = ctx(0);
+    let mut p = music_program(&cx, 0);
+    p.lib.m.lib.take(&library(120));
     p.view().app_tab(Tab::Songs);
     draw(&mut p);
-    let mut at = vec![p.s.list.offset()];
-    for _ in 0..3 {
-        key(&mut p, Key::Right);
-        draw(&mut p);
-        at.push(p.s.list.offset());
+    p.s.fsel = p.s.spots.at(200, 20);
+    assert!(p.s.fsel.is_some());
+    key(&mut p, Key::Up);
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::SongSort)));
+    key(&mut p, Key::Right);
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::SongOnly(1))));
+    key(&mut p, Key::Enter);
+    assert_eq!(p.lib.m.sl.only, 1);
+    let t = texts(&draw(&mut p));
+    assert!(t.iter().any(|t| t.starts_with(b"No songs here")), "{t:?}");
+    key(&mut p, Key::Enter);
+    key(&mut p, Key::Up);
+    assert_eq!(p.s.fsel, Some(Spot::Menu));
+    key(&mut p, Key::Down);
+    assert_eq!(p.s.fsel, Some(Spot::Music(Target::SongSort)));
+    p.event(
+        Event::PenDown {
+            x: 450,
+            y: p.s.view.y + 150,
+        },
+        &cx,
+    );
+    let mut most = 0;
+    for off in (0..3000).step_by(37) {
+        p.s.list.show(off, 300, 300);
+        most = most.max(draw(&mut p).cmds().count());
     }
-    // two albums under A, then M, N, O
-    assert_eq!(at, [0, 290, 435, 725]);
-    key(&mut p, Key::Left);
-    assert_eq!(p.s.list.offset(), 435);
+    assert!(most < 230, "{most} of a frame's 256 commands");
+}
+
+/// R1104: the playing screen's stars: a tap sets the song's, the same star
+/// again takes them back; the D-pad reaches them too.
+#[test]
+fn a_star_tapped_on_the_playing_screen_rates_the_song() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_program(&cx, 1);
+    give_art(&mut p.lib, &cx);
+    draw_in(&mut p, &cx);
+    let star = |k| Spot::Music(Target::Star(k));
+    let tap_it = |p: &mut MusicApp, k| {
+        let r = p.spot(star(k)).expect("the star");
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        p.event(Event::PenDown { x, y }, &cx);
+        p.event(Event::PenUp { x, y }, &cx);
+        draw_in(p, &cx);
+    };
+    tap_it(&mut p, 4);
+    assert_eq!(p.view().rating(1), 4);
+    tap_it(&mut p, 2);
+    assert_eq!(p.view().rating(1), 2);
+    tap_it(&mut p, 2);
+    assert_eq!(p.view().rating(1), 0, "the same star again: not rated");
+    p.s.fsel = Some(star(3));
+    p.event(Event::Key(Key::Right), &cx);
+    assert_eq!(p.s.fsel, Some(star(4)));
+    p.event(Event::Key(Key::Enter), &cx);
+    draw_in(&mut p, &cx);
+    assert_eq!(p.view().rating(1), 4);
 }
 
 #[test]
@@ -645,15 +968,19 @@ fn albums_read_their_covers_from_their_first_songs() {
     // the first album on the screen: its cover from its track 1
     let al = p.lib.m.lib.album_order[0];
     let a = p.card_ask().unwrap();
-    assert_eq!(a.what, b"CARDCOVER");
+    assert_eq!(a.what, b"CARDART");
     let first = p.lib.m.lib.album_first(al);
     assert_eq!(p.lib.m.lib.songs[usize::from(first)].track, 1);
-    assert_eq!(a.arg.get(), format!("{first} 0").as_bytes());
+    assert_eq!(a.arg.get(), format!("128 {first}").as_bytes());
     // it has none: the made sleeve stays, and it is not asked again
     p.net_answer(false, b"", &cx);
     draw_in(&mut p, &cx);
     let a = p.card_ask().unwrap();
-    assert_ne!(a.arg.get(), format!("{first} 0").as_bytes());
+    assert_eq!(a.what, b"CARDART");
+    assert_ne!(a.arg.get(), format!("128 {first}").as_bytes());
+    // (the next not kept finished yet)
+    p.net_answer(true, &[7; 8], &cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDCOVER");
     // the next has one: read whole, drawn as its picture
     let al2 = p.lib.asking.map(|a| match a {
         Ask::Sleeve(_, al) => al,
@@ -691,7 +1018,7 @@ fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
     assert!(big.len() > 64 * 1024, "{}", big.len());
     let al = p.lib.m.lib.album_order[0];
     let first = p.lib.m.lib.album_first(al);
-    let a = p.card_ask().unwrap();
+    let a = read_after_miss(&mut p, &cx);
     assert_eq!(
         (a.what, a.arg.get()),
         (&b"CARDCOVER"[..], format!("{first} 0").as_bytes())
@@ -732,12 +1059,19 @@ fn a_big_cover_is_kept_small_for_its_album_and_read_from_that() {
     assert_eq!(p.lib.small_len, 0, "the copy let go");
     // the sleeve read again, now from the small one; once read, it shows
     draw_in(&mut p, &cx);
-    let a = p.card_ask().unwrap();
+    let a = read_after_miss(&mut p, &cx);
     assert_eq!(
         (a.what, a.arg.get()),
         (&b"CARDCOVER"[..], format!("{first} 0").as_bytes())
     );
     feed_answer(&mut p.lib, &cx, &kept);
+    // (R1067: its finished picture kept by the small one's key, and by the
+    // big one's, which the next start asks by: then neither is read again)
+    for key in [&b"128 x0707070707070707"[..]; 2] {
+        assert_eq!(card(&mut p), Some((b"CARDARTPUT".to_vec(), key.to_vec())));
+        assert!(p.net_body(0, &mut [0; 64], &cx) > 0);
+        p.net_answer(true, b"", &cx);
+    }
     assert!(
         card(&mut p).is_none_or(|(w, _)| w != b"CARDKEEP"),
         "a small one is never kept again"
@@ -834,6 +1168,163 @@ fn albums_turn_by_pen_and_d_pad() {
 
 /// The pieces of `file` answered for the cover ask in flight, from the
 /// offsets the page asks, until it is read.
+/// R1067: the next cover asked of the card's kept ones, not there: the ask
+/// that reads it.
+fn read_after_miss(p: &mut MusicApp, cx: &Ctx) -> rp_app::NetAsk {
+    assert_eq!(p.card_ask().unwrap().what, b"CARDART");
+    p.net_answer(true, &[7; 8], cx);
+    p.card_ask().unwrap()
+}
+
+/// R1067 (the owner, 2026-12-24: "it should need to load once and then
+/// never need to be loaded agin"): an album's cover is read and decoded
+/// once; its finished pixels go to the card by the key the card gave, and
+/// the next time, in a program just started, they are shown as they are.
+#[test]
+fn a_cover_is_decoded_once_and_shown_from_the_card_ever_after() {
+    let open = |cx: &Ctx| {
+        let mut p = music_app(cx);
+        while p.card_ask().is_some() {
+            p.net_answer(false, b"", cx);
+        }
+        let r = p.spot(key_of(Tab::Albums)).unwrap();
+        tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+        draw_in(&mut p, cx);
+        p
+    };
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = open(&cx);
+    let al = p.lib.m.lib.album_order[0];
+    let a = read_after_miss(&mut p, &cx);
+    assert_eq!(a.what, b"CARDCOVER");
+    feed_answer(&mut p.lib, &cx, COVER_JPEG);
+    // kept before the next is asked, by its key, whole
+    let a = p.card_ask().unwrap();
+    assert_eq!(
+        (a.what, a.arg.get()),
+        (&b"CARDARTPUT"[..], &b"128 x0707070707070707"[..])
+    );
+    let mut kept = Vec::new();
+    let mut piece = [0u8; 777];
+    loop {
+        let k = p.net_body(kept.len(), &mut piece, &cx);
+        if k == 0 {
+            break;
+        }
+        kept.extend_from_slice(&piece[..k]);
+    }
+    assert_eq!(kept.len(), 128 * 128 * 2);
+    p.net_answer(true, b"", &cx);
+    // the page's next: never this one again
+    draw_in(&mut p, &cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDART");
+    // another start: its pixels shown, nothing read or decoded
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = open(&cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDART");
+    p.net_answer(true, &kept, &cx);
+    let pic = p.view().sleeve_pic_for(al).expect("shown");
+    let same = cx.pics.unwrap().read(pic, |px| {
+        px.iter()
+            .flat_map(|w| w.to_le_bytes())
+            .eq(kept.iter().copied())
+    });
+    assert_eq!(same, Some(true));
+    draw_in(&mut p, &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDART", "the next album's, no decode");
+    // a big cover the card keeps small: kept by both the keys it gave
+    let mut both = [9u8; 16];
+    both[8..].fill(8);
+    p.net_answer(true, &both, &cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDCOVER");
+    feed_answer(&mut p.lib, &cx, COVER_JPEG);
+    for key in [&b"128 x0909090909090909"[..], b"128 x0808080808080808"] {
+        let a = p.card_ask().unwrap();
+        assert_eq!((a.what, a.arg.get()), (&b"CARDARTPUT"[..], key));
+        p.net_answer(true, b"", &cx);
+    }
+    draw_in(&mut p, &cx);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDART");
+    // a card with no room: this session offers it no more
+    p.net_answer(true, &[9; 8], &cx);
+    p.card_ask().unwrap();
+    feed_answer(&mut p.lib, &cx, COVER_JPEG);
+    assert_eq!(p.card_ask().unwrap().what, b"CARDARTPUT");
+    p.net_answer(false, b"no room on the card for the kept covers", &cx);
+    draw_in(&mut p, &cx);
+    if p.card_ask().is_some_and(|a| a.what == b"CARDART") {
+        p.net_answer(true, &[5; 8], &cx);
+        p.card_ask().unwrap();
+        feed_answer(&mut p.lib, &cx, COVER_JPEG);
+        assert!(p.lib.art_put.is_none());
+    }
+}
+
+/// R1067: a radio song's cover heard before is on the card by its title:
+/// shown without the network, and one not kept still goes to the finder.
+#[test]
+fn a_radio_songs_cover_seen_before_comes_from_the_card() {
+    use crate::cloud::Hub;
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 9 0\nR p Yumi Co. Radio\tNeon Arcade - Lucid Dreams\nQ 0 \n",
+        &cx,
+    );
+    let first = p.lib.next_ask();
+    assert_eq!(first, Some(Ask::Kept(COVER, RADIO_SONG)), "the card first");
+    let a = p.card_ask().unwrap();
+    let word = a.arg.get().to_vec();
+    assert!(word.starts_with(b"176 x") && word.len() == 21, "{word:?}");
+    // not kept: the finder's, as before
+    p.net_answer(true, &[7; 8], &cx);
+    assert_eq!(p.lib.next_ask(), Some(Ask::Hub(Hub::Cover)));
+    // another song: its own name asked; kept, so shown at once
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 9 0\nR p Yumi Co. Radio\tNeon Arcade - Night Drive\nQ 0 \n",
+        &cx,
+    );
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.what, b"CARDART");
+    assert_ne!(a.arg.get(), &word[..]);
+    p.net_answer(true, &[0x11; 176 * 176 * 2], &cx);
+    assert!(matches!(p.lib.m.cover, Thumb::Made(_)));
+    assert!(
+        p.lib.m.song_art,
+        "the song's, so the tuned card shows it too"
+    );
+    assert_ne!(p.lib.next_ask(), Some(Ask::Hub(Hub::Cover)));
+}
+
+/// R1067 (today-0270: one album of six songs with no cover to be found
+/// asked the network six times): "Find all missing covers" asks for an
+/// album once.
+#[test]
+fn an_album_with_no_cover_to_be_found_is_looked_up_once() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = details(&cx);
+    let songs = b"0|One|A|Album A|1|60\n1|Two|A|Album A|2|60\n2|Three|A|Album A|3|60\n3|Four|B|Album B|1|60\n";
+    p.lib.m.lib.add(0, songs);
+    let words = super::Song::of(0, b"One\nA\nAlbum A\n0 - -\n");
+    p.lib.m.sweep = Some(crate::shared::Sweep {
+        at: 0,
+        of: 4,
+        found: 0,
+        words,
+        find: Find::Asking,
+        last: Find::Idle,
+        one: None,
+    });
+    assert_eq!(p.net_ask().unwrap().what, b"COVER");
+    p.net_answer(false, b"no cover for that album", &cx);
+    assert_eq!(p.lib.m.sweep.unwrap().at, 3, "on to the next album");
+}
+
 fn feed_answer(p: &mut super::media::Media, cx: &Ctx, file: &[u8]) {
     let mut at = 0usize;
     loop {
@@ -871,6 +1362,52 @@ fn the_record_keeps_turning_once_the_app_is_open() {
         matches!(done, Reply::Animate),
         "the first tick's reply: {done:?}"
     );
+}
+
+/// R1029 (the owner, 2026-12-23 A50 kit: "The progress bar count for
+/// music play doesnt update in real time"): a song playing keeps the app
+/// ticked wherever it is (a library tab under the dock, the plain card of
+/// an old card), so its state is asked each second and its time moves.
+/// The shell ticks a program only while it answers Animate or Wait: an
+/// answer of Nothing stopped the ticks until a tap.
+#[test]
+fn a_playing_song_keeps_the_ticks_coming_on_every_page() {
+    for (tab, art) in [(Tab::Songs, true), (Tab::Now, false), (Tab::Albums, true)] {
+        let cx = ctx_full(0, Some(pics()), None);
+        let mut p = music_program(&cx, 0);
+        if art {
+            give_art(&mut p.lib, &cx);
+        }
+        p.lib.m.playing = p.lib.m.playing.map(|mut q| {
+            q.held = false;
+            q
+        });
+        p.view().app_tab(tab);
+        draw_in(&mut p, &cx);
+        let mut ms = 1000;
+        for _ in 0..40 {
+            ms += 50;
+            let r = p.event(Event::Tick, &ctx(ms));
+            assert!(
+                matches!(r, Reply::Animate | Reply::Wait),
+                "{tab:?} (art {art}) at {ms} ms: {r:?}: the ticks would stop"
+            );
+            // the state asked again each second, answered a second on
+            while let Some(a) = p.card_ask() {
+                let body = if a.what == b"CARDPLAY" {
+                    std::format!("P 0 {} 10\n", ms / 1000)
+                } else {
+                    std::string::String::new()
+                };
+                p.net_answer(a.what == b"CARDPLAY", body.as_bytes(), &ctx(ms));
+            }
+        }
+        assert!(
+            p.lib.m.playing.is_some_and(|q| q.secs >= 2),
+            "{tab:?}: the time moved: {:?}",
+            p.lib.m.playing
+        );
+    }
 }
 
 /// The Music app's own program (R763) playing song `n` with its library
@@ -1047,7 +1584,8 @@ fn a_held_song_s_menu_queues_it_up() {
         let (x, y) = (r.x + 30, r.y + r.h / 2);
         assert_eq!(p.event(Event::PenDown { x, y }, &ctx(1000)), Reply::Animate);
         assert_eq!(p.event(Event::Tick, &ctx(1300)), Reply::Animate);
-        assert_eq!(p.event(Event::Tick, &ctx(1520)), Reply::Redraw);
+        // (drawn, and ticked on: a song plays, R1029)
+        assert_eq!(p.event(Event::Tick, &ctx(1520)), Reply::Animate);
         p.event(Event::PenUp { x, y }, &ctx(1600));
     };
     hold(&mut p, r);
@@ -1111,7 +1649,8 @@ fn next_held_scrubs_and_a_tap_still_skips() {
     let a = p.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"seek 200");
     p.net_answer(true, b"P 0 20 200\n", &cx);
-    assert_eq!(p.event(Event::PenUp { x, y }, &ctx(1800)), Reply::Redraw);
+    // (drawn, and ticked on: a song plays, R1029)
+    assert_eq!(p.event(Event::PenUp { x, y }, &ctx(1800)), Reply::Animate);
     let a = p.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"state", "no skip on the lift");
     p.net_answer(true, b"P 0 20 200\n", &cx);
@@ -1203,17 +1742,151 @@ fn play_after_a_restart_resumes_the_last_song() {
             b"CARDPLAY" => q.net_answer(true, b"S 0 0\n", &cx),
             b"CARDFILES" => q.net_answer(true, b"0|one.mp3\n1|two.mp3\n", &cx),
             b"CARDLIB" => q.net_answer(true, &library(40), &cx),
+            b"CARDSONG" if a.arg.get() == b"1" => {
+                q.net_answer(true, b"Second Song\nThe Band\nThe Album\n", &cx)
+            }
             _ => q.net_answer(false, b"", &cx),
         };
         draw_in(&mut q, &cx);
     }
+    // R1030 (the owner's photo: "01 Test tones.mp3, Ready: tap Play" after
+    // a restart): the deck shows the last song played, where it was, ready
+    // to play again, never the card's first file
+    let cx = ctx_full(0, Some(pics()), Some(pim));
+    give_art(&mut q.lib, &cx);
+    let t = texts(&draw_in(&mut q, &cx));
+    for w in ["Second Song", "0:30", "1:01", "Ready where you left off"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    assert!(
+        t.iter().any(|l| l.starts_with(b"Paused: The Band")),
+        "{t:?}"
+    );
+    assert!(!t.contains(&b"one.mp3".to_vec()), "{t:?}");
+    // and the library's dock the same (the song as the library names it)
+    q.view().app_tab(Tab::Songs);
+    let t = texts(&draw_in(&mut q, &cx));
+    assert_eq!(t.last().map(Vec::as_slice), Some(&b"Artist 1"[..]), "{t:?}");
+    assert!(t.contains(&b"B song 1".to_vec()), "{t:?}");
+    q.view().app_tab(Tab::Now);
+    draw_in(&mut q, &cx);
     let r = q.spot(Spot::Music(Target::Player(1))).expect("Play");
-    tap(&mut q, r.x + r.w / 2, r.y + r.h / 2);
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    q.ev(Event::PenDown { x, y }, &cx);
+    q.ev(Event::PenUp { x, y }, &cx);
     let a = q.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"1", "the last song");
     q.net_answer(true, b"P 1 0 0\n", &cx);
     let a = q.card_ask().unwrap();
     assert_eq!(a.arg.get(), b"seek 491", "where it was");
+}
+
+/// R1060 (the owner's photo, 2026-12-24: Best Of Rock.FM tuned and
+/// playing on Radio, the bar at the foot still "The Dance, Garth Brooks"
+/// with Play): the last card song, kept to play again, never stands in
+/// for a station that plays; the bar and the deck show the station.
+#[test]
+fn a_playing_station_is_on_the_bar_not_the_last_card_song() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc {
+        card: Some(6),
+        ..Pc::default()
+    };
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    let card = p.lib.m.lib.songs[6].title.get().to_vec();
+    let len = p.lib.m.lib.songs[6].secs;
+    assert!(len > 20, "{len}");
+    // the card song kept to play again, as after its pause
+    p.lib.m.resume = Some((6, 10, len));
+    pc.card = None;
+    pc.radio_title = "Weezer - Buddy Holly".into();
+    pc.run_in(&mut p, &mut ms, 40, &full, true);
+    assert!(p.lib.m.cued().is_none(), "nothing cued over the station");
+    let t = texts(&draw_in(&mut p, &full(ms)));
+    assert!(
+        t.contains(&b"Buddy Holly".to_vec()),
+        "the station's song on the bar: {t:?}"
+    );
+    assert!(!t.contains(&card), "the card song gone from the bar: {t:?}");
+    // the hero's cover of the station's song on the bar too, made small
+    // (the owner 2026-12-24: the bar "still has no album art")
+    // (on Radio's page, as in his photo: the bar is under every page but
+    // Now Playing)
+    assert!(
+        matches!(p.lib.m.cover, Thumb::Made(_)),
+        "the station song's cover in"
+    );
+    p.lib.m.detail = Some(super::music_app::Detail::Radio);
+    let f = draw_in(&mut p, &full(ms));
+    let d = p.view().dock_rect();
+    let (dx, dy) = (d.x + 8, d.y + 7);
+    assert!(
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Pic16 { x, y, .. } if *x == dx && *y == dy as i16)),
+        "the station song's cover on the bar"
+    );
+    // the soft key the same: Pause, and it pauses the station
+    assert_eq!(p.lib.m.app_softkeys().1, "Pause", "{:?}", p.lib.m.station);
+    p.event(Event::Key(Key::SoftRight), &full(ms));
+    assert_eq!(p.lib.m.want, Some(Want::Pause));
+    // the station stopped: the card song is ready again
+    pc.radio_title = "".into();
+    p.lib.m.station = None;
+    assert!(p.lib.m.cued().is_some(), "ready where it was left");
+}
+
+/// R1030 (the owner: "it should always display whatever was last
+/// played ready to play again"): a station the last played is kept; after
+/// a restart the deck shows it, ready, and Play tunes it again.
+#[test]
+fn a_station_last_played_waits_on_the_deck_after_a_restart() {
+    use rp_pim::store::Store;
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = music_program(&cx, 1);
+    // a station tuned and played
+    p.lib.m.tune.pick =
+        crate::tuner::Rec::of(b"https://groove.example/live\tGroove FM\tJazz, US\t128K MP3\t");
+    p.lib.m.tune.go(crate::tuner::Step::Play, 0);
+    p.event(Event::Tick, &cx);
+    assert!(p.lib.m.radio_go, "it plays");
+    // the restart: nothing playing
+    let mut q = Box::new(MusicApp::new(System::DEFAULT));
+    q.lib.m.art = [Thumb::Failed; super::ART.len()];
+    draw_in(&mut q, &cx);
+    for _ in 0..10 {
+        let Some(a) = q.card_ask() else { break };
+        match a.what {
+            b"CARDPLAY" => q.net_answer(true, b"S 0 0\n", &cx),
+            b"CARDFILES" => q.net_answer(true, b"0|one.mp3\n1|two.mp3\n", &cx),
+            b"CARDLIB" => q.net_answer(true, &library(40), &cx),
+            _ => q.net_answer(false, b"", &cx),
+        };
+        draw_in(&mut q, &cx);
+    }
+    let cx = ctx_full(0, Some(pics()), Some(pim));
+    give_art(&mut q.lib, &cx);
+    let t = texts(&draw_in(&mut q, &cx));
+    for w in ["Groove FM", "Ready where you left off"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    assert!(!t.contains(&b"one.mp3".to_vec()), "{t:?}");
+    let r = q.spot(Spot::Music(Target::Player(1))).expect("Play");
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    q.ev(Event::PenDown { x, y }, &cx);
+    q.ev(Event::PenUp { x, y }, &cx);
+    assert_eq!(q.lib.m.tune.step, crate::tuner::Step::Page, "tuned again");
+    assert_eq!(
+        crate::tuner::Station::read(q.lib.m.tune.pick.get()).name,
+        b"Groove FM"
+    );
 }
 
 /// R763: Genres lists every genre named (ID3's numbers too), and a genre's
@@ -1306,7 +1979,7 @@ fn songs_search_finds_by_any_word() {
     tap(&mut p, r.x + 20, r.y + 20);
     assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
     for c in b"depe" {
-        p.event(Event::Char(*c), &cx);
+        p.event(Event::Char(char::from(*c)), &cx);
     }
     let t = texts(&draw(&mut p));
     assert!(
@@ -1314,7 +1987,7 @@ fn songs_search_finds_by_any_word() {
         "{t:?}"
     );
     assert!(!t.contains(&b"Blue Monday".to_vec()), "{t:?}");
-    assert!(t.contains(&b"depe_".to_vec()), "{t:?}");
+    assert!(t.contains(&b"depe".to_vec()), "{t:?}");
     assert!(p.spot(key_of(Tab::Albums)).is_none(), "in the tabs' place");
     p.event(Event::Done, &cx);
     assert!(p.keyboard().is_none());
@@ -1330,7 +2003,7 @@ fn songs_search_finds_by_any_word() {
         p.event(Event::Delete, &cx);
     }
     for c in b"zzz" {
-        p.event(Event::Char(*c), &cx);
+        p.event(Event::Char(char::from(*c)), &cx);
     }
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"No songs match".to_vec()), "{t:?}");
@@ -1340,7 +2013,7 @@ fn songs_search_finds_by_any_word() {
     assert!(p.keyboard().is_none() && p.spot(key_of(Tab::Albums)).is_some());
     // and Back, from another search, before it leaves the library
     tap_on(&mut p, Spot::Music(Target::Search));
-    p.event(Event::Char(b'h'), &cx);
+    p.event(Event::Char('h'), &cx);
     key(&mut p, Key::SoftLeft);
     assert_eq!((p.tab(), p.lib.m.query_n), (Some(Tab::Songs), 0));
 }
@@ -1406,7 +2079,7 @@ fn playlists_listed_opened_saved_and_deleted() {
         p.event(Event::Delete, &cx);
     }
     for c in b"Gym/" {
-        p.event(Event::Char(*c), &cx);
+        p.event(Event::Char(char::from(*c)), &cx);
     }
     p.event(Event::Done, &cx);
     assert!(p.keyboard().is_none());
@@ -1666,15 +2339,43 @@ fn open_url_plays_a_station_and_keeps_it() {
     open_menu(&mut p);
     let r = rp_app::menu::Menu::row(7, 5);
     tap(&mut p, r.x + 20, r.y + 20);
-    assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
+    // R1014: the tuner; R1025: its URL key the address's own field, the
+    // looking glass a search by name only (an address typed there is
+    // searched for, never played)
+    assert_eq!(p.keyboard(), None);
     let t = texts(&draw_in(&mut p, &cx));
-    assert!(
-        t.contains(&b"Stations you play are kept here".to_vec()),
-        "{t:?}"
-    );
+    assert!(t.contains(&b"Popular".to_vec()), "{t:?}");
+    assert!(t.contains(&b"URL".to_vec()), "{t:?}");
     let url = b"http://ice.example.org:8000/groove";
+    let r = p.spot(Spot::Music(Target::Url)).expect("the search");
+    tap(&mut p, r.x + 20, r.y + 20);
+    assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
     for &c in url {
-        p.event(Event::Char(c), &cx);
+        p.event(Event::Char(char::from(c)), &cx);
+    }
+    p.event(Event::Done, &cx);
+    // (R1020: the dial's lists asked of the X51v's own directory, with no
+    // LegacySync: answered here as not there, as nothing serves them)
+    for _ in 0..8 {
+        let Some(a) = p.card_ask() else { break };
+        assert_ne!(a.what, b"CARDRADIO", "a search never plays");
+        p.net_answer(false, b"", &cx);
+    }
+    assert!(p.lib.m.station.is_none() && !p.lib.m.radio_go);
+    // (the search's line up with its X: the X lets it go, the bands and
+    // the URL key back)
+    draw_in(&mut p, &cx);
+    let r = p
+        .spot(Spot::Music(Target::Band(255)))
+        .expect("the search's X");
+    tap(&mut p, r.x + 10, r.y + 20);
+    draw_in(&mut p, &cx);
+    let r = p.spot(Spot::Music(Target::Address)).expect("the URL key");
+    tap(&mut p, r.x + 10, r.y + 20);
+    assert_eq!(p.keyboard(), Some(rp_app::Field::Line));
+    assert!(p.lib.m.url.get().is_empty(), "its own line");
+    for &c in url {
+        p.event(Event::Char(char::from(c)), &cx);
     }
     p.event(Event::Done, &cx);
     assert_eq!(p.keyboard(), None);
@@ -1700,10 +2401,19 @@ fn open_url_plays_a_station_and_keeps_it() {
     assert!(t.contains(&b"STOP".to_vec()), "{t:?}");
     // a refusal said in words
     p.lib.asking = Some(Ask::Player(Want::State));
-    p.net_answer(true, b"S 0 0\nR f 5 404\nQ 0 \n", &cx);
+    p.net_answer(true, b"S 0 0\nR f 5 503\nQ 0 \n", &cx);
     let t = texts(&draw_in(&mut p, &cx));
     assert!(t.contains(&b"The station refused".to_vec()), "{t:?}");
-    assert!(t.contains(&b"HTTP 404".to_vec()), "{t:?}");
+    assert!(t.contains(&b"HTTP 503".to_vec()), "{t:?}");
+    // R1055: a station gone said so, not as a refusal
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"S 0 0\nR f 5 404\nQ 0 \n", &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(
+        t.iter()
+            .any(|x| x.starts_with(b"This station has closed or moved")),
+        "{t:?}"
+    );
     // kept: a second program reads the history from the store
     p.event(Event::Tick, &cx);
     let mut q = music_program(&cx, 0);
@@ -2000,6 +2710,14 @@ static PLAYLIST50: std::sync::LazyLock<std::string::String> = std::sync::LazyLoc
     t
 });
 
+/// A 250-pixel cover as a radio song's comes (our own drawing), the same one
+/// blown up from 32 pixels, as a 60-pixel file, and stored in passes
+/// (R1142: read at an eighth, the kit 19 radio's blocky cover).
+const SHARP: &[u8] = include_bytes!("../data/cover-sharp.jpg");
+const BLOWN_UP: &[u8] = include_bytes!("../data/cover-blown-up.jpg");
+const TINY: &[u8] = include_bytes!("../data/cover-tiny.jpg");
+const IN_PASSES: &[u8] = include_bytes!("../data/cover-in-passes.jpg");
+
 /// LegacySync and the OS's player, as far as Music asks them.
 #[derive(Default)]
 struct Pc {
@@ -2008,12 +2726,29 @@ struct Pc {
     page: std::vec::Vec<u8>,
     asked: std::vec::Vec<std::string::String>,
     wait: u8,
+    /// A card song the OS's player plays (its number), none: nothing.
+    card: Option<u8>,
+    /// The radio's pages not read (R1033: the dial left empty).
+    no_radio: bool,
+    /// R1051: a station playing alone (no LegacySync), the song it says.
+    radio_title: std::string::String,
+    /// The picture its songs' covers are ([`SHARP`]).
+    song_cover: Option<&'static [u8]>,
 }
 
 impl Pc {
     const LINK: &'static str = "https://pc.example.ts.net/link?k=0123";
 
     fn player(&self) -> std::string::String {
+        if !self.radio_title.is_empty() {
+            return std::format!(
+                "P 255 12 0 35a7c2e1 0 0 0\nQ 0 \nR p Groove FM\t{}\nV 40\n",
+                self.radio_title
+            );
+        }
+        if let (true, Some(n)) = (self.plays.is_empty(), self.card) {
+            return std::format!("P {n} 3 10\nQ 0 \nV 40\n");
+        }
         if self.plays.is_empty() {
             return "S 0 0\nQ 0 \nV 40\n".into();
         }
@@ -2027,6 +2762,10 @@ impl Pc {
     /// The question's answer; `None`: refused.
     fn answer(&mut self, what: &[u8], words: &str) -> Option<std::vec::Vec<u8>> {
         let said = |t: &str| Some(t.as_bytes().to_vec());
+        if what == b"CARDSONG" {
+            // (looked for, not answered: the card's songs aren't here)
+            self.asked.push(std::format!("CARDSONG {words}"));
+        }
         if !matches!(what, b"CARDPLAY" | b"CARDHUB" | b"HUB" | b"CARDRADIO") {
             return None;
         }
@@ -2036,10 +2775,22 @@ impl Pc {
         ));
         match (what, words.split_once(' ').unwrap_or((words, ""))) {
             (b"HUB", _) => said(Self::LINK),
-            (b"CARDRADIO", _) => said("P 255 0 0 00000000 0 0 0\nQ 0 0102\nR c\nV 40\n"),
+            (b"CARDRADIO", _) => {
+                // (the station takes the player from a card song)
+                self.card = None;
+                said("P 255 0 0 00000000 0 0 0\nQ 0 0102\nR c\nV 40\n")
+            }
+            // R1051: the X51v's one connection held by a station of its
+            // own: LegacySync's open refused until it stops
+            (b"CARDHUB", ("open", u)) if !u.is_empty() && !self.radio_title.is_empty() => said("0"),
             (b"CARDHUB", ("open", _)) => {
                 self.open = true;
                 said("1")
+            }
+            (b"CARDPLAY", ("stop", _)) => {
+                self.radio_title.clear();
+                self.card = None;
+                Some(self.player().into_bytes())
             }
             (b"CARDHUB", ("ask", q)) => {
                 if let Some(u) = q.strip_prefix("play ") {
@@ -2072,6 +2823,24 @@ impl Pc {
                     }
                     "page l=playlist&id=pL&from=0" => PLAYLIST50.as_str(),
                     "page l=search&t=track&q=road&from=0" => "T\t0\t0\t\n",
+                    // R1014: the radio's dial
+                    q if q.starts_with("page r=popular") && !self.no_radio => RADIO_PAGE,
+                    // R1093: a long search, a page of fifty at a time
+                    q if q.starts_with("page r=find&q=long&from=") => {
+                        let from: usize = q.rsplit('=').next().unwrap().parse().unwrap();
+                        let from = from.min(119);
+                        let mut t = std::format!("T\t121\t{from}\t\n");
+                        for i in from..(from + 50).min(120) {
+                            t += &std::format!("Z\thttp://s/{i}\tStation {i}\tPop\t\t0\t\n");
+                        }
+                        t += "Q\tr=genres&at=Pop\tPop\tGenre\t\t0\t\n";
+                        (self.page, self.wait) = (t.into_bytes(), 1);
+                        return said(if self.open { "1" } else { "0" });
+                    }
+                    q if q.starts_with("page r=find&q=jazz") => {
+                        "T\t2\t0\t\nZ\thttp://j.example/live\tJazz Radio\tJazz, France\t128K MP3\t9\tradio:j\n\
+                         Q\tr=genres&at=Jazz\tJazz\tGenre\t\t0\t\n"
+                    }
                     "page l=search&t=playlist&q=road&from=0" => {
                         "T\t30\t0\t10\nP\tspotify:playlist:m\tRoad trip\tMe\t\t40\thttps://i.scdn.co/image/r\n\
                          p\tspotify:playlist:x\tRoad songs\tSomeone\t\t0\t\n"
@@ -2079,8 +2848,14 @@ impl Pc {
                     _ => "",
                 };
                 (self.page, self.wait) = (t.into(), 1);
-                if q == "cover https://i.scdn.co/image/r" {
+                if q == "cover https://i.scdn.co/image/r" || q.starts_with("cover radio:") {
                     self.page = COVER_JPEG.to_vec();
+                }
+                // R1051: a radio song's cover is the X51v's own finder's,
+                // LegacySync or not
+                if q.starts_with("cover song:") {
+                    self.page = self.song_cover.unwrap_or(SHARP).to_vec();
+                    return said("1");
                 }
                 said(if self.open { "1" } else { "0" })
             }
@@ -2090,10 +2865,12 @@ impl Pc {
                 said("-")
             }
             (b"CARDHUB", ("take", _)) if self.page.is_empty() => said("!no cover"),
-            (b"CARDHUB", ("take", _)) => {
+            (b"CARDHUB", ("take", from)) => {
+                // (the whole length, then the rest from the place asked)
+                let from = from.parse::<usize>().unwrap_or(0).min(self.page.len());
                 let mut v = std::vec![b'+'];
                 v.extend((self.page.len() as u32).to_le_bytes());
-                v.extend(&self.page);
+                v.extend(&self.page[from..]);
                 Some(v)
             }
             _ => Some(self.player().into_bytes()),
@@ -2123,7 +2900,9 @@ impl Pc {
             }
             p.event(Event::Tick, &cx);
             for _ in 0..6 {
-                let Some(a) = p.card_ask().or_else(|| p.net_ask()) else {
+                // (the player's words first, as the OS asks: R1049)
+                let a = p.player_ask().or_else(|| p.card_ask());
+                let Some(a) = a.or_else(|| p.net_ask()) else {
                     break;
                 };
                 let words: std::string::String = if matches!(a.what, b"CARDHUB" | b"CARDRADIO") {
@@ -2139,6 +2918,469 @@ impl Pc {
             }
         }
     }
+}
+
+/// R1014's dial's first page: three stations, two genres.
+const RADIO_PAGE: &str = "T\t3\t0\t\t\n\
+    Z\thttps://radio.plaza.one/ogg\tNightwave Plaza\tVaporwave, Russia\t96K OGG\t2\tradio:n1\n\
+    Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y2\n\
+    Z\thttp://jazz.example:8000/live\tHarbor Jazz FM\tJazz, United States\t192K MP3\t9\tradio:h3\n";
+
+/// R1020 (the owner, 2026-12-24: "why does the radio need LegacySync? we
+/// have internet directly from the Axim"): with no LegacySync the dial's
+/// lists are asked of the X51v's own directory (an open with no address)
+/// and shown as LegacySync's are; its reason shown when they can't come.
+#[test]
+fn the_radio_finds_stations_without_legacysync() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    assert!(!p.cloud.there(), "no LegacySync");
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    let open = pc.asked.iter().position(|a| a == "CARDHUB open ");
+    let page = pc
+        .asked
+        .iter()
+        .position(|a| a == "CARDHUB ask page r=popular&from=0");
+    assert!(open.is_some() && open < page, "{:?}", pc.asked);
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(t.contains(&b"Nightwave Plaza".to_vec()), "{t:?}");
+    // the directory's own reason on the dial
+    p.cloud.load = crate::cloud::Load::Failed;
+    p.cloud.why = Text::of(b"Not connected: dock it or join Wi-Fi to find stations");
+    p.cloud.list = crate::cloud::List::Popular;
+    p.lib.m.tune.needle = 99;
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(t.iter().any(|l| l.starts_with(b"Not connected")), "{t:?}");
+}
+
+/// R1046 (the owner, 2026-12-24, today-0263: "radio isnt working", "I told
+/// you to NOT make radio working dependent on Legacysync"): LegacySync's
+/// address known, its pages still never asked of it: the radio opens the
+/// X51v's own directory (no address) and reads its stations there.
+#[test]
+fn the_radio_never_asks_legacysync_even_when_its_address_is_known() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    assert!(p.cloud.there(), "LegacySync known");
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    let open = pc.asked.iter().position(|a| a == "CARDHUB open ");
+    let page = pc
+        .asked
+        .iter()
+        .position(|a| a == "CARDHUB ask page r=popular&from=0");
+    assert!(open.is_some() && open < page, "{:?}", pc.asked);
+    assert!(
+        !pc.asked.iter().any(|a| a.starts_with("CARDHUB open http")),
+        "{:?}",
+        pc.asked
+    );
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    assert!(t.contains(&b"Nightwave Plaza".to_vec()), "{t:?}");
+}
+
+/// R1033 (the owner, 2026-12-23: the dial "does nothing when clicked on or
+/// with the dpad usage"): a tap on the scale tunes the tick tapped, a drag
+/// turns it a station a tick, Enter on it tunes the station under the
+/// needle, and each plays once it rests.
+#[test]
+fn the_dial_tunes_where_it_is_tapped_dragged_or_entered() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    let g = p.spot(Spot::Music(Target::Dial)).expect("the dial");
+    let mid = 8 + crate::dial_art::DIAL_W / 2;
+    // a tap two ticks right of the needle: the third station, tuned
+    pc.asked.clear();
+    tap(&mut p, mid + 2 * crate::tuner::TICK + 1, g.y + 70);
+    assert_eq!(p.lib.m.tune.needle, 2);
+    pc.run(&mut p, &mut ms, 30);
+    // R1046: the X51v plays it itself, LegacySync there or not
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDRADIO http://jazz.example:8000/live"),
+        "{:?}",
+        pc.asked
+    );
+    assert!(!pc.asked.iter().any(|a| a.starts_with("CARDHUB ask play")));
+    // a drag a tick and a half to the right: the scale follows the pen,
+    // the station to its left comes under the needle
+    p.ev(
+        Event::PenDown {
+            x: mid,
+            y: g.y + 70,
+        },
+        &ctx(0),
+    );
+    // (slow, and held before it lifts: a turn, not a flick, R1047)
+    p.ev(
+        Event::PenMove {
+            x: mid + 9,
+            y: g.y + 70,
+        },
+        &ctx(300),
+    );
+    p.ev(
+        Event::PenUp {
+            x: mid + 9,
+            y: g.y + 70,
+        },
+        &ctx(500),
+    );
+    assert_eq!(p.lib.m.tune.needle, 1);
+    assert!(p.lib.m.tune.spin.is_none());
+    // Enter on the dial: the station under the needle, at once
+    pc.asked.clear();
+    p.view().act(Spot::Music(Target::Dial));
+    pc.run(&mut p, &mut ms, 30);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDRADIO https://yumicoradio.net/stream"),
+        "{:?}",
+        pc.asked
+    );
+}
+
+/// R1047 (the owner, 2026-12-24: "if a quick flip is gestured onto it it
+/// should move quickly and then slowly stop spinning, like its an actual
+/// dial, right now it just suddenly stopps"): a flick spins the dial on past
+/// where the pen lifted, slower each frame, until it rests on a station; a
+/// finger on it catches it.
+#[test]
+fn a_flicked_dial_spins_on_and_slows_to_a_station() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    // (no stations: the dial turns freely over its whole span, R1033)
+    let mut pc = Pc {
+        no_radio: true,
+        ..Pc::default()
+    };
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    let g = p.spot(Spot::Music(Target::Dial)).expect("the dial");
+    let y = g.y + 70;
+    let x0 = g.x + 200;
+    p.ev(Event::PenDown { x: x0, y }, &ctx(ms));
+    for i in 1..=3u16 {
+        p.ev(
+            Event::PenMove { x: x0 - 12 * i, y },
+            &ctx(ms + u32::from(i) * 10),
+        );
+    }
+    p.ev(Event::PenUp { x: x0 - 36, y }, &ctx(ms + 35));
+    let lifted = p.lib.m.tune.needle;
+    assert!(p.lib.m.tune.spin.is_some(), "it spins on");
+    let mut t = ms + 35;
+    let mut steps = std::vec::Vec::new();
+    while p.lib.m.tune.spin.is_some() && steps.len() < 300 {
+        t += 33;
+        let before = p.lib.m.tune.needle;
+        p.ev(Event::Tick, &ctx(t));
+        steps.push(p.lib.m.tune.needle - before);
+    }
+    assert!(p.lib.m.tune.spin.is_none(), "it comes to rest");
+    assert!(p.lib.m.tune.needle > lifted + 5, "it went on: {steps:?}");
+    let first = steps[0];
+    let last_moves: u32 = steps.iter().rev().take(5).sum();
+    assert!(
+        first > last_moves.min(first),
+        "slower at the end: {steps:?}"
+    );
+    // a finger on it catches it
+    p.ev(Event::PenDown { x: x0, y }, &ctx(t));
+    p.ev(Event::PenUp { x: x0, y }, &ctx(t + 200));
+    p.lib.m.tune.spin = Some((3000, t, 0));
+    p.ev(Event::PenDown { x: x0, y }, &ctx(t + 210));
+    assert!(p.lib.m.tune.spin.is_none(), "caught");
+}
+
+/// R1033 (today-0246: Music reopened straight on Radio asked LegacySync
+/// nothing): with no address known, the radio asks the dock for it, then
+/// its stations.
+#[test]
+fn the_radio_with_no_address_asks_the_dock_then_its_stations() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 30);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a.starts_with("CARDHUB ask page r=popular")),
+        "{:?}",
+        pc.asked
+    );
+    assert!(p.view().dial_holds());
+}
+
+/// R896 (the owner, 2026-12-24: album covers should work without
+/// LegacySync): with a page of the PC's waiting to be asked, the card's
+/// own reads (the library, the songs) still go first.
+#[test]
+fn the_cards_reads_go_before_the_pcs() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&ctx(0));
+    while p.card_ask().is_some() {
+        p.net_answer(false, b"", &cx);
+    }
+    // a page of the PC's stations wanted, then the albums shown
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    p.view().show_band(crate::tuner::Band::Popular, 0);
+    assert!(p.cloud.waiting(), "the PC's page waits");
+    let r = p.spot(key_of(Tab::Albums)).unwrap();
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    draw_in(&mut p, &cx);
+    let a = p.card_ask().expect("an ask");
+    assert_eq!(
+        a.what, b"CARDART",
+        "the album's cover first, not the PC's page"
+    );
+}
+
+/// R1033 (the owner, today-0244: tap and drag on the dial "doesnt work at
+/// all", with no stations come): an empty dial touched asks the PC for its
+/// stations again, by the pen and by Enter.
+#[test]
+fn an_empty_dial_touched_asks_for_its_stations_again() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc {
+        no_radio: true,
+        ..Pc::default()
+    };
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 30);
+    assert!(!p.view().dial_holds());
+    let g = p.spot(Spot::Music(Target::Dial)).expect("the dial");
+    let asked = |pc: &Pc| {
+        pc.asked
+            .iter()
+            .filter(|a| a.starts_with("CARDHUB ask page r=popular"))
+            .count()
+    };
+    pc.asked.clear();
+    tap(&mut p, g.x + 40, g.y + 70);
+    pc.run(&mut p, &mut ms, 30);
+    assert_eq!(asked(&pc), 1, "{:?}", pc.asked);
+    pc.asked.clear();
+    p.view().act(Spot::Music(Target::Dial));
+    pc.run(&mut p, &mut ms, 30);
+    assert_eq!(asked(&pc), 1, "{:?}", pc.asked);
+    // R1033 (the owner: "shoulnt the animation work even without the
+    // internet"): the empty dial still turns, by the D-pad and the pen,
+    // tuning nothing
+    let at = p.lib.m.tune.needle;
+    key(&mut p, Key::Right);
+    assert_eq!(p.lib.m.tune.needle, at + 1);
+    assert!(p.lib.m.tune.turned.is_none(), "nothing to tune");
+    let y = g.y + 70;
+    p.ev(Event::PenDown { x: g.x + 200, y }, &ctx(0));
+    p.ev(Event::PenMove { x: g.x + 140, y }, &ctx(5));
+    p.ev(Event::PenUp { x: g.x + 140, y }, &ctx(10));
+    assert!(p.lib.m.tune.needle > at + 1, "the pen turned it");
+}
+
+/// R1013, R1014 (the owner's picks H3 + F3): the tuner reads its dial's
+/// page from LegacySync, the D-pad turns it, and once it rests the station
+/// under the needle plays with its sleeve asked for first, over the one
+/// connection the station then takes; on the deck it is LIVE, the song it
+/// names over the station's name; a search's stations and genres come on
+/// the dial; a station saved is kept with its name and sleeve.
+#[test]
+fn the_tuner_turns_rests_and_plays_the_station_with_its_sleeve() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    assert_eq!(p.lib.m.detail, Some(crate::music_app::Detail::Radio));
+    pc.run(&mut p, &mut ms, 10);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask page r=popular&from=0"),
+        "{:?}",
+        pc.asked
+    );
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    for w in [
+        "Popular",
+        "Nightwave Plaza",
+        "VAPORWAVE",
+        "JAZZ",
+        "Yumi Co. Radio",
+        "+ SAVE",
+    ] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    // turned by a station, and let rest: the sleeve, then the station
+    pc.asked.clear();
+    key(&mut p, Key::Right);
+    pc.run(&mut p, &mut ms, 4);
+    assert!(
+        !pc.asked.iter().any(|a| a.starts_with("CARDRADIO")),
+        "not before it rests"
+    );
+    pc.run(&mut p, &mut ms, 30);
+    // R1046 (the owner, 2026-12-24: "I told you to NOT make radio working
+    // dependent on Legacysync"): LegacySync there or not, the dial's page
+    // is the X51v's own directory's and the X51v plays the station itself,
+    // never waiting on LegacySync (R1022's play down its link gone)
+    let at = |w: &str| pc.asked.iter().position(|a| a == w);
+    assert!(
+        at("CARDRADIO https://yumicoradio.net/stream").is_some(),
+        "{:?}",
+        pc.asked
+    );
+    assert!(at("CARDHUB ask play radio:y2").is_none(), "{:?}", pc.asked);
+    assert!(
+        !pc.asked.iter().any(|a| a.starts_with("CARDHUB open http")),
+        "LegacySync never opened for the radio: {:?}",
+        pc.asked
+    );
+    // saved, with its name, line and sleeve's address
+    let r = p.spot(Spot::Music(Target::TuneSave)).expect("save");
+    tap(&mut p, r.x + 10, r.y + 10);
+    let saved = crate::tuner::Station::read(p.lib.m.stations[0].get());
+    assert_eq!(
+        (saved.name, saved.cover),
+        (&b"Yumi Co. Radio"[..], &b"radio:y2"[..])
+    );
+    // on the deck: LIVE, the song over the station
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"S 0 0\nR p Yumi\tLucid Dreams - Neon Arcade\nQ 0 \n",
+        &ctx(ms),
+    );
+    p.lib.m.detail = None;
+    p.view().app_tab(Tab::Now);
+    let cx = ctx_full(ms, Some(pics()), None);
+    give_art(&mut p.lib, &cx);
+    let t = texts(&draw_in(&mut p, &cx));
+    for w in ["Neon Arcade", "LIVE", "STATIONS", "SAVED", "YOUR STATIONS"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+    // a search: its stations on the dial, its genre a jump
+    assert!(
+        p.spot(Spot::Music(Target::Tuner)).is_some(),
+        "STATIONS on the deck"
+    );
+    // (its press, as the deck's pictures drawn it: the test's tap draws
+    // without them)
+    p.view().act(Spot::Music(Target::Tuner));
+    assert_eq!(p.lib.m.detail, Some(crate::music_app::Detail::Radio));
+    p.lib.m.typing_url = true;
+    p.lib.m.find = rp_app::Text::of(b"jazz");
+    p.event(Event::Done, &ctx(ms));
+    pc.run(&mut p, &mut ms, 10);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask page r=find&q=jazz&from=0"),
+        "{:?}",
+        pc.asked
+    );
+    let t = texts(&draw_in(&mut p, &ctx(ms)));
+    for w in ["Jazz Radio", "GENRES AND PLACES", "Genre"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
+}
+
+/// R1093 (the owner, 2026-12-24: "radio stopped playing music"): a search's
+/// dial past its first page plays the station it rests on, each page asked
+/// for once; a genre under the needle ends the wait at once.
+#[test]
+fn a_search_plays_past_its_first_fifty_and_asks_a_page_once() {
+    for (needle, plays) in [(60, true), (100, true), (119, true), (120, false)] {
+        let mut ms = 1000;
+        let mut p = music_program(&ctx(ms), 0);
+        let mut pc = Pc::default();
+        p.show_radio();
+        pc.run(&mut p, &mut ms, 10);
+        p.lib.m.typing_url = true;
+        p.lib.m.find = rp_app::Text::of(b"long");
+        p.event(Event::Done, &ctx(ms));
+        pc.run(&mut p, &mut ms, 10);
+        pc.asked.clear();
+        p.view().tune_turn(needle, ms);
+        pc.run(&mut p, &mut ms, 60);
+        let pages = pc.asked.iter().filter(|a| a.contains("ask page")).count();
+        assert_eq!(pages, 1, "{needle}: {:?}", pc.asked);
+        let want = std::format!("CARDRADIO http://s/{needle}");
+        assert_eq!(pc.asked.contains(&want), plays, "{needle}: {:?}", pc.asked);
+        assert_eq!(p.lib.m.tune.step, crate::tuner::Step::Idle, "{needle}");
+    }
+}
+
+/// R1014 (the owner, radio kit: "Genres inside radio doesnt work, nothing
+/// shows up"): a band chosen while a station plays is read.
+#[test]
+fn genres_are_read_while_a_station_plays() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc::default();
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    key(&mut p, Key::Right);
+    pc.run(&mut p, &mut ms, 30);
+    // R1046: the X51v plays it itself, LegacySync there or not
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDRADIO https://yumicoradio.net/stream"),
+        "{:?}",
+        pc.asked
+    );
+    // the next station tuned the same way
+    pc.asked.clear();
+    key(&mut p, Key::Right);
+    pc.run(&mut p, &mut ms, 30);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDRADIO http://jazz.example:8000/live"),
+        "{:?}",
+        pc.asked
+    );
+    pc.asked.clear();
+    draw_in(&mut p, &ctx(ms));
+    let r = p.spot(Spot::Music(Target::Band(2))).expect("Genres");
+    tap(&mut p, r.x + 10, r.y + 10);
+    pc.run(&mut p, &mut ms, 40);
+    assert!(
+        pc.asked.iter().any(|a| a.contains("r=genres")),
+        "{:?}",
+        pc.asked
+    );
 }
 
 /// K12: Spotify's lists stand in Lists once the dock gave the PC's address;
@@ -2296,7 +3538,9 @@ fn every_song_of_a_spotify_playlist_plays_when_tapped() {
 fn spotify_is_searched_by_kind_and_its_rows_have_their_covers() {
     use crate::cloud::{List, Load};
     let mut ms = 1000;
-    let full = |ms| ctx_full(ms, Some(pics()), None);
+    // (one store throughout: a new one at each step decoded nothing)
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
     let mut p = music_program(&full(ms), 0);
     let mut pc = Pc::default();
     p.view().app_tab(Tab::Lists);
@@ -2309,10 +3553,10 @@ fn spotify_is_searched_by_kind_and_its_rows_have_their_covers() {
     press(&mut p, Target::CloudFind, ms);
     assert!(p.keyboard().is_some() && p.cloud.typing);
     for c in b"road" {
-        p.event(Event::Char(*c), &full(ms));
+        p.event(Event::Char(char::from(*c)), &full(ms));
     }
     let t = texts(&draw_in(&mut p, &full(ms)));
-    assert!(t.contains(&b"road_".to_vec()), "{t:?}");
+    assert!(t.contains(&b"road".to_vec()), "{t:?}");
     for w in ["Songs", "Albums", "Playlists", "Artists"] {
         assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
     }
@@ -2484,6 +3728,62 @@ fn now_playing_s_foot_has_lists_and_every_word_fits() {
     }
 }
 
+/// R1024 (the owner's pick 1, 2026-12-23: "radio needs to have a more
+/// promenent button"): Radio is the last tab of Now Playing's foot and of
+/// the library's bar, each word in its tab with room for the lit key, and
+/// a tap there, or the D-pad's Enter on it, opens the tuner.
+#[test]
+fn radio_is_a_foot_tab_on_now_playing_and_the_library() {
+    let cx = ctx(1000);
+    for tab in [Tab::Now, Tab::Songs] {
+        let mut p = music_program(&cx, 0);
+        p.view().app_tab(tab);
+        let f = draw(&mut p);
+        let r = p.spot(Spot::Music(Target::Tuner)).expect("a Radio tab");
+        assert!(
+            r.y >= rp_app::kit::FOOT.y - 50,
+            "{tab:?}: at the foot, {r:?}"
+        );
+        assert!(r.right() <= 480 - 8, "{tab:?}: on the page, {r:?}");
+        let t = texts(&f);
+        assert!(t.contains(&b"Radio".to_vec()), "{tab:?}: {t:?}");
+        // every tab's word with 4 px each side of it inside the tab
+        let words = if tab == Tab::Now { 7 } else { 6 };
+        for k in 0..words {
+            let h = if k == words - 1 {
+                Target::Tuner
+            } else {
+                Target::Tab((k + usize::from(tab != Tab::Now)) as u8)
+            };
+            let r = p.spot(Spot::Music(h)).unwrap();
+            let w = cx.fonts.ui.width(match (tab, k) {
+                (Tab::Now, 0) => b"Playing",
+                (_, k) if k == words - 1 => b"Radio",
+                (Tab::Now, k) => crate::music_app::TAB_WORDS[k],
+                (_, k) => crate::music_app::TAB_WORDS[k + 1],
+            });
+            assert!(w + 8 <= r.w, "{tab:?} tab {k}: {w} px in a {} px tab", r.w);
+        }
+        tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+        assert_eq!(
+            p.lib.m.detail,
+            Some(crate::music_app::Detail::Radio),
+            "{tab:?}"
+        );
+        // the D-pad: Enter on the Radio tab opens it too
+        let mut p = music_program(&cx, 0);
+        p.view().app_tab(tab);
+        draw(&mut p);
+        p.s.fsel = Some(Spot::Music(Target::Tuner));
+        p.event(Event::Key(Key::Enter), &cx);
+        assert_eq!(
+            p.lib.m.detail,
+            Some(crate::music_app::Detail::Radio),
+            "{tab:?} by the D-pad"
+        );
+    }
+}
+
 /// Kit os-0041 (R839): "they keyboard close button isnt working"; the card
 /// log has three DONEs to Music that it said nothing to. A library search
 /// left standing (`searching`) took every DONE, though the keys up were
@@ -2500,7 +3800,7 @@ fn one_done_puts_the_keys_away_whatever_field_was_left_standing() {
     p.cloud.typing = true;
     p.lib.m.searching = true;
     assert!(p.keyboard().is_some());
-    p.event(Event::Char(b'a'), &full(ms));
+    p.event(Event::Char('a'), &full(ms));
     assert_eq!(p.lib.m.query_n, 0, "typed into the search not shown");
     p.event(Event::Done, &full(ms));
     assert!(p.keyboard().is_none(), "the keys still up");
@@ -2527,7 +3827,7 @@ fn one_done_puts_the_keys_away_whatever_field_was_left_standing() {
 fn a_tap_just_above_the_list_takes_its_first_row() {
     let cx = ctx(0);
     let mut p = music_program(&cx, 0);
-    p.view().app_tab(Tab::Songs);
+    p.view().app_tab(Tab::Artists);
     draw_in(&mut p, &cx);
     let top = rp_app::kit::CONTENT.y;
     let v = p.view();
@@ -2759,6 +4059,78 @@ fn the_decks_pictures_taken_back_are_read_again() {
     );
 }
 
+/// R1089 (the emulator's station, 2026-12-24: the dock's keys with no room,
+/// and a cover that couldn't be had searched for again every second, 27
+/// times in half a minute): a picture with no room is not read again until
+/// there is a slot for it, and what failed for another reason stays failed.
+#[test]
+fn a_picture_with_no_room_never_asks_for_the_others_again() {
+    let mut p = music_app(&ctx(0));
+    let pics = pics();
+    let at = |ms| ctx_full(ms, Some(pics), None);
+    give_art(&mut p.lib, &at(1_000));
+    let k = super::DOCK_GO;
+    let (_, w, h, _) = super::ART[k];
+    if let Thumb::Made(a) = p.lib.m.art[k] {
+        pics.free(a);
+    }
+    let full: Vec<_> = core::iter::from_fn(|| pics.alloc_exact(w, h)).collect();
+    let file = vec![0u8; usize::from(w) * usize::from(h) * 4];
+    p.lib.asking = Some(Ask::Art(k as u8));
+    p.lib.net_answer(true, &file, &at(1_000));
+    assert_eq!(p.lib.m.art[k], Thumb::Failed);
+    assert_eq!(
+        core::str::from_utf8(p.lib.m.said.get()).unwrap(),
+        "the deck's piece MUSQP: no room for it yet (R923)"
+    );
+    p.lib.m.cover = Thumb::Failed;
+    for s in 2..30 {
+        p.lib.heal(&at(s * 1_000));
+        assert_eq!(p.lib.m.art[k], Thumb::Failed, "not read again at {s} s");
+        assert_eq!(p.lib.m.cover, Thumb::Failed, "the cover left at {s} s");
+    }
+    full.into_iter().for_each(|f| pics.free(f));
+    p.lib.heal(&at(30_000));
+    assert_eq!(p.lib.m.art[k], Thumb::No, "room: asked again");
+    assert_eq!(p.lib.m.cover, Thumb::Failed);
+}
+
+/// R1089 (the emulator's screens, 2026-12-24: the bar's Pause a word, its
+/// record missing): with every 48 px slot Home's, Music's own two icons
+/// never take the dock's.
+#[test]
+fn musics_icons_never_take_the_docks_places() {
+    let pics = pics();
+    let icon = super::ICON;
+    let _homes: Vec<_> = core::iter::from_fn(|| pics.alloc_exact(icon, icon)).collect();
+    let mut p = Box::new(MusicApp::new(System::DEFAULT));
+    for ms in 0..200u32 {
+        let cx = ctx_full(ms * 20, Some(pics), None);
+        draw_in(&mut p, &cx);
+        let Some(a) = p.player_ask().or_else(|| p.card_ask()) else {
+            continue;
+        };
+        let stem = a.arg.get();
+        match (a.what, super::ART.iter().find(|t| t.0 == stem)) {
+            (b"CARDPACK", Some(&(_, w, h, _))) => {
+                let file = vec![1u8; usize::from(w) * usize::from(h) * 4];
+                p.net_answer(true, &file, &cx)
+            }
+            (b"CARDPACK", None) => {
+                let file = vec![1u8; usize::from(icon) * usize::from(icon) * 4 * super::ICONS];
+                p.net_answer(true, &file, &cx)
+            }
+            (b"CARDPLAY", _) => p.net_answer(true, b"H 0 0 0", &cx),
+            (b"CARDFILES", _) => p.net_answer(true, b"0|one.mp3\n", &cx),
+            _ => p.net_answer(false, b"", &cx),
+        };
+    }
+    for (k, a) in p.lib.m.art.iter().enumerate() {
+        assert!(matches!(a, Thumb::Made(_)), "piece {k}: {a:?}");
+    }
+    assert_eq!(p.lib.icons.iter().flatten().count(), 2, "and its icons");
+}
+
 /// R874, R915: a Spotify list asked, read or failed says so in the card
 /// log, with why (the owner's searches failed and no run's log said why).
 #[test]
@@ -2826,5 +4198,1284 @@ fn a_card_song_after_spotify_gets_its_own_cover() {
         p.lib.m.cover,
         Thumb::No,
         "the card song's cover still to be asked, never failed"
+    );
+}
+
+/// R1014 (the owner, 2026-12-23 photo: a station playing with an empty
+/// sleeve; run today-0240: a card song still playing as the station was
+/// tuned, its words read again over the station's, and the sleeve's 45
+/// pieces let go as "in after its song"): the station tuned keeps the deck
+/// and its sleeve, the card song's words never asked over it.
+#[test]
+fn a_station_tuned_over_a_card_song_keeps_its_sleeve() {
+    let mut ms = 1000;
+    let mut p = music_program(&ctx(ms), 0);
+    let mut pc = Pc {
+        card: Some(0),
+        ..Pc::default()
+    };
+    p.cloud.dock(true, Pc::LINK.as_bytes());
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 0 3 10\n", &ctx(ms));
+    assert!(p.lib.m.playing.is_some(), "the card song plays");
+    open_menu(&mut p);
+    let r = rp_app::menu::Menu::row(7, 5);
+    tap(&mut p, r.x + 20, r.y + 20);
+    pc.run(&mut p, &mut ms, 10);
+    pc.asked.clear();
+    key(&mut p, Key::Right);
+    pc.run(&mut p, &mut ms, 34);
+    let cover = pc
+        .asked
+        .iter()
+        .position(|a| a == "CARDHUB ask cover radio:y2")
+        .expect("the sleeve asked");
+    let radio = pc
+        .asked
+        .iter()
+        .position(|a| a.starts_with("CARDRADIO "))
+        .expect("the station played");
+    assert!(
+        !pc.asked[cover..radio]
+            .iter()
+            .any(|a| a.starts_with("CARDSONG")),
+        "the card song's words read over the station's: {:?}",
+        pc.asked
+    );
+    assert_eq!(
+        p.lib.m.song.n,
+        Some(RADIO_SONG),
+        "{:?} {:?}",
+        pc.asked,
+        p.lib.m.tune.step
+    );
+    assert_ne!(p.lib.m.cover, Thumb::No, "{:?}", pc.asked);
+    assert!(!p.lib.m.said.get().starts_with(b"Spotify's cover: in after"));
+}
+
+/// R1059 (found on the preview, 2026-12-24: the hero drawn at two moments was
+/// the same picture): stepped as the shell steps a program, only while it
+/// answers Animate or Wait. A station playing as Music opens, its deck's
+/// pictures not in yet at the first tick: the record comes out, its bars
+/// follow the sound, and it goes on by itself.
+#[test]
+fn a_station_keeps_its_hero_moving_by_itself() {
+    let pool = pics();
+    let lev = |ms| Ctx {
+        levels: Some(0x5555_5555),
+        ..ctx_full(ms, Some(pool), None)
+    };
+    let mut p = music_program(&lev(900), 0);
+    p.lib.m.playing = None;
+    p.lib.m.station = crate::shared::station_of(
+        b"P 255 12 0 00000000 0 0 0\nR p Groove FM\tThe Artist - The Song\n",
+    );
+    p.lib.m.art = [Thumb::No; super::ART.len()];
+    let (mut ms, mut ticks) = (1_000, 0);
+    let mut next = true;
+    for k in 0..60 {
+        if k == 3 {
+            give_art(&mut p.lib, &lev(ms));
+        }
+        ms += 30;
+        if next {
+            ticks += 1;
+            next = matches!(p.event(Event::Tick, &lev(ms)), Reply::Animate | Reply::Wait);
+        }
+    }
+    assert_eq!(ticks, 60, "stepped to the end");
+    assert_eq!(p.lib.m.out, 100, "the record out");
+    assert!(p.lib.m.bars.iter().all(|&b| b > 0), "{:?}", p.lib.m.bars);
+}
+
+/// R1059 (the owner, 2026-12-24: the hero "isnt animating for radio";
+/// today-0267's own lines: `station on the deck: c>p, a song playing too`):
+/// the player's real answer while a station plays (`P 255 ...` and the
+/// station's `R p` line) brings the record out and turns it on the hero.
+#[test]
+fn a_playing_station_turns_the_record_on_the_hero() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_program(&cx, 0);
+    give_art(&mut p.lib, &cx);
+    // today-0267: a card song (6) still playing as the station is tuned
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 6 21 300 11111111 0 0 60\nQ 0 06\nV 40\n",
+        &ctx(900),
+    );
+    assert_eq!(p.lib.m.playing.map(|q| q.n), Some(6));
+    p.lib.m.song.n = Some(RADIO_SONG);
+    let body = b"P 255 12 0 35a7c2e1 0 0 0\nQ 0 \nR p Groove FM\tThe Artist - The Song\nV 40\n";
+    let mut ms = 1000;
+    let mut turned = 0;
+    for _ in 0..60 {
+        p.lib.asking = Some(Ask::Player(Want::State));
+        p.net_answer(true, body, &ctx(ms));
+        ms += 50;
+        let r = p.event(Event::Tick, &ctx(ms));
+        if matches!(r, Reply::Animate) {
+            turned += 1;
+        }
+    }
+    assert_eq!(
+        p.lib.m.deck_playing().map(|q| q.n),
+        Some(RADIO_SONG),
+        "the station on the deck, not the card song before it"
+    );
+    assert_eq!(p.lib.m.out, 100, "the record out of its sleeve");
+    assert!(turned > 50, "the record turns every tick: {turned} of 60");
+}
+
+/// What the hero shows that moves: its label's pixels as the frame has
+/// them, and its meters' heights.
+fn hero_seen(m: &super::music_app::Music, f: &Frame, pool: &Pics<'static>) -> (Vec<u32>, Vec<u16>) {
+    let label = m.label.expect("the label made").0;
+    assert!(
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Pic { pic, .. } if *pic == label)),
+        "the label on the hero"
+    );
+    let px = pool.read(label, <[u32]>::to_vec).unwrap();
+    let (right, floor) = (super::shared::MARGIN + super::shared::WIDE - 16, 102 + 90);
+    let bars = f
+        .cmds()
+        .filter_map(|c| match c {
+            Cmd::Fill { r, .. } if r.w == 10 && r.x >= right - 112 && r.h < floor => Some(r.h),
+            _ => None,
+        })
+        .collect();
+    (px, bars)
+}
+
+/// R1059 (the owner, 2026-12-24, kit 11: "for the 350th time ive told you,
+/// the radio hero is NOT animating"): the test above counts the ticks, and
+/// passed while nothing on the glass moved: the label was one flat color
+/// and the meters were never drawn for a station. This one looks at what
+/// the hero shows: with no cover and with one, its label's pixels differ
+/// from one moment to the next and its eight bars follow the sound.
+#[test]
+fn a_station_on_the_hero_is_seen_to_move() {
+    for covered in [false, true] {
+        let pool = pics();
+        let mut ms = 1000;
+        let lev = move |ms, levels| Ctx {
+            levels: Some(levels),
+            ..ctx_full(ms, Some(pool), None)
+        };
+        let mut p = music_program(&lev(ms, 0), 0);
+        give_art(&mut p.lib, &lev(ms, 0));
+        p.lib.m.song.n = Some(RADIO_SONG);
+        p.lib.asking = Some(Ask::Player(Want::State));
+        p.net_answer(
+            true,
+            b"P 255 12 0 00000000 0 0 0\nQ 0 \nR p Groove FM\tThe Artist - The Song\nV 40\n",
+            &lev(ms, 0),
+        );
+        if covered {
+            let side = rp_app::kit::MUSIC_SLEEVE;
+            let c = pool.alloc_exact(side / 2, side).unwrap();
+            pool.write(c, |px| {
+                for (i, w) in px.iter_mut().enumerate() {
+                    *w = (i as u32).wrapping_mul(0x9E37_79B9);
+                }
+            });
+            p.lib.m.cover = Thumb::Made(c);
+            p.lib.m.song_art = true;
+        }
+        let mut seen = Vec::new();
+        for (k, levels) in [0x1111_1111, 0xCCCC_CCCC, 0x4444_4444]
+            .into_iter()
+            .enumerate()
+        {
+            for _ in 0..(if k == 0 { 60 } else { 9 }) {
+                ms += 50;
+                p.event(Event::Tick, &lev(ms, levels));
+            }
+            let f = draw_in(&mut p, &lev(ms, levels));
+            assert!(!f.overflowed(), "{} commands", f.cmds().count());
+            seen.push(hero_seen(&p.lib.m, &f, pool));
+        }
+        for w in seen.windows(2) {
+            let moved = w[0].0.iter().zip(&w[1].0).filter(|(a, b)| a != b).count();
+            assert!(
+                moved > 800,
+                "covered {covered}: {moved} of the label's pixels moved"
+            );
+            assert_eq!((w[0].1.len(), w[1].1.len()), (8, 8), "eight bars");
+            assert_ne!(
+                w[0].1, w[1].1,
+                "covered {covered}: the bars follow the sound"
+            );
+        }
+    }
+}
+
+/// The owner, 2026-12-24, kit 11: the bar's cover "switched to the local
+/// garth brooks album when i was scrubbing through radio stations": the
+/// dial turned from one station to the next, at every step until it plays
+/// the bar has a station, never the card song kept to play again; so too
+/// from a card song to the first station, once it is picked.
+#[test]
+fn the_dial_turned_never_brings_a_card_song_back() {
+    for first in [false, true] {
+        let mut ms = 1000;
+        let pool = pics();
+        let full = move |ms| ctx_full(ms, Some(pool), None);
+        let mut p = music_program(&full(ms), 0);
+        give_art(&mut p.lib, &full(ms));
+        let mut pc = Pc {
+            card: Some(6),
+            ..Pc::default()
+        };
+        pc.run_in(&mut p, &mut ms, 20, &full, true);
+        let card = p.lib.m.lib.songs[6].title.get().to_vec();
+        let len = p.lib.m.lib.songs[6].secs;
+        p.lib.m.resume = Some((6, 10, len));
+        pc.card = None;
+        p.lib.m.stations[0] = Text::of(b"http://a.example/1\tFirst FM\tLo-fi, Japan\t128K MP3\t");
+        p.lib.m.stations[1] = Text::of(b"http://a.example/2\tSecond FM\tJazz, Japan\t128K MP3\t");
+        if !first {
+            pc.radio_title = "Weezer - Buddy Holly".into();
+            pc.run_in(&mut p, &mut ms, 40, &full, true);
+            assert!(p.lib.m.station.is_some());
+        } else {
+            pc.run_in(&mut p, &mut ms, 40, &full, true);
+            assert!(p.lib.m.cued().is_some(), "the card song at rest");
+        }
+        p.lib.m.detail = Some(super::music_app::Detail::Radio);
+        // the dial turned, and the player lets the old station go
+        let now = p.lib.m.tune.now;
+        p.lib.m.tune.set(crate::tuner::Band::Saved, 1);
+        p.lib.m.tune.turned = Some(now.wrapping_sub(crate::tuner::SETTLE_MS));
+        pc.radio_title = "".into();
+        let mut played = false;
+        for _ in 0..60 {
+            pc.run_in(&mut p, &mut ms, 1, &full, true);
+            if !p.lib.m.tuning() {
+                played = true;
+                break;
+            }
+            let t = texts(&draw_in(&mut p, &full(ms)));
+            assert!(
+                !t.contains(&card),
+                "first {first}: the card song back: {t:?}"
+            );
+            assert!(p.lib.m.cued().is_none(), "first {first}: cued while tuning");
+            assert!(
+                p.lib.m.station.is_some(),
+                "first {first}: a station on the bar"
+            );
+        }
+        assert!(played, "the next station asked for: {:?}", pc.asked);
+        assert_eq!(p.lib.m.url.get(), b"http://a.example/2");
+    }
+}
+
+/// R1051 (the owner, 2026-12-24: "albums need to work on the hero too",
+/// "that is huge for me", "and fast"): a station's song, as its title
+/// says it, has its own cover found by the X51v (no LegacySync), on the
+/// hero in a few steps; the next song's swaps in with the picture before
+/// kept on the hero until it does.
+#[test]
+fn a_stations_song_has_its_cover_on_the_hero_without_legacysync() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc::default();
+    pc.run_in(&mut p, &mut ms, 10, &full, true);
+    // tuned, and its sleeve not found (LegacySync absent)
+    p.lib.m.song.n = Some(RADIO_SONG);
+    p.lib.m.cover = Thumb::Failed;
+    p.lib.m.station = crate::shared::station_of(b"P 255 0 0 00000000 0 0 0\nR c\n");
+    pc.radio_title = "Daft Punk - Get Lucky".into();
+    pc.run_in(&mut p, &mut ms, 40, &full, true);
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask cover song:Daft Punk\tGet Lucky"),
+        "{:?}",
+        pc.asked
+    );
+    assert!(!pc.open, "LegacySync never opened");
+    let Thumb::Made(first) = p.lib.m.cover else {
+        panic!("the song's cover on the hero: {:?}", p.lib.m.cover)
+    };
+    assert!(p.lib.m.deck_playing().is_some(), "the record turning");
+    // the next song: the picture before stays until its own is in
+    pc.radio_title = "Coldplay - Yellow".into();
+    let mut kept = true;
+    for _ in 0..40 {
+        pc.run_in(&mut p, &mut ms, 1, &full, true);
+        kept &= matches!(p.lib.m.cover, Thumb::Made(_));
+    }
+    assert!(kept, "never an empty sleeve between songs");
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask cover song:Coldplay\tYellow")
+    );
+    let Thumb::Made(second) = p.lib.m.cover else {
+        panic!("the next song's cover: {:?}", p.lib.m.cover)
+    };
+    assert!(!p.lib.song_swap, "the new song's picture in");
+    assert!(
+        pc.asked
+            .iter()
+            .filter(|a| a.starts_with("CARDHUB take"))
+            .count()
+            >= 2,
+        "each song's picture read: {:?}",
+        pc.asked
+    );
+    assert!(
+        pool.is_live(second),
+        "the hero's new picture is held, never freed"
+    );
+    // (`first == second` passed here too, and hid that the store's one slot
+    // was still the old cover's, so no song's cover ever took over)
+    assert_ne!(first, second, "its own picture, not the one before");
+    assert!(!pool.is_live(first), "the picture before let go");
+}
+
+/// The owner, 2026-12-24, kit 11: "one of the radio album covers was so low
+/// quality it should of just used the default one": a small picture blown
+/// up, a tiny file, and a cover that isn't there each give the station's
+/// made sleeve, never the song before's cover; the next good one is shown.
+#[test]
+fn a_poor_radio_cover_gives_the_made_sleeve() {
+    for poor in [BLOWN_UP, TINY, IN_PASSES, b"" as &[u8]] {
+        let mut ms = 1000;
+        let pool = pics();
+        let full = move |ms| ctx_full(ms, Some(pool), None);
+        let mut p = music_program(&full(ms), 0);
+        give_art(&mut p.lib, &full(ms));
+        let mut pc = Pc::default();
+        pc.run_in(&mut p, &mut ms, 10, &full, true);
+        p.lib.m.song.n = Some(RADIO_SONG);
+        p.lib.m.cover = Thumb::Failed;
+        p.lib.m.station = crate::shared::station_of(b"P 255 0 0 00000000 0 0 0\nR c\n");
+        for (song, picture) in [
+            ("One Band - First", SHARP),
+            ("Two Band - Second", poor),
+            ("Three Band - Third", SHARP),
+        ] {
+            pc.radio_title = song.into();
+            pc.song_cover = Some(picture);
+            pc.run_in(&mut p, &mut ms, 60, &full, true);
+            let made = matches!(p.lib.m.cover, Thumb::Made(_));
+            assert_eq!(
+                made,
+                picture == SHARP,
+                "{song}, {} bytes: {:?}",
+                picture.len(),
+                p.lib.m.cover
+            );
+            // (its name along the foot of the made sleeve, nowhere else)
+            let named = texts(&draw_in(&mut p, &full(ms)))
+                .iter()
+                .any(|t| t == b"Groove FM");
+            assert_eq!(named, !made, "{song}: the station's sleeve");
+        }
+    }
+}
+
+/// R1051 (today-0268: the first station played with "another's words",
+/// a card song's still held, so its song's cover was never asked for and
+/// the record turned a blank label): a station tuned anywhere, over a
+/// card song's words, takes the deck's words, and its song's cover is
+/// found and shown (never hidden as a sleeve of another station's).
+#[test]
+fn a_station_tuned_over_a_card_songs_words_still_has_its_songs_cover() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc {
+        card: Some(6),
+        ..Pc::default()
+    };
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    assert_eq!(p.lib.m.song.n, Some(6), "the card song's words held");
+    // a station started elsewhere (not this app's dial)
+    pc.card = None;
+    pc.radio_title = "Daft Punk - Get Lucky".into();
+    pc.run_in(&mut p, &mut ms, 60, &full, true);
+    assert_eq!(
+        p.lib.m.song.n,
+        Some(RADIO_SONG),
+        "the station's words now: {:?} {:?} {:?}",
+        p.lib.m.station.map(|s| s.phase),
+        p.lib.m.playing,
+        pc.asked.iter().rev().take(8).collect::<std::vec::Vec<_>>()
+    );
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a == "CARDHUB ask cover song:Daft Punk\tGet Lucky"),
+        "{:?}",
+        pc.asked
+    );
+    assert!(
+        matches!(p.lib.m.cover, Thumb::Made(_)),
+        "{:?}",
+        p.lib.m.cover
+    );
+    assert!(p.lib.m.song_art, "shown as the song's own, never hidden");
+    assert!(
+        p.lib.m.deck_playing().is_some_and(|d| !d.held),
+        "the record turning"
+    );
+}
+
+/// R1051 (the owner, 2026-12-24, Search Spotify on the dock showing "Wi-Fi
+/// isn't connected, or a station is playing": "a radio station playing
+/// shouldnt stop spotify from playing, it should stop the radio station
+/// and switch to spotify"): with a station of the X51v's own playing,
+/// Spotify's page stops the station and opens LegacySync, its list read.
+#[test]
+fn spotify_stops_a_playing_station_and_opens() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc::default();
+    pc.run_in(&mut p, &mut ms, 10, &full, true);
+    p.lib.m.song.n = Some(RADIO_SONG);
+    p.lib.m.station = crate::shared::station_of(b"P 255 0 0 00000000 0 0 0\nR c\n");
+    pc.radio_title = "Daft Punk - Get Lucky".into();
+    pc.run_in(&mut p, &mut ms, 30, &full, true);
+    assert!(p.lib.station_holds_link(), "the station plays");
+    // Search Spotify, as the owner's photo: songs named "road"
+    p.view().app_tab(Tab::Lists);
+    p.cloud.search(b"road");
+    pc.run_in(&mut p, &mut ms, 60, &full, true);
+    let at = |w: &str| pc.asked.iter().position(|a| a.starts_with(w));
+    let stop = at("CARDPLAY stop").unwrap_or_else(|| {
+        panic!(
+            "the station stopped: {:?} cloud {:?} link {:?}",
+            pc.asked,
+            p.cloud.load,
+            p.cloud.link.get().len()
+        )
+    });
+    let opened = pc
+        .asked
+        .iter()
+        .rposition(|a| a.starts_with("CARDHUB open https://"))
+        .expect("LegacySync opened");
+    assert!(stop < opened, "{:?}", pc.asked);
+    assert!(pc.open, "LegacySync's connection open");
+    assert!(pc.radio_title.is_empty(), "the radio gave way");
+    assert!(
+        pc.asked
+            .iter()
+            .any(|a| a.starts_with("CARDHUB ask page l=")),
+        "Spotify's list asked: {:?}",
+        pc.asked
+    );
+    assert!(
+        !p.cloud.why.get().starts_with(b"Your PC"),
+        "no refusal shown"
+    );
+}
+
+/// R1062 (a community ask the owner brought, 2026-12-24: synced lyrics
+/// from the `.lrc` beside a song, as LCG Jukebox reads them): the song
+/// playing asks for its lyrics once after its words; with them, the deck
+/// offers them, Now Playing still whole on its page; their page
+/// shows the line the song is at, the next coming on its own time.
+#[test]
+fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    give_art(&mut p.lib, &cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 2 3 10 00000000 1 2 70\nQ 0 02000305070901\n", &cx);
+    let n = p.lib.m.playing.unwrap().n;
+    let mut asked = Vec::new();
+    for _ in 0..12 {
+        let Some((what, arg)) = card(&mut p) else {
+            break;
+        };
+        asked.push(what.clone());
+        let body: &[u8] = match &what[..] {
+            b"CARDSONG" => b"Starman\nBowie\nZiggy\n0 - -\n",
+            b"CARDLYRICS" => {
+                assert_eq!(arg, format!("{n}").into_bytes());
+                b"[00:01.00]Didn't know what time it was\n[00:05.00]the lights were low\n"
+            }
+            _ => b"",
+        };
+        p.net_answer(true, body, &cx);
+    }
+    let k = |w: &[u8]| asked.iter().filter(|a| a[..] == *w).count();
+    assert_eq!((k(b"CARDSONG"), k(b"CARDLYRICS")), (1, 1), "{asked:?}");
+    assert_eq!(p.lib.m.lyrics.count(), 2);
+    // the deck offers them; the page still whole
+    let f = draw_in(&mut p, &cx);
+    assert!(texts(&f).contains(&b"LYRICS".to_vec()), "{:?}", texts(&f));
+    assert!(p.s.tall <= super::shared::NOW_VIEW.h);
+    let k = p
+        .spot(Spot::Music(Target::Lyrics))
+        .expect("the deck's LYRICS key");
+    assert!(k.bottom() <= super::shared::NOW_VIEW.bottom());
+    p.view().act(Spot::Music(Target::Lyrics));
+    assert_eq!(p.lib.m.detail, Some(super::music_app::Detail::Lyrics));
+    // at 3 s: the first line sung, the second coming
+    let mut at = p.lib.m.playing.unwrap();
+    (at.secs, at.ms, at.part, at.held) = (3, 3_000, 66, true);
+    p.lib.m.playing = Some(at);
+    let f = draw_in(&mut p, &cx);
+    let t = texts(&f);
+    assert!(
+        t.contains(&b"Didn't know what time it was".to_vec()),
+        "{t:?}"
+    );
+    assert!(t.contains(&b"the lights were low".to_vec()), "{t:?}");
+    assert!(!f.overflowed());
+    let lit = f.cmds().any(|c| {
+        matches!(*c, Cmd::Text { text, color, .. }
+            if color >> 24 == 0xFF && f.text_of(text) == b"Didn't know what time it was")
+    });
+    assert!(lit, "opened with its line lit");
+    assert_eq!(p.lib.m.lyrics.shown, Some(0));
+    // playing on: the next line due at 5 s asks for its frame then
+    at.held = false;
+    p.lib.m.playing = Some(at);
+    p.lib.m.placed_at = 0;
+    p.lib.m.lyrics.moved = 0;
+    let quiet = ctx_full(1_000, Some(pics()), None);
+    draw_in(&mut p, &quiet);
+    p.lib.m.lyrics.moved = 0;
+    assert!(p.quick(), "it rolls by the clock");
+    assert!(!p.lib.m.lyrics_due(1_016), "not a pixel on yet: no frame");
+    assert!(p.lib.m.lyrics_due(1_190), "rolling between lines");
+    (at.secs, at.ms) = (4, 4_000);
+    p.lib.m.playing = Some(at);
+    assert!(
+        p.lib.m.lyrics_due(1_200),
+        "4 s + 1.2 s: the second line's time"
+    );
+    draw_in(&mut p, &ctx_full(1_200, Some(pics()), None));
+    assert_eq!(p.lib.m.lyrics.shown, Some(1));
+    // a tick that only rolls gives a frame of the roll's own; the stylus
+    // down, or an answer that draws, and the frame is theirs (R1064)
+    assert!(!p.paced().alone, "drawn, not asked for by the roll");
+    // (the song sought a second on just above: its glide over first)
+    (at.secs, at.ms) = (5, 5_700);
+    p.lib.m.playing = Some(at);
+    p.lib.m.placed_at = 1_700;
+    let mut t = 1_700;
+    draw_in(&mut p, &ctx_full(t, Some(pics()), None));
+    let mut roll = |p: &mut MusicApp| {
+        // (the line's own lighting over; its next pixel due)
+        p.lib.m.lyrics.moved = 0;
+        while !p.lib.m.lyrics_due(t) {
+            t += 16;
+            assert!(t < 3_200, "no pixel came due");
+        }
+        let cx = ctx_full(t, Some(pics()), None);
+        p.event(Event::Tick, &cx);
+        cx
+    };
+    let cx = roll(&mut p);
+    draw_in(&mut p, &cx);
+    assert!(p.paced().alone, "the roll's alone");
+    let cx = roll(&mut p);
+    p.system(&rp_app::system::System::DEFAULT);
+    draw_in(&mut p, &cx);
+    assert!(!p.paced().alone, "something else's too");
+}
+
+/// R1049 (the owner, 2026-12-24: "the pause button still doesnt work right
+/// away"): a word for the player is taken at once, whatever question of the
+/// app's is still out (the PC's address, a cover looked for: up to 20 s),
+/// and that question's own answer is taken as its own when it comes.
+#[test]
+fn pause_never_waits_behind_a_question_still_out() {
+    let cx = ctx(1000);
+    let mut p = music_app(&cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(true, b"P 1 4 20 00000000 0 0 200\nQ 0 01\n", &cx);
+    for out in [Ask::Dock, Ask::FindAll] {
+        p.lib.asking = Some(out);
+        p.lib.m.want = Some(Want::Pause);
+        assert!(p.player_waits());
+        let a = p.player_ask().expect("the pause, now");
+        assert_eq!((a.what, a.arg.get()), (&b"CARDPLAY"[..], &b"pause"[..]));
+        // one at a time, and nothing else asked over it
+        assert!(!p.player_waits() && p.player_ask().is_none());
+        assert!(p.card_ask().is_none() && p.net_ask().is_none());
+        p.net_answer(true, b"H 1 4 20 00000000 0 0 200\nQ 0 01\n", &cx);
+        assert!(p.lib.m.playing.is_some_and(|p| p.held));
+        assert_eq!(p.lib.asking, Some(out), "still out");
+        p.net_answer(false, b"", &cx);
+        assert!(p.lib.asking.is_none());
+        assert!(p.lib.m.playing.is_some_and(|p| p.held), "its own answer");
+    }
+}
+
+/// R1048 (the owner, 2026-12-24: "the progress animation and text ...
+/// doesnt update in real time, it only does like every 3 seconds or so"):
+/// Now Playing's time and bar at every frame are where the song is by the
+/// clock, not where the player last said, and never step back when it says
+/// again.
+#[test]
+fn now_playings_time_and_bar_move_with_the_song() {
+    let t0 = 60_000;
+    let cx = ctx_full(t0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    give_art(&mut p.lib, &cx);
+    let lit = |f: &Frame| {
+        f.cmds()
+            .find_map(|c| match *c {
+                Cmd::Tint {
+                    r,
+                    color: 0xFF5A_C8FF,
+                } => Some(r.w),
+                _ => None,
+            })
+            .unwrap_or(0)
+    };
+    let says = |p: &mut MusicApp, secs: u32, ms: u32| {
+        p.lib.asking = Some(Ask::Player(Want::State));
+        let part = secs * 1000 / 60;
+        let line = std::format!("P 0 {secs} {part} 00000000 0 0 60\nQ 0 00\n");
+        p.net_answer(true, line.as_bytes(), &ctx_full(ms, Some(pics()), None));
+    };
+    p.lib.m.lib.add(0, b"0|Song one|Artist|Album|1|60\n");
+    says(&mut p, 10, t0);
+    let mut was = 0;
+    let mut seen = std::vec::Vec::new();
+    for k in 0..30u32 {
+        let ms = t0 + k * 100;
+        if k > 0 && k % 10 == 0 {
+            says(&mut p, 10 + k / 10, ms);
+        }
+        let f = draw_in(&mut p, &ctx_full(ms, Some(pics()), None));
+        let w = lit(&f);
+        assert!(w >= was, "stepped back at {k}: {was} to {w}");
+        was = w;
+        seen.push(w);
+        let secs = std::format!("0:{}", 10 + k / 10);
+        assert!(
+            texts(&f).contains(&secs.clone().into_bytes()),
+            "{k}: {secs}"
+        );
+    }
+    seen.dedup();
+    assert!(seen.len() > 12, "moves between the answers: {seen:?}");
+    // held: it stands
+    p.lib.m.playing = p
+        .lib
+        .m
+        .playing
+        .map(|q| super::shared::Playing { held: true, ..q });
+    let a = lit(&draw_in(&mut p, &ctx_full(t0 + 3_000, Some(pics()), None)));
+    let b = lit(&draw_in(&mut p, &ctx_full(t0 + 4_400, Some(pics()), None)));
+    assert_eq!(a, b);
+}
+
+/// R1060 (the owner's photos, 2026-12-24: the same station 104:30 on
+/// Today's card, 1:23 in the app): a station's time is the player's count,
+/// the same to a copy of the app that never tuned it.
+#[test]
+fn a_stations_time_is_the_players_count_wherever_it_was_tuned() {
+    let ms = 6_270_000; // 104 min 30 s after the X51v started
+    let cx = ctx_full(ms, Some(pics()), None);
+    let mut p = music_app(&cx);
+    give_art(&mut p.lib, &cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 83 0 00000000 0 0 0\nQ 0 \nR p CHILLOUT ANTENNE\tAVIRA - The Day After\n",
+        &cx,
+    );
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"1:23".to_vec()), "{t:?}");
+    assert!(!t.iter().any(|s| s.starts_with(b"104:")), "{t:?}");
+    // run on between answers: 1.2 s later, 1:24
+    let t = texts(&draw_in(&mut p, &ctx_full(ms + 1_200, Some(pics()), None)));
+    assert!(t.contains(&b"1:24".to_vec()), "{t:?}");
+}
+
+/// R1060 (the owner, 2026-12-24: the bar's square, "no album art ever
+/// appears here"; today-0269: Music back warm with only part of its frozen
+/// pictures put back): the bar's small cover, gone behind the program's
+/// back, is made again from the song's.
+#[test]
+fn the_bars_cover_gone_while_away_is_made_again() {
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let mut p = music_app(&cx);
+    let cover = pool
+        .alloc_exact(kit::MUSIC_SLEEVE / 2, kit::MUSIC_SLEEVE)
+        .unwrap();
+    p.lib.m.cover = Thumb::Made(cover);
+    p.lib.dock_cover(&cx);
+    let (small, from) = p.lib.m.dock_pic.expect("made");
+    assert_eq!(from, cover);
+    // taken back while the program was away; the song's cover kept
+    pool.free(small);
+    p.lib.dock_cover(&cx);
+    let (again, _) = p.lib.m.dock_pic.expect("made again");
+    assert!(pool.read(again, |_: &[u32]| ()).is_some(), "alive");
+}
+
+/// R1060 (the owner, 2026-12-24: "stations button on music card does
+/// nothing"): on Today's card STATIONS opens the Music app on the dial, and
+/// the app opened so (warm or new) is on Radio's page.
+#[test]
+fn the_cards_stations_key_opens_the_app_on_the_dial() {
+    let cx = ctx(0);
+    let mut p = music_app(&cx);
+    p.lib.m.app = None; // as on Today's card
+    assert_eq!(
+        p.view().act(Spot::Music(Target::Tuner)),
+        Reply::Open(rp_app::system::Place::MusicRadio)
+    );
+    let mut app = music_app(&cx);
+    assert!(app.reopen(rp_app::INTENT_RADIO));
+    assert_eq!(app.lib.m.detail, Some(super::music_app::Detail::Radio));
+    let mut fresh = music_app(&cx);
+    fresh.show_radio();
+    draw_in(&mut fresh, &cx);
+    assert_eq!(fresh.lib.m.detail, Some(super::music_app::Detail::Radio));
+}
+
+/// R1068: the dial's scale laid from pictures of ten ticks lights the very
+/// pixels a tick at a time did, none twice, wherever the needle stands,
+/// at both ends of the band, names between its tenths, the page part way
+/// off its window; in far fewer commands.
+#[test]
+fn the_dials_scale_is_the_same_from_pictures() {
+    use crate::dial_art::SCALE_INK;
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let lit = |p: &mut MusicApp| {
+        let f = draw_in(p, &cx);
+        let ten = p.lib.m.dial.and_then(|d| d.1);
+        let mut at = std::collections::BTreeMap::new();
+        for (c, clip) in f.cmds_clipped() {
+            let mut put = |x: i32, y: i32| {
+                let (l, t) = (i32::from(clip.x), i32::from(clip.y));
+                if (l..l + i32::from(clip.w)).contains(&x)
+                    && (t..t + i32::from(clip.h)).contains(&y)
+                {
+                    *at.entry((x, y)).or_insert(0) += 1;
+                }
+            };
+            match *c {
+                Cmd::Tint {
+                    r,
+                    color: SCALE_INK,
+                } => {
+                    for i in 0..u32::from(r.w) * u32::from(r.h) {
+                        let (x, y) = (i % u32::from(r.w), i / u32::from(r.w));
+                        put(i32::from(r.x) + x as i32, i32::from(r.y) + y as i32);
+                    }
+                }
+                Cmd::Cover { x, y, pic, color } if Some(pic) == ten => {
+                    assert_eq!(color, SCALE_INK);
+                    let w = usize::from(pic.w) * 8;
+                    pool.read(pic, |px| {
+                        for i in 0..px.len() * 8 {
+                            // (a byte two pixels, the first in its high half)
+                            let byte = px[i / 8].to_le_bytes()[i % 8 / 2];
+                            let level = if i % 2 == 0 { byte >> 4 } else { byte & 15 };
+                            assert!(level == 0 || level == 15);
+                            if level > 0 {
+                                put(i32::from(x) + (i % w) as i32, i32::from(y) + (i / w) as i32);
+                            }
+                        }
+                    });
+                }
+                _ => {}
+            }
+        }
+        assert!(at.values().all(|&n| n == 1), "a pixel lit twice");
+        // (a clip in the page's list ends it: the rows after are not cut
+        // over the key, nor the page scrolled as one: emu-radio, R1068)
+        let list = f.cmds().skip_while(|c| !matches!(c, Cmd::Moving { .. }));
+        let rows = list.take_while(|c| !matches!(c, Cmd::Clip { .. }));
+        let words = |t| f.text_of(t).starts_with(b"< TURN");
+        if p.s.list.offset() == 0 {
+            assert!(
+                rows.into_iter()
+                    .any(|c| matches!(*c, Cmd::Text { text, .. } if words(text)))
+            );
+        }
+        (at, f.cmds().count())
+    };
+    let page = b"T\t95\t0\t95\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n\
+        G\t0\tLo-fi\nG\t7\tJazz\nG\t30\tRock\nG\t33\tTalk\nG\t94\tFolk\n";
+    let few = b"T\t6\t0\t6\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n";
+    let one = b"T\t1\t0\t1\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n";
+    // (one app all along: the store has room for one)
+    let mut p = music_app(&cx);
+    for (lines, n) in [(&page[..], 95u32), (&few[..], 6), (&one[..], 1)] {
+        for needle in 0..n {
+            for up in [0, 90, 150, 200] {
+                let mut shown = |pictures: bool| {
+                    p.show_music_tuner(lines, needle, &[]);
+                    p.lib.m.dial_none = !pictures;
+                    draw_in(&mut p, &cx);
+                    p.s.list.scroll.set(up);
+                    let got = lit(&mut p);
+                    assert_eq!(p.lib.m.dial.is_some(), pictures);
+                    if let Some(d) = p.lib.m.dial.take() {
+                        d.0.iter().chain(&d.1).for_each(|&k| pool.free(k));
+                    }
+                    got
+                };
+                let (ticks, many) = shown(false);
+                let (pictures, fewer) = shown(true);
+                assert!(ticks == pictures, "{needle} of {n}, {up} up");
+                if up == 0 {
+                    assert!(!ticks.is_empty());
+                    if n == 95 {
+                        assert!(fewer < many, "{fewer} for {many}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// R1068, found on the emulator's screen: Home behind Music with more 48
+/// px icons than their slots took the ticks' picture, and the dial's glass
+/// went with it. The icons leave it be; with it gone, the glass stays and
+/// the ticks are drawn one at a time.
+#[test]
+fn the_dials_glass_never_waits_on_its_ticks() {
+    let few = b"T\t6\t0\t6\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n";
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    for _ in 0..24 {
+        pool.alloc(kit::ICON.0, kit::ICON.1).unwrap();
+    }
+    let mut p = music_app(&cx);
+    p.show_music_tuner(few, 3, &[]);
+    draw_in(&mut p, &cx);
+    assert!(p.lib.m.dial.expect("the glass").1.is_some(), "the ticks");
+
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let (w, h) = (crate::dial_art::TEN_WORDS, crate::dial_art::TEN_H);
+    pool.alloc_exact(w, h).unwrap();
+    let mut p = music_app(&cx);
+    p.show_music_tuner(few, 3, &[]);
+    let f = draw_in(&mut p, &cx);
+    assert!(p.lib.m.dial.expect("the glass").1.is_none());
+    let ticks = f
+        .cmds()
+        .filter(|c| matches!(c, Cmd::Tint { r, color: crate::dial_art::SCALE_INK } if r.w == 2));
+    assert_eq!(ticks.count(), 6);
+}
+
+/// R1060 (the owner, 2026-12-24, his finger on Radio's tuned card: "no
+/// album art here either"): the station tuned and playing a song whose
+/// cover came shows that cover there, as the hero does; its own tile else.
+#[test]
+fn radios_tuned_card_shows_the_playing_songs_cover() {
+    const DIAL: &[u8] = b"T\t1760\t1700\t1750\t\n\
+        Z\thttp://a.example/1\tLow Tide Lo-fi\tLo-fi, United Kingdom\t96K AAC\t40\tradio:a\n\
+        Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y\n\
+        G\t1703\tVaporwave\n";
+    const YUMI: &[u8] =
+        b"https://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\tradio:y";
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let mut p = music_app(&cx);
+    p.show_music_tuner(DIAL, 1701, &[]);
+    p.show_music_tuned_playing(
+        YUMI,
+        b"P 255 9 0\nR p Yumi Co. Radio\tNeon Arcade - Lucid Dreams\nQ 0 \n",
+    );
+    let cover = pool
+        .alloc_exact(kit::MUSIC_SLEEVE / 2, kit::MUSIC_SLEEVE)
+        .unwrap();
+    p.lib.m.cover = Thumb::Made(cover);
+    let tuned_card = |p: &mut MusicApp, cx: &Ctx| {
+        let f = draw_in(p, cx);
+        let pic = p
+            .lib
+            .m
+            .tuned_pic
+            .filter(|(_, from)| from.w > 0)
+            .map(|(k, _)| k);
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Pic16 { pic: k, .. } if Some(*k) == pic))
+    };
+    // R1060: with no cover, the bar has the tile the card has, and the
+    // page fits its frame with room for the shell's own (its bar, the
+    // clock, the softkeys)
+    p.lib.m.cover = Thumb::No;
+    draw_in(&mut p, &cx);
+    p.lib.dock_cover(&cx);
+    let f = draw_in(&mut p, &cx);
+    assert!(p.lib.m.dock_pic.is_some(), "the station's tile on the bar");
+    let n = f.cmds().count();
+    // (R1068: the scale as pictures of ten ticks; 216 before)
+    assert!(!f.overflowed() && n <= 170, "{n} commands");
+    p.lib.m.cover = Thumb::Made(cover);
+    // the station's own sleeve, not the song's: its tile
+    p.lib.m.song_art = false;
+    assert!(!tuned_card(&mut p, &cx));
+    p.lib.m.song_art = true;
+    assert!(
+        tuned_card(&mut p, &cx),
+        "the song's cover on the tuned card"
+    );
+}
+
+/// R1013 H3 (the owner, 2026-12-24: "no album art for this channel, if it
+/// doesnt have one why doesnt it display the default radio icon we
+/// made?"): a station with no cover shows its made sleeve on the deck,
+/// its name on it, never the plain color.
+#[test]
+fn a_station_with_no_cover_shows_its_made_sleeve() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    give_art(&mut p.lib, &cx);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 87 0 00000000 0 0 0\nQ 0 \nR p Christmas Vinyl\tSilent Night by George Beverly Shea\n",
+        &cx,
+    );
+    assert_eq!(p.lib.m.cover, Thumb::No);
+    let f = draw_in(&mut p, &cx);
+    let t = texts(&f);
+    assert!(
+        t.contains(&b"Christmas Vinyl".to_vec()),
+        "its name on the sleeve: {t:?}"
+    );
+    let (x, y) = (
+        super::shared::MARGIN + super::shared::STAGE.0,
+        super::shared::STAGE.1,
+    );
+    let plain = f.cmds().any(|c| {
+        matches!(c, Cmd::Fill { r, color } if *color == super::shared::SLEEVE && r.x == x
+            && r.w == rp_app::kit::MUSIC_SLEEVE && r.h == rp_app::kit::MUSIC_SLEEVE && r.y >= y)
+    });
+    assert!(!plain, "never the plain sleeve's color");
+    // the bar under the library shows that tile too, never the plain color
+    let r = p.spot(key_of(Tab::Albums)).unwrap();
+    tap(&mut p, r.x + r.w / 2, r.y + r.h / 2);
+    let f = draw_in(&mut p, &cx);
+    let kept = kit::keep(super::shared::SLEEVE);
+    assert!(
+        !f.cmds()
+            .any(|c| matches!(c, Cmd::Tint { r, color } if *color == kept && r.w == super::library::DOCK_COVER)),
+        "the bar's plain color for a station"
+    );
+}
+
+/// R1060 (the owner, 2026-12-24: "same song different album art somehow,
+/// on music card and music player"; today-0270: "the picture before kept
+/// till it comes", then "no cover for that song"): a station's next song
+/// with no cover never shows the song before's; its picture is let go.
+#[test]
+fn a_station_song_with_no_cover_never_shows_the_song_befores() {
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let mut p = music_app(&cx);
+    p.lib.m.song.n = Some(RADIO_SONG);
+    let before = pool
+        .alloc_exact(kit::MUSIC_SLEEVE / 2, kit::MUSIC_SLEEVE)
+        .unwrap();
+    p.lib.m.cover = Thumb::Made(before);
+    p.lib.song_cover(b"Walm - Silent Night");
+    assert_eq!(
+        p.lib.m.cover,
+        Thumb::Made(before),
+        "kept while it is looked for"
+    );
+    p.lib.asking = Some(Ask::Hub(crate::cloud::Hub::CoverTaken));
+    p.net_answer(true, b"!no cover for that song", &cx);
+    assert!(
+        !matches!(p.lib.m.cover, Thumb::Made(_)),
+        "{:?}",
+        p.lib.m.cover
+    );
+    assert!(
+        pool.read(before, |_: &[u32]| ()).is_none(),
+        "the song before's picture let go"
+    );
+}
+
+/// R1119: an answer not in yet is asked for again with no frame drawn; the
+/// answer itself draws one.
+#[test]
+fn an_answer_not_in_yet_draws_nothing() {
+    use crate::cloud::Hub;
+    let pool = pics();
+    let cx = ctx_full(0, Some(pool), None);
+    let mut p = music_app(&cx);
+    for q in [Hub::Taken, Hub::CoverTaken] {
+        p.lib.m.song.n = Some(RADIO_SONG);
+        p.lib.asking = Some(Ask::Hub(q));
+        assert_eq!(p.net_answer(true, b"-", &cx), Reply::Wait, "{q:?}");
+        p.lib.asking = Some(Ask::Hub(q));
+        let r = p.net_answer(true, b"!no answer", &cx);
+        assert!(matches!(r, Reply::Redraw | Reply::Animate), "{q:?}: {r:?}");
+    }
+}
+
+/// R1086 (the owner, 2026-12-24, The Dance): a line of lyrics goes by the
+/// place the player says is heard, in ms; an older player's by its seconds.
+#[test]
+fn lyrics_go_by_the_time_heard_not_the_file_s_bytes() {
+    let p = super::shared::playing_of(b"P 11 0 66 00000000 0 0 236 410\n").unwrap();
+    assert_eq!((p.secs, p.part, p.ms), (0, 66, 410));
+    let old = super::shared::playing_of(b"P 11 7 90 00000000 0 0 236\n").unwrap();
+    assert_eq!(old.ms, 7_000);
+}
+
+/// R1087 (the owner, 2026-12-24: "radio crashed or something, it stopped
+/// working"): LegacySync's connection gone with a station's cover asked of
+/// it (never answered): the dial turned to a station past the page it has
+/// still reads that page and plays it, long before that cover's 30 s.
+#[test]
+fn a_cover_that_never_comes_never_holds_the_next_station() {
+    let mut ms = 1000;
+    let pool = pics();
+    let full = move |ms| ctx_full(ms, Some(pool), None);
+    let mut p = music_program(&full(ms), 0);
+    give_art(&mut p.lib, &full(ms));
+    let mut pc = Pc::default();
+    p.show_radio();
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    assert_eq!(p.cloud.load, crate::cloud::Load::Ready);
+    // a station on, its cover asked for and never in
+    pc.radio_title = "Weezer - Buddy Holly".into();
+    pc.run_in(&mut p, &mut ms, 20, &full, true);
+    p.lib.m.song.n = Some(RADIO_SONG);
+    p.lib.m.song.kind = b'J';
+    p.lib.m.cover = Thumb::No;
+    p.lib.cover_told = true;
+    // the page it has is not the one the needle comes to
+    p.cloud.page.from = 50;
+    pc.asked.clear();
+    pc.wait = 0;
+    p.lib.m.tune.needle = 1;
+    p.lib.m.tune.turned = Some(ms.wrapping_sub(crate::tuner::SETTLE_MS));
+    let from = ms;
+    let mut played = None;
+    for _ in 0..200 {
+        // (every look for the cover: not in yet)
+        if p.lib.cover_told {
+            pc.wait = 9;
+        }
+        pc.run_in(&mut p, &mut ms, 1, &full, true);
+        if pc.asked.iter().any(|a| a.starts_with("CARDRADIO ")) {
+            played = Some(ms - from);
+            break;
+        }
+    }
+    let after = played.unwrap_or_else(|| panic!("never played: {:?}", pc.asked));
+    assert!(after < 9_000, "{after} ms: {:?}", pc.asked);
+}
+
+/// R844: an app that may only read the organizer has its settings kept
+/// once its call is over, the last word on each; one lost to a fault
+/// keeps nothing, and one that may write is given no such way.
+#[test]
+fn a_reading_apps_settings_are_kept_after_its_call() {
+    use rp_app::call::{Answer, Call, Op, Own, Room, Side, answer};
+    use rp_pim::store::Store;
+    let mut m = Box::<Room>::new_uninit();
+    let room = Room::new_in(&mut m);
+    let mem: &'static mut [u8] = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let store: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(store));
+    let mut p = music_app(&cx);
+    let mut call = |vals: &[&[u8]], writes: bool, ok: bool| {
+        let own = Own {
+            shapes: None,
+            records: true,
+            writes,
+        };
+        Call {
+            p: Side::App(&mut *p),
+            op: &mut Op::Event(Event::Key(Key::Down), &cx),
+            out: &mut Answer::new(),
+            back: None,
+        }
+        .through(room, own, &mut |c, _, from| {
+            answer(c);
+            assert_eq!(from.later.is_some(), !writes);
+            if let Some(l) = from.later {
+                for v in vals {
+                    assert!(l.borrow_mut().keep(b"Music resume", v));
+                }
+                assert!(l.borrow_mut().keep(b"Music lately", b"x"));
+                assert!(!l.borrow_mut().keep(b"a third", b"x"));
+                assert!(!l.borrow_mut().keep(b"Music lately", &[0; 65]));
+            }
+            ok
+        })
+    };
+    let kept = || {
+        let mut b = [0u8; 8];
+        rp_app::menu::load_from(store.borrow().as_ref().unwrap(), b"Music resume", &mut b)
+            .then_some(b)
+    };
+    assert!(!call(&[b"lost"], false, false));
+    assert_eq!(kept(), None);
+    assert!(call(&[b"first", b"second"], false, true));
+    assert_eq!(kept(), Some(*b"second\0\0"));
+    assert!(call(&[], true, true));
+    // the same again is no change to write
+    let marks = store.borrow().as_ref().unwrap().marks();
+    assert!(call(&[b"second"], false, true));
+    assert_eq!(store.borrow().as_ref().unwrap().marks(), marks);
+}
+
+/// R1095: Albums' row under the finger or on its way keeps no cover on the
+/// card (75 ms of it, today-0274), and one flying past asks for none; both
+/// once it rests, and on any other page as before.
+#[test]
+fn a_moving_album_row_leaves_the_card_alone() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_app(&cx);
+    p.view().app_tab(Tab::Albums);
+    draw_in(&mut p, &cx);
+    let pic = cx.pics.unwrap().alloc(64, 128).unwrap();
+    p.lib.art_put = Some((pic, 9));
+    let kept = |p: &MusicApp| p.lib.next_ask() == Some(Ask::KeepArt);
+    p.lib.asking = None;
+    // (what comes before a cover, answered)
+    let before = p.lib.next_ask();
+    if before != Some(Ask::KeepArt) {
+        panic!("{before:?} first");
+    }
+    let n = p.lib.m.lib.na;
+    p.lib.m.flow.down(300, 10);
+    assert!(kept(&p), "a finger resting");
+    p.lib.m.flow.drag(260, n, 20);
+    assert!(!kept(&p), "dragged");
+    p.lib.m.flow.up(n, 30);
+    assert!(!kept(&p), "settling");
+    for k in 0..200 {
+        p.lib.m.flow.step(30 + k * 16);
+    }
+    assert!(kept(&p), "at rest");
+}
+
+/// R1096 (the owner, 2026-12-24: "it shows two rows of dials with the second
+/// one glitching, blinking in and out"; "its when the dial is being scrubbed
+/// to the right, it glitches on the left side"): on Popular, whose stations
+/// are each of another genre, every tick but the tenths is a short one,
+/// wherever the dial stands.
+#[test]
+fn populars_dial_has_a_tall_tick_every_tenth_alone() {
+    let mut page = std::string::String::from("T\t1900\t100\t150\t\n");
+    for k in 0..50 {
+        let kind = ["Pop", "News", "Rock", "Jazz", "Talk"][k % 5];
+        page += &std::format!("Z\thttp://a/{k}\tSt {k}\t{kind}, Spain\t128K\t1\tradio:{k}\n");
+    }
+    for needle in [101, 110, 126, 127, 128, 149] {
+        let cx = ctx_full(0, Some(pics()), None);
+        let mut p = music_app(&cx);
+        p.show_music_tuner(page.as_bytes(), needle, &[]);
+        let f = draw_in(&mut p, &cx);
+        // (the pieces that make a tick of a picture tall, 12 px above and
+        // below its short ones)
+        let made_tall = f
+            .cmds()
+            .filter(|c| {
+                matches!(c, Cmd::Tint { r, color: crate::dial_art::SCALE_INK }
+                    if r.w == 2 && r.h == 12)
+            })
+            .count();
+        assert_eq!(made_tall, 0, "at {needle}");
+        let tall = f
+            .cmds()
+            .filter(|c| {
+                matches!(c, Cmd::Tint { r, color: crate::dial_art::SCALE_INK }
+                    if r.w == 2 && r.h == 51)
+            })
+            .count();
+        assert!(tall <= 1, "{tall} tall ones drawn alone at {needle}");
+    }
+}
+
+/// R1112 (the owner, 2026-12-24: "its when the dial is being scrubbed to the
+/// right, it glitches on the left side"; `emu-radio`, 2026-12-25): on a list
+/// in its genres' order a tall tick stood at the dial's left edge wherever it
+/// was turned, and at the first station read while its page came. At every
+/// place on the dial, whichever page is read: a tall one at a tenth station
+/// and where a genre is known to begin, nowhere else.
+#[test]
+fn a_grouped_dials_tall_ticks_turn_with_it() {
+    use crate::dial_art::SCALE_INK;
+    const MID: i32 = 240;
+    let kind = |k: u32| match k {
+        0..=2 => "Lo-fi",
+        3..=77 => "Jazz",
+        _ => "Rock",
+    };
+    let (mut looked, mut began) = (0, 0);
+    for from in [0u32, 25, 50, 75, 100] {
+        let mut page = std::format!("T\t150\t{from}\t{}\t\n", from + 50);
+        for k in from..from + 50 {
+            page += &std::format!(
+                "Z\thttp://a/{k}\tSt {k}\t{}, Spain\t128K\t1\tradio:{k}\n",
+                kind(k)
+            );
+        }
+        for needle in from.saturating_sub(30)..(from + 60).min(150) {
+            let cx = ctx_full(0, Some(pics()), None);
+            let mut p = music_app(&cx);
+            p.show_music_tuner(page.as_bytes(), needle, &[]);
+            let f = draw_in(&mut p, &cx);
+            let mut stand = std::vec::Vec::new();
+            for c in f.cmds() {
+                let Cmd::Tint {
+                    r,
+                    color: SCALE_INK,
+                } = c
+                else {
+                    continue;
+                };
+                // (drawn tall, or a picture's tick made tall)
+                if r.w != 2 || !matches!(r.h, 12 | 51) {
+                    continue;
+                }
+                looked += 1;
+                stand.push(needle as i32 + (i32::from(r.x) - MID) / 6);
+                let off = i32::from(r.x) - MID;
+                assert_eq!(off % 6, 0, "off the scale at {needle}, x {}", r.x);
+                let k = needle as i32 + off / 6;
+                let starts = [0, 3, 78].contains(&k);
+                began += u32::from(starts);
+                assert!(
+                    k % 10 == 0 || starts,
+                    "station {k} is tall, the needle at {needle}, read from {from}"
+                );
+            }
+            // (one that begins on the dial, the station before it read)
+            for k in [3u32, 78] {
+                let on = k.abs_diff(needle) <= 36 && k > from && k < from + 50;
+                assert_eq!(
+                    stand.contains(&(k as i32)),
+                    on,
+                    "station {k}'s mark, the needle at {needle}, read from {from}"
+                );
+            }
+        }
+    }
+    assert!(
+        looked > 100 && began > 100,
+        "{looked} looked at, {began} begin"
     );
 }

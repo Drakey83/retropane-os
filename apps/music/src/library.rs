@@ -1,7 +1,7 @@
 //! The library's frame and its list pages (R813, the owner's pick B):
 //! the tabs and the search key along the top, the player in a dock along
 //! the foot, both standing still while the list between them moves; Songs
-//! with each album's songs beside its sleeve; Lists, the card's playlists.
+//! is [`super::songs`]; Lists, the card's playlists.
 //!
 //! Iterate, don't imitate (rule 0): Windows Media Player Mobile's library
 //! was five menus deep with no player in sight; iTunes and Windows Media
@@ -13,8 +13,8 @@
 //! player always in reach, and only the list is drawn again as it moves.
 
 use super::media::Media;
-use super::music_app::{Host, Library, TABS, Tab, Target, VARIOUS, View, playlist_title, plural};
-use super::{SLEEVE, clock_of, join, num};
+use super::music_app::{Host, TABS, Tab, Target, VARIOUS, View, playlist_title, plural};
+use super::{SLEEVE, join, num};
 use crate::{Argb, Cmd, Ctx, FILES, Frame, Got, Key, KeyState, Rect, TEXT, Thumb, W, kit};
 use rp_app::kit::DIM;
 
@@ -29,7 +29,7 @@ pub(crate) const BAR: Rect = Rect::new(8, DOCK.y + DOCK.h - 42, W - 16, 42);
 pub const DOCK_OVER_TABS: Rect = Rect::new(DOCK.x, BAR.y - 4 - DOCK.h, DOCK.w, DOCK.h);
 /// The band's foot: the list starts under it.
 pub(crate) const BAND_FOOT: u16 = kit::BAND_TOP + kit::TITLE_BAND;
-const TAB_W: u16 = (BAR.w - 48) / 5;
+const TAB_W: u16 = (BAR.w - 48) / WORDS.len() as u16;
 pub const FIND: Rect = Rect::new(BAR.right() - 46, BAR.y, 44, BAR.h);
 /// The player's dock.
 pub const DOCK: Rect = Rect::new(8, 526, W - 16, 70);
@@ -40,11 +40,6 @@ pub const OPEN_VIEW: Rect = Rect::new(0, super::VIEW.y, W, DOCK.y - 4 - super::V
 /// The lists' left edge and width.
 pub const LX: u16 = 8;
 pub const LW: u16 = W - 16;
-/// A song's row beside its sleeve, the least a group is tall, and the gap
-/// between two.
-const SLIM: u16 = 44;
-const GROUP_H: u16 = 140;
-const GROUP_GAP: u16 = 5;
 /// The dock's cover, a side.
 pub const DOCK_COVER: u16 = kit::MUSIC_DOCK;
 
@@ -53,10 +48,10 @@ const INK: Argb = kit::keep(0xFFF0_F2F4);
 const FAINT: Argb = kit::keep(0xFFCC_D3DA);
 
 /// The looking glass's side.
-const SIGN: usize = 26;
+pub(crate) const SIGN: usize = 26;
 /// The search key's looking glass, a ring and its handle, 16 samples a
 /// pixel: drawn into the picture store as the tabs first show.
-fn sign(px: &mut [Argb]) {
+pub(crate) fn sign(px: &mut [Argb]) {
     for (i, p) in px.iter_mut().enumerate().take(SIGN * SIGN) {
         // eighths of a pixel
         let (x, y) = ((i % SIGN) as i32 * 8, (i / SIGN) as i32 * 8);
@@ -79,7 +74,7 @@ fn sign(px: &mut [Argb]) {
 }
 
 /// A slab of the deck's black glass on the screen.
-fn black_glass(f: &mut Frame, cx: &Ctx, r: Rect) {
+pub(crate) fn black_glass(f: &mut Frame, cx: &Ctx, r: Rect) {
     kit::panel(f, cx, r);
     let (x, y, w) = (r.x + 2, r.y + 2, r.w - 4);
     for (h, color) in [(r.h - 4, 0xC806_080C), (r.h / 2 - 4, 0x18FF_FFFF)] {
@@ -91,14 +86,26 @@ fn black_glass(f: &mut Frame, cx: &Ctx, r: Rect) {
 }
 
 /// The tabs' words along the top ([`TABS`] but Now Playing).
-const WORDS: [&[u8]; 5] = [b"Albums", b"Songs", b"Artists", b"Genres", b"Lists"];
+/// Radio the last (R1024, the owner's pick 1, 2026-12-23): it opens the
+/// tuner, not a tab.
+const WORDS: [&[u8]; 6] = [
+    b"Albums", b"Songs", b"Artists", b"Genres", b"Lists", b"Radio",
+];
 
 pub const fn tab_rect(k: usize) -> Rect {
     Rect::new(BAR.x + 2 + k as u16 * TAB_W, BAR.y, TAB_W, BAR.h)
 }
 
+/// Where the search's bar stands: the tabs' place, or on the keyboard while
+/// that is up (it covered the bar whole: R1140). The shell clips the page
+/// to what the keyboard leaves of it.
+pub(crate) fn bar_at(f: &Frame) -> Rect {
+    let foot = f.clip_now().bottom().min(BAR.bottom() + 4);
+    Rect::new(BAR.x, foot - 4 - BAR.h, BAR.w, BAR.h)
+}
+
 /// The lit part of a key that fills the bar.
-const fn lit_in(r: Rect) -> Rect {
+pub(crate) const fn lit_in(r: Rect) -> Rect {
     Rect::new(r.x + 2, r.y + 4, r.w - 4, r.h - 8)
 }
 
@@ -118,17 +125,19 @@ impl<H: Host> View<'_, H> {
 
     /// The tabs and the search key, or the field while a search is on.
     pub fn tab_bar(&mut self, f: &mut Frame, cx: &Ctx) {
-        black_glass(f, cx, BAR);
         if self.finding() {
+            black_glass(f, cx, bar_at(f));
             self.find_bar(f, cx);
             return;
         }
-        for (k, (word, t)) in WORDS.iter().zip(&TABS[1..]).enumerate() {
+        black_glass(f, cx, BAR);
+        for (k, word) in WORDS.iter().enumerate() {
             let r = tab_rect(k);
-            let h = H::of(Target::Tab(k as u8 + 1));
+            let t = TABS.get(k + 1).copied();
+            let h = t.map_or(H::of(Target::Tuner), |_| H::of(Target::Tab(k as u8 + 1)));
             self.s.dots.add(r, h);
             let st = match self.s.state(h) {
-                KeyState::Rest if self.m.app() == Some(*t) => KeyState::On,
+                KeyState::Rest if t.is_some() && self.m.app() == t => KeyState::On,
                 st => st,
             };
             if st != KeyState::Rest {
@@ -141,6 +150,11 @@ impl<H: Host> View<'_, H> {
         if self.s.state(h) != KeyState::Rest {
             kit::key(f, cx, lit_in(FIND), self.s.state(h));
         }
+        self.sign_at(f, cx, FIND);
+    }
+
+    /// The looking glass in the middle of `r`, painted as it first shows.
+    pub(crate) fn sign_at(&mut self, f: &mut Frame, cx: &Ctx, r: Rect) {
         let n = SIGN as u16;
         if self.m.sign.is_none()
             && let Some(pics) = cx.pics
@@ -151,8 +165,8 @@ impl<H: Host> View<'_, H> {
         }
         if let Some(pic) = self.m.sign {
             f.push(Cmd::Pic {
-                x: FIND.x + (FIND.w - n) / 2,
-                y: (FIND.y + (FIND.h - n) / 2) as i16,
+                x: r.x + (r.w - n) / 2,
+                y: (r.y + (r.h - n) / 2) as i16,
                 pic,
             });
         }
@@ -160,38 +174,30 @@ impl<H: Host> View<'_, H> {
 
     /// What is searched for, and the cross that lets it go.
     fn find_bar(&mut self, f: &mut Frame, cx: &Ctx) {
-        let field = Rect::new(BAR.x + 4, BAR.y + 4, BAR.w - 56, BAR.h - 8);
+        let bar = bar_at(f);
+        let find = Rect::new(FIND.x, bar.y, FIND.w, FIND.h);
+        let field = Rect::new(bar.x + 4, bar.y + 2, bar.w - 56, bar.h - 4);
         let h = H::of(Target::Search);
         self.s.dots.add(field, h);
-        let st = match self.s.state(h) {
-            KeyState::Rest if self.m.searching => KeyState::On,
-            st => st,
-        };
-        kit::key(f, cx, field, st);
-        let mut b = [0u8; 64];
-        let q = &self.m.query[..self.m.query_n];
-        let n = join(&mut b, &[q, if self.m.searching { b"_" } else { b"" }]);
-        let (word, ink) = if self.m.query_n == 0 {
-            (&b"Songs, artists, albums"[..], FAINT)
-        } else {
-            (&b[..n], INK)
-        };
-        let w = field.w - 24;
-        kit::fitted(f, field.x + 12, field.y + 23, cx.fonts.ui, ink, word, w);
-        let h = H::of(Target::FindEnd);
-        self.s.dots.add(FIND, h);
         if self.s.state(h) != KeyState::Rest {
-            kit::key(f, cx, lit_in(FIND), self.s.state(h));
+            kit::key(f, cx, field, self.s.state(h));
         }
-        let (x, y) = (FIND.x + FIND.w / 2, FIND.y + FIND.h / 2 - 7);
-        for k in 0..15u16 {
-            for x in [x - 7 + k, x + 7 - k] {
-                f.push(Cmd::Tint {
-                    r: Rect::new(x - 1, y + k, 3, 1),
-                    color: INK,
-                });
-            }
+        self.sign_at(f, cx, Rect::new(field.x, field.y, 32, field.h));
+        rp_app::typed::Typed {
+            r: Rect::new(field.x + 32, field.y, field.w - 32, field.h),
+            words: &self.m.query[..self.m.query_n],
+            hint: b"Songs, artists, albums",
+            on: self.m.searching,
+            black: true,
+            word: None,
         }
+        .draw(f, cx.fonts, cx.look.light);
+        let h = H::of(Target::FindEnd);
+        self.s.dots.add(find, h);
+        if self.s.state(h) != KeyState::Rest {
+            kit::key(f, cx, lit_in(find), self.s.state(h));
+        }
+        kit::centred(f, find, find.y + 27, cx.fonts.ui, INK, b"X");
     }
 
     /// The player that never leaves: the song's cover with its record
@@ -220,7 +226,8 @@ impl<H: Host> View<'_, H> {
             Thumb::Made(p) => Some(p),
             _ => None,
         };
-        let playing = self.m.playing;
+        // (R1030: at rest, the last song played, ready to play again)
+        let playing = self.m.playing.or_else(|| self.m.cued());
         let station = self.m.station.filter(|_| playing.is_none());
         let live = playing.is_some() || station.is_some();
         if let (true, Some(pic)) = (live, art(super::DOCK_DISC)) {
@@ -228,8 +235,12 @@ impl<H: Host> View<'_, H> {
             f.push(Cmd::Pic { x, y, pic });
         }
         let small = Rect::new(r.x + 8, r.y + 7, DOCK_COVER, DOCK_COVER);
+        // R1060 (the owner, 2026-12-24: the bar under a playing station
+        // "still has no album art" while the hero had it): the hero's
+        // cover, the station song's too, made small; a card song's only
+        // when one plays
         match self.m.dock_pic {
-            Some((pic, _)) if playing.is_some() => f.push(Cmd::Pic16 {
+            Some((pic, _)) if live => f.push(Cmd::Pic16 {
                 x: small.x,
                 y: small.y as i16,
                 pic,
@@ -310,7 +321,10 @@ impl<H: Host> View<'_, H> {
         }
         // the song's place
         let line = Rect::new(r.x + 10, r.y, r.w - 20, 3);
-        let part = playing.map_or(0, |p| p.part.min(1000));
+        let part = playing.map_or(0, |p| {
+            let total = self.song_total(p.n);
+            self.m.place(p, total, cx.ms).1
+        });
         let lit = (u32::from(line.w) * u32::from(part) / 1000) as u16;
         for (w, color) in [(line.w, 0xFF20_262C), (lit, 0xFF4F_B4F5)] {
             if w > 0 {
@@ -365,6 +379,8 @@ impl<H: Host> View<'_, H> {
                 self.s.fsel = None;
                 self.s.step_focus(k) || self.focus_foot()
             }
+            // (Songs' keys: the ⋯ over them)
+            Key::Up if from.y < view.y => self.focus_menu(),
             // the tabs, the last row: the dock over them
             Key::Down if from.y == BAR.y => false,
             Key::Up if from.y == BAR.y => {
@@ -414,7 +430,12 @@ impl<H: Host> View<'_, H> {
             .fsel
             .and_then(H::music)
             .is_some_and(|t| matches!(t, Target::Album(_)));
-        (!on_sleeve && self.focus_sleeve()) || self.focus_menu()
+        (!on_sleeve && self.focus_sleeve()) || self.focus_keys() || self.focus_menu()
+    }
+
+    /// The focus to Songs' keys over its list.
+    pub fn focus_keys(&mut self) -> bool {
+        self.focus_frame(&[H::of(Target::SongSort)], true)
     }
 
     /// The focus to the ⋯ (R864: on every page, Now Playing's too, where
@@ -483,8 +504,8 @@ impl<H: Host> View<'_, H> {
         g.bottom() + 8
     }
 
-    /// Songs: each album's songs beside its sleeve, the albums in their
-    /// order; or a search's matches.
+    /// Songs: the list as its keys have it ([`super::songs`]); or a search's
+    /// matches.
     pub fn songs_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         if self.m.lib.got != Got::Yes {
             return self.reading(f, cx, top, 0);
@@ -492,82 +513,7 @@ impl<H: Host> View<'_, H> {
         if self.m.query_n > 0 {
             return self.found_page(f, cx, top);
         }
-        let mut y = 0;
-        let (mut drawn, mut nd) = ([u8::MAX; 12], 0);
-        for i in 0..usize::from(self.m.lib.na) {
-            let al = self.m.lib.album_order[i];
-            let g = Rect::new(LX, y, LW, self.group_h(al));
-            y += g.h + GROUP_GAP;
-            if !self.near(g) {
-                continue;
-            }
-            if nd < drawn.len() {
-                drawn[nd] = al;
-                nd += 1;
-            }
-            self.group(f, cx, top, g, al);
-        }
-        self.sleeves_end(cx, &drawn[..nd]);
-        y
-    }
-
-    /// Album `al`'s group's height in Songs.
-    fn group_h(&self, al: u8) -> u16 {
-        let n = self.m.lib.albums[usize::from(al)].songs;
-        GROUP_H.max(u16::from(n) * SLIM + 8)
-    }
-
-    /// One album of Songs: its sleeve (the way to its page), its names,
-    /// its songs by track.
-    fn group(&mut self, f: &mut Frame, cx: &Ctx, top: i32, g: Rect, al: u8) {
-        self.s.panel(f, cx, g);
-        let side = kit::MUSIC_BESIDE;
-        let h = H::of(Target::Album(al));
-        self.s
-            .spot_at(Rect::new(g.x + 4, g.y + 6, side + 8, GROUP_H - 12), h);
-        let r = Rect::new(g.x + 8, g.y + 10, side, side);
-        self.sleeve(f, cx, r, al, self.s.state(h));
-        let a = self.m.lib.albums[usize::from(al)];
-        for (word, y, ink) in [(a.name.get(), 116, TEXT), (self.by(al), 132, DIM)] {
-            let font = cx.fonts.label;
-            crate::shared::fitted(f, top, g.x + 10, g.y + y, font, ink, word, 112);
-        }
-        let mut songs = [0u8; FILES];
-        let n = self.m.lib.album_songs(al, &mut songs);
-        for (j, &s) in songs[..n].iter().enumerate() {
-            let row = Rect::new(g.x + 126, g.y + 4 + j as u16 * SLIM, g.w - 130, SLIM);
-            if !self.near(row) {
-                continue;
-            }
-            let h = H::of(Target::Song(s));
-            self.s.spot_at(row, h);
-            let Some(r) = self.s.screen(row) else {
-                continue;
-            };
-            let st = match self.s.state(h) {
-                KeyState::Rest if self.m.playing.is_some_and(|p| p.n == s) => KeyState::On,
-                st => st,
-            };
-            if st != KeyState::Rest {
-                kit::row_key(f, cx, r, st);
-            }
-            if r.h != row.h {
-                continue;
-            }
-            let x = &self.m.lib.songs[usize::from(s)];
-            let mut b = [0u8; 12];
-            let tn = match x.secs {
-                0 => 0,
-                secs => clock_of(u32::from(secs), &mut b),
-            };
-            let title = match x.title.get() {
-                b"" => self.files[0].name(usize::from(s)),
-                t => t,
-            };
-            let (y, small) = (r.y + 28, cx.fonts.label);
-            kit::fitted(f, r.x + 12, y, cx.fonts.ui, TEXT, title, r.w - 84);
-            kit::right(f, r.right() - 12, y, small, DIM, &b[..tn]);
-        }
+        self.songs_list(f, cx, top)
     }
 
     /// The matches of the search (R763: the words in a song's title, its
@@ -595,42 +541,11 @@ impl<H: Host> View<'_, H> {
         }
     }
 
-    /// Every song in Songs' own order: the albums', each by track (what a
-    /// song tapped there plays on into).
+    /// The songs as Songs shows them (what one tapped there plays on into).
     pub fn songs_order(&self, out: &mut [u8; FILES]) -> usize {
-        let mut n = 0;
-        for &al in &self.m.lib.album_order[..usize::from(self.m.lib.na)] {
-            let mut songs = [0u8; FILES];
-            let k = self.m.lib.album_songs(al, &mut songs);
-            let end = (n + k).min(FILES);
-            out[n..end].copy_from_slice(&songs[..end - n]);
-            n = end;
-        }
-        n
-    }
-
-    /// Where the albums under the letter after (or before) the one at the
-    /// list's top begin in Songs.
-    pub fn letter_beside(&self, after: bool) -> Option<u16> {
-        let off = self.s.list.offset().max(0) as u16;
-        let mut y = 0;
-        // (the last letter begun at or above the top, and the one before)
-        let (mut here, mut before) = (None::<(u8, u16)>, None);
-        for &al in &self.m.lib.album_order[..usize::from(self.m.lib.na)] {
-            let l = Library::letter(self.m.lib.albums[usize::from(al)].name.get());
-            if here.is_none_or(|(k, _)| k != l) {
-                if y > off + 4 {
-                    if after {
-                        return Some(y);
-                    }
-                    break;
-                }
-                before = here;
-                here = Some((l, y));
-            }
-            y += self.group_h(al) + GROUP_GAP;
-        }
-        before.filter(|_| !after).map(|(_, y)| y)
+        let shown = self.m.sl.shown();
+        out[..shown.len()].copy_from_slice(shown);
+        shown.len()
     }
 
     /// Tab `t`'s count in words ("12 albums").
@@ -644,34 +559,104 @@ impl<H: Host> View<'_, H> {
             Tab::Genres => (lib.ng, b" genre", b" genres"),
             Tab::Lists => (self.m.npls, b" playlist", b" playlists"),
         };
-        let mut d = [0u8; 4];
-        join(out, &[num(usize::from(n), &mut d), plural(n, one, many)])
+        let (mut d, mut e) = ([0u8; 4], [0u8; 4]);
+        // (a filter on: how many of them it leaves)
+        let left = self.m.sl.shown().len();
+        let of: [&[u8]; 2] = if t == Tab::Songs && self.by_letter() && self.m.sl.only != 0 {
+            [num(left, &mut e), b" of "]
+        } else {
+            [b"", b""]
+        };
+        join(
+            out,
+            &[
+                of[0],
+                of[1],
+                num(usize::from(n), &mut d),
+                plural(n, one, many),
+            ],
+        )
     }
 }
 
 impl Media {
     /// The dock's small cover made from the song's once it is read, and
-    /// let go with it.
+    /// let go with it; and Radio's tuned card's (R1060), the same way.
     pub fn dock_cover(&mut self, cx: &Ctx) {
         let Some(pics) = cx.pics else { return };
         let cover = match self.m.cover {
-            Thumb::Made(p) if p.h == kit::MUSIC_SLEEVE => Some(p),
+            // (the station's own, never the one before it on the dial, nor
+            // the card song's before the radio)
+            Thumb::Made(p)
+                if p.h == kit::MUSIC_SLEEVE
+                    && !crate::tuner_view::between(&self.m)
+                    && (self.m.station.is_none() || self.m.song.n == Some(super::RADIO_SONG)) =>
+            {
+                Some(p)
+            }
             _ => None,
         };
-        if self.m.dock_pic.map(|(_, from)| from) == cover {
-            return;
-        }
-        if let Some((old, _)) = self.m.dock_pic.take() {
-            pics.free(old);
-        }
-        let Some(c) = cover else { return };
-        self.m.dock_pic = pics.alloc_exact(DOCK_COVER / 2, DOCK_COVER).map(|pic| {
-            pics.read(c, |from: &[u32]| {
-                pics.write(pic, |out| shrink(from, kit::MUSIC_SLEEVE, out, DOCK_COVER));
-            });
-            (pic, c)
+        // R1060: a station with no cover, the tile its card has, painted
+        // once (its ten tints a frame overran the Radio page's 256
+        // commands: the ⋯ lost its dots)
+        let station = self.m.station.is_some_and(|s| s.phase != b'f')
+            && self.m.playing.or_else(|| self.m.cued()).is_none();
+        let from = cover.or_else(|| {
+            let k = crate::tuner_view::tile_of(crate::tuner_view::playing_group(&self.m));
+            station.then(|| rp_app::Pic::of_key(k, 0, 0))
         });
+        let a = small_of(pics, &mut self.m.dock_pic, from, DOCK_COVER);
+        // (the tuned card's own tile the same way, when no song's cover is)
+        let tuned = crate::tuner::Station::read(self.m.tune.tuned.get());
+        let from = cover.filter(|_| self.m.song_art).or_else(|| {
+            (!tuned.url.is_empty())
+                .then(|| rp_app::Pic::of_key(crate::tuner_view::tile_of(tuned.group()), 0, 0))
+        });
+        let b = small_of(pics, &mut self.m.tuned_pic, from, kit::MUSIC_TUNED);
+        let roomless = !(a && b);
+        if roomless && !self.dock_roomless {
+            self.m.said = rp_app::Text::of(b"a small cover: no room in the picture store (R1060)");
+        }
+        self.dock_roomless = roomless;
     }
+}
+
+/// `slot`'s small copy (`side` a side) of `cover`, made once and made again
+/// when the song's cover changes or the copy is gone (R1060, the owner
+/// 2026-12-24, his finger on the bar's square: "no album art ever appears
+/// here"; today-0269: Music back warm with "pictures frozen 54, put back
+/// 28", R923's heal had the deck's pictures, not these). False: no room.
+fn small_of(
+    pics: &rp_app::Pics<'static>,
+    slot: &mut Option<(rp_app::Pic, rp_app::Pic)>,
+    cover: Option<rp_app::Pic>,
+    side: u16,
+) -> bool {
+    let alive = slot.is_some_and(|(p, _)| pics.read(p, |_: &[u32]| ()).is_some());
+    if alive && slot.map(|(_, from)| from) == cover {
+        return true;
+    }
+    match slot.take() {
+        Some((old, _)) if alive => pics.free(old),
+        _ => {}
+    }
+    let Some(c) = cover else { return true };
+    *slot = pics.alloc_exact(side / 2, side).map(|pic| {
+        if c.w == 0 {
+            // (a tile's number, never a picture's handle: read as one it
+            // found the store's first picture when that one's count was
+            // the tile's, and Music stopped)
+            pics.write(pic, |out| {
+                crate::tuner_view::paint_tile(c.key(), out, usize::from(side));
+            });
+        } else {
+            pics.read(c, |from: &[u32]| {
+                pics.write(pic, |out| shrink(from, kit::MUSIC_SLEEVE, out, side));
+            });
+        }
+        (pic, c)
+    });
+    slot.is_some()
 }
 
 /// A 16-bit picture `a` a side made `b` a side, each pixel the mean of the
@@ -704,6 +689,52 @@ pub fn shrink(from: &[u32], a: u16, out: &mut [u32], b: u16) {
 mod tests {
     use super::*;
     extern crate std;
+
+    /// Found drawing the station's hero (2026-12-24): a station's tile is
+    /// asked for by its number, 0 to 8, and the store's first picture may
+    /// have that count: the tile painted, never that picture read (Music
+    /// stopped, "index out of bounds").
+    #[test]
+    fn a_stations_tile_is_never_read_as_a_picture() {
+        let mut met = 0;
+        for tile in 0..=crate::tuner_view::PLAIN {
+            let words = rp_app::Pics::words(&kit::PIC_CLASSES);
+            let block = std::boxed::Box::leak(std::vec![0u32; words].into_boxed_slice());
+            let pics = rp_app::Pics::new(block, &kit::PIC_CLASSES);
+            // (the slot numbered 0, in use with each count a tile may be)
+            let size = kit::PIC_CLASSES
+                .iter()
+                .find(|&&(w, h, n)| {
+                    let of: std::vec::Vec<_> =
+                        (0..n).filter_map(|_| pics.alloc_exact(w, h)).collect();
+                    of.iter().for_each(|&p| pics.free(p));
+                    of.iter().any(|p| p.key() >> 16 == 0)
+                })
+                .unwrap();
+            // (the least free slot is taken first; the ones over 0 held)
+            let mut held = std::vec::Vec::new();
+            let first = loop {
+                let p = pics.alloc_exact(size.0, size.1).unwrap();
+                if p.key() >> 16 != 0 {
+                    held.push(p);
+                } else if p.key() >= tile {
+                    break p;
+                } else {
+                    pics.free(p);
+                }
+            };
+            held.into_iter().for_each(|p| pics.free(p));
+            met += u32::from(first.key() == tile);
+            let mut slot = None;
+            let from = Some(rp_app::Pic::of_key(tile, 0, 0));
+            assert!(small_of(&pics, &mut slot, from, DOCK_COVER), "tile {tile}");
+            let made = slot.unwrap().0;
+            assert!(pics.read(made, |w| w.iter().any(|&v| v != 0)).unwrap());
+            pics.free(made);
+            pics.free(first);
+        }
+        assert!(met >= 2, "{met} tiles met a picture of their number");
+    }
 
     /// Half black, half white keeps its halves.
     #[test]

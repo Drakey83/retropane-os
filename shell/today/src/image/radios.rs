@@ -60,6 +60,8 @@ pub(super) struct Bt {
     /// The radio's DMA sender kept while it is powered down (taken
     /// once a start: R731).
     pub(super) tx_kept: Option<rp_bt_x51v::Tx>,
+    /// The DMA receiver between the radio's power-ups (R748).
+    pub(super) rx_kept: Option<&'static mut rp_bt_x51v::Rx>,
     /// A chime going to the headset (M6): its samples made as they
     /// go, when it began (ms) and the frames sent.
     pub(super) hs: Option<(rp_audio::chime::Sound, u32, u32)>,
@@ -271,6 +273,7 @@ pub(super) fn bt_make_in(
         rise_at: 0,
         rising: None,
         tx_kept: None,
+        rx_kept: None,
         hs: None,
         hs_idle: None,
         hs_fill: false,
@@ -466,6 +469,16 @@ fn bt_rise(
             if !up || !b.svc.start(&mut log, port) {
                 return Some(false);
             }
+            // its line received by DMA from here (R748): a look by the CPU
+            // reads one 64-byte FIFO, the radio held until the next
+            if let Some(r) = b.rx_kept.take().or_else(|| {
+                BT_RX_ROOMS
+                    .with(Option::take)
+                    .and_then(rp_bt_x51v::rx_by_dma)
+            }) {
+                port.give_rx(r);
+                let _ = writeln!(log, "bluetooth: receives by DMA (channel 7)");
+            }
             // (swapped in place: its framer is 1 KB, never on the stack)
             core::mem::swap(&mut b.port, &mut b.rising);
             return Some(true);
@@ -516,6 +529,14 @@ pub(super) fn bt_power(
             // the DMA sender kept for the next start (R731)
             if let Some(t) = port.take_tx() {
                 b.tx_kept = Some(t);
+            }
+            if let Some(r) = port.take_rx() {
+                let _ = writeln!(
+                    RunLog,
+                    "bluetooth: receives by DMA: the most one look found {} bytes, faults {}, looks before the channel started {}",
+                    r.most, r.faults, r.early
+                );
+                b.rx_kept = Some(r);
             }
             rp_bt_x51v::power_down(&mut gpio.borrow_mut(), cpld);
             rt::give_btuart(port.uart.into_inner());
@@ -571,7 +592,7 @@ pub(super) fn bt_rng(b: &mut Bt) -> Option<&mut rp_crypto::drbg::Generator> {
         // bytes asked before it was done), else the whole of it
         b.rng = match b.seeding.take() {
             Some(mut s) => {
-                s.run(u32::MAX, &mut log);
+                s.run_whole();
                 s.finish(&mut log)
             }
             None => rp_wifi_x51v::generator(&mut log),
@@ -589,52 +610,26 @@ pub(super) fn bt_rng(b: &mut Bt) -> Option<&mut rp_crypto::drbg::Generator> {
     b.rng.as_mut()
 }
 
-/// The controller list (SDL_GameControllerDB, packed by `cargo xtask
-/// devdb`) on the card.
-pub(super) const PADS_PATH: &str = "RetroPane/bt/pads.rpdb";
-
-/// The controller at `a`'s map from the controller list, by its bond's
-/// IDs, streamed from the card a piece at a time (the list is 87 KB;
-/// no buffer for it). Not listed, no IDs, or no list: its buttons in
-/// the PS4's order, as before.
+/// The controller at `a`'s map from the controller list inside the OS
+/// ([`rp_devdb::PADS`]), by its bond's IDs. Not listed, or no IDs: its
+/// buttons in the PS4's order, as before.
 #[inline(never)]
 #[optimize(size)]
-pub(super) fn bt_map(b: &mut Bt, card: &mut Option<(Card, u32)>, a: rp_bt::Addr) {
+pub(super) fn bt_map(b: &mut Bt, a: rp_bt::Addr) {
     let Some((v, p)) = b.svc.host.bonds.get(&a).and_then(|d| d.ids) else {
         b.svc.set_map(&a, None);
         return;
     };
-    let mut stream = |each: &mut dyn FnMut(&[u8])| -> bool {
-        let Some((c, start)) = card.as_mut() else {
-            return false;
-        };
-        rp_hal_x51v::cardsink::settle_sd();
-        let Ok(mut vol) = AnyVolume::mount(&mut *c, *start) else {
-            return false;
-        };
-        rp_today::cardread::with(|scratch| {
-            vol.read_range(PADS_PATH, 0, u64::MAX, scratch, &mut |chunk| each(chunk))
-                .is_ok()
-        })
-    };
-    let map = rp_devdb::find_pad_streamed(&mut stream, v, p)
-        .ok()
-        .flatten();
-    match &map {
-        Some(m) => {
-            let _ = writeln!(
-                RunLog,
-                "bluetooth: controller {v:04x}:{p:04x} in the list: {}",
-                m.name()
-            );
+    let map = rp_devdb::find_pad(v, p);
+    let _ = writeln!(
+        RunLog,
+        "bluetooth: controller {v:04x}:{p:04x} {}",
+        if map.is_some() {
+            "in the list"
+        } else {
+            "not in the list: the PS4's order"
         }
-        None => {
-            let _ = writeln!(
-                RunLog,
-                "bluetooth: controller {v:04x}:{p:04x} not in the list: the PS4's order"
-            );
-        }
-    }
+    );
     b.svc.set_map(&a, map);
 }
 
@@ -780,7 +775,7 @@ pub(super) fn bt_ask(
                 .map(|d| (d.addr, *d));
             let ok = match (b.port.is_some() && up && id >= 0x80, bond) {
                 (true, Some((addr, d))) => {
-                    let q = bt_quirks(card, &addr, d.name());
+                    let q = bt_quirks(&addr, d.name());
                     let Some(port) = b.port.as_mut() else { return };
                     // a search under way first ended: the radio can't
                     // page while it inquires (R727: kit os-0020's
@@ -1009,7 +1004,7 @@ pub(super) fn bt_file_answer(
         "bluetooth: the file offered {}",
         if yes { "accepted" } else { "declined" }
     );
-    bt_events(b, &evs, shell, card, now);
+    bt_events(b, &evs, shell, now);
 }
 
 /// A file offered (R677) as the open program's note: the sender's
@@ -1044,39 +1039,20 @@ pub(super) fn bt_offer_note(
     })
 }
 
-/// A device's known quirks (Android's interop list on the card, by its
-/// address and name), 0 if the list isn't there.
+/// A device's known quirks (Android's interop list, by its address and
+/// name).
 #[inline(never)]
-pub(super) fn bt_quirks(card: &mut Option<(Card, u32)>, addr: &rp_bt::Addr, name: &[u8]) -> u32 {
+#[optimize(size)]
+pub(super) fn bt_quirks(addr: &rp_bt::Addr, name: &[u8]) -> u32 {
     let mut msb = *addr;
     // ours least significant byte first (HCI's order), the list's most
     msb.reverse();
-    let known = rp_devdb::Known {
+    let q = rp_devdb::quirks(&rp_devdb::Known {
         addr: Some(msb),
         name: Some(name).filter(|n| !n.is_empty()),
         ids: None,
         maker: None,
-    };
-    let mut stream = |each: &mut dyn FnMut(&[u8])| -> bool {
-        let Some((c, start)) = card.as_mut() else {
-            return false;
-        };
-        rp_hal_x51v::cardsink::settle_sd();
-        let Ok(mut vol) = AnyVolume::mount(&mut *c, *start) else {
-            return false;
-        };
-        rp_today::cardread::with(|scratch| {
-            vol.read_range(
-                rp_bt_x51v::host::QUIRKS_PATH,
-                0,
-                u64::MAX,
-                scratch,
-                &mut |chunk| each(chunk),
-            )
-            .is_ok()
-        })
-    };
-    let q = rp_devdb::quirks_streamed(&mut stream, &known).unwrap_or(0);
+    });
     let _ = writeln!(RunLog, "bluetooth: the device's known quirks {q:#x}");
     q
 }
@@ -1130,7 +1106,6 @@ pub(super) fn bt_events(
     b: &mut Bt,
     evs: &[Option<rp_bt_x51v::service::Event>],
     shell: &mut Shell,
-    card: &mut Option<(Card, u32)>,
     ms: u32,
 ) -> bool {
     use rp_app::radio::Note;
@@ -1191,7 +1166,16 @@ pub(super) fn bt_events(
                     connected: false,
                 });
             }
-            Event::SearchDone | Event::SearchFailed(_) => shell.radio_note(Note::SearchDone),
+            Event::SearchDone | Event::SearchFailed(_) => {
+                let (n, looked) = b.svc.sliced();
+                if n > 0 {
+                    let _ = writeln!(
+                        RunLog,
+                        "bluetooth: the search beside Wi-Fi: {n} slices, looked {looked} ms"
+                    );
+                }
+                shell.radio_note(Note::SearchDone);
+            }
             Event::Paired(_) => {
                 bt_save_soon(b, ms);
                 shell.radio_note(Note::Paired);
@@ -1210,18 +1194,18 @@ pub(super) fn bt_events(
             }
             Event::Described(a) => {
                 bt_save_soon(b, ms);
-                bt_map(b, card, a);
+                bt_map(b, a);
             }
             Event::Connected(a, rp_bt::bonds::Kind::Controller) => {
                 b.acts_said = 0;
-                bt_map(b, card, a);
+                bt_map(b, a);
                 bt_bonds_note(b, shell);
             }
             // a headset (M6): its quirks for the session; its stream's
             // start and end told to the program
             Event::Connected(a, rp_bt::bonds::Kind::Audio) => {
                 let name = b.svc.host.bonds.get(&a).map(|d| *d);
-                let q = bt_quirks(card, &a, name.as_ref().map_or(&[][..], |d| d.name()));
+                let q = bt_quirks(&a, name.as_ref().map_or(&[][..], |d| d.name()));
                 b.svc.set_sink_quirks(&a, q);
             }
             Event::Streaming(_) | Event::SinkOver(..) | Event::Connected(..) | Event::Gone(_) => {
@@ -1511,24 +1495,14 @@ pub(super) fn bt_pass(
     if SOUND_TEST_HS && let Some(a) = hs_test_ask(b, &evs, ms) {
         bt_ask(b, a, shell, gpio, cpld.as_deref_mut(), card, ms);
     }
-    if bt_events(b, &evs, shell, card, ms) {
+    if bt_events(b, &evs, shell, ms) {
         out.act = Some(Action::OpenProgram(rp_shell::WIRELESS_PROGRAM));
     }
-    // ~3 ms of the generator's seeding a pass (96 ticks of the 32 kHz
-    // crystal), so the screen keeps moving (C113); a quarter
-    // of that while a frame is due (kit os-0025's log: 6 ms a pass,
-    // its samples two ticks apart, through every frame of a drag in
-    // the Wireless app for 4 s), the rest taken in the idle passes
-    // (R888: 10 ms a pass while a join waits on it, done in seconds)
-    let ticks = if crate::oswifi::seed_wanted() {
-        320
-    } else if shell.needs_frame() {
-        24
-    } else {
-        96
-    };
+    // the generator's samples come by the timer's own interrupt, 2 s in
+    // all; the loop hashes what came since its last pass (C113, R888,
+    // R1099)
     if let Some(s) = b.seeding.as_mut()
-        && s.run(ticks, &mut RunLog)
+        && s.run()
         && let Some(s) = b.seeding.take()
     {
         b.rng = s.finish(&mut RunLog);
@@ -1543,9 +1517,11 @@ pub(super) fn bt_pass(
         );
     }
     bt_tell(b, shell);
-    // the headset that didn't answer, called again when its time comes
+    // the headset that didn't answer, called again when its time comes (a
+    // search under way first: the call would end it)
     if let Some((slot, at, gap)) = b.recall
         && b.port.is_some()
+        && !b.svc.searching()
         && b.deferred.is_none()
         && ms.wrapping_sub(at) < u32::MAX / 2
         && b.svc
@@ -1602,6 +1578,10 @@ pub(super) fn bt_pass(
     }
     out
 }
+
+/// When the generator's seeding begins by itself (R1099): the start's own
+/// reads and first frames are over.
+const SEED_AT_MS: u64 = 6_000;
 
 /// Wi-Fi once round the loop (R681): the Wireless app's asks (taken
 /// here when Bluetooth isn't there to read the queue), then the
@@ -1715,6 +1695,26 @@ pub(super) fn wifi_pass(
             });
             told = true;
         }
+    }
+    // R1046 (today-0263: docked, Wi-Fi off, the radio never moved): the
+    // station's connection needs the generator (ports, sequence, TLS)
+    // over the dock as over the air, and it was seeded only when Wi-Fi
+    // switched on: seeded as soon as a station or a list is wanted
+    // R1099 (kit 15, today-0275: I-Radio Jakarta "Connecting" till the
+    // owner turned the dial away, the station's answer 0.2 s from the PC;
+    // it waited for the generator, 4.4 s of work begun only once wanted):
+    // begun in the quiet after the start, so it is ready before a station,
+    // a join or a pairing asks
+    if (crate::osradio::active() || still && now_ms >= SEED_AT_MS)
+        && let Some(b) = bt.as_deref_mut()
+        && b.rng.is_none()
+        && b.seeding.is_none()
+    {
+        let _ = writeln!(
+            RunLog,
+            "radio: the generator's seeding began at {now_ms} ms (R1046, R1099)"
+        );
+        b.seeding = rp_wifi_x51v::Seeding::start(&mut RunLog);
     }
     let mut files = OsFiles(card);
     let mut g = bt.and_then(|b| b.rng.as_mut());
@@ -1881,8 +1881,15 @@ pub(super) fn radios_now(w: Option<&crate::oswifi::Wifi>, b: Option<&Bt>) -> rp_
                     name[n..n + 2].copy_from_slice(b", ");
                     n += 2;
                 }
-                let m = k.name().len().min(name.len() - n);
-                name[n..n + m].copy_from_slice(&k.name()[..m]);
+                // R1034 (the owner, today-0244: the card said "A50," with
+                // the controller on): a bond kept with no name says its kind
+                let nm = match k.name() {
+                    [] if Some(addr) == head => &b"Headset"[..],
+                    [] => b"Controller",
+                    nm => nm,
+                };
+                let m = nm.len().min(name.len() - n);
+                name[n..n + m].copy_from_slice(&nm[..m]);
                 n += m;
             }
             match (head, pad) {
@@ -1944,6 +1951,20 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
     mem: &mut M,
     epoch: u32,
 ) {
+    pointer_plane(&mut b.arrow, &mut b.shown, at, regs, mem, epoch);
+}
+
+/// [`bt_pointer`] for any mouse: `arrow` and `shown` are its owner's
+/// ([`Bt::arrow`], [`Bt::shown`]; the USB host's, ADR-0033 R4).
+#[inline]
+pub(super) fn pointer_plane<R: rp_hal_api::RegisterBus, M: LocalMem>(
+    arrow: &mut Option<u32>,
+    shown: &mut bool,
+    at: Option<(u16, u16, u8)>,
+    regs: &mut R,
+    mem: &mut M,
+    epoch: u32,
+) {
     use rp_drv_mbx_display::layers::{CursorPic, cursor_hide, cursor_move, cursor_show};
     let pic = CursorPic {
         at: rp_vram_map::CURSOR.at,
@@ -1951,9 +1972,9 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
     };
     match at {
         Some((x, y, alpha)) => {
-            if b.arrow != Some(epoch) {
+            if *arrow != Some(epoch) {
                 // after a game the cursor plane is set up again too
-                b.shown &= b.arrow.is_none();
+                *shown &= arrow.is_none();
                 // a row (16 words) at a time: no 2 KB array on the stack
                 for (r, row) in rp_shell::pointer::PICTURE
                     .chunks_exact(rp_shell::pointer::SIDE)
@@ -1965,27 +1986,28 @@ pub(super) fn bt_pointer<R: rp_hal_api::RegisterBus, M: LocalMem>(
                     }
                     mem.store(pic.at as usize + r * rp_shell::pointer::SIDE * 2, &words);
                 }
-                b.arrow = Some(epoch);
+                *arrow = Some(epoch);
             }
-            if b.shown {
+            if *shown {
                 cursor_move(regs, x, y, alpha);
             } else {
                 let before = rp_drv_mbx_display::layers::slots(regs);
-                cursor_show(regs, pic, x, y, alpha);
-                b.shown = true;
+                let under = cursor_show(regs, pic, x, y, alpha);
+                *shown = true;
                 // R952: the planes' slots as the pointer appears (GSCADR,
-                // VSCADR, HCSIZE before, then after), the flash's suspect
+                // VSCADR, HCSIZE before, then after), and DINTRS's underrun
+                // bits as the plane went on (6 the cursor's: the flash)
                 let _ = writeln!(
                     RunLog,
-                    "pointer: shown, slots {:08x?} then {:08x?}",
+                    "pointer: shown, slots {:08x?} then {:08x?}, underrun {under:#x}",
                     before,
                     rp_drv_mbx_display::layers::slots(regs)
                 );
             }
         }
-        None if b.shown => {
+        None if *shown => {
             cursor_hide(regs);
-            b.shown = false;
+            *shown = false;
         }
         None => {}
     }
@@ -2048,10 +2070,6 @@ pub(super) fn bt_input_pass(
     });
 }
 
-/// Wi-Fi (R681): its asks, the scan's channel, the session; and the two
-/// radios on one band (R673), each told of the other once per change.
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
 /// The board's CPLD: the audio service's, or the spare one when it didn't
 /// take it (one copy of the choice for every pass that powers a part).
 #[inline(never)]
@@ -2066,6 +2084,10 @@ pub(super) fn cpld_of<'a>(
     }
 }
 
+/// Wi-Fi (R681): its asks, the scan's channel, the session; and the two
+/// radios on one band (R673), each told of the other once per change.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn wifi_loop_pass(
     wifi: &mut Option<&mut crate::oswifi::Wifi>,
     audio: &mut Option<rp_audio_x51v::Service<'_>>,
@@ -2119,6 +2141,11 @@ pub(super) fn wifi_loop_pass(
             }
         }
         if let Some(w) = wifi.as_mut() {
+            let (joined, quiet) = w.quiet(now_ms);
+            let wants = bt
+                .as_deref_mut()
+                .is_some_and(|b| b.port.is_some() && b.svc.search_beside(joined, quiet));
+            w.hush(wants);
             w.bluetooth(bt.as_deref().is_some_and(|b| b.port.is_some()) && coex_trial().0);
             w.trial_rx(super::hs_music());
         }
@@ -2134,16 +2161,31 @@ pub(super) fn wifi_loop_pass(
 /// handed to the port the first time it opens, its sender kept after.
 static BT_ROOMS: rt::Global<Option<[&'static mut rp_bt_x51v::Room; 2]>> = rt::Global::new(None);
 
-/// The two send buffers made in `bytes` (the pool's, on cache lines):
+/// The receiver's two (R748), taken the first time the radio is up.
+static BT_RX_ROOMS: rt::Global<Option<[&'static mut rp_bt_x51v::RxRoom; 2]>> =
+    rt::Global::new(None);
+
+/// The four buffers made in `bytes` (the pool's, on cache lines):
 /// whether they fit.
 #[inline(never)]
 pub(crate) fn bt_rooms_in(bytes: &'static mut [u8]) -> bool {
     let Some((a, rest)) = rp_hal_mem::uninit_in::<rp_bt_x51v::Room>(bytes) else {
         return false;
     };
-    let Some((b, _)) = rp_hal_mem::uninit_in::<rp_bt_x51v::Room>(rest) else {
+    let Some((b, rest)) = rp_hal_mem::uninit_in::<rp_bt_x51v::Room>(rest) else {
         return false;
     };
+    let Some((c, rest)) = rp_hal_mem::uninit_in::<rp_bt_x51v::RxRoom>(rest) else {
+        return false;
+    };
+    let Some((d, _)) = rp_hal_mem::uninit_in::<rp_bt_x51v::RxRoom>(rest) else {
+        return false;
+    };
+    let rx = [
+        c.write(rp_bt_x51v::RxRoom::new()),
+        d.write(rp_bt_x51v::RxRoom::new()),
+    ];
+    BT_RX_ROOMS.with(|r| *r = Some(rx));
     let rooms = [
         a.write(rp_bt_x51v::Room::new()),
         b.write(rp_bt_x51v::Room::new()),

@@ -28,13 +28,15 @@ pub const DIR: &str = "RetroPane";
 /// The files a list names at most (R758: a modern library is hundreds of
 /// songs; 40 cut the owner's 50 short. Numbered in one byte by the apps).
 pub const LIST_MAX: usize = 250;
-/// The songs' own folder (R749): its songs, and one level of album folders
-/// inside it (`Music/<album>/`, the way a PC's music library lays out an
-/// album), each album's picture beside its songs ([`FOLDER_PICS`]).
+/// The songs' own folder (R749): its songs, and those of every folder
+/// inside it, however deep (R1085; `Music/<album>/`, `Music/MP3s/<album>/`,
+/// `Music/<artist>/<album>/`), each album's picture beside its songs
+/// ([`FOLDER_PICS`]).
 pub const MUSIC: &str = "Music";
-/// The most album folders walked in [`MUSIC`] (their names held while the
-/// songs are listed: 24 x 64 bytes on the stack).
-const ALBUMS_MAX: usize = 24;
+/// The room for the names of the folders found in [`MUSIC`] and not
+/// walked yet ([`Folders`]), on the stack: some eighty album names (it was
+/// 24 folders in slots of 72 bytes, 1.7 KB).
+const FOLDERS_ROOM: usize = 2048;
 /// The pictures an album folder's cover goes by, in the order looked for:
 /// the name Windows Media Player and most rippers write (`Folder.jpg`),
 /// then the other common ones (case is ignored).
@@ -45,9 +47,15 @@ const FOLDER_PICS: [&[u8]; 5] = [
     b"albumartsmall.jpg",
     b"folder.png",
 ];
-/// A path the card code holds: an album folder's file at the deepest
-/// (`Music/<album>/<file>`).
-const PATH: usize = MUSIC.len() + 1 + NAME_MAX + 1 + NAME_MAX;
+/// The longest path the card code holds, its length in one byte: a song
+/// under three folders of the longest names (`Music/<artist>/<album>/<file>`),
+/// or under more of shorter ones.
+const PATH: usize = MUSIC.len() + 3 * (1 + NAME_MAX);
+
+/// One song's row in [`library`]'s room: its path, the path's length (1),
+/// the file's size (8), its place on the card (4) and its day (2).
+const ROW: usize = PATH + 15;
+const _: () = assert!(PATH <= u8::MAX as usize);
 /// The longest name listed or written.
 const NAME_MAX: usize = 64;
 /// The largest file an app writes (Notes' longest export is the
@@ -135,26 +143,84 @@ fn is_kind(name: &[u8], kind: &[u8]) -> bool {
         .any(|e| name.len() > e.len() && name[name.len() - e.len()..].eq_ignore_ascii_case(e))
 }
 
-/// Each entry of folder `dir` ("" the root): its name, size and whether
-/// it is a folder. A missing folder lists nothing.
-fn walk<D: BlockDevice>(vol: &mut AnyVolume<D>, dir: &str, take: &mut dyn FnMut(&[u8], u64, bool)) {
+/// What [`walk`] gives of an entry: its name, its size, whether it is a
+/// folder and the day it came onto the card.
+pub(crate) type EachEntry<'f> = dyn FnMut(&[u8], u64, bool, u16) + 'f;
+
+/// Each entry of folder `dir` ("" the root): its name, size, whether it is
+/// a folder and the day it came. A missing folder lists nothing.
+pub(crate) fn walk<D: BlockDevice>(vol: &mut AnyVolume<D>, dir: &str, take: &mut EachEntry<'_>) {
     let _ = match (&mut *vol, dir.is_empty()) {
-        (AnyVolume::Fat(v), true) => v.for_each_root(|e| take(e.name, u64::from(e.size), e.is_dir)),
-        (AnyVolume::Fat(v), false) => {
-            v.for_each_in(dir, |e| take(e.name, u64::from(e.size), e.is_dir))
+        (AnyVolume::Fat(v), true) => {
+            v.for_each_root(|e| take(e.name, u64::from(e.size), e.is_dir, e.day))
         }
-        (AnyVolume::ExFat(v), true) => v.for_each_root(|n, e| take(n, e.size, e.is_dir)),
-        (AnyVolume::ExFat(v), false) => v.for_each_in(dir, |n, e| take(n, e.size, e.is_dir)),
+        (AnyVolume::Fat(v), false) => {
+            v.for_each_in(dir, |e| take(e.name, u64::from(e.size), e.is_dir, e.day))
+        }
+        (AnyVolume::ExFat(v), true) => v.for_each_root(|n, e| take(n, e.size, e.is_dir, e.day)),
+        (AnyVolume::ExFat(v), false) => v.for_each_in(dir, |n, e| take(n, e.size, e.is_dir, e.day)),
     };
 }
 
 /// What [`each`] calls for every file of the kind: its number, its folder,
-/// its name and its size.
-type EachFile<'f> = dyn FnMut(usize, &str, &[u8], u64) + 'f;
+/// its name, its size and the day it came onto the card.
+type EachFile<'f> = dyn FnMut(usize, &str, &[u8], u64, u16) + 'f;
+
+/// Folders found and not walked yet, each its parent's place here (two
+/// bytes), its name's length and its name: a folder's path is read back up
+/// its parents, so a name is held once however many are inside it.
+struct Folders {
+    held: [u8; FOLDERS_ROOM],
+    n: usize,
+}
+
+impl Folders {
+    /// No parent: a folder of [`MUSIC`] itself.
+    const TOP: u16 = u16::MAX;
+
+    /// `name` in the folder at `parent`; left out if there is no room.
+    fn push(&mut self, parent: u16, name: &[u8]) {
+        let Some(e) = self.held.get_mut(self.n..self.n + 3 + name.len()) else {
+            return;
+        };
+        e[..2].copy_from_slice(&parent.to_le_bytes());
+        e[2] = name.len() as u8;
+        e[3..].copy_from_slice(name);
+        self.n += 3 + name.len();
+    }
+
+    /// The folder at `at`: its parent and its name.
+    fn get(&self, at: usize) -> (u16, &[u8]) {
+        let e = &self.held[at..];
+        let len = usize::from(e[2]);
+        (u16::from_le_bytes([e[0], e[1]]), &e[3..3 + len])
+    }
+
+    /// The path of the folder at `at` into the end of `path`: where it
+    /// starts; `None` if it is too long for a file in it to be held.
+    fn path(&self, at: usize, path: &mut [u8; PATH]) -> Option<usize> {
+        let mut from = path.len();
+        let mut put = |name: &[u8]| {
+            from = from.checked_sub(name.len())?;
+            path[from..from + name.len()].copy_from_slice(name);
+            Some(from)
+        };
+        let mut next = at as u16;
+        while next != Self::TOP {
+            let (parent, name) = self.get(usize::from(next));
+            put(name)?;
+            put(b"/")?;
+            next = parent;
+        }
+        put(MUSIC.as_bytes())
+    }
+}
 
 /// Each file of `kind` (the folder it is in, "" the root; its name and
 /// size), the root's first, then `RetroPane`'s; songs also from
-/// [`MUSIC`] and each album folder in it; at most [`LIST_MAX`].
+/// [`MUSIC`], then each folder in it, then each in those (so a song keeps
+/// its number when a folder is put inside an album's); at most
+/// [`LIST_MAX`].
 #[optimize(size)]
 #[inline(never)]
 fn each<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], f: &mut EachFile<'_>) {
@@ -168,49 +234,51 @@ fn each<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], f: &mut EachFile<'_
 #[inline(never)]
 fn each_to<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], last: usize, f: &mut EachFile<'_>) {
     let mut n = 0;
-    let mut files = |vol: &mut AnyVolume<D>, dir: &str, n: &mut usize| {
-        if *n > last {
-            return;
+    // a folder's files given, its own folders to `found`: one walk of each
+    let mut files = |vol: &mut AnyVolume<D>, dir: &str, found: &mut dyn FnMut(&[u8])| {
+        if n > last || n >= LIST_MAX {
+            return false;
         }
-        walk(vol, dir, &mut |name, size, is_dir| {
-            if !is_dir && *n < LIST_MAX && name.len() <= NAME_MAX && is_kind(name, kind) {
-                f(*n, dir, name, size);
-                *n += 1;
+        walk(vol, dir, &mut |name, size, is_dir, day| {
+            if name.len() > NAME_MAX {
+            } else if is_dir {
+                if name.first() != Some(&b'.') {
+                    found(name);
+                }
+            } else if n < LIST_MAX && dir.len() + 1 + name.len() <= PATH && is_kind(name, kind) {
+                f(n, dir, name, size, day);
+                n += 1;
             }
         });
+        true
     };
-    files(vol, "", &mut n);
-    files(vol, DIR, &mut n);
+    files(vol, "", &mut |_| {});
+    files(vol, DIR, &mut |_| {});
     if kind == b"pls" {
         // a PC's playlists beside its songs
-        files(vol, MUSIC, &mut n);
+        files(vol, MUSIC, &mut |_| {});
         return;
     }
     if kind != b"mus" {
         return;
     }
-    files(vol, MUSIC, &mut n);
-    if n > last {
-        return;
-    }
-    // the album folders' names first (the walk can't nest), then each
-    let mut albums = [([0u8; NAME_MAX], 0usize); ALBUMS_MAX];
-    let mut k = 0;
-    walk(vol, MUSIC, &mut |name, _, is_dir| {
-        if is_dir && k < ALBUMS_MAX && name.len() <= NAME_MAX && name.first() != Some(&b'.') {
-            albums[k].0[..name.len()].copy_from_slice(name);
-            albums[k].1 = name.len();
-            k += 1;
+    // R1085 (the owner, 2026-12-24: "this isnt showing up in the music
+    // player, its an entire album"): `Music/MP3s/<album>`, a folder deeper
+    // than the one level walked. Every depth now, the nearest first
+    let mut dirs = Folders {
+        held: [0; FOLDERS_ROOM],
+        n: 0,
+    };
+    let mut more = files(vol, MUSIC, &mut |name| dirs.push(Folders::TOP, name));
+    let mut at = 0;
+    while more && at < dirs.n {
+        let mut path = [0u8; PATH];
+        let here = dirs.path(at, &mut path);
+        let next = at + 3 + dirs.get(at).1.len();
+        if let Some(dir) = here.and_then(|k| core::str::from_utf8(&path[k..]).ok()) {
+            more = files(vol, dir, &mut |name| dirs.push(at as u16, name));
         }
-    });
-    let mut path = [0u8; MUSIC.len() + 1 + NAME_MAX];
-    path[..MUSIC.len()].copy_from_slice(MUSIC.as_bytes());
-    path[MUSIC.len()] = b'/';
-    for (name, len) in &albums[..k] {
-        path[MUSIC.len() + 1..MUSIC.len() + 1 + len].copy_from_slice(&name[..*len]);
-        if let Ok(dir) = core::str::from_utf8(&path[..MUSIC.len() + 1 + len]) {
-            files(vol, dir, &mut n);
-        }
+        at = next;
     }
 }
 
@@ -221,7 +289,7 @@ fn each_to<D: BlockDevice>(vol: &mut AnyVolume<D>, kind: &[u8], last: usize, f: 
 pub fn count<D: BlockDevice>(card: D, start: u32, kind: &[u8]) -> Result<usize, &'static str> {
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut n = 0;
-    each(&mut vol, kind, &mut |k, _, _, _| n = k + 1);
+    each(&mut vol, kind, &mut |k, _, _, _, _| n = k + 1);
     Ok(n)
 }
 
@@ -316,7 +384,7 @@ pub fn list<D: BlockDevice>(
 ) -> Result<usize, &'static str> {
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let mut at = 0;
-    each(&mut vol, kind, &mut |n, _, name, _| {
+    each(&mut vol, kind, &mut |n, _, name, _, _| {
         let mut line = [0u8; NAME_MAX + 5];
         let mut k = 0;
         if n >= 100 {
@@ -359,7 +427,7 @@ fn find<D: BlockDevice>(
     path: &mut [u8; PATH],
 ) -> Option<(usize, u64)> {
     let mut found = None;
-    each_to(vol, kind, n, &mut |k, dir, name, size| {
+    each_to(vol, kind, n, &mut |k, dir, name, size, _| {
         if k == n {
             let mut p = 0;
             if !dir.is_empty() {
@@ -390,6 +458,17 @@ pub struct Opened {
     /// one-sector reads for every 8 KB of a song, 41-55 ms on the X51v,
     /// each a wait of the shell's loop).
     pub lba: u32,
+}
+
+/// What a song's plays are kept by (R1103): its path on the card hashed
+/// (FNV-1a, a letter's case ignored as the card ignores it), never 0. The
+/// same for the player, which knows the file it plays, and for the library.
+#[must_use]
+pub fn path_key(path: &[u8]) -> u32 {
+    let h = path.iter().fold(0x811C_9DC5u32, |h, c| {
+        (h ^ u32::from(c.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    });
+    h.max(1)
 }
 
 impl Opened {
@@ -721,7 +800,7 @@ pub fn playlist_save<D: BlockDevice>(
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     {
         let slots = &mut text[HEAD.len()..];
-        each(&mut vol, b"mus", &mut |k, dir, file, _| {
+        each(&mut vol, b"mus", &mut |k, dir, file, _, _| {
             for (i, _) in songs
                 .iter()
                 .enumerate()
@@ -810,7 +889,7 @@ pub fn playlist_songs<D: BlockDevice>(
     };
     // the list's order: each line's song found by one walk of the card
     let mut nums = [u8::MAX; LIST_MAX];
-    each(&mut vol, b"mus", &mut |k, _, file, _| {
+    each(&mut vol, b"mus", &mut |k, _, file, _, _| {
         for (i, l) in lines().enumerate().take(LIST_MAX) {
             if nums[i] == u8::MAX && l.eq_ignore_ascii_case(file) {
                 nums[i] = k as u8;
@@ -1164,15 +1243,19 @@ fn put_on<D: BlockDevice>(
     // The folder made when missing, its parents first (`RetroPane`, then
     // `RetroPane/covers`).
     for (at, _) in dir.match_indices('/').chain([(dir.len(), "")]) {
+        let up = dir.get(..at).unwrap_or(dir);
         let made = match &mut *vol {
-            AnyVolume::Fat(v) => v.mkdir(&dir[..at], scratch),
-            AnyVolume::ExFat(v) => v.mkdir(&dir[..at], scratch),
+            AnyVolume::Fat(v) => v.mkdir(up, scratch),
+            AnyVolume::ExFat(v) => v.mkdir(up, scratch),
         };
         if !matches!(made, Ok(()) | Err(Error::Exists)) {
             return Err("the folder not made");
         }
     }
-    let mut path = [0u8; COVERS.len() + 1 + 40];
+    let mut path = [0u8; PATH];
+    if dir.len() + 1 + name.len() > path.len() {
+        return Err("a path too long");
+    }
     path[..dir.len()].copy_from_slice(dir.as_bytes());
     path[dir.len()] = b'/';
     path[dir.len() + 1..dir.len() + 1 + name.len()].copy_from_slice(name);
@@ -1488,7 +1571,10 @@ pub struct Places {
     at: [Place; PLACES],
 }
 
-const PLACES: usize = 64;
+/// One for each song a card's list can name ([`LIST_MAX`]): at 64, two
+/// albums whose first songs lay 64 apart took each other's (R1067).
+const PLACES: usize = 256;
+const _: () = assert!(PLACES >= LIST_MAX);
 
 impl Places {
     /// Nothing known.
@@ -1506,6 +1592,34 @@ impl Places {
     /// The card's songs or covers changed: nothing known of them any more.
     pub fn clear(&mut self) {
         self.at.fill(Place::NONE);
+    }
+
+    /// R1067: song `n`'s place forgotten if it is a big cover's
+    /// ([`BIG_COVER`]) from its tag, so the small copy kept for its album is
+    /// looked for; `true` if it was. Once a listing: it is found then.
+    pub fn big_forgotten(&mut self, n: usize) -> bool {
+        let p = &mut self.at[n % PLACES];
+        let big = usize::from(p.song) == n + 1 && p.len > BIG_COVER;
+        if big {
+            *p = Place::NONE;
+        }
+        big
+    }
+
+    /// R1067: song `n`'s album has another cover now: `n`'s place, every
+    /// song's that shared it (the kept picture replaced), and those found
+    /// to have none, looked for again. The rest lie where they lay.
+    pub fn album_changed(&mut self, n: usize) {
+        let p = self.at[n % PLACES];
+        // (not known: any kept picture may be the one replaced)
+        if usize::from(p.song) != n + 1 {
+            return self.clear();
+        }
+        for q in &mut self.at {
+            if q.len == 0 || (p.len != 0 && q.lba == p.lba) {
+                *q = Place::NONE;
+            }
+        }
     }
 
     fn put(&mut self, song: usize, place: Option<(u32, u64, u32)>) {
@@ -2300,19 +2414,18 @@ pub fn library<D: BlockDevice>(
     out: &mut [u8],
     places: &mut Places,
 ) -> Result<usize, &'static str> {
-    const ONE: usize = PATH + 13;
     if from == 0 {
         places.clear();
     }
-    let Some(keep) = out.len().checked_sub(LIST_MAX * ONE) else {
+    let Some(keep) = out.len().checked_sub(LIST_MAX * ROW) else {
         return Err("no room for the paths");
     };
     let (out, room) = out.split_at_mut(keep);
     let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
-    // each path, its length and the file's size, in `room`
+    // each path, its length, the file's size and its day, in `room`
     let mut count = 0;
-    each(&mut vol, b"mus", &mut |k, dir, name, size| {
-        let e = &mut room[k * ONE..(k + 1) * ONE];
+    each(&mut vol, b"mus", &mut |k, dir, name, size, day| {
+        let e = &mut room[k * ROW..(k + 1) * ROW];
         let mut p = 0;
         if !dir.is_empty() {
             e[..dir.len()].copy_from_slice(dir.as_bytes());
@@ -2322,6 +2435,7 @@ pub fn library<D: BlockDevice>(
         e[p..p + name.len()].copy_from_slice(name);
         e[PATH] = (p + name.len()) as u8;
         e[PATH + 1..PATH + 9].copy_from_slice(&size.to_le_bytes());
+        e[PATH + 13..].copy_from_slice(&day.to_le_bytes());
         count = k + 1;
     });
     let mut at = 0;
@@ -2331,21 +2445,23 @@ pub fn library<D: BlockDevice>(
     // followed the FAT from the song's start: the first page of eight held
     // the X51v 2.5 s, today-0113)
     for k in from.min(end)..end {
-        let e = &mut room[k * ONE..(k + 1) * ONE];
+        let e = &mut room[k * ROW..(k + 1) * ROW];
         let len = usize::from(e[PATH]);
         let size = u64::from_le_bytes(e[PATH + 1..PATH + 9].try_into().unwrap_or([0; 8]));
         let lba = one_run(&mut vol, &e[..len], size);
-        e[PATH + 9..].copy_from_slice(&lba.to_le_bytes());
+        e[PATH + 9..PATH + 13].copy_from_slice(&lba.to_le_bytes());
     }
+    // the page's songs with no picture of their own: their albums' names
+    let mut bare = [None; LIB_PAGE];
     for k in from.min(end)..end {
-        let e = &room[k * ONE..(k + 1) * ONE];
+        let e = &room[k * ROW..(k + 1) * ROW];
         let len = usize::from(e[PATH]);
         let size = u64::from_le_bytes(e[PATH + 1..PATH + 9].try_into().unwrap_or([0; 8]));
         let mut file = Opened {
             path: [0; PATH],
             len,
             size,
-            lba: u32::from_le_bytes(e[PATH + 9..].try_into().unwrap_or([0; 4])),
+            lba: u32::from_le_bytes(e[PATH + 9..PATH + 13].try_into().unwrap_or([0; 4])),
         };
         file.path[..len].copy_from_slice(&e[..len]);
         let Ok(path) = core::str::from_utf8(&e[..len]) else {
@@ -2355,6 +2471,9 @@ pub fn library<D: BlockDevice>(
             |offset: u64, buf: &mut [u8]| part(&mut *card, start, &file, offset, buf).unwrap_or(0);
         let tags = tags_of(size, &mut read);
         let secs = secs_of(size, &mut read);
+        if tags.cover.is_none() && ogg_cover(&mut read).is_none() {
+            bare[k - from] = Some(cover_key(&tags, &file));
+        }
         places.put(
             k,
             tags.cover
@@ -2370,7 +2489,7 @@ pub fn library<D: BlockDevice>(
         } else {
             tags.title.get()
         };
-        let mut line = [0u8; 4 * rp_mp3::id3::TEXT + 32];
+        let mut line = [0u8; 4 * rp_mp3::id3::TEXT + 48];
         let mut n = 0;
         let mut put = |b: &[u8], clean: bool| {
             for &c in b {
@@ -2397,12 +2516,30 @@ pub fn library<D: BlockDevice>(
         // the genre (R763), last so an older reader takes the rest
         put(b"|", false);
         put(tags.genre.get(), true);
+        // R1103: the day it came onto the card and what its plays are kept
+        // by ([`path_key`]), after what an older reader takes
+        let day = u16::from_le_bytes([e[PATH + 13], e[PATH + 14]]);
+        for v in [u32::from(day), path_key(&e[..len])] {
+            put(b"|", false);
+            put(dec(v, &mut num), false);
+        }
         put(b"\n", false);
         let Some(o) = out.get_mut(at..at + n) else {
             break;
         };
         o.copy_from_slice(&line[..n]);
         at += n;
+    }
+    if bare.iter().any(Option::is_some) {
+        no_covers(
+            &mut *card,
+            start,
+            &room[from * ROW..end * ROW],
+            &bare,
+            &mut |i| {
+                places.put(from + i, Some((0, 0, 0)));
+            },
+        );
     }
     if end < count {
         let mut num = [0u8; 10];
@@ -2415,6 +2552,58 @@ pub fn library<D: BlockDevice>(
         }
     }
     Ok(at)
+}
+
+/// Which of a library page's songs have no cover anywhere, told to `none`
+/// (R1109: Music asked for one's, and the X51v walked the card 73 ms to say
+/// no, at every start): the kept covers looked through once for the page,
+/// and each album's folder once. `rows` are the page's paths as [`library`]
+/// holds them, `bare` the names a cover would be kept by, for those with no
+/// picture of their own. One with a picture that may be its cover is not
+/// told of: it is found when asked for, as before.
+#[optimize(size)]
+#[inline(never)]
+fn no_covers<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    rows: &[u8],
+    bare: &[Option<[u8; 14]>; LIB_PAGE],
+    none: &mut dyn FnMut(usize),
+) {
+    let Ok(mut vol) = AnyVolume::mount(card, start) else {
+        return;
+    };
+    let mut may = [false; LIB_PAGE];
+    walk(&mut vol, COVERS, &mut |name, _, dir, _| {
+        for (m, key) in may.iter_mut().zip(bare) {
+            *m |= !dir && key.is_some_and(|k| name.eq_ignore_ascii_case(&k));
+        }
+    });
+    let mut last: (&[u8], bool) = (b"", false);
+    for (i, e) in rows.as_chunks::<ROW>().0.iter().enumerate() {
+        if may[i] || bare[i].is_none() {
+            continue;
+        }
+        let path = &e[..usize::from(e[PATH])];
+        let dir = path
+            .iter()
+            .rposition(|&c| c == b'/')
+            .map_or(&b""[..], |c| &path[..c]);
+        // (a page's songs lie by album: each folder walked once)
+        if last.0 != dir {
+            let mut pic = false;
+            let Ok(d) = core::str::from_utf8(dir) else {
+                continue;
+            };
+            walk(&mut vol, d, &mut |name, _, dir, _| {
+                pic |= !dir && FOLDER_PICS.iter().any(|w| name.eq_ignore_ascii_case(w));
+            });
+            last = (dir, pic);
+        }
+        if !last.1 {
+            none(i);
+        }
+    }
 }
 
 /// A cover bigger than this (bytes) is read from its album's kept small
@@ -2471,14 +2660,26 @@ fn kept_cover<D: BlockDevice>(
         path[COVERS.len() + 1..COVERS.len() + 1 + key.len()].copy_from_slice(&key);
         let len = COVERS.len() + 1 + key.len();
         let lba = one_run(&mut vol, &path[..len], size);
+        // its first bytes through the volume already mounted (as
+        // `folder_pic`'s: `part` mounted the card again, its frames under
+        // this one's on the song's path, the deepest of rp-today's stack;
+        // os-slim 2026-12-22)
+        let named = core::str::from_utf8(&path[..len]).map_err(|_| "a name that isn't text")?;
+        let (mut magic, mut n) = ([0u8; 4], 0);
+        crate::cardread::with(|scratch| {
+            vol.read_range(named, 0, 4, scratch, &mut |c| {
+                let k = c.len().min(4 - n);
+                magic[n..n + k].copy_from_slice(&c[..k]);
+                n += k;
+            })
+        })
+        .map_err(|_| "not readable")?;
         let kept = Opened {
             path,
             len,
             size,
             lba,
         };
-        let mut magic = [0u8; 4];
-        let n = part(&mut *card, start, &kept, 0, &mut magic)?;
         if let Some(kind) = rp_mp3::id3::kind_of(&magic[..n]) {
             return Ok(Some(Pic {
                 file: kept,
@@ -2612,6 +2813,89 @@ pub fn find_cover<D: BlockDevice>(
     Ok(())
 }
 
+/// The most of a song's synced lyrics read (R1062: a whole album's
+/// `.lrc` is 2 to 6 KB; a longer one is cut at a line).
+pub const LYRICS_MAX: usize = 12 * 1024;
+
+/// R1062 (a community ask the owner brought, 2026-12-24: "could support
+/// .Lrc lyric files for synced lyrics?", MP3s and `.lrc` files side by
+/// side on the card as LCG Jukebox reads them): the `.lrc` beside `file`
+/// (its name with `.lrc` for its own ending, case ignored), as much as
+/// `out` holds: its length, 0 when the song has none.
+///
+/// # Errors
+/// The card not readable.
+#[optimize(size)]
+#[inline(never)]
+pub fn lyrics<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    file: &Opened,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    let p = &file.path[..file.len];
+    let cut = p.iter().rposition(|&c| c == b'/');
+    let (dir, name) = match cut {
+        Some(c) => (&p[..c], &p[c + 1..]),
+        None => (&p[..0], p),
+    };
+    let stem = name
+        .iter()
+        .rposition(|&c| c == b'.')
+        .map_or(name, |d| &name[..d]);
+    let mut want = [0u8; NAME_MAX];
+    if stem.is_empty() || stem.len() + 4 > want.len() {
+        return Ok(0);
+    }
+    want[..stem.len()].copy_from_slice(stem);
+    want[stem.len()..stem.len() + 4].copy_from_slice(b".lrc");
+    let want = &want[..stem.len() + 4];
+    let Ok(dir_s) = core::str::from_utf8(dir) else {
+        return Ok(0);
+    };
+    let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
+    let mut found: Option<([u8; NAME_MAX], usize, u64)> = None;
+    walk(&mut vol, dir_s, &mut |n, size, is_dir, _| {
+        if !is_dir && found.is_none() && n.len() <= NAME_MAX && n.eq_ignore_ascii_case(want) {
+            let mut k = [0u8; NAME_MAX];
+            k[..n.len()].copy_from_slice(n);
+            found = Some((k, n.len(), size));
+        }
+    });
+    let Some((n, len, size)) = found else {
+        return Ok(0);
+    };
+    let mut path = [0u8; PATH];
+    let mut at = 0;
+    if let Some(c) = cut {
+        path[..c].copy_from_slice(dir);
+        path[c] = b'/';
+        at = c + 1;
+    }
+    path[at..at + len].copy_from_slice(&n[..len]);
+    let named = core::str::from_utf8(&path[..at + len]).map_err(|_| "a name that isn't text")?;
+    let take = size.min(out.len() as u64);
+    let mut got = 0;
+    crate::cardread::with(|scratch| {
+        vol.read_range(named, 0, take, scratch, &mut |c| {
+            if let Some(o) = out.get_mut(got..got + c.len()) {
+                o.copy_from_slice(c);
+            }
+            got += c.len();
+        })
+    })
+    .map_err(|_| "not readable")?;
+    // a cut file ends at its last whole line
+    let mut got = got.min(out.len());
+    if (got as u64) < size {
+        got = out[..got]
+            .iter()
+            .rposition(|&c| c == b'\n')
+            .map_or(0, |e| e + 1);
+    }
+    Ok(got)
+}
+
 /// The picture beside an album folder's songs (R749: [`FOLDER_PICS`], in
 /// that order), if the song is in one (`Music/<album>/`: a loose song's
 /// folder holds many albums, so its pictures are no song's cover). A
@@ -2643,7 +2927,7 @@ fn folder_pic<D: BlockDevice>(
     let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
     // the best name found, its rank, real name and size
     let mut best: Option<(usize, [u8; NAME_MAX], usize, u64)> = None;
-    walk(&mut vol, dir_s, &mut |name, size, is_dir| {
+    walk(&mut vol, dir_s, &mut |name, size, is_dir, _| {
         if is_dir || name.len() > NAME_MAX || !(4..=COVER_MAX as u64).contains(&size) {
             return;
         }
@@ -2671,8 +2955,20 @@ fn folder_pic<D: BlockDevice>(
         size,
         lba,
     };
-    let mut magic = [0u8; 4];
-    let n = part(&mut *card, start, &pic, 0, &mut magic)?;
+    // its first bytes through the volume already mounted (not `part`,
+    // which mounts the card again: two more sector reads, and its frame
+    // under this one's on the song's path, os-slim 2026-12-22)
+    let (mut magic, mut n) = ([0u8; 4], 0);
+    let named =
+        core::str::from_utf8(&path[..cut + 1 + len]).map_err(|_| "a name that isn't text")?;
+    crate::cardread::with(|scratch| {
+        vol.read_range(named, 0, 4, scratch, &mut |c| {
+            let k = c.len().min(4 - n);
+            magic[n..n + k].copy_from_slice(&c[..k]);
+            n += k;
+        })
+    })
+    .map_err(|_| "not readable")?;
     Ok(rp_mp3::id3::kind_of(&magic[..n]).map(|kind| Pic {
         file: pic,
         at: 0,
@@ -2918,6 +3214,16 @@ mod os_text_tests {
 mod tests {
     use super::*;
     use rp_hal_api::BlockError;
+
+    /// R1109: the library's pages are kept in RAM through an app's writes
+    /// (`askcache::written`), which holds while none of them can be a song.
+    #[test]
+    fn no_file_an_app_may_write_is_a_song() {
+        for e in WRITABLE {
+            let name = [&b"name"[..], e].concat();
+            assert!(name_ok(&name) && !is_kind(&name, b"mus"));
+        }
+    }
 
     /// R756 (os-0027's watchdog after the library's first page): the
     /// device's own `library`, its FAT code included, page by page on the
@@ -3386,7 +3692,7 @@ mod tests {
             .collect();
         let files: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), *d)).collect();
         let (mut card, start) = card_of(&files);
-        let mut out = vec![0u8; LIST_MAX * (PATH + 13) + 64 * 1024];
+        let mut out = vec![0u8; LIST_MAX * ROW + 64 * 1024];
         let mut c = Reads(&mut card, 0);
         let n = library(&mut c, start, 0, &mut out, &mut { Places::NEW }).unwrap();
         assert!(out[..n].starts_with(b"0|One|Two|Three|"));
@@ -3653,6 +3959,79 @@ mod tests {
         }
     }
 
+    /// R1085 (the owner, 2026-12-24: "this isnt showing up in the music
+    /// player, its an entire album"): his card's own shape, an album in
+    /// `Music/MP3s`, its songs listed after those already there and their
+    /// folder's picture found; a disc's folder in it too; more folders than
+    /// the 24 once walked; and a path too long to hold left out, whole.
+    #[test]
+    fn albums_are_found_however_deep_they_lie() {
+        let plain = tagged(&[(b"TALB", "Low")], None, false);
+        let (mut card, start) = card_of(&[("ROOT.MP3", &plain)]);
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut piece = vec![0u8; 2048];
+        let pic = picture(9_000);
+        let mut put = |card: &mut Card, dir: &str, name: &str, data: &[u8]| {
+            put_as(
+                &mut *card,
+                start,
+                dir,
+                name.as_bytes(),
+                data.len(),
+                &mut scratch,
+                &mut piece,
+                &mut |at, out| {
+                    let n = out.len().min(data.len() - at);
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                    n
+                },
+            )
+            .unwrap();
+        };
+        let album = "Music/MP3s/The Magic of Christmas- Songs From Call Me Claus";
+        put(&mut card, "Music/MP3s", "Loose.mp3", &plain);
+        put(&mut card, album, "01 One.mp3", &plain);
+        put(&mut card, album, "02 Two.mp3", &plain);
+        put(&mut card, album, "Folder.jpg", &pic);
+        put(
+            &mut card,
+            &std::format!("{album}/Disc 2"),
+            "03 Three.mp3",
+            &plain,
+        );
+        for k in 0..30 {
+            put(&mut card, &std::format!("Music/Z{k:02}"), "S.mp3", &plain);
+        }
+        let long = "L".repeat(60);
+        let far = std::format!("Music/{long}/{long}/{long}/{long}");
+        {
+            let mut vol = AnyVolume::mount(&mut card, start).unwrap();
+            let mut scratch = vec![0u8; SCRATCH];
+            for (at, _) in far.match_indices('/').chain([(far.len(), "")]) {
+                match &mut vol {
+                    AnyVolume::Fat(v) => v.mkdir(&far[..at], &mut scratch).is_ok(),
+                    AnyVolume::ExFat(v) => v.mkdir(&far[..at], &mut scratch).is_ok(),
+                };
+            }
+            vol.put(&std::format!("{far}/Far.mp3"), &plain, &mut scratch)
+                .map(|_| ())
+                .unwrap();
+        }
+        let mut out = vec![0u8; 8192];
+        let n = list(&mut card, start, b"mus", &mut out).unwrap();
+        let said = std::str::from_utf8(&out[..n]).unwrap();
+        let names: Vec<_> = said.lines().map(|l| l.split_once('|').unwrap().1).collect();
+        assert_eq!(names[..2], ["ROOT.MP3", "Loose.mp3"]);
+        assert_eq!(names.iter().filter(|n| **n == "S.mp3").count(), 30);
+        assert_eq!(names[32..], ["01 One.mp3", "02 Two.mp3", "03 Three.mp3"]);
+        let mut path = [0u8; PATH];
+        let mut vol = AnyVolume::mount(&mut card, start).unwrap();
+        let (n, _) = find(&mut vol, b"mus", 32, &mut path).unwrap();
+        assert_eq!(path[..n], *std::format!("{album}/01 One.mp3").as_bytes());
+        let mut s = song(&mut card, start, 32).unwrap();
+        assert_eq!(cover_of(&mut card, start, &mut s, 4096, 0), pic);
+    }
+
     /// R749: songs in the Music folder and in its album folders are
     /// listed after the root's; an album folder's `Folder.jpg` is its
     /// songs' cover (the better-known name first, case ignored), a loose
@@ -3729,6 +4108,61 @@ mod tests {
         );
         // the album's pictures aren't the Pictures page's
         assert_eq!(list(&mut card, start, b"pic", &mut out), Ok(0));
+    }
+
+    /// R1062: a song's `.lrc` beside it (case ignored, in the root, the
+    /// Music folder or an album's) is read whole; a song without one has
+    /// none, another song's never.
+    #[test]
+    fn a_songs_lrc_beside_it_is_its_lyrics() {
+        let words: [(&[u8; 4], &str); 1] = [(b"TALB", "Low")];
+        let plain = tagged(&words, None, false);
+        let (mut card, start) = card_of(&[("ROOT.MP3", &plain)]);
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut piece = vec![0u8; 2048];
+        let mut put = |card: &mut Card, dir: &str, name: &str, data: &[u8]| {
+            put_as(
+                &mut *card,
+                start,
+                dir,
+                name.as_bytes(),
+                data.len(),
+                &mut scratch,
+                &mut piece,
+                &mut |at, out| {
+                    let n = out.len().min(data.len() - at);
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                    n
+                },
+            )
+            .unwrap();
+        };
+        let lrc = b"[ar:Bowie]\n[00:01.50]Ground control\n[00:04.00]to Major Tom\n";
+        put(&mut card, "Music/Low", "Space Oddity.mp3", &plain);
+        put(&mut card, "Music/Low", "SPACE ODDITY.LRC", lrc);
+        put(&mut card, "Music/Low", "Heroes.mp3", &plain);
+        put(&mut card, "Music", "Loose.mp3", &plain);
+        put(&mut card, "Music", "Loose.lrc", b"[00:00.00]loose\n");
+        let mut out = [0u8; 256];
+        let n = list(&mut card, start, b"mus", &mut out).unwrap();
+        let listed = text(&out[..n]);
+        let at = |name: &str| {
+            listed
+                .lines()
+                .find(|l| l.ends_with(name))
+                .and_then(|l| l.split('|').next()?.parse::<usize>().ok())
+                .unwrap()
+        };
+        let mut lyr = [0u8; LYRICS_MAX];
+        let mut of = |card: &mut Card, name: &str| {
+            let s = song(&mut *card, start, at(name)).unwrap();
+            let n = lyrics(&mut *card, start, &s.file, &mut lyr).unwrap();
+            lyr[..n].to_vec()
+        };
+        assert_eq!(of(&mut card, "Space Oddity.mp3"), lrc.to_vec());
+        assert_eq!(of(&mut card, "Heroes.mp3"), b"".to_vec());
+        assert_eq!(of(&mut card, "Loose.mp3"), b"[00:00.00]loose\n".to_vec());
+        assert_eq!(of(&mut card, "ROOT.MP3"), b"".to_vec());
     }
 
     /// R749: a picture of the card chosen by hand is copied on the card
@@ -4248,7 +4682,20 @@ mod tests {
         }
         let mut out = vec![0u8; 256 * 1024];
         let n = library(&mut card, start, 0, &mut out, &mut { Places::NEW }).unwrap();
-        let lines: Vec<_> = text(&out[..n]).lines().map(str::to_owned).collect();
+        let whole: Vec<_> = text(&out[..n]).lines().map(str::to_owned).collect();
+        // R1103: at each line's end the day the song came and the key its
+        // plays are kept by, its path's however its letters are cased
+        let mut lines = Vec::new();
+        for (l, path) in whole
+            .iter()
+            .zip(["root.mp3", "MUSIC/tone.flac", "Music/Wave.WAV"])
+        {
+            let (rest, key) = l.rsplit_once('|').unwrap();
+            let (rest, day) = rest.rsplit_once('|').unwrap();
+            assert_eq!(key, path_key(path.as_bytes()).to_string(), "{l}");
+            assert!(day.parse::<u16>().is_ok(), "{l}");
+            lines.push(rest.to_owned());
+        }
         assert_eq!(lines.len(), 3, "{lines:?}");
         // the genre last (R763)
         assert_eq!(lines[0], "0|Pipe   Song|Fixture Band|Low|3|3|Synthpop");
@@ -4264,6 +4711,55 @@ mod tests {
             library(&mut card, start, 9, &mut out, &mut { Places::NEW }),
             Ok(0)
         );
+    }
+
+    /// R1109: a listed song with no cover is known to have none from the
+    /// list's read; one with a picture beside it, or one kept for its album,
+    /// is not, and is found when asked for.
+    #[test]
+    fn a_listed_song_with_no_cover_is_never_looked_for() {
+        let say = |album| tagged(&[(b"TIT2", "S"), (b"TALB", album)], None, false);
+        let (one, two, three) = (say("One"), say("Two"), say("Three"));
+        let jpeg = picture(900);
+        let (mut card, start) = card_of(&[
+            ("LOOSE.MP3", &one),
+            ("Music/Two/A.MP3", &two),
+            ("Music/Two/folder.jpg", &jpeg),
+            ("Music/Three/B.MP3", &three),
+        ]);
+        // (the room as the X51v hands it over: another answer's bytes in it)
+        let mut buf = vec![0xFFu8; 64 * 1024];
+        let mut places = Places::NEW;
+        library(&mut card, start, 0, &mut buf, &mut places).unwrap();
+        for n in 0..3 {
+            let long = song(&mut card, start, n).unwrap();
+            let said = places.piece(&mut card, n, 0, &mut buf);
+            match long.cover() {
+                None => assert_eq!(said, Some(Err("no cover")), "song {n}"),
+                Some(_) => assert_eq!(said, None, "song {n}"),
+            }
+        }
+        // a cover kept for the loose one's album: not said to have none
+        let loose = (0..3)
+            .find(|&n| song(&mut card, start, n).unwrap().tags.album.get() == b"One")
+            .unwrap();
+        let s = song(&mut card, start, loose).unwrap();
+        keep_cover(
+            &mut card,
+            start,
+            &s,
+            jpeg.len(),
+            &mut vec![0u8; SCRATCH],
+            &mut vec![0u8; 4096],
+            &mut |at, out| {
+                let n = out.len().min(jpeg.len() - at);
+                out[..n].copy_from_slice(&jpeg[at..at + n]);
+                n
+            },
+        )
+        .unwrap();
+        library(&mut card, start, 0, &mut buf, &mut places).unwrap();
+        assert_eq!(places.piece(&mut card, loose, 0, &mut buf), None);
     }
 
     /// R801: the library's read leaves each cover's place, read from then on
@@ -4292,16 +4788,22 @@ mod tests {
                 .unwrap();
             assert_eq!((g, &got[..g]), (w, &want[..w]), "from {offset}");
         }
-        // the song with none: not known from its tag (one may lie beside
-        // it), known once looked for
-        assert!(places.piece(&mut card, 1, 0, &mut buf).is_none());
-        places.keep(1, &song(&mut card, start, 1).unwrap());
+        // the song with none: the list's read said so already (R1109)
         assert_eq!(
             places.piece(&mut card, 1, 0, &mut buf),
             Some(Err("no cover"))
         );
         // another song in the same slot is never answered with this one's
         assert!(places.piece(&mut card, PLACES, 0, &mut buf).is_none());
+        // R1067: a cover kept for one album: the songs with none looked for
+        // again, another album's place still known (today-0270: one kept,
+        // and the next five covers found all over again)
+        places.album_changed(1);
+        assert!(places.piece(&mut card, 1, 0, &mut buf).is_none());
+        assert!(places.piece(&mut card, 0, 0, &mut buf).is_some());
+        places.album_changed(0);
+        assert!(places.piece(&mut card, 0, 0, &mut buf).is_none());
+        library(&mut card, start, 0, &mut buf, &mut places).unwrap();
         places.clear();
         assert!(places.piece(&mut card, 0, 0, &mut buf).is_none(), "cleared");
     }

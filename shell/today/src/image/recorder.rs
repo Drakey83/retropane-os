@@ -51,6 +51,8 @@ pub(super) struct RecLive {
     /// (71 minutes of either fit): the cost the run log reports at the
     /// stop.
     pub(super) rec_us: u32,
+    /// The most any one call of the recorder took (us).
+    pub(super) rec_worst: u32,
     pub(super) card_us: u32,
     /// The carousel's faces the replay can't make itself, read out a
     /// part at a time (R576), and the next one's id.
@@ -175,9 +177,125 @@ pub(super) fn rec_with_dyn(
     let t0 = rt::ticks();
     f(&mut r.rec, &mut sink);
     if let Some(l) = r.live.as_mut() {
-        l.rec_us = l
-            .rec_us
-            .saturating_add(rt::ticks().wrapping_sub(t0) / 13 * 4);
+        let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+        l.rec_us = l.rec_us.saturating_add(us);
+        l.rec_worst = l.rec_worst.max(us);
+    }
+}
+
+/// A station's sound on its way into the recording: the bytes the player
+/// takes, copied where it takes them (the loop or the sound thread) and
+/// written out by the loop ([`radio_out`]). Its room is the recorder's
+/// (`rp_today::rec::TAP`): nothing more held when nothing records.
+struct Tap {
+    buf: &'static mut [u8],
+    head: usize,
+    n: usize,
+    /// Recording, and the station isn't LegacySync's own link (its sound
+    /// is kept by the PC that sends it).
+    on: bool,
+    hub: bool,
+    /// The next bytes begin a station, and where they are heard (ms).
+    first: bool,
+    pos: u32,
+    /// Bytes with no room (the loop away over a second).
+    lost: u32,
+}
+
+static TAP: rt::Global<Tap> = rt::Global::new(Tap {
+    buf: &mut [],
+    head: 0,
+    n: 0,
+    on: false,
+    hub: false,
+    first: false,
+    pos: 0,
+    lost: 0,
+});
+
+/// The tap's room, once at the start.
+pub(super) fn radio_room(buf: &'static mut [u8]) {
+    TAP.with(|t| t.buf = buf);
+}
+
+/// A station opened: what comes next is its beginning.
+pub(super) fn radio_opened(url: &[u8]) {
+    TAP.with(|t| {
+        (t.head, t.n, t.first, t.pos) = (0, 0, true, 0);
+        t.hub = rp_player::hub::is_hub(url);
+    });
+}
+
+/// The bytes the player just took.
+pub(super) fn radio_took(b: &[u8]) {
+    TAP.with(|t| {
+        if !t.on || t.hub || t.buf.is_empty() {
+            return;
+        }
+        let len = t.buf.len();
+        if b.len() > len - t.n {
+            t.lost = t.lost.saturating_add(b.len() as u32);
+            return;
+        }
+        let at = (t.head + t.n) % len;
+        let k = b.len().min(len - at);
+        t.buf[at..at + k].copy_from_slice(&b[..k]);
+        t.buf[..b.len() - k].copy_from_slice(&b[k..]);
+        t.n += b.len();
+    });
+}
+
+/// The tap on (with the place the next bytes are heard, if a station
+/// plays already) or off.
+pub(super) fn radio_tap(pos: Option<u32>) {
+    TAP.with(|t| match pos {
+        Some(pos) if !t.on => {
+            (t.head, t.n, t.first, t.pos, t.lost, t.on) = (0, 0, true, pos, 0, true);
+        }
+        Some(_) => {}
+        None => t.on = false,
+    });
+}
+
+/// Whether what streams is LegacySync's own link.
+pub(super) fn radio_hub() -> bool {
+    TAP.with(|t| t.hub)
+}
+
+/// Whether the tap is on.
+pub(super) fn radio_tapped() -> bool {
+    TAP.with(|t| t.on)
+}
+
+/// What the tap holds, into the recording, in pieces (`all`: the last
+/// short one too).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn radio_out(r: &mut Recording, card: &mut Option<(Card, u32)>, now_ms: u64, all: bool) {
+    if r.live.is_none() {
+        return;
+    }
+    let mut data = [0u8; 5 + 512];
+    // (a pass's most: 16 KB, a second of a 128K station)
+    for _ in 0..32 {
+        let n = TAP.with(|t| {
+            if !t.on || t.n < if all { 1 } else { 512 } {
+                return 0;
+            }
+            let n = t.n.min(512);
+            data[0] = u8::from(core::mem::take(&mut t.first));
+            data[1..5].copy_from_slice(&t.pos.to_le_bytes());
+            let k = n.min(t.buf.len() - t.head);
+            data[5..5 + k].copy_from_slice(&t.buf[t.head..t.head + k]);
+            data[5 + k..5 + n].copy_from_slice(&t.buf[..n - k]);
+            t.head = (t.head + n) % t.buf.len();
+            t.n -= n;
+            n
+        });
+        if n == 0 {
+            return;
+        }
+        rec_event(r, card, now_ms, rp_capture::event::RADIO, &data[..5 + n]);
     }
 }
 
@@ -189,7 +307,7 @@ pub(super) fn rec_with_dyn(
 #[optimize(size)]
 pub(super) fn wall_split_line(t: rp_today::WallSplit) {
     let us = |ticks: u32| ticks / 13 * 4;
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "wallpaper load by part: convert {} us, upload {} us, frost blur {} us, frost written {} us",
         us(t.convert),
@@ -268,7 +386,7 @@ pub(super) fn rec_start(
         match rp_today::rec::claim(&mut *c, start, rp_today::rec::path(&name), ahead, scratch) {
             Ok(st) => st,
             Err(e) => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "recorder: no run reserved on the card ({})",
                     e.name()
@@ -291,6 +409,7 @@ pub(super) fn rec_start(
         keep: false,
         seed: false,
         rec_us: 0,
+        rec_worst: 0,
         card_us: 0,
         owes: [None; 2 * rp_ring::PAGES + rp_capture::cards::APPS],
         face_id: 0,
@@ -309,7 +428,7 @@ pub(super) fn rec_start(
         wallpaper,
     );
     shell.set_recording(Some(rp_shell::recorder::Run::default()));
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: started at {now_ms} ms into {} ({} KiB, run found {}, {} us: settle {}, name {}, claim {}, header+wallpaper {} us)",
         rp_today::rec::path(&name),
@@ -360,7 +479,7 @@ pub(super) fn rec_into_game(
         })
     });
     if !put {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "recorder: the game's hand-over ({}) could not be written: the recording finished before the game",
             rp_today::rec::GAME_DEMO_FILE
@@ -376,7 +495,7 @@ pub(super) fn rec_into_game(
             rp_today::rec::piece(&mut *c, start, &st, at, d)
         })
     });
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: through the game at {now_ms} ms (R570): its demo {}.dem asked of the port, {} bytes recorded so far {} in {} us",
         core::str::from_utf8(&demo[..len]).unwrap_or("?"),
@@ -407,7 +526,7 @@ pub(super) fn keep_claims(card: &mut Option<(Card, u32)>, when: &str) {
         return;
     };
     if kept != Some(0) || freed != Some(0) {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "card: {when}: {} claim(s) kept as their files (R588), {} cut-short write(s) freed",
             kept.map_or(-1, i64::from),
@@ -426,7 +545,9 @@ pub(super) fn claims_kept(c: &mut Card, start: u32) -> Option<(Option<u32>, Opti
     rp_hal_x51v::cardsink::settle_sd();
     let mut vol = AnyVolume::mount(&mut *c, start).ok()?;
     let kept = rp_today::cardread::with(|scratch| vol.node_keep_claims(scratch)).ok();
-    Some((kept, vol.node_recover().ok()))
+    // R1162: the files being written over many passes, cut short the same
+    let held = rp_today::claimed::sweep(&mut vol);
+    Some((kept, vol.node_recover().ok().map(|n| n + held)))
 }
 
 /// The recording on after the game (R570, [`rec_into_game`]): the
@@ -437,6 +558,8 @@ pub(super) fn claims_kept(c: &mut Card, start: u32) -> Option<(Option<u32>, Opti
 #[inline(never)]
 #[optimize(size)]
 pub(super) fn rec_after_game(r: &mut Recording, now_ms: u64) {
+    // (a run found before the game: found again, the card may be another)
+    r.ahead = rp_today::rec::Ahead::new();
     let Some(l) = r.live.as_mut() else {
         return;
     };
@@ -446,7 +569,7 @@ pub(super) fn rec_after_game(r: &mut Recording, now_ms: u64) {
     l.layer = None;
     l.scene = None;
     l.kept = false;
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: on after the game at {now_ms} ms ({} bytes so far)",
         r.ring.len()
@@ -466,7 +589,18 @@ pub(super) fn rec_stop(
     if r.live.is_none() {
         return;
     }
+    // (the pictures still owed, a fifth of a second at most)
+    if let Some(pics) = r.rec.store {
+        let t0 = rt::ticks();
+        rec_with(r, card, |rec, sink| {
+            let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+            while rec.catch_up(&words, sink) && rt::ticks().wrapping_sub(t0) < 650_000 {}
+        });
+    }
+    radio_out(r, card, now_ms, true);
+    radio_tap(None);
     rec_with(r, card, |rec, sink| rec.end(now_ms, sink));
+    let mut flush = 0;
     let Some(live) = r.live.take() else {
         return;
     };
@@ -478,11 +612,21 @@ pub(super) fn rec_stop(
         let start = *start;
         rp_hal_x51v::cardsink::settle_sd();
         let flushed = ring.finish(&mut |at, d| rp_today::rec::piece(&mut *c, start, &st, at, d));
+        flush = rt::ticks().wrapping_sub(t_end);
         // Cut to what it wrote either way (the run's rest freed).
-        let cut =
-            rp_today::rec::finish(&mut *c, start, rp_today::rec::path(&live.name), len).is_ok();
+        let cut = rp_today::cardread::with(|scratch| {
+            rp_today::rec::finish(
+                &mut *c,
+                start,
+                rp_today::rec::path(&live.name),
+                len,
+                scratch,
+            )
+        })
+        .is_ok();
         flushed && cut
     });
+    let stop = rt::ticks().wrapping_sub(t_end);
     let card_us = live
         .card_us
         .saturating_add(rt::ticks().wrapping_sub(t_end) / 13 * 4);
@@ -497,9 +641,9 @@ pub(super) fn rec_stop(
     } else {
         shell.tell("Recording not saved");
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
-        "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames, {} same skipped, {} before their pictures (R890), {} waited, tables restarted {}, {} defining before the first, {} bytes defined; CPU {} us a frame, card {} ms{})",
+        "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames, {} same skipped, {} before their pictures (R890), {} waited, {} fonts and images made way, {} defining before the first, {} bytes defined; CPU {} us a frame, {} us at most at once, card {} ms, the stop {} ms ({} of it the last of the ring); {} bytes of a station's sound lost{})",
         if ok { "saved" } else { "NOT saved" },
         rp_today::rec::path(&live.name),
         r.rec.frames,
@@ -510,7 +654,11 @@ pub(super) fn rec_stop(
         r.rec.arming,
         r.rec.def_bytes,
         live.rec_us / r.rec.frames.max(1),
+        live.rec_worst,
         card_us / 1000,
+        stop / 3_250,
+        flush / 3_250,
+        TAP.with(|t| t.lost),
         match r.rec.stopped() {
             Some(rp_capture::Stop::TooManyStatics) => "; frames stopped: too many fonts or images",
             Some(rp_capture::Stop::FrameTooBig) => "; frames stopped: a frame too big",
@@ -530,7 +678,7 @@ pub(super) fn rec_delete(r: &mut Recording, card: &mut Option<(Card, u32)>) {
         rp_hal_x51v::cardsink::settle_sd();
         rp_today::rec::remove(&mut *c, *start, rp_today::rec::path(&name))
     });
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: {} {}",
         rp_today::rec::path(&name),
@@ -893,6 +1041,9 @@ fn rec_cards(r: &mut Recording, card: &mut Option<(Card, u32)>, ring: &mut Ring,
     }
 }
 
+/// When [`rec_pass`] last sent owed pictures (ticks).
+static CAUGHT: rt::Global<u32> = rt::Global::new(0);
+
 /// The page layer and the 3D area as shown now, recorded when they
 /// change; the shell told how long and how big so far; the ring
 /// written out while the screen is still (or half full); stopped when
@@ -964,6 +1115,21 @@ pub(super) fn rec_pass(
             }
         });
     }
+    // The pictures frames recorded without them whole, a little at a time
+    // while nothing moves (today-0271: they went all at once, 2.9 s)
+    // (4 ms of it; with something small always moving, a record turning,
+    // one piece each 100 ms)
+    let caught = rt::ticks();
+    if (still || caught.wrapping_sub(CAUGHT.with(|c| *c)) > 325_000)
+        && let Some(pics) = r.rec.store
+    {
+        CAUGHT.with(|c| *c = caught);
+        rec_with(r, card, |rec, sink| {
+            let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+            while rec.catch_up(&words, sink) && still && rt::ticks().wrapping_sub(caught) < 13_000 {
+            }
+        });
+    }
     let half = r.ring.pending() as usize > rp_today::rec::RING / 2;
     if still || half {
         rec_flush(r, card, if half { 64 << 10 } else { 32 << 10 });
@@ -973,7 +1139,7 @@ pub(super) fn rec_pass(
         bytes: r.ring.len() as u32,
     }));
     if r.ring.failed() || r.ring.nearly_full(1 << 20) {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "recorder: stopping at {now_ms} ms: {}",
             if r.ring.failed() {
@@ -1038,7 +1204,7 @@ pub(super) fn rec_wallpaper(
     if sent == 0 {
         rec_event(r, card, now_ms, event::WALLPAPER, raw);
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "recorder: the wallpaper recorded {} ({} bytes)",
         if sent == 0 {
@@ -1072,9 +1238,21 @@ pub(super) fn pen_record(
     // sample that ends a touch is recorded whether or not the touch
     // was reported (2026-10-14: a lift before the press left no
     // line, so the replay ran two touches together).
+    // With no card log the lines have the run log's 64 KiB alone, and the
+    // run's own words come after them (R990: 3,042 samples filled it in
+    // emu-today, and all it said from there on was lost).
+    // The emulator's film check reads the run log alone, card log or not
+    // (2026-12-25: 2,311 samples filled it, and its last lines were lost).
+    let most = if rp_hal_x51v::cardsink::current().is_some()
+        && option_env!("RP_TODAY_FILM_TWIN").is_none()
+    {
+        RECORD
+    } else {
+        RECORD_IN_RAM
+    };
     if (!REPLAY || REPLAY_RECORD)
         && (raw.is_some() || ev != Pen::Nothing || was_down)
-        && *recorded < RECORD
+        && *recorded < most
     {
         *recorded += 1;
         let what = match ev {
@@ -1091,9 +1269,9 @@ pub(super) fn pen_record(
             _ if REPLAY => {
                 let _ = match *raw {
                     Some(s) => {
-                        writeln!(RunLog, "R {ms} {} {} {} 0 {what} 0 0 0 0 0", s.x, s.y, s.z1)
+                        rp_logln!(RunLog, "R {ms} {} {} {} 0 {what} 0 0 0 0 0", s.x, s.y, s.z1)
                     }
-                    None => writeln!(RunLog, "R {ms} - - - - {what}"),
+                    None => rp_logln!(RunLog, "R {ms} - - - - {what}"),
                 };
             }
             // Then X and Y had they settled 16 conversions (32
@@ -1101,14 +1279,18 @@ pub(super) fn pen_record(
             // 32): how short a sample could be, from recordings.
             Some((s, t)) => {
                 let [x16, x32, x64, x128] = t.x.early;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "R {ms} {} {} {} {} {what} {x16} {x32} {x64} {x128} {}",
-                    s.x, s.y, s.z1, s.z2, t.y.early[0]
+                    s.x,
+                    s.y,
+                    s.z1,
+                    s.z2,
+                    t.y.early[0]
                 );
             }
             None => {
-                let _ = writeln!(RunLog, "R {ms} - - - - {what}");
+                let _ = rp_logln!(RunLog, "R {ms} - - - - {what}");
             }
         }
     }

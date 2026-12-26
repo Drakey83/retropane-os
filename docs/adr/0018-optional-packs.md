@@ -53,6 +53,8 @@ Constraints that shape the answer:
    card: the kernel, drivers, shell, settings, PIM, Wi-Fi and networking,
    the Windows Mobile compatibility core, and recovery. Not "barebones":
    everything a user needs with no card in.
+   (Note added 2026-12-25: which parts work with no card in, item by item:
+   [directions.md](../design/directions.md) "What works with no card in".)
 2. **Optional parts are packs.** A pack is one file (a small archive of
    images and data) with a manifest: its name, version, size, what it needs,
    and a SHA-256 of every file in it. Packs install either to flash or to

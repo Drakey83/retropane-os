@@ -65,8 +65,17 @@
 pub mod model;
 
 use rp_draw::{Argb, Cmd, Drawn, Frame, LayerOp, MAX_CMDS, MAX_DIRTY, Rect, Renderer};
-use rp_drv_blit2d::{self as cmd, BLEND_DELL_TEXT, Engine, Format, OP_BLEND, ROP_SRCCOPY};
+use rp_drv_blit2d::{
+    self as cmd, BLEND_DELL_TEXT, Engine, Format, MBX, OP_BLEND, ROP_SRCCOPY, reg,
+};
 use rp_hal_api::RegisterBus;
+
+/// `0x130` bit 15: the MBX core's master interrupt enable.
+const IRQ_MASTER: u32 = 1 << 15;
+/// The 2700G's `MINTENABLE`, and the value that lets only the MBX core onto
+/// the line (bit 15 the master, bit 2 the core).
+const MINTENABLE: usize = 0x018;
+const MINT_MBX: u32 = 0x8004;
 
 /// Screen width.
 pub const W: u16 = 480;
@@ -117,11 +126,14 @@ const GCHUNK: usize = 2048;
 const GCHUNKS: usize = 192;
 /// Glyphs a font may have (a font with more draws nothing on the engine:
 /// rp-today checks every shipped font against this as it builds).
-// 133: the largest shipped font has 133 (BIG, 0x2C to 0xB0, since the
-// calculator's point, comma and minus joined the clock's digits, R399; UI
-// and LABEL 97), and every slot's table is this long (32 slots: the RAM is
-// the slots' tables, 6 bytes more each than at 130).
-pub const GLYPHS: usize = 133;
+// 97: UI's and LABEL's, the most of a shipped font since BIG lost its empty
+// ones (133), and every slot's table is this long (32 slots). The letters
+// past ASCII are in one table every pair shares ([`MORE`]): a table of all
+// 249 a pair would be 16 KB of RAM for the few on the screen.
+pub const GLYPHS: usize = 97;
+/// Letters past ASCII kept uploaded, of every (font, colour) together: past
+/// it the pair drawn with longest ago gives its own up, as for memory.
+const MORE: usize = 128;
 /// Areas kept in the cache at once.
 const CACHED: usize = 8;
 /// Keys of areas drawn recently: an area is kept the second time it's
@@ -252,6 +264,24 @@ impl Atlas {
             at: [0; GLYPHS],
         }
     }
+}
+
+/// One letter past ASCII uploaded: its pair's slot plus 1 (0: free), its
+/// place among its font's ([`rp_draw::letters::MORE`]), and where, as
+/// [`Atlas::at`] has it.
+#[derive(Clone, Copy)]
+struct Past {
+    slot: u8,
+    idx: u8,
+    at: u16,
+}
+
+impl Past {
+    const NONE: Self = Self {
+        slot: 0,
+        idx: 0,
+        at: 0,
+    };
 }
 
 /// The first run of `k` free chunks (owner 0) below `n`.
@@ -684,6 +714,8 @@ pub struct Mbx2dRenderer<R, M> {
     /// nothing).
     pics: Option<&'static rp_draw::pics::Pics<'static>>,
     atlases: [Option<Atlas>; ATLASES],
+    /// The letters past ASCII uploaded.
+    more: [Past; MORE],
     /// Each glyph-memory chunk's pair: its slot + 1, 0 free.
     chunk_owner: [u8; GCHUNKS],
     /// Frames drawn (stamps the atlases' last use).
@@ -691,6 +723,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// Flips written after waiting [`FLIP_WAIT_US`] for the blanking
     /// without seeing it (written anyway: a refresh may tear).
     pub late_flips: u32,
+    /// The longest the CPU ever spun for a scan line to write the planes
+    /// on, us (the graphics service sleeps to within 2.2 ms of it).
+    pub line_wait_worst: u32,
     /// Refreshes an opening in depth stepped its fade and dimming between
     /// its frames ([`Self::depth_tick`]; wrapping): on screen, each one a
     /// change the eye sees, so a movement's grade counts them (R877).
@@ -734,6 +769,13 @@ pub struct Mbx2dRenderer<R, M> {
     pending: Option<(usize, u32, u32)>,
     /// A flip happened: the old picture may still be scanning out.
     vsync_due: bool,
+    /// Where a posted flip's register list is kept ([`Self::post_flips`]).
+    flip_list: Option<usize>,
+    /// The plane's word of the flip posted, until it is seen landed.
+    posted: Option<u32>,
+    /// Each frame ends with the engine's job-end mark, raised on the
+    /// 2700G's interrupt line ([`Self::end_on_line`]).
+    line_end: bool,
     /// The background's hash (None: not built).
     bg_hash: Option<u32>,
     /// The hoisted commands the background holds: each one's key (its
@@ -861,6 +903,10 @@ pub const BANDS: usize = 16;
 /// at 60 Hz, 17.7 at Windows Mobile's 56 Hz) and a little.
 pub const FLIP_WAIT_US: u32 = 18_000;
 
+/// The scan lines an opening's video plane may begin to be set up on: past
+/// the flip lines, and a line or two before its place is taken at 643.
+pub const PLACE_FROM: core::ops::RangeInclusive<u32> = 3..=*rp_drv_mbx_display::PLACE_LINES.start();
+
 /// The whole screen.
 const SCREEN: Rect = Rect::new(0, 0, W, H);
 
@@ -912,9 +958,11 @@ macro_rules! renderer_start {
             dial_seen: rp_draw::DialMap::NONE,
             pics: None,
             atlases: [None; ATLASES],
+            more: [Past::NONE; MORE],
             chunk_owner: [0; GCHUNKS],
             frame_no: 0,
             late_flips: 0,
+            line_wait_worst: 0,
             depth_ticks: 0,
             depth_tick_at: 0,
             hold: false,
@@ -933,6 +981,9 @@ macro_rules! renderer_start {
             ticks_per_ms: $tpm,
             pending: None,
             vsync_due: false,
+            flip_list: None,
+            posted: None,
+            line_end: false,
             bg_hash: None,
             bg_keys: [(0, Rect::new(0, 0, 0, 0)); MAX_CMDS],
             bg_n: 0,
@@ -1260,6 +1311,24 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
     }
 
+    /// [`Self::flip`] without a wait: the held frame shown if the scan is on
+    /// the flip lines now, else `false`, nothing written and the frame still
+    /// held: the caller sleeps to the next refresh's in place of spinning
+    /// to them (a caller held up between its own look at the line and the
+    /// flip). An opening in depth's first is placed before
+    /// ([`Self::depth_place`]).
+    pub fn try_flip(&mut self) -> bool {
+        let Some(k) = self.landed else {
+            return true;
+        };
+        if !rp_drv_mbx_display::flip_start(rp_drv_mbx_display::scan_line(&mut self.e.regs)) {
+            return false;
+        }
+        self.landed = None;
+        self.show_picture(k);
+        true
+    }
+
     /// With no frame queued or held, the picture not on screen: the two
     /// pictures then hold the same frame (the last two frames are drawn
     /// into both), so drawing into it (3D) and [`Self::flip_back`]ing is
@@ -1381,12 +1450,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 self.copy_as(narrow(dst), narrow(if lit { floor.1 } else { floor.0 }), r);
             }
         });
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        self.last.words += fence.len() as u32;
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         if self.dropping {
             self.fresh = 2;
         }
@@ -1526,7 +1590,15 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     fn show_picture(&mut self, k: usize) {
         self.present(k);
-        // From now the old picture scans out until the frame's end.
+        // On the flip lines the old picture's last row is already sent and
+        // the next refresh reads the new one: it is free now. (Its event,
+        // line 643's, has just passed: cleared and waited for here, it cost
+        // each of an opening's frames a refresh, radiorun19-fifth.)
+        if rp_drv_mbx_display::flip_line(rp_drv_mbx_display::scan_line(&mut self.e.regs)) {
+            self.vsync_due = false;
+            return;
+        }
+        // A late one: the old picture may scan out until the frame's end.
         rp_drv_mbx_display::ack_events(&mut self.e.regs, rp_drv_mbx_display::event::VEVENT0);
         self.vsync_due = true;
     }
@@ -1664,6 +1736,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.row = 0;
         self.images = [None; IMAGES];
         self.atlases = [None; ATLASES];
+        self.more = [Past::NONE; MORE];
         self.chunk_owner = [0; GCHUNKS];
         self.landed = None;
         self.drawn_n = 0;
@@ -1733,20 +1806,145 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         rp_drv_mbx_display::layers::Layer::SOLO.scadr(scadr)
     }
 
-    /// Points the plane at picture `k`, in the vertical blanking (R113 on
-    /// the X51v: a `GSCADR` write shows at once, so one written mid-refresh
-    /// tore it, every time): it shows from the next refresh, whole. The
-    /// wait is at most a refresh (then late, counted, written anyway).
-    fn present(&mut self, k: usize) {
-        let t = (self.now)();
-        while !rp_drv_mbx_display::in_blanking(&mut self.e.regs) {
-            if self.us_since(t) > FLIP_WAIT_US {
-                self.late_flips += 1;
-                break;
+    /// Where [`Self::post_flip`] keeps its register list (8 bytes of the
+    /// chip's memory, a multiple of 16); `None`: no flip is posted.
+    pub fn post_flips(&mut self, at: Option<usize>) {
+        self.unpost();
+        self.flip_list = at;
+    }
+
+    /// The held frame's flip handed to the chip as a register list: it
+    /// points the plane at the new picture itself at the next line 643, and
+    /// the CPU neither waits for the blanking nor misses it (R610: run
+    /// night-2700g-flip on the X51v, 960 of 960 whole, posted on any line;
+    /// the old picture stays on screen until then, [`Self::flip_posted`]).
+    /// `false`, nothing done: no list's place ([`Self::post_flips`]), no
+    /// frame held, or an opening in depth, whose planes the CPU writes.
+    pub fn post_flip(&mut self) -> bool {
+        use rp_drv_mbx_display::reglist;
+        let (Some(at), Some(k)) = (self.flip_list, self.landed) else {
+            return false;
+        };
+        if self.depth_next || self.depth.is_some() {
+            return false;
+        }
+        self.unpost();
+        self.landed = None;
+        let scadr = Self::solo((1 << 31) | (self.l.screens[k] / 16) as u32);
+        self.mem
+            .store(at, &[rp_drv_mbx_display::reg::GSCADR as u32, scadr]);
+        self.mem.sync();
+        reglist::post(&mut self.e.regs, at, 1);
+        self.posted = Some(scadr);
+        self.front = k;
+        // (cleared after the post: an event between the two costs a
+        // refresh's wait, never a picture drawn into while it shows)
+        rp_drv_mbx_display::ack_events(&mut self.e.regs, rp_drv_mbx_display::event::VEVENT0);
+        self.vsync_due = true;
+        true
+    }
+
+    /// Whether a flip [`Self::post_flip`] posted has not landed yet: landed
+    /// is the plane's register reading it back (as it does on the X51v,
+    /// night-2700g-flip P4), so a display that ignores the list is seen to.
+    pub fn flip_posted(&mut self) -> bool {
+        let Some(want) = self.posted else {
+            return false;
+        };
+        if rp_drv_mbx_display::reglist::pending(&mut self.e.regs)
+            || self.e.regs.read32(rp_drv_mbx_display::reg::GSCADR) != want
+        {
+            return true;
+        }
+        self.posted = None;
+        false
+    }
+
+    /// A posted flip the display never took (a stopped scan, the emulator):
+    /// taken back and written by the CPU, and no flip is posted again.
+    pub fn write_posted(&mut self) {
+        self.post_flips(None);
+        self.show_picture(self.front);
+    }
+
+    /// Takes back a flip still posted: it would land over what is written
+    /// next.
+    fn unpost(&mut self) {
+        if self.posted.take().is_some() {
+            rp_drv_mbx_display::reglist::cancel(&mut self.e.regs);
+        }
+    }
+
+    /// From now on each frame's end also raises the 2700G's interrupt line
+    /// (GPIO85, a falling or rising edge the caller's to claim), so the
+    /// caller sleeps until the engine is done in place of looking for its
+    /// fence (V17: run night-2700g-line on the X51v, 400 of 400 jobs, never
+    /// before the fence, the CPU awake 4-8 us a job). The fence stays what
+    /// says a frame is done ([`Renderer::poll`]): the line only wakes, and
+    /// one that never comes must cost no more than the caller's own next
+    /// look. Off by default.
+    pub fn end_on_line(&mut self, on: bool) {
+        if self.line_end && !on {
+            let en = self.e.regs.read32(MBX + reg::ENABLE);
+            self.e
+                .regs
+                .write32(MBX + reg::ENABLE, en & !(IRQ_MASTER | cmd::STATUS_JOB_END));
+        }
+        self.line_end = on;
+    }
+
+    /// Whether frames end on the interrupt line ([`Self::end_on_line`]).
+    #[must_use]
+    pub const fn ends_on_line(&self) -> bool {
+        self.line_end
+    }
+
+    /// The end of a frame's commands: its fence (returned), and with
+    /// [`Self::end_on_line`] the job-end mark behind it, whose bit is
+    /// cleared first: left set, it would hide this frame's edge (L2). The
+    /// enables are written only when something took them away (a reset, the
+    /// 3D core's set-up), and only the MBX core's, so the display's events
+    /// can't hold the line.
+    fn seal(&mut self) -> u32 {
+        let n = self.e.next_fence();
+        // (sent for a frame being dropped too: its fence is what ends it)
+        let fence = cmd::fence(self.l.fence, n);
+        self.last.words += fence.len() as u32;
+        if self.e.submit(&fence).is_err() && !self.dropping {
+            self.drop_frame();
+        }
+        if self.line_end && !self.dropping {
+            const WANT: u32 = IRQ_MASTER | cmd::STATUS_JOB_END;
+            let en = self.e.regs.read32(MBX + reg::ENABLE);
+            if en & WANT != WANT {
+                self.e.regs.write32(MBX + reg::ENABLE, en | WANT);
+                self.e.regs.write32(MINTENABLE, MINT_MBX);
             }
+            self.e.regs.write32(MBX + reg::CLEAR, cmd::STATUS_JOB_END);
+            // (the batch's end behind it: the emulator's fork, rp-v0.55.0,
+            // doesn't know the mark and skips to the next one)
+            self.submit(&[cmd::JOB_END, cmd::FLUSH]);
+        }
+        n
+    }
+
+    /// Points the plane at picture `k` on a line where that shows whole
+    /// ([`rp_drv_mbx_display::flip_line`]; R113 on the X51v: a `GSCADR`
+    /// write shows at once). The wait is at most a refresh (then late,
+    /// counted, written anyway).
+    fn present(&mut self, k: usize) {
+        self.unpost();
+        let deep = core::mem::take(&mut self.depth_next);
+        if deep && self.depth_starts_now() {
+            // (not placed ahead by the caller)
+            let _ = self.wait_lines(|l| PLACE_FROM.contains(&l));
+            self.depth_setup();
+        }
+        if !self.wait_lines(rp_drv_mbx_display::flip_start) {
+            self.late_flips += 1;
         }
         let scadr = (1 << 31) | (self.l.screens[k] / 16) as u32;
-        let scadr = if core::mem::take(&mut self.depth_next) {
+        let scadr = if deep {
             self.depth_planes(scadr)
         } else {
             self.depth_off();
@@ -1756,21 +1954,86 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.front = k;
     }
 
-    /// The planes for an opening in depth's frame, written in the blanking
-    /// its flip waits for (all of it inside one: the graphics plane's new
-    /// picture, its place over the video plane and both alphas show from
-    /// the same refresh): the leaving screen's picture on the video plane
-    /// in the bottom slot, its alpha its brightness over the black
-    /// background colour; the graphics plane in the middle slot, its alpha
-    /// the arriving screen's opacity (P9c's arrangement, proven on the X51v
+    /// Waits for a scan line `ok` says yes to, a refresh at most: `false`
+    /// if none came.
+    fn wait_lines(&mut self, ok: impl Fn(u32) -> bool) -> bool {
+        let t = (self.now)();
+        let mut met = true;
+        while !ok(rp_drv_mbx_display::scan_line(&mut self.e.regs)) {
+            if self.us_since(t) > FLIP_WAIT_US {
+                met = false;
+                break;
+            }
+        }
+        self.line_wait_worst = self.line_wait_worst.max(self.us_since(t));
+        met
+    }
+
+    /// Whether an opening in depth's first flip still wants the video plane
+    /// set up.
+    const fn depth_starts_now(&self) -> bool {
+        matches!(self.depth, Some(d) if !d.shown && !d.placed)
+    }
+
+    /// An opening in depth's first held frame: its video plane set up ahead
+    /// of the flip, unseen, so the flip itself is any other's and may be a
+    /// refresh late without the set-up done again. `false`: not on this line
+    /// (its place is taken at line 643: set up before it, or on the next
+    /// refresh's lines), ask again from line [`PLACE_FROM`]'s first.
+    pub fn depth_place(&mut self) -> bool {
+        if !self.depth_next || !self.depth_starts_now() {
+            return true;
+        }
+        let line = |r: &mut Self| rp_drv_mbx_display::scan_line(&mut r.e.regs);
+        if !PLACE_FROM.contains(&line(self)) {
+            return false;
+        }
+        self.depth_setup();
+        // Held up past line 643 part-way: maybe half of it taken.
+        if !(*PLACE_FROM.start()..=*rp_drv_mbx_display::PLACE_LINES.end()).contains(&line(self)) {
+            return false;
+        }
+        if let Some(d) = self.depth.as_mut() {
+            d.placed = true;
+        }
+        true
+    }
+
+    /// An opening in depth about to begin: the leaving screen's picture set
+    /// up on the video plane, unseen (its stream off, its slot not the
+    /// graphics plane's), for [`Self::depth_planes`] to switch on.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn depth_setup(&mut self) {
+        use rp_drv_mbx_display::layers::{Layer, VideoFormat, VideoPlane, reg as lreg};
+        let plane = VideoPlane::new(VideoFormat::Rgb565, W, H, self.l.work + SCREEN_BYTES);
+        let regs = &mut self.e.regs;
+        let gamma = regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
+        let v = regs.read32(lreg::VSCADR);
+        regs.write32(lreg::VSCADR, v & !(1 << 31));
+        let c = regs.read32(lreg::VOVRCLK);
+        regs.write32(lreg::VOVRCLK, c | 1);
+        regs.write32(lreg::BGCOLOR, 0);
+        for (offset, value) in plane.registers(Layer::SOLO, gamma) {
+            if offset != lreg::VSCADR {
+                regs.write32(offset, value);
+            }
+        }
+    }
+
+    /// The planes for an opening in depth's frame, written with its flip
+    /// (all of it on the flip lines: the graphics plane's new picture, its
+    /// place over the video plane and both alphas show from the same
+    /// refresh): the leaving screen's picture on the video plane in the
+    /// bottom slot, its alpha its brightness over the black background
+    /// colour; the graphics plane in the middle slot, its alpha the
+    /// arriving screen's opacity (P9c's arrangement, proven on the X51v
     /// 2026-10-24 with the graphics plane at alpha 0: `docs/hw/2700g.md`).
     /// Returns the graphics plane's `GSCADR` for `scadr`.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn depth_planes(&mut self, scadr: u32) -> u32 {
-        use rp_drv_mbx_display::layers::{
-            Blend, Layer, Slot, VideoFormat, VideoPlane, reg as lreg,
-        };
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot, reg as lreg};
         let Some(d) = self.depth else {
             return Self::solo(scadr);
         };
@@ -1779,29 +2042,16 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             slot: Slot::Middle,
             blend: Blend::Global(rp_draw::depth::alpha(q)),
         };
-        let under = Layer {
-            slot: Slot::Bottom,
-            blend: Blend::Global(rp_draw::depth::dim(q)),
-        };
-        if d.shown {
-            self.depth_alphas(q);
-        } else {
-            // The video plane on, as the look's fade puts it on (the
-            // stream off, the overlay clock, its registers, the stream
-            // last), over black.
-            let plane = VideoPlane::new(VideoFormat::Rgb565, W, H, self.l.work + SCREEN_BYTES);
+        if !d.shown {
+            let under = Layer {
+                slot: Slot::Bottom,
+                blend: Blend::Global(rp_draw::depth::dim(q)),
+            };
+            let from = (self.l.work + SCREEN_BYTES) / 16;
             let regs = &mut self.e.regs;
-            let gamma = regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
-            let v = regs.read32(lreg::VSCADR);
-            regs.write32(lreg::VSCADR, v & !(1 << 31));
-            let c = regs.read32(lreg::VOVRCLK);
-            regs.write32(lreg::VOVRCLK, c | 1);
-            regs.write32(lreg::BGCOLOR, 0);
             let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
             regs.write32(rp_drv_mbx_display::reg::GBBASE, over.bbase(g));
-            for (offset, value) in plane.registers(under, gamma) {
-                regs.write32(offset, value);
-            }
+            regs.write32(lreg::VSCADR, under.scadr(1 << 31 | from as u32));
             // The motion's clock starts as it first shows.
             self.depth = Some(Depth {
                 shown: true,
@@ -1809,11 +2059,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 ..d
             });
         }
+        self.depth_alphas(q);
         over.scadr(scadr)
     }
 
     /// Both planes' alphas for `q` of the way (register writes only; the
-    /// caller is in the blanking).
+    /// caller is on the flip lines).
     fn depth_alphas(&mut self, q: u8) {
         use rp_drv_mbx_display::layers::reg as lreg;
         let regs = &mut self.e.regs;
@@ -1831,7 +2082,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     /// The opening in depth's alphas for this refresh, between its frames
     /// (the fade and the dimming run at every refresh; the sizes change
-    /// with its frames). The caller is in the blanking. `false`: no opening
+    /// with its frames). The caller is on the flip lines. `false`: no opening
     /// is on the planes.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
@@ -1876,15 +2127,33 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.depth.is_some()
     }
 
+    /// Whether drawing `frame` ends an opening in depth on the planes
+    /// ([`Self::depth_end`]): any but its own frames (the same way: one
+    /// turned round starts again) and its landing.
+    #[must_use]
+    pub fn ends_depth(&self, frame: &Frame) -> bool {
+        let Some(d) = self.depth.filter(|d| d.shown) else {
+            return false;
+        };
+        !frame.cmds().any(|c| match *c {
+            Cmd::Layers { op } => match op {
+                LayerOp::Show { .. } | LayerOp::Land => true,
+                LayerOp::Depth { back, .. } => back == d.back,
+                LayerOp::Capture { .. } => false,
+            },
+            _ => false,
+        })
+    }
+
     /// Ends an opening in depth now (something else needs the video
-    /// plane): the planes put back in the blanking; the screen is then the
-    /// near layer as last drawn until the caller's frame, drawn whole.
+    /// plane): the planes put back on the flip lines; the screen is then the
+    /// near layer as last drawn until the caller's frame, drawn whole. A
+    /// caller already on those lines doesn't wait.
     pub fn depth_end(&mut self) {
         if self.depth.is_some() {
-            let t = (self.now)();
-            while !rp_drv_mbx_display::in_blanking(&mut self.e.regs)
-                && self.us_since(t) < FLIP_WAIT_US
-            {}
+            if self.depth_shown() {
+                let _ = self.wait_lines(rp_drv_mbx_display::flip_start);
+            }
             self.depth_off();
             self.depth_next = false;
         }
@@ -1899,11 +2168,11 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     /// The planes back to the graphics plane alone (opaque, bottom slot;
     /// the video plane off and parked), if an opening in depth had them.
-    /// The caller is in the blanking, or about to draw the screen whole.
+    /// The caller is on the flip lines, or about to draw the screen whole.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn depth_off(&mut self) {
-        if self.depth.take().is_some_and(|d| d.shown) {
+        if self.depth.take().is_some_and(|d| d.shown || d.placed) {
             let regs = &mut self.e.regs;
             let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
             regs.write32(
@@ -2286,38 +2555,54 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// drawn darkened to the rest, the two added. Four blits with one small
     /// ramp picture and no pixel of the CPU's (it would read the page back
     /// from the 2700G's memory, 4 ms an edge).
+    // Four blits built once an edge, no pixel loop once the ramps stand:
+    // built small (unrolled, it cost rp-scene 896 bytes).
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn fade(&mut self, dst: usize, (r, dim, up): (Rect, Argb, bool), t: Rect) {
         if t.is_empty() || r.h > rp_draw::FADE_H {
             return;
         }
         // Black, its alpha `fade_alpha` of the row: downward, then upward
-        // (which is also what is left of the other: the two add to 255).
-        // Keys ending in 3: no picture's.
+        // (which is also what is left of the other: the two add to 255),
+        // then the page aside. Keys ending in 3: no picture's.
+        const KEYS: [usize; 3] = [3, 7, 11];
         let rows = usize::from(rp_draw::FADE_H);
         let bytes = rows * STRIDE;
-        let mut ramp = [0; 2];
-        for (way, at) in ramp.iter_mut().enumerate() {
-            let key = way << 2 | 3;
-            let Some(a) = self.cached(key).or_else(|| {
-                let a = self.reserve(key, bytes)?;
-                for k in 0..rows {
+        let mut at = [0; 3];
+        // Room made for one can empty a cache this frame's own pictures fill
+        // and lie over another just asked for: then all three again, which
+        // the emptied cache has room for.
+        let mut held = false;
+        for _ in 0..2 {
+            for (way, (a, key)) in at.iter_mut().zip(KEYS).enumerate() {
+                if let Some(kept) = self.cached(key) {
+                    *a = kept;
+                    continue;
+                }
+                let Some(new) = self.reserve(key, bytes) else {
+                    return;
+                };
+                *a = new;
+                for k in 0..if way < 2 { rows } else { 0 } {
                     let row = if way == 0 { k } else { rows - 1 - k };
                     let line = [rp_draw::fade_alpha(row as u16) << 24; 48];
                     for x in (0..STRIDE).step_by(4 * line.len()) {
-                        self.mem.store(a + k * STRIDE + x, &line);
+                        self.mem.store(new + k * STRIDE + x, &line);
                     }
                 }
                 self.mem.sync();
-                Some(a)
-            }) else {
-                return;
-            };
-            *at = a;
+            }
+            held = KEYS.iter().zip(at).all(|(&k, a)| self.cached(k) == Some(a));
+            if held {
+                break;
+            }
         }
-        let Some(aside) = self.cached(11).or_else(|| self.reserve(11, bytes)) else {
+        if !held {
             return;
-        };
+        }
+        let [down, back, aside] = at;
+        let ramp = [down, back];
         // (the page copied aside where a whole screen's row `r.y` would be)
         let page = aside.wrapping_sub(usize::from(r.y) * STRIDE);
         self.under(page, t, false);
@@ -2625,6 +2910,45 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 *o = 0;
             }
         }
+        for m in &mut self.more {
+            if usize::from(m.slot) == k + 1 {
+                *m = Past::NONE;
+            }
+        }
+    }
+
+    /// Room made for a glyph of slot `slot`: the pair drawn with longest
+    /// ago dropped, or, with this frame's own filling the memory, the
+    /// engine let finish and every pair's glyphs dropped.
+    fn glyph_room(&mut self, slot: usize) {
+        if let Some(o) = self.oldest_atlas(Some(slot)) {
+            self.drop_atlas(o);
+            return;
+        }
+        self.wait();
+        for o in 0..ATLASES {
+            if o != slot && self.atlases[o].is_some() {
+                self.drop_atlas(o);
+            }
+        }
+        if let Some(b) = self.atlases[slot] {
+            self.drop_atlas(slot);
+            self.last.atlases_evicted -= 1;
+            self.atlases[slot] = Some(Atlas::new(b.font, b.color, b.used));
+        }
+    }
+
+    /// Where the letter with `key` is, uploaded for slot `slot`; `None`
+    /// when it isn't yet.
+    fn uploaded(&self, slot: usize, key: u16) -> Option<usize> {
+        let at = match key.checked_sub(rp_draw::letters::MORE) {
+            None => self.atlases[slot]?.at[usize::from(key)],
+            Some(i) => {
+                let is = |m: &&Past| usize::from(m.slot) == slot + 1 && u16::from(m.idx) == i;
+                self.more.iter().find(is)?.at
+            }
+        };
+        (at != 0).then(|| self.l.glyphs.0 + (usize::from(at) - 1) * 16)
     }
 
     /// The slot of the pair drawn with longest ago that this frame doesn't
@@ -2643,19 +2967,23 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             .map(|(_, k)| k)
     }
 
-    /// Glyph `idx` of `font` in slot `slot`'s colour: its address in 2700G
+    /// `g`, the letter with `key` in its font, in slot `slot`'s colour: its address in 2700G
     /// memory, uploaded first if this pair hasn't drawn it before. A small
     /// glyph goes into the pair's open chunk if it fits, else into a free
     /// chunk that becomes the open one; a big one into a run of free
     /// chunks. With none free, the pairs drawn with longest ago give theirs
     /// up one at a time; if this frame's own glyphs fill the memory, the
     /// engine is let finish and every other pair is dropped.
-    fn glyph_at(&mut self, slot: usize, font: &'static rp_draw::Font, idx: usize) -> Option<usize> {
-        let g = font.glyphs.get(idx)?;
-        let a = self.atlases[slot]?;
-        if a.at[idx] != 0 {
-            return Some(self.l.glyphs.0 + (usize::from(a.at[idx]) - 1) * 16);
+    fn glyph_at(&mut self, slot: usize, g: &rp_draw::Letter, key: u16) -> Option<usize> {
+        if let Some(at) = self.uploaded(slot, key) {
+            return Some(at);
         }
+        let past = key.checked_sub(rp_draw::letters::MORE);
+        // (again until one is free: the oldest pair may hold none of them)
+        while past.is_some() && self.more.iter().all(|m| m.slot != 0) {
+            self.glyph_room(slot);
+        }
+        let a = self.atlases[slot]?;
         let glow = a.font & 1 == 1;
         let pad = if glow {
             2 * usize::from(rp_draw::GLOW_PAD)
@@ -2663,12 +2991,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             0
         };
         let (w, h) = (usize::from(g.w) + pad, usize::from(g.h) + pad);
-        let cover_w = if g.sub == 0 {
-            w - pad
-        } else {
-            (w - pad).saturating_sub(1)
-        };
-        if w == pad || h == pad || w > 256 || g.cover.len() < cover_w * (h - pad) {
+        if w == pad || h == pad || w > 256 || !g.whole() {
             return None;
         }
         // a glow mask as 4 bpp coverage, its rows whole words (8 px): an
@@ -2689,23 +3012,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 if let Some(i) = free_run(&self.chunk_owner, n, k) {
                     break i;
                 }
-                if let Some(o) = self.oldest_atlas(Some(slot)) {
-                    self.drop_atlas(o);
-                } else {
-                    // This frame's own glyphs fill the memory: let the
-                    // engine finish what's queued, then start again.
-                    self.wait();
-                    for o in 0..ATLASES {
-                        if o != slot && self.atlases[o].is_some() {
-                            self.drop_atlas(o);
-                        }
-                    }
-                    if let Some(b) = self.atlases[slot] {
-                        self.drop_atlas(slot);
-                        self.last.atlases_evicted -= 1;
-                        self.atlases[slot] = Some(Atlas::new(b.font, b.color, b.used));
-                    }
-                }
+                self.glyph_room(slot);
             };
             for o in &mut self.chunk_owner[first..first + k] {
                 *o = slot as u8 + 1;
@@ -2721,7 +3028,17 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if k == 1 && off / GCHUNK == usize::from(b.open) {
             b.fill = (off % GCHUNK + bytes) as u16;
         }
-        b.at[idx] = (off / 16 + 1) as u16;
+        let at = (off / 16 + 1) as u16;
+        match past {
+            None => b.at[usize::from(key)] = at,
+            Some(i) => {
+                *self.more.iter_mut().find(|m| m.slot == 0)? = Past {
+                    slot: slot as u8 + 1,
+                    idx: i as u8,
+                    at,
+                };
+            }
+        }
         let color = b.color;
         let (rgb, alpha) = (color & 0x00FF_FFFF, color >> 24);
         let at = self.l.glyphs.0 + off;
@@ -2755,16 +3072,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 }
                 self.mem.store(at + y * stride4, &buf[..words]);
             }
-        } else if g.sub == 0 {
-            for (i0, cover) in g.cover[..w * h].chunks(CHUNK).enumerate() {
-                for (p, &c) in buf.iter_mut().zip(cover) {
-                    *p = div255(alpha * u32::from(c)) << 24 | rgb;
-                }
-                self.mem.store(at + 4 * CHUNK * i0, &buf[..cover.len()]);
-            }
         } else {
-            // Moved by quarter pixels (R565): each row mixed, then
-            // stored as any glyph's.
+            // each row made (a cloud moved by quarter pixels, R565; a
+            // letter's two pixels a byte), then stored
             let mut row = [0u8; 256];
             for y in 0..h {
                 g.row_into(y, &mut row);
@@ -3008,31 +3318,38 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     }
 
     /// Under an Aero panel's corner (the owner, 2026-12-05: "weird right
-    /// angles on all 4 corners ... these need to be blended in"): the body
-    /// sits on the frost, but a corner's square sat on the sharp wallpaper,
-    /// so each showed as a square of another tone. Now the frost goes under
-    /// the whole square and the sharp wallpaper back only where the corner
-    /// is wholly clear (outside its curve): the glass inside the curve
-    /// matches the body, the wallpaper outside it the screen: a copy a row
-    /// where the corner is clear (a 12 px corner: seven).
+    /// angles on all 4 corners ... these need to be blended in"): the frost
+    /// inside its curve, as under the body beside it, and nothing outside:
+    /// what the frame drew there stays, and the curve's own edge blends
+    /// over it. (The whole square had the frost and then the bare backdrop
+    /// back outside the curve: a dark wedge at every corner of a key on a
+    /// card and of a card on a page's wash, the owner's photo of kit 20,
+    /// 2026-12-25.) It ends on the line the 3D core cuts a moving panel's
+    /// corner by (`rp_draw::corner_line`), so nothing changes there as a
+    /// page stops: a copy a row down the line, one for the rows past it.
+    /// `right` and `bottom` say which corner of radius `k` it is.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
-    fn frost_corner(&mut self, dst: usize, x: u16, y: u16, img: &rp_draw::Image, clip: Rect) {
-        let sq = rp_draw::across(x, y, img.w, img.h).intersect(&clip);
-        if sq.is_empty() {
-            return;
-        }
-        self.frost_under(dst, sq);
-        let w = usize::from(img.w);
-        for (ry, row) in img.px.chunks_exact(w.max(1)).enumerate() {
-            let lead = row.iter().position(|&p| p >> 24 != 0).unwrap_or(w);
-            let last = row.iter().rposition(|&p| p >> 24 != 0).map_or(w, |k| k + 1);
-            for (x0, n) in [(0, lead), (last, w - last)] {
-                let t = rp_draw::across(x.wrapping_add(x0 as u16), y + ry as u16, n as u16, 1)
-                    .intersect(&clip);
-                if n > 0 && !t.is_empty() {
-                    self.wallpaper(dst, t);
-                }
+    fn frost_corner(
+        &mut self,
+        dst: usize,
+        (x, y, k): (u16, u16, u16),
+        (right, bottom): (bool, bool),
+        clip: Rect,
+    ) {
+        let cut = rp_draw::corner_line(k).max(1) - 1;
+        for row in 0..=cut {
+            let h = if row < cut { 1 } else { k - cut };
+            let off = rp_draw::corner_from(k, row);
+            let t = rp_draw::across(
+                if right { x } else { x.wrapping_add(off) },
+                if bottom { y + k - row - h } else { y + row },
+                k - off,
+                h,
+            )
+            .intersect(&clip);
+            if !t.is_empty() {
+                self.frost_under(dst, t);
             }
         }
     }
@@ -3105,7 +3422,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                             && self.frost_rows == H
                             && !rp_draw::on_drawn(frame, c, r, false)
                         {
-                            self.frost_corner(dst, x, y, img, clip);
+                            let k = art.radius;
+                            let far = (
+                                x == r.right().wrapping_sub(k),
+                                y == r.bottom().wrapping_sub(k),
+                            );
+                            self.frost_corner(dst, (x, y, k), far, clip);
                         }
                         self.corner(art, x, y, img, clip, dst);
                     }
@@ -3309,19 +3631,15 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         let pad = if glow { rp_draw::GLOW_PAD } else { 0 };
         let four = four_bpp(glow, color);
         let mut pen = x;
-        for &ch in text {
-            let Some(g) = font.glyph(ch) else {
-                continue;
-            };
+        for (key, g) in font.letters(text) {
             let gx = pen + i32::from(g.left) - i32::from(pad);
             let gy = baseline - i32::from(g.top) - i32::from(pad);
             pen += i32::from(g.advance);
-            let idx = usize::from(ch - font.first);
             let p2 = 2 * u16::from(pad);
             let (w, h) = (u16::from(g.w) + p2, u16::from(g.h) + p2);
             // Uploaded only if some of it shows.
             if let Some((to, sx, sy)) = place(w, h, gx, gy, clip) {
-                let Some(at) = self.glyph_at(k, font, idx) else {
+                let Some(at) = self.glyph_at(k, &g, key) else {
                     continue;
                 };
                 if four {
@@ -3374,6 +3692,8 @@ const fn four_bpp(glow: bool, color: Argb) -> bool {
 struct Depth {
     /// Closing: layer B rises under layer A leaving.
     back: bool,
+    /// The video plane is set up for it, unseen ([`Mbx2dRenderer::depth_place`]).
+    placed: bool,
     /// The planes show it (its first frame flipped); its clock runs.
     shown: bool,
     /// When it first showed (the renderer's ticks).
@@ -3420,6 +3740,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 self.depth_off();
                 Depth {
                     back: back_way,
+                    placed: false,
                     shown: false,
                     since: 0,
                     far: None,
@@ -3481,11 +3802,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.depth = Some(d);
         self.depth_next = true;
         self.layer_held = [None; 2];
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         self.pending = Some((back, n, (self.now)()));
         self.pending_whole = false;
         self.pending_dropped = self.dropping;
@@ -3618,11 +3935,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if !band_on.is_empty() {
             self.copy_as(narrow(dst), narrow(inner), band_on);
         }
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         self.pending = Some((back, n, (self.now)()));
         let landing = card.is_none();
         // What the picture holds once this lands (nothing after a frame
@@ -4178,12 +4491,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // Queued even for a dropped frame: when it lands, the engine has
         // caught up (no reset needed); if it never does, `draw`'s wait
         // counts a stall and resets.
-        let n = self.e.next_fence();
-        let fence = cmd::fence(self.l.fence, n);
-        self.last.words += fence.len() as u32;
-        if self.e.submit(&fence).is_err() && !self.dropping {
-            self.drop_frame();
-        }
+        let n = self.seal();
         if self.dropping {
             // Its partial work may be in the background or a cached area
             // (marked made as the frame went on), and in the picture: all

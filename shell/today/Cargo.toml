@@ -14,6 +14,10 @@ rp-net = { path = "../../services/net" }
 rp-app = { path = "../../apps/api" }
 # The music player, its own crate (R787a)
 rp-player = { path = "../player" }
+# The run log's words kept on the PC (os-slim F10).
+rp-log-macro = { path = "../../lib/log-macro" }
+# The music decoders' call, as the shell makes it to their program (os-slim F5).
+rp-decode-call = { path = "../../lib/decode-call" }
 # Also on the host: the music player converts every rate with the mixer's
 # resampler (R758), and its tests run here.
 rp-audio = { path = "../../services/audio" }
@@ -46,6 +50,8 @@ rp-kernel-pe = { path = "../../kernel/pe" }
 # the PC too).
 rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
 rp-drv-battmeter = { path = "../../drivers/battmeter" }
+# The buttons' scans kept for the loop (`keytrack`), tested on the PC too.
+rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
 # The music player's decoder (R708): the engine is tested on the PC too,
 # so every target has it.
 rp-mp3 = { path = "../../lib/mp3" }
@@ -62,13 +68,22 @@ rp-draw = { path = "../../drivers/draw" }
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 
 [dev-dependencies]
+rp-hal-mock = { path = "../../hal/mock" }
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 rp-fat = { path = "../../kernel/fat", features = ["std"] }
+# Bluetooth's shared folder on a card image (`btshare`, R1162).
+rp-bt = { path = "../../services/bt" }
 rp-mbx-render = { path = "../../drivers/mbx-render", features = ["model"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
 # TLS under Music's https stations (K12b)
-rp-tls = { path = "../../lib/tls" }
+# The relay and TLS's program's requests only (os-slim F6): rustls and
+# its heap are the program's (services/tls).
+rp-tls-relay = { path = "../../lib/tls-relay" }
+# Videos (R1111, ADR-0042): the film engine's call and the 2700G decoder's
+# driver; the engine itself is its own program (services/film).
+rp-video = { path = "../../services/video" }
+rp-drv-mved = { path = "../../drivers/mved" }
 rp-image = { path = "../../boot/image" }
 rp-graphics = { path = "../../services/graphics" }
 rp-mbx3d-render = { path = "../../drivers/mbx3d-render" }
@@ -78,7 +93,7 @@ rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }
 # The kernel under the shell (O4a): its map, its frames, Game Mode.
 rp-kernel-os = { path = "../../kernel/os" }
-rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
+rp-drv-switches = { path = "../../drivers/switches" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }
 rp-drv-pxa-udc = { path = "../../drivers/pxa-udc" }
@@ -94,6 +109,9 @@ rp-audio-x51v = { path = "../../services/audio-x51v" }
 rp-bt = { path = "../../services/bt" }
 rp-bt-x51v = { path = "../../services/bt-x51v" }
 rp-devdb = { path = "../../services/devdb" }
+# USB keyboards and mice (ADR-0033 R4): in RP_TODAY_USB_HOST images only
+rp-usbhost = { path = "../../services/usbhost" }
+rp-drv-pxa-uhc = { path = "../../drivers/pxa-uhc" }
 rp-hid = { path = "../../services/hid" }
 # ADR-0029's generator for pairing (a keyboard's PIN, the device key, each
 # bond file's nonce), seeded from source A on first need

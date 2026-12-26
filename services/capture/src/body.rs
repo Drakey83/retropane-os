@@ -231,6 +231,20 @@ pub fn put_font(f: &Font, o: &mut dyn Out) {
             }
         }
     }
+    // The letters past ASCII as they are kept (R1128), after what every
+    // earlier recording ends with: one without them has none.
+    if let Some(m) = f.more {
+        o.var(m.codes.len() as u32);
+        for (&c, e) in m.codes.iter().zip(m.extras) {
+            o.var(u32::from(c));
+            o.var(u32::from(e.at));
+            for b in [e.w, e.h, e.left as u8, e.top as u8, e.advance, e.base] {
+                o.u8(b);
+            }
+        }
+        o.var(m.cover.len() as u32);
+        o.put(m.cover);
+    }
 }
 
 /// An image whole: its size and pixels.

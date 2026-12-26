@@ -1,5 +1,7 @@
 //! The map and the pool.
 
+extern crate std;
+
 use super::*;
 
 #[test]
@@ -180,4 +182,92 @@ fn the_lists_on_die_lie_inside_the_safe_region_after_screen_0() {
     assert!(l.size >= 64 * 1024, "room for a frame's lists: {}", l.size);
     // The whole on-die rest after screen 0: 104 KiB (R23, 2026-10-30).
     assert_eq!(l.size, 104 * 1024);
+}
+
+/// R1111 (ADR-0042 decision 17): whatever was opened and closed before, in
+/// whatever order, a film gets its frames once what can be made again gave
+/// way (`rp-today`'s film.rs `take`); its full screen's bar never asks.
+#[test]
+fn a_film_s_frames_fit_after_any_history() {
+    // What the shell's clients hold (bytes): the ring's band, glows and
+    // plain cards, which stay; its faces; the open apps' pictures and the
+    // one just left, whole; Today's three pages.
+    const STAYS: [u32; 12] = [
+        1024 * 288,
+        8192,
+        8192,
+        8192,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+    ];
+    const FACE: u32 = 512 * 288;
+    const PAGES: [u32; 3] = [1024 * 640, 1024 * 2304, 1024 * 1152];
+    let mut seed = 1u32;
+    let mut dice = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    let (mut faces_too, mut short) = (0, 0);
+    for _ in 0..20_000 {
+        let mut p = Pool::new(POOL);
+        // (the band first, while the pool is whole; the small ones are made
+        // again whenever the look changes)
+        p.alloc(STAYS[0], 128).unwrap();
+        let mut stays: std::vec::Vec<(u32, u32)> = STAYS[1..]
+            .iter()
+            .map(|&n| (p.alloc(n, 128).unwrap(), n))
+            .collect();
+        // Slots: 8 faces, the apps, the whole picture, the pages.
+        let size = |k: usize| match k {
+            0..24 => FACE,
+            24 => 1024 * 576,
+            _ => PAGES[k - 25],
+        };
+        let mut held = [None; 28];
+        for _ in 0..dice(120) {
+            let k = dice(28);
+            match held[k].take() {
+                Some(at) => assert!(p.free(at, size(k))),
+                None => held[k] = p.alloc(size(k), 128),
+            }
+            if dice(30) == 0 {
+                for s in &mut stays {
+                    assert!(p.free(s.0, s.1));
+                }
+                for s in &mut stays {
+                    s.0 = p.alloc(s.1, 128).unwrap();
+                }
+            }
+        }
+        for (each, fixed) in [(0x2_D000, 1), (0x8_7000, 0)] {
+            let mut p = p.clone();
+            let mut held = held;
+            let mut n = fixed;
+            for (step, slots) in [0..0, 25..28, 8..25, 0..8].into_iter().enumerate() {
+                for k in slots {
+                    if let Some(at) = held[k].take() {
+                        assert!(p.free(at, size(k)));
+                    }
+                }
+                while n < 6 && p.alloc(each, 4096).is_some() {
+                    n += 1;
+                }
+                if n >= 5 + usize::from(step < 2) {
+                    faces_too += usize::from(step == 3);
+                    break;
+                }
+            }
+            short += usize::from(n < 5);
+        }
+    }
+    assert_eq!(short, 0, "films with too few frames");
+    std::eprintln!("the ring's faces gave way {faces_too} times in 40000 films");
 }

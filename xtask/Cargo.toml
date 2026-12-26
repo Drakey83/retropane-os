@@ -22,7 +22,8 @@ rp-app-settings = { path = "../apps/settings" }
 rp-app-wireless = { path = "../apps/wireless" }
 rp-app-home = { path = "../apps/home" }
 rp-app-music = { path = "../apps/music" }
-rp-weather = { path = "../shell/weather" }
+rp-app-videos = { path = "../apps/videos" }
+rp-weather = { path = "../shell/weather", features = ["pc"] }
 serde_json = "1"
 rp-drv-mbx-display = { path = "../drivers/mbx-display" }
 rp-drv-mbx3d = { path = "../drivers/mbx3d" }
@@ -32,6 +33,8 @@ rp-graphics = { path = "../services/graphics" }
 rp-shell = { path = "../shell/core" }
 rp-pim = { path = "../shell/pim" }
 rp-today = { path = "../shell/today" }
+rp-player = { path = "../shell/player" }
+rp-hublink = { path = "../lib/hublink" }
 rp-display-cal = { path = "../boot/display-cal" }
 rp-looks = { path = "../boot/looks" }
 rp-screen-measure = { path = "../boot/screen-measure" }
@@ -45,6 +48,7 @@ rp-hal-api = { path = "../hal/api" }
 rp-crypto = { path = "../lib/crypto" }
 # the bonded keyboard's sealed bond on the OS's card (emu-today-bt, R667)
 rp-bt = { path = "../services/bt" }
+rp-wifi-x51v = { path = "../services/wifi-x51v" }
 rp-wlan = { path = "../services/wlan", features = ["authenticator"] }
 rp-net = { path = "../services/net" }
 rp-kernel-pe = { path = "../kernel/pe" }

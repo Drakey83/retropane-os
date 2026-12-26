@@ -63,6 +63,8 @@ pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     heap: Break,
     /// The most MiB of heap said so far (the large blocks' lines: new highs only).
     heap_peak: usize,
+    /// R1043: the most bytes of heap ever in use (said whole at the end).
+    heap_peak_bytes: usize,
     /// Reads the OS timer's counter (3.25 MHz).
     ticks: fn() -> u32,
     clock: Micros,
@@ -223,6 +225,7 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
             console,
             heap,
             heap_peak: 0,
+            heap_peak_bytes: 0,
             ticks,
             clock: Micros::starting_at(ticks()),
             sound: None,
@@ -509,6 +512,7 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
     fn grow(&mut self, by: isize) -> Option<usize> {
         let before = self.heap.used();
         let got = self.heap.grow(by);
+        self.heap_peak_bytes = self.heap_peak_bytes.max(self.heap.used());
         // The heap's size is said on the console as it passes each MiB,
         // and when a request is refused: a run's log is where a program's
         // memory is read from (a game that runs out says only that it did).
@@ -535,6 +539,7 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
 
     fn big_alloc(&mut self, size: usize) -> Option<usize> {
         let got = self.heap.big_alloc(size);
+        self.heap_peak_bytes = self.heap_peak_bytes.max(self.heap.used());
         if got.is_some() {
             let now = (self.clock.at((self.ticks)()) / 1_000) as u32;
             let used = self.heap.used();
@@ -935,6 +940,12 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
                 );
             }
         }
+        // R1043: the heap's peak to the KiB (the MiB lines only bound it)
+        let _ = writeln!(
+            Line(&mut self.console),
+            "heap: the peak {} KiB",
+            self.heap_peak_bytes / 1024
+        );
         // What the card still owes of the program's files, first (R431).
         if let Some(upkeep) = self.upkeep {
             upkeep(self.files.device(), true);

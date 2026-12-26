@@ -52,6 +52,10 @@ pub struct Service {
     battery: Mutex<Option<(u8, bool)>>,
     /// The X51v's screen recordings coming over the link (R842).
     incoming: Mutex<crate::recordings::Incoming>,
+    /// Internet radio's stations and their sleeves (R1013, R1014).
+    radio: crate::radio::Directory,
+    /// R1022: the station played here for the X51v, if one is.
+    station: Arc<crate::radio::play::Radio>,
 }
 
 /// Pages remembered.
@@ -104,6 +108,8 @@ impl Service {
             live: Arc::default(),
             battery: Mutex::new(None),
             incoming: Mutex::new(crate::recordings::Incoming::new(videos)),
+            radio: crate::radio::Directory::default(),
+            station: Arc::default(),
         }
     }
 
@@ -216,6 +222,10 @@ impl Service {
     /// # Errors
     /// No such list, not signed in, or Spotify refused.
     pub fn page(&self, query: &str) -> Result<String, String> {
+        // the radio's (R1014): no Spotify sign-in needed
+        if query.starts_with("r=") {
+            return self.radio.page(query);
+        }
         let (list, from) = List::asked(query).ok_or("no such list")?;
         self.list(&list, from)
     }
@@ -298,8 +308,32 @@ impl Service {
     pub fn answer(&self, ask: &Do<'_>) -> Said {
         let said = match *ask {
             Do::Page(q) => self.page(q).map(|t| Some((Kind::Page, t.into_bytes()))),
-            Do::Cover(u) => Self::cover(u).map(|b| Some((Kind::Cover, b))),
-            Do::Play { uri, of } => self.play(uri, of).map(|()| None),
+            Do::Cover(u) => match u.strip_prefix("radio:") {
+                Some(id) => self.radio.sleeve(id),
+                None => Self::cover(u),
+            }
+            .map(|b| Some((Kind::Cover, b))),
+            // R1022: a station of the dial's, played here down the link
+            Do::Play { uri, .. } if uri.starts_with("radio:") => {
+                self.play_station(&uri["radio:".len()..]).map(|()| None)
+            }
+            Do::Play { uri, of } => {
+                self.station.tune(None);
+                self.play(uri, of).map(|()| None)
+            }
+            // (a station is live: no next, back, seek or modes; held and
+            // let go by the X51v's own sound, which the link follows)
+            Do::Pause
+            | Do::Resume
+            | Do::Next
+            | Do::Prev
+            | Do::Seek(_)
+            | Do::Shuffle(_)
+            | Do::Repeat(_)
+                if self.station.on() =>
+            {
+                Ok(None)
+            }
             Do::Add { uri, to } => self
                 .add(uri, to)
                 .map(|t| Some((Kind::Page, t.into_bytes()))),
@@ -325,6 +359,32 @@ impl Service {
             }
         };
         said.unwrap_or_else(|why| Some((Kind::No, why.into_bytes())))
+    }
+
+    /// R1022: station `id` played here for the X51v, Spotify paused.
+    fn play_station(&self, id: &str) -> Result<(), String> {
+        let s = self.radio.station(id)?;
+        lock(&self.to).extend(commands(&Do::Pause));
+        log(&format!("radio: {} played here for the X51v", s.name));
+        self.station.tune(Some(crate::radio::play::Tuned {
+            id: s.id,
+            url: s.url,
+            name: s.name,
+            ..crate::radio::play::Tuned::default()
+        }));
+        Ok(())
+    }
+
+    /// The station's sound for the link, if one is asked for (R1022).
+    #[must_use]
+    pub fn station_sound(&self) -> Option<crate::radio::play::Stream> {
+        self.station.sound()
+    }
+
+    /// A count that moves when the link's sound is to come from elsewhere.
+    #[must_use]
+    pub fn sound_turn(&self) -> u32 {
+        self.station.turn()
     }
 
     /// `uri` played, then on through `of` (an album's or a playlist's URI),
@@ -423,7 +483,12 @@ impl Service {
     #[must_use]
     pub fn state(&self) -> (String, u32) {
         let p = lock(&self.playing);
-        (p.0.line(now_ms()), p.1)
+        // R1022: a station played here is what plays
+        let moved = p.1.wrapping_add(self.station.changes());
+        match self.station.line() {
+            Some(line) => (line, moved),
+            None => (p.0.line(now_ms()), moved),
+        }
     }
 
     fn set(&self, f: impl FnOnce(&mut Playing) -> bool) {
@@ -633,11 +698,18 @@ pub fn fitted_cover(jpeg: &[u8]) -> Result<Vec<u8>, String> {
     // 10-16 KB (measured on the decoder's test pictures), under a quarter
     // of the X51v's 16-bit panel step (8 levels red and blue, 4 green);
     // 4:2:0, the encoder's video way, stayed 5 off even at quality 100
+    Ok(jpeg_of(&rgb, n))
+}
+
+/// `rgb`, `n` by `n`, as the JPEG Music takes: the best quality that fits
+/// [`COVER_SENT`] (a station's sleeve too, R1013).
+#[must_use]
+pub fn jpeg_of(rgb: &[u8], n: usize) -> Vec<u8> {
     let mut q = 92u8;
     loop {
-        let out = crate::capture::jpeg::encode_full(&rgb, n, n, q);
+        let out = crate::capture::jpeg::encode_full(rgb, n, n, q);
         if out.len() <= COVER_SENT || q <= 40 {
-            return Ok(out);
+            return out;
         }
         q -= 8;
     }

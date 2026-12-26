@@ -1,10 +1,10 @@
 # ADR-0036: Card file systems (exFAT, FAT32, FAT16, FAT12) and formatting on the device
 
-- **Status:** Proposed (2026-10-25). Built and checked on the PC on the
-  owner's instruction ("build what I asked ... plan first, then build and
-  check on the PC; ask me before anything runs on the Axim"); the votes
-  below are open, each built with the default marked **(default)** so a
-  different vote changes a constant, not the design.
+- **Status:** **Accepted 2026-12-25: Claude's call (the owner's delegation
+  2026-11-30)**, with the four choices below at their defaults (Q1 A, Q2 A,
+  Q3 A, Q4 A): technical decisions that change nothing's look, built and
+  proven on the X51v (c7d77f3f); the owner can reopen any of them.
+  Proposed 2026-10-25, on the owner's instruction ("build what I asked").
 - **Date:** 2026-10-25
 - Reminders: R45 (formatting), R26 (old cards: FAT16, exFAT's first real
   card), R29 (the formatter's design points), R21 and R46 (later users).
@@ -150,8 +150,9 @@ that every layout `mkfs` writes is mounted, written and checked by
   size); the FAT padded so the data area starts on that boundary. Pros:
   each cluster sits inside one erase block; the SD Association's
   formatter does this, Windows doesn't. Cons: up to 4 MiB unused.
-  The SD card's own AU size (its SD status, ACMD13) is not read yet: a
-  follow-up (it replaces the guess, the code takes the value as input).
+  The SD card's own AU size (its SD status, ACMD13) is read
+  (`SdCard::allocation_unit`) and replaces the guess where the card gives
+  one and the layout takes it.
 - B: Windows' 1 MiB start, data area unaligned.
 
 **Q4. A card that holds boot files (the SD card's loader and HaRET, the

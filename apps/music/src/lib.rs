@@ -15,6 +15,8 @@
 //! never ran, alive only in the previews).
 
 #![no_std]
+// R1014: the radio's cold pages built small (ADR-0005)
+#![feature(optimize_attribute)]
 #![forbid(unsafe_code)]
 
 use rp_app::kit::{self, FOCUS, KeyState, TEXT};
@@ -27,10 +29,13 @@ use shared::*;
 #[doc(hidden)]
 pub mod cloud;
 mod cloud_view;
+mod dial_art;
 #[doc(hidden)]
 pub mod flow;
 #[doc(hidden)]
 pub mod library;
+/// R1062: a song's synced lyrics (`.lrc`).
+pub mod lyrics;
 #[doc(hidden)]
 pub mod media;
 #[doc(hidden)]
@@ -42,6 +47,10 @@ mod music_program;
 pub mod pclib;
 #[doc(hidden)]
 pub mod shared;
+#[doc(hidden)]
+pub mod songs;
+pub mod tuner;
+mod tuner_view;
 
 pub use music_app::{Tab, Target};
 pub use music_program::{MusicApp, Spot};

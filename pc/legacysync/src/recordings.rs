@@ -203,6 +203,10 @@ static MAKING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// ms, from its name (a stream's sound is found by it).
 static STARTED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
+/// How far this PC's clock is ahead of the X51v's (ms), once a stream of
+/// the recording being made has shown it (R1076).
+static LATE: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+
 /// The recording `rpcap`'s video is made next.
 pub fn use_start(rpcap: &std::path::Path) {
     #[cfg(windows)]
@@ -218,16 +222,43 @@ pub fn use_start(rpcap: &std::path::Path) {
     if let Ok(mut s) = STARTED.lock() {
         *s = t;
     }
+    if let Ok(mut l) = LATE.lock() {
+        *l = None;
+    }
 }
 
-/// The streamed sound `t` ms into the recording being made a video.
-fn stream_at(t: u64) -> Option<Vec<u8>> {
+/// The streamed sound `t` ms into the recording being made a video, `at`
+/// ms into its playing, `ms` of it: from the stream kept, and from then on
+/// from this span's own copy (R1081: the streams are kept three days, and
+/// a video made again after that had lost its Spotify).
+fn stream_at(t: u64, at: u64, ms: u64) -> Option<Vec<u8>> {
     let start = (*STARTED.lock().ok()?)?;
+    let name = format!("stream {start} {t}.aac");
+    let kept = songs_kept();
+    if let Some(b) = kept
+        .as_ref()
+        .and_then(|d| std::fs::read(d.join(&name)).ok())
+    {
+        return Some(b);
+    }
+    let b = stream_kept(start, t, at, ms)?;
+    if let Some(d) = kept {
+        keep_song(&d, &name, &b);
+    }
+    Some(b)
+}
+
+fn stream_kept(start: u64, t: u64, at: u64, ms: u64) -> Option<Vec<u8>> {
     #[cfg(windows)]
-    return crate::stream::tee::from(start + t);
+    return crate::stream::tee::from(
+        (start + t).saturating_sub(at),
+        start + t,
+        ms,
+        &mut *LATE.lock().ok()?,
+    );
     #[cfg(not(windows))]
     {
-        let _ = (start, t);
+        let _ = (start, t, at, ms);
         None
     }
 }
@@ -282,17 +313,18 @@ fn make_video_now(
 
 /// R842 (the owner, kit os-0041: "the recorded videos dont have a button
 /// to force render of new videos, also the videos ... are all broken"):
-/// every recording in `to` made a video again now, the one before it
-/// replaced (those made before 2026-12-17 held a screen as one long
-/// sample, which Windows' players showed as jumping stills); a game's
+/// every recording in `to` that has no video yet made one now; a game's
 /// span played from its demos beside it, else from `card` when the X51v's
-/// is here. `said(done, of)` after each; false stops. How many were made.
+/// is here. `only`: the videos picked for Remake (R1079), made again
+/// however new they are, the old one kept until the new one is whole.
+/// `said(done, of)` after each; false stops. How many were made.
 ///
 /// # Errors
 /// `to` can't be read, or a recording can't be made a video.
 pub fn render_again(
     to: &std::path::Path,
     card: Option<&std::path::Path>,
+    only: Option<&[String]>,
     said: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<usize, String> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(to)
@@ -305,16 +337,23 @@ pub fn render_again(
         })
         .collect();
     all.sort();
-    // (2026-12-19: a Render pressed while a recording was being made a
-    // video waited its turn, then deleted the video just made and made it
-    // again; the owner saw the video come and go. Only a recording with no
-    // video, or one older than it or than this program, is made again)
-    let program = std::env::current_exe()
-        .and_then(std::fs::metadata)
-        .and_then(|m| m.modified())
-        .ok();
-    all.retain(|p| !video_current(p, program));
+    // (only a recording that has no video yet: the owner, 2026-12-24,
+    // "render now should only render new videos that have yet to have been
+    // rendered". Until R1081
+    // also every video older than this program: each new LegacySync made
+    // all of them again at one press, "rendering in a never ending loop",
+    // and lost the sound of streams kept no longer. Remake is for those)
+    all.retain(|p| match only {
+        // ("<recording> with game.avi" and "(new)" are the recording's too)
+        Some(names) => p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+            names
+                .iter()
+                .any(|n| n.strip_prefix(s).is_some_and(|r| !r.starts_with(COPY)))
+        }),
+        None => !has_video(p),
+    });
     let mut made = 0;
+    let mut wrong = None;
     for p in &all {
         if !said(made, all.len()) {
             break;
@@ -326,28 +365,74 @@ pub fn render_again(
             .filter(|(_, g)| to.join(format!("{g}.dem")).exists())
             .count();
         let at = card.unwrap_or(to);
-        // the video before it gone first: a failed make leaves none
-        // rather than the broken one
-        for ext in ["mp4", "avi"] {
-            let _ = std::fs::remove_file(p.with_extension(ext));
-        }
-        if let Err(e) = make_video(p, &bytes, &games, demos, at) {
-            eprintln!("legacysync: {} couldn't be made a video: {e}", p.display());
+        // the video before it stays until the new one is whole (R1081)
+        let drop = |but: Option<&std::path::Path>| {
+            for ext in ["mp4", "avi"] {
+                let old = p.with_extension(ext);
+                if but != Some(old.as_path()) {
+                    let _ = std::fs::remove_file(old);
+                }
+            }
+        };
+        let old = ["mp4", "avi"].map(|e| p.with_extension(e));
+        let old = old.into_iter().find(|v| games.is_empty() && v.exists());
+        crate::capture::use_old(old);
+        let new = make_video(p, &bytes, &games, demos, at);
+        crate::capture::use_old(None);
+        match new {
+            Ok(new) => drop(Some(&new)),
+            Err(e) => {
+                eprintln!("legacysync: {} couldn't be made a video: {e}", p.display());
+                wrong = Some(e);
+            }
         }
         made += 1;
     }
     said(made, all.len());
-    Ok(made)
+    match wrong {
+        Some(e) if only.is_some() => Err(format!("A video couldn't be made again: {e}")),
+        _ => Ok(made),
+    }
 }
 
-/// Whether `rpcap` has a video made after it and after `program` was
-/// built (a video an older LegacySync made may be a broken one, R842).
-fn video_current(rpcap: &std::path::Path, program: Option<std::time::SystemTime>) -> bool {
-    let at = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let Some(rec) = at(rpcap) else { return false };
-    ["mp4", "avi"].iter().any(|e| {
-        at(&rpcap.with_extension(e)).is_some_and(|v| v >= rec && program.is_none_or(|p| v >= p))
-    })
+/// What a cropped copy's name has after its video's (R1077).
+pub const COPY: &str = " crop";
+
+/// `video`'s part `cut` saved beside it as a copy of its own, the video
+/// left as it is; the copy. `said`: how far, 0 to 1000.
+///
+/// # Errors
+/// The video can't be read, or the copy can't be written.
+#[cfg(windows)]
+pub fn crop_copy(
+    video: &std::path::Path,
+    cut: crate::capture::crop::Cut,
+    said: &dyn Fn(u32),
+) -> Result<PathBuf, String> {
+    unthrottled();
+    let made = crate::capture::crop::copy(video, cut, said)?;
+    let stem = video
+        .file_stem()
+        .ok_or("not a video")?
+        .to_string_lossy()
+        .into_owned();
+    let to = (1..)
+        .map(|n| match n {
+            1 => format!("{stem}{COPY}.mp4"),
+            n => format!("{stem}{COPY} {n}.mp4"),
+        })
+        .map(|n| video.with_file_name(n))
+        .find(|p| !p.exists())
+        .ok_or("no name left for the copy")?;
+    std::fs::write(&to, made).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(to)
+}
+
+/// Whether `rpcap` has a video, however old (an empty file is none).
+fn has_video(rpcap: &std::path::Path) -> bool {
+    ["mp4", "avi"]
+        .iter()
+        .any(|e| std::fs::metadata(rpcap.with_extension(e)).is_ok_and(|m| m.len() > 0))
 }
 
 /// R842: a recording coming over the link (the X51v's `rec` and `bit`
@@ -801,21 +886,64 @@ fn game_video(rpcap: &std::path::Path, avi: &std::path::Path, card: &std::path::
 pub fn song_file(card: Option<&std::path::Path>, path: &[u8]) -> Option<Vec<u8>> {
     // R898: a stream's span: the sound kept as LegacySync sent it
     if let Some(t) = path.strip_prefix(crate::capture::STREAM.as_bytes()) {
-        return stream_at(std::str::from_utf8(t).ok()?.parse().ok()?);
+        let mut n = std::str::from_utf8(t)
+            .ok()?
+            .split(':')
+            .map(|n| n.parse().ok());
+        return stream_at(n.next()??, n.next()??, n.next()??);
     }
     let rel = String::from_utf8_lossy(path).replace('\\', "/");
     let rel = rel.trim_start_matches('/');
     if rel.is_empty() || rel.split('/').any(|c| c == ".." || c.contains(':')) {
         return None;
     }
+    let kept = songs_kept();
     if let Some(c) = card
         && let Ok(b) = std::fs::read(c.join(rel))
     {
+        if let Some(d) = &kept {
+            keep_song(d, rel, &b);
+        }
+        return Some(b);
+    }
+    if let Some(b) = kept.and_then(|d| std::fs::read(d.join(kept_name(rel))).ok()) {
         return Some(b);
     }
     let name = rel.rsplit('/').next()?;
     let music = std::path::PathBuf::from(std::env::var_os("USERPROFILE")?).join("Music");
     find_named(&music, name, 6)
+}
+
+/// Where the songs recordings played are kept on this PC (R1080): the
+/// owner took a song off the card, pressed Remake, and the video lost it.
+fn songs_kept() -> Option<PathBuf> {
+    // (a test's songs never in the owner's folder)
+    if cfg!(test) {
+        return None;
+    }
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    Some(base.join("RetroPane").join("LegacySync").join("songs-kept"))
+}
+
+/// The one file name a card's path is kept under: `rel` has no `..` or
+/// `:`, and its folders become part of the name.
+fn kept_name(rel: &str) -> String {
+    rel.replace('/', "~")
+}
+
+/// `song`, `rel` on the card, kept in `dir` (written once: again only when
+/// the card's has changed). A full disk costs only the copy.
+fn keep_song(dir: &std::path::Path, rel: &str, song: &[u8]) {
+    let to = dir.join(kept_name(rel));
+    if std::fs::read(&to).is_ok_and(|b| b == song) {
+        return;
+    }
+    // whole or not at all: a cut copy would be taken for the song
+    let part = to.with_extension("part");
+    let _ = std::fs::create_dir_all(dir);
+    if std::fs::write(&part, song).is_err() || std::fs::rename(&part, &to).is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
 }
 
 /// The first file named `name` (any case) under `dir`, `depth` folders
@@ -1232,6 +1360,19 @@ fn game_video_emu(rpcap: &std::path::Path, avi: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// R1080: a song kept is there whole under one name in the folder.
+    #[test]
+    fn a_song_a_recording_played_is_kept_for_its_remake() {
+        let dir = std::env::temp_dir().join(format!("rp-songs-kept-{}", std::process::id()));
+        for song in [&b"one"[..], b"one", b"another"] {
+            super::keep_song(&dir, "Music/MP3s/18 Song.mp3", song);
+            let at = dir.join("Music~MP3s~18 Song.mp3");
+            assert_eq!(std::fs::read(at).unwrap(), song);
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// R898: a recording's song path never reads outside the card or
     /// this PC's Music (a recording is the X51v's word, not trusted).
     #[test]
@@ -1299,11 +1440,11 @@ mod tests {
         }
     }
 
-    /// R842: Render now makes every recording here a video again, the old
-    /// one replaced, each frame of the steady 30 a second in it (a screen
+    /// R842, R1081: Render now makes only a recording with no video yet one,
+    /// each frame of the steady 30 a second in it (a screen
     /// held for 2 s is 60 frames, not one long one).
     #[test]
-    fn render_now_makes_each_recording_a_video_again_at_the_steady_rate() {
+    fn render_now_makes_only_a_recording_with_no_video_at_the_steady_rate() {
         let dir = std::env::temp_dir().join(format!("rp-render-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1319,20 +1460,21 @@ mod tests {
         let rpcap = dir.join("Screen Recording 1.rpcap");
         std::fs::write(&rpcap, &file.0).unwrap();
         std::fs::write(rpcap.with_extension("mp4"), b"the broken one").unwrap();
-        // made by an older LegacySync (before this program was built): made again
+        // a video there, older than its recording and this program: left
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         std::fs::File::options()
             .write(true)
             .open(rpcap.with_extension("mp4"))
             .and_then(|f| f.set_modified(old))
             .unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&rpcap)
-            .and_then(|f| f.set_modified(old))
-            .unwrap();
+        let left = super::render_again(&dir, None, None, &mut |_, _| true);
+        assert_eq!(left, Ok(0));
+        let there = std::fs::read(rpcap.with_extension("mp4")).unwrap();
+        assert_eq!(there, b"the broken one");
+        // none: made
+        std::fs::remove_file(rpcap.with_extension("mp4")).unwrap();
         let mut seen = Vec::new();
-        let made = super::render_again(&dir, None, &mut |a, n| {
+        let made = super::render_again(&dir, None, None, &mut |a, n| {
             seen.push((a, n));
             true
         })
@@ -1346,8 +1488,17 @@ mod tests {
         let bytes = std::fs::read(&video).unwrap();
         assert_ne!(bytes, b"the broken one");
         // pressed again: the video just made is kept, nothing made
-        assert_eq!(super::render_again(&dir, None, &mut |_, _| true), Ok(0));
+        let again =
+            |only: Option<&[String]>| super::render_again(&dir, None, only, &mut |_, _| true);
+        assert_eq!(again(None), Ok(0));
         assert!(video.exists(), "the video just made kept");
+        // R1079: Remake makes the one picked again, however new, and only it
+        std::fs::write(&video, b"a silent one").unwrap();
+        assert_eq!(again(Some(&["Screen Recording 2.mp4".into()])), Ok(0));
+        assert_eq!(std::fs::read(&video).unwrap(), b"a silent one");
+        let name = video.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(again(Some(&[name])), Ok(1));
+        assert_eq!(std::fs::read(&video).unwrap().len(), bytes.len());
         if video.extension().is_some_and(|e| e == "mp4") {
             // each track's sample count (`stsz`): the video's 60
             let counts: Vec<u32> = bytes

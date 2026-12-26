@@ -265,8 +265,16 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
         Ok("g20") => return boot_loader_glesfeat_g(root, 20),
         Ok("g21") => return boot_loader_glesfeat_g(root, 21),
         Ok("p") => return boot_loader_glesfeat_p(root),
+        Ok("line") => return boot_loader_glesfeat_line(root),
+        Ok("flip") => return boot_loader_glesfeat_flip(root),
+        Ok("edge") => return boot_loader_glesfeat_edge(root),
+        Ok("split") => return boot_loader_glesfeat_split(root),
+        Ok("ends") => return boot_loader_glesfeat_ends(root),
+        Ok("own") => return boot_loader_glesfeat_own(root),
         Ok(other) => {
-            return Err(format!("RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21 or p"));
+            return Err(format!(
+                "RP_EMU_GLESFEAT_ONLY={other}: want g, g2-g21, line, flip, edge, split, ends, own or p"
+            ));
         }
         Err(_) => {}
     }
@@ -276,6 +284,201 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
     boot_loader_glesfeat_g(root, 3)?;
     boot_loader_glesfeat_g(root, 4)?;
     boot_loader_glesfeat_p(root)
+}
+
+/// Test L (`RP_GLESFEAT_LINE`: the interrupt line, the 2D waits, "over",
+/// the read-back ways) run to its end before the X51v does: what the fork
+/// models must come out as modelled (render done on the line, the polled
+/// waits, the model's own "over" at 0 wrong, every read right); what it
+/// doesn't (the TA's end and the 2D job's end on the line) is the run's
+/// question.
+fn boot_loader_glesfeat_line(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_LINE", |log| {
+        for want in [
+            "L1 0x130 0x8000+, MINTENABLE 0x800f, 2: TA done true",
+            "L2 edges with bit 10 clear before the job",
+            "us: naps hold",
+            "L3 order, 400 jobs asleep on the line:",
+            "          0 emulator rp-v0.55.0: one sum, k and 256-k",
+            "L5 256 KiB by words: ",
+            "L5 256 KiB by cache lines, redrawn by the engine: ",
+            "L: done, the enables and GPIO85 put back",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        match log
+            .lines()
+            .find(|l| l.contains("L5 256 KiB by") && !l.contains("ran true, right true"))
+        {
+            Some(l) => Err(format!("a read-back way is wrong: {l}")),
+            None => Ok(()),
+        }
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat L OK: every step ran, every read-back right, back at the loader");
+    Ok(())
+}
+
+/// Test P (`RP_GLESFEAT_FLIP`: a flip posted as a register list) run to its
+/// end before the X51v does. The fork models neither the list nor the
+/// display's signature: today's two ways run, the posted ones must be
+/// given up cleanly, and the plane and the loader come back.
+fn boot_loader_glesfeat_flip(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_FLIP", |log| {
+        for want in [
+            "P1 posted at line 2 ",
+            "P2 written, spun for from the asking",
+            "P2 written, spun for from 2.2 ms before",
+            "P5 written at lines 640-641: 120 layer changes",
+            "P: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat P OK: ran to its end, the plane put back, back at the loader");
+    Ok(())
+}
+
+/// Test E (`RP_GLESFEAT_EDGE`: the scan lines on which a written flip is
+/// whole) run to its end before the X51v does: the fork doesn't model the
+/// signature, so only that every cell ran and the plane went back.
+fn boot_loader_glesfeat_edge(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_EDGE", |log| {
+        for want in [
+            "E1 a flip written at line 636, 8 of them",
+            "E1 a flip written at line 320, 8 of them",
+            "E2 all ten registers written at line 320 ",
+            "E2 only those apart written at line 320 ",
+            "E: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat E OK: ran to its end, the plane put back, back at the loader");
+    Ok(())
+}
+
+/// Test S (`RP_GLESFEAT_SPLIT`: a layer change in two parts) run to its end
+/// before the X51v does; as test E's, the counts mean nothing here.
+fn boot_loader_glesfeat_split(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_SPLIT", |log| {
+        for want in [
+            "S1 the window at line 642, the flip at 3",
+            "S1 all nine video registers at line 642, the flip at 2",
+            "S2 the window alone at line 320",
+            "S3 the window alone 20 us into line 643",
+            "S2 the address alone, a window over the whole screen, at line 5",
+            "S7 the same three written at line 2 over the whole screen",
+            "S4 the video plane's alpha at line 320",
+            "S5 the graphics plane's alpha at line 320",
+            "S6 the video plane on or off at line 643, the graphics plane at 643",
+            "S: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat S OK: ran to its end, the planes put back, back at the loader");
+    Ok(())
+}
+
+/// Test T (`RP_GLESFEAT_ENDS`: a window's size, planes on and off) run to
+/// its end before the X51v does; as test E's, the counts mean nothing here.
+fn boot_loader_glesfeat_ends(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_ENDS", |log| {
+        for want in [
+            "T1 height, from the first row, at line 4",
+            "T2 place, then size, address and flip, at 642 and 2",
+            "T3 the stream on or off at 2, the flip at 2",
+            "T5 unseen a refresh, its alpha at 2",
+            "T4 unseen a refresh before or after: the change at 2",
+            "T: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat T OK: ran to its end, the planes put back, back at the loader");
+    Ok(())
+}
+
+/// Test U (`RP_GLESFEAT_OWN`: the OS's own plane changes) run to its end
+/// before the X51v does; as test E's, the counts mean nothing here.
+fn boot_loader_glesfeat_own(root: &Path) -> Result<(), String> {
+    let log = glesfeat_variant(root, "RP_GLESFEAT_OWN", |log| {
+        for want in [
+            "U1 a layer 480x604 from row 36, the OS's way, set up at 642",
+            "U1 a layer 240x160 from row 240, CONTROL, all of it as before at 640",
+            "U2 a look's fade, off for 40 refreshes, set up at 640",
+            "U3 an opening, CONTROL, all of it as before at 640",
+            "U: done, GSCADR back to",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("the run log has no `{want}`"));
+            }
+        }
+        Ok(())
+    })?;
+    eprintln!("{log}");
+    eprintln!("    glesfeat U OK: ran to its end, the planes put back, back at the loader");
+    Ok(())
+}
+
+/// An unattended rp-glesfeat variant loaded over the loader and run until
+/// the loader is back: its run log, `check`ed.
+fn glesfeat_variant(
+    root: &Path,
+    var: &str,
+    check: impl Fn(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    let loader = raw_image(root, "rp-loader")?;
+    let bin = variant_image(root, "rp-glesfeat", (var, "1"))?;
+    let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let press = || -> Result<(), String> {
+        let mut mon = crate::screen::Monitor::connect(monitor_port())?;
+        mon.query("sendkey ret 200")?;
+        Ok(())
+    };
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&rp_loadproto::frame(&payload), "RETROPANE-GLESFEAT: DONE")),
+            during: Some(&press),
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(600),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or_else(|| format!("{var}: never came back to the loader"))?;
+    if crashed(log) || log.contains("did not return") {
+        return Err(format!("{var}: didn't return cleanly:{log}"));
+    }
+    check(log).map_err(|e| format!("{var}: {e}:{log}"))?;
+    Ok(log.to_string())
 }
 
 /// rp-glesfeat's own cases (the alpha test, depth, grey textures), each
@@ -2012,6 +2215,12 @@ pub fn boot_loader_mved(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `rp-mved` S10: the sum over `services/video/testdata/small.avi`'s
+/// pictures as `cargo run -p rp-video --example decode` prints it.
+const S10_SUM: &str = "sum 0xc498421d";
+/// `rp-film`'s two small films: every picture the PC's, every play right.
+const FILM_RESULT: &str = "RESULT: 2 of 2 films right in every picture; 6 of 6 plays";
+
 /// `rp-mved`'s two unattended runs for R618 and `rp-glesfeat`'s V5
 /// (`RP_GLESFEAT_V=2`), before any goes to the device: S6's fifth (`RP_MVED_S6=5`: the set-up word's size code 0 with
 /// select bits 3 and 5) and S8 (`RP_MVED_S8`: what sets `SINTSTAT`'s
@@ -2040,11 +2249,67 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
             12,
             "put back: the unit reset",
         ),
+        // The decoder isn't modelled: S9a's first frame times out, the
+        // rest is refused, S9d runs on the modelled planes.
+        (
+            "rp-mved",
+            "RP_MVED_S9",
+            "1",
+            "S9",
+            5,
+            "put back: the unit reset",
+        ),
+        // S10's two small films; the chip draws nothing here, its twin does
+        // (the sum of its pictures is checked below).
+        (
+            "rp-mved",
+            "RP_MVED_S10",
+            "small",
+            "S10 small",
+            2,
+            "put back: the unit reset",
+        ),
+        // The playback engine whole: the twin draws, the mixer keeps time,
+        // the plane is pointed at each picture.
+        (
+            "rp-film",
+            "RP_FILM",
+            "small",
+            "PLAYED",
+            3,
+            "put back: the decoder",
+        ),
+        // And with no decoder at all: given up on, everything put back.
+        (
+            "rp-film",
+            "RP_FILM",
+            "chip",
+            "EVERY",
+            2,
+            "put back: the decoder",
+        ),
+        // R1171: every width at every size gone through and put back (the
+        // fork has no signature, so what the lines say means nothing here).
+        (
+            "rp-film",
+            "RP_FILM",
+            "widths-small",
+            "WIDTH ",
+            41,
+            "put back: the decoder",
+        ),
         // The fork has no 3D core: V5 is checked to come up and return.
         ("rp-glesfeat", "RP_GLESFEAT_V", "2", "", 1, ""),
         // V again with the status word read before each case (R618).
         ("rp-glesfeat", "RP_GLESFEAT_V", "1", "", 1, ""),
     ] {
+        // `RETROPANE_MVED_ONLY=RP_MVED_S9` checks one of them,
+        // `RP_FILM=widths-small` one of a flag's values.
+        if std::env::var("RETROPANE_MVED_ONLY")
+            .is_ok_and(|only| only != flag && only != format!("{flag}={value}"))
+        {
+            continue;
+        }
         let bin = variant_image_with(root, image, (flag, value), None)?;
         let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
         let output = boot(
@@ -2075,6 +2340,18 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
         // its whole frame as changed and the 64 KB run log fills: its
         // "put back" line is then among what was dropped.
         let full = log.contains("run log full");
+        // The film path and the twin, end to end: the sum `decode` gives on
+        // the PC (`services/video/examples/decode.rs`).
+        if flag == "RP_MVED_S10"
+            && !(log.contains(S10_SUM) && log.contains("by the twin: ran true, exact true"))
+        {
+            return Err(format!(
+                "mved {flag}: the twin's pictures are not the PC's:{log}"
+            ));
+        }
+        if value == "small" && flag == "RP_FILM" && !log.contains(FILM_RESULT) {
+            return Err(format!("film: not {FILM_RESULT:?}:{log}"));
+        }
         if seen < count || !(full || log.contains(back)) {
             return Err(format!(
                 "mved {flag}: {seen} of {count} {want:?} lines, or the unit not put back:{log}"

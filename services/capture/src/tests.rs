@@ -32,6 +32,7 @@ fn font() -> &'static Font {
         glyphs: Box::leak(glyphs.into_boxed_slice()),
         glow: None,
         glows: false,
+        more: None,
     }))
 }
 
@@ -347,43 +348,72 @@ fn a_big_picture_is_defined_a_share_a_frame_and_comes_back_whole() {
 
 /// A frame using the renderer's layers is never one that waits for its
 /// pictures (its op is state: a capture's part dropped left the replay's
-/// layer B holding the last app's window, 2026-12-06): its pictures are
-/// defined whole at once and every part is recorded.
+/// layer B holding the last app's window, 2026-12-06): every part is
+/// recorded, and never holds the screen for its pictures (today-0271, the
+/// owner's "fps slowdowns": 2.9 s in one frame): a share a frame, the rest
+/// while the screen is still, word for word.
 #[test]
-fn a_layers_frame_defines_its_pictures_whole_and_is_never_dropped() {
-    let (w, h) = (128u16, 96u16); // three frames' shares
+fn a_layers_frame_is_never_dropped_and_never_sends_all_its_pictures() {
+    let (w, h) = (480u16, 640u16); // a page of Today's
     let mut block = alloc::vec![0u32; Pics::words(&[(w, h, 1)])];
     let pics = Pics::new(&mut block, &[(w, h, 1)]);
     let pic = pics.alloc(w, h).unwrap();
-    pics.write(pic, |px| px.fill(0xFF12_3456));
+    // (as a photo: nothing to squeeze)
+    pics.write(pic, |px| {
+        let mut x = 0x2545_F491_u32;
+        for p in px.iter_mut() {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *p = x;
+        }
+    });
+    let want = pics.read(pic, <[u32]>::to_vec).unwrap();
     let words = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
     let mut file = Vec::new();
     let mut space = crate::Space::new();
     let mut rec = Recorder::new(space.room(), b"b", 0, &mut file).unwrap();
+    // recording already, as it was
+    rec.frame(0, &Frame::new(), 0..0, &words, &mut file);
     for part in 0..4u8 {
+        let before = rec.def_bytes;
         let mut f = Frame::new();
         f.push(Cmd::Pic { x: 0, y: 0, pic });
         f.push(Cmd::Layers {
             op: rp_draw::LayerOp::Capture { part, of: 4 },
         });
         rec.frame(33 * u64::from(part), &f, 0..0, &words, &mut file);
+        let sent = rec.def_bytes - before;
+        assert!(sent <= 5 * PIC_PART as u64, "{sent} bytes in one frame");
     }
     assert_eq!(rec.waited, 0, "no layers frame waited");
-    assert_eq!(rec.frames, 4, "every capture part recorded");
+    assert_eq!(rec.frames, 5, "every capture part recorded");
+    let mut passes = 0;
+    loop {
+        let before = rec.def_bytes;
+        let more = rec.catch_up(&words, &mut file);
+        assert!(rec.def_bytes - before <= 3 * PIC_PART as u64);
+        passes += 1;
+        if !more {
+            break;
+        }
+        assert!(passes < 2_000, "it ends");
+    }
     rec.end(1000, &mut file);
     let mut p = Player::new(&file).unwrap();
     let (mut defined, mut frames) = (false, 0);
     while let Some(item) = p.read().unwrap() {
         match item {
-            Item::Pic { .. } => defined = true,
-            Item::Frame { .. } => {
-                assert!(defined, "a frame before its picture");
-                frames += 1;
+            Item::Pic { key } => {
+                defined = true;
+                assert_eq!(p.pic(key).unwrap().words, want);
             }
+            Item::Frame { .. } => frames += 1,
             _ => {}
         }
     }
-    assert_eq!(frames, 4);
+    assert!(defined, "whole in the end, for the replay to read ahead");
+    assert_eq!(frames, 5);
 }
 
 /// R576: a held face's part comes back byte for byte after its head; a
@@ -588,7 +618,8 @@ fn a_recording_never_stops_for_its_tables_filling() {
     }
     assert_eq!(rec.stopped(), None, "never stopped");
     assert_eq!(rec.frames as usize, fonts.len(), "every frame recorded");
-    assert!(rec.cleared >= 2, "started over {} times", rec.cleared);
+    // each past the table's room took one place, and nothing was sent twice
+    assert_eq!(rec.cleared as usize, 2 * FONTS, "places made");
     rec.end(10_000, &mut file);
     let mut p = Player::new(&file).unwrap();
     let mut got = 0;
@@ -613,6 +644,34 @@ fn a_recording_never_stops_for_its_tables_filling() {
         }
     }
     assert_eq!(got, fonts.len(), "every frame played back");
+}
+
+/// R1075: going between Today and apps sends each font once, never all
+/// of them again (today-0271 and 0272: 412 KB of fonts in one frame, seen
+/// in the owner's recordings, held the screen 2.3 to 2.9 s): four screens
+/// of six fonts each, round and round, drawn elsewhere too (the kept
+/// screen, which has no share).
+#[test]
+fn going_between_apps_never_sends_a_font_again() {
+    let fonts: Vec<&'static Font> = (0..24).map(|_| font()).collect();
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"r1075", 0, &mut file).unwrap();
+    let none = |_: Pic, _: &mut dyn FnMut(&[u32])| false;
+    let mut first = 0;
+    for n in 0..40usize {
+        let mut f = Frame::new();
+        for font in &fonts[n % 4 * 6..n % 4 * 6 + 6] {
+            f.text(0, 0, font, 0xFFFF_FFFF, b"words");
+        }
+        rec.frame_to(33 * n as u64, &f, &none, &mut file);
+        if n == 7 {
+            first = rec.def_bytes;
+        }
+    }
+    assert!(first > 0);
+    assert_eq!(rec.def_bytes, first, "nothing sent again");
+    assert_eq!((rec.cleared, rec.stopped()), (0, None));
 }
 
 /// R898, R899: a picture renewed with its rows said goes into the
@@ -723,7 +782,7 @@ fn a_sleeve_goes_as_its_recipe_and_comes_back_word_for_word() {
             *x = (i as u32).wrapping_mul(0x9E37_79B9);
         }
     });
-    let a = sleeve::recipe(w, 40, true, N);
+    let a = sleeve::recipe(w, 40, true, true, N);
     let pic = pics.alloc(w / 2, sleeve::TALL).unwrap();
     let words = pics.read(cover, <[u32]>::to_vec).unwrap();
     pics.write(pic, |out| {
@@ -770,7 +829,7 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
     use rp_draw::turn;
     const N: u16 = 96;
     let side = turn::SIDE as u16;
-    let classes = [(N / 2, N, 1), (side, side, 2)];
+    let classes = [(N / 2, N, 1), (side, side, 3)];
     let block: &'static mut [u32] =
         alloc::boxed::Box::leak(alloc::vec![0u32; Pics::words(&classes)].into_boxed_slice());
     let pics: &'static Pics<'static> =
@@ -798,8 +857,20 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
     pics.recipe(pic, a, cover.key(), 0);
     let painted = pics.read(pic, <[u32]>::to_vec).unwrap();
     let plain = pics.alloc_exact(side, side).unwrap();
-    pics.write(plain, |out| turn::label(5, 1, |_, _| 0xFF3A_2E5C, out));
-    pics.recipe(plain, turn::recipe(5, 0), 0xFF3A_2E5C, 0);
+    pics.write(plain, |out| turn::label(5, 1, |_, _| 0xFF12_3456, out));
+    pics.recipe(plain, turn::recipe(5, 0), 0xFF12_3456, 0);
+    // (R1059: and one with a coverless station's bands)
+    let banded = pics.alloc_exact(side, side).unwrap();
+    let two = (0xFFF5_851A, 0xFFCC_2452);
+    pics.write(banded, |out| {
+        turn::from_recipe(turn::recipe(9, 0), two, None, out).unwrap();
+    });
+    // (as Music's own call carries it: no word for the second, R1101)
+    pics.recipe(banded, turn::recipe(9, 0), two.0, 0);
+    for (k, p) in turn::PAIRS.iter().enumerate() {
+        assert_eq!(turn::partner(p.0), p.1, "pair {k} named by its first");
+    }
+    let banded_painted = pics.read(banded, <[u32]>::to_vec).unwrap();
     let plain_painted = pics.read(plain, <[u32]>::to_vec).unwrap();
     let read = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
     let mut file = Vec::new();
@@ -813,11 +884,16 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
         y: 0,
         pic: plain,
     });
+    f.push(Cmd::Pic {
+        x: 0,
+        y: 0,
+        pic: banded,
+    });
     // (the cover, past one frame's share, goes first over two frames)
     for t in 0..4 {
         rec.frame(1000 + t * 17, &f, 0..0, &read, &mut file);
     }
-    assert_eq!(rec.recipes_sent, 2);
+    assert_eq!(rec.recipes_sent, 3);
     rec.end(1100, &mut file);
     let mut p = Player::new(&file).unwrap();
     let mut got = alloc::collections::BTreeMap::new();
@@ -828,6 +904,7 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
     }
     assert_eq!(got.get(&pic.key()), Some(&painted));
     assert_eq!(got.get(&plain.key()), Some(&plain_painted));
+    assert_eq!(got.get(&banded.key()), Some(&banded_painted));
     assert_eq!(got.get(&cover.key()), Some(&words));
 }
 
@@ -855,4 +932,70 @@ fn a_rain_frame_comes_back_as_its_number_and_its_file() {
     assert_eq!(got[0].1[0], 3);
     assert_eq!(got[0].1[1..], file_bytes[..]);
     assert_eq!(got[1], (20, vec![3]));
+}
+
+/// A font's letters past ASCII come back from a recording as they draw
+/// (R1128), its plain ones unpacked; a font without them still ends where
+/// it always did.
+#[test]
+fn a_font_keeps_its_letters_past_ascii() {
+    static M: rp_draw::More = rp_draw::More {
+        codes: &[0xE9],
+        extras: &[rp_draw::Extra {
+            at: 0,
+            w: 2,
+            h: 1,
+            left: 1,
+            top: 6,
+            advance: 4,
+            base: b' ',
+        }],
+        cover: &[0x5A],
+    };
+    static PLAIN: [Glyph; 1] = [Glyph {
+        w: 3,
+        h: 2,
+        left: 0,
+        top: 2,
+        advance: 4,
+        cover: &[0x12, 0x34, 0x56],
+        sub: rp_draw::HALF,
+    }];
+    let base = Font {
+        line: 12,
+        ascent: 9,
+        first: 32,
+        glyphs: &PLAIN,
+        glow: None,
+        glows: false,
+        more: None,
+    };
+    let with = Font {
+        more: Some(&M),
+        ..base
+    };
+    let (mut short, mut long) = (Vec::new(), Vec::new());
+    body::put_font(&base, &mut To(&mut short));
+    body::put_font(&with, &mut To(&mut long));
+    assert!(long.starts_with(&short));
+    for (f, bytes) in [(&base, &short), (&with, &long)] {
+        let back = player::font(&mut wire::Reader::new(bytes)).expect("whole");
+        let t = "é é".as_bytes();
+        assert_eq!(back.width(t), f.width(t));
+        let (a, b): (Vec<_>, Vec<_>) = (f.letters(t).collect(), back.letters(t).collect());
+        assert_eq!(a.len(), b.len());
+        for ((ka, a), (kb, b)) in a.iter().zip(&b) {
+            assert_eq!((ka, a.w, a.h, a.left, a.top), (kb, b.w, b.h, b.left, b.top));
+            let (mut x, mut y) = ([0u8; 8], [0u8; 8]);
+            for r in 0..usize::from(a.h) {
+                assert!(a.row_into(r, &mut x) && b.row_into(r, &mut y));
+                assert_eq!(x, y, "row {r}");
+            }
+        }
+    }
+    let cut = &long[..long.len() - 1];
+    assert!(
+        player::font(&mut wire::Reader::new(cut)).is_none(),
+        "cut short"
+    );
 }

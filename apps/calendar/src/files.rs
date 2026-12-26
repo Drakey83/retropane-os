@@ -538,25 +538,9 @@ impl Calendar {
             tint::CALENDAR,
         );
         kit::panel(f, cx, FIELD);
-        if self.io.typing {
-            f.push(rp_app::Cmd::Outline {
-                r: FIELD,
-                color: kit::FOCUS,
-            });
-        }
         let q = &self.io.query[..self.io.query_n];
-        if q.is_empty() {
-            kit::text(
-                f,
-                FIELD.x + 14,
-                FIELD.y + 25,
-                cx.fonts.ui,
-                DIM,
-                b"A city: New York, London, Tokyo",
-            );
-        } else {
-            kit::text(f, FIELD.x + 14, FIELD.y + 25, cx.fonts.ui, TEXT, q);
-        }
+        let hint = b"A city: New York, London, Tokyo";
+        kit::typed(f, cx, FIELD, q, hint, self.io.typing);
         let utc =
             i64::from(cx.now.day) * 1440 + i64::from(cx.now.minute) - i64::from(cx.utc_offset);
         // The rows, a list under the field the stylus drags and the D-pad
@@ -683,14 +667,13 @@ impl Calendar {
                 self.view = View::Calendars;
                 Reply::Redraw
             }
-            Event::Char(c) if self.io.typing && self.io.query_n < self.io.query.len() => {
-                self.io.query[self.io.query_n] = c;
-                self.io.query_n += 1;
+            Event::Char(c) if self.io.typing => {
+                rp_app::words::put(&mut self.io.query, &mut self.io.query_n, c);
                 self.io.zone_scroll = rp_app::scroll::List::new();
                 Reply::Redraw
             }
             Event::Delete if self.io.typing => {
-                self.io.query_n = self.io.query_n.saturating_sub(1);
+                rp_app::words::rub(&self.io.query, &mut self.io.query_n);
                 self.io.zone_scroll = rp_app::scroll::List::new();
                 Reply::Redraw
             }

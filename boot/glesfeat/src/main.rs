@@ -26,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 pub mod frame;
+pub mod over;
 pub mod persp;
 
 /// Printed with the verdict.
@@ -1069,6 +1070,9 @@ mod image {
         ($($t:tt)*) => {{ let _ = writeln!(RunLog, $($t)*); }};
     }
 
+    mod flip;
+    mod line;
+
     fn us_since(t0: u32) -> u32 {
         rt::ticks().wrapping_sub(t0) / 13 * 4
     }
@@ -1148,6 +1152,33 @@ mod image {
     /// status bit 3 is, what TSP bit 15 does, and why a textured render
     /// is slower into another target address. Read back, unattended.
     const TEST_V: bool = option_env!("RP_GLESFEAT_V").is_some();
+    /// Test L instead of A-M (`RP_GLESFEAT_LINE=1`; device build
+    /// `RP_GLESFEAT_LINE=1 cargo xtask codegen-variant rp-glesfeat line`):
+    /// the 2700G's interrupt line for the TA's end (R960) and the 2D
+    /// engine's job end (backlog 17), what sleeping on it saves, the 2D
+    /// engine's "over" (R135) and the read-back ways (R25). Unattended.
+    const TEST_LINE: bool = option_env!("RP_GLESFEAT_LINE").is_some();
+    /// Test P instead of A-M (`RP_GLESFEAT_FLIP=1`; device build
+    /// `RP_GLESFEAT_FLIP=1 cargo xtask codegen-variant rp-glesfeat flip`):
+    /// a flip posted as a register list beside today's (R610). Unattended.
+    const TEST_FLIP: bool = option_env!("RP_GLESFEAT_FLIP").is_some();
+    /// Test E instead of A-M (`RP_GLESFEAT_EDGE=1`; device build
+    /// `RP_GLESFEAT_EDGE=1 cargo xtask codegen-variant rp-glesfeat edge`):
+    /// the scan lines on which a written flip is whole. Unattended.
+    const TEST_EDGE: bool = option_env!("RP_GLESFEAT_EDGE").is_some();
+    /// Test S instead of A-M (`RP_GLESFEAT_SPLIT=1`; device build
+    /// `RP_GLESFEAT_SPLIT=1 cargo xtask codegen-variant rp-glesfeat split`):
+    /// a layer change in two parts, each plane's registers on the lines they
+    /// are whole on. Unattended.
+    const TEST_SPLIT: bool = option_env!("RP_GLESFEAT_SPLIT").is_some();
+    /// Test T instead of A-M (`RP_GLESFEAT_ENDS=1`; device build
+    /// `RP_GLESFEAT_ENDS=1 cargo xtask codegen-variant rp-glesfeat ends`):
+    /// a window's size, and planes put on and taken off. Unattended.
+    const TEST_ENDS: bool = option_env!("RP_GLESFEAT_ENDS").is_some();
+    /// Test U instead of A-M (`RP_GLESFEAT_OWN=1`; device build
+    /// `RP_GLESFEAT_OWN=1 cargo xtask codegen-variant rp-glesfeat own`):
+    /// the OS's own plane changes, its overlay clock included. Unattended.
+    const TEST_OWN: bool = option_env!("RP_GLESFEAT_OWN").is_some();
     /// Test V5 instead of V's four (`RP_GLESFEAT_V=2`, variant `v5`): see
     /// `v_sint`.
     const TEST_V5: bool =
@@ -6986,6 +7017,39 @@ mod image {
             test_g4(&mut e, vram);
         } else if ready && TEST_G3 {
             test_g3(&mut e, vram);
+        } else if ready && TEST_LINE {
+            say(
+                vram,
+                &["RP-GLESFEAT LINE", "STEP 1 OF 1", "THE CHIP'S INTERRUPTS"],
+            );
+            line::run(&mut e, vram);
+        } else if ready && TEST_FLIP {
+            say(vram, &["RP-GLESFEAT FLIP", "STEP 1 OF 1", "THE CHIP FLIPS"]);
+            flip::run(&mut e, vram);
+        } else if ready && TEST_EDGE {
+            say(
+                vram,
+                &["RP-GLESFEAT EDGE", "STEP 1 OF 1", "THE PICTURE'S LAST LINE"],
+            );
+            flip::edge(&mut e, vram);
+        } else if ready && TEST_SPLIT {
+            say(
+                vram,
+                &["RP-GLESFEAT SPLIT", "STEP 1 OF 1", "TWO PLANES, ONE CHANGE"],
+            );
+            flip::split(&mut e, vram);
+        } else if ready && TEST_ENDS {
+            say(
+                vram,
+                &["RP-GLESFEAT ENDS", "STEP 1 OF 1", "PLANES ON AND OFF"],
+            );
+            flip::ends(&mut e, vram);
+        } else if ready && TEST_OWN {
+            say(
+                vram,
+                &["RP-GLESFEAT OWN", "STEP 1 OF 1", "THE OS'S PLANE CHANGES"],
+            );
+            flip::own(&mut e, vram);
         } else if ready && TEST_V {
             say(
                 vram,

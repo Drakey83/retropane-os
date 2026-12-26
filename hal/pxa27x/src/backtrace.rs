@@ -147,8 +147,72 @@ pub fn chain_line(w: &mut dyn core::fmt::Write, chain: &Chain) -> core::fmt::Res
     }
 }
 
+/// The most words a `CALLS` line lists.
+#[cfg(any(not(target_os = "none"), not(rp_frame_pointers)))]
+pub const SCAN: usize = 16;
+
+/// The calls a may-omit image's stack may still show (os-slim F4), as a
+/// line: `CALLS` and the words from `sp` up (`words` of them, at most
+/// [`SCAN`] listed, innermost first) that could be return addresses:
+/// inside `code`, and either word-aligned (ARM) or odd (Thumb). The PC
+/// keeps those that follow a call instruction and names them (`cargo
+/// xtask symbols`). Scanned as it is written, nothing kept: the stack above
+/// `sp` doesn't change while the crash path runs below it.
+///
+/// Rule 0: a may-omit build has no frame chain to walk, and until now its
+/// crash said so and nothing more; Linux's ARM unwinder and GDB fall back
+/// to the same scan ("unreliable" frames) when the tables are missing, and
+/// check nothing. Ours checks every candidate against the kept build on
+/// the PC, so the device carries neither unwind tables, nor panic places,
+/// nor an instruction decoder: a few dozen instructions.
+#[cfg(any(not(target_os = "none"), not(rp_frame_pointers)))]
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn calls_line(
+    w: &mut dyn core::fmt::Write,
+    sp: u32,
+    words: u32,
+    code: core::ops::Range<u32>,
+    read: &mut dyn FnMut(u32) -> Option<u32>,
+) -> core::fmt::Result {
+    w.write_str("CALLS")?;
+    let mut n = 0;
+    let mut at = sp & !3;
+    for _ in 0..words {
+        let Some(v) = read(at) else { break };
+        at = at.wrapping_add(4);
+        if code.contains(&v) && v & 3 != 2 {
+            write!(w, " {v:#x}")?;
+            n += 1;
+            if n == SCAN {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_scan_lists_words_that_could_be_return_addresses() {
+        let stack = [
+            0x2000u32, // data
+            0x1004,    // ARM code, aligned
+            0x1006,    // inside code but neither ARM nor Thumb
+            0x1015,    // Thumb code (odd)
+            0x9000,    // outside the code
+        ];
+        let mut read = |a: u32| -> Option<u32> {
+            (0x8000..0x8014)
+                .contains(&a)
+                .then(|| stack[((a - 0x8000) / 4) as usize])
+        };
+        let mut line = String::new();
+        super::calls_line(&mut line, 0x8000, 64, 0x1000..0x2000, &mut read).unwrap();
+        assert_eq!(line, "CALLS 0x1004 0x1015");
+    }
+
     extern crate std;
 
     use std::string::String;

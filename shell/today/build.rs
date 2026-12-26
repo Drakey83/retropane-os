@@ -218,8 +218,15 @@ fn main() {
         // lends (the image ends ~0x2A_5000 into the area, the tail starts at
         // 0x30_0000).
         println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=65536");
+        // An abort stack of its own (R847): a device touch opens its host in
+        // abort mode since O5 P6a, and shared with the run limit's stack
+        // (the default) each touch the freeze's own report made wrote over
+        // that report. The test kernel's size; it ends in the same gap.
+        println!("cargo:rustc-link-arg-bins=--defsym=__abt_stack_size=4096");
         // Its apps may read its code and constants, to the page (boot/link.x).
         println!("cargo:rustc-link-arg-bins=--defsym=__own_pages=1");
+        // Its build's id, which its run log names first (os-slim F10).
+        println!("cargo:rustc-link-arg-bins=--build-id=sha1");
     }
 }
 
@@ -545,6 +552,9 @@ fn pack_replay(text: &str, end_ms: u32, gap_max_ms: u32) -> Vec<u8> {
             (n(2), n(3), n(4))
         };
         let wait = match prev {
+            // (a recording made for a run says how long its start is given;
+            // the ratchet's keeps the wait its numbers were taken with)
+            None if end_ms == u32::MAX => ms.min(gap_max_ms),
             None => gap_max_ms,
             Some((at, pressed)) if ms - at > REPLAY_LIFT_MS => {
                 if pressed {

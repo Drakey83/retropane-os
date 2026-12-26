@@ -72,11 +72,13 @@ pub fn row_key(f: &mut Frame, cx: &Ctx, r: Rect, st: KeyState) {
 /// The arrow that says there is more: 18 px wide about `x`, its top at
 /// `y`; down for what opens, up for what closes.
 pub fn arrow(f: &mut Frame, x: u16, y: u16, down: bool, color: Argb) {
-    for k in 0..9u16 {
-        let dy = if down { k / 2 } else { 4 - k / 2 };
-        for x in [x - 9 + k, x + 8 - k] {
+    // (a step's two columns are one tint: the frame holds 256 commands)
+    for k in 0..5u16 {
+        let dy = if down { k } else { 4 - k };
+        let w = if k < 4 { 3 } else { 2 };
+        for x in [x - 9 + 2 * k, x + 10 - w - 2 * k] {
             f.push(Cmd::Tint {
-                r: Rect::new(x, y + dy, 2, 3),
+                r: Rect::new(x, y + dy, w, 3),
                 color,
             });
         }
@@ -179,6 +181,27 @@ pub fn window_twin(c: Argb, text: bool) -> Option<Argb> {
         .map(|t| (c & 0xFF00_0000) | (if text { t.2 } else { t.1 } & 0x00FF_FFFF))
 }
 
+/// A word in an accent on the dark look's glass: the accent taken toward
+/// white, each as far as it needs to read there (0.7 of white's light,
+/// gamma taken as 2; a green needs less than a coral). The accents were
+/// muted against glass of (64, 52, 56); with the streaks, the owner's
+/// shade and a card's lit rows it is up to twice as bright, and the small
+/// capitals read 3.4 to 4.4:1 on it (every app's page measured, R1173).
+/// The marks (bars, dots, rings) keep the accent.
+#[must_use]
+pub fn dark_word(c: Argb) -> Argb {
+    if light_twin(c, true).is_none() || kept(c) {
+        return c;
+    }
+    let (mut r, mut g, mut b) = (c >> 16 & 0xFF, c >> 8 & 0xFF, c & 0xFF);
+    while (2126 * r * r + 7152 * g * g + 722 * b * b) / (255 * 255) < 7200 {
+        r += (0xFF - r).div_ceil(16);
+        g += (0xFF - g).div_ceil(16);
+        b += (0xFF - b).div_ceil(16);
+    }
+    (c & 0xFF00_0000) | r << 16 | g << 8 | b
+}
+
 /// An accent's light-look twin (`text` for lettering), its alpha kept;
 /// `None` for a colour that isn't one of the accents.
 #[must_use]
@@ -241,7 +264,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 27] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 35] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -300,11 +323,20 @@ pub const PIC_CLASSES: [(u16, u16, u8); 27] = [
     // 288 KB, under the 2700G's 384 KiB picture cache.
     (MUSIC_ALBUM / 2, MUSIC_ALBUM, 10),
     // Songs' covers beside their songs, the dock's small cover, and its
-    // Play, Pause and record (R813: 155, 6 and 32 KB).
-    (MUSIC_BESIDE / 2, MUSIC_BESIDE, 10),
+    // Play, Pause and record (R1103, R813: 35, 6 and 32 KB).
+    (MUSIC_SONG / 2, MUSIC_SONG, 10),
+    // their stars, a picture a rating, and the playing screen's (R1104):
+    // 22 and 20 KB.
+    (STARS.0, STARS.1, 6),
+    (STARS_BIG.0, STARS_BIG.1, 2),
+    // the letters down Songs' side, one 4-bit coverage picture (`Cmd::Cover`)
+    (LETTERS.0, LETTERS.1, 1),
     // The covers on the rows of Spotify's lists (K12), 39 KB.
     (MUSIC_ROW / 2, MUSIC_ROW, 10),
     (MUSIC_DOCK / 2, MUSIC_DOCK, 1),
+    // R1060: the playing station's song's cover on Radio's tuned card,
+    // 25 KB.
+    (MUSIC_TUNED / 2, MUSIC_TUNED, 1),
     (52, 52, 3),
     // Albums' row of sleeves (R813), each with its reflection: those turned
     // away and the ones facing or turning (264 and 303 KB, the facing one
@@ -313,6 +345,19 @@ pub const PIC_CLASSES: [(u16, u16, u8); 27] = [
     (88, 220, 4),
     // The Music card's four albums (R813), 77 KB.
     (49, 98, 4),
+    // The radio's dial (R1023, the owner's F3 mock-up as it paints it):
+    // its glass, lamp and pane as three 4-bit coverage layers of 464 x 150
+    // (`Cmd::Cover`), 104 KB while the tuner is up.
+    (58, 150, 3),
+    // and ten ticks of its scale, laid along it (R1068, R1096), 2 KB, a
+    // coverage layer too: eight words wide, so no icon past its own slots
+    // fits there (at 60 x 51 pixels Home's took it behind Music, emu-radio
+    // 2026-12-24).
+    (8, 51, 1),
+    // Videos (R1111): the glass bar under the film, 134 KB, and six films'
+    // small pictures at 16 bits, 60 KB, while its page is up.
+    (464, 74, 1),
+    (48, 54, 6),
 ];
 
 /// The black-glass Music page's transport bar, in pixels.
@@ -330,14 +375,23 @@ pub const MUSIC_DISC: u16 = 168;
 pub const MUSIC_SLEEVE: u16 = 176;
 /// An album's cover in the Music app's Albums (R756), square.
 pub const MUSIC_ALBUM: u16 = 128;
-/// An album's cover beside its songs in the Music app's Songs (R813).
-pub const MUSIC_BESIDE: u16 = 88;
+/// A song's cover on its row in Songs, a side (R1103).
+pub const MUSIC_SONG: u16 = 42;
+/// Five stars in a row of Songs (R1104).
+pub const STARS: (u16, u16) = (69, 13);
+/// The playing screen's (R1104).
+pub const STARS_BIG: (u16, u16) = (118, 22);
+/// The letters down Songs' side as coverage, words by rows (R1103): 8 KB,
+/// and one command where a letter each took the frame's last ones.
+pub const LETTERS: (u16, u16) = (6, 320);
 /// A cover on a row of Spotify's lists (K12).
 pub const MUSIC_ROW: u16 = 44;
 /// An album on the Music card (R813).
 pub const MUSIC_CARD: u16 = 98;
 /// The playing song's cover in the Music app's dock (R813).
 pub const MUSIC_DOCK: u16 = 56;
+/// The playing station's song's cover on Radio's tuned card (R1060).
+pub const MUSIC_TUNED: u16 = 112;
 
 /// An App background style's tile in pixels ([`PIC_CLASSES`]: a 16-bit
 /// picture, its handle `STYLE_TILE.0 / 2` words wide): the screen's 3:4.
@@ -573,6 +627,34 @@ pub fn fitted(f: &mut Frame, x: u16, y: u16, font: &'static Font, c: Argb, s: &[
     buf[..n].copy_from_slice(&s[..n]);
     buf[n..n + 2].copy_from_slice(b"..");
     f.text(x, y, font, c, &buf[..n + 2]);
+}
+
+/// Words typed into `r` on the page's glass ([`crate::typed`], the one
+/// typing field): `hint` while there are none, `on` while typed in.
+pub fn typed(f: &mut Frame, cx: &Ctx, r: Rect, words: &[u8], hint: &[u8], on: bool) {
+    typed_words(f, cx, r, words, hint, on, &|_| None);
+}
+
+/// [`typed`], a word its own color where `word` (told where it starts)
+/// gives one: what a line's reader understood.
+pub fn typed_words(
+    f: &mut Frame,
+    cx: &Ctx,
+    r: Rect,
+    words: &[u8],
+    hint: &[u8],
+    on: bool,
+    word: &dyn Fn(usize) -> Option<Argb>,
+) {
+    crate::typed::Typed {
+        r: Rect::new(r.x + 8, r.y, r.w.saturating_sub(16), r.h),
+        words,
+        hint,
+        on,
+        black: false,
+        word: Some(word),
+    }
+    .draw(f, cx.fonts, cx.look.light);
 }
 
 /// How far (px) a tap that touches no target may be from one and still
@@ -823,7 +905,9 @@ pub fn wrap(font: &Font, t: &[u8], max: u16, f: &mut dyn FnMut(&[u8])) -> u16 {
     while start < t.len() {
         let (mut end, mut w, mut space) = (start, 0u16, None);
         while end < t.len() {
-            let cw = font.width(&t[end..end + 1]);
+            // (a whole letter at a time: one past ASCII is two or three bytes)
+            let n = rp_draw::char_at(&t[end..]).1;
+            let cw = font.width(&t[end..end + n]);
             if w + cw > max && end > start {
                 break;
             }
@@ -831,7 +915,7 @@ pub fn wrap(font: &Font, t: &[u8], max: u16, f: &mut dyn FnMut(&[u8])) -> u16 {
             if t[end] == b' ' {
                 space = Some(end);
             }
-            end += 1;
+            end += n;
         }
         let cut = if end < t.len() {
             space.filter(|&s| s > start).map_or(end, |s| s + 1)
@@ -1891,22 +1975,22 @@ pub fn disc(pics: &Pics, size: u16, fill: Argb, ring: Option<Argb>) -> Option<Pi
 /// The initials of a name: the first letter of its first two words, in
 /// capitals ("Grace Hopper" is "GH").
 #[must_use]
-pub fn initials(name: &[u8]) -> ([u8; 2], usize) {
-    let mut out = [0u8; 2];
+pub fn initials(name: &[u8]) -> crate::Text<6> {
+    let mut out = crate::Text::EMPTY;
     let mut n = 0;
-    let mut start = true;
-    for &b in name {
-        if b == b' ' {
-            start = true;
-        } else if start {
-            if n < 2 && b.is_ascii_alphanumeric() {
-                out[n] = b.to_ascii_uppercase();
-                n += 1;
-            }
-            start = false;
+    for w in name.split(|&b| b == b' ').filter(|w| !w.is_empty()) {
+        let letter = crate::words::folded(w)
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+        if n < 2
+            && letter
+            && let Some(c) = char::from_u32(rp_draw::char_at(w).0)
+        {
+            out.put(crate::words::upper(c));
+            n += 1;
         }
     }
-    (out, n)
+    out
 }
 
 /// An avatar: the disc picture `pic` (in the person's colour) at x, y with
@@ -1927,9 +2011,9 @@ pub fn avatar(
             pic,
         });
     }
-    let (ini, n) = initials(name);
+    let ini = initials(name);
     let base = y + size / 2 + u16::from(font.ascent) * 2 / 5;
-    centred(f, Rect::new(x, y, size, size), base, font, TEXT, &ini[..n]);
+    centred(f, Rect::new(x, y, size, size), base, font, TEXT, ini.get());
 }
 
 /// The round tick box at x, y (24 px): `ring` open, `full` ticked (both
@@ -2118,6 +2202,7 @@ mod clip_tests {
         glyphs: &GLYPHS,
         glow: None,
         glows: false,
+        more: None,
     };
 
     fn frame() -> std::boxed::Box<Frame> {

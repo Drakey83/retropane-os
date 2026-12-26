@@ -22,13 +22,18 @@ pub const TALL: u16 = SIDE + MIRROR;
 /// `turn` of 64, its near edge on the right when `left`, from a cover `n`
 /// texels a side (`n` 0: made of two colors).
 #[must_use]
-pub const fn recipe(w: u16, turn: u8, left: bool, n: u16) -> u32 {
-    1 | (turn as u32 & 0x7F) << 1 | (left as u32) << 8 | (w as u32 >> 1) << 9 | (n as u32) << 17
+pub const fn recipe(w: u16, turn: u8, left: bool, pairs: bool, n: u16) -> u32 {
+    1 | (turn as u32 & 0x7F) << 1
+        | (left as u32) << 8
+        | (w as u32 >> 1) << 9
+        | (n as u32 & 0x3FFF) << 17
+        | (pairs as u32) << 31
 }
 
-/// [`recipe`]'s parts back: (w, turn, left, n); `None`: not a sleeve's.
+/// [`recipe`]'s parts back: (w, turn, left, pairs, n); `None`: not a
+/// sleeve's.
 #[must_use]
-pub const fn of_recipe(a: u32) -> Option<(u16, u8, bool, u16)> {
+pub const fn of_recipe(a: u32) -> Option<(u16, u8, bool, bool, u16)> {
     if a & 1 == 0 {
         return None;
     }
@@ -36,7 +41,8 @@ pub const fn of_recipe(a: u32) -> Option<(u16, u8, bool, u16)> {
         ((a >> 9) & 0xFF) as u16 * 2,
         ((a >> 1) & 0x7F) as u8,
         a >> 8 & 1 != 0,
-        (a >> 17) as u16,
+        a >> 31 != 0,
+        (a >> 17 & 0x3FFF) as u16,
     ))
 }
 
@@ -45,7 +51,7 @@ pub const fn of_recipe(a: u32) -> Option<(u16, u8, bool, u16)> {
 /// `n` 0) into `out` (`w / 2` words by [`TALL`]): the same words [`paint`]
 /// gave the app; `None` when `out` or the cover is the wrong size.
 pub fn from_recipe(a: u32, b: u32, cover: Option<&[u32]>, out: &mut [u32]) -> Option<()> {
-    let (w, turn, left, n) = of_recipe(a)?;
+    let (w, turn, left, pairs, n) = of_recipe(a)?;
     if out.len() != usize::from(w / 2) * usize::from(TALL) {
         return None;
     }
@@ -56,7 +62,7 @@ pub fn from_recipe(a: u32, b: u32, cover: Option<&[u32]>, out: &mut [u32]) -> Op
             let c = mix(c0, c1, u / 4);
             if v < 64 { mix(c, 0xFFFF, 3) } else { c }
         };
-        paint(out, w, turn, left, 128, read);
+        paint(out, w, turn, left, pairs, 128, read);
     } else {
         let px = cover?;
         let n = u32::from(n);
@@ -66,7 +72,7 @@ pub fn from_recipe(a: u32, b: u32, cover: Option<&[u32]>, out: &mut [u32]) -> Op
         }
         let read =
             |u: u32, v: u32| px[v as usize * half + (u / 2) as usize] >> (16 * (u & 1)) & 0xFFFF;
-        paint(out, w, turn, left, n, read);
+        paint(out, w, turn, left, pairs, n, read);
     }
     Some(())
 }
@@ -112,11 +118,17 @@ pub const fn to16(c: Argb) -> u32 {
 /// all the way down, so here each texel row is mixed across once and kept
 /// for the next, glass, shade and floor are one multiply, all three
 /// channels go in one word, and the reflection is the column above it.
+///
+/// `pairs` (R1095): a column worked out for every two, for a sleeve seen
+/// for one frame as it turns: half the time, and half the detail across
+/// only while it moves.
+#[allow(clippy::too_many_arguments)]
 pub fn paint(
     out: &mut [u32],
     w: u16,
     turn: u8,
     left: bool,
+    pairs: bool,
     n: u32,
     read: impl Fn(u32, u32) -> u32,
 ) {
@@ -129,7 +141,7 @@ pub fn paint(
     let far = 256 - (256 - FAR) * t / 64;
     // a pair's columns, the first in each word's lower half
     let mut pair = [floor | floor << 16; TALL as usize];
-    for x in 0..w {
+    for x in (0..w).step_by(1 + usize::from(pairs)) {
         // how far along from the near edge, of 256
         let along = if left { x } else { w - 1 - x } * 256 / w;
         // (u in perspective: texels crowd toward the far edge)
@@ -190,7 +202,12 @@ pub fn paint(
         // glass's rim along its top edge
         let c = mix(pair[top] >> half & 0xFFFF, 0xFFFF, 13);
         pair[top] = pair[top] & keep | c << half;
-        if half != 0 {
+        if pairs {
+            for c in &mut pair {
+                *c = *c & 0xFFFF | *c << 16;
+            }
+        }
+        if half != 0 || pairs {
             let at = (x / 2) as usize;
             for (o, c) in out[at..].iter_mut().step_by(words).zip(&pair) {
                 *o = *c;

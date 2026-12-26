@@ -81,8 +81,12 @@ pub struct Bus {
     pub ops: u32,
     /// Status reads still to report the FIFO full (a slow engine).
     pub full_reads: u32,
+    /// Status bits the engine has set (the job end's) and nobody cleared.
+    pub status: u32,
+    /// Job ends that raised the interrupt line.
+    pub edges: u32,
     /// A moving scan: `DVLNUM` advances this many lines a read (0: the
-    /// scan always in the blanking, at line 642).
+    /// scan always in the blanking, on line 642 or 643).
     pub scan_step: u32,
     line: u32,
     /// The scan line each `GSCADR` write fell on.
@@ -93,6 +97,8 @@ pub struct Bus {
     /// once and hides a caller that waits wrongly: R395, run today-0013).
     pub hold: bool,
     held: Vec<u32>,
+    /// Blends as the emulator does ([`Self::emulator`]).
+    one_sum: bool,
 }
 
 impl Bus {
@@ -113,11 +119,68 @@ impl Bus {
             xy0: 0,
             ops: 0,
             full_reads: 0,
+            status: 0,
+            edges: 0,
             scan_step: 0,
             line: 0,
             flip_lines: Vec::new(),
             hold: false,
             held: Vec::new(),
+            one_sum: false,
+        }
+    }
+
+    /// The engine as the emulator has it (rp-v0.55.0), for the pictures its
+    /// screens are held to, pixel for pixel: a blend's two products cut
+    /// once, after their sum, not each as the X51v does (R135). Goes when
+    /// the fork blends by the X51v's rule (R1117).
+    #[must_use]
+    pub fn emulator(mem: Shared) -> Self {
+        Self {
+            one_sum: true,
+            ..Self::new(mem)
+        }
+    }
+
+    /// `s` blended onto `d` under the blend word set.
+    fn mix(&self, s: u32, d: u32) -> u32 {
+        if !self.one_sum {
+            return blend(self.blend, s, d);
+        }
+        let a = s >> 24;
+        let (fs, fd) = (factor(self.blend >> 20, a), factor(self.blend >> 24, a));
+        let ch = |sh: u32| ((((s >> sh) & 0xFF) * fs + ((d >> sh) & 0xFF) * fd) >> 8).min(255);
+        0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0)
+    }
+
+    /// The scan line now, without moving the scan.
+    #[must_use]
+    pub const fn scan_line(&self) -> u32 {
+        self.line
+    }
+
+    /// The display takes a posted register list, as the X51v does at line
+    /// 643 (runs blend-0011 and -0012): its pairs written in order, the
+    /// valid bit cleared.
+    pub fn take_list(&mut self) {
+        use rp_drv_mbx_display::reglist;
+        let word = self.reg(reglist::DLLCTRL);
+        if word & 1 << 23 == 0 {
+            return;
+        }
+        self.regs.insert(reglist::DLLCTRL, word & !(1 << 23));
+        let at = (word & 0x7F_FFFF) as usize * 16;
+        for k in 0..(word >> 24) as usize {
+            let p = at + k * reglist::PAIR_BYTES;
+            let (off, data) = {
+                let m = self.mem.borrow();
+                let w = |p: usize| u32::from_le_bytes([m[p], m[p + 1], m[p + 2], m[p + 3]]);
+                (w(p) as usize, w(p + 4))
+            };
+            if off == rp_drv_mbx_display::reg::GSCADR {
+                self.flip_lines.push(643);
+            }
+            self.regs.insert(off, data);
         }
     }
 
@@ -152,6 +215,18 @@ impl Bus {
                     Want::Command
                 }
                 0x7 => Want::Command,
+                // the job-end mark: status bit 10, and the line's edge if
+                // nothing enabled holds it already (night-2700g-line, L2)
+                0xF if w == rp_drv_blit2d::JOB_END => {
+                    let end = rp_drv_blit2d::STATUS_JOB_END;
+                    let en = self.reg(MBX + reg::ENABLE);
+                    let up = en & (1 << 15) != 0 && self.reg(0x018) & 0x8004 == 0x8004;
+                    if up && en & end != 0 && self.status & en & 0x7FFF == 0 {
+                        self.edges += 1;
+                    }
+                    self.status |= end;
+                    Want::Command
+                }
                 0x8 => {
                     self.op = w;
                     if w & (1 << 16) != 0 {
@@ -259,7 +334,7 @@ impl Bus {
                             u32::from(m[usize::try_from(at).expect("model: address below 0")]);
                         let n = if i & 1 == 0 { byte >> 4 } else { byte & 15 };
                         let s = (n * 17) << 24 | (self.colour & 0x00FF_FFFF);
-                        blend(self.blend, s, rd(&m, d_at, dfmt))
+                        self.mix(s, rd(&m, d_at, dfmt))
                     }
                     (0xCCCC, b) => {
                         assert!(
@@ -274,7 +349,7 @@ impl Bus {
                             + (sx + (((x - x0) * kx) >> 5)) * spx;
                         let s = rd(&m, s_at, sfmt);
                         if b {
-                            blend(self.blend, s, rd(&m, d_at, dfmt))
+                            self.mix(s, rd(&m, d_at, dfmt))
                         } else {
                             s
                         }
@@ -333,14 +408,25 @@ fn factor(code: u32, a: u32) -> u32 {
 }
 
 /// The engine's blend of `s` onto `d` under blend word `word`, 8-bit
-/// channels, saturating; the result's alpha byte is left opaque (the chip
-/// blends it too: not needed for an opaque picture).
+/// channels, saturating. **Each product is cut to 8 bits before the sum**
+/// (R135: run night-2700g-line on the X51v, 2026-12-25, 786,432 channels
+/// over every alpha, 0 wrong; one cut after the sum, as this model had it,
+/// was a level high in 384,865). The alpha byte of "over" is the source's
+/// alpha plus the destination's cut product: 255 over an opaque picture up
+/// to alpha 127, 254 from 128 to 254 (all 256 alphas); under another word
+/// it isn't measured and is left opaque.
 #[must_use]
 pub fn blend(word: u32, s: u32, d: u32) -> u32 {
     let a = s >> 24;
     let (fs, fd) = (factor(word >> 20, a), factor(word >> 24, a));
-    let ch = |sh: u32| ((((s >> sh) & 0xFF) * fs + ((d >> sh) & 0xFF) * fd) >> 8).min(255);
-    0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0)
+    let cut = |v: u32, sh: u32, f: u32| (((v >> sh) & 0xFF) * f) >> 8;
+    let ch = |sh: u32| (cut(s, sh, fs) + cut(d, sh, fd)).min(255);
+    let alpha = if word == 0x0910_0000 {
+        (a + cut(d, 24, fd)).min(255)
+    } else {
+        255
+    };
+    alpha << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
 }
 
 impl RegisterBus for Bus {
@@ -350,13 +436,19 @@ impl RegisterBus for Bus {
                 self.full_reads -= 1;
                 return 0x00FF_0000 | 1 << 30; // 511 words used: no room
             }
-            return 0;
+            return self.status;
         }
         if offset == rp_drv_mbx_display::reg::DVLNUM {
             if self.scan_step == 0 {
-                return 642;
+                // whichever is waited for: the place's lines or the flip's
+                self.line = if self.line == 642 { 643 } else { 642 };
+                return self.line;
             }
+            let was = self.line;
             self.line = (self.line + self.scan_step) % 645;
+            if was < 643 && (self.line >= 643 || self.line < was) {
+                self.take_list();
+            }
             return self.line;
         }
         if offset == rp_drv_mbx_display::reg::DINTRS {
@@ -368,8 +460,10 @@ impl RegisterBus for Bus {
 
     fn write32(&mut self, offset: usize, value: u32) {
         if offset == rp_drv_mbx_display::reg::GSCADR {
-            let line = if self.scan_step == 0 { 642 } else { self.line };
-            self.flip_lines.push(line);
+            self.flip_lines.push(self.line);
+        }
+        if offset == MBX + reg::CLEAR {
+            self.status &= !value;
         }
         if (PORT..PORT + PORT_SIZE).contains(&offset) {
             if self.hold {

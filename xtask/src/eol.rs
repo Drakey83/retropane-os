@@ -5,6 +5,11 @@
 //! but the line-matching checks see `\r\n`: on 2026-10-24 ten such files
 //! failed `cargo test --workspace` as a "stale mutant" (the mutant's text
 //! was there, with LF). `cargo xtask eol`, CI's first step, names them.
+//!
+//! The same step names every ignored file inside a source folder: git
+//! leaves it out of the commit without a word, and the build passes here
+//! alone. `.gitignore` skips each `*.bin`, so on 2026-12-25 the Videos
+//! app's own pictures were missing from a commit that CI had passed.
 
 use std::path::Path;
 use std::process::Command;
@@ -59,11 +64,68 @@ pub fn check(root: &Path) -> Result<(), String> {
     }
     let listing = String::from_utf8_lossy(&out.stdout);
     let files = crlf_files(&listing);
-    if files.is_empty() {
-        Ok(())
-    } else {
-        Err(report(&files))
+    if !files.is_empty() {
+        return Err(report(&files));
     }
+    let out = Command::new("git")
+        .args(["ls-files", "-oi", "--exclude-standard", "--directory", "-z"])
+        .arg("--")
+        .args(SOURCES)
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git ls-files -oi: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git ls-files -oi: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let files = left_out(&listing);
+    if files.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} file(s) in source folders are ignored by git, so a commit leaves them out and \
+         only this folder builds:\n    {}\n  `git add -f` each that is ours and the build \
+         needs; move anything else out (docs/CLEANROOM.md: nothing from a device is committed)",
+        files.len(),
+        files.join("\n    ")
+    ))
+}
+
+/// The folders a build reads.
+const SOURCES: [&str; 15] = [
+    "apps",
+    "assets",
+    "bench",
+    "boot",
+    "drivers",
+    "gwes",
+    "hal",
+    "images",
+    "kernel",
+    "lib",
+    "personality",
+    "services",
+    "shell",
+    "targets",
+    "xtask",
+];
+
+/// Of ignored files (NUL-separated, a folder ignored whole ending in `/`),
+/// those that are not a tool's own droppings.
+fn left_out(listing: &str) -> Vec<&str> {
+    listing
+        .split('\0')
+        .filter(|f| {
+            !(f.is_empty()
+                || f.ends_with("__pycache__/")
+                || f.ends_with("target/")
+                || f.ends_with(".rs.bk")
+                || f.ends_with(".profraw"))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -101,6 +163,20 @@ mod tests {
         ]
         .join("\0");
         assert!(crlf_files(&listing).is_empty());
+    }
+
+    #[test]
+    fn a_file_git_leaves_out_is_named_and_droppings_are_not() {
+        let listing = [
+            "apps/videos/data/art.bin",
+            "xtask/src/__pycache__/",
+            "apps/x/target/",
+            "lib/a.rs.bk",
+            "",
+        ]
+        .join("\0");
+        assert_eq!(left_out(&listing), ["apps/videos/data/art.bin"]);
+        assert!(left_out("").is_empty());
     }
 
     #[test]

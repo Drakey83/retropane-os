@@ -129,6 +129,19 @@ pub struct Question {
 /// was what kept the build over the loader's 928 KiB image area. Every
 /// other build, and the shipped OS, reads them.
 const NET_FORECAST: bool = option_env!("RP_TODAY_LOOK_CHECK").is_none();
+
+/// Whether `c`, past ASCII, may be part of a place's name: not a control or
+/// a sign (Latin-1's, the punctuation and symbol blocks, private use,
+/// pictures). The relay has Unicode's own tables and checks each again; the
+/// same tables here would take 2.8 KB for this one question.
+const fn letter(c: char) -> bool {
+    !matches!(c,
+        '\0'..='\u{A9}' | '\u{AB}'..='\u{B4}' | '\u{B6}'..='\u{B9}' | '\u{BB}'..='\u{BF}'
+        | '\u{D7}' | '\u{F7}' | '\u{2000}'..='\u{2BFF}' | '\u{3000}'..='\u{3004}'
+        | '\u{3008}'..='\u{3020}' | '\u{E000}'..='\u{F8FF}' | '\u{FE00}'..='\u{FE6F}'
+        | '\u{FF00}'..='\u{FF0F}' | '\u{1F000}'..='\u{1FAFF}' | '\u{E0000}'..)
+}
+
 impl Question {
     /// The line to send.
     #[must_use]
@@ -162,7 +175,8 @@ impl Question {
         }
     }
 
-    /// A program's argument (UTF-8) onto the line: ASCII letters, digits
+    /// Typed words (UTF-8: a program's argument, a place to find) onto the
+    /// line: ASCII letters, digits
     /// and ` -',.#/` as they are; a letter of any other script (Zürich,
     /// Málaga, Kraków, 東京) as its UTF-8 bytes in `%XX`, whole or not at all,
     /// room for the line's end kept; anything else left out. The relay
@@ -178,7 +192,7 @@ impl Question {
                     if (c.is_ascii_alphanumeric() || b" -',.#/".contains(&c)) && room >= 1 {
                         self.push(&[c]);
                     }
-                } else if ch.is_alphabetic() || ch.is_numeric() {
+                } else if letter(ch) {
                     let mut b = [0u8; 4];
                     let bytes = ch.encode_utf8(&mut b).as_bytes();
                     if room < 3 * bytes.len() {
@@ -278,13 +292,9 @@ impl Shell {
             }
             Ask::Find => {
                 q.push(b"FIND ");
-                // Only what a place name holds: the relay checks again.
-                let t = &self.typed[..self.typed_n];
-                for &c in t {
-                    if c.is_ascii_alphanumeric() || b" -',.".contains(&c) {
-                        q.push(&[c]);
-                    }
-                }
+                // Only what a place name holds, in any letters ("Zürich"
+                // was asked as "Zrich"): the relay checks again.
+                q.push_arg(&self.typed[..self.typed_n]);
             }
             Ask::Here => q.push(b"HERE"),
             Ask::Hub => q.push(b"HUB "),
@@ -487,8 +497,14 @@ impl Shell {
     /// outage tells it again.
     pub fn net_link(&mut self, up: bool) {
         if up {
-            self.offline_told = false;
-            if !core::mem::replace(&mut self.hub_asked, true) {
+            // (a search the OS held goes to the relay now)
+            (self.offline_told, self.cover_os) = (false, false);
+            // R1053 (today-0265: 1,705 asks in 16 s at start): only once
+            // the organizer is read, as the answer is kept in it. Asked
+            // before, each answer was thrown away and asked for again at
+            // once, the dock's one link taken from the forecast and covers
+            if !self.hub_asked && self.pim().is_some_and(|s| s.loaded()) {
+                self.hub_asked = true;
                 self.want(Ask::Hub);
             }
             return;
@@ -500,9 +516,44 @@ impl Shell {
         if self.prog_held.is_none() {
             self.prog_held = self.take_program_ask();
         }
+        // R1040 (the owner, 2026-12-24: the album stuff should work "even
+        // if people dont ever download the companion app"): a cover's
+        // search is the OS's own to answer ([`Self::cover_wanted`])
+        if self
+            .prog_held
+            .as_ref()
+            .is_some_and(|h| h.line.starts_with(b"RPNET COVER "))
+        {
+            self.cover_os = true;
+            return;
+        }
         if self.prog_held.take().is_some() {
             self.offline_told = true;
             self.program_net(false, rp_app::NO_LINK);
+        }
+    }
+
+    /// R1040: the cover search held for the OS's own finder, with no relay:
+    /// its words' length (the artist and the album, a line each, read with
+    /// [`Shell::program_body`]).
+    #[must_use]
+    pub fn cover_wanted(&self) -> Option<usize> {
+        self.prog_held
+            .as_ref()
+            .filter(|h| self.cover_os && h.line.starts_with(b"RPNET COVER "))
+            .map(|h| h.stream)
+    }
+
+    /// R1040: the OS's finder's answer to [`Self::cover_wanted`]'s search:
+    /// the cover's JPEG, or why there is none (said as the relay says it).
+    pub fn cover_found(&mut self, jpeg: Result<&[u8], &[u8]>) {
+        if self.cover_wanted().is_none() {
+            return;
+        }
+        (self.prog_held, self.cover_os) = (None, false);
+        match jpeg {
+            Ok(b) => self.program_net(true, b),
+            Err(why) => self.program_net(false, why),
         }
     }
 
@@ -640,6 +691,9 @@ impl Shell {
                         }
                         None => self.show_notice("No key copied"),
                     }
+                } else if self.prog_field.is_some() {
+                    self.pc_clip_typed(body);
+                    self.restate();
                 } else if self.has_keyboard() {
                     // A place: the first line.
                     let line = body
@@ -676,7 +730,8 @@ impl Shell {
             return;
         }
         let Some(store) = self.pim().filter(|s| s.loaded()) else {
-            // (the organizer not read yet: asked again)
+            // (the organizer let go since it was asked: asked once more
+            // when it is read again, [`Self::net_link`])
             self.hub_asked = false;
             return;
         };
@@ -1245,6 +1300,56 @@ impl Shell {
         self.radar_have & self.radar_ready
     }
 
+    /// Whether the device can hold every frame in composed at once (false:
+    /// heavy rain, more bands than its room; R1009). Full, the loop no
+    /// longer waits for every frame composed: each is composed as the loop
+    /// comes to it, a frame passed giving way.
+    pub fn set_radar_full(&mut self, full: bool) {
+        if full != self.radar_full {
+            self.radar_full = full;
+            self.dirty(super::weather_app::TIME_PANEL);
+        }
+    }
+
+    /// Frames counted in on the timeline: those ready to show, or, with the
+    /// device full, every frame in (each composed as the loop comes to it).
+    pub(crate) fn radar_counted(&self) -> u16 {
+        if self.radar_full {
+            self.radar_have
+        } else {
+            self.radar_shown_ready()
+        }
+    }
+
+    /// The loop's state for the device's log (R1009: a heavy-rain loop
+    /// showed one frame for 40 s with every frame composed, and nothing
+    /// said why): whether it waits, and why it may, packed so a change is
+    /// seen at a glance: the frames in, ready and lost (13 bits each), then
+    /// full, complete, playing, on the radar's tab, and the frame shown.
+    #[must_use]
+    pub fn radar_loop_state(&self) -> (bool, [u16; 3], [bool; 4], u8) {
+        let shown = self.screen == super::Screen::Weather && self.tab == super::weather_app::RADAR;
+        (
+            self.radar_waiting(),
+            [self.radar_have, self.radar_ready, self.radar_lost],
+            [
+                self.radar_full,
+                self.radar_complete(),
+                self.radar_play,
+                shown,
+            ],
+            self.radar_frame,
+        )
+    }
+
+    /// Whether the real radar's loop waits: frames still coming, or not yet
+    /// composed while the device still has room for them all (R177; R1009:
+    /// waiting for every frame composed stalled heavy rain for good).
+    pub(crate) fn radar_waiting(&self) -> bool {
+        self.radar_real().is_some()
+            && (!self.radar_complete() || self.radar_counted() != self.radar_have())
+    }
+
     /// The device couldn't keep or read frame `f` (the rain's store full,
     /// its answer damaged, or composing it refused): asked again once,
     /// after the frames still missing newer than it; failed again, the
@@ -1331,6 +1436,44 @@ impl Shell {
         } else {
             rp_weather::radar::FRAMES
         }
+    }
+
+    /// Whether the radar's memory may be given back (os-slim R3, R955):
+    /// the radar not on screen, no program's map wanted, none of its
+    /// questions asked or waiting, and its frames past their ten-minute
+    /// refresh (opening it again would ask for them anyway) or `game` (a
+    /// game is starting: the memory is the game's). Opened again within the
+    /// ten minutes, the radar is as it was left, at once.
+    #[must_use]
+    pub fn radar_idle(&self, game: bool) -> bool {
+        let shown = self.screen == Screen::Weather && self.tab == super::weather_app::RADAR;
+        let asked = [Ask::Frames, Ask::Tile, Ask::ProgMap]
+            .iter()
+            .any(|&a| self.asking == Some(a));
+        let stale = self.radar_for.is_none() || self.now.wrapping_sub(self.radar_asked) > 600_000;
+        !shown && !asked && self.prog_map_key().is_none() && (stale || game)
+    }
+
+    /// The radar's memory given back ([`Self::radar_idle`]): its map, frames
+    /// and marks forgotten, so the next opening starts as the first did
+    /// (the map from the device's copy, the frames asked for).
+    pub fn radar_released(&mut self) {
+        self.radar_for = None;
+        self.radar_map = false;
+        self.radar_map_for = None;
+        self.radar_card = CardMap::Unknown;
+        self.asked_map = false;
+        self.radar_n = 0;
+        self.radar_frame = 0;
+        self.radar_have = 0;
+        self.radar_ready = 0;
+        self.radar_full = false;
+        self.radar_tile = None;
+        self.radar_lost = 0;
+        self.radar_retried = 0;
+        self.radar_refresh = false;
+        self.radar_moves = None;
+        self.wants &= !(bit(Ask::Frames) | bit(Ask::Tile));
     }
 
     /// Whether radar tiles are still coming.

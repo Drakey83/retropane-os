@@ -14,6 +14,8 @@ impl Shell {
         let caps = self.program.borrow().as_ref().and_then(|p| p.caps());
         if let Some(c) = caps
             && self.kb.shift != c
+            // (on the symbols it is their other page)
+            && !self.kb.symbols
         {
             self.kb.shift = c;
             self.dirty(keyboard::PANEL);

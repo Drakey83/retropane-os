@@ -19,28 +19,50 @@ use crate::ostls::Line;
 /// (the Wi-Fi's pass may come late by a loop's longest pass and the
 /// stream plays on).
 type Radio = Source<16384, Line>;
+/// R1051: the side connection beside the station's (a cover, a list while
+/// a station plays): the same client, a smaller window, the dock's second
+/// pipe. It has TLS only while the station doesn't want it (one session).
+type Side = Station<4096, Line>;
 /// The room for one answer of LegacySync's (K12): a library page (about 8
 /// KB), or a cover at the size the X51v shows.
 const BODY_WORDS: usize = 8 * 1024;
+/// R1051: the side connection's answer room (a song's cover: Deezer's
+/// 250-pixel JPEGs are 8 to 20 KB).
+const SIDE_BODY_WORDS: usize = 6 * 1024;
 /// The words of the RAM pool [`give`] takes: the station, the answers' room
 /// and TLS's relay (69 KB). In the pool, not the image's zeroed RAM: the
 /// image must end a megabyte before the loader, where a game is read
 /// (`xtask/src/size.rs` IMAGE_TAIL), and TLS's code took it past that.
 pub const WORDS: usize = BODY_WORDS
-    + (core::mem::size_of::<Radio>() + core::mem::size_of::<rp_tls::relay::Relay>()) / 4
-    + 8;
+    + SIDE_BODY_WORDS
+    + (core::mem::size_of::<Radio>()
+        + core::mem::size_of::<Side>()
+        + core::mem::size_of::<rp_tls_relay::relay::Relay>())
+        / 4
+    + 12;
 /// The answers' room ([`give`]). Never locked but inside [`R`]'s lock.
 static BODY: rt::Global<&'static mut [u8]> = rt::Global::new(&mut []);
 static R: Rad = Rad(rt::Global::new(None));
 
 /// The station made in `words`, once, before the Wi-Fi's first pass.
 /// `false`: too few of them.
+// R1051 (kit 8's stack check: 78% of rp-today's stack, main's frame
+// holding the side's station as it was made): its own frame, used once at
+// the start and never under the loop's deepest path
+#[inline(never)]
 pub fn give(words: &'static mut [u32]) -> bool {
     let Some((body, rest)) = words.split_at_mut_checked(BODY_WORDS) else {
         return false;
     };
+    let Some((side_body, rest)) = rest.split_at_mut_checked(SIDE_BODY_WORDS) else {
+        return false;
+    };
+    SIDE_BODY.with(|b| *b = rp_hal_mem::words_as_bytes_mut(side_body));
     let rest = rp_hal_mem::words_as_bytes_mut(rest);
     let Some((radio, rest)) = rp_hal_mem::uninit_in::<Radio>(rest) else {
+        return false;
+    };
+    let Some((side, rest)) = rp_hal_mem::uninit_in::<Side>(rest) else {
         return false;
     };
     let Some((relay, _)) = rp_hal_mem::uninit_in(rest) else {
@@ -48,9 +70,81 @@ pub fn give(words: &'static mut [u32]) -> bool {
     };
     crate::ostls::give(relay);
     BODY.with(|b| *b = rp_hal_mem::words_as_bytes_mut(body));
+    make_radio(radio);
+    make_side(side);
+    true
+}
+
+/// The station's connection made in its room ([`give`]): a frame of its
+/// own, apart from the side's, so the two are never on the stack at once.
+#[inline(never)]
+fn make_radio(radio: &'static mut core::mem::MaybeUninit<Radio>) {
     let radio = radio.write(Source::with(Station::with(Line::new())));
     R.0.with(|r| *r = Some(radio));
-    true
+}
+
+/// R1051: the side connection made in its room ([`give`]).
+#[inline(never)]
+fn make_side(side: &'static mut core::mem::MaybeUninit<Side>) {
+    let side = side.write(Station::side(Line::new()));
+    S.with(|s| *s = Some(side));
+}
+
+/// R1051: the side connection's answer room ([`give`]).
+static SIDE_BODY: rt::Global<&'static mut [u8]> = rt::Global::new(&mut []);
+
+/// R1051: the side's answer room lent to `f` (a song's cover read into it
+/// and handed out from it); taken out for `f`, put back after.
+pub fn with_side_body<T>(f: impl FnOnce(&mut [u8]) -> T) -> T {
+    let b = SIDE_BODY.with(core::mem::take);
+    let r = f(b);
+    SIDE_BODY.with(|x| *x = b);
+    r
+}
+
+/// R1051: the side connection ([`Side`]), made with the station's.
+static S: rt::Global<Option<&'static mut Side>> = rt::Global::new(None);
+/// R1051: which pipe the relay's answer in flight is for (the side's).
+static SIDE_ASKED: rt::Global<bool> = rt::Global::new(false);
+
+fn side<T>(f: impl FnOnce(&mut Side) -> T) -> Option<T> {
+    S.with(|s| s.as_deref_mut().map(f))
+}
+
+/// R1051: `url` read over the side connection, beside whatever the
+/// station's has: the side's count as it opened ([`side_fetched`] reads
+/// only that one), or `None` (it is busy, or `url` wants TLS while the
+/// station has it).
+#[must_use]
+pub fn side_fetch(url: &[u8]) -> Option<u32> {
+    let tls = url.starts_with(b"https:");
+    if tls && R.with(|r| r.station.wants_tls()) {
+        return None;
+    }
+    side(|s| (!s.active() && s.open(url).is_ok()).then(|| s.connections())).flatten()
+}
+
+/// R1051: the side read's next bytes into `out` while it is still the one
+/// [`side_fetch`] opened (`links`): how many, and where it stands; `None`:
+/// let go, or taken by another.
+pub fn side_fetched(links: u32, out: &mut [u8]) -> Option<(usize, Now)> {
+    side(|s| {
+        let now = s.now();
+        let ours = s.connections() <= links.wrapping_add(1);
+        (ours && now != Now::Idle).then(|| (s.read(out), now))
+    })
+    .flatten()
+}
+
+/// R1051: the side read let go of.
+pub fn side_done() {
+    let _ = side(Station::close);
+}
+
+/// R1051: whether the side connection is reading something.
+#[must_use]
+pub fn side_busy() -> bool {
+    side(|s| s.active()).unwrap_or(false)
 }
 
 /// The station's one owner, lent under the lock.
@@ -72,12 +166,14 @@ pub fn link(mac: [u8; 6], lease: Option<rp_net::dhcp::Lease>) {
         CHECK.with(|c| c.linked = lease.is_some());
     }
     R.with(|r| r.station.link(mac, lease));
+    let _ = side(|s| s.link(mac, lease));
 }
 
 /// The joined network's web proxy (`None`: none), for the connections
 /// after this one.
 pub fn proxy(p: Option<rp_player::stream::Proxy>) {
     R.with(|r| r.station.set_proxy(p));
+    let _ = side(|s| s.set_proxy(p));
 }
 
 /// A payload from the link into the stack. Never inlined: the stack's
@@ -85,12 +181,15 @@ pub fn proxy(p: Option<rp_player::stream::Proxy>) {
 #[inline(never)]
 pub fn input(et: u16, p: &[u8], now: u64) {
     R.with(|r| r.station.input(et, p, now));
+    // (each stack drops what isn't its own connection's: no reset sent)
+    let _ = side(|s| s.input(et, p, now));
 }
 
 /// The stack's next packet into `pkt`: its link address, type, length.
 #[inline(never)]
 pub fn poll(now: u64, pkt: &mut [u8]) -> Option<([u8; 6], u16, usize)> {
     R.with(|r| r.station.poll(now, pkt))
+        .or_else(|| side(|s| s.poll(now, pkt)).flatten())
 }
 
 /// What the stream's connection heard (R873/R875; `afresh`: counted
@@ -102,14 +201,15 @@ pub fn heard(afresh: bool) -> Option<rp_net::tcp::Heard> {
 /// H1: the dock's relay link up or down: LegacySync's connection goes over
 /// the cable while it is up (one open over it ends when it goes).
 pub fn docked(up: bool) {
-    R.with(|r| {
-        let p = r.station.pipe();
+    let set = |p: &mut rp_player::dock::Pipe| {
         if up {
             p.docked = true;
         } else if p.docked {
             p.gone();
         }
-    });
+    };
+    R.with(|r| set(r.station.pipe()));
+    let _ = side(|s| set(s.pipe()));
 }
 
 /// H1: whether the dock's link is up (LegacySync reachable without Wi-Fi).
@@ -122,13 +222,42 @@ pub fn is_docked() -> bool {
 /// stream's bytes asked for with none to send): its length.
 #[cfg_attr(target_os = "none", optimize(size))]
 pub fn pipe_ask(out: &mut [u8], poll: bool) -> Option<usize> {
-    R.with(|r| r.station.pipe().ask(out, poll))
+    // R1051: the two take turns (`rp_player::dock::take_turns`)
+    let mut since = SINCE_SIDE.with(|l| *l);
+    let behind = pipe_behind();
+    let got = rp_player::dock::take_turns(
+        &mut since,
+        behind,
+        out,
+        |o| R.with(|r| r.station.pipe().ask(o, poll)),
+        |o| side(|s| s.pipe().ask(o, poll)).flatten(),
+    );
+    SINCE_SIDE.with(|l| *l = since);
+    let (n, was_side) = got?;
+    SIDE_ASKED.with(|a| *a = was_side);
+    Some(n)
 }
+
+/// R1098: more of the station waits at the PC than its last answer held
+/// (asked for again at once, and before the side's).
+#[must_use]
+pub fn pipe_behind() -> bool {
+    R.with(|r| r.station.pipe().behind())
+}
+
+/// R1051: the station's questions to the relay since the side's last
+/// (`rp_player::dock::take_turns`); [`SIDE_ASKED`] says whose answer is
+/// awaited.
+static SINCE_SIDE: rt::Global<u8> = rt::Global::new(1);
 
 /// H1: the relay's answer to the pipe's question.
 #[cfg_attr(target_os = "none", optimize(size))]
 pub fn pipe_answered(ok: bool, body: &[u8]) {
-    R.with(|r| r.station.pipe().answered(ok, body));
+    if SIDE_ASKED.with(|a| core::mem::take(a)) {
+        let _ = side(|s| s.pipe().answered(ok, body));
+    } else {
+        R.with(|r| r.station.pipe().answered(ok, body));
+    }
 }
 
 /// Whether a station is wanted or playing.
@@ -158,6 +287,55 @@ pub fn sending() -> bool {
 /// The URL can't be streamed.
 pub fn open(url: &[u8]) -> Result<(), Why> {
     R.with(|r| r.open(url))
+}
+
+/// R1020: the directory's address `url` read over the connection, if
+/// nobody has it (no station, no LegacySync): the connection's count as it
+/// opened ([`fetched`] reads only that one), or `None`.
+#[must_use]
+pub fn fetch(url: &[u8]) -> Option<u32> {
+    R.with(|r| {
+        (r.free() && !r.station.active() && r.station.open(url).is_ok())
+            .then(|| r.station.connections())
+    })
+}
+
+/// R1020: the directory's next bytes into `out` while the connection is
+/// still the one [`fetch`] opened (`links`) and nobody else took it: how
+/// many (0 while none came), and where it stands; `None`: it was taken,
+/// dropped and asked again, or let go.
+pub fn fetched(links: u32, out: &mut [u8]) -> Option<(usize, Now)> {
+    R.with(|r| {
+        let now = r.station.now();
+        // (a second connection answered is a retry: the answer from its
+        // start again, not ours to read on)
+        let ours = r.free() && r.station.connections() <= links.wrapping_add(1);
+        if !ours || now == Now::Idle {
+            return None;
+        }
+        Some((r.station.read(out), now))
+    })
+}
+
+/// R1040: the answers' room lent while nobody has the connection (no
+/// LegacySync answers into it then): the cover the OS's finder reads.
+/// Taken out for `f` (interrupts on meanwhile: Music's answer is read
+/// in it), put back after.
+pub fn with_body<T>(f: impl FnOnce(&mut [u8]) -> T) -> T {
+    let b = BODY.with(core::mem::take);
+    let r = f(b);
+    BODY.with(|x| *x = b);
+    r
+}
+
+/// R1020: the directory's read let go of (only while nobody else took
+/// the connection).
+pub fn fetch_done() {
+    R.with(|r| {
+        if r.free() {
+            r.station.close();
+        }
+    });
 }
 
 /// The station stopped.
@@ -221,6 +399,13 @@ struct Organizer {
     told: (u32, Option<(u8, bool)>),
     /// The card's screen recordings sent to LegacySync (R842).
     up: rp_player::upload::Upload,
+    /// R1119: the longest pass of the sending, and of its card reads' parts
+    /// ([`Recs::most`]), ticks, since the last recording sent whole.
+    up_pass: u32,
+    up_most: [u32; 2],
+    up_place: rp_today::program::FilePlace,
+    /// A screen recording was being made at the last pass.
+    recording: bool,
 }
 
 /// The card's `Recordings` folder, as [`rp_player::upload`] reads it:
@@ -234,6 +419,12 @@ struct Recs<'a> {
     card: &'a mut crate::image::Card,
     start: u32,
     live: Option<&'a [u8]>,
+    /// The card's number, and where the recording being sent lies on it.
+    id: u32,
+    place: &'a mut rp_today::program::FilePlace,
+    /// R1119: the longest of each part of a read, ticks: the card's own
+    /// log settled, the bytes read.
+    most: &'a mut [u32; 2],
 }
 
 impl rp_player::upload::Files for Recs<'_> {
@@ -288,24 +479,26 @@ impl rp_player::upload::Files for Recs<'_> {
         let Ok(path) = core::str::from_utf8(&path[..n]) else {
             return 0;
         };
+        let t0 = rt::ticks();
         rp_hal_x51v::cardsink::settle_sd();
-        let Ok(mut v) = rp_fat::AnyVolume::mount(&mut *self.card, self.start) else {
-            return 0;
-        };
-        let mut scratch = [0u8; 512];
-        let mut got = 0;
-        let r = v.read_range(
+        let t1 = rt::ticks();
+        let got = self.place.read(
+            &mut *self.card,
+            self.start,
+            self.id,
             path,
             u64::from(at),
-            out.len() as u64,
-            &mut scratch,
-            &mut |b| {
-                let k = b.len().min(out.len() - got);
-                out[got..got + k].copy_from_slice(&b[..k]);
-                got += k;
-            },
+            out,
         );
-        if r.is_ok() { got } else { 0 }
+        let t2 = rt::ticks();
+        for (m, t) in self
+            .most
+            .iter_mut()
+            .zip([t1.wrapping_sub(t0), t2.wrapping_sub(t1)])
+        {
+            *m = (*m).max(t);
+        }
+        got
     }
 }
 
@@ -317,6 +510,10 @@ static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
     open: false,
     told: (0, None),
     up: rp_player::upload::Upload::new(),
+    up_pass: 0,
+    up_most: [0; 2],
+    up_place: rp_today::program::FilePlace::new(),
+    recording: false,
 });
 
 /// The organizer's pass, its records loaded: the connection opened and let
@@ -331,14 +528,16 @@ pub fn organizer(
     awake: bool,
     store: &mut rp_pim::store::Store<'_>,
     card: u32,
-    recs: Option<(&mut crate::image::Card, u32, Option<&[u8]>)>,
+    recs: (&mut crate::image::Card, u32, Option<&[u8]>, bool),
 ) -> bool {
-    use core::fmt::Write as _;
     ORG.with(|o| {
         if o.read != Some(store.changes()) {
             o.read = Some(store.changes());
-            o.url = [0; 200];
+            let was = core::mem::replace(&mut o.url, [0; 200]);
             rp_app::menu::load_from(store, b"Music link", &mut o.url);
+            if o.url != was {
+                o.up.forget();
+            }
         }
         let n = o.url.iter().position(|&c| c == 0).unwrap_or(o.url.len());
         if n == 0 {
@@ -356,6 +555,10 @@ pub fn organizer(
                 settled: o.live.settled() && o.up.sending().is_none(),
                 changes: store.changes(),
             });
+            // R1046: the radio's station list first: the organizer gives
+            // way while it is read (its records keep: it opens after)
+            let open = open && !crate::osdir::wants();
+            let t = rt::ticks();
             if open && !r.live() {
                 let _ = r.live_open(url);
             } else if !open && r.live() {
@@ -363,14 +566,17 @@ pub fn organizer(
             }
             if r.live() != o.open {
                 o.open = r.live();
-                let _ = writeln!(
+                let _ = rp_logln!(
                     rp_hal_x51v::devices::RunLog,
                     "legacysync: the organizer's connection {} at {now} ms",
                     if o.open { "opened" } else { "let go" }
                 );
             }
             // (Music's or the player's connection serves as well)
+            crate::image::slow_piece("LegacySync's connection opened or let go", t);
+            let t = rt::ticks();
             o.live.step(r, store, card, now);
+            crate::image::slow_piece("the organizer's records", t);
             // R895 (kit 61ca29de: Spotify cutting out on the speaker and the
             // headset while a recording came over the same connection, its
             // bites beside the stream's): a recording waits while a stream
@@ -378,10 +584,16 @@ pub fn organizer(
             // And while music goes to a headset (today-0180: a card song on
             // the A50 at level 17, 0.5-0.7 s behind again and again, while
             // 155919 came over Wi-Fi in the same minutes)
-            if let Some((c, start, live)) =
-                recs.filter(|_| !r.playing() && !crate::image::hs_music())
-            {
+            let (c, start, live, rest) = recs;
+            // (one just made: offered at the next chance, no wait)
+            if core::mem::replace(&mut o.recording, live.is_some()) && live.is_none() {
+                o.up.look();
+            }
+            // R1119: its bites only while nothing but the living sky moves
+            // and no pen is down (`rest`): never in a movement's frame
+            if rest && !r.playing() && !crate::image::hs_music() {
                 let have = o.live.take_have();
+                let t0 = rt::ticks();
                 o.up.step(
                     r,
                     have,
@@ -389,11 +601,25 @@ pub fn organizer(
                         card: c,
                         start,
                         live,
+                        id: card,
+                        place: &mut o.up_place,
+                        most: &mut o.up_most,
                     },
                     now,
                 );
+                o.up_pass = o.up_pass.max(rt::ticks().wrapping_sub(t0));
+                crate::image::slow_piece("a recording's sending", t0);
                 if o.up.taken() > 0 {
-                    let _ = writeln!(
+                    // R1119: 41 ms of each pass went here (kit 18), and
+                    // nothing said on what
+                    let us = |t: u32| u64::from(t) * 4 / 13;
+                    let [settle, read] = core::mem::take(&mut o.up_most).map(us);
+                    let pass = us(core::mem::take(&mut o.up_pass));
+                    let _ = rp_logln!(
+                        rp_hal_x51v::devices::RunLog,
+                        "legacysync: its longest pass {pass} us; at most {settle} us the log's writes settled, {read} us the card read (R1119)"
+                    );
+                    let _ = rp_logln!(
                         rp_hal_x51v::devices::RunLog,
                         "legacysync: a screen recording sent whole to the PC at {now} ms (R842)"
                     );
@@ -474,19 +700,57 @@ pub fn read(out: &mut [u8]) -> usize {
 /// The station moved on (the Wi-Fi's pass, each time round).
 #[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
-pub fn step(now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
+pub fn step(now: u64, mut draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     crate::ostls::tick(now);
-    R.with(|r| BODY.with(|b| r.step(now, draw, b)));
+    // R1051: the one TLS session is the station's when it wants it: a
+    // side read over TLS gives way (asked again by its owner later)
+    if R.with(|r| r.station.wants_tls()) && side(|s| s.wants_tls()).unwrap_or(false) {
+        let _ = rp_logln!(
+            rp_hal_x51v::devices::RunLog,
+            "radio: the side read gave TLS to the station at {now} ms (R1051)"
+        );
+        side_done();
+    }
+    R.with(|r| {
+        BODY.with(|b| {
+            let d = draw
+                .as_mut()
+                .map(|f| &mut **f as &mut dyn FnMut() -> [u8; 32]);
+            r.step(now, d, b);
+        });
+    });
+    if R.with(|r| r.station.went_plain()) {
+        let _ = rp_logln!(
+            rp_hal_x51v::devices::RunLog,
+            "radio: the station goes on without TLS at {now} ms (R1084, R1106)"
+        );
+    }
+    let _ = side(|s| {
+        let d = draw
+            .as_mut()
+            .map(|f| &mut **f as &mut dyn FnMut() -> [u8; 32]);
+        s.step(now, d);
+    });
     // R943: an ask to LegacySync gone unanswered and its connection made
     // again, said (today-0189's failed search said only "didn't answer")
     // (the dock and Wi-Fi said by their own lines around it)
     static STALLS: rt::Global<u16> = rt::Global::new(0);
     let n = R.with(|r| r.stalls());
     if STALLS.with(|s| core::mem::replace(s, n)) != n {
-        use core::fmt::Write as _;
-        let _ = writeln!(
+        let _ = rp_logln!(
             rp_hal_x51v::devices::RunLog,
             "hub: unanswered 8 s, made again ({n})"
+        );
+    }
+    // R1033 (today-0243: the dial's pages asked five times and none came,
+    // with nothing in the log to say whether the link was ever up): the
+    // link's state said each time it changes
+    static LINK: rt::Global<u8> = rt::Global::new(0);
+    let l = R.with(|r| r.link());
+    if LINK.with(|s| core::mem::replace(s, l)) != l {
+        let _ = rp_logln!(
+            rp_hal_x51v::devices::RunLog,
+            "hub: link {l:#x} at {now} ms (1 LegacySync's, 2 connected, 4 asked, 8 answered)"
         );
     }
     if STATIONS.is_some() {
@@ -527,12 +791,11 @@ pub const CHECKING: bool = STATIONS.is_some();
 /// network came in four minutes (said). The image goes back to the loader:
 /// nobody is there to press it (an unattended test ends by itself).
 pub fn check_over(now_ms: u64) -> bool {
-    use core::fmt::Write as _;
     const NO_NETWORK_MS: u64 = 240_000;
     let Some(all) = STATIONS else { return false };
     CHECK.with(|c| {
         if !c.linked && now_ms > NO_NETWORK_MS {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 rp_hal_x51v::devices::RunLog,
                 "station check: no network by {now_ms} ms"
             );
@@ -554,7 +817,6 @@ static CHECK: rt::Global<Check> = rt::Global::new(Check {
 #[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
 fn check(now: u64) {
-    use core::fmt::Write as _;
     const EACH_MS: u64 = 30_000;
     let mut buf = [0u8; 512];
     CHECK.with(|c| {
@@ -567,7 +829,7 @@ fn check(now: u64) {
         if c.asked == 0 {
             c.asked = now.max(1);
             let got = open(url.as_bytes());
-            let _ = writeln!(
+            let _ = rp_logln!(
                 rp_hal_x51v::devices::RunLog,
                 "station check {}: {url} asked at {now} ms: {got:?}",
                 c.at
@@ -586,7 +848,7 @@ fn check(now: u64) {
         let state = self::now();
         let failed = matches!(state, Now::Failed(_));
         if failed || now.wrapping_sub(c.asked) > EACH_MS {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 rp_hal_x51v::devices::RunLog,
                 "station check {}: {} B, first sound after {:?} ms, in {} ms, ended {state:?}",
                 c.at,

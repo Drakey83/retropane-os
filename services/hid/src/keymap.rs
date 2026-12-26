@@ -59,8 +59,8 @@ pub enum Action {
     Start,
     /// Alt+Tab: the next program (global).
     SwitchApps,
-    /// A character typed (ASCII).
-    Char(u8),
+    /// A letter typed.
+    Char(char),
     /// Backspace.
     Delete,
     /// Tab: the next field.
@@ -134,6 +134,148 @@ const PUNCT: [(u8, u8); 12] = [
 ];
 const SHIFTED_DIGITS: &[u8; 10] = b"!@#$%^&*()";
 
+/// Keys a [`KeyMap`] names: usages 0x04-0x38, then 0x64 (the key beside the
+/// left Shift that US keyboards lack).
+pub const MAP_KEYS: usize = 54;
+
+/// A national layout: what each key types plain, with Shift and with AltGr
+/// (UTF-16 units, 0 for nothing). Without one, the US layout above.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyMap {
+    /// Plain, Shift, AltGr.
+    pub levels: [[u16; MAP_KEYS]; 3],
+}
+
+impl KeyMap {
+    /// The US layout, for a national one to say only what differs.
+    pub const US: Self = {
+        let mut levels = [[0; MAP_KEYS]; 3];
+        let mut i = 0;
+        while i < 26 {
+            levels[0][i] = b'a' as u16 + i as u16;
+            levels[1][i] = b'A' as u16 + i as u16;
+            i += 1;
+        }
+        i = 0;
+        while i < 10 {
+            levels[0][26 + i] = b'0' as u16 + (i as u16 + 1) % 10;
+            levels[1][26 + i] = SHIFTED_DIGITS[i] as u16;
+            i += 1;
+        }
+        i = 0;
+        while i < PUNCT.len() {
+            levels[0][0x2D - 4 + i] = PUNCT[i].0 as u16;
+            levels[1][0x2D - 4 + i] = PUNCT[i].1 as u16;
+            i += 1;
+        }
+        Self { levels }
+    };
+
+    /// Usage `u`'s place in a level.
+    #[must_use]
+    pub const fn slot(u: u8) -> Option<usize> {
+        match u {
+            0x04..=0x38 => Some((u - 0x04) as usize),
+            0x64 => Some(MAP_KEYS - 1),
+            _ => None,
+        }
+    }
+
+    /// The character for usage `u`. Caps Lock turns only letters (a pair
+    /// whose Shift is its own capital), as Windows' layouts do.
+    fn typed(&self, u: u8, shift: bool, caps: bool, altgr: bool) -> Option<char> {
+        let i = Self::slot(u)?;
+        let (plain, upper) = (self.levels[0][i], self.levels[1][i]);
+        let letter =
+            matches!(plain, 0x61..=0x7A | 0xE0..=0xF6 | 0xF8..=0xFE) && plain - 0x20 == upper;
+        let c = if altgr {
+            self.levels[2][i]
+        } else if shift != (caps && letter) {
+            upper
+        } else {
+            plain
+        };
+        char::from_u32(c.into()).filter(|c| *c >= ' ')
+    }
+}
+
+/// One of [`DEAD`]: the key's mark, the accent alone, the letters it makes.
+type Dead = (char, char, &'static [(u8, char)]);
+
+/// The accents a layout's key holds for the next letter (`lists/keys.txt`
+/// writes them so), what each types alone, and the small letters it goes on
+/// with what they become.
+///
+/// Rule 0: Windows' layouts hold a table of every pair, capitals and the
+/// space among them (25 a French keyboard); the capitals follow from the
+/// small ones, so these are 23 for every layout.
+const DEAD: [Dead; 5] = [
+    (
+        '\u{2C6}',
+        '^',
+        &[
+            (b'a', 'â'),
+            (b'e', 'ê'),
+            (b'i', 'î'),
+            (b'o', 'ô'),
+            (b'u', 'û'),
+        ],
+    ),
+    (
+        '\u{2CB}',
+        '`',
+        &[
+            (b'a', 'à'),
+            (b'e', 'è'),
+            (b'i', 'ì'),
+            (b'o', 'ò'),
+            (b'u', 'ù'),
+        ],
+    ),
+    (
+        '´',
+        '´',
+        &[
+            (b'a', 'á'),
+            (b'e', 'é'),
+            (b'i', 'í'),
+            (b'o', 'ó'),
+            (b'u', 'ú'),
+            (b'y', 'ý'),
+        ],
+    ),
+    (
+        '¨',
+        '¨',
+        &[
+            (b'a', 'ä'),
+            (b'e', 'ë'),
+            (b'i', 'ï'),
+            (b'o', 'ö'),
+            (b'u', 'ü'),
+            (b'y', 'ÿ'),
+        ],
+    ),
+    ('\u{2DC}', '~', &[(b'a', 'ã'), (b'n', 'ñ'), (b'o', 'õ')]),
+];
+
+/// `c` as an accent that waits for its letter: its row of [`DEAD`].
+fn dead(c: char) -> Option<usize> {
+    DEAD.iter().position(|d| d.0 == c)
+}
+
+/// Accent `d` ([`DEAD`]) on `c`, if there is such a letter.
+fn accented(d: usize, c: char) -> Option<char> {
+    let small = c.to_ascii_lowercase();
+    let on = |p: &&(u8, char)| char::from(p.0) == small;
+    let to = DEAD[d].2.iter().find(on)?.1;
+    Some(match to {
+        _ if small == c => to,
+        'ÿ' => 'Ÿ',
+        _ => char::from_u32(to as u32 - 0x20)?,
+    })
+}
+
 /// The keyboard's lights output report byte: Num Lock (bit 0), Caps Lock
 /// (bit 1).
 pub const LED_CAPS: u8 = 0x02;
@@ -147,6 +289,8 @@ pub struct Keys {
     gui_alone: bool,
     /// The key that repeats, its action, and when it next fires.
     repeat: Option<(u8, Action, u32)>,
+    /// The accent waiting for its letter ([`DEAD`]).
+    dead: Option<u8>,
 }
 
 impl Keys {
@@ -169,11 +313,25 @@ impl Keys {
     /// A new state from the device at `ms`: the actions, in order; returns
     /// whether the lights changed (send [`Self::leds`]).
     pub fn report(&mut self, now: &State, ms: u32, out: &mut dyn FnMut(Action)) -> bool {
+        self.report_in(None, now, ms, out)
+    }
+
+    /// [`Self::report`] in a national layout: its letters, its AltGr (the
+    /// right Alt), and Ctrl's shortcuts by the letter on the key (Undo is
+    /// Ctrl and the key that types Z, wherever that is).
+    pub fn report_in(
+        &mut self,
+        map: Option<&KeyMap>,
+        now: &State,
+        ms: u32,
+        out: &mut dyn FnMut(Action),
+    ) -> bool {
         let before = self.last;
         let mut leds = false;
         let shift = Self::held(now, u::LSHIFT, u::RSHIFT);
         let ctrl = Self::held(now, u::LCTRL, u::RCTRL);
-        let alt = Self::held(now, u::LALT, u::RALT);
+        let altgr = map.is_some() && now.key(u::RALT);
+        let alt = now.key(u::LALT) || (now.key(u::RALT) && !altgr);
         let gui_now = Self::held(now, u::LGUI, u::RGUI);
         let gui_before = Self::held(&before, u::LGUI, u::RGUI);
         for (usage, pressed) in crate::changes(&before, now) {
@@ -199,7 +357,12 @@ impl Keys {
             let action = if alt && usage == u::TAB {
                 Some(Action::SwitchApps)
             } else if ctrl {
-                match usage {
+                // the US key that types the same letter
+                let letter = map
+                    .and_then(|m| m.typed(usage, false, false, false))
+                    .filter(char::is_ascii_lowercase)
+                    .map_or(usage, |c| c as u8 - b'a' + u::A);
+                match letter {
                     0x06 => Some(Action::Copy),
                     0x1B => Some(Action::Cut),
                     0x19 => Some(Action::Paste),
@@ -210,7 +373,34 @@ impl Keys {
                 // Other Windows- and Alt-chords: nothing yet.
                 None
             } else {
-                self.plain(usage, shift)
+                match map {
+                    Some(m) if usage != u::SPACE && KeyMap::slot(usage).is_some() => m
+                        .typed(usage, shift, self.caps, altgr)
+                        .map(Action::Char)
+                        .or_else(|| self.control_key(usage)),
+                    _ => self.plain(usage, shift),
+                }
+            };
+            // an accent waits; the next letter takes it, or types it first
+            // (a space: it alone), and Backspace takes it back
+            let action = match (self.dead.take().map(usize::from), action) {
+                (Some(_), Some(Action::Delete)) => None,
+                (Some(d), Some(Action::Char(c))) => {
+                    let alone = DEAD[d].1;
+                    Some(Action::Char(if c == ' ' {
+                        alone
+                    } else if let Some(c) = accented(d, c) {
+                        c
+                    } else {
+                        out(Action::Char(alone));
+                        dead(c).map_or(c, |d| DEAD[d].1)
+                    }))
+                }
+                (None, Some(Action::Char(c))) if dead(c).is_some() => {
+                    self.dead = dead(c).map(|d| d as u8);
+                    None
+                }
+                (_, a) => a,
             };
             if let Some(a) = action {
                 out(a);
@@ -272,6 +462,14 @@ impl Keys {
         }
     }
 
+    /// Enter, Esc, Backspace and Tab: the same in every layout, among the
+    /// usages a [`KeyMap`] spans.
+    fn control_key(&self, usage: u8) -> Option<Action> {
+        matches!(usage, u::ENTER | u::ESC | u::BACKSPACE | u::TAB)
+            .then(|| self.plain(usage, false))
+            .flatten()
+    }
+
     /// A key with no Ctrl, Alt or Windows key held.
     fn plain(&self, usage: u8, shift: bool) -> Option<Action> {
         Some(match usage {
@@ -283,11 +481,11 @@ impl Keys {
             u::ESC => Action::Back,
             u::BACKSPACE => Action::Delete,
             u::TAB => Action::Tab,
-            u::SPACE => Action::Char(b' '),
+            u::SPACE => Action::Char(' '),
             u::A..=u::Z => {
                 let upper = shift != self.caps;
                 let c = b'a' + (usage - u::A);
-                Action::Char(if upper { c.to_ascii_uppercase() } else { c })
+                Action::Char(char::from(if upper { c.to_ascii_uppercase() } else { c }))
             }
             u::ONE..=u::ZERO => {
                 let i = usize::from(usage - u::ONE);
@@ -296,11 +494,11 @@ impl Keys {
                 } else {
                     b'1' + i as u8
                 };
-                Action::Char(if shift { SHIFTED_DIGITS[i] } else { plain })
+                Action::Char(char::from(if shift { SHIFTED_DIGITS[i] } else { plain }))
             }
             0x2D..=u::SLASH => {
                 let (p, s) = PUNCT[usize::from(usage - 0x2D)];
-                Action::Char(if shift { s } else { p })
+                Action::Char(char::from(if shift { s } else { p }))
             }
             _ => return None,
         })

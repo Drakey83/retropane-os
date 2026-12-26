@@ -156,6 +156,29 @@ In order (the gate's own steps; the backlog runs alongside, top first):
 
 ---
 
+## Now: kit 21, then `main` (2026-12-26)
+
+Where the work stands; the detail is in
+[reports/kit-21-2026-12-26.md](reports/kit-21-2026-12-26.md).
+
+1. **Kit 21 (1f97d9ae) to the owner.** `cargo xtask ci` and its emulator runs
+   passed (what didn't is in the report), and it ran 9 minutes unattended on
+   the X51v. It loads on his "ready".
+2. **Kit 21 into `main`**, after he has tried it and says yes. Until then its
+   code is on GitHub as its own branch only.
+3. **Kit 22**, its pieces built on their own branches and joined one at a
+   time: battery first (the hidden sky behind the standby clock; the
+   lower standby voltage; the 2700G's memory asleep), then the ring's pages
+   drawn in strips, Music's Artists, Genres and Spotify pages, lyrics on time
+   with the speaker, and the memory rule (R1185).
+4. **The 18 drivers not yet proven better than Dell's:** the speed tests at
+   the loader first (2D, 3D, SD, CF, USB to the PC).
+5. **A start from the built-in flash:** the start-up table, planned only.
+
+The section below is the state of 2026-12-17, kept for its work order.
+
+---
+
 ## Now: kit os-0041, then one session at a time (the owner, 2026-12-17)
 
 The owner, 2026-12-17: "get to a stopping point with everything, and push
@@ -301,6 +324,20 @@ and ends by updating this section.
    Next: the sheet's morning kit on the X51v (expected ~32-34 fps), then
    R960 (TA done as an interrupt), R484 (SRAM, needs a section split),
    R961 (the overlap again).
+   **Where it stands (2026-12-22 night, paused here by the owner: "stop
+   for now once we've proven over 30, we can revisit it later"):** t0a0
+   proven over 30 on the X51v, run today-0238 (kit aa751e81): 31.8 fps
+   mean after the overlap's 50 s, every 5 s window 30.3-32.4 (was 27.9 at
+   today-0228). The steps: R994 the see-through faces blended (b01ab683,
+   dc381cce; 34.4 -> 25.1 ms a render), R995 c2a5f's memory (43b96148,
+   70bdaaa5), R970 the sampler drained in Game Mode (3462c4ba), R999 the
+   beside bound from the frame's own words (84447a6e), R1001 a beside TA
+   only in the render's first 2.5 ms (aa751e81; 1072 frames beside, 1
+   scene lost, against 22 lost a run before). Left (R998, R1001's
+   follow-ups): ~28% of frames still over 33.3 ms (slowest 43-46 ms in
+   each 5 s), the CPU's ~29.6 ms frame the next cap (~34 fps), a second
+   map, and the overlap and -rpbeside made the runner's default. Nothing
+   pushed or merged into `switcher` (the owner's or local_ff3c5b33's call).
 
 **The OS made small (the owner, 2026-12-21: "make it as optimized and as
 sleek as possible ... fit in ROM and run with the limited RAM"):** one
@@ -312,15 +349,73 @@ pool are. The lossless image shrinks are built there (each commit with its
 held for worst cases never reached, the frozen store 5.4 MB against a
 210 KB peak) and the architecture moves (R956: the song decoders and TLS
 out of the resident image, panic places read on the PC) are designs to
-build next, R957 the next shrinks. Where it stands (2026-12-22 morning,
-merged into `switcher` through bcad39af, 6f8ee9fe waiting): rp-today
-61,616 B smaller than its 0f745e95 base; R953 step 1 (the frozen store's
-high-water logged) and R954 step 1 (the own wallpaper made in the kept
-pictures' room, -1.23 MB of the pool) built, each with a device check on
-the next kit; the Thumb image (R958, -674 KB) runs in the emulator since
-7cf28cb5 and waits for the owner's yes; R955 (the radar's 5.6 MB only
-while shown) needs the pool given back to the kernel at run time, a
-design first.
+build next, R957 the next shrinks. Where it stands (2026-12-22 day, the
+owner: "do them now"; branch `claude/os-slim-49f579`, not merged, not
+pushed): rp-today is a Thumb image with its hot crates ARM (R958, F12),
+carries no panic places (F4: a crash lists `CALLS`, named on the PC), and
+no longer links the song decoders (F5: `rp-decode`, a user-mode program
+the sound thread calls while a song plays), TLS (F6: `rp-tls-program`,
+loaded while a station is on https://, the image's last heap gone) or
+its run log's words (F10: records, the words kept in the ELF for the
+PC). 1,782,152 B loaded against 2,860,554 at the morning's merge
+(-1,078,402 B), 1,134,200 B under Game Mode's line. The RAM pool: the
+radar's 5.6 MB lent to the kernel whenever the radar has no use for it
+(R955, R3), and 120 KiB less carved at start (TLS's heap and half its
+stack). Device checks: R953, R954, R982 (the radar), R984 (the Thumb
+image's speed), R987 (TLS's program), R989 (the log's records); R988
+moves `radios.rs`'s lines after the Bluetooth merge. The steps and each
+commit's bytes: research/os-slim-2026-12-21.md.
+2026-12-23 night (the owner's base branch; every bug he reports fixed
+here): the radio dial rebuilt to F3 (R1033); today-0244 proved the relay's
+PIPE OPEN read the port as a body length (fixed, bde094da), today-0245
+that the X51v's dock call was timed from its queueing and its failed link
+never made again (fixed, 6e4819ff, not yet on the device). Next: the kit
+of 6e4819ff once the loader is up, Radio's stations in, then tap, drag
+and D-pad on the dial; R1032 (A50 lag after a reconnect) and R1034 (the
+controller's nameless bond) are the Bluetooth line's.
+2026-12-24 night (the owner: "keep working all night ... dont park
+anything"; nothing pushed, no device run): the X51v needs no PC for the
+radio or its covers. R1020 (6d315c2f): Popular, Genres, Places and
+search read from radio-browser.info by the X51v itself, streamed onto the
+card behind a 1 KB index, pages answered from the card (offline too),
+refreshed daily; the dial moves with no connection and says why. R1040
+(6d315c2f): "Find missing covers" with no relay asks MusicBrainz and the
+Cover Art Archive from the X51v; covers on the card go before
+LegacySync's asks (51ee6865); the picture store's one dyn path made
+Music 8.7 KB smaller (aaf4799e). R1037 (a166d987): `xtask home` reaches
+the X51v past a running relay. R1036 (85e6f9cc): a build after a build
+compiles nothing, so a load after a stage starts at once. rp-today
+1,814,540 B loaded, 206,888 B zeroed. Next: `cargo xtask install`
+(the Bluetooth session wrote switcher's boot files), then the kit on
+the owner's "ready", motion verdict first (the dial must clear 30 fps,
+R1038), then with no LegacySync running: the radio's lists, a search,
+the dial's picks, and Find missing covers.
+2026-12-25, by 06:30 (nothing pushed): **kit 19 (8c359524) is on the X51v**
+for the owner to try: the whole-refresh plane changes with openings at
+60 fps (R610), the Music card's page read ahead (R1109), a recording's
+offers gone through once (R1119), a radio cover kept in pieces (R1120);
+`cargo xtask ci`, emu-today and the full radio route on the X51v passed.
+For the kit after: `claude/os-slim-next` has Bluetooth received by DMA
+(R748, emulator only so far; its kit's list needs a game started and left
+with Bluetooth on); the search in slices follows from the radios session
+(R673). Open here: R1120's two slow spots, and the owner's picks (Songs,
+the video player's looks, R62's words). The device runs that need him:
+R1107's held images and the new loader from RAM.
+
+2026-12-24 day (kits today-0264 to -0266; nothing pushed): the radio's
+lists read a page first, asks preempt (86387233); the whole station
+catalog (64,876 stations, 13.2 MB, a word index) staged with the kit and
+searched on the X51v in a few card reads (R1055, c6a23e45, 603b5407:
+"this is working well, the searching for stations"). Half the stations
+silent (today-0266: 4 `Untrusted`, 2 `Broken`, all https): Mozilla's
+roots (7da05d1b) and TLS 1.2 with AES-128-GCM and P-256 (c294d8e8,
+R1056): the device's own client reaches 8 of 8 of those servers from the
+PC (were 2). LegacySync paints any station's sleeve by its id; Music logs
+the deck's station phase (901d6ebf, R1050, R1059). `cargo xtask ci`
+passed on 901d6ebf. Next: the radio kit on the owner's "ready" (after
+the Bluetooth session's A50 kit): those stations play, R1059's line read
+for the hero; then R1051 (a second connection for covers and logos with
+no LegacySync), R1057 (TLS read into its own pages).
 
 **Set aside until 1-4 are done:** voice recording's rest and the Record
 button (R832; the driver layer 0422cebb and the encoder 01c5d542 are
@@ -413,7 +508,7 @@ gate.
 - [x] Touch (TSC2046 via SSP1 + GPIO), keypad buttons: drivers + emulator tests *(calibration UI still to do)*
 - [ ] Backlight (PWM), power button *(both done 2026-10-12 in the emulator: `rp-drv-pxa-pwm`, `cargo xtask backlight`, a press fades the screen off/on. On the device 2026-10-16: the backlight taken over from Windows Mobile and dimmed to 1/432 (`rp-handover`, `rp-nightlight`); power button device run to do)*
 - [ ] SD/SDIO with DMA and 4-bit mode: **SD, SDHC and SDXC** cards (beyond stock WM's 2 GB SD limit), plus a FAT32/exFAT file system *(polled, 4-bit, multi-block reads and writes with recovery for slow and failing blocks, hot swap and the lock switch; FAT32 read/create/replace (crash-safe), exFAT read and write (crash-safe, folders); the card as a USB drive (ADR-0014); folders; DMA for multi-block transfers, self-tested at start-up; all 2026-10-11/12. **On the device 2026-10-16** (`rp-storfast`): reads 4.2x faster by DMA (7.9 MB/s), writes 3.8x, a 430 MB soak with 0 errors, a card swap mid-soak; DMA writes on in the loader. To do: SDIO, the lock-switch step)*
-- [ ] **Card file systems and formatting on the device (ADR-0036, proposed 2026-10-25; R45, R26, R29)**, in order:
+- [x] **Card file systems and formatting on the device (ADR-0036, proposed 2026-10-25; R45, R26, R29)**, in order *(all six steps done, the last on the X51v, c7d77f3f; ticked 2026-12-25)*:
   - [x] 1. FAT12 and FAT16 in `rp-fat` (mount by cluster count, fixed root, 12/16-bit FAT entries; every operation), host tests and mutants
   - [x] 2. The boot-file guard for FAT12/16 and exFAT, host tests (every protected byte, split writes, Windows' allowed changes)
   - [x] 3. `rp_fat::mkfs` (no_std): FAT12/16/32 and exFAT, aligned, the recommended up-case table; every layout mounted, written and checked on the host
@@ -436,11 +531,28 @@ text by cached lines: ADR-0023's ruling note) is ticked and the ratchet
 runs, so phase 4's work no longer waits on the gate.
 
 - [ ] Compatibility corpus defined (the games catalogue, `docs/research/3d-games-catalogue.md`: DESIGN.md §1.0); import-table scanner produces an API backlog ranked by what the catalogue needs first *(scanner done 2026-10-12: `tools/apiscan` -> `docs/research/api-backlog.md` from the owner's ROM; today's ranking is the ROM's own 519 modules, no games: the catalogue's games still to add)*
-  - [ ] Scan the catalogue's binaries on the card (they stay local; only interface facts are written: docs/CLEANROOM.md) and rank catalogue-first, as a games-ranked view beside the ROM's: `apiscan` needs a weighting or second-report option
+  - [ ] Scan the catalogue's binaries (they stay local; only interface facts are written: docs/CLEANROOM.md) and rank catalogue-first beside the ROM's *(the view built 2026-12-25, `apiscan --title`: [api-backlog-games.md](research/api-backlog-games.md), 8 titles, 470 functions, 359 of them `coredll`'s; left: the titles still packed in installers (Toy Golf, Stuntcar Extreme, Geo Rally), and the exit's plain apps (a calculator, a text editor), which need GDI sooner than the games do)*
 - [ ] coredll (core subset), aygshell basics, GDI on the software backend
 - [ ] GAPI (`gx.dll`)
 - [ ] Registry and file-system semantics matching CE
 - [ ] CAB installer (Windows Mobile's `wceload`): cabinet unpack, `_setup.xml` and `000` setup scripts, registry keys, shortcuts, setup DLLs in the sandbox; installs from the card first (ADR-0028 L2; the parsers exist: `rp-cab`, `rp-ce-setup`)
+
+**The order of work** (the design picked by the owner 2026-12-25, [design/legacy-layer.md](design/legacy-layer.md),
+[ADR-0043](adr/0043-running-windows-mobile-programs.md)): smallest program
+first, one stage at a time; each is done when its program runs in the
+emulator, and L3 and later also on the X51v. The function counts are new ones,
+from [research/legacy-layer.md](research/legacy-layer.md).
+
+- [x] **Interface:** the published numbers, binding, trap calls and handles in one crate, `rp-ce-api` *(2026-12-25: the loader and `hal/ce` bind through it; its trap calls and handles wait for their users in L1 and L2)*
+- [x] **L0, a program of ours starts and prints:** loader, tables, guards. *Proof:* `personality/ce/testprog/hello` (CeGCC) *(2026-12-25, emulator only, `cargo xtask emu-game --ce`: bound by number, twice, every check of its own passed, one of them code that rewrites itself. The program is built into `rp-ce`; reading one from storage a page at a time comes with L1)*
+- [ ] **L1, a Microsoft-built program starts and ends cleanly:** binding by number, the fault hand-over, exceptions, threads, thread storage. *Proof:* a test program of ours for each, one of them making the exit jump itself, then `rp-wmwifi` (ours, 33 imports, made for Windows Mobile) up to its first refused device call
+- [ ] **L2, a window:** window half, message order, the picture, GDI fills, text and blits, one dialog. *Proof:* HaRET's own dialog shown and closed (124 functions; what it does beyond that needs kernel mode and is refused)
+- [ ] **L3, a 2D game:** files, sound, GAPI, `GetProcAddress` misses, the 240 x 320 picture enlarged. *Proof:* Virtual Pool (software; the first Microsoft-built program to start, play and exit), then Stuntcar Extreme and Toy Golf (about 300 functions in all)
+- [ ] **L4, beside the shell:** an old program as a window among ours, the window directory, close and not-responding, `FindWindow` between programs. *Proof:* a plain calculator and a text editor (R1132)
+- [ ] **L5, 3D games:** GLES by Intel's numbers onto our renderer. *Proof:* Virtual Pool GLES, Geo Rally, COD2, then Heretic and Doom (427 functions)
+- [ ] **L6, install and keep:** CABs, setup DLLs, the file and registry views, shortcuts, removal that leaves nothing. *Proof:* Geo Rally installed from its CAB, played, removed
+- [ ] **L7, the heavy games:** C++ exceptions, recording, timers, code that writes code. *Proof:* THPS2, Enigmo, Quake III
+- [ ] **L8, applications:** COM, common controls, databases, `wininet` over our TLS. *Proof:* CityTime; then .NET CF (R1134) and Today plug-ins (R665)
 
 **Exit:** a set of simple WM5/6.x apps (calculator, a GAPI game, text editor) run unmodified.
 
@@ -478,8 +590,8 @@ tested on the host.
 - [ ] **RE:** ACX100 trace analysis written up as `docs/hw/acx100.md`
 - [ ] Native ACX100 driver; firmware extracted by `romdump` *(the core built 2026-12-06, `drivers/acx100`: window, firmware check and download with read-back, start, command mailbox, radio upload; tested on a chip model; R569; 2026-12-09: the Wi-Fi service (ADR-0041) on the X51v, `rp-wifinet` alone: the owner's WPA3 network joined by SAE in 150 ms, an address at 511 ms, 10 of 10 pings, 10 s idle served from the chip's interrupt with the processor asleep 98.1%; 2026-12-10/11 the same service inside the OS: the Wireless app's switch powers the chip, scans, joins a known network by itself and shows it, emulator-proven, in kit os-0016 (R681))*
 - [ ] 802.11 MAC, scanning, WPA2-PSK in software *(WPA2-Personal's keys built 2026-12-06 in `rp-crypto`: SHA-1, HMAC-SHA1, the passphrase's PBKDF2 at two compressions a round, the PRF, the pairwise keys, the EAPOL-Key MIC; the IEEE's Annex J vectors pass; AES-128, CCMP's CCM and the group key's unwrap the same day, FIPS 197, RFC 3610 and RFC 3394 vectors pass; 2026-12-09 in the emulator: joining (JOIN, open authentication, association), WPA2-Personal's join and 4-way handshake against xtask's access point over the model's air, CCMP data frames in place (the IEEE's Annex J.6.4 vector) each way and by the group key)*
-- [ ] WPA3-Personal in software: SAE (H2E, constant-time) and PMF; first, RE whether the firmware allows host-built management frames *(RE'd 2026-12-09, acx100.md "Inside the MAC firmware": the firmware handles no management subtype itself and the receive filter is the host's word in the MAC's register, so host-built SAE and PMF frames are Likely; the device proof is R643; built 2026-12-09: constant-time P-256 and RFC 9380's SWU map in `rp-crypto`, SAE with hash-to-element and constant-time hunting and pecking in `rp_wlan::sae`, the 4-way handshake under AKM 8 (CMAC MICs, the SHA-256 KDF, PMF's IGTK required) with the key management a type (`rp_wlan::Wpa3`), the driver's SAE join (`Join::start_sae`), protected management frames (`rp_wlan::pmf`: BIP, CCMP on robust management frames, SA Query); a second implementation's check R644; the app calls WPA3 joinable after R643 and R644, R647)*
-- [ ] TCP/IP (IPv4/IPv6), DHCP, DNS, mDNS; TLS 1.3 *(`rp-net` started 2026-12-09: ARP and its cache, IPv4, ICMP echo, UDP, a DHCP client with Rapid Commit, INIT-REBOOT and renewal, host-tested; TCP's client 2026-12-09: IW10, ACK every second segment or 40 ms, RFC 6298 timing with a 200 ms floor, NewReno, RFC 5961's reset and SYN checks; DNS's stub resolver with a random ID and port and DNS-0x20; SACK both ways 2026-12-09; IPv6 2026-12-09: the packet layer (`rp_net::ip6`), Neighbor Discovery and SLAAC with RFC 7217 stable and RFC 8981 temporary addresses, optimistic DAD, RDNSS and MLDv2 reports (`rp_net::nd`), DNS's AAAA; mDNS 2026-12-09 (`rp_net::mdns`: the `.local` name claimed with RFC 6762's probes and tie-break, answered with known-answer suppression and NSEC, other devices' names asked for), host-tested; the interface's sockets 2026-12-09 (`rp_net::stack`: TCP connections, DNS lookups with a second server, echo answered, the next hop by ARP before a packet leaves its socket; ADR-0041 S3c), host-tested; TLS to do, on owner sheet item 10)*
+- [x] WPA3-Personal in software: SAE (H2E, constant-time) and PMF; first, RE whether the firmware allows host-built management frames *(**done, ticked 2026-12-25 (Claude's call, the owner's delegation 2026-11-30):** the owner's access point joined by SAE on the X51v from wifistart-106 on, and by the OS itself in the December kits' logs, the secret made in 45 to 79 ms; R643, R644 and R647 closed. The network's own SA Query and group key renewal are host-tested only; RE'd 2026-12-09, acx100.md "Inside the MAC firmware": the firmware handles no management subtype itself and the receive filter is the host's word in the MAC's register, so host-built SAE and PMF frames are Likely; the device proof is R643; built 2026-12-09: constant-time P-256 and RFC 9380's SWU map in `rp-crypto`, SAE with hash-to-element and constant-time hunting and pecking in `rp_wlan::sae`, the 4-way handshake under AKM 8 (CMAC MICs, the SHA-256 KDF, PMF's IGTK required) with the key management a type (`rp_wlan::Wpa3`), the driver's SAE join (`Join::start_sae`), protected management frames (`rp_wlan::pmf`: BIP, CCMP on robust management frames, SA Query); a second implementation's check R644; the app calls WPA3 joinable after R643 and R644, R647)*
+- [ ] TCP/IP (IPv4/IPv6), DHCP, DNS, mDNS; TLS 1.3 *(`rp-net` started 2026-12-09: ARP and its cache, IPv4, ICMP echo, UDP, a DHCP client with Rapid Commit, INIT-REBOOT and renewal, host-tested; TCP's client 2026-12-09: IW10, ACK every second segment or 40 ms, RFC 6298 timing with a 200 ms floor, NewReno, RFC 5961's reset and SYN checks; DNS's stub resolver with a random ID and port and DNS-0x20; SACK both ways 2026-12-09; IPv6 2026-12-09: the packet layer (`rp_net::ip6`), Neighbor Discovery and SLAAC with RFC 7217 stable and RFC 8981 temporary addresses, optimistic DAD, RDNSS and MLDv2 reports (`rp_net::nd`), DNS's AAAA; mDNS 2026-12-09 (`rp_net::mdns`: the `.local` name claimed with RFC 6762's probes and tie-break, answered with known-answer suppression and NSEC, other devices' names asked for), host-tested; the interface's sockets 2026-12-09 (`rp_net::stack`: TCP connections, DNS lookups with a second server, echo answered, the next hop by ARP before a packet leaves its socket; ADR-0041 S3c), host-tested; 2026-12-25: a shut window asked about, forged and endless ACKs refused, a failing name server passed over, host-tested. TLS 1.3 was built in December and is in use for `https://` stations and lists (`lib/tls`: rustls over `rp-crypto`, R642, R794, R987). **Left: IPv6 and mDNS are used by nothing yet** (the sockets of `rp_net::stack` are IPv4 only, and no image starts `nd` or `mdns`): whether to wire them in, and what the X51v may answer to on a network, is the owner's to decide)*
 - [ ] Winsock in the CE Personality
 
 **Exit:** the device joins a WPA2 network and a WPA3-only network and does HTTPS on the real hardware.
@@ -492,7 +604,7 @@ tested on the host.
 - [ ] MBX 3D: init → clear → triangle → textured → GLES 1.1 CL subset *(init, clear, triangle, textured, blending and depth proven on the device; our own renderer (ADR-0026) built and timed on the device; the GLES subset to do)*
 - [ ] `libGLES_CL.dll` + EGL in the CE Personality on MBX
 - [ ] Compositor moved to MBX at 60 fps
-- [ ] MVED1 video decoder driver; media player
+- [ ] MVED1 video decoder driver; media player *(2026-12-25, ADR-0042: the driver, an MPEG-4 parser, AVI and MP4 and the playback engine (sound as the clock, seeking, late pictures) built, and right in the emulator with the decoder's software twin; on the X51v three films played with sound, no picture lost and all 534 exact (640 x 480 at 24 and 30 a second for 54 to 61 % of the CPU), and the chip's own transform found. Next, in order: with the player's app, look at the first refresh of a film shown enlarged (R1113; P11's last piece); the app is built to the owner's picks and waits for its first run on the X51v (R1111); MPEG-2 and WMV9)*
 - [ ] Emulator models for all of the above (from the specs)
 
 **Exit:** **DoomGLES runs unmodified, at least as fast as on stock Windows Mobile.**
@@ -503,14 +615,15 @@ tested on the host.
 - [ ] **Music streaming** (R786, the owner 2026-12-14; [design/music-streaming.md](design/music-streaming.md)): radio search on radio-browser.info for any country (S1); the owner's own library from an OpenSubsonic server with offline stars (S5, after R642's TLS); HE-AAC already plays (S2 done, C120)
 - [ ] Messaging (Matrix/XMPP/email), music player, modern media formats
 - [ ] Broader CE compatibility (commctrl, DirectDraw, D3DM) as the catalogue needs it; beyond the catalogue, product by product as users report problems
+- [ ] **The store: a full-screen app, one free place on the Axim for extra apps, ports, app packs, icon packs and themes** *(the owner, 2026-12-25)*. Later; nothing to build now. It is the front of his SD expansion pack of 2026-10-16. The ROM holds one default of each kind; a card in opens the extras ([directions.md](design/directions.md)). Signed packs anyone can download without reaching his NAS ([ADR-0018](adr/0018-optional-packs.md), [apps-and-packs.md](design/apps-and-packs.md) §5); the security design and his mock-ups come first (R1137).
 
 ## Phase 9 — Power, Bluetooth, flash install and release
 - [x] ~~**The X51v as a Bluetooth speaker**~~ *(dropped by the owner, 2026-12-14: "i dont want this built"; Spotify comes through the home hub's stream instead, H3. Built before the drop and kept: (1) the SBC decoder, within 4 LSB of FFmpeg; (2) AVDTP's sink side; (3) the receive path, `rp-bt`'s `sink::Receiver`, which plays the hub's stream too.)*
 - [ ] **RE:** power/battery IC; suspend/resume; battery gauge
 - [ ] Bluetooth (BTUART) with a modern host stack *(owner 2026-10-18: keyboards and mice (HID) and headsets (A2DP stereo, HFP/HSP calls with the mic, AVRCP buttons): docs/design/peripherals.md; design ADR-0033 accepted 2026-10-18 (P1-P5 all A; routing and profile allowlist before P-S1); the radio is a TI BRF6150, Bluetooth 1.2, docs/hw/bluetooth.md; 2026-12-08 the radio's set-up by TI's script, `rp-drv-brf6150`; 2026-12-09 `rp-bt`, the host above HCI: events read whole, inquiry with signal strength listing devices as they answer, nearest first, and names asked after, host-tested; 2026-12-10 on the X51v from test images: a PS4 controller read and music played to the owner's Astro A50; 2026-12-11 in the OS, emulator-proven, in kit os-0016: a headset paired and connected from Wireless, the OS's own sound and Half-Life's in Game Mode sent to it by DMA (docs/hw/bluetooth.md "Sound from the OS", M6-M7), Wi-Fi's channel kept clear by TI's Soft Gemini and the channel map (R673), file transfer by OBEX Object Push and File Transfer built and held off on this radio by ADR-0033 P3 (R677))*
-- [ ] **Device databases for Bluetooth and USB input and audio** *(the owner, 2026-12-10: "i want a database to be in the plans"; ADR-0033). What modern systems do, then beaten: (1) **controllers:** each one's vendor and product ID read (Bluetooth's Device ID record, USB's descriptor) and looked up in SDL's GameControllerDB (zlib; the Windows entries number buttons as HID usages, as `rp-hid` reads them), so every button, stick and D-pad has its right name and place; an unlisted controller gets a standard layout; any one re-mapped in Settings; Nintendo's Switch Pro controller's start-up handshake from the community's public notes; (2) **headsets:** Android's Bluetooth interop database (Apache 2.0: the models needing a workaround, by ID), so a quirky headset works without a fix per model; (3) **keyboards and mice:** the layout from the keyboard's own country code when it gives one, Settings otherwise; Linux's quirk list read as findings only (its licence). Rule 0: each list packed into a small sorted table on the SD card (a lookup at pairing, nothing kept in memory), new entries added to the card without a new OS, every entry's source and licence credited (About). **The two downloads wait for the owner's yes** (`gamecontrollerdb.txt`, under 1 MB; AOSP `interop_database.conf`, under 100 KB). Proven on the X51v with the PS4 controller and the A50, and in the emulator with recorded descriptors of controllers the owner doesn't have)*
+- [ ] **Device databases for Bluetooth and USB input and audio** *(the owner, 2026-12-10: "i want a database to be in the plans"; ADR-0033). What modern systems do, then beaten: (1) **controllers:** each one's vendor and product ID read (Bluetooth's Device ID record, USB's descriptor) and looked up in SDL's GameControllerDB (zlib; the Windows entries number buttons as HID usages, as `rp-hid` reads them), so every button, stick and D-pad has its right name and place; an unlisted controller gets a standard layout; any one re-mapped in Settings; Nintendo's Switch Pro controller's start-up handshake from the community's public notes; (2) **headsets:** Android's Bluetooth interop database (Apache 2.0: the models needing a workaround, by ID), so a quirky headset works without a fix per model; (3) **keyboards and mice:** the layout from the keyboard's own country code when it gives one, Settings otherwise; Linux's quirk list read as findings only (its licence). Rule 0: each list packed into a small sorted table on the SD card (a lookup at pairing, nothing kept in memory), new entries added to the card without a new OS, every entry's source and licence credited (About). **The two downloads wait for the owner's yes** (`gamecontrollerdb.txt`, under 1 MB; AOSP `interop_database.conf`, under 100 KB). Proven on the X51v with the PS4 controller and the A50, and in the emulator with recorded descriptors of controllers the owner doesn't have. **2026-12-25:** (3) built on the PC: keyboards' layouts by country code (UK, German, French) and a USB quirk list, both our own files in `services/devdb/lists`, looked up as the Bluetooth lists are; open: a layout picked in Settings (R1126), letters past ASCII and more layouts (R1128), USB headsets (R1129). **The owner, the same day: every list inside the OS, never on the card:** done, 9,052 bytes for all four, read where they lie)*
 - [ ] **Every classic Bluetooth device, not only the owner's two** *(the owner, 2026-12-10: "make sure this bt driver will work with any and all bt headsets, along with controllers, mice, keyboards"; ADR-0033).* The BRF6150 is Bluetooth 1.2 (LMP 2, read on the X51v): Low Energy-only devices (Xbox Series controllers, LE-only mice, LE Audio earbuds) can't connect to it, proven by the radio's version; a newer radio in the CF or SD slot is the owner's hardware choice. Steps: (1) fixed PINs tried in turn (0000, 1234, 1111, 8888) for headsets and controllers; (2) the Headset Profile (HSP) for headsets without hands-free; (3) a bonded headset or controller reconnecting by itself (the keyboard's path, R667, for every kind); (4) the emulator's radio model given a mouse, an HSP-only headset, a sink with a low bitpool ceiling, a device wanting 1234, and recorded descriptors of controllers the owner doesn't have (our own fork, no third-party code run); (5) the device databases below; (6) one device run with the owner's devices at the end. **Done 2026-12-10 (PC and emulator; docs/hw/bluetooth.md "Every classic device"):** (1) `FIXED_PINS` tried in turn, each paged afresh, "repeated attempts" waited out; (2) HSP proved by the fork's HSP-only headset (`bthsp`), emu-bthfp running both headsets; (4, part) the fork's controller wants 1234 and answers Device ID, its headset misses its first page and has an HSP-only twin; (5, part) `cargo xtask devdb` packs SDL_GameControllerDB (870 controllers) and Android's interop list (124 entries), rp-bthid reads a controller's Device ID and streams the list from the card, a game's button names shown; and found on the way: a plain SCO call's completion was taken as a new data link (the headset thought gone when the call ended), and a headset's own voice link was refused: fixed, accepted from a secure device. **Then (same day, rp-v0.52.0):** the quirks acted on in all three images (no absolute volume, no HF indicators, a fixed-PIN keyboard, no guessing), each check's card carrying a list that names the emulated headset; the OS's Wireless pairing pages a missed device again; the OS reads a controller's Device ID, keeps it in a version 3 bond (version 2 files still open: nothing re-paired) and maps the controller through the list on every connect; (3, controller) `emu-today-btpad`: a bonded controller reconnects to the OS and reaches "Back to loader" only through its map. **Still to do:** the About credits for both lists (R674); (3) a bonded headset reconnecting by itself; (4) a mouse, a low bitpool ceiling, recorded controller descriptors; (6) the device run. **Music quality (2026-12-10 evening, runs 24-27; the owner: "start out playing in high quality and stay there", "better, cleverer, more modern ... than all current X51v drivers/stacks", "robust and work on as many different hardware configs as possible"):** run 27 played the A50 at a fixed bitpool 33 (Android's 229 kbps for a basic-rate headset) for 60 s, clean ("sounds great!"); the link carried up to 280 kbps. Steps: (M1) run 28: the chime at 33 while the headset sets up, the song's halves at a steady 38 and 42, the A50's edge measured; (M2) each headset's level learned from what its link delivers and kept in its bond, a remembered headset starting at it from the first note, a new one at a safe level (33, or its own maximum) during the set-up; (M3) a safety net as PipeWire's: a step down only when the radio backs up (sends waiting and less delivered than the music needs), back up when it clears, never for this side's own pauses; (M4) every SBC set-up a headset can offer (44.1/48 kHz, mono, dual, stereo, joint; 4/8 bands; 4-16 blocks; its bitpool range; its MTU and the radio's buffers) encoded and checked on the PC; (M5) the fork's headset given other headsets' ways (a low bitpool ceiling, 48 kHz only, mono, a slower link, a link that drops mid-song), each a check; (M6) the OS's Bluetooth service plays this way; (M7) music never starved by a heavy game (the owner 2026-12-10: "do we need a buffer for audio over heavy games like tomb raider, or could situations like that adjust in realtime?"; Windows Mobile's A2DP to the A50 was choppy only under a demanding game): bta2dp-0029 measured sending at 45.7% of the processor (the CPU feeding the BTUART) and encoding at 5.5%, so the BTUART's sends go to DMA, the encoder and sender run from the audio interrupt at a priority above any program, Game Mode keeps them running, and the safety net (M3) answers a weak link; checked with the CPU loaded by the HL port.
-- [ ] USB host: keyboards and mice (HID) on the PXA27x host controller *(owner 2026-10-18; design ADR-0033 (R4: the role switch only when the PC link is idle or confirmed); Windows Mobile ships no USB host drivers on the X51v and VBUS on the connector is still to check (step P-S0): docs/hw/bluetooth.md)*
+- [ ] USB host: keyboards and mice (HID) on the PXA27x host controller *(owner 2026-10-18; design ADR-0033 (R4: the role switch only when the PC link is idle or confirmed); Windows Mobile ships no USB host drivers on the X51v and VBUS on the connector is still to check (step P-S0): docs/hw/bluetooth.md; **2026-12-25 built and emulator-proven, off in normal images, never on an X51v**: the controller's driver, hubs, keyboards, mice and controllers into the shell (`emu-today-usb`); open: the X51v runs in [hw/uhc.md](hw/uhc.md) (R1125), the three screens R4 and R6 ask for (R1126))*
 - [ ] Flash install via Dell's bootloader mode (reset button). The Dell bootloader region is **never written** (enforced by tests); recovery means reflashing a stock or LennySh ROM. Full ROM backup first
 - [ ] Lock down the development loader before any public build (ADR-0017: pairing confirmed on screen, authenticated frames; or the loader left out of release images)
 - [ ] Installer; v1.0 public release with SD and flash images
@@ -523,7 +636,7 @@ tested on the host.
 - [x] `ceappmgr.exe` stand-in: checks, chooses and stages the CAB with its plan (registration: option A chosen, backup/take-over/check built, not yet applied; docs/legacysync/ceappmgr-standin.md)
 - [x] Device link session design, accepted 2026-10-15 (docs/legacysync/device-link.md: own WinUSB interface, Noise XX pairing with a 6-digit code then KK, signed partnership list in the built-in flash, the card as the SD-stage stand-in)
 - [ ] **Device random number source** (docs/security.md principle 4): gates every key the device makes, so the link's device side waits for it. *(ADR-0029 and `rp-noise`'s entropy measurements merged into main 2026-10-18, `ac6f912`; still open: the restart test's healthy-row work and the generator itself)*
-- [ ] X25519, ChaCha20-Poly1305 and list signing in `rp-crypto`; the transport-agnostic frame codec and Noise handshakes (no RNG needed)
+- [ ] X25519, ChaCha20-Poly1305 and list signing in `rp-crypto`; the transport-agnostic frame codec and Noise handshakes (no RNG needed) *(X25519 and ChaCha20-Poly1305 were built for TLS; 2026-12-25 `lib/devlink`: the frame codec and Noise `XX` and `KK` with the sealed session, checked against cacophony's and snow's published vectors, host-tested, used by nothing yet. Left: the list's signature (Ed25519 or HMAC) and the pairing code, whose accepted design has a hole: both the owner's to decide, docs/legacysync/device-link.md)*
 - [ ] Sending to the device and installing (needs Phase 4's CAB installer)
 - [ ] RAPI (L3), time, Explore, backup; then sync and pass-through
 - [ ] **The home hub** (R789, the owner 2026-12-14; [design/legacysync-hub.md](design/legacysync-hub.md)): Spotify, the browser's helper and Tailscale in LegacySync, over the device link as one session with channels. H1 the link over USB (today's `RPNET` lines a channel of it); H2 over home Wi-Fi; H3 Spotify as a source in the core Music app (Spotify Soloist on the PC, its localhost WebSocket bridged, browsing through the owner's personal Web API app, the sound over Bluetooth to the speaker above; away from home, the phone's sound: [design/spotify.md](design/spotify.md) route B); H4 away from home through Tailscale Funnel to LegacySync's one port (after R642's TLS); H5 the browser's Assist and Bridge tiers. LegacySync's window as mock-ups for the owner
@@ -550,7 +663,7 @@ kit.
 - [ ] O4a. The kernel under the shell: `rp-kernel-os` (frames over the RAM the image doesn't hold, the kernel's map, the abort path, the scheduler for Game Mode); `rp-today` starts on it (revised 2026-12-04: the shell inside the kernel's image, as CE 6.0 put GWES; os-build.md)
 - [ ] O4b. Game Mode from the shell: `run_game` (the shell's devices suspended, its memory frozen, the game run as G7's checked user process, every grant taken back, the memory thawed, the screen redrawn), the watchdog and Power held 3 s, the Half-Life icon wired, `rp-game-probe` as the first game *(built 2026-12-04: `cargo xtask emu-game` passes: Classic's Half-Life icon runs the probe, every check clean; the shell's 5,564 pages frozen in 207 ms, thawed in 26 ms, 13,919 frames free at the game's start; the screen back pixel for pixel; proven by O7)*
 - [ ] O4c. The runner's user build and its load from the card (G7b, G7c; its memory measured); `emu-xash` under the OS *(2026-12-04: O4c-1 to O4c-7 built; O4c-8: the OS card holds the runner as Half-Life's file and its OS-linked folder, `emu-game --xash` built; its run waits for the game's files, R488)*
-- [ ] O5. **Each app its own process**, then the drivers into ADR-0016's hosts: **moved up by the owner 2026-12-16** ("I asked for all the apps to structurally be separate full individual apps for a while now"), part of multitasking and structure, before speed and look, Spotify and Half-Life. Design and steps P1-P6: [design/app-processes.md](design/app-processes.md) (one address, two rights: no cache flush, no copied frame). *(2026-12-16: P1-P4 built, 28df89dd (every app and Classic in user mode behind the MMU, emulator-proven; the wall's break-outs stopped on the X51v); P5 built, 51c450e4 (memory by need, put away when left; the wall's cost measured on the X51v and kept by the owner). Left: P4's whole-replay proof on the X51v, and P6, the drivers into their hosts: **P6a built 2026-12-17** (each class's devices an ARM domain opened by a thread's first touch, permissive; design/app-processes.md "P6: a host is a domain"), P6b enforcing after the kit's strays (R847).)*
+- [ ] O5. **Each app its own process**, then the drivers into ADR-0016's hosts: **moved up by the owner 2026-12-16** ("I asked for all the apps to structurally be separate full individual apps for a while now"), part of multitasking and structure, before speed and look, Spotify and Half-Life. Design and steps P1-P6: [design/app-processes.md](design/app-processes.md) (one address, two rights: no cache flush, no copied frame). *(2026-12-16: P1-P4 built, 28df89dd (every app and Classic in user mode behind the MMU, emulator-proven; the wall's break-outs stopped on the X51v); P5 built, 51c450e4 (memory by need, put away when left; the wall's cost measured on the X51v and kept by the owner). Left: P4's whole-replay proof on the X51v, and P6, the drivers into their hosts: **P6a built 2026-12-17** (each class's devices an ARM domain opened by a thread's first touch, permissive; design/app-processes.md "P6: a host is a domain"), P6b enforcing after the kit's strays (R847); 2026-12-25, emulator only: a driver's stopped turn lets go of all it held and the OS runs on; refusing a stray touch on the X51v and P6c wait for the owner's answer.)*
 - [ ] O6. The mode manager's switch on the shell's real suspend and resume (G6's hosts, G9's fast tier): built with O4b *(2026-12-04: `run_game` drives `rp_mode::Manager`; proven by O7)*
 - [ ] O7. The happy path in the emulator, then the owner's kit *(2026-12-04: `cargo xtask emu-happy` passes with the probe as Half-Life; with the runner it waits for the game's files, R488; found and fixed: Settings' Done never changed the wallpaper)* *(2026-12-04: the runner passes too (R488 closed); the X51v's first run started the OS from the card, but the game showed only the runner's step text and the OS ended about 30 s in: the play line lacked `+rp_emit 2`, and the shell's watcher ranked below the game, so the loader's run limit fired; both fixed, the kit again next)* *(2026-12-04 evening, the owner's "test whatever on your own, the loader is up": an unattended game test (the OS image with `RP_TODAY_AUTO_GAME`, sent over USB; os-build refuses to package it) on the X51v: Half-Life started under the OS, its menu drawn by the 2700G at 40.0 fps for 90 s with no run-limit fault and no TA hang, ended by the Power hold, Game Mode out, the 2700G's display put back, the desktop back, the loader again: run os-0002. Left for the owner's kit: the stylus's taps on the apps, Settings and the icon, and play)*
 - [ ] O8. **Modern's SPB 3D carousel** (the owner, 2026-12-04: "remember we are working on a SPB 3d carousel view when swiping left and right to switch views in modern theme"; designed in ui.md "The home carousel" and its SPB study, 2026-10-19, never built): swiping left and right between Modern's views turns them on a 3D ring (each view a textured quad on the 3D core, the pull-back and turn, the glossy floor reflection), following the finger and the D-pad. First: buildable mock-ups of its look and motion for the owner's pick (ui-preview stills of the turn's frames), with the rule 0 sheet; then built straight after O7's kit (R491).

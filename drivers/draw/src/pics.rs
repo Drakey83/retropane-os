@@ -42,8 +42,13 @@ use crate::Argb;
 /// the previews 308). 286 the same day: the ten covers on the rows of
 /// Spotify's lists (K12; the previews 318). A handle names its slot in 16 bits since: in 8, the
 /// slots past 256 gave handles of no picture, in silence (the previews had
-/// had them since 258).
-pub const SLOTS: usize = if cfg!(target_os = "none") { 286 } else { 318 };
+/// had them since 258). The previews 319 on 2026-12-24: Radio's tuned
+/// card's cover (R1060), the image's count inside its 286; 320 the same
+/// day: the dial's ten ticks (R1068). 302 on 2026-12-25: Songs' stars, a
+/// picture a rating, the playing screen's two and the letters down its side
+/// (R1103, R1104), and Videos' bar and its list's six small pictures
+/// (R1111); the previews 336.
+pub const SLOTS: usize = if cfg!(target_os = "none") { 302 } else { 336 };
 
 /// The owners of programs kept warm (R779 M5: 16 + the program's number,
 /// clear of the shell's 0, a program's default 1 and the desktop's 2):
@@ -460,13 +465,21 @@ impl<'a> Pics<'a> {
     /// been read (a renderer may keep a copy by the handle: a changed
     /// picture is a new one, `free` then `alloc`).
     pub fn write(&self, pic: Pic, f: impl FnOnce(&mut [Argb])) -> bool {
+        // (os-slim R1040: the caller's closure behind one `dyn` for both
+        // kinds of store, so it is built once, not once for each: every
+        // closure was two copies in every program, a few KB in Music)
+        let mut f = Some(f);
+        self.write_dyn(pic, &mut |px| {
+            if let Some(f) = f.take() {
+                f(px);
+            }
+        })
+    }
+
+    #[inline(never)]
+    fn write_dyn(&self, pic: Pic, f: &mut dyn FnMut(&mut [Argb])) -> bool {
         if let Some(a) = self.afar.get() {
-            let mut f = Some(f);
-            return (a.write)(pic, &mut |px| {
-                if let Some(f) = f.take() {
-                    f(px);
-                }
-            });
+            return (a.write)(pic, f);
         }
         let Some(s) = self.live(pic) else {
             return false;
@@ -490,16 +503,31 @@ impl<'a> Pics<'a> {
     /// Reads `pic`'s pixels (`w * h`, rows `w` apart) with `f`; `None` for
     /// a stale handle or while they are being written.
     pub fn read<R>(&self, pic: Pic, f: impl FnOnce(&[Argb]) -> R) -> Option<R> {
+        let (mut f, mut r) = (Some(f), None);
+        let ok = self.read_dyn(pic, &mut |px| r = f.take().map(|f| f(px)));
+        r.filter(|_| ok)
+    }
+
+    #[inline(never)]
+    fn read_dyn(&self, pic: Pic, f: &mut dyn FnMut(&[Argb])) -> bool {
         if let Some(a) = self.afar.get() {
-            let (mut f, mut r) = (Some(f), None);
-            let ok = (a.read)(pic, &mut |px| r = f.take().map(|f| f(px)));
-            return r.filter(|_| ok);
+            return (a.read)(pic, f);
         }
-        let s = self.live(pic)?;
-        let px = s.px.try_borrow().ok()?;
+        let Some(s) = self.live(pic) else {
+            return false;
+        };
+        let Ok(px) = s.px.try_borrow() else {
+            return false;
+        };
         s.sealed.set(true);
         let n = usize::from(pic.w) * usize::from(pic.h);
-        px.get(..n).map(f)
+        match px.get(..n) {
+            Some(p) => {
+                f(p);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Gives `pic`'s slot back: the handle (and every copy of it) is stale
@@ -797,9 +825,17 @@ impl<'a> Pics<'a> {
     }
 
     /// Whether `pic` is still a picture in the store.
+    ///
+    /// In a program's own process (the store asks the OS, [`Self::ask`]) it
+    /// holds no slots to look in: a handle it was given stays its own while
+    /// it runs, and a picture the OS takes back reopens the program fresh
+    /// (R779 M5c), so it is live. R1038 (the owner, 2026-12-24: "the dial
+    /// fps is very slow"; today-0248: Music's draws 23 ms a frame): read
+    /// in the empty table it said no every frame, and Music let go of the
+    /// dial's three layers and painted them again each frame.
     #[must_use]
     pub fn is_live(&self, pic: Pic) -> bool {
-        self.live(pic).is_some()
+        self.afar.get().is_some() || self.live(pic).is_some()
     }
 
     /// Why `pic` can't be read now: its slot freed or reused, or being
@@ -1028,6 +1064,25 @@ mod tests {
         assert!(s.write(r, |px| px[0] = 3), "a new picture is open again");
         s.free(p);
         assert!(s.is_live(q), "freeing a stale handle leaves the new one");
+    }
+
+    /// R1038: a program's store asks the OS and holds no slots: a handle
+    /// the OS gave it stays live (today-0248: said dead every frame, Music
+    /// painted its dial's layers again each frame).
+    #[test]
+    fn a_store_that_asks_the_os_keeps_its_handles_live() {
+        let s = store();
+        let p = s.alloc(3, 2).unwrap();
+        s.ask(Afar {
+            alloc: |_, _, _| None,
+            free: |_| {},
+            renew: |_| None,
+            rows: |_, _, _| {},
+            recipe: |_, _, _| {},
+            write: |_, _| false,
+            read: |_, _| false,
+        });
+        assert!(s.is_live(Pic { slot: 200, ..p }), "a handle the OS holds");
     }
 
     /// Kit os-0031: before a game, every free slot's pixels are zero (Game

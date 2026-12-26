@@ -37,6 +37,10 @@ pub trait Os: Write {
     fn radio_names(&self, name: &mut [u8; 48], title: &mut [u8; TITLE_MAX]) -> (usize, usize);
     /// The station's next bytes into `out`: how many.
     fn radio_read(&mut self, out: &mut [u8]) -> usize;
+    /// The film's next sound into `out` (R1111): how many bytes.
+    fn film_read(&mut self, _out: &mut [u8]) -> usize {
+        0
+    }
     /// A key for LegacySync's player while that is what plays; `false`: a
     /// station, which has no next song.
     fn radio_key(&mut self, _: Key) -> bool {
@@ -52,11 +56,21 @@ pub trait Os: Write {
     fn radio_heard(&mut self, _afresh: bool) -> Option<rp_net::tcp::Heard> {
         None
     }
+    /// The decoders there to be called (os-slim F5: on the X51v, their
+    /// program loaded and open); not, they are asked for, and the song's
+    /// bytes wait (every byte the player decodes comes through
+    /// [`music_read`], so none is decoded before they are).
+    fn decoders(&mut self) -> bool {
+        true
+    }
 }
 
 /// R763: the song number a station plays as (the card's list holds 255
 /// at most below it).
 pub const RADIO: u8 = 255;
+
+/// R1111: the song number a film's sound plays as.
+pub const FILM: u8 = 254;
 
 /// The most the song cache is filled by in one pass (a bounded card read).
 pub const SONG_PIECE: usize = 32_768;
@@ -149,6 +163,10 @@ pub struct Music<O: Os> {
     pub spk_looks: u32,
     /// The most parts the sound thread saw stale.
     pub spk_stalest: u8,
+    /// R1066: the looks that found the sound chip had run dry since the
+    /// one before (its engine held off the memory: heard as a skip, and
+    /// counted nowhere else).
+    pub spk_dry: u32,
     /// R779 M1b-3: blocks the sound thread sent to the headset with
     /// the loop away, this song
     pub hs_rescued: u32,
@@ -213,10 +231,22 @@ pub struct Music<O: Os> {
     pub radio: bool,
     /// Why the last station stopped, for the app.
     pub radio_why: Option<Why>,
+    /// R1111: a film's sound plays ([`FILM`]): which of its streams.
+    pub film: Option<u32>,
+    /// A button's Play or Pause for the film, for it to take.
+    pub film_key: bool,
+    /// The film was held up and its sound is still in the ring: the parts
+    /// there ([`Music::film_held`]). `Some(0)`: something else took the
+    /// ring, so the film has to find its place again.
+    pub film_kept: Option<u8>,
     /// The stream's dry spells already in the log, and when it began
     /// (ticks): each new one logged with what the connection heard.
     dry_logged: (u32, u32),
 }
+
+/// A film's sound in hand before it starts (ms): two of its packets, and
+/// more than a part of the speaker's ring.
+const FILM_CUSHION_MS: u32 = 60;
 
 /// The volume's travel between ticks (the sheet's - and + step).
 pub const TICK_STEP: u32 = 5;
@@ -257,6 +287,7 @@ impl<O: Os> Music<O> {
             spk_rescued: 0,
             spk_looks: 0,
             spk_stalest: 0,
+            spk_dry: 0,
             hs_rescued: 0,
             idle_reads: 0,
             spk_fed: 0,
@@ -281,6 +312,9 @@ impl<O: Os> Music<O> {
             spk_eq: crate::music::Eq::OFF,
             radio: false,
             radio_why: None,
+            film: None,
+            film_key: false,
+            film_kept: None,
             dry_logged: (0, 0),
         }
     }
@@ -357,9 +391,103 @@ impl<O: Os> Music<O> {
     /// make a beep"; a Spotify stream that never answered held the tick
     /// back for minutes, though nothing was heard).
     pub fn sounding(&self) -> bool {
-        self.song.is_some()
-            && !self.paused
-            && (!self.radio || matches!(self.os.radio_now(), Now::Playing))
+        self.song.is_some() && !self.paused && (!self.radio || matches!(self.now(), Now::Playing))
+    }
+
+    /// How what streams is doing: a film's sound is there whenever it is
+    /// asked for.
+    fn now(&self) -> Now {
+        if self.film.is_some() {
+            Now::Playing
+        } else {
+            self.os.radio_now()
+        }
+    }
+
+    /// The stream's next bytes into the player as it asks.
+    fn source_read(&mut self) {
+        if let Some((_, room)) = self.player.wants() {
+            let got = if self.film.is_some() {
+                self.os.film_read(room)
+            } else {
+                self.os.radio_read(room)
+            };
+            // Nothing come yet is not the station's end (that is `Failed`):
+            // an empty read would end the player's stream.
+            if got > 0 {
+                self.reads += 1;
+                self.player.got(got);
+            }
+        }
+    }
+
+    /// R1111: a film's sound, its stream `number`, played in place of any
+    /// song: as a station's (ADTS, MP3 or samples as they come), with the
+    /// smallest cushion, since it comes from the card and not the air.
+    pub fn film(&mut self, number: u32) {
+        if self.film.is_none() {
+            self.stop("changed");
+            self.radio_why = None;
+        }
+        self.film_off();
+        self.player.open(u64::MAX);
+        self.player.live_from(FILM_CUSHION_MS);
+        self.player.set_gain(4096);
+        self.song = Some((crate::cardfiles::Opened::stream(), FILM));
+        (self.radio, self.film) = (true, Some(number));
+        self.dry_logged = (0, self.os.ticks());
+        (self.paused, self.pace, self.fill, self.spk_pre) = (false, None, 0, 0);
+        (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
+        (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);
+    }
+
+    /// The film's sound let go, without a word in the log: a seek does it
+    /// at every place a finger passes.
+    pub fn film_off(&mut self) {
+        if self.film.take().is_some() {
+            self.song = None;
+            self.radio = false;
+            (self.paused, self.pace, self.fill) = (false, None, 0);
+            (self.film_key, self.film_kept) = (false, None);
+        }
+    }
+
+    /// The film held up with the engine in the ring's part `cur` of
+    /// `part` bytes: the parts not heard yet moved to the ring's start, so
+    /// it goes on from them (a film's sound can't be asked for again
+    /// without going back to its last whole picture, seconds of decoding
+    /// away). The engine is stopped, the ring the caller's to clean.
+    pub fn film_held(&mut self, ring: &mut [u8], cur: usize) {
+        if let (Some(_), Some(next)) = (self.film, self.spk.take()) {
+            let part = ring.len() / crate::speaker::PARTS;
+            ring.rotate_left(cur.min(crate::speaker::PARTS - 1) * part);
+            self.film_kept = Some(crate::speaker::ahead(next, cur) as u8);
+        }
+    }
+
+    /// Something else is to use the ring.
+    pub const fn ring_taken(&mut self) {
+        if self.film_kept.is_some() {
+            self.film_kept = Some(0);
+        }
+    }
+
+    /// How long the film's stream has been heard on the speaker (us), the
+    /// engine at byte `pos` of a ring of `len`: what was decoded less what
+    /// is still in the ring.
+    #[must_use]
+    pub fn film_heard(&self, pos: usize, len: usize) -> Option<i64> {
+        let next = self.film.and(self.spk)?;
+        let part = len / crate::speaker::PARTS;
+        let left = crate::speaker::ahead(next, pos / part) * part - pos % part;
+        Some(self.film_played(left / 4))
+    }
+
+    /// The film's sound decoded less `left` samples of it not heard (us).
+    #[must_use]
+    pub fn film_played(&self, left: usize) -> i64 {
+        let rate = i64::from(self.player.rate().max(1));
+        (self.player.played() as i64 - left as i64) * 1_000_000 / rate
     }
 
     /// The volume turned to `v` by hand (any slider; a sleep timer's fade
@@ -402,7 +530,7 @@ impl<O: Os> Music<O> {
             );
             let _ = writeln!(
                 self.os,
-                "music: song {n} {why}: {} s played from {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped; the speaker's longest gap between looks {} us, {} looks after its ring had lapped, {} parts refilled by the sound thread ({} looks, {} parts stale at most), {} headset blocks sent by it; {} of the card reads in the loop's sleeps (storage's worker)",
+                "music: song {n} {why}: {} s played from {} Hz, {} blocks sent, {} card reads (longest {} us), {} passes waited on the card, {} found the radio full, {} ms behind at most, {} frames skipped; the speaker's longest gap between looks {} us, {} looks after its ring had lapped, {} parts refilled by the sound thread ({} looks, {} parts stale at most), the sound chip ran dry in {} looks (R1066), {} headset blocks sent by it; {} of the card reads in the loop's sleeps (storage's worker)",
                 self.player.played() / u64::from(self.player.rate().max(1)),
                 self.player.source_rate(),
                 self.blocks,
@@ -417,11 +545,12 @@ impl<O: Os> Music<O> {
                 self.spk_rescued,
                 self.spk_looks,
                 self.spk_stalest,
+                self.spk_dry,
                 self.hs_rescued,
                 self.idle_reads
             );
         }
-        if self.radio {
+        if self.radio && self.film.is_none() {
             let (ms, n) = self.player.cushion();
             let _ = writeln!(
                 self.os,
@@ -468,19 +597,23 @@ impl<O: Os> Music<O> {
 
     /// The station's connection let go, if one played.
     pub fn end_radio(&mut self) {
-        if core::mem::take(&mut self.radio) {
+        let film = self.film.take().is_some();
+        (self.film_key, self.film_kept) = (false, None);
+        if core::mem::take(&mut self.radio) && !film {
             self.os.radio_close();
         }
     }
 
     /// The state as the page reads it: `P` playing, `H` held (paused)
     /// or `S` stopped; the song's number; seconds played; thousandths
-    /// of the file gone.
+    /// of the song gone; its meters, shuffle, repeat and length; and the
+    /// place being heard in ms (R1086: a second is too coarse for lyrics).
     // cold (parsing, setup): built small (H1 made room, ADR-0005)
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn state(&self, out: &mut [u8]) -> usize {
         let mut w = rp_app::Bytes::new(out);
-        let _ = match self.song.as_ref() {
+        // (a film's sound is no song of Music's)
+        let _ = match self.song.as_ref().filter(|_| self.film.is_none()) {
             Some((_, n)) => {
                 // the meters as eight hex digits (R708), silent held
                 let m = if self.paused {
@@ -493,16 +626,18 @@ impl<O: Os> Music<O> {
                     *h = b"0123456789abcdef"[usize::from(v & 15)];
                 }
                 let (shuffle, repeat) = self.queue.modes();
+                let ms = self.player.played() * 1000 / u64::from(self.player.rate().max(1));
                 writeln!(
                     w,
-                    "{} {n} {} {} {} {} {} {}",
+                    "{} {n} {} {} {} {} {} {} {}",
                     if self.paused { 'H' } else { 'P' },
                     self.player.played() / u64::from(self.player.rate().max(1)),
                     self.player.part(),
                     core::str::from_utf8(&hex).unwrap_or("00000000"),
                     u8::from(shuffle),
                     repeat as u8,
-                    self.player.secs()
+                    self.player.secs(),
+                    ms.saturating_sub(crate::speaker::BEHIND_MS)
                 )
             }
             None => {
@@ -520,7 +655,7 @@ impl<O: Os> Music<O> {
         let _ = writeln!(w);
         // R763: a station's line: `R c` connecting, `R p name<TAB>title`
         // playing, `R f why status` stopped
-        if self.radio {
+        if self.radio && self.film.is_none() {
             let (mut name, mut title) = ([0u8; 48], [0u8; crate::stream::TITLE_MAX]);
             let (nn, tn) = self.os.radio_names(&mut name, &mut title);
             let _ = match self.os.radio_now() {
@@ -546,6 +681,7 @@ impl<O: Os> Music<O> {
         // K12: what LegacySync plays, `L ` and its line: written where the
         // answer lies (it is up to 1 KB: no copy of it on the stack)
         if self.radio
+            && self.film.is_none()
             && let Some(rest) = out.get_mut(n..)
             && let Some((head, line)) = rest.split_at_mut_checked(2)
         {
@@ -600,6 +736,10 @@ pub fn ask<O: Os>(
             }
             m.start(card, at, n)?;
         }
+        // R1111: a film's sound: Play and Pause are the film's own, and it
+        // has no next.
+        (_, b"pause") if m.film.is_some() => m.film_key = !m.film_key,
+        (_, b"next" | b"back" | b"seek") if m.film.is_some() => {}
         // R756's queue keys: the next song, the one before (this one's
         // start after its first three seconds), the needle moved.
         (_, b"next") if m.radio && m.os.radio_key(Key::Next) => {}
@@ -750,6 +890,9 @@ pub fn music_read<O: Os>(
     card: &mut Option<(O::Card, u32)>,
     card_tried: &mut bool,
 ) {
+    if m.song.is_some() && !m.os.decoders() {
+        return;
+    }
     if m.radio {
         return radio_read(m);
     }
@@ -810,19 +953,17 @@ pub fn song_ahead<O: Os>(m: &mut Music<O>, c: &mut O::Card, start: u32, most: us
 /// stopped (and didn't come back) stops the player, its reason kept.
 #[inline(never)]
 pub fn radio_read<O: Os>(m: &mut Music<O>) {
-    if let Now::Failed(w) = m.os.radio_now() {
+    if let Now::Failed(w) = m.now() {
         m.radio_why = Some(w);
+        // why, in the log too (R1012: a stream that reconnected, proved
+        // its name and then stopped said nothing of the reason)
+        let _ = writeln!(m.os, "music: the station failed: {w:?}");
         m.stop("the station stopped");
         return;
     }
-    if let Some((_, room)) = m.player.wants() {
-        let got = m.os.radio_read(room);
-        // Nothing come yet is not the station's end (that is `Failed`,
-        // above): an empty read would end the player's stream.
-        if got > 0 {
-            m.reads += 1;
-            m.player.got(got);
-        }
+    m.source_read();
+    if m.film.is_some() {
+        return;
     }
     // R873/R875: each dry spell in the log with what the connection heard
     // till then: segments lost on the air (past a hole), resent by the PC,
@@ -949,17 +1090,8 @@ pub fn rescue_feed<O: Os>(m: &mut Music<O>) {
         let _ = m.player.fed_from(&mut m.cache);
         return;
     }
-    if matches!(m.os.radio_now(), Now::Failed(_)) {
-        return;
-    }
-    if let Some((_, room)) = m.player.wants() {
-        let got = m.os.radio_read(room);
-        // nothing come yet is not the station's end (an empty read would
-        // end the player's stream)
-        if got > 0 {
-            m.reads += 1;
-            m.player.got(got);
-        }
+    if !matches!(m.now(), Now::Failed(_)) {
+        m.source_read();
     }
 }
 

@@ -1,4 +1,4 @@
-cargo-features = ["trim-paths"]
+cargo-features = ["trim-paths", "profile-rustflags"]
 
 [workspace]
 resolver = "3"
@@ -9,6 +9,7 @@ members = [
     "hal/pxa27x",
     "hal/x51v",
     "hal/cabi",
+    "hal/ce",
     "hal/mem",
     "hal/simd",
     "hal/user",
@@ -30,8 +31,10 @@ members = [
     "drivers/battmeter",
     "drivers/touch-cal",
     "drivers/sdcard",
+    "drivers/switches",
     "drivers/pxa-mmc",
     "drivers/pxa-udc",
+    "drivers/pxa-uhc",
     "drivers/usb-msc",
     "drivers/usb-mtp",
     "drivers/pxa-pwm",
@@ -44,7 +47,11 @@ members = [
     "kernel/mm",
     "kernel/pe",
     "lib/lz4",
+    "lib/mpeg4",
     "lib/hublink",
+    "lib/devlink",
+    "lib/decode-call",
+    "lib/log-macro",
     "lib/inflate",
     "kernel/sched",
     "kernel/gamemode",
@@ -52,11 +59,16 @@ members = [
     "kernel/fat",
     "lib/crypto",
     "lib/tls",
+    "lib/tls-relay",
     "services/net",
     "services/bt",
     "services/hid",
     "services/devdb",
     "services/sbc",
+    "services/video",
+    "services/film",
+    "services/decode",
+    "services/tls",
     "lib/mp3",
     "lib/alac",
     "lib/flac",
@@ -92,7 +104,6 @@ members = [
     "boot/cftime",
     "boot/sdtime",
     "boot/storfast",
-    "boot/mved",
     "boot/clocks",
     "boot/picture",
     "boot/blend",
@@ -123,13 +134,17 @@ members = [
     "images/power",
     "images/btstart",
     "services/bt-x51v",
+    "services/usbhost",
     "images/bthid",
     "images/bta2dp",
     "images/bthfp",
     "images/btpower",
+    "images/radios",
     "services/audio",
     "images/audio-s1",
     "images/audio-s2",
+    "images/film",
+    "images/mved",
     "services/audio-x51v",
     "shell/core",
     "shell/today",
@@ -150,10 +165,13 @@ members = [
     "apps/home",
     "apps/wireless",
     "apps/music",
+    "apps/videos",
     "shell/scene",
     "drivers/ring",
+    "personality/ce/api",
     "personality/ce/cab",
     "personality/ce/setup",
+    "personality/ce/host",
     "tools/romdump",
     "tools/apiscan",
     "pc/legacysync",
@@ -191,6 +209,67 @@ debug = true
 # from its crate's root and the image is the same from every checkout.
 trim-paths = "object"
 
+# os-slim F12 (ADR-0015 option 3): rp-today is built as Thumb, its hot
+# crates as ARM. The renderers, the blitters, memory copies and fills, the
+# SIMD helpers, the ciphers, the unpackers and the sound decoders and mixer
+# run per pixel or per sample: ARM (16 registers, conditional execution,
+# the DSP multiplies). Whole crates, not marked functions: a hot function
+# can't be missed, and LLVM never inlines across the two, so each side's
+# callees stay with it. A no-op in the ARM images. (The toolchain warns that
+# `thumb-mode` is unstable: R967, checked at every toolchain bump.)
+[profile.release.package.rp-draw]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-gfx]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-mbx-render]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-mbx3d-render]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-drv-blit2d]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-hal-mem]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-hal-simd]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-crypto]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-inflate]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-lz4]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-mp3]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-flac]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-alac]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-sbc]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-voice]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-ring]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-player]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-audio]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+# R1044 (the Half-Life bisect, runs today-0255 to 0259): Game Mode's game
+# runs ARM, but every system call, interrupt, DMA start and cache clean it
+# makes runs in rp-today's kernel and HAL, Thumb since F12 (c61c6bf8): the
+# 2700G's TA measured ~8% slower beside a render (524 -> 568 us a 1,024
+# words) and t0a0 ~1.3 fps slower. rp-today's kernel crates are Game
+# Mode's hot path: ARM (run today-0260: the TA 540 us beside, 483 alone,
+# t0a0 32.1 fps after 50 s; +26 KB loaded). The HAL stays Thumb: ARM, its
+# card reads' panic paths took rp-today's deepest stack past the rule.
+[profile.release.package.rp-kernel-mm]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-kernel-os]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-kernel-gamemode]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-kernel-sched]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+
 [profile.dev]
 panic = "abort"
 
@@ -205,15 +284,19 @@ opt-level = "z"
 # was 57 KB of code, inlined and unrolled; one frame's work (two 2,048-point
 # IMDCTs, the Huffman reads) is a small part of a frame's 23 ms either way.
 [profile.release.package.rp-aac]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
 opt-level = "s"
 # Vorbis and its IMDCT (R758): for size as AAC is; a packet's work is a
 # small part of its time.
 [profile.release.package.rp-vorbis]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
 opt-level = "s"
 [profile.release.package.rp-mdct]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
 opt-level = "s"
 # Opus (R758): for size as the other codecs are.
 [profile.release.package.rp-opus]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
 opt-level = "s"
 # TLS (R642): the handshake, the certificates and the records' bookkeeping
 # run once a connection or once a 16 KB record; the ciphers, which run over

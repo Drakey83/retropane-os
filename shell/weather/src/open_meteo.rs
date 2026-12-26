@@ -417,7 +417,7 @@ mod tests {
             (f.now.temp, f.now.humidity, f.now.sky.wmo),
             (50, base.now.humidity, base.now.sky.wmo)
         );
-        // A name with control bytes and escapes is folded, positions checked.
+        // A name with control bytes and escapes is cleaned, positions checked.
         let mut out = [Found {
             name: Name::EMPTY,
             area: Name::EMPTY,
@@ -430,7 +430,7 @@ mod tests {
         );
         assert_eq!(
             (n, out[0].name.as_str(), out[0].area.as_str()),
-            (1, "Zurich", "CH")
+            (1, "Zürich", "CH")
         );
     }
 }

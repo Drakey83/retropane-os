@@ -195,7 +195,7 @@ fn put_name(out: &mut [u8], n: &Name) {
 
 fn get_name(b: &[u8]) -> Name {
     let n = usize::from(b[0]).min(32);
-    // Folded again: a record from anywhere holds only printable ASCII.
+    // Checked again: a record from anywhere holds only what is drawn.
     Name::from_text(&b[1..=n])
 }
 

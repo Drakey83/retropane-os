@@ -685,7 +685,7 @@ impl Frame1 {
             });
         }
         kit::text(f, hero.x + 16, hero.y + 26, cx.fonts.label, c, b"NOW");
-        kit::text(f, hero.x + 16, hero.y + 120, cx.fonts.big, TEXT, b"68\xB0");
+        kit::text(f, hero.x + 16, hero.y + 120, cx.fonts.big, TEXT, b"68;");
         kit::text(
             f,
             hero.x + 16,

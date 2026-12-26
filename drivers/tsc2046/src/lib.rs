@@ -73,9 +73,18 @@ pub const PD_REF_ON: u8 = 0b11;
 /// as many to settle): a power of two, so the mean is a shift.
 pub const DIODE_SAMPLES: u32 = 64;
 
+/// The reference the conversions really have on the X51v with the chip's
+/// internal one switched on ([`PD_REF_ON`]), mV. TI's 2.5 V reference is on
+/// the same pin as the board's 3.0 V and the two settle between: the same
+/// AUX signals read both ways are 1.1125 apart (seven surveys of
+/// 2026-12-09, wifistart-104 to -110, 22 pairs). A driver that has a signal
+/// to compare measures it afresh (`rp_drv_battmeter::ref_mv`); this is for
+/// those that don't.
+pub const REF_ON_MV: u32 = 2_697;
+
 /// The TSC2046's diode read at its two currents (`TEMP0` at I, `TEMP1` at
-/// 91 I), each the sum of [`DIODE_SAMPLES`] 12-bit conversions against the
-/// internal 2.5 V reference.
+/// 91 I), each the sum of [`DIODE_SAMPLES`] 12-bit conversions with the
+/// internal reference on ([`REF_ON_MV`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Diode {
     /// `TEMP0`'s sum.
@@ -96,20 +105,30 @@ impl Diode {
     /// The chip's temperature in tenths of a degree Celsius, by TI's
     /// two-current method (TSC2046 datasheet, "Temperature measurement"):
     /// T = 2.573 K/mV x (V(TEMP1) - V(TEMP0)) - 273, no calibration, the
-    /// part's own level cancelled. Each count is 2500/4096 mV, so with the
-    /// sums of 64: T x 10 = (sum1 - sum0) x 25.73 x 2500 / 2^18 - 2730,
-    /// a multiply and a shift (no division helper in the image). `None`
+    /// part's own level cancelled. Each count is `ref_mv`/4096 mV, so with
+    /// the sums of 64: T x 10 = (sum1 - sum0) x 25.73 x ref / 2^18 - 2730,
+    /// multiplies and shifts (no division helper in the image). `None`
     /// when `TEMP1` isn't above `TEMP0` (no chip, or a model without it).
-    /// One count of the mean is ~1.6 degrees; the mean of 64 is finer.
+    /// One count of the mean is ~1.7 degrees; the mean of 64 is finer.
+    /// The reference matters: taken as TI's 2.5 V, the owner's X51v read
+    /// 25 to 31 degrees under its battery's thermistor in all 714 readings
+    /// of its card logs (2026-12-11 to -24), one gain of 1.097 off.
     #[must_use]
-    pub fn celsius_x10(self) -> Option<i32> {
+    pub fn celsius_x10_at(self, ref_mv: u32) -> Option<i32> {
         const _: () = assert!(DIODE_SAMPLES * 4096 == 1 << 18);
         let d = self
             .temp1_sum
             .checked_sub(self.temp0_sum)
             .filter(|&d| d > 0)?;
-        let k10 = (u64::from(d) * 64_325 + (1 << 17)) >> 18;
+        // 25.73 in 1/1024ths, so 28 bits of shift in all
+        let k10 = (u64::from(d) * 26_348 * u64::from(ref_mv) + (1 << 27)) >> 28;
         i32::try_from(k10).ok().map(|k| k - 2730)
+    }
+
+    /// [`Self::celsius_x10_at`] the X51v's own reference, [`REF_ON_MV`].
+    #[must_use]
+    pub fn celsius_x10(self) -> Option<i32> {
+        self.celsius_x10_at(REF_ON_MV)
     }
 }
 
@@ -553,19 +572,27 @@ mod tests {
 
     #[test]
     fn the_diode_gives_absolute_degrees_from_its_two_currents() {
-        // 25.0 C is 298.15 K: 115.88 mV between the currents, 189.8 counts.
+        // 25.0 C is 298.15 K: 115.88 mV between the currents, 189.8 counts
+        // of a 2.5 V reference.
         let at = |t0: u32, t1: u32| Diode {
             temp0_sum: t0 * DIODE_SAMPLES,
             temp1_sum: t1 * DIODE_SAMPLES,
         };
-        let c = at(880, 880 + 190).celsius_x10().unwrap();
+        let ti = |d: Diode| d.celsius_x10_at(2_500);
+        let c = ti(at(880, 880 + 190)).unwrap();
         assert!((250..=255).contains(&c), "{c}");
         // One count of difference is ~1.57 degrees; the part's own level
         // (TEMP0) cancels.
         assert_eq!(at(700, 890).celsius_x10(), at(880, 1070).celsius_x10());
         // Twenty counts more between the currents: 31.4 degrees warmer.
         assert_eq!(c, 254);
-        assert_eq!(at(860, 1070).celsius_x10().unwrap() - c, 314);
+        assert_eq!(ti(at(860, 1070)).unwrap() - c, 314);
+        // The X51v's reference (2,697 mV): 176 counts are the same 25 C.
+        let x = at(880, 880 + 176).celsius_x10().unwrap();
+        assert!((245..=256).contains(&x), "{x}");
+        // A reference 1% off is 3 degrees off, no more.
+        let off = at(880, 1070).celsius_x10_at(2_525).unwrap() - c;
+        assert!((28..=32).contains(&off), "{off}");
         // A sixty-fourth of a count still moves the reading.
         let fine = Diode {
             temp0_sum: 880 * 64,
@@ -576,9 +603,9 @@ mod tests {
         assert_eq!(at(880, 0).celsius_x10(), None);
         assert_eq!(at(880, 880).celsius_x10(), None);
         assert_eq!(at(880, 1070).temp0(), 880);
-        assert_eq!(format!("{:?}", at(880, 1070)), "880 (25.4 C)");
+        assert_eq!(format!("{:?}", at(880, 880 + 176)), "880 (25.2 C)");
         assert_eq!(format!("{:?}", at(880, 0)), "880 (no TEMP1)");
-        assert_eq!(format!("{:?}", at(880, 880 + 170)), "880 (-6.0 C)");
+        assert_eq!(format!("{:?}", at(880, 880 + 157)), "880 (-7.0 C)");
     }
 
     #[test]

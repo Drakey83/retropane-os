@@ -419,8 +419,14 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
             return Ok(());
         }
         self.station.open(url)?;
+        self.station.radio();
         self.on = is_hub(url);
+        // (all of the last one's forgotten but the time: from 0 again,
+        // Music's open looked two minutes unused and closed at the next
+        // pass, R1051)
+        let now = self.hub.now;
         self.hub = Hub::new();
+        self.hub.now = now;
         Ok(())
     }
 
@@ -508,6 +514,13 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
         self.play && self.station.active()
     }
 
+    /// Whether nobody has it: no station, no LegacySync (R1020: the X51v's
+    /// own directory is read over it only then, and given way to at once).
+    #[must_use]
+    pub const fn free(&self) -> bool {
+        !self.on && !self.play && !self.app && !self.live
+    }
+
     /// Music is done with it.
     pub fn app_close(&mut self) {
         self.app = false;
@@ -570,6 +583,10 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     pub fn ask(&mut self, words: &str) -> bool {
         let mut b = [0u8; LINE];
         self.asked = self.hub.now;
+        if self.on {
+            // R1033: an ask to a connection that failed makes it again
+            self.station.revive();
+        }
         self.on
             && numbered(words, &mut b)
                 .and_then(Do::read)
@@ -580,6 +597,17 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     #[must_use]
     pub const fn answer(&self) -> Option<Result<usize, usize>> {
         self.hub.answer()
+    }
+
+    /// The link to LegacySync in four bits, for the run's log (R1033):
+    /// 1 it is LegacySync's, 2 connected (sound or answers can come), 4 an
+    /// answer waited for, 8 that answer in.
+    #[must_use]
+    pub fn link(&self) -> u8 {
+        u8::from(self.on)
+            | u8::from(self.on && self.station.now() == Now::Playing) << 1
+            | u8::from(self.hub.waiting()) << 2
+            | u8::from(self.hub.answer().is_some()) << 3
     }
 
     /// Asks gone unanswered and the connection made again (R943).

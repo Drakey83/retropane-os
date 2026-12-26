@@ -135,10 +135,43 @@ const MARK_LOCK: [u16; 11] = [
     0x0F8, 0x18C, 0x104, 0x104, 0x3FE, 0x3FE, 0x3DE, 0x3DE, 0x3FE, 0x3FE, 0x000,
 ];
 
-/// One mark drawn at (`x`, `y`), its top left, in `c`: each row's runs,
-/// laid over what is drawn (`Cmd::Tint`, R755: a translucent mark set as a
-/// fill showed the wallpaper through the row under it).
-fn mark(f: &mut Frame, x: u16, y: u16, rows: &[u16; 11], c: Argb) {
+/// The marks in [`Calendar::marks`]' order.
+const MARKS: [&[u16; 11]; 5] = [&MARK_LOCK, &MARK_PERSON, &MARK_PAGE, &MARK_LOOP, &MARK_BELL];
+
+/// A mark as a coverage picture (`Cmd::Cover`, four bits a pixel, eight a
+/// word: 16 x 11, 88 bytes): one command where its runs were about 13
+/// (R1011: Agenda's stand-ups drew 130 runs, and the frame dropped its foot
+/// tabs and its last card).
+fn mark_pic(pics: &rp_app::Pics, rows: &[u16; 11]) -> Option<Pic> {
+    let p = pics.alloc(2, 11)?;
+    pics.write(p, |px| {
+        for (k, &bits) in rows.iter().enumerate() {
+            for col in 0..11usize {
+                if bits & (1 << (10 - col)) != 0 {
+                    // the first pixel in the high half of the first byte
+                    let i = col % 8;
+                    px[k * 2 + col / 8] |= 0xF << (8 * (i / 2) + if i % 2 == 0 { 4 } else { 0 });
+                }
+            }
+        }
+    });
+    Some(p)
+}
+
+/// One mark drawn at (`x`, `y`), its top left, in `c`: its picture in one
+/// command, else (no picture store) each row's runs, laid over what is
+/// drawn (`Cmd::Tint`, R755: a translucent mark set as a fill showed the
+/// wallpaper through the row under it).
+fn mark(f: &mut Frame, x: u16, y: u16, (rows, pic): (&[u16; 11], Option<Pic>), c: Argb) {
+    if let (Some(pic), Ok(y)) = (pic, i16::try_from(y)) {
+        f.push(rp_app::Cmd::Cover {
+            x,
+            y,
+            pic,
+            color: c,
+        });
+        return;
+    }
     for (k, &bits) in rows.iter().enumerate() {
         let mut col = 0u16;
         while col < 11 {
@@ -160,18 +193,26 @@ fn mark(f: &mut Frame, x: u16, y: u16, rows: &[u16; 11], c: Argb) {
 
 /// An appointment's marks drawn right to left from `right` (the alert,
 /// the repeat, a note, people, private): the width they took.
-fn marks_draw(f: &mut Frame, a: &Appt, right: u16, y: u16, c: Argb) -> u16 {
+fn marks_draw(
+    f: &mut Frame,
+    pics: &[Option<Pic>; 5],
+    a: &Appt,
+    right: u16,
+    y: u16,
+    c: Argb,
+) -> u16 {
     let mut x = right;
-    for (on, rows) in [
-        (a.marks & MARK_PRIVATE != 0, &MARK_LOCK),
-        (a.marks & MARK_PEOPLE != 0, &MARK_PERSON),
-        (a.marks & MARK_NOTE != 0, &MARK_PAGE),
-        (a.repeats && !a.task, &MARK_LOOP),
-        (a.marks & MARK_ALERT != 0, &MARK_BELL),
-    ] {
-        if on {
+    let on = [
+        a.marks & MARK_PRIVATE != 0,
+        a.marks & MARK_PEOPLE != 0,
+        a.marks & MARK_NOTE != 0,
+        a.repeats && !a.task,
+        a.marks & MARK_ALERT != 0,
+    ];
+    for k in 0..MARKS.len() {
+        if on[k] {
             x -= 14;
-            mark(f, x, y, rows, c);
+            mark(f, x, y, (MARKS[k], pics[k]), c);
         }
     }
     right - x
@@ -401,6 +442,8 @@ impl Edit {
 const REPEAT_NAMES: [&[u8]; 5] = [b"NONE", b"DAILY", b"WEEKLY", b"MONTHLY", b"YEARLY"];
 
 /// The editor's rows (y), from under the title band.
+/// The quick-add sheet.
+const SHEET: Rect = Rect::new(8, 120, W - 16, 266);
 const E_TITLE: u16 = 118;
 const E_PLACE: u16 = 162;
 const E_DAY: u16 = 216;
@@ -622,6 +665,8 @@ pub struct Calendar {
     /// Today's ring as four 10 px slices, painted the first time the ring
     /// is partly left of the screen in a sliding strip (motion.rs).
     ring_slices: [Option<Pic>; 4],
+    /// The marks' coverage pictures, painted once ([`MARKS`]' order).
+    marks: [Option<Pic>; 5],
     /// The files' and zones' screens, and the device's zone.
     io: files::Io,
     /// A status line made at run time (an import's counts): shown when
@@ -1159,6 +1204,7 @@ macro_rules! calendar_start {
             drag: None,
             strip_at: None,
             ring_slices: [None; 4],
+            marks: [None; 5],
             io: @with files::Io::new_in,
             status_text: Text::EMPTY,
             only: [rp_app::Text::EMPTY; 4],
@@ -1879,11 +1925,13 @@ impl Calendar {
         let field = |f: &mut Frame, y: u16, label: &[u8], value: &[u8], on: bool| {
             let r = Rect::new(MARGIN, y, WIDE, 40);
             kit::panel(f, cx, r);
-            if on {
-                kit::focus_ring(f, r);
-            }
             kit::text(f, r.x + 12, r.y + 26, cx.fonts.label, DIM, label);
-            kit::fitted(f, r.x + 96, r.y + 27, cx.fonts.ui, TEXT, value, r.w - 108);
+            if on {
+                let at = Rect::new(r.x + 82, r.y, r.w - 82, r.h);
+                kit::typed(f, cx, at, value, b"", true);
+            } else {
+                kit::fitted(f, r.x + 96, r.y + 27, cx.fonts.ui, TEXT, value, r.w - 108);
+            }
         };
         field(
             f,
@@ -2151,16 +2199,10 @@ impl Calendar {
             });
         }
         if typing(EditText::Note) {
-            kit::focus_ring(f, M_NOTE);
-            f.push(rp_app::Cmd::Fill {
-                r: Rect::new(end + 1, y.saturating_sub(22 + 17), 2, 20),
-                color: kit::FOCUS,
-            });
+            let y = if note.is_empty() { y } else { y - 22 };
+            rp_app::typed::cursor(f, end + 1, y.saturating_sub(17), 22, cx.look.light);
         }
         kit::panel(f, cx, M_CATS);
-        if typing(EditText::Cats) {
-            kit::focus_ring(f, M_CATS);
-        }
         kit::text(
             f,
             M_CATS.x + 12,
@@ -2174,15 +2216,20 @@ impl Calendar {
         } else {
             (b"None", DIM)
         };
-        kit::fitted(
-            f,
-            M_CATS.x + 120,
-            M_CATS.y + 27,
-            cx.fonts.ui,
-            col,
-            cats,
-            M_CATS.w - 132,
-        );
+        if typing(EditText::Cats) {
+            let r = Rect::new(M_CATS.x + 114, M_CATS.y, M_CATS.w - 114, M_CATS.h);
+            kit::typed(f, cx, r, &e.cats[..e.cats_n], b"", true);
+        } else {
+            kit::fitted(
+                f,
+                M_CATS.x + 120,
+                M_CATS.y + 27,
+                cx.fonts.ui,
+                col,
+                cats,
+                M_CATS.w - 132,
+            );
+        }
         kit::text(
             f,
             MARGIN + 4,
@@ -3530,6 +3577,7 @@ impl Calendar {
         if let Some(p) = cx.pics {
             self.ring = kit::disc(p, 40, 0x0000_0000, Some(tint::CALENDAR));
             self.chosen = kit::disc(p, 40, tint::CALENDAR, None);
+            self.marks = MARKS.map(|rows| mark_pic(p, rows));
         }
         self.painted = true;
     }
@@ -4357,7 +4405,7 @@ impl Calendar {
                     }
                     // Its marks at the right of the title's line, the
                     // title cut short of them.
-                    let mw = marks_draw(f, a, MARGIN + WIDE - 10, y + 12, DIM);
+                    let mw = marks_draw(f, &self.marks, a, MARGIN + WIDE - 10, y + 12, DIM);
                     kit::fitted(
                         f,
                         MARGIN + 122,
@@ -4488,7 +4536,7 @@ impl Calendar {
             // Its marks at the block's top right, when the block is wide
             // enough to keep its title readable beside them.
             let mw = if r.w >= 150 {
-                marks_draw(f, a, r.right() - 6, r.y + 10, DIM)
+                marks_draw(f, &self.marks, a, r.right() - 6, r.y + 10, DIM)
             } else {
                 0
             };
@@ -5055,8 +5103,7 @@ impl Calendar {
             r: Rect::new(0, 36, W, 356),
             color: 0x8000_0000,
         });
-        let sheet = Rect::new(8, 120, W - 16, 266);
-        kit::panel(f, cx, sheet);
+        kit::panel(f, cx, SHEET);
         kit::text(
             f,
             28,
@@ -5067,30 +5114,36 @@ impl Calendar {
         );
         let field = Rect::new(24, 162, W - 48, 44);
         kit::panel(f, cx, field);
-        f.push(rp_app::Cmd::Outline {
-            r: field,
-            color: kit::FOCUS,
-        });
         let line = &self.line[..self.line_n];
         let mut title = [0u8; rp_pim::quick::TITLE_MAX];
         let (q, tn) = rp_pim::quick::parse(line, cx.now.day, cx.us, &mut title);
         // Each word: in the tint when the parser took it (it isn't in the
         // title, in order), else plain.
-        let mut x = field.x + 12;
-        let mut ti = 0;
-        for w in line.split(|&b| b == b' ').filter(|w| !w.is_empty()) {
-            let in_title = title[ti..tn].starts_with(w);
-            if in_title {
-                ti = (ti + w.len() + 1).min(tn);
+        let taken = |at: usize| {
+            let (mut ti, mut from) = (0, 0);
+            for w in line.split(|&b| b == b' ') {
+                // (the title's first letter is made a capital)
+                let said = title[ti..tn].get(..w.len());
+                let in_title = !w.is_empty() && said.is_some_and(|s| s.eq_ignore_ascii_case(w));
+                if from == at {
+                    return (!in_title).then_some(tint::CALENDAR);
+                }
+                if in_title {
+                    ti = (ti + w.len() + 1).min(tn);
+                }
+                from += w.len() + 1;
             }
-            let c = if in_title { TEXT } else { tint::CALENDAR };
-            kit::text(f, x, field.y + 29, cx.fonts.ui, c, w);
-            x += cx.fonts.ui.width(w) + cx.fonts.ui.width(b" ");
-        }
-        f.push(rp_app::Cmd::Fill {
-            r: Rect::new(x - 2, field.y + 10, 2, 24),
-            color: kit::FOCUS,
-        });
+            None
+        };
+        kit::typed_words(
+            f,
+            cx,
+            field,
+            line,
+            b"Lunch with Ada tomorrow at noon",
+            true,
+            &taken,
+        );
         // The preview card.
         let card = Rect::new(24, 216, W - 48, 96);
         kit::tinted(f, cx, card, self.cals[0].colour, 0x50);
@@ -5320,7 +5373,15 @@ impl Program for Calendar {
         if let Some(Motion::Zoom { from, to, cell, k }) = self.motion {
             self.zoom_frame(f, cx, from, to, cell, k);
         } else {
+            // Under the new appointment's sheet, which reaches the keyboard,
+            // nothing shows: it isn't drawn (it took the commands the sheet
+            // needed, R1140).
+            let keys = f.clip_now().bottom();
+            let covered = self.view == View::New && keys <= SHEET.bottom() + 8;
+            let was = f.hide_below(None);
+            f.hide_below(if covered { Some(SHEET.y) } else { was });
             self.scene(f, cx, shown);
+            f.hide_below(was);
         }
         if self.view == View::New {
             self.new_sheet(f, cx);
@@ -5495,9 +5556,9 @@ impl Program for Calendar {
                                 (&mut ed.cats, &mut ed.cats_n)
                             };
                             match e {
-                                Event::Char(c) if *n < buf.len() => {
-                                    buf[*n] = if c == b'\r' { b'\n' } else { c };
-                                    *n += 1;
+                                Event::Char(c) => {
+                                    let c = if c == '\r' { '\n' } else { c };
+                                    rp_app::words::put(buf, n, c);
                                 }
                                 // A suggested category in place of the part
                                 // being typed, the line ready for the next.
@@ -5521,15 +5582,7 @@ impl Program for Calendar {
                                         }
                                     }
                                 }
-                                // A whole UTF-8 letter.
-                                Event::Delete => {
-                                    while *n > 0 {
-                                        *n -= 1;
-                                        if buf[*n] & 0xC0 != 0x80 {
-                                            break;
-                                        }
-                                    }
-                                }
+                                Event::Delete => rp_app::words::rub(buf, n),
                                 Event::Done => ed.typing = None,
                                 _ => {}
                             }
@@ -5541,11 +5594,10 @@ impl Program for Calendar {
                             _ => return Reply::Nothing,
                         };
                         match e {
-                            Event::Char(c) if *n < buf.len() => {
-                                buf[*n] = c;
-                                *n += 1;
+                            Event::Char(c) => {
+                                rp_app::words::put(buf, n, c);
                             }
-                            Event::Delete => *n = n.saturating_sub(1),
+                            Event::Delete => rp_app::words::rub(buf, n),
                             Event::Done => ed.typing = None,
                             // A suggested place: street and city in Where.
                             Event::Suggestion(k)
@@ -5652,14 +5704,13 @@ impl Program for Calendar {
                 };
             }
             match e {
-                Event::Char(c) if self.find_n < self.find.len() => {
-                    self.find[self.find_n] = c;
-                    self.find_n += 1;
+                Event::Char(c) => {
+                    rp_app::words::put(&mut self.find, &mut self.find_n, c);
                     self.find_scroll = rp_app::scroll::List::new();
                     return Reply::Redraw;
                 }
                 Event::Delete => {
-                    self.find_n = self.find_n.saturating_sub(1);
+                    rp_app::words::rub(&self.find, &mut self.find_n);
                     self.find_scroll = rp_app::scroll::List::new();
                     return Reply::Redraw;
                 }
@@ -5939,13 +5990,12 @@ impl Program for Calendar {
                 self.view = View::New;
                 Reply::Redraw
             }
-            Event::Char(c) if self.view == View::New && self.line_n < self.line.len() => {
-                self.line[self.line_n] = c;
-                self.line_n += 1;
+            Event::Char(c) if self.view == View::New => {
+                rp_app::words::put(&mut self.line, &mut self.line_n, c);
                 Reply::Redraw
             }
             Event::Delete if self.view == View::New && self.line_n > 0 => {
-                self.line_n -= 1;
+                rp_app::words::rub(&self.line, &mut self.line_n);
                 Reply::Redraw
             }
             Event::Key(Key::Left) if tabs => self.step_day(-1, cx),
@@ -6149,12 +6199,6 @@ impl Calendar {
             tint::CALENDAR,
         );
         kit::panel(f, cx, FIND_FIELD);
-        if self.find_typing {
-            f.push(rp_app::Cmd::Outline {
-                r: FIND_FIELD,
-                color: kit::FOCUS,
-            });
-        }
         let q = &self.find[..self.find_n];
         // A line that is all date words ("dec 25", "tomorrow"): a key to
         // go there, beside the matches of the words as a title.
@@ -6171,23 +6215,7 @@ impl Calendar {
             kit::centred(f, GO_KEY, GO_KEY.y + 21, cx.fonts.label, TEXT, w.get());
         }
         let (ui, label) = (cx.fonts.ui, cx.fonts.label);
-        if q.is_empty() {
-            kit::text(
-                f,
-                FIND_FIELD.x + 14,
-                FIND_FIELD.y + 25,
-                ui,
-                DIM,
-                b"A word of its title or place",
-            );
-        } else {
-            kit::text(f, FIND_FIELD.x + 14, FIND_FIELD.y + 25, ui, TEXT, q);
-        }
-        let at = |hay: &[u8]| {
-            (!q.is_empty() && hay.len() >= q.len())
-                .then(|| hay.windows(q.len()).position(|w| w.eq_ignore_ascii_case(q)))
-                .flatten()
-        };
+        let at = |hay: &[u8]| rp_app::words::find(hay, q);
         let Some(guard) = cx.pim.and_then(|c| c.try_borrow().ok()) else {
             return;
         };
@@ -6248,9 +6276,9 @@ impl Calendar {
             for (text, ty, col) in [(title, row.y + 20, TEXT), (place, row.y + 40, DIM)] {
                 kit::fitted(f, x, ty, ui, col, text, row.w - 144);
                 if let Some(m) = at(text) {
-                    let mx = x + ui.width(&text[..m]);
+                    let mx = x + ui.width(&text[..m.start]);
                     if mx < x + row.w - 144 {
-                        kit::text(f, mx, ty, ui, kit::FOCUS, &text[m..m + q.len()]);
+                        kit::text(f, mx, ty, ui, kit::FOCUS, &text[m]);
                     }
                 }
             }
@@ -6267,14 +6295,18 @@ impl Calendar {
         } else {
             b.num(n as u32).s(b" found");
         }
-        kit::right(
-            f,
-            FIND_FIELD.right() - 14,
-            FIND_FIELD.y + 24,
-            label,
-            DIM,
-            b.get(),
-        );
+        // the words short of the Go key, or of what was found
+        let end = if self.goto_day.is_some() {
+            GO_KEY.x
+        } else {
+            let end = FIND_FIELD.right() - 14;
+            kit::right(f, end, FIND_FIELD.y + 24, label, DIM, b.get());
+            end - label.width(b.get())
+        };
+        let mut r = FIND_FIELD;
+        r.w = end - r.x;
+        let hint = b"A word of its title or place";
+        kit::typed(f, cx, r, q, hint, self.find_typing);
     }
 }
 

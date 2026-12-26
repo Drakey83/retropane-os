@@ -1134,7 +1134,7 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "soft run limit not routed to FIQ (IRQs-off hangs reset the device)",
         file: "hal/pxa27x/src/rt.rs",
-        from: "    i.route_fiq(crate::soc::irq::OST_4_11, true);",
+        from: "    i.route_fiq(crate::soc::irq::OST_4_11, !jitter_on());",
         to: "    i.route_fiq(crate::soc::irq::OST_4_11, false);",
         check: Check::Emu(crate::emu::boot_loader_run_limit),
     },
@@ -1697,9 +1697,9 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "shared OS timer line never dispatched (a claimed channel 5-11 interrupt fires forever)",
         file: "hal/pxa27x/src/rt.rs",
-        from: "    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine);",
-        to: "    let other = pending
-        & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | 1 << crate::soc::irq::OST_4_11);",
+        from: "        pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | sampled);",
+        to: "        pending
+        & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | sampled | 1 << crate::soc::irq::OST_4_11);",
         check: Check::Emu(crate::emu::boot_loader_noise),
     },
     Mutant {
@@ -1879,8 +1879,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "audio: the codec sleeps before the quiet time is up",
         file: "services/audio/src/lib.rs",
-        from: "        if quiet < SLEEP_AFTER_MS {",
-        to: "        if quiet < SLEEP_AFTER_MS / 2 {",
+        from: "        ms.wrapping_sub(self.since) >= SLEEP_AFTER_MS",
+        to: "        ms.wrapping_sub(self.since) >= SLEEP_AFTER_MS / 2",
         check: Check::Host(&[
             "-p",
             "rp-audio",
@@ -1915,7 +1915,7 @@ pub const MUTANTS: &[Mutant] = &[
         name: "audio: a touch's wake doesn't restart the quiet time",
         file: "services/audio/src/lib.rs",
         from: "        let now = self.board.now_ms();
-        self.last_active = now;
+        self.quiet.over(now);
 ",
         to: "        let now = self.board.now_ms();
 ",
@@ -2288,6 +2288,17 @@ pub const MUTANTS: &[Mutant] = &[
         check: Check::Host(&["-p", "rp-kernel-pe", "mutated_images_never_panic"]),
     },
     Mutant {
+        name: "pe: a signature's place in the file held to the view",
+        file: "kernel/pe/src/lib.rs",
+        from: "if d.size != 0 && i != dir::SECURITY {",
+        to: "if d.size != 0 {",
+        check: Check::Host(&[
+            "-p",
+            "rp-kernel-pe",
+            "a_signed_image_is_not_refused_for_where_its_signature_lies",
+        ]),
+    },
+    Mutant {
         name: "pe: sections out of order or overlapping taken",
         file: "kernel/pe/src/lib.rs",
         from: "if s.rva < prev_end || end > view_end {",
@@ -2575,7 +2586,7 @@ pub const MUTANTS: &[Mutant] = &[
         name: "sdcard: a single-block write past the end taken",
         file: "drivers/sdcard/src/lib.rs",
         from: "    pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {
-        self.on_card(lba, 1)?;",
+        self.may_write(lba, 1)?;",
         to: "    pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {",
         check: Check::Host(&[
             "-p",
@@ -2584,10 +2595,24 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
+        name: "sdcard: a locked card written",
+        file: "drivers/sdcard/src/lib.rs",
+        from: "        if self.read_only {
+            return Err(Error::ReadOnly);
+        }
+        self.on_card(lba, count)",
+        to: "        self.on_card(lba, count)",
+        check: Check::Host(&[
+            "-p",
+            "rp-drv-sdcard",
+            "a_read_only_card_is_read_and_never_written",
+        ]),
+    },
+    Mutant {
         name: "sdcard: a multi-block write past the end taken",
         file: "drivers/sdcard/src/lib.rs",
         from: "        assert_eq!(buf.len() % BLOCK, 0, \"not a whole number of blocks\");
-        self.on_card(lba, buf.len() / BLOCK)?;
+        self.may_write(lba, buf.len() / BLOCK)?;
         if buf.len() > BLOCK && self.host.can_write_multiple() {",
         to: "        assert_eq!(buf.len() % BLOCK, 0, \"not a whole number of blocks\");
         if buf.len() > BLOCK && self.host.can_write_multiple() {",
@@ -2718,12 +2743,56 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mbx-render: a full glyph memory drops every atlas (R172)",
         file: "drivers/mbx-render/src/lib.rs",
-        from: "                if let Some(o) = self.oldest_atlas(Some(slot)) {",
-        to: "                if let Some(o) = self.oldest_atlas(Some(slot)).filter(|_| false) {",
+        from: "        if let Some(o) = self.oldest_atlas(Some(slot)) {",
+        to: "        if let Some(o) = self.oldest_atlas(Some(slot)).filter(|_| false) {",
         check: Check::Host(&[
             "-p",
             "rp-mbx-render",
             "a_look_switch_uploads_only_its_new_atlases",
+        ]),
+    },
+    Mutant {
+        name: "mbx-render: one pair given up for room though it held no letter past ASCII (R1128)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "        while past.is_some() && self.more",
+        to: "        if past.is_some() && self.more",
+        check: Check::Host(&[
+            "-p",
+            "rp-mbx-render",
+            "letters_past_ascii_draw_as_the_cpu_draws_them_past_their_table_too",
+        ]),
+    },
+    Mutant {
+        name: "mbx-render: a letter past ASCII taken from another color's (R1128)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "usize::from(m.slot) == slot + 1 && u16::from(m.idx) == i",
+        to: "u16::from(m.idx) == i",
+        check: Check::Host(&[
+            "-p",
+            "rp-mbx-render",
+            "letters_past_ascii_draw_as_the_cpu_draws_them_past_their_table_too",
+        ]),
+    },
+    Mutant {
+        name: "letters: an accent drawn without its plain letter (R1128)",
+        file: "drivers/draw/src/letters.rs",
+        from: "for g in [base, &self.own] {",
+        to: "for g in [&self.own, &self.own] {",
+        check: Check::Host(&[
+            "-p",
+            "rp-draw",
+            "an_accented_letter_is_its_plain_one_with_its_accent",
+        ]),
+    },
+    Mutant {
+        name: "letters: a letter cut short read past its end (R1128)",
+        file: "drivers/draw/src/letters.rs",
+        from: "            _ => return (0, k),",
+        to: "            _ => return (0, n),",
+        check: Check::Host(&[
+            "-p",
+            "rp-draw",
+            "characters_read_as_utf_8_and_any_bytes_end",
         ]),
     },
     Mutant {
@@ -3686,6 +3755,34 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
+        name: "usb host: taken in an image that doesn't allow it",
+        file: "drivers/pxa-uhc/src/port.rs",
+        from: "            Side::Host if !self.allowed => Answer::Off,\n",
+        to: "",
+        check: Check::Host(&["-p", "rp-drv-pxa-uhc", "host_mode_is_off_unless_allowed"]),
+    },
+    Mutant {
+        name: "usb host: taken from a busy PC without asking",
+        file: "drivers/pxa-uhc/src/port.rs",
+        from: "link == Link::Busy && !confirmed",
+        to: "false && link == Link::Busy && !confirmed",
+        check: Check::Host(&["-p", "rp-drv-pxa-uhc", "host_mode_is_off_unless_allowed"]),
+    },
+    Mutant {
+        name: "usb host: the transceiver taken while the device controller drives it",
+        file: "drivers/pxa-uhc/src/port.rs",
+        from: "    udc.write32(UDCCR, cr & UDCCR_WRITABLE & !UDE);",
+        to: "    udc.write32(UDCCR, cr & UDCCR_WRITABLE);",
+        check: Check::Host(&["-p", "rp-drv-pxa-uhc", "the_connector_changes_hands"]),
+    },
+    Mutant {
+        name: "usb host: a media key's report lets go of the keys held",
+        file: "services/hid/src/lib.rs",
+        from: "    if !says(page::KEYS) {",
+        to: "    if false && !says(page::KEYS) {",
+        check: Check::Host(&["-p", "rp-usbhost", "media_keys_in_another_report"]),
+    },
+    Mutant {
         name: "udc: no retry for a PC silent after the plug-in (the loader waits forever)",
         file: "drivers/pxa-udc/src/unplug.rs",
         from: "        self.wait_ms = (self.wait_ms * 2).min(Self::MAX_MS);
@@ -4158,6 +4255,28 @@ pub const MUTANTS: &[Mutant] = &[
             "-p",
             "rp-lz4",
             "the_hash_multiplier_takes_the_short_multiply",
+        ]),
+    },
+    Mutant {
+        name: "R847: a faulted unit gives back what it held before it began too",
+        file: "kernel/sched/src/lib.rs",
+        from: "let mut since = self.holds() & !before;",
+        to: "let mut since = self.holds();",
+        check: Check::Host(&[
+            "-p",
+            "rp-kernel-sched",
+            "a_faulted_unit_gives_back_what_it_took_and_no_more",
+        ]),
+    },
+    Mutant {
+        name: "R847: a hold left by a faulted call still counts as held",
+        file: "hal/pxa27x/src/held.rs",
+        from: "mark == OUTSIDE || self.calls[(mark >> 1 & 0xF) as usize] == mark",
+        to: "mark != 0",
+        check: Check::Host(&[
+            "-p",
+            "rp-hal-pxa27x",
+            "a_hold_is_nobody_s_once_its_call_ends",
         ]),
     },
     Mutant {

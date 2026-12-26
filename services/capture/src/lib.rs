@@ -164,7 +164,8 @@ pub mod event {
     pub const CARDS: u8 = 20;
     /// The music as it changed (R898, the owner: "why doesnt the video
     /// record capture the music that is playing"): playing (1), paused (2)
-    /// or stopped (0); from a stream (1) or a file (0); its place in the
+    /// or stopped (0); from a file (0), a station (1, its sound in
+    /// [`RADIO`]) or LegacySync's own link (2); its place in the
     /// song (ms, 4 bytes); then the file's path on the card. A few bytes
     /// at each change, where its sound would be 176 KB a second: LegacySync
     /// plays the same file through the X51v's own player into the video.
@@ -182,6 +183,13 @@ pub mod event {
     /// dock relay's file for it (`rp_weather::rprn`), which LegacySync
     /// blends over the map as the X51v does.
     pub const RAIN: u8 = 23;
+    /// A station's sound as it came (the owner, 2026-12-24: "radio audio
+    /// isnt being captured by the screen capture software"): 1 where the
+    /// station begins (0: more of it), the place in its playing its first
+    /// recorded byte is heard (ms, 4 bytes), then its own bytes (MP3, AAC,
+    /// Ogg). Compressed as the station sent it, about 1 MB a minute at
+    /// 128K: nothing encoded, and no LegacySync near needed as it plays.
+    pub const RADIO: u8 = 24;
 }
 
 /// The task switcher's frames in a recording ([`event::CARDS`], R479): the
@@ -246,14 +254,17 @@ pub const BODY: usize = 8192;
 /// A picture's words squeezed a part at a time.
 pub const PIC_PART: usize = 4096;
 /// Fonts, images and panel arts a recording tells apart at once (each a
-/// slot of [`Recorder`]'s tables; full, they start over: R890).
-pub const FONTS: usize = 8;
+/// slot of [`Recorder`]'s tables; full, the one longest unused makes way:
+/// R1075). Fonts were 8, fewer than Today and one app draw with: every app
+/// opened sent them all again, 412 KB in one frame (today-0271 and 0272,
+/// the screen still for 2.3 to 2.9 s).
+pub const FONTS: usize = 48;
 /// See [`FONTS`].
 pub const IMAGES: usize = 64;
 /// See [`FONTS`].
 pub const ARTS: usize = 64;
 /// The picture store's slots ([`rp_draw::pics::SLOTS`] at most).
-pub const PIC_SLOTS: usize = 320;
+pub const PIC_SLOTS: usize = 336;
 const _: () = assert!(rp_draw::pics::SLOTS <= PIC_SLOTS);
 /// [`Room::pics`]'s length: per slot the generation defined, then the
 /// hash of its words.
@@ -289,8 +300,16 @@ fn sum(words: &[u32]) -> u32 {
 /// Past it, the rest waits for the next frames, a picture resumed where it
 /// stopped, and the screen's frames are recorded again once all they use
 /// is defined: the recording starts a moment later, the screen never
-/// stalls. 4 parts (16 KB) a frame.
-pub const PIC_WORDS_A_FRAME: usize = 4 * PIC_PART / 4;
+/// stalls. 2 parts (8 KB squeezed, about 9 ms at 624 MHz) a frame; it was
+/// 4 until 2026-12-24 (today-0271: 193 of 215 slow answers in one
+/// recording over 50 ms), before [`Recorder::catch_up`] sent the rest.
+pub const PIC_WORDS_A_FRAME: usize = 2 * PIC_PART / 4;
+
+/// The picture words [`Recorder::catch_up`] spends a pass (each counted as
+/// a frame's are: 8 KB of pixels at least).
+pub const PIC_WORDS_STILL: usize = 2 * PIC_PART / 4 / 8;
+/// Pictures owed to frames already recorded, at most.
+const OWED: usize = 32;
 
 /// Why a recording stopped taking frames.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -319,28 +338,42 @@ impl<S: Sink + ?Sized> Out for To<'_, S> {
 /// The ids of what was defined, by address (statics) or key (pictures).
 struct Seen<const N: usize> {
     at: [usize; N],
+    /// The frame each was last used in.
+    used: [u32; N],
     n: usize,
 }
 
 impl<const N: usize> Seen<N> {
     const fn new() -> Self {
-        Self { at: [0; N], n: 0 }
-    }
-
-    /// Its id, and whether it is new; `None` when full.
-    fn id(&mut self, addr: usize) -> Option<(u16, bool)> {
-        if let Some(i) = self.at[..self.n].iter().position(|&a| a == addr) {
-            return Some((i as u16, false));
+        Self {
+            at: [0; N],
+            used: [0; N],
+            n: 0,
         }
-        let slot = self.at.get_mut(self.n)?;
-        *slot = addr;
-        self.n += 1;
-        Some(((self.n - 1) as u16, true))
     }
 
-    /// Every id given back (R890): the next ones defined afresh.
-    fn clear(&mut self) {
-        self.n = 0;
+    /// Its id for frame `now`, whether it is new, and whether another made
+    /// way for it (the one longest unused, never one this frame uses:
+    /// `None` when they all are).
+    fn id(&mut self, addr: usize, now: u32) -> Option<(u16, bool, bool)> {
+        let had = self.at[..self.n].iter().position(|&a| a == addr);
+        let (i, gone) = match had {
+            Some(i) => (i, false),
+            None if self.n < N => {
+                self.n += 1;
+                (self.n - 1, false)
+            }
+            None => {
+                // (by age, so the count may wrap)
+                let i = (0..N).max_by_key(|&i| now.wrapping_sub(self.used[i]))?;
+                if self.used[i] == now {
+                    return None;
+                }
+                (i, true)
+            }
+        };
+        (self.at[i], self.used[i]) = (addr, now);
+        Some((i as u16, had.is_none(), gone))
     }
 
     fn find(&self, addr: usize) -> Option<u16> {
@@ -434,9 +467,13 @@ pub struct Recorder<'a> {
     pub frames: u32,
     /// See [`Self::frames`].
     pub same: u32,
-    /// R890: times the font, image and art tables were full and started
-    /// over (an app's fonts are its own process's, at its own addresses).
+    /// R890, R1075: fonts, images and arts that made way for new ones, a
+    /// table full (an app's fonts are its own process's, at its own
+    /// addresses).
     pub cleared: u32,
+    /// Frames defined for so far: when each font, image and art was last
+    /// used ([`Seen::id`]).
+    uses: u32,
     /// Bytes of frame records (the rest is definitions and events).
     pub frame_bytes: u64,
     /// Bytes of definitions (fonts, images, arts, pictures).
@@ -452,6 +489,9 @@ pub struct Recorder<'a> {
     ahead: bool,
     /// The picture partly defined (its key, the words sent so far).
     part: Option<(u32, usize)>,
+    /// Pictures (key, sides) of frames recorded without them whole, still
+    /// to send ([`Self::catch_up`]); key 0: none.
+    owed: [(u32, u16, u16); OWED],
     /// Picture words this frame may still define (`usize::MAX`: no limit).
     budget: usize,
     /// R910: the picture (its place among the frame's pictures) the next
@@ -505,12 +545,14 @@ impl<'a> Recorder<'a> {
             frames: 0,
             same: 0,
             cleared: 0,
+            uses: 0,
             frame_bytes: 0,
             def_bytes: 0,
             waited: 0,
             early: 0,
             ahead: false,
             part: None,
+            owed: [(0, 0, 0); OWED],
             budget: usize::MAX,
             turn: 0,
             armed: false,
@@ -541,6 +583,7 @@ impl<'a> Recorder<'a> {
         self.def_bytes = 0;
         self.waited = 0;
         self.part = None;
+        self.owed = [(0, 0, 0); OWED];
         sink.put(MAGIC);
         record(sink, tag::HEADER, &|o| {
             o.var(build.len() as u32);
@@ -606,14 +649,18 @@ impl<'a> Recorder<'a> {
         if self.stopped.is_some() {
             return;
         }
-        // A screen frame defines a share of its pictures; a frame drawn
-        // elsewhere (named by the event just before it) all of them, and so
-        // does a frame using the renderer's layers: its op is state (a
-        // capture's part fills layer B, a land makes it the screen), so
-        // one dropped while waiting left every frame after it wrong (an
-        // app's opening replayed as the last app's window, 2026-12-06).
-        // A capture's frames show nothing, so defining them whole costs no
-        // visible stutter.
+        // A screen frame defines a share of what it uses; a frame drawn
+        // elsewhere (named by the event just before it) every font, image
+        // and art, and so does a frame using the renderer's layers: its op
+        // is state (a capture's part fills layer B, a land makes it the
+        // screen), so one dropped while waiting left every frame after it
+        // wrong (an app's opening replayed as the last app's window,
+        // 2026-12-06). Its pictures go by the share as any frame's
+        // (today-0271, the owner's "fps slowdowns": the frames that close
+        // a window over Today sent every picture of Today's at once, 2.5
+        // MB squeezed, and the screen stood still 2.9 and 2.4 s): the
+        // replay reads ahead for them (R890), and the still moments after
+        // send the rest ([`Self::catch_up`]).
         let layers = f.cmds().any(|c| matches!(c, Cmd::Layers { .. }));
         // Before the first frame recorded, every frame's share (a frame not
         // recorded yet carries no state to lose).
@@ -623,19 +670,11 @@ impl<'a> Recorder<'a> {
             usize::MAX
         };
         self.ahead = false;
-        let mut got = self.define(f, &hide, pics, sink);
-        // R890: a table full (the owner's recording of 2026-12-17 stopped
-        // after a game, apps reopened with their fonts at new addresses):
-        // every id given back and this frame defined afresh; the player
-        // takes an id defined again as the new one. Only a frame using
-        // more than a table holds at once stops the recording.
-        if matches!(got, Err(Stop::TooManyStatics)) {
-            self.fonts.clear();
-            self.images.clear();
-            self.arts.clear();
-            self.cleared += 1;
-            got = self.define(f, &hide, pics, sink);
-        }
+        // R890, R1075: a table full gives the place longest unused to the
+        // newcomer; the player takes an id defined again as the new one.
+        // Only a frame using more than a table holds at once stops the
+        // recording.
+        let got = self.define(f, &hide, pics, sink);
         match got {
             Err(s) => {
                 self.stopped = Some(s);
@@ -763,6 +802,7 @@ impl<'a> Recorder<'a> {
         sink: &mut dyn Sink,
     ) -> Result<bool, Stop> {
         let mut whole = true;
+        self.uses = self.uses.wrapping_add(1);
         for (_, c) in f.cmds().enumerate().filter(|(i, _)| !hide.contains(i)) {
             // A font, image or art not defined yet waits for a frame with
             // share left, and is charged to the share as a picture is.
@@ -817,6 +857,9 @@ impl<'a> Recorder<'a> {
                     _ => None,
                 })
         };
+        if self.armed {
+            self.budget = self.budget.min(PIC_WORDS_A_FRAME);
+        }
         let n = keys().count();
         if n > 0 {
             // a picture half sent and still on screen goes on first; one
@@ -835,6 +878,9 @@ impl<'a> Recorder<'a> {
                 let got = self.pic(pic, pics, sink);
                 if self.armed {
                     self.ahead |= !got;
+                    if !got {
+                        self.owe(pic);
+                    }
                 } else {
                     whole &= got;
                 }
@@ -849,11 +895,54 @@ impl<'a> Recorder<'a> {
         Ok(whole)
     }
 
+    /// `pic` to be sent whole later ([`Self::catch_up`]).
+    fn owe(&mut self, pic: Pic) {
+        let key = pic.key();
+        if self.owed.iter().any(|o| o.0 == key) {
+            return;
+        }
+        if let Some(o) = self.owed.iter_mut().find(|o| o.0 == 0) {
+            *o = (key, pic.w, pic.h);
+        }
+    }
+
+    /// While the screen is still: a small part of the pictures the frames
+    /// recorded so far still lack ([`PIC_WORDS_STILL`]). Whether more are
+    /// owed. Without it a picture only partly sent when the screen came to
+    /// rest was never finished, and the replay drew without it.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn catch_up(&mut self, pics: PicWords<'_>, sink: &mut dyn Sink) -> bool {
+        if self.stopped.is_some() || !self.armed {
+            return false;
+        }
+        self.budget = PIC_WORDS_STILL;
+        // the one partly sent goes on first (another begun loses its place)
+        if let Some((k, _)) = self.part
+            && let Some(i) = self.owed.iter().position(|o| o.0 == k)
+        {
+            self.owed.swap(0, i);
+        }
+        for i in 0..OWED {
+            let (key, w, h) = self.owed[i];
+            if key == 0 {
+                continue;
+            }
+            if self.budget == 0 {
+                return true;
+            }
+            if self.pic(Pic::of_key(key, w, h), pics, sink) {
+                self.owed[i].0 = 0;
+            }
+        }
+        self.owed.iter().any(|o| o.0 != 0)
+    }
+
     fn font(&mut self, font: &'static Font, sink: &mut dyn Sink) -> Result<(), Stop> {
-        let (id, new) = self
+        let (id, new, gone) = self
             .fonts
-            .id(core::ptr::from_ref(font) as usize)
+            .id(core::ptr::from_ref(font) as usize, self.uses)
             .ok_or(Stop::TooManyStatics)?;
+        self.cleared += u32::from(gone);
         if new {
             self.def_bytes += record(sink, tag::FONT, &|o| {
                 o.var(u32::from(id));
@@ -864,10 +953,11 @@ impl<'a> Recorder<'a> {
     }
 
     fn image(&mut self, img: &'static Image, sink: &mut dyn Sink) -> Result<u16, Stop> {
-        let (id, new) = self
+        let (id, new, gone) = self
             .images
-            .id(core::ptr::from_ref(img) as usize)
+            .id(core::ptr::from_ref(img) as usize, self.uses)
             .ok_or(Stop::TooManyStatics)?;
+        self.cleared += u32::from(gone);
         if new {
             self.def_bytes += record(sink, tag::IMAGE, &|o| {
                 o.var(u32::from(id));
@@ -878,7 +968,12 @@ impl<'a> Recorder<'a> {
     }
 
     fn art(&mut self, art: &'static PanelArt, sink: &mut dyn Sink) -> Result<(), Stop> {
-        if self.arts.find(core::ptr::from_ref(art) as usize).is_some() {
+        let (id, new, gone) = self
+            .arts
+            .id(core::ptr::from_ref(art) as usize, self.uses)
+            .ok_or(Stop::TooManyStatics)?;
+        self.cleared += u32::from(gone);
+        if !new {
             return Ok(());
         }
         // Its corners first.
@@ -886,10 +981,6 @@ impl<'a> Recorder<'a> {
         for (c, img) in corners.iter_mut().zip(art.corners) {
             *c = self.image(img, sink)?;
         }
-        let (id, _) = self
-            .arts
-            .id(core::ptr::from_ref(art) as usize)
-            .ok_or(Stop::TooManyStatics)?;
         self.def_bytes += record(sink, tag::ART, &|o| {
             o.var(u32::from(id));
             body::put_art(art, &corners, o);
@@ -982,12 +1073,12 @@ impl<'a> Recorder<'a> {
                 // R906 (the owner, 2026-12-19: in Notes "the sketes kept
                 // dissapearing in screen recording"): the share charged by
                 // what goes to the card, the squeezed words, not the raw
-                // ones; an eighth of the raw at least, to hold the CPU's
-                // squeezing to 8x the share a frame. A note's ink layer
+                // ones; a sixteenth of the raw at least, to hold the CPU's
+                // squeezing to 16x the share a frame. A note's ink layer
                 // (79 KB, mostly empty, renewed at every stroke) went at
                 // 16 KB a frame and was renewed before it was whole, every
                 // time; squeezed it goes whole in the frame it was drawn
-                *budget = budget.saturating_sub((n / 4).max(part.len() / 8).max(1));
+                *budget = budget.saturating_sub((n / 4).max(part.len() / 16).max(1));
                 let squeezed = &out[..n];
                 bytes += record(sink, tag::PIC_DATA, &|o| {
                     o.u32(key);
@@ -1029,7 +1120,7 @@ impl<'a> Recorder<'a> {
     ) -> bool {
         // (a sleeve's or a turning label's cover first, R926)
         let cover = rp_draw::sleeve::of_recipe(a)
-            .map(|(_, _, _, n)| n)
+            .map(|(.., n)| n)
             .or_else(|| rp_draw::turn::of_recipe(a).map(|(_, n)| n));
         if let Some(n) = cover
             && n != 0

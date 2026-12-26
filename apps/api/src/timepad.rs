@@ -388,8 +388,8 @@ impl TimePad {
                 Answer::Redraw
             }
             Event::Key(Key::Enter) => Answer::Set(Some(self.value())),
-            Event::Char(c @ b'0'..=b'9') => {
-                self.digit(u16::from(c - b'0'));
+            Event::Char(c @ '0'..='9') => {
+                self.digit(c as u16 - 0x30);
                 Answer::Redraw
             }
             _ => Answer::Nothing,

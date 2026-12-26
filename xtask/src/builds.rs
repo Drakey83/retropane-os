@@ -55,6 +55,7 @@ pub fn keep(root: &Path, elf: &Path) {
     if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("RP_TODAY_")) {
         return;
     }
+    crate::rplog::keep_words(root, elf);
     let d = dir(root);
     let to = d.join(format!("rp-today-{}.elf", name(root)));
     let kept = std::fs::create_dir_all(&d).and_then(|()| std::fs::copy(elf, &to));
@@ -103,7 +104,7 @@ fn find(root: &Path, what: &str) -> Result<PathBuf, String> {
 }
 
 /// The toolchain's `llvm-nm`.
-fn nm() -> Result<PathBuf, String> {
+pub(crate) fn nm() -> Result<PathBuf, String> {
     let o = Command::new("rustc")
         .args(["--print", "sysroot"])
         .output()

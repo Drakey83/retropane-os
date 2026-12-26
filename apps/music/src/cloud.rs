@@ -57,6 +57,23 @@ pub enum List {
     Queue,
     /// The owner's own playlists, one to be chosen for [`Cloud::put`].
     Mine,
+    /// Internet radio's dial (R1014, the owner's pick F3): the stations
+    /// most listened to, by genre, by country, and what a search found.
+    Popular,
+    Genres,
+    Places,
+    Stations,
+}
+
+impl List {
+    /// Whether it is the radio's (its rows stations, its words `r=`).
+    #[must_use]
+    pub const fn radio(self) -> bool {
+        matches!(
+            self,
+            Self::Popular | Self::Genres | Self::Places | Self::Stations
+        )
+    }
 }
 
 /// What a search looks for: its key's word, and LegacySync's.
@@ -116,6 +133,10 @@ pub enum Load {
     Failed,
 }
 
+/// R1051: how often a station is stopped for LegacySync's open in a row
+/// before the open is given up.
+const STATION_STOPS: u8 = 3;
+
 /// Said when a song couldn't be put in what plays next.
 const NOT_ADDED: &[u8] = b"Not added: your PC can't be reached";
 
@@ -152,11 +173,23 @@ pub struct Cloud {
     pub said: Text<96>,
     /// Counts the pages read: the rows' pictures are one page's.
     pub epoch: u8,
+    /// The radio's dial asked to start at this genre or place (R1014).
+    pub jump: Text<40>,
+    /// The connection wanted open with nothing to ask of it yet (R1013: a
+    /// station's sleeve is asked for over it).
+    wake: bool,
+    /// R1051: opens refused while a station held the one connection, the
+    /// station stopped for each (at most [`STATION_STOPS`]).
+    stops: u8,
     from: u32,
     pub page: Page,
     pub load: Load,
     pub why: Text<64>,
     open: bool,
+    /// R1046 (the owner, 2026-12-24: "I told you to NOT make radio working
+    /// dependent on Legacysync"): the open connection is the X51v's own
+    /// station directory (every radio page is), not LegacySync's.
+    own: bool,
     again: bool,
     /// When the page was asked for, and last looked for.
     since: u32,
@@ -200,11 +233,15 @@ impl Cloud {
             typed: None,
             said: Text::EMPTY,
             epoch: 0,
+            jump: Text::EMPTY,
+            wake: false,
+            stops: 0,
             from: 0,
             page: @with Page::make,
             load: Load::Idle,
             why: Text::EMPTY,
             open: false,
+            own: false,
             again: false,
             since: 0,
             looked: 0,
@@ -242,11 +279,15 @@ impl Cloud {
             typed: None,
             said: Text::EMPTY,
             epoch: 0,
+            jump: Text::EMPTY,
+            wake: false,
+            stops: 0,
             from: 0,
             page: Page::new(),
             load: Load::Idle,
             why: Text::EMPTY,
             open: false,
+            own: false,
             again: false,
             since: 0,
             looked: 0,
@@ -267,6 +308,17 @@ impl Cloud {
     #[must_use]
     pub fn there(&self) -> bool {
         !self.link.is_empty()
+    }
+
+    /// R1046: whether the next open is the X51v's own directory's: a radio
+    /// page due, nothing of LegacySync's (a song to play or to queue, a
+    /// station's sleeve) waiting on it.
+    fn want_own(&self) -> bool {
+        self.load == Load::Due
+            && self.list.radio()
+            && self.play.is_none()
+            && self.tell.is_none()
+            && !self.wake
     }
 
     /// The address read from the store once, and kept there when it changed.
@@ -307,6 +359,35 @@ impl Cloud {
         }
     }
 
+    /// The radio's `list` from row `from` (R1014): the dial turned past its
+    /// page, or its key pressed; `jump` a genre or place to start at
+    /// instead (the PC puts the needle on its first station).
+    pub fn dial(&mut self, list: List, from: u32, jump: &[u8]) {
+        (self.typing, self.typed) = (false, None);
+        (self.put, self.adding) = (None, false);
+        (self.list, self.from, self.jump) = (list, from, Text::of(jump));
+        self.load();
+    }
+
+    /// R1093: whether the page up is the answer to [`Self::dial`] from row
+    /// `from`, no genre or place jumped to.
+    #[must_use]
+    pub fn is_from(&self, from: u32) -> bool {
+        self.jump.is_empty() && self.from == from
+    }
+
+    /// The connection opened afresh (a station had it), [`Cloud::linked`]
+    /// once it is.
+    pub fn connect(&mut self) {
+        (self.wake, self.open) = (true, false);
+    }
+
+    /// Whether the connection is open and nothing waits to open it.
+    #[must_use]
+    pub const fn linked(&self) -> bool {
+        self.open && !self.wake && !self.own
+    }
+
     /// `list` shown from its start.
     pub fn show(&mut self, list: List) {
         (self.back_n, self.typing, self.typed) = (0, false, None);
@@ -342,6 +423,19 @@ impl Cloud {
         };
         self.held = Text::of(r.uri.as_bytes());
         true
+    }
+
+    /// Whether a play asked here waits to be told to the PC (R896: the
+    /// owner's own act goes before the card's reads).
+    #[must_use]
+    pub const fn play_waits(&self) -> bool {
+        self.play.is_some()
+    }
+
+    /// A dial's station (`radio:<id>`) played by LegacySync down its link
+    /// (R1022).
+    pub fn play_station(&mut self, uri: &[u8]) {
+        self.play = Some((Text::of(uri), Text::EMPTY));
     }
 
     /// The held song played, from its place in the list.
@@ -405,24 +499,16 @@ impl Cloud {
     }
 
     /// A letter typed in the search (`None`: the last one taken back) at
-    /// `ms`. Spotify's words are UTF-8; the keys' are Latin-1.
-    pub fn letter(&mut self, c: Option<u8>, ms: u32) {
-        let (mut b, old) = ([0u8; 42], self.find);
-        let mut n = old.get().len();
-        b[..n].copy_from_slice(old.get());
+    /// `ms`.
+    pub fn letter(&mut self, c: Option<char>, ms: u32) {
         match c {
-            Some(c) if n + 2 <= 40 => n += char::from(c).encode_utf8(&mut b[n..]).len(),
-            Some(_) => return,
-            None => {
-                while n > 0 {
-                    n -= 1;
-                    if b[n] & 0xC0 != 0x80 {
-                        break;
-                    }
+            Some(c) => {
+                if !self.find.put(c) {
+                    return;
                 }
             }
+            None => self.find.rub(),
         }
-        self.find = Text::of(&b[..n]);
         (self.typed, self.from) = (Some(ms), 0);
     }
 
@@ -496,6 +582,8 @@ impl Cloud {
 
     /// Row `i` tapped: a song or a whole playlist played (`true`), an album
     /// or a playlist opened.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn tap(&mut self, i: usize) -> bool {
         let Some(r) = self.page.row(i).filter(|_| self.shown()) else {
             return false;
@@ -512,6 +600,8 @@ impl Cloud {
             Kind::Album => List::Album,
             Kind::Playlist => List::Playlist,
             Kind::Artist => List::Artist,
+            // (the radio's: its own page plays and jumps, `crate::tuner`)
+            Kind::Station | Kind::Jump => return false,
         };
         // (cut where a letter begins: an artist's is asked for by name)
         let cut = r.name.floor_char_boundary(64);
@@ -574,7 +664,12 @@ impl Cloud {
         }
         if self.load == Load::Asked {
             if ms.wrapping_sub(self.since) >= WAIT_MS {
-                self.fail(b"Your PC didn't answer");
+                let why: &[u8] = if self.own {
+                    b"No answer: check Wi-Fi or the dock"
+                } else {
+                    b"Your PC didn't answer"
+                };
+                self.fail(why);
             } else if ms.wrapping_sub(self.looked) >= POLL_MS {
                 (self.looked, self.look) = (ms, true);
             }
@@ -589,14 +684,38 @@ impl Cloud {
     /// A line for the card log: the list's title, then `what` and `more`.
     fn say(&mut self, what: &[u8], more: &[u8]) {
         let mut b = [0u8; 96];
-        let n = join(&mut b, &[b"Spotify's ", self.title(), b": ", what, more]);
+        let whose: &[u8] = if self.list.radio() {
+            b"Radio's "
+        } else {
+            b"Spotify's "
+        };
+        let n = join(&mut b, &[whose, self.title(), b": ", what, more]);
         self.said = Text::of(&b[..n]);
+    }
+
+    /// R1051 (the owner, 2026-12-24: "a radio station playing shouldnt
+    /// stop spotify from playing, it should stop the radio station and
+    /// switch to spotify"): LegacySync's open refused while a station holds
+    /// the X51v's one connection to it: whether to stop the station and
+    /// open again (the ask kept as it was), or give up (tried enough).
+    pub fn open_after_station(&mut self) -> bool {
+        if self.stops >= STATION_STOPS {
+            return false;
+        }
+        self.stops += 1;
+        self.say(b"the station stopped for LegacySync, opened again", b"");
+        true
     }
 
     /// The next question; `playing`: the player has LegacySync's sound.
     #[must_use]
     pub fn next(&self, playing: bool) -> Option<Hub> {
         if self.play.is_some() {
+            // R1046: LegacySync's song over LegacySync's connection, never
+            // the X51v's directory's
+            if self.open && self.own {
+                return Some(Hub::Open);
+            }
             return Some(if playing || self.sound {
                 Hub::Play
             } else {
@@ -605,11 +724,22 @@ impl Cloud {
         }
         // (not over an answer on its way: the connection keeps one)
         if self.tell.is_some() && self.load != Load::Asked && self.there() {
-            return Some(if self.open { Hub::Tell } else { Hub::Open });
+            return Some(if self.open && !self.own {
+                Hub::Tell
+            } else {
+                Hub::Open
+            });
+        }
+        if self.wake && self.there() && self.load != Load::Asked {
+            return Some(Hub::Open);
         }
         match self.load {
-            Load::Due if !self.there() => None,
-            Load::Due if self.open => Some(Hub::Page),
+            // R1020: the radio's lists come from the X51v itself without
+            // LegacySync (its open with no address: the OS's directory)
+            Load::Due if !self.there() && !self.list.radio() => None,
+            // R1046: a radio page over the X51v's own directory, any
+            // other over LegacySync's: opened again when it is the other
+            Load::Due if self.open && self.own == self.list.radio() => Some(Hub::Page),
             Load::Due => Some(Hub::Open),
             Load::Asked if self.look => Some(Hub::Taken),
             _ => None,
@@ -617,8 +747,13 @@ impl Cloud {
     }
 
     /// `q`'s words into `out`: how many (0: they can't be said).
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn words(&self, q: Hub, out: &mut [u8; WORDS]) -> usize {
         match q {
+            // R1046: the radio's pages never LegacySync's (its open with no
+            // address: the X51v's own directory)
+            Hub::Open if self.want_own() => join(out, &[b"open "]),
             Hub::Open => join(out, &[b"open ", self.link.get()]),
             Hub::Sound => join(out, &[self.link.get()]),
             Hub::Taken => join(out, &[b"take 0"]),
@@ -637,6 +772,40 @@ impl Cloud {
                 let song = self.put.as_ref().map_or(&b""[..], |t| t.get());
                 join(out, &[b"ask add ", song, b" ", self.of.get()])
             }
+            Hub::Page if self.list.radio() => {
+                let mut q = [0u8; 3 * 64];
+                let word: &[u8] = match self.list {
+                    List::Popular => b"popular",
+                    List::Genres => b"genres",
+                    List::Places => b"places",
+                    _ => b"find&q=",
+                };
+                let n = if self.list == List::Stations {
+                    percent(self.find.get(), &mut q)
+                } else {
+                    0
+                };
+                let mut d = [0u8; 20];
+                let mut j = [0u8; 3 * 64];
+                let k = percent(self.jump.get(), &mut j);
+                let (at, jump): (&[u8], &[u8]) = if k > 0 {
+                    (b"&at=", &j[..k])
+                } else {
+                    (b"", b"")
+                };
+                join(
+                    out,
+                    &[
+                        b"ask page r=",
+                        word,
+                        &q[..n],
+                        b"&from=",
+                        digits(u64::from(self.from), &mut d),
+                        at,
+                        jump,
+                    ],
+                )
+            }
             Hub::Page => {
                 let mut q = [0u8; 3 * 64];
                 let word: &[u8] = match self.list {
@@ -650,6 +819,8 @@ impl Cloud {
                     List::Found => b"search&t=",
                     List::Queue => b"queue",
                     List::Mine => b"mine",
+                    // (said above)
+                    List::Popular | List::Genres | List::Places | List::Stations => b"",
                 };
                 let n = match self.list {
                     // (its address's last part is its id)
@@ -690,7 +861,11 @@ impl Cloud {
     pub fn answer(&mut self, q: Hub, ok: bool, body: &[u8], ms: u32) {
         let yes = ok && body.first() == Some(&b'1');
         match q {
-            Hub::Open if yes => self.open = true,
+            Hub::Open if yes => {
+                (self.open, self.own, self.wake) = (true, self.want_own(), false);
+                self.stops = 0;
+            }
+            Hub::Open if core::mem::take(&mut self.wake) => self.note = Text::EMPTY,
             Hub::Open if self.tell.take().is_some() => self.note = Text::of(NOT_ADDED),
             Hub::Tell if yes => {
                 self.tell = None;
@@ -700,9 +875,14 @@ impl Cloud {
             }
             Hub::Tell if !self.again => (self.open, self.again) = (false, true),
             Hub::Tell => (self.tell, self.note) = (None, Text::of(NOT_ADDED)),
-            Hub::Open => self.fail(b"Wi-Fi isn't connected, or a station is playing"),
+            Hub::Open => self.fail(b"Your PC's LegacySync can't be reached (no Wi-Fi or dock)"),
             Hub::Page if yes => {
-                self.say(b"asked of LegacySync", b"");
+                let of: &[u8] = if self.own {
+                    b"asked of the X51v's directory"
+                } else {
+                    b"asked of LegacySync"
+                };
+                self.say(of, b"");
                 (self.since, self.looked, self.look) = (ms, ms, false);
                 self.load = Load::Asked;
                 // (asked for once: a page that fails is only read again)
@@ -727,6 +907,8 @@ impl Cloud {
                         self.holds = self.list;
                         // (a song added is on its playlist's last page)
                         self.from = self.page.from;
+                        // (the dial's jump done: its page holds it now)
+                        self.jump = Text::EMPTY;
                         self.epoch = self.epoch.wrapping_add(1);
                     }
                     Some((b'!', why)) if ok && !why.is_empty() => self.fail(why),
@@ -748,6 +930,10 @@ impl Cloud {
             List::Found => b"Search Spotify",
             List::Queue => b"Up Next",
             List::Mine => b"Add to a playlist",
+            List::Popular => b"Popular stations",
+            List::Genres => b"Stations by genre",
+            List::Places => b"Stations by place",
+            List::Stations => b"Search stations",
             l => LISTS.iter().find(|x| x.0 == l).map_or(b"", |x| x.1),
         }
     }
@@ -930,7 +1116,7 @@ mod tests {
         c.search(b"");
         assert!(c.typing && c.load == Load::Idle && c.next(false).is_none());
         for (i, l) in b"bj\xF6rx".iter().enumerate() {
-            c.letter(Some(*l), 100 * i as u32);
+            c.letter(Some(char::from(*l)), 100 * i as u32);
         }
         c.letter(None, 500);
         assert_eq!(c.find.get(), "bj\u{f6}r".as_bytes());
@@ -972,7 +1158,7 @@ mod tests {
         assert!(!c.turn(true));
         // the field never takes more than it has room for, nor half a letter
         for _ in 0..60 {
-            c.letter(Some(0xE9), 0);
+            c.letter(Some('é'), 0);
         }
         assert!(core::str::from_utf8(c.find.get()).is_ok());
         c.name = Text::of(&[0xC3; 64]);

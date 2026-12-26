@@ -80,7 +80,7 @@ pub fn decode(file: &[u8], out: &mut [u32]) -> Result<(), Error> {
 /// The view's rain (`px`, ARGB, row by row) as an RPRN file: the relay's
 /// encoding, kept here as the reference its output is tested against.
 /// `None` if it holds more than 255 colours.
-#[cfg(test)]
+#[cfg(any(test, feature = "pc"))]
 #[must_use]
 pub fn encode(px: &[u32]) -> Option<std::vec::Vec<u8>> {
     let mut pal: std::vec::Vec<u32> = std::vec::Vec::new();

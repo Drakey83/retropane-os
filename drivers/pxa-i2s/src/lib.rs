@@ -38,6 +38,10 @@ const SACR1_DREC: u32 = 1 << 3;
 const SASR0_TNF: u32 = 1 << 0;
 /// Receive FIFO not empty.
 const SASR0_RNE: u32 = 1 << 1;
+/// Transmit FIFO underrun (it ran dry while playing); sticky, cleared
+/// through `SAICR` (docs/hw/audio.md: seen set on the X51v).
+const SASR0_TUR: u32 = 1 << 5;
+const SAICR_TUR: u32 = 1 << 5;
 /// Receive FIFO overrun (a frame lost); cleared through `SAICR`.
 const SASR0_ROR: u32 = 1 << 6;
 const SAICR_ROR: u32 = 1 << 6;
@@ -248,6 +252,16 @@ impl<B: RegisterBus> PxaI2s<B> {
         o
     }
 
+    /// Whether the transmit FIFO ran dry since the last look (a gap or a
+    /// held sample heard, whatever the ring held); clears it.
+    pub fn ran_dry(&mut self) -> bool {
+        let d = self.regs.read32(reg::SASR0) & SASR0_TUR != 0;
+        if d {
+            self.regs.write32(reg::SAICR, SAICR_TUR);
+        }
+        d
+    }
+
     /// Switches it on with a raw `SADIV` divider (bits 6:0), for measuring
     /// what each divider really gives (docs/hw/audio.md); playback uses
     /// [`Self::start`].
@@ -418,6 +432,10 @@ mod tests {
         i2s.regs.script_reads(reg::SASR0, &[SASR0_ROR]);
         assert!(i2s.overran());
         assert_eq!(*i2s.regs.writes().last().unwrap(), (reg::SAICR, SAICR_ROR));
+        i2s.regs.script_reads(reg::SASR0, &[SASR0_TUR, SASR0_TNF]);
+        assert!(i2s.ran_dry());
+        assert_eq!(*i2s.regs.writes().last().unwrap(), (reg::SAICR, SAICR_TUR));
+        assert!(!i2s.ran_dry(), "cleared once said");
         i2s.record(false);
         assert_eq!(*i2s.regs.writes().last().unwrap(), (reg::SACR1, SACR1_DREC));
         // the link was never switched off on the way

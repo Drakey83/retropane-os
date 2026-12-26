@@ -97,6 +97,28 @@ pub const BTUART_TX: rp_hal_api::Port = rp_hal_api::Port {
     width: Width::Byte,
 };
 
+/// The FIFO's other side: receive request 4 (DRCMR4), the RBR at the
+/// same address.
+const BTUART_RX: rp_hal_api::Port = rp_hal_api::Port {
+    request: 4,
+    addr: 0x4020_0000,
+    width: Width::Byte,
+};
+
+/// The BTUART's receives by DMA (R748): `rp_drv_pxa_uart::dmarx`.
+pub type Rx = rp_drv_pxa_uart::dmarx::DmaRx<Dma>;
+
+pub use rp_drv_pxa_uart::dmarx::Room as RxRoom;
+
+static RX: rt::Slot<Rx> = rt::Slot::new();
+
+/// The receives' channel, filling `rooms`, once a start; for
+/// [`Uart::give_rx`]. In its own place: a port is made on the stack.
+pub fn rx_by_dma(rooms: [&'static mut RxRoom; 2]) -> Option<&'static mut Rx> {
+    let dma = rt::take_dma(rp_hal_pxa27x::dma_map::BTUART_RX)?;
+    RX.put_with(|| Rx::new(dma, BTUART_RX, rooms))
+}
+
 /// The OS timer in microseconds, for the send pair's waits.
 fn now_us() -> u64 {
     us_since(0)
@@ -135,6 +157,8 @@ pub struct Uart {
     /// The sends by DMA, when the channel and its buffers were free
     /// (else every byte by the CPU).
     pub tx: Option<Tx>,
+    /// The receives by DMA (`None`: the CPU reads the FIFO).
+    pub rx: Option<&'static mut Rx>,
     /// The send being watched (its count started) and since when (us):
     /// one that never ends (kit os-0022: the test chimes choppy, then
     /// never finished) is given up while the radio says it's ready, and
@@ -212,7 +236,7 @@ impl Uart {
         self.uart.init(BAUD);
         self.uart.fifo(true);
         self.uart.flow(true);
-        self.uart.dma(self.tx.is_some());
+        self.uart.dma(self.tx.is_some() || self.rx.is_some());
         self.link = rp_drv_brf6150::ll::Link::new();
         self.framer = Framer::default();
         self.ready = None;
@@ -259,7 +283,10 @@ impl Uart {
     /// The bytes waiting read until a whole packet is framed (its length,
     /// left in the framer) or none are left; sleep bytes answered.
     fn next(&mut self) -> Result<Option<usize>, Error> {
-        while let Some(b) = self.uart.read_byte() {
+        while let Some(b) = match self.rx.as_mut() {
+            Some(r) => r.next(&mut self.uart),
+            None => self.uart.read_byte(),
+        } {
             self.heard += 1;
             if let Some(n) = self.framer.push(b)? {
                 if n == 1 {
@@ -277,6 +304,30 @@ impl Uart {
         Ok(None)
     }
 
+    /// The receives by DMA from here on (R748).
+    pub fn give_rx(&mut self, rx: &'static mut Rx) {
+        self.rx = Some(rx);
+        self.uart.dma(true);
+    }
+
+    /// The receives' channel stopped and kept so while a game runs (the
+    /// memory it fills is frozen, the line may be the game's), or let go
+    /// on after it. What it had taken is still read, in order.
+    pub fn hold_rx(&mut self, on: bool) {
+        if let Some(r) = self.rx.as_mut() {
+            r.hold(on);
+        }
+    }
+
+    /// The receives by the CPU again, the channel stopped: before the
+    /// line is handed on or the radio powered down.
+    pub fn take_rx(&mut self) -> Option<&'static mut Rx> {
+        let r = self.rx.take()?;
+        r.clear();
+        self.uart.dma(self.tx.is_some() || self.rx.is_some());
+        Some(r)
+    }
+
     /// Every send finished (the line handed to a game, M7b: it sends on
     /// the same FIFO).
     pub fn finish_sends(&mut self) {
@@ -292,7 +343,7 @@ impl Uart {
     pub fn take_tx(&mut self) -> Option<Tx> {
         self.flush_tx();
         let t = self.tx.take();
-        self.uart.dma(false);
+        self.uart.dma(self.rx.is_some());
         t
     }
 
@@ -306,7 +357,7 @@ impl Uart {
         if self.tx.is_none() {
             self.tx = kept.take();
         }
-        self.uart.dma(self.tx.is_some());
+        self.uart.dma(self.tx.is_some() || self.rx.is_some());
         self.tx.is_some()
     }
 
@@ -505,11 +556,14 @@ impl Port for Uart {
     fn serial(&mut self, baud: u32, flow: bool) -> Result<(), Error> {
         // the bytes sent at the old speed first
         self.flush_tx();
+        if let Some(r) = self.rx.as_mut() {
+            r.clear();
+        }
         self.baud = baud;
         self.uart.init(baud);
         self.uart.fifo(true);
         self.uart.flow(flow);
-        self.uart.dma(self.tx.is_some());
+        self.uart.dma(self.tx.is_some() || self.rx.is_some());
         Ok(())
     }
 
@@ -672,8 +726,11 @@ fn say_powered(out: &mut dyn Write) {
     );
 }
 
-/// Dell's wait after the radio's reset is released.
-pub const RESET_MS: u32 = 300;
+/// The wait after the radio's reset is released: Dell's was 300. The radio
+/// shows ready (its CTS) at 89 ms in every start logged, and came up whole
+/// eight times of eight at 90 to 150 (night-radios-rp-radios-4, C113,
+/// R670); flow control holds the first command for one slower still.
+pub const RESET_MS: u32 = 150;
 
 /// How long a radio found on is held in reset.
 pub const RESET_HOLD_MS: u32 = 10;
@@ -694,7 +751,7 @@ pub fn reset_release(cpld: &mut BoardCpld) {
 /// [`power_up_start`] with the wait after it.
 pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
     power_up_start(gpio, cpld);
-    // Dell's 300 ms kept whole, the radio's CTS (GPIO 44, low = ready to
+    // the wait kept whole, the radio's CTS (GPIO 44, low = ready to
     // take bytes) read each millisecond meanwhile: when it first shows
     // ready is what a shorter wait would be measured against (quality
     // audit C113), without changing the wait itself
@@ -714,7 +771,7 @@ pub fn power_up(out: &mut dyn Write, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld
             );
         }
         None => {
-            let _ = writeln!(out, "  its CTS never showed ready in Dell's 300 ms");
+            let _ = writeln!(out, "  its CTS never showed ready in {RESET_MS} ms");
         }
     }
     light(gpio, true);
@@ -872,6 +929,7 @@ pub fn open_port_with(
         card: None,
         fat: &mut [],
         board: None,
+        rx: None,
         // sends by DMA when the channel and its buffers are free
         tx: match rooms {
             Some(r) => rt::take_dma(rp_hal_pxa27x::dma_map::BTUART)
@@ -934,7 +992,7 @@ pub fn open_port_with(
         rt::delay_us(RESET_MS * 1000);
         let _ = writeln!(
             out,
-            "  the radio reset (CPLD 0x18 bit 0 held 10 ms), 300 ms"
+            "  the radio reset (CPLD 0x18 bit 0 held 10 ms), {RESET_MS} ms"
         );
     }
     Some(())

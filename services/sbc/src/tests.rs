@@ -482,3 +482,183 @@ fn decode_for_an_outside_check() {
     let raw: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
     std::fs::write(outp, raw).unwrap();
 }
+
+/// The quantiser's error as it was worked out until kit 21: the oracle.
+fn quant_error(v: i32, sf: u8, nb: i32) -> i64 {
+    if nb == 0 {
+        return i64::from(v);
+    }
+    let levels = (1i64 << nb) - 1;
+    let shift = u32::from(sf) + 1 + FRAC;
+    let q = (((i64::from(v) + (1 << shift)) * levels) >> (shift + 1)).clamp(0, levels - 1);
+    // the decoder: ((2q + 1) / levels - 1) × 2^(sf+1)
+    let rec = (((2 * q + 1) << shift) + levels / 2) / levels - (1 << shift);
+    i64::from(v) - rec
+}
+
+/// The joint-stereo search as it was until kit 21, every sample of every
+/// try divided: the oracle.
+fn joined_the_long_way(
+    sb: &[[[i32; SUBBANDS]; 2]],
+    lr: &[[u8; SUBBANDS]; 2],
+    ms: &[[u8; SUBBANDS]; 2],
+    start: u8,
+    cfg: &Config,
+) -> u8 {
+    let err = |mask: u8| -> i64 {
+        let mut scale = *lr;
+        for k in 0..SUBBANDS - 1 {
+            if mask & (0x80 >> k) != 0 {
+                scale[0][k] = ms[0][k];
+                scale[1][k] = ms[1][k];
+            }
+        }
+        let mut bits = [[0i32; SUBBANDS]; 2];
+        allocate(
+            &needs(&scale, 2, cfg.alloc, &OFFSET8),
+            2,
+            SUBBANDS,
+            i32::from(cfg.bitpool),
+            &mut bits,
+        );
+        let mut e = 0i64;
+        for b in sb {
+            for k in 0..SUBBANDS {
+                let (l, r) = (b[0][k], b[1][k]);
+                if mask & (0x80 >> k) != 0 {
+                    // left = mid + side, right = mid - side: twice the
+                    // squared errors of mid and side
+                    let em = quant_error((l + r) >> 1, scale[0][k], bits[0][k]);
+                    let es = quant_error((l - r) >> 1, scale[1][k], bits[1][k]);
+                    e += 2 * (em * em + es * es);
+                } else {
+                    let el = quant_error(l, scale[0][k], bits[0][k]);
+                    let er = quant_error(r, scale[1][k], bits[1][k]);
+                    e += el * el + er * er;
+                }
+            }
+        }
+        e
+    };
+    let (mut mask, mut best) = (start, err(start));
+    for k in 0..SUBBANDS - 1 {
+        let t = mask ^ (0x80 >> k);
+        let e = err(t);
+        if e < best {
+            (mask, best) = (t, e);
+        }
+    }
+    mask
+}
+
+#[test]
+fn the_noise_by_reciprocal_is_the_division_s_to_the_bit() {
+    for sf in 0..16u8 {
+        let top = 1i32 << (u32::from(sf) + 1 + FRAC);
+        for nb in 0..=16u32 {
+            // each value, or 40,000 of them and both ends (past them too:
+            // the filter may ring over the largest scale factor)
+            let step = (2 * top / 40_000).max(1);
+            for v in (-top - 3..=top + 3)
+                .step_by(step as usize)
+                .chain([top - 1, top])
+            {
+                let e = quant_error(v, sf, nb as i32);
+                assert_eq!(noise([v].into_iter(), sf, nb), e * e, "{v} sf {sf} nb {nb}");
+            }
+        }
+    }
+}
+
+/// A frame's scale factors: left and right, then mid and side.
+type Scales = ([[u8; SUBBANDS]; 2], [[u8; SUBBANDS]; 2]);
+
+fn scales(sb: &[[[i32; SUBBANDS]; 2]]) -> Scales {
+    let of = |at: fn(i32, i32) -> i32| {
+        core::array::from_fn(|k| {
+            scale_of(sb.iter().map(|b| at(b[0][k], b[1][k]).abs()).max().unwrap())
+        })
+    };
+    (
+        [of(|l, _| l), of(|_, r| r)],
+        [of(|l, r| (l + r) >> 1), of(|l, r| (l - r) >> 1)],
+    )
+}
+
+/// Loud, quiet, wide and narrow frames at the bitpools a headset gets: the
+/// same choice each time, so the same sound sent.
+#[test]
+fn the_joint_search_with_its_noise_kept_chooses_as_the_long_way() {
+    let mut x = 0x1234_5678u32;
+    let mut rnd = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x
+    };
+    let mut other = 0;
+    for n in 0..4_000 {
+        let side = rnd() % 5;
+        let loud: [u32; SUBBANDS] = core::array::from_fn(|_| rnd() % 20);
+        let mut sb = [[[0i32; SUBBANDS]; 2]; 16];
+        for b in &mut sb {
+            for (k, &l) in loud.iter().enumerate() {
+                let m = (rnd() as i32) >> (31 - l);
+                b[0][k] = m;
+                b[1][k] = m + ((rnd() as i32) >> (31 - (l * side / 4)));
+            }
+        }
+        let (lr, ms) = scales(&sb);
+        for pool in [2, 14, 20, 28, 35, 53] {
+            for alloc in [Alloc::Snr, Alloc::Loudness] {
+                let c = cfg(16, Mode::Joint, alloc, pool);
+                let start = rnd() as u8 & 0xFE;
+                let want = joined_the_long_way(&sb, &lr, &ms, start, &c);
+                other += u32::from(want != start);
+                assert_eq!(best_join(&sb, &lr, &ms, start, &c), want, "{n} pool {pool}");
+            }
+        }
+    }
+    assert!(other > 10_000, "the search did choose: {other}");
+}
+
+/// What the two cost on this PC, a second of sound of a real spectrum:
+/// `cargo test --release -p rp-sbc -- --ignored --nocapture cost`.
+#[test]
+#[ignore = "a timing, not a check"]
+fn cost_of_the_joint_search() {
+    let pcm = signal(44_100);
+    let mut e = Encoder::new();
+    let frames: Vec<_> = pcm
+        .as_chunks::<128>()
+        .0
+        .iter()
+        .map(|f| {
+            let mut sb = [[[0i32; SUBBANDS]; 2]; 16];
+            for (b, eight) in sb.iter_mut().zip(f.as_chunks::<8>().0) {
+                for c in 0..2 {
+                    b[c] = e.analyse(c, core::array::from_fn(|i| i32::from(eight[i][c])));
+                }
+            }
+            sb
+        })
+        .collect();
+    let c = cfg(16, Mode::Joint, Alloc::Snr, 20);
+    for (name, f) in [
+        (
+            "the long way",
+            joined_the_long_way as fn(&_, &_, &_, _, &_) -> u8,
+        ),
+        ("kept", best_join),
+    ] {
+        let t = std::time::Instant::now();
+        for sb in frames.iter().cycle().take(frames.len() * 20) {
+            let s = scales(sb);
+            std::hint::black_box(f(&sb[..], &s.0, &s.1, 0, &c));
+        }
+        println!(
+            "{name}: {} us a second of sound",
+            t.elapsed().as_micros() / 20
+        );
+    }
+}

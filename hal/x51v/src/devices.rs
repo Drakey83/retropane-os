@@ -106,6 +106,76 @@ pub fn emergency_mbx() -> Option<(Mmio, &'static mut [u8])> {
     Some((regs, vram))
 }
 
+static mut FILM_TAKEN: bool = false;
+
+/// The 2700G's local memory by copies alone, beside its owner's slice
+/// ([`film_mbx`]): no reference into it is ever made here.
+pub struct MbxCopies {
+    base: usize,
+}
+
+impl MbxCopies {
+    /// The bytes at `at` copied into `out`, a word at a time where they lie
+    /// so; those past the memory's end left as they were.
+    pub fn read(&self, at: usize, out: &mut [u8]) {
+        let end = MBX_VRAM_SIZE as usize;
+        for (k, o) in out.chunks_mut(4).enumerate() {
+            let from = at.saturating_add(4 * k);
+            if from.is_multiple_of(4) && o.len() == 4 && from + 4 <= end {
+                // SAFETY: a word inside CS3's 16 MiB of 2700G memory,
+                // aligned; a volatile read of device memory through the raw
+                // pointer, no reference made.
+                let v = unsafe { ((self.base + from) as *const u32).read_volatile() };
+                o.copy_from_slice(&v.to_le_bytes());
+                continue;
+            }
+            for (i, b) in o.iter_mut().enumerate() {
+                if from + i < end {
+                    // SAFETY: as above, a byte.
+                    *b = unsafe { ((self.base + from + i) as *const u8).read_volatile() };
+                }
+            }
+        }
+    }
+
+    /// Word `v` at `at`; nothing where that isn't a word of the memory.
+    pub fn write(&mut self, at: usize, v: u32) {
+        if at.is_multiple_of(4) && at + 4 <= MBX_VRAM_SIZE as usize {
+            // SAFETY: as in `read`; the caller was lent the block `at` lies
+            // in by the memory's owner.
+            unsafe { ((self.base + at) as *mut u32).write_volatile(v) }
+        }
+    }
+}
+
+/// The 2700G as the film's thread needs it (ADR-0042), once, after
+/// [`take_mbx`]: a second handle on its registers and its memory by copies.
+///
+/// The two owners never want the same thing: the decoder's registers are the
+/// film's alone, the video plane's and the chip's register list whoever the
+/// graphics service lent them to (`rp_graphics::Graphics::lend_plane`), and
+/// the memory's blocks the ones it lent. Every access is one volatile load
+/// or store on a single core, so a thread switch between two of them tears
+/// nothing.
+#[must_use]
+pub fn film_mbx() -> Option<(Mmio, MbxCopies)> {
+    // SAFETY: plain reads and a write of two flags; single core, called from
+    // the start-up before any thread runs.
+    unsafe {
+        if !core::ptr::addr_of!(MBX_TAKEN).read()
+            || core::ptr::addr_of_mut!(FILM_TAKEN).replace(true)
+        {
+            return None;
+        }
+    }
+    let cs3 = va(region("cs3_2700g")?.base as usize);
+    let regs = NonNull::new((cs3 + MBX_REG_OFFSET as usize) as *mut u32)?;
+    // SAFETY: the register window `take_mbx` handed out, mapped for good;
+    // see above for why the two handles don't disturb each other.
+    let regs = unsafe { Mmio::new(regs, MBX_REG_SIZE as usize) };
+    Some((regs, MbxCopies { base: cs3 }))
+}
+
 /// Where a plane the display scans out can start, as far as the beacon
 /// needs to know: offset 0 (what Windows Mobile leaves, confirmed on the
 /// owner's X51v) or the conventional `0x60000` (docs/hw/2700g.md). The
@@ -359,6 +429,19 @@ fn cf_timing_reg() -> Option<*mut u32> {
     Some(unsafe { mc.byte_add(MCMEM1) })
 }
 
+/// Asks whether the CF card has left its slot ([`ask_cf_left`]).
+static mut CF_LEFT: Option<fn() -> bool> = None;
+
+/// From now on the card log asks `left` before it touches the CF card: one
+/// taken out is never written by its place again, since the next one in the
+/// slot answers to the same (R1168). For the OS, which runs long enough for
+/// a swap; an image that never calls this carries none of it (the interrupt
+/// layer's record of an edge, read in shared code, cost each 240 bytes).
+pub fn ask_cf_left(left: fn() -> bool) {
+    // SAFETY: one word, single core; read whole by the card log.
+    unsafe { core::ptr::addr_of_mut!(CF_LEFT).write(Some(left)) };
+}
+
 /// The CompactFlash socket's common memory (the task file) for the card log
 /// (`crate::cardlog`), only while this program hasn't taken them
 /// ([`take_cf`]), with the socket enabled as the loader left it and its
@@ -368,6 +451,10 @@ fn cf_timing_reg() -> Option<*mut u32> {
 pub(crate) fn cf_if_untaken() -> Option<Mmio> {
     // SAFETY: a plain read of the flag; single core.
     if unsafe { core::ptr::addr_of!(CF_TAKEN).read() } {
+        return None;
+    }
+    // SAFETY: as in `ask_cf_left`.
+    if unsafe { core::ptr::addr_of!(CF_LEFT).read() }.is_some_and(|left| left()) {
         return None;
     }
     // The card log writes at Windows Mobile's timing, the one CF writes
@@ -609,6 +696,41 @@ pub(crate) fn log_text() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts((LOG_BASE + LOG_HEADER) as *const u8, log_len()) }
 }
 
+/// The image's build id (`--build-id`, `boot/link.x`), empty if it has
+/// none: what its run log names first so the PC finds the words of its
+/// `rp_log!` records (os-slim F10).
+#[must_use]
+pub fn build_id() -> &'static [u8] {
+    unsafe extern "C" {
+        static __rp_build_id: u8;
+        static __rp_build_id_end: u8;
+    }
+    let (at, end) = (
+        core::ptr::addr_of!(__rp_build_id) as usize,
+        core::ptr::addr_of!(__rp_build_id_end) as usize,
+    );
+    // the note's head: name size, id size, type, "GNU\0"
+    if end < at + 16 {
+        return &[];
+    }
+    // SAFETY: the linker's two symbols bound the note in the loaded image.
+    let note = unsafe { core::slice::from_raw_parts(at as *const u8, end - at) };
+    let size = u32::from_le_bytes([note[4], note[5], note[6], note[7]]) as usize;
+    note.get(16..16 + size).unwrap_or(&[])
+}
+
+/// The log's first line in an image whose lines are `rp_log!` records:
+/// `rplog: build <id>` (os-slim F10; xtask's `rplog::BUILD_LINE`).
+pub fn log_build_line() {
+    use core::fmt::Write;
+    let mut w = RunLog;
+    let _ = w.write_str("rplog: build ");
+    for b in build_id() {
+        let _ = write!(w, "{b:02x}");
+    }
+    let _ = w.write_str("\n");
+}
+
 /// A `core::fmt::Write` sink for [`log_write`].
 pub struct RunLog;
 
@@ -811,6 +933,15 @@ pub fn quit_asked() -> bool {
 /// sends the run log to the PC); otherwise returns, and the caller halts.
 #[inline(never)]
 pub fn return_to_loader() {
+    log_stack();
+    // The loader's drivers find the cards ready (quality audit C59).
+    crate::cardsink::settle();
+    leave();
+}
+
+/// The deepest stack into the run log.
+#[inline(never)]
+fn log_stack() {
     // Every image reports its deepest stack (the class of silent overflows:
     // nothing guards the 16 KiB SVC stack).
     {
@@ -834,8 +965,10 @@ pub fn return_to_loader() {
         let _ = RunLog.write_str(warn);
         let _ = RunLog.write_char('\n');
     }
-    // The loader's drivers find the cards ready (quality audit C59).
-    crate::cardsink::settle();
+}
+
+/// The hand-back itself, if a loader started this run.
+fn leave() {
     if loader_present() {
         // SAFETY: the run log's flags word (valid: checked just above).
         unsafe { log_word(2).write_volatile(log_word(2).read_volatile() | 2) };
@@ -855,7 +988,12 @@ pub fn crash_return() {
     if loader_present() {
         // SAFETY: the run log's flags word (valid: checked just above).
         unsafe { log_word(2).write_volatile(log_word(2).read_volatile() | 4) };
-        return_to_loader();
+        log_stack();
+        // On the card before the hand-back: a crash's log that ends before
+        // this line stopped in the program, one that ends with it stopped
+        // in the loader (C126). It waits for the cards too (C59).
+        crate::cardsink::flush();
+        leave();
     }
 }
 
@@ -1059,6 +1197,29 @@ pub struct OsRam {
     /// A run lent until given back ([`OsRam::lend_block`]), `0..0` when
     /// none is out.
     block: (usize, usize),
+    /// Runs of the lent pages their owner gave back for a while
+    /// ([`OsRam::loan`]): the token's to hand out until
+    /// [`OsRam::reclaim`]; `0..0` for a free slot.
+    loans: [(usize, usize); LOANS],
+}
+
+/// Runs of the lent pages that may be given back at once (the shell's
+/// radar memory: its rain, map layers and two views, os-slim R3).
+pub const LOANS: usize = 4;
+
+/// A run of the lent pages given back to the token ([`OsRam::loan`]):
+/// the one way to have it again ([`OsRam::reclaim`]). Not `Clone`.
+pub struct Loan {
+    p: usize,
+    n: usize,
+}
+
+impl Loan {
+    /// Its pages, `p..p + n` (counted from [`OS_RAM_BASE`]).
+    #[must_use]
+    pub fn pages(&self) -> core::ops::Range<usize> {
+        self.p..self.p + self.n
+    }
 }
 
 /// Pages of the OS's RAM lent by [`OsRam::lend_block`] until
@@ -1107,6 +1268,7 @@ pub fn take_os_ram() -> Option<OsRam> {
         frozen: false,
         kernel: (0, 0),
         block: (0, 0),
+        loans: [(0, 0); LOANS],
     })
 }
 
@@ -1151,6 +1313,63 @@ impl OsRam {
         self.lent
     }
 
+    /// Whole pages `words` (inside the lent run) given back by their owner
+    /// for a while: the token's to hand out ([`Self::page`], [`Self::run`])
+    /// until [`Self::reclaim`]. `words` is consumed, the owner's one
+    /// reference. `None` (and `words` gone) if it isn't whole pages of the
+    /// lent run, overlaps a run already given back, or every slot is used.
+    pub fn loan(&mut self, words: &'static mut [u32]) -> Option<Loan> {
+        let at = words.as_ptr() as usize;
+        let n = words.len() / 1024;
+        let p = at.checked_sub(OS_RAM_BASE)? / 4096;
+        if !at.is_multiple_of(4096) || words.len() != n * 1024 || n == 0 || p + n > self.lent {
+            return None;
+        }
+        if self.loans.iter().any(|&(s, e)| p < e && s < p + n) {
+            return None;
+        }
+        let slot = self.loans.iter_mut().find(|l| l.1 == 0)?;
+        *slot = (p, p + n);
+        Some(Loan { p, n })
+    }
+
+    /// A run given back ([`Self::loan`]) its owner's again: its words. The
+    /// kernel takes every page of it back from wherever it lent them
+    /// first (each page free in its frame allocator), so nothing else
+    /// reaches them.
+    pub fn reclaim(&mut self, loan: Loan) -> &'static mut [u32] {
+        if let Some(l) = self
+            .loans
+            .iter_mut()
+            .find(|l| **l == (loan.p, loan.p + loan.n))
+        {
+            *l = (0, 0);
+        }
+        // SAFETY: the run a `loan` checked (whole pages of the lent run,
+        // so the OS's RAM at its own address) and consumed its owner's
+        // reference for; `Loan` isn't `Clone` and is consumed here, so this
+        // is that run's one reference again; the token no longer hands its
+        // pages out (the slot is cleared), and the borrows it gave are of
+        // the token, over by now.
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                (OS_RAM_BASE + loan.p * 4096) as *mut u32,
+                loan.n * 1024,
+            )
+        }
+    }
+
+    /// The runs given back now (`0..0` for a free slot).
+    #[must_use]
+    pub fn loans(&self) -> [(usize, usize); LOANS] {
+        self.loans
+    }
+
+    /// Whether `p..end` lies inside one run given back.
+    fn loaned(&self, p: usize, end: usize) -> bool {
+        self.loans.iter().any(|&(s, e)| s <= p && end <= e && s < e)
+    }
+
     /// Makes the lent pages the kernel's (`true`, Game Mode's freeze: their
     /// owner is suspended in the call until `false`, by which time every
     /// byte is back as it was).
@@ -1175,7 +1394,7 @@ impl OsRam {
         if self.block.1 != 0
             || n == 0
             || end > OS_RAM_PAGES
-            || (p < self.lent && !self.frozen)
+            || (p < self.lent && !self.frozen && !self.loaned(p, end))
             || (p < ke && ks < end)
         {
             return None;
@@ -1287,7 +1506,7 @@ impl OsRam {
         let (bs, be) = self.block;
         if n == 0
             || end > OS_RAM_PAGES
-            || (p < self.lent && !self.frozen)
+            || (p < self.lent && !self.frozen && !self.loaned(p, end))
             || (p < ke && ks < end)
             || (p < be && bs < end)
         {
@@ -1295,7 +1514,9 @@ impl OsRam {
         }
         // SAFETY: inside the OS's RAM (above); not lent (the lent run is a
         // prefix, so a run starting past it is wholly outside it), or lent
-        // and frozen (its owner suspended); not the kernel's own pages
+        // and frozen (its owner suspended), or inside a run its owner gave
+        // back (`loan` consumed its reference; `reclaim` ends the borrow
+        // first, as it takes the token); not the kernel's own pages
         // (checked above), nor the lent block; the borrow is of the
         // token, so this is the only reference the token has out.
         Some(unsafe {

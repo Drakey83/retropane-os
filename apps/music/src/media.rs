@@ -49,16 +49,40 @@ pub struct Media {
     pub cover_look: bool,
     pub cover_in: bool,
     pub cover_ms: Option<(u32, u32)>,
+    /// R1051: a radio song's cover on its way while the last picture
+    /// (the station's sleeve, or the song before's) stays on the hero
+    /// until it is in.
+    pub song_swap: bool,
+    /// The song before's cover, to free at the next tick.
+    let_go: Option<Pic>,
     /// R923: when the deck's and the cover's pictures were last looked
     /// at ([`Self::heal`]); a piece refused for want of room, retried.
     pub healed_at: u32,
-    pub roomless: bool,
+    /// (a bit a picture: the deck's pieces, and [`COVER_ROOM`]; R1089).
+    pub roomless: u32,
+    /// R1049: a word for the player on its way ([`Self::player_ask`]), and
+    /// the question it went before, taken up again at its answer.
+    pub worded: bool,
+    parked: Option<Ask>,
     pub hub_busy: bool,
+    /// R1067: the cover last asked of the card's kept ones and not there
+    /// (its slot, its song or album, its name's hash), and the key it is
+    /// kept by once decoded; that picture waiting to be kept; and the card
+    /// refusing them (no room), so no more are offered.
+    pub art_key: Option<((u8, u8, u64), u64)>,
+    pub art_put: Option<(Pic, u64)>,
+    /// A big cover's own key while its small copy is read in its place:
+    /// the finished picture is kept by both, or each start found the big
+    /// one, made it small and kept it again (emu-covers, 2026-12-24).
+    pub art_big: Option<((u8, u8, u64), u64)>,
+    pub art_full: bool,
     /// The row of Spotify's page whose cover is on its way (one at a time:
     /// the connection keeps one answer).
     pub row: Option<RowCover>,
     /// The page shown (the host's, set before each question or answer).
     pub here: u8,
+    /// R1060: the bar's small cover found no room (said once).
+    pub dock_roomless: bool,
     /// Which of the card's icons the host draws (only those are cut).
     pub wanted: fn(u8) -> bool,
 }
@@ -102,11 +126,27 @@ pub const STATE_EVERY_MS: u32 = 1_000;
 /// The deck's motion's own pace: a step a refresh at 60 fps.
 pub const STEP_MS: u32 = 16;
 
+/// [`Media::roomless`]'s bit for the song's cover.
+const COVER_ROOM: u32 = 1 << 31;
+
+/// The bit slot `n`'s cover waits for room under (a row's or an album's is
+/// asked for again as it is shown: none).
+const fn cover_bit(n: u8) -> u32 {
+    if n == COVER { COVER_ROOM } else { 0 }
+}
+
+/// Whether a slot was there (given back at once).
+fn room(pics: &rp_app::Pics<'static>, slot: Option<Pic>) -> bool {
+    slot.inspect(|&p| pics.free(p)).is_some()
+}
+
 impl Media {
     /// A tick at `ms` while a song plays: its state asked again once
     /// [`STATE_EVERY_MS`] has passed since the last.
     pub fn ticked(&mut self, ms: u32) {
-        if (self.m.playing.is_some() || self.connecting())
+        // R1051: a station playing alone (no card song: `live`) asked
+        // after too, its song's title and cover following each song
+        if (self.m.deck_playing().is_some() || self.connecting())
             && ms.wrapping_sub(self.m.state_at) >= STATE_EVERY_MS
         {
             self.m.state_at = ms;
@@ -116,7 +156,8 @@ impl Media {
         if self.cover_waits() && !self.cover_in {
             let (asked, looked) = *self.cover_ms.get_or_insert((ms, ms));
             if ms.wrapping_sub(asked) >= crate::cloud::WAIT_MS {
-                (self.m.cover, self.cover_told) = (Thumb::Failed, false);
+                self.cover_lost();
+                self.cover_told = false;
                 // R902 (the owner, 2026-12-19: Spotify's Now Playing with
                 // an empty case, nothing in the card log): the wait's end
                 // was the one loss that said nothing
@@ -132,9 +173,11 @@ impl Media {
     /// said in the log. Out of line: its words kept out of the reader's
     /// frame (`cargo xtask ci`'s stack rule).
     #[inline(never)]
-    fn no_room(&mut self, said: &[u8]) {
-        self.roomless = true;
-        self.m.said = Text::of(said);
+    fn no_room(&mut self, bit: u32, said: &[&[u8]]) {
+        self.roomless |= bit;
+        let mut t = Text::EMPTY;
+        said.iter().for_each(|w| t.push(w));
+        self.m.said = t;
     }
 
     /// R923 (the owner, 2026-12-20: the hero "often doesnt get/display
@@ -150,13 +193,16 @@ impl Media {
     /// card).
     pub fn heal(&mut self, cx: &Ctx) {
         let Some(pics) = cx.pics else { return };
+        if let Some(p) = self.let_go.take() {
+            pics.free(p);
+        }
         if cx.ms.wrapping_sub(self.healed_at) < 1000 {
             return;
         }
         self.healed_at = cx.ms;
         let gone = |t: Thumb| matches!(t, Thumb::Made(p) if pics.read(p, |_| ()).is_none());
         // (a tonearm piece is read again at the place the arm is at)
-        let mut lost = 0;
+        let mut lost = 0u32;
         for a in &mut self.m.art {
             if gone(*a) {
                 *a = Thumb::No;
@@ -181,13 +227,33 @@ impl Media {
             ) = (false, false, false, None);
             lost += 1;
         }
-        if core::mem::take(&mut self.roomless) {
-            for a in &mut self.m.art {
+        // R1089 (2026-12-24, the emulator's station: a cover too big was
+        // searched for and read again every second for as long as another
+        // picture had no room, and that one's file read off the card
+        // again each time): only the one that had no room is asked again,
+        // once there is a slot for it
+        for (k, a) in self.m.art.iter_mut().enumerate() {
+            let (_, w, h, _) = ART[k];
+            if self.roomless & 1 << k != 0
+                && (*a != Thumb::Failed || room(pics, pics.alloc_exact(w, h)))
+            {
+                self.roomless &= !(1 << k);
                 if *a == Thumb::Failed {
                     *a = Thumb::No;
                 }
             }
-            if self.m.cover == Thumb::Failed && self.reading == 0 && !self.started {
+        }
+        if self.roomless & COVER_ROOM != 0
+            && self.reading == 0
+            && !self.started
+            && room(
+                pics,
+                pics.alloc_exact(kit::MUSIC_SLEEVE / 2, kit::MUSIC_SLEEVE),
+            )
+            && room(pics, pics.alloc(kit::MUSIC_SLEEVE, kit::MUSIC_SLEEVE))
+        {
+            self.roomless &= !COVER_ROOM;
+            if self.m.cover == Thumb::Failed {
                 self.m.cover = Thumb::No;
                 (
                     self.cover_told,
@@ -198,14 +264,11 @@ impl Media {
             }
         }
         if lost > 0 {
-            let mut said = [0u8; 64];
-            let mut line = rp_app::Bytes::new(&mut said);
-            let _ = core::fmt::Write::write_fmt(
-                &mut line,
-                format_args!("the deck's pictures: {lost} gone, read again (R923)"),
-            );
-            let k = line.len();
-            self.m.said = Text::of(&said[..k]);
+            self.say(&[
+                Bit::T(b"the deck's pictures: "),
+                Bit::N(u64::from(lost)),
+                Bit::T(b" gone, read again (R923)"),
+            ]);
         }
     }
 
@@ -323,10 +386,108 @@ impl Media {
         self.m.station.is_some_and(|s| s.phase == b'c')
     }
 
+    /// R1087: the wait for a cover ended with no answer begun, so the
+    /// connection is free for a page: still wanted (`again`), it is asked
+    /// for after it; else (the dial has left its station) it is let go.
+    pub fn cover_yields(&mut self, again: bool) {
+        if self.cover_told && !self.cover_in && !self.started {
+            (self.cover_told, self.cover_look, self.cover_ms) = (false, false, None);
+            if !again {
+                self.cover_lost();
+            }
+        }
+    }
+
     /// Whether the playing song's cover is on its way from LegacySync.
     #[must_use]
     pub fn cover_waits(&self) -> bool {
-        self.cover_told && self.m.cover == Thumb::No
+        self.cover_told && (self.m.cover == Thumb::No || self.song_swap)
+    }
+
+    /// A cover lost: the made sleeve shows. The picture a radio song's was
+    /// swapping in for is the song's before it: let go, never kept as
+    /// this one's.
+    fn cover_lost(&mut self) {
+        self.song_swap = false;
+        if let Thumb::Made(p) = core::mem::replace(&mut self.m.cover, Thumb::Failed) {
+            self.let_go = Some(p);
+        }
+    }
+
+    /// R1051: one of the X51v's own stations is up (connecting or
+    /// playing), holding the one connection LegacySync's would take.
+    #[must_use]
+    pub fn station_holds_link(&self) -> bool {
+        self.m.hub_song.is_empty()
+            && self
+                .m
+                .station
+                .is_some_and(|s| matches!(s.phase, b'c' | b'p'))
+    }
+
+    /// R1051: a station found on the deck with another song's words (tuned
+    /// elsewhere, or as a card song played on): its own words, no cover
+    /// yet (its song's asked for by its title), the card song's let go.
+    #[optimize(size)]
+    #[inline(never)]
+    fn adopt_station(&mut self, name: &[u8], cx: &Ctx) {
+        self.m.song = Song {
+            n: Some(RADIO_SONG),
+            title: Text::of(name),
+            artist: Text::EMPTY,
+            album: Text::EMPTY,
+            kind: b'-',
+        };
+        if let (Thumb::Made(old), Some(pics)) = (self.m.cover, cx.pics) {
+            pics.free(old);
+        }
+        self.m.cover = Thumb::Failed;
+        self.cover_at = Text::EMPTY;
+        (self.reading, self.started) = (0, false);
+        (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
+        (self.cover_ms, self.song_swap, self.m.song_art) = (None, false, false);
+        self.m.said = Text::of(b"radio: a station on the deck with another's words: its own now");
+    }
+
+    /// R1051 (the owner, 2026-12-24: "albums need to work on the hero
+    /// too", "that is huge for me", "and fast"): a station's new song
+    /// (its title, `Artist - Song` as stations say it) has its own cover
+    /// asked for, found by the X51v itself (`ask cover song:`), LegacySync
+    /// or not; the hero's picture stays until it is in.
+    #[optimize(size)]
+    #[inline(never)]
+    pub fn song_cover(&mut self, title: &[u8]) {
+        let title = title.trim_ascii();
+        if title.is_empty() || self.m.song.n != Some(RADIO_SONG) || !self.m.hub_song.is_empty() {
+            return;
+        }
+        let (artist, song) = match title.windows(3).position(|w| w == b" - ") {
+            Some(i) => (title[..i].trim_ascii(), title[i + 3..].trim_ascii()),
+            None => (&b""[..], title),
+        };
+        if song.is_empty() {
+            return;
+        }
+        let mut at = Text::of(b"song:");
+        at.push(artist);
+        at.push(b"\t");
+        at.push(song);
+        self.cover_at = at;
+        self.m.song.kind = b'J';
+        self.song_swap = matches!(self.m.cover, Thumb::Made(_));
+        if !self.song_swap {
+            self.m.cover = Thumb::No;
+        }
+        (self.reading, self.started) = (0, false);
+        (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
+        self.cover_ms = None;
+        let mut t = Text::of(b"radio: the song's cover asked for, ");
+        t.push(if self.song_swap {
+            b"the picture before kept till it comes"
+        } else {
+            b"none shown till it comes"
+        });
+        self.m.said = t;
     }
 
     /// Whether a step of the clock has something to look for.
@@ -357,9 +518,27 @@ impl Media {
             held: p.held || !s.playing,
             secs: s.at / 1000,
             part: (u64::from(s.at.min(s.long)) * 1000 / u64::from(s.long.max(1))) as u16,
+            ms: s.at,
             ..p
         });
-        self.m.station = None;
+        // R1022: a station LegacySync plays is a station here too (its
+        // card, the tuner's needle): the station its artist, the song its
+        // stream named the title
+        self.m.station = s.uri.starts_with("radio:").then(|| {
+            let title: &[u8] = if s.name == s.by {
+                b""
+            } else {
+                s.name.as_bytes()
+            };
+            Station {
+                phase: b'p',
+                held: p.held || !s.playing,
+                name: Text::of(s.by.as_bytes()),
+                title: Text::of(title),
+                why: 0,
+                status: 0,
+            }
+        });
         self.m.hub_secs = s.long / 1000;
         self.m.modes = (s.shuffle, s.repeat);
         // (what comes next is the PC's player's to know)
@@ -386,27 +565,22 @@ impl Media {
             return;
         }
         self.m.hub_song = Text::of(s.uri.as_bytes());
+        self.m.song_art = false;
         self.cover_at = Text::of(if whole { cover } else { b"" });
         // in the card log: what came with it (kit os-0041: no cover and no
         // length, and nothing said where they were lost)
-        let mut said = [0u8; 96];
-        let mut line = rp_app::Bytes::new(&mut said);
-        let _ = core::fmt::Write::write_fmt(
-            &mut line,
-            format_args!(
-                "Spotify's song, {} s long, {}",
-                s.long / 1000,
-                if whole {
-                    "its cover named"
-                } else if cover.is_empty() {
-                    "no cover named"
-                } else {
-                    "its cover's address too long"
-                }
-            ),
-        );
-        let n = line.len();
-        self.m.said = Text::of(&said[..n]);
+        self.say(&[
+            Bit::T(b"Spotify's song, "),
+            Bit::N(u64::from(s.long / 1000)),
+            Bit::T(b" s long, "),
+            Bit::T(if whole {
+                b"its cover named"
+            } else if cover.is_empty() {
+                b"no cover named"
+            } else {
+                b"its cover's address too long"
+            }),
+        ]);
         self.m.song = Song {
             n: Some(RADIO_SONG),
             title: Text::of(s.name.as_bytes()),
@@ -422,15 +596,49 @@ impl Media {
         (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
     }
 
+    /// R1013: a station's words on the deck and its sleeve (`radio:<id>`,
+    /// made by LegacySync) asked for the way a Spotify song's cover is,
+    /// before the station plays (once it does, the one connection is its).
+    #[optimize(size)]
+    #[inline(never)]
+    pub fn tune_sleeve(&mut self, st: &crate::tuner::Station<'_>, cx: &Ctx) {
+        let whole = !st.cover.is_empty() && st.cover.len() <= 160;
+        self.m.song = Song {
+            n: Some(RADIO_SONG),
+            title: Text::of(st.name),
+            artist: Text::of(st.by),
+            album: Text::of(st.how),
+            kind: if whole { b'J' } else { b'-' },
+        };
+        self.m.hub_song = Text::EMPTY;
+        if let (Thumb::Made(old), Some(pics)) = (self.m.cover, cx.pics) {
+            pics.free(old);
+        }
+        // (none to ask for: as good as read)
+        self.m.cover = if whole { Thumb::No } else { Thumb::Failed };
+        self.cover_at = Text::of(if whole { st.cover } else { b"" });
+        (self.reading, self.started) = (0, false);
+        (self.cover_told, self.cover_look, self.cover_in) = (false, false, false);
+        self.cover_ms = None;
+        self.song_swap = false;
+        self.m.song_art = false;
+    }
+
     /// The next step of that cover, if it is its turn: no other picture half
     /// read (one reader), no other answer on the connection.
     fn cover_next(&self) -> Option<Ask> {
         use crate::cloud::Hub;
-        if self.m.cover != Thumb::No || self.m.song.kind != b'J' {
+        if (self.m.cover != Thumb::No && !self.song_swap) || self.m.song.kind != b'J' {
             return None;
         }
         if self.cover_in {
             return Some(Ask::Hub(Hub::CoverTaken));
+        }
+        // R1067: one seen before is on the card, finished
+        if !self.cover_told
+            && let Some(a) = self.kept_first(COVER, RADIO_SONG)
+        {
+            return Some(a);
         }
         if self.started || self.hub_busy || self.row.is_some() {
             return None;
@@ -439,6 +647,114 @@ impl Media {
             return Some(Ask::Hub(Hub::Cover));
         }
         self.cover_look.then_some(Ask::Hub(Hub::CoverTaken))
+    }
+
+    /// R1067: what slot `n`'s cover of `id` is known by, or `None` if it is
+    /// no picture kept: a size not kept, or a station's logo LegacySync
+    /// draws (it may draw a better one another day).
+    fn art_name(&self, n: u8, id: u8) -> Option<(u8, u8, u64)> {
+        const SIDES: [u16; 4] = [
+            kit::MUSIC_SLEEVE,
+            kit::MUSIC_ALBUM,
+            kit::MUSIC_CARD,
+            kit::MUSIC_SONG,
+        ];
+        let named = n == COVER && id == RADIO_SONG;
+        let at = if named { self.cover_at.get() } else { b"" };
+        if !SIDES.contains(&self.slot_side(n))
+            || (named && (at.is_empty() || at.starts_with(b"radio:")))
+        {
+            return None;
+        }
+        let h = at.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
+        });
+        Some((n, id, h))
+    }
+
+    /// The card's kept picture asked for before slot `n`'s cover is read,
+    /// once.
+    fn kept_first(&self, n: u8, id: u8) -> Option<Ask> {
+        let name = self.art_name(n, id)?;
+        let asked = self.art_key.is_some_and(|(a, _)| a == name);
+        (!asked && self.reading == 0 && !self.started).then_some(Ask::Kept(n, id))
+    }
+
+    /// The card's answer: the finished picture, shown as it is; its key (8
+    /// bytes), to be read and decoded this once; or no cover at all.
+    #[inline(never)]
+    #[optimize(size)]
+    fn kept_answer(&mut self, n: u8, id: u8, ok: bool, body: &[u8], cx: &Ctx) {
+        let side = self.slot_side(n);
+        let whole = usize::from(side) * usize::from(side) * 2;
+        let named = id == RADIO_SONG && n == COVER;
+        if ok && body.len() == whole {
+            let made = cx.pics.and_then(|pics| {
+                self.make_way(n, pics);
+                let out = pics.alloc_exact(side / 2, side)?;
+                pics.write(out, |px| {
+                    for (p, b) in px.iter_mut().zip(body.as_chunks::<4>().0) {
+                        *p = u32::from_le_bytes(*b);
+                    }
+                });
+                Some((out, pics))
+            });
+            match made {
+                Some((out, pics)) => self.cover_made(n, out, pics),
+                None => {
+                    self.no_room(cover_bit(n), &[b"a cover: no room for it yet (R923)"]);
+                    *self.slot(n) = Thumb::Failed;
+                }
+            }
+        } else if let (true, 8 | 16, ([k, big @ ..], _)) = (ok, body.len(), body.as_chunks::<8>()) {
+            let name = self.art_name(n, id);
+            self.art_key = name.map(|a| (a, u64::from_le_bytes(*k)));
+            // (its big cover's too: kept by both)
+            if let Some(b) = big.first() {
+                self.art_big = name.map(|a| (a, u64::from_le_bytes(*b)));
+            }
+            return;
+        } else if named {
+            // (nothing read of the card: it comes over the connection)
+            self.art_key = self.art_name(n, id).map(|a| (a, 0));
+            return;
+        } else {
+            self.thumb_piece(n, false, b"", cx);
+        }
+        self.art_key = None;
+        if n >= music_app::SLEEVE0 && n != COVER {
+            self.m.sleeve_read(false, n - music_app::SLEEVE0, id);
+        }
+    }
+
+    /// The hero's picture given back for the one just read, which takes its
+    /// place before anything is drawn: the store has one slot of its size
+    /// (62 KB), so a radio song's cover never took over from the one kept
+    /// till it came, and the hero kept the last song's (found 2026-12-24).
+    fn make_way(&mut self, n: u8, pics: &rp_app::Pics<'static>) {
+        if n == COVER
+            && let Thumb::Made(old) = self.m.cover
+        {
+            pics.free(old);
+        }
+    }
+
+    /// Slot `n`'s picture in, whole.
+    fn cover_made(&mut self, n: u8, out: Pic, pics: &rp_app::Pics<'static>) {
+        // R1051: the picture it swaps in for let go now
+        if n == COVER {
+            if let Thumb::Made(old) = self.m.cover {
+                pics.free(old);
+            }
+            self.song_swap = false;
+            self.m.song_art = self.cover_at.get().starts_with(b"song:");
+        }
+        *self.slot(n) = Thumb::Made(out);
+        // R902: the playing song's cover in, at its side (the deck
+        // draws only one the sleeve's size)
+        if n == COVER {
+            self.cover_said(out.w, out.h);
+        }
     }
 
     /// Made in its place (the Music state is large: never on the stack).
@@ -466,12 +782,21 @@ impl Media {
             cover_look: false,
             cover_in: false,
             cover_ms: None,
+            song_swap: false,
+            let_go: None,
             healed_at: 0,
-            roomless: false,
+            roomless: 0,
+            parked: None,
+            worded: false,
             hub_busy: false,
+            art_key: None,
+            art_put: None,
+            art_big: None,
+            art_full: false,
             row: None,
             m: @with music_app::Music::make,
             here: 0,
+            dock_roomless: false,
             wanted: music_icons,
         })
     }
@@ -519,12 +844,56 @@ impl Media {
         self.icons_got = Got::Yes;
     }
 
+    /// The next word for the player, in its own lane (R1049): a key
+    /// pressed, the word after a queue sent, a station to play, then its
+    /// state (the deck's time and bar).
+    #[must_use]
+    pub fn player_next(&self) -> Option<Ask> {
+        if self.worded {
+            return None;
+        }
+        if let Some(w) = self.m.want {
+            return Some(Ask::Player(w));
+        }
+        if self.here != MUSIC {
+            return None;
+        }
+        if let Some(w) = self.m.after_queue {
+            return Some(Ask::Player(w));
+        }
+        if self.m.radio_go && self.m.app().is_some() {
+            return Some(Ask::Radio);
+        }
+        (!self.m.asked_player).then_some(Ask::Player(Want::State))
+    }
+
+    /// [`Self::player_next`], taken: a question already on its way (the
+    /// PC's address, a cover looked for) is parked, never waited for (R1049:
+    /// a Pause pressed while one was out waited for its answer, up to 20 s).
+    pub fn player_ask(&mut self) -> Option<NetAsk> {
+        let a = self.player_next()?;
+        self.parked = self.asking.take();
+        self.worded = true;
+        Some(self.put(a))
+    }
+
     pub fn next_ask(&self) -> Option<Ask> {
         // a word for the player first: a key pressed is answered at once
         if let Some(w) = self.m.want {
             return Some(Ask::Player(w));
         }
-        if self.icons_got == Got::No {
+        // R1013: a station's sleeve, while the tuner waits on it
+        if self.m.tune.step == crate::tuner::Step::Sleeve
+            && let Some(a) = self.cover_next()
+        {
+            return Some(a);
+        }
+        // R1089: in the app, after its deck's and its dock's pieces. Home,
+        // kept behind it, holds every 48 px slot, so these two took the
+        // next size up, the dock's own three, and its Pause was a word and
+        // its record missing for as long as Music was open; the slots
+        // after those are to spare.
+        if self.icons_got == Got::No && !(self.m.alone && self.m.art_wanted().is_some()) {
             return Some(Ask::Icons);
         }
         if (MUSIC..=PICTURES).contains(&self.here) {
@@ -557,7 +926,25 @@ impl Media {
         {
             return Some(Ask::Art(k as u8));
         }
-        if let (MUSIC, Some(p)) = (self.here, self.m.playing) {
+        // R1014 (the owner, 2026-12-23: a station's sleeve never showed;
+        // run today-0240: a card song still playing as the station was
+        // tuned, its words read again over the station's and the sleeve's
+        // pieces let go 45 times as "after its song"): a station tuned or
+        // up keeps the deck, its sleeve asked
+        let station = self.m.song.n == Some(RADIO_SONG)
+            && self.m.hub_song.is_empty()
+            && (self.m.station.is_some_and(|s| s.phase != b'f')
+                || self.m.radio_go
+                // (any step of a tuning: with the card's asks first, R896,
+                // a card song's words came between its sleeve and its play)
+                || self.m.tune.step != crate::tuner::Step::Idle);
+        if self.here == MUSIC && station {
+            if let Some(a) = self.cover_next() {
+                return Some(a);
+            }
+        } else if let (MUSIC, Some(p)) = (self.here, self.m.playing.or_else(|| self.m.cued())) {
+            // (R1030: at rest, the last song played, its words and cover
+            // as when it plays)
             // the song's own words, a found cover to the card, its cover
             if self.m.song.n != Some(p.n) {
                 return Some(Ask::Song(p.n));
@@ -567,7 +954,13 @@ impl Media {
                     return Some(a);
                 }
             } else if self.m.song.kind == b'J' && self.m.cover == Thumb::No {
-                return Some(Ask::Cover(p.n));
+                return self.kept_first(COVER, p.n).or(Some(Ask::Cover(p.n)));
+            }
+            // R1062: its synced lyrics, once a song (none: asked no more),
+            // after its cover; the Music app's alone (Today's card shows
+            // none: no card read spent on them)
+            if p.n != RADIO_SONG && self.m.app().is_some() && self.m.lyrics.of != Some(p.n) {
+                return Some(Ask::Lyrics(p.n));
             }
         }
         if self.here == MUSIC && !self.m.asked_player {
@@ -631,11 +1024,27 @@ impl Media {
         if let Some(n) = self.shrunk_wait {
             return Some(Ask::Shrink(n));
         }
+        // R1095: Albums' row under the finger or on its way has the frame's
+        // time to itself: keeping a cover took the card 75 ms (today-0274),
+        // and one flown past is never looked at. Both once it rests.
+        let row = (self.here == MUSIC
+            && self.m.detail.is_none()
+            && self.m.app() == Some(music_app::Tab::Albums))
+        .then_some(&self.m.flow);
+        // R1067: a cover just decoded, kept finished
+        if self.art_put.is_some() {
+            return (!row.is_some_and(crate::flow::Flow::busy)).then_some(Ask::KeepArt);
+        }
         // the album covers on the screen, the app's and the card's
         if self.here == MUSIC
+            && !row.is_some_and(crate::flow::Flow::flying)
             && let Some(a) = self.m.sleeve_ask()
         {
-            return Some(a);
+            return match a {
+                Ask::Sleeve(k, al) => self.kept_first(music_app::SLEEVE0 + k, al),
+                _ => None,
+            }
+            .or(Some(a));
         }
         // "Find all missing covers": after the playing song's own asks
         if self.here == MUSIC
@@ -670,21 +1079,17 @@ impl Media {
             self.m.said = Text::of(b"Spotify's cover: its JPEG not read");
             return;
         }
-        let mut said = [0u8; 48];
-        let mut line = rp_app::Bytes::new(&mut said);
-        let _ = core::fmt::Write::write_fmt(
-            &mut line,
-            format_args!(
-                "{}'s cover: in, {w} x {h}",
-                if self.m.song.n == Some(RADIO_SONG) {
-                    "Spotify"
-                } else {
-                    "the card song"
-                }
-            ),
-        );
-        let k = line.len();
-        self.m.said = Text::of(&said[..k]);
+        self.say(&[
+            Bit::T(if self.m.song.n == Some(RADIO_SONG) {
+                b"Spotify"
+            } else {
+                b"the card song"
+            }),
+            Bit::T(b"'s cover: in, "),
+            Bit::N(u64::from(w)),
+            Bit::T(b" x "),
+            Bit::N(u64::from(h)),
+        ]);
     }
 
     pub fn thumb_piece(&mut self, n: u8, ok: bool, body: &[u8], cx: &Ctx) {
@@ -696,7 +1101,11 @@ impl Media {
             if let Some(a) = this.acc.take() {
                 pics.free(a);
             }
-            *this.slot(n) = Thumb::Failed;
+            if n == COVER {
+                this.cover_lost();
+            } else {
+                *this.slot(n) = Thumb::Failed;
+            }
             this.reading = 0;
             this.started = false;
         };
@@ -733,7 +1142,7 @@ impl Media {
             }
             let Some(a) = self.acc else {
                 // no room: asked again a second on (R923)
-                self.no_room(b"a cover: no room for it, asked again (R923)");
+                self.no_room(cover_bit(n), &[b"a cover: no room for it yet (R923)"]);
                 return fail(self);
             };
             pics.write(a, |px| px.fill(0));
@@ -746,7 +1155,11 @@ impl Media {
         let last = self.reading + data.len() as u64 >= size;
         let mut got = Ok(rp_pim::jpeg::Progress::Done);
         let dec = &mut self.dec;
-        pics.write(acc, |px| got = dec.feed(data, last, px));
+        if !pics.write(acc, |px| got = dec.feed(data, last, px)) {
+            // (nothing decoded: never taken as a picture made)
+            self.no_room(cover_bit(n), &[b"a cover: its room gone (R923)"]);
+            return fail(self);
+        }
         match got {
             Ok(rp_pim::jpeg::Progress::More(k)) if k > 0 || !data.is_empty() => {
                 self.reading += k as u64;
@@ -759,12 +1172,24 @@ impl Media {
                     // read at the sleeve's size for its keeping: a slot
                     // shown smaller reads the small one once it is kept
                     if acc.w != self.slot_side(n) {
+                        // (R1067: the small one is another file, known by
+                        // its own bytes)
+                        self.art_big = self.art_key.take();
                         *self.slot(n) = Thumb::No;
                         return;
                     }
                 }
+                // (a radio song's cover found for it, never the user's own)
+                if n == COVER && self.m.song.n == Some(RADIO_SONG) && poor(&self.dec, acc, pics) {
+                    self.art_key = None;
+                    self.art_big = None;
+                    self.m.said =
+                        Text::of(b"radio: a cover too low in detail: the station's sleeve");
+                    return fail(self);
+                }
                 // Kept at 16 bits, two pixels a word (`Cmd::Pic16`), the
                 // 2 x 2 ordered dither hiding the steps.
+                self.make_way(n, pics);
                 let Some(out) = pics.alloc_exact(acc.w / 2, acc.w) else {
                     return fail(self);
                 };
@@ -782,12 +1207,17 @@ impl Media {
                         }
                     });
                 });
-                *self.slot(n) = Thumb::Made(out);
-                // R902: the playing song's cover in, at its side (the deck
-                // draws only one the sleeve's size)
-                if n == COVER {
-                    self.cover_said(out.w, out.h);
+                // R1067: kept finished on the card, by the key it was
+                // asked by (one still waiting is only decoded again)
+                let big = self.art_big.take();
+                if let Some((name, key)) = self.art_key.take_if(|((slot, ..), _)| *slot == n)
+                    && key != 0
+                    && !self.art_full
+                {
+                    self.art_put = Some((out, key));
+                    self.art_big = big.filter(|(b, _)| *b == name);
                 }
+                self.cover_made(n, out, pics);
             }
             _ => {
                 if n == COVER {
@@ -827,17 +1257,12 @@ impl Media {
                 rp_pim::jpeg_out::encode_side(side, &|x, y| dec.rgb(sums, x, y), q, &mut small[..])
             });
         });
-        let mut said = [0u8; 96];
-        let mut line = rp_app::Bytes::new(&mut said);
-        let _ = core::fmt::Write::write_fmt(
-            &mut line,
-            format_args!(
-                "a cover of {from} bytes kept small for its album: {}",
-                len.unwrap_or(0)
-            ),
-        );
-        let k = line.len();
-        self.m.said = Text::of(&said[..k]);
+        self.say(&[
+            Bit::T(b"a cover of "),
+            Bit::N(from),
+            Bit::T(b" bytes kept small for its album: "),
+            Bit::N(len.unwrap_or(0) as u64),
+        ]);
         if let Some(n) = len.filter(|&n| n as u64 * 2 < from) {
             self.small_len = n;
             self.shrunk_wait = Some(song);
@@ -849,12 +1274,26 @@ impl Media {
             return None;
         }
         let a = self.next_ask()?;
+        Some(self.put(a))
+    }
+
+    /// `a` on its way: what it asks, in the OS's words.
+    #[inline(never)]
+    // (a question at a time, about one a second as a song plays: 78 of a
+    // pass's 13,000 instructions more, for the room, ADR-0005)
+    #[optimize(size)]
+    fn put(&mut self, a: Ask) -> NetAsk {
         self.asking = Some(a);
         match a {
             Ask::Icons => self.icons_got = Got::Asking,
             Ask::List(k) => self.files[usize::from(k)].got = Got::Asking,
             Ask::Lib(_) => self.m.lib.got = Got::Asking,
             Ask::Sleeve(k, al) => {
+                self.m.sleeve_of[usize::from(k)] = al;
+                self.m.sleeving = Some(k);
+            }
+            Ask::Kept(n, al) if n != COVER => {
+                let k = n - music_app::SLEEVE0;
                 self.m.sleeve_of[usize::from(k)] = al;
                 self.m.sleeving = Some(k);
             }
@@ -867,7 +1306,10 @@ impl Media {
             Ask::Del(_) => self.m.deleting = None,
             Ask::Thumb(_)
             | Ask::Song(_)
+            | Ask::Lyrics(_)
             | Ask::Cover(_)
+            | Ask::Kept(..)
+            | Ask::KeepArt
             | Ask::Art(_)
             | Ask::ArmIn(..)
             | Ask::SweepSong(_)
@@ -884,9 +1326,13 @@ impl Media {
         let mut a4 = [0u8; 4];
         let mut o20 = [0u8; 20];
         let mut words = [0u8; 32];
-        Some(match a {
+        match a {
             Ask::Song(n) | Ask::SweepSong(n) => NetAsk {
                 what: b"CARDSONG",
+                arg: Text::of(num(usize::from(n), &mut a4)),
+            },
+            Ask::Lyrics(n) => NetAsk {
+                what: b"CARDLYRICS",
                 arg: Text::of(num(usize::from(n), &mut a4)),
             },
             Ask::Lib(n) => NetAsk {
@@ -936,6 +1382,7 @@ impl Media {
                     arg: Text::of(&words[..k]),
                 }
             }
+            Ask::Kept(..) | Ask::KeepArt => self.art_ask(a),
             Ask::KeepAll(n) | Ask::Shrink(n) => {
                 let len = if matches!(a, Ask::Shrink(_)) {
                     self.small_len as u64
@@ -952,7 +1399,12 @@ impl Media {
                 }
             }
             // The network's, never the card's ([`Program::net_ask`]).
-            Ask::FindAll | Ask::Dock => return None,
+            // (never asked through here: neither `next_ask` nor
+            // `player_next` gives one; the player's state is harmless)
+            Ask::FindAll | Ask::Dock => NetAsk {
+                what: b"CARDPLAY",
+                arg: Text::of(b"state"),
+            },
             Ask::Hub(_) => NetAsk {
                 what: b"CARDHUB",
                 arg: Text::of(num(self.hub_words(a, &mut [0; 200]), &mut a4)),
@@ -1119,13 +1571,61 @@ impl Media {
                     arg: Text::of(&line[..k]),
                 }
             }
-        })
+        }
+    }
+
+    /// R1067's two questions in their words: "side song" or "side xNAME";
+    /// "side xKEY".
+    #[inline(never)]
+    #[optimize(size)]
+    fn art_ask(&self, a: Ask) -> NetAsk {
+        let hex = |v: u64| {
+            let mut b = [b'x'; 17];
+            for (i, c) in b[1..].iter_mut().enumerate() {
+                *c = b"0123456789abcdef"[(v >> (60 - 4 * i)) as usize & 15];
+            }
+            b
+        };
+        let (mut a4, mut b4, mut words) = ([0u8; 4], [0u8; 4], [0u8; 32]);
+        let name;
+        let (what, side, which): (&'static [u8], u16, &[u8]) = match a {
+            Ask::Kept(COVER, RADIO_SONG) => {
+                name = hex(self.art_name(COVER, RADIO_SONG).map_or(0, |(.., h)| h));
+                (b"CARDART", self.slot_side(COVER), &name)
+            }
+            Ask::Kept(n, id) => {
+                let song = if n == COVER {
+                    id
+                } else {
+                    self.m.lib.album_first(id)
+                };
+                (
+                    b"CARDART",
+                    self.slot_side(n),
+                    num(usize::from(song), &mut b4),
+                )
+            }
+            _ => {
+                let (pic, key) = self.art_put.map_or((0, 0), |(p, k)| (p.h, k));
+                name = hex(key);
+                (b"CARDARTPUT", pic, &name)
+            }
+        };
+        let k = join(&mut words, &[num(usize::from(side), &mut a4), b" ", which]);
+        NetAsk {
+            what,
+            arg: Text::of(&words[..k]),
+        }
     }
 
     pub fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         let Some(a) = self.asking.take() else {
             return Reply::Nothing;
         };
+        // (the question a word went before, still out)
+        if core::mem::take(&mut self.worded) {
+            self.asking = self.parked.take();
+        }
         match a {
             Ask::Icons if ok => self.take_icons(body, cx),
             Ask::Icons => self.icons_got = Got::Failed,
@@ -1155,7 +1655,7 @@ impl Media {
                 if ok && body.first() == Some(&b'1') {
                     (self.cover_told, self.cover_look, self.cover_ms) = (true, false, None);
                 } else {
-                    self.m.cover = Thumb::Failed;
+                    self.cover_lost();
                     // R871 (the owner: Spotify's covers "dont always show
                     // up"): each lost cover in the card log, and where
                     self.m.said = Text::of(if ok {
@@ -1174,6 +1674,19 @@ impl Media {
                         self.cover_in = self.started;
                     }
                     other => {
+                        // R1060 (the owner, 2026-12-24: "same song different
+                        // album art somehow, on music card and music player";
+                        // today-0270: "the picture before kept till it
+                        // comes", then "no cover for that song"): the finder
+                        // said this song has none, so the song before's
+                        // picture, kept only while it was looked for, goes;
+                        // the station's sleeve shows, never another song's
+                        if ok && core::mem::take(&mut self.song_swap) {
+                            if let (Thumb::Made(old), Some(pics)) = (self.m.cover, cx.pics) {
+                                pics.free(old);
+                            }
+                            self.m.cover = Thumb::No;
+                        }
                         self.thumb_piece(COVER, false, b"", cx);
                         self.cover_in = false;
                         // R871: a cover lost, and LegacySync's why ("!" and
@@ -1213,22 +1726,79 @@ impl Media {
                     _ => Want::State,
                 };
                 let was = self.m.playing;
+                let phase_was = self.m.station.map_or(b'-', |s| s.phase);
+                let title_was = self.m.station.map(|s| s.title);
                 self.m.playing = if ok { playing_of(body) } else { None };
+                // R1086, R1048: the place said now, run on by the clock from here
+                self.m.placed_at = cx.ms;
+                // R1060: a station's seconds as the player counts them
+                if let Some(p) = self.m.playing.filter(|p| p.n == RADIO_SONG) {
+                    self.m.live_secs = p.secs;
+                }
                 // R763: a station is no card song: kept apart, every song
                 // path left alone
-                self.m.station = if ok { station_of(body) } else { self.m.station };
+                // (between two stations, the dial turned, the one tuned to
+                // stands in, coming on ([`TUNED_NEXT`]): the bar and the
+                // hero never blink to what played before the radio)
+                self.m.station = if ok {
+                    station_of(body).or_else(|| self.m.next_station())
+                } else {
+                    self.m.station
+                };
+                // R1059 (the owner, 2026-12-24: the hero "isnt animating
+                // for radio"; today-0266 had no line to tell why): each
+                // change of the station's phase in the log, with what the
+                // deck turns by
+                let phase = self.m.station.map_or(b'-', |s| s.phase);
+                // R1051 (today-0268: a station played with a card song's
+                // words still held, "another's words", so its song's cover
+                // was never asked for and the card song's showed): a
+                // station on the deck with no card song playing takes the
+                // deck's words, wherever it was tuned
+                if let Some(st) = self.m.station.filter(|s| matches!(s.phase, b'c' | b'p'))
+                    && self.m.playing.is_none_or(|p| p.n == RADIO_SONG)
+                    && self.m.song.n != Some(RADIO_SONG)
+                    && self.m.hub_song.is_empty()
+                {
+                    self.adopt_station(st.name.get(), cx);
+                }
+                // R1051: the station's new song, its cover asked for
+                if let Some(st) = self.m.station.filter(|s| s.phase == b'p')
+                    && title_was.is_none_or(|t| t.get() != st.title.get())
+                {
+                    self.song_cover(st.title.get());
+                }
+                if phase != phase_was {
+                    let mut t = Text::of(b"station on the deck: ");
+                    t.push(&[phase_was, b'>', phase]);
+                    t.push(if playing_of(body).is_some() {
+                        b", a song playing too"
+                    } else {
+                        b", no song playing"
+                    });
+                    t.push(if self.m.song.n == Some(RADIO_SONG) {
+                        b", the station's words"
+                    } else {
+                        b", another's words"
+                    });
+                    self.m.said = t;
+                }
                 if let Some(p) = self.m.playing.filter(|p| p.n == RADIO_SONG) {
                     // R889: LegacySync's song stays as its last line said
                     // until the next (today-0179: an answer without the
                     // line slid the record into its sleeve every second
                     // or two), held or not and its meters as now
-                    self.m.playing =
-                        was.filter(|_| self.m.song.n == Some(RADIO_SONG))
-                            .map(|q| Playing {
-                                held: p.held,
-                                meters: p.meters,
-                                ..q
-                            });
+                    // R1059 (today-0267: a card song playing as a station was
+                    // tuned stayed on the deck in the station's place, its
+                    // record never the station's): only a station's own
+                    // line is kept, never a card song's
+                    self.m.playing = was
+                        .filter(|q| q.n == RADIO_SONG && self.m.song.n == Some(RADIO_SONG))
+                        .map(|q| Playing {
+                            held: p.held,
+                            meters: p.meters,
+                            ..q
+                        });
                 } else if self.m.playing.is_some() {
                     self.m.station = None;
                 }
@@ -1328,6 +1898,16 @@ impl Media {
                     }));
                 }
             }
+            // R1062: the song's `.lrc` (none, or the card refusing: no
+            // lyrics, not asked again for this song)
+            Ask::Lyrics(n) => {
+                self.m.lyrics.take(n, if ok { body } else { b"" });
+                let mut t = Text::of(b"lyrics: ");
+                let mut d = [0u8; 4];
+                t.push(crate::shared::num(self.m.lyrics.count(), &mut d));
+                t.push(b" timed lines for the song");
+                self.m.said = t;
+            }
             Ask::Song(n) => {
                 // A new song: its words, and the last one's cover let go.
                 self.m.song = if ok {
@@ -1352,6 +1932,13 @@ impl Media {
                     self.cover_ms,
                 ) = (false, false, false, None);
                 self.m.said = Text::of(b"the card song: Spotify's cover wait ended (R944)");
+            }
+            Ask::Kept(n, id) => self.kept_answer(n, id, ok, body, cx),
+            // (refused: no room on the card, so none is offered again)
+            Ask::KeepArt => {
+                let big = self.art_big.take().filter(|_| ok);
+                self.art_put = self.art_put.zip(big).map(|((p, _), (_, k))| (p, k));
+                self.art_full |= !ok;
             }
             Ask::Cover(n) => {
                 self.card_song = Some(n);
@@ -1383,7 +1970,11 @@ impl Media {
                 // (a right-sized file with no room for it: asked again,
                 // R923; a wrong-sized one is an old card's, failed)
                 if made.is_none() && ok && body.len() == words * 4 {
-                    self.no_room(b"the deck's piece: no room for it, asked again (R923)");
+                    let stem = &ART[usize::from(k)].0[..];
+                    self.no_room(
+                        1 << k,
+                        &[b"the deck's piece ", stem, b": no room for it yet (R923)"],
+                    );
                 }
                 self.m.art[usize::from(k)] = made.map_or(Thumb::Failed, Thumb::Made);
             }
@@ -1423,10 +2014,22 @@ impl Media {
                 if let Some(s) = self.m.sweep.as_mut() {
                     match got {
                         Find::Keeping | Find::NoLink => s.find = got,
-                        // none for this album: on to the next song
+                        // none for this album: on to the next one's (R1067:
+                        // each of its songs asked the network the same
+                        // words again, six in today-0270)
                         _ => {
                             s.last = got;
+                            let songs = &self.m.lib.songs[..usize::from(self.m.lib.n)];
+                            let al = |n: u8| songs.get(usize::from(n)).map(|x| x.album);
+                            let was = al(s.at);
                             s.at += 1;
+                            while got == Find::NotFound
+                                && s.at < s.of
+                                && was.is_some()
+                                && al(s.at) == was
+                            {
+                                s.at += 1;
+                            }
                             s.find = Find::Idle;
                         }
                     }
@@ -1465,6 +2068,8 @@ impl Media {
     }
 
     /// The cover's questions of LegacySync, in its words: how many.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     fn hub_words(&self, a: Ask, out: &mut [u8; 200]) -> usize {
         use crate::cloud::Hub;
         match a {
@@ -1543,6 +2148,20 @@ impl Media {
                 let k = from.len().min(out.len());
                 out[..k].copy_from_slice(&from[..k]);
                 k
+            }
+            // R1067: the finished picture's pixels
+            Some(Ask::KeepArt) => {
+                let (Some((pic, _)), Some(pics)) = (self.art_put, cx.pics) else {
+                    return 0;
+                };
+                let got = pics.read(pic, |px| {
+                    let k = (px.len() * 4).saturating_sub(at).min(out.len());
+                    for (i, o) in out[..k].iter_mut().enumerate() {
+                        *o = (px[(at + i) / 4] >> (8 * ((at + i) % 4))) as u8;
+                    }
+                    k
+                });
+                got.unwrap_or(0)
             }
             Some(Ask::Shrink(_)) => {
                 let from = self.small[..self.small_len].get(at..).unwrap_or(&[]);
@@ -1673,8 +2292,9 @@ impl Media {
     /// where the song wants it, the needle not, the record turning, or a
     /// meter or its cap still falling.
     pub fn deck_unsettled(&self) -> bool {
-        let turning = self.m.playing.is_some_and(|p| !p.held);
-        let out = if self.m.playing.is_some() { 100 } else { 0 };
+        let playing = self.m.deck_playing();
+        let turning = playing.is_some_and(|p| !p.held);
+        let out = if playing.is_some() { 100 } else { 0 };
         let land = if self.m.out == 100 && turning { 100 } else { 0 };
         self.m.out != out
             || self.m.land != land
@@ -1691,7 +2311,10 @@ impl Media {
     /// Whether what moves here moves by the clock (a flicked list, the
     /// deck): stepped as often as the screen shows ([`rp_app::Program::quick`]).
     pub fn quick(&self) -> bool {
-        self.m.mscroll.moving() || self.deck_wants()
+        // (the lyrics roll by the clock too, R1062)
+        let rolls = self.m.detail == Some(crate::music_app::Detail::Lyrics)
+            && self.m.playing.is_some_and(|p| !p.held);
+        self.m.mscroll.moving() || self.deck_wants() || rolls
     }
 
     /// The deck's motion brought to `ms`: the record eased out of its
@@ -1706,6 +2329,10 @@ impl Media {
     pub fn deck_moves(&mut self, ms: u32, levels: Option<u32>) -> bool {
         if let (Some(v), Some(p)) = (levels, self.m.playing.as_mut()) {
             p.meters = core::array::from_fn(|k| (v >> (4 * k) & 15) as u8);
+        }
+        // R1013: a station's meters, its record turning on the deck
+        if let Some(v) = levels.filter(|_| self.m.live().is_some()) {
+            self.m.live_meters = core::array::from_fn(|k| (v >> (4 * k) & 15) as u8);
         }
         if !self.deck_wants() {
             self.m.moved_at = None;
@@ -1736,7 +2363,8 @@ impl Media {
 
     /// One [`STEP_MS`] of the deck's motion.
     fn deck_step(&mut self) {
-        let want = if self.m.playing.is_some() { 100 } else { 0 };
+        let playing = self.m.deck_playing();
+        let want = if playing.is_some() { 100 } else { 0 };
         // a sixth of the way left each step, at least two: eased in and out
         let ease = |at: &mut u8, want: u8| {
             let gap = i16::from(want) - i16::from(*at);
@@ -1748,7 +2376,7 @@ impl Media {
         ease(&mut self.m.out, want);
         // the needle lowers once the record is out and turning, and lifts
         // when the song is held or ends
-        let down = self.m.out == 100 && self.m.playing.is_some_and(|p| !p.held);
+        let down = self.m.out == 100 && playing.is_some_and(|p| !p.held);
         ease(&mut self.m.land, if down { 100 } else { 0 });
         self.step_meters();
     }
@@ -1759,7 +2387,7 @@ impl Media {
     pub fn step_meters(&mut self) {
         let want = self
             .m
-            .playing
+            .deck_playing()
             .filter(|p| !p.held)
             .map_or([0; 8], |p| p.meters.map(|m| m * 16));
         for k in 0..8 {
@@ -1772,5 +2400,89 @@ impl Media {
             let p = &mut self.m.peaks[k];
             *p = if *b >= *p { *b } else { p.saturating_sub(3) };
         }
+    }
+}
+
+/// Whether the picture just read is too poor for the hero (the owner,
+/// 2026-12-24: "one of the radio album covers was so low quality it should
+/// of just used the default one"): under 100 pixels a side read of it, or a
+/// small picture blown up. Phones look at the file's size alone; the four
+/// covers of that run were 250 pixels each, so ours looks at what is in
+/// it: how much brightness changes from one pixel to the next against
+/// eight pixels on, over every fourth row. A cover blown up from 32 pixels
+/// has under 1/22 of it, the softest of 92 real covers 1/17; one from 48
+/// pixels is caught about 85 times in 100 (measured 2026-12-24 through
+/// this decoder and this check).
+#[optimize(size)]
+#[inline(never)]
+fn poor(dec: &rp_pim::jpeg::Decoder, acc: Pic, pics: &rp_app::Pics<'static>) -> bool {
+    // (R1142: of what is read of the file, not the file's own size)
+    let (w, h) = dec.detail();
+    if w.min(h) < 100 {
+        return true;
+    }
+    let side = usize::from(acc.w);
+    let px = dec.pixels();
+    let (mut near, mut far) = (0u32, 0u32);
+    // (`write`, as the reader's own passes: once a picture is read it can't
+    // be written, and the reader's is used again for the next cover)
+    pics.write(acc, |sums| {
+        for y in (0..side).step_by(4) {
+            let mut last = [0i32; 8];
+            for x in 0..side {
+                let (r, g, b) = px.rgb(sums, x, y);
+                let l = (i32::from(r) + 2 * i32::from(g) + i32::from(b)) / 4;
+                if x >= 8 {
+                    near += (l - last[(x + 7) & 7]).pow(2) as u32;
+                    far += (l - last[x & 7]).pow(2) as u32;
+                }
+                last[x & 7] = l;
+            }
+        }
+    });
+    // (a picture of one color has no detail to lack)
+    far > 0 && near.saturating_mul(20) < far
+}
+
+/// A piece of a line [`Media::say`] writes: words, or a number in decimal.
+pub(crate) enum Bit<'a> {
+    T(&'a [u8]),
+    N(u64),
+}
+
+impl Media {
+    /// The line `bits` said (`m.said`), its numbers in decimal. Written by
+    /// hand: `format_args!` brought in `core::fmt`, about 4.5 KB of Music's
+    /// 320 KB file, for these four lines (R1024 needed the room).
+    #[optimize(size)]
+    #[inline(never)]
+    pub(crate) fn say(&mut self, bits: &[Bit]) {
+        let mut out = [0u8; 96];
+        let mut k = 0;
+        let mut put = |c: u8| {
+            if let Some(o) = out.get_mut(k) {
+                *o = c;
+                k += 1;
+            }
+        };
+        for b in bits {
+            match *b {
+                Bit::T(t) => t.iter().for_each(|&c| put(c)),
+                Bit::N(n) => {
+                    let mut d = [0u8; 20];
+                    let (mut i, mut v) = (d.len(), n);
+                    loop {
+                        i -= 1;
+                        d[i] = b'0' + (v % 10) as u8;
+                        v /= 10;
+                        if v == 0 {
+                            break;
+                        }
+                    }
+                    d[i..].iter().for_each(|&c| put(c));
+                }
+            }
+        }
+        self.m.said = Text::of(&out[..k]);
     }
 }

@@ -41,6 +41,8 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The target a tap takes: [`Self::hit`], else [`Self::near_hit`].
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn pick(&self, x: u16, y: u16) -> Option<H> {
         self.hit(x, y).or_else(|| self.near_hit(x, y))
     }
@@ -69,39 +71,49 @@ impl<H: Host> View<'_, H> {
             });
         }
         if self.m.typing_url {
+            // (Down and the centre are the keyboard's)
+            if matches!(e, Event::Key(Key::Down | Key::Enter)) {
+                return Some(Reply::Nothing);
+            }
             // anything else on the page touched, or an arrow: the keyboard
             // goes, the address stays, and the page has the event (the
             // three dots and the kept stations did nothing while it was up)
             if matches!(
                 e,
                 Event::PenDown { .. }
-                    | Event::Key(Key::Up | Key::Down | Key::Left | Key::Right | Key::SoftRight)
+                    | Event::Key(Key::Up | Key::Left | Key::Right | Key::SoftRight)
             ) {
                 self.m.typing_url = false;
                 return None;
             }
             return Some(match e {
-                Event::Char(c) if c.is_ascii_graphic() => {
-                    let mut t = [0u8; 200];
-                    let n = self.m.url.get().len();
-                    if n < t.len() {
-                        t[..n].copy_from_slice(self.m.url.get());
-                        t[n] = c;
-                        self.m.url = Text::of(&t[..=n]);
-                    }
+                // (a search's words may have spaces; an address none)
+                Event::Char(c) if c.is_ascii_graphic() || (c >= ' ' && !self.m.address) => {
+                    self.m.line().put(c);
                     Reply::Redraw
                 }
                 Event::Delete => {
-                    let n = self.m.url.get().len().saturating_sub(1);
-                    let mut t = [0u8; 200];
-                    t[..n].copy_from_slice(&self.m.url.get()[..n]);
-                    self.m.url = Text::of(&t[..n]);
+                    self.m.line().rub();
                     Reply::Redraw
                 }
                 Event::Done => {
                     self.m.typing_url = false;
-                    self.play_url();
-                    Reply::Redraw
+                    // R1025 (the owner: "url needs to be its own radio
+                    // button and then serach ... by name"): the URL key's
+                    // line plays (Open URL's way); the looking glass's is a
+                    // search by name, its stations, genres and places on
+                    // the dial, never played
+                    let u = self.m.find.get();
+                    if self.m.address {
+                        self.play_url();
+                    } else if !u.is_empty()
+                        && let Some(c) = self.cloud.as_deref_mut()
+                    {
+                        c.find = Text::of(u);
+                        c.dial(crate::cloud::List::Stations, 0, b"");
+                        self.m.tune.set(crate::tuner::Band::Found, 0);
+                    }
+                    Reply::Animate
                 }
                 Event::Key(Key::SoftLeft) => {
                     self.m.typing_url = false;
@@ -112,11 +124,10 @@ impl<H: Host> View<'_, H> {
         }
         if self.m.naming {
             return Some(match e {
-                Event::Char(c) if self.m.pl_name_n < self.m.pl_name.len() => {
+                Event::Char(c) => {
                     // only what a card's name may hold
-                    if c.is_ascii_alphanumeric() || matches!(c, b' ' | b'-' | b'_') {
-                        self.m.pl_name[self.m.pl_name_n] = c;
-                        self.m.pl_name_n += 1;
+                    if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                        rp_app::words::put(&mut self.m.pl_name, &mut self.m.pl_name_n, c);
                     }
                     Reply::Redraw
                 }
@@ -150,14 +161,13 @@ impl<H: Host> View<'_, H> {
             return None;
         }
         match e {
-            Event::Char(c) if self.m.query_n < self.m.query.len() => {
-                self.m.query[self.m.query_n] = c;
-                self.m.query_n += 1;
+            Event::Char(c) => {
+                rp_app::words::put(&mut self.m.query, &mut self.m.query_n, c);
                 self.s.list.top();
                 Some(Reply::Redraw)
             }
             Event::Delete => {
-                self.m.query_n = self.m.query_n.saturating_sub(1);
+                rp_app::words::rub(&self.m.query, &mut self.m.query_n);
                 self.s.list.top();
                 Some(Reply::Redraw)
             }
@@ -165,6 +175,12 @@ impl<H: Host> View<'_, H> {
                 self.m.searching = false;
                 Some(Reply::Redraw)
             }
+            // past the last song the keyboard, not the foot it covers
+            Event::Key(Key::Down) => Some(if self.s.step_focus(Key::Down) {
+                Reply::Redraw
+            } else {
+                Reply::Nothing
+            }),
             _ => None,
         }
     }
@@ -172,6 +188,32 @@ impl<H: Host> View<'_, H> {
     /// A key of the player, the word for the OS's player. Back and next
     /// stay inside the card's list.
     pub fn play(&mut self, t: Target) -> Reply {
+        // R1013: a station on the deck: Play or Pause holds it, Back and
+        // Next the saved stations either side of it
+        if self.m.playing.is_none() && self.m.station.is_some() {
+            match t {
+                Target::Player(1) => self.m.want = Some(Want::Pause),
+                Target::Player(k) => self.saved_step(k == 2),
+                _ => {}
+            }
+            return Reply::Animate;
+        }
+        // R1030: a station the last played: Play tunes it again, Back and
+        // Next the saved stations either side of it
+        if self.m.playing.is_none() && self.m.cued_station {
+            self.m.cued_station = false;
+            match t {
+                Target::Player(1) => {
+                    let now = self.m.tune.now;
+                    self.m.tune.band = crate::tuner::Band::Saved;
+                    self.m.tune.pick = self.m.tune.tuned;
+                    self.m.tune.go(crate::tuner::Step::Page, now);
+                }
+                Target::Player(k) => self.saved_step(k == 2),
+                _ => {}
+            }
+            return Reply::Animate;
+        }
         let songs = self.files[0].n;
         let now = self.m.playing;
         self.m.want = match (t, now) {
@@ -200,6 +242,8 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The app's target acted on: the player's keys, else the app's own.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn act(&mut self, h: H) -> Reply {
         match h.music() {
             Some(t @ Target::Player(_)) => self.play(t),
@@ -211,7 +255,20 @@ impl<H: Host> View<'_, H> {
     /// the D-pad through its targets, its left and right the needle (the
     /// seek bar focused) or a letter (Songs), else past the last target
     /// the tab beside.
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn app_key(&mut self, k: Key, ms: u32) -> Reply {
+        self.m.tune.now = ms;
+        // R1014: the tuner's dial turns a station a press
+        if self.m.detail == Some(crate::music_app::Detail::Radio)
+            && matches!(k, Key::Left | Key::Right)
+            && self.tune_turn(if k == Key::Right { 1 } else { -1 }, ms)
+        {
+            return Reply::Animate;
+        }
+        if let Some(r) = self.sorts_key(k) {
+            return r;
+        }
         match k {
             // its own program's Now Playing: back to the Music page, as
             // an app closes (R763)
@@ -227,6 +284,12 @@ impl<H: Host> View<'_, H> {
                 Reply::Redraw
             }
             // R867: the main action, play or pause (the menu is the ⋯)
+            // (R1060: a station playing is paused as the bar's key does)
+            Key::SoftRight
+                if self.m.playing.is_none() && self.m.station.is_some_and(|s| s.phase == b'p') =>
+            {
+                self.act(H::of(super::Target::Radio(0)))
+            }
             Key::SoftRight => self.act(H::of(super::Target::Player(1))),
             Key::Enter => {
                 let facing = self.facing().filter(|_| self.flowing());
@@ -240,13 +303,20 @@ impl<H: Host> View<'_, H> {
                     Reply::Nothing
                 }
             }
-            Key::Left | Key::Right if self.app_side_key(k == Key::Right, ms) => Reply::Redraw,
+            Key::Left | Key::Right if self.app_side_key(k == Key::Right, ms) => {
+                // (the letters an arrow brought up go by the ticks)
+                if self.letters_linger() {
+                    Reply::Animate
+                } else {
+                    Reply::Redraw
+                }
+            }
             // On the three-dot key (in the band, not the page's content):
             // nothing above it; any other arrow back to the page's top
             Key::Up if self.s.fsel == Some(H::MENU) => Reply::Nothing,
             Key::Down | Key::Left | Key::Right if self.s.fsel == Some(H::MENU) => {
                 self.s.fsel = None;
-                if self.s.step_focus(Key::Down) {
+                if self.focus_keys() || self.s.step_focus(Key::Down) {
                     Reply::Redraw
                 } else {
                     Reply::Nothing
@@ -328,10 +398,14 @@ impl<H: Host> View<'_, H> {
     /// down and came up.
     pub fn app_pen(&mut self, e: Event, cx: &Ctx, stroke: &mut Option<Stroke>) -> Reply {
         let ms = cx.ms;
+        self.m.tune.now = ms;
         let view = self.s.view;
         if self.flowing()
             && let Some(r) = self.flow_pen(e, ms)
         {
+            return r;
+        }
+        if let Some(r) = self.songs_pen(e, ms) {
             return r;
         }
         match e {
@@ -353,6 +427,14 @@ impl<H: Host> View<'_, H> {
                         self.set_volume(volume_at(x));
                         return Reply::Redraw;
                     }
+                    // R1014: the dial held, to turn
+                    Some(Target::Dial) => {
+                        self.m.tune.grab = Some((x, self.m.tune.needle));
+                        // R1047: a finger on a spinning dial catches it
+                        self.m.tune.spin = None;
+                        (self.m.tune.pen, self.m.tune.vel) = ((x, ms), 0);
+                        return Reply::Redraw;
+                    }
                     _ => {}
                 }
                 let _ = self.s.list.event(e, view, ms);
@@ -370,6 +452,19 @@ impl<H: Host> View<'_, H> {
                 Reply::Redraw
             }
             Event::PenMove { x, y } => {
+                if let Some((gx, from)) = self.m.tune.grab {
+                    self.m.tune.pen_moved(x, ms);
+                    // (the scale follows the pen: drawn left, the stations
+                    // to the right come under the needle)
+                    let to = i64::from(from)
+                        + (i64::from(gx) - i64::from(x)) / i64::from(crate::tuner::TICK);
+                    let by = (to - i64::from(self.m.tune.needle)) as i32;
+                    return if by != 0 && self.tune_turn(by, ms) {
+                        Reply::Redraw
+                    } else {
+                        Reply::Nothing
+                    };
+                }
                 if self.m.seeking {
                     self.m.want = Some(Want::Seek(self.seek_part(x)));
                     return Reply::Redraw;
@@ -398,6 +493,32 @@ impl<H: Host> View<'_, H> {
                 }
             }
             Event::PenUp { x, y } => {
+                if let Some((gx, from)) = self.m.tune.grab.take() {
+                    *stroke = None;
+                    self.s.down = None;
+                    // R1047: a flick spins on, slowed by friction (the
+                    // dial's frames turn it: `Event::Tick`)
+                    if self.m.tune.needle != from && self.m.tune.release(ms) {
+                        return Reply::Animate;
+                    }
+                    // R1033 (the owner: the dial "does nothing when clicked
+                    // on"): a tap, not a turn, tunes the tick tapped, as a
+                    // finger set on a radio's scale does; on the needle, it
+                    // tunes at once
+                    if !self.dial_holds() && self.m.tune.needle == from {
+                        // R1033: an empty dial tapped (not turned) asks for
+                        // its stations again
+                        self.show_band(self.m.tune.band, 0);
+                    }
+                    if self.m.tune.needle == from && x.abs_diff(gx) < crate::tuner::TICK {
+                        let mid = 8 + crate::dial_art::DIAL_W / 2;
+                        let by = (i32::from(x) - i32::from(mid)) / i32::from(crate::tuner::TICK);
+                        if self.tune_turn(by, ms) || by == 0 && self.dial_holds() {
+                            self.m.tune.turned = Some(ms.wrapping_sub(crate::tuner::SETTLE_MS));
+                        }
+                    }
+                    return Reply::Animate;
+                }
                 if core::mem::take(&mut self.m.voluming) {
                     *stroke = None;
                     self.s.down = None;
@@ -440,6 +561,19 @@ impl<H: Host> View<'_, H> {
                 }
             }
             Event::Tick => {
+                // R1047: the dial spinning on after a flick, a station a
+                // tick at a time, stopped at its ends
+                if self.m.tune.spin.is_some() {
+                    let (by, on) = self.m.tune.spin_step(ms);
+                    if by != 0 && !self.tune_turn(by, ms) {
+                        self.m.tune.spin = None;
+                    }
+                    return if on || by != 0 {
+                        Reply::Animate
+                    } else {
+                        Reply::Redraw
+                    };
+                }
                 // Back or Next held: the needle scrubs (R763)
                 if let Some((ahead, last, steps)) = self.m.scrub {
                     if ms.wrapping_sub(last) >= SCRUB_MS {
@@ -476,6 +610,7 @@ impl<H: Host> View<'_, H> {
                 }
                 match self.s.list.event(e, view, ms) {
                     Answer::Moved => Reply::Animate,
+                    _ if self.letters_linger() => Reply::Animate,
                     _ => Reply::Nothing,
                 }
             }

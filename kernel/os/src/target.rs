@@ -316,6 +316,85 @@ pub fn give_back(rest: &'static mut [u32]) -> Result<usize, &'static str> {
     })
 }
 
+/// Whole pages of the shell's RAM lent back to the kernel for a while
+/// ([`pool_loan`]): the one way to have them again ([`pool_reclaim`]).
+pub struct PoolLoan(rp_hal_x51v::devices::Loan);
+
+/// `words` (whole pages of the shell's RAM, consumed) lent to the kernel
+/// until [`pool_reclaim`]: its frames free for apps and games, handed out
+/// after every other (`Frames::set_last`), so taking them back rarely finds
+/// one held. The shell's radar memory while the radar is idle (os-slim R3).
+///
+/// Rule 0: Linux's CMA lends a contiguous region to movable allocations and
+/// migrates them out when its owner wants it; Windows CE gives nothing back
+/// once a process has it. Ours lends the run and hands it out last, so the
+/// owner gets it back without moving anything unless memory ran short.
+///
+/// # Errors
+/// Not whole pages of the shell's RAM, or every loan slot in use (`words`
+/// is gone either way: the caller's memory is lost until the next start,
+/// which a host test rules out for the shell's own carves).
+pub fn pool_loan(words: &'static mut [u32]) -> Result<PoolLoan, &'static str> {
+    let loan = KERNEL.with(|k| k.ram.as_mut().and_then(|r| r.loan(words)));
+    let loan = loan.ok_or("not the shell's whole pages")?;
+    let last = last_run();
+    FRAMES.with(|f| {
+        f.set_last(last.0, last.1);
+        for p in loan.pages() {
+            // (each page of the shell's RAM is held alone: `give_back`)
+            let _ = f.free(p);
+        }
+    });
+    Ok(PoolLoan(loan))
+}
+
+/// A run lent with [`pool_loan`] the shell's again: its words, as they
+/// were left or not (whatever the kernel lent them for wrote there).
+///
+/// # Errors
+/// A page of it still held (an app's or a game's): nothing changed, the
+/// loan handed back to try again.
+pub fn pool_reclaim(loan: PoolLoan) -> Result<&'static mut [u32], PoolLoan> {
+    let pages = loan.0.pages();
+    let took = FRAMES.with(|f| {
+        for p in pages.clone() {
+            if !f.take(p) {
+                for q in pages.start..p {
+                    let _ = f.free(q);
+                }
+                return false;
+            }
+        }
+        true
+    });
+    if !took {
+        return Err(loan);
+    }
+    let words = KERNEL.with(|k| match k.ram.as_mut() {
+        Some(r) => Ok(r.reclaim(loan.0)),
+        None => Err(loan),
+    });
+    let last = last_run();
+    FRAMES.with(|f| {
+        f.set_last(last.0, last.1);
+        if words.is_err() {
+            for p in pages {
+                let _ = f.free(p);
+            }
+        }
+    });
+    words
+}
+
+/// The frames handed out last: from the first run lent back to the last
+/// (`0..0` for none).
+fn last_run() -> (usize, usize) {
+    let loans = KERNEL.with(|k| k.ram.as_ref().map(OsRam::loans));
+    let runs = loans.into_iter().flatten().filter(|&(s, e)| s < e);
+    let (s, e) = runs.fold((usize::MAX, 0), |(s, e), (a, b)| (s.min(a), e.max(b)));
+    (s.min(e), e)
+}
+
 /// Frames free, and the largest free block's order.
 #[must_use]
 pub fn free_frames() -> (usize, Option<usize>) {

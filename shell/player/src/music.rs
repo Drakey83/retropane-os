@@ -22,7 +22,36 @@
 //!   is passed by.
 
 use rp_audio::resample::{MAX_TAPS, OUT, Ratio};
-use rp_mp3::{Decoder, find_frame, id3v2_len};
+use rp_decode_call::{Bytes, Codec, Op, Pieces, Reply};
+use rp_mp3::{find_frame, id3v2_len};
+
+/// One call of the decoders (os-slim F5: on the X51v a program of their
+/// own, called from the sound thread; on the PC in place): through the
+/// player's link, over its window, into its samples, the state they leave
+/// kept in `ds`. A macro, not a method, so it borrows those four fields
+/// alone and a caller holding another (the MP4's tables) can still call.
+macro_rules! call {
+    ($s:ident, $op:expr) => {
+        decode($s.link, &$s.win, &mut $s.pcm, &mut $s.ds, $op)
+    };
+}
+
+/// [`call!`]'s body: the reply, [`Reply::Lost`] when the link couldn't
+/// make the call.
+fn decode(
+    link: rp_decode_call::Link,
+    win: &[u8],
+    pcm: &mut [[i16; 1152]; 2],
+    ds: &mut rp_decode_call::State,
+    op: Op,
+) -> Reply {
+    let mut c = rp_decode_call::Call::new(op, win, pcm);
+    if !link(&mut c) {
+        return Reply::Lost;
+    }
+    *ds = c.state;
+    c.reply
+}
 
 /// The file's bytes held: a FLAC frame of 8,192 24-bit stereo samples
 /// (ffmpeg's at 96 kHz) is about 30 KB, so any song's next frame is held
@@ -374,16 +403,12 @@ impl Eq {
 
 /// A song being played.
 pub struct Player {
-    dec: Decoder,
-    flac: rp_flac::Decoder,
-    aac: rp_aac::Decoder,
-    alac: rp_alac::Decoder,
-    vorbis: rp_vorbis::Decoder,
-    opus: rp_opus::Decoder,
+    /// How the decoders are reached (os-slim F5: [`call!`]): their program
+    /// on the X51v, loaded with the first song, in place on the PC.
+    link: rp_decode_call::Link,
+    /// The decoders' state after the last call.
+    ds: rp_decode_call::State,
     ogg: Ogg,
-    /// The codecs' shared work (R758): FLAC's block, or AAC's spectra and
-    /// overlap; the larger's size, not the sum.
-    block: rp_flac::Block,
     m4a: M4a,
     /// The MP4 tables' batches held: the bytes as the file has them, the
     /// first entry's number and how many.
@@ -426,6 +451,10 @@ pub struct Player {
     /// song's samples still to give before its padding (None: not known).
     gap_skip: u32,
     gap_left: Option<u64>,
+    /// R1086: an MP3's whole length in samples and its table of places, as
+    /// its first frame says them (0, and all zeros: it says none).
+    counted: u64,
+    toc: [u8; 100],
     /// R763's equalizer (Settings), on whatever road the sound takes.
     eq: Eq,
     /// R763's ReplayGain: the song's gain, Q12 (4096: as it is).
@@ -481,14 +510,9 @@ impl Player {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            dec: Decoder::new(),
-            flac: rp_flac::Decoder::new(),
-            aac: rp_aac::Decoder::new(),
-            alac: rp_alac::Decoder::new(rp_alac::Config::EMPTY),
-            vorbis: rp_vorbis::Decoder::new(),
-            opus: rp_opus::Decoder::new(),
+            link: rp_decode_call::first_link(),
+            ds: rp_decode_call::State::NONE,
             ogg: OGG0,
-            block: [[0; rp_flac::MAX_BLOCK]; 2],
             m4a: M4a {
                 moov_end: 0,
                 soun: false,
@@ -563,6 +587,8 @@ impl Player {
             eq: Eq::OFF,
             gap_skip: 0,
             gap_left: None,
+            counted: 0,
+            toc: [0; 100],
             skipped: 0,
             hold: false,
             cushion: LIVE_START_MS,
@@ -584,14 +610,9 @@ impl Player {
     /// block the most: never on the stack).
     pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(m, Player {
-            dec: @with Decoder::make,
-            flac: @with rp_flac::Decoder::make,
-            aac: @with rp_aac::Decoder::make,
-            alac: rp_alac::Decoder::new(rp_alac::Config::EMPTY),
-            vorbis: rp_vorbis::Decoder::new(),
-            opus: rp_opus::Decoder::new(),
+            link: rp_decode_call::first_link(),
+            ds: rp_decode_call::State::NONE,
             ogg: OGG0,
-            block: @each [0; rp_flac::MAX_BLOCK],
             m4a: M4a {
                 moov_end: 0,
                 soun: false,
@@ -666,6 +687,8 @@ impl Player {
             eq: Eq::OFF,
             gap_skip: 0,
             gap_left: None,
+            counted: 0,
+            toc: [0; 100],
             skipped: 0,
             hold: false,
             cushion: LIVE_START_MS,
@@ -688,9 +711,14 @@ impl Player {
         self.gain = q12.clamp(256, 16384);
     }
 
+    /// How the decoders are reached from now on (the X51v's link to their
+    /// program, set once the player is made: os-slim F5).
+    pub fn set_link(&mut self, link: rp_decode_call::Link) {
+        self.link = link;
+    }
+
     /// A song of `size` bytes from its start.
     pub fn open(&mut self, size: u64) {
-        self.dec.reset();
         (self.have, self.at, self.next, self.size) = (0, 0, 0, size);
         (self.made, self.given, self.played, self.skipped) = (0, 0, 0, 0);
         (self.begun, self.rate, self.ended) = (false, 0, size == 0);
@@ -699,22 +727,24 @@ impl Player {
         (self.src_end, self.drained) = (None, false);
         (self.kind, self.walk, self.fpos, self.flen) = (Kind::Unknown, None, 0, 0);
         (self.body, self.bitrate) = (0, 0);
+        (self.counted, self.toc) = (0, [0; 100]);
         (self.hold, self.cushion, self.rebuffers) = (size == u64::MAX, LIVE_START_MS, 0);
         self.m4a = M4a::default();
         (self.sizes_n, self.chunks_n, self.runs_n) = ((0, 0), (0, 0), (0, 0));
         (self.side, self.reading) = (None, None);
-        self.aac.reset();
         self.ogg = OGG0;
-        self.vorbis.restart();
-        self.opus.restart();
+        // (a program loaded later starts at its start too)
+        self.ds = rp_decode_call::State::NONE;
+        call!(self, Op::Restart);
     }
 
     /// The song's source frames (a channel), from its container: FLAC's
-    /// count, WAV's data over its frame size, an MP3's bytes over its
-    /// first frame's bit rate (exact for a constant rate); 0 unknown.
+    /// count, WAV's data over its frame size, an MP3's own count (R1086),
+    /// else its bytes over its first frame's bit rate (exact for a constant
+    /// rate); 0 unknown.
     fn src_frames(&self) -> u64 {
         match self.kind {
-            Kind::Flac if self.flac.info().total > 0 => self.flac.info().total,
+            Kind::Flac if self.ds.flac.0.total > 0 => self.ds.flac.0.total,
             Kind::Wav if self.wav.align > 0 => {
                 let blocks = self.wav.end.saturating_sub(self.body) / u64::from(self.wav.align);
                 if self.wav.per_block > 0 {
@@ -725,6 +755,7 @@ impl Player {
             }
             Kind::M4a => self.m4a.end.saturating_sub(self.m4a.skip),
             Kind::Ogg if self.ogg.total > 0 => self.ogg.total.saturating_sub(self.ogg.start),
+            Kind::Mp3 if self.counted > 0 => self.counted,
             _ if self.bitrate > 0 => {
                 self.size.saturating_sub(self.body) * 8 * u64::from(self.rate)
                     / u64::from(self.bitrate)
@@ -778,7 +809,17 @@ impl Player {
             _ => self.size,
         };
         let span = end.saturating_sub(self.body);
-        let mut to = self.body + span * part / 1000;
+        // R1086: an MP3 with its table of places goes by it (by bytes
+        // alone a variable bit rate landed up to 2.3 s from the time shown,
+        // The Dance, and its lyrics with it)
+        let mut to = self.body
+            + if self.kind == Kind::Mp3 && self.toc[99] > 0 {
+                let (k, r) = ((part / 10) as usize, part % 10);
+                let place = |k: usize| self.toc.get(k).map_or(256, |&b| u64::from(b));
+                span * (place(k) * (10 - r) + place(k + 1) * r) / 2560
+            } else {
+                span * part / 1000
+            };
         if self.kind == Kind::Wav && self.wav.align > 0 {
             // a frame's edge, or an ADPCM block's (each starts afresh)
             let a = u64::from(self.wav.align);
@@ -786,7 +827,7 @@ impl Player {
             self.wav.mid = false;
         }
         self.skip_to(to);
-        self.dec.reset();
+        call!(self, Op::Mp3Reset);
         // a seek's place is a guess by bytes: no gapless count holds
         (self.gap_skip, self.gap_left) = (0, None);
         (self.made, self.given, self.fpos, self.flen) = (0, 0, 0, 0);
@@ -797,11 +838,14 @@ impl Player {
         self.landed = self.kind != Kind::Flac;
         if self.kind == Kind::Ogg {
             // counted again from the granule of the page it lands on
-            if self.ogg.opus {
-                self.opus.reset(self.block.as_flattened_mut());
-            } else {
-                self.vorbis.reset();
-            }
+            call!(
+                self,
+                if self.ogg.opus {
+                    Op::OpusReset
+                } else {
+                    Op::VorbisReset
+                }
+            );
             (self.ogg.seg, self.ogg.checked, self.ogg.lead) = (0, None, 0);
             (self.ogg.seeking, self.ogg.last) = (true, false);
             // read from a little before the place, to land on the page
@@ -940,7 +984,7 @@ impl Player {
                 self.kind = Kind::Flac;
                 match rp_flac::info(b) {
                     Some((info, last)) if info.channels <= 2 => {
-                        self.flac.start(info);
+                        call!(self, Op::FlacStart(info));
                         let past = rp_flac::HEAD as u64;
                         if last {
                             self.body = past;
@@ -1039,11 +1083,7 @@ impl Player {
             }
         }
         let bytes = (self.have - self.at) as u64;
-        let bps = if self.bitrate > 0 {
-            u64::from(self.bitrate)
-        } else {
-            128_000
-        };
+        let bps = self.live_bps();
         (
             decoded + u32::try_from(bytes * 8_000 / bps).unwrap_or(u32::MAX),
             0,
@@ -1087,18 +1127,33 @@ impl Player {
             (_, per) if per > 0 && self.rate > 0 => {
                 // frames that fit, each 1,024 samples at the stream's rate
                 (room / u64::from(per) * rp_aac::FRAME as u64 * 1000
-                    / u64::from(self.aac.config().rate.max(1))) as u32
+                    / u64::from(self.ds.aac.0.rate.max(1))) as u32
             }
             _ => {
-                let bps = if self.bitrate > 0 {
-                    u64::from(self.bitrate)
-                } else {
-                    128_000
-                };
+                let bps = self.live_bps();
                 (room * 8_000 / bps) as u32
             }
         };
         LIVE_MAX_MS.min(fits)
+    }
+
+    /// A live stream just opened starts with `ms` in hand: its source is no
+    /// network ([`LIVE_START_MS`] is for one).
+    pub const fn live_from(&mut self, ms: u32) {
+        self.cushion = ms;
+    }
+
+    /// A live stream's bits a second: its samples' own size, its first
+    /// frame's word, or a guess before that.
+    fn live_bps(&self) -> u64 {
+        if self.kind == Kind::Wav && self.wav.per_block == 0 && self.wav.align > 0 {
+            u64::from(self.wav.align) * 8 * u64::from(self.wav.rate)
+        } else if self.bitrate > 0 {
+            u64::from(self.bitrate)
+        } else {
+            128_000
+        }
+        .max(1)
     }
 
     /// A live stream's cushion now (ms) and the times it ran dry mid-play.
@@ -1244,11 +1299,15 @@ impl Player {
                         576
                     };
                     (self.gap_skip, self.gap_left) = g.edges(per);
+                    self.counted = self.gap_left.unwrap_or(0);
+                    if let Some(t) = g.toc.and_then(|k| self.win.get(start + k..start + k + 100)) {
+                        self.toc.copy_from_slice(t);
+                    }
                     continue;
                 }
                 self.bitrate = h.bitrate;
             }
-            if let Some(m) = self.dec.frame(&self.win[start..end], &mut self.pcm) {
+            if let Reply::Mp3(Some(m)) = call!(self, Op::Mp3Frame(Bytes::span(start..end))) {
                 (self.made, self.given) = (m.samples, 0);
                 self.took(m.channels, m.rate);
                 if self.gap_skip > 0 {
@@ -1332,11 +1391,19 @@ impl Player {
         loop {
             if self.fpos < self.flen {
                 let n = (self.flen - self.fpos).min(1152);
-                self.flac.out16(&self.block, self.fpos, &mut self.pcm, n);
+                let from = self.fpos;
+                call!(
+                    self,
+                    Op::Out {
+                        codec: Codec::Flac,
+                        from,
+                        n
+                    }
+                );
                 self.fpos += n;
                 (self.made, self.given) = (n, 0);
-                let (ch, _, _) = self.flac.shape();
-                let rate = self.flac.info().rate;
+                let (ch, _, _) = self.ds.flac.1;
+                let rate = self.ds.flac.0.rate;
                 self.took(ch, rate);
                 return true;
             }
@@ -1350,7 +1417,15 @@ impl Player {
                 }
                 return false;
             };
-            match self.flac.frame(&mut self.block, &self.win[s..self.have]) {
+            let frame = match call!(self, Op::FlacFrame(Bytes::span(s..self.have))) {
+                Reply::Flac(f) => f,
+                // the decoders not reached: the song ends
+                _ => {
+                    self.ended = true;
+                    return false;
+                }
+            };
+            match frame {
                 rp_flac::Frame::Ok { len, samples } => {
                     self.at = s + len;
                     (self.fpos, self.flen) = (0, samples);
@@ -1358,7 +1433,7 @@ impl Player {
                         // counted from the frame's own place, not the guess
                         self.landed = true;
                         let rate = u64::from(self.rate.max(1));
-                        self.played = self.flac.first() * u64::from(OUT) / rate;
+                        self.played = self.ds.flac.2 * u64::from(OUT) / rate;
                     }
                 }
                 rp_flac::Frame::Need if !all_read && self.have - s < WINDOW - CHUNK => {
@@ -1610,7 +1685,7 @@ impl Player {
                                     m.cfg.channels = a.channels;
                                     (m.alac, m.frame) = (true, a.frame);
                                     m.found |= FOUND_STSD;
-                                    self.alac = rp_alac::Decoder::new(a);
+                                    call!(self, Op::AlacStart(a));
                                 }
                                 // AC-3, a refused profile, ALAC beyond
                                 // stereo or 24 bits
@@ -1654,7 +1729,8 @@ impl Player {
         }
         if !m.begun && m.sample == 0 && m.end == 0 {
             if !m.alac {
-                self.aac.start(m.cfg);
+                let cfg = m.cfg;
+                call!(self, Op::AacStart(cfg));
             }
             // the player's samples: HE-AAC's at its output rate
             let rate = u64::from(if m.alac { m.cfg.rate } else { m.cfg.out_rate() });
@@ -1767,12 +1843,20 @@ impl Player {
             // more, HE-AAC's 2048)
             if self.fpos < self.flen {
                 let n = (self.flen - self.fpos).min(1152);
+                let from = self.fpos;
                 let rate = if self.m4a.alac {
-                    self.alac.out16(&self.block, self.fpos, &mut self.pcm, n);
+                    call!(
+                        self,
+                        Op::Out {
+                            codec: Codec::Alac,
+                            from,
+                            n
+                        }
+                    );
                     self.m4a.cfg.rate
                 } else {
                     self.aac_out(n);
-                    self.aac.config().out_rate()
+                    self.ds.aac.0.out_rate()
                 };
                 self.fpos += n;
                 (self.made, self.given) = (n, 0);
@@ -1821,18 +1905,28 @@ impl Player {
             let Some(i) = self.held_m4a(m.off, n) else {
                 return false;
             };
-            let made = if m.alac {
-                self.alac.frame(&mut self.block, &self.win[i..i + n])
-            } else {
-                self.aac
-                    .frame(self.block.as_flattened_mut(), &self.win[i..i + n])
-                    .map(|()| self.aac.config().frame_len())
-                    .map_err(|_| rp_alac::Bad::Broken)
+            let made = match call!(
+                self,
+                if m.alac {
+                    Op::AlacFrame(Bytes::span(i..i + n))
+                } else {
+                    Op::AacFrame(Bytes::span(i..i + n))
+                }
+            ) {
+                Reply::Alac(r) => r,
+                Reply::Aac(r) => r
+                    .map(|()| self.ds.aac.0.frame_len())
+                    .map_err(|_| rp_alac::Bad::Broken),
+                // the decoders not reached: the song ends
+                _ => {
+                    self.ended = true;
+                    return false;
+                }
             };
             // SBR found in a stream its config called LC (implicit, as a
             // copy from ADTS keeps it): its frames twice as long from the
             // first, the edit's places (the core's samples) with them
-            if !m.alac && made.is_ok() && self.aac.config().frame_len() as u32 > m.frame {
+            if !m.alac && made.is_ok() && self.ds.aac.0.frame_len() as u32 > m.frame {
                 let mm = &mut self.m4a;
                 (mm.skip, mm.end, mm.pos) = (2 * mm.skip, 2 * mm.end, 2 * mm.pos);
                 mm.frame *= 2;
@@ -1845,10 +1939,7 @@ impl Player {
                 Err(_) => {
                     self.skipped += 1;
                     if m.alac {
-                        let k = frame as usize;
-                        for row in &mut self.block {
-                            row[..k].fill(0);
-                        }
+                        call!(self, Op::Silence(frame as usize));
                     }
                     frame
                 }
@@ -1892,7 +1983,7 @@ impl Player {
         (m.sample, m.chunk, m.left, m.run, m.begun) = (0, 0, 0, 0, false);
         m.target = Some(land);
         m.preroll = land as u64 != want;
-        self.aac.reset();
+        call!(self, Op::AacReset);
         // the window starts again where the landing's chunk is
         (self.have, self.at, self.next) = (0, 0, 0);
         (self.made, self.given) = (0, 0);
@@ -1915,13 +2006,13 @@ impl Player {
         loop {
             if self.fpos < self.flen {
                 let n = (self.flen - self.fpos).min(1152);
-                let arena = self.block.as_flattened();
-                let (ch, rate) = if self.ogg.opus {
-                    self.opus.out16(arena, self.fpos, &mut self.pcm, n);
-                    (self.opus.channels(), self.opus.rate())
+                let (from, opus) = (self.fpos, self.ogg.opus);
+                let codec = if opus { Codec::Opus } else { Codec::Vorbis };
+                call!(self, Op::Out { codec, from, n });
+                let (ch, rate) = if opus {
+                    (self.ds.opus.1, self.ds.opus.2)
                 } else {
-                    self.vorbis.out16(arena, self.fpos, &mut self.pcm, n);
-                    (self.vorbis.channels(), self.vorbis.rate())
+                    (self.ds.vorbis.1, self.ds.vorbis.2)
                 };
                 self.fpos += n;
                 (self.made, self.given) = (n, 0);
@@ -1977,17 +2068,23 @@ impl Player {
                         }
                     }
                     (self.at, self.ogg.seg) = (page, seg);
-                    let mut pieces: [&[u8]; 8] = [&[]; 8];
+                    let mut pieces = Pieces::default();
                     for (k, &(a, b)) in parts[..n].iter().enumerate() {
-                        pieces[k] = &self.win[a..b];
+                        pieces.at[k] = Bytes::span(a..b);
                     }
-                    let arena = self.block.as_flattened_mut();
+                    pieces.n = n as u8;
                     if self.ogg.heads < heads {
+                        let opus_head = |r: Reply| matches!(r, Reply::OpusHeader(Ok(_)));
                         let ok = if self.ogg.opus {
-                            self.opus.header(&pieces[..n]).is_ok()
-                        } else if self.vorbis.header(arena, &pieces[..n]).is_ok() {
+                            opus_head(call!(self, Op::OpusHeader(pieces)))
+                        } else if matches!(
+                            call!(self, Op::VorbisHeader(pieces)),
+                            Reply::VorbisHeader(Ok(_))
+                        ) {
                             true
-                        } else if self.ogg.heads == 0 && self.opus.header(&pieces[..n]).is_ok() {
+                        } else if self.ogg.heads == 0
+                            && opus_head(call!(self, Op::OpusHeader(pieces)))
+                        {
                             // `OpusHead`: an Opus stream
                             self.ogg.opus = true;
                             true
@@ -2002,11 +2099,7 @@ impl Player {
                         }
                         self.ogg.heads += 1;
                         if self.ogg.heads == 1 {
-                            self.bitrate = if self.ogg.opus {
-                                0
-                            } else {
-                                self.vorbis.bitrate()
-                            };
+                            self.bitrate = if self.ogg.opus { 0 } else { self.ds.vorbis.3 };
                             self.ogg_tail_begin(page_start);
                         }
                         if self.ogg.heads == self.ogg_heads() {
@@ -2014,18 +2107,27 @@ impl Player {
                             if self.ogg.opus {
                                 // the encoder's pre-skip dropped; the song
                                 // counts from the first sample after it
-                                let pre = u64::from(self.opus.pre_skip());
+                                let pre = u64::from(self.ds.opus.3);
                                 (self.ogg.lead, self.ogg.start, self.ogg.pos) = (pre, pre, pre);
                             }
                         }
                         continue;
                     }
-                    let decoded = if self.ogg.opus {
-                        self.opus.packet(arena, &pieces[..n])
-                    } else {
-                        self.vorbis
-                            .frame(arena, &pieces[..n])
-                            .map_err(|_| rp_opus::Bad::Broken)
+                    let decoded = match call!(
+                        self,
+                        if self.ogg.opus {
+                            Op::OpusPacket(pieces)
+                        } else {
+                            Op::VorbisFrame(pieces)
+                        }
+                    ) {
+                        Reply::Opus(r) => r,
+                        Reply::Vorbis(r) => r.map_err(|_| rp_opus::Bad::Broken),
+                        // the decoders not reached: the song ends
+                        _ => {
+                            self.ended = true;
+                            return false;
+                        }
                     };
                     let made = match decoded {
                         Ok(m) => m as u64,
@@ -2058,9 +2160,9 @@ impl Player {
     /// The Ogg stream's headers are read.
     fn ogg_ready(&self) -> bool {
         if self.ogg.opus {
-            self.opus.ready()
+            self.ds.opus.0
         } else {
-            self.vorbis.ready()
+            self.ds.vorbis.0
         }
     }
 
@@ -2225,7 +2327,7 @@ impl Player {
         if self.ogg.opus {
             // the pre-skip is the priming; a first granule over the page's
             // samples is a stream cut from a longer one (RFC 7845)
-            let pre = u64::from(self.opus.pre_skip());
+            let pre = u64::from(self.ds.opus.3);
             let base = if last {
                 0
             } else {
@@ -2250,7 +2352,7 @@ impl Player {
     /// The samples a channel the packets starting on the page at `page`
     /// (from segment `seg`) and ending there give from the first of them
     /// (which only primes), and the page's granule; `None` without one.
-    fn ogg_page_samples(&self, page: usize, seg: usize) -> Option<(u64, u64)> {
+    fn ogg_page_samples(&mut self, page: usize, seg: usize) -> Option<(u64, u64)> {
         let b = &self.win[page..self.have];
         let p = rp_vorbis::ogg::page(b)?;
         if p.granule < 0 || p.head + p.body > b.len() {
@@ -2268,7 +2370,10 @@ impl Player {
                         // every packet's samples count: none only primes
                         made += rp_opus::Decoder::samples_of(&b[start..off])? as u64;
                     } else {
-                        let n = self.vorbis.block_of(b[start])?;
+                        let Reply::Size(n) = call!(self, Op::VorbisBlockOf(b[start])) else {
+                            return None;
+                        };
+                        let n = n?;
                         made += rp_vorbis::Decoder::samples_between(prev, n) as u64;
                         prev = n;
                     }
@@ -2376,7 +2481,7 @@ impl Player {
             // decoded from 80 ms before the place and that dropped (a
             // fresh decoder settles), or from the stream's start its
             // pre-skip
-            let pre = u64::from(self.opus.pre_skip());
+            let pre = u64::from(self.ds.opus.3);
             let base = self.ogg.start.saturating_sub(pre);
             let lead = if at <= base {
                 self.ogg.start - at
@@ -2447,7 +2552,7 @@ impl Player {
                 self.aac_out(n);
                 self.fpos += n;
                 (self.made, self.given) = (n, 0);
-                let cfg = self.aac.config();
+                let cfg = self.ds.aac.0;
                 self.took(usize::from(cfg.channels), cfg.out_rate());
                 return true;
             }
@@ -2475,11 +2580,9 @@ impl Player {
                 return false;
             }
             if self.rate == 0 {
-                self.aac.start(cfg);
+                call!(self, Op::AacStart(cfg));
                 self.bitrate = (len as u32 * 8 * cfg.rate) / rp_aac::FRAME as u32;
-            } else if cfg.rate != self.aac.config().rate
-                || cfg.channels != self.aac.config().channels
-            {
+            } else if cfg.rate != self.ds.aac.0.rate || cfg.channels != self.ds.aac.0.channels {
                 // a false sync in the music: passed by
                 self.at += 1;
                 self.skipped += 1;
@@ -2487,17 +2590,16 @@ impl Player {
             }
             let start = self.at;
             self.at += len;
-            if self
-                .aac
-                .frame(
-                    self.block.as_flattened_mut(),
-                    &self.win[start + head..start + len],
-                )
-                .is_err()
-            {
-                self.skipped += 1;
+            match call!(self, Op::AacFrame(Bytes::span(start + head..start + len))) {
+                Reply::Aac(Ok(())) => {}
+                Reply::Aac(Err(_)) => self.skipped += 1,
+                // the decoders not reached: the song ends
+                _ => {
+                    self.ended = true;
+                    return false;
+                }
             }
-            (self.fpos, self.flen) = (0, self.aac.config().frame_len());
+            (self.fpos, self.flen) = (0, self.ds.aac.0.frame_len());
         }
     }
 
@@ -2505,9 +2607,15 @@ impl Player {
     /// player's frame (the decoder keeps its whole frame: 1024, or 2048
     /// with SBR).
     fn aac_out(&mut self, n: usize) {
-        for c in 0..usize::from(self.aac.config().channels).clamp(1, 2) {
-            self.pcm[c][..n].copy_from_slice(&self.aac.samples(c)[self.fpos..self.fpos + n]);
-        }
+        let from = self.fpos;
+        call!(
+            self,
+            Op::Out {
+                codec: Codec::Aac,
+                from,
+                n
+            }
+        );
     }
 
     fn rand(&mut self) -> u32 {
@@ -2530,7 +2638,7 @@ impl Player {
             {
                 let end = at + h.len();
                 self.at = end;
-                if let Some(m) = self.dec.frame(&self.win[at..end], &mut self.pcm) {
+                if let Reply::Mp3(Some(m)) = call!(self, Op::Mp3Frame(Bytes::span(at..end))) {
                     (self.made, self.given) = (m.samples, 0);
                     self.took(m.channels, m.rate);
                     return true;
@@ -2596,8 +2704,8 @@ impl Player {
     #[must_use]
     pub fn meters(&self) -> [u8; 8] {
         match self.kind {
-            Kind::M4a if !self.m4a.alac => rp_mp3::meters_of(&self.aac.bands()),
-            Kind::Adts => rp_mp3::meters_of(&self.aac.bands()),
+            Kind::M4a if !self.m4a.alac => rp_mp3::meters_of(&self.ds.aac.1),
+            Kind::Adts => rp_mp3::meters_of(&self.ds.aac.1),
             // FLAC, WAV, ALAC and Ogg's codecs carry no spectrum here: the
             // frame's own samples
             Kind::Flac | Kind::Wav | Kind::Ogg | Kind::M4a => {
@@ -2605,16 +2713,36 @@ impl Player {
                 let chans = [&self.pcm[0][..n], &self.pcm[1][..n]];
                 rp_mp3::meters_of(&rp_aac::meter_bands(&chans[..self.channels.clamp(1, 2)]))
             }
-            _ => self.dec.meters(),
+            _ => rp_mp3::meters_of(&self.ds.mp3_bands),
         }
     }
 
-    /// How far through its file the song is, in thousandths (the seek
-    /// bar's place: exact for a constant bit rate, near for a variable).
+    /// How far through the song is, in thousandths of its time (the seek
+    /// bar's place). R1086 (the owner, 2026-12-24: "its still not syncing
+    /// properly with those lyric files"): it was the file's bytes gone, the
+    /// tag and its cover counted as music, so The Dance (a 317 KB cover)
+    /// began 6.6% in, its lyrics 15 s ahead. By the music's bytes only
+    /// where the file never says its length.
     #[must_use]
     pub fn part(&self) -> u16 {
-        let at = self.next.saturating_sub((self.have - self.at) as u64);
-        (at * 1000).checked_div(self.size).unwrap_or(0).min(1000) as u16
+        let whole = match self.kind {
+            Kind::Mp3 if self.counted == 0 => 0,
+            Kind::Adts | Kind::Unknown => 0,
+            _ => self.src_frames(),
+        };
+        let (at, of) = if whole > 0 && self.rate > 0 {
+            (
+                self.played * u64::from(self.rate),
+                whole * u64::from(self.rate().max(1)),
+            )
+        } else {
+            let at = self.next.saturating_sub((self.have - self.at) as u64);
+            (
+                at.saturating_sub(self.body),
+                self.size.saturating_sub(self.body),
+            )
+        };
+        (at * 1000).checked_div(of).unwrap_or(0).min(1000) as u16
     }
 
     /// Frames passed by undecoded.
@@ -3044,6 +3172,94 @@ mod tests {
         assert!(pcm.iter().all(|&v| v > 0));
     }
 
+    /// `p` fed from `file` until `done`, its sound (none kept after) given
+    /// to `heard`.
+    fn run_on(
+        p: &mut Player,
+        file: &[u8],
+        done: &mut dyn FnMut(&Player) -> bool,
+        heard: &mut dyn FnMut(&[i16]),
+    ) {
+        let mut buf = std::vec![0i16; 2 * 256];
+        while !p.ended() && !done(p) {
+            if let Some((at, room)) = p.wants() {
+                let at = at as usize;
+                let n = room.len().min(file.len() - at);
+                room[..n].copy_from_slice(&file[at..at + n]);
+                p.got(n);
+            }
+            let n = p.take(&mut buf);
+            heard(&buf[..2 * n]);
+        }
+    }
+
+    /// R1086 (the owner, 2026-12-24: The Dance's lyrics 15 s ahead): a song
+    /// behind a cover many times its own size stands at its start as it
+    /// starts, and at its half when half of it has played.
+    #[test]
+    fn a_big_cover_is_no_part_of_the_song() {
+        let first = id3v2_len(SONG);
+        let mut file = b"ID3\x03\0\0".to_vec();
+        let pad = 300_000usize;
+        file.extend([21, 14, 7, 0].map(|s| (pad >> s & 127) as u8));
+        file.resize(10 + pad, 0);
+        file.extend_from_slice(&SONG[first..]);
+        let mut p = std::boxed::Box::new(Player::new());
+        p.open(file.len() as u64);
+        run_on(&mut p, &file, &mut |p| p.played() > 0, &mut |_| {});
+        assert!(p.part() < 30, "at the start: {}", p.part());
+        let mut whole = 0;
+        run_on(&mut p, &file, &mut |_| false, &mut |s| {
+            whole += s.len() as u64 / 2
+        });
+        let mut p = std::boxed::Box::new(Player::new());
+        p.open(file.len() as u64);
+        run_on(&mut p, &file, &mut |p| p.played() >= whole / 2, &mut |_| {});
+        assert!(p.part().abs_diff(500) < 40, "halfway: {}", p.part());
+    }
+
+    /// A real song (`RP_SONG`), decoded whole, then sought to six places:
+    /// how far the time shown is from the sound that plays (its samples
+    /// looked for in the whole).
+    #[test]
+    #[ignore = "needs RP_SONG"]
+    fn a_real_song_s_clock_is_its_sound_s() {
+        let file = std::fs::read(std::env::var("RP_SONG").unwrap()).unwrap();
+        let mut whole = std::vec::Vec::new();
+        let mut p = std::boxed::Box::new(Player::new());
+        p.open(file.len() as u64);
+        run_on(&mut p, &file, &mut |p| p.played() > 0, &mut |s| {
+            whole.extend(s.iter().step_by(2).copied());
+        });
+        std::eprintln!("at the start: part {}, {} s long", p.part(), p.secs());
+        run_on(&mut p, &file, &mut |_| false, &mut |s| {
+            whole.extend(s.iter().step_by(2).copied());
+        });
+        for part in [50u16, 150, 300, 500, 700, 900] {
+            let mut p = std::boxed::Box::new(Player::new());
+            p.open(file.len() as u64);
+            run_on(&mut p, &file, &mut |p| p.played() > 1000, &mut |_| {});
+            assert!(p.seek(part));
+            let says = p.played() as i64;
+            let mut got = std::vec::Vec::new();
+            run_on(
+                &mut p,
+                &file,
+                &mut |p| p.played() as i64 > says + 30_000,
+                &mut |s| {
+                    got.extend(s.iter().step_by(2).copied());
+                },
+            );
+            let want = &got[20_000..20_400];
+            let at = whole.windows(400).position(|w| w == want);
+            let off = at.map(|a| (a as i64 - 20_000 - says) * 1000 / 44_100);
+            std::eprintln!(
+                "sought to {part}: shown {} ms, off by {off:?} ms",
+                says * 1000 / 44_100
+            );
+        }
+    }
+
     /// R763's gapless MP3: a song with LAME's Info frame first plays
     /// exactly the samples between the encoder's priming (plus the
     /// decoder's 529) and its padding; the tag frame is never heard.
@@ -3129,7 +3345,7 @@ mod tests {
     /// The whole file decoded at once, as the decoder's own example does:
     /// what the player is held to.
     fn whole(b: &[u8]) -> Vec<i16> {
-        let mut d = Decoder::new();
+        let mut d = rp_mp3::Decoder::new();
         let mut pcm = [[0i16; 1152]; 2];
         let mut out = Vec::new();
         let mut at = id3v2_len(b);

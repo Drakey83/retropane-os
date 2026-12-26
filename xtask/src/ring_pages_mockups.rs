@@ -194,6 +194,9 @@ fn answer_as(s: &mut rp_shell::Shell, player: &[u8], ms: u32) {
             }
             // covers painted for the previews (local/preview-covers, none
             // of them anyone's), one a song: "n offset", as the card's
+            // (R1067: none kept finished, so each is read here)
+            b"CARDART" => s.card_answer(true, &[7; 8]),
+            b"CARDARTPUT" => s.card_answer(true, b""),
             b"CARDCOVER" => {
                 let text = String::from_utf8_lossy(&words).into_owned();
                 let mut w = text.split(' ').map(|v| v.parse::<usize>().unwrap_or(0));

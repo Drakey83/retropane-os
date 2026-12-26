@@ -235,7 +235,10 @@ pub fn degrees_text(v: i32, pos: u8, neg: u8, out: &mut [u8; 16]) -> usize {
     for d in [1000, 100, 10, 1] {
         put(b'0' + (frac / d % 10) as u8, &mut n);
     }
-    put(0xB0, &mut n); // the degree sign (the shell's fonts draw it)
+    // the degree sign, as text has it (UTF-8)
+    for c in *b"\xC2\xB0" {
+        put(c, &mut n);
+    }
     put(b' ', &mut n);
     put(if v < 0 { neg } else { pos }, &mut n);
     n
@@ -492,11 +495,11 @@ mod tests {
             let k = degrees_text(v, p, n, &mut o);
             o[..k].to_vec()
         };
-        assert_eq!(t(47_611_600, b'N', b'S'), b"47.6116\xB0 N");
-        assert_eq!(t(-122_336_550, b'E', b'W'), b"122.3365\xB0 W");
-        assert_eq!(t(-33_868_800, b'N', b'S'), b"33.8688\xB0 S");
-        assert_eq!(t(0, b'N', b'S'), b"0.0000\xB0 N");
-        assert_eq!(t(180_000_000, b'E', b'W'), b"180.0000\xB0 E");
+        assert_eq!(t(47_611_600, b'N', b'S'), b"47.6116\xC2\xB0 N");
+        assert_eq!(t(-122_336_550, b'E', b'W'), b"122.3365\xC2\xB0 W");
+        assert_eq!(t(-33_868_800, b'N', b'S'), b"33.8688\xC2\xB0 S");
+        assert_eq!(t(0, b'N', b'S'), b"0.0000\xC2\xB0 N");
+        assert_eq!(t(180_000_000, b'E', b'W'), b"180.0000\xC2\xB0 E");
     }
 
     #[test]

@@ -159,6 +159,30 @@ than guarding against it. Details:
   (`getrandom`-like: blocks until ready, or "not ready" with a no-wait
   flag). Because boot waits, the normal case never blocks.
 
+**Source A is taken by its own interrupt** (2026-12-25, Claude's call, the
+owner's delegation 2026-11-30; quality audit C113, R888, R1099). Until then
+the loop waited for each tick itself, in slices: 4.0 to 4.8 s of the OS's
+loop a start (today-0271 to -0275), spread over up to 14 s, which a first
+join or station waited for.
+
+1. The 32 kHz channel's match interrupt stamps the tick, keeps the sample
+   in a 1,024-place ring and arms the next tick (`rp_hal_pxa27x::jitter`).
+   The loop only hashes what came. All 65,536 samples take 2 s.
+2. The credit, both health tests and the 65,536 samples stay as they were.
+   A sample across a missed tick is dropped, never counted; so is one the
+   full ring has no place for.
+3. A late interrupt adds the core's delay to the crystals' jitter; it is
+   credited nothing for it. That the credited rate still holds with the
+   OS's load is for R651's restart test to confirm.
+4. The channel shares its interrupt line with the soft run limit (channel
+   4), which is normally a FIQ. For those 2 s the line is an IRQ and the
+   limit is seen there, so a program stuck with IRQs masked meanwhile is
+   left to the hardware watchdog. The line leaves FIQ before the first
+   match is armed: a match met as a FIQ is a crash (emu-radios found it).
+5. Undrained for 2 s (a game's run) the sampler stops itself, and is
+   started again by the next pass. Four starts in a row with no sample and
+   the generator is refused, never credited short.
+
 ### R4. Carrying a seed across boots
 
 | | A. No seed file | **B. Seed file, mixed only (recommended)** | C. Seed file that counts |

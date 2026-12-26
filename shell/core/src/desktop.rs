@@ -106,6 +106,8 @@ impl Shell {
             Light::Light => rp_weather::settings::Appearance::Light,
             Light::Dark => rp_weather::settings::Appearance::Dark,
         };
+        self.kb.size = s.keys;
+        self.keys_let_go();
         self.dirty(Rect::new(0, 0, crate::W, H));
     }
 
@@ -267,24 +269,10 @@ impl Shell {
                 d.start_draw(f, cx);
             }
         });
-        if self.prog_field.is_some() {
-            let pressed = match self.pressed {
-                Some(crate::Target::Cap(i)) => Some(i),
-                _ => None,
-            };
-            let focus = match self.focus {
-                Some(crate::Target::Cap(i)) => Some(i),
-                _ => None,
-            };
-            self.kb.draw_named(
-                f,
-                (self.fonts.ui, self.fonts.label),
-                pressed,
-                focus,
-                crate::FOCUS,
-                b"DONE",
-            );
-        }
+        self.with_keys(|kb, face| {
+            kb.draw(f, face);
+            kb.draw_over(f, face);
+        });
     }
 
     /// What the keyboard types into: a desktop's Start menu while it is
@@ -445,7 +433,7 @@ impl Shell {
         if self.desk_start {
             // The keyboard, while the find line is typed.
             self.program_keyboard();
-            if let Some(a) = self.keyboard_touch(e) {
+            if let Some(a) = self.keyboard_touch(e).or_else(|| self.keyboard_key(e)) {
                 return Some(a);
             }
             // Start again, or Home: closed.
@@ -599,7 +587,19 @@ impl Shell {
                 self.intent = rp_app::INTENT_LIBRARY;
                 Action::OpenProgram(rp_app::system::MUSIC)
             }
-            Place::MusicLibrary => {
+            Place::MusicRadio if self.programs => {
+                self.intent = rp_app::INTENT_RADIO;
+                Action::OpenProgram(rp_app::system::MUSIC)
+            }
+            Place::Film(n) if self.programs => {
+                self.film_pick = Some(n);
+                Action::OpenProgram(rp_app::system::VIDEOS)
+            }
+            Place::Film(_) => {
+                self.tell_not_yet(b"Videos");
+                Action::Redraw
+            }
+            Place::MusicLibrary | Place::MusicRadio => {
                 self.tell_not_yet(b"Music");
                 Action::Redraw
             }
@@ -745,7 +745,14 @@ impl Shell {
             .borrow_mut()
             .as_mut()
             .map_or(rp_app::Reply::Nothing, |p| p.system(&s));
-        if reply != rp_app::Reply::Nothing {
+        // Motion the change started (Settings' App background tiles, made
+        // one a frame in the new lightness): its next step a frame later,
+        // as for an event's or an answer's (R1015: the reply was taken as
+        // a redraw alone, so one tile was made and nine waited for good).
+        if matches!(reply, rp_app::Reply::Animate | rp_app::Reply::Wait) {
+            self.prog_anim = Some(self.now.wrapping_add(self.program_step()));
+        }
+        if !matches!(reply, rp_app::Reply::Nothing | rp_app::Reply::Wait) {
             self.restate();
         }
     }

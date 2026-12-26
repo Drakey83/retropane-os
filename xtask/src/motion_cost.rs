@@ -22,7 +22,7 @@ use rp_mbx_render::{Layout, Mbx2dRenderer};
 use rp_shell::Input;
 
 /// A frame's price, microseconds, from the engine's work.
-fn price(s: &rp_mbx_render::FrameStats) -> u32 {
+pub(crate) fn price(s: &rp_mbx_render::FrameStats) -> u32 {
     let px = |n: u32, mpx: u32| n / mpx;
     s.blits * 6
         + px(s.px_copy, 32)
@@ -94,7 +94,8 @@ struct Kinds {
     /// Damage outside the list's window (px): the 2D frame's.
     outside_px: u32,
     /// Frames the built compose would leave to the 2D path
-    /// (`rp_graphics::compose::eligible`), and the last reason.
+    /// (`rp_graphics::compose::eligible`, and rows not ready:
+    /// [`Sorter::cold`]), and the last reason.
     by_2d: u32,
     why: Option<rp_graphics::compose::Why>,
 }
@@ -144,19 +145,48 @@ impl Kinds {
 struct Sorter {
     now: Vec<u32>,
     last: Vec<u32>,
+    /// Each content row's key as last drawn: the rows the 3D core keeps.
+    held: std::collections::HashMap<i32, u64>,
 }
 
 impl Sorter {
+    /// Whether over half of `frame`'s rows in `area` are new to the frames
+    /// before it: the 3D core leaves such a frame to the 2D engine
+    /// (`Why::Cold`), which `eligible` alone can't say (R1152: 24 of 24
+    /// "by the 3D core" for a list that never was). The first frame's rows
+    /// count as drawn: the image draws them while the list is still.
+    fn cold(
+        &mut self,
+        frame: &Frame,
+        win: rp_draw::Rect,
+        offset: i32,
+        area: rp_draw::Rect,
+    ) -> bool {
+        let c0 = i32::from(area.y) - i32::from(win.y) + offset;
+        let mut keys = vec![0u32; 2 * usize::from(area.h)];
+        let _ = rp_draw::changes::content_keys(frame, c0, &mut keys);
+        let first = self.held.is_empty();
+        let mut new = 0;
+        for (i, k) in keys.as_chunks::<2>().0.iter().enumerate() {
+            let k = u64::from(k[1]) << 32 | u64::from(k[0]);
+            new += usize::from(self.held.insert(c0 + i as i32, k) != Some(k));
+        }
+        !first && new > usize::from(area.h) / 2
+    }
+
     fn new() -> Self {
         Self {
             now: vec![0; 480 * 640],
             last: vec![0; 480 * 640],
+            held: std::collections::HashMap::new(),
         }
     }
 
     /// `frame`'s list sorted into [`Kinds`]; `None` without a list.
     fn sort(&mut self, frame: &Frame) -> Option<Kinds> {
         use rp_gfx::Rect as R;
+        let cold = rp_graphics::compose::eligible(frame)
+            .is_ok_and(|(win, offset, area)| self.cold(frame, win, offset, area));
         std::mem::swap(&mut self.now, &mut self.last);
         let layer = rp_gfx::layer::Layer::new(&mut self.now, 480, 640, 480)?;
         let mut cpu = rp_gfx::render::CpuRenderer::new(
@@ -180,6 +210,9 @@ impl Sorter {
         if let Err(why) = lit {
             k.by_2d = 1;
             k.why = Some(why);
+        } else if cold {
+            k.by_2d = 1;
+            k.why = Some(rp_graphics::compose::Why::Cold);
         }
         let mut tiles = std::collections::BTreeSet::new();
         for d in frame.dirty() {
@@ -785,7 +818,8 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
     if let Some(s) = shell.pim() {
         for k in 0..60u8 {
             let first = [b'A' + k % 26, b'a' + k / 26];
-            let last = [b'A' + ((u16::from(k) * 7) % 26) as u8, b'k'];
+            // ten a letter: a letter's card taller than the window (R1152)
+            let last = [b'A' + k / 10, b'k'];
             let _ = s.put(
                 Kind::Contact,
                 None,
@@ -1069,7 +1103,7 @@ fn print_3d(frames: &[Priced]) {
         sum.outside_px / n,
     );
     println!(
-        "    the built compose (rp_graphics::compose::eligible): {} of {n} frames by the 3D core{}",
+        "    the built compose (rp_graphics::compose::eligible, its rows ready): {} of {n} frames by the 3D core{}",
         n - sum.by_2d,
         sum.why.map_or(String::new(), |w| format!(
             ", the rest by the 2D path ({w:?})"
@@ -1094,3 +1128,282 @@ fn print_3d(frames: &[Priced]) {
 /// A moving frame: its 2D price (us), blits, the two-layer 3D price
 /// ([`price_3d`]) and its list's tile kinds ([`Sorter::sort`]).
 type Priced = (u32, u32, (u32, u32), Option<Kinds>);
+
+/// R1094 (the owner, 2026-12-24: "it shows two rows of dials with the second
+/// one glitching", "lyrics showed the incorrect last half of one line"):
+/// Music's dial and its lyrics moved as he moved them, through the image's
+/// shell and the 2D engine's model, each screen compared with the same
+/// frame drawn whole by a second renderer.
+///
+/// Iterate: the emulator's looks compare a picture with one kept by hand;
+/// here the screen is its own reference, so any page can be walked through
+/// hundreds of frames with nothing kept, in seconds.
+#[cfg(test)]
+mod stale {
+    use super::*;
+
+    struct Rig {
+        gpu: Mbx2dRenderer<Bus, Mem>,
+        mem: model::Shared,
+        shown: Option<rp_weather::maplayers::Look>,
+        window: Option<rp_app::aurora::Backdrop>,
+    }
+
+    impl Rig {
+        fn new(wall: &[u8]) -> Self {
+            let mem = model::memory();
+            let mut gpu = Mbx2dRenderer::new(
+                Bus::new(mem.clone()),
+                Mem(mem.clone()),
+                Layout::X51V,
+                || 0,
+                1,
+            );
+            gpu.set_pics(crate::emu::preview_pics());
+            rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+            Self {
+                gpu,
+                mem,
+                shown: None,
+                window: None,
+            }
+        }
+
+        fn draw(&mut self, shell: &rp_shell::Shell, wall: &[u8], f: &Frame) -> Vec<u16> {
+            crate::emu::backdrop(&mut self.gpu, shell, wall, None, &mut self.shown);
+            crate::emu::window_backdrop(&mut self.gpu, &self.mem, shell, f, &mut self.window);
+            self.gpu.draw(f);
+            while !self.gpu.poll() {}
+            let at = self.gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+            let base = ((at & 0x7F_FFFF) * 16) as usize;
+            self.mem.borrow()[base..base + rp_mbx_render::SCREEN_BYTES]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes(*p))
+                .collect()
+        }
+    }
+
+    /// `app` open, `steps` played (an input, or a tick alone, and whether
+    /// something of the shell's own is marked): every frame alike.
+    fn walk(name: &str, app: impl rp_app::Program + 'static, steps: &[(Option<Input>, bool)]) {
+        let wall = vec![0u8; 480 * 640 * 2];
+        let (mut a, mut b) = (Rig::new(&wall), Rig::new(&wall));
+        let mut shell =
+            rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+        shell.use_backdrops(true);
+        shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+        shell.give_pics(crate::emu::preview_pics());
+        shell.open_program(Box::leak(Box::new(app)));
+        let mut f = Frame::new();
+        let mut now = 1000u32;
+        let (mut wrong, mut moved) = (0, 0);
+        let mut last = Vec::new();
+        for (k, (input, own)) in [(None, false); 40].iter().chain(steps).enumerate() {
+            if let Some(i) = input {
+                let _ = shell.input(*i);
+            }
+            now += 33;
+            let _ = shell.tick(now);
+            if *own {
+                shell.set_battery(rp_shell::Battery {
+                    mv: 3900,
+                    level: 80 - (k % 3) as u8 * 20,
+                    docked: false,
+                });
+            }
+            if !shell.needs_frame() {
+                continue;
+            }
+            shell.frame(&mut f);
+            assert!(!f.overflowed(), "{name} {k}: the frame is full");
+            let got = a.draw(&shell, &wall, &f);
+            f.damage(rp_draw::Rect::new(0, 0, 480, 640));
+            let want = b.draw(&shell, &wall, &f);
+            if k < 40 {
+                continue;
+            }
+            moved += u32::from(last != want);
+            if k % 25 == 0 {
+                let rgb: Vec<u8> = got.iter().flat_map(|p| crate::emu::shown_565(*p)).collect();
+                let _ = std::fs::write(
+                    format!("../target/stale-{}-{k}.png", name.replace(' ', "-")),
+                    crate::ui_preview::png_rgb(480, 640, &rgb),
+                );
+            }
+            last.clone_from(&want);
+            let off: Vec<usize> = (0..got.len()).filter(|&i| got[i] != want[i]).collect();
+            if !off.is_empty() {
+                wrong += 1;
+                let xs = off.iter().map(|i| i % 480);
+                let ys = off.iter().map(|i| i / 480);
+                println!(
+                    "{name} step {k}: {} px stale, x {:?}..{:?}, y {:?}..{:?}",
+                    off.len(),
+                    xs.clone().min(),
+                    xs.max(),
+                    ys.clone().min(),
+                    ys.max()
+                );
+            }
+        }
+        println!("{name}: {moved} frames changed the screen");
+        assert!(moved > 20, "{name}: it never moved");
+        assert_eq!(wrong, 0, "{name}: frames with stale pixels");
+    }
+
+    fn music() -> rp_app_music::MusicApp {
+        rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT)
+    }
+
+    /// The Music app with its player answering each second, up to 60 ms
+    /// late, as the X51v's does: without it the song stands still 1.5 s in.
+    struct Sung {
+        app: rp_app_music::MusicApp,
+        next: u32,
+    }
+
+    impl rp_app::Program for Sung {
+        fn title(&self) -> &'static str {
+            self.app.title()
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            self.app.softkeys()
+        }
+        fn accent(&self) -> Option<rp_app::Argb> {
+            self.app.accent()
+        }
+        fn over_wallpaper(&self) -> bool {
+            self.app.over_wallpaper()
+        }
+        fn shows_radios(&self) -> bool {
+            self.app.shows_radios()
+        }
+        fn quick(&self) -> bool {
+            self.app.quick()
+        }
+        fn draw(&mut self, f: &mut Frame, cx: &rp_app::Ctx) {
+            self.app.draw(f, cx);
+        }
+        fn event(&mut self, e: rp_app::Event, cx: &rp_app::Ctx) -> rp_app::Reply {
+            if cx.ms >= self.next {
+                let late = self.next / 1000 * 23 % 60;
+                self.app
+                    .show_music_sung(cx.ms.saturating_sub(1000 + late), cx.ms);
+                self.next += 1000;
+            }
+            self.app.event(e, cx)
+        }
+    }
+
+    #[test]
+    fn the_dial_turned_leaves_nothing_old() {
+        let page = b"T\t1900\t0\t50\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n\
+            G\t0\tLo-fi\nG\t7\tJazz\nG\t30\tRock\nG\t33\tTalk\nG\t94\tFolk\n";
+        for needle in [0, 30, 900] {
+            let mut p = music();
+            p.show_music_tuner(page, needle, &[]);
+            let y = 300;
+            let mut steps = Vec::new();
+            for sweep in 0..4 {
+                let x = |i: i32| (240 + if sweep % 2 == 0 { -i * 7 } else { i * 7 }) as u16;
+                steps.push((Some(Input::PenDown { x: 240, y }), false));
+                for i in 1..=30 {
+                    steps.push((Some(Input::PenMove { x: x(i), y }), i % 5 == 0));
+                }
+                steps.push((Some(Input::PenUp { x: x(30), y }), false));
+                steps.extend([(None, false); 40]);
+            }
+            walk(&format!("dial at {needle}"), p, &steps);
+        }
+    }
+
+    #[test]
+    fn the_lyrics_sung_leave_nothing_old() {
+        const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n";
+        const PLAYER: &[u8] = b"P 0 0 214\nQ 0 \n";
+        let mut lrc = String::new();
+        for i in 0..60 {
+            let words = [
+                "short",
+                "a longer line of made up words here",
+                "middling words",
+            ][i % 3];
+            lrc += &format!("[00:{:02}.{:02}]{words} {i}\n", i / 2, i % 2 * 50);
+        }
+        let mut p = music();
+        p.show_music_app(rp_app_music::Tab::Now, LIB, PLAYER);
+        p.show_music_lyrics(
+            b"Blue Hour\nNorthwind\nHarbor Lights\n0 - -\n",
+            lrc.as_bytes(),
+            true,
+        );
+        let steps: Vec<_> = (0..300).map(|k| (None, k % 7 == 0)).collect();
+        walk("lyrics", Sung { app: p, next: 1000 }, &steps);
+    }
+
+    /// R1062: what one step of the lyrics' roll asks of the engine, and the
+    /// letters it has to make: the lines' fading must draw with letters
+    /// already made, or every step makes the page's again.
+    #[test]
+    fn a_step_of_the_lyrics_makes_few_letters() {
+        const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n";
+        const PLAYER: &[u8] = b"P 0 0 214\nQ 0 \n";
+        let mut lrc = String::new();
+        for i in 0..40 {
+            let words = ["Blue hour, hold the light", "a bell across the bay"][i % 2];
+            lrc += &format!("[{:02}:{:02}.00]{words}\n", i * 4 / 60, i * 4 % 60);
+        }
+        let mut p = music();
+        p.show_music_app(rp_app_music::Tab::Now, LIB, PLAYER);
+        let words = b"Blue Hour\nNorthwind\nHarbor Lights\n0 - -\n";
+        p.show_music_lyrics(words, lrc.as_bytes(), true);
+        let wall = vec![0u8; 480 * 640 * 2];
+        let mut a = Rig::new(&wall);
+        let mut shell =
+            rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+        shell.use_backdrops(true);
+        shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+        shell.give_pics(crate::emu::preview_pics());
+        shell.open_program(Box::leak(Box::new(Sung { app: p, next: 1000 })));
+        let mut f = Frame::new();
+        let (mut n, mut worst, mut all) = (0u32, 0, [0u64; 5]);
+        let film = std::env::var_os("RP_LYRICS_FILM").map(std::path::PathBuf::from);
+        for k in 0..900u32 {
+            let _ = shell.tick(1000 + k * 16);
+            if !shell.needs_frame() {
+                continue;
+            }
+            shell.frame(&mut f);
+            let got = a.draw(&shell, &wall, &f);
+            if k < 200 {
+                continue;
+            }
+            let s = a.gpu.last;
+            n += 1;
+            worst = worst.max(s.glyphs);
+            for (t, v) in all.iter_mut().zip([
+                s.glyphs,
+                s.atlases,
+                price(&s),
+                s.blits,
+                s.px_text + s.px_blend + s.px_copy,
+            ]) {
+                *t += u64::from(v);
+            }
+            if let Some(d) = &film {
+                let rgb: Vec<u8> = got.iter().flat_map(|p| crate::emu::shown_565(*p)).collect();
+                let png = crate::ui_preview::png_rgb(480, 640, &rgb);
+                std::fs::write(d.join(format!("{k:04}.png")), png).unwrap();
+            }
+        }
+        let [glyphs, atlases, us, blits, px] = all.map(|t| t / u64::from(n.max(1)));
+        assert!(n > 60, "the page rolled in {n} frames");
+        assert!(glyphs < 12, "{glyphs} letters made a frame");
+        println!(
+            "lyrics: {n} frames in 11.2 s; a frame: {glyphs} letters made (worst {worst}), \
+             {atlases} colors, {blits} blits, {px} px, priced {us} us"
+        );
+    }
+}

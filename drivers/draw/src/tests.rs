@@ -16,6 +16,7 @@ static FONT: Font = Font {
     glyphs: &[A],
     glow: None,
     glows: false,
+    more: None,
 };
 
 #[test]
@@ -61,6 +62,29 @@ fn a_full_frame_drops_and_says_so() {
     assert_eq!(f.cmds().count(), MAX_CMDS);
     f.clear();
     assert!(!f.overflowed() && f.cmds().count() == 0);
+}
+
+#[test]
+fn what_lies_behind_the_keyboard_takes_no_command() {
+    let mut f = Frame::new();
+    let fill = |y| Cmd::Fill {
+        r: Rect::new(0, y, 9, 9),
+        color: 0,
+    };
+    f.hide_below(Some(392));
+    f.push(fill(392));
+    f.text(0, 420, &FONT, 0, b"AA");
+    assert_eq!(f.cmds().count(), 0);
+    // partly over it: kept (the clip cuts it)
+    f.push(fill(391));
+    f.text(0, 396, &FONT, 0, b"AA");
+    assert_eq!(f.cmds().count(), 2);
+    f.hide_below(None);
+    f.push(fill(392));
+    f.hide_below(Some(1));
+    f.clear();
+    f.push(fill(392));
+    assert_eq!(f.cmds().count(), 1, "a new frame takes all");
 }
 
 #[test]
@@ -257,6 +281,7 @@ fn text_bounds_hold_a_glyph_left_of_its_pen() {
         glyphs: &GLYPHS,
         glow: None,
         glows: false,
+        more: None,
     };
     let mut f = Frame::new();
     f.text(300, 100, &CLOUD, 0xFFFF_FFFF, b"A");
@@ -339,6 +364,73 @@ fn tint_is_one_command_and_the_guard_finds_a_fill_through_a_panel() {
             ..
         })
     ));
+}
+
+/// A coverage picture turns with the look as lettering does (R1103: Songs'
+/// letters stayed white on the light glass).
+#[test]
+fn a_coverage_picture_is_mapped_as_text() {
+    let mut f = Frame::new();
+    let pic = pics::Pic::of_record([1; 8]);
+    let (x, y, color) = (1, 2, 0xFFF0_F2F4);
+    f.push(Cmd::Cover { x, y, pic, color });
+    f.map_colors(|c, text| if text { 0xFF00_0000 } else { c });
+    assert!(matches!(
+        f.cmds().next(),
+        Some(Cmd::Cover {
+            color: 0xFF00_0000,
+            ..
+        })
+    ));
+}
+
+/// R1147: a word on the lit panel is kept; one beside it, and one on a
+/// panel laid over it since, are not.
+#[test]
+fn only_the_words_on_a_lit_panel_are_kept() {
+    static LIT: PanelArt = PanelArt {
+        radius: 8,
+        rows: &[0xFF12_3456; 64],
+        top: [0; 2],
+        bottom: [0; 2],
+        side: 0,
+        corners: [&DOT, &DOT, &DOT, &DOT],
+        frost: false,
+        xf: Xf::NONE,
+    };
+    static OTHER: PanelArt = PanelArt {
+        rows: &[0xFF65_4321; 64],
+        ..LIT
+    };
+    static DOT: Image = Image {
+        w: 1,
+        h: 1,
+        px: &[0],
+    };
+    let mut f = Frame::new();
+    let mark = |f: &mut Frame, x| f.tint(Rect::new(x, 20, 4, 4), 1);
+    let panel = |f: &mut Frame, x, art| {
+        f.push(Cmd::Panel {
+            r: Rect::new(x, 10, 100, 40),
+            art,
+            cut: 0,
+            left: 0,
+        });
+    };
+    panel(&mut f, 0, &LIT);
+    mark(&mut f, 50);
+    mark(&mut f, 150);
+    panel(&mut f, 40, &OTHER);
+    mark(&mut f, 60);
+    f.keep_on(0, |a| core::ptr::eq(a.rows, LIT.rows), |_| 2);
+    let got: Vec<Argb> = f
+        .cmds()
+        .filter_map(|c| match c {
+            Cmd::Tint { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got, [2, 1, 1]);
 }
 
 /// R756: the fill guard counts only what a command can touch, its rect
@@ -534,6 +626,7 @@ fn a_words_glow_is_its_own_glyphs_round_it_inside_its_bounds() {
         glyphs: &[A],
         glow: None,
         glows: true,
+        more: None,
     };
     // a plain font, or a clear word: none
     assert_eq!(glow_ring(&FONT, 0xFFFF_FFFF, b"AA"), None);
@@ -585,6 +678,7 @@ fn glow_words_swaps_to_the_twin_unless_skipped_and_adds_nothing() {
         glyphs: &[A],
         glow: None,
         glows: true,
+        more: None,
     };
     static PLAIN: Font = Font {
         line: 10,
@@ -593,6 +687,7 @@ fn glow_words_swaps_to_the_twin_unless_skipped_and_adds_nothing() {
         glyphs: &[A],
         glow: Some(&TWIN),
         glows: false,
+        more: None,
     };
     let mut f = Frame::new();
     f.text(0, 20, &PLAIN, 0xFFFF_FFFF, b"A");
@@ -661,4 +756,152 @@ fn a_long_panel_past_the_top_keeps_its_rows() {
     }
     assert_ne!(keys(400, 10, 4_000), keys(400, 10, 4_001));
     assert_ne!(keys(400, 10, 4_000), keys(400, 11, 4_000));
+}
+
+/// A letter kept in 16 steps, two pixels a byte, its rows run on: every row
+/// is the byte-a-pixel glyph's through [`step16`], its glow the same shape,
+/// and one cut short is refused, never read past.
+#[test]
+fn a_letter_of_two_pixels_a_byte_reads_as_its_own_steps() {
+    for (w, h) in [(1u8, 1u8), (3, 5), (7, 4), (8, 3), (11, 13)] {
+        let n = usize::from(w) * usize::from(h);
+        let full: std::vec::Vec<u8> = (0..n).map(|i| (i * 73 + 29) as u8).collect();
+        let half: std::vec::Vec<u8> = full
+            .chunks(2)
+            .map(|p| ((step16(p[0]) / 17) << 4) | p.get(1).map_or(0, |&c| step16(c) / 17))
+            .collect();
+        let steps: std::vec::Vec<u8> = full.iter().map(|&c| step16(c)).collect();
+        let g = |cover: std::vec::Vec<u8>, sub| Glyph {
+            w,
+            h,
+            left: 0,
+            top: 0,
+            advance: w,
+            cover: std::boxed::Box::leak(cover.into_boxed_slice()),
+            sub,
+        };
+        let short = g(half[..half.len() - 1].to_vec(), HALF);
+        let (a, b) = (g(half, HALF), g(steps, 0));
+        assert!(a.whole() && b.whole() && !short.whole());
+        let (mut x, mut y) = ([0u8; 64], [0u8; 64]);
+        for r in 0..usize::from(h) {
+            assert!(a.row_into(r, &mut x) && b.row_into(r, &mut y));
+            assert_eq!(x, y, "{w} x {h}, row {r}");
+            assert!(!short.row_into(r, &mut x));
+        }
+        assert!(!a.row_into(usize::from(h), &mut x));
+        let mut r = 0;
+        while a.glow_row(r, &mut x) {
+            assert!(b.glow_row(r, &mut y));
+            assert_eq!(x, y, "{w} x {h}, glow row {r}");
+            r += 1;
+        }
+        assert_eq!(r, usize::from(h) + 2 * usize::from(GLOW_PAD));
+    }
+}
+
+/// [`char_at`] reads what Rust's own decoder reads, and any bytes at all
+/// are walked to their end, a step of one to four bytes at a time.
+#[test]
+fn characters_read_as_utf_8_and_any_bytes_end() {
+    for c in (1..=0x7F).chain(0xA0..=0x2FFF).chain(0x1_F600..0x1_F610) {
+        let c = char::from_u32(c).unwrap();
+        let mut b = [0u8; 4];
+        let t = c.encode_utf8(&mut b).as_bytes();
+        assert_eq!(char_at(t), (u32::from(c), t.len()));
+        // cut short: no letter, and nothing past its end
+        for n in 1..t.len() {
+            assert_eq!(char_at(&t[..n]), (0, n));
+        }
+    }
+    assert_eq!(char_at(&[]), (0, 0));
+    assert_eq!(char_at(&[0x80]), (0x80, 1), "the fonts' middle dot");
+    assert_eq!(char_at(&[0xE0, 0x80, 0x80]), (0, 3), "an overlong one");
+    let mut seed = 0x1234_5678u32;
+    for _ in 0..20_000 {
+        let mut t = [0u8; 9];
+        for b in &mut t {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *b = (seed >> 24) as u8;
+        }
+        let mut at = 0;
+        while at < t.len() {
+            let n = char_at(&t[at..]).1;
+            assert!((1..=4).contains(&n) && at + n <= t.len());
+            at += n;
+        }
+    }
+}
+
+/// A letter past ASCII is its plain letter with its own part on it, one
+/// box round both; a font without them takes a byte a glyph as before.
+#[test]
+fn an_accented_letter_is_its_plain_one_with_its_accent() {
+    static O: [Glyph; 1] = [Glyph {
+        w: 3,
+        h: 2,
+        left: 1,
+        top: 2,
+        advance: 5,
+        cover: &[0x12, 0x34, 0x56],
+        sub: HALF,
+    }];
+    // an accent 2 px wide, two rows over the letter; a sign of its own
+    static M: More = More {
+        codes: &[0xA9, 0xF6],
+        extras: &[
+            Extra {
+                at: 0,
+                w: 1,
+                h: 1,
+                left: 0,
+                top: 1,
+                advance: 7,
+                base: 0,
+            },
+            Extra {
+                at: 1,
+                w: 2,
+                h: 1,
+                left: 0,
+                top: 4,
+                advance: 5,
+                base: b'o',
+            },
+        ],
+        cover: &[0xF0, 0xAB],
+    };
+    static F: Font = Font {
+        line: 6,
+        ascent: 5,
+        first: b'o',
+        glyphs: &O,
+        glow: None,
+        glows: false,
+        more: Some(&M),
+    };
+    let t = "oö©ż".as_bytes();
+    assert_eq!(F.width(t), 5 + 5 + 7, "a letter it lacks takes nothing");
+    let l: std::vec::Vec<Letter> = F.letters(t).map(|(_, l)| l).collect();
+    assert_eq!(l.len(), 3);
+    let o = l[1];
+    assert_eq!((o.w, o.h, o.left, o.top, o.advance), (4, 4, 0, 4, 5));
+    let mut rows = [[0u8; 4]; 4];
+    for (y, r) in rows.iter_mut().enumerate() {
+        assert!(o.row_into(y, r));
+    }
+    let v = |s: [u8; 4]| s.map(|c| c * 17);
+    assert_eq!(
+        rows,
+        [
+            v([10, 11, 0, 0]),
+            v([0; 4]),
+            v([0, 1, 2, 3]),
+            v([0, 4, 5, 6])
+        ]
+    );
+    assert!(!o.row_into(4, &mut rows[0]) && !o.row_into(0, &mut [0; 3]));
+    assert_eq!(F.width(&t[..2]), 5, "a letter cut in half takes nothing");
+    let plain = Font { more: None, ..F };
+    assert_eq!(plain.width("oö".as_bytes()), 5);
 }

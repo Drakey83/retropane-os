@@ -132,16 +132,23 @@ impl Reference {
     }
 }
 
+/// How much further below the reference the engine may land. It cuts both
+/// of a blend's products before the sum (R135, measured on the X51v), the
+/// reference after it, so each blend is up to a level low and never high,
+/// and a stack of them adds up: one more is enough for every scene here but
+/// the text on a tinted panel over a backdrop picture, which needs two.
+const CUT_LOW: u32 = 2;
+
 /// Every pixel of the 16-bit screen `got` (widened) a truncation of the
 /// 32-bit reference within `tol` per channel: between `want - tol` and
-/// `want + tol`, each truncated to the channel's bits. Reports the first
-/// that isn't.
+/// `want + tol`, each truncated to the channel's bits, and [`CUT_LOW`] more
+/// below. Reports the first that isn't.
 fn same(got: &[u32], want: &[u32], tol: u32) -> Result<(), std::string::String> {
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         if [(0, 5), (8, 6), (16, 5)].iter().any(|&(sh, bits)| {
             let lost = 8 - bits;
             let (g, w) = ((g >> sh) & 0xFF, (w >> sh) & 0xFF);
-            let lo = w.saturating_sub(tol) >> lost;
+            let lo = w.saturating_sub(tol + CUT_LOW) >> lost;
             let hi = (w + tol).min(255) >> lost;
             !(lo..=hi).contains(&(g >> lost))
         }) {
@@ -203,6 +210,7 @@ static FONT: Font = Font {
     glyphs: &GLYPHS,
     glow: None,
     glows: false,
+    more: None,
 };
 
 /// A glass panel: rows darkening down, a lit rim, corners of their own.
@@ -1048,21 +1056,152 @@ fn every_flip_is_written_in_the_blanking() {
     let lines = r.parts().0.regs.flip_lines.clone();
     assert!(lines.len() >= 3, "{lines:?}");
     for l in &lines {
-        // The panel's 640 shown lines end at 639 (`X51V_60HZ`): not the
-        // constant under test.
+        // Whole on the X51v (night-2700g-edge): not the constant under test.
         assert!(
-            (640..=644).contains(l),
+            matches!(l, 643 | 644 | 0..=2),
             "a flip written at line {l}: {lines:?}"
         );
     }
     assert_eq!(r.late_flips, 0);
 }
 
+/// R135: (source, destination, result) of run night-2700g-line's raw log:
+/// source alphas 0, 1, 2, 63, 127, 128, 129, 200, 254 and 255.
+const OVER_ON_THE_X51V: [(u32, u32, u32); 10] = [
+    (0x00AF_50FA, 0xFFA4_8136, 0xFFA4_8136),
+    (0x01AB_11D2, 0xFFE3_8AE9, 0xFFE2_89E8),
+    (0x027E_FAF8, 0xFF46_2A5E, 0xFF45_2A5E),
+    (0x3F5F_236E, 0xFF3C_870A, 0xFF44_6D22),
+    (0x7F09_3943, 0xFFB4_0843, 0xFF5E_2042),
+    (0x8040_78F5, 0xFFED_908C, 0xFE95_83C0),
+    (0x81EE_A419, 0xFFC8_2F3D, 0xFEDA_6A2A),
+    (0xC8AE_3CAF, 0xFF71_3FC2, 0xFEA0_3CB2),
+    (0xFE1E_5AA0, 0xFF14_4F34, 0xFE1D_599F),
+    (0xFFE2_12FF, 0xFF15_84D6, 0xFFE2_12FF),
+];
+
+#[test]
+fn over_is_the_x51vs() {
+    for (s, d, out) in OVER_ON_THE_X51V {
+        assert_eq!(model::over(s, d), out, "{s:08x} over {d:08x}");
+    }
+}
+
+#[test]
+fn each_frames_end_raises_the_line_once_its_fence_is_in() {
+    // V17: off, no edge; on, one for each frame, also when something (a
+    // core reset, the 3D core's set-up) took the enables away between two,
+    // and for a frame the engine is still at when the CPU first looks.
+    let (mut r, _) = gpu();
+    r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));
+    assert!(r.poll());
+    assert_eq!(r.parts().0.regs.edges, 0);
+    r.end_on_line(true);
+    for k in 1..=4u32 {
+        if k == 3 {
+            r.parts().0.regs.write32(MBX + reg::ENABLE, 0x0004);
+        }
+        r.parts().0.regs.hold = true;
+        r.draw(&fill_frame(
+            Rect::new(0, 600, 480, 40),
+            0xFF00_0000 | (k * 0x20_2020),
+        ));
+        assert!(!r.poll(), "the engine is still at it");
+        assert_eq!(r.parts().0.regs.edges, k - 1);
+        r.parts().0.regs.run_held();
+        assert_eq!(r.parts().0.regs.edges, k, "one edge a frame");
+        assert!(r.poll(), "the line woke the CPU with the fence in");
+    }
+    assert_eq!(
+        r.parts().0.regs.reg(MBX + reg::ENABLE),
+        0x8404,
+        "the 3D core's enable kept"
+    );
+    r.end_on_line(false);
+    assert_eq!(r.parts().0.regs.reg(MBX + reg::ENABLE), 0x0004);
+}
+
+#[test]
+fn a_posted_flip_lands_at_line_643_and_the_cpu_does_not_wait() {
+    // R610: the scan mid-refresh; the flip returns with the scan where it
+    // was (not one look at it), the old picture still shown; the chip takes
+    // the list at line 643 and the new picture shows.
+    const AT: usize = 0x0083_2800;
+    let (mut r, mem) = gpu_ticking(1000);
+    r.post_flips(Some(AT));
+    r.parts().0.regs.scan_step = 7;
+    for c in [0xFFFF_0000u32, 0xFF00_FF00, 0xFF00_00FF] {
+        r.hold = true;
+        r.draw(&fill_frame(Rect::new(0, 600, 480, 40), c));
+        while r.landed().is_none() {
+            r.poll();
+        }
+        while !(100..300).contains(&r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM)) {}
+        let (before, line) = (shown(&mut r, &mem), r.parts().0.regs.scan_line());
+        r.parts().0.regs.flip_lines.clear();
+        assert!(r.post_flip() && r.flip_posted());
+        assert_eq!(r.parts().0.regs.scan_line(), line, "the CPU waited");
+        assert_eq!(shown(&mut r, &mem), before, "shown before the blanking");
+        while r.parts().0.regs.flip_lines.is_empty() {
+            let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+        }
+        assert_eq!(r.parts().0.regs.flip_lines, [643]);
+        assert_eq!(shown(&mut r, &mem)[620 * 480 + 9], c & 0x00FF_FFFF);
+    }
+    assert_eq!(r.late_flips, 0);
+}
+
+#[test]
+fn a_written_flip_is_never_undone_by_one_still_posted() {
+    // A flip posted, then another written: the plane must end on the last.
+    const AT: usize = 0x0083_2800;
+    let (mut r, mem) = gpu_ticking(1000);
+    r.parts().0.regs.scan_step = 7;
+    r.post_flips(Some(AT));
+    r.hold = true;
+    r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));
+    while r.landed().is_none() {
+        r.poll();
+    }
+    assert!(r.post_flip());
+    r.hold = false;
+    r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFF00_FF00));
+    while !r.poll() {}
+    for _ in 0..200 {
+        let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+    }
+    assert_eq!(shown(&mut r, &mem)[620 * 480 + 9], 0x0000_FF00);
+}
+
+#[test]
+fn an_opening_in_depth_takes_back_a_flip_still_posted() {
+    // Picture 1 posted at line 643 itself (it would land a refresh later),
+    // then picture 0 written by the CPU, as an opening's planes are: the
+    // posted one must not land over it.
+    let (mut r, _) = gpu_ticking(1000);
+    r.parts().0.regs.scan_step = 1;
+    r.post_flips(Some(0x0083_2800));
+    while r.parts().0.regs.scan_line() != 643 {
+        let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+    }
+    r.landed = Some(1);
+    assert!(r.post_flip());
+    r.depth_next = true;
+    r.present(0);
+    for _ in 0..1300 {
+        let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
+    }
+    let g = r.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+    assert_eq!((g & 0x7F_FFFF) as usize * 16, Layout::X51V.screens[0]);
+}
+
 #[test]
 fn a_scan_that_never_reaches_the_blanking_flips_late_and_counts_it() {
-    // The scan stuck at line 0 (a stopped display): each flip waits a
+    // The scan stuck at line 320 (a stopped display): each flip waits a
     // refresh at most, then is written anyway, counted.
     let (mut r, _) = gpu();
+    r.parts().0.regs.scan_step = 320;
+    let _ = r.parts().0.regs.read32(rp_drv_mbx_display::reg::DVLNUM);
     r.parts().0.regs.scan_step = 645;
     r.parts().0.regs.flip_lines.clear();
     r.draw(&fill_frame(Rect::new(0, 600, 480, 40), 0xFFFF_0000));
@@ -1529,6 +1668,7 @@ fn big_font(n: usize, seed: u8) -> &'static Font {
         glyphs: std::boxed::Box::leak(glyphs.into_boxed_slice()),
         glow: None,
         glows: false,
+        more: None,
     }))
 }
 
@@ -1659,6 +1799,68 @@ fn a_full_picture_cache_evicts_the_oldest_picture_not_the_whole_cache() {
         );
         same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap();
     }
+}
+
+/// A list's edge fade (R1111: the volume over a film, a wrong band across
+/// the list for as long as it was up): its two ramps and the page set aside
+/// are three pictures, and room made for one when this frame's own pictures
+/// fill the cache took the place of another already in hand.
+#[test]
+fn a_fade_with_the_picture_cache_full_has_its_own_ramps() {
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let pic = |w: u16, h: u16, k: u32| -> &'static Image {
+        let px: &'static [u32] = Box::leak(
+            (0..u32::from(w) * u32::from(h))
+                .map(|i| 0xFF00_0000 | ((i % 251) << 16) | ((k * 60) << 8) | (i % 7))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
+        Box::leak(Box::new(Image { w, h, px }))
+    };
+    // 100 KB drawn once, then 150 and 130 KB beside the fade: the first
+    // gives its place to a ramp, and nothing is left for the next.
+    let (a, b, c) = (pic(200, 125, 1), pic(250, 150, 2), pic(200, 162, 3));
+    let frame = |imgs: &[&'static Image], fade: bool| {
+        let mut f = Frame::new();
+        f.clear();
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 640),
+            color: 0xFF10_2030,
+        });
+        for (k, &img) in imgs.iter().enumerate() {
+            f.push(Cmd::Image {
+                x: 20 + k as u16 * 10,
+                y: 20 + k as u16 * 200,
+                img,
+            });
+        }
+        if fade {
+            f.push(Cmd::Fill {
+                r: Rect::new(8, 500, 464, 96),
+                color: 0xFFB0_B0A8,
+            });
+            for (y, up) in [(500, true), (564, false)] {
+                f.push(Cmd::Fade {
+                    r: Rect::new(8, y, 464, 32),
+                    dim: 0,
+                    up,
+                });
+            }
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        f
+    };
+    for f in [
+        frame(&[a, b], false),
+        frame(&[b, c], true),
+        frame(&[b, c], true),
+    ] {
+        r.draw(&f);
+        assert!(r.poll());
+        same(&shown(&mut r, &mem), &cpu.draw(&f), 3).unwrap();
+    }
+    assert_eq!((r.stalls, r.refused), (0, 0));
 }
 
 /// An app's own window (R201): with a floor every command still matches
@@ -2412,6 +2614,60 @@ fn an_aero_corner_has_the_frost_inside_its_curve_and_the_wallpaper_outside() {
     assert!(near(v[101 * 480 + 110], green));
 }
 
+/// The owner's photo of kit 20 (2026-12-25, "the rounded edges on these
+/// buttons show their true right angles very easily"): what a page drew
+/// round a pane stays outside each corner's curve. The backdrop was put
+/// back there, a dark wedge at each corner over anything but the bare
+/// backdrop: a page's wash, a card under a key.
+#[test]
+fn a_corner_leaves_what_is_drawn_outside_its_curve() {
+    let (mut r, mem) = gpu();
+    let frost = [0x07E0u16; W as usize];
+    for y in 0..H {
+        r.frost_row(y, &frost);
+    }
+    let wash = 0xFFC0_C0C8u32;
+    let panel = |r: Rect| Cmd::Panel {
+        r,
+        art: &FROSTED_CURVE,
+        cut: 0,
+        left: 0,
+    };
+    let (card, key) = (Rect::new(40, 60, 400, 300), Rect::new(42, 160, 180, 40));
+    for floor in [false, true] {
+        let mut f = Frame::new();
+        if floor {
+            f.set_floor(Some((Rect::new(0, 0, W, H), 0xFF20_4060, 0xFF20_4060)));
+        }
+        f.push(Cmd::Tint {
+            r: Rect::new(0, 0, W, H),
+            color: wash,
+        });
+        f.push(panel(card));
+        // (a mark over the card, to tell it from the frost: 2 px from its
+        // side, where a volume key lies 8 px from its sheet's)
+        f.push(Cmd::Tint {
+            r: Rect::new(41, 100, 398, 200),
+            color: 0xFF80_2010,
+        });
+        f.push(panel(key));
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        let v = shown(&mut r, &mem);
+        for (q, under) in [(card, wash), (key, 0xFF80_2010)] {
+            // (this art's corners are clear at their first pixel only; the
+            // real art's four are held by xtask's every-screen check)
+            let got = v[usize::from(q.y) * 480 + usize::from(q.x)];
+            assert_eq!(
+                got,
+                model::widen(to565(under)) & 0xFF_FFFF,
+                "the corner of {q:?}, a window's floor {floor}: {got:06X}"
+            );
+        }
+    }
+}
+
 /// R201 under the frost (the kit of 2026-12-05 showed the wallpaper through
 /// every app): an Aero panel inside an app's window reads the window's
 /// floor, never the frost; outside the window, the frost.
@@ -2992,4 +3248,89 @@ fn the_backdrop_behind_a_slid_list_is_exact_and_drawing_goes_on_after_it() {
     r.draw(&frame(c, &[Rect::new(0, 0, 2, 2)]));
     assert!(r.poll());
     assert!(shown(&mut r, &mem) == want, "the second");
+}
+
+/// Letters past ASCII (R1128): each a plain letter and its own part, drawn
+/// as the CPU draws them, in opaque and see-through words; more of them at
+/// once than the table holds ([`MORE`]) still all draw, and a pair given up
+/// for room comes back right.
+#[test]
+fn letters_past_ascii_draw_as_the_cpu_draws_them_past_their_table_too() {
+    use rp_draw::{Extra, HALF, More};
+    const N: usize = 249;
+    let leak = |v: Vec<u8>| -> &'static [u8] { Box::leak(v.into_boxed_slice()) };
+    let codes: Vec<u16> = (0..N as u16).map(|k| 0xA1 + k).collect();
+    let extras: Vec<Extra> = (0..N)
+        .map(|k| Extra {
+            at: k as u16,
+            w: 2 + (k % 5) as u8,
+            h: 1 + (k % 4) as u8,
+            left: (k % 6) as i8 - 2,
+            top: 10 + (k % 3) as i8,
+            advance: 9,
+            base: if k % 7 == 0 { 0 } else { b'A' },
+        })
+        .collect();
+    let more: &'static More = Box::leak(Box::new(More {
+        codes: Box::leak(codes.into_boxed_slice()),
+        extras: Box::leak(extras.into_boxed_slice()),
+        cover: leak((0..N + 16).map(|k| (k * 57 + 13) as u8).collect()),
+    }));
+    let glyphs: &'static [Glyph] = Box::leak(Box::new([Glyph {
+        w: 7,
+        h: 8,
+        left: 0,
+        top: 8,
+        advance: 9,
+        cover: leak((0..28).map(|k| (k * 91 + 5) as u8).collect()),
+        sub: HALF,
+    }]));
+    let font: &'static Font = Box::leak(Box::new(Font {
+        line: 18,
+        ascent: 14,
+        first: b'A',
+        glyphs,
+        glow: None,
+        glows: false,
+        more: Some(more),
+    }));
+    let words: Vec<std::string::String> = (0..N as u32)
+        .map(|k| char::from_u32(0xA1 + k).unwrap())
+        .collect::<Vec<char>>()
+        .chunks(40)
+        .map(|c| c.iter().collect())
+        .collect();
+    let frame = |colors: &[u32], words: &[std::string::String]| {
+        let mut f = Frame::new();
+        let mut y = 20;
+        for &color in colors {
+            for w in words {
+                f.text(20, y, font, color, w.as_bytes());
+                y += 20;
+            }
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        f
+    };
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    // (first a pair with none of them, the oldest when their table fills:
+    // giving it up makes no room there, so the next goes too)
+    let plain = [std::string::String::from("A")];
+    for (colors, words) in [
+        (&[0xFF40_8040][..], &plain[..]),
+        (&[0xFFE0_E0E0], &words[..2]),
+        (&[0x9020_4060], &words[..]),
+        (&[0xFFE0_E0E0, 0x9020_4060, 0xFF10_2030], &words[..]),
+        (&[0xFFE0_E0E0], &words[..2]),
+    ] {
+        let f = frame(colors, words);
+        r.draw(&f);
+        assert!(r.poll());
+        let want = cpu.draw(&f);
+        same(&shown(&mut r, &mem), &want, 2).unwrap();
+        assert_ne!(want, cpu.draw(&frame(&[], &[])), "the words show");
+        cpu.draw(&f);
+    }
+    assert_eq!((r.stalls, r.refused), (0, 0));
 }

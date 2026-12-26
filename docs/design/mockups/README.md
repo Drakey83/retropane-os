@@ -9,6 +9,11 @@ still in design.
 | Image | What it shows |
 |---|---|
 | `hl-files-steps.png`, `hl-files-short.png`, `hl-controls-doomgles.png`, `hl-controls-strafe.png` (each also `-dark`) | Half-Life (2026-11-15), drawn by the device's own shell and 2D renderer code (`RP_PREVIEW_ONLY=hl- cargo xtask ui-preview`, `xtask/src/hl_mockups.rs`): the pop-up when its icon is opened with no game files on the card (as three steps, or short), and the default controls in landscape (as DoomGLES, or the D-pad stepping sideways); the owner picked the steps and the DoomGLES layout, 2026-11-15; the pop-up names `Ports > valve` since his ruling the same day ([../half-life-readiness.md](../half-life-readiness.md)) |
+| `letters-16-shades.png` | R1128 (2026-12-25, for the owner's yes): Today with its letters kept in 256 shades and in 16, both looks, and three times larger, drawn on the PC by the OS's own renderer |
+| `accents-typing.png` | R1128 (2026-12-25; the owner picked A): typing an accent on the on-screen keyboard three ways, both looks (A a pop-up over the held key, B the number row turns into the accents, C the top strip offers them), drawn on the device's own Contacts page (`RP_PREVIEW_ONLY=r1124 cargo xtask ui-preview`) |
+| `keyboard-sizes.png` | R1128 (2026-12-25): the on-screen keyboard as built, its three sizes doing each thing they do, drawn by the OS's own shell over a new person's form (`RP_PREVIEW_ONLY=r1124-keys cargo xtask ui-preview`) |
+| `keyboard-again.png` | R1128 (2026-12-25; the owner picked B, then asked for all three as sizes): the on-screen keyboard designed again without the empty strip, three ways, with the accents' pop-up he picked (A of `accents-typing.png`), drawn on the real Contacts page by the kit's glass keys; its drawing code went once they were built |
+| `film/film-page.jpg`, `film/film-full.jpg` | R1111 (2026-12-25, for the owner's pick): the video player's page four ways in both looks (A Theater, B Edge to edge, C Shelf, D Film strip) and its full screen, held turned, three ways, drawn by the device's own kit and Music's own keys (`RP_PREVIEW_ONLY=film- cargo xtask ui-preview`, `xtask/src/music_mockups/film.rs` says the rule-0 survey; the sheets by `tools/mockups/film_sheet.py`). The films are made up and drawn in code |
 | `themes-montage.jpg` | Six screens over six wallpapers (the picture on the front page) |
 | `today-clear.jpg` | Clear sky |
 | `r860/retropane-startup.webp`, `r860/retropane-shutdown.webp` | Startup and shutdown (R860, the owner's picks, 2026-12-25), moving; on the front page. Drawn on the PC, not in the OS yet |
@@ -47,6 +52,8 @@ plan is in [../weather.md](../weather.md).
   Aurora over the boreal forest (NPS Photo / Tim Rains);
   San Rafael Swell and Canyon, Wedgepanel (BLMUtah);
   Morning Reflections at Lake McDonald (GlacierNPS, National Park Service).
+  The sunset over black trees, the default wallpaper and the one on the front
+  page's screens: Bureau of Land Management (My Public Lands), 2015.
 - **Optional icon packs (`optional-packs.jpg`):** Golden Hour, Frosted, Noir, Aurora
   and Chrome, made by the project owner, who holds the right to distribute them
   (confirmed by the owner, 2026-10-17). The licence they will ship under is the

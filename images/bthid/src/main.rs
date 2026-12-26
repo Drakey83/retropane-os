@@ -101,10 +101,6 @@ mod image {
     /// a device may refuse a large one), how many in flight, and the rate
     /// a high-quality A2DP stream needs (SBC at bitpool 53, 44.1 kHz
     /// stereo, 328 kbps, with its headers about 345).
-    /// The controller list on the card (`cargo xtask devdb` packs it from
-    /// SDL_GameControllerDB).
-    const PADS_PATH: &str = "RetroPane/bt/pads.rpdb";
-
     const STREAM: (u64, u32, &[usize], u64) = (5_000, 3, &[600, 300, 44], 345);
 
     /// What was found.
@@ -276,7 +272,7 @@ mod image {
         // (0000 first: a controller wanting 1234 or 8888 pairs untyped)
         // (a keyboard Android's list knows has a fixed PIN gets those
         // too; a device that mustn't be guessed at, 0000 alone)
-        let q = rp_bt_x51v::host::quirks(out, port, &found, None);
+        let q = rp_bt_x51v::host::quirks(out, &found, None);
         let typed: [&[u8]; 1] = [&pin[..len]];
         let pins: &[&[u8]] =
             if s.kind == Kind::Keyboard && q & rp_bt_x51v::quirk::FIXED_PIN_KEYBOARD == 0 {
@@ -324,7 +320,7 @@ mod image {
             typing(out, port, s, t2);
         } else {
             let _ = writeln!(out, "step 10 of {STEPS}: the controller");
-            look_up(out, port, s);
+            look_up(out, s);
             let _ = writeln!(
                 out,
                 "  press its buttons and move its sticks: they show here (ends after 10 s untouched)"
@@ -554,29 +550,19 @@ mod image {
         described(out, port, s);
     }
 
-    /// The controller list's map for the controller's IDs, read from the
-    /// card as it streams by (87 KB never held: one 100-byte record at a
-    /// time), into `s.map`.
-    #[inline(never)]
-    fn look_up(out: &mut dyn Write, port: &mut Uart, s: &mut State) {
+    /// The controller list's map for the controller's IDs, into `s.map`.
+    fn look_up(out: &mut dyn Write, s: &mut State) {
         let Some((v, p)) = s.ids else { return };
-        let Some(mut card) = port.card() else {
-            let _ = writeln!(out, "  the controller list isn't read: no card");
-            return;
-        };
-        let mut feed = |f: &mut dyn FnMut(&[u8])| card.stream(PADS_PATH, f);
-        match rp_devdb::find_pad_streamed(&mut feed, v, p) {
-            Ok(Some(m)) => {
-                let _ = writeln!(out, "  in the controller list: {}", m.name());
-                s.map = Some(m);
+        s.map = rp_devdb::find_pad(v, p);
+        let _ = writeln!(
+            out,
+            "  {}",
+            if s.map.is_some() {
+                "in the controller list"
+            } else {
+                "not in the controller list: its own layout only"
             }
-            Ok(None) => {
-                let _ = writeln!(out, "  not in the controller list: its own layout only");
-            }
-            Err(e) => {
-                let _ = writeln!(out, "  the controller list ({PADS_PATH}) refused: {e:?}");
-            }
-        }
+        );
     }
 
     /// The controller's layout from the SDP lists read so far, into
@@ -944,14 +930,49 @@ mod image {
     fn show(out: &mut dyn Write, line: &mut Line, a: Action, typed: &mut u32, esc: &mut bool) {
         *typed += 1;
         match a {
-            Action::Char(c) => line.push(c),
+            Action::Char(c) => {
+                for &b in c.encode_utf8(&mut [0; 4]).as_bytes() {
+                    line.push(b);
+                }
+            }
             Action::Delete => line.pop(),
             Action::Enter => line.flush(out),
             Action::Back => *esc = true,
             Action::Tab => line.push(b' '),
-            other => {
+            // (named here: `Action`'s own Debug brings Rust's Unicode
+            // tables, 6 KB, for the letter it may hold)
+            Action::Media(m) => {
                 line.flush(out);
-                let _ = writeln!(out, "  key: {other:?}");
+                let _ = writeln!(out, "  key: Media({m:?})");
+            }
+            Action::Pointer {
+                dx,
+                dy,
+                wheel,
+                buttons,
+            } => {
+                line.flush(out);
+                let _ = writeln!(
+                    out,
+                    "  key: Pointer {{ dx: {dx}, dy: {dy}, wheel: {wheel}, buttons: {buttons} }}"
+                );
+            }
+            other => {
+                let name = match other {
+                    Action::Up => "Up",
+                    Action::Down => "Down",
+                    Action::Left => "Left",
+                    Action::Right => "Right",
+                    Action::Start => "Start",
+                    Action::SwitchApps => "SwitchApps",
+                    Action::Copy => "Copy",
+                    Action::Cut => "Cut",
+                    Action::Paste => "Paste",
+                    Action::Undo => "Undo",
+                    _ => "?",
+                };
+                line.flush(out);
+                let _ = writeln!(out, "  key: {name}");
             }
         }
     }

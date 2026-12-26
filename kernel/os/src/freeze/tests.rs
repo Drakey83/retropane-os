@@ -73,6 +73,7 @@ fn a_frozen_shell_comes_back_byte_for_byte_and_every_frame_with_it() {
     let f = freeze(
         0,
         &mut table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     )
     .unwrap();
@@ -89,6 +90,7 @@ fn a_frozen_shell_comes_back_byte_for_byte_and_every_frame_with_it() {
     thaw(
         0,
         &table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     )
     .unwrap();
@@ -105,6 +107,7 @@ fn a_frozen_shell_comes_back_byte_for_byte_and_every_frame_with_it() {
     let f2 = freeze(
         0,
         &mut table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     )
     .unwrap();
@@ -112,6 +115,7 @@ fn a_frozen_shell_comes_back_byte_for_byte_and_every_frame_with_it() {
     thaw(
         0,
         &table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     )
     .unwrap();
@@ -127,6 +131,7 @@ fn zeros_cost_nothing() {
     let f = freeze(
         0,
         &mut table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     )
     .unwrap();
@@ -150,6 +155,7 @@ fn out_of_memory_leaves_the_shell_as_it_was() {
     let r = freeze(
         0,
         &mut table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     );
     assert_eq!(r, Err(Error::NoMemory));
@@ -171,6 +177,7 @@ fn a_page_still_held_refuses_the_thaw_with_nothing_changed() {
     freeze(
         0,
         &mut table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     )
     .unwrap();
@@ -181,6 +188,7 @@ fn a_page_still_held_refuses_the_thaw_with_nothing_changed() {
     let r = thaw(
         0,
         &table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     );
     assert_eq!(r, Err(Error::Held(40)));
@@ -194,6 +202,7 @@ fn a_page_still_held_refuses_the_thaw_with_nothing_changed() {
     thaw(
         0,
         &table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     )
     .unwrap();
@@ -210,6 +219,7 @@ fn a_damaged_page_is_named_and_zeroed_the_rest_come_back() {
     freeze(
         0,
         &mut table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     )
     .unwrap();
@@ -228,6 +238,7 @@ fn a_damaged_page_is_named_and_zeroed_the_rest_come_back() {
     let r = thaw(
         0,
         &table,
+        &|_| false,
         &mut parts(&mut frames, &mut mem, &mut store, &mut work),
     );
     assert_eq!(r, Err(Error::Damaged(5)));
@@ -235,4 +246,47 @@ fn a_damaged_page_is_named_and_zeroed_the_rest_come_back() {
     for p in (0..SHELL).filter(|&p| p != 5) {
         assert!(mem.0[p] == before[p], "page {p}");
     }
+}
+
+#[test]
+fn pages_lent_back_are_passed_over_both_ways() {
+    // os-slim R3: pages 4..8 of the shell's RAM were lent back to the
+    // kernel (free frames, not the shell's): the freeze neither stores nor
+    // frees them, the thaw neither takes nor fills them.
+    let (mut frames, mut mem) = machine();
+    fill(&mut mem);
+    let lent = |p: usize| (4..8).contains(&p);
+    for (p, page) in mem.0.iter_mut().enumerate().take(8).skip(4) {
+        assert!(frames.free(p).is_ok());
+        page.fill(0x55);
+    }
+    let before: Vec<_> = mem.0[..SHELL].to_vec();
+    let free0 = frames.free_frames();
+    let (mut store, mut work) = (ZPool::new(), Box::new(Work::new()));
+    let mut table = vec![0u32; SHELL];
+    let f = freeze(
+        0,
+        &mut table,
+        &lent,
+        &mut parts(&mut frames, &mut mem, &mut store, &mut work),
+    )
+    .unwrap();
+    assert!(table[4..8].iter().all(|&e| e == ZERO));
+    assert_eq!(frames.free_frames(), free0 + SHELL - 4 - f.frames());
+    thaw(
+        0,
+        &table,
+        &lent,
+        &mut parts(&mut frames, &mut mem, &mut store, &mut work),
+    )
+    .unwrap();
+    for p in (0..SHELL).filter(|p| !lent(*p)) {
+        assert!(mem.0[p] == before[p], "page {p} as it was");
+        assert!(!frames.is_free(p), "page {p} held again");
+    }
+    for p in 4..8 {
+        assert!(frames.is_free(p), "page {p} left free, not taken");
+    }
+    assert_eq!(frames.free_frames(), free0);
+    assert_eq!(store.stats(), (0, 0, 0), "the store empty");
 }

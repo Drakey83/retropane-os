@@ -105,6 +105,23 @@ pub const PM_TABLE: Region = r("3D memory manager block", 0x000F_C000, 0x4000, 0
 /// manager's pages misbehaved above 8 MiB, `rp-mbx3d` version 14).
 /// **Proposed.**
 pub const PARAMS: Region = r("3D parameter memory", 0x0010_0000, 0x0010_0000, 0x1000);
+/// A film's own places (R1111, ADR-0042 decision 17), in [`PARAMS`]: the
+/// 3D core's lists go there only while a scene is open, and a film has the
+/// video plane only while none is and none may open (`rp_graphics::film`).
+/// So its full screen's bar, one small frame and its register lists are
+/// always there, whatever the pool holds. Time-shared, so not in [`MAP`].
+pub const FILM: [Region; 3] = [
+    r("film: full screen's bar", PARAMS.at, 0xB_4000, 0x1000),
+    r(
+        "film: a small frame",
+        PARAMS.at + 0xB_4000,
+        0x2_D000,
+        0x1000,
+    ),
+    r("film: register lists", PARAMS.at + 0xE_1000, 0x1000, 0x1000),
+];
+const _: () = assert!(check(&FILM).is_ok() && FILM[2].end() <= PARAMS.end());
+
 /// A screen kept for a return (RGB565, the owner's ruling of 2026-11-12 on
 /// R191: Today's last picture, so coming back to it is one copy, not a
 /// redraw of its 706 blits): screen 0's old place, unused since screen 0
@@ -161,13 +178,17 @@ pub const FROST: Region = r("frost", 0x0079_C000, SCREEN_BYTES, 0x1000);
 /// when a mouse first connects; in the 64 KiB between the frost and the
 /// pool.
 pub const CURSOR: Region = r("pointer", 0x0083_2000, 32 * 32 * 2, 16);
+/// A posted flip's register list (one pair, R610): off the die, so never
+/// posted while the 3D core draws (ADR-0034). The chip read it whole here
+/// and on the die alike, the 2D engine busy or not (night-2700g-flip).
+pub const FLIP_LIST: Region = r("flip list", 0x0083_2800, 16, 16);
 /// The 2D engine's fence word (its page).
 pub const FENCE: Region = r("2D fence", 0x00FF_F000, 0x1000, 4);
 
 /// Every fixed region, in address order.
-pub const MAP: [Region; 18] = [
+pub const MAP: [Region; 19] = [
     SCREENS[0], PLANES, PM_TABLE, PARAMS, KEPT, SCREENS[1], WORK, WALLPAPER, ROWS, IMAGES, GLYPHS,
-    BACKGROUND, DITHER, CACHE, FROST, CURSOR, POOL, FENCE,
+    BACKGROUND, DITHER, CACHE, FROST, CURSOR, FLIP_LIST, POOL, FENCE,
 ];
 
 /// Screen 0 inside the safe region, the video band after it, and nothing

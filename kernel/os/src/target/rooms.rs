@@ -34,14 +34,22 @@ const _: () = assert!(AT + ROOM * ROOMS <= 0x9000_0000);
 /// Every room's addresses.
 pub const ROOMS_AT: core::ops::Range<usize> = AT..AT + ROOM * ROOMS;
 
-/// A room: its pages, and which of its sixteenths is one large page.
+/// A room: its pages, which of its sixteenths is one large page, and the
+/// domain it is mapped in.
 #[derive(Clone, Copy)]
 struct Room {
     pages: u16,
     big: u16,
+    domain: u8,
 }
 
-static HELD: Global<[Room; ROOMS]> = Global::new([Room { pages: 0, big: 0 }; ROOMS]);
+const SHUT: Room = Room {
+    pages: 0,
+    big: 0,
+    domain: KERNEL_DOMAIN as u8,
+};
+
+static HELD: Global<[Room; ROOMS]> = Global::new([SHUT; ROOMS]);
 
 /// Room `n`'s first address.
 #[must_use]
@@ -67,10 +75,21 @@ pub const fn room_frames(bytes: usize) -> usize {
 /// # Errors
 /// No such room, more than a room holds, open already, or no memory left
 /// (and then nothing is taken).
-#[optimize(size)]
 pub fn room_open(n: usize, bytes: usize) -> Result<(), &'static str> {
+    room_open_in(n, bytes, KERNEL_DOMAIN)
+}
+
+/// [`room_open`] with the room mapped in `domain`: a program called from a
+/// thread of its own, which alone opens that domain for its call (the
+/// music decoders' room, os-slim F5: no app the shell calls meanwhile
+/// reaches it, whatever its pages' rights).
+///
+/// # Errors
+/// As [`room_open`], or a domain past the last.
+#[optimize(size)]
+pub fn room_open_in(n: usize, bytes: usize, domain: u32) -> Result<(), &'static str> {
     let pages = bytes.div_ceil(PAGE);
-    if n >= ROOMS || bytes > ROOM || pages == 0 {
+    if n >= ROOMS || bytes > ROOM || pages == 0 || domain > 15 {
         return Err("no such room");
     }
     if room_len(n) > 0 {
@@ -97,9 +116,9 @@ pub fn room_open(n: usize, bytes: usize) -> Result<(), &'static str> {
                         mem.zero(phys + (i * PAGE) as u32);
                     }
                     let r = if many == BIG {
-                        t.map_large(&mut mem, frames, at, phys, KERNEL_DOMAIN, attrs)
+                        t.map_large(&mut mem, frames, at, phys, domain, attrs)
                     } else {
-                        t.map_small(&mut mem, frames, at, phys, KERNEL_DOMAIN, attrs)
+                        t.map_small(&mut mem, frames, at, phys, domain, attrs)
                     };
                     r.map(|()| many).map_err(|e| {
                         FrameAlloc::free(frames, f);
@@ -111,6 +130,7 @@ pub fn room_open(n: usize, bytes: usize) -> Result<(), &'static str> {
         match took {
             Ok(many) => {
                 HELD.with(|h| {
+                    h[n].domain = domain as u8;
                     if many == BIG {
                         h[n].big |= 1 << (p / BIG);
                     }
@@ -154,8 +174,20 @@ pub fn room_page(n: usize, page: usize, f: impl FnOnce(&mut [u8; 4096])) -> bool
 /// (code among them).
 pub fn room_settle(n: usize) {
     let len = room_len(n);
-    if len > 0 {
-        cpu::clean_invalidate_range(room_at(n) as u32, len as u32);
+    if len == 0 {
+        return;
+    }
+    // a room in a domain of its own is reached here only for this (masked:
+    // no switch sees the domain open)
+    let domain = HELD.with(|h| u32::from(h[n].domain));
+    let was = rp_hal_pxa27x::rt::irqs_enabled_now();
+    rp_hal_pxa27x::rt::irq_disable();
+    let dacr = cpu::dacr();
+    cpu::set_dacr(dacr | 0b01 << (2 * domain));
+    cpu::clean_invalidate_range(room_at(n) as u32, len as u32);
+    cpu::set_dacr(dacr);
+    if was {
+        rp_hal_pxa27x::rt::irq_enable();
     }
 }
 
@@ -167,7 +199,7 @@ pub fn room_close(n: usize) {
     if len == 0 {
         return;
     }
-    let big = HELD.with(|h| core::mem::replace(&mut h[n], Room { pages: 0, big: 0 }).big);
+    let big = HELD.with(|h| core::mem::replace(&mut h[n], SHUT).big);
     let at = room_at(n) as u32;
     KERNEL.with(|k| {
         FRAMES.with(|frames| {

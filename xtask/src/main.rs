@@ -49,8 +49,13 @@ mod picture_mockups;
 mod pim_mockups;
 mod policy;
 mod profile;
+mod quick_mockups;
+mod radioseed;
+#[cfg(test)]
+mod readcheck;
 mod reminders;
 mod ring_pages_mockups;
+mod rplog;
 mod sampled;
 mod screen;
 mod sdkit;
@@ -67,6 +72,7 @@ mod taframe;
 #[cfg(test)]
 mod taglines;
 mod trace;
+mod typing;
 mod ui_preview;
 mod usb;
 mod usbbench;
@@ -105,9 +111,9 @@ pub(crate) fn target_dir(root: &Path) -> PathBuf {
         .map_or_else(|| root.join("target"), |d| root.join(d))
 }
 /// The Thumb variant of the target (ADR-0015: cold code as Thumb).
-const THUMB_TARGET_SPEC: &str = "targets/thumbv5te-x51v-none-eabi.json";
+pub(crate) const THUMB_TARGET_SPEC: &str = "targets/thumbv5te-x51v-none-eabi.json";
 /// Images built as Thumb (ADR-0015); empty it to go back to all-ARM.
-const THUMB_IMAGES: &[&str] = &["rp-loader"];
+const THUMB_IMAGES: &[&str] = &["rp-loader", "rp-today"];
 /// Images built with frame pointers (ADR-0001, "The crash-screen backtrace
 /// is mode-dependent"): their crash report walks the frame chain
 /// (hal/pxa27x/src/backtrace.rs). Every other image is may-omit, has no
@@ -119,11 +125,12 @@ pub(crate) const FRAME_POINTER_IMAGES: &[&str] = &["rp-crash"];
 /// build (`core` and `compiler_builtins` too, `-Zbuild-std` builds them
 /// with these flags, so the chain is unbroken) and the walker compiled in.
 const FRAME_POINTER_FLAGS: &str =
-    "-C force-frame-pointers=yes --cfg rp_frame_pointers -Zlocation-detail=file,line";
+    "-C force-frame-pointers=yes --cfg rp_frame_pointers -Zlocation-detail=none";
 /// The X51v targets' own flags (`.cargo/config.toml`), given again wherever
-/// a build sets RUSTFLAGS, which replaces them: a panic's place without its
-/// column, which the crash line never printed (os-slim-2026-12-21.md F2).
-pub(crate) const TARGET_FLAGS: &str = "-Zlocation-detail=file,line";
+/// a build sets RUSTFLAGS, which replaces them: no panic places in the
+/// image, the crash's `CALLS` line named on the PC (os-slim-2026-12-21.md
+/// F2, F4: `cargo xtask symbols`).
+pub(crate) const TARGET_FLAGS: &str = "-Zlocation-detail=none";
 
 /// Sets up a cargo build of `image` into target folder `dir`: for a
 /// frame-pointer image ([`FRAME_POINTER_IMAGES`]) its flags, and a folder of
@@ -165,7 +172,7 @@ commands:
   adrs      the ADR index (docs/adr/README.md) must match the records
   adr-index write the ADR index from the records
   symbols   a crash report's addresses as functions and source lines:
-            `symbols <image | elf> <addr...>` (its CHAIN line, the fault address)
+            `symbols <image | elf> <addr...>` (its CHAIN or CALLS line as it is, the fault address)
   perf      the performance ratchet on the docked X51v: the device suite against
             docs/perf-floors.md (`--update` ratchets faster floors down;
             `perf noise N` sets every floor and tolerance from N runs;
@@ -206,9 +213,9 @@ commands:
             16 MiB unbuffered file written, read back and compared on the card;
             `usbbench trial [loader image] [runs]` tries a new loader from RAM
             (probe + benches), then loads the card's loader back
-  devdb     pack the controller list (SDL_GameControllerDB) and the Bluetooth
-            quirks (Android's interop list) from local/dl into local/devdb
-            (--put copies both to the card's RetroPane/bt)
+  devdb     pack the device lists inside the OS (controllers, Bluetooth and
+            USB work-arounds, keyboard layouts) from local/dl and
+            services/devdb/lists into services/devdb/data
   put       write a file to the X51v's SD card over USB through the resident
             loader (ADR-0013): cargo xtask put <file> [name on the card]
   install   put the kit's loader, HaRET and scripts on the card the same way
@@ -410,12 +417,23 @@ commands:
             Start opens the menu, Back to loader returns with latencies
   emu-apps  the organiser's app programs (version 2) on the image: each
             read from the card, loaded, hosted, its screen pixel-exact
-            against the PC's model
+            against the PC's model; then the lists' drags (emu-lists)
+  emu-lists Contacts', Music's Songs' and Videos' lists, longer than their
+            page on a made card, dragged slowly and flicked: each list's
+            frames by the 3D core and by the 2D path with each reason's
+            count, each movement's rate and worst frame
+  emu-videos  Videos (R1111): a film opened from the list on the card,
+            sought, shown full and left again, the decoder's twin drawing
   emu-game  Game Mode from the shell (os-build.md O4b): Classic's Half-Life
             icon runs the probe game as the one user process, the shell's
             RAM frozen and thawed; the probe's checks and the screen after.
             --cf: a CF card in too (R788): the swap file made on it, the
             store out to it and back for both games
+            --swap: the SD card changed for another with the desktop up and
+            during a game (R1168): the other left to the byte, the first
+            taken up again
+            --ce: a Windows CE program of our own on the Windows Mobile
+            personality (ADR-0043)
             --xash: the real game (O4c-8), built by xash-os, on a card with
             RETROPANE_HL_FILES' valve: its first map played, its clean end
             --xash --maps a,b,c: each map in turn in Game Mode's own heap
@@ -431,6 +449,14 @@ commands:
             started by the loader with no PC, the six apps, a wallpaper,
             Classic, Half-Life in Game Mode and back, Modern again; a glass
             slider moved on System and every card's face taken again (R560)
+  emu-covers  covers decoded once, ever (R1067): the OS started twice on one
+            card of songs with covers, none read or decoded the second time
+  emu-lyrics  a song's synced lyrics rolling (R1064): paused, Calendar over
+            them and back, a seek, a new song; the motion verdict on its log
+  emu-radio   a station played on the emulator over the dock's relay (R1061):
+            a card song, a station from the dial, Pause, each screen kept
+            --lists: a card without the station lists: read from the
+            directory and saved by the image, the card checked after (R1162)
   worktree-remove <path>  a git worktree removed with its local/ art
             links unlinked first, so the main checkout's art survives (R591)
   rec-replay <file.rpcap>  a kept recording replayed on the PC, every
@@ -441,6 +467,14 @@ commands:
   emu-dock-clock  the dock link from the PC's side (R572): rp-today over the
             emulated cable, every RPNET PING answered with the PC's time
             as relay-start does; the image must take it (its clock line)
+  emu-radar-loop  R1180: Radar with a dock's 13 rain frames and kit 20's 48 band
+            slots: it plays untouched and in step, its key pauses and plays
+            it, and it plays again when opened again
+  emu-typing  R1140: the typing field on the OS's own keyboard, in Songs'
+            search, a contact's name and a note's title, both looks
+  emu-buttons  R1151: buttons tapped while three apps open: none may be lost
+  emu-buttons-slow  R1151: quick taps on a slowed processor, the ones kept
+            counted off the screen: the check that shows a tap lost in a pass
   emu-today-look  R185's look check unattended: the image taps its way
             through Appearance three times round, every page judged light or
             dark from the pixels the display shows (also part of emu-today)
@@ -453,6 +487,11 @@ commands:
             refused, the sound test, a crash) a PASS or FAIL line
   fix-replay R914/R922's unattended run into target/fix-taps.txt: Weather
             light at rest (the word probe), Calendar's Agenda (the foot probe)
+  radio-replay <station>:<seconds>,...  the radio with no one at the X51v:
+            Popular's stations by their place on the dial, each played that
+            long at the test level, into target/radio-taps.txt
+  film-replay  R1111's walk through Videos (films played, sought, shown
+            full, left and opened again) as a recording rp-today replays
   motion-replay  R777's drags from the shell's layout (Weather's pages up
             and down fast, slow and flicked; Today both ways) into
             target/motion-taps.txt, for an image built with
@@ -483,18 +522,27 @@ commands:
   emu-bta2dp-song  the same with a 60 s song on the card, as the owner's test
                 runs: bitpool 33 until the link settles, then the headset's 42
   emu-bthfp     only Bluetooth's call audio step's check (rp-bthfp, P-S5)
+  emu-radios    only the unattended two-radio run (rp-radios)
   emu-btpower   only Bluetooth's power-up check (rp-btpower, R667)
+  emu-power     only the docked power run's check (rp-power, RP_POWER_DOCKED)
+  emu-crash-board  only the crash runs that change the board (rp-crash, C39)
   emu-today-bt  the OS's Bluetooth input: a bonded keyboard reconnects and
                 drives the Start menu (rp-today, R667)
   emu-today-btpad  the OS's controller list: a bonded controller reconnects,
                 its map found by its Device ID, and its listed Start and A
                 drive the Start menu (rp-today, R670)
+  emu-today-usb  a USB keyboard and mouse behind a hub: the mouse opens
+                Start and a field, the keyboard types a task onto the card,
+                is pulled out and comes back (rp-today, RP_TODAY_USB_HOST;
+                ADR-0033 R4)
   emu-today-two-links  a bonded headset calls in while the OS calls it and
                 stays connected; a controller beside it drives the Start
                 menu (rp-today, R804)
   emu-today-wifi  the OS's own Wi-Fi: Settings' Wi-Fi row, Wireless's switch
                 powers the chip, the OS scans and joins the test network by
                 WPA2 and gets its address; off again (R681; ~5 min)
+  emu-today-cards  the SD and CF cards lifted while the OS runs, the same
+                one back and another put in (R740, R1168)
   emu-today-btpair  pairing inside the OS: the OS card, Settings' Bluetooth
                 row, Wireless finds the keyboard and pairs it with the PIN
                 the app drew, the bond sealed on the card (R667; ~5 min)
@@ -649,6 +697,10 @@ fn run_command() -> ExitCode {
     // reads are linked to the main checkout's before anything is built or
     // measured (R528).
     localart::link(&workspace_root(), local_input::DIRS);
+    // ...and the folders the PC's own tools read while the OS runs (the
+    // relay's map drawer, its font): without them a worktree's relay
+    // refused every place it had no map for (R1009).
+    localart::link(&workspace_root(), localart::RUN_DIRS);
     let cmd = args().nth(1).unwrap_or_default();
     let flag = args().nth(2).unwrap_or_default();
     let result = match cmd.as_str() {
@@ -682,6 +734,8 @@ fn run_command() -> ExitCode {
         | "coverage"
         | "emu"
         | "emu-apps"
+        | "emu-lists"
+        | "emu-videos"
         | "rec-replay"
         | "worktree-remove"
         | "emu-game"
@@ -690,6 +744,9 @@ fn run_command() -> ExitCode {
         | "xash-pc"
         | "forecast-convert"
         | "emu-happy"
+        | "emu-covers"
+        | "emu-lyrics"
+        | "emu-radio"
         | "emu-rec"
         | "cc"
         | "emu-chello"
@@ -703,7 +760,9 @@ fn run_command() -> ExitCode {
         | "hl-bot-map"
         | "card-check"
         | "motion-replay"
+        | "film-replay"
         | "fix-replay"
+        | "radio-replay"
         | "hl-bot"
         | "hl-tape"
         | "emu-xash-kit"
@@ -733,6 +792,10 @@ fn run_command() -> ExitCode {
         | "emu-dock-clock"
         | "emu-heap-ratio"
         | "emu-today-radar-card"
+        | "emu-radar-loop"
+        | "emu-typing"
+        | "emu-buttons"
+        | "emu-buttons-slow"
         | "look-replay"
         | "capture-check"
         | "look-judge"
@@ -768,10 +831,15 @@ fn run_command() -> ExitCode {
         | "emu-bta2dp-song"
         | "emu-bthfp"
         | "emu-btpower"
+        | "emu-power"
+        | "emu-crash-board"
+        | "emu-radios"
         | "emu-today-bt"
         | "emu-today-btpad"
+        | "emu-today-usb"
         | "emu-today-two-links"
         | "emu-today-btpair"
+        | "emu-today-cards"
         | "emu-today-btsound"
         | "emu-today-wifi"
         | "emu-kernel-loader"
@@ -943,7 +1011,7 @@ fn run_command() -> ExitCode {
             }
         }
         // the device database's tables from the downloaded lists (R670)
-        "devdb" => devdb::run(&workspace_root(), flag == "--put"),
+        "devdb" => devdb::run(&workspace_root()),
         "put" => {
             eprintln!("==> put {flag}");
             if flag.is_empty() {
@@ -1335,7 +1403,11 @@ fn run_step(step: &str) -> Result {
         "cross" => cross(),
         "stacks" => stack_check(),
         "scope" => scope_check(),
-        "emu-apps" => cross().and_then(|()| emu::apps(&workspace_root())),
+        "emu-apps" => cross()
+            .and_then(|()| emu::apps(&workspace_root()))
+            .and_then(|()| emu::lists(&workspace_root())),
+        "emu-lists" => cross().and_then(|()| emu::lists(&workspace_root())),
+        "emu-videos" => cross().and_then(|()| emu::videos(&workspace_root())),
         "worktree-remove" => args()
             .nth(2)
             .ok_or_else(|| "worktree-remove: the worktree's folder".to_string())
@@ -1383,6 +1455,12 @@ fn run_step(step: &str) -> Result {
         "emu-game" if args().nth(2).as_deref() == Some("--cf") => {
             cross().and_then(|()| emu::game_cf(&workspace_root()))
         }
+        "emu-game" if args().nth(2).as_deref() == Some("--swap") => {
+            cross().and_then(|()| emu::game_swap(&workspace_root()))
+        }
+        "emu-game" if args().nth(2).as_deref() == Some("--ce") => {
+            cross().and_then(|()| emu::game_ce(&workspace_root()))
+        }
         "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
         "rec-video" => rec_video(),
         // R620: one slice of rec-video's split render (run by it).
@@ -1402,6 +1480,14 @@ fn run_step(step: &str) -> Result {
             }
         }
         "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
+        "emu-covers" => cross().and_then(|()| emu::covers(&workspace_root())),
+        #[cfg(windows)]
+        "emu-radio" => cross().and_then(|()| {
+            let lists = args().nth(2).as_deref() == Some("--lists");
+            emu::radio(&workspace_root(), lists)
+        }),
+        #[cfg(windows)]
+        "emu-lyrics" => cross().and_then(|()| emu::lyrics(&workspace_root())),
         "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
         "xash-eval" => xash::eval(&workspace_root()),
@@ -1459,6 +1545,11 @@ fn run_step(step: &str) -> Result {
         "emu-mved" => cross().and_then(|()| emu::boot_loader_mved(&workspace_root())),
         "emu-clocks" => cross().and_then(|()| emu::boot_loader_clocks(&workspace_root())),
         "emu-noise" => cross().and_then(|()| emu::boot_loader_noise(&workspace_root())),
+        // (a few mock-ups alone draw from the images already built: the
+        // look's own code is in this program)
+        "ui-preview" if std::env::var_os("RP_PREVIEW_ONLY").is_some() => {
+            ui_preview::run(&workspace_root())
+        }
         "ui-preview" => cross().and_then(|()| ui_preview::run(&workspace_root())),
         "motion-cost" => cross().and_then(|()| motion_cost::run(&workspace_root())),
         "emu-today-steps" => cross().and_then(|()| emu::today_steps(&workspace_root())),
@@ -1472,7 +1563,23 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| emu::today_radar_card(&workspace_root()))
             .and_then(|()| emu::today_look(&workspace_root())),
         "emu-today-radar-card" => cross().and_then(|()| emu::today_radar_card(&workspace_root())),
+        "emu-radar-loop" => cross().and_then(|()| emu::radar_loop(&workspace_root())),
+        "emu-buttons" => cross().and_then(|()| emu::buttons(&workspace_root())),
+        "emu-buttons-slow" => cross().and_then(|()| emu::buttons_slow(&workspace_root())),
+        "emu-typing" => cross().and_then(|()| emu::typing(&workspace_root())),
         "look-replay" => lookcheck::make(&workspace_root()),
+        #[cfg(windows)]
+        "radio-replay" => {
+            let out = "target/radio-taps.txt";
+            lookcheck::radio_recording(&workspace_root(), &args().nth(2).unwrap_or_default(), out).map(|said| {
+                for l in said {
+                    eprintln!("    {l}");
+                }
+                eprintln!(
+                    "    {out}: load it with RP_TODAY_REPLAY=1 RP_TODAY_REPLAY_NET=1 RP_TODAY_REPLAY_REALTIME=1 RP_TODAY_REPLAY_FILE={out} RP_TODAY_REPLAY_GAP_MS=65000 cargo xtask load rp-today",
+                );
+            })
+        }
         "fix-replay" => {
             let root = workspace_root();
             let set = std::fs::read(root.join("local/weather-settings.bin")).ok();
@@ -1480,6 +1587,19 @@ fn run_step(step: &str) -> Result {
                 for l in said {
                     eprintln!("    {l}");
                 }
+            })
+        }
+        "film-replay" => {
+            let root = workspace_root();
+            let set = std::fs::read(root.join("local/weather-settings.bin")).ok();
+            let out = lookcheck::FILM_RECORDING;
+            lookcheck::film_recording(&root, set.as_deref(), out).map(|said| {
+                for l in said {
+                    eprintln!("    {l}");
+                }
+                eprintln!(
+                    "    {out}: load it with RP_TODAY_REPLAY=1 RP_TODAY_REPLAY_REALTIME=1 RP_TODAY_REPLAY_FILE={out} RP_TODAY_REPLAY_GAP_MS=12000 cargo xtask load rp-today",
+                );
             })
         }
         "motion-replay" => {
@@ -1525,12 +1645,19 @@ fn run_step(step: &str) -> Result {
         "emu-bta2dp" => cross().and_then(|()| emu::boot_loader_bta2dp(&workspace_root())),
         "emu-bta2dp-song" => cross().and_then(|()| emu::boot_loader_bta2dp_song(&workspace_root())),
         "emu-bthfp" => cross().and_then(|()| emu::boot_loader_bthfp(&workspace_root())),
+        "emu-radios" => cross_one("rp-loader")
+            .and_then(|()| cross_one("rp-radios"))
+            .and_then(|()| emu::boot_loader_radios(&workspace_root())),
         "emu-btpower" => cross().and_then(|()| emu::boot_loader_btpower(&workspace_root())),
+        "emu-power" => cross().and_then(|()| emu::boot_loader_power(&workspace_root())),
+        "emu-crash-board" => cross().and_then(|()| emu::boot_loader_crash_board(&workspace_root())),
         "emu-today-bt" => cross().and_then(|()| emu::boot_loader_today_bt(&workspace_root())),
         "emu-today-btpad" => cross().and_then(|()| emu::boot_loader_today_btpad(&workspace_root())),
+        "emu-today-usb" => cross().and_then(|()| emu::boot_loader_today_usb(&workspace_root())),
         "emu-today-two-links" => {
             cross().and_then(|()| emu::boot_loader_today_two_links(&workspace_root()))
         }
+        "emu-today-cards" => cross().and_then(|()| emu::cards_lifted(&workspace_root())),
         "emu-today-btpair" => cross().and_then(|()| emu::btpair(&workspace_root())),
         "emu-today-btsound" => cross().and_then(|()| emu::btsound(&workspace_root())),
         "emu-today-wifi" => cross().and_then(|()| emu::wifijoin(&workspace_root())),
@@ -1624,8 +1751,11 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_bta2dp_song", emu::boot_loader_bta2dp_song),
                 ("boot_loader_bthfp", emu::boot_loader_bthfp),
                 ("boot_loader_btpower", emu::boot_loader_btpower),
+                ("boot_loader_power", emu::boot_loader_power),
+                ("boot_loader_radios", emu::boot_loader_radios),
                 ("boot_loader_today_bt", emu::boot_loader_today_bt),
                 ("boot_loader_today_btpad", emu::boot_loader_today_btpad),
+                ("boot_loader_today_usb", emu::boot_loader_today_usb),
                 (
                     "boot_loader_today_two_links",
                     emu::boot_loader_today_two_links,
@@ -1873,6 +2003,9 @@ fn codegen_variant(image: &str, rest: &[String]) -> Result {
         .join("armv5te-x51v-none-eabi/release")
         .join(image);
     let bin = root.join(&dir).join(format!("{image}.bin"));
+    // This is the way a bench image goes to the X51v: never one that must
+    // hang there.
+    stacks::check_variant(&elf, image)?;
     sdkit::raw_binary(&elf, &bin)?;
     let bytes = std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
     let s = size::measure(&bytes)?;
@@ -2009,9 +2142,11 @@ fn workspace_crates() -> Result<Vec<Crate>> {
             .into_iter()
             .flatten()
             .find(|t| {
+                // a proc macro is a library too (rp-log-macro, os-slim
+                // F10): run on the PC while building, never an image
                 t["kind"]
                     .as_array()
-                    .is_some_and(|k| k.iter().any(|k| k == "lib"))
+                    .is_some_and(|k| k.iter().any(|k| k == "lib" || k == "proc-macro"))
             })
             .and_then(|t| t["src_path"].as_str())
             .map(PathBuf::from);
@@ -3241,7 +3376,82 @@ fn cross() -> Result {
         .collect();
     let release = crate::arm_release(&workspace_root());
     size::check(&release, &images)?;
-    frames::check(&release, &images)
+    frames::check(&release, &images)?;
+    check_game_build()
+}
+
+/// Game Mode's game as its crates are built for it: the runner's `os`
+/// feature list (ports/runner/Cargo.toml) turns on each crate's `user`
+/// build (`rt` from urt.rs, the crash path as a game has it), which no
+/// other build compiles. The runner itself needs the C toolchain and the
+/// engine's sources (`xash-os`), so `cross` checks the crates under it,
+/// with the runner's own list, read each time so a crate added there is
+/// checked too. Without it, a change to `rt` alone broke only `xash-os`,
+/// found at a kit (os-slim F4, 2026-12-22).
+fn check_game_build() -> Result {
+    let path = workspace_root().join("ports/runner/Cargo.toml");
+    let toml = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let features = feature_list(&toml, "os")
+        .ok_or_else(|| format!("{}: no `os` feature list", path.display()))?;
+    let mut args = vec![
+        "check",
+        "--release",
+        "--target",
+        TARGET_SPEC,
+        "-Zbuild-std=core,alloc,compiler_builtins",
+        "-Zjson-target-spec",
+    ];
+    let packages = game_packages(&features);
+    for p in &packages {
+        args.extend(["-p", p]);
+    }
+    let joined = features.join(",");
+    args.extend(["--features", &joined]);
+    cargo_with(&mut Command::new(""), &args)?;
+    println!(
+        "    Game Mode's game: {} crates checked in its user build ({joined})",
+        packages.len()
+    );
+    Ok(())
+}
+
+/// The quoted entries of `[features]`' list `name` in a Cargo.toml (one
+/// entry a line or several, comments skipped).
+fn feature_list(toml: &str, name: &str) -> Option<Vec<String>> {
+    let features = toml.split("\n[features]").nth(1)?;
+    let features = features.split("\n[").next()?;
+    let start = features
+        .lines()
+        .position(|l| l.trim_start().starts_with(&format!("{name} =")))?;
+    let mut list = String::new();
+    for line in features.lines().skip(start) {
+        let line = line.split('#').next().unwrap_or("");
+        list.push_str(line);
+        if line.contains(']') {
+            break;
+        }
+    }
+    let inside = list.split_once('[')?.1.split(']').next()?;
+    Some(
+        inside
+            .split(',')
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    )
+}
+
+/// The crates a feature list names (`crate/feature`), each once.
+fn game_packages(features: &[String]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for f in features {
+        if let Some((p, _)) = f.split_once('/')
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+    }
+    out
 }
 
 /// P6 (docs/design/weather-rule0.md): every image built again with the
@@ -3442,6 +3652,28 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    /// `cross` checks Game Mode's game with the runner's own `os` list: read
+    /// from the real Cargo.toml, every `user` build named, each crate once.
+    #[test]
+    fn the_game_build_check_reads_the_runners_own_feature_list() {
+        let toml = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../ports/runner/Cargo.toml"),
+        )
+        .unwrap();
+        let features = super::feature_list(&toml, "os").unwrap();
+        assert!(features.iter().any(|f| f == "rp-image/user"));
+        assert!(features.iter().any(|f| f == "rp-hal-pxa27x/user"));
+        let packages = super::game_packages(&features);
+        assert!(packages.contains(&"rp-image") && packages.contains(&"rp-port"));
+        // a list over lines with comments, a name that only starts alike, and
+        // a repeated crate
+        let made = "[package]\nname = \"x\"\n[features]\nosx = [\"no/no\"]\nos = [\n  # why\n  \"a/user\", \"b/user\", # more\n  \"a/os\",\n]\n[dependencies]\nc = 1\n";
+        let f = super::feature_list(made, "os").unwrap();
+        assert_eq!(f, ["a/user", "b/user", "a/os"]);
+        assert_eq!(super::game_packages(&f), ["a", "b"]);
+        assert!(super::feature_list(made, "none").is_none());
+    }
 
     #[test]
     fn the_put_on_before_an_engine_stop_is_named_for_the_resume() {

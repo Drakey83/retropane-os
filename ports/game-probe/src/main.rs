@@ -67,6 +67,13 @@ pub const RING_LEN: u32 = 11 * 4096;
 pub const I2S_FIFO: u32 = 0x4040_0080;
 /// The line the probe logs (the emulator check looks for it).
 pub const LOG_LINE: &[u8] = b"probe: the run log takes a game's line\n";
+/// How many seconds it stays open once its checks are done: the last byte.
+/// 0 as built; `emu-game --swap` writes its own in the copy it puts on the
+/// card, to change that card while the game runs (without it the game was
+/// over in 0.1 s, before the card moved: 2026-12-25).
+pub static HOLD: [u8; 8] = *b"HOLD-S:\0";
+/// The line it logs as it begins to wait.
+pub const HOLD_LINE: &[u8] = b"probe: held open\n";
 /// The DMA channel the kernel grants it (`dma_map::SD`, the runner's card
 /// channel: in Game Mode the game holds the card).
 pub const CHANNEL: u32 = 0;
@@ -589,6 +596,14 @@ mod game {
         // The sleep in units of 100 us, beside the copy's pieces and the
         // refusals.
         let slept_100us = (slept / 325).min(0xFFFF);
+        // (read as it lies in the file: the compiler knows only the 0)
+        let hold = core::hint::black_box(&HOLD)[7];
+        if hold != 0 {
+            log(HOLD_LINE);
+        }
+        for _ in 0..hold {
+            sleep(3_250_000);
+        }
         report(
             fail,
             drains & 0xFFFF | (game / 1000) << 16,

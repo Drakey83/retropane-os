@@ -220,6 +220,11 @@ fn linkable(d: &Dev) -> bool {
     d.id != NO_ID && (d.kind == Kind::Headset || d.connected)
 }
 
+/// A field's place grown to its row's height, for the large letters typed.
+fn tall(field: Rect) -> Rect {
+    Rect::new(field.x, field.y - 5, field.w, field.h + 10)
+}
+
 /// One of a device's own rows under it: its words indented as the others,
 /// its key at the right (the owner's photo: these rows each looked
 /// different, one key's word past its edge).
@@ -369,19 +374,19 @@ impl Addressing {
     /// A character typed into field `k`, if it may go there: digits and
     /// dots in an address, a host's letters, digits, dots and dashes in the
     /// proxy, digits in its port.
-    fn push(&mut self, k: usize, c: u8) -> bool {
+    fn push(&mut self, k: usize, c: char) -> bool {
         let (buf, len): (&mut [u8], &mut u8) = match k {
-            PROXY_FIELD if c.is_ascii_alphanumeric() || c == b'.' || c == b'-' => {
+            PROXY_FIELD if c.is_ascii_alphanumeric() || c == '.' || c == '-' => {
                 (&mut self.proxy, &mut self.plen)
             }
             PORT_FIELD if c.is_ascii_digit() => (&mut self.port, &mut self.port_len),
-            0..=4 if c.is_ascii_digit() || c == b'.' => (&mut self.text[k], &mut self.lens[k]),
+            0..=4 if c.is_ascii_digit() || c == '.' => (&mut self.text[k], &mut self.lens[k]),
             _ => return false,
         };
         let Some(slot) = buf.get_mut(usize::from(*len)) else {
             return false;
         };
-        *slot = c.to_ascii_lowercase();
+        *slot = c.to_ascii_lowercase() as u8;
         *len += 1;
         true
     }
@@ -1581,26 +1586,14 @@ impl Wireless {
         self.target(Hit::PingGo, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
         if let Some(r) = card.and_then(|c| c.row(1)) {
             let field = Rect::new(r.x + 12, r.y + 7, r.w - 24, r.h - 14);
-            kit::pressed(f, cx, field);
             let a = &p.addr[..usize::from(p.alen)];
-            let (tx, room) = (field.x + 10, field.w - 20);
-            if a.is_empty() {
-                kit::text(
-                    f,
-                    tx,
-                    field.y + 24,
-                    cx.fonts.ui,
-                    kit::alpha(DIM, 0x90),
-                    b"192.168.1.1",
-                );
+            if p.typing {
+                kit::typed(f, cx, tall(field), a, b"192.168.1.1", true);
             } else {
+                kit::pressed(f, cx, field);
+                let (tx, room) = (field.x + 10, field.w - 20);
                 kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, a, room);
             }
-            let cw = cx.fonts.ui.width(a).min(room);
-            f.push(Cmd::Fill {
-                r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
-                color: FOCUS,
-            });
         }
         self.target(
             Hit::PingField,
@@ -1725,10 +1718,13 @@ impl Wireless {
                 let field = Rect::new(r.x + lw, r.y + 7, r.w - lw - 12, r.h - 14);
                 let t = a.field(k);
                 let (tx, room) = (field.x + 10, field.w - 20);
-                if used {
+                let typing = used && usize::from(a.at) == k;
+                if used && !typing {
                     kit::pressed(f, cx, field);
                 }
-                if !used {
+                if typing {
+                    kit::typed(f, cx, tall(field), t, hint, true);
+                } else if !used {
                     kit::text(
                         f,
                         tx,
@@ -1748,13 +1744,6 @@ impl Wireless {
                     );
                 } else {
                     kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, t, room);
-                }
-                if used && usize::from(a.at) == k {
-                    let cw = cx.fonts.ui.width(t).min(room);
-                    f.push(Cmd::Fill {
-                        r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
-                        color: FOCUS,
-                    });
                 }
             }
             if used {
@@ -1778,9 +1767,13 @@ impl Wireless {
         if j.typed {
             if let Some(r) = card.and_then(|c| c.row(0)) {
                 let field = Rect::new(r.x + 12, r.y + 7, r.w - 24, r.h - 14);
-                kit::pressed(f, cx, field);
+                if !j.on_name {
+                    kit::pressed(f, cx, field);
+                }
                 let (tx, room) = (field.x + 10, field.w - 20);
-                if j.net.len == 0 {
+                if j.on_name {
+                    kit::typed(f, cx, tall(field), j.net.name(), b"Network name", true);
+                } else if j.net.len == 0 {
                     kit::text(
                         f,
                         tx,
@@ -1799,13 +1792,6 @@ impl Wireless {
                         j.net.name(),
                         room,
                     );
-                }
-                if j.on_name {
-                    let cw = cx.fonts.ui.width(j.net.name()).min(room);
-                    f.push(Cmd::Fill {
-                        r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
-                        color: FOCUS,
-                    });
                 }
             }
             self.target(Hit::AddName, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
@@ -1842,12 +1828,16 @@ impl Wireless {
         let (y0, y) = (y, y + i32::from(top) * i32::from(kit::ROW));
         if let Some(r) = card.and_then(|c| c.row(1 + top)) {
             let field = Rect::new(r.x + 12, r.y + 7, r.w - 24, r.h - 14);
-            kit::pressed(f, cx, field);
+            if j.on_name {
+                kit::pressed(f, cx, field);
+            }
             let n = usize::from(j.plen);
             let dots = [b'*'; radio::PASS];
             let shown: &[u8] = if j.show { &j.pass[..n] } else { &dots[..n] };
             let (tx, room) = (field.x + 10, field.w - 20);
-            if n == 0 {
+            if !j.on_name {
+                kit::typed(f, cx, tall(field), shown, b"Password", true);
+            } else if n == 0 {
                 kit::text(
                     f,
                     tx,
@@ -1858,13 +1848,6 @@ impl Wireless {
                 );
             } else {
                 kit::fitted(f, tx, field.y + 24, cx.fonts.ui, kit::TEXT, shown, room);
-            }
-            if !j.on_name {
-                let cw = cx.fonts.ui.width(shown).min(room);
-                f.push(Cmd::Fill {
-                    r: Rect::new(tx + cw + 1, field.y + 6, 2, field.h - 12),
-                    color: FOCUS,
-                });
             }
         }
         self.target(
@@ -2538,9 +2521,10 @@ impl Wireless {
                 if let Some(r) = card.and_then(|c| c.row(row)) {
                     match self.renaming.filter(|r| r.0 == i) {
                         Some((_, name, len)) => {
-                            let mut s = [0u8; 34];
-                            let n = join(&mut s, &[&name[..usize::from(len).min(32)], b"_"]);
-                            sub_key(f, cx, r, &s[..n], b"SAVE");
+                            sub_key(f, cx, r, b"", b"SAVE");
+                            let at = Rect::new(r.x + 4, r.y + 2, r.w - SUB_KEY - 24, r.h - 4);
+                            let words = &name[..usize::from(len).min(32)];
+                            kit::typed(f, cx, at, words, b"Its name", true);
                         }
                         None => sub_key(f, cx, r, b"Rename: the name shown here", b"RENAME"),
                     }
@@ -3512,21 +3496,14 @@ impl Program for Wireless {
         if let Some((_, name, len)) = self.renaming.as_mut() {
             match e {
                 Event::Char(c) => {
-                    if usize::from(*len) < name.len() && (0x20..0x7F).contains(&c) {
-                        name[usize::from(*len)] = c;
-                        *len += 1;
+                    let mut n = usize::from(*len);
+                    if c >= ' ' && rp_app::words::put(name, &mut n, c) {
+                        *len = n as u8;
                     }
                     return Reply::Redraw;
                 }
-                // (a whole character: a name its search answered may be
-                // UTF-8)
                 Event::Delete => {
-                    while *len > 0 {
-                        *len -= 1;
-                        if name[usize::from(*len)] & 0xC0 != 0x80 {
-                            break;
-                        }
-                    }
+                    *len = rp_app::words::back(name, usize::from(*len)) as u8;
                     return Reply::Redraw;
                 }
                 Event::Done => {
@@ -3539,8 +3516,8 @@ impl Program for Wireless {
         if let Some(p) = self.pinging.as_mut() {
             match e {
                 Event::Char(c) => {
-                    if usize::from(p.alen) < p.addr.len() && (c.is_ascii_digit() || c == b'.') {
-                        p.addr[usize::from(p.alen)] = c;
+                    if usize::from(p.alen) < p.addr.len() && (c.is_ascii_digit() || c == '.') {
+                        p.addr[usize::from(p.alen)] = c as u8;
                         p.alen += 1;
                         p.bad = false;
                     }
@@ -3562,14 +3539,14 @@ impl Program for Wireless {
         {
             match e {
                 Event::Char(c) => {
-                    if usize::from(j.net.len) < 32 && (0x20..0x7F).contains(&c) {
-                        j.net.name[usize::from(j.net.len)] = c;
-                        j.net.len += 1;
+                    let mut n = usize::from(j.net.len);
+                    if c >= ' ' && rp_app::words::put(&mut j.net.name[..32], &mut n, c) {
+                        j.net.len = n as u8;
                     }
                     return Reply::Redraw;
                 }
                 Event::Delete => {
-                    j.net.len = j.net.len.saturating_sub(1);
+                    j.net.len = rp_app::words::back(&j.net.name, usize::from(j.net.len)) as u8;
                     return Reply::Redraw;
                 }
                 // the name typed: on to the password
@@ -3583,8 +3560,8 @@ impl Program for Wireless {
         if let Some(j) = self.joining.as_mut() {
             match e {
                 Event::Char(c) => {
-                    if usize::from(j.plen) < radio::PASS && (0x20..0x7F).contains(&c) {
-                        j.pass[usize::from(j.plen)] = c;
+                    if usize::from(j.plen) < radio::PASS && (' '..='~').contains(&c) {
+                        j.pass[usize::from(j.plen)] = c as u8;
                         j.plen += 1;
                     }
                     return Reply::Redraw;
@@ -4097,7 +4074,16 @@ impl Wireless {
                 self.info = None;
                 self.details = false;
             }
-            radio::Note::WifiInfo(i) => self.info = Some(i),
+            radio::Note::WifiInfo(i) => {
+                // the joined network's bars follow its level now, not the
+                // last scan's (R635)
+                if i.dbm != 0
+                    && let Some(n) = self.nets.iter_mut().flatten().find(|n| n.joined)
+                {
+                    n.bars = bars_of(i16::from(i.dbm));
+                }
+                self.info = Some(i);
+            }
             radio::Note::WifiDoze(d) => self.doze = d,
             radio::Note::WifiAddress(set) => {
                 if let Some(a) = self.addressing.as_mut() {

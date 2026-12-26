@@ -164,7 +164,7 @@ fn stand(k: usize, size: u16) -> &'static Image {
 }
 
 /// Album `k`'s small flat cover for a row.
-fn thumb(k: usize, size: u16) -> &'static Image {
+pub(super) fn thumb(k: usize, size: u16) -> &'static Image {
     kept(format!("r813thumb{k}-{size}"), || {
         let n = f32::from(size);
         painted(size, size, |x, y| {
@@ -181,12 +181,12 @@ fn thumb(k: usize, size: u16) -> &'static Image {
     })
 }
 
-fn image(f: &mut Frame, x: u16, y: u16, img: &'static Image) {
+pub(super) fn image(f: &mut Frame, x: u16, y: u16, img: &'static Image) {
     f.push(Cmd::Image { x, y, img });
 }
 
 /// The deck's black glass as a slab with a corner of `rad`.
-fn slab(w: u16, h: u16, rad: f32) -> &'static Image {
+pub(super) fn slab(w: u16, h: u16, rad: f32) -> &'static Image {
     kept(format!("r813slab{w}x{h}"), || {
         let (fw, fh) = (f32::from(w), f32::from(h));
         painted(w, h, |x, y| {
@@ -210,7 +210,7 @@ fn slab(w: u16, h: u16, rad: f32) -> &'static Image {
 }
 
 /// A glass shelf's front edge, `w` wide, the light of the room along it.
-fn shelf(w: u16) -> &'static Image {
+pub(super) fn shelf(w: u16) -> &'static Image {
     kept(format!("r813shelf{w}"), || {
         let fw = f32::from(w);
         painted(w, 14, |x, y| {
@@ -230,7 +230,7 @@ fn shelf(w: u16) -> &'static Image {
 }
 
 /// A looking glass for the search key.
-fn glass_sign(size: u16) -> &'static Image {
+pub(super) fn glass_sign(size: u16) -> &'static Image {
     kept(format!("r813search{size}"), || {
         let n = f32::from(size);
         painted(size, size, |x, y| {

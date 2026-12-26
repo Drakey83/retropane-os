@@ -37,8 +37,12 @@ pub mod chart;
 pub mod desktop;
 pub mod glass;
 pub mod hwkeys;
+#[cfg(not(target_os = "none"))]
+pub mod key_map;
 mod keyboard;
+mod keys;
 mod lock;
+mod marks;
 pub mod motion;
 mod orb_art;
 pub mod panel;
@@ -46,6 +50,11 @@ mod panel_art;
 pub mod pointer;
 pub mod prog_map;
 pub mod radio_notice;
+/// The fonts the OS is built with (what they draw, the keys must type).
+#[cfg(test)]
+#[path = "../../today/src/fonts.rs"]
+#[allow(dead_code)]
+mod real_fonts;
 // (R843's layouts for the owner's pick: drawn on the PC only, until
 // one is picked and built into the image)
 #[cfg(not(target_os = "none"))]
@@ -428,7 +437,10 @@ pub fn look_color(c: Argb, text: bool, style: LightStyle) -> Argb {
         // grey on light blue, 1.4:1, the light look's contrast test), and
         // a program's kept colours (paper and its ink).
         c
-    } else if let Some(t) = if matches!(style, LightStyle::Window) {
+    } else if let Some(t) = if matches!(style, LightStyle::Window) && !text {
+        // (the marks only: the window's glass is far darker than the white
+        // its words' twins were computed for, and they read 1.7 to 3:1 on
+        // it; every word in an accent has Today's deep twin)
         rp_app::kit::window_twin(c, text)
     } else {
         rp_app::kit::light_twin(c, text)
@@ -441,6 +453,35 @@ pub fn look_color(c: Argb, text: bool, style: LightStyle) -> Argb {
     } else {
         light_glass(c, style)
     }
+}
+
+/// Whether text in `font` and `color` is a word to read, not the living
+/// sky's glyphs or a word's own shadow (`rp_gfx::readable`'s checks).
+#[cfg(not(target_os = "none"))]
+#[must_use]
+pub fn is_word(font: &Font, color: Argb) -> bool {
+    !(core::ptr::eq(font, &sky::SKY)
+        || core::ptr::eq(font, &sky::CLOUDS)
+        // (a see-through word, 0x80 and under: a key with nothing to do)
+        || color >> 24 <= 0x80
+        || color == weather_app::SHADOW_LIGHT
+        || color == weather_app::SHADOW_DARK
+        // (`kit::gel`'s shadow under a lit key's word)
+        || color & 0x00FF_FFFF == 0x00_1030)
+}
+
+/// The light look's turn of every color from command `start` on
+/// ([`look_color`]), but for what lies on the chosen key's glass (R1147):
+/// that glass is the same deep blue in both looks, so its words stay
+/// light. Turned dark with the rest they read 2.3 to 2.7:1 on it (the VPN page's
+/// pictures, 2026-12-25; R1140 had made the glass deep for them).
+fn light_pass(f: &mut Frame, start: usize, style: LightStyle) {
+    f.keep_on(
+        start,
+        |art| core::ptr::eq(art.rows, panel_art::ON.rows),
+        rp_app::kit::keep,
+    );
+    f.map_colors_from(start, |c, text| look_color(c, text, style));
 }
 
 /// `c` through the contrast dial's map `m`, channel by channel, alpha
@@ -490,6 +531,43 @@ pub const fn light_accent_fill(c: Argb) -> Argb {
     (c & 0xFF00_0000) | r << 16 | g << 8 | b
 }
 
+/// DEL held (R1026, the owner 2026-12-23: "hold del ... slowly erase and
+/// then quickly erase everything all at once, see how other modern
+/// keyboards handle this"). iOS waits ~0.5 s, repeats a letter ~10 times a
+/// second, then words; Gboard repeats letters and speeds up; Windows
+/// Mobile's SIP had the PC's fixed typematic rate. Ours: the first after
+/// [`DEL_HOLD_MS`], letters each [`DEL_SLOW_MS`], each [`DEL_FAST_MS`]
+/// from [`DEL_FAST_AFTER`], and at [`DEL_CLEAR_AFTER`] a one-line field
+/// (a name, an address, a search) emptied at once; sentences (a note, a
+/// message) keep the fast letters, never wiped whole by a held key.
+#[derive(Clone, Copy, Debug)]
+struct DelHold {
+    since: u32,
+    next: u32,
+    n: u16,
+    cleared: bool,
+}
+
+/// How long DEL is held before it repeats (ms).
+const DEL_HOLD_MS: u32 = 450;
+/// Its first repeats' spacing (ms).
+const DEL_SLOW_MS: u32 = 110;
+/// Its spacing from [`DEL_FAST_AFTER`] (ms).
+const DEL_FAST_MS: u32 = 60;
+/// When it speeds up (ms held).
+const DEL_FAST_AFTER: u32 = 1_500;
+/// When a one-line field is emptied (ms held).
+const DEL_CLEAR_AFTER: u32 = 2_200;
+/// Deletes that empty a one-line field (longer than any the apps keep).
+const DEL_CLEAR_MAX: u16 = 192;
+
+/// The light look's neutral words: the dark look's mirrored onto 0 to
+/// this (R1010: 196, the glass's own mirror, left the light look's default
+/// Today line "High 75 Low 52" at 4.44:1 without its halo, and 128 left
+/// Today's words at 4.47:1 at glass 70 and the darkest shade; at 64 every
+/// Today word of the shell's contrast test holds 4.5:1 on its glass alone).
+const TEXT_MIRROR: u32 = 64;
+
 /// Text's colour in the light look: a neutral one as [`light_twin`]; a
 /// light accent (the rain blue, the focus blue) darkened to 55% so it reads
 /// on the white glass (the first render: cyan "Add a place" and the rain
@@ -498,7 +576,14 @@ pub const fn light_accent_fill(c: Argb) -> Argb {
 pub const fn light_text(c: Argb) -> Argb {
     let t = light_twin(c);
     if t != c {
-        return t;
+        // A neutral word mirrored onto 0-TEXT_MIRROR, darker than the
+        // glass's 0-196: near-black for the white words, a dark gray for
+        // the dim ones, readable on the light glass without a halo (R1010)
+        let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+        return (c & 0xFF00_0000)
+            | ((255 - r) * TEXT_MIRROR / 255) << 16
+            | ((255 - g) * TEXT_MIRROR / 255) << 8
+            | ((255 - b) * TEXT_MIRROR / 255);
     }
     // An accent kept in its hue, darkened until it reads at 4.5:1 on the
     // frosted glass (a fixed 55% left the live green at 3.46:1: the light
@@ -506,9 +591,12 @@ pub const fn light_text(c: Argb) -> Argb {
     // under 0.012: the grey glass's darkest, its bottom at 93% over a
     // black wallpaper pixel, is ~0.27 (the owner, 2026-11-01: "a little
     // more transparent"; 0.05 held on the white glass before it, and at
-    // 0.05 the live green read 3.55:1 on the grey).
+    // 0.05 the live green read 3.55:1 on the grey). Under 0.0015 since
+    // R1010: without the white halo the live green at 0.012 read 4.39:1 on
+    // the default glass over a black wallpaper pixel, at 0.006 4.28:1 at
+    // glass 70 and the darkest shade, at 0.003 4.42:1.
     let (mut r, mut g, mut b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
-    while (2126 * r * r + 7152 * g * g + 722 * b * b) / (255 * 255) > 120 {
+    while (2126 * r * r + 7152 * g * g + 722 * b * b) / (255 * 255) > 15 {
         r = r * 9 / 10;
         g = g * 9 / 10;
         b = b * 9 / 10;
@@ -640,6 +728,9 @@ pub enum Input {
     },
     /// A key went down.
     Key(Key),
+    /// A key has been held ([`Key::Enter`] alone: a letter's accents on the
+    /// on-screen keyboard, R1128).
+    Held(Key),
     /// A raw touch reading while the pen is down: sent instead of
     /// `PenDown`/`PenUp` while [`Shell::wants_raw`] (the align screen).
     Raw {
@@ -688,6 +779,28 @@ pub enum Action {
     /// recording just saved; only when the caller records
     /// ([`Shell::use_recorder`]).
     Recorder(recorder::RecAct),
+}
+
+impl Action {
+    /// Whether the pen's next waiting sample may be given in the same pass
+    /// (R1049): nothing here for the caller to do but draw, and one frame
+    /// draws them all.
+    #[must_use]
+    pub const fn takes_more(self) -> bool {
+        matches!(self, Self::Nothing | Self::Redraw)
+    }
+
+    /// This answer and the `next` sample's as one: what the caller must do
+    /// is never lost to a frame to draw.
+    #[must_use]
+    pub const fn and(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::Nothing, _) => next,
+            (Self::Redraw, Self::Nothing) => self,
+            (Self::Redraw, _) => next,
+            _ => self,
+        }
+    }
 }
 
 /// Wall-clock time as the shell shows it.
@@ -820,7 +933,7 @@ pub const START: Rect = Rect::new(0, 0, 104, 36);
 const START_BOX: Rect = Rect::new(6, 4, 92, 28);
 const OK_BOX: Rect = Rect::new(W - 46, 4, 40, 28);
 /// A full-screen app's X and minimize (R865), the title bar's right end.
-const CAPTION_X: Rect = Rect::new(W - 38, 4, 34, 28);
+pub const CAPTION_X: Rect = Rect::new(W - 38, 4, 34, 28);
 // (32 wide and 6 px right of R865's first place: every app's and
 // Weather's title still fits beside a Bluetooth device's status)
 const CAPTION_MIN: Rect = Rect::new(W - 72, 4, 32, 28);
@@ -913,9 +1026,6 @@ const KEYS: Rect = Rect::new(W / 2 - 36, H - 40, 72, 40);
 /// The run-log lines kept between two looks by the loop (a few DONEs).
 const LOG_BYTES: usize = 384;
 
-/// The Bluetooth rune's width in the title bar, its dots' room included.
-const RUNE_W: u16 = 16;
-
 /// `t` at `x` in the title bar, whole if it fits in `room` px, else cut
 /// at a letter with "..." after it inside `room`.
 #[inline(never)]
@@ -925,54 +1035,23 @@ fn title_fitted(f: &mut Frame, x: u16, ui: &'static rp_draw::Font, t: &[u8], roo
         return;
     }
     let dots = ui.width(b"...");
-    let mut n = t.len();
-    while n > 0 && ui.width(&t[..n]) + dots > room {
-        n -= 1;
-    }
     let mut b = [0u8; 48];
-    let n = n.min(b.len() - 3);
+    let n = rp_app::words::fit(ui, t, room.saturating_sub(dots));
+    let n = rp_app::words::cut(&t[..n], b.len() - 3);
     b[..n].copy_from_slice(&t[..n]);
     b[n..n + 3].copy_from_slice(b"...");
     f.text(x, 25, ui, TEXT, &b[..n + 3]);
 }
 
-/// The Bluetooth rune at `x` (its room's left) in the title bar, 19 px
-/// tall: the upright and its two crossed arrowheads, stepped in 2 px ink
-/// (tints, as the speaker and the battery: a fill would show the wallpaper
-/// through it in the light look), and a dot at each side while `linked`.
-/// Where it starts.
+/// The Bluetooth rune at `at` (its room's left) in the title bar, a dot at
+/// each side while `linked`. Where it starts.
 fn bt_rune(f: &mut Frame, at: u16, color: Argb, linked: bool) -> u16 {
-    if linked {
-        for dx in [0, RUNE_W - 2] {
-            f.push(Cmd::Tint {
-                r: Rect::new(at + dx, 17, 2, 2),
-                color,
-            });
-        }
-    }
-    let (x, y) = (at + 3, 9u16);
-    f.push(Cmd::Tint {
-        r: Rect::new(x + 4, y, 2, 19),
-        color,
-    });
-    // top to upper right to lower left; bottom to lower right to upper left
-    let lines: [((i16, i16), (i16, i16)); 4] = [
-        ((5, 0), (9, 4)),
-        ((9, 4), (1, 13)),
-        ((5, 18), (9, 14)),
-        ((9, 14), (1, 5)),
-    ];
-    for ((x0, y0), (x1, y1)) in lines {
-        let n = (x1 - x0).abs().max((y1 - y0).abs());
-        for k in 0..=n {
-            let px = x0 + (x1 - x0) * k / n;
-            let py = y0 + (y1 - y0) * k / n;
-            f.push(Cmd::Tint {
-                r: Rect::new(x + px.min(8) as u16, y + py as u16, 2, 2),
-                color,
-            });
-        }
-    }
+    let m = if linked {
+        marks::RUNE_LINKED
+    } else {
+        marks::RUNE
+    };
+    marks::mark(f, at, 9, color, m);
     at
 }
 
@@ -993,14 +1072,13 @@ fn quick_rect(i: u8) -> Rect {
     Rect::new(16 + u16::from(i) * 91, QUICK_Y, QUICK_W, QUICK_H)
 }
 
-/// The degree sign in the big font (Latin-1's place; the small fonts have it
-/// at DEL's slot, [`rp_weather::DEG`]).
-const DEG_BIG: u8 = 0xB0;
+// The degree sign in the big font (the small fonts' is `rp_weather::DEG`).
+use rp_weather::DEG_BIG;
 
 /// The Start menu (docs/design/ui.md), "Back to loader" only in test
 /// images; those Settings leaves out are skipped
 /// ([`rp_app::system::System::start_hidden`]).
-const MENU: [&str; 13] = rp_app::system::START_MENU;
+const MENU: [&str; rp_app::system::START_MENU.len()] = rp_app::system::START_MENU;
 const BACK_TO_LOADER: &str = "Back to loader";
 /// The notice naming the wallpaper after a switch (it goes after
 /// NOTICE_MS).
@@ -1258,6 +1336,8 @@ pub struct Shell {
     /// left and kept as they were (by number, with their day).
     open_n: Option<(u8, i32)>,
     prog_owner: u8,
+    /// Its page drawn since [`Self::paced`] was last told.
+    prog_drew: core::cell::Cell<bool>,
     warm: [Option<(rp_app::guard::Guarded, i32)>; warm::WARM],
     /// What every call into an app's code goes through (R694: a fault in
     /// it closes the app, not the OS): the device's guarded call, set by
@@ -1315,6 +1395,8 @@ pub struct Shell {
     programs: bool,
     /// The next program's intent (the Note button: a new note).
     intent: u8,
+    /// The film Videos opens on ([`Self::take_film_pick`]).
+    film_pick: Option<u8>,
     /// The next program is gone back to ([`rp_app::system::Place::PageBack`]):
     /// it opens as an app closes, in depth backwards (R763).
     returning: bool,
@@ -1379,6 +1461,19 @@ pub struct Shell {
     /// A touch that went down on the program's keyboard, and where (its
     /// key is typed on the lift: R416).
     kb_touch: Option<(u16, u16)>,
+    /// Where that touch is now, and since when it is on its key while the
+    /// key still has choices to bring up (R1128).
+    kb_pen: (u16, u16),
+    kb_since: Option<u32>,
+    /// The held key's choices, up; and the ones Enter brings up if it is
+    /// held on (its press types the letter at once).
+    kb_hold: Option<keyboard::Hold>,
+    kb_enter: Option<keyboard::Hold>,
+    /// DEL held down (R1026): since when, the next delete's time, and how
+    /// many it has made; and whether a hold that deleted ended, so its
+    /// lift types nothing more.
+    del_hold: Option<DelHold>,
+    del_swallow: bool,
     /// Lines for the run log ([`Shell::take_log`]): each keyboard key a
     /// program was sent that ends a field, and what the program did.
     log: [u8; LOG_BYTES],
@@ -1429,6 +1524,8 @@ pub struct Shell {
     /// press and touch's time and place stirred into SHA-256 (a salt needs
     /// to be unique, not secret).
     lock: Option<lock::Lock>,
+    /// The lock page's pictures while it is up, and the look they are for.
+    lock_pics: core::cell::Cell<Option<(bool, lock::Pics)>>,
     lock_rec: core::cell::Cell<Option<Option<lock::Record>>>,
     pool: [u8; 32],
     /// When the lock's due was last checked (ms), and a change of PIN
@@ -1471,6 +1568,9 @@ pub struct Shell {
     left_today: bool,
     /// The X closed Music: its music stops too (R865), told to the image.
     stop_music: bool,
+    /// Videos was closed (its X, a swipe in the switcher, Stop): its film
+    /// ends (R1111), told to the image. Minimized, it plays on.
+    stop_film: bool,
     from_kept: bool,
     /// The align screen, while it runs (over everything).
     align: Option<align::Align>,
@@ -1546,6 +1646,9 @@ pub struct Shell {
     /// The program was told this link outage that there is no link (once
     /// an outage: its later questions are held for the link).
     offline_told: bool,
+    /// R1040: the program's cover search held for the X51v's own finder
+    /// (no relay: the OS reads MusicBrainz and the Cover Art Archive).
+    cover_os: bool,
     /// The dock's PC was asked for LegacySync's address.
     hub_asked: bool,
     /// The hour Hourly's card shows.
@@ -1593,6 +1696,11 @@ pub struct Shell {
     radar_lost: u16,
     radar_retried: u16,
     radar_ready: u16,
+    /// The device holds no more composed frames than it has (heavy rain:
+    /// run today-0239's 13 frames wanted 143 band slots of its 36): the
+    /// loop plays once every frame is in, each composed as it comes round
+    /// (R1009).
+    radar_full: bool,
     /// The device has no 2700G memory to compose the frame shown (audit
     /// C97): the radar says the rain is unavailable, never a dry map.
     radar_no_room: bool,
@@ -1650,6 +1758,17 @@ pub struct Shell {
     window_body: WindowBody,
     /// The floor of the last frame made ([`Self::floor`]).
     floor_was: Option<(Rect, Argb, Argb)>,
+    /// The last frame was full and dropped its last commands (R1011): the
+    /// next one is drawn whole, so what was dropped can't stay missing
+    /// behind redraws of only what changed (Calendar's Day, Week and Month
+    /// tabs, gone until the app closed).
+    dropped: bool,
+    /// Where the open program's commands began and ended in the last frame
+    /// (for the run log's line on a full frame, R1011).
+    prog_span: core::cell::Cell<(u16, u16)>,
+    /// The same, counted in the kept list's keys (R1094; `None`: another
+    /// screen was up).
+    prog_keys: Option<(usize, usize)>,
     /// The host paints window backdrops ([`Self::use_backdrops`]).
     backdrops: bool,
     /// The previews' panels left out (mock-ups composite their own).
@@ -1804,6 +1923,7 @@ macro_rules! shell_start {
             behind: None,
             open_n: None,
             prog_owner: PROGRAM_PICS,
+            prog_drew: core::cell::Cell::new(false),
             warm: [const { None }; warm::WARM],
             guard: rp_app::guard::unguarded,
             behind_asking: false,
@@ -1827,6 +1947,7 @@ macro_rules! shell_start {
             not_yet_name: rp_app::system::Name::of(b""),
             programs: false,
             intent: 0,
+            film_pick: None,
             returning: false,
             prog_anim: None,
             prog_open: None,
@@ -1850,6 +1971,12 @@ macro_rules! shell_start {
             weather_kept: None,
             prog_last: b' ',
             kb_touch: None,
+            kb_pen: (0, 0),
+            kb_since: None,
+            kb_hold: None,
+            kb_enter: None,
+            del_hold: None,
+            del_swallow: false,
             log: [0; LOG_BYTES],
             log_n: 0,
             app_pics: None,
@@ -1890,6 +2017,7 @@ macro_rules! shell_start {
             drawn_screen: None,
             left_today: false,
             stop_music: false,
+            stop_film: false,
             from_kept: false,
             align: None,
             standby: None,
@@ -1897,6 +2025,7 @@ macro_rules! shell_start {
             standby_sky: core::cell::Cell::new(None),
             last_input: 0,
             lock: None,
+            lock_pics: core::cell::Cell::new(None),
             lock_rec: core::cell::Cell::new(None),
             pool: [0; 32],
             lock_checked: 0,
@@ -1940,6 +2069,7 @@ macro_rules! shell_start {
             prog_held: None,
             prog_turn: false,
             offline_told: false,
+            cover_os: false,
             hub_asked: false,
             hour_pick: 0,
             graph_press: false,
@@ -1963,6 +2093,7 @@ macro_rules! shell_start {
             radar_lost: 0,
             radar_retried: 0,
             radar_ready: 0,
+            radar_full: false,
             radar_no_room: false,
             radar_offline: false,
             radar_refresh: false,
@@ -1991,6 +2122,9 @@ macro_rules! shell_start {
             notice_style: NoticeStyle::Toast,
             window_body: WindowBody::Tinted,
             floor_was: None,
+            dropped: false,
+            prog_span: core::cell::Cell::new((0, 0)),
+            prog_keys: None,
             backdrops: false,
             panels_off: false,
             preview_home: NO_PREVIEW_HOME,
@@ -2239,6 +2373,8 @@ impl Shell {
             || self.scroll.moving()
             || (self.screen == Screen::Alert && self.alert_scroll.moving())
             || self.opening_app()
+            || self.del_hold.is_some_and(|h| !h.cleared)
+            || self.kb_since.is_some()
     }
 
     /// Ends any movement at once, everything in place (pictures for the
@@ -2532,15 +2668,8 @@ impl Shell {
         // Before the STATION key, as R147 had it.
         let end = self.station_key().map_or(rp_app::menu::MORE.x, |k| k.x) - 8;
         let room = end.saturating_sub(x + 34);
-        let mut n = name.len();
-        while n > 0 && label.width(&name[..n]) > room {
-            n -= 1;
-        }
-        let text = if n < name.len() {
-            let mut k = n;
-            while k > 0 && label.width(&name[..k]) + label.width(b"..") > room {
-                k -= 1;
-            }
+        let text = if label.width(name) > room {
+            let k = rp_app::words::fit(label, name, room.saturating_sub(label.width(b"..")));
             Line::new().push(&name[..k]).push(b"..")
         } else {
             Line::new().push(name)
@@ -2704,7 +2833,7 @@ impl Shell {
                     end = rest[..end]
                         .iter()
                         .rposition(|&b| b == b' ')
-                        .unwrap_or(end - 1);
+                        .unwrap_or_else(|| rp_app::words::back(rest, end));
                 }
                 let (lo, hi) = (
                     i32::from(ALERT_BOX.y),
@@ -2730,7 +2859,7 @@ impl Shell {
     }
 
     /// The app's name in the title bar.
-    fn title(&self) -> &'static str {
+    pub fn title(&self) -> &'static str {
         if let Some(l) = &self.lock {
             return if l.mode == lock::Mode::Unlock {
                 "Locked"
@@ -2862,7 +2991,9 @@ impl Shell {
     /// Whether anything waits to be drawn.
     #[must_use]
     pub fn needs_frame(&self) -> bool {
-        self.damaged > 0 || self.restated
+        // (the light off, the battery empty: nobody sees one, so what
+        // changed waits for the light)
+        (self.damaged > 0 || self.restated) && !self.light_off()
     }
 
     /// Data changed that may show on any screen, or none: the next frame
@@ -2976,18 +3107,7 @@ impl Shell {
             r: Rect::new(CAPTION_MIN.x + 10, 22, 14, 3),
             color: mark,
         });
-        // X: two diagonals of 3 px squares a step of 2 apart, overlapping
-        // (the 2 px-step line of 24 squares took Weather's busiest frame
-        // past its quarter spare)
-        let (x0, y0) = (CAPTION_X.x + 11, 11);
-        for i in 0..6 {
-            for (x, y) in [(x0 + 2 * i, y0 + 2 * i), (x0 + 10 - 2 * i, y0 + 2 * i)] {
-                f.push(Cmd::Tint {
-                    r: Rect::new(x, y, 3, 3),
-                    color: mark,
-                });
-            }
-        }
+        marks::mark(f, CAPTION_X.x + 11, 11, mark, marks::CLOSE);
         self.decorate(f, Target::Minimize);
         self.decorate(f, Target::CloseApp);
     }
@@ -3020,14 +3140,21 @@ impl Shell {
         self.weather_kept = None;
         self.go_today();
         if let Some(n) = n {
-            self.drop_warm(n);
-            self.recent.forget(n);
+            self.end_app(n);
             if rp_app::system::APPS.get(usize::from(n)) == Some(&"Music") {
                 self.stop_music = true;
             }
             self.tell_running();
         }
         Action::Redraw
+    }
+
+    /// App `n` ended by the owner: its warm copy and its place in the
+    /// switcher let go, and Videos' film with it.
+    pub(crate) fn end_app(&mut self, n: u8) {
+        self.drop_warm(n);
+        self.recent.forget(n);
+        self.stop_film |= n == rp_app::system::VIDEOS;
     }
 
     /// Whether the last frame returned to Today marking only where its list
@@ -3046,14 +3173,27 @@ impl Shell {
     }
 
     fn menu_len(&self) -> u8 {
-        let hidden = (self.system.start_hidden & rp_app::system::START_HIDEABLE).count_ones();
-        Self::menu_entries(self.dev_exit, self.start_tools) - hidden as u8
+        let dev = match (self.dev_exit, self.start_tools) {
+            (false, _) => 0,
+            (true, true) => DEV_MENU.len(),
+            (true, false) => 1,
+        };
+        (MENU.len() + dev) as u8 - self.start_hides().count_ones() as u8
+    }
+
+    /// [`MENU`]'s entries not in Start now: those the owner left out, and
+    /// Videos while a test image has its tools there (no program is on that
+    /// card, and with its row the tools ran under the softkeys).
+    fn start_hides(&self) -> u16 {
+        let tools = self.dev_exit && self.start_tools;
+        self.system.start_hidden & rp_app::system::START_HIDEABLE
+            | u16::from(tools) << rp_app::system::START_VIDEOS
     }
 
     /// Start's row `i` as an index in [`MENU`] (its left-out entries
     /// skipped), or past it into the test image's own.
     fn menu_index(&self, i: u8) -> usize {
-        let hidden = self.system.start_hidden & rp_app::system::START_HIDEABLE;
+        let hidden = self.start_hides();
         let mut row = 0;
         for k in 0..MENU.len() {
             if hidden & (1 << k) != 0 {
@@ -3074,7 +3214,8 @@ impl Shell {
         MENU.len() as u8
             + match (dev, tools) {
                 (false, _) => 0,
-                (true, true) => DEV_MENU.len() as u8,
+                // (Videos' row out: [`Self::start_hides`])
+                (true, true) => DEV_MENU.len() as u8 - 1,
                 (true, false) => 1,
             }
     }
@@ -3337,6 +3478,12 @@ impl Shell {
             self.stroke(s)
         });
         let a = self.tick_inner(now_ms);
+        let held = self.del_tick(now_ms) | self.hold_tick();
+        let a = if held && a == Action::Nothing {
+            Action::Redraw
+        } else {
+            a
+        };
         match lifted {
             Some(l) if !matches!(l, Action::Nothing | Action::Redraw) => l,
             Some(Action::Redraw) if a == Action::Nothing => Action::Redraw,
@@ -3344,25 +3491,80 @@ impl Shell {
         }
     }
 
+    /// DEL's hold at `now` (R1026): its next delete made when due, or a
+    /// one-line field emptied once it is held long enough. Whether it
+    /// deleted.
+    fn del_tick(&mut self, now: u32) -> bool {
+        let Some(mut h) = self.del_hold else {
+            return false;
+        };
+        if h.cleared || now.wrapping_sub(h.next) >= 1 << 31 {
+            return false;
+        }
+        let held = now.wrapping_sub(h.since);
+        let line = !matches!(self.prog_field, Some(rp_app::Field::Sentence));
+        let n = if line && held >= DEL_CLEAR_AFTER {
+            h.cleared = true;
+            DEL_CLEAR_MAX
+        } else {
+            1
+        };
+        for _ in 0..n {
+            self.del_once();
+        }
+        h.n = h.n.saturating_add(n);
+        h.next = now.wrapping_add(if held >= DEL_FAST_AFTER {
+            DEL_FAST_MS
+        } else {
+            DEL_SLOW_MS
+        });
+        self.del_hold = Some(h);
+        true
+    }
+
+    /// One delete into the field the keyboard types in: the program's, or
+    /// the shell's own (Weather settings' typed line).
+    fn del_once(&mut self) {
+        if self.prog_field.is_some() {
+            self.kb_event(rp_app::Event::Delete);
+        } else if self.typed_n > 0 {
+            rp_app::words::rub(&self.typed, &mut self.typed_n);
+            self.typed[self.typed_n..].fill(0);
+            self.field_changed();
+        }
+    }
+
     fn tick_inner(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
         self.rec_tick(now_ms);
         self.volume_keep();
-        if self.lock_due(now_ms) {
+        // A ringing alarm is seen, lit and heard until it is answered: no
+        // clock face, dimmed light, lock or ring of pages in its way, and
+        // its next ring before anything below can return (R1182).
+        if self.alarm_up() && self.standby.is_some() {
+            self.wake_for_alert();
+            return Action::Redraw;
+        }
+        self.alarm_tick();
+        if !self.alarm_up() && self.lock_due(now_ms) {
             self.lock_up(lock::Mode::Unlock);
         }
         let entered = self.standby_due(now_ms);
         if entered {
             self.enter_standby();
         }
-        // The face up: only its minute and a notice's end (under the face,
-        // unseen); dimmed over an app, everything ticks as ever (its
+        // The face up: only its minute; a notice said under it (the battery
+        // low) waits for the wake and has its time then (R1182: it ended
+        // unseen, and is said once a drain). Dimmed over an app, everything ticks as ever (its
         // timers, its sound's progress).
         if self.standby.is_some_and(|s| s.face) {
-            if let Some((_, until)) = self.notice
-                && now_ms.wrapping_sub(until) < 1 << 31
-            {
-                self.notice = None;
+            match self.notice.as_mut() {
+                // (one shown before the face, its time over)
+                Some((_, until)) if entered && now_ms.wrapping_sub(*until) < 1 << 31 => {
+                    self.notice = None;
+                }
+                Some((_, until)) => *until = now_ms.wrapping_add(NOTICE_MS),
+                None => {}
             }
             return if self.standby_tick() || entered {
                 Action::Redraw
@@ -3381,8 +3583,6 @@ impl Shell {
             return a;
         }
         self.net_tick();
-        // An alarm rings again, louder, until answered (R411).
-        self.alarm_tick();
         // An app's window opening: its next step, then the whole screen
         // once it is open.
         // (Opening, the app's screen; closing, Today's: anywhere else it
@@ -3559,6 +3759,25 @@ impl Shell {
         if p == self.pressed {
             return;
         }
+        // DEL down starts its hold; anything else ends it (R1026)
+        let del = matches!(p, Some(Target::Cap(i))
+            if self.kb.cap(i).is_some_and(|(c, _)| c == keyboard::Cap::Delete));
+        if del {
+            self.del_hold = Some(DelHold {
+                since: self.now,
+                next: self.now.wrapping_add(DEL_HOLD_MS),
+                n: 0,
+                cleared: false,
+            });
+            self.del_swallow = false;
+        } else if let Some(h) = self.del_hold.take() {
+            self.del_swallow = h.n > 0;
+        }
+        // A letter down starts its hold: its choices come up in a while.
+        self.kb_since = match p {
+            Some(Target::Cap(i)) if self.kb.hold(i, None).is_some() => Some(self.now),
+            _ => None,
+        };
         for t in [self.pressed, p].into_iter().flatten() {
             self.dirty(self.rect_of(t));
             // A key's enlargement above it, and what it covered.
@@ -3637,9 +3856,14 @@ impl Shell {
         }
         if b.docked || b.level > BATTERY_LOW + 5 {
             self.battery_warned = false;
+            // (docked since: no longer to be said)
+            if self.notice.is_some_and(|(n, _)| n == LOW_WORDS) {
+                self.notice = None;
+                self.dirty(self.notice_area());
+            }
         } else if b.level <= BATTERY_LOW && !self.battery_warned {
             self.battery_warned = true;
-            self.show_notice("Battery low: dock it");
+            self.show_notice(LOW_WORDS);
         }
     }
 
@@ -3900,8 +4124,8 @@ impl Shell {
             Target::TimePick(i) => self.time_pick_tapped(i),
             Target::Cap(i) => self.cap_tapped(i),
             Target::Play => {
+                // (its first step at once: `radar_step`)
                 self.radar_play = !self.radar_play;
-                self.radar_at = self.now;
                 self.dirty(weather_app::PAGE);
             }
             Target::Timeline => {
@@ -3994,31 +4218,12 @@ impl Shell {
     /// down while it is up, up while it is away.
     fn keys_glyph(&self, f: &mut Frame) {
         let (x, y) = (KEYS.x + (KEYS.w - 30) / 2, KEYS.y + 7);
-        // tinted over the bar, not filled: the theme's text can be
-        // translucent, and a fill would set the wallpaper through it (R755)
-        let mut fill = |x: u16, y: u16, w: u16, h: u16| {
-            f.push(Cmd::Tint {
-                r: Rect::new(x, y, w, h),
-                color: TEXT,
-            });
+        let m = if self.kb_away {
+            marks::KEYS_AWAY
+        } else {
+            marks::KEYS_UP
         };
-        fill(x, y, 30, 1);
-        fill(x, y + 17, 30, 1);
-        fill(x, y, 1, 18);
-        fill(x + 29, y, 1, 18);
-        for row in 0..2 {
-            for k in 0..6 {
-                fill(x + 3 + 4 * k + k, y + 3 + 4 * row, 3, 2);
-            }
-        }
-        fill(x + 8, y + 12, 14, 2);
-        // the chevron, 9 wide, under the keyboard
-        let (cx, cy) = (x + 15, y + 22);
-        for i in 0..5u16 {
-            let dy = if self.kb_away { 4 - i } else { i };
-            fill(cx - 4 + i, cy + dy, 1, 1);
-            fill(cx + 4 - i, cy + dy, 1, 1);
-        }
+        marks::mark(f, x, y, TEXT, m);
     }
 
     /// The softkey bar with labels `(l, r)`.
@@ -4124,12 +4329,27 @@ impl Shell {
             && weather_app::PAGE.contains_point(x, y)
     }
 
+    /// Whether a press that landed on `t` is still on it with the pen at
+    /// `(x, y)`: inside it, or outside by no more than a still press
+    /// wanders ([`SLOP`], measured from the owner's own taps: median 4 px,
+    /// 98 in 100 within 22). R1180: his press on the radar's key landed
+    /// inside and lifted one pixel above it, and nothing happened. Farther
+    /// off it has slid away and is no tap.
+    fn on_pressed(&self, t: Target, x: u16, y: u16) -> bool {
+        let r = self.rect_of(t);
+        let off = |v: u16, at: u16, len: u16| {
+            let (v, at) = (i32::from(v), i32::from(at));
+            (at - v).max(v - at - i32::from(len) + 1)
+        };
+        off(x, r.x, r.w) <= SLOP && off(y, r.y, r.h) <= SLOP
+    }
+
     /// The pen moved: a press slid off its target loses its press state;
     /// on the Weather page, past the slop a stroke becomes a scroll (up or
     /// down) or a swipe (across), and stops being a tap.
     fn pen_move(&mut self, x: u16, y: u16) {
         if let Some(p) = self.pressed
-            && !self.rect_of(p).contains_point(x, y)
+            && !self.on_pressed(p, x, y)
         {
             self.set_pressed(None);
         }
@@ -4628,7 +4848,11 @@ impl Shell {
                     Some(rp_app::Field::Name | rp_app::Field::Address | rp_app::Field::Sentence)
                 ),
                 symbols: false,
+                size: self.system.keys,
+                words: 0,
             };
+            self.keys_let_go();
+            self.keys_words();
             self.dirty(Rect::new(0, 0, W, H));
         }
     }
@@ -4771,73 +4995,23 @@ impl Shell {
         }
     }
 
-    /// A program's keyboard and its strip's suggestions, when it types
-    /// (its area is drawn after the look's pass, [`Self::program_content`]).
+    /// A program's keyboard, when it types (its area is drawn after the
+    /// look's pass, [`Self::program_content`]).
+    ///
+    /// R868 (the owner, kit after kit: the keyboard's button "does
+    /// nothing"): the keys drawn only while they are up. The program still
+    /// asks for its field once they are put away, and the shell drew them
+    /// from that ask: put away, they were drawn again in the same frame, so
+    /// the button looked dead.
     fn program_scene(&self, f: &mut Frame) {
-        let mut words: [[u8; 24]; 3] = [[0; 24]; 3];
-        let mut lens = [0usize; 3];
-        let typing = {
-            let mut p = self.program.borrow_mut();
-            let Some(p) = p.as_mut() else { return };
-            for (k, w) in p.suggested().iter().enumerate() {
-                let w = w.get();
-                let n = w.len().min(24);
-                words[k][..n].copy_from_slice(&w[..n]);
-                lens[k] = n;
-            }
-            (p.keyboard(), p.keyboard_next())
-        };
-        let (typing, next) = typing;
-        // R868 (the owner, kit after kit: the keyboard's button "does
-        // nothing"): the keys drawn only while they are up. The program
-        // still asks for its field once they are put away, and the shell
-        // drew them from that ask: put away, they were drawn again in the
-        // same frame, so the button looked dead.
-        if typing.is_some() && self.prog_field.is_some() {
-            let pressed = match self.pressed {
-                Some(Target::Cap(i)) => Some(i),
-                _ => None,
-            };
-            let focus = match self.focus {
-                Some(Target::Cap(i)) => Some(i),
-                _ => None,
-            };
-            self.kb.draw_named(
-                f,
-                (self.fonts.ui, self.fonts.label),
-                pressed,
-                focus,
-                FOCUS,
-                if next { b"NEXT" } else { b"DONE" },
-            );
-            for (k, w) in words.iter().enumerate() {
-                // The suggestion keys sit at a different index on the pad.
-                let at = (0..keyboard::CAPS).find_map(|i| match self.kb.cap(i) {
-                    Some((keyboard::Cap::Suggest(j), r)) if usize::from(j) == k => Some(r),
-                    _ => None,
-                });
-                if let Some(r) = at
-                    && lens[k] > 0
-                {
-                    // Cut to the key at a character with "..", never over
-                    // its neighbour.
-                    let ui = self.fonts.ui;
-                    let mut n = lens[k];
-                    let mut cut = [0u8; 26];
-                    while n > 0 && ui.width(&w[..n]) + 6 > r.w {
-                        n -= 1;
-                    }
-                    let shown: &[u8] = if n < lens[k] {
-                        let n = n.saturating_sub(1);
-                        cut[..n].copy_from_slice(&w[..n]);
-                        cut[n..n + 2].copy_from_slice(b"..");
-                        &cut[..n + 2]
-                    } else {
-                        &w[..n]
-                    };
-                    keyboard::centre_in(f, r, ui, TEXT, shown);
-                }
-            }
+        self.with_keys(|kb, face| kb.draw(f, face));
+    }
+
+    /// What of the keyboard lies over the program's area, drawn after it:
+    /// the words, the pressed letter, a held key's choices.
+    fn program_keys_over(&self, f: &mut Frame) {
+        if self.screen == Screen::Program && self.lock.is_none() {
+            self.with_keys(|kb, face| kb.draw_over(f, face));
         }
     }
 
@@ -4895,7 +5069,8 @@ impl Shell {
         let mut p = self.program.borrow_mut();
         let Some(p) = p.as_mut() else { return };
         // Under the keyboard when one is up (up: not put away, R868).
-        let area = if p.keyboard().is_some() && self.prog_field.is_some() {
+        let keys = p.keyboard().is_some() && self.prog_field.is_some();
+        let area = if keys {
             Rect::new(
                 0,
                 rp_app::CONTENT.y,
@@ -4924,10 +5099,22 @@ impl Shell {
         // ([`Self::floor`]).
         let start = f.len();
         f.clip(Some(area));
+        f.hide_below(keys.then_some(area.bottom()));
         self.owning(|| p.draw(f, &cx));
+        self.prog_drew.set(true);
+        f.hide_below(None);
+        self.prog_span
+            .set((start as u16, f.len().min(usize::from(u16::MAX)) as u16));
         f.clip(None);
         if light {
-            f.map_colors_from(start, |c, text| look_color(c, text, style));
+            light_pass(f, start, style);
+        } else {
+            f.map_colors_from(
+                start,
+                |c, text| {
+                    if text { rp_app::kit::dark_word(c) } else { c }
+                },
+            );
         }
     }
 
@@ -5079,6 +5266,20 @@ impl Shell {
     /// PC or a `CARDPUT`): its bytes from `at` into `out`, how many (0: no
     /// more).
     pub fn program_body(&mut self, at: usize, out: &mut [u8]) -> usize {
+        // (asked by the page behind Today: its own body, R1067)
+        if self.behind_asking {
+            return self
+                .with_behind(|s| s.body_of_program(at, out))
+                .unwrap_or(0);
+        }
+        self.body_of_program(at, out)
+    }
+
+    /// Its pictures its own while it is asked, as in every other call
+    /// (R1067: they weren't, so the store refused a body read from a
+    /// picture: kit 38243dec's small covers "read back empty", and what
+    /// "Find all missing covers" found was never kept).
+    fn body_of_program(&mut self, at: usize, out: &mut [u8]) -> usize {
         let (fonts, look) = (self.program_fonts(), self.program_look());
         let cx = rp_app::Ctx {
             fonts: &fonts,
@@ -5097,7 +5298,8 @@ impl Shell {
             levels: self.levels,
         };
         let mut p = self.program.borrow_mut();
-        p.as_mut().map_or(0, |p| p.net_body(at, out, &cx))
+        p.as_mut()
+            .map_or(0, |p| self.owning(|| p.net_body(at, out, &cx)))
     }
 
     /// The open program's question for the device's own card
@@ -5148,6 +5350,20 @@ impl Shell {
             0
         };
         Some((ask.what, ask.arg, len))
+    }
+
+    /// R1049: the open program's word for the music player, taken
+    /// ([`rp_app::Program::player_ask`]): its name and argument. Answered at
+    /// once, by [`Shell::player_answer`], whatever else is under way.
+    pub fn player_ask(&mut self) -> Option<(&'static [u8], rp_app::Text<64>)> {
+        let mut p = self.program.borrow_mut();
+        let p = p.as_mut().filter(|p| p.player_waits())?;
+        p.player_ask().map(|a| (a.what, a.arg.sane()))
+    }
+
+    /// The player's answer to [`Shell::player_ask`].
+    pub fn player_answer(&mut self, ok: bool, body: &[u8]) {
+        self.program_net(ok, body);
     }
 
     /// The device's answer to the open program's card question.
@@ -5206,6 +5422,7 @@ impl Shell {
         }
         self.program_radio_asks();
         self.program_keyboard();
+        self.keys_words();
         self.reminders_follow();
         self.program_caps();
         // A setting the program asked to change (Settings' pages): the
@@ -5261,73 +5478,13 @@ impl Shell {
         if let Some(a) = self.keyboard_touch(e) {
             return Some(a);
         }
-        let area = |x: u16, y: u16| {
-            rp_app::CONTENT.contains_point(x, y)
-                && !(typing && keyboard::PANEL.contains_point(x, y))
-        };
-        self.program_pen_and_keys(e, area)
-    }
-
-    /// The keyboard's touch, for whichever types into it (the open program,
-    /// or a desktop's Start menu: [`Self::kb_field`]); `None` when the
-    /// input isn't the keyboard's.
-    pub(crate) fn keyboard_touch(&mut self, e: Input) -> Option<Action> {
-        let typing = self.prog_field.is_some();
-        // The keyboard's touch, from its landing to its lift (R416): the
-        // key under the stylus is shown large above it as it goes down and
-        // follows it as it slides, and the key under it when it lifts is
-        // the one typed. The touch filter reports a landing at its first
-        // steady sample, 11 ms in, and refines the place with the samples
-        // after (drivers/touch-cal); typing on the landing took a place
-        // still settling: run today-0016 went down at 414,536 (the space
-        // key) and lifted at 414,565 (DONE), so a space was typed and the
-        // number never kept. iOS and Android type on the lift too; Windows
-        // Mobile's SIP typed on the touch. A slide off the keyboard types
-        // nothing.
-        if let Some(down) = self.kb_touch {
-            let at = match e {
-                Input::PenMove { x, y } | Input::PenUp { x, y } => Some((x, y)),
-                _ => None,
-            };
-            if let Some((x, y)) = at {
-                let on = typing && keyboard::PANEL.contains_point(x, y);
-                let under = if on { self.cap_at(x, y) } else { None };
-                // Between two keys the one shown stays; off the panel, none.
-                let cap = match (on, under, self.pressed) {
-                    (false, ..) => None,
-                    (true, Some(i), _) => Some(i),
-                    (true, None, Some(Target::Cap(i))) => Some(i),
-                    (true, None, _) => None,
-                };
-                if let Input::PenUp { .. } = e {
-                    self.kb_touch = None;
-                    self.set_pressed(None);
-                    let Some(i) = cap else {
-                        return Some(Action::Redraw);
-                    };
-                    return Some(self.type_cap(i, down, (x, y)));
-                }
-                self.set_pressed(cap.map(Target::Cap));
-                return Some(Action::Redraw);
-            }
+        if let Some(a) = self.keyboard_key(e) {
+            return Some(a);
         }
-        match e {
-            Input::PenDown { x, y } if typing && keyboard::PANEL.contains_point(x, y) => {
-                self.kb_touch = Some((x, y));
-                // The key under the stylus shown large above it while it
-                // is down, as in Weather's settings (the owner on the
-                // X51v, 2026-11-15, "it used to show up in a box above the
-                // key ... i liked that and now its gone").
-                self.set_pressed(self.cap_at(x, y).map(Target::Cap));
-                Some(Action::Redraw)
-            }
-            Input::PenUp { x, y } | Input::PenMove { x, y }
-                if typing && keyboard::PANEL.contains_point(x, y) =>
-            {
-                Some(Action::Nothing)
-            }
-            _ => None,
-        }
+        let kb = self.kb;
+        self.program_pen_and_keys(e, |x, y| {
+            rp_app::CONTENT.contains_point(x, y) && !(typing && kb.covers(x, y))
+        })
     }
 
     /// The program's pen in `area` and its keys (the keyboard's touch
@@ -5461,90 +5618,6 @@ impl Shell {
                 Some(self.program_event(rp_app::Event::Key(k)))
             }
             _ => None,
-        }
-    }
-
-    /// The program keyboard's key at a point, if any.
-    fn cap_at(&self, x: u16, y: u16) -> Option<u8> {
-        (0..keyboard::CAPS).find(|&i| self.kb.cap(i).is_some_and(|(_, r)| r.contains_point(x, y)))
-    }
-
-    /// Key `i` of the program's keyboard typed (the touch went down at
-    /// `down` and lifted at `up`, for the run log).
-    fn type_cap(&mut self, i: u8, down: (u16, u16), up: (u16, u16)) -> Action {
-        let field = self.prog_field;
-        let Some(cap) = self.kb.cap(i).map(|c| (i, c.0)) else {
-            return Action::Redraw;
-        };
-        {
-            {
-                let before = self.kb;
-                let ev = match self.kb.press(cap.1) {
-                    keyboard::Cap::Char(c) => {
-                        // Capitals at each word (names, addresses) and each
-                        // sentence; the shift comes back by itself.
-                        let next = match field {
-                            Some(rp_app::Field::Name | rp_app::Field::Address) => c == b' ',
-                            Some(rp_app::Field::Sentence) => {
-                                (c == b' ' && matches!(self.prog_last, b'.' | b'!' | b'?'))
-                                    || c == b'\n'
-                            }
-                            _ => false,
-                        };
-                        self.prog_last = c;
-                        if next {
-                            self.kb.shift = true;
-                        }
-                        Some(rp_app::Event::Char(c))
-                    }
-                    keyboard::Cap::Com => {
-                        for &c in b".co" {
-                            self.kb_event(rp_app::Event::Char(c));
-                        }
-                        Some(rp_app::Event::Char(b'm'))
-                    }
-                    keyboard::Cap::Suggest(n) => Some(rp_app::Event::Suggestion(n)),
-                    // The shared clipboard typed into the field.
-                    keyboard::Cap::Paste => {
-                        let clip = *self.lent.clip.borrow();
-                        let text = clip.get();
-                        if text.is_empty() {
-                            self.show_notice("Clipboard empty");
-                            None
-                        } else {
-                            for &c in &text[..text.len() - 1] {
-                                self.kb_event(rp_app::Event::Char(c));
-                            }
-                            Some(rp_app::Event::Char(text[text.len() - 1]))
-                        }
-                    }
-                    keyboard::Cap::Delete => Some(rp_app::Event::Delete),
-                    keyboard::Cap::Done => Some(rp_app::Event::Done),
-                    _ => None,
-                };
-                if before.shift != self.kb.shift || before.symbols != self.kb.symbols {
-                    self.dirty(keyboard::PANEL);
-                }
-                let Some(ev) = ev else {
-                    return Action::Redraw;
-                };
-                let done = ev == rp_app::Event::Done;
-                let next = done
-                    && !self.desk_start
-                    && self
-                        .program
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|p| p.keyboard_next());
-                let a = self.kb_event(ev);
-                // DONE and NEXT in the run log with the program's answer
-                // (R416: nothing named the owner's DONE, so the log could
-                // not say whether it reached Contacts or what keep did).
-                if done {
-                    self.log_done(next, down, up);
-                }
-                a
-            }
         }
     }
 
@@ -5687,6 +5760,10 @@ impl Shell {
                 _ => Action::Nothing,
             };
         }
+        // An app with the whole screen: a full-screen film (R1111).
+        if let Some(a) = self.whole_input(e) {
+            return a;
+        }
         // The title bar's Start over the carousel (run os-0012, the owner:
         // "there is no selecting Start in carousel navigation view"): a
         // stroke down on it closes the carousel and is Start's, as on every
@@ -5828,6 +5905,13 @@ impl Shell {
         if let Some(a) = self.program_input(e) {
             return a;
         }
+        // The keyboard of the shell's own fields.
+        if self.has_keyboard()
+            && !self.menu_open
+            && let Some(a) = self.keyboard_touch(e).or_else(|| self.keyboard_key(e))
+        {
+            return a;
+        }
         let act = match e {
             Input::PenDown { x, y } => {
                 self.gesture = Gesture::None;
@@ -5947,11 +6031,11 @@ impl Shell {
                 self.orb_down = None;
                 let t = self.pressed;
                 self.set_pressed(None);
-                if t == Some(Target::Timeline) && weather_app::TIMELINE.contains_point(x, y) {
+                if t == Some(Target::Timeline) && self.on_pressed(Target::Timeline, x, y) {
                     self.radar_frame = weather_app::frame_at(x, self.radar_frames());
                 }
                 match t {
-                    Some(t) if self.rect_of(t).contains_point(x, y) => self.activate(t),
+                    Some(t) if self.on_pressed(t, x, y) => self.activate(t),
                     _ => Action::Nothing,
                 }
             }
@@ -5977,7 +6061,7 @@ impl Shell {
                 Action::Nothing
             }
             // Raw readings matter only to the align screen.
-            Input::Raw { .. } | Input::RawUp => Action::Nothing,
+            Input::Raw { .. } | Input::RawUp | Input::Held(_) => Action::Nothing,
             Input::Key(Key::Enter) => match self.focus {
                 Some(t) => self.activate(t),
                 None => {
@@ -6177,7 +6261,7 @@ impl Shell {
             self.desk_scene(f);
             if self.light() && f.len() > start {
                 let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
+                light_pass(f, start, style);
             }
         }
         // The previews' home, over everything (bars too), its colours its
@@ -6188,9 +6272,16 @@ impl Shell {
             self.preview_home_scene(f);
             if self.light() {
                 let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
+                light_pass(f, start, style);
             }
         }
+    }
+
+    /// Where the open program's commands began and ended in the last frame
+    /// drawn: what the shell drew before it, and the program's own share.
+    #[must_use]
+    pub fn program_span(&self) -> (u16, u16) {
+        self.prog_span.get()
     }
 
     /// Fills `f` with the changed rectangles and the whole scene, and
@@ -6231,6 +6322,9 @@ impl Shell {
             }
         }
         self.damaged = 0;
+        if core::mem::take(&mut self.dropped) {
+            f.damage(Rect::new(0, 0, W, H));
+        }
         // An app's own window under it (R201), carried by the frame; where
         // it came, went or changed, everything under it is new (not on the
         // way back to Today's kept picture, already right).
@@ -6257,13 +6351,15 @@ impl Shell {
             self.drawn_screen = was;
             return self.frame(f);
         }
-        if self.screen == Screen::Program {
-            // Over the app: its overlays, in the look's colours.
+        if self.screen == Screen::Program || self.desk_home() {
+            // Over the app or a desktop's home: its overlays, in the look's
+            // colours (R1027).
             let start = f.len();
+            self.program_keys_over(f);
             self.overlays(f);
             if self.light() {
                 let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
+                light_pass(f, start, style);
             }
         }
         // Words on the glass over the wallpaper glow (an app's own window
@@ -6278,14 +6374,35 @@ impl Shell {
             self.desk_start_scene(f);
             if self.light() {
                 let style = self.style_now();
-                f.map_colors_from(start, |c, text| look_color(c, text, style));
+                light_pass(f, start, style);
             }
             self.glow_pass(f, start);
         }
         self.contrast_pass(f, 0);
+        self.dropped = f.overflowed();
         // The list kept for the next frame, and a restatement's areas:
         // where this list differs from the last one drawn.
+        // R1094 (the owner, 2026-12-24: "lyrics showed the incorrect last
+        // half of one line"): a program's list is made again in every
+        // frame, whoever asked for it (the clock's minute, the battery), and
+        // what a program shows may have moved on by itself since (a lyric's
+        // time come, a page's stations in). Kept as shown with only the
+        // clock's place marked, its old pixels stayed under the new until
+        // that spot next changed. So a program's own part of the list is
+        // always compared (its alone: the shell marks what it changes, and
+        // a volume drag over an app stays its band's 38,000 pixels).
         let restated = core::mem::take(&mut self.restated);
+        let program = (self.screen == Screen::Program).then(|| {
+            let (from, to) = self.prog_span.get();
+            let keys = |n: u16| {
+                f.cmds()
+                    .take(usize::from(n))
+                    .filter(|c| !matches!(c, Cmd::Clip { .. } | Cmd::Moving { .. }))
+                    .count()
+            };
+            (keys(from), keys(to))
+        });
+        let program_was = core::mem::replace(&mut self.prog_keys, program);
         let Some(shown) = self.shown.as_deref_mut() else {
             if restated {
                 f.damage(Rect::new(0, 0, W, H));
@@ -6347,6 +6464,18 @@ impl Shell {
                 if r.w > 0 && r.h > 0 {
                     f.damage(r);
                 }
+            }
+        } else if let (Some((a, b)), Some((c, d)), Some(m), Some(n)) =
+            (program_was, program, self.shown_n, n)
+        {
+            if let (Some(old), Some(new)) = (
+                last[..m * k].get(a * k..b * k),
+                now[..n * k].get(c * k..d * k),
+            ) {
+                rp_draw::changes::changed_areas(old, new, |r| f.damage(r));
+            }
+            for &(_, _, r) in &renewed[..nr] {
+                f.damage(r);
             }
         }
         for &(i, key, _) in &renewed[..nr] {
@@ -6504,7 +6633,22 @@ impl Shell {
     fn look(&self, f: &mut Frame) {
         if self.light() {
             let style = self.style_now();
-            f.map_colors(|c, text| look_color(c, text, style));
+            if matches!(style, LightStyle::Window) {
+                // R1181: Weather's own words take the wallpaper glass's
+                // deep accents in its window too. The window's paler ones
+                // (kept for fills) read 1.6 to 3:1 on the panes at the
+                // owner's settings, only the white ring lifting them.
+                f.keep_on(
+                    0,
+                    |art| core::ptr::eq(art.rows, panel_art::ON.rows),
+                    rp_app::kit::keep,
+                );
+                f.map_colors_from(0, |c, text| {
+                    look_color(c, text, if text { self.light_style } else { style })
+                });
+            } else {
+                light_pass(f, 0, style);
+            }
         }
         // the words on the glass over the wallpaper glow (an app's own
         // window over its backdrop reads without). R900 (the owner
@@ -6541,12 +6685,46 @@ impl Shell {
     /// look's light words, light under the light look's dark ones). Not
     /// the sky's glyphs nor the weather's word shadows (they are the
     /// words' own glow already).
+    /// The bar's words and marks from `start` kept light over a desktop
+    /// theme's own bars in the light look (R1028: Classic's blue bars read
+    /// black words at 3.16:1, lifted only by the white halo; XP and
+    /// Windows Mobile drew white words on their blue bars).
+    fn desk_bar_ink(&self, f: &mut Frame, start: usize) {
+        if self.light() && self.desk_bars_drawn.get() {
+            f.map_colors_from(start, |c, _| {
+                if c == TEXT || c == DIM || c == EDGE_LIGHT {
+                    rp_app::kit::keep(c)
+                } else {
+                    c
+                }
+            });
+        }
+    }
+
     fn glow_pass(&self, f: &mut Frame, start: usize) {
+        // R1010 (the owner, 2026-12-23, radio kit d91b8edc: "today screen
+        // text is still not dark like it should be, it is on every other
+        // card"; "it only looked bad on the today screen"; R914's probe,
+        // run today-0186, read those words back pure black): a dark word's
+        // glow is white, and on Today's light glass that ring round thin
+        // strokes is what the eye mixed to gray. Today's glass holds its
+        // words at 4.5:1 alone at every glass and shade (the shell's
+        // contrast test, the sliders' ends and the owner's), so its dark
+        // words draw crisp, as iOS's light look does. The shell's other
+        // screens too since kit 20 (R1181: "looks fixed on the today screen
+        // but i still see it on the weather app"), held by the same test; a
+        // program with no window under it keeps the ring.
+        // (R1028: Classic's bar words kept white on its blue bars, its home
+        // too).
+        let halo = !self.light() || self.screen == Screen::Program;
         f.glow_words(start, |font, c| {
             core::ptr::eq(font, &sky::SKY)
                 || core::ptr::eq(font, self.clouds)
                 || c == weather_app::SHADOW_LIGHT
                 || c == weather_app::SHADOW_DARK
+                // (a lit key's word stands on its own shadow)
+                || c == keyboard::LIT_SHADOW
+                || (!halo && !rp_draw::glows_dark(c))
         });
     }
 
@@ -6660,6 +6838,11 @@ impl Shell {
     /// start, change or end repaints (R558: a toast is as wide as its
     /// words, so the old one's plate, wider or gone, must go too).
     pub(crate) fn notice_area(&self) -> Rect {
+        // (the wallpaper alone has its own, between where the softkeys
+        // were: R990, the toast's place repainted left it on screen)
+        if self.bare {
+            return NOTICE;
+        }
         match self.notice_style {
             NoticeStyle::Toast => Rect::new(8, H - 40 - 48, W - 16, 40),
             _ => self.notice_rect(),
@@ -6745,6 +6928,7 @@ impl Shell {
         ];
         let app = |n: u8| match n {
             rp_app::system::MUSIC => Some(tint::CONTACTS),
+            rp_app::system::VIDEOS => Some(tint::NOTES),
             n => APP_TINTS.get(usize::from(n)).copied(),
         };
         if let Some(n) = self.switcher().and_then(|s| s.front_app()) {
@@ -7041,6 +7225,7 @@ impl Shell {
         // shell's.
         let desk_bars = self.desk_bars(f);
         self.desk_bars_drawn.set(desk_bars);
+        let bar_ink = f.len();
         if !desk_bars {
             f.push(Cmd::HGradient {
                 r: TITLE,
@@ -7112,7 +7297,9 @@ impl Shell {
             } else {
                 TEXT
             };
-            f.push(Cmd::Fill {
+            // (ink over the bar's glass: a fill of TEXT is light glass in the
+            // light look, the wallpaper showing through the level, R755)
+            f.push(Cmd::Tint {
                 r: Rect::new(bx + 2, 14, fw, 9),
                 color,
             });
@@ -7134,8 +7321,10 @@ impl Shell {
         // same).
         let lx = match self.radios.bt {
             rp_app::radio::BtNow::Off => lx,
-            rp_app::radio::BtNow::On => bt_rune(f, lx - 8 - RUNE_W, DIM, false),
-            rp_app::radio::BtNow::Connected { .. } => bt_rune(f, lx - 8 - RUNE_W, TEXT, true),
+            rp_app::radio::BtNow::On => bt_rune(f, lx - 8 - marks::RUNE_W, DIM, false),
+            rp_app::radio::BtNow::Connected { .. } => {
+                bt_rune(f, lx - 8 - marks::RUNE_W, TEXT, true)
+            }
         };
         // The speaker (R778), then a recording running (R554's previews).
         let lx = self.volume_icon(f, lx - 8) + 8;
@@ -7153,6 +7342,7 @@ impl Shell {
         // on its speaker (R778).
         self.decorate(f, Target::Bar);
         self.decorate(f, Target::Volume);
+        self.desk_bar_ink(f, bar_ink);
 
         // On the planes too (R470): screen 0 draws the app's part inside
         // the window, Today kept round it.
@@ -7219,7 +7409,9 @@ impl Shell {
         }
 
         // Softkeys and the notice between them.
+        let keys_ink = f.len();
         self.softkey_bar(f, self.softkeys());
+        self.desk_bar_ink(f, keys_ink);
         if reveal.is_some() {
             f.clip(None);
         }
@@ -7248,8 +7440,10 @@ impl Shell {
         // Over an app the overlays are drawn after its content
         // ([`Self::frame`]): the app's own window would cover them (the
         // owner, 2026-11-14: "the full screen app is covering the start
-        // menu").
-        if self.screen != Screen::Program {
+        // menu"). Over a desktop's home too (R1027, the owner's photo of
+        // 2026-12-23: Classic's home, drawn after, covered the drop-down):
+        // [`Self::frame`] draws them after it.
+        if self.screen != Screen::Program && !self.desk_home() {
             self.overlays(f);
         }
     }
@@ -7495,11 +7689,12 @@ pub struct Battery {
 
 /// At or under this level off the dock's power, the low notice (R707).
 pub const BATTERY_LOW: u8 = 10;
+const LOW_WORDS: &str = "Battery low: dock it";
 
 /// Every notice the shell shows: each must fit the notice's area between
 /// the softkeys in the real font (rp-today's test; 2026-10-30: two
 /// settings notices ran past it and were left on screen).
-pub const NOTICES: [&str; 38] = [
+pub const NOTICES: [&str; 44] = [
     "40 at most",
     "64 at most",
     "Again: wireless off",
@@ -7508,6 +7703,12 @@ pub const NOTICES: [&str; 38] = [
     "Asking your PC",
     "Battery hot: resting",
     "Battery low: dock it",
+    "SD card out",
+    "SD card back",
+    "SD card locked",
+    "SD card didn't start",
+    "Restart to use card",
+    "CF card out",
     "Clipboard empty",
     "Keeps one place",
     "Key forgotten",
@@ -7606,4 +7807,5 @@ pub(crate) fn date_line(buf: &mut [u8; 32], t: Time, month_first: bool) -> &[u8]
 
 #[cfg(test)]
 mod tests;
+mod whole;
 mod wireless_key;

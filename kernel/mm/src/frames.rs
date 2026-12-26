@@ -89,6 +89,16 @@ pub struct Frames<const N: usize> {
     tag: [u8; N],
     /// Head of each order's free list (index + 1, 0 = empty).
     heads: [u16; ORDERS],
+    /// Tail of each order's free list (index + 1, 0 = empty).
+    tails: [u16; ORDERS],
+    /// Frames handed out last, `start..end` (`0..0`: none): a run its
+    /// owner lent back for a while and wants again (the shell's radar
+    /// memory, os-slim R3). Its free blocks join their lists at the tail
+    /// and every other block at the head, so each list holds every other
+    /// block first and an allocation takes one of them while any order it
+    /// may split has one. ADR-0006 rule 5's two ends, for a run that comes
+    /// and goes.
+    last: (u16, u16),
     free: usize,
 }
 
@@ -112,8 +122,28 @@ impl<const N: usize> Frames<N> {
             prev: [0; N],
             tag: [0; N],
             heads: [0; ORDERS],
+            tails: [0; ORDERS],
+            last: (0, 0),
             free: 0,
         }
+    }
+
+    /// Frames `start..end` handed out after every other ([`Self::last`]'s
+    /// rule); `0..0` for none. Blocks already free keep their places, so
+    /// set it before the run's frames are freed.
+    pub fn set_last(&mut self, start: usize, end: usize) {
+        let to = |f: usize| u16::try_from(f.min(N)).unwrap_or(u16::MAX);
+        self.last = if start < end {
+            (to(start), to(end))
+        } else {
+            (0, 0)
+        };
+    }
+
+    /// Whether block head `f` lies in the run handed out last.
+    fn is_last(&self, f: usize) -> bool {
+        let (s, e) = self.last;
+        f >= usize::from(s) && f < usize::from(e)
     }
 
     /// Hands frames `start..start + count` to the allocator, as the largest
@@ -153,7 +183,12 @@ impl<const N: usize> Frames<N> {
         if order > MAX_ORDER {
             return None;
         }
-        let mut have = (order..=MAX_ORDER).find(|&o| self.heads[o] != 0)?;
+        // An order whose list starts with a block outside the run handed
+        // out last (its blocks are at the tails), else any.
+        let first = |o: usize| usize::from(self.heads[o]).checked_sub(1);
+        let mut have = (order..=MAX_ORDER)
+            .find(|&o| first(o).is_some_and(|f| !self.is_last(f)))
+            .or_else(|| (order..=MAX_ORDER).find(|&o| self.heads[o] != 0))?;
         let f = usize::from(self.heads[have]) - 1;
         self.unlink(f, have);
         // Split, giving back the upper halves.
@@ -237,12 +272,23 @@ impl<const N: usize> Frames<N> {
 
     fn link(&mut self, f: usize, order: usize) {
         let head = self.heads[order];
-        self.next[f] = head;
-        self.prev[f] = 0;
-        if head != 0 {
-            self.prev[usize::from(head) - 1] = f as u16 + 1;
+        let tail = self.tails[order];
+        if head != 0 && self.is_last(f) {
+            // At the tail: handed out after every other block.
+            self.prev[f] = tail;
+            self.next[f] = 0;
+            self.next[usize::from(tail) - 1] = f as u16 + 1;
+            self.tails[order] = f as u16 + 1;
+        } else {
+            self.next[f] = head;
+            self.prev[f] = 0;
+            if head != 0 {
+                self.prev[usize::from(head) - 1] = f as u16 + 1;
+            } else {
+                self.tails[order] = f as u16 + 1;
+            }
+            self.heads[order] = f as u16 + 1;
         }
-        self.heads[order] = f as u16 + 1;
         self.tag[f] = FREE | order as u8;
     }
 
@@ -253,7 +299,9 @@ impl<const N: usize> Frames<N> {
         } else {
             self.next[usize::from(p) - 1] = n;
         }
-        if n != 0 {
+        if n == 0 {
+            self.tails[order] = p;
+        } else {
             self.prev[usize::from(n) - 1] = p;
         }
         self.tag[f] = 0;
@@ -321,8 +369,42 @@ mod tests {
                 prev = link;
                 link = a.next[f];
             }
+            assert_eq!(a.tails[order], prev, "tail of order {order}");
         }
         assert_eq!(total, a.free, "free count");
+    }
+
+    #[test]
+    fn the_run_lent_back_is_handed_out_last() {
+        let mut a = Frames::<256>::new();
+        a.add_range(0, 256).unwrap();
+        // The run 64..128 held by its owner, then lent back.
+        assert!((64..128).all(|f| a.take(f)));
+        a.set_last(64, 128);
+        for f in 64..128 {
+            a.free(f).unwrap();
+        }
+        check(&a);
+        // Every other frame goes first, whatever the order asked.
+        let mut got = Vec::new();
+        for _ in 0..192 {
+            let f = a.alloc(0).unwrap();
+            assert!(!(64..128).contains(&f), "{f} from the run lent back");
+            got.push(f);
+        }
+        check(&a);
+        let b = a.alloc(4).unwrap();
+        assert!((64..128).contains(&b), "then the run");
+        check(&a);
+        // Freed and taken again whole once the others are free.
+        a.free(b).unwrap();
+        for f in got {
+            a.free(f).unwrap();
+        }
+        assert!((64..128).all(|f| a.take(f)));
+        a.set_last(0, 0);
+        check(&a);
+        assert_eq!(a.free_frames(), 192);
     }
 
     #[test]

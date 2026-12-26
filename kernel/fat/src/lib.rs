@@ -64,6 +64,21 @@ const DIR_MAX_BYTES: usize = 65_536 * 32;
 const EOC: u32 = 0x0FFF_FFFF;
 const EOC_MIN: u32 = 0x0FFF_FFF8;
 const FAT_MASK: u32 = 0x0FFF_FFFF;
+/// How often a card has left its slot. A staged run is clusters still free,
+/// so a PC may have filled them while the card was out: every stage made
+/// before it left is dead (R740). One count for every card: a stage on the
+/// other one is only made again.
+static LEFT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// A card left its slot: no stage made until now may be written or linked.
+pub fn card_left() {
+    LEFT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn left() -> u32 {
+    LEFT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Longest file name (the FAT limit is 255; this is what's stored).
 pub const NAME_MAX: usize = 64;
 const ATTR_DIRECTORY: u8 = 0x10;
@@ -279,6 +294,16 @@ pub struct DirEntry<'a> {
     pub first_cluster: u32,
     /// A subdirectory.
     pub is_dir: bool,
+    /// The day it came onto the card ([`came`]).
+    pub day: u16,
+}
+
+/// The day a file came onto the card, as FAT's date word (a later day is a
+/// larger number, on every format): when it was made there (a copy is made
+/// the day it is copied, its own date kept as the last change), else its
+/// last change; 0 when neither was recorded.
+pub(crate) const fn came(created: u16, modified: u16) -> u16 {
+    if created != 0 { created } else { modified }
 }
 
 /// What a replacement did.
@@ -367,9 +392,20 @@ pub struct Staged {
     clusters: u32,
     len: usize,
     cluster_bytes: u32,
+    /// [`LEFT`] as it was staged.
+    left: u32,
 }
 
 impl Staged {
+    /// Refuses a stage from before a card left its slot.
+    fn alive(&self) -> Result<(), Error> {
+        if self.left == left() {
+            Ok(())
+        } else {
+            Err(Error::Fragmented)
+        }
+    }
+
     /// The file's length as staged (or shortened).
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -1080,8 +1116,19 @@ impl<D: BlockDevice> Volume<D> {
     /// Frees a chain from `head` (both FATs).
     #[optimize(size)]
     fn free_chain(&mut self, head: u32) -> Result<(), Error> {
-        let mut c = head;
-        let mut freed = 0u32;
+        self.free_chain_in(head, &mut [])
+    }
+
+    /// [`Self::free_chain`], the chain's first run (clusters one after the
+    /// other: a recording's claim, R1075) through `scratch`, as many FAT
+    /// sectors a command as it holds: a stop freed 64 MiB a sector at a
+    /// time, each written twice, 0.4 s with the screen waiting.
+    #[optimize(size)]
+    fn free_chain_in(&mut self, head: u32, scratch: &mut [u8]) -> Result<(), Error> {
+        let (mut c, mut freed) = self.free_run(head, scratch)?;
+        if c == 0 {
+            return self.fsinfo_adjust(i64::from(freed), None);
+        }
         while self.valid_cluster(c) {
             let next = self.fat_get(c)?;
             self.fat_set(c, 0)?;
@@ -1093,6 +1140,57 @@ impl<D: BlockDevice> Volume<D> {
         }
         self.fat_flush()?;
         self.fsinfo_adjust(freed as i64, None)
+    }
+
+    /// Frees the clusters following one another from `head`: the next of the
+    /// chain (0: it ended here) and how many were freed. None without a
+    /// sector of `scratch`, or on FAT12 (entries across two sectors).
+    #[optimize(size)]
+    fn free_run(&mut self, head: u32, scratch: &mut [u8]) -> Result<(u32, u32), Error> {
+        let per = (scratch.len() / SECTOR) as u32;
+        if self.kind == FatKind::Fat12 || per == 0 || !self.valid_cluster(head) {
+            return Ok((head, 0));
+        }
+        // The cache written out and let go: the span is written past it.
+        self.fat_flush()?;
+        self.fat_cached = None;
+        let wide = self.kind.width() == 4;
+        let (mut c, mut freed) = (head, 0);
+        loop {
+            let (sec, _) = self.fat_at(c)?;
+            let k = per.min(self.fat_sectors - sec);
+            let buf = &mut scratch[..k as usize * SECTOR];
+            self.dev.read_blocks(self.fat_start + sec, buf)?;
+            let hi = (2 + self.clusters).min(self.kind.first_at((sec + k) * SECTOR as u32));
+            let (from, mut next) = (c, c);
+            while next == c && c < hi {
+                let at = (self.kind.offset(c) - sec * SECTOR as u32) as usize;
+                let raw = if wide {
+                    le32(buf, at) & FAT_MASK
+                } else {
+                    u32::from(le16(buf, at))
+                };
+                entry_put(self.kind, buf, at, c, 0);
+                next = raw;
+                c += 1;
+                freed += 1;
+            }
+            // (only the sectors changed)
+            let (last, _) = self.fat_at(c - 1)?;
+            let used = &buf[..(last + 1 - sec) as usize * SECTOR];
+            for copy in 0..self.fats {
+                self.dev
+                    .write_blocks(self.fat_start + copy * self.fat_sectors + sec, used)?;
+            }
+            debug_assert!(c > from);
+            if next != c {
+                // its end, or a jump elsewhere for the slow way
+                return Ok((if self.valid_cluster(next) { next } else { 0 }, freed));
+            }
+            if !self.valid_cluster(c) {
+                return Ok((0, freed));
+            }
+        }
     }
 
     /// The first run of `need` (at least one) consecutive free clusters at
@@ -1279,6 +1377,7 @@ impl<D: BlockDevice> Volume<D> {
             clusters: need,
             len: bytes,
             cluster_bytes: u32::try_from(self.cluster_bytes()).map_err(|_| Error::Corrupt)?,
+            left: left(),
         })
     }
 
@@ -1293,6 +1392,16 @@ impl<D: BlockDevice> Volume<D> {
     /// [`Error::NotFound`], or the device's.
     #[optimize(size)]
     pub fn truncate(&mut self, path: &str, len: u32) -> Result<(), Error> {
+        self.truncate_in(path, len, &mut [])
+    }
+
+    /// [`Self::truncate`], the clusters freed through `scratch`
+    /// ([`Self::free_chain_in`]).
+    ///
+    /// # Errors
+    /// As [`Self::truncate`].
+    #[optimize(size)]
+    pub fn truncate_in(&mut self, path: &str, len: u32, scratch: &mut [u8]) -> Result<(), Error> {
         let f = self.find(path)?;
         if len >= f.size {
             return Ok(());
@@ -1312,7 +1421,7 @@ impl<D: BlockDevice> Volume<D> {
             return Ok(());
         }
         if keep == 0 {
-            return self.free_chain(f.first_cluster);
+            return self.free_chain_in(f.first_cluster, scratch);
         }
         let mut c = f.first_cluster;
         for _ in 1..keep {
@@ -1326,7 +1435,7 @@ impl<D: BlockDevice> Volume<D> {
         self.fat_set(c, EOC)?;
         self.fat_flush()?;
         if self.valid_cluster(next) {
-            self.free_chain(next)?;
+            self.free_chain_in(next, scratch)?;
         }
         Ok(())
     }
@@ -1535,6 +1644,7 @@ impl<D: BlockDevice> Volume<D> {
                 size: le32(e, 28),
                 first_cluster: entry_first(e, kind),
                 is_dir: e[11] & ATTR_DIRECTORY != 0,
+                day: came(le16(e, 16), le16(e, 24)),
             });
             false
         })?;
@@ -2085,6 +2195,7 @@ impl<D: BlockDevice> Volume<D> {
             clusters: need,
             len: bytes,
             cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
+            left: left(),
         })
     }
 
@@ -2096,6 +2207,7 @@ impl<D: BlockDevice> Volume<D> {
     /// the device's.
     #[optimize(size)]
     pub fn stage_write(&mut self, s: &Staged, at: u32, data: &[u8]) -> Result<(), Error> {
+        s.alive()?;
         let n = u32::try_from(data.len() / SECTOR).map_err(|_| Error::NoRoom)?;
         if !data.len().is_multiple_of(SECTOR) || at.checked_add(n).is_none_or(|e| e > s.sectors) {
             return Err(Error::NoRoom);
@@ -2112,6 +2224,7 @@ impl<D: BlockDevice> Volume<D> {
     /// stage (the old file stays whole), or as [`Self::put`].
     #[optimize(size)]
     pub fn commit(&mut self, path: &str, s: Staged, scratch: &mut [u8]) -> Result<Written, Error> {
+        s.alive()?;
         self.put_fill(path, Fill::Staged(s), scratch)
     }
 
@@ -2140,6 +2253,37 @@ impl<D: BlockDevice> Volume<D> {
             lba: self.cluster_lba(f.first_cluster),
             sectors: f.size.div_ceil(SECTOR as u32),
         })
+    }
+
+    /// Every run of a file's sectors, in the file's order: `f` is given
+    /// each one's first sector and how many, and says whether to go on.
+    /// The file's size. For a file read at any place for a long time (a
+    /// film): its chain is followed once, whatever pieces it lies in.
+    #[optimize(size)]
+    pub fn runs(&mut self, path: &str, f: &mut dyn FnMut(u32, u32) -> bool) -> Result<u64, Error> {
+        let file = self.find(path)?;
+        let size = u64::from(file.size);
+        let mut left = file.size.div_ceil(self.sectors_per_cluster * SECTOR as u32);
+        let mut c = file.first_cluster;
+        while left > 0 {
+            if !self.valid_cluster(c) {
+                return Err(Error::Corrupt);
+            }
+            let (first, mut run) = (c, 1);
+            left -= 1;
+            while left > 0 {
+                let n = self.next_cluster(c)?.ok_or(Error::Corrupt)?;
+                if n != c + 1 {
+                    c = n;
+                    break;
+                }
+                (c, run, left) = (n, run + 1, left - 1);
+            }
+            if !f(self.cluster_lba(first), run * self.sectors_per_cluster) {
+                break;
+            }
+        }
+        Ok(size)
     }
 
     #[optimize(size)]
@@ -2684,8 +2828,17 @@ impl<D: BlockDevice> AnyVolume<D> {
     /// As [`Volume::truncate`].
     #[optimize(size)]
     pub fn truncate(&mut self, path: &str, len: u32) -> Result<(), Error> {
+        self.truncate_in(path, len, &mut [])
+    }
+
+    /// [`Self::truncate`] through `scratch` ([`Volume::truncate_in`]).
+    ///
+    /// # Errors
+    /// The card's.
+    #[optimize(size)]
+    pub fn truncate_in(&mut self, path: &str, len: u32, scratch: &mut [u8]) -> Result<(), Error> {
         match self {
-            Self::Fat(v) => v.truncate(path, len),
+            Self::Fat(v) => v.truncate_in(path, len, scratch),
             Self::ExFat(v) => v.truncate(path, u64::from(len)),
         }
     }
@@ -2729,6 +2882,15 @@ impl<D: BlockDevice> AnyVolume<D> {
         match self {
             Self::Fat(v) => v.extent(path),
             Self::ExFat(v) => v.extent(path),
+        }
+    }
+
+    /// Every run of a file's sectors, in order (`Volume::runs`).
+    #[optimize(size)]
+    pub fn runs(&mut self, path: &str, f: &mut dyn FnMut(u32, u32) -> bool) -> Result<u64, Error> {
+        match self {
+            Self::Fat(v) => v.runs(path, f),
+            Self::ExFat(v) => v.runs(path, f),
         }
     }
 

@@ -1448,7 +1448,13 @@ impl Classic {
                     kit::text(f, r.x + 16, ty, cx.fonts.label, DIM, &head[..n]);
                 }
                 if let Some(ty) = at(96) {
-                    f.text(r.x + 14, ty, cx.fonts.big, TEXT, deg.get());
+                    // the big digits' font has its sign after the colon
+                    // (rp_weather::DEG_BIG)
+                    let mut big = [0u8; 12];
+                    let n = deg.get().len();
+                    big[..n].copy_from_slice(deg.get());
+                    big[n - 1] = b';';
+                    f.text(r.x + 14, ty, cx.fonts.big, TEXT, &big[..n]);
                 }
                 if let Some(ty) = at(124) {
                     kit::text(f, r.x + 18, ty, cx.fonts.ui, TEXT, w.sky.get());
@@ -2197,7 +2203,8 @@ impl Classic {
             HomeHit::Widget => Reply::Open(Place::Weather),
             HomeHit::Gadget(p) => Reply::Open(p),
             // the line opens the Music page; its keys are the player's
-            HomeHit::Now(3) => Reply::Open(Place::Ring(2)),
+            // (R1008: `Ring` lifts the carousel since R701; the page is `Page`)
+            HomeHit::Now(3) => Reply::Open(Place::Page(rp_app::system::PAGE_MUSIC)),
             HomeHit::Now(k) => {
                 self.now.press(k);
                 Reply::Redraw
@@ -2672,9 +2679,7 @@ impl Classic {
         let q = self.find.get();
         (0..N_ITEMS as u8).filter(move |&id| {
             let l = ITEMS[usize::from(id)].label;
-            !q.is_empty()
-                && l.windows(q.len())
-                    .any(|w| w.iter().zip(q).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+            rp_app::words::find(l, q).is_some()
         })
     }
 
@@ -2865,22 +2870,10 @@ impl Home for Classic {
         let iw = p.w - 16;
         // The find line (the beat WM5 and XP lacked).
         let fr = Rect::new(x, p.y + 8, iw, 40);
-        kit::key(
-            f,
-            cx,
-            fr,
-            if self.typing {
-                KeyState::On
-            } else {
-                KeyState::Rest
-            },
-        );
+        kit::key(f, cx, fr, KeyState::Rest);
         self.icon(f, cx, I_SEARCH, 24, fr.x + 8, i32::from(fr.y + 8));
-        if self.find.is_empty() {
-            kit::text(f, fr.x + 40, fr.y + 27, cx.fonts.ui, DIM, b"Type to find");
-        } else {
-            kit::text(f, fr.x + 40, fr.y + 27, cx.fonts.ui, TEXT, self.find.get());
-        }
+        let at = Rect::new(fr.x + 26, fr.y, fr.w - 26, fr.h);
+        kit::typed(f, cx, at, self.find.get(), b"Type to find", self.typing);
         self.shits.add(fr, StartHit::Find);
         let mut y = p.y + 56;
         if !self.find.is_empty() {
@@ -3045,19 +3038,12 @@ impl Home for Classic {
                 Reply::Nothing
             }
             Event::Char(c) => {
-                let mut b = [0u8; 24];
-                let q = self.find.get();
-                if q.len() < 24 {
-                    b[..q.len()].copy_from_slice(q);
-                    b[q.len()] = c;
-                    self.find = Text::of(&b[..=q.len()]);
-                }
+                self.find.put(c);
                 self.sfsel = None;
                 Reply::Redraw
             }
             Event::Delete => {
-                let q = self.find.get();
-                self.find = Text::of(&q[..q.len().saturating_sub(1)]);
+                self.find.rub();
                 Reply::Redraw
             }
             Event::Done => {

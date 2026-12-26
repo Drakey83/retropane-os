@@ -12,6 +12,11 @@ use std::process::Command;
 /// Functions allowed a frame of 4 KiB or more, each reviewed: run once or
 /// for setup, not a hot loop (2026-10-22). `<image>: <function>`.
 pub const REVIEWED: &[&str] = &[
+    // The film engine's opening of a film (R1111, 2026-12-25, Claude's call,
+    // the owner's delegation 2026-11-30): once a film, no loop in it, on the
+    // program's own 24 KiB stack; the parsed file and the player are made
+    // there and moved into their place.
+    "rp-film-program: <rp_video::call::Program>::open",
     // An app's opening (2026-12-17, Claude's call, the owner's delegation
     // 2026-11-30): `rp_app_entry` makes the app's state once a fresh
     // opening, on the shell's 40 KiB stack (shell/today/build.rs), and its
@@ -23,6 +28,14 @@ pub const REVIEWED: &[&str] = &[
     "rp-app-wireless: rp_app_entry",
     "rp-app-contacts: rp_app_entry",
     "rp-app-calendar: rp_app_entry",
+    // The radio's two connections made once at the start (R1051, 2026-12-24,
+    // Claude's call, the owner's delegation 2026-11-30): each in a frame of
+    // its own, so the station's (17 KB) and the side's (5 KB) are never on
+    // the stack together and never under the loop (inlined into the image's
+    // main they took rp-today's deepest path to 78%; apart, 62%); run once,
+    // before the Wi-Fi's first pass.
+    "rp-today: rp_today::osradio::make_radio",
+    "rp-today: rp_today::osradio::make_side",
     // The benchmark that calls `rp_lz4::compress`: the 8 KiB table lives
     // here on purpose, out of the loop's frame.
     "rp-probe: rp_bench_suite::target::lz4::{closure#0}",
@@ -31,9 +44,10 @@ pub const REVIEWED: &[&str] = &[
     "rp-bench: rp_bench_suite::target::frames",
     // TLS's hello (R642): core's stable sort keeps a 4 KiB work area in its
     // frame, and rustls sorts the server's key shares (two or three) with it
-    // once a connection, on the TLS worker's own 32 KB stack
-    // (shell/today/src/ostls.rs), never the loop's. Not ours to rewrite.
-    "rp-today: core::slice::sort::stable::driftsort_main::<rustls::msgs::handshake::KeyShareEntry, <[rustls::msgs::handshake::KeyShareEntry]>::sort_by_key<core::option::Option<usize>, <rustls::client::tls13::KeyShares>::entries::{closure#0}>::{closure#0}, alloc::vec::Vec<rustls::msgs::handshake::KeyShareEntry>>",
+    // once a connection, on TLS's program's own 24 KB stack (its room's,
+    // shell/today/src/image/held.rs; os-slim F6), never the shell's. Not
+    // ours to rewrite.
+    "rp-tls-program: core::slice::sort::stable::driftsort_main::<rustls::msgs::handshake::KeyShareEntry, <[rustls::msgs::handshake::KeyShareEntry]>::sort_by_key<core::option::Option<usize>, <rustls::client::tls13::KeyShares>::entries::{closure#0}>::{closure#0}, alloc::vec::Vec<rustls::msgs::handshake::KeyShareEntry>>",
     // The 3D renderer's set-up benchmark (R88): renderers (~5 KiB each)
     // made and held here; the timed frames run in the renderer's own
     // functions through `&mut self`, in their own small frames.

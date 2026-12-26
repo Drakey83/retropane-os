@@ -65,6 +65,16 @@ pub const X51V_60HZ: Scan = Scan {
 pub const MARGIN: u32 = 16;
 /// Render times kept.
 const KEEP: usize = 8;
+/// The frames of a steady scene planned by the spike rule
+/// ([`Schedule::band`]) after one that outran its plan: until two more are
+/// known, which say whether it was one of its kind ([`Schedule::lone`]).
+///
+/// It was eight. Twice the last render never fits a refresh once a render
+/// is over about 15 ms, so on the X51v (kit 20) one 36 ms render at the
+/// start of a drag sent the next eight, 21 to 24 ms each, into the other
+/// screen and through a copy: three refreshes a frame, 20 fps under the
+/// finger, where two were enough.
+pub const GUARD: u8 = 2;
 
 /// What a frame does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,10 +214,23 @@ impl Schedule {
         Some((fast, slow))
     }
 
+    /// The `k`th last frame (1: the last) where it is a lone spike among
+    /// `of` recent ones: its slow side over 5/4 of every other's, with two
+    /// frames known since. What two frames after it and all before it deny
+    /// is no measure of the next; a second one within `of` frames is, and
+    /// then neither is left out.
+    fn lone(&self, of: usize, slow: impl Fn(usize) -> u32) -> Option<usize> {
+        let of = of.min(self.n);
+        let k = (1..=of).max_by_key(|&k| slow(k))?;
+        let next = (1..=of).filter(|&j| j != k).map(&slow).max()?;
+        (k > 2 && slow(k) > next + next / 4).then_some(k)
+    }
+
     /// [`Self::band`] for a scene whose frames are alike (the same quads,
     /// moved a little: the carousel's ring), once four of them are known:
     /// the slow side 5/4 of the last frame instead of twice it, still
-    /// never under the slowest recent x 11/10. Rule 0 (R571): the spike
+    /// never under the slowest recent x 11/10, a lone spike left out
+    /// ([`Self::lone`]). Rule 0 (R571): the spike
     /// rule's "twice the last" is a guess at how far any frame may jump,
     /// and it keeps a 14.5 ms render off the screen it could chase (its
     /// band, 11.6-29 ms, has no window in a 16.6 ms refresh, so every
@@ -222,9 +245,11 @@ impl Schedule {
         if self.n < 4 {
             return self.band();
         }
-        let near = &self.near[..self.n];
-        let lo = u32::from(near.iter().map(|v| v.0).min()?);
-        let hi = u32::from(near.iter().map(|v| v.1).max()?);
+        let near = |k: usize| self.near[(self.next + KEEP - k) % KEEP];
+        let lone = self.lone(self.n, |k| u32::from(near(k).1));
+        let lo = u32::from((1..=self.n).map(|k| near(k).0).min()?);
+        let hi = (1..=self.n).filter(|&k| Some(k) != lone);
+        let hi = u32::from(hi.map(|k| near(k).1).max()?);
         let last = u32::from(self.near[(self.next + KEEP - 1) % KEEP].1);
         Some((
             lo / 5 * 4 + lo % 5 * 4 / 5,
@@ -470,6 +495,54 @@ mod tests {
             s.record(t);
         }
         s
+    }
+
+    /// The ring's renders as the X51v drew them under the finger (kit 20:
+    /// each frame's, ms), planned as the graphics service plans a steady
+    /// scene. `guard` frames go by the spike rule after one that outran its
+    /// plan. How many had no start behind the scan (a render into the other
+    /// screen and a copy: a refresh more), and how many outran.
+    fn dragged(before: &[u32], renders: &[u32], guard: u8) -> (u32, u32) {
+        let mut s = with(&before.iter().map(|ms| ms * 1000).collect::<Vec<_>>());
+        let (mut left, mut aside, mut outran) = (0u8, 0, 0);
+        for ms in renders {
+            let us = ms * 1000;
+            let band = if left == 0 { s.band_steady() } else { s.band() }.unwrap();
+            left = left.saturating_sub(1);
+            if window_for(&X51V_60HZ, band, (36, 560)).is_none() {
+                aside += 1;
+            } else if us > band.1 {
+                outran += 1;
+                left = guard;
+            }
+            s.record(us);
+        }
+        (aside, outran)
+    }
+
+    /// Kit 20's 20 fps drag: its first render outran its plan, and the
+    /// eight after it (the log: "via screen 1 8, outran plan 1") had no
+    /// start behind the scan. Two are enough to know it was alone. (Two more
+    /// go aside here for the drag's renders being slower than those before
+    /// it: the margin that keeps a frame from tearing.) A second spike soon
+    /// after still keeps the frames off the screen shown.
+    #[test]
+    fn one_long_render_no_longer_costs_eight_frames() {
+        let before = [16, 17, 16, 18, 17, 16, 17, 17];
+        let drag = [36, 24, 22, 23, 24, 23, 23, 23, 21];
+        assert_eq!(
+            dragged(&before, &drag, 8),
+            (8, 1),
+            "as the X51v's log has it"
+        );
+        assert_eq!(dragged(&before, &drag, GUARD), (4, 1));
+        // (spikes one after the other: seen, and planned for)
+        let spiky = [36, 22, 23, 36, 22, 23, 36, 22, 23, 36, 22, 23];
+        let (aside, outran) = dragged(&before, &spiky, GUARD);
+        assert!(outran <= 2 && aside >= 8, "{aside} aside, {outran} outran");
+        // The other drag's, and the long one after it.
+        let more = [20, 23, 26, 24, 22, 21, 21, 20, 21, 22, 22, 20, 18, 19, 19];
+        assert_eq!(dragged(&before, &more, GUARD).1, 0);
     }
 
     /// R479: the switcher's frames as the X51v drew them (today-0142: the

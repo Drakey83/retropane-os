@@ -146,6 +146,8 @@ fn may_keep(n: usize, name: &[u8]) -> bool {
     match n {
         SETTINGS => true,
         MUSIC => name.starts_with(b"Music"),
+        // (R844: what its Music card keeps, written after the call)
+        PAGES => matches!(name, b"Music lately" | b"Music resume"),
         _ => false,
     }
 }
@@ -383,6 +385,9 @@ impl Asks<'_, '_> {
         if !app_copy_in(name, named) || !app_copy_in(vals, vals_to) || !may_keep(self.n, named) {
             return None;
         }
+        if let Some(later) = self.from.later {
+            return Some(save && later.borrow_mut().keep(named, vals_to));
+        }
         let store: &RefCell<_> = self.from.kept?;
         if save {
             let mut s = store.try_borrow_mut().ok()?;
@@ -428,7 +433,7 @@ pub(super) fn say_spent() {
     };
     let us = |(n, t): (u32, u32)| (n, t / 13 * 4, t / n.max(1) * 4 / 13);
     let ((dn, dt, de), (on, ot, oe)) = (us(d), us(o));
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "PROFILE calls into apps: {dn} drawings, {dt} us, {de} us each; {on} others, {ot} us, {oe} us each"
     );
@@ -443,7 +448,7 @@ fn call_in(a: &mut Apps, c: &mut Call<'_, '_, '_, '_>) -> bool {
         .position(|s| s.serve != 0 && state.wrapping_sub(s.at) < s.len);
     // (in no program's memory: not an app)
     let Some((n, p)) = n.and_then(|n| Some((n, a.turn(n)?))) else {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "app wall: {state:#010x} is no program's, or its memory couldn't be given it: not called"
         );
@@ -473,7 +478,7 @@ fn call_in(a: &mut Apps, c: &mut Call<'_, '_, '_, '_>) -> bool {
             if !lent || app_may(long.clone(), Some(Right::Read)).is_err() {
                 // (the OS's own mistake, said as one: it looked like the
                 // app's fault, emu-happy 2026-12-16)
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "app wall: program {n} handed {long:08x?}, which no app may read: not called"
                 );
@@ -514,7 +519,7 @@ fn call_in(a: &mut Apps, c: &mut Call<'_, '_, '_, '_>) -> bool {
             Left::Drawing(at, kind) => ("no command in its drawing", at, kind),
             Left::Words => ("words not its own", 0, 0),
         };
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "app wall: program {n} left what can't be taken: {what} (byte {at}, {kind}); no fault of the CPU's follows"
         );

@@ -70,7 +70,9 @@ clears); the waits are busy loops on the OS timer.
 6. GPIO42-45 to the BTUART's functions: 42 RXD (function 1), 43 TXD (2),
    44 CTS (1), 45 RTS (2); 300 µs.
 7. **CPLD `0x18` bit 0 set: the radio out of reset** (the bit is the
-   reset line, active low); 300 ms before the port is used.
+   reset line, active low); 300 ms before the port is used. The radio needs less: up whole
+   with 90, 100, 120 and 150 ms, twice each (night-radios-rp-radios-4,
+   2026-12-25); ours waits 150.
 
 **Power-down:** `0x18` bit 0 cleared (reset held); 300 µs; `0x10` bit 2
 cleared; 300 µs; GPIO42-45 back to plain GPIOs driven low; 300 µs; `0x16`
@@ -719,20 +721,19 @@ device can do that the owner's two don't, and what ours does about it:
 |---|---|---|
 | misses its first pages (busy with a base station or a phone: the A50, bta2dp-0023) | Widcomm reports a failure; BlueZ gives up after one page | paged again on silence only (0x04, 0x08, 0x0D, 0x17, 0x22, 0x3E), up to 10 pages (about the minute pairing waits); a refusal never (`retry_page`) |
 | wants a PIN other than 0000 | WM asks the user; BlueZ and Android guess one PIN by name | 0000, 1234, 1111, 8888 tried in turn, each paged afresh (`FIXED_PINS`, `wrong_pin`); "repeated attempts" (0x17) waits 5 s before the same PIN |
-| is a controller of any make | Linux: a driver per make; SDL: its controller list | its Device ID (SDP 0x1200) looked up in SDL_GameControllerDB's Windows rows (870 controllers, packed by `cargo xtask devdb` to `pads.rpdb`, 87 KB, streamed from the card a record at a time), its map applied to the report rp-hid read with its descriptor (every axis with its range, DirectInput's order) |
-| needs a work-around | Android: `interop_database.conf` | Android's classic sections packed to `quirks.rpdb` (124 entries, 4.7 KB; by address prefix, name prefix, IDs or maker), looked up with the device found |
+| is a controller of any make | Linux: a driver per make; SDL: its controller list | its Device ID (SDP 0x1200) looked up in SDL_GameControllerDB's Windows rows (870 controllers, packed by `cargo xtask devdb` into the OS, 7.9 KB since 2026-12-25; 87 KB on the card before), its map applied to the report rp-hid read with its descriptor (every axis with its range, DirectInput's order) |
+| needs a work-around | Android: `interop_database.conf` | Android's classic sections packed into the OS (124 entries, 875 bytes; by address prefix, name prefix, IDs or maker), looked up with the device found |
 
 Proved: `retry_page` and `wrong_pin`'s cases and the fixed list
 (rp-bt-x51v's tests); a headset missing three pages then pairing, and a
 fifth try refused (rp-bt's tests, Links); the controller list packed from
-the real downloads and read back whole and streamed in pieces of 1 to
-4,096 bytes, a cut, padded or wrong-kind table refused (rp-devdb's tests);
+the real downloads and read back whole, a cut or damaged table never
+followed past its end (rp-devdb's tests);
 the Device ID record read (rp-bt's tests). The fork (rp-v0.51.0) makes the
 emulated headset miss its first page, the emulated controller want 1234
-and answer a Device ID question with 5250:4B01, and emu-bthid's card
-carries a one-row list in SDL's form for it: the check expects the PIN
-fallback, the Device ID, the list's name and the game's names for its
-buttons.
+and answer a Device ID question with 5250:4B01, a row of our own in the
+OS's list: the check expects the PIN fallback, the Device ID, the list's
+answer and the game's names for its buttons.
 
 Since (same day, rp-v0.51.0 and rp-v0.52.0):
 
@@ -742,16 +743,16 @@ Since (same day, rp-v0.51.0 and rp-v0.52.0):
 - **Android's quirks acted on.** In the images: no absolute volume (the PCM
   kept scaled here), no HF indicators (the bit left out of `+BRSF`, the
   line up at `+CMER`), a keyboard with a fixed PIN given the fixed ones,
-  and a device that mustn't be guessed at given 0000 alone. Each Bluetooth
-  check's card carries a list naming the emulated headset, and the check
+  and a device that mustn't be guessed at given 0000 alone. The Bluetooth
+  test images carry a row naming the emulated headset, and the check
   expects the lookup's line (the headset's two quirks; none for the
   keyboard and controller). rp-bt's tests cover both switches.
 - **The OS uses the controller list.** After the HID record, the OS asks
   for the Device ID record on the same SDP channel and keeps the IDs in
   the bond: bond store version 3, 4 bytes more a device. Version 2 files
   still open, their IDs unknown, and are written as version 3 at the next
-  save, so nothing has to be paired again. On every connect it streams
-  `pads.rpdb` from the card for the controller's map. A listed
+  save, so nothing has to be paired again. On every connect it looks
+  the controller's map up in the OS's own list. A listed
   controller's own A is Enter, B Back, Start Start, Guide the program
   switcher, and its D-pad or left stick the directions, whatever their
   button numbers. An unlisted one keeps the PS4's order, as before.
@@ -1187,6 +1188,8 @@ What it means for us:
 
 ## USB host
 
+*The driver and what the X51v must still show: [uhc.md](uhc.md).*
+
 | Fact | Confidence | Evidence |
 |---|---|---|
 | **Windows Mobile has no USB host drivers on the X51v**: only the function side (`usbfndrv.dll`, `SerialUSBFn.dll`); no OHCI, hub or class drivers | confirmed (static) | (D) file list and registry |
@@ -1204,6 +1207,22 @@ What it means for us:
    GPIO10; the reset bit confirmed on the X51v 2026-12-09 (above).
 4. HCI transport framing (H4, or TI's HCILL on top) and the baud rate
    before the script runs.
+
+## A search takes the whole band (measured 2026-12-25, R673)
+
+While the BRF6150 looks for devices (HCI Inquiry) the ACX100 carries next to
+nothing: 1 to 3 echoes in 5.2 s, 5.1 s with no answer, whether or not the
+two are told of each other (night-radios-rp-radios-3 and -4). Between slices
+of a search the air comes back at once: 5 to 15 KB/s over a search in slices
+of 0.32 to 2.56 s, with every echo caught by a slice lost.
+
+With the ACX100 told to doze before each slice the access point keeps our
+frames: 640 ms slices 640 ms apart lost nothing (143 round trips in 11 s,
+twice), and 14 of 16 answers asked for right before a slice came after it
+(night-radios-rp-radios-5). An inquiry doesn't always begin on the same
+half of the 32 channels: over 10 fresh starts of the radio, eight such
+slices found both devices nearby every time, the four times too that the
+whole search first heard one after 2.56 s (night-radios-rp-radios-6).
 
 ## The BTUART's receive trigger and RTS (measured 2026-12-21, R945)
 

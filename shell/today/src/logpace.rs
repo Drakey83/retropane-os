@@ -120,9 +120,153 @@ pub const fn period_us(finger: bool, last: u32, asked: u32, now: u32) -> Option<
 /// A frame every refresh, as interaction.md's 60 fps (us).
 pub const REFRESH_TARGET_US: u32 = 16_667;
 
+/// Where the time of an app's window opening or closing went.
+///
+/// Iterate, don't imitate (rule 0): a sampling profiler needs a build of its
+/// own and misses what falls between its samples, and our own line gave the
+/// frames and the engine's wait alone: kit 20's worst movement on the X51v
+/// (Videos closed, 3 frames in 519 ms, 2.6 ms of CPU, the engine waited for
+/// 0.1 ms) had some 500 ms in no counter. Ours adds up every stretch of the
+/// loop between its checkpoints, so nothing is left unsaid, and keeps the
+/// longest wait for a frame apart, by the same parts: the sum says what
+/// ran, the wait what stopped the glide. The pass that asked for it counts
+/// too: closing an app ends its work before the first frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Glide {
+    /// All since the loop began, now, and as this pass of it began.
+    now: Spent,
+    pass: Spent,
+    /// The movement's start, its last frame, and the longest wait so far
+    /// from one to the next. `None`: none going.
+    going: Option<(Spent, Spent, Spent)>,
+}
+
+/// Ticks, wrapping: in all, in each part of the loop's pass (0 its sleep),
+/// and in the film's and the sound's threads, which run inside those.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// In all.
+    pub all: u32,
+    /// By the part of the loop's pass.
+    pub parts: [u32; 32],
+    /// By the film's thread and the sound's.
+    pub threads: [u32; 2],
+}
+
+impl Spent {
+    fn since(&self, was: &Self) -> Self {
+        let mut d = *self;
+        d.all = d.all.wrapping_sub(was.all);
+        for (a, b) in d.parts.iter_mut().zip(&was.parts) {
+            *a = a.wrapping_sub(*b);
+        }
+        for (a, b) in d.threads.iter_mut().zip(&was.threads) {
+            *a = a.wrapping_sub(*b);
+        }
+        d
+    }
+
+    /// The `N` longest parts, the longest first (0 ticks: no more).
+    #[must_use]
+    pub fn longest<const N: usize>(&self) -> [(u8, u32); N] {
+        let mut out = [(0, 0); N];
+        for (k, &t) in (0u8..).zip(&self.parts) {
+            if let Some(at) = out.iter().position(|&(_, o)| t > o) {
+                out.copy_within(at..N - 1, at + 1);
+                out[at] = (k, t);
+            }
+        }
+        out
+    }
+}
+
+impl Glide {
+    /// `ticks` went by in part `id`; 0 ends the sleep, and a pass begins.
+    pub fn spent(&mut self, id: u8, ticks: u32) {
+        self.now.all = self.now.all.wrapping_add(ticks);
+        if let Some(p) = self.now.parts.get_mut(usize::from(id)) {
+            *p = p.wrapping_add(ticks);
+        }
+        if id == 0 {
+            self.pass = self.now;
+        }
+    }
+
+    /// A frame of the movement, the threads' time so far with it. The first
+    /// starts it, from its pass's own start.
+    pub fn frame(&mut self, threads: [u32; 2]) {
+        self.now.threads = threads;
+        let (start, last, worst) = self
+            .going
+            .unwrap_or((self.pass, self.pass, Spent::default()));
+        let wait = self.now.since(&last);
+        let worst = if wait.all > worst.all { wait } else { worst };
+        self.going = Some((start, self.now, worst));
+    }
+
+    /// It is over: all of it, and its longest wait for a frame.
+    pub fn over(&mut self) -> Option<(Spent, Spent)> {
+        let (start, last, worst) = self.going.take()?;
+        Some((last.since(&start), worst))
+    }
+
+    /// The threads' time as a pass begins (what they did before it isn't
+    /// the movement's).
+    pub fn pass_threads(&mut self, threads: [u32; 2]) {
+        self.now.threads = threads;
+        self.pass.threads = threads;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kit 20's Videos closing: the film's end in the pass that asked for
+    /// it, a frame, 300 ms in the sound's part, a frame.
+    #[test]
+    fn a_glide_s_time_is_all_told_and_its_longest_wait_named() {
+        let mut g = Glide::default();
+        assert_eq!(g.over(), None, "none going");
+        for _ in 0..3 {
+            // (passes before it: not its)
+            g.spent(0, 900);
+            g.pass_threads([40, 7]);
+            g.spent(24, 5_000);
+        }
+        g.spent(0, 100);
+        g.pass_threads([50, 7]);
+        g.spent(9, 700);
+        g.spent(10, 30);
+        g.frame([50, 7]);
+        g.spent(7, 5);
+        g.spent(0, 20);
+        g.pass_threads([50, 7]);
+        g.spent(24, 3_000);
+        g.spent(10, 30);
+        g.frame([1_050, 9]);
+        g.spent(7, 5);
+        g.spent(0, 200);
+        g.pass_threads([1_060, 9]);
+        g.spent(10, 40);
+        g.frame([1_060, 9]);
+        let (all, wait) = g.over().expect("one went");
+        assert_eq!(all.all, 700 + 30 + 5 + 20 + 3_000 + 30 + 5 + 200 + 40);
+        assert_eq!(all.parts.iter().sum::<u32>(), all.all, "nothing unsaid");
+        assert_eq!(all.threads, [1_010, 2]);
+        assert_eq!(all.longest::<3>(), [(24, 3_000), (9, 700), (0, 220)]);
+        assert_eq!((wait.all, wait.threads), (3_055, [1_000, 2]));
+        assert_eq!(wait.longest::<2>(), [(24, 3_000), (10, 30)]);
+        assert_eq!(g.over(), None, "told once");
+        // The clock's counts go round.
+        let mut g = Glide::default();
+        g.spent(0, u32::MAX - 10);
+        g.pass_threads([u32::MAX, 0]);
+        g.spent(9, 30);
+        g.frame([4, 0]);
+        let (all, wait) = g.over().expect("one went");
+        assert_eq!((all.all, all.threads, wait), (30, [5, 0], all));
+    }
 
     #[test]
     fn a_frame_every_refresh_passes_and_a_resting_stylus_is_not_a_slow_frame() {

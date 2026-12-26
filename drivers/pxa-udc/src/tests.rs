@@ -647,6 +647,35 @@ fn bulk_in_sends_full_packets_then_a_short_one() {
     assert_eq!(h.udc.stats().tx_bytes, 150);
 }
 
+/// R1092: a transfer that fills its last packet is ended by an empty one,
+/// once, or the PC keeps what it read from the program (a station's hello
+/// of 256 bytes was never answered).
+#[test]
+fn bulk_in_ends_a_whole_number_of_packets_with_an_empty_one() {
+    for len in [64usize, 128, 256] {
+        let mut h = Host::new();
+        h.enumerate();
+        let data: Vec<u8> = (0..len).map(|i| i as u8).collect();
+        assert_eq!(h.udc.write(&data), len);
+        for _ in 0..20 {
+            h.poll(3);
+            h.sim().host_in_bulk();
+        }
+        let sent: Vec<Vec<u8>> = h.sim().bulk[SLOT_IN].sent.drain(..).collect();
+        assert_eq!(sent.concat(), data);
+        assert_eq!(sent.len(), len / 64 + 1, "one empty packet, no more");
+        assert!(sent.last().unwrap().is_empty());
+        // and the next one goes as ever
+        assert_eq!(h.udc.write(b"next"), 4);
+        for _ in 0..4 {
+            h.poll(3);
+            h.sim().host_in_bulk();
+        }
+        let sent: Vec<Vec<u8>> = h.sim().bulk[SLOT_IN].sent.drain(..).collect();
+        assert_eq!(sent, [b"next".to_vec()], "a short one ends itself");
+    }
+}
+
 #[test]
 fn bulk_out_is_received_in_order() {
     let mut h = Host::new();

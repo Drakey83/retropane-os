@@ -34,6 +34,16 @@ pub trait Hub: Sync {
     fn kbps(&self) -> Option<u32> {
         None
     }
+    /// A count that moves when the sound is to come from elsewhere (R1022:
+    /// a station asked for, or Spotify again): the sound opened afresh.
+    fn turn(&self) -> u32 {
+        0
+    }
+    /// Waits out [`AWAY`], the X51v that had the sound gone (R1007: a
+    /// test's hub says when it is over, no clock of its own to lose to).
+    fn away(&self) {
+        std::thread::sleep(AWAY);
+    }
 }
 
 impl Hub for crate::spotify::service::Service {
@@ -52,12 +62,15 @@ impl Hub for crate::spotify::service::Service {
     fn more(&self) -> Option<(Kind, Vec<u8>)> {
         self.live().more()
     }
+    fn turn(&self) -> u32 {
+        Self::sound_turn(self)
+    }
 }
 
 /// How long an X51v that had the sound may be gone before the player is told
 /// to pause: a lost network comes back within it, a flat battery doesn't,
 /// and the player would go on to nobody.
-const AWAY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 60_000 });
+const AWAY: Duration = Duration::from_secs(60);
 
 /// Asks worked on at once that go to the network.
 const ASKS: usize = 4;
@@ -78,6 +91,15 @@ const BETWEEN: usize = 2;
 const BURST: Duration = Duration::from_millis(250);
 /// Sound sent as it comes at a stream's start, before the bursts.
 const BURST_AFTER: Duration = Duration::from_secs(1);
+/// R1033 (the owner, 2026-12-24, a station over the dock: "cant change
+/// stations until the stations finally pause, and thats when the albums
+/// finally load"): the most sound sent ahead of the clock. A station's
+/// server bursts many seconds at its start and the link sent them all at
+/// once; over the dock's cable (about 47 KB/s) they queued in the sockets
+/// ahead of every answer, pause, page and sleeve behind them until the
+/// sound stopped. Held to the X51v's cushion and a burst, an answer waits
+/// behind at most that.
+const LEAD: Duration = Duration::from_millis(1500);
 
 /// The sound's pieces held for the next burst.
 #[derive(Default)]
@@ -88,6 +110,8 @@ struct Burst {
     held_ms: u64,
     /// The sound sent so far (ms).
     sent_ms: u64,
+    /// When its first sound went.
+    from: Option<Instant>,
 }
 
 impl Burst {
@@ -107,9 +131,19 @@ impl Burst {
 
     /// Everything held, sent now.
     fn take(&mut self) -> Vec<u8> {
+        self.from.get_or_insert_with(Instant::now);
         self.sent_ms += self.held_ms;
         self.held_ms = 0;
         core::mem::take(&mut self.held)
+    }
+}
+
+impl Burst {
+    /// Whether the sound sent is past [`LEAD`] ahead of the clock at `now`.
+    fn ahead(&self, now: Instant) -> bool {
+        self.from.is_some_and(|f| {
+            self.sent_ms > now.duration_since(f).as_millis() as u64 + LEAD.as_millis() as u64
+        })
     }
 }
 
@@ -190,9 +224,6 @@ impl Health {
     /// The log's lines for this sound, appended to LegacySync's stream
     /// log (kept under a megabyte).
     fn end(&self) {
-        if cfg!(test) {
-            return;
-        }
         let secs = self.start.elapsed().as_secs_f64();
         let had = self.frames as f64 / f64::from(self.rate.max(1));
         let mut t = format!(
@@ -207,12 +238,10 @@ impl Health {
             t.push_str(l);
             t.push('\n');
         }
-        let Some(dir) = std::env::var_os("LOCALAPPDATA") else {
+        let Some(dir) = super::files() else {
             return;
         };
-        let p = std::path::PathBuf::from(dir)
-            .join("LegacySync")
-            .join("stream-log.txt");
+        let p = dir.join("LegacySync").join("stream-log.txt");
         if std::fs::metadata(&p).is_ok_and(|m| m.len() > 1 << 20) {
             let _ = std::fs::remove_file(&p);
         }
@@ -311,10 +340,11 @@ pub fn run<S: Source>(
         let (mut said, mut when) = (None, Instant::now());
         let (mut pcm, mut frames) = (Vec::new(), Vec::new());
         let mut burst = Burst::default();
-        let mut at = 0;
+        let (mut at, mut from) = (0, hub.turn());
         let mut down = || -> Result<(), String> {
             while on.load(Ordering::SeqCst) {
                 let want = hub.kbps().unwrap_or(kbps);
+                let turn_now = hub.turn();
                 if !sound.load(Ordering::SeqCst) {
                     // (the sound held for a burst goes before it stops)
                     if playing.is_some() && !burst.held.is_empty() {
@@ -325,8 +355,9 @@ pub fn run<S: Source>(
                     if let Some(h) = health.take() {
                         h.end();
                     }
-                } else if playing.is_none() || at != want {
-                    // (another quality chosen: the sound goes on in it)
+                } else if playing.is_none() || at != want || from != turn_now {
+                    // (another quality chosen: the sound goes on in it;
+                    // R1022: another source, the station's or Spotify's)
                     if playing.is_some() && !burst.held.is_empty() {
                         conn.write_all(&burst.take()).map_err(e)?;
                     }
@@ -335,7 +366,7 @@ pub fn run<S: Source>(
                     if let Some(h) = health.replace(Health::new(rate)) {
                         h.end();
                     }
-                    at = want;
+                    (at, from) = (want, turn_now);
                     match open().and_then(|s| Ok((s, AacStream::new(rate, channels, at)?))) {
                         Ok((s, a)) => {
                             // R898: what the X51v hears, kept for its videos
@@ -367,6 +398,14 @@ pub fn run<S: Source>(
                         if let Some(b) = burst.put(f, frame_ms) {
                             conn.write_all(&b).map_err(e)?;
                         }
+                    }
+                    // (R1033: ahead of the clock, the answers go while the
+                    // sound waits; the station's read held meanwhile)
+                    while burst.ahead(Instant::now()) && on.load(Ordering::SeqCst) {
+                        while let Some(p) = out.piece() {
+                            conn.write_all(&p).map_err(e)?;
+                        }
+                        out.wait(20);
                     }
                     if let Some(h) = health.as_mut() {
                         h.got(got);
@@ -403,7 +442,7 @@ pub fn run<S: Source>(
     });
     hub.here(false);
     if let Some(mine) = had {
-        std::thread::sleep(AWAY);
+        hub.away();
         if turn.load(Ordering::SeqCst) == mine {
             let _ = hub.answer(&Do::Pause);
         }
@@ -482,6 +521,30 @@ mod burst_tests {
 
     /// R875: the first second goes as it comes; then the sound goes a
     /// burst at a time, every byte of it, in order.
+    #[test]
+    fn a_station_bursting_its_start_is_held_to_the_lead() {
+        use std::time::{Duration, Instant};
+        // R1033: a station's server sends 10 s at once; the link sends
+        // no more than LEAD ahead of the clock
+        let mut b = Burst::default();
+        let now = Instant::now();
+        assert!(!b.ahead(now), "nothing sent");
+        for _ in 0..50 {
+            let _ = b.put(&[0; 300], 21);
+        }
+        let _ = b.take();
+        assert!(!b.ahead(now), "about a second sent");
+        for _ in 0..100 {
+            let _ = b.put(&[0; 300], 21);
+        }
+        let _ = b.take();
+        assert!(b.ahead(now), "three seconds sent at once");
+        assert!(
+            !b.ahead(now + Duration::from_secs(2)),
+            "the clock caught up"
+        );
+    }
+
     #[test]
     fn the_sound_goes_in_bursts_after_its_first_second() {
         let mut b = Burst::default();

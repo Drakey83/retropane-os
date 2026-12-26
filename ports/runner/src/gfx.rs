@@ -99,6 +99,63 @@ pub use pmwatch::{FILE as PM_WATCH_FILE, PmWatch, ROOM as PM_WATCH_ROOM};
 /// frame, put in by the runner and taken back for the card.
 pub static FRAME_LOG: rt::Global<Option<FrameLog>> = rt::Global::new(None);
 
+/// R1044: where each frame ended in the sampler's samples, so the PC can
+/// split a `-rpsample` run's samples by frame and say what the slow frames
+/// (over 33.3 ms, the owner's floor) do that the others don't. Iterate,
+/// don't imitate (rule 0): a sampling profiler's usual picture (`perf`,
+/// Windows CE's Monte Carlo profiler, ours since R285) sums the whole run,
+/// so a frame-time spike drowns in the mean; R346's marks keep only frames
+/// of 50 ms or more, and only on the bare runner (the kernel owns Game
+/// Mode's samples). Ours records two words a frame (the samples taken when
+/// it ended, its microseconds), so every frame of the run, fast or slow,
+/// gets its own samples, with no change to the samples themselves.
+pub static SAMPLE_FRAMES: rt::Global<Option<SampleFrames>> = rt::Global::new(None);
+
+/// [`SAMPLE_FRAMES`]: a table of (samples taken at the frame's end, its
+/// microseconds), little-endian words, filled until its room is full.
+pub struct SampleFrames {
+    mem: &'static mut [u8],
+    n: usize,
+}
+
+impl SampleFrames {
+    /// Bytes an entry takes.
+    pub const ENTRY: usize = 8;
+
+    #[must_use]
+    pub fn new(mem: &'static mut [u8]) -> Self {
+        Self { mem, n: 0 }
+    }
+
+    /// One frame ended: `taken` samples so far, `us` since the last.
+    pub fn put(&mut self, taken: u32, us: u32) {
+        let at = self.n * Self::ENTRY;
+        let Some(slot) = self.mem.get_mut(at..at + Self::ENTRY) else {
+            return;
+        };
+        slot[..4].copy_from_slice(&taken.to_le_bytes());
+        slot[4..].copy_from_slice(&us.to_le_bytes());
+        self.n += 1;
+    }
+
+    /// The entries recorded.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.mem[..self.n * Self::ENTRY]
+    }
+
+    /// Frames recorded.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+}
+
 fn frame_ev(k: FrameKind, frame: u32, a: u32, b: u32) {
     let t = rt::ticks();
     FRAME_LOG.with(|l| {
@@ -1294,6 +1351,16 @@ const EV_7: u32 = 1 << 7;
 const EV_8: u32 = 1 << 8;
 const EV_9: u32 = 1 << 9;
 const EVENTS: u32 = EV_TA_MEM | EV_7 | EV_8 | EV_9;
+/// In Game Mode, `0x130` bit 15 too, the core's master enable (R960: run
+/// night-2700g-line, the TA's done edges on GPIO85 in 9 of 9 scenes): the
+/// kernel wakes the pump at the TA's done, so its render starts at once.
+const ENABLES: u32 = if cfg!(feature = "os") {
+    EVENTS | 1 << 15
+} else {
+    EVENTS
+};
+/// The 2700G's `MINTENABLE`: the MBX core alone on the line (bits 15, 2).
+const MINTENABLE: (usize, u32) = (0x018, 0x8004);
 /// The TA block's word Dell writes 1 to after bit 5.
 const TA_MEM_BACK: usize = 0x804;
 
@@ -3236,10 +3303,13 @@ impl Open {
         at: Option<u32>,
     ) {
         let en = regs.read32(MBX + reg::ENABLE);
-        if en & EVENTS != EVENTS {
+        if en & ENABLES != ENABLES {
             // a core reset clears the enables
-            regs.write32(MBX + reg::ENABLE, en | EVENTS);
-            self.en |= EVENTS;
+            regs.write32(MBX + reg::ENABLE, en | ENABLES);
+            self.en |= ENABLES;
+            if cfg!(feature = "os") {
+                regs.write32(MINTENABLE.0, MINTENABLE.1);
+            }
         }
         let Some(st) = status(regs) else {
             return;
@@ -4054,6 +4124,13 @@ impl Screen for Chip {
         let dt = us_since(self.last_frame);
         self.last_frame = rt::ticks();
         rt::sample_frame(dt, self.frame > 0);
+        // R1044: the frame's end in the samples (a drain each frame under
+        // the kernel; nothing when not sampling)
+        SAMPLE_FRAMES.with(|f| {
+            if let Some(f) = f {
+                f.put(rt::samples_taken(), dt);
+            }
+        });
         // C2: the core's known answer every frame while past 624 MHz.
         crate::cpu::check(self.log);
         // Step 4f: the last frame's chain done and its render started.

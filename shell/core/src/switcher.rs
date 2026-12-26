@@ -650,8 +650,7 @@ impl Shell {
     pub(crate) fn stop_app(&mut self, n: u8) -> Action {
         for &a in self.open_apps().apps() {
             if n == a || n == rp_app::desktop::STOP_ALL {
-                self.drop_warm(a);
-                self.recent.forget(a);
+                self.end_app(a);
             }
         }
         self.tell_running();
@@ -695,8 +694,7 @@ impl Shell {
             Out::Still => Action::Nothing,
             Out::Moved => Action::Redraw,
             Out::Close(n) => {
-                self.drop_warm(n);
-                self.recent.forget(n);
+                self.end_app(n);
                 if let Some(u) = self.switch.as_mut() {
                     u.from = u.from.filter(|&f| f != n);
                     if u.stack.apps().is_empty() {

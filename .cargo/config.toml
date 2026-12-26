@@ -1,13 +1,14 @@
 [alias]
 xtask = "run --quiet --package xtask --"
 
-# The X51v's builds (ADR-0005, docs/research/os-slim-2026-12-21.md F2): a
-# panic's place keeps its file and line, which the crash line prints, and
-# not its column, which it never printed (`boot/image/src/image.rs`); 422 of
-# rp-today's 3,341 places differed only by it. `cargo xtask` gives the same
-# flag where it sets RUSTFLAGS itself (`TARGET_FLAGS`), which replaces these.
+# The X51v's builds (ADR-0005, docs/research/os-slim-2026-12-21.md F2,
+# F4): no panic places in the image. A crash's report lists the calls its
+# stack shows (`CALLS`, hal/pxa27x/src/backtrace.rs) and the PC names file,
+# line and function from the kept build (`cargo xtask symbols`), which a
+# place never gave for inlined callers. `cargo xtask` gives the same flag
+# where it sets RUSTFLAGS itself (`TARGET_FLAGS`), which replaces these.
 [target.armv5te-x51v-none-eabi]
-rustflags = ["-Zlocation-detail=file,line"]
+rustflags = ["-Zlocation-detail=none"]
 
 [target.thumbv5te-x51v-none-eabi]
-rustflags = ["-Zlocation-detail=file,line"]
+rustflags = ["-Zlocation-detail=none"]

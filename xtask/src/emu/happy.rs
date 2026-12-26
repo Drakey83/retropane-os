@@ -75,13 +75,13 @@ const LIMIT: u32 = 900;
 /// OS on the X51v on 2026-12-04 while the watcher couldn't run.
 const IN_GAME: u32 = 45;
 /// The tap at `r`'s middle.
-fn tap(r: rp_draw::Rect) -> [Input; 2] {
+pub(super) fn tap(r: rp_draw::Rect) -> [Input; 2] {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     [Input::PenDown { x, y }, Input::PenUp { x, y }]
 }
 
 /// The tap at a point.
-fn tap_at((x, y): (u16, u16)) -> [Input; 2] {
+pub(super) fn tap_at((x, y): (u16, u16)) -> [Input; 2] {
     [Input::PenDown { x, y }, Input::PenUp { x, y }]
 }
 
@@ -149,7 +149,11 @@ impl Model {
 /// own, with the owner's `valve` and the emulator's end on its line) when
 /// both are here, else the probe as Half-Life's file, written to `sd`.
 /// What the game is.
-fn card(root: &Path, sd: &Path, more: &[(&str, Vec<u8>)]) -> Result<&'static str, String> {
+pub(super) fn card(
+    root: &Path,
+    sd: &Path,
+    more: &[(&str, Vec<u8>)],
+) -> Result<&'static str, String> {
     let built = crate::osbuild::dir(root);
     let mut files = Vec::new();
     files_under(&built, "", &mut files);
@@ -702,8 +706,7 @@ pub(super) fn pair_and_chime(
     at_rest(hands, "btsound-opened")?;
     hands.play(qmp, &w.tap(rp_app_wireless::Hit::DevTest(i))?)?;
     *seen.borrow_mut() = until(hands, 60, "the test chime", &|l| {
-        l.contains("bluetooth: the chime sent to the headset")
-            || l.contains("bluetooth: no headset streaming")
+        l.contains("bluetooth: chime sent, ") || l.contains("bluetooth: no headset streaming")
     })?;
     at_rest(hands, "btsound-tested")?;
     Ok(w)
@@ -754,7 +757,9 @@ fn forget_and_pair_again(
     }
     let looks = count(&seen.borrow(), "bluetooth: asked Search");
     *seen.borrow_mut() = until(hands, 60, "the bond forgotten", &|l| {
-        l.contains("bluetooth: a bond forgotten (let go first), the store sealed on the card again")
+        // (sealed a moment after the tap, off its frame: 6169c92e)
+        l.contains("bluetooth: a bond forgotten (let go first)")
+            && l.contains("bluetooth: 0 bonds kept on the card, sealed")
     })?;
     w.note(rp_app::radio::Note::Forgot);
     // the app's own look right after finds it
@@ -799,7 +804,7 @@ fn forget_and_pair_again(
 }
 
 /// M6: the OS's sound in a headset, end to end in the emulator: the OS
-/// card with TI's script and Android's quirks list, nothing bonded, the
+/// card with TI's script, nothing bonded, the
 /// fork's radio off at the hand-over. Wireless switches the radio on and
 /// searches; the fork's headset is tapped and paired (its notice, then the
 /// fixed PINs); the OS's Bluetooth service takes it as a headset, not a HID
@@ -823,7 +828,6 @@ pub fn btsound(root: &Path) -> Result<(), String> {
         &sd,
         &[("RetroPane/bt/TIInit_3_3_48.bts", super::loader::ti_script())],
     )?;
-    super::loader::quirks_on_card(&sd, super::loader::HEADSET_QUIRKS, "btsound")?;
     let hands = Hands {
         root,
         wsl: matches!(emulator(root)?, Emulator::Wsl),
@@ -874,7 +878,7 @@ pub fn btsound(root: &Path) -> Result<(), String> {
         "bluetooth: the device's known quirks ",
         "bluetooth: Streaming(",
         "bluetooth: asked TestSound",
-        "bluetooth: the chime sent to the headset, ",
+        "bluetooth: chime sent, ",
     ] {
         if !log.contains(want) {
             return Err(format!("btsound: no {want:?} in the run log:\n{log}"));
@@ -898,7 +902,9 @@ pub fn btsound(root: &Path) -> Result<(), String> {
 /// its switch: the OS powers the chip by its own sequence, brings it up,
 /// scans channels 1-11 from its loop, then joins RetroPane-WPA2 (xtask's
 /// access point, air.rs) by WPA2 once the generator is seeded, and gets
-/// its address by DHCP; the switch again powers it down.
+/// its address by DHCP; then Bluetooth on beside it, whose search goes in
+/// slices (R673) with Wi-Fi still joined after; Wi-Fi's switch again powers
+/// it down.
 pub fn wifijoin(root: &Path) -> Result<(), String> {
     if !super::usblink::device_has(root, "x51v-cpld", "wifi-on") {
         return Err(format!(
@@ -922,6 +928,7 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
                 "RetroPane/wifi/network.txt",
                 b"RetroPane-WPA2\r\nretropane-test\r\n".to_vec(),
             ),
+            ("RetroPane/bt/TIInit_3_3_48.bts", super::loader::ti_script()),
         ],
     )?;
     let hands = Hands {
@@ -953,7 +960,7 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
         w.draw();
         // the access point on the air from now (the OS took minutes to
         // get here)
-        let ap = std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(240)));
+        let ap = std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(480)));
         hands.play(
             &mut qmp,
             &w.tap(rp_app_wireless::Hit::Switch(rp_app_wireless::Radio::WiFi))?,
@@ -966,6 +973,35 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
                 || l.contains("Wi-Fi stays off")
         })?;
         at_rest(&hands, "wifijoin-joined")?;
+        // Bluetooth beside it: its own page's search
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Chip(
+                rp_app_wireless::Radio::Bluetooth,
+            ))?,
+        )?;
+        at_rest(&hands, "wifijoin-bluetooth")?;
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Switch(
+                rp_app_wireless::Radio::Bluetooth,
+            ))?,
+        )?;
+        *seen.borrow_mut() = until(&hands, 180, "the search beside Wi-Fi", &|l| {
+            l.contains("bluetooth: SearchDone")
+                || l.contains("bluetooth: SearchFailed")
+                || l.contains("bluetooth: not started")
+        })?;
+        w.note(rp_app::radio::Note::Radios {
+            wifi: true,
+            bt: true,
+        });
+        at_rest(&hands, "wifijoin-searched")?;
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Chip(rp_app_wireless::Radio::WiFi))?,
+        )?;
+        at_rest(&hands, "wifijoin-back")?;
         // the switch off: left and powered down
         hands.play(
             &mut qmp,
@@ -981,7 +1017,17 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
     };
     let mut args = super::wm_cpld_table_args_radios(false, false);
     args.extend(super::air::air_args());
-    args.extend(["-icount", "shift=0"].map(String::from));
+    args.extend(
+        [
+            "-chardev",
+            "x51v-brf6150,id=bt",
+            "-serial",
+            "chardev:bt",
+            "-icount",
+            "shift=0",
+        ]
+        .map(String::from),
+    );
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     boot(
         root,
@@ -1013,6 +1059,9 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
         "wi-fi: joining \"RetroPane-WPA2\" on channel 6 by WPA2 (PSK)",
         "wi-fi: up: ",
         "address 192.168.80.23",
+        "bluetooth: found ",
+        "bluetooth: the search beside Wi-Fi: ",
+        "bluetooth: SearchDone",
         "wi-fi: asked WifiPower(false)",
         "wi-fi: left",
         "wi-fi: powered down",
@@ -1025,14 +1074,14 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
         return Err("wifijoin: the passphrase reached the run log".into());
     }
     eprintln!(
-        "    wifijoin OK: Settings' Wi-Fi row opened Wireless; its switch powered the chip by the OS's own sequence and brought it up, the OS scanned channels 1-11 from its loop, joined RetroPane-WPA2 by WPA2 and got 192.168.80.23 by DHCP; the switch off left and powered down; the passphrase never logged"
+        "    wifijoin OK: Settings' Wi-Fi row opened Wireless; its switch powered the chip by the OS's own sequence and brought it up, the OS scanned channels 1-11 from its loop, joined RetroPane-WPA2 by WPA2 and got 192.168.80.23 by DHCP; Bluetooth beside it searched in slices; the switch off left and powered down; the passphrase never logged"
     );
     Ok(())
 }
 
 /// Polls the run log (from the guest's RAM) until `done` says so, for up
 /// to `secs`; the log.
-fn until(
+pub(super) fn until(
     hands: &Hands,
     secs: u32,
     what: &str,
@@ -1060,7 +1109,7 @@ fn until(
 }
 
 /// The screen still below the bar for three looks a second apart.
-fn at_rest(hands: &Hands, name: &str) -> Result<Vec<u8>, String> {
+pub(super) fn at_rest(hands: &Hands, name: &str) -> Result<Vec<u8>, String> {
     let mut before = hands.dump(name)?;
     let mut still = 0;
     for _ in 0..120 {
@@ -1373,12 +1422,29 @@ fn glass(
 /// os-0029: "I should not be able to see the wallpaper from a full screen
 /// app"): its screen at rest, then Home back to Today.
 fn music_app(hands: &Hands, qmp: &mut crate::screen::Qmp, name: &str) -> Result<Vec<u8>, String> {
-    use rp_app_home::{MUSIC, Pages};
-    hands.play(qmp, &tap(rp_shell::START))?;
-    hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row(PROGRAMS_ROW))))?;
+    music_opened(hands, qmp)?;
+    let px = at_rest(hands, name)?;
+    hands.play(qmp, &[Input::Key(Key::Home)])?;
     hands.hold(2000)?;
-    hands.play(qmp, &tap(SOFT_RIGHT))?;
-    hands.hold(2500)?;
+    Ok(px)
+}
+
+/// The full-screen Music app opened from Today, by its page's record.
+pub(super) fn music_opened(hands: &Hands, qmp: &mut crate::screen::Qmp) -> Result<(), String> {
+    for (at, rest) in music_taps()?.into_iter().zip([0, 2000, 2500, 3000]) {
+        hands.play(qmp, &tap_at(at))?;
+        if rest > 0 {
+            hands.hold(rest)?;
+        }
+    }
+    Ok(())
+}
+
+/// The taps from Today to the Music app: Start, Programs, the pages' Music,
+/// its record.
+pub(super) fn music_taps() -> Result<[(u16, u16); 4], String> {
+    use rp_app_home::{MUSIC, Pages};
+    let mid = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);
     // The record: the plain card's cover and the black-glass deck's sleeve
     // share this point (whichever the card's art gives the page).
     let cx = crate::app_mockups::mock_ctx();
@@ -1387,12 +1453,12 @@ fn music_app(hands: &Hands, qmp: &mut crate::screen::Qmp, name: &str) -> Result<
     let r = m
         .spot(rp_app_home::Hit::Music(rp_app_home::Target::Full))
         .ok_or("happy: the Music page drew no record")?;
-    hands.play(qmp, &tap_at((r.x + 24, r.y + 24)))?;
-    hands.hold(3000)?;
-    let px = at_rest(hands, name)?;
-    hands.play(qmp, &[Input::Key(Key::Home)])?;
-    hands.hold(2000)?;
-    Ok(px)
+    Ok([
+        mid(rp_shell::START),
+        mid(Shell::menu_entry(Shell::menu_row(PROGRAMS_ROW))),
+        mid(SOFT_RIGHT),
+        (r.x + 24, r.y + 24),
+    ])
 }
 
 /// The pixels (below the status bar) two screens differ in, of all.
@@ -1409,6 +1475,130 @@ fn differ_share(a: &[u8], b: &[u8]) -> (usize, usize) {
 
 /// Modern's Start menu row of Programs (`shell/core` MENU).
 const PROGRAMS_ROW: &str = "Programs";
+
+/// A song of `album` with `jpeg` in its tag (ID3v2.3), a tone its sound.
+fn song_with(album: &str, track: usize, jpeg: &[u8]) -> Vec<u8> {
+    song_long(album, track, jpeg, 1)
+}
+
+/// [`song_with`], its tone (3 s) `times` over.
+pub(super) fn song_long(album: &str, track: usize, jpeg: &[u8], times: usize) -> Vec<u8> {
+    let mut tag = Vec::new();
+    let mut frame = |id: &[u8; 4], body: &[u8]| {
+        tag.extend_from_slice(id);
+        tag.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        tag.extend_from_slice(&[0, 0]);
+        tag.extend_from_slice(body);
+    };
+    let words = |w: &str| [&[0u8], w.as_bytes()].concat();
+    frame(b"TIT2", &words(&format!("{album} {track}")));
+    frame(b"TPE1", &words("Northwind"));
+    frame(b"TALB", &words(album));
+    frame(b"APIC", &[b"\0image/jpeg\0\x03\0", jpeg].concat());
+    let n = tag.len();
+    let mut out = b"ID3\x03\0\0".to_vec();
+    out.extend([21, 14, 7, 0].map(|s| (n >> s) as u8 & 0x7F));
+    out.extend_from_slice(&tag);
+    for _ in 0..times {
+        out.extend_from_slice(include_bytes!("../../../lib/mp3/data/tone-48k.mp3"));
+    }
+    out
+}
+
+/// R1067 (the owner, 2026-12-24: "it should need to load once and then
+/// never need to be loaded agin"; "you need to look for this stuff before
+/// it gets to me"): the OS started twice on one card of songs with covers,
+/// Music's page drawn behind Today and the Music app opened each time. The
+/// first start reads each cover, decodes it and keeps it; the second reads
+/// no cover's JPEG at all, and shows the same screen.
+pub fn covers(root: &Path) -> Result<(), String> {
+    crate::osbuild::build(root)?;
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let sd = scratch(root, "covers-card.img")?;
+    let arts: [&[u8]; 2] = [
+        include_bytes!("../../../shell/pim/src/jpeg_fixtures/base420.jpg"),
+        include_bytes!("../../../shell/pim/src/jpeg_fixtures/base444.jpg"),
+    ];
+    let songs: Vec<(&str, Vec<u8>)> = vec![
+        ("Music/A1.mp3", song_with("Blue Hour", 1, arts[0])),
+        ("Music/A2.mp3", song_with("Blue Hour", 2, arts[0])),
+        ("Music/B1.mp3", song_with("Harbor", 1, arts[1])),
+        ("Music/B2.mp3", song_with("Harbor", 2, arts[1])),
+    ];
+    card(root, &sd, &songs)?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let start = |name: &str| -> Result<(String, Vec<u8>), String> {
+        let got = std::cell::RefCell::new((String::new(), Vec::new()));
+        let run = || -> Result<(), String> {
+            at_rest(&hands, &format!("covers-{name}-today"))?;
+            let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+            let px = music_app(&hands, &mut qmp, &format!("covers-{name}-music"))?;
+            *got.borrow_mut() = (ram_log(root, hands.wsl)?, px);
+            Ok(())
+        };
+        boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: "OS: starting from the card",
+                screenshot: None,
+                sd_image: Some(&sd),
+                steps: &[],
+                extra: &["-icount", "shift=0"],
+                input: None,
+                during: Some(&run),
+                then: None,
+                timeout: Duration::from_secs(900),
+            },
+        )?;
+        let (log, px) = got.into_inner();
+        let kept = dir.join(format!("covers-{name}-runlog.txt"));
+        std::fs::write(&kept, &log).map_err(|e| format!("{}: {e}", kept.display()))?;
+        if crashed(&log) {
+            return Err(format!("covers: the image crashed:{log}"));
+        }
+        Ok((log, px))
+    };
+    let count = |log: &str, what: &str| {
+        log.lines()
+            .filter(|l| l.contains(what) && l.contains(" asked"))
+            .count()
+    };
+    let (log, first) = start("first")?;
+    let (read, kept) = (count(&log, "CARDCOVER"), count(&log, "CARDARTPUT"));
+    if read == 0
+        || kept == 0
+        || log
+            .lines()
+            .any(|l| l.contains("CARDARTPUT") && l.contains("->") && !l.contains("-> done"))
+    {
+        return Err(format!(
+            "covers: the first start read {read} covers and kept {kept} (each to be kept):\n{log}"
+        ));
+    }
+    let (log, again) = start("again")?;
+    let (asked, reread) = (count(&log, "CARDART "), count(&log, "CARDCOVER"));
+    if asked == 0 || reread > 0 {
+        return Err(format!(
+            "covers: the second start asked {asked} kept covers and read {reread} again (none may be):\n{log}"
+        ));
+    }
+    let (d, n) = differ_share(&first, &again);
+    if d * 100 > n {
+        return Err(format!(
+            "covers: Music from the kept covers unlike its first showing: {d} of {n} pixels (target/emulator/apps-covers-*.ppm)"
+        ));
+    }
+    eprintln!(
+        "    covers OK: the first start read and decoded {read} covers and kept {kept}; the second asked {asked} and read none again; Music's screen the same but {d} of {n} pixels"
+    );
+    Ok(())
+}
 
 pub fn happy(root: &Path) -> Result<(), String> {
     crate::osbuild::build(root)?;

@@ -207,18 +207,28 @@ fn port() -> u16 {
 /// OpenSSL's TLS 1.3 server with `kind`'s key, ChaCha20-Poly1305 and X25519
 /// only, once it accepts.
 fn server(dir: &Path, kind: &str) -> (Server, u16) {
-    let port = port();
-    let child = Command::new(openssl())
-        .current_dir(dir)
-        .args([
-            "s_server",
-            "-quiet",
-            "-www",
+    server_with(
+        dir,
+        kind,
+        &[
             "-tls1_3",
             "-ciphersuites",
             "TLS_CHACHA20_POLY1305_SHA256",
-        ])
-        .args(["-groups", "X25519", "-accept", &format!("127.0.0.1:{port}")])
+            "-groups",
+            "X25519",
+        ],
+    )
+}
+
+/// openssl's server on `kind`'s certificate, speaking only what `only`
+/// allows.
+fn server_with(dir: &Path, kind: &str, only: &[&str]) -> (Server, u16) {
+    let port = port();
+    let child = Command::new(openssl())
+        .current_dir(dir)
+        .args(["s_server", "-quiet", "-www"])
+        .args(only)
+        .args(["-accept", &format!("127.0.0.1:{port}")])
         .args([
             "-cert",
             &format!("{kind}.pem"),
@@ -385,6 +395,59 @@ fn the_devices_connection_gets_the_same_page_whatever_the_pieces() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// TLS 1.3 with each suite offered as the only one the server takes.
+#[test]
+fn the_devices_connection_speaks_tls_1_3_each_suite() {
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    for suite in ["TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256"] {
+        for kind in ["ec", "rsa"] {
+            let (_s, port) = server_with(&dir, kind, &["-tls1_3", "-ciphersuites", suite]);
+            for step in [1, 20_000] {
+                let page = get_unbuffered(&ca, "localhost", now(), port, step).unwrap();
+                let page = String::from_utf8_lossy(&page);
+                assert!(page.starts_with("HTTP/1.0 200 ok"), "{suite} {kind} {step}");
+                assert!(page.contains(suite), "{suite} {kind}: the suite asked");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R1056: TLS 1.2 by the device's own client, each suite and group it
+/// offers, as the one the server allows: ChaCha20 and AES-128-GCM records
+/// under ECDSA and RSA certificates, P-256 and X25519 exchanges.
+#[test]
+fn the_devices_connection_speaks_tls_1_2_each_suite_and_group() {
+    let dir = certs();
+    let ca = der(&dir.join("ca.pem"));
+    for (kind, cipher) in [
+        ("ec", "ECDHE-ECDSA-CHACHA20-POLY1305"),
+        ("ec", "ECDHE-ECDSA-AES128-GCM-SHA256"),
+        ("rsa", "ECDHE-RSA-CHACHA20-POLY1305"),
+        ("rsa", "ECDHE-RSA-AES128-GCM-SHA256"),
+    ] {
+        for group in ["P-256", "X25519"] {
+            let (_s, port) = server_with(
+                &dir,
+                kind,
+                &["-tls1_2", "-cipher", cipher, "-groups", group],
+            );
+            // a record at a time and the whole page at once
+            for step in [1, 20_000] {
+                let page = get_unbuffered(&ca, "localhost", now(), port, step).unwrap();
+                let page = String::from_utf8_lossy(&page);
+                assert!(
+                    page.starts_with("HTTP/1.0 200 ok"),
+                    "{cipher} {group} {step}"
+                );
+                assert!(page.contains(cipher), "{cipher} {group}: the suite asked");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_devices_connection_refuses_another_name_signer_or_date() {
     use rp_tls::client::{Fault, ROOTS};
@@ -444,11 +507,50 @@ impl Shared {
     }
 }
 
+/// What a request from the program reaches: the relay, the program's
+/// mail and the answering side (one worker thread's).
+type Asked = (
+    Shared,
+    &'static std::cell::RefCell<rp_tls::call::Mail>,
+    rp_tls::call::Answering,
+);
+
+thread_local! {
+    static ASKED: std::cell::RefCell<Option<Asked>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The worker thread's side of a request (as the X51v's shell answers the
+/// program's system call).
+fn ask(op: u32, a: u32, b: u32, c: u32) -> u32 {
+    ASKED.with(|x| {
+        let mut x = x.borrow_mut();
+        let (share, mail, answering) = x.as_mut().expect("a worker's requests");
+        let share = share.clone();
+        answering.answer(&share, None, &mut mail.borrow_mut()[..], op, [a, b, c])
+    })
+}
+
+fn fresh(s: [u8; 32]) {
+    assert_eq!(s, [9; 32]);
+}
+
 /// The music loop's side and the worker's on two threads, one connection
 /// after another: pages whole, a wrong signer said, a drop mid-handshake
 /// and the next connection none the worse.
 #[test]
 fn a_worker_does_the_arithmetic_and_the_caller_only_moves_bytes() {
+    caller_and_worker(false);
+}
+
+/// The same with the worker as the X51v runs it, a program of its own
+/// (os-slim F6): called once a pass, every touch of the relay a request
+/// its thread answers, the bytes through the program's own mail.
+#[test]
+fn a_worker_as_a_program_does_the_same() {
+    caller_and_worker(true);
+}
+
+fn caller_and_worker(through_requests: bool) {
     use rp_tls::client::{Bufs, Fault, config};
     use rp_tls::relay::{End, Relay, serve};
     let dir = certs();
@@ -464,10 +566,26 @@ fn a_worker_does_the_arithmetic_and_the_caller_only_moves_bytes() {
     let worker = {
         let (share, done) = (share.clone(), done.clone());
         std::thread::spawn(move || {
+            if through_requests {
+                let mail: &'static _ = Box::leak(Box::new(std::cell::RefCell::new(
+                    [0u8; rp_tls::call::mail::LEN],
+                )));
+                ASKED.with(|x| {
+                    *x.borrow_mut() = Some((share.clone(), mail, rp_tls::call::Answering::new()));
+                });
+                let roots: &'static [&'static [u8]] = Box::leak(Box::new([&*ca.leak()]));
+                let time = Arc::new(Clock(now()));
+                let mut p = rp_tls::call::Program::new(mail, ask, random(), time, roots, fresh);
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if p.pass(|| 0) != rp_tls::call::MOVED {
+                        share.rest();
+                    }
+                }
+                return;
+            }
             let c = config(random(), Arc::new(Clock(now())), &[&ca]).unwrap();
             let mut b = Box::new(Bufs::new());
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                let fresh = |s: [u8; 32]| assert_eq!(s, [9; 32]);
                 serve(&share, &c, &mut b, fresh, || share.rest());
                 share.rest();
             }
@@ -530,9 +648,10 @@ fn a_worker_does_the_arithmetic_and_the_caller_only_moves_bytes() {
 }
 
 /// Real stations over the internet, by the device's own client and its own
-/// two roots: three signed by Let's Encrypt (its 2026 families, EC and RSA)
-/// connect, send a stream and say so; one signed by others is refused. Run
-/// by hand: CI needs no internet.
+/// roots: three signed by Let's Encrypt (its 2026 families, EC and RSA) and
+/// one by another public authority (R1056: Mozilla's roots, so SomaFM's,
+/// refused under Let's Encrypt's two alone, now connects) send a stream
+/// and say so. Run by hand: CI needs no internet.
 #[test]
 #[ignore = "needs the internet"]
 fn real_stations_by_our_own_roots() {
@@ -542,7 +661,7 @@ fn real_stations_by_our_own_roots() {
         ("radio.plaza.one", "/mp3", true),
         ("stream.nightride.fm", "/nightride.mp3", true),
         ("icecast.radiofrance.fr", "/fip-midfi.mp3", true),
-        ("ice1.somafm.com", "/groovesalad-128-mp3", false),
+        ("ice1.somafm.com", "/groovesalad-128-mp3", true),
     ] {
         let t0 = std::time::Instant::now();
         let mut sock = TcpStream::connect((host, 443)).unwrap();
@@ -606,4 +725,72 @@ fn real_stations_by_our_own_roots() {
             assert!(out.is_empty());
         }
     }
+}
+
+/// R1056: the device's own client (its suites, groups and roots) against
+/// the station servers today-0266 found silent, over the real internet:
+/// which connect, and why the others don't (`cargo test -p rp-tls --test
+/// handshake real_stations -- --ignored --nocapture`).
+#[test]
+#[ignore = "reads the internet"]
+fn real_stations() {
+    use rp_tls::client::{Bufs, Client, ROOTS, config};
+    let hosts = [
+        "dc5.serverse.com",
+        "eatv.radioca.st",
+        "ice8.securenetsystems.net",
+        "chantefrance.ice.infomaniak.ch",
+        "icecast-qmusicnl-cdp.triple-it.nl",
+        "xmas-node1.zip.wf",
+        "kexp.streamguys1.com",
+        "icecast.radiofrance.fr",
+    ];
+    // (RP_TLS_HOSTS: others to try, comma-separated: the stations a run's
+    // relay log saw close in the handshake)
+    let given = std::env::var("RP_TLS_HOSTS").unwrap_or_default();
+    let hosts: Vec<&str> = if given.is_empty() {
+        hosts.to_vec()
+    } else {
+        given.split(',').collect()
+    };
+    let mut up = 0;
+    for &host in &hosts {
+        let c = config(random(), Arc::new(Clock(now())), &ROOTS).unwrap();
+        let mut b = Box::new(Bufs::new());
+        let mut t = Client::new(c, host, &mut b).unwrap();
+        // (a server down or gone is said, not a stop: the list goes on)
+        let Ok(mut sock) = TcpStream::connect((host, 443)) else {
+            eprintln!("{host}: unreachable");
+            continue;
+        };
+        sock.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut part = vec![0u8; 4096];
+        let got = loop {
+            let n = t.to_send().len();
+            if n > 0 {
+                if sock.write_all(&t.to_send()[..n]).is_err() {
+                    break Err("the server closed".to_string());
+                }
+                t.sent(n);
+                continue;
+            }
+            if t.up() {
+                break Ok(());
+            }
+            let n = match sock.read(&mut part) {
+                Ok(0) | Err(_) => break Err("the server closed".to_string()),
+                Ok(n) => n,
+            };
+            let room = t.room();
+            let k = n.min(room.len());
+            room[..k].copy_from_slice(&part[..k]);
+            if let Err(f) = t.received(k) {
+                break Err(format!("{f:?}"));
+            }
+        };
+        eprintln!("{host}: {got:?}");
+        up += usize::from(got.is_ok());
+    }
+    eprintln!("{up} of {} connected", hosts.len());
 }

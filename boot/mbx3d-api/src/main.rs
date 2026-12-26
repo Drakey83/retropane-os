@@ -268,34 +268,35 @@ mod image {
     #[inline(never)]
     fn s1(g: &mut Rig) {
         log!("S1 (T1): only changed tiles rendered, unlisted ones untouched");
-        let Some(mut r) = Renderer::new(&mut g.pool, 480, 640) else {
+        let mut made = renderer(&mut g.pool, 480, 640);
+        let Some(r) = made.as_mut() else {
             log!("  no renderer");
             return;
         };
         let _ = r.set_background(Some(GREY));
-        let s = g.frame(&mut r, FULL, "whole screen");
+        let s = g.frame(r, FULL, "whole screen");
         g.expect("2400 tiles", s.is_some_and(|s| s.tiles == 2400));
         g.check("grey", 0, 0, GREY);
         g.check("grey", 479, 639, GREY);
 
-        g.set(&mut r, 0, Some(rect(160, 320, 8, 16, BLUE)));
-        let s = g.frame(&mut r, FULL, "tile (20,20)");
+        g.set(r, 0, Some(rect(160, 320, 8, 16, BLUE)));
+        let s = g.frame(r, FULL, "tile (20,20)");
         g.expect("1 tile", s.is_some_and(|s| s.tiles == 1));
         g.check("tile corner", 160, 320, BLUE);
         g.check("tile corner", 167, 335, BLUE);
         g.check("right neighbour", 168, 328, GREY);
         g.check("neighbour below", 164, 336, GREY);
 
-        g.set(&mut r, 0, Some(rect(120, 240, 80, 160, BLUE)));
-        let s = g.frame(&mut r, FULL, "10 x 10 from (15,15)");
+        g.set(r, 0, Some(rect(120, 240, 80, 160, BLUE)));
+        let s = g.frame(r, FULL, "10 x 10 from (15,15)");
         g.expect("100 tiles", s.is_some_and(|s| s.tiles == 100));
         g.check("block corner", 120, 240, BLUE);
         g.check("block corner", 199, 399, BLUE);
         g.check("right of it", 200, 300, GREY);
         g.check("below it", 150, 400, GREY);
 
-        g.set(&mut r, 0, Some(rect(0, 240, 480, 160, BLUE)));
-        let s = g.frame(&mut r, FULL, "rows 15-24");
+        g.set(r, 0, Some(rect(0, 240, 480, 160, BLUE)));
+        let s = g.frame(r, FULL, "rows 15-24");
         g.expect("600 tiles", s.is_some_and(|s| s.tiles == 600));
         g.check("band", 5, 245, BLUE);
         g.check("above", 5, 239, GREY);
@@ -305,18 +306,18 @@ mod image {
         g.expect("no change: nothing rendered", res == Ok(None));
 
         log!("  a 16 x 16 square moved 8 px a frame:");
-        g.set(&mut r, 0, None);
-        g.set(&mut r, 1, Some(rect(40, 40, 16, 16, RED)));
-        g.frame(&mut r, FULL, "band gone, square in");
+        g.set(r, 0, None);
+        g.set(r, 1, Some(rect(40, 40, 16, 16, RED)));
+        g.frame(r, FULL, "band gone, square in");
         for k in 1..=5 {
-            g.set(&mut r, 1, Some(rect(40 + 8 * k, 40, 16, 16, RED)));
-            g.frame(&mut r, FULL, "moved");
+            g.set(r, 1, Some(rect(40 + 8 * k, 40, 16, 16, RED)));
+            g.frame(r, FULL, "moved");
         }
         g.check("square", 80, 40, RED);
         g.check("left behind", 79, 40, GREY);
         g.check("square's right edge", 95, 55, RED);
         g.check("past it", 96, 55, GREY);
-        let _ = r.release(&mut g.pool);
+        let _ = r.release_in_place(&mut g.pool);
     }
 
     /// S2 (T3): a sub-rectangle target at pixel offsets.
@@ -325,13 +326,14 @@ mod image {
         log!("S2 (T3): a 32 x 64 target inside the picture, stride kept");
         for (x, y) in [(0u16, 0u16), (0, 100), (64, 100), (8, 100), (1, 100)] {
             g.clear(GREY);
-            let Some(mut r) = Renderer::new(&mut g.pool, 32, 64) else {
+            let mut made = renderer(&mut g.pool, 32, 64);
+            let Some(r) = made.as_mut() else {
                 log!("  no renderer");
                 return;
             };
             let _ = r.set_background(Some(BLUE));
             let s = g.frame(
-                &mut r,
+                r,
                 Target {
                     picture: SCREEN,
                     x,
@@ -351,7 +353,7 @@ mod image {
             if (x, y) != (0, 0) {
                 g.check("picture origin", 0, 0, GREY);
             }
-            let _ = r.release(&mut g.pool);
+            let _ = r.release_in_place(&mut g.pool);
         }
     }
 
@@ -359,47 +361,55 @@ mod image {
     #[inline(never)]
     fn s3(g: &mut Rig) {
         log!("S3 (T5): blending (TSP bit 13, factors in bits 31-26)");
-        let Some(mut r) = Renderer::new(&mut g.pool, 480, 640) else {
+        let mut made = renderer(&mut g.pool, 480, 640);
+        let Some(r) = made.as_mut() else {
             return;
         };
         let _ = r.set_background(Some(RED));
-        g.set(
-            &mut r,
-            0,
-            Some(rect(100, 100, 200, 200, 0x8000_00FF).over()),
-        );
+        g.set(r, 0, Some(rect(100, 100, 200, 200, 0x8000_00FF).over()));
         let tex = r3d::upload(&mut g.pool, &mut g.mem, 0, format::ARGB4444, &[0x800F; 64]);
         if let Some(t) = tex {
             g.set(
-                &mut r,
+                r,
                 1,
                 Some(Draw::rect(320, 100, 64, 64, Paint::texture(t)).over()),
             );
         }
-        g.frame(&mut r, FULL, "alpha over red");
+        g.frame(r, FULL, "alpha over red");
         g.check("blue at alpha 0x80", 200, 200, 0xBF7F_007F);
         g.check("ARGB4444 at alpha 8/15", 350, 130, 0xBF77_0087);
         g.set(
-            &mut r,
+            r,
             0,
             Some(Draw {
                 blend: Some((factor::ONE, factor::ONE)),
                 ..rect(100, 100, 200, 200, BLUE)
             }),
         );
-        g.frame(&mut r, FULL, "additive");
+        g.frame(r, FULL, "additive");
         g.check("red + blue", 200, 200, 0xFFFF_00FF);
         if let Some(t) = tex {
             let _ = r3d::release(&mut g.pool, t);
         }
-        let _ = r.release(&mut g.pool);
+        let _ = r.release_in_place(&mut g.pool);
+    }
+
+    /// A renderer, made outside the steps' frames. A step keeps it in the
+    /// `Option` it came in and borrows it there (`as_mut`): taking it out
+    /// (`let Some(mut r) = ..`) held it twice once `Renderer::new_in`
+    /// inlined where it is called (os-slim F12: S4's frame 17.5 KB, 99% of
+    /// the stack).
+    #[inline(never)]
+    fn renderer(pool: &mut Pool, w: u16, h: u16) -> Option<Renderer> {
+        Renderer::new(pool, w, h)
     }
 
     /// S4 (T6): textures.
     #[inline(never)]
     fn s4(g: &mut Rig) {
         log!("S4 (T6): twiddled textures texel-exact, address modes past u = 1");
-        let Some(mut r) = Renderer::new(&mut g.pool, 480, 640) else {
+        let mut made = renderer(&mut g.pool, 480, 640);
+        let Some(r) = made.as_mut() else {
             return;
         };
         let _ = r.set_background(Some(BLACK));
@@ -437,11 +447,7 @@ mod image {
             log!("  no texture memory");
             return;
         };
-        g.set(
-            &mut r,
-            0,
-            Some(Draw::rect(100, 100, 64, 64, Paint::texture(a))),
-        );
+        g.set(r, 0, Some(Draw::rect(100, 100, 64, 64, Paint::texture(a))));
         let modes = [
             ("wrap", address::WRAP, 0usize, 7usize),
             ("mirror", address::MIRROR, 7, 0),
@@ -456,12 +462,12 @@ mod image {
                 tint: WHITE,
             };
             g.set(
-                &mut r,
+                r,
                 1 + k,
                 Some(Draw::rect(0, 200 + 80 * k as i32, 128, 64, paint)),
             );
         }
-        g.frame(&mut r, FULL, "textures");
+        g.frame(r, FULL, "textures");
         g.check("texel (0,0)", 100, 100, RED);
         g.check("texel (0,0) far corner", 107, 107, RED);
         g.check("texel (1,0)", 108, 100, WHITE);
@@ -480,20 +486,21 @@ mod image {
         }
         let _ = r3d::release(&mut g.pool, a);
         let _ = r3d::release(&mut g.pool, b);
-        let _ = r.release(&mut g.pool);
+        let _ = r.release_in_place(&mut g.pool);
     }
 
     /// S5 (T7): depth.
     #[inline(never)]
     fn s5(g: &mut Rig) {
         log!("S5 (T7): depth, every mode as GL; red z 0.5 writing, blue over it; the alpha test");
-        let Some(mut r) = Renderer::new(&mut g.pool, 480, 640) else {
+        let mut made = renderer(&mut g.pool, 480, 640);
+        let Some(r) = made.as_mut() else {
             return;
         };
         let _ = r.set_background(Some(GREY));
         let z = |tenths: u32| (tenths * 65536 / 10) as u16;
         g.set(
-            &mut r,
+            r,
             0,
             Some(rect(100, 100, 200, 200, RED).with_depth(Depth {
                 mode: depth::ALWAYS,
@@ -512,7 +519,7 @@ mod image {
             ("less, z 0.8", depth::LESS, 8, RED, GREY),
         ] {
             g.set(
-                &mut r,
+                r,
                 1,
                 Some(rect(200, 200, 200, 200, BLUE).with_depth(Depth {
                     mode,
@@ -520,7 +527,7 @@ mod image {
                     z: z(zb),
                 })),
             );
-            g.frame(&mut r, FULL, name);
+            g.frame(r, FULL, name);
             g.check("overlap", 250, 250, overlap);
             g.check("blue alone", 350, 350, alone);
             g.check("red alone", 150, 150, RED);
@@ -530,10 +537,10 @@ mod image {
         // the depth mode was in the alpha bits then. Blue plain first (a
         // full frame), then blue "less" at 0.3: only its tiles render.
         // (250,195) is red, inside a tile of blue's but outside blue.
-        g.set(&mut r, 1, Some(rect(200, 200, 200, 200, BLUE)));
-        g.frame(&mut r, FULL, "partial: blue plain first");
+        g.set(r, 1, Some(rect(200, 200, 200, 200, BLUE)));
+        g.frame(r, FULL, "partial: blue plain first");
         g.set(
-            &mut r,
+            r,
             1,
             Some(rect(200, 200, 200, 200, BLUE).with_depth(Depth {
                 mode: depth::LESS,
@@ -541,7 +548,7 @@ mod image {
                 z: z(3),
             })),
         );
-        g.frame(&mut r, FULL, "partial: blue 'less' z 0.3, only its tiles");
+        g.frame(r, FULL, "partial: blue 'less' z 0.3, only its tiles");
         g.check("overlap", 250, 250, BLUE);
         g.check("red in a blue tile, outside blue", 250, 195, RED);
         g.check("red alone", 150, 150, RED);
@@ -560,17 +567,17 @@ mod image {
             ("alpha test less 128", depth::LESS, 128, 0x40FF_0000),
         ] {
             g.set(
-                &mut r,
+                r,
                 1,
                 Some(
                     rect(200, 200, 200, 200, 0x40FF_0000)
                         .with_alpha_test(AlphaTest { func, reference }),
                 ),
             );
-            g.frame(&mut r, FULL, name);
+            g.frame(r, FULL, name);
             g.check("square", 300, 300, want);
         }
-        let _ = r.release(&mut g.pool);
+        let _ = r.release_in_place(&mut g.pool);
     }
 
     /// S9 (T9): does the core keep its state across the 3D clock off and
@@ -581,11 +588,12 @@ mod image {
     #[inline(never)]
     fn s9(g: &mut Rig) {
         log!("S9 (T9): the core's state across the 3D clock off and on");
-        let Some(mut r) = Renderer::new(&mut g.pool, 480, 640) else {
+        let mut made = renderer(&mut g.pool, 480, 640);
+        let Some(r) = made.as_mut() else {
             return;
         };
         let _ = r.set_background(Some(GREY));
-        g.frame(&mut r, FULL, "set up");
+        g.frame(r, FULL, "set up");
         let mut k = 0;
         for (name, policy) in [
             ("nothing redone", ClockPolicy::KeepAll),
@@ -602,8 +610,8 @@ mod image {
                     rt::check_in();
                     rt::delay_us(1_000);
                 }
-                g.set(&mut r, 0, Some(rect(x as i32, 100, 16, 16, BLUE)));
-                let s = g.frame(&mut r, FULL, name);
+                g.set(r, 0, Some(rect(x as i32, 100, 16, 16, BLUE)));
+                let s = g.frame(r, FULL, name);
                 let (here, left) = (g.px(x + 8, 108), g.px(x - 8, 108));
                 let right = s.is_some() && here == BLUE && (k == 1 || left == GREY);
                 log!(
@@ -615,24 +623,25 @@ mod image {
                 }
             }
         }
-        let _ = r.release(&mut g.pool);
+        let _ = r.release_in_place(&mut g.pool);
     }
 
     /// S6 Gouraud, S7 the clock gate; leaves the Gouraud square on screen.
     #[inline(never)]
     fn s6_s7(g: &mut Rig) {
         log!("S6: Gouraud quad, corners red/green/blue/white (logged)");
-        let Some(mut r) = Renderer::new(&mut g.pool, 480, 640) else {
+        let mut made = renderer(&mut g.pool, 480, 640);
+        let Some(r) = made.as_mut() else {
             return;
         };
         let _ = r.set_background(Some(GREY));
         let c = [RED, GREEN, BLUE, WHITE];
         g.set(
-            &mut r,
+            r,
             0,
             Some(Draw::rect(112, 192, 256, 256, Paint::Gouraud(c))),
         );
-        g.frame(&mut r, FULL, "Gouraud");
+        g.frame(r, FULL, "Gouraud");
         log!(
             "  corners 0x{:08x} 0x{:08x} 0x{:08x} 0x{:08x}, middle 0x{:08x}",
             g.px(112, 192),
@@ -656,12 +665,12 @@ mod image {
             g.clock.now_us().wrapping_sub(now) / 1000
         );
         g.expect("3D clock off when idle", off && !has_3d(clk));
-        g.set(&mut r, 1, Some(rect(208, 288, 64, 64, BLACK)));
-        g.frame(&mut r, FULL, "clock back on");
+        g.set(r, 1, Some(rect(208, 288, 64, 64, BLACK)));
+        g.frame(r, FULL, "clock back on");
         let clk = g.e.regs.read32(MBXCLK);
         g.expect("3D clock on again", has_3d(clk));
         g.check("drawn after it", 240, 320, BLACK);
-        let _ = r.release(&mut g.pool);
+        let _ = r.release_in_place(&mut g.pool);
     }
 
     fn main() -> ! {

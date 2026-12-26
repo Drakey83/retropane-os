@@ -163,15 +163,15 @@ impl Domains {
 mod tests {
     use super::*;
 
-    /// The OS keeps domains 10-14 for its driver hosts (O5 P6): its
-    /// processes never get one, however many run.
+    /// The OS keeps domains 9-14 for its driver hosts and a program's room
+    /// (O5 P6, os-slim F5): its processes never get one, however many run.
     #[test]
     fn processes_stay_below_the_hosts_domains() {
         use crate::layout::{FIRST_PROCESS_SLOT, LAST_PROCESS_SLOT};
-        let mut d = Domains::up_to(9);
+        let mut d = Domains::up_to(8);
         for slot in FIRST_PROCESS_SLOT..=LAST_PROCESS_SLOT {
             let a = d.activate(slot);
-            assert!((FIRST..=9).contains(&a.domain), "{}", a.domain);
+            assert!((FIRST..=8).contains(&a.domain), "{}", a.domain);
         }
     }
     use crate::layout::{FIRST_NATIVE_SLOT, FIRST_PROCESS_SLOT, LAST_PROCESS_SLOT};

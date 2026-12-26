@@ -3,7 +3,45 @@
 //! (`rt` under the `user` feature, a mask the game's threads share): both
 //! give `irq_save` and `irq_restore`.
 
-use crate::rt::{irq_restore, irq_save};
+use crate::rt::{hold_live, hold_mark, irq_restore, irq_save};
+
+/// A hold's mark ([`crate::held`]): 0 free, else the guarded call it was
+/// taken in, or outside any.
+struct Hold(core::cell::Cell<u32>);
+
+impl Hold {
+    const fn new() -> Self {
+        Self(core::cell::Cell::new(0))
+    }
+
+    /// Takes it, with IRQs masked by the caller; whether it was free. One
+    /// whose guarded call a fault ended is free: every frame that could use
+    /// the value went with the call (R847).
+    #[inline]
+    fn take(&self) -> bool {
+        let mark = self.0.get();
+        if mark != 0 && hold_live(mark) {
+            return false;
+        }
+        self.0.set(hold_mark());
+        true
+    }
+
+    fn free(&self) {
+        self.0.set(0);
+    }
+}
+
+/// IRQs masked and `hold` taken: whether IRQs were on.
+///
+/// # Panics
+/// It is held already.
+#[inline(never)]
+fn enter(hold: &Hold) -> bool {
+    let was = irq_save();
+    assert!(hold.take(), "Global re-entered");
+    was
+}
 
 /// A global value for bare-metal images, used safely: [`with`](Self::with)
 /// masks IRQs for the duration (one core, so that's exclusive), and
@@ -11,7 +49,7 @@ use crate::rt::{irq_restore, irq_save};
 /// of aliasing. Lets images keep kernel state in `static`s without `unsafe`.
 pub struct Global<T> {
     value: core::cell::UnsafeCell<T>,
-    busy: core::cell::Cell<bool>,
+    busy: Hold,
 }
 
 // SAFETY: every access goes through `with`, which masks IRQs and refuses
@@ -23,7 +61,7 @@ impl<T> Global<T> {
     pub const fn new(value: T) -> Self {
         Self {
             value: core::cell::UnsafeCell::new(value),
-            busy: core::cell::Cell::new(false),
+            busy: Hold::new(),
         }
     }
 
@@ -32,14 +70,20 @@ impl<T> Global<T> {
     /// # Panics
     /// If called again while already inside `with` on the same global.
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let was = irq_save();
-        assert!(!self.busy.replace(true), "Global re-entered");
-        // SAFETY: IRQs are masked and `busy` was false, so this is the only
+        let was = enter(&self.busy);
+        // SAFETY: IRQs are masked and `busy` was free, so this is the only
         // live reference (see the Sync impl).
         let r = f(unsafe { &mut *self.value.get() });
-        self.busy.set(false);
+        self.busy.free();
         irq_restore(was);
         r
+    }
+
+    /// Whether it is held, or was when a fault ended the guarded call that
+    /// held it (R847): the value may then be half changed. Asked after such
+    /// a fault, of state that must not go on half changed (the scheduler).
+    pub fn taken(&self) -> bool {
+        self.busy.0.get() != 0
     }
 }
 
@@ -138,7 +182,7 @@ impl<T> Slot<T> {
 /// `&mut`: the scheduler's mutex around it (`rp_kernel_os::ShellShared`)
 /// is what makes the other wait instead.
 pub struct Lend<T> {
-    held: core::cell::Cell<bool>,
+    held: Hold,
     value: core::cell::UnsafeCell<Option<T>>,
 }
 
@@ -153,7 +197,7 @@ impl<T> Lend<T> {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
-            held: core::cell::Cell::new(false),
+            held: Hold::new(),
             value: core::cell::UnsafeCell::new(None),
         }
     }
@@ -171,8 +215,6 @@ impl<T> Lend<T> {
     /// helper's piece): `None`, nothing put in; `Some(None)`, a fault ended
     /// `f` ([`crate::rt::guarded`]); either way the value is given back, as
     /// the frames that held it are gone once the guarded call returns.
-    /// Inside another guarded call `f` runs unguarded (the outer one's),
-    /// and a fault there leaves the value taken.
     ///
     /// # Panics
     /// As [`with`](Self::with).
@@ -191,7 +233,7 @@ impl<T> Lend<T> {
             });
             out.filter(|_| ran)
         });
-        self.held.set(false);
+        self.held.free();
         r
     }
 
@@ -202,9 +244,7 @@ impl<T> Lend<T> {
     /// when `other` is free (`None` to `f` when it isn't, or holds
     /// nothing): one guarded unit over both (R847: the sound thread's
     /// wake, the player's and the headset's parts), both given back
-    /// whatever ends it. A guarded call inside another runs unguarded
-    /// (the outer one covers it), so a fault there would leave the inner
-    /// value taken: two values are lent by one call instead.
+    /// whatever ends it.
     pub fn with_guarded_and<U, R>(
         &self,
         other: &Lend<U>,
@@ -232,18 +272,18 @@ impl<T> Lend<T> {
             out.filter(|_| ran)
         });
         if second {
-            other.held.set(false);
+            other.held.free();
         }
-        self.held.set(false);
+        self.held.free();
         r
     }
 
     /// Takes the flag; whether it was free.
     fn take(&self) -> bool {
         let was = irq_save();
-        let held = self.held.replace(true);
+        let free = self.held.take();
         irq_restore(was);
-        !held
+        free
     }
 
     /// `v` put in (replacing what was); given back while it is lent.
@@ -256,7 +296,7 @@ impl<T> Lend<T> {
         }
         // SAFETY: `held` taken just now: the only reference.
         unsafe { *self.value.get() = Some(v) };
-        self.held.set(false);
+        self.held.free();
         Ok(())
     }
 
@@ -270,7 +310,7 @@ impl<T> Lend<T> {
         // SAFETY: `held` taken just now: the only reference, until it is
         // given back below.
         let r = unsafe { (*self.value.get()).as_mut() }.map(f);
-        self.held.set(false);
+        self.held.free();
         r
     }
 }

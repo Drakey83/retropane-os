@@ -14,6 +14,7 @@ mod work;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::capture::crop::Cut;
 use crate::desk::{self, Play, Seen, Settings, Soloist};
 use crate::spotify::auth::{self, Kept};
 use crate::spotify::player;
@@ -301,6 +302,33 @@ impl frame::Desk for Desk {
             "getsoloist" => drop(browse(GET_SOLOIST)),
             "soloist" => self.work.ask(Job::Soloist),
             "render" => self.work.ask(Job::Render),
+            // R1077: "from to left top width height name"
+            "crop" => {
+                let mut w = rest.splitn(7, ' ');
+                let mut n = || w.next()?.parse::<u32>().ok();
+                if let (Some(from), Some(to), Some(l), Some(t), Some(wide), Some(high)) =
+                    (n(), n(), n(), n(), n(), n())
+                    && let Some(name) = w.next()
+                {
+                    let cut = Cut {
+                        from: from.into(),
+                        to: to.into(),
+                        window: [l, t, wide, high],
+                    };
+                    self.work.ask(Job::Crop(name.into(), cut));
+                }
+            }
+            // R1079: the videos ticked, by name
+            "remake" => {
+                let names: Vec<String> = rest
+                    .split('|')
+                    .filter(|n| !n.is_empty())
+                    .map(Into::into)
+                    .collect();
+                if !names.is_empty() {
+                    self.work.ask(Job::Remake(names));
+                }
+            }
             // the videos ticked on the page, by name ('|' is in no file's)
             "dropvideos" => {
                 let names: Vec<String> = rest

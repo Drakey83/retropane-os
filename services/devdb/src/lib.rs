@@ -1,30 +1,34 @@
-//! Device databases on the card (ADR-0033; the owner, 2026-12-10: "i want
-//! a database to be in the plans", then "work on both of these").
+//! Device databases inside the OS (ADR-0033; the owner, 2026-12-10: "i
+//! want a database to be in the plans"; 2026-12-25: "everything needs to be
+//! able to fit in rom").
 //!
-//! Two tables, each a sorted run of fixed-size records after a 12-byte
-//! header, read a record at a time through a reader (a binary search
-//! touches about ten records), so nothing is held in memory:
-//!
-//! - **Controllers** ([`KIND_PADS`]): SDL's controller database (zlib
+//! - **Controllers** ([`find_pad`]): SDL's controller database (zlib
 //!   licence, credited in About), keyed by the controller's vendor and
 //!   product ID (Bluetooth's Device ID record, USB's descriptor). Each
-//!   record says which of the device's own buttons, axes and hat makes
-//!   each standard control ([`Target`]), in the numbering of the
-//!   database's Windows rows (DirectInput's: buttons in usage order, axes
-//!   X, Y, Z, Rx, Ry, Rz, slider, dial as present), which is exactly what
-//!   `rp-hid` reads from the report descriptor.
-//! - **Quirks** ([`KIND_QUIRKS`]): Android's Bluetooth interop database
-//!   (Apache 2.0, credited in About): devices needing a workaround, by
-//!   address prefix, name prefix, vendor and product, or maker, each with
-//!   the workarounds ([`quirk`]) that mean something on this radio.
+//!   says which of the device's own buttons, axes and hat makes each
+//!   standard control ([`Target`]), in the numbering of the database's
+//!   Windows rows (DirectInput's: buttons in usage order, axes X, Y, Z,
+//!   Rx, Ry, Rz, slider, dial as present), which is exactly what `rp-hid`
+//!   reads from the report descriptor.
+//! - **Quirks** ([`quirks`]): Android's Bluetooth interop database (Apache
+//!   2.0, credited in About): devices needing a workaround, by address
+//!   prefix, name prefix, vendor and product, or maker, each with the
+//!   workarounds ([`quirk`]) that mean something on this radio.
+//!
+//! And two of our own for USB ([`usb`]): devices needing another way in,
+//! and what each country's keyboards type.
 //!
 //! Rule 0. SDL keeps its database as text parsed at start (hundreds of KB
-//! in memory); Android parses its list into memory at Bluetooth's start.
-//! Ours is packed once on the PC into binary-searchable records on the
-//! card: a pairing reads ~1 KB, the OS keeps none of it, and a newer list
-//! is a file copied to the card, never a new OS. A file is checked whole
-//! before any record is believed (magic, kind, record size, count against
-//! its length): a damaged or foreign one is refused, never followed.
+//! in memory); Android parses its list into memory at Bluetooth's start; a
+//! compressor (deflate) makes SDL's 87 KB of records 13.3 KB but needs them
+//! unpacked to be read. Ours is packed once on the PC by what the data is:
+//! most controllers are one of a few layouts with a control or two moved,
+//! so each keeps only what differs, products sit under their vendor, and
+//! the names (the device says its own) are left out. It is smaller than
+//! deflate's, and a lookup walks it where it lies in the image: nothing
+//! unpacked, no RAM, no card. The bytes are checked at the build (the
+//! tests walk every table to its last byte); read as they are here, a
+//! damaged one ends a lookup early and is never followed out of bounds.
 
 #![cfg_attr(not(any(test, feature = "pack")), no_std)]
 #![forbid(unsafe_code)]
@@ -35,68 +39,30 @@ use rp_hid::{AXES, Axes, HAT_NONE, State};
 // run without xtask in the workspace (GitHub's coverage job) has no "pack".
 #[cfg(any(test, feature = "pack"))]
 pub mod pack;
+pub mod usb;
 
-/// A table's first four bytes.
-pub const MAGIC: &[u8; 4] = b"RPDB";
-/// The format's version.
-pub const VERSION: u8 = 1;
-/// The header's length.
-pub const HEADER: usize = 12;
-/// A controllers table.
-pub const KIND_PADS: u8 = 1;
-/// A quirks table.
-pub const KIND_QUIRKS: u8 = 2;
-/// The longest table taken (bytes): far past either list's size.
-pub const MAX_TABLE: u32 = 4 << 20;
+/// SDL's controllers, packed ([`find_pad_in`]'s form).
+pub static PADS: &[u8] = include_bytes!("../data/pads.bin");
+/// Android's quirks, packed ([`quirks_in`]'s form).
+pub static QUIRKS: &[u8] = include_bytes!("../data/quirks.bin");
 
-/// Reads `buf.len()` bytes at `offset` of the table; false if it can't.
-pub type Reader<'a> = &'a mut dyn FnMut(u32, &mut [u8]) -> bool;
+/// A table read front to back; `None` past its end.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Walk<'a>(pub &'a [u8]);
 
-/// Why a table was refused.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Error {
-    /// Not a table, another kind, or a header that disagrees with the
-    /// table's length.
-    Malformed,
-    /// The reader failed.
-    Read,
-}
-
-/// A checked table: its kind's records, `count` of them.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Table {
-    /// Records.
-    pub count: u32,
-    size: u32,
-}
-
-impl Table {
-    /// The header of a table `len` bytes long checked: the magic, the
-    /// version, `kind`, its record size `size`, and a count that fills
-    /// the table exactly.
-    pub fn open(read: Reader<'_>, len: u32, kind: u8, size: usize) -> Result<Self, Error> {
-        let mut h = [0u8; HEADER];
-        if !(HEADER as u32..=MAX_TABLE).contains(&len) {
-            return Err(Error::Malformed);
-        }
-        if !read(0, &mut h) {
-            return Err(Error::Read);
-        }
-        let rec = u16::from_le_bytes([h[6], h[7]]);
-        let count = u32::from_le_bytes([h[8], h[9], h[10], h[11]]);
-        let fits = u64::from(count) * u64::from(rec) + HEADER as u64 == u64::from(len);
-        if &h[..4] != MAGIC || h[4] != VERSION || h[5] != kind || usize::from(rec) != size || !fits
-        {
-            return Err(Error::Malformed);
-        }
-        Ok(Self {
-            count,
-            size: u32::from(rec),
-        })
+impl<'a> Walk<'a> {
+    pub fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (a, b) = self.0.split_at_checked(n)?;
+        self.0 = b;
+        Some(a)
     }
 
-    fn at(&self, i: u32) -> u32 {
-        HEADER as u32 + i * self.size
+    pub fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+
+    pub fn u16(&mut self) -> Option<u16> {
+        self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
     }
 }
 
@@ -235,32 +201,25 @@ pub const NAMES: [&str; 27] = [
     "righttrigger",
 ];
 
-/// Where a control comes from: 0 none; a button (`0x4000 | n`), an axis
-/// (`0x8000 | flags | n`) or a hat direction (`0xC000 | hat << 4 | mask`).
+/// Where a control comes from, in a byte: 0 none; a hat direction (`0x01` to
+/// `0x3F`: the hat in bits 4-5, the direction's mask in 0-3: 1 up, 2 right,
+/// 4 down, 8 left); a button (`0x40 | n`); an axis (`0x80 | flags | n`).
 pub mod source {
     /// Nothing.
-    pub const NONE: u16 = 0;
-    /// Button `n` (low byte).
-    pub const BUTTON: u16 = 0x4000;
+    pub const NONE: u8 = 0;
+    /// A hat direction.
+    pub const HAT: u8 = 0;
+    /// Button `n` (0-31).
+    pub const BUTTON: u8 = 0x40;
     /// Axis `n` (low nibble).
-    pub const AXIS: u16 = 0x8000;
-    /// A hat direction (hat in bits 4-7, the direction's mask in 0-3:
-    /// 1 up, 2 right, 4 down, 8 left).
-    pub const HAT: u16 = 0xC000;
+    pub const AXIS: u8 = 0x80;
     /// The axis read inverted (`~`).
-    pub const INVERT: u16 = 0x0100;
+    pub const INVERT: u8 = 0x10;
     /// Only the axis's upper half (`+a`).
-    pub const PLUS: u16 = 0x0200;
+    pub const PLUS: u8 = 0x20;
     /// Only the axis's lower half (`-a`).
-    pub const MINUS: u16 = 0x0400;
-    /// The kind's bits.
-    pub const KIND: u16 = 0xC000;
+    pub const MINUS: u8 = 0x40;
 }
-
-/// The longest name kept (bytes, UTF-8, zero-padded).
-pub const NAME: usize = 40;
-/// A controller record: vendor, product, name, 27 sources, 2 spare.
-pub const PAD_RECORD: usize = 4 + NAME + 2 * TARGETS.len() + 2;
 
 /// One controller's map.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -269,9 +228,8 @@ pub struct Pad {
     pub vendor: u16,
     /// Its product ID.
     pub product: u16,
-    name: [u8; NAME],
     /// Where each target comes from ([`source`]).
-    pub map: [u16; 27],
+    pub map: [u8; 27],
 }
 
 impl Pad {
@@ -281,7 +239,7 @@ impl Pad {
     #[must_use]
     pub const fn standard() -> Self {
         use source::{AXIS, BUTTON, HAT};
-        let mut map = [0u16; 27];
+        let mut map = [source::NONE; 27];
         map[Target::A as usize] = BUTTON;
         map[Target::B as usize] = BUTTON | 1;
         map[Target::X as usize] = BUTTON | 2;
@@ -301,76 +259,9 @@ impl Pad {
         map[Target::LeftY as usize] = AXIS | 1;
         map[Target::RightX as usize] = AXIS | 2;
         map[Target::RightY as usize] = AXIS | 3;
-        let mut name = [0u8; NAME];
-        let n = b"Standard layout";
-        let mut i = 0;
-        while i < n.len() {
-            name[i] = n[i];
-            i += 1;
-        }
         Self {
             vendor: 0,
             product: 0,
-            name,
-            map,
-        }
-    }
-
-    /// Its name (as the database gives it).
-    #[must_use]
-    pub fn name(&self) -> &str {
-        let n = self.name.iter().position(|&b| b == 0).unwrap_or(NAME);
-        // a name cut mid-character keeps its whole characters
-        match core::str::from_utf8(&self.name[..n]) {
-            Ok(s) => s,
-            Err(e) => core::str::from_utf8(&self.name[..e.valid_up_to()]).unwrap_or(""),
-        }
-    }
-
-    /// The record's bytes.
-    #[must_use]
-    pub fn to_bytes(&self) -> [u8; PAD_RECORD] {
-        let mut b = [0u8; PAD_RECORD];
-        b[..2].copy_from_slice(&self.vendor.to_le_bytes());
-        b[2..4].copy_from_slice(&self.product.to_le_bytes());
-        b[4..4 + NAME].copy_from_slice(&self.name);
-        for (i, m) in self.map.iter().enumerate() {
-            b[4 + NAME + 2 * i..][..2].copy_from_slice(&m.to_le_bytes());
-        }
-        b
-    }
-
-    /// A record read back.
-    #[must_use]
-    pub fn from_bytes(b: &[u8; PAD_RECORD]) -> Self {
-        let mut name = [0u8; NAME];
-        name.copy_from_slice(&b[4..4 + NAME]);
-        let mut map = [0u16; 27];
-        for (i, m) in map.iter_mut().enumerate() {
-            *m = u16::from_le_bytes([b[4 + NAME + 2 * i], b[5 + NAME + 2 * i]]);
-        }
-        Self {
-            vendor: u16::from_le_bytes([b[0], b[1]]),
-            product: u16::from_le_bytes([b[2], b[3]]),
-            name,
-            map,
-        }
-    }
-
-    /// A record made on the PC.
-    #[must_use]
-    pub fn new(vendor: u16, product: u16, name: &str, map: [u16; 27]) -> Self {
-        let mut n = [0u8; NAME];
-        // whole characters only
-        let mut end = name.len().min(NAME);
-        while !name.is_char_boundary(end) {
-            end -= 1;
-        }
-        n[..end].copy_from_slice(&name.as_bytes()[..end]);
-        Self {
-            vendor,
-            product,
-            name: n,
             map,
         }
     }
@@ -390,14 +281,12 @@ impl Pad {
             } else {
                 let t = t - FIRST_AXIS;
                 // triggers run 0 to full; SDL maps a whole axis onto that
-                g.axes[t] = if t >= 4
-                    && m & (source::PLUS | source::MINUS) == 0
-                    && m & source::KIND == source::AXIS
-                {
-                    ((v + 32_768) / 2) as i16
-                } else {
-                    v as i16
-                };
+                g.axes[t] =
+                    if t >= 4 && m & source::AXIS != 0 && m & (source::PLUS | source::MINUS) == 0 {
+                        ((v + 32_768) / 2) as i16
+                    } else {
+                        v as i16
+                    };
             }
         }
         g
@@ -416,7 +305,7 @@ fn scale(v: i32, min: i32, max: i32) -> i32 {
 
 /// The axis numbered `n` among those present (DirectInput's numbering):
 /// its slot in [`State::axes`].
-fn nth_axis(axes: &Axes, n: u16) -> Option<usize> {
+fn nth_axis(axes: &Axes, n: u8) -> Option<usize> {
     (0..AXES)
         .filter(|i| axes.present & (1 << i) != 0)
         .nth(usize::from(n))
@@ -424,46 +313,31 @@ fn nth_axis(axes: &Axes, n: u16) -> Option<usize> {
 
 /// A source's value: buttons 0 or 32767, axes -32768..32767 (a half
 /// axis 0..32767).
-fn read_source(m: u16, axes: &Axes, s: &State) -> i32 {
-    match m & source::KIND {
-        source::BUTTON => {
-            let n = m & 0xFF;
-            if n < 32 && s.buttons & (1 << n) != 0 {
-                32_767
-            } else {
-                0
-            }
+fn read_source(m: u8, axes: &Axes, s: &State) -> i32 {
+    if m & source::AXIS != 0 {
+        let Some(i) = nth_axis(axes, m & 0xF) else {
+            return 0;
+        };
+        let mut v = scale(s.axes[i], axes.min[i], axes.max[i]);
+        if m & source::INVERT != 0 {
+            v = -1 - v;
         }
-        source::AXIS => {
-            let Some(i) = nth_axis(axes, m & 0xF) else {
-                return 0;
-            };
-            let mut v = scale(s.axes[i], axes.min[i], axes.max[i]);
-            if m & source::INVERT != 0 {
-                v = -1 - v;
-            }
-            if m & source::PLUS != 0 {
-                v.max(0)
-            } else if m & source::MINUS != 0 {
-                (-1 - v).max(0)
-            } else {
-                v
-            }
-        }
-        source::HAT => {
-            // the first hat only: rp-hid reads one
-            if (m >> 4) & 0xF != 0 || s.hat == HAT_NONE {
-                return 0;
-            }
-            const MASKS: [u16; 8] = [1, 3, 2, 6, 4, 12, 8, 9];
-            if MASKS[usize::from(s.hat & 7)] & m & 0xF != 0 {
-                32_767
-            } else {
-                0
-            }
-        }
-        _ => 0,
+        return if m & source::PLUS != 0 {
+            v.max(0)
+        } else if m & source::MINUS != 0 {
+            (-1 - v).max(0)
+        } else {
+            v
+        };
     }
+    const MASKS: [u8; 8] = [1, 3, 2, 6, 4, 12, 8, 9];
+    let on = if m & source::BUTTON != 0 {
+        s.buttons & (1 << (m & 31)) != 0
+    } else {
+        // the first hat only: rp-hid reads one
+        m >> 4 == 0 && s.hat != HAT_NONE && MASKS[usize::from(s.hat & 7)] & m != 0
+    };
+    if on { 32_767 } else { 0 }
 }
 
 /// A controller's state as the standard controls.
@@ -484,31 +358,62 @@ impl Gamepad {
     }
 }
 
-/// The controller with `vendor` and `product` in the table, if listed.
-pub fn find_pad(
-    read: Reader<'_>,
-    len: u32,
-    vendor: u16,
-    product: u16,
-) -> Result<Option<Pad>, Error> {
-    let t = Table::open(read, len, KIND_PADS, PAD_RECORD)?;
-    let want = u32::from(vendor) << 16 | u32::from(product);
-    let (mut lo, mut hi) = (0u32, t.count);
-    let mut b = [0u8; PAD_RECORD];
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if !read(t.at(mid), &mut b) {
-            return Err(Error::Read);
-        }
-        let p = Pad::from_bytes(&b);
-        let key = u32::from(p.vendor) << 16 | u32::from(p.product);
-        match key.cmp(&want) {
-            core::cmp::Ordering::Equal => return Ok(Some(p)),
-            core::cmp::Ordering::Less => lo = mid + 1,
-            core::cmp::Ordering::Greater => hi = mid,
+/// The controller with `vendor` and `product`, if SDL's list or ours has it.
+#[must_use]
+pub fn find_pad(vendor: u16, product: u16) -> Option<Pad> {
+    find_pad_in(PADS, vendor, product)
+}
+
+/// [`find_pad`] in the table `t`: how many base layouts, each 27 sources;
+/// how many vendors, each its ID, how many products, and each product's ID
+/// and layout number (one byte below 128, else two, the high bits first
+/// with bit 7 set); then the layouts in order, the commonest first: a word
+/// whose low 27 bits mark the controls that differ from the base its top 5
+/// name, then those controls' sources.
+#[must_use]
+#[inline(never)]
+pub fn find_pad_in(t: &[u8], vendor: u16, product: u16) -> Option<Pad> {
+    let mut w = Walk(t);
+    let n = w.u8()?;
+    let bases = w.take(usize::from(n) * 27)?;
+    let mut at = None;
+    for _ in 0..w.u8()? {
+        let v = w.u16()?;
+        for _ in 0..w.u8()? {
+            let p = w.u16()?;
+            let mut i = u16::from(w.u8()?);
+            if i & 0x80 != 0 {
+                i = (i & 0x7F) << 8 | u16::from(w.u8()?);
+            }
+            if (v, p) == (vendor, product) {
+                at = Some(i);
+            }
         }
     }
-    Ok(None)
+    fn layout<'a>(w: &mut Walk<'a>) -> Option<(u32, &'a [u8])> {
+        let b = w.take(4)?;
+        let mark = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let own = w.take((mark & 0x07FF_FFFF).count_ones() as usize)?;
+        Some((mark, own))
+    }
+    for _ in 0..at? {
+        layout(&mut w)?;
+    }
+    let (mark, own) = layout(&mut w)?;
+    let base = (mark >> 27) as usize * 27;
+    let mut map: [u8; 27] = bases.get(base..base + 27)?.try_into().ok()?;
+    let moved = map
+        .iter_mut()
+        .enumerate()
+        .filter(|(i, _)| mark >> i & 1 != 0);
+    for ((_, m), &o) in moved.zip(own) {
+        *m = o;
+    }
+    Some(Pad {
+        vendor,
+        product,
+        map,
+    })
 }
 
 // -------------------------------------------------------------- quirks
@@ -607,68 +512,8 @@ pub mod by {
     pub const MAKER: u8 = 4;
 }
 
-/// The longest key kept (a name's bytes).
+/// The longest key packed (a name's bytes; the form takes 64).
 pub const KEY: usize = 32;
-/// A quirk record: how, the key's length, the key, the quirks' bits.
-pub const QUIRK_RECORD: usize = 2 + KEY + 4;
-
-/// One quirk record.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Quirk {
-    /// How it names devices ([`by`]).
-    pub by: u8,
-    len: u8,
-    key: [u8; KEY],
-    /// The workarounds ([`quirk`]).
-    pub bits: u32,
-}
-
-impl Quirk {
-    /// A record (a key longer than [`KEY`] cut).
-    #[must_use]
-    pub fn new(by: u8, key: &[u8], bits: u32) -> Self {
-        let n = key.len().min(KEY);
-        let mut k = [0u8; KEY];
-        k[..n].copy_from_slice(&key[..n]);
-        Self {
-            by,
-            len: n as u8,
-            key: k,
-            bits,
-        }
-    }
-
-    /// Its key.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
-        &self.key[..usize::from(self.len).min(KEY)]
-    }
-
-    /// The record's bytes.
-    #[must_use]
-    pub fn to_bytes(&self) -> [u8; QUIRK_RECORD] {
-        let mut b = [0u8; QUIRK_RECORD];
-        b[0] = self.by;
-        b[1] = self.len;
-        b[2..2 + KEY].copy_from_slice(&self.key);
-        b[2 + KEY..].copy_from_slice(&self.bits.to_le_bytes());
-        b
-    }
-
-    /// A record read back.
-    #[must_use]
-    pub fn from_bytes(b: &[u8; QUIRK_RECORD]) -> Self {
-        let mut key = [0u8; KEY];
-        key.copy_from_slice(&b[2..2 + KEY]);
-        Self {
-            by: b[0],
-            len: b[1].min(KEY as u8),
-            key,
-            bits: u32::from_le_bytes([b[2 + KEY], b[3 + KEY], b[4 + KEY], b[5 + KEY]]),
-        }
-    }
-}
-
 /// What a device is known by, for [`quirks`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Known<'a> {
@@ -682,176 +527,51 @@ pub struct Known<'a> {
     pub maker: Option<u16>,
 }
 
-/// The workarounds every record matching `d` asks for, together: the
-/// table read through once (a name or address matches by its start, so
-/// no single search finds every match; Android's list packs to ~480
-/// records, ~18 KB, read once at pairing).
-pub fn quirks(read: Reader<'_>, len: u32, d: &Known<'_>) -> Result<u32, Error> {
-    let t = Table::open(read, len, KIND_QUIRKS, QUIRK_RECORD)?;
+/// The workarounds every record matching `d` asks for, together.
+#[must_use]
+pub fn quirks(d: &Known<'_>) -> u32 {
+    quirks_in(QUIRKS, d)
+}
+
+/// [`quirks`] in the table `t`: how many different sets of workarounds,
+/// each 3 bytes; then to the end, each record: how it names its devices
+/// ([`by`], less one, in the top two bits) and its key's length less one,
+/// the key, its set's number. Read through once: a name or an address
+/// matches by its start, so no search finds every match.
+#[must_use]
+#[inline(never)]
+pub fn quirks_in(t: &[u8], d: &Known<'_>) -> u32 {
+    let mut w = Walk(t);
     let mut bits = 0;
-    let mut b = [0u8; QUIRK_RECORD];
-    for i in 0..t.count {
-        if !read(t.at(i), &mut b) {
-            return Err(Error::Read);
-        }
-        let q = Quirk::from_bytes(&b);
-        let hit = matches(&q, d);
-        if hit {
-            bits |= q.bits;
-        }
-    }
-    Ok(bits)
-}
-
-// ------------------------------------------------------------ streams
-
-/// A table read as it streams by, for a file system that reads files only
-/// front to back (the test images' FAT driver): the header checked before
-/// any record is passed on, each record handed over in turn, the length
-/// checked at the end ([`Scan::finish`]); nothing but one record held.
-pub struct Scan<const R: usize> {
-    kind: u8,
-    head: [u8; HEADER],
-    rec: [u8; R],
-    at: u64,
-    count: u32,
-    seen: u32,
-    bad: bool,
-}
-
-impl<const R: usize> Scan<R> {
-    /// A scan of a table of `kind` with records of `R` bytes.
-    #[must_use]
-    pub const fn new(kind: u8) -> Self {
-        Self {
-            kind,
-            head: [0; HEADER],
-            rec: [0; R],
-            at: 0,
-            count: 0,
-            seen: 0,
-            bad: false,
+    let Some(sets) = w.u8().and_then(|n| w.take(usize::from(n) * 3)) else {
+        return 0;
+    };
+    let mut next = || {
+        let h = w.u8()?;
+        let key = w.take(usize::from(h & 0x3F) + 1)?;
+        Some((h >> 6, key, usize::from(w.u8()?) * 3))
+    };
+    while let Some((how, key, set)) = next() {
+        if matches(how + 1, key, d)
+            && let Some(b) = sets.get(set..set + 3)
+        {
+            bits |= u32::from_le_bytes([b[0], b[1], b[2], 0]);
         }
     }
-
-    /// The next piece of the table; each whole record goes to `each`.
-    pub fn feed(&mut self, piece: &[u8], each: &mut dyn FnMut(&[u8; R])) {
-        for &b in piece {
-            if self.bad {
-                return;
-            }
-            if self.at < HEADER as u64 {
-                self.head[self.at as usize] = b;
-                self.at += 1;
-                if self.at == HEADER as u64 {
-                    let h = &self.head;
-                    let rec = u16::from_le_bytes([h[6], h[7]]);
-                    self.count = u32::from_le_bytes([h[8], h[9], h[10], h[11]]);
-                    self.bad = &h[..4] != MAGIC
-                        || h[4] != VERSION
-                        || h[5] != self.kind
-                        || usize::from(rec) != R
-                        || u64::from(self.count) * R as u64 + HEADER as u64 > u64::from(MAX_TABLE);
-                }
-                continue;
-            }
-            let i = ((self.at - HEADER as u64) % R as u64) as usize;
-            self.rec[i] = b;
-            self.at += 1;
-            if i == R - 1 {
-                self.seen += 1;
-                if self.seen > self.count {
-                    self.bad = true;
-                    return;
-                }
-                each(&self.rec);
-            }
-        }
-    }
-
-    /// The table's records, or why it's refused: not a table of this
-    /// kind, or cut short, or longer than its header says.
-    pub fn finish(&self) -> Result<u32, Error> {
-        let whole = self.at == HEADER as u64 + u64::from(self.count) * R as u64;
-        if self.bad || self.at < HEADER as u64 || !whole {
-            return Err(Error::Malformed);
-        }
-        Ok(self.count)
-    }
+    bits
 }
 
-/// A table read front to back: each call hands every piece to the given
-/// function in turn; false if the file couldn't be read.
-pub type Stream<'a> = &'a mut dyn FnMut(&mut dyn FnMut(&[u8])) -> bool;
-
-/// The controller with `vendor` and `product` in a table that `stream`
-/// feeds piece by piece (false: the file couldn't be read).
-pub fn find_pad_streamed(
-    stream: Stream<'_>,
-    vendor: u16,
-    product: u16,
-) -> Result<Option<Pad>, Error> {
-    let mut scan = Scan::<PAD_RECORD>::new(KIND_PADS);
-    let mut found = None;
-    let ok = stream(&mut |piece| {
-        scan.feed(piece, &mut |r| {
-            let p = Pad::from_bytes(r);
-            if found.is_none() && p.vendor == vendor && p.product == product {
-                found = Some(p);
-            }
-        });
-    });
-    if !ok {
-        return Err(Error::Read);
-    }
-    scan.finish()?;
-    Ok(found)
-}
-
-/// [`quirks`] from a table that `stream` feeds piece by piece.
-pub fn quirks_streamed(stream: Stream<'_>, d: &Known<'_>) -> Result<u32, Error> {
-    let mut scan = Scan::<QUIRK_RECORD>::new(KIND_QUIRKS);
-    let mut bits = 0;
-    let ok = stream(&mut |piece| {
-        scan.feed(piece, &mut |r| {
-            if matches(&Quirk::from_bytes(r), d) {
-                bits |= Quirk::from_bytes(r).bits;
-            }
-        });
-    });
-    if !ok {
-        return Err(Error::Read);
-    }
-    scan.finish()?;
-    Ok(bits)
-}
-
-/// Whether quirk record `q` names device `d`.
-fn matches(q: &Quirk, d: &Known<'_>) -> bool {
-    let k = q.key();
-    match q.by {
-        by::ADDRESS => d
-            .addr
-            .is_some_and(|a| !k.is_empty() && k.len() <= 6 && a.starts_with(k)),
-        by::NAME => d.name.is_some_and(|n| !k.is_empty() && n.starts_with(k)),
+/// Whether a record naming devices `how` by `k` names device `d`.
+fn matches(how: u8, k: &[u8], d: &Known<'_>) -> bool {
+    match how {
+        by::ADDRESS => d.addr.is_some_and(|a| a.starts_with(k)),
+        by::NAME => d.name.is_some_and(|n| n.starts_with(k)),
         by::IDS => d
             .ids
             .is_some_and(|(v, p)| k == [(v >> 8) as u8, v as u8, (p >> 8) as u8, p as u8]),
         by::MAKER => d.maker.is_some_and(|m| k == m.to_be_bytes()),
         _ => false,
     }
-}
-
-/// A table's header for `count` records of `size` bytes.
-#[must_use]
-pub fn header(kind: u8, size: usize, count: u32) -> [u8; HEADER] {
-    let mut h = [0u8; HEADER];
-    h[..4].copy_from_slice(MAGIC);
-    h[4] = VERSION;
-    h[5] = kind;
-    h[6..8].copy_from_slice(&(size as u16).to_le_bytes());
-    h[8..].copy_from_slice(&count.to_le_bytes());
-    h
 }
 
 #[cfg(test)]

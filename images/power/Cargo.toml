@@ -16,6 +16,9 @@ rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-drv-cpld = { path = "../../drivers/cpld" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-pwm = { path = "../../drivers/pxa-pwm" }
+rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
+rp-wifi-x51v = { path = "../../services/wifi-x51v" }
+rp-bt-x51v = { path = "../../services/bt-x51v" }
 rp-drv-battmeter = { path = "../../drivers/battmeter" }
 
 [lints]

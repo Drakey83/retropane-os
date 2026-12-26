@@ -362,3 +362,14 @@ straddling clusters), repeated runs for a measured figure.
 The SanDisk card held `WM50_K_A12_X50v_WM65_EN.nb0` (a Windows Mobile 6.5
 ROM image for the X50v), copied to `local/cf-backup/` before the format
 (reminder R49: its `.crc` doesn't match a standard CRC-32).
+
+## A card pulled while the system runs (R740, 2026-12-25)
+
+A CompactFlash card has no address to forget: one put into a powered slot answers
+at once. The system writes its log and two swap files by their place on the
+card, and until now nothing looked at the slot, so a card swapped while it ran
+could have had those written over its own files. Now CPLD `0x04` bit 1 is read
+every pass, before the card is used: at the first look without a card the slot
+is left alone until a restart, and after a game the volume's serial is compared
+too. Built, its parts tested on the PC, not run. To do: the
+same card, or another, taken up again without a restart, as the SD slot's is.

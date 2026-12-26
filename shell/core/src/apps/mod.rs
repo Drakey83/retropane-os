@@ -341,6 +341,36 @@ impl Shell {
         self.apps.next_due = Some(next);
     }
 
+    /// `d` onto the banner ([`Apps::show`]); an alarm before the reminders
+    /// waiting there: behind one left unanswered it only chimed, and with
+    /// the banner full it was lost (R1182). Whether it is new.
+    fn join(&mut self, d: Due) -> bool {
+        let alarm = {
+            let store = self.lent.store.borrow();
+            let s = store.as_ref();
+            s.and_then(|s| s.get(d.id).map(|r| ring_of(s, &r).0)) == Some(true)
+        };
+        let n = usize::from(self.apps.n_due);
+        if alarm && n == DUE_MAX && self.apps.due.iter().all(|x| x.id != d.id) {
+            // the last one waiting makes room, back in five minutes
+            let k = usize::from(self.apps.n_snoozed);
+            if k < DUE_MAX {
+                let back = self.minute_now() + SNOOZE_MIN[0];
+                self.apps.snoozed[k] = (self.apps.due[n - 1], back);
+                self.apps.n_snoozed += 1;
+            }
+            self.apps.n_due -= 1;
+        }
+        let new = self.apps.show(d);
+        if new && alarm && !self.alarm_up() {
+            let n = usize::from(self.apps.n_due);
+            if let Some(k) = self.apps.due[..n].iter().position(|x| x.id == d.id) {
+                self.apps.due[..=k].rotate_right(1);
+            }
+        }
+        new
+    }
+
     /// The clock's minute changed: alerts now due join the banner.
     pub(crate) fn reminders_tick(&mut self) {
         let now = self.minute_now();
@@ -352,7 +382,7 @@ impl Shell {
                 let last = usize::from(self.apps.n_snoozed) - 1;
                 self.apps.snoozed[k] = self.apps.snoozed[last];
                 self.apps.n_snoozed -= 1;
-                if self.apps.show(d) {
+                if self.join(d) {
                     self.apps.sound_due = true;
                     self.dirty(Rect::new(0, 0, W, H));
                 }
@@ -387,6 +417,11 @@ impl Shell {
         let after = self.apps.checked.unwrap_or(now.saturating_sub(DAY_MIN));
         if !changed && self.apps.next_due.is_none_or(|n| n > now) {
             self.apps.checked = Some(now.max(after));
+            // (a snoozed one back: it waited here, silent, for the next
+            // reminder of any kind, R1182)
+            if core::mem::take(&mut self.apps.sound_due) {
+                self.alert_sounds();
+            }
             return;
         }
         let from = if changed {
@@ -430,7 +465,7 @@ impl Shell {
         }
         let mut new = false;
         for d in &fresh[..n] {
-            new |= self.apps.show(*d);
+            new |= self.join(*d);
         }
         self.apps.checked = Some(now);
         self.reminders_plan();
@@ -564,6 +599,17 @@ impl Shell {
             return;
         }
         let d = self.apps.due[0];
+        self.wake_for_alert();
+        // one already ringing rings on, as loud as it has got: a reminder
+        // that joins behind it doesn't begin it again
+        if self.alarm_up()
+            && self
+                .apps
+                .ringing
+                .is_some_and(|r| (r.id, r.at) == (d.id, d.at))
+        {
+            return;
+        }
         let (alarm, tone) = {
             let store = self.lent.store.borrow();
             match store
@@ -631,7 +677,7 @@ impl Shell {
 
     /// Whether the banner's first alert is an alarm ringing now (the card
     /// with STOP; rung out, it is the plain banner saying it was missed).
-    fn alarm_up(&self) -> bool {
+    pub(crate) fn alarm_up(&self) -> bool {
         self.apps.ringing.is_some_and(|r| !r.missed) && self.apps.n_due > 0
     }
 
@@ -801,20 +847,7 @@ impl Shell {
         }
         let lay = LAYOUT;
         let card = lay.card;
-        // Solid under the glass: it must read over any screen (opaque: a
-        // translucent fill would show the wallpaper, not the screen, R755).
-        // Each look's own color, made solid and kept as it is (the light
-        // look would map it to translucent glass).
-        let solid = if self.light() {
-            super::look_color(super::APP_TITLE_LEFT, false, self.light_style)
-        } else {
-            super::APP_TITLE_LEFT
-        };
-        f.push(Cmd::Fill {
-            r: card,
-            color: rp_app::kit::keep(solid | 0xFF00_0000),
-        });
-        panel::draw(f, card, self.glass, self.light());
+        panel::draw_sheet(f, card, self.glass, self.light());
         // The record's colour as a bar down its words (colour never alone:
         // the app's name says it too).
         f.push(Cmd::Fill {
@@ -936,11 +969,7 @@ impl Shell {
                 rr.x + rr.w.saturating_sub(w) / 2,
                 rr.y + rr.h / 2 + 5,
                 label,
-                if k == 3 {
-                    super::keyboard::DONE_TEXT
-                } else {
-                    TEXT
-                },
+                TEXT,
                 word,
             );
         }
@@ -954,12 +983,7 @@ impl Shell {
     fn alarm_scene(&self, f: &mut Frame, s: &Store<'_>, r: &Rec<'_>, d: Due) {
         let (ui, label) = (self.fonts.ui, self.fonts.label);
         let card = ALARM.card;
-        // translucent under glass: laid over what is drawn (R755)
-        f.push(Cmd::Tint {
-            r: card,
-            color: super::APP_TITLE_LEFT,
-        });
-        panel::draw(f, card, self.glass, self.light());
+        panel::draw_sheet(f, card, self.glass, self.light());
         f.push(Cmd::Fill {
             r: Rect::new(card.x + 18, card.y + 18, 5, 44),
             color: colour_of(s, r),
@@ -1004,7 +1028,7 @@ impl Shell {
         f.text(x, card.y + 60, ui, DIM, fit(ui, when.as_bytes(), right - x));
         // The time now, large.
         let t = self.time;
-        let clock = self.region.time(t.hour, t.minute, false);
+        let clock = self.region.time(t.hour, t.minute, true);
         let big = self.fonts.big;
         let w = big.width(clock.as_bytes());
         f.text(
@@ -1070,11 +1094,7 @@ impl Shell {
                 rr.x + rr.w.saturating_sub(w) / 2,
                 rr.y + rr.h / 2 + 5,
                 label,
-                if k == 0 {
-                    super::keyboard::DONE_TEXT
-                } else {
-                    TEXT
-                },
+                TEXT,
                 word,
             );
         }

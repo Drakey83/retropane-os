@@ -2,24 +2,29 @@
 //!
 //! **What Dell does** (`battdrvr.dll`, read 2026-12-11, local/re): the
 //! voltage plus the current times a fixed resistance for the battery's
-//! type (0.39, 0.56 or 0.59 ohm on our meter's scale), then a five-step
+//! type (235, 250 or 165 milliohm), then a five-step
 //! table (0, 2, 10, 20 % and above), shifted by temperature.
 //! **The textbook:** a lithium-ion cell's open-circuit voltage against its
 //! charge, or a coulomb counter. **Ours:** the open-circuit voltage from
 //! the reading and a resistance learned on this X51v (each pair of
 //! readings a minute apart at currents 100 mA or more apart says what the
-//! sag was), started at Dell's lowest so an unlearned gauge reads low
-//! rather than high; a full curve rather than five steps; and off the
+//! sag was), started at Dell's for the standard pack, under what a pack this
+//! old has, so an unlearned gauge reads low rather than high; a full curve rather than five steps; and off the
 //! dock's power the level never climbs (a lighter load lifts the voltage,
 //! not the charge). **Why it wins:** os-0019's first ours-only gauge read
-//! 38% at 415 mA on a battery its voltage alone put near 80% resting: the
-//! sag is 0.2-0.25 V at the X51v's loads, a third of the cell's range.
+//! 38% at 884 mA on a battery its voltage alone put near 80% resting: the
+//! sag is 0.2-0.4 V at the X51v's loads, a third of the cell's range. The
+//! owner's pack, from 37 of its load changes and dock pulls in the card
+//! logs: 380 to 570 milliohm, twice Dell's figure (a worn cell), so a fixed
+//! one can't be right for every Axim's.
 
-/// The resistance the gauge starts from, milliohm: Dell's lowest (its type
-/// 3), so an unlearned gauge under-corrects and reads low, never high.
-pub const R_START_MOHM: u32 = 390;
+/// The resistance the gauge starts from, milliohm: Dell's for the standard
+/// pack (type 0, its factor `0xEB`: `mV x 10 x 235 / 1050` over
+/// `mV x 10 / 10.5` mA). A cell only gains resistance with age, so an
+/// unlearned gauge under-corrects and reads low.
+pub const R_START_MOHM: u32 = 235;
 /// The resistances a learned value is kept within, milliohm.
-pub const R_RANGE_MOHM: (u32, u32) = (150, 900);
+pub const R_RANGE_MOHM: (u32, u32) = (100, 900);
 /// Readings this far apart in current teach the resistance (mA).
 const LEARN_MA: u32 = 100;
 /// ... and this close in time (ms): the charge used between them is small.
@@ -185,14 +190,15 @@ mod tests {
         }
     }
 
-    /// os-0019's trail: 3,755 mV at 415 mA read 38% by the voltage alone.
+    /// os-0019's trail: 3,755 mV at 884 mA (logged as 415, by the scale
+    /// before 2026-12-25) read 38% by the voltage alone.
     #[test]
     fn a_heavy_load_reads_the_charge_not_the_sag() {
         let mut f = Fuel::new();
-        let lv = f.reading(3_755, 415, false, 0);
+        let lv = f.reading(3_755, 884, false, 0);
         assert!(lv >= 50, "the sag corrected: {lv}%");
         assert!(
-            lv < level_of(3_755 + 415 * 600 / 1000),
+            lv < level_of(3_755 + 884 * 380 / 1000),
             "unlearned reads low, never high"
         );
     }

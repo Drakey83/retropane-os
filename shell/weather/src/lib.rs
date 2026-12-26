@@ -18,7 +18,7 @@
 //! Ours keeps the source's codes and the user's units apart, so a new
 //! source, a new pack or a new region is one table, not a new app.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "pc")), no_std)]
 #![forbid(unsafe_code)]
 #![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
@@ -49,6 +49,9 @@ pub const SAMPLE_CARD_ICONS: [u8; 5] = [1, 3, 5, 9, 12];
 /// The degree sign in the shell's small fonts (DEL's slot,
 /// tools/shell-assets/fonts.py).
 pub const DEG: u8 = 0x7F;
+/// The degree sign in the big digits' font, right after its colon (that
+/// font is digits only, and holds no more slots than it draws).
+pub const DEG_BIG: u8 = b';';
 
 // ---- Text ---------------------------------------------------------------
 
@@ -126,10 +129,10 @@ impl Line {
 }
 
 /// A name kept by value (a place, a region, a station): up to 32 bytes
-/// of printable ASCII. Text from a source is folded into it
-/// ([`Name::from_text`]): JSON escapes and UTF-8 Latin letters become their
-/// plain letter (`Zürich` is `Zurich`, the screens' fonts are ASCII), and
-/// anything else is dropped, so a hostile name can't carry control bytes.
+/// of UTF-8. A source's text goes in by [`Name::from_text`]: escapes undone,
+/// `Zürich` as it is written (R1128; folded to `Zurich` while the screens'
+/// fonts were ASCII), and what no screen draws is dropped, so a hostile
+/// name can't carry control bytes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Name {
     buf: [u8; 32],
@@ -158,11 +161,11 @@ impl Name {
         out
     }
 
-    /// A source's text (a JSON string's raw bytes) folded to ASCII.
+    /// A source's text (a JSON string's raw bytes).
     #[must_use]
     pub fn from_text(raw: &[u8]) -> Self {
         let mut out = Self::EMPTY;
-        out.n = fold_into(raw, &mut out.buf) as u8;
+        out.n = text_into(raw, &mut out.buf) as u8;
         // No leading or trailing spaces.
         let t = out.as_str().trim();
         Self::new_bytes(t.as_bytes())
@@ -179,7 +182,7 @@ impl Name {
     /// The text.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        // Only printable ASCII is ever stored.
+        // Only whole letters are ever stored.
         core::str::from_utf8(&self.buf[..usize::from(self.n)]).unwrap_or("")
     }
 
@@ -196,62 +199,101 @@ impl Name {
     }
 }
 
-/// `raw` (a JSON string's raw bytes) folded into `out` as printable ASCII:
-/// escapes undone (a line break a space), UTF-8 Latin letters to their
-/// plain letter, anything else dropped; the bytes written.
-pub(crate) fn fold_into(raw: &[u8], out: &mut [u8]) -> usize {
+/// `raw` (a JSON string's raw bytes) into `out`: escapes undone (a line
+/// break a space), runs of spaces kept to one, and only what the screens
+/// draw ([`drawn`]), each letter whole or not at all; the bytes written.
+pub(crate) fn text_into(raw: &[u8], out: &mut [u8]) -> usize {
     let mut n = 0;
     let mut i = 0;
     while i < raw.len() {
-        let c = raw[i];
-        let (fold, step) = match c {
-            b'\\' => match raw.get(i + 1) {
-                Some(b'u') => {
-                    let cp = raw
-                        .get(i + 2..i + 6)
-                        .and_then(|h| core::str::from_utf8(h).ok())
-                        .and_then(|h| u32::from_str_radix(h, 16).ok());
-                    (cp.and_then(fold_latin), 6)
-                }
-                Some(&e @ (b'"' | b'/')) => (Some(e), 2),
-                Some(b'n' | b't') => (Some(b' '), 2),
-                _ => (None, 2),
-            },
-            0x20..=0x7E => (Some(c), 1),
-            0xC2 | 0xC3 => (
-                raw.get(i + 1)
-                    .and_then(|&n| fold_latin((u32::from(c & 0x1F) << 6) | u32::from(n & 0x3F))),
-                2,
-            ),
-            0xC4..=0xDF => (None, 2),
-            0xE0..=0xEF => (None, 3),
-            0xF0..=0xF7 => (None, 4),
-            _ => (None, 1),
+        let hex = |at: usize| {
+            raw.get(at..at + 4)
+                .and_then(|h| core::str::from_utf8(h).ok())
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
         };
-        if let Some(b) = fold
-            && n < out.len()
-            // Runs of spaces kept to one.
-            && !(b == b' ' && n > 0 && out[n - 1] == b' ')
-        {
-            out[n] = b;
-            n += 1;
-        }
+        let (cp, step) = match (raw[i], raw.get(i + 1)) {
+            (b'\\', Some(b'u')) => (hex(i + 2), 6),
+            (b'\\', Some(&e @ (b'"' | b'/' | b'\\'))) => (Some(u32::from(e)), 2),
+            (b'\\', Some(b'n' | b't')) => (Some(0x20), 2),
+            (b'\\', _) => (None, 2),
+            (c, _) => {
+                let long = match c {
+                    0xC2..=0xDF => 2,
+                    0xE0..=0xEF => 3,
+                    0xF0..=0xF4 => 4,
+                    _ => 1,
+                };
+                let ch = raw
+                    .get(i..i + long)
+                    .and_then(|b| core::str::from_utf8(b).ok())
+                    .and_then(|s| s.chars().next());
+                // (a letter cut short: its first byte alone is passed)
+                (ch.map(u32::from), if ch.is_some() { long } else { 1 })
+            }
+        };
         i += step;
+        let Some(c) = cp.map(plain).filter(|&c| drawn(c)).and_then(char::from_u32) else {
+            continue;
+        };
+        if c == ' ' && n > 0 && out[n - 1] == b' ' {
+            continue;
+        }
+        let Some(to) = out.get_mut(n..n + c.len_utf8()) else {
+            break;
+        };
+        c.encode_utf8(to);
+        n += c.len_utf8();
     }
     n
 }
 
-/// A Latin-1 letter (U+00C0..U+00FF) as its plain ASCII letter; ASCII
-/// itself as is; anything else `None`.
-fn fold_latin(cp: u32) -> Option<u8> {
-    const UPPER: &[u8; 32] = b"AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTs";
-    const LOWER: &[u8; 32] = b"aaaaaaaceeeeiiiidnooooo/ouuuuyty";
-    match cp {
-        0x20..=0x7E => Some(cp as u8),
-        0xC0..=0xDF => Some(UPPER[(cp - 0xC0) as usize]).filter(|&b| b != b'x'),
-        0xE0..=0xFF => Some(LOWER[(cp - 0xE0) as usize]).filter(|&b| b != b'/'),
-        _ => None,
-    }
+/// Vietnamese's letters, which the fonts don't have, as their plain letter
+/// (Hà Nội is `Hà Noi`, not `Hà Ni`); any other character as it is.
+const fn plain(c: u32) -> u32 {
+    let big = match c {
+        0x1A0 | 0x1A1 | 0x1ECC..=0x1EE3 => b'O',
+        0x1AF | 0x1B0 | 0x1EE4..=0x1EF1 => b'U',
+        0x1EA0..=0x1EB7 => b'A',
+        0x1EB8..=0x1EC7 => b'E',
+        0x1EC8..=0x1ECB => b'I',
+        0x1EF4..=0x1EF9 => b'Y',
+        _ => return c,
+    };
+    // the capital is the even one, but for ư's pair
+    let small = if c == 0x1AF || c == 0x1B0 {
+        c == 0x1B0
+    } else {
+        c & 1 == 1
+    };
+    big as u32 + if small { 0x20 } else { 0 }
+}
+
+/// Whether the screens' fonts draw `c` (docs/design/accents.md: ASCII and
+/// Europe's Latin alphabets with their signs; the shell's
+/// `weather_keeps_what_the_fonts_draw` holds it to them): never a control byte, never
+/// a mark that turns the text round.
+const fn drawn(c: u32) -> bool {
+    matches!(c,
+        0x20..=0x7E
+        | 0xA1..=0xAC
+        | 0xAE..=0x131
+        | 0x134..=0x148
+        | 0x14A..=0x17E
+        | 0x192
+        | 0x218..=0x21B
+        | 0x1E80..=0x1E85
+        | 0x1E9E
+        | 0x1EF2..=0x1EF3
+        | 0x2013..=0x2014
+        | 0x2018..=0x201A
+        | 0x201C..=0x201E
+        | 0x2020..=0x2022
+        | 0x2026
+        | 0x2030
+        | 0x2039..=0x203A
+        | 0x20AC
+        | 0x2122
+    )
 }
 
 impl Default for Line {

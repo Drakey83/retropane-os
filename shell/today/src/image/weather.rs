@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use rp_today::claimed::{self, Claim};
 
 /// Refreshes kept per opening (~1.6 s at 60 Hz).
 pub(super) const TRACE: usize = 96;
@@ -14,8 +15,10 @@ pub(super) const TRACE: usize = 96;
 /// `cargo xtask net` for the Weather app's questions (settings, place
 /// search, forecasts, the station). Off in the replay (on
 /// with `RP_TODAY_REPLAY_NET`: the link checked unattended), or with
-/// `RP_TODAY_NO_NET`.
-pub(super) const NET: bool = option_env!("RP_TODAY_NO_NET").is_none()
+/// `RP_TODAY_NO_NET`; and off where the USB connector is a keyboard's
+/// (`RP_TODAY_USB_HOST`): it has one owner.
+pub(super) const NET: bool = !USB_HOST
+    && option_env!("RP_TODAY_NO_NET").is_none()
     && (!REPLAY || option_env!("RP_TODAY_REPLAY_NET").is_some());
 /// The default pack's file (pack 0, VClouds: its 250 px pictures only,
 /// ~1.41 MB), kept packed in RAM even with a card in (the owner's
@@ -67,7 +70,12 @@ pub(super) fn take_band_pics(
     pool: &mut Bands,
 ) {
     use rp_today::rain::{BAND_H, PICS, SLOTS, SLOTS_PER_PIC};
-    let mut want = SLOTS;
+    // (`emu-radar-loop`: only what the X51v had free on kit 20)
+    const ROOM: u16 = match option_env!("RP_TODAY_BAND_SLOTS") {
+        Some(_) => 48,
+        None => SLOTS,
+    };
+    let mut want = ROOM;
     for _ in 0..PICS {
         let mut n = want.min(SLOTS_PER_PIC);
         while n >= 6 {
@@ -85,7 +93,7 @@ pub(super) fn take_band_pics(
             break;
         }
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "radar: {} band slots of {SLOTS} wanted in 2700G memory ({} bytes)",
         pool.total(),
@@ -96,6 +104,245 @@ pub(super) fn take_band_pics(
 /// The scratch a frame is composed in: the view's rain.
 pub(super) struct RainScratch<'a> {
     pub(super) view: &'a mut [u32],
+}
+
+/// The radar's memory (os-slim R3, R955): the rain's store, the map's
+/// layers, the map's view and the rain's, 5.6 MB together, carved from the
+/// RAM pool as whole pages and lent back to the kernel
+/// (`rp_kernel_os::pool_loan`) whenever the radar has no use for them: from
+/// the start, again when it is idle ([`rp_shell::Shell::radar_idle`]), and
+/// at a game's start; taken back (`pool_reclaim`) when the radar or a
+/// program's map needs them.
+///
+/// Rule 0: Windows Mobile and our first version held them from start to
+/// end, used or not (most sessions never open the radar); Android drops a
+/// backgrounded activity's bitmaps under pressure (`onTrimMemory`) and
+/// rebuilds them; Linux's CMA lends a region to others and migrates them
+/// out when its owner wants it. Ours lends the pages to the kernel, which
+/// hands them out after every other free frame (so taking them back finds
+/// them free unless memory ran short), keeps them while the radar's frames
+/// are fresh (reopened within ten minutes it is as it was, at once), and
+/// rebuilds the map from its packed copy still in RAM (~175 ms, no card
+/// read). Why it wins: 5.6 MB that every app and game has whenever the
+/// radar isn't in use, the game's freeze no longer carrying 2 MB of rain
+/// that doesn't compress, and nothing on screen changes.
+pub(super) struct RadarMem {
+    pub(super) store: rp_today::rain::Store<'static>,
+    layers: &'static mut [u32],
+    view_map: &'static mut [u32],
+    view: &'static mut [u32],
+}
+
+const VIEW_PX: usize = rp_weather::tiles::VIEW_W * rp_weather::tiles::VIEW_H;
+/// The four parts' words, each whole pages.
+pub(super) const RADAR_WORDS: [usize; 4] = [
+    (RAIN_STORE / 4).next_multiple_of(1024),
+    rp_weather::maplayers::BYTES
+        .div_ceil(4)
+        .next_multiple_of(1024),
+    VIEW_PX.next_multiple_of(1024),
+    VIEW_PX.next_multiple_of(1024),
+];
+const _: () = assert!(rp_hal_x51v::devices::LOANS >= RADAR_WORDS.len());
+
+/// The radar's memory's runs while the kernel has them.
+pub(super) type RadarLent = [rp_kernel_os::PoolLoan; 4];
+
+impl RadarMem {
+    /// The bytes it holds.
+    pub(super) const BYTES: usize =
+        (RADAR_WORDS[0] + RADAR_WORDS[1] + RADAR_WORDS[2] + RADAR_WORDS[3]) * 4;
+
+    /// The map's layers, the map's view, the rain's view and the rain's
+    /// store, each its exact length.
+    pub(super) fn parts(
+        &mut self,
+    ) -> (
+        &mut rp_today::rain::Store<'static>,
+        &mut [u8],
+        &mut [u32],
+        &mut [u32],
+    ) {
+        let layers = rp_hal_mem::words_as_bytes_mut(self.layers);
+        (
+            &mut self.store,
+            &mut layers[..rp_weather::maplayers::BYTES],
+            &mut self.view_map[..VIEW_PX],
+            &mut self.view[..VIEW_PX],
+        )
+    }
+
+    /// The map's layers alone.
+    pub(super) fn layers(&mut self) -> &mut [u8] {
+        self.parts().1
+    }
+
+    /// From its four runs (fresh: the rain's store emptied).
+    fn from_words([rain, layers, view_map, view]: [&'static mut [u32]; 4]) -> Self {
+        Self {
+            store: rp_today::rain::Store::new(rp_hal_mem::words_as_bytes_mut(rain)),
+            layers,
+            view_map,
+            view,
+        }
+    }
+
+    /// The runs lent to the kernel (the carves at start, or the memory
+    /// given back): `None` (and the runs gone until the next start) if
+    /// the kernel refused one, which only a wrong carve can make it do.
+    pub(super) fn lend(words: [&'static mut [u32]; 4]) -> Option<RadarLent> {
+        let [a, b, c, d] = words.map(rp_kernel_os::pool_loan);
+        Some([a.ok()?, b.ok()?, c.ok()?, d.ok()?])
+    }
+
+    /// The memory taken back from the kernel; `Err` with the runs still
+    /// lent if a page of one is held (memory short: tried again later).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub(super) fn take(lent: RadarLent) -> Result<Self, RadarLent> {
+        let [a, b, c, d] = lent.map(rp_kernel_os::pool_reclaim);
+        match (a, b, c, d) {
+            (Ok(a), Ok(b), Ok(c), Ok(d)) => Ok(Self::from_words([a, b, c, d])),
+            (a, b, c, d) => {
+                // Each part taken back lent again, so all four are lent.
+                let again = |r: Result<&'static mut [u32], rp_kernel_os::PoolLoan>| match r {
+                    Ok(w) => rp_kernel_os::pool_loan(w).ok(),
+                    Err(l) => Some(l),
+                };
+                match (again(a), again(b), again(c), again(d)) {
+                    (Some(a), Some(b), Some(c), Some(d)) => Err([a, b, c, d]),
+                    _ => panic!("the radar's memory: a part not lent again"),
+                }
+            }
+        }
+    }
+
+    /// Its runs back as words, what it held gone.
+    fn into_words(self) -> [&'static mut [u32]; 4] {
+        let rain = rp_hal_mem::bytes_as_words_mut(self.store.into_bytes());
+        let Some(rain) = rain else {
+            panic!("the radar's rain store off its words")
+        };
+        [rain, self.layers, self.view_map, self.view]
+    }
+}
+
+/// The radar's memory opened when the radar or a program's map needs it,
+/// and given back when the radar is idle (`game`: a game starts) with its
+/// band pictures in 2700G memory: os-slim R3, R955. Logged both ways.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn radar_memory(
+    radar: &mut Option<RadarMem>,
+    ls: &mut Loop<'static>,
+    kept: &mut KeptMap,
+    shell: &mut Shell,
+    gfx: &mut Graphics<'static, Mmio, Vram>,
+    radar_job: &mut Option<Job>,
+    game: bool,
+    now_ms: u64,
+) {
+    let need = !game && (shell.backdrop().is_some() || shell.prog_map_key().is_some());
+    if radar.is_none() {
+        // (the layers in RAM are in the radar's memory: gone with it)
+        kept.ram = None;
+    }
+    if need && radar.is_none() {
+        // (refused: tried again a second on, the radar saying it's loading)
+        if ls
+            .radar_refused
+            .is_some_and(|t| now_ms.wrapping_sub(t) < 1000)
+        {
+            return;
+        }
+        let Some(lent) = ls.radar_lent.take() else {
+            return;
+        };
+        let t0 = rt::ticks();
+        match RadarMem::take(lent) {
+            Ok(m) => {
+                *radar = Some(m);
+                ls.radar_refused = None;
+                let _ = rp_logln!(
+                    RunLog,
+                    "radar: its memory taken back from the kernel, {} bytes in {} us, {} pages left free",
+                    RadarMem::BYTES,
+                    rt::ticks().wrapping_sub(t0) / 13 * 4,
+                    rp_kernel_os::free_frames().0
+                );
+            }
+            Err(lent) => {
+                ls.radar_lent = Some(lent);
+                ls.radar_refused = Some(now_ms);
+                let _ = rp_logln!(
+                    RunLog,
+                    "radar: its memory held by the kernel's ({} pages free): asked again in 1 s",
+                    rp_kernel_os::free_frames().0
+                );
+            }
+        }
+    } else if !need
+        && shell.radar_idle(game)
+        && !matches!(kept.step, MapStep::Read { .. } | MapStep::Unpack { .. })
+        && radar_release(radar, ls, shell, gfx, radar_job, game)
+    {
+        kept.ram = None;
+    }
+}
+
+/// The radar's memory and its band pictures given back (the radar not
+/// shown: its bands are off). True if it was held.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn radar_release(
+    radar: &mut Option<RadarMem>,
+    ls: &mut Loop<'static>,
+    shell: &mut Shell,
+    gfx: &mut Graphics<'static, Mmio, Vram>,
+    radar_job: &mut Option<Job>,
+    game: bool,
+) -> bool {
+    let Some(mut m) = radar.take() else {
+        return false;
+    };
+    {
+        if let Some(j) = radar_job.take() {
+            j.give_back(&mut ls.band_pool);
+        }
+        for f in 0..rp_weather::radar::PAST {
+            give_back(&mut ls.band_pool, &mut m.store.take_composed(f));
+        }
+        for h in ls.band_pool.take_pics().into_iter().flatten() {
+            let _ = gfx.free_picture(ls.rc, h);
+        }
+        ls.radar_lent = RadarMem::lend(m.into_words());
+        ls.banded = None;
+        ls.bands_tried = false;
+        ls.gave_way = 0;
+        ls.no_band_room = false;
+        ls.filling = None;
+        ls.layers_of = None;
+        ls.coloured = None;
+        shell.radar_released();
+        let _ = rp_logln!(
+            RunLog,
+            "radar: its memory lent to the kernel ({} bytes{} and its band pictures{}), {} pages free",
+            RadarMem::BYTES,
+            if ls.radar_lent.is_some() {
+                ""
+            } else {
+                ", REFUSED: kept nowhere"
+            },
+            if game {
+                ", for a game"
+            } else {
+                ": idle past its refresh"
+            },
+            rp_kernel_os::free_frames().0
+        );
+    }
+    true
 }
 
 /// A frame being composed, a step a pass (run today-0054: a whole
@@ -170,7 +417,7 @@ pub(super) fn job_step(
                 // Never composed as a dry frame (audit C97): the caller
                 // gives it back to the shell, which asks again once.
                 job.bad = true;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "radar: frame {f} wasn't read ({got:?}): asked again once, never shown dry"
                 );
@@ -274,7 +521,7 @@ pub(super) fn recolour(
     let t0 = rt::ticks();
     rp_weather::maplayers::colour(layers, l, view);
     *coloured = Some((of, l));
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "radar map: {of:?}'s layers coloured {l:?} in {} us",
         rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -297,7 +544,7 @@ pub(super) fn kept_map_pass(
     card: &mut Option<(Card, u32)>,
     card_tried: &mut bool,
     map_file: &mut [u8],
-    map_layers: &mut [u8],
+    mut map_layers: Option<&mut [u8]>,
     scratch: &mut [u8],
     layers_of: &mut Option<MapOf>,
     coloured: &mut Option<(MapOf, rp_weather::maplayers::Look)>,
@@ -312,7 +559,21 @@ pub(super) fn kept_map_pass(
             // Still in RAM (the same place after a refused frame list).
             shell.radar_map_card(Some(kept.crc));
             shell.radar_map_in();
-            let _ = writeln!(RunLog, "radar map: the place's layers still in RAM");
+            let _ = rp_logln!(RunLog, "radar map: the place's layers still in RAM");
+        } else if kept.key == Some(key) && matches!(kept.step, MapStep::Idle) {
+            // Its packed copy still in RAM (the radar's memory given back
+            // and taken again, os-slim R3): unpacked again, no card read.
+            shell.radar_map_card(Some(kept.crc));
+            *layers_of = None;
+            *coloured = None;
+            kept.asked_ms = now_ms;
+            kept.read_us = 0;
+            kept.unpack_us = 0;
+            kept.step = MapStep::Unpack { key, layer: 0 };
+            let _ = rp_logln!(
+                RunLog,
+                "radar map: the place's packed copy still in RAM: unpacking it"
+            );
         } else {
             if !*card_tried {
                 *card_tried = true;
@@ -343,7 +604,7 @@ pub(super) fn kept_map_pass(
                         run,
                         got: if run.is_some() { 0 } else { HEAD },
                     };
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: the place's on the card ({} bytes, written at {}, {}): reading it, its header in {} us",
                         h.len,
@@ -358,7 +619,7 @@ pub(super) fn kept_map_pass(
                 }
                 Err(why) => {
                     shell.radar_map_card(None);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: not from the card ({why}, {} us): the dock's",
                         kept.read_us
@@ -371,9 +632,11 @@ pub(super) fn kept_map_pass(
     // way: the layers still in RAM coloured at once, else its file on
     // the card read a piece a pass, else the relay's.
     if let Some(key) = shell.prog_map_wanted() {
-        if kept.ram == Some(key) {
-            shell.prog_map_layers(key, map_layers);
-            let _ = writeln!(RunLog, "program map: its layers still in RAM, coloured");
+        if kept.ram == Some(key)
+            && let Some(layers) = map_layers.as_deref()
+        {
+            shell.prog_map_layers(key, layers);
+            let _ = rp_logln!(RunLog, "program map: its layers still in RAM, coloured");
         } else {
             if !*card_tried {
                 *card_tried = true;
@@ -400,7 +663,7 @@ pub(super) fn kept_map_pass(
                         run,
                         got: if run.is_some() { 0 } else { HEAD },
                     };
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "program map: on the card ({} bytes): reading it",
                         h.len
@@ -408,7 +671,7 @@ pub(super) fn kept_map_pass(
                 }
                 Err(why) => {
                     shell.prog_map_card(None);
-                    let _ = writeln!(RunLog, "program map: not on the card ({why}): the dock's");
+                    let _ = rp_logln!(RunLog, "program map: not on the card ({why}): the dock's");
                 }
             }
         }
@@ -424,13 +687,13 @@ pub(super) fn kept_map_pass(
         kept.key = None;
         kept.ram = None;
         kept.step = MapStep::Idle;
-        let _ = writeln!(RunLog, "radar map: the card's not used ({why}): the dock's");
+        let _ = rp_logln!(RunLog, "radar map: the card's not used ({why}): the dock's");
     };
     match kept.step {
         MapStep::Idle => {}
         MapStep::Read { key, .. } | MapStep::Unpack { key, .. } if key != current => {
             kept.step = MapStep::Idle;
-            let _ = writeln!(RunLog, "radar map: the card's read stopped (another place)");
+            let _ = rp_logln!(RunLog, "radar map: the card's read stopped (another place)");
         }
         MapStep::Read {
             key,
@@ -475,7 +738,15 @@ pub(super) fn kept_map_pass(
                 _ => fail(shell, kept, "a piece not readable"),
             }
         }
+        MapStep::Unpack { .. } if map_layers.is_none() => {
+            // (the radar's memory not there: opened again first, os-slim R3)
+            kept.step = MapStep::Idle;
+            kept.ram = None;
+        }
         MapStep::Unpack { key, layer } => {
+            let Some(map_layers) = map_layers.as_deref_mut() else {
+                return;
+            };
             let t0 = rt::ticks();
             let got = rp_weather::maplayers::unpack_layer(
                 &map_file[HEAD..HEAD + kept.len],
@@ -498,10 +769,12 @@ pub(super) fn kept_map_pass(
                     *layers_of = None;
                     *coloured = None;
                     shell.prog_map_layers(key, map_layers);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "program map: from the card, {} bytes: read in {} us, unpacked in {} us",
-                        kept.len, kept.read_us, kept.unpack_us
+                        kept.len,
+                        kept.read_us,
+                        kept.unpack_us
                     );
                 }
                 Ok(()) => {
@@ -510,7 +783,7 @@ pub(super) fn kept_map_pass(
                     *layers_of = Some(MapOf::Place);
                     *coloured = None;
                     shell.radar_map_in();
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: the place's from the card, {} bytes: read in {} us, unpacked in {} us ({LAYERS} passes), in {} ms after Radar asked",
                         kept.len,
@@ -520,7 +793,7 @@ pub(super) fn kept_map_pass(
                     );
                 }
                 Err(e) => {
-                    let _ = writeln!(RunLog, "radar map: the card's layer {layer}: {e:?}");
+                    let _ = rp_logln!(RunLog, "radar map: the card's layer {layer}: {e:?}");
                     fail(shell, kept, "a layer not unpacked");
                 }
             }
@@ -559,25 +832,25 @@ pub(super) fn kept_map_pass(
             match got {
                 Ok(st) => {
                     kept.step = MapStep::Pieces { key, st, at: 0 };
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: writing it to the card ({} bytes, {} sectors): its run found in {took} us",
                         HEAD + len,
-                        st.sectors
+                        st.sectors()
                     );
                 }
                 Err(why) => {
-                    let _ = writeln!(RunLog, "radar map: not kept on the card ({why}, {took} us)");
+                    let _ = rp_logln!(RunLog, "radar map: not kept on the card ({why}, {took} us)");
                 }
             }
         }
         MapStep::Pieces { key, st, at } if !pen_down => {
             if kept.key != Some(key) {
                 kept.step = MapStep::Idle;
-                let _ = writeln!(RunLog, "radar map: its write stopped (a new map)");
+                let _ = rp_logln!(RunLog, "radar map: its write stopped (a new map)");
                 return;
             }
-            let n = (st.sectors - at).min(rp_today::kept::PIECE as u32 / 512);
+            let n = (st.sectors() - at).min(rp_today::kept::PIECE as u32 / 512);
             let from = at as usize * 512;
             let t0 = rt::ticks();
             let got = match card.as_mut() {
@@ -594,7 +867,7 @@ pub(super) fn kept_map_pass(
                 kept.write.2 + 1,
             );
             match got {
-                Ok(()) if at + n < st.sectors => {
+                Ok(()) if at + n < st.sectors() => {
                     kept.step = MapStep::Pieces {
                         key,
                         st,
@@ -604,7 +877,7 @@ pub(super) fn kept_map_pass(
                 Ok(()) => kept.step = MapStep::Commit { key, st },
                 Err(why) => {
                     kept.step = MapStep::Idle;
-                    let _ = writeln!(RunLog, "radar map: not kept on the card (a piece: {why})");
+                    let _ = rp_logln!(RunLog, "radar map: not kept on the card (a piece: {why})");
                 }
             }
         }
@@ -638,7 +911,7 @@ pub(super) fn kept_map_pass(
             );
             match got {
                 Ok(dropped) => {
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: kept on the card ({} bytes) in {passes} passes, {total} us, the longest pass {worst} us (linked in {took} us){}",
                         kept.len + HEAD,
@@ -650,7 +923,7 @@ pub(super) fn kept_map_pass(
                     );
                 }
                 Err(why) => {
-                    let _ = writeln!(RunLog, "radar map: not kept on the card ({why}, {took} us)");
+                    let _ = rp_logln!(RunLog, "radar map: not kept on the card ({why}, {took} us)");
                 }
             }
         }
@@ -684,15 +957,15 @@ pub(super) fn snap_read(
     };
     let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
     let _ = match (n, len) {
-        (Some((_, b, c)), _) => writeln!(
+        (Some((_, b, c)), _) => rp_logln!(
             RunLog,
             "icons: R706 the kept pictures: {c} read, {b} bytes in {us} us"
         ),
-        (None, Some(_)) => writeln!(
+        (None, Some(_)) => rp_logln!(
             RunLog,
             "icons: R706 the kept pictures: none for this pack and look (made again, then kept), in {us} us"
         ),
-        (None, None) => writeln!(
+        (None, None) => rp_logln!(
             RunLog,
             "icons: R706 the kept pictures: none on the card yet, in {us} us"
         ),
@@ -706,8 +979,8 @@ pub(super) enum SnapStep {
     Idle,
     Build,
     Stage(usize, rp_today::snap::Key),
-    Pieces(rp_fat::Staged, u32, usize, rp_today::snap::Key),
-    Commit(rp_fat::Staged, usize, rp_today::snap::Key),
+    Pieces(Claim, u32, usize, rp_today::snap::Key),
+    Commit(Claim, usize, rp_today::snap::Key),
 }
 
 /// The key Today's pictures are made under now: the pack's tag, its
@@ -794,7 +1067,7 @@ pub(super) fn snap_write(
         SnapStep::Idle => {}
         SnapStep::Build => {
             let Some(key) = snap_key_of(c, *start, pack, look) else {
-                let _ = writeln!(RunLog, "icons: R706 not kept (the pack's file not read)");
+                let _ = rp_logln!(RunLog, "icons: R706 not kept (the pack's file not read)");
                 return;
             };
             let want = shell.wanted();
@@ -824,7 +1097,7 @@ pub(super) fn snap_write(
             match w.finish().filter(|_| ok) {
                 Some(len) => *step = SnapStep::Stage(len, key),
                 None => {
-                    let _ = writeln!(RunLog, "icons: R706 not kept (the pictures don't fit)");
+                    let _ = rp_logln!(RunLog, "icons: R706 not kept (the pictures don't fit)");
                 }
             }
         }
@@ -832,18 +1105,18 @@ pub(super) fn snap_write(
             Ok(Some(st)) => *step = SnapStep::Pieces(st, 0, len, key),
             Ok(None) => {}
             Err(e) => {
-                let _ = writeln!(RunLog, "icons: R706 not kept ({})", e.name());
+                let _ = rp_logln!(RunLog, "icons: R706 not kept ({})", e.name());
             }
         },
         SnapStep::Pieces(st, at, len, key) => {
-            let n = (st.sectors - at).min(rp_today::kept::PIECE as u32 / 512);
+            let n = (st.sectors() - at).min(rp_today::kept::PIECE as u32 / 512);
             let from = at as usize * 512;
             let piece = &buf[from..from + n as usize * 512];
             match snap_card(c, *start, SnapCard::Piece(&st, at, piece)) {
-                Ok(_) if at + n < st.sectors => *step = SnapStep::Pieces(st, at + n, len, key),
+                Ok(_) if at + n < st.sectors() => *step = SnapStep::Pieces(st, at + n, len, key),
                 Ok(_) => *step = SnapStep::Commit(st, len, key),
                 Err(e) => {
-                    let _ = writeln!(RunLog, "icons: R706 not kept (a piece: {})", e.name());
+                    let _ = rp_logln!(RunLog, "icons: R706 not kept (a piece: {})", e.name());
                 }
             }
         }
@@ -852,14 +1125,14 @@ pub(super) fn snap_write(
                 Ok(_) => {
                     // the buffer is the file kept: served from again
                     (*key_now, *len_now) = (Some(key), len);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "icons: R706 the pictures shown kept made on the card ({len} bytes, the link in {} us)",
                         rt::ticks().wrapping_sub(t0) / 13 * 4
                     );
                 }
                 Err(e) => {
-                    let _ = writeln!(RunLog, "icons: R706 not kept (the link: {})", e.name());
+                    let _ = rp_logln!(RunLog, "icons: R706 not kept (the link: {})", e.name());
                 }
             }
         }
@@ -871,9 +1144,9 @@ pub(super) enum SnapCard<'a> {
     /// The file's room made (its bytes).
     Stage(usize),
     /// A piece written at a sector of the room.
-    Piece(&'a rp_fat::Staged, u32, &'a [u8]),
+    Piece(&'a Claim, u32, &'a [u8]),
     /// The room linked as the file.
-    Commit(rp_fat::Staged),
+    Commit(Claim),
 }
 
 /// A card step of [`snap_write`]'s, the volume mounted in this frame
@@ -886,16 +1159,23 @@ pub(super) fn snap_card(
     c: &mut Card,
     start: u32,
     what: SnapCard<'_>,
-) -> Result<Option<rp_fat::Staged>, rp_fat::Error> {
+) -> Result<Option<Claim>, rp_fat::Error> {
     rp_hal_x51v::cardsink::settle_sd();
     let mut vol = AnyVolume::mount(&mut *c, start)?;
     match what {
         SnapCard::Stage(len) => rp_today::cardread::with(|scratch| {
-            vol.stage(rp_today::snap::FILE, len, scratch).map(Some)
+            claimed::claim(
+                &mut vol,
+                claimed::Of::Pictures,
+                rp_today::snap::FILE,
+                len,
+                scratch,
+            )
+            .map(Some)
         }),
-        SnapCard::Piece(st, at, data) => vol.stage_write(st, at, data).map(|()| None),
+        SnapCard::Piece(st, at, data) => claimed::piece(&mut vol, st, at, data).map(|()| None),
         SnapCard::Commit(st) => rp_today::cardread::with(|scratch| {
-            vol.commit(rp_today::snap::FILE, st, scratch).map(|_| None)
+            claimed::link(&mut vol, st, rp_today::snap::FILE, scratch).map(|()| None)
         }),
     }
 }
@@ -1012,13 +1292,13 @@ pub(super) fn kept_forecast(
     let _ = match used {
         Ok((h, n)) => {
             let ((a, b), (c, d)) = (hm(h.at), hm(h.good_until));
-            writeln!(
+            rp_logln!(
                 RunLog,
                 "forecast: kept from {a:02}:{b:02} ({:?}, {n} bytes), read in {read_us} us, parsed in {parse_us} us, good until {c:02}:{d:02}",
                 h.provider
             )
         }
-        Err(e) => writeln!(RunLog, "forecast: the card's not used ({e})"),
+        Err(e) => rp_logln!(RunLog, "forecast: the card's not used ({e})"),
     };
 }
 
@@ -1049,7 +1329,7 @@ pub(super) fn look_fade(
             NoFade::Fading => "a fade running",
         })
     };
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "look: {} at {now_ms} ms, {}{}",
         if light { "light" } else { "dark" },
@@ -1076,7 +1356,7 @@ pub(super) fn fold_forecast(
 ) -> Option<usize> {
     let n = h.len() + l;
     if buf.len() < n {
-        let _ = writeln!(RunLog, "forecast: not kept ({l} bytes, no room)");
+        let _ = rp_logln!(RunLog, "forecast: not kept ({l} bytes, no room)");
         return None;
     }
     buf.copy_within(..l, h.len());
@@ -1128,8 +1408,8 @@ pub(super) fn keep_forecast(
     };
     let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
     let _ = match r {
-        Ok(()) => writeln!(RunLog, "forecast: kept on the card ({n} bytes) in {us} us"),
-        Err(e) => writeln!(RunLog, "forecast: not kept on the card ({e}, {us} us)"),
+        Ok(()) => rp_logln!(RunLog, "forecast: kept on the card ({n} bytes) in {us} us"),
+        Err(e) => rp_logln!(RunLog, "forecast: not kept on the card ({e}, {us} us)"),
     };
 }
 
@@ -1141,7 +1421,7 @@ pub(super) fn map_stage(
     key: rp_weather::mapcard::Key,
     bytes: usize,
     scratch: &mut [u8],
-) -> Result<rp_fat::Staged, rp_fat::Error> {
+) -> Result<Claim, rp_fat::Error> {
     rp_hal_x51v::cardsink::settle_sd();
     rp_today::kept::stage(&mut *card, start, key, bytes, scratch)
 }
@@ -1151,7 +1431,7 @@ pub(super) fn map_stage(
 pub(super) fn map_piece(
     card: &mut Card,
     start: u32,
-    st: &rp_fat::Staged,
+    st: &Claim,
     at: u32,
     data: &[u8],
 ) -> Result<(), rp_fat::Error> {
@@ -1166,7 +1446,7 @@ pub(super) fn map_commit(
     card: &mut Card,
     start: u32,
     key: rp_weather::mapcard::Key,
-    st: rp_fat::Staged,
+    st: Claim,
     keep: &dyn Fn(rp_weather::mapcard::Key) -> bool,
     scratch: &mut [u8],
 ) -> Result<Option<rp_weather::mapcard::Key>, rp_fat::Error> {
@@ -1215,13 +1495,13 @@ pub(super) enum MapStep {
     /// Written a piece a pass (32 KB) into its run, from sector `at`.
     Pieces {
         key: rp_weather::mapcard::Key,
-        st: rp_fat::Staged,
+        st: Claim,
         at: u32,
     },
     /// Linked as the place's kept map (the old one whole until then).
     Commit {
         key: rp_weather::mapcard::Key,
-        st: rp_fat::Staged,
+        st: Claim,
     },
 }
 
@@ -1252,7 +1532,7 @@ pub(super) fn radar_map_pass(
     card: &mut Option<(crate::image::Card, u32)>,
     card_tried: &mut bool,
     map_file: &mut [u8],
-    map_layers: &mut [u8],
+    map_layers: Option<&mut [u8]>,
     map_scratch: &mut [u8],
     layers_of: &mut Option<weather::MapOf>,
     coloured: &mut Option<(weather::MapOf, rp_weather::maplayers::Look)>,
@@ -1293,7 +1573,7 @@ pub(super) fn sky_log(
     sky_log_pace: &mut u32,
 ) {
     if sky_logged.map(|(k, _, _, _)| k) != Some(key) {
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "sky: {} (test {} {}; the weather shown {}; the sky drawn WMO {} cover {}%, the hero's words \"{}\") at {now_ms} ms",
             if sky.live { "running" } else { sky.why },
@@ -1318,7 +1598,7 @@ pub(super) fn sky_log(
             rp_today::logpace::per_minute(sky.steps.wrapping_sub(steps), now_ms.wrapping_sub(at));
         *sky_log_gap = rp_today::logpace::next_gap(*sky_log_gap, *sky_log_pace, pace);
         *sky_log_pace = pace;
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "sky: {} steps, {} of them moved something, in {} ms",
             sky.steps.wrapping_sub(steps),
@@ -1340,22 +1620,38 @@ pub(super) fn radar_pass(
     real: &Option<Option<u8>>,
     look: Option<rp_weather::maplayers::Look>,
     ls: &mut Loop<'static>,
-    radar_view_map: &mut [u32],
+    radar: &mut Option<RadarMem>,
     shell: &mut Shell,
     gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
     spans_shown: &mut [Option<(u16, u16)>; rp_today::rain::BANDS],
     radar_job: &mut Option<crate::image::weather::Job>,
-    rain_store: &mut rp_today::rain::Store<'_>,
     pc: Option<rp_graphics::ClientId>,
     pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
     pages_lent: u8,
-    scratch: &mut RainScratch<'_>,
     cpu: &mut rp_gfx::render::CpuRenderer<'_>,
     frame: &mut Frame,
     card: &mut Option<(crate::image::Card, u32)>,
     pics: &'static rp_draw::pics::Pics<'static>,
     now_ms: u64,
 ) {
+    // The radar's memory is opened before this pass whenever the radar is
+    // shown (`radar_memory`, os-slim R3); without it (refused, asked again
+    // in a second) only the way back to the wallpaper needs doing.
+    let Some((rain_store, map_layers, radar_view_map, view)) = radar.as_mut().map(RadarMem::parts)
+    else {
+        if look.is_none() && ls.backdrop_shown.is_some() {
+            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+            let split =
+                rp_today::show_backdrop(gfx.two_d(), ls.wallpaper, None, None, ls.wall, ls.wall_id);
+            if let Some(t) = split {
+                wall_split_line(t);
+            }
+            rec_radar(ls, card, shell, None, false, now_ms);
+            ls.backdrop_shown = None;
+        }
+        return;
+    };
+    let scratch = &mut RainScratch { view };
     if real.is_some() {
         // The place's map: its layers coloured in the look shown
         // when either changed (Paper, Ink or Night from the same
@@ -1368,7 +1664,7 @@ pub(super) fn radar_pass(
             look,
             ls.layers_of,
             &mut ls.coloured,
-            ls.map_layers,
+            map_layers,
             radar_view_map,
         );
         let have = shell.radar_have();
@@ -1401,7 +1697,7 @@ pub(super) fn radar_pass(
             let mapped = ls.layers_of == Some(MapOf::Place);
             rec_radar(ls, card, shell, look.filter(|_| mapped), true, now_ms);
             ls.backdrop_shown = look;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "radar: the map into the wallpaper in {} us",
                 rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -1459,7 +1755,7 @@ pub(super) fn radar_pass(
                 }
                 take_band_pics(gfx, ls.rc, &mut ls.band_pool);
             }
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "radar: the pages lent their pictures for it: {pages_lent:#05b} (Hourly 0b010)"
             );
@@ -1470,20 +1766,40 @@ pub(super) fn radar_pass(
         // slots 83 times).
         let want = real.flatten().map(usize::from);
         let needed = |f: usize| have & 1 << f != 0 && rain_store.composed(f).is_none();
+        // R1009 (heavy rain: 13 frames wanted 143 band slots of 36): with
+        // no room for every frame, the loop's next frame is composed ahead
+        // while the one shown plays, a frame the loop comes to last giving
+        // way (the frames in loop order from the one shown: optimal for a
+        // fixed cycle, Belady's rule).
         if let Some(w) = want.filter(|&w| needed(w))
             && radar_job.is_some_and(|j| j.f != w)
             && let Some(j) = radar_job.take()
         {
             j.give_back(&mut ls.band_pool);
         }
+        let done = (0..rp_weather::radar::PAST)
+            .filter(|&f| rain_store.composed(f).is_some())
+            .fold(0u16, |m, f| m | 1 << f);
+        // (a job in hand may hold the last slots and still finish: no room
+        // is looked at between two)
+        let next = rp_today::rain::next_frame(
+            want,
+            have,
+            done,
+            ls.no_band_room,
+            usize::from(ls.band_pool.free()),
+            if radar_job.is_none() {
+                usize::from(ls.band_pool.total())
+            } else {
+                0
+            },
+        );
+        ls.no_band_room = next.full;
+        let ahead = next.ahead;
         if radar_job.is_none() {
-            *radar_job = want.filter(|&w| needed(w)).map(Job::new).or_else(|| {
-                (0..rp_weather::radar::PAST)
-                    .rev()
-                    .find(|&f| needed(f) && !ls.no_band_room && ls.band_pool.free() > 0)
-                    .map(Job::new)
-            });
+            *radar_job = next.frame.map(Job::new);
         }
+        let mut room = ls.band_pool.total() > 0;
         if let (Some(mut job), Some(l)) = (*radar_job, look) {
             while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
             let mut got = job_step(
@@ -1500,26 +1816,43 @@ pub(super) fn radar_pass(
             // not shown gives way (one, then the next pass tries
             // again); for one behind it, it waits for room.
             if matches!(got, Err(rp_graphics::Error::NoMemory)) {
-                let victim = (Some(job.f) == want)
+                let victim = (Some(job.f) == want || Some(job.f) == ahead)
                     .then(|| {
-                        (0..rp_weather::radar::PAST).find(|&j| {
-                            Some(j) != ls.banded
-                                && rain_store
-                                    .composed(j)
-                                    .is_some_and(|c| c.slots.iter().any(Option::is_some))
-                        })
+                        let from = want.unwrap_or(job.f);
+                        (0..rp_weather::radar::PAST)
+                            .filter(|&j| {
+                                Some(j) != ls.banded
+                                    && Some(j) != want
+                                    && Some(j) != ahead
+                                    && rain_store
+                                        .composed(j)
+                                        .is_some_and(|c| c.slots.iter().any(Option::is_some))
+                            })
+                            // the one the loop comes to last
+                            .max_by_key(|&j| {
+                                (j + rp_weather::radar::PAST - from) % rp_weather::radar::PAST
+                            })
                     })
                     .flatten();
                 match victim {
                     Some(j) => {
                         give_back(&mut ls.band_pool, &mut rain_store.take_composed(j));
-                        let _ =
-                            writeln!(RunLog, "radar: frame {j}'s bands given way for {}", job.f);
+                        // the first of an opening, then each 64th (each
+                        // step of a heavy loop gives way)
+                        if ls.gave_way % 64 == 0 {
+                            let _ = rp_logln!(
+                                RunLog,
+                                "radar: frame {j}'s bands given way for {} ({} so far)",
+                                job.f,
+                                ls.gave_way + 1
+                            );
+                        }
+                        ls.gave_way += 1;
                         got = Ok(false);
                     }
                     None => {
                         ls.no_band_room = true;
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "radar: no band slot for frame {} ({} of {} free): it waits",
                             job.f,
@@ -1541,7 +1874,7 @@ pub(super) fn radar_pass(
                     let bands = job.comp.spans.iter().filter(|b| b.is_some()).count();
                     rain_store.set_composed(job.f, Some(job.comp));
                     *radar_job = None;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar: frame {} composed over the map in {} us of steps ({} decoding, {} composing; {} us since it began; {bands} of {} bands rain; {} of {} band slots free; the rain's PNGs {} bytes)",
                         job.f,
@@ -1560,7 +1893,7 @@ pub(super) fn radar_pass(
                     job.give_back(&mut ls.band_pool);
                     *radar_job = None;
                     if !matches!(e, rp_graphics::Error::NoMemory) {
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "radar: frame {} not composed ({e:?}): asked again once",
                             job.f
@@ -1573,20 +1906,57 @@ pub(super) fn radar_pass(
             }
             // The frame shown with no room to compose it (audit
             // C97): the radar says the rain is unavailable.
+            // (R1009: not while a passed frame can give way for it: that
+            // is the loop composing as it comes round, not "unavailable")
+            let can_give_way = (0..rp_weather::radar::PAST).any(|j| {
+                Some(j) != ls.banded
+                    && Some(j) != want
+                    && rain_store
+                        .composed(j)
+                        .is_some_and(|c| c.slots.iter().any(Option::is_some))
+            });
             let shown_waits = ls.no_band_room
+                && !can_give_way
                 && want.is_some_and(|w| {
                     have & 1 << w != 0
                         && rain_store.composed(w).is_none()
                         && radar_job.is_none_or(|j| j.f == w)
                 });
-            shell.set_radar_rain_room(!shown_waits && ls.band_pool.total() > 0);
+            room = !shown_waits && ls.band_pool.total() > 0;
+            shell.set_radar_rain_room(room);
         }
         let ready = (0..rp_weather::radar::PAST)
             .filter(|&f| rain_store.composed(f).is_some())
             .fold(0u16, |m, f| m | 1 << f);
         shell.set_radar_ready(ready);
+        shell.set_radar_full(ls.no_band_room);
+        // R1009: the loop's state each time it changes (the frame shown
+        // aside: that is the loop playing), so a loop held is told why
+        let (waits, [have, ready, lost], [full, complete, play, on], _) = shell.radar_loop_state();
+        let key = u64::from(have)
+            | u64::from(ready) << 16
+            | u64::from(lost) << 32
+            | u64::from(waits) << 48
+            | u64::from(full) << 49
+            | u64::from(complete) << 50
+            | u64::from(play) << 51
+            | u64::from(on) << 52
+            | u64::from(ls.no_band_room) << 53;
+        if ls.loop_said != Some(key) {
+            ls.loop_said = Some(key);
+            let _ = rp_logln!(
+                RunLog,
+                "radar loop: waits {waits} (frames in {have:#06x}, ready {ready:#06x}, lost {lost:#06x}; full {full}, complete {complete}, playing {play}, on the tab {on}; no band room {})",
+                ls.no_band_room
+            );
+        }
         // A loop step: the bands switched to the frame shown.
-        let target = want.filter(|&f| rain_store.composed(f).is_some());
+        let target = rp_today::rain::on_map(
+            want,
+            ls.banded,
+            |f| rain_store.composed(f).is_some(),
+            |f| room && have & 1 << f != 0,
+        );
         if target != ls.banded {
             let t0 = rt::ticks();
             let c = target.and_then(|f| rain_store.composed(f));
@@ -1601,19 +1971,20 @@ pub(super) fn radar_pass(
                     rec_rain(ls, card, rain_store, target, now_ms);
                     a[..n].iter().for_each(|&r| shell.redraw(r));
                     let px: u32 = a[..n].iter().map(|r| u32::from(r.w) * u32::from(r.h)).sum();
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar: frame {target:?} shown in {} us ({n} areas, {px} px redrawn)",
                         rt::ticks().wrapping_sub(t0) / 13 * 4,
                     );
                 }
                 Err(e) => {
-                    let _ = writeln!(RunLog, "radar: frame {target:?} not shown ({e:?})");
+                    let _ = rp_logln!(RunLog, "radar: frame {target:?} not shown ({e:?})");
                 }
             }
         }
     } else {
         ls.bands_tried = false;
+        ls.gave_way = 0;
         ls.no_band_room = false;
         // The radar's frames given back while it isn't shown (the
         // pages have the pool to themselves again); their PNGs kept;
@@ -1632,7 +2003,7 @@ pub(super) fn radar_pass(
             for h in ls.band_pool.take_pics().into_iter().flatten() {
                 let _ = gfx.free_picture(ls.rc, h);
             }
-            let _ = writeln!(RunLog, "radar: its band pictures given back");
+            let _ = rp_logln!(RunLog, "radar: its band pictures given back");
         }
         // Only the page about to be shown is made now; the others
         // the radar borrowed are made ahead while still, one a pass
@@ -1679,7 +2050,7 @@ pub(super) fn radar_pass(
                 was && pages[i].is_none()
             });
             if !said {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "radar: the page shown ({t}) of those it borrowed from ({pages_lent:#05b}) made again in {} us{}",
                     rt::ticks().wrapping_sub(t0) / 13 * 4,
@@ -1727,7 +2098,7 @@ pub(super) fn radar_pass(
                 ls.wall,
                 ls.wall_id,
             );
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "backdrop: {} in {} us",
                 if want.is_some() {

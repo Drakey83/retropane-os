@@ -34,6 +34,9 @@ use rp_draw::Image;
 use crate::app_mockups::Mock;
 use crate::classic_mockups::{Bars, bars, icon};
 
+pub(crate) mod film;
+mod pages;
+mod radio;
 mod redesign;
 
 const W: u16 = 480;
@@ -139,6 +142,9 @@ thread_local! {
     static STYLE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// The moving picture's frame (the meters' bounce).
     static STEP: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+    /// R1013: a station's made cover in the song's place (0: the song's
+    /// own; else `radio::cover`'s style and hue, style * 16 + hue).
+    static RADIO: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// A made album cover's color at (`u`, `v`), each 0 to 1: a dusk sky, a
@@ -147,6 +153,9 @@ thread_local! {
 /// song's own (the JPEG inside the MP3's tag, or `cover.jpg` beside it,
 /// through the picture reader Settings' wallpapers already use).
 fn cover_rgb(u: f32, v: f32) -> [f32; 3] {
+    if let r @ 1.. = RADIO.with(std::cell::Cell::get) {
+        return radio::cover(r >> 4, r & 15, u, v);
+    }
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
         let t = t.clamp(0.0, 1.0);
         [
@@ -258,10 +267,14 @@ fn vinyl_rgba(dx: f32, dy: f32, half: f32, deg: u16) -> [f32; 4] {
 /// grooves one picture, the glints a second that stays still over it), so
 /// a turn costs the processor nothing.
 fn vinyl(size: u16, deg: u16) -> &'static Image {
-    type Kept = Vec<(u16, u16, &'static Image)>;
+    type Kept = Vec<(u16, u16, u8, &'static Image)>;
     static PICS: OnceLock<std::sync::Mutex<Kept>> = OnceLock::new();
     let mut pics = PICS.get_or_init(Default::default).lock().expect("records");
-    if let Some((_, _, p)) = pics.iter().find(|(s, d, _)| *s == size && *d == deg) {
+    let radio = RADIO.with(std::cell::Cell::get);
+    if let Some((.., p)) = pics
+        .iter()
+        .find(|(s, d, r, _)| *s == size && *d == deg && *r == radio)
+    {
         return p;
     }
     let n = usize::from(size);
@@ -292,7 +305,7 @@ fn vinyl(size: u16, deg: u16) -> &'static Image {
             }
         }
     });
-    pics.push((size, deg, img));
+    pics.push((size, deg, radio, img));
     img
 }
 
@@ -1159,7 +1172,8 @@ fn sleeve_rgb(u: f32, v: f32, blank: bool) -> [f32; 3] {
 /// (two lips of card, the dark between them) that the record slides out
 /// of, its shadow on the glass behind.
 fn sleeve(size: u16, blank: bool) -> &'static Image {
-    kept(format!("sleeve{size}{blank}"), || {
+    let radio = RADIO.with(std::cell::Cell::get);
+    kept(format!("sleeve{size}{blank}{radio}"), || {
         let n = f32::from(size);
         painted(size + 14, size + 14, |x, y| {
             sleeve_at(x, y, n, |u, v| sleeve_rgb(u, v, blank))
@@ -1226,7 +1240,8 @@ fn stage_mirror(
     deg: u16,
     blank: bool,
 ) -> &'static Image {
-    kept(format!("mirror{w}-{mid}-{deg}-{blank}"), || {
+    let radio = RADIO.with(std::cell::Cell::get);
+    kept(format!("mirror{w}-{mid}-{deg}-{blank}-{radio}"), || {
         let (n, half) = (f32::from(size), f32::from(disc) / 2.0);
         painted(w, h, |x, y| {
             // the floor's line is the sleeve's foot: this row shows the
@@ -2106,6 +2121,9 @@ pub fn mocks() -> Vec<Mock> {
         ),
     ];
     let mut all = redesign::mocks();
+    all.extend(radio::mocks());
+    all.extend(film::mocks());
+    all.extend(pages::mocks());
     for (suffix, look) in [
         ("", rp_weather::settings::Appearance::Light),
         ("-dark", rp_weather::settings::Appearance::Dark),

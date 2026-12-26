@@ -118,7 +118,7 @@ fn put_away(shell: &Shell, n: usize, keep: usize, bounce: &mut [u8]) -> bool {
         }
     }
     room_close(n);
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "room: {} put away in {} us, {bytes} bytes as {}; {} pages free",
         name(n),
@@ -159,7 +159,7 @@ pub(super) fn bring(shell: &mut Shell, n: usize, bounce: &mut [u8]) -> bool {
         z.drop_memory(owner);
         shut(n);
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "room: {} {} in {} us ({bytes} bytes)",
         name(n),
@@ -194,6 +194,36 @@ pub(super) fn after_game(shell: &mut Shell, away: u32, bounce: &mut [u8]) {
 /// Program `n`, for the log.
 pub(super) fn name(n: usize) -> &'static str {
     PROGRAMS.get(n).map_or("the desktop", |p| p.0)
+}
+
+/// The file `next` reads laid out in room `n` as it comes (R1057), not an
+/// app's: mapped in `domain`, with `tail` bytes more after what the file
+/// asks for, its memory made way for as an app's is (os-slim F5: the music decoders, called from the
+/// shell's own threads, their opening record and stack in the tail).
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn place_in(
+    shell: &mut Shell,
+    n: usize,
+    next: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
+    scratch: &mut [u8],
+    (tail, domain): (usize, u32),
+) -> Result<Placed, Refused> {
+    room_close(n);
+    let placed = rp_today::program::load_as_read(
+        next,
+        room_at(n) as u32,
+        scratch,
+        &mut |bytes, bounce| {
+            make_way(shell, n, bytes + tail, bounce)
+                && rp_kernel_os::room_open_in(n, bytes + tail, domain).is_ok()
+        },
+        &mut |page, fill| room_page(n, page, |p| fill(p)),
+    );
+    match &placed {
+        Ok(_) => room_settle(n),
+        Err(_) => room_close(n),
+    }
+    placed
 }
 
 /// `file` laid out in program `n`'s own memory, as much as it asks for,

@@ -18,11 +18,24 @@ use rp_hal_user::{SYS_APP, SYS_EXIT, SYS_RETURN};
 use rp_kernel_mm::arm::Ap;
 use rp_kernel_mm::layout;
 
-/// The call under way: the thread it runs on, and whether it faulted.
-static CALL: Global<(Option<usize>, bool)> = Global::new((None, false));
+/// The calls under way (os-slim F5: the shell's loop and its sound thread
+/// may each be in one, the sound thread's cutting into the loop's): per
+/// thread slot, whether it is in a call and whether that call faulted.
+/// Slots past [`CALLERS`] make none.
+static CALL: Global<[(bool, bool); CALLERS]> = Global::new([(false, false); CALLERS]);
 
-/// What answers its requests.
-static ASKS: user::Answerer = user::Answerer::new();
+/// The thread slots that may call an app: the shell's loop and its helper
+/// threads, numbered as the guarded calls' ([`rt::GUARD_THREADS`]).
+const CALLERS: usize = rt::GUARD_THREADS;
+
+/// The running thread's slot, if it is in an app's call.
+fn caller() -> Option<usize> {
+    let me = super::game::shell_thread_running()?;
+    CALL.with(|c| c.get(me).is_some_and(|c| c.0)).then_some(me)
+}
+
+/// What answers each calling thread's requests.
+static ASKS: [user::Answerer; CALLERS] = [const { user::Answerer::new() }; CALLERS];
 
 /// The address of the last app's fault (what it touched), for the log.
 static TOUCHED: Global<u32> = Global::new(0);
@@ -190,35 +203,42 @@ fn rights(at: u32, len: u32, ap: Ap) -> Result<(), &'static str> {
 }
 
 /// Runs an app's `entry` with `args` in `r0`-`r3` on its own stack (its
-/// top at `sp`), in user mode on the shell's thread; whether it came back
-/// by its system call. `false`: it faulted, or this isn't the shell's loop
+/// top at `sp`), in user mode on the calling thread (the shell's loop, or
+/// a thread the shell spawned: its sound thread calls the decoders,
+/// os-slim F5); whether it came back
+/// by its system call. `false`: it faulted, or this isn't the shell's
 /// (`rt::guarded_fault` and [`app_touched`] say where). The interrupts, and
 /// any more urgent thread, cut in as they do into the shell. Its requests
 /// meanwhile ([`SYS_APP`]) are answered by `asks`, on this stack: the
 /// request's number and its three words; `u32::MAX` refuses.
 #[inline(never)]
 pub fn call_app(entry: u32, sp: u32, args: [u32; 4], asks: &mut user::Answer<'_>) -> bool {
-    let Some(me) = super::game::shell_running() else {
+    let Some(me) = super::game::shell_thread_running().filter(|&me| me < CALLERS) else {
         return false;
     };
     if !WALL.with(|w| *w) {
         return false;
     }
-    // (apps' calls don't nest: one still recorded was left by a fault an
-    // outer `guarded` caught)
-    if CALL.with(|c| c.0.is_some()) {
+    // (a thread's calls don't nest: one still recorded was left by a
+    // fault an outer `guarded` caught)
+    if CALL.with(|c| c[me].0) {
         user::forget_call(me);
     }
-    CALL.with(|c| *c = (Some(me), false));
-    let back = ASKS.during(asks, || {
+    CALL.with(|c| c[me] = (true, false));
+    let held = super::game::holds();
+    let back = ASKS[me].during(asks, || {
         rt::guarded(&mut || {
             let _ = user::call_user(me, entry, sp, args);
         })
     });
     if !back {
         user::forget_call(me);
+        // (a fault in the shell's own answer to a request)
+        super::game::let_go(held);
     }
-    let faulted = CALL.with(|c| core::mem::replace(c, (None, false))).1;
+    let faulted = CALL
+        .with(|c| core::mem::replace(&mut c[me], (false, false)))
+        .1;
     back && !faulted
 }
 
@@ -233,14 +253,14 @@ pub fn app_touched() -> u32 {
 /// ([`SYS_APP`]). It has no other: a game's calls (the card's DMA, the
 /// clocks) are refused.
 pub(super) fn on_syscall(f: &mut Frame) -> bool {
-    let Some(me) = CALL.with(|c| c.0) else {
+    let Some(me) = caller() else {
         return false;
     };
     match f.number() {
         SYS_RETURN => user::resume_call(me, 0),
         SYS_EXIT => fail(me, rt::Fault::Undefined, f.pc, 0),
         SYS_APP => {
-            let r = ASKS.ask(f.arg(0), [f.arg(1), f.arg(2), f.arg(3)]);
+            let r = ASKS[me].ask(f.arg(0), [f.arg(1), f.arg(2), f.arg(3)]);
             f.set_result(r.unwrap_or(u32::MAX));
         }
         _ => f.set_result(u32::MAX),
@@ -250,7 +270,7 @@ pub(super) fn on_syscall(f: &mut Frame) -> bool {
 
 /// A fault in user mode, when an app's: its call ends here (never returns).
 pub(super) fn end_app_call(f: &mut Frame, kind: rt::Fault, addr: u32) {
-    if let Some(me) = CALL.with(|c| c.0) {
+    if let Some(me) = caller() {
         fail(me, kind, f.pc, addr);
     }
 }
@@ -258,6 +278,6 @@ pub(super) fn end_app_call(f: &mut Frame, kind: rt::Fault, addr: u32) {
 fn fail(me: usize, kind: rt::Fault, pc: u32, addr: u32) {
     rt::note_guarded_fault(kind, pc);
     TOUCHED.with(|t| *t = addr);
-    CALL.with(|c| c.1 = true);
+    CALL.with(|c| c[me].1 = true);
     user::resume_call(me, 0);
 }

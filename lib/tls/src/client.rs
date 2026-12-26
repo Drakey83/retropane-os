@@ -38,17 +38,7 @@ pub const ROOTS: [&[u8]; 2] = [
     include_bytes!("roots/isrg-x2.der"),
 ];
 
-/// Why a connection ended.
-// (numbered from 1: no fault is then 0, and the relay that holds one is zeroed
-// RAM, not 15 KB of the image)
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Fault {
-    /// The server couldn't prove its name (its certificate, its signer or
-    /// its dates; the dates need the clock right).
-    Untrusted = 1,
-    /// Anything else: a bad record, no suite in common, no room.
-    Broken = 2,
-}
+pub use crate::relay::Fault;
 
 /// The settings every connection shares, trusting `roots`; `None` if none
 /// of them reads as a certificate.
@@ -62,8 +52,14 @@ pub fn config(
     for r in roots {
         store.add(CertificateDer::from(*r)).ok()?;
     }
+    // R1056 (today-0266: four stations `Untrusted`, chained to USERTrust,
+    // Sectigo and Google Trust Services): Mozilla's public roots beside
+    // the hub's, so a station's certificate from any public authority is
+    // checked like a browser checks it
+    store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut c = ClientConfig::builder_with_details(Arc::new(crate::provider(random)), clock)
-        .with_protocol_versions(&[&rustls::version::TLS13])
+        // TLS 1.2 too (R1056: stations whose servers speak nothing newer)
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .ok()?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Checker(store)))
@@ -183,12 +179,28 @@ impl<'b> Client<'b> {
     ///
     /// # Errors
     /// `host` can't be a server's name, or no room.
-    #[inline(never)]
     pub fn new(config: Arc<ClientConfig>, host: &str, b: &'b mut Bufs) -> Result<Self, Fault> {
-        let name = ServerName::try_from(host.to_string()).map_err(|_| Fault::Broken)?;
-        let conn = UnbufferedClientConnection::new(config, name)
-            .map(Box::new)
-            .map_err(|_| Fault::Broken)?;
+        Self::make(config, host, b).map_err(|(f, _)| f)
+    }
+
+    /// [`Self::new`], the arrays handed back with its fault (a worker that
+    /// keeps them for the next connection, os-slim F6).
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    #[inline(never)]
+    pub fn make(
+        config: Arc<ClientConfig>,
+        host: &str,
+        b: &'b mut Bufs,
+    ) -> Result<Self, (Fault, &'b mut Bufs)> {
+        let Ok(name) = ServerName::try_from(host.to_string()) else {
+            return Err((Fault::Broken, b));
+        };
+        let conn = match UnbufferedClientConnection::new(config, name) {
+            Ok(c) => Box::new(c),
+            Err(_) => return Err((Fault::Broken, b)),
+        };
         let mut c = Self {
             conn,
             b,
@@ -199,8 +211,16 @@ impl<'b> Client<'b> {
             up: false,
             closed: false,
         };
-        c.run(None)?;
-        Ok(c)
+        match c.run(None) {
+            Ok(()) => Ok(c),
+            Err(f) => Err((f, c.b)),
+        }
+    }
+
+    /// The connection over, its arrays handed back.
+    #[must_use]
+    pub fn into_bufs(self) -> &'b mut Bufs {
+        self.b
     }
 
     /// Whether the server has proved itself and a request may go.

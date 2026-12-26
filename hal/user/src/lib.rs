@@ -21,6 +21,28 @@ use rp_hal_api::RegisterBus;
 
 pub mod app;
 pub mod grants;
+// The atomic operations LLVM calls on ARMv5 (no LDREX/STREX), for a
+// program whose crates need them: TLS's program (`heap`, os-slim F6;
+// rustls's `Arc`). The HAL's own file, shared, not copied: its "mask" is
+// [`rt`]'s, below.
+#[cfg(feature = "heap")]
+#[path = "../../pxa27x/src/atomics.rs"]
+pub mod atomics;
+
+/// What the shared `atomics` masks with in a program: nothing. User mode
+/// can't mask interrupts, and needs to: a program the shell calls is
+/// entered by one thread, one call at a time (its holder, the shell's
+/// `image::held`; TLS's by its one worker), so nothing else touches its
+/// memory between an operation's read and its write.
+#[cfg(all(feature = "heap", target_arch = "arm", target_os = "none"))]
+mod rt {
+    #[inline(always)]
+    pub(crate) fn irq_save() -> u32 {
+        0
+    }
+    #[inline(always)]
+    pub(crate) fn irq_restore(_: u32) {}
+}
 
 /// Call a port (`r0` handle, `r1`-`r3` arguments): the server's answer.
 pub const SYS_CALL: u32 = 1;
@@ -58,6 +80,10 @@ pub const SYS_DMA: u32 = 10;
 /// thread's timed wait (G7a-2: the screen pump a bare image ran from a
 /// timer interrupt).
 pub const SYS_SLEEP: u32 = 11;
+/// [`SYS_SLEEP`]'s `r1`, for Game Mode's game: the sleep also ends at the
+/// 2700G's interrupt line (R960: its TA or its render done), and `r0` comes
+/// back 1 when that ended it.
+pub const SLEEP_GPU_LINE: u32 = 1;
 /// Game Mode's game only (G7a-2): `r0` 0 locks the I-cache lines of its
 /// own code at `r1`, `r2` bytes (at most [`ICACHE_LOCK_MOST`] in all);
 /// 1 unlocks them all. The kernel unlocks them on every way out.
@@ -148,6 +174,26 @@ pub const SYS_HANDED: u32 = 20;
 /// its words. The shell answers it, for the calling app alone; a game's is
 /// refused.
 pub const SYS_APP: u32 = 21;
+/// Game Mode's program only (ADR-0043): pages of its own at [`PROGRAM_VA`],
+/// where a Windows Mobile program sits, for a program that loads one.
+/// `r0` [`PROGRAM_PAGES`]: `r2` bytes of zeroed pages there, once a run;
+/// [`PROGRAM_CODE`] and [`PROGRAM_CONST`]: the pages `r1`, `r2` bytes among
+/// them are from now on code, or constants; [`PROGRAM_BOTH`]: code that can
+/// still be written, for a program whose file asks for it (ADR-0043 rule 4).
+/// 0 or an error code.
+pub const SYS_PROGRAM: u32 = 22;
+/// [`SYS_PROGRAM`]: make the pages.
+pub const PROGRAM_PAGES: u32 = 0;
+/// [`SYS_PROGRAM`]: pages to run.
+pub const PROGRAM_CODE: u32 = 1;
+/// [`SYS_PROGRAM`]: pages to read.
+pub const PROGRAM_CONST: u32 = 2;
+/// [`SYS_PROGRAM`]: pages to run that the program writes too.
+pub const PROGRAM_BOTH: u32 = 3;
+/// Where a Windows Mobile program is linked and loaded
+/// (`rp_kernel_mm::layout::PROCESS_IMAGE_BASE`; the kernel checks they
+/// agree).
+pub const PROGRAM_VA: u32 = 0x0001_0000;
 /// [`SYS_HANDED`]: a word read.
 pub const HANDED_READ: u32 = 0;
 /// [`SYS_HANDED`]: a word written back.
@@ -226,8 +272,16 @@ pub const fn is_err(v: u32) -> bool {
 
 #[cfg(target_os = "none")]
 mod arch {
-    /// One system call.
-    #[inline(always)]
+    /// One system call. In a Thumb image (ADR-0015 option 3) an ARM
+    /// function of its own: the call's number goes in r7, which Thumb code
+    /// keeps as its frame pointer, so Thumb can't name it in `asm!`. Inlined
+    /// as before in the ARM images, which pay nothing for it.
+    #[cfg_attr(not(target_feature = "thumb-mode"), inline(always))]
+    #[cfg_attr(
+        target_feature = "thumb-mode",
+        inline(never),
+        instruction_set(arm::a32)
+    )]
     pub fn syscall(n: u32, a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
         let r: u32;
         // SAFETY: `SWI` enters the kernel, which reads r0-r3 and r7 and
@@ -259,6 +313,12 @@ mod arch {
 #[must_use]
 pub fn call(handle: u32, a: u32, b: u32, c: u32) -> u32 {
     arch::syscall(SYS_CALL, handle, a, b, c)
+}
+
+/// [`SYS_PROGRAM`]: whether it was done.
+#[must_use]
+pub fn program(op: u32, va: u32, len: u32) -> bool {
+    arch::syscall(SYS_PROGRAM, op, va, len, 0) == 0
 }
 
 /// Answers the call this activation serves; never comes back.
@@ -356,6 +416,14 @@ pub fn thread_index(sp: u32) -> u32 {
 #[must_use]
 pub fn sleep(ticks: u32) -> u32 {
     arch::syscall(SYS_SLEEP, ticks, 0, 0, 0)
+}
+
+/// [`sleep`] that the 2700G's interrupt line also ends
+/// ([`SLEEP_GPU_LINE`]): 1 if the line did, 0 if the time did, or an error
+/// code.
+#[must_use]
+pub fn sleep_or_gpu(ticks: u32) -> u32 {
+    arch::syscall(SYS_SLEEP, ticks, SLEEP_GPU_LINE, 0, 0)
 }
 
 /// Locks (`op` 0) this game's code at `addr`, `len` bytes, in the I-cache,

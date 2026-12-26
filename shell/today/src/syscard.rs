@@ -107,7 +107,10 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     b[LISTS] = u8::from(s.slide_lists);
     // What Start leaves out, in the lists' spare bytes (zeros before it
     // was kept: nothing left out).
-    b[LISTS + 1..LISTS + 3].copy_from_slice(&s.start_hidden.to_le_bytes());
+    b[LISTS + 1..LISTS + 3]
+        .copy_from_slice(&rp_app::system::start_kept(s.start_hidden).to_le_bytes());
+    // The keyboard's size, in the last of them (zero: Small).
+    b[LISTS + 3] = s.keys as u8;
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
     b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
     b
@@ -128,6 +131,7 @@ type Sector<'a> = (
         rp_app::system::Buttons,
         bool,
         u16,
+        rp_app::system::KeySize,
     ),
 );
 
@@ -162,7 +166,8 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
             rp_app::system::Buttons::of(&b[BUTTONS..POWER])
                 .unwrap_or(rp_app::system::Buttons::DEFAULT),
             b[LISTS] == 1,
-            u16::from_le_bytes([b[LISTS + 1], b[LISTS + 2]]) & rp_app::system::START_HIDEABLE,
+            rp_app::system::start_from_kept(u16::from_le_bytes([b[LISTS + 1], b[LISTS + 2]])),
+            rp_app::system::KeySize::of(b[LISTS + 3]),
         ),
     ))
 }
@@ -208,7 +213,7 @@ pub fn open<D: BlockDevice>(
             rec,
             desk,
             (backdrop, light_level, (tints, streaks), (contrast, original)),
-            (today, sounds, power, buttons, slide_lists, start_hidden),
+            (today, sounds, power, buttons, slide_lists, start_hidden, keys),
         )) = read_sector(&b)
             && let Some(s) = System::decode(rec, wallpapers).map(|s| System {
                 backdrop,
@@ -223,6 +228,7 @@ pub fn open<D: BlockDevice>(
                 buttons,
                 slide_lists,
                 start_hidden,
+                keys,
                 ..s
             })
             && best.is_none_or(|(q, ..)| seq.wrapping_sub(q) as i32 > 0)
@@ -241,6 +247,29 @@ pub fn open<D: BlockDevice>(
             None,
         ),
     })
+}
+
+/// Whether the card, back in its slot, holds the settings last read or
+/// written here (R1168): another device's, or an older copy put back, are
+/// not written over.
+// (kept apart: `sd_back` asks three such in turn, and their buffers together
+// were a 5.8 KB frame)
+#[inline(never)]
+#[optimize(size)]
+pub fn stands<D: BlockDevice>(card: &mut D, kept: &Kept) -> bool {
+    let mut newest: Option<(u32, u8)> = None;
+    for k in 0..2u8 {
+        let mut b = [0u8; SECTOR];
+        if card.read_blocks(kept.lba + u32::from(k), &mut b).is_err() {
+            return false;
+        }
+        if let Some((seq, ..)) = read_sector(&b)
+            && newest.is_none_or(|(q, _)| seq.wrapping_sub(q) as i32 > 0)
+        {
+            newest = Some((seq, k));
+        }
+    }
+    newest.map_or(kept.seq == 0, |n| n == (kept.seq, kept.newer))
 }
 
 /// `s` and the desktop's arrangement written into the older sector (one
@@ -310,6 +339,24 @@ mod tests {
         (Card(img, false), start)
     }
 
+    /// R1168: one change made in another X51v, or an older copy, is seen.
+    #[test]
+    fn settings_changed_elsewhere_are_not_gone_on_with() {
+        let (mut c, start) = card();
+        let mut scratch = [0u8; 4096];
+        let (mut ours, _) = open(&mut c, start, &mut scratch, 10).unwrap();
+        assert!(stands(&mut c, &ours), "a new file");
+        save(&mut c, &mut ours, &System::DEFAULT, &Desk::NONE).unwrap();
+        let (was, copy) = (ours, c.0.clone());
+        save(&mut c, &mut ours, &System::DEFAULT, &Desk::NONE).unwrap();
+        assert!(stands(&mut c, &ours));
+        assert!(!stands(&mut c, &was), "changed once elsewhere");
+        c.0 = copy;
+        assert!(!stands(&mut c, &ours), "an older copy put back");
+        c.0[was.lba as usize * 512..][..1024].fill(0);
+        assert!(!stands(&mut c, &ours), "emptied");
+    }
+
     #[test]
     fn a_new_card_keeps_the_defaults_then_each_save_comes_back() {
         let (mut c, start) = card();
@@ -344,6 +391,7 @@ mod tests {
             s.slide_lists = n % 2 == 1;
             // What Start leaves out beside them (Settings > Menus).
             s.start_hidden = u16::from(n) * 3;
+            s.keys = rp_app::system::KeySize::ALL[usize::from(n % 3)];
             let mut desk = Desk::NONE;
             desk.b[..3].copy_from_slice(&[n, 7, 9]);
             desk.n = 3 + u16::from(n) * 60;

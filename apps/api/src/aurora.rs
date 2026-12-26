@@ -175,12 +175,20 @@ pub const LIGHTNESS: u8 = 50;
 const DARKER: [i32; 6] = [141, 159, 179, 202, 227, 256];
 /// See [`DARKER`].
 const LIGHTER: [i32; 6] = [256, 281, 309, 339, 373, 410];
+/// [`DARKER`] in the light look: -2.8 stops at 0, spread the same way
+/// (R1016, the owner: "lightmode app background lightness should be able
+/// to get darker"; its words are on the light glass, near-opaque and made
+/// to read over black, so the backdrop's dark end is the look's choice).
+const DARKER_LIGHT: [i32; 6] = [106, 126, 151, 180, 215, 256];
 
 /// The light look's palest patch at any lightness, x 16: black words keep
 /// 7:1 on glass over it.
 const LIGHT_CAP: i32 = 232 * 16;
-/// The light look's darkest patch, x 16: it stays a light look.
-const LIGHT_FLOOR: i32 = 84 * 16;
+/// The light look's darkest patch, x 16 (R1016: was 84, the knee 120; the
+/// owner asked for darker. Measured over every style and tint at Lightness
+/// 0: the picture's mean 71-74 of 255 against ~99 before and ~141 as
+/// drawn; its words are on the light glass, which reads over black).
+const LIGHT_FLOOR: i32 = 44 * 16;
 /// The dark look's palest patch, x 16: a white title keeps 3:1 on the
 /// bare backdrop.
 const DARK_CAP: i32 = 147 * 16;
@@ -189,7 +197,7 @@ const DARK_CAP: i32 = 147 * 16;
 /// drawn is never bent.
 const LIGHT_KNEE_HI: i32 = 215 * 16;
 /// See [`LIGHT_KNEE_HI`].
-const LIGHT_KNEE_LO: i32 = 120 * 16;
+const LIGHT_KNEE_LO: i32 = 88 * 16;
 /// See [`LIGHT_KNEE_HI`].
 const DARK_KNEE_HI: i32 = 128 * 16;
 
@@ -224,7 +232,9 @@ impl Backdrop {
         } else {
             self.lightness as i32
         };
-        let (t, c) = if c < 50 {
+        let (t, c) = if c < 50 && self.light {
+            (&DARKER_LIGHT, c)
+        } else if c < 50 {
             (&DARKER, c)
         } else {
             (&LIGHTER, c - 50)
@@ -947,14 +957,27 @@ pub fn paint(out: &mut [u16], b: Backdrop) {
 /// number: the X51v writes them straight into the renderer's picture and
 /// never holds the picture in RAM (600 KB).
 pub fn rows(b: Backdrop, mut emit: impl FnMut(usize, &[u16; W])) {
-    rows_to(b, &mut emit);
+    rows_to(b, 0..0, &mut emit);
+}
+
+/// [`rows`] but those in `hidden` (the radar's map lies over them): never
+/// painted, the others bit for bit as [`rows`] gives them. Painted and
+/// thrown away, they were most of the 101 ms the X51v's loop stood still
+/// for as Weather's Radar opened (kit 20).
+pub fn rows_round(
+    b: Backdrop,
+    hidden: core::ops::Range<usize>,
+    mut emit: impl FnMut(usize, &[u16; W]),
+) {
+    rows_to(b, hidden, &mut emit);
 }
 
 /// [`rows`], one copy in an image however many places paint; out of line,
 /// its rows in its own frame, not its caller's (the stack rule).
 #[inline(never)]
-fn rows_to(b: Backdrop, emit: &mut dyn FnMut(usize, &[u16; W])) {
+fn rows_to(b: Backdrop, hidden: core::ops::Range<usize>, emit: &mut dyn FnMut(usize, &[u16; W])) {
     let mut p = Painter::new(b);
+    p.hidden = hidden;
     p.bands(BANDS, emit);
 }
 
@@ -972,6 +995,8 @@ pub struct Painter {
     gy: usize,
     above: [[i32; 3]; GW],
     grain: Grain,
+    /// Rows not painted ([`rows_round`]).
+    hidden: core::ops::Range<usize>,
 }
 
 impl Painter {
@@ -987,6 +1012,7 @@ impl Painter {
             gy: 0,
             above,
             grain: Grain::new(b),
+            hidden: 0..0,
         }
     }
 
@@ -1013,7 +1039,14 @@ impl Painter {
             for (gx, node_below) in below.iter_mut().enumerate() {
                 *node_below = node(gx, self.gy + 1, self.b);
             }
-            band(&self.above, &below, self.gy, &mut self.grain, emit);
+            band(
+                &self.above,
+                &below,
+                self.gy,
+                &mut self.grain,
+                &self.hidden,
+                emit,
+            );
             self.above = below;
             self.gy += 1;
         }
@@ -1030,6 +1063,7 @@ fn band(
     below: &[[i32; 3]; GW],
     gy: usize,
     grain: &mut Grain,
+    hidden: &core::ops::Range<usize>,
     emit: &mut dyn FnMut(usize, &[u16; W]),
 ) {
     let mut row = [0u16; W];
@@ -1041,7 +1075,11 @@ fn band(
     for cy in 0..CELL {
         let y = gy * CELL + cy;
         if textured {
+            // (a hidden row's too: the next row's grain is made from it)
             grain.row(y, &mut mul, &mut add);
+        }
+        if hidden.contains(&y) {
+            continue;
         }
         // Down the cell first: this row's own nodes (x CELL, exact),
         // GW blends a row instead of one a pixel.
@@ -1238,6 +1276,30 @@ mod tests {
                     let sum: i32 = (-20..=20).map(|d| noise(x as i32 + d, y as i32, 7)).sum();
                     assert_eq!(i32::from(a), ((sum * k) >> 10).clamp(-127, 127), "{x} {y}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn round_a_map_its_rows_are_the_whole_backdrops() {
+        for style in Style::ALL {
+            for light in [false, true] {
+                let b = Backdrop {
+                    style,
+                    light,
+                    tint: crate::kit::tint::NOTES,
+                    lightness: 70,
+                    streaks: 50,
+                };
+                let mut whole = vec![0u16; W * H];
+                paint(&mut whole, b);
+                let mut n = 0;
+                rows_round(b, 70..532, |y, row| {
+                    assert!(!(70..532).contains(&y), "{style:?}: row {y}");
+                    assert!(row[..] == whole[y * W..(y + 1) * W], "{style:?}: row {y}");
+                    n += 1;
+                });
+                assert_eq!(n, H - 462);
             }
         }
     }
@@ -1501,6 +1563,35 @@ mod tests {
     /// both ends the looks' limits hold (a white title's 3:1 on the dark
     /// look, the light look neither glaring nor murky); 50 is the style
     /// exactly as drawn.
+    /// R1016 (the owner, os-slim kit: "lightmode app background lightness
+    /// should be able to get darker then it currently can"): the light
+    /// look at Lightness 0, every style and tint, under 62% of its light
+    /// as drawn (it was ~70%), and still over 40% (a light look).
+    #[test]
+    fn the_light_look_goes_darker_at_lightness_0() {
+        let mean = |b: Backdrop| {
+            let mut px = vec![0u16; W * H];
+            paint(&mut px, b);
+            px.iter().map(|&p| lum(p)).sum::<i32>() / px.len() as i32
+        };
+        for style in Style::ALL {
+            for tint in TINTS {
+                let b = |lightness| Backdrop {
+                    tint,
+                    light: true,
+                    style,
+                    lightness,
+                    streaks: 50,
+                };
+                let (dark, drawn) = (mean(b(0)), mean(b(LIGHTNESS)));
+                assert!(
+                    dark * 100 < drawn * 62 && dark * 100 > drawn * 40,
+                    "{style:?} {tint:08X}: {dark} at 0 of {drawn} as drawn"
+                );
+            }
+        }
+    }
+
     #[test]
     fn lightness_moves_the_whole_picture_and_keeps_its_contrast() {
         let patches = |b: Backdrop| {
@@ -1576,7 +1667,7 @@ mod tests {
                     let (low, high) = (at(0), at(100));
                     if light {
                         assert!(
-                            low.iter().all(|p| p.0 > 80) && high.iter().all(|p| p.0 < 236),
+                            low.iter().all(|p| p.0 > 48) && high.iter().all(|p| p.0 < 236),
                             "{style:?} {tint:08X}: {:?} .. {:?}",
                             low.iter().map(|p| p.0).min(),
                             high.iter().map(|p| p.0).max()

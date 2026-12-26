@@ -114,7 +114,7 @@ from its users.
 | `0x1C` | `0x0001` | Wi-Fi power sequence step 2 | `pcc_socket`, `tiacxwln` | likely | D; C |
 | `0x1C` | `0x0002` | **Audio codec (WM8750) power** | `wavedev` | **confirmed** | D; P (set by Windows Mobile while audio plays; RetroPane's sound with it set, 2026-10-18) |
 | `0x1C` | `0x0008` | **USB / dock** (AxDroid: "USB power?"): Windows Mobile's shadow read `0x1C` = `000F` docked and `0007` out of the dock, the same session (`rp-wmtones` runs 2 and 3, 2026-10-18) | `usbfndrv` | likely (one observation) | D; C; P |
-| `0x1E` | `0x0001`-`0x0004` | **the TSC2046 AUX input's analog switch** (REA #35, 2026-10-30): `battdrvr` sets these three bits (shadow slot 8, `0x023e2d18`, read from the machine code: the decompiler dropped the masks), waits 100 ms, then reads AUX (`0xE4`/`0xE5`). Its five settings, by what Dell does with each: `0,1,0` (bits 1, 2, 4 = 0, 1, 0) **the battery thermistor**; `0,0,0` the battery voltage (x 1.5); `1,0,0` the battery current; `1,1,0` the battery-type resistor (three types and "none"); `0,1,1` read, use not found. **Measured on the X51v (wifistart-104/106, 2026-12-09):** AUX as Dell reads it (`0xE4`) at settings 0/1/2/3/6: on battery 3581 (3.93 V x 1.5), 1047-1225 (the current: 342-359 mA by Dell's scale, the raw in tenths of a mV x 0.04019), 755, 497, 755; on the dock's power (its power cable in) 3791, **0** (the current line reads only what the battery gives; the dock's USB cable alone leaves it reading, wifistart-106), 721, 505, 721. Setting 6 reads as setting 2 | `battdrvr` | confirmed (switching and the voltage, current and resistor readings); setting 6's signal unknown | D; P |
+| `0x1E` | `0x0001`-`0x0004` | **the TSC2046 AUX input's analog switch** (REA #35, 2026-10-30): `battdrvr` sets these three bits (shadow slot 8, `0x023e2d18`, read from the machine code: the decompiler dropped the masks), waits 100 ms, then reads AUX (`0xE4`/`0xE5`). Its five settings, by what Dell does with each: `0,1,0` (bits 1, 2, 4 = 0, 1, 0) **the battery thermistor**; `0,0,0` the battery voltage (x 1.5); `1,0,0` the battery current; `1,1,0` the battery-type resistor (three types and "none"); `0,1,1` read, use not found. **Measured on the X51v (wifistart-104/106, 2026-12-09):** AUX as Dell reads it (`0xE4`) at settings 0/1/2/3/6: on battery 3581 (3.93 V x 1.5), 1047-1225 (the current: 730-854 mA, 1.05 mV for each mA; read as 342-359 until 2026-12-25 by the wrong scale, battery.md "The current's scale"), 755, 497, 755; on the dock's power (its power cable in) 3791, **0** (the current line reads only what the battery gives; the dock's USB cable alone leaves it reading, wifistart-106), 721, 505, 721. Setting 6 reads as setting 2 | `battdrvr` | confirmed (switching and the voltage, current and resistor readings); setting 6's signal unknown | D; P |
 | `0x1E` | `0x0008` | write 1 to enable the LCD-type readout | `AximSDK`, `Backlight`, `battdrvr`, `ddi` | likely | C; D |
 | `0x1E` (read) | `0x0003` | **LCD type**: 0 = 3.7" Sharp, 1 = 3.5" Sharp, 2 = 3.7" Samsung, 3 = 3.5" Sharp. Even = VGA (X50v/X51v), odd = QVGA | `AximSDK` | confirmed | C; A; P (reads 3.7" Sharp VGA on the owner's X51v) |
 
@@ -186,6 +186,24 @@ handle every pending bit, and write the handled bits back in one store, so no bi
 the edge-triggered line (with GPIO13 held high by a second pending bit, the next rising edge
 never comes: a bit Dell left set would be stranded until another source fired). Step 3 (R24)
 proves it on the X51v: a CF pull, then `0x0002` written to `0x00`, GPIO13 watched to drop.
+
+**The interrupt mask is `0x02`, 1 = off (read from Dell's kernel, 2026-12-25; D, code):**
+- At a cold start (`0x8c247f54`) the kernel writes `0x02` = `0x3FF` (all ten off) and `0x00` =
+  `0x3FF` (all acknowledged). Its shadow is the shared table's first slot (`0xAC001320`), the
+  software mask the handler above removes from what it reads.
+- Before suspend (`0x8c2520f0`) it writes `0x00` = `0x3FF`, then `0x02` = `0x2FD`: only bit 1
+  (CF card) and bit 8 (keypad/power) stay able to raise GPIO13.
+- So `0x02` bit 6 (`0x0040`), "Wi-Fi power sequence step 1" in the table above, is **pending
+  flag 6's mask**, not a power switch (likely: the same register, the same bit order).
+- The other outputs' cold-start values, all from the same function: `0x12`, `0x14`, `0x16`,
+  `0x18`, `0x1C`, `0x1E` = 0 and `0x1A` = 6. A resume that finds the CPLD without power would
+  start from these, then the shadow (ADR-0031 D3).
+
+**Where the interrupt would pay (R24, Claude's call, 2026-12-25):** the CF slot is polled only by
+the loader (50 ms, one CPLD read, on the dock's power). The OS never polls it, and takes the power
+button and the keypad by their own interrupts, so GPIO13 in place of the poll saves no battery
+today. The loader's proven poll stays; the first OS part that watches the slot takes GPIO13 from
+the start (`Cpld::pending`, `acknowledge`), with `0x02` as its mask.
 
 ## Sequences
 

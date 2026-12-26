@@ -100,23 +100,19 @@ impl<K> Found<K> {
     }
 }
 
-/// Android's interop list, packed (`cargo xtask devdb`), on the card.
-pub const QUIRKS_PATH: &str = "RetroPane/bt/quirks.rpdb";
+/// The emulated headset (02:52:50:53): no HF indicators and no AVRCP, in
+/// [`rp_devdb::quirks_in`]'s form. Only the Bluetooth test images hold it.
+static HEADSET_ROW: [u8; 10] = {
+    let b = (rp_devdb::quirk::NO_ABSOLUTE_VOLUME | rp_devdb::quirk::NO_HF_INDICATORS).to_le_bytes();
+    [1, b[0], b[1], b[2], 3, 0x02, 0x52, 0x50, 0x53, 0]
+};
 
 /// The quirks Android's interop list knows for `f` (and its Device ID
-/// `ids`, where read), the list streamed from the card ([`QUIRKS_PATH`]),
-/// each named in the log; 0 with no list or none known. Android reads the
-/// same list at pairing; ours carries only its classic Bluetooth rows.
+/// `ids`, where read), each named in the log; 0 with none known. Android
+/// reads the same list at pairing; ours carries only its classic Bluetooth
+/// rows. For the test images: the emulated headset's own row too.
 #[inline(never)]
-pub fn quirks<K>(
-    out: &mut dyn Write,
-    port: &mut Uart,
-    f: &Found<K>,
-    ids: Option<(u16, u16)>,
-) -> u32 {
-    let Some(mut card) = port.card() else {
-        return 0;
-    };
+pub fn quirks<K>(out: &mut dyn Write, f: &Found<K>, ids: Option<(u16, u16)>) -> u32 {
     let mut addr = f.addr;
     // ours least significant byte first (HCI's order), the list's most
     addr.reverse();
@@ -126,31 +122,19 @@ pub fn quirks<K>(
         ids,
         maker: None,
     };
-    let mut feed = |g: &mut dyn FnMut(&[u8])| card.stream(QUIRKS_PATH, g);
-    match rp_devdb::quirks_streamed(&mut feed, &known) {
-        Ok(0) => {
-            let _ = writeln!(out, "  no known quirks (Android's list)");
-            0
-        }
-        Ok(bits) => {
-            let _ = write!(out, "  known quirks (Android's list):");
-            for (i, n) in rp_devdb::quirk::NAMES.iter().enumerate() {
-                if bits & 1 << i != 0 {
-                    let _ = write!(out, " {n};");
-                }
-            }
-            let _ = writeln!(out);
-            bits
-        }
-        Err(rp_devdb::Error::Read) => {
-            let _ = writeln!(out, "  no quirk list on the card ({QUIRKS_PATH})");
-            0
-        }
-        Err(e) => {
-            let _ = writeln!(out, "  the quirk list ({QUIRKS_PATH}) refused: {e:?}");
-            0
+    let bits = rp_devdb::quirks(&known) | rp_devdb::quirks_in(&HEADSET_ROW, &known);
+    if bits == 0 {
+        let _ = writeln!(out, "  no known quirks (Android's list)");
+        return 0;
+    }
+    let _ = write!(out, "  known quirks (Android's list):");
+    for (i, n) in rp_devdb::quirk::NAMES.iter().enumerate() {
+        if bits & 1 << i != 0 {
+            let _ = write!(out, " {n};");
         }
     }
+    let _ = writeln!(out);
+    bits
 }
 
 /// What one packet from the radio brought.

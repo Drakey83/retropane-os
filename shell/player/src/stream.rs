@@ -8,8 +8,8 @@
 //! through Windows Media's own server protocol and buffered for seconds
 //! before a sound; Linux players hand the URL to a library that follows
 //! any redirect anywhere and grows its buffers as the server pleases. Ours
-//! asks HTTP/1.0 (never chunked), follows at most two redirects and only
-//! to plain HTTP, removes the metadata from the sound where it lies (no
+//! asks HTTP/1.0 (never chunked), follows at most five redirects (from TLS
+//! to plain HTTP only for a radio station's sound), removes the metadata from the sound where it lies (no
 //! second buffer, no copy), and gives the player the first byte as it
 //! comes: the decoder's own frame search is the only wait.
 //!
@@ -21,8 +21,18 @@
 //! home, Tailscale and link-local addresses never go to it
 //! ([`never_proxied`]), so LegacySync near or away needs no exceptions.
 
-/// The longest URL taken (Icecast's are under 100).
-pub const URL_MAX: usize = 200;
+/// The longest URL taken. Icecast's own are under 100, but a redirect
+/// can carry a signed token (today-0269, the owner's "some radio stations
+/// still arent loading": zeno.fm's 302 to surfernetwork was 303 bytes,
+/// cut at the old 200, its token broken, the next server bouncing the
+/// X51v on and the station failing as NoAnswer).
+pub const URL_MAX: usize = 512;
+/// A host's name at most (the parser takes 252: DNS's 253 less the dot).
+pub const HOST_MAX: usize = 256;
+/// Redirects followed at most (R1060: a station's own, then its CDN's
+/// token hop, then a node: curl allows 50, browsers 20; five stops a loop
+/// within a second or two of the dock's round trips).
+const REDIRECTS: u8 = 5;
 /// The answer's head read at most (a station's is under 1 KB).
 pub const HEAD_MAX: usize = 2048;
 /// The song title kept from the metadata.
@@ -104,8 +114,10 @@ pub fn never_proxied(host: &str) -> bool {
             (10 | 127, _) | (169, 254) | (192, 168) | (172, 16..=31) | (100, 64..=127)
         );
     }
+    let h = host.as_bytes();
     let low = |end: &str| {
-        host.len() >= end.len() && host[host.len() - end.len()..].eq_ignore_ascii_case(end)
+        let at = h.len().checked_sub(end.len());
+        at.is_some_and(|i| h[i..].eq_ignore_ascii_case(end.as_bytes()))
     };
     !host.contains('.') || low(".local") || low(".ts.net") || low(".localhost")
 }
@@ -193,29 +205,35 @@ impl<'a> Url<'a> {
         if s.is_empty() || s.len() > URL_MAX {
             return Err(Bad::Form);
         }
-        let low = |p: &str| s.len() >= p.len() && s[..p.len()].eq_ignore_ascii_case(p);
+        // Cut with `get` and searched as bytes: a `str` index or search
+        // brings 6 KB of Unicode tables and code for text that is ASCII.
+        let b = s.as_bytes();
+        let low = |p: &str| {
+            b.get(..p.len())
+                .is_some_and(|b| b.eq_ignore_ascii_case(p.as_bytes()))
+        };
         let secure = low("https://");
         let rest = if low("http://") {
-            &s[7..]
+            s.get(7..).ok_or(Bad::Form)?
         } else if secure {
-            &s[8..]
-        } else if s.contains("://") {
+            s.get(8..).ok_or(Bad::Form)?
+        } else if b.windows(3).any(|w| w == b"://") {
             return Err(Bad::NotHttp);
         } else {
             s
         };
         let (auth, path) = rest
             .find('/')
-            .map_or((rest, "/"), |i| (&rest[..i], &rest[i..]));
-        let (host, port) = match auth.rfind(':') {
-            Some(i) => {
-                let p = &auth[i + 1..];
+            .and_then(|i| rest.split_at_checked(i))
+            .unwrap_or((rest, "/"));
+        let (host, port) = match auth.rsplit_once(':') {
+            Some((host, p)) => {
                 let port = p
                     .parse::<u16>()
                     .ok()
                     .filter(|&n| n > 0 && !p.starts_with('+'))
                     .ok_or(Bad::Form)?;
-                (&auth[..i], port)
+                (host, port)
             }
             None => (auth, if secure { 443 } else { 80 }),
         };
@@ -306,6 +324,11 @@ pub struct Head {
     pub name: Option<(u16, u16)>,
     /// The head's length with its blank line: the body starts here.
     pub len: u16,
+    /// The body is a playlist or a page, never sound (R1060, the owner's
+    /// "some radio stations still arent loading": 7% of the most played
+    /// answer 200 with an HLS playlist the directory doesn't mark, and
+    /// its words went to the decoder as silence).
+    pub listing: bool,
 }
 
 impl Head {
@@ -362,6 +385,8 @@ impl Head {
                 h.location = span;
             } else if key.eq_ignore_ascii_case(b"icy-name") {
                 h.name = span;
+            } else if key.eq_ignore_ascii_case(b"content-type") {
+                h.listing = listing(val);
             }
         }
         Some(Ok(h))
@@ -372,6 +397,14 @@ impl Head {
     pub const fn redirect(&self) -> bool {
         matches!(self.status, 301 | 302 | 303 | 307 | 308)
     }
+}
+
+/// Whether a `Content-Type` is a playlist (HLS's, M3U's, PLS's) or a page:
+/// a body with no sound in it.
+fn listing(v: &[u8]) -> bool {
+    let t = v.split(|&c| c == b';').next().unwrap_or(&[]).trim_ascii();
+    let has = |w: &[u8]| t.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w));
+    has(b"mpegurl") || has(b"scpls") || has(b"text/html")
 }
 
 /// The end of a head (after its blank line, CRLF or a bare LF's), if it
@@ -463,7 +496,7 @@ impl Icy {
         w
     }
 
-    /// `StreamTitle='...';` from the block just read, printable only.
+    /// `StreamTitle='...';` from the block just read, whole characters.
     fn read_block(&mut self) {
         let b = &self.block[..usize::from(self.block_n)];
         let key = b"StreamTitle='";
@@ -476,13 +509,24 @@ impl Icy {
             .position(|w| w == b"';")
             .or_else(|| v.iter().rposition(|&c| c == b'\''))
             .unwrap_or(v.len());
+        // its own script kept (R1013: Nightwave Plaza's Japanese titles
+        // were cut to ASCII and read as "tapes -  $"): whole UTF-8
+        // characters that fit, controls left out
+        let v = &v[..end];
+        let ok = match core::str::from_utf8(v) {
+            Ok(s) => s,
+            Err(e) => core::str::from_utf8(&v[..e.valid_up_to()]).unwrap_or(""),
+        };
         let mut t = [0u8; TITLE_MAX];
         let mut n = 0;
-        for &c in &v[..end] {
-            if n < TITLE_MAX && (c.is_ascii_graphic() || c == b' ') {
-                t[n] = c;
-                n += 1;
+        for c in ok.chars().filter(|c| !c.is_control()) {
+            let mut four = [0u8; 4];
+            let b = c.encode_utf8(&mut four).as_bytes();
+            if n + b.len() > TITLE_MAX {
+                break;
             }
+            t[n..n + b.len()].copy_from_slice(b);
+            n += b.len();
         }
         if t[..n] != self.title[..usize::from(self.title_n)] {
             (self.title, self.title_n, self.changed) = (t, n as u8, true);
@@ -514,8 +558,22 @@ const QUIET_MS: u64 = 15_000;
 /// How long LegacySync's answer on the home network is waited for (its call
 /// goes out three times in it).
 const FIND_MS: u64 = 500;
-/// Times a dropped station is asked again.
-const RETRIES: u8 = 3;
+/// The same over the dock, counted from the call's going (R1033): the
+/// relay waits 1.5 s for LegacySync's answer before it says none.
+const DOCK_FIND_MS: u64 = 2_000;
+/// How long the dock's call may wait for the relay pass to take it.
+const DOCK_HOLD_MS: u64 = 8_000;
+/// Times a dropped station is asked again, each after [`BACK_MS`] doubled
+/// from the second (0, 1, 2, 4, 8, 16 s: ~31 s for it to come back). It was
+/// 3 at once: R1012 (run today-0239, Nightwave Plaza behind nginx) went
+/// quiet 3.2 s, reconnected, proved its name and was refused at once, the
+/// gateway's answer while the station behind it starts again.
+const RETRIES: u8 = 6;
+/// The wait before the second try, doubled each try after.
+const BACK_MS: u64 = 1_000;
+/// A closed line's last bytes given this long to come out of the tunnel
+/// (its worker deciphers a head in well under 100 ms on the X51v).
+const LAST_MS: u64 = 1_500;
 /// Station names kept.
 const NAME_MAX: usize = 48;
 
@@ -619,6 +677,11 @@ pub trait Tunnel {
     fn read(&mut self, out: &mut [u8]) -> Result<usize, Broken>;
 }
 
+/// A TLS alert's record (RFC 8446 5.1): as a server's very first byte, it
+/// turned our hello down. A connection that only dropped, or one refused
+/// after the server began, isn't that.
+const REFUSAL: u8 = 21;
+
 /// Why a [`Tunnel`] ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Broken {
@@ -675,12 +738,26 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     /// R932: the dock's way failed (its call unanswered, its stream broken):
     /// the near call over Wi-Fi next, before the far way.
     aired: bool,
+    /// R1033: when the dock's call was queued (a relay that never takes it
+    /// is given up after [`DOCK_HOLD_MS`]).
+    queued: u64,
     /// The next tunnel's seed.
     seed: [u8; 32],
     /// The request is still to be sent (it waits for the server's proof).
     unasked: bool,
     /// Why the tunnel ended, once it has.
     broken: Option<Broken>,
+    /// When the line under the tunnel was first seen closed, its answer
+    /// not whole yet.
+    shut: Option<u64>,
+    /// The first byte the server sent on this connection over TLS (its
+    /// record's kind), 0 before any ([`REFUSAL`]).
+    spoke: u8,
+    /// A radio station Music plays ([`Station::radio`]): the only thing
+    /// ever asked without TLS after a refusal.
+    radio: bool,
+    /// It went on without TLS, not yet said ([`Station::went_plain`]).
+    plain: bool,
     phase: Phase,
     url: [u8; URL_MAX],
     url_n: usize,
@@ -694,6 +771,8 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     name_n: usize,
     redirects: u8,
     retries: u8,
+    /// No try before this (ms; [`BACK_MS`]).
+    not_before: u64,
     /// Whether the link has an address.
     up: bool,
     /// Sound read since the last step (its time kept there).
@@ -748,9 +827,14 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             called: [0; rp_hublink::near::NONCE],
             far: false,
             aired: false,
+            queued: 0,
             seed: [0; 32],
             unasked: false,
             broken: None,
+            shut: None,
+            spoke: 0,
+            radio: false,
+            plain: false,
             phase: Phase::Idle,
             url: [0; URL_MAX],
             url_n: 0,
@@ -762,6 +846,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             name_n: 0,
             redirects: 0,
             retries: 0,
+            not_before: 0,
             up: false,
             fresh: false,
             held: false,
@@ -770,6 +855,24 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             via: false,
             opening: false,
         }
+    }
+
+    /// R1051: the side connection (covers and lists beside a playing
+    /// station): the same client, its dock pipe the second.
+    #[must_use]
+    pub const fn side(tls: T) -> Self {
+        let mut s = Self::with(tls);
+        s.net = crate::dock::Net::second([0; 6]);
+        s
+    }
+
+    /// R1051: whether this connection has TLS, or will once it connects
+    /// (the device has one TLS session: the side connection waits for it,
+    /// and gives it up to a station that wants it).
+    #[must_use]
+    pub fn wants_tls(&self) -> bool {
+        !matches!(self.phase, Phase::Idle | Phase::Failed(_))
+            && (self.near_by || self.url().is_some_and(|u| u.secure))
     }
 
     /// Connections answered so far: one more each time the stream starts
@@ -820,6 +923,15 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.net
             .tcp(sock)
             .is_some_and(|mut t| t.room() >= b.len() && t.write(b) == b.len())
+    }
+
+    /// A station that failed asked afresh, as when it was opened (R1033:
+    /// today-0245's failed for good, Music's asks after it unheard).
+    pub fn revive(&mut self) {
+        if let Phase::Failed(_) = self.phase {
+            (self.retries, self.not_before, self.far, self.aired) = (0, 0, false, false);
+            self.phase = Phase::Want { since: None };
+        }
     }
 
     /// The connection dropped and asked again (what came wasn't what it
@@ -900,10 +1012,24 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         let s = s.trim().as_bytes();
         self.url[..s.len()].copy_from_slice(s);
         (self.url_n, self.redirects, self.retries, self.name_n) = (s.len(), 0, 0, 0);
+        self.not_before = 0;
         self.icy = Icy::new(0);
         (self.held, self.far, self.aired) = (false, false, false);
+        self.radio = false;
         self.phase = Phase::Want { since: None };
         Ok(())
+    }
+
+    /// What was just opened is a radio station for Music, which may play
+    /// without TLS if its server refuses it (R1084).
+    pub const fn radio(&mut self) {
+        self.radio = true;
+    }
+
+    /// Whether the station has just gone on without TLS, once each time:
+    /// for the run's log (R1084).
+    pub const fn went_plain(&mut self) -> bool {
+        core::mem::replace(&mut self.plain, false)
     }
 
     /// The station stopped (its connection closed).
@@ -968,7 +1094,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         if !self.secure {
             return self.net.tcp(sock).map_or(0, |mut t| t.read(out));
         }
-        for _ in 0..4 {
+        let mut more = true;
+        for _ in 0..5 {
             match tunnel!(self).read(out) {
                 Ok(0) => {}
                 Ok(n) => return n,
@@ -977,9 +1104,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     return 0;
                 }
             }
-            if !self.carry(sock) {
+            if !more {
                 break;
             }
+            // (what came with the server's goodbye is read once more:
+            // R1106)
+            more = self.carry(sock);
         }
         0
     }
@@ -1000,6 +1130,9 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         let room = by.room();
         let n = if room.is_empty() { 0 } else { t.read(room) };
+        if n > 0 && self.spoke == 0 {
+            self.spoke = room[0];
+        }
         if n > 0
             && let Err(w) = by.received(n)
         {
@@ -1015,7 +1148,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         (self.near_by, self.opening) = (false, false);
         self.net.hush();
-        (self.unasked, self.broken) = (false, None);
+        (self.unasked, self.broken, self.shut) = (false, None, None);
         if let Phase::Head { sock, .. } | Phase::Body { sock, .. } = self.phase {
             if let Some(mut t) = self.net.tcp(sock) {
                 t.close();
@@ -1047,8 +1180,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// The stream asked again, if retries are left (else `why`).
     fn again(&mut self, why: Why, now: u64) {
         if self.net.dock {
-            // R932: the dock's way broke: over the air next, near first
-            self.aired = true;
+            // R932: the dock's way broke: over the air next, near first; with
+            // no Wi-Fi the dock again (R1061: it never was, so the music
+            // stayed off till the app asked anew)
+            self.aired = self.up;
         } else {
             // (found here but not got through to: the long way, if it has one)
             self.far = self.near_by
@@ -1057,6 +1192,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         self.drop_sock();
         if self.retries < RETRIES {
+            self.not_before = match self.retries {
+                0 => now,
+                n => now + (BACK_MS << (n - 1)),
+            };
             self.retries += 1;
             self.phase = Phase::Want { since: Some(now) };
         } else {
@@ -1071,6 +1210,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     pub fn step(&mut self, now: u64, draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
         match self.phase {
             Phase::Idle | Phase::Failed(_) => {}
+            Phase::Want { .. } if now < self.not_before => {}
             Phase::Want { since } => {
                 let since = since.unwrap_or(now);
                 self.phase = Phase::Want { since: Some(since) };
@@ -1078,8 +1218,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 // near call first, as on the home network); Wi-Fi away
                 let dock =
                     self.net.pipe.docked && !self.far && !self.aired && self.home_key().is_some();
-                self.net.dock = dock;
-                if !self.up && !dock {
+                // R1046 (the owner, 2026-12-24, today-0263: the radio dead
+                // on the dock, Wi-Fi off): an internet address with no
+                // Wi-Fi goes over the dock, the relay dialing its host
+                let dial = self.net.pipe.docked && !self.up && self.home_key().is_none();
+                self.net.dock = dock || dial;
+                if !self.up && !dock && !dial {
                     if now.saturating_sub(since) > LINK_MS {
                         self.fail(Why::NoWifi);
                     }
@@ -1098,7 +1242,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     return self.fail(Why::BadUrl);
                 };
                 let (ip, port, secure) = (u.ipv4(), u.port, u.secure);
-                let mut host = [0u8; URL_MAX];
+                let mut host = [0u8; HOST_MAX];
                 let hl = u.host.len();
                 host[..hl].copy_from_slice(u.host.as_bytes());
                 if let Some(key) = self.home_key() {
@@ -1107,6 +1251,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                         self.called.copy_from_slice(&d()[..16]);
                         let call = rp_hublink::near::call(&self.called);
                         self.net.call(&call, dport, rp_hublink::near::PORT);
+                        self.queued = now;
                         self.phase = Phase::Find {
                             since: now,
                             port: tport,
@@ -1117,6 +1262,13 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     if !secure {
                         return self.fail(Why::NoAnswer);
                     }
+                }
+                if dial {
+                    self.via = false;
+                    if !self.net.dial(&host[..hl]) {
+                        return self.fail(Why::BadUrl);
+                    }
+                    return self.connect([0; 4], port, tport, iss, now);
                 }
                 // through the network's proxy, unless it's a host near by
                 let direct = never_proxied(core::str::from_utf8(&host[..hl]).unwrap_or(""));
@@ -1150,6 +1302,21 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     }
                 }
             }
+            // R1033 (today-0245): the dock's call waits for the relay pass
+            // to take it (a question in flight, a forecast owed: seconds);
+            // its clock starts when it goes, so a busy relay is not a
+            // LegacySync that didn't answer
+            Phase::Find { port, iss, .. }
+                if self.net.dock
+                    && self.net.pipe.unsent()
+                    && now.saturating_sub(self.queued) < DOCK_HOLD_MS =>
+            {
+                self.phase = Phase::Find {
+                    since: now,
+                    port,
+                    iss,
+                };
+            }
             Phase::Find { since, port, iss } => {
                 if let Some((ip, m, n)) = self.net.heard()
                     && let Some(key) = self.home_key()
@@ -1158,7 +1325,9 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     self.net.hush();
                     self.near_by = true;
                     self.connect(ip, to, port, iss, now);
-                } else if now.saturating_sub(since) > FIND_MS {
+                } else if now.saturating_sub(since)
+                    > if self.net.dock { DOCK_FIND_MS } else { FIND_MS }
+                {
                     self.net.hush();
                     // R932 (the owner, 2026-12-21: "its also connected to
                     // the WIFI so why does that not work on the dock??"):
@@ -1216,9 +1385,9 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             return self.fail(Why::NoWifi);
         };
         (self.head_n, self.pend) = (0, 0);
-        (self.unasked, self.broken) = (true, None);
+        (self.unasked, self.broken, self.spoke) = (true, None, 0);
         self.phase = Phase::Head { sock, since: now };
-        let mut host = [0u8; URL_MAX];
+        let mut host = [0u8; HOST_MAX];
         let (secure, hl) = self.url().map_or((false, 0), |u| {
             host[..u.host.len()].copy_from_slice(u.host.as_bytes());
             (u.secure, u.host.len())
@@ -1279,7 +1448,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         (self.opening, self.head_n, self.pend) = (false, 0, 0);
         (self.secure, self.unasked) = (true, true);
-        let mut host = [0u8; URL_MAX];
+        let mut host = [0u8; HOST_MAX];
         let hl = self.url().map_or(0, |u| {
             host[..u.host.len()].copy_from_slice(u.host.as_bytes());
             u.host.len()
@@ -1299,7 +1468,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     // cold (parsing, setup): built small (H1 made room, ADR-0005)
     #[cfg_attr(target_os = "none", optimize(size))]
     fn ask(&mut self, sock: Sock) {
-        let mut req = [0u8; 512];
+        let mut req = [0u8; URL_MAX + 256];
         let proxied = self.via && !self.secure;
         let n = self.url().map_or(0, |u| u.request_via(&mut req, proxied));
         let sent = match self.secure {
@@ -1318,6 +1487,54 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         if !sent {
             self.fail(Why::BadUrl);
         }
+    }
+
+    /// Whether this address may be left for one without TLS (`to`): a
+    /// radio station's only, never from LegacySync's or to it.
+    fn may_go_plain(&self, to: &[u8]) -> bool {
+        self.radio
+            && !self.near_by
+            && !crate::hub::is_hub(&self.url[..self.url_n])
+            && !crate::hub::is_hub(to)
+    }
+
+    /// The station's address made its plain `http://` one, after its server
+    /// refused our hello (R1084, the owner, 2026-12-24: "Yes, play them":
+    /// servers with only the key exchange TLS 1.3 dropped, which play
+    /// without TLS). Whether it has one: never LegacySync's (its key is in
+    /// the address), never a port of its own (only 443 has a known plain
+    /// twin, 80), and never one with words after a `?` or a name before an
+    /// `@`, which can be a listener's own key. A server that failed to prove its name never comes here.
+    // cold: built small
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn unsecured(&mut self) -> bool {
+        if !self.may_go_plain(b"") {
+            return false;
+        }
+        let mut to = [0u8; URL_MAX];
+        let n = match self.url() {
+            Some(u)
+                if u.secure
+                    && u.port == 443
+                    && !self.url[..self.url_n].contains(&b'?')
+                    && !self.url[..self.url_n].contains(&b'@') =>
+            {
+                let mut n = 0;
+                for part in ["http://", u.host, u.path] {
+                    // (never longer than the `https://` one it came from,
+                    // but for a path left off)
+                    let Some(at) = to.get_mut(n..n + part.len()) else {
+                        return false;
+                    };
+                    at.copy_from_slice(part.as_bytes());
+                    n += part.len();
+                }
+                n
+            }
+            _ => return false,
+        };
+        (self.url, self.url_n, self.plain) = (to, n, true);
+        true
     }
 
     fn head(&mut self, sock: Sock, since: u64, now: u64) {
@@ -1342,15 +1559,29 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             };
             self.head[self.head_n..self.head_n + n].copy_from_slice(&head[..n]);
             self.head_n += n;
-            match self.broken {
+            // R1106 (the X51v, today-0276: Dance Wave's 302 thrown away
+            // three times, its server closing right after it): over only
+            // once all it said is read
+            let broken = self.broken.filter(|&b| n == 0 || b != Broken::Lost);
+            match broken {
                 Some(Broken::Untrusted) => return self.fail(Why::Untrusted),
+                Some(Broken::Lost) if self.spoke == REFUSAL && self.unsecured() => {
+                    self.drop_sock();
+                    self.phase = Phase::Want { since: Some(now) };
+                    return;
+                }
                 Some(Broken::Lost) => return self.again(Why::NoAnswer, now),
                 None => {}
             }
         } else {
             self.head_n += t.read(&mut self.head[self.head_n..]);
         }
-        let closed = self.net.tcp(sock).is_none_or(|mut t| t.gone());
+        let mut closed = self.net.tcp(sock).is_none_or(|mut t| t.gone());
+        if self.secure {
+            // (the line closed, its last bytes still being deciphered: the
+            // tunnel says when it is over, or this long after)
+            closed = closed && now.saturating_sub(*self.shut.get_or_insert(now)) > LAST_MS;
+        }
         let h = match Head::read(&self.head[..self.head_n]) {
             None if closed => return self.again(Why::NoAnswer, now),
             None if now.saturating_sub(since) > HEAD_MS => return self.again(Why::NoAnswer, now),
@@ -1363,14 +1594,25 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 return self.fail(Why::NoAnswer);
             };
             let (s, e) = (usize::from(s), usize::from(e));
+            // (R1060: never cut: a cut address is another's, its token
+            // broken; one too long is said as such)
+            if e - s > URL_MAX {
+                return self.fail(Why::BadUrl);
+            }
             let mut to = [0u8; URL_MAX];
-            let n = (e - s).min(URL_MAX);
+            let n = e - s;
             to[..n].copy_from_slice(&self.head[s..s + n]);
             let ok = core::str::from_utf8(&to[..n]).ok().map(Url::parse);
             return match ok {
-                // never from TLS to a station without it
-                Some(Ok(u)) if self.secure && !u.secure => self.fail(Why::Secure),
-                Some(Ok(_)) if self.redirects < 2 => {
+                // Never from TLS to a server without it, but for a radio
+                // station's sound: its own server, its name proved, says
+                // where it plays (R1106; the owner, 2026-12-24, of R1084's:
+                // "Yes, play them"). Never LegacySync's, never a picture's.
+                Some(Ok(u)) if self.secure && !u.secure && !self.may_go_plain(&to[..n]) => {
+                    self.fail(Why::Secure);
+                }
+                Some(Ok(u)) if self.redirects < REDIRECTS => {
+                    self.plain |= self.secure && !u.secure;
                     self.drop_sock();
                     self.url[..n].copy_from_slice(&to[..n]);
                     self.url_n = n;
@@ -1380,8 +1622,18 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 _ => self.fail(Why::NoAnswer),
             };
         }
+        // "try again shortly": a gateway whose station is starting again,
+        // a busy or slow server (RFC 9110 15.5.9, 15.5.21 / RFC 6585 4)
+        if matches!(h.status, 408 | 429 | 500 | 502 | 503 | 504) {
+            return self.again(Why::Refused(h.status), now);
+        }
         if h.status != 200 {
             return self.fail(Why::Refused(h.status));
+        }
+        // a playlist or a page: said as the server's "not a type this
+        // plays" (HTTP 415), never fed to the decoder as silence
+        if h.listing {
+            return self.fail(Why::Refused(415));
         }
         if let Some((s, e)) = h.name {
             let v = &self.head[usize::from(s)..usize::from(e)];
@@ -1529,6 +1781,31 @@ mod tests {
         assert_eq!(icy.strip(&mut b), 3);
     }
 
+    /// R1013 (run today-0239, Nightwave Plaza): a title in its own script
+    /// kept whole, as the station sent it (it was cut to ASCII: "tapes -
+    /// $"); one too long cut between characters, never inside one.
+    #[test]
+    fn a_station_s_title_keeps_its_own_script() {
+        let title = |t: &[u8]| {
+            let mut m = b"StreamTitle='".to_vec();
+            m.extend_from_slice(t);
+            m.extend_from_slice(b"';");
+            m.resize(m.len().div_ceil(16) * 16, 0);
+            let mut wire = std::vec![0u8; 8];
+            wire.push((m.len() / 16) as u8);
+            wire.extend_from_slice(&m);
+            let mut icy = Icy::new(8);
+            icy.strip(&mut wire);
+            icy.title().to_vec()
+        };
+        let plaza = "Mercury.wmv - MERCURY BUBBLES BLAST/返品不可";
+        assert_eq!(title(plaza.as_bytes()), plaza.as_bytes());
+        let long = "テープ".repeat(40);
+        let got = title(long.as_bytes());
+        assert!(got.len() <= TITLE_MAX && got.len() > TITLE_MAX - 3);
+        assert!(core::str::from_utf8(&got).is_ok(), "whole characters");
+    }
+
     // ---- the station end to end, against a hand-made network --------
 
     use rp_net::arp::{self, Arp};
@@ -1584,6 +1861,8 @@ mod tests {
         connect_reply: usize,
         /// The port dialed.
         dialed: u16,
+        /// Connections made.
+        syns: usize,
     }
 
     std::thread_local! {
@@ -1630,6 +1909,9 @@ mod tests {
         room: Vec<u8>,
         proved: bool,
         starts: u32,
+        /// Reads before what came is deciphered (its worker's time).
+        late: u32,
+        wait: u32,
     }
 
     impl Tunnel for Toy {
@@ -1637,12 +1919,14 @@ mod tests {
             true
         }
         fn start(&mut self, host: &str, seed: [u8; 32]) -> bool {
-            assert_eq!(host, "hub.example.org");
+            assert!(host.ends_with(".example.org"), "{host}");
             assert_ne!(seed, [0; 32], "a fresh seed");
             *self = Self {
                 out: HELLO.to_vec(),
                 room: std::vec![0; 300],
                 starts: self.starts + 1,
+                late: self.late,
+                wait: self.late,
                 ..Self::default()
             };
             true
@@ -1661,6 +1945,9 @@ mod tests {
         }
         fn received(&mut self, n: usize) -> Result<(), Broken> {
             self.held.extend_from_slice(&self.room[..n]);
+            if !self.proved && self.held[0] == REFUSAL {
+                return Err(Broken::Lost);
+            }
             if !self.proved && self.held.len() >= PROOF.len() {
                 if !self.held.starts_with(PROOF) {
                     return Err(Broken::Untrusted);
@@ -1677,7 +1964,11 @@ mod tests {
             Ok(self.proved)
         }
         fn read(&mut self, out: &mut [u8]) -> Result<usize, Broken> {
-            if !self.proved {
+            if !self.proved || self.held.is_empty() {
+                return Ok(0);
+            }
+            if self.wait > 0 {
+                self.wait -= 1;
                 return Ok(0);
             }
             let n = self.held.len().min(out.len());
@@ -1734,6 +2025,219 @@ mod tests {
         assert_eq!(run(PROOF, away, 300).1.now(), Now::Failed(Why::Secure));
     }
 
+    /// R1046 (the owner, 2026-12-24, today-0263: the radio dead on the dock
+    /// with Wi-Fi off): an internet station with no Wi-Fi is dialed over
+    /// the dock (the relay connects to its host), never waiting on
+    /// LegacySync.
+    #[test]
+    fn an_internet_station_with_no_wifi_is_dialed_over_the_dock() {
+        let mut st = Station::<8192, Toy>::with(Toy::default());
+        st.pipe().docked = true;
+        st.open(b"http://radio.example:8000/live").unwrap();
+        let mut d = || [7u8; 32];
+        st.step(0, Some(&mut d));
+        let mut q = [0u8; 600];
+        let n = st.pipe().ask(&mut q, false).expect("the dial goes");
+        assert_eq!(&q[..n], b"RPNET PIPE DIAL 8000 13\nradio.example");
+        assert!(!matches!(st.now(), Now::Failed(_)), "{:?}", st.now());
+        // opened: the request queued meanwhile goes next
+        st.pipe().answered(true, b"");
+        let n = st.pipe().ask(&mut q, false).expect("the request goes");
+        let sent = &q[..n];
+        assert!(sent.starts_with(b"RPNET PIPE DATA "), "{:?}", sent);
+        assert!(sent.windows(9).any(|w| w == b"GET /live"), "{:?}", sent);
+    }
+
+    /// R1084 (the owner, 2026-12-24, kit 13): a station whose server turns
+    /// our hello down is asked at its plain address, once and at once;
+    /// LegacySync's never is, nor a port of its own, a connection that only
+    /// dropped or a server with a false proof.
+    #[test]
+    fn a_station_that_refuses_our_hello_plays_without_tls() {
+        let run = |url: &str, first: &[u8], radio: bool| {
+            let mut st = Station::<8192, Toy>::with(Toy::default());
+            st.pipe().docked = true;
+            st.open(url.as_bytes()).unwrap();
+            if radio {
+                st.radio();
+            }
+            let mut d = || [7u8; 32];
+            let (mut q, mut sent) = ([0u8; 2048], Vec::new());
+            let mut dials = 0;
+            for ms in 0..60 {
+                st.step(ms * 10, Some(&mut d));
+                if let Some(n) = st.pipe().ask(&mut q, true) {
+                    let dial = q.starts_with(b"RPNET PIPE DIAL");
+                    dials += u32::from(dial);
+                    sent.extend_from_slice(&q[..n]);
+                    // (the first server's first words, after our hello)
+                    let hello = !dial && dials == 1;
+                    st.pipe().answered(true, if hello { first } else { b"" });
+                }
+            }
+            (String::from_utf8_lossy(&sent).into_owned(), st.now())
+        };
+        let alert = [REFUSAL, 3, 3, 0, 2, 2, 40];
+        for url in [
+            "https://radio.example.org/live",
+            "https://radio.example.org:443/live",
+        ] {
+            let (sent, now) = run(url, &alert, true);
+            assert!(sent.contains("RPNET PIPE DIAL 443 "), "{sent}");
+            assert!(sent.contains("RPNET PIPE DIAL 80 "), "{sent}");
+            assert!(sent.contains("GET /live HTTP/1.0"), "{sent}");
+            assert_eq!(now, Now::Connecting);
+        }
+        for (url, first, radio) in [
+            ("https://hub.example.org/link?k=secret", &alert[..], true),
+            ("https://radio.example.org:8443/live", &alert, true),
+            ("https://radio.example.org/live?token=secret", &alert, true),
+            ("https://covers.example.org/a.jpg", &alert, false),
+            ("https://radio.example.org/live", b"PR00F", true),
+            ("https://radio.example.org/live", b"", true),
+        ] {
+            let (sent, _) = run(url, first, radio);
+            assert!(!sent.contains("DIAL 80 "), "{url}: {sent}");
+            assert!(!sent.contains("GET "), "{url}: {sent}");
+        }
+    }
+
+    /// R1106 (the X51v, today-0276: Dance Wave and Radio Iran International
+    /// silent): a secure station's server says "it plays over there", at a
+    /// plain address, and closes at once: its words are read though the line
+    /// is gone before they are deciphered, and followed once. Only a radio
+    /// station's: a picture's, or LegacySync's, never leaves TLS.
+    #[test]
+    fn a_secure_station_sent_on_to_a_plain_one_plays() {
+        let run = |url: &str, to: &str, radio: bool, late: u32| {
+            let mut st = Station::<8192, Toy>::with(Toy {
+                late,
+                ..Toy::default()
+            });
+            st.pipe().docked = true;
+            st.open(url.as_bytes()).unwrap();
+            if radio {
+                st.radio();
+            }
+            let head = format!(
+                "HTTP/1.1 302 Found\r\nX: {}\r\nLocation: {to}\r\n\r\n<html>",
+                "a".repeat(600)
+            );
+            let mut said = xor(head.as_bytes());
+            let mut d = || [7u8; 32];
+            let (mut q, mut sent, mut dials) = ([0u8; 2048], Vec::new(), Vec::new());
+            for ms in 0..400 {
+                st.step(ms * 10, Some(&mut d));
+                let Some(n) = st.pipe().ask(&mut q, true) else {
+                    continue;
+                };
+                let ask = q[..n].to_vec();
+                sent.extend_from_slice(&ask);
+                if ask.starts_with(b"RPNET PIPE DIAL") {
+                    dials.push(String::from_utf8_lossy(&ask).into_owned());
+                    st.pipe().answered(true, b"");
+                } else if dials.len() > 1 {
+                    st.pipe().answered(true, b"");
+                } else if ask.windows(5).any(|w| w == HELLO) {
+                    st.pipe().answered(true, PROOF);
+                } else if said.is_empty() {
+                    // all said: the line closed
+                    st.pipe().answered(false, b"");
+                } else {
+                    let k = said.len().min(200);
+                    let part: Vec<u8> = said.drain(..k).collect();
+                    st.pipe().answered(true, &part);
+                }
+            }
+            (dials, String::from_utf8_lossy(&sent).into_owned(), st.now())
+        };
+        let plain = "http://stream1.example.org:8080/dance.mp3";
+        for late in [0, 1, 40] {
+            let (dials, sent, now) = run("https://radio.example.org/dance.mp3", plain, true, late);
+            assert_eq!(
+                dials.len(),
+                2,
+                "{late}: asked once, then where it said: {dials:?}"
+            );
+            assert!(dials[1].contains("DIAL 8080 "), "{late}: {dials:?}");
+            assert!(sent.contains("GET /dance.mp3 HTTP/1.0"), "{late}: {sent}");
+            assert_eq!(now, Now::Connecting, "{late}");
+        }
+        for (url, to, radio) in [
+            ("https://covers.example.org/a.jpg", plain, false),
+            ("https://hub.example.org/link?k=secret", plain, true),
+        ] {
+            let (dials, sent, now) = run(url, to, radio, 1);
+            assert_eq!(dials.len(), 1, "{url}: {dials:?}");
+            assert!(!sent.contains("GET "), "{url}: {sent}");
+            assert_eq!(now, Now::Failed(Why::Secure), "{url}");
+        }
+    }
+
+    /// R1060 (the owner, 2026-12-24: "some radio stations still arent
+    /// loading"; today-0269: zeno.fm's 302 carried a 303-byte address with
+    /// a signed token, cut at the old 200, so the next server bounced the
+    /// X51v on and the station failed): a redirect's long address is
+    /// followed whole, its token asked of the next server intact.
+    #[test]
+    fn a_redirects_long_signed_address_is_followed_whole() {
+        let mut st = Station::<8192, Toy>::with(Toy::default());
+        st.pipe().docked = true;
+        st.open(b"http://stream.zeno.example/v148h04dztzuv")
+            .unwrap();
+        let mut d = || [7u8; 32];
+        st.step(0, Some(&mut d));
+        let mut q = [0u8; 2048];
+        st.pipe().ask(&mut q, false).expect("the dial");
+        st.pipe().answered(true, b"");
+        st.pipe().ask(&mut q, false).expect("the request");
+        // a token as long as zeno's (303 bytes in all)
+        let token = "e".repeat(260);
+        let to = format!("http://stream-204.surfer.example/v148h04dztzuv?zt={token}");
+        assert!(to.len() > 300, "{}", to.len());
+        let head = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\n\r\n");
+        st.pipe().answered(true, head.as_bytes());
+        let mut sent = std::vec::Vec::new();
+        for ms in 1..40 {
+            st.step(ms * 50, Some(&mut d));
+            if let Some(n) = st.pipe().ask(&mut q, true) {
+                sent.extend_from_slice(&q[..n]);
+                st.pipe().answered(true, b"");
+            }
+        }
+        let sent = std::string::String::from_utf8_lossy(&sent);
+        assert!(
+            sent.contains("stream-204.surfer.example"),
+            "the next server dialed: {sent}"
+        );
+        assert!(
+            sent.contains(&format!("GET /v148h04dztzuv?zt={token} HTTP/1.0")),
+            "the token whole: {sent}"
+        );
+        assert!(!matches!(st.now(), Now::Failed(_)), "{:?}", st.now());
+    }
+
+    /// R1060: a station answering with a playlist (HLS the directory left
+    /// unmarked) or a page is refused as "not a type this plays", never
+    /// played as silence; sound of every kind still plays.
+    #[test]
+    fn a_playlist_or_a_page_is_refused_not_played_as_silence() {
+        for (ty, list) in [
+            ("application/vnd.apple.mpegurl", true),
+            ("application/x-mpegURL", true),
+            ("audio/x-scpls", true),
+            ("text/html; charset=utf-8", true),
+            ("audio/mpeg", false),
+            ("audio/aacp", false),
+            ("audio/aac", false),
+            ("application/ogg", false),
+        ] {
+            let head = format!("HTTP/1.0 200 OK\r\nContent-Type: {ty}\r\n\r\n");
+            let h = Head::read(head.as_bytes()).unwrap().unwrap();
+            assert_eq!(h.listing, list, "{ty}");
+        }
+    }
+
     /// R932 (the owner, 2026-12-21: Spotify said "your PC can't be reached"
     /// on the dock, the relay broken, "its also connected to the WIFI so why
     /// does that not work on the dock??"): docked, a dock call nobody
@@ -1753,7 +2257,8 @@ mod tests {
             net.round(&mut st, t * 10);
         }
         assert_eq!(net.called, 0, "the call went to the dock");
-        for t in 40..120 {
+        // (a relay that never takes the call: given up after the hold and its 2 s)
+        for t in 40..1300 {
             net.round(&mut st, t * 10);
         }
         assert!(net.called >= 1, "then over Wi-Fi");
@@ -1762,6 +2267,83 @@ mod tests {
             "not given up: {:?}",
             st.now()
         );
+    }
+
+    /// R1061 (`emu-radio`'s run with LegacySync's own server): docked with
+    /// Wi-Fi off, a stream the PC closed is asked for over the dock again;
+    /// with Wi-Fi there it goes over the air (R932).
+    #[test]
+    fn a_stream_lost_on_the_dock_comes_back_over_the_dock_with_no_wifi() {
+        const K: &str = "0123456789abcdef0123456789abcdef";
+        let home = std::format!("http://legacysync/link?k={K}");
+        for wifi in [false, true] {
+            let mut st = Station::<8192, Toy>::with(Toy::default());
+            st.link(MAC, wifi.then(lease));
+            st.pipe().docked = true;
+            st.open(home.as_bytes()).unwrap();
+            let mut draw = || [7u8; 32];
+            let (mut q, mut t) = ([0u8; 600], 0);
+            // the relay's next question, its line and body
+            let mut next = |st: &mut Station<8192, Toy>| {
+                for _ in 0..500 {
+                    t += 10;
+                    st.step(t, Some(&mut draw));
+                    if let Some(n) = st.pipe().ask(&mut q, true) {
+                        return q[..n].to_vec();
+                    }
+                }
+                Vec::new()
+            };
+            let call = next(&mut st);
+            assert!(call.starts_with(b"RPNET PIPE CALL "));
+            let at = call.iter().position(|&c| c == b'\n').unwrap() + 1;
+            let here = rp_hublink::near::answer(K.as_bytes(), &call[at..], 4000).unwrap();
+            st.pipe().answered(true, &here);
+            assert!(next(&mut st).starts_with(b"RPNET PIPE OPEN 4000"));
+            st.pipe().answered(true, b"");
+            assert!(next(&mut st).starts_with(b"RPNET PIPE DATA "));
+            // the PC closed it
+            st.pipe().answered(false, b"");
+            let again = next(&mut st);
+            assert_eq!(
+                again.starts_with(b"RPNET PIPE CALL "),
+                !wifi,
+                "Wi-Fi {wifi}: {}, {:?}",
+                String::from_utf8_lossy(&again),
+                st.now()
+            );
+        }
+    }
+
+    /// R1033 (today-0245: the radio's pages never came on the dock): the
+    /// dock's call held seconds by a busy relay pass is not a LegacySync
+    /// that didn't answer, so it stays the dock's; and a station that
+    /// failed is made again when asked.
+    #[test]
+    fn a_dock_call_held_by_a_busy_relay_stays_on_the_dock_and_a_failed_one_revives() {
+        const K: &str = "0123456789abcdef0123456789abcdef";
+        let home = std::format!("http://legacysync/link?k={K}");
+        let mut net = Net::new(b"");
+        net.home = Some(K.into());
+        let mut st = Station::<8192, Toy>::with(Toy::default());
+        st.link(MAC, Some(lease()));
+        st.pipe().docked = true;
+        st.open(home.as_bytes()).unwrap();
+        for t in 0..300 {
+            net.round(&mut st, t * 10);
+        }
+        assert_eq!(net.called, 0, "3 s held by the relay: still the dock's");
+        // the relay takes it at last, and LegacySync answers in time
+        let mut q = [0u8; 600];
+        assert!(st.pipe().ask(&mut q, false).is_some(), "the call goes");
+        for t in 300..450 {
+            net.round(&mut st, t * 10);
+        }
+        assert_eq!(net.called, 0, "1.5 s after it went: still waited for");
+        // failed for good, then asked: made again
+        st.fail(Why::NoWifi);
+        st.revive();
+        assert_eq!(st.now(), Now::Connecting);
     }
 
     /// The owner, 2026-12-16: "have local play, not needing the tailscale, if
@@ -1872,6 +2454,7 @@ mod tests {
                 called: 0,
                 connect_reply: 0,
                 dialed: 0,
+                syns: 0,
             }
         }
 
@@ -1971,6 +2554,7 @@ mod tests {
                 assert_eq!(p.dst, FAR);
                 let t = tcp::parse(&p).unwrap();
                 if t.flags & flag::SYN != 0 {
+                    self.syns += 1;
                     self.dialed = t.dport;
                     FROM.with(|f| f.set(t.dport));
                     self.port = t.sport;
@@ -2271,6 +2855,13 @@ mod tests {
         assert!(s.station.active());
         s.step(t + 220_000, None, &mut body);
         assert!(!s.station.active() && !s.ask("page l=songs"));
+        // R1051: opened anew with the X51v up longer than that, a pass
+        // before its first ask doesn't end it (its clock began at 0 again,
+        // and Spotify over a station was "Your PC can't be reached")
+        s.app_open(url).unwrap();
+        s.step(t + 220_010, None, &mut body);
+        assert!(s.ask("page l=songs"), "closed the moment it opened");
+        s.app_close();
         // a station plays: the library waits for its end
         s.open(b"http://radio.example.org/live").unwrap();
         assert_eq!(s.app_open(url), Err(Why::BadUrl));
@@ -2386,6 +2977,73 @@ mod tests {
         }
         assert!(again, "the dropped station asked again");
         assert_ne!(st.now(), Now::Failed(Why::Lost));
+    }
+
+    /// R1012 (run today-0239): a station that went quiet, came back
+    /// through its gateway and was answered "502 Bad Gateway" while it
+    /// starts again is asked again after a wait, not stopped; a station
+    /// that keeps refusing stops in the end, with the gateway's answer.
+    #[test]
+    fn a_gateway_s_refusal_while_the_station_starts_again_is_waited_out() {
+        let sound: Vec<u8> = (0..3000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let mut good = b"HTTP/1.1 200 OK\r\nicy-name: Plaza\r\n\r\n".to_vec();
+        good.extend_from_slice(&sound);
+        let bad = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+        let mut net = Net::new(&good);
+        net.fin = true;
+        let mut st = Station::<8192>::new();
+        st.link(MAC, Some(lease()));
+        st.open(b"http://radio.example.org/mp3").unwrap();
+        let (mut buf, mut t) = ([0u8; 700], 0u64);
+        let mut heard = 0;
+        while heard < sound.len() && t < 4_000 {
+            net.round(&mut st, t);
+            heard += st.read(&mut buf);
+            t += 10;
+        }
+        assert_eq!(heard, sound.len());
+        // the station drops; its gateway refuses twice, then it is back
+        net.reply = bad.to_vec();
+        let mut refused = 0;
+        let mut was = net.syns;
+        let mut back = 0;
+        for _ in 0..4_000 {
+            net.round(&mut st, t);
+            t += 10;
+            if net.syns != was && net.sent > 0 {
+                was = net.syns;
+                refused += 1;
+                if refused == 2 {
+                    net.reply = good.clone();
+                }
+            }
+            back += st.read(&mut buf);
+            assert!(
+                !matches!(st.now(), Now::Failed(_)),
+                "stopped at {refused}: {:?} t {t}",
+                st.now()
+            );
+            if back > 0 {
+                break;
+            }
+        }
+        assert!(refused >= 2 && back > 0, "refused {refused}, heard {back}");
+        // one that never comes back: stopped, the gateway's word kept
+        net.reply = bad.to_vec();
+        net.fin = true;
+        let mut end = None;
+        for _ in 0..10_000 {
+            net.round(&mut st, t);
+            t += 10;
+            st.read(&mut buf);
+            if let Now::Failed(w) = st.now() {
+                end = Some((w, t));
+                break;
+            }
+        }
+        let (w, at) = end.expect("stopped in the end");
+        assert_eq!(w, Why::Refused(502));
+        assert!(at > 30_000, "waited it out first: {at} ms");
     }
 
     /// The name not found, the station's refusal, a redirect to https,

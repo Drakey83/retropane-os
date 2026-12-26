@@ -33,10 +33,12 @@
 //! ([`rp_drv_pxa_gpio::OwnPin`]: single register accesses, never racing
 //! the loop's GPIO owner).
 
+use rp_drv_pxa_keypad::Keypad;
 use rp_drv_tsc2046::{RawTouch, Settle, Spread, Step, Trace};
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_image::crash;
 use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared};
+use rp_today::keytrack::{Change, Track as KeyTrack};
 
 /// The touch controller on SSP1, its chip select and pen line the
 /// thread's own pins.
@@ -143,6 +145,74 @@ pub(super) fn faulted() -> (u32, Option<(rt::Fault, u32)>) {
     FAULTED.with(|f| *f)
 }
 
+/// The keypad controller: this thread looks while the loop is busy, the
+/// loop as each pass starts.
+static KEYPAD: ShellShared<Keypad<Mmio>> = ShellShared::new();
+
+/// The changes it saw, for the loop ([`rp_today::keytrack`]).
+static KEYS: rt::Global<KeyTrack> = rt::Global::new(KeyTrack::new());
+
+/// The controller put in, enabled.
+pub(super) fn keypad_in(k: Keypad<Mmio>) {
+    if KEYPAD.put(k).is_err() {
+        crash(format_args!("the keypad put in twice"));
+    }
+}
+
+/// One look at the buttons, a change kept with the time it was seen. The
+/// thread's (`moved` true) is one register read, the latch, and goes on only
+/// if a key moved. The loop's always reads what is held: a button let go
+/// inside a game, whose own reads cleared the latch, is seen up.
+/// A guarded unit, as the pen's: a fault in it costs that look, not the
+/// thread.
+#[inline(never)]
+pub(super) fn look_at_keys(moved: bool) {
+    // Read and queued under the keypad's one lock: queued after it, the
+    // loop's older "nothing held" could land behind a press the thread saw
+    // meanwhile, and the next look made a second press of it.
+    let done = KEYPAD.with_guarded(|k| {
+        rp_today::keytrack::look_into(k, moved, |scan| {
+            KEYS.with(|t| t.look(scan, rt::ticks()));
+        })
+    });
+    match done {
+        Some(Some(seen)) if moved => {
+            BUSY.with(|b| *b = [b[0].wrapping_add(1), b[1].wrapping_add(u32::from(seen))]);
+        }
+        Some(None) => {
+            let (kind, pc) = rt::guarded_fault();
+            FAULTED.with(|f| *f = (f.0.wrapping_add(1), Some((kind, pc))));
+        }
+        _ => {}
+    }
+}
+
+/// Every look of the thread's at the buttons (one each time its 5 ms ran
+/// out: the loop busy, a touch, or the loop's sleep begun since), and the
+/// changes it saw before the loop did, for the run log.
+static BUSY: rt::Global<[u32; 2]> = rt::Global::new([0; 2]);
+
+/// [`BUSY`]'s counts.
+pub(super) fn busy_looks() -> [u32; 2] {
+    BUSY.with(|b| *b)
+}
+
+/// The changes the loop hasn't had, dropped: from before a game.
+pub(super) fn forget_keys() {
+    while next_key().is_some() {}
+}
+
+/// The oldest change of the buttons the loop hasn't had.
+pub(super) fn next_key() -> Option<Change> {
+    KEYS.with(KeyTrack::oldest)
+}
+
+/// What is held as of the last look, how many changes wait, and how many
+/// gave way for want of room.
+pub(super) fn keys_now() -> (rp_drv_pxa_keypad::Pressed, usize, u32) {
+    KEYS.with(|t| (t.held(), t.waiting(), t.over()))
+}
+
 /// Whether the pen line reads down (one register read under the lock; a
 /// read a fault ended reads up).
 #[inline(never)]
@@ -215,11 +285,16 @@ pub(super) fn start(
     if !rp_kernel_os::shell_threads_on() {
         return Err("the shell's threads aren't on");
     }
-    let (Some(m), Some(w), Some(r)) = (ShellMutex::new(), ShellEvent::new(), ShellEvent::new())
-    else {
+    let (Some(m), Some(km), Some(w), Some(r)) = (
+        ShellMutex::new(),
+        ShellMutex::new(),
+        ShellEvent::new(),
+        ShellEvent::new(),
+    ) else {
         return Err("no events for the pen's lock");
     };
     TOUCH.attach(m);
+    KEYPAD.attach(km);
     EVENTS.with(|e| *e = Some((w, r)));
     rp_kernel_os::shell_spawn(
         PRIORITY,
@@ -387,6 +462,8 @@ extern "C" fn thread(_: usize) -> ! {
     let mut spread = Spread::NEW;
     let mut mimic = Spread::NEW;
     mimic.mimic = true;
+    // its 5 ms ran out before anything woke it
+    let mut overran = false;
     loop {
         // R847's check (the wall check's build, hosts strict): one read of
         // the card controller's status, the storage host's, outside the
@@ -401,6 +478,13 @@ extern "C" fn thread(_: usize) -> ! {
             continue;
         }
         let at = rt::ticks();
+        // the buttons too, each time the 5 ms ran out: a tap inside a long
+        // pass of the loop's. No wake is added for it, but one register is
+        // read at each that was there (emu-buttons, 2026-12-25: 20,604 in
+        // ~100 s, so the 5 ms ran out through its quiet stretches too).
+        if core::mem::take(&mut overran) {
+            look_at_keys(true);
+        }
         if WORK.with(core::mem::take) {
             let _ = reading(&mut mimic, wake, at);
             continue;
@@ -417,7 +501,7 @@ extern "C" fn thread(_: usize) -> ! {
             // the next at the proven rate after this one (O5 P6: a sample's
             // work done, its host closed)
             rp_hal_pxa27x::hosts::close();
-            let _ = wake.wait(Some(at.wrapping_add(every)));
+            overran = !wake.wait(Some(at.wrapping_add(every)));
             continue;
         }
         // the pen up: untimed while the loop sleeps (its wake wakes this),
@@ -427,7 +511,7 @@ extern "C" fn thread(_: usize) -> ! {
             s.0
         });
         rp_hal_pxa27x::hosts::close();
-        let _ = wake.wait((!asleep).then(|| at.wrapping_add(every)));
+        overran = !wake.wait((!asleep).then(|| at.wrapping_add(every)));
         STATE.with(|s| s.1 = false);
     }
 }

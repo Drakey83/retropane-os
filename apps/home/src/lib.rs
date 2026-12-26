@@ -339,9 +339,10 @@ impl Pages {
                 self.view().play_album(al);
                 Reply::Redraw
             }
-            Hit::Music(music_app::Target::Player(_)) | Hit::File(_) => {
-                open(Place::NotYet(Name::of(b"Video player")))
-            }
+            // Videos (R1111): a film in the app at once, the card's keys
+            // the app on the film last seen
+            Hit::File(k) => open(Place::Film(k)),
+            Hit::Music(music_app::Target::Player(_)) => open(Place::App(rp_app::system::VIDEOS)),
             Hit::Picture(n) => {
                 self.chosen = Some(n);
                 self.s.fsel = Some(h);
@@ -887,7 +888,14 @@ impl Pages {
         // The black-glass deck you picked (R708) once its baked pieces are
         // read; until then (or with an old card) the plain card.
         let glass = !video && !self.view().deck_failed();
-        let shift = if glass {
+        // R1014 (the owner, 2026-12-23 photo: a station playing, the card
+        // said the card's first song, "Ready: tap Play"): a station is on
+        // the deck as Music's Now page shows it
+        let station = self.lib.m.station.filter(|_| glass && playing.is_none());
+        let shift = if let Some(s) = station {
+            self.view().station_on_deck(f, cx, top, s);
+            DECK - 128
+        } else if glass {
             self.view().deck(f, cx, top, playing, said);
             DECK - 128
         } else {
@@ -1550,6 +1558,12 @@ impl Program for Pages {
             _ => return false,
         }
         self.lib.m.lately_read = false;
+        // R1143 (the owner, 2026-12-25, kit 19: out of the Music app with a
+        // station playing, the card said "01 Test tones.mp3, Ready: tap
+        // Play"): the player may have been started in another program, and
+        // the clock asks after only what is already known to play. The page
+        // the same as before asks too (`go` asks for another's alone).
+        self.lib.m.asked_player = false;
         true
     }
 
@@ -1604,7 +1618,11 @@ impl Program for Pages {
                     self.lib.heal(cx);
                 }
                 let r = self.pen(e, cx);
-                let waits = self.lib.waits();
+                // (what plays on the card's deck keeps it asking, as the
+                // Music app: R1059)
+                let sounding =
+                    self.page() == MUSIC && self.lib.m.deck_playing().is_some_and(|p| !p.held);
+                let waits = self.lib.waits() || sounding;
                 // R883: waiting with nothing moving draws nothing (as Music)
                 let moves = self.lib.deck_moves(cx.ms, cx.levels);
                 Reply::moving(matches!(e, Event::Tick), r, moves, waits)
@@ -1642,6 +1660,14 @@ impl Program for Pages {
 
     fn card_ask(&mut self) -> Option<NetAsk> {
         self.lib.card_ask()
+    }
+
+    fn player_waits(&self) -> bool {
+        self.lib.player_next().is_some()
+    }
+
+    fn player_ask(&mut self) -> Option<NetAsk> {
+        self.lib.player_ask()
     }
 
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {

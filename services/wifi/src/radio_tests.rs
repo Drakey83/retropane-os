@@ -211,3 +211,23 @@ fn the_power_block_wakes_every_beacon_or_every_nth() {
     assert_eq!(power_block_every(false, 5), power_block(false));
     assert_eq!(power_block_every(true, 0), power_block(true));
 }
+
+/// The live level: the first frame's at once, then an eighth of the way a
+/// frame, steady where it is steady at every level.
+#[test]
+fn the_level_follows_the_access_points_frames() {
+    for l in 1..=255u8 {
+        let mut a = averaged(0, l);
+        assert_eq!(a / 16, u16::from(l), "the first frame's");
+        for _ in 0..200 {
+            a = averaged(a, l);
+        }
+        assert_eq!(a / 16, u16::from(l), "steady at {l}");
+    }
+    // 100 to 60: most of the way in a second and a half of beacons
+    let mut a = averaged(0, 100);
+    for _ in 0..15 {
+        a = averaged(a, 60);
+    }
+    assert!((60..=66).contains(&(a / 16)), "{}", a / 16);
+}

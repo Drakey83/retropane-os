@@ -62,6 +62,24 @@ pub fn movements(log: &str) -> Vec<Movement> {
         .collect()
 }
 
+/// Each movement once: the log says most of them on two lines (the page's
+/// count and the shell's), and today-0277's one slow repaint was graded as
+/// two. The slower of its lines is the one kept.
+fn once_each(all: Vec<Movement>) -> Vec<Movement> {
+    let mut out: Vec<Movement> = Vec::new();
+    for m in all {
+        match out
+            .iter_mut()
+            .find(|o| (o.at_ms, &o.kind) == (m.at_ms, &m.kind))
+        {
+            Some(o) if m.period_us > o.period_us => *o = m,
+            Some(_) => {}
+            None => out.push(m),
+        }
+    }
+    out
+}
+
 /// The verdict as printed, and how many movements missed their target.
 #[must_use]
 /// The bytes the card log says it dropped (its closing line's count; 0
@@ -76,8 +94,126 @@ fn dropped(log: &str) -> u64 {
         .sum()
 }
 
+/// The number after `before` in `l`.
+fn number(l: &str, before: &str) -> Option<u32> {
+    let d = l.split_once(before)?.1;
+    d[..d.find(|c: char| !c.is_ascii_digit()).unwrap_or(d.len())]
+        .parse()
+        .ok()
+}
+
+/// The lyrics' slow roll (R1064), judged apart from every frame rate: a
+/// pixel is due 10 to 20 times a second and no more frames are wanted, so
+/// what is graded is how late each step came after its pixel was due, a
+/// step of two pixels at once, a frame while the song was paused, and how
+/// long a step's frame took (16.7 ms the aim, over 33 slow). Its lines in
+/// words, how many of these missed, and whether it couldn't be judged: the
+/// lyrics were open and the log lacks either of its lines.
+fn roll(log: &str) -> (String, usize, bool) {
+    // (each line counts from the OS's start: the last holds them all, but
+    // for an app closed and begun again, whose count starts over)
+    let (mut steps, mut worst) = (0, 0);
+    let mut all = [0u32; 4];
+    let mut last = [0u32; 5];
+    let mut said = false;
+    for l in log.lines().filter_map(|l| l.split_once("lyrics roll: ")) {
+        let l = l.1;
+        let end = |word: &str| {
+            let head = l.split_once(word)?.0;
+            head.rsplit(' ').next()?.parse::<u32>().ok()
+        };
+        let (Some(n), Some(w), Some(s), Some(p), Some(a), Some(still)) = (
+            end(" steps"),
+            number(l, "worst "),
+            end(" stutters"),
+            end(" paused"),
+            end(" away"),
+            end(" stood still"),
+        ) else {
+            continue;
+        };
+        let now = [s, p, a, still, n];
+        if n < last[4] {
+            last = [0; 5];
+        }
+        said = true;
+        steps += n - last[4];
+        for (all, (now, was)) in all.iter_mut().zip(now.into_iter().zip(last)) {
+            *all += now.saturating_sub(was);
+        }
+        worst = worst.max(w);
+        last = now;
+    }
+    let [stutters, paused, away, stood] = all;
+    let frames = log
+        .lines()
+        .filter(|l| l.contains("lyrics roll frames: "))
+        .filter_map(|l| Some((number(l, "median ")?, number(l, "worst ")?)))
+        .next_back();
+    let open = log.lines().any(|l| l.contains("lyrics: line "));
+    let mut out = String::new();
+    if !said {
+        if open {
+            out.push_str(
+                "  lyrics roll: could not judge (the lyrics were open and the log doesn't say how they rolled)\n",
+            );
+        }
+        return (out, 0, open);
+    }
+    let slow = frames.is_some_and(|(_, w)| w > 33_333);
+    // the OS says it again as it is left: without its closing lines the
+    // steps since the last doubling were never told
+    let whole = log
+        .lines()
+        .any(|l| l.starts_with("movement: ") && l.contains("more at"));
+    let fails =
+        usize::from(worst > 33 || stutters > 0) + usize::from(paused > 0) + usize::from(slow);
+    let some = |n: u32, words: &str| match n {
+        0 => String::new(),
+        n => format!(", {n} {words}"),
+    };
+    let _ = writeln!(
+        out,
+        "  {} lyrics roll: {steps} steps, worst {worst} ms late, {stutters} stutters{}{}{}{}",
+        if fails > 0 { "FAIL" } else { "ok  " },
+        some(paused, "frames while paused"),
+        some(stood, "times the page stood still for over a second"),
+        some(away, "times another screen was up, or the light off"),
+        if whole {
+            ""
+        } else {
+            "; the log ends before the last steps were told: could not judge them"
+        },
+    );
+    let _ = match frames {
+        Some((m, w)) => writeln!(
+            out,
+            "       a step's frame: median {:.1} ms (the aim 16.7), worst {:.1} ms (over 33 is slow)",
+            f64::from(m) / 1000.0,
+            f64::from(w) / 1000.0
+        ),
+        None => writeln!(
+            out,
+            "       a step's frame: could not judge (the log has no line of their times)"
+        ),
+    };
+    (out, fails, frames.is_none() || !whole)
+}
+
+/// Whether the lyrics rolled evenly by the log, judged whole; what was
+/// wrong else.
+// (its one caller, the lyrics' run, is built on Windows alone)
+#[cfg(windows)]
+pub fn rolled_even(log: &str) -> Result<(), String> {
+    match roll(log) {
+        (said, 0, false) if !said.is_empty() => Ok(()),
+        (said, ..) if said.is_empty() => Err("the log says nothing of the roll".into()),
+        (said, ..) => Err(format!("the roll isn't even, or can't be judged:\n{said}")),
+    }
+}
+
 pub fn verdict(log: &str) -> (String, usize) {
-    let all = movements(log);
+    let all = once_each(movements(log));
     let mut out =
         String::from("motion verdict (interaction.md: 60 fps under the finger, 30 the floor):\n");
     let mut kinds: Vec<&str> = all.iter().map(|m| m.kind.as_str()).collect();
@@ -105,7 +241,12 @@ pub fn verdict(log: &str) -> (String, usize) {
             fps(*p.last().unwrap_or(&1)),
         );
     }
-    if all.is_empty() {
+    let (rolled, roll_fails, roll_unjudged) = roll(log);
+    out.push_str(&rolled);
+    // Lines whose words weren't found hold movements nobody can read: kit
+    // 20's log (2026-12-25) was graded PASS with 52 movements hidden so.
+    let unread = log.lines().filter(|l| l.contains("[rplog ?] ")).count();
+    if all.is_empty() && unread == 0 {
         out.push_str("  no movement under its target was logged\n");
     }
     // full: the log says it dropped bytes, or it reached a run file's
@@ -153,6 +294,21 @@ pub fn verdict(log: &str) -> (String, usize) {
             format!(
                 "FAIL: {strokes} strokes replayed and no movement logged: the screen stood still"
             )
+        } else if unread > 0 {
+            let known = fails;
+            fails = fails.max(1);
+            format!(
+                "COULD NOT JUDGE: {unread} lines of the log can't be read (their build's words weren't found); {known} movements under their target in the rest"
+            )
+        } else if roll_fails > 0 {
+            let slow = fails;
+            fails += roll_fails;
+            format!(
+                "FAIL: the lyrics' roll is not even; {slow} movements under their target; the run does not pass on motion"
+            )
+        } else if fails == 0 && roll_unjudged {
+            fails = 1;
+            "COULD NOT JUDGE: the lyrics' roll; no other movement under its target".to_owned()
         } else if fails == 0 {
             "PASS: no logged movement under its target".to_owned()
         } else {
@@ -169,6 +325,116 @@ mod tests {
     const OLD: &str = "movement at 479662 ms: 7 frames in 1169 ms, period median 199000 us (~5.0 fps), worst 213000 us; CPU median 26944 us";
     const NEW: &str = "movement at 5000 ms (finger): 30 frames in 600 ms, period median 20000 us (~50.0 fps), worst 21000 us; CPU median 9000 us";
     const OK: &str = "movement at 9000 ms (opening): 12 frames in 360 ms, period median 30000 us (~33.3 fps), worst 31000 us";
+
+    #[test]
+    fn a_log_that_cannot_be_read_is_never_a_pass() {
+        let hidden = "[rplog ?] 2554|8874941|610860|29164|97";
+        for log in [hidden.to_owned(), format!("{OK}\n{hidden}\n")] {
+            let (said, fails) = verdict(&log);
+            assert!(said.contains("COULD NOT JUDGE: 1 lines"), "{said}");
+            assert!(!said.contains("PASS") && !said.contains("no movement under"));
+            assert_eq!(fails, 1);
+        }
+        assert!(verdict(OK).0.contains("PASS"));
+    }
+
+    /// The app's line and the image's, as the log holds them.
+    fn rolled(worst: u32, stutters: u32, paused: u32, frame: u32) -> String {
+        format!(
+            "program: Music: lyrics: line 3, its time 9000 ms, the song at 9004\n\
+             lyrics roll: 640 steps, median 12 ms late, worst {worst} ms, {stutters} stutters, {paused} paused, 0 away, 0 stood still\n\
+             lyrics roll frames: 700, median 16000 us, worst {frame} us\n\
+             movement: 3 more at 30 fps or better\n"
+        )
+    }
+
+    #[test]
+    fn an_even_roll_passes_and_is_named_in_words() {
+        let (said, fails) = verdict(&rolled(16, 0, 0, 24_000));
+        assert_eq!(fails, 0, "{said}");
+        assert!(
+            said.contains("lyrics roll: 640 steps, worst 16 ms late, 0 stutters"),
+            "{said}"
+        );
+        assert!(
+            said.contains("PASS") && !said.contains("fps; median"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_late_step_a_jump_a_paused_frame_and_a_slow_frame_each_fail() {
+        for log in [
+            rolled(40, 1, 0, 24_000),
+            rolled(20, 1, 0, 24_000),
+            rolled(16, 0, 3, 24_000),
+            rolled(16, 0, 0, 41_000),
+        ] {
+            let (said, fails) = verdict(&log);
+            assert_eq!(fails, 1, "{said}");
+            assert!(
+                said.contains("FAIL lyrics roll") && !said.contains("PASS"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn lyrics_open_and_no_line_of_their_roll_is_not_judged() {
+        let all = rolled(16, 0, 0, 24_000);
+        for gone in ["lyrics roll: ", "lyrics roll frames: "] {
+            let log: String = all
+                .lines()
+                .filter(|l| !l.contains(gone))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let (said, fails) = verdict(&log);
+            assert_eq!(fails, 1, "{said}");
+            assert!(
+                said.contains("could not judge") && !said.contains("PASS"),
+                "{said}"
+            );
+        }
+        assert!(!verdict(OK).0.contains("lyrics"));
+    }
+
+    /// A page that stood still, and steps the log ended before telling, are
+    /// never a pass.
+    #[test]
+    fn a_standstill_and_steps_never_told_are_no_pass() {
+        let still = rolled(4_700, 1, 0, 24_000).replace("0 stood", "1 stood");
+        let (said, fails) = verdict(&still);
+        assert_eq!(fails, 1, "{said}");
+        assert!(said.contains("stood still for over a second"), "{said}");
+        let cut = rolled(16, 0, 0, 24_000).replace("movement: 3 more", "x");
+        let (said, fails) = verdict(&cut);
+        assert_eq!(fails, 1, "{said}");
+        assert!(said.contains("COULD NOT JUDGE"), "{said}");
+        let away = rolled(16, 0, 0, 24_000).replace("0 away", "2 away");
+        let (said, fails) = verdict(&away);
+        assert_eq!(fails, 0, "{said}");
+        assert!(said.contains("2 times another screen was up"), "{said}");
+    }
+
+    /// An even roll excuses nothing beside it: a drag at 20 fps in the
+    /// middle of it still fails, as the finger's.
+    #[test]
+    fn a_slow_drag_in_the_middle_of_a_roll_fails_as_a_drag() {
+        let drag = "movement at 5000 ms (finger): 30 frames in 1500 ms, period median 50000 us (~20.0 fps), worst 52000 us";
+        let (said, fails) = verdict(&format!("{}{drag}\n", rolled(16, 0, 0, 24_000)));
+        assert_eq!(fails, 1, "{said}");
+        assert!(said.contains("FAIL finger: 1 of 1"), "{said}");
+        assert!(said.contains("ok   lyrics roll"), "{said}");
+    }
+
+    /// The OS begun again counts from nothing: both held.
+    #[test]
+    fn a_roll_begun_again_is_added_to_the_one_before() {
+        let one = "lyrics roll: 64 steps, median 8 ms late, worst 16 ms, 0 stutters, 0 paused, 0 away, 0 stood still\n";
+        let two = one.replace("64 steps", "128 steps");
+        let (said, _) = verdict(&format!("{one}{two}{one}"));
+        assert!(said.contains("lyrics roll: 192 steps"), "{said}");
+    }
 
     #[test]
     fn both_line_forms_are_read() {
@@ -190,6 +456,22 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// One movement on two lines is one, at the slower of them; two
+    /// movements stay two.
+    #[test]
+    fn a_movement_said_twice_is_graded_once() {
+        let line = |at: u32, us: u32| {
+            format!(
+                "movement at {at} ms (repaint): 12 frames in 708 ms, period median {us} us of 10"
+            )
+        };
+        let of = |l: &[String]| verdict(&l.join("\n")).1;
+        assert_eq!(of(&[line(26139, 57972), line(26139, 57972)]), 1);
+        assert_eq!(of(&[line(26139, 20000), line(26139, 57972)]), 1);
+        assert_eq!(of(&[line(26139, 57972), line(26139, 20000)]), 1);
+        assert_eq!(of(&[line(26139, 57972), line(30000, 57972)]), 2);
     }
 
     #[test]

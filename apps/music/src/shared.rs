@@ -113,9 +113,9 @@ const _: () = assert!(kit::PHOTO.0 as usize == rp_pim::jpeg::SIDE);
 /// The song number the OS plays a station as (R763).
 pub const RADIO_SONG: u8 = 255;
 
-/// Stations kept in Open URL's history (Windows Media Player kept its
-/// last URLs the same way).
-pub const STATIONS: usize = 8;
+/// Stations saved (R1014: the tuner's Saved; an address typed in Open
+/// URL is kept among them, as Windows Media Player kept its last URLs).
+pub const STATIONS: usize = crate::tuner::SAVED;
 
 /// A station as the player's answer tells it (its `R` line, R763).
 #[derive(Clone, Copy, Debug)]
@@ -133,6 +133,10 @@ pub struct Station {
     /// The station's HTTP status, where it refused.
     pub status: u16,
 }
+
+/// [`Station::why`] of a station the player has let go while the dial goes
+/// to the next: the screen keeps a station up, the tuner sees none.
+pub const TUNED_NEXT: u8 = 255;
 
 /// The `R` line of the player's answer, if a station plays or stopped.
 pub fn station_of(body: &[u8]) -> Option<Station> {
@@ -170,10 +174,17 @@ pub fn station_of(body: &[u8]) -> Option<Station> {
 #[must_use]
 pub fn station_why(s: &Station) -> &'static [u8] {
     match s.why {
-        0 => b"Wi-Fi isn't connected",
+        // (R1141: on the dock with nothing sharing the PC's internet it
+        // blamed Wi-Fi alone, the owner's kit 19)
+        0 => b"No internet from Wi-Fi or the dock",
         1 => b"That station can't be played securely",
         2 => b"That isn't a station's address",
-        3 => b"The station's name wasn't found",
+        // R1055 (the owner, 2026-12-24: a station out of date gives "an
+        // appropriate error code"): its server gone, or saying it is
+        // gone, never mistaken for no network (that is 0 or 4)
+        3 | 5 if s.why == 3 || matches!(s.status, 404 | 410) => {
+            b"This station has closed or moved: its list is being updated"
+        }
         5 => b"The station refused",
         6 => b"The station stopped and didn't come back",
         7 => b"The station couldn't prove its name",
@@ -213,6 +224,8 @@ pub enum Ask {
     Player(Want),
     /// Song `n`'s own words and whether it has a cover (`CARDSONG`, R749).
     Song(u8),
+    /// Song `n`'s synced lyrics, its `.lrc` (`CARDLYRICS`, R1062).
+    Lyrics(u8),
     /// The Music app's library from song `n` (`CARDLIB`, R756).
     Lib(u8),
     /// The song's cover from an offset (`CARDCOVER`).
@@ -220,6 +233,12 @@ pub enum Ask {
     /// An album's cover into the Music app's slot `k` (R756: `CARDCOVER`
     /// of the album's first song).
     Sleeve(u8, u8),
+    /// R1067: slot `n`'s cover (song's or album's `id`, as [`Ask::Cover`]
+    /// and [`Ask::Sleeve`]; [`RADIO_SONG`]: the deck's, by its name) as the
+    /// card keeps it finished (`CARDART`), asked before its JPEG is read;
+    /// and one just decoded, kept there (`CARDARTPUT`).
+    Kept(u8, u8),
+    KeepArt,
     /// One of the black-glass page's baked layers ([`ART`], `CARDPACK`).
     Art(u8),
     /// The tonearm's layer `k` (0 black, 1 light) at place `p`, into the
@@ -580,6 +599,8 @@ pub struct Playing {
     /// Seconds played, and thousandths of the song.
     pub secs: u32,
     pub part: u16,
+    /// The place heard, in ms (R1086; an older player says only seconds).
+    pub ms: u32,
     /// The decoder's eight meters, 0..=15 (R708).
     pub meters: [u8; 8],
 }
@@ -641,7 +662,10 @@ pub fn queue_of(body: &[u8], out: &mut [u8; FILES]) -> (u8, u8) {
     (n as u8, at)
 }
 
-/// The player's answer read: `P n secs part`, `H n secs part` or `S`.
+/// The player's answer read (`P n secs part meters shuffle repeat length
+/// ms`, the words after `part` not in every answer): `P n secs part`, `H n secs part` or `S`.
+// per event, not per frame: built small (R1014 made room, ADR-0005)
+#[optimize(size)]
 pub fn playing_of(body: &[u8]) -> Option<Playing> {
     let mut w = body.split(|c| c.is_ascii_whitespace());
     let held = match w.next()? {
@@ -659,11 +683,15 @@ pub fn playing_of(body: &[u8]) -> Option<Playing> {
             *o = (*c as char).to_digit(16).unwrap_or(0) as u8;
         }
     }
+    let ms = w
+        .nth(3)
+        .and_then(|m| core::str::from_utf8(m).ok()?.parse().ok());
     Some(Playing {
         n,
         held,
         secs,
         part,
+        ms: ms.unwrap_or(secs.saturating_mul(1000)),
         meters,
     })
 }

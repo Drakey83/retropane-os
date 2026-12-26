@@ -44,6 +44,10 @@ pub(super) fn battery_pass(
         if let Some(r) = got {
             let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
             batt_log(r, fuel, now_ms);
+            wakes_said(now_ms);
+            if SLEEP_LOG {
+                sleep_log(now_ms);
+            }
             let was = *heat;
             *heat = heat.judge(&r);
             heat_log(&r, was, *heat);
@@ -52,7 +56,7 @@ pub(super) fn battery_pass(
             // Empty (R707): said and on the card at once, so a
             // battery that dies after this still leaves its log.
             if level == 0 && !r.docked() && !shell.battery_empty() {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "battery: empty at {} mV at rest",
                     fuel.ocv(r.mv, r.ma)
@@ -68,4 +72,59 @@ pub(super) fn battery_pass(
             crate::oswifi::battery(level, r.docked());
         }
     }
+}
+
+/// What the processor did since the last battery reading (R659, R858): the
+/// share asleep, the times it woke a second, its clock now. A milliamp
+/// figure alone can't say whether the OS or a part draws it, and the docked
+/// X51v, whose battery gives nothing, can still say this.
+fn sleep_log(now_ms: u64) {
+    static LAST: rt::Global<(u32, u32, u32)> = rt::Global::new((0, 0, 0));
+    let now = rt::ticks();
+    let (slept, woke) = rt::slept();
+    let was = LAST.with(|l| core::mem::replace(l, (now, slept, woke)));
+    if let Some((share, wakes)) = crate::osbatt::asleep(was, (now, slept, woke), rt::TICK_HZ) {
+        let _ = rp_logln!(
+            RunLog,
+            "power: asleep {}.{}% of the time since the last reading, {wakes} wake-ups a second, the core at {} MHz, at {} s",
+            share / 10,
+            share % 10,
+            rp_hal_pxa27x::clocks::read().point().core_khz() / 1000,
+            now_ms / 1000
+        );
+    }
+}
+
+/// How often each asked for the loop's next wake.
+static ASKED: rt::Global<[u32; naps::N]> = rt::Global::new([0; naps::N]);
+
+/// This pass's sleep was asked for by `who`.
+#[inline(always)]
+pub(super) fn asked(who: Who) {
+    ASKED.with(|a| a[who as usize] = a[who as usize].wrapping_add(1));
+}
+
+/// Since the last battery reading: the loop's wakes a second and the three
+/// that asked for most of them (the X51v's own count: the emulator's isn't).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn wakes_said(now_ms: u64) {
+    static LAST: rt::Global<([u32; naps::N], u64)> = rt::Global::new(([0; naps::N], 0));
+    let now = ASKED.with(|a| *a);
+    let (was, at) = LAST.with(|l| core::mem::replace(l, (now, now_ms)));
+    let ms = now_ms.saturating_sub(at).max(1);
+    let all: u32 = now.iter().zip(&was).map(|(a, b)| a.wrapping_sub(*b)).sum();
+    let [a, b, c] = naps::most(&now, &was);
+    let _ = rp_logln!(
+        RunLog,
+        "power: {} loop wakes a second in {} s, asked by {} {}, {} {}, {} {}",
+        u64::from(all) * 1000 / ms,
+        ms / 1000,
+        naps::NAMES[a.0],
+        a.1,
+        naps::NAMES[b.0],
+        b.1,
+        naps::NAMES[c.0],
+        c.1
+    );
 }

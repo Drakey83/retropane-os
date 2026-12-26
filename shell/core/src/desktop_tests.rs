@@ -68,7 +68,7 @@ fn classic_s_start_menu_types_with_the_keyboard_and_fits_the_frame() {
         f.cmds().count()
     );
     for &c in b"calc" {
-        s.kb_event(rp_app::Event::Char(c));
+        s.kb_event(rp_app::Event::Char(char::from(c)));
     }
     assert_eq!(s.kb_event(rp_app::Event::Done), Action::OpenProgram(4));
     assert!(!s.desk_start, "closed as the app opens");
@@ -408,4 +408,75 @@ fn a_faulted_desktop_leaves_modern_home() {
     assert!(!s.has_desk());
     assert_eq!(s.system().desktop, Desktop::Modern);
     assert_eq!(s.app_fault(), None);
+}
+
+/// R1010 (the owner, os-slim kit, on Classic: "ligt mode still shows grey
+/// on light colored glass planes making it very hard to see text", "it
+/// only looked bad on the today screen"): Classic's home, drawn by its
+/// program, held to the same check as the default Today's (WCAG AA on
+/// the pixels behind each word, both looks), and its Start menu.
+#[test]
+fn every_word_on_classic_reads_in_both_looks() {
+    let mut bad = std::vec::Vec::new();
+    let mut words = 0usize;
+    let mut s = classic();
+    crate::tests::unreadable_words(&mut s, "Classic's home", &mut bad, &mut words);
+    tap(&mut s, START);
+    crate::tests::unreadable_words(&mut s, "Classic's Start menu", &mut bad, &mut words);
+    // (Classic's card glass and icons are the 3D compose's: the words
+    // over its 2D panels are what this sees, ten a look)
+    assert!(words >= 20, "only {words} words checked");
+    assert!(
+        bad.is_empty(),
+        "{} of {words} words below WCAG AA:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+/// R1027 (the owner's photo, 2026-12-23: in Classic the top right's
+/// drop-down opened behind the widgets, their words over it): the shade
+/// comes after the desktop's home in the frame, in both looks: every word
+/// the home draws on the sheet's rows is drawn before the sheet's glass.
+#[test]
+fn the_drop_down_opens_over_classic_s_home() {
+    let mut s = classic();
+    let sheet_rows = |b: u16| b > crate::shade::SHEET.y && b < crate::shade::SHEET.bottom();
+    for light in [rp_app::system::Light::Dark, rp_app::system::Light::Light] {
+        let mut sys = s.system();
+        sys.light = light;
+        s.set_system(sys);
+        s.set_shade(false);
+        drawn(&mut s);
+        let f = drawn(&mut s);
+        let home: std::vec::Vec<std::vec::Vec<u8>> = f
+            .cmds()
+            .filter_map(|c| match *c {
+                rp_draw::Cmd::Text { baseline, text, .. } if sheet_rows(baseline) => {
+                    Some(f.text_of(text).to_vec())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(home.len() >= 3, "{light:?}: the home's words {home:?}");
+        s.set_shade(true);
+        let f = drawn(&mut s);
+        let all: std::vec::Vec<&rp_draw::Cmd> = f.cmds().collect();
+        let sheet = all
+            .iter()
+            .position(|c| {
+                matches!(c, rp_draw::Cmd::Panel { r, .. } if r.x == crate::shade::SHEET.x && r.y == crate::shade::SHEET.y)
+            })
+            .expect("the shade's glass");
+        for (k, c) in all.iter().enumerate().skip(sheet) {
+            if let rp_draw::Cmd::Text { baseline, text, .. } = **c {
+                let w = f.text_of(text);
+                assert!(
+                    !(sheet_rows(baseline) && home.iter().any(|h| h == w)) || k < sheet,
+                    "{light:?}: the home's {:?} over the shade",
+                    std::string::String::from_utf8_lossy(w)
+                );
+            }
+        }
+    }
 }

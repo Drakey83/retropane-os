@@ -1727,6 +1727,11 @@ impl Renderer {
 
     /// [`Self::new`] with the parameter memory and the manager's block
     /// given (tests; the memory map's are the ones the device proved).
+    /// `#[inline]`: made in its caller's crate, and so in its instruction
+    /// set (this crate is ARM, the shell's graphics Thumb: LLVM inlines
+    /// across neither way, and the ~6 KiB renderer was made on the stack
+    /// and copied into its slot, an 8.6 KB frame; os-slim F12).
+    #[inline]
     pub fn new_in(
         pool: &mut Pool,
         w: u16,

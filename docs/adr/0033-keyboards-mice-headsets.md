@@ -179,6 +179,38 @@ idle (no transfer, no sync, no loader command in flight), otherwise only
 after you confirm on screen; **the shell shows a notice on every switch**,
 either way.
 
+**Detail, proposed 2026-12-25, waiting for the owner** (built to try it
+out, before he asked that day to be part of every design decision; the
+numbers: [hw/uhc.md](../hw/uhc.md); his sheet: R1131). Not run on an X51v:
+
+1. **Off in every normal image** (`RP_TODAY_USB_HOST` builds one with it).
+   It stays off until P-S0 is answered, the role switch has been seen once
+   with the owner present, and the two screens below exist.
+2. **A device is there if it answers.** The board's fixed D+ pull-up keeps
+   the port's "connected" bit at 1, so the bit is not used.
+3. **One owner of the decision:** `rp_drv_pxa_uhc::port::Role`. The
+   connector goes back to the PC's side before a game and before the
+   loader.
+4. **No board pin is touched:** the PXA27x's host power pins are other
+   things on the X51v.
+5. **Unknown devices are named in the log and left alone**; keys typed are
+   never logged.
+6. **Still to design, the owner's looks:** the notice on a switch, the
+   question when the PC link is busy, and R6's question before a *new*
+   keyboard may type.
+
+**Decided by the owner, 2026-12-25** (R1131):
+- **Every list is inside the OS**, never on the SD card ("everything needs
+  to be able to fit in rom"): the keyboard layouts, the USB and Bluetooth
+  fixes and the controllers. **Built the same day** (`rp-devdb`): 9,052
+  bytes for all four, read where they lie (no card, no RAM, nothing
+  unpacked), won back elsewhere: kit 20's size is the ceiling. A row of
+  ours wins over SDL's (`services/devdb/lists/pads.txt`).
+- **Accents in every app first**, no stand-in letters:
+  [design/accents.md](../design/accents.md).
+- **A USB keyboard works in a game**, within Game Mode's line:
+  [design/usb-in-a-game.md](../design/usb-in-a-game.md).
+
 ### R5. Audio over Bluetooth (with ADR-0032)
 A2DP output at 44.1 kHz SBC, high-quality setting (bitpool 53), no rate
 conversion; the headset's volume follows A3's per-output level (AVRCP
@@ -330,6 +362,19 @@ ahead whatever P-S0 finds; only P-S1 and P-S6 wait on it.
 - ADR-0032's `Output` gains A2DP and HFP outputs; AVRCP feeds media keys.
 - P-S0 needs the owner (a multimeter on the connector) before USB host can
   be designed in detail.
+- **The BTUART receives by DMA (R748, 2026-12-25):** a channel fills a
+  2 KiB buffer between two looks, where a look by the CPU reads one 64-byte
+  FIFO and RTS holds the radio until the next. The X51v showed it in
+  `rp-radios` (night-radios-rp-radios-5: 168 pieces a second against 23 at a
+  look every 16 ms, none wrong), so the OS's port has it too, from the
+  moment the radio is up. Before any game the channel is stopped and what it
+  had taken is handled (it fills memory the game's run freezes, and the line
+  may be the game's); it starts again after.
+- **A search goes in slices beside a joined Wi-Fi (R673, 2026-12-25):** a
+  whole inquiry leaves the ACX100 nothing for 5 s. The search asks Wi-Fi for
+  quiet, looks 640 ms, and gives the air back for 640; its names are asked
+  after the slice that found them, and it still lasts 30 s. With no Wi-Fi
+  joined it stays whole. Wi-Fi's half is ADR-0041's R14.
 - **A plugged-in USB dongle and the USB link to the PC exclude each
   other** (one connector, one transceiver: host or device, never both).
   While the dongle is in, there is no LegacySync, no loader link and no

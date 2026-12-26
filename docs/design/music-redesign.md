@@ -87,7 +87,8 @@ folder are not disturbed; joined once the apps' wall (O5) is committed.
 2. **Search in the tabs' place.** The search key turns the bar into the field,
    with a key to leave it; the matches have the whole list.
 3. **Lists.** The card's playlists leave Songs for a tab of their own.
-4. **Songs beside their sleeves.** One glass group an album, its sleeve 88 a
+4. **Songs beside their sleeves** (until 2026-12-25; now [songs.md](songs.md),
+   the owner's pick D). One glass group an album, its sleeve 88 a
    side. The letters down the side go; left and right on the D-pad step to the
    next letter's albums.
 5. **The flow.** The facing sleeve 180 a side, its songs open below; a drag, a

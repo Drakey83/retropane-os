@@ -37,7 +37,27 @@ pub const IMAGES: &[&str] = &[
     "rp-app-wireless",
     // The full-screen Music app (R763).
     "rp-app-music",
+    // The films on the cards (R1111).
+    "rp-app-videos",
+    // The music decoders (os-slim F5): loaded by the shell when music
+    // first needs them, let go after a minute of none.
+    "rp-decode",
+    // TLS (os-slim F6): loaded by the shell when a station first asks
+    // for https://, let go after a minute with none.
+    "rp-tls-program",
+    // What runs a Windows Mobile program (ADR-0043), as Game Mode's one
+    // program, above the program it loads ([`base`]).
+    "rp-ce",
+    // The film engine (R1111, ADR-0042 rule 10): loaded by the shell when
+    // a film is wanted, let go when Videos is left.
+    "rp-film-program",
 ];
+
+/// Where a program of ours is linked: at [`BASE`], but the one that loads
+/// others there itself (its `build.rs`; `layout::LARGE_BASE`).
+fn base(name: &str) -> u32 {
+    if name == "rp-ce" { 0x7800_0000 } else { BASE }
+}
 
 const SHT_REL: u32 = 9;
 const SHT_RELA: u32 = 4;
@@ -178,6 +198,7 @@ fn sections(d: &[u8]) -> Result<(u32, Vec<Section<'_>>), String> {
 }
 
 /// The PE file for the ELF `elf`.
+#[cfg(test)]
 pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
     package_at(elf, BASE)
 }
@@ -227,6 +248,16 @@ pub fn package_at(elf: &[u8], base: u32) -> Result<Vec<u8>, String> {
             elf.get(s.offset..s.offset.checked_add(s.size).ok_or("overflow")?)
                 .ok_or_else(|| format!("{name} outside the file"))?
         };
+        // Its zeros at the end left to the loader, which zeroes a section
+        // past its bytes (the same memory): a `.data` with initialised
+        // words carries its `.bss` in the one section (user.x), and TLS's
+        // program's 104 KB heap was 106 KB of zeros in its file (os-slim
+        // F6). Whole words, so the file's next section stays aligned.
+        let end = bytes
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(0, |i| (i + 4) & !3);
+        let bytes = &bytes[..end.min(bytes.len())];
         kept.push((i, bytes, s.size as u32, rva, flags));
     }
     // Every absolute word in a kept section, by address.
@@ -325,12 +356,15 @@ pub fn package_all(release: &Path) -> Result<(), String> {
     for name in IMAGES {
         let elf_path = release.join(name);
         let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
-        let pe = package(&elf).map_err(|e| format!("{name}: {e}"))?;
-        // The shell reads a program whole into one buffer: a file past it
+        let pe = package_at(&elf, base(name)).map_err(|e| format!("{name}: {e}"))?;
+        // The programs the shell calls are laid out as they are read
+        // (R1057), so no buffer bounds them.
+        let called = matches!(*name, "rp-tls-program" | "rp-decode" | "rp-film-program");
+        // The shell reads an app whole into one buffer: a file past it
         // never opens (R414, 2026-11-25: Calendar past the old file buffer
         // was only caught by emu-apps, as "no file on the card").
-        use rp_today::program::{FILE, ROOM, SCRATCH, load};
-        if pe.len() > FILE {
+        use rp_today::program::{FILE, ROOM, SCRATCH, load, load_as_read};
+        if !called && pe.len() > FILE {
             return Err(format!(
                 "{name}.pe is {} bytes, past the shell's {FILE}-byte file buffer (rp_today::program::FILE)",
                 pe.len()
@@ -339,21 +373,46 @@ pub fn package_all(release: &Path) -> Result<(), String> {
         // It must load (kit os-0030's emulator check: the Pages and Music
         // programs, laid out past their slot, passed the build and never
         // opened on the device), at an address like the device's.
-        let mut pages = 0;
-        let placed = load(
-            &pe,
-            0x8030_0000,
-            &mut vec![0u8; SCRATCH],
-            &mut |len, _| len <= ROOM,
-            &mut |_, fill| {
-                fill(&mut [0u8; 4096]);
-                pages += 1;
-                true
-            },
-        )
-        .map_err(|why| format!("{name}.pe doesn't load in an app's own memory ({why:?})"))?;
+        // Both ways in give the same bytes at the same address.
+        let at = 0x8030_0000;
+        let laid = |whole: bool| {
+            let mut memory = vec![[0u8; 4096]; ROOM / 4096];
+            let mut from = 0;
+            let mut next = |out: &mut [u8]| {
+                let n = out.len().min(pe.len() - from);
+                out[..n].copy_from_slice(&pe[from..from + n]);
+                from += n;
+                Some(n)
+            };
+            let mut room = |len: usize, _: &mut [u8]| len <= ROOM;
+            let mut page = |p: usize, fill: &mut dyn FnMut(&mut [u8; 4096])| {
+                memory.get_mut(p).map(fill).is_some()
+            };
+            let mut scratch = vec![0u8; SCRATCH];
+            if whole {
+                load(&pe, at, &mut scratch, &mut room, &mut page)
+            } else {
+                load_as_read(&mut next, at, &mut scratch, &mut room, &mut page)
+            }
+            .map(|placed| (placed, memory))
+            .map_err(|why| format!("{name}.pe doesn't load in an app's own memory ({why:?})"))
+        };
+        let (placed, memory) = laid(true)?;
+        if (placed, memory) != laid(false)? {
+            return Err(format!(
+                "{name}.pe laid out as it is read isn't what it is whole"
+            ));
+        }
+        let pages = placed.len / 4096;
         let out = release.join(format!("{name}.pe"));
-        std::fs::write(&out, &pe).map_err(|e| format!("{}: {e}", out.display()))?;
+        // R1036, R1041 (the owner, 2026-12-24: "this is taking too long";
+        // the kit's stage and load each compiled the kernel and rp-today
+        // again, ten minutes): the kernel's build watches these files, so
+        // one written again with the same bytes, a new time, rebuilt it
+        // and the OS on every packaging. Its time kept when nothing changed.
+        if std::fs::read(&out).ok().as_deref() != Some(&pe[..]) {
+            std::fs::write(&out, &pe).map_err(|e| format!("{}: {e}", out.display()))?;
+        }
         // the file, and what it takes open, its zeroed RAM too
         eprintln!(
             "    {name}.pe: {} bytes, {} laid out ({pages} pages, its own from {})",
@@ -487,6 +546,27 @@ mod tests {
             .collect();
         assert_eq!(entries, [0x3008, 0x3028]);
         assert!(!image.writable_code());
+    }
+
+    #[test]
+    fn a_sections_zeros_at_its_end_are_left_to_the_loader() {
+        // four bytes, then zeros to the section's end (os-slim F6: a
+        // program's heap after its initialised data)
+        let mut code = [0u8; 64];
+        code[..4].copy_from_slice(&[1, 2, 3, 4]);
+        let pe = package(&elf(&code, BASE + 0x1000, &[])).unwrap();
+        let image = Image::parse(&pe).ok().expect("the packed image parses");
+        let s = image.sections().find(|s| s.rva == 0x1000).unwrap();
+        // its memory whole; in the file only its words up to the last
+        // non-zero one, the rest zeroed by the loader
+        assert_eq!(s.mem_size(), 64);
+        assert_eq!(s.raw_size, 4);
+        assert_eq!(&pe[s.raw_offset as usize..][..4], &[1, 2, 3, 4]);
+        // all zeros: no bytes at all
+        let pe = package(&elf(&[0u8; 64], BASE + 0x1000, &[])).unwrap();
+        let image = Image::parse(&pe).ok().expect("the packed image parses");
+        let s = image.sections().find(|s| s.rva == 0x1000).unwrap();
+        assert_eq!((s.mem_size(), s.raw_size), (64, 0));
     }
 
     #[test]

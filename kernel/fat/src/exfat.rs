@@ -74,6 +74,8 @@ pub struct ExFile {
     contiguous: bool,
     /// A subdirectory.
     pub is_dir: bool,
+    /// The day it came onto the card ([`crate::came`]).
+    pub day: u16,
 }
 
 /// What [`ExVolume::walk_slots`] calls per entry: sector, the sector's
@@ -124,6 +126,7 @@ impl ExFile {
             valid: if valid < size { valid } else { size },
             contiguous,
             is_dir,
+            day: 0,
         }
     }
 }
@@ -508,6 +511,7 @@ impl<D: BlockDevice> ExVolume<D> {
                     valid: len,
                     contiguous: false,
                     is_dir: false,
+                    day: 0,
                 };
                 self.mark_file(&f, &mut seen, &mut h, scratch)?;
             }
@@ -724,6 +728,8 @@ fn parse_set(set: &[[u8; ENTRY]], sum: u16) -> Option<([u8; NAME_MAX], usize, Ex
         valid: le64(st, 8).min(le64(st, 24)),
         contiguous: st[1] & 0x02 != 0,
         is_dir: le16(&set[0], 4) & ATTR_DIRECTORY != 0,
+        // (the date is the upper half of each time stamp)
+        day: crate::came(le16(&set[0], 10), le16(&set[0], 14)),
     };
     let mut name = [0u8; NAME_MAX];
     let mut n = 0;
@@ -1007,6 +1013,7 @@ impl<D: BlockDevice> ExVolume<D> {
             clusters: need,
             len: bytes,
             cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
+            left: crate::left(),
         })
     }
 
@@ -1018,6 +1025,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// the device's.
     #[optimize(size)]
     pub fn stage_write(&mut self, st: &crate::Staged, at: u32, data: &[u8]) -> Result<(), Error> {
+        st.alive()?;
         let n = u32::try_from(data.len() / SECTOR).map_err(|_| Error::NoRoom)?;
         if !data.len().is_multiple_of(SECTOR) || at.checked_add(n).is_none_or(|e| e > st.sectors) {
             return Err(Error::NoRoom);
@@ -1038,6 +1046,7 @@ impl<D: BlockDevice> ExVolume<D> {
         st: crate::Staged,
         scratch: &mut [u8],
     ) -> Result<Written, Error> {
+        st.alive()?;
         self.put_fill(path, Fill::Staged(st), scratch)
     }
 
@@ -1059,6 +1068,47 @@ impl<D: BlockDevice> ExVolume<D> {
             lba: self.cluster_lba(f.first_cluster),
             sectors,
         })
+    }
+
+    /// Every run of a file's sectors, in the file's order, as
+    /// [`crate::Volume::runs`] gives them.
+    #[optimize(size)]
+    pub fn runs(&mut self, path: &str, f: &mut dyn FnMut(u32, u32) -> bool) -> Result<u64, Error> {
+        let file = self.find(path)?;
+        if file.is_dir {
+            return Err(Error::NotFound);
+        }
+        let each = self.cluster_bytes() as u64;
+        let mut left = u32::try_from(file.size.div_ceil(each)).map_err(|_| Error::Corrupt)?;
+        if left > self.clusters {
+            return Err(Error::Corrupt);
+        }
+        let mut c = file.first_cluster;
+        while left > 0 {
+            if !self.valid_cluster(c) {
+                return Err(Error::Corrupt);
+            }
+            let (first, mut run) = (c, 1);
+            left -= 1;
+            if file.contiguous {
+                run += core::mem::take(&mut left);
+                if !self.valid_cluster(first + run - 1) {
+                    return Err(Error::Corrupt);
+                }
+            }
+            while left > 0 {
+                let n = self.fat_next(c)?.ok_or(Error::Corrupt)?;
+                if n != c + 1 {
+                    c = n;
+                    break;
+                }
+                (c, run, left) = (n, run + 1, left - 1);
+            }
+            if !f(self.cluster_lba(first), run * (each / SECTOR as u64) as u32) {
+                break;
+            }
+        }
+        Ok(file.size)
     }
 
     /// Replaces or creates `path` (as [`Self::put`]) holding `bytes` zeros
@@ -1518,6 +1568,7 @@ impl<D: BlockDevice> ExVolume<D> {
                 clusters: need,
                 len: search.bytes,
                 cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
+                left: crate::left(),
             })),
             Err(run) if stop < hi => {
                 (search.at, search.run) = (stop, run);

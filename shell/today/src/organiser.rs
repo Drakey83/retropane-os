@@ -74,6 +74,39 @@ fn make<D: BlockDevice>(
     })
 }
 
+/// Whether the card, back in its slot, still holds the log `store` goes on
+/// from ([`Store::stands`]): four sectors read.
+// (kept apart: `sd_back` asks three such in turn, and their buffers together
+// were a 5.8 KB frame)
+#[inline(never)]
+#[optimize(size)]
+pub fn stands<D: BlockDevice>(card: &mut D, files: &Files, store: &Store<'_>) -> bool {
+    let mut read = |slot: u8, sector: u32| {
+        let mut b = [0u8; SECTOR];
+        card.read_blocks(files.lba[usize::from(slot & 1)] + sector, &mut b)
+            .is_ok()
+            .then_some(b)
+    };
+    let (Some(a), Some(b)) = (read(0, 0), read(1, 0)) else {
+        return false;
+    };
+    let picked = store::pick([&a, &b]);
+    let slot = picked.map_or(0, |p| p.0);
+    let [last, next] = store.ends();
+    let Some(last) = read(slot, last) else {
+        return false;
+    };
+    let after = if next < SLOT_SECTORS {
+        let Some(s) = read(slot, next) else {
+            return false;
+        };
+        Some(s)
+    } else {
+        None
+    };
+    store.stands(picked, &last, after.as_ref())
+}
+
 /// Starts the store's load: both slots' headers read, the newer valid one
 /// picked (none: the store starts empty). The slot and its generation.
 pub fn begin<D: BlockDevice>(
@@ -269,6 +302,25 @@ mod tests {
             assert_eq!(again.get(b).unwrap().text(tag::LAST), b"Lovelace");
             assert!(again.get(a).is_none());
         }
+    }
+
+    /// R1168: the card in another X51v while this one has it in memory: its
+    /// note is on the card, and this store must not go on over it.
+    #[test]
+    fn a_card_changed_in_another_device_is_not_gone_on_with() {
+        let (mut c, start) = card();
+        let (mut s, files, _) = open(&mut c, start);
+        assert!(stands(&mut c, &files, &s));
+        s.put(Kind::Note, None, &[(tag::TEXT, b"ours")]).unwrap();
+        flush(&mut c, &files, &mut s);
+        assert!(stands(&mut c, &files, &s));
+        let (mut other, theirs, _) = open(&mut c, start);
+        other
+            .put(Kind::Note, None, &[(tag::TEXT, b"theirs")])
+            .unwrap();
+        flush(&mut c, &theirs, &mut other);
+        assert!(!stands(&mut c, &files, &s));
+        assert!(stands(&mut c, &theirs, &other));
     }
 
     /// The shared card: the other file is as it was after the slots are

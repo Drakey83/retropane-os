@@ -12,6 +12,17 @@ use rp_app_contacts::{Contacts, EditField};
 use rp_app_notes::{Block, Note, Notes};
 use rp_app_tasks::{List, Tasks};
 
+/// A dial's answer from the PC: the stations round the needle.
+pub(crate) const DIAL: &[u8] = b"T\t1760\t1700\t1750\t\n\
+            Z\thttp://a.example/1\tLow Tide Lo-fi\tLo-fi, United Kingdom\t96K AAC\t40\tradio:a\n\
+            Z\thttp://a.example/2\tStudy Beats\tLo-fi, Finland\t192K MP3\t30\tradio:b\n\
+            Z\thttp://a.example/3\tRainy Room\tLo-fi, United States\t128K AAC\t20\tradio:c\n\
+            Z\thttps://radio.plaza.one/ogg\tNightwave Plaza\tVaporwave, Russia\t96K OGG\t2\tradio:n\n\
+            Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y\n\
+            Z\thttp://b.example/6\tChillwave Caprice\tVaporwave, Russia\t320K AAC+\t0\tradio:z\n\
+            Z\thttp://b.example/7\tXRaydio\tVaporwave, Bulgaria\t160K AAC\t0\tradio:x\n\
+            G\t1662\tLatin\nG\t1684\tLo-fi\nG\t1703\tVaporwave\nG\t1727\tJazz\n";
+
 /// One mock-up: a file name, what it shows, and how the shell is set up.
 pub struct Mock {
     /// The PNG's name.
@@ -133,7 +144,7 @@ fn clock24() -> rp_weather::Region {
 /// The agenda's first row, where a tap opens it in the editor.
 const EDIT_TAP_Y: u16 = 278;
 
-fn calendar(view: View, line: &[u8]) -> Calendar {
+pub(crate) fn calendar(view: View, line: &[u8]) -> Calendar {
     let mut c = Calendar::new(&CALS, TODAY);
     c.show(view);
     c.set_line(line);
@@ -142,7 +153,7 @@ fn calendar(view: View, line: &[u8]) -> Calendar {
 
 /// The forecast the shell lends: five days of the previews' weather with
 /// the Weather app's own row icons.
-fn forecast(shell: &mut rp_shell::Shell) {
+pub(crate) fn forecast(shell: &mut rp_shell::Shell) {
     let icons = [3u8, 1, 9, 4, 2];
     let hi_lo = [(54, 41), (58, 43), (49, 40), (51, 38), (56, 42)];
     let days: Vec<DayWeather> = (0..5)
@@ -158,7 +169,7 @@ fn forecast(shell: &mut rp_shell::Shell) {
 
 /// The look is the mock's ([`mocks`] sets it, both looks drawn).
 /// The kit's three-dot key tapped through the shell (R412).
-fn tap_more(s: &mut rp_shell::Shell) {
+pub(crate) fn tap_more(s: &mut rp_shell::Shell) {
     tap_at(s, rp_app::menu::MORE);
 }
 
@@ -392,8 +403,123 @@ fn backdrop_mocks() -> Vec<Mock> {
             what: "R772: a station playing: the station card in the deck's place",
             prepare: Box::new(|s| {
                 let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
-                p.show_music_station(b"P 255 9 0\nR p Groove Radio\tNorthwind - Blue Hour\nQ 0 \n");
+                p.show_music_live(
+                    b"http://g.example/1\tChristmas Vinyl\tHolidays, United States\t128K MP3\t",
+                    b"P 255 9 0\nR p Christmas Vinyl\tNorthwind - Blue Hour\nQ 0 \n",
+                    &[],
+                );
+                open_music(s, p);
+            }),
+        });
+        // R1013, R1014 (the owner's picks H3 + F3): the build, beside the
+        // mock-ups' sheets (docs/design/mockups/music/radio-*.jpg)
+        const YUMI: &[u8] =
+            b"https://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\tradio:y";
+        const NIGHT: &[u8] =
+            b"https://radio.plaza.one/ogg\tNightwave Plaza\tVaporwave, Russia\t96K OGG\tradio:n";
+        all.push(Mock {
+            name: "music-radio-tuner",
+            what: "R1014 (F3): the tuner, the needle on a station",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                p.show_music_tuner(DIAL, 1704, &[NIGHT]);
                 open(s, p);
+            }),
+        });
+        all.push(Mock {
+            name: "music-radio-live",
+            what: "R1013 (H3): a station on the deck, LIVE, the song it names",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                p.show_music_live(
+                    YUMI,
+                    b"P 255 9 0\nR p Yumi\tLucid Dreams - Neon Arcade\nQ 0 \n",
+                    &[NIGHT, YUMI],
+                );
+                open(s, p);
+            }),
+        });
+        // R1060: the owner's sequence (a card song played, then a station):
+        // the station on the bar, never the card song kept to play again
+        all.push(Mock {
+            name: "music-radio-over-card-song",
+            what: "R1060: a station playing after a card song, the bar the station's",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                p.show_music_tuner(DIAL, 1704, &[NIGHT]);
+                p.show_music_cued(LIB, 6);
+                p.show_music_tuned_playing(
+                    YUMI,
+                    b"P 255 9 0\nR p Yumi Co. Radio\tLucid Dreams - Neon Arcade\nQ 0 \n",
+                );
+                open(s, p);
+            }),
+        });
+        // R1024 (the owner's pick 1, 2026-12-23): Radio the last foot tab,
+        // on Now Playing and on the library's bar, the deck drawn whole
+        for (name, what, tab) in [
+            (
+                "music-radio-tab-now",
+                "R1024: Radio the seventh tab of Now Playing's foot",
+                rp_app_music::Tab::Now,
+            ),
+            (
+                "music-radio-tab-songs",
+                "R1024: Radio the last tab of the library's bar",
+                rp_app_music::Tab::Songs,
+            ),
+        ] {
+            all.push(Mock {
+                name,
+                what,
+                prepare: Box::new(move |s| {
+                    let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                    p.show_music_app(tab, LIB, PLAYER);
+                    open_music(s, p);
+                }),
+            });
+        }
+        // R1062: synced lyrics from the song's `.lrc` (a community ask the
+        // owner brought): the LYRICS key on the deck, and their page
+        const LRC: &[u8] = b"[00:48.00]Morning on the water\n[00:53.50]the harbor's half asleep\n\
+            [00:58.00]Blue hour, hold the light a while\n[01:03.00]before the day begins\n\
+            [01:08.00]\n[01:12.00]Gulls above the ferry lane\n[01:17.00]a bell across the bay\n\
+            [01:22.00]Blue hour, hold the light a while\n[01:27.00]and I will find my way\n";
+        for (name, what, page) in [
+            (
+                "music-lyrics-now",
+                "R1062: Now Playing, the deck's LYRICS key for a song with an .lrc",
+                false,
+            ),
+            (
+                "music-lyrics-page",
+                "R1062: the Lyrics page, the line sung bright near the middle",
+                true,
+            ),
+        ] {
+            all.push(Mock {
+                name,
+                what,
+                prepare: Box::new(move |s| {
+                    let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                    p.show_music_app(rp_app_music::Tab::Now, LIB, PLAYER);
+                    p.show_music_lyrics(b"Blue Hour\nNorthwind\nHarbor Lights\n0 - -\n", LRC, page);
+                    open_music(s, p);
+                }),
+            });
+        }
+        // its hard cases: lines close together, a long wait, long lines
+        const HARD: &[u8] = b"[00:20]one\n[00:59.8]quick\n[01:00.3]and quick again\n\
+            [01:00.8]a line so long that the large letters could never hold it\n\
+            [01:03]two\n[01:20]after a long wait\n[01:24]three\n";
+        all.push(Mock {
+            name: "music-lyrics-hard",
+            what: "R1062: the Lyrics page, close and long lines, a wait",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                p.show_music_app(rp_app_music::Tab::Now, LIB, PLAYER);
+                p.show_music_lyrics(b"Blue Hour\nNorthwind\nHarbor Lights\n0 - -\n", HARD, true);
+                open_music(s, p);
             }),
         });
         all.push(Mock {
@@ -732,6 +858,73 @@ fn offer(look: rp_app_wireless::OfferLook, done: Option<bool>) -> rp_app_wireles
     w
 }
 
+/// The on-screen keyboard as the OS draws it (R1128), in the owner's three
+/// sizes: a new person's form over it, each thing it does.
+fn keyboard_screens() -> Vec<Mock> {
+    use rp_app::system::{Change, KeySize};
+    use rp_shell::Input;
+    let mut all = Vec::new();
+    for size in KeySize::ALL {
+        for show in ["idle", "held", "words", "signs", "more", "number"] {
+            if show == "more" && size != KeySize::Large {
+                continue;
+            }
+            let word = String::from_utf8_lossy(size.name()).to_lowercase();
+            all.push(Mock {
+                name: Box::leak(format!("r1124-keys-{word}-{show}").into_boxed_str()),
+                what: Box::leak(format!("The on-screen keyboard, {word}: {show}").into_boxed_str()),
+                prepare: Box::new(move |s| {
+                    sample_people(s);
+                    let sys = s.system().with(Change::Keys(size)).expect("a size");
+                    s.set_system(sys);
+                    let at = if show == "number" {
+                        EditField::Mobile
+                    } else {
+                        EditField::First
+                    };
+                    let mut c = contacts(rp_app_contacts::View::Edit(at));
+                    if show != "number" {
+                        c.typed_field(EditField::First, b"Zo");
+                    }
+                    open(s, c);
+                    s.settle();
+                    let mut tap = |x, y| {
+                        s.input(Input::PenDown { x, y });
+                        s.input(Input::PenUp { x, y });
+                    };
+                    // E's row, the first letters' and the last's
+                    let (e, second, low, foot) = match size {
+                        KeySize::Small => (476, 509, 542, 575),
+                        KeySize::Medium => (454, 493, 532, 571),
+                        KeySize::Large => (420, 469, 518, 567),
+                    };
+                    match show {
+                        // a letter some name in the store starts with
+                        "words" => {
+                            tap(440, low);
+                            tap(440, low);
+                            tap(50, second);
+                        }
+                        "signs" => tap(36, foot),
+                        "more" => {
+                            tap(36, foot);
+                            tap(36, low);
+                        }
+                        "held" => {
+                            s.tick(1_000);
+                            s.input(Input::PenDown { x: 124, y: e });
+                            s.tick(2_000);
+                            s.input(Input::PenMove { x: 252, y: e });
+                        }
+                        _ => {}
+                    }
+                }),
+            });
+        }
+    }
+    all
+}
+
 pub(crate) fn open<P: rp_app::Program + 'static>(shell: &mut rp_shell::Shell, c: P) {
     // A page drawn here for a sheet is no app: no wall before it. Every
     // shipped app's screens go through the wall.
@@ -955,7 +1148,7 @@ fn today_panel(s: &mut rp_shell::Shell) {
     });
 }
 
-fn contacts(view: rp_app_contacts::View) -> Contacts {
+pub(crate) fn contacts(view: rp_app_contacts::View) -> Contacts {
     let mut c = Contacts::new();
     c.show(view);
     c
@@ -1057,7 +1250,7 @@ pub fn sample_tasks(s: &mut rp_shell::Shell) {
     s.pim_loaded();
 }
 
-fn tasks(view: rp_app_tasks::View, line: &[u8]) -> Tasks {
+pub(crate) fn tasks(view: rp_app_tasks::View, line: &[u8]) -> Tasks {
     let mut t = Tasks::new(&LISTS);
     t.show(view);
     t.set_line(line);
@@ -1109,7 +1302,7 @@ fn ink() -> &'static [&'static [(i16, i16)]] {
 
 /// The sample notes put in the shell's store as Notes keeps them: the
 /// title, colour, pin, the text's lines and the packed ink.
-fn notes(s: &mut rp_shell::Shell, view: rp_app_notes::View) -> Notes {
+pub(crate) fn notes(s: &mut rp_shell::Shell, view: rp_app_notes::View) -> Notes {
     notes_times(s, view, 1)
 }
 
@@ -1473,6 +1666,8 @@ pub fn mocks() -> Vec<Mock> {
     all.extend(crate::ring_pages_mockups::mocks());
     // R664 and R665: the plain switcher and Today's plug-ins.
     all.extend(crate::switcher_mockups::mocks());
+    // R1140: every page words are typed on, typed in.
+    all.extend(crate::typing::mocks());
     all
 }
 
@@ -1512,9 +1707,11 @@ fn banner(s: &mut rp_shell::Shell, task: bool) {
 fn base() -> Vec<Mock> {
     let mut all = base_apps();
     all.extend(backdrop_mocks());
+    all.extend(keyboard_screens());
     all.extend(r663_mocks());
     all.extend(r809_mocks());
     all.extend(r865_mocks());
+    all.extend(r1103_mocks());
     all
 }
 
@@ -1541,6 +1738,45 @@ fn r809_mocks() -> Vec<Mock> {
     all
 }
 
+/// Songs and the playing screen's stars as built (R1103, R1104).
+fn r1103_mocks() -> Vec<Mock> {
+    // (made-up songs: 26 over eight albums, one of them long, as his card)
+    const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n1|Coastline|Northwind|Harbor Lights|2|188\n2|Driftwood|Juniper Lane|Open Roads|1|240\n3|Evening Train|Juniper Lane|Open Roads|2|201\n4|First Light|Northwind|Harbor Lights|3|176\n5|Golden Fields|The Tidelines|Summer Static|1|233\n6|Highway Song|The Tidelines|Summer Static|2|219\n7|Lanterns|Juniper Lane|Open Roads|3|205\n8|Bells at Midnight|Carol Rivers|Winter Songs for a Small Town|1|180\n9|Candle in the Hall|Carol Rivers|Winter Songs for a Small Town|2|195\n10|December Road|Carol Rivers|Winter Songs for a Small Town|3|222\n11|Evergreen|Carol Rivers|Winter Songs for a Small Town|4|201\n12|Frost on the Glass|Carol Rivers|Winter Songs for a Small Town|5|188\n13|Home by Seven|Carol Rivers|Winter Songs for a Small Town|6|240\n14|Mittens|Carol Rivers|Winter Songs for a Small Town|7|164\n15|North Star|Carol Rivers|Winter Songs for a Small Town|8|210\n16|Paper Snow|Carol Rivers|Winter Songs for a Small Town|9|199\n17|Quiet Street|Carol Rivers|Winter Songs for a Small Town|10|207\n18|Sleds|Carol Rivers|Winter Songs for a Small Town|11|172\n19|Afterglow|Mesa Verde|Desert Radio|1|251\n20|Tin Roof|Mesa Verde|Desert Radio|2|230\n21|Radio Tower|Mesa Verde|Desert Radio|3|226\n22|Slow River|Hollis Grant|Slow River|1|244\n23|Under the Bridge Lights|Hollis Grant|Slow River|2|236\n24|Wildfire Season|Ada Moreno|Wildfire Season|1|218\n25|Yellow House|Ada Moreno|Wildfire Season|2|205\n";
+    const PLAYER: &[u8] = b"P 1 61 188 1 1 1 220\nQ 0 0001020304050607\n";
+    const RATED: [(u8, u8); 11] = [
+        (1, 5),
+        (2, 3),
+        (4, 4),
+        (8, 5),
+        (10, 4),
+        (11, 2),
+        (13, 5),
+        (16, 3),
+        (19, 4),
+        (22, 5),
+        (25, 1),
+    ];
+    use rp_app_music::Tab::{Now, Songs};
+    [
+        ("r1103-songs", Songs, None, false),
+        ("r1103-letters", Songs, Some(16), false),
+        ("r1103-sorts", Songs, None, true),
+        ("r1104-stars", Now, None, false),
+    ]
+    .into_iter()
+    .map(|(name, tab, held, open)| Mock {
+        name,
+        what: "R1103, R1104 as built (the owner's pick D): Songs by its letters, and stars",
+        prepare: Box::new(move |s| {
+            let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+            p.show_music_app(tab, LIB, PLAYER);
+            p.show_songs(&RATED, held, open);
+            open_music(s, p);
+        }),
+    })
+    .collect()
+}
+
 /// R865 and R864 as built: a full-screen app's title-bar minimize and X
 /// (the owner's pick C), on Music's Songs: the band and its ⋯ on top, the
 /// tabs at the foot, R867's softkeys (Back, Pause); `mocks` draws it light
@@ -1557,6 +1793,64 @@ fn r865_mocks() -> Vec<Mock> {
             open(s, p);
         }),
     }]
+}
+
+/// R1024: Music as the shell opens it, its deck's baked pieces handed in
+/// at its first draw as the card gives them (`CARDPACK`,
+/// `music_mockups::card_files`): only then is the picture store's wall
+/// open to it, as on the X51v (the previews had shown the plain card).
+struct MusicWithDeck {
+    app: rp_app_music::MusicApp,
+    given: bool,
+}
+
+impl rp_app::Program for MusicWithDeck {
+    fn title(&self) -> &'static str {
+        self.app.title()
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        self.app.softkeys()
+    }
+    fn accent(&self) -> Option<rp_app::Argb> {
+        self.app.accent()
+    }
+    fn over_wallpaper(&self) -> bool {
+        self.app.over_wallpaper()
+    }
+    fn quick(&self) -> bool {
+        self.app.quick()
+    }
+    fn shows_radios(&self) -> bool {
+        self.app.shows_radios()
+    }
+    fn system(&mut self, s: &rp_app::system::System) -> rp_app::Reply {
+        self.app.system(s)
+    }
+    fn radio(&mut self, n: rp_app::radio::Note, cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.app.radio(n, cx)
+    }
+    fn draw(&mut self, f: &mut rp_draw::Frame, cx: &rp_app::Ctx) {
+        if !self.given && cx.pics.is_some() {
+            self.given = true;
+            let files: &'static [crate::usb::CardFile] =
+                Box::leak(crate::music_mockups::card_files().into_boxed_slice());
+            self.app.show_deck_art(cx, &|stem| {
+                files
+                    .iter()
+                    .find(|f| f.1.as_bytes() == stem)
+                    .map_or(&[][..], |f| f.0.as_slice())
+            });
+        }
+        self.app.draw(f, cx);
+    }
+    fn event(&mut self, e: rp_app::Event, cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.app.event(e, cx)
+    }
+}
+
+/// [`MusicWithDeck`] opened.
+fn open_music(s: &mut rp_shell::Shell, app: rp_app_music::MusicApp) {
+    open(s, MusicWithDeck { app, given: false });
 }
 
 /// What the card and the player say in R809's mock-ups: a few songs, one
@@ -2055,21 +2349,99 @@ fn base_apps() -> Vec<Mock> {
                 s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::Strip));
             }),
         },
-        // R940: LegacySync's app on the X51v, three layouts (sync_mockups.rs).
+        // R843: Bluetooth and Wi-Fi one tap away, designed again
+        // (quick_mockups.rs, docs/design/wireless-quick.md).
         Mock {
-            name: "r940-sync-a-status",
-            what: "LegacySync on the X51v (R940), A: the PC and how it is reached with SYNC NOW, what syncs as six tiles, what runs through the PC as rows",
-            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Status))),
+            name: "r843-quick-d-tiles",
+            what: "Bluetooth and Wi-Fi one tap away (R843), D: two glass tiles with the signal rings, tap the ring for on or off and the tile for its list, your headset under them",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::Tiles),
+                );
+            }),
         },
         Mock {
-            name: "r940-sync-b-tabs",
-            what: "LegacySync on the X51v (R940), B: Status / Sync / Through PC tabs; Status shows the dock, home Wi-Fi and away with the one in use lit, the last sync and SYNC NOW",
-            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Tabs))),
+            name: "r843-quick-e-list",
+            what: "Bluetooth and Wi-Fi one tap away (R843), E: one glass list hung from the mark: your devices and networks, one tap connects",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::List),
+                );
+            }),
         },
         Mock {
-            name: "r940-sync-c-classic",
-            what: "LegacySync on the X51v (R940), C: Windows Mobile's ActiveSync screen modernized: the state and time, SYNC and STOP, what the last syncs did",
-            prepare: Box::new(|s| open(s, crate::sync_mockups::Sync(crate::sync_mockups::Layout::Classic))),
+            name: "r843-quick-f-map",
+            what: "Bluetooth and Wi-Fi one tap away (R843), F: the X51v in the middle, a lit line to all it is connected to, tap one to connect it",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::Map),
+                );
+            }),
+        },
+        // R940: LegacySync's app on the X51v, drawn again in the app frame
+        // (sync_mockups.rs, docs/design/legacysync-app.md).
+        Mock {
+            name: "r940-sync-a-link",
+            what: "LegacySync on the X51v (R940), A: the X51v and the PC drawn with the way between them lit, the four apps as tiles, what runs through the PC",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Link, true),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-a-link-away",
+            what: "LegacySync on the X51v (R940), A: the X51v and the PC drawn with the way between them lit, the four apps as tiles, what runs through the PC, the PC away",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Link, false),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-b-ring",
+            what: "LegacySync on the X51v (R940), B: the family's ring, came in / went out / waiting, a row for each app, tabs at the foot",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Ring, true),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-b-ring-away",
+            what: "LegacySync on the X51v (R940), B: the family's ring, came in / went out / waiting, a row for each app, tabs at the foot, the PC away",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Ring, false),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-c-day",
+            what: "LegacySync on the X51v (R940), C: the last sync's time large, the day as a ribbon with a mark for each sync, what each one moved",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Day, true),
+                );
+            }),
+        },
+        Mock {
+            name: "r940-sync-c-day-away",
+            what: "LegacySync on the X51v (R940), C: the last sync's time large, the day as a ribbon with a mark for each sync, what each one moved, the PC away",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::sync_mockups::Sync::new(crate::sync_mockups::Layout::Day, false),
+                );
+            }),
         },
         Mock {
             name: "r778-volume-muted",
@@ -2672,6 +3044,18 @@ fn base_apps() -> Vec<Mock> {
                 c.typed_field(EditField::Home, b"2065550143");
                 c.typed_extra(true, b"Cabin", b"3605550199");
                 c.typed_extra(false, b"School", b"ada@school.example");
+                open(s, c);
+            }),
+        },
+        // R1128: the real page the choices of typing an accent are drawn on
+        // (docs/design/mockups/accents-typing.png)
+        Mock {
+            name: "r1124-accents-page",
+            what: "Contacts: a name being typed, for the accents on the keyboard",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut c = contacts(rp_app_contacts::View::Edit(EditField::First));
+                c.typed_field(EditField::First, b"Zo");
                 open(s, c);
             }),
         },
@@ -3624,7 +4008,7 @@ mod title_lines {
     /// mode chosen, a date, a place, nothing due. Each reviewed (Claude's
     /// call, the owner's delegation 2026-11-30); a line not here and with
     /// no digit is taken for a tagline and fails.
-    const LIVE: [&str; 16] = [
+    const LIVE: [&str; 17] = [
         "Basic",
         "Scientific",
         "Units",
@@ -3642,6 +4026,8 @@ mod title_lines {
         "Playing live",
         "Paused",
         "Stopped",
+        // the lyrics page's: its song's album and artist (R1062)
+        "Blue Hour - Northwind",
     ];
     /// The old sheets' "before" mock-ups, drawn by the mock-up itself (not
     /// shipped): R586's Settings places and the Classic switch's sheet.
@@ -3974,7 +4360,7 @@ impl rp_app::Program for LockMock {
             b'B' => {
                 let sheet = Rect::new(32, 70, 416, 500);
                 kit::panel(f, cx, sheet);
-                let (ini, n) = kit::initials(Self::NAME);
+                let ini = kit::initials(Self::NAME);
                 if let Some(d) = cx
                     .pics
                     .and_then(|p| kit::gloss_disc(p, 64, kit::colour_of(b"blue")))
@@ -3987,7 +4373,7 @@ impl rp_app::Program for LockMock {
                     134,
                     cx.fonts.title,
                     kit::TEXT,
-                    &ini[..n],
+                    ini.get(),
                 );
                 kit::centred(f, sheet, 186, cx.fonts.title, kit::TEXT, Self::NAME);
                 kit::centred(

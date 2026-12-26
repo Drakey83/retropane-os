@@ -57,7 +57,9 @@ fn rig() -> Rig {
     let mem = m2::memory();
     let clock = SimClock::default();
     let bus = both(&mem, &clock);
-    let mut two = Mbx2dRenderer::new(bus, held(&mem), Layout::X51V, now, 1);
+    // (a look at the clock 1 us, as the modelled scan's: a wait for a line
+    // gives up after a refresh, not after 18 looks)
+    let mut two = Mbx2dRenderer::new(bus, held(&mem), Layout::X51V, now, 1000);
     let row = [GREY; 480];
     for y in 0..640 {
         two.wallpaper_row(y, &row);
@@ -118,7 +120,14 @@ impl Rig {
 
     /// Runs a frame to its end.
     fn frame(&mut self, f: &Frame) -> Step {
-        let mut step = self.g.frame(f, &mut self.clock).unwrap();
+        let mut step = match self.g.frame(f, &mut self.clock) {
+            // The planes going back to one first: asked again after.
+            Err(Error::Busy) => {
+                self.cleared();
+                self.g.frame(f, &mut self.clock).unwrap()
+            }
+            r => r.unwrap(),
+        };
         for _ in 0..10_000 {
             match step {
                 Step::Wait(t) => {
@@ -129,6 +138,18 @@ impl Rig {
             }
         }
         panic!("never finished");
+    }
+
+    /// The planes going back to one, polled as told until done.
+    fn cleared(&mut self) {
+        assert_eq!(self.g.job, Job::Clear);
+        let mut looks = 0;
+        while let Step::Wait(t) = self.g.poll(&mut self.clock) {
+            self.clock.set(t);
+            looks += 1;
+            assert!(looks < 4, "looked more than slept");
+        }
+        assert!(self.g.planes_alone() && !self.g.busy());
     }
 }
 
@@ -681,6 +702,67 @@ fn at_line(r: &Rig, line: u64) -> u32 {
 }
 
 #[test]
+fn a_2d_flip_is_the_chips_own_where_the_plane_is_alone() {
+    // R610: a 2D frame done early in the scan is posted at once; the old
+    // picture shows until line 643, the caller sleeps past it, and a wake
+    // most of a refresh late loses nothing.
+    let mut r = rig();
+    r.g.copies.reset();
+    r.g.two_d()
+        .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
+    let mut before = r.shown().at;
+    for late in [0u32, 5_000, 12_000] {
+        r.clock.set(at_line(&r, 100));
+        let t0 = r.clock.0.get();
+        let step =
+            r.g.frame(&fill(Rect::new(0, 0, 480, 32), WHITE), &mut r.clock)
+                .unwrap();
+        assert!(r.clock.0.get() - t0 < 100, "the CPU waited");
+        let Step::Wait(t) = step else {
+            panic!("{step:?}: not posted");
+        };
+        assert!(
+            t.abs_diff(t0 + 544 * LINE_NS as u32 / 1000) <= 60,
+            "{t0} {t}"
+        );
+        r.clock.set(t - 100);
+        assert!(matches!(r.g.poll(&mut r.clock), Step::Wait(_)));
+        assert_eq!(r.shown().at, before, "the old picture until line 643");
+        assert!(r.g.busy());
+        r.clock.set(t + late);
+        assert_eq!(r.g.poll(&mut r.clock), Step::Shown);
+        assert_ne!(r.shown().at, before, "flipped");
+        before = r.shown().at;
+        assert!(!r.g.busy());
+    }
+    let st = r.g.starts();
+    assert_eq!((st.flips_posted, st.flips_waited), (3, 3));
+    assert_eq!(r.g.two_d().late_flips, 0);
+}
+
+#[test]
+fn a_display_that_ignores_lists_gets_its_flips_written() {
+    // The emulator's (rp-v0.55.0): the first posted flip is written by the
+    // CPU two refreshes later, and every one after it as before R610.
+    let mut r = rig();
+    r.g.copies.reset();
+    r.g.two_d()
+        .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
+    r.g.two_d().parts().0.regs.no_lists = true;
+    for k in 0..3 {
+        r.clock.set(at_line(&r, 100));
+        let (before, t0) = (r.shown().at, r.clock.0.get());
+        assert_eq!(r.frame(&fill(Rect::new(0, 0, 480, 32), WHITE)), Step::Shown);
+        assert_ne!(r.shown().at, before, "flip {k}");
+        let most = if k == 0 { 4 } else { 1 } * REFRESH_US;
+        assert!(r.clock.0.get() - t0 <= most, "flip {k}");
+        r.g.copies.reset();
+    }
+    let st = r.g.starts();
+    assert_eq!((st.flips_posted, st.flips_refused), (0, 1));
+}
+
+#[test]
 fn a_2d_flip_waits_for_the_blanking_without_the_cpu() {
     // R115 (the owner's go 2026-10-30): a 2D frame (no scene) done early in
     // the scan isn't flipped by spinning until the blanking: the poll
@@ -698,18 +780,18 @@ fn a_2d_flip_waits_for_the_blanking_without_the_cpu() {
             .unwrap();
     let lead = u64::from(FLIP_LEAD_US * 1000).div_ceil(LINE_NS);
     assert_eq!(lead, 86);
-    let from = at_line(&r, 640 - lead) - 645 * LINE_NS as u32 / 1000 - 1;
+    let from = at_line(&r, 643 - lead) - 645 * LINE_NS as u32 / 1000 - 1;
     let Step::Wait(t) = step else {
         panic!("{step:?}: the flip spun the CPU");
     };
     assert!(
         t.abs_diff(from) <= 1,
-        "{t} against {from}: a wait until line 554"
+        "{t} against {from}: a wait until line 557"
     );
     assert!(r.g.busy());
     assert_eq!(r.shown().at, before, "not flipped yet");
     assert_eq!(r.g.two_d().late_flips, late);
-    // Polled again before line 554 (a pass of the caller's loop): still
+    // Polled again before line 557 (a pass of the caller's loop): still
     // waiting, nothing written.
     r.clock.set(t - 1_000);
     assert!(matches!(r.g.poll(&mut r.clock), Step::Wait(_)));
@@ -718,6 +800,7 @@ fn a_2d_flip_waits_for_the_blanking_without_the_cpu() {
     r.clock
         .set(at_line(&r, 641) - 645 * LINE_NS as u32 / 1000 - 1);
     assert_eq!(r.g.poll(&mut r.clock), Step::Shown);
+    assert_eq!(mixed(&mut r), [], "never on the lines still being sent");
     assert_ne!(r.shown().at, before, "flipped");
     assert_eq!(r.g.two_d().late_flips, late, "in the blanking");
     assert!(!r.g.busy());
@@ -919,7 +1002,9 @@ fn the_service_stays_small() {
     // 1,768 later the same day: a list slid on the layer (R524), its
     // switch, picture, place and counts, 24 bytes (its glass, 1.3 KiB, in
     // the lent 3D state).
-    assert!(size <= 1768, "{size} bytes");
+    // 1,784 since 2026-12-25: a posted flip's moment and two counts (R610),
+    // and the looks that found the engine busy (V17), 16 bytes.
+    assert!(size <= 1784, "{size} bytes");
 }
 
 #[test]
@@ -2048,6 +2133,11 @@ fn settle_commit(r: &mut Rig) {
     panic!("the commit never landed");
 }
 
+/// The plane writes so far that the X51v would show a mixed refresh for.
+fn mixed(r: &mut Rig) -> std::vec::Vec<(usize, u32)> {
+    core::mem::take(&mut r.g.two_d().parts().0.regs.mixed)
+}
+
 /// The Weather page's window over a 480 x 1,332 picture, scrolled.
 const fn page_win(scroll: u16) -> Window {
     Window {
@@ -2242,6 +2332,45 @@ fn windows_that_cant_be_shown_are_refused() {
     assert_eq!(r.g.free_picture(c, h), Err(Error::Busy));
     let other = r.g.client(1 << 20).unwrap();
     assert_eq!(r.g.move_layer(other, page_win(0)), Err(Error::BadHandle));
+}
+
+/// R1111: the plane lent to a film: refused while a page has it, and while
+/// it is a film's no page, scene or posted flip takes it; the 2D frames go
+/// on. The blocks lent count against the quota.
+#[test]
+fn a_film_has_the_plane_alone_and_its_frames_from_the_pool() {
+    let (mut r, c, h) = page_rig(0);
+    let st = LayerState {
+        src: Source::Picture(h),
+        win: page_win(0),
+    };
+    r.g.frame_commit(c, &Frame::new(), Some(st), false, &mut r.clock)
+        .unwrap();
+    assert!(!r.g.lend_plane(true), "a page's, staged");
+    settle_commit(&mut r);
+    assert!(!r.g.lend_plane(true), "a page's, shown");
+    r.g.frame_commit(c, &Frame::new(), None, false, &mut r.clock)
+        .unwrap();
+    settle_commit(&mut r);
+    assert!(r.g.lend_plane(true) && r.g.plane_lent());
+    assert_eq!(
+        r.g.frame_commit(c, &Frame::new(), Some(st), false, &mut r.clock),
+        Err(Error::Busy)
+    );
+    assert_eq!(r.g.open_scene(c, 0, 0, 64, 64), Err(Error::LayerAnd3d));
+    let film = r.g.client(0x12_0000).unwrap();
+    let (a, b) = (
+        r.g.block(film, 0x9_0000).unwrap(),
+        r.g.block(film, 0x9_0000).unwrap(),
+    );
+    assert!(a % 4096 == 0 && b % 4096 == 0 && a.abs_diff(b) >= 0x9_0000);
+    assert_eq!(r.g.block(film, 4096), Err(Error::Quota));
+    r.g.block_back(film, a, 0x9_0000);
+    r.g.block_back(film, b, 0x9_0000);
+    assert_eq!(r.g.used(film), 0);
+    assert!(r.g.lend_plane(false) && !r.g.plane_lent());
+    r.g.open_scene(c, 0, 0, 64, 64).unwrap();
+    assert!(!r.g.lend_plane(true), "a program's scene");
 }
 
 #[test]
@@ -2458,6 +2587,77 @@ fn a_client_reads_back_only_its_own_pixels_unless_granted() {
     assert!(r.g.shown_parts_at(other, x, y).is_some());
     r.g.grant_readback(None);
     assert_eq!(r.g.shown_at(other, x, y), None);
+}
+
+#[test]
+fn a_layer_goes_on_moves_grows_and_goes_off_without_a_mixed_refresh() {
+    let (mut r, c, h) = page_rig(0xF00F_F00F);
+    let at = |win| LayerState {
+        src: Source::Picture(h),
+        win,
+    };
+    // Grown to the last row, its top edge moving; then scrolled alone.
+    let tall = Window {
+        x: 0,
+        y: 36,
+        w: 480,
+        h: 604,
+        row: 20,
+        col: 0,
+    };
+    for asked in [0, 100, 554, 600, 640, 641, 642, 643, 644, 2, 3] {
+        let _ = mixed(&mut r);
+        let done = r.g.commits();
+        for want in [Some(at(page_win(0))), Some(at(tall)), None] {
+            to_line(&mut r, asked);
+            r.g.frame_commit(c, &Frame::new(), want, false, &mut r.clock)
+                .unwrap();
+            settle_commit(&mut r);
+            assert_eq!(r.g.layer(), want);
+            assert_eq!(mixed(&mut r), [], "asked on line {asked}: {want:?}");
+        }
+        let cm = r.g.commits();
+        assert_eq!((cm.done, cm.late), (done.done + 3, done.late));
+    }
+    // A window already at its place only waits for the flip lines.
+    r.g.frame_commit(c, &Frame::new(), Some(at(page_win(0))), false, &mut r.clock)
+        .unwrap();
+    settle_commit(&mut r);
+    to_line(&mut r, 644);
+    r.g.move_layer(c, page_win(8)).unwrap();
+    assert_eq!(r.g.poll(&mut r.clock), Step::Shown);
+    assert_eq!(mixed(&mut r), []);
+}
+
+#[test]
+fn a_window_whose_place_misses_its_line_waits_a_refresh_and_is_whole() {
+    // The CPU held up 100 us in the place's own write: past line 643, so
+    // the chip takes it a refresh later. The rest waits with it.
+    let (mut r, c, h) = page_rig(0xF00F_F00F);
+    let st = LayerState {
+        src: Source::Picture(h),
+        win: page_win(0),
+    };
+    r.g.frame_commit(c, &Frame::new(), Some(st), false, &mut r.clock)
+        .unwrap();
+    settle_commit(&mut r);
+    let (_, late) = (mixed(&mut r), r.g.commits().late);
+    to_line(&mut r, 640);
+    r.g.two_d().parts().0.regs.write_us = 100;
+    let win = Window {
+        y: 60,
+        ..page_win(0)
+    };
+    r.g.move_layer(c, win).unwrap();
+    let t0 = r.clock.0.get();
+    assert!(matches!(r.g.poll(&mut r.clock), Step::Wait(_)));
+    r.g.two_d().parts().0.regs.write_us = 0;
+    settle_commit(&mut r);
+    assert_eq!(r.g.layer().unwrap().win, win);
+    assert_eq!(mixed(&mut r), []);
+    assert_eq!(r.g.commits().late, late + 1, "counted");
+    let took = r.clock.0.get() - t0;
+    assert!((16_000..18_000).contains(&took), "{took} us: one refresh");
 }
 
 #[test]
@@ -2801,9 +3001,9 @@ fn a_dropped_frame_ends_the_plane_paths_compose_and_commit() {
     let drop_next = |r: &mut Rig| {
         let regs = &mut r.g.two_d().parts().0.regs.two;
         regs.hold = true;
-        // ~100 readings time a command out (1 ms each); 150 leave the FIFO
-        // room again by the frame's fence (the renderer's own test).
-        regs.full_reads = 150;
+        // ~100,000 readings time a command out (1 us each); 150,000 leave
+        // the FIFO room again by the frame's fence (the renderer's own test).
+        regs.full_reads = 150_000;
     };
     let release = |r: &mut Rig| r.g.two_d().parts().0.regs.two.run_held();
 
@@ -2962,6 +3162,7 @@ mod moving {
         glyphs: &[DOT, DOT, DOT],
         glow: None,
         glows: false,
+        more: None,
     };
 
     /// The list's window: off the 4-pixel grid at the top, an odd height.
@@ -3226,6 +3427,38 @@ mod moving {
             compose::eligible(&fill(AREA, BLUE)),
             Err(compose::Why::NoList)
         );
+    }
+
+    /// R1111 (ADR-0042 decision 17): with the plane a film's, whose places
+    /// are in the 3D core's parameter memory, no way in opens a scene, and
+    /// none calls it a want of room (nothing is dropped for it).
+    #[test]
+    fn no_scene_opens_while_a_film_has_the_plane() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let c = r.g.client(2 << 20).unwrap();
+        let full = r.g.picture_texture(c, 6, 1, 576).unwrap();
+        let half = r.g.picture_texture(c, 5, 1, 288).unwrap();
+        assert!(r.g.lend_plane(true));
+        // A moving list, its rows ahead, a client's scene, a halving.
+        assert_eq!(r.frame_moving(&mut list(0, None)), Step::Shown);
+        let st = r.g.compose_stats().unwrap();
+        assert_eq!((st.frames, st.why), (0, Some(compose::Why::Layer)));
+        assert!(!compose::Why::Layer.room());
+        assert!(!r.g.rows_warm(&list(0, None)));
+        assert_eq!(r.g.open_scene(c, 0, 36, 480, 560), Err(Error::LayerAnd3d));
+        assert_eq!(
+            r.g.halve_into(c, full, half, (480, 576), 0, &mut r.clock),
+            Err(Error::LayerAnd3d)
+        );
+        assert_eq!(r.g.core_free(), Err(Error::LayerAnd3d));
+        assert!(r.g.open().is_none());
+        // Given back, the 3D core is the list's again, once its rows are
+        // drawn ahead (asked for above).
+        assert!(r.g.lend_plane(false));
+        assert!((0..1000).any(|_| !r.g.rows_warm(&list(13, None))));
+        assert_eq!(r.frame_moving(&mut list(13, None)), Step::Shown);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
     }
 
     /// The compose is a speed-up: with its scene open (an app's list just
@@ -4027,8 +4260,8 @@ mod moving {
         assert!(r.g.check_compose(&g).is_err());
     }
 
-    /// An Aero panel's art (radius 12, its corners cut as the shell's
-    /// are), made once.
+    /// An Aero panel's art (radius 12, its corners' edge the shell's own),
+    /// made once.
     fn aero() -> &'static rp_draw::PanelArt {
         // Made once, as a shell's art is (its address is in the rows' keys:
         // made again each frame, every row read as changed).
@@ -4038,24 +4271,21 @@ mod moving {
 
     fn aero_made() -> &'static rp_draw::PanelArt {
         use std::boxed::Box;
+        // The shell's own corners, each pixel's share of the glass kept (a
+        // made-up edge, one soft pixel a row, let the 2D engine's frost and
+        // the 3D core's cut part by 10 pixels a corner of the real one, whose
+        // edge fades over two or three: kit 21's `emu-game --swap`, R1172).
+        let real =
+            rp_shell::glass::Glass::at(None, [50, 50], 50).art(rp_shell::glass::Which::Panel, true);
         let corner = |fx: bool, fy: bool| -> &'static rp_draw::Image {
-            let mut px = std::vec![0u32; 144];
-            for j in 0..12i32 {
-                for i in 0..12i32 {
-                    let (x, y) = (if fx { 11 - i } else { i }, if fy { 11 - j } else { j });
-                    // The shell's Aero corners' shape (`panel_art.rs`): each
-                    // row's first pixels clear, a soft pixel, then glass.
-                    let lead = [6, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0][y as usize];
-                    let cov = if x < lead {
-                        0.0
-                    } else if x == lead {
-                        0.4
-                    } else {
-                        1.0
-                    };
-                    px[(j * 12 + i) as usize] = ((96.0 * cov) as u32) << 24 | 0x0040_5060;
-                }
-            }
+            let img = real.corners[usize::from(fx) + 2 * usize::from(fy)];
+            assert_eq!((img.w, img.h), (12, 12));
+            let body = img.px[if fy { 0 } else { 11 * 12 } + if fx { 0 } else { 11 }] >> 24;
+            let px: std::vec::Vec<u32> = img
+                .px
+                .iter()
+                .map(|&p| (96 * (p >> 24)).div_ceil(body).min(255) << 24 | 0x0040_5060)
+                .collect();
             Box::leak(Box::new(rp_draw::Image {
                 w: 12,
                 h: 12,
@@ -4225,7 +4455,7 @@ mod moving {
                 // (Over the page's black glass the three paths part at the
                 // corners, each its own way: R829.)
                 assert!(
-                    dim != 0 || bad <= 2 * 4 * panels.len(),
+                    dim != 0 || bad <= 7 * panels.len(),
                     "{dim:x} {n}: {bad} corner pixels"
                 );
             }
@@ -4607,11 +4837,86 @@ mod moving {
                     off += 1;
                 }
             }
-            assert!(off <= 2 * 4 * panels.len(), "frame {n}: {off} off");
+            assert_eq!(off, 0, "frame {n}: pixels off");
             for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
                 let c = r.g.check_compose(&f).expect("checked");
                 assert_eq!(c.wrong, 0, "frame {n}: {c:?}");
             }
+        }
+    }
+
+    /// R1172 (emu-game --swap on kit 21, 2026-12-26: 68 pixels round
+    /// Today's panes, the 3D core's before a game and the 2D engine's
+    /// after it): all 32 real corners of the shell's Aero panels, both
+    /// looks', at rest and pressed, are the same moving and at rest, over a
+    /// black wallpaper blurred white and a white one blurred black; and
+    /// where a corner is clear neither path lets the blur show.
+    #[test]
+    fn every_real_corner_is_the_same_moving_and_at_rest() {
+        let rig_wall = |wall: u32, blur: u16| {
+            let mut r = rig();
+            r.g.two_d().dither = true;
+            for y in 0..640 {
+                r.g.two_d().wallpaper_row(y, &[wall; 480]);
+                r.g.two_d().frost_row(y, &[blur; 480]);
+            }
+            r.g.two_d().wallpaper_changed();
+            let words =
+                std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
+            assert!(r.g.lend_rows(words));
+            r
+        };
+        let panes: Vec<_> = (0..8)
+            .map(|i| {
+                let r = Rect::new(16, 110 + 48 * i, 448, 40);
+                (r, rp_shell::glass::source(usize::from(i)))
+            })
+            .collect();
+        let frame = || {
+            let mut f = Frame::new();
+            f.damage(Rect::new(0, 0, 480, 640));
+            f.push(Cmd::Moving { r: WIN, offset: 0 });
+            for &(r, art) in &panes {
+                f.push(Cmd::Panel {
+                    r,
+                    art,
+                    cut: 0,
+                    left: 0,
+                });
+            }
+            f.push(Cmd::Clip { r: NO_CLIP });
+            f
+        };
+        for (wall, blur) in [(0xFF00_0000, 0xFFFF), (0xFFFF_FFFF, 0)] {
+            let (mut moving, mut still) = (rig_wall(wall, blur), rig_wall(wall, blur));
+            assert_eq!(moving.frame_moving(&mut frame()), Step::Shown);
+            still.frame(&frame());
+            let (mut off, mut shows) = (Vec::new(), Vec::new());
+            for (i, &(r, art)) in panes.iter().enumerate() {
+                assert!(art.frost && art.radius == 12, "panel {i}");
+                for (c, img) in art.corners.iter().enumerate() {
+                    let x0 = if c % 2 == 0 { r.x } else { r.right() - 12 };
+                    let y0 = if c < 2 { r.y } else { r.bottom() - 12 };
+                    for (k, p) in img.px.iter().enumerate() {
+                        let (x, y) = (u32::from(x0) + k as u32 % 12, u32::from(y0) + k as u32 / 12);
+                        let (a, b) = (moving.on_screen(x, y), still.on_screen(x, y));
+                        if !near565(a, b) {
+                            off.push((i, c, k % 12, k / 12, a, b));
+                        }
+                        if p >> 24 == 0 && [a, b].iter().any(|&v| !near565(v, wall & 0xFF_FFFF)) {
+                            shows.push((i, c, k % 12, k / 12, a, b));
+                        }
+                    }
+                }
+            }
+            assert!(
+                off.is_empty() && shows.is_empty(),
+                "wallpaper {wall:08X}: {} pixels of 32 corners differ, {} show the blur outside the curve; the first (panel, corner, x, y, moving, still) {:x?} {:x?}",
+                off.len(),
+                shows.len(),
+                off.first(),
+                shows.first()
+            );
         }
     }
 
@@ -5020,13 +5325,9 @@ mod moving {
                 }
             }
             // The 2D path's glass has the streaks (the test sees them),
-            // and the composed one is its pixels but a few a corner.
+            // and the composed one is its pixels, corners and all (R1172).
             assert!(streaks > 20_000, "frame {n}: no streaks to see ({streaks})");
-            assert!(
-                off <= 2 * 4 * panels.len(),
-                "frame {n}: {off} pixels off at {} panels' corners",
-                panels.len()
-            );
+            assert_eq!(off, 0, "frame {n}: pixels off at the corners");
             std::println!("frame {n}: {off} corner pixels off, {streaks} lit");
             // The device's check reads the lit backdrop under the glass.
             for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
@@ -5220,31 +5521,30 @@ mod moving {
         // one's three.
         assert_eq!(compose::lit_pieces(&f, AREA, &mut out), Ok(5));
         let lit = |x, y| out[..5].iter().filter(|p| p.covers(x, y)).count();
-        assert_eq!(compose::cut(12), 6);
+        assert_eq!(rp_draw::corner_line(12), 7);
         // The body: the panel's whole width, no pixel twice.
         assert_eq!(
             (lit(16, 104), lit(463, 104), lit(15, 104), lit(464, 104)),
             (1, 1, 0, 0)
         );
         assert_eq!((lit(16, 103), lit(240, 142)), (0, 0));
-        // A corner: row 0 from the 6th pixel, a pixel more a row.
+        // A corner: row 0 from its 7th pixel, a pixel more a row.
         assert_eq!(
-            (lit(20, 200), lit(21, 200), lit(458, 200), lit(459, 200)),
+            (lit(21, 200), lit(22, 200), lit(457, 200), lit(458, 200)),
             (0, 1, 1, 0)
         );
-        assert_eq!((lit(16, 204), lit(16, 205), lit(16, 206)), (0, 1, 1));
+        assert_eq!((lit(16, 205), lit(16, 206), lit(16, 207)), (0, 1, 1));
         assert_eq!(
-            (lit(21, 257), lit(20, 257), lit(16, 252), lit(240, 258)),
+            (lit(22, 257), lit(21, 257), lit(16, 251), lit(240, 258)),
             (1, 0, 1, 0)
         );
-        // Against the 2D path's rule (each corner row lit from its first
-        // pixel that isn't clear): within two pixels a row.
-        for (j, row) in art.corners[0].px.as_chunks::<12>().0.iter().enumerate() {
-            let lead = row.iter().position(|&p| p >> 24 != 0).unwrap_or(12) as i32;
+        // The 2D path's line, to the pixel.
+        for j in 0..12u16 {
+            let lead = i32::from(rp_draw::corner_from(12, j));
             let ours = (0..12)
-                .position(|i| lit(16 + i, 200 + j as i32) == 1)
+                .position(|i| lit(16 + i, 200 + i32::from(j)) == 1)
                 .unwrap_or(12) as i32;
-            assert!((lead - ours).abs() <= 2, "row {j}: {lead} vs {ours}");
+            assert_eq!(lead, ours, "row {j}");
         }
         // A panel across the area's side: not composed.
         let mut g = Frame::new();
@@ -5618,13 +5918,15 @@ fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
     let old = r.shown().at;
     r.g.fade_begin().unwrap();
     assert!(r.g.fading());
-    assert_eq!(r.video(), (true, 255));
+    // Set up unseen; it goes on with the new look's flip.
+    assert_eq!(r.video(), (false, 255));
     assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF, "nothing changed yet");
     assert_eq!(r.g.fade_begin(), Err(NoFade::Fading));
     // The new look's frame, whole: flipped under the old picture (never
     // copied into it), the glass still the old look.
     assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
     assert_ne!(r.shown().at, old, "flipped");
+    assert_eq!(r.video(), (true, 255));
     assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF);
     assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF);
     // The fade: every write in the blanking, the alpha only falling, the
@@ -5636,7 +5938,7 @@ fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
         if on && a != last {
             let line = r.g.scan_line();
             assert!(
-                rp_drv_mbx_display::BLANK_LINES.contains(&line),
+                rp_drv_mbx_display::flip_line(line),
                 "alpha {a} written at line {line}"
             );
             assert!(a < last, "{a} after {last}");
@@ -5655,8 +5957,9 @@ fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
     }
     let took = r.clock.0.get() - t0;
     assert!(
-        (FADE_US..=FADE_US + 17_000).contains(&took),
-        "{took} us: the fade's 250 ms, ended at the blanking after it"
+        (FADE_US - 7_000..=FADE_US + 17_000).contains(&took),
+        "{took} us: the fade's 250 ms (its last alpha rounds to 0 up to 6.4 \
+         ms before), ended at the blanking after it"
     );
     assert!(
         (13..=16).contains(&writes),
@@ -5664,6 +5967,7 @@ fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
     );
     assert!(!r.g.fading());
     assert!(!r.video().0, "the plane off at the end");
+    assert_eq!(mixed(&mut r), []);
     assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
 }
 
@@ -5727,13 +6031,13 @@ fn an_opening_in_depth_is_two_planes_with_alphas_written_in_the_blanking() {
     };
     let (mut last, mut writes) = (galpha(&mut r), 0);
     for _ in 0..40 {
-        NOW.with(|n| n.set(n.get().wrapping_add(16)));
+        NOW.with(|n| n.set(n.get().wrapping_add(16_000)));
         let t = r.g.depth_poll(&mut r.clock).expect("an opening is shown");
         let a = galpha(&mut r);
         if a != last {
             let line = r.g.scan_line();
             assert!(
-                rp_drv_mbx_display::BLANK_LINES.contains(&line),
+                rp_drv_mbx_display::flip_line(line),
                 "alpha {a} written at line {line}"
             );
             assert!(a > last, "{a} after {last}");
@@ -5751,9 +6055,186 @@ fn an_opening_in_depth_is_two_planes_with_alphas_written_in_the_blanking() {
     // The landing: one plane again, the app whole.
     assert_eq!(r.frame(&layered(WHITE, LayerOp::Land)), Step::Shown);
     assert!(!r.video().0);
+    assert_eq!(mixed(&mut r), []);
     assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
     assert_eq!(r.g.depth_poll(&mut r.clock), None);
     assert!(r.g.fade_begin().is_ok(), "the video plane is free again");
+}
+
+#[test]
+fn a_frame_after_a_flip_the_cpu_wrote_starts_without_waiting_a_refresh() {
+    // Run radiorun19-fifth (X51v, 2026-12-25): each of an opening's frames
+    // spun up to 14.7 ms for scan-out to leave the old picture, 39.3 fps in
+    // place of 60. The flip, written from line 643 on, had cleared line
+    // 643's own event and the next frame waited for the next one's.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    let opening = r.clock.0.get();
+    for n in 0..20 {
+        let t0 = r.clock.0.get();
+        let depth = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+        assert_eq!(r.frame(&depth), Step::Shown);
+        let waited = r.g.two_d().last.wait_us;
+        assert!(waited < 200, "frame {n} waited {waited} us for scan-out");
+        let took = r.clock.0.get().wrapping_sub(t0);
+        assert!(n < 2 || took <= 17_000, "frame {n} took {took} us");
+    }
+    let took = r.clock.0.get().wrapping_sub(opening);
+    assert!(took <= 22 * 16_600, "20 frames in {took} us");
+    // The landing's flip is the CPU's too.
+    assert_eq!(r.frame(&layered(WHITE, LayerOp::Land)), Step::Shown);
+    let _ = r.frame(&fill(whole, BLUE));
+    let waited = r.g.two_d().last.wait_us;
+    assert!(waited < 200, "after the landing: {waited} us");
+    assert_eq!(mixed(&mut r), []);
+}
+
+/// The rig with an opening in depth `n` frames in.
+fn opened(n: usize) -> Rig {
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    for _ in 0..n {
+        let f = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+        assert_eq!(r.frame(&f), Step::Shown);
+    }
+    r
+}
+
+/// The scan moved to `line` of its next refresh.
+fn scan_to(r: &mut Rig, line: u32) {
+    let t = r.g.when_line(line, &mut r.clock);
+    r.clock.set(t);
+}
+
+#[test]
+fn an_opening_ended_part_way_sleeps_to_the_flip_lines() {
+    // Something else drawn while an app opens (a tap back, a page): the
+    // planes went back to one on the CPU's spin, up to a refresh. Now a job
+    // slept through, from any line, the planes changed on the flip lines.
+    for line in [3, 100, 400] {
+        let mut r = opened(4);
+        assert!(r.video().0);
+        scan_to(&mut r, line);
+        r.g.two_d().line_wait_worst = 0;
+        let t0 = r.clock.0.get();
+        let frame = fill(Rect::new(0, 0, 480, 640), GREY);
+        r.g.seed = true;
+        assert_eq!(r.g.frame(&frame, &mut r.clock), Err(Error::Busy));
+        assert!(r.g.seed, "a refused frame's start from the kept screen");
+        r.g.seed = false;
+        assert_eq!(r.clock.0.get(), t0, "refused at once, from line {line}");
+        assert!(r.video().0, "still on at line {line}");
+        r.cleared();
+        assert!(!r.video().0);
+        let at = r.g.scan_line();
+        assert!(rp_drv_mbx_display::flip_line(at), "cleared at line {at}");
+        assert!(r.clock.0.get().wrapping_sub(t0) <= 17_000);
+        assert!(r.g.two_d().line_wait_worst < 100, "from line {line}");
+        assert_eq!(r.frame(&frame), Step::Shown);
+        assert_eq!(mixed(&mut r), []);
+        assert_eq!(r.glass(10, 10), GREY & 0xFF_FFFF);
+    }
+    // Close to the lines there is nothing to sleep for: the frame goes on.
+    let mut r = opened(4);
+    scan_to(&mut r, 600);
+    let t0 = r.clock.0.get();
+    let frame = fill(Rect::new(0, 0, 480, 640), GREY);
+    assert!(r.g.frame(&frame, &mut r.clock).is_ok());
+    assert!(!r.video().0);
+    assert!(r.clock.0.get().wrapping_sub(t0) <= FLIP_LEAD_US);
+}
+
+#[test]
+fn an_opening_turned_round_part_way_clears_the_planes_first() {
+    // (its new way starts again from the ends: the planes went off where
+    // the scan stood)
+    use rp_draw::LayerOp;
+    let mut r = opened(4);
+    scan_to(&mut r, 200);
+    let back = layered(WHITE, LayerOp::Depth { p: 0, back: true });
+    assert_eq!(r.g.frame(&back, &mut r.clock), Err(Error::Busy));
+    assert!(r.video().0);
+    r.cleared();
+    assert_eq!(r.frame(&back), Step::Shown);
+    assert!(r.video().0, "the other way, from its start");
+}
+
+#[test]
+fn a_scene_opened_during_an_opening_waits_for_the_planes() {
+    let mut r = opened(4);
+    scan_to(&mut r, 200);
+    let c = r.g.client(1 << 20).unwrap();
+    assert_eq!(r.g.open_scene(c, 0, 64, 480, 512), Err(Error::Busy));
+    r.cleared();
+    assert!(!r.video().0);
+    assert_eq!(r.g.open_scene(c, 0, 64, 480, 512), Ok(()));
+}
+
+#[test]
+fn a_tap_in_the_looks_fade_ends_it_on_the_flip_lines() {
+    // Its plane went off wherever the scan stood: one refresh of two looks.
+    for line in [3, 200, 500] {
+        let mut r = rig();
+        let whole = Rect::new(0, 0, 480, 640);
+        assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+        r.g.fade_begin().unwrap();
+        assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+        let t = r.g.fade_poll(&mut r.clock).unwrap();
+        r.clock.set(t);
+        scan_to(&mut r, line);
+        let tap = fill(Rect::new(0, 0, 480, 32), GREY);
+        assert_eq!(r.g.frame(&tap, &mut r.clock), Err(Error::Busy));
+        assert!(r.video().0, "still on at line {line}");
+        r.cleared();
+        let at = r.g.scan_line();
+        assert!(rp_drv_mbx_display::flip_line(at), "off at line {at}");
+        assert!(!r.video().0);
+        let _ = r.frame(&tap);
+        assert_eq!(r.glass(10, 10), GREY & 0xFF_FFFF);
+        assert_eq!(r.glass(10, 100), WHITE & 0xFF_FFFF);
+    }
+}
+
+#[test]
+fn an_openings_first_flip_held_up_sleeps_to_the_next_refresh() {
+    // The loop held up (an interrupt, another thread) after the video
+    // plane's set-up: the flip then spun a whole refresh. Now set up apart,
+    // it is taken on the next refresh's lines, asleep until then, however
+    // late each look comes.
+    use rp_draw::LayerOp;
+    for late in [0, 150, 400, 3_000, 9_000, 16_000] {
+        let mut r = opened(0);
+        r.g.two_d().line_wait_worst = 0;
+        let f = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+        let mut step = r.g.frame(&f, &mut r.clock).unwrap();
+        let mut held = 0;
+        while let Step::Wait(t) = step {
+            assert!(!r.video().0, "unseen until its flip");
+            // the first looks held up, then on time
+            let by = if held < 3 { late } else { 0 };
+            held += 1;
+            assert!(held < 12, "late by {late}: never shown");
+            r.clock.set(t.wrapping_add(by));
+            step = r.g.poll(&mut r.clock);
+        }
+        assert_eq!(step, Step::Shown);
+        assert!(r.video().0);
+        let line = r.g.scan_line();
+        assert!(rp_drv_mbx_display::flip_line(line), "shown at line {line}");
+        let spun = r.g.two_d().line_wait_worst;
+        assert!(spun < 100, "late by {late}: spun {spun} us");
+        assert_eq!(r.g.two_d().late_flips, 0);
+    }
 }
 
 #[test]

@@ -59,7 +59,16 @@ LOOKS["DARK_PRESSED"] = dict(LOOKS["DARK"], dim=0.70)
 # near black, the upper half lit, a chrome rim.
 LOOKS["KEY"] = dict(top=(44, 48, 56), bottom=(12, 13, 17), alpha=0.95, rim=0.8, sheen=0.0, gloss=0.30, k=8, chrome=True)
 LOOKS["KEY_DOWN"] = dict(LOOKS["KEY"], dim=0.65, gloss=0.12)
-LOOKS["ON"] = dict(top=(120, 196, 246), bottom=(22, 92, 176), alpha=0.95, rim=0.85, sheen=0.0, gloss=0.38, k=8)
+# The chosen key's shine is a band along its top edge and a glow along its
+# foot, deep blue behind the words between (R1140, the owner 2026-12-25 on
+# kit 19: "completely unreadable"). Its bright half was every word's own
+# ground until then: white read 1.3 to 2.2:1 on it. `lit` is the colour at
+# each place down the key; the_chosen_keys_words_read holds 4.5:1.
+LOOKS["ON"] = dict(
+    top=(168, 216, 250), bottom=(84, 156, 228), alpha=0.95, rim=0.85, sheen=0.0, k=8,
+    lit=[(0.0, (168, 216, 250)), (0.15, (24, 82, 156)), (0.47, (22, 78, 150)), (0.48, (12, 68, 142)),
+         (0.86, (16, 74, 148)), (1.0, (84, 156, 228))],
+)
 # Window glass (design-language.md version 3, 2026-11-14): the glass of a
 # card inside an app's own window, over its backdrop of light, not over a
 # photo. Vista's Aero glass was thin (the desktop showed through, a bright
@@ -95,6 +104,12 @@ def body(look, f):
     """The body's colour at fraction f down the panel (0 top, 1 bottom):
     the frosted grey, a sheen near the top; a pressed panel's darker
     (`dim`)."""
+    if "lit" in look:
+        stops = look["lit"]
+        for (f0, a), (f1, b) in zip(stops, stops[1:]):
+            if f <= f1:
+                w = smooth(f0, f1, f)
+                return [a[i] + (b[i] - a[i]) * w for i in range(3)]
     t, b = look["top"], look["bottom"]
     c = [t[i] + (b[i] - t[i]) * f for i in range(3)]
     g = look["sheen"] * math.exp(-(((f - 0.05) / 0.25) ** 2))

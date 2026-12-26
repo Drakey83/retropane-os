@@ -41,6 +41,8 @@ const CRATES: [&str; rp_today::program::PROGRAMS.len()] = [
     "rp-app-wireless",
     // The full-screen Music app (R763).
     "rp-app-music",
+    // The films on the cards (R1111).
+    "rp-app-videos",
 ];
 /// Modern's Start menu row (`shell/core` MENU) that opens each of
 /// `rp_today::program::PROGRAMS`: the five organiser apps, Settings, and
@@ -206,9 +208,38 @@ impl Hands<'_> {
             shot.display().to_string()
         };
         let _ = std::fs::remove_file(&shot);
-        crate::screen::Monitor::connect(monitor_port())?.screendump(&guest, &shot)?;
+        if self.wsl {
+            self.dump_by_memory(&guest)?;
+        } else {
+            crate::screen::Monitor::connect(monitor_port())?.screendump(&guest, &shot)?;
+        }
         let img = crate::screen::parse_ppm(&std::fs::read(&shot).map_err(|e| e.to_string())?)?;
         Ok(img.rgb)
+    }
+
+    /// The screen into WSL's memory, then copied to `guest` once QEMU has
+    /// let go of it. QEMU stands still while it writes a screen: 193 to
+    /// 335 ms onto the Windows drive, 1 ms into memory. In 5 of a walk's
+    /// 100 dumps the image's clock jumped by that long; the one jump inside
+    /// a movement (249 ms) was its longest wait (248.5 ms), and the close
+    /// was graded 24.5 fps for it (2026-12-26).
+    fn dump_by_memory(&self, guest: &str) -> Result<(), String> {
+        let mem = format!("/dev/shm/rp-dump-{}.ppm", monitor_port());
+        let answer = crate::screen::Monitor::connect(monitor_port())?
+            .query(&format!("screendump {mem} mbx2700g"))?;
+        if !answer.trim().is_empty() {
+            return Err(format!("QEMU screendump {mem}: {}", answer.trim()));
+        }
+        // (the pace the walks were made at: a dump took this long to settle)
+        poll_pause(Duration::from_millis(200));
+        let moved = std::process::Command::new("wsl.exe")
+            .args(["-e", "mv", "-f", &mem, guest])
+            .status()
+            .map_err(|e| format!("wsl.exe: {e}"))?;
+        if !moved.success() {
+            return Err(format!("{mem} not moved to {guest}: {moved}"));
+        }
+        Ok(())
     }
 
     /// The screen as [`Self::dump`] reads it, with no settling wait
@@ -372,7 +403,7 @@ impl Hands<'_> {
     }
 }
 
-fn tap(r: rp_draw::Rect) -> [Input; 2] {
+pub(crate) fn tap(r: rp_draw::Rect) -> [Input; 2] {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     [Input::PenDown { x, y }, Input::PenUp { x, y }]
 }
@@ -469,9 +500,11 @@ pub fn apps(root: &Path) -> Result<(), String> {
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
-    let bin = dir.join("rp-today.bin");
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
-    crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
+    // (The emulator's own build: it logs 300 pen samples, not 8,000. 2,231
+    // filled the run's log, and what this check reads at its end, Tasks'
+    // import and the stack's depth, was dropped, 2026-12-26.)
+    let bin = super::variant_image_envs(root, "rp-today", &[("RP_TODAY_FILM_TWIN", "1")])?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let wall = today_wallpaper(&release)?;
     let map = today_map(&release);
@@ -778,6 +811,16 @@ pub fn apps(root: &Path) -> Result<(), String> {
                 l.trim()
             ));
         }
+        // Nor for any reason but the ones an opening and a list at rest
+        // have, each frame counted, not only each line's last.
+        if let Some(why) = super::lists::by_2d_unasked(log) {
+            return Err(format!("apps: a list went by the 2D path: {why}{log}"));
+        }
+    }
+    // What is read below is written last: a log that dropped it says
+    // nothing, and is no pass.
+    if log.contains("[run log full") {
+        return Err(format!("apps: the run's log is full, its end lost:{log}"));
     }
     // (With the image's log: why it refused a file is said there.)
     notes_exported(&sd).map_err(|e| format!("{e}:{log}"))?;

@@ -768,7 +768,8 @@ fn show_card_log(
 ) -> Result<(), String> {
     let folder = rp_hal_x51v::cardlog::FOLDER;
     let joined = join_whole(sd_part, cf_part);
-    let text = String::from_utf8_lossy(&joined).into_owned();
+    // its records as their lines (os-slim F10), by the build it names
+    let text = crate::rplog::text_lossy(&joined);
     let dir = root.join("local/cardlog");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut dest = dir.join(name);
@@ -1085,6 +1086,12 @@ fn powershell_beside(script: &str, live: bool) -> Result<std::process::Output, S
     }
     let out =
         if live { live_output(cmd) } else { cmd.output() }.map_err(|e| format!("powershell: {e}"));
+    // a run log's `rp_log!` records written back as their lines (os-slim
+    // F10): every reader after this sees the text the X51v meant
+    let out = out.map(|mut o| {
+        o.stdout = crate::rplog::text(&crate::workspace_root(), &o.stdout);
+        o
+    });
     if let Some(f) = file {
         let _ = std::fs::remove_file(f);
     }
@@ -1108,9 +1115,17 @@ fn live_output(mut cmd: Command) -> std::io::Result<std::process::Output> {
         v
     });
     let mut text = Vec::new();
+    // records shown as their lines as they come (os-slim F10)
+    let mut words = crate::rplog::Stream::new(
+        crate::rplog::Words::default(),
+        Some(crate::workspace_root()),
+    );
     if let Some(o) = child.stdout.take() {
         for line in std::io::BufReader::new(o).split(b'\n') {
             let Ok(line) = line else { break };
+            let mut line = words.push(&line);
+            line.extend(words.push(b"\n"));
+            line.pop();
             eprintln!("{}", String::from_utf8_lossy(&line).trim_end());
             text.extend_from_slice(&line);
             text.push(b'\n');
@@ -1311,7 +1326,11 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
              benchmarks on the device. Add --force to send it anyway."
         ));
     }
-    if what == "rp-today" {
+    // R1097: a staged kit loaded by its file (`target/os/rp-today.bin`) is
+    // rp-today all the same: kit 15 went without its relay and its long
+    // wait, and the Axim had no internet for its first two minutes
+    let today = is_today(what);
+    if today {
         icon_packs(root)?;
     }
     if !force {
@@ -1325,7 +1344,7 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
     // internet: the owner, 2026-10-31). It ends when the image's port goes.
     // While it runs, a file says so, and the wait for the run's log
     // leaves the port to it (`load_script_opts`).
-    let shell = what == "rp-today" || wants_relay(&payload);
+    let shell = today || wants_relay(&payload);
     if shell {
         LONG_RUN_WAIT.store(SHELL_WAIT_SECS, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1480,6 +1499,7 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
                     println!("{l}");
                 }
                 whole_from_card(root, &lines);
+                its_own_log(&lines, what)?;
                 return run_verdict(&lines);
             }
             if let Some(r) = relay {
@@ -1495,6 +1515,7 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
                     println!("{l}");
                 }
                 whole_from_card(root, &log);
+                its_own_log(&log, what)?;
                 run_verdict(&log)?;
             } else {
                 if log.is_empty() {
@@ -1558,6 +1579,26 @@ fn whole_from_card(root: &Path, lines: &[String]) {
         if let Err(e) = cardlog(root, None, None) {
             eprintln!("    the card log: {e}");
         }
+    }
+}
+
+/// Whether a run log is `what`'s: the loader names the card log it kept on
+/// the log's first lines. R1105 (2026-12-25): an image sent never started,
+/// the loader gave the run before's log when asked, and the load ended as a
+/// pass with another test's answers.
+fn its_own_log(log: &[String], what: &str) -> Result<(), String> {
+    let kept = log.iter().find_map(|l| {
+        let l = l.split_once("[loader: card log ")?.1;
+        l.split_once(" in rplog/")?.0.rsplit_once('-')
+    });
+    match kept {
+        // ("run": the name was lost on its way, the run is still this one)
+        Some((name, n)) if name != "run" && !name.eq_ignore_ascii_case(&card_log_name(what)) => {
+            Err(format!(
+                "{what} didn't run: the log above is {name}-{n}'s, the run before it. Load it again"
+            ))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1789,6 +1830,7 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
         "rp-app-home",
         "rp-app-wireless",
         "rp-app-music",
+        "rp-app-videos",
     ]
     .iter()
     .zip(rp_today::program::PROGRAMS)
@@ -1803,6 +1845,18 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
     let pe = release.join("rp-app-classic.pe");
     let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
     files.push((bytes, String::from_utf8_lossy(&stem).into_owned(), name));
+    // The music decoders' program (os-slim F5), loaded when music plays.
+    let pe = release.join("rp-decode.pe");
+    let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+    files.push((bytes, DECODERS.to_string(), "Music's decoders"));
+    // TLS's program (os-slim F6), loaded when a station is on https://.
+    let pe = release.join("rp-tls-program.pe");
+    let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+    files.push((bytes, TLS.to_string(), "TLS"));
+    // The film engine's program (R1111), loaded when a film is wanted.
+    let pe = release.join("rp-film-program.pe");
+    let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+    files.push((bytes, FILMS.to_string(), "Videos' engine"));
     files.extend(crate::deskicons::card_files(root)?);
     // The wallpaper pack and Settings' tiles of it (O3b), from the
     // owner's local copies when this checkout has them.
@@ -1812,6 +1866,15 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
     files.extend(crate::music_mockups::card_files());
     Ok(files)
 }
+
+/// The music decoders' card file's stem (`rp_today`'s `image::decode`).
+pub const DECODERS: &str = "DCMUS";
+
+/// TLS's program's card file's stem (`rp_today`'s `image::held::TLS`).
+pub const TLS: &str = "TLSPR";
+
+/// The film engine's card file's stem (`rp_today`'s `image::film`).
+pub const FILMS: &str = "FLMPR";
 
 /// A card file's parts (`<stem>A.PAK`, `B`, ..., [`PACK_PART`] each, an
 /// empty one closing it): the names and bytes, as the image joins them.
@@ -2304,6 +2367,21 @@ mod tests {
         assert_eq!(whole, "a\nb\n");
     }
 
+    /// R1051: the relay keeps the X51v's second connection (`PIPE2`) apart
+    /// from the first: its own pipe, counts and log lines (parsed by
+    /// `the_relay_script_parses_and_waits_out_the_cradle`).
+    #[test]
+    fn the_relay_keeps_the_second_pipe_apart() {
+        let p = std::path::Path::new("x");
+        let s = super::relay_script(p, false, p, p, p);
+        assert!(s.contains("$_ -eq 'PIPE2'"), "the second lane routed");
+        assert!(s.contains("$script:pipes[$ln]"), "a pipe each");
+        assert!(
+            !s.contains("$script:pipe.") && !s.contains("$script:pipe "),
+            "no shared pipe left"
+        );
+    }
+
     use super::of_image;
 
     /// 2026-12-18: `cardlog today` must take today-e6f4914a's run, the
@@ -2607,6 +2685,31 @@ mod tests {
         // "dir" as UTF-16LE is 64 00 69 00 72 00.
         assert_eq!(encode_command("dir"), "ZABpAHIA");
         assert_eq!(encode_command("ab"), "YQBiAA==");
+    }
+
+    /// R1105: the log of the run before never passes as this image's.
+    #[test]
+    fn the_run_befores_log_is_not_this_images() {
+        let log = |name: &str| {
+            vec![
+                "[loader: image intact after the cache flush]".to_string(),
+                format!("[loader: card log {name} in rplog/ on the SD and CF cards]"),
+                "all steps OK".to_string(),
+            ]
+        };
+        let flip = "C:/images/night-2700g-flip.bin";
+        let said = its_own_log(&log("night-2700g-line-0001"), flip).unwrap_err();
+        assert!(said.contains("night-2700g-line-0001"), "{said}");
+        assert!(its_own_log(&log("night-2700g-flip-0002"), flip).is_ok());
+        assert!(its_own_log(&log("today-0276"), "target/os/rp-today.bin").is_ok());
+        assert!(
+            its_own_log(&log("run-0003"), flip).is_ok(),
+            "a name lost on its way"
+        );
+        assert!(
+            its_own_log(&["all steps OK".into()], flip).is_ok(),
+            "no card log kept"
+        );
     }
 
     /// READY before the run log is not a hang (2026-10-15: a deliberate
@@ -2955,6 +3058,15 @@ mod format_tests {
         assert_eq!(autorun_icon(b"label=X51V"), None);
     }
 
+    /// R1097: a staged kit loaded by its file has rp-today's relay and wait.
+    #[test]
+    fn a_staged_kit_is_rp_today() {
+        assert!(super::is_today("rp-today"));
+        assert!(super::is_today("target/os/rp-today.bin"));
+        assert!(!super::is_today("target/os/os.bin"));
+        assert!(!super::is_today("rp-light"));
+    }
+
     #[test]
     fn an_image_that_asks_for_the_relay_gets_it_whatever_its_name() {
         assert!(super::wants_relay(
@@ -3162,6 +3274,13 @@ try {{
     }
     let _ = std::fs::remove_file(&req);
     Err("RetroPane didn't go back to the loader in 30 s (is a development image running with its USB up?)".into())
+}
+
+/// Whether `what` (an image's name, or its file) is rp-today (R1097).
+fn is_today(what: &str) -> bool {
+    Path::new(what)
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("rp-today"))
 }
 
 /// Whether an image waits for the dock's relay: it holds the line it logs
@@ -3511,6 +3630,7 @@ function Degrees($v, $max) {{
     $v
 }}
 $homeReq = Join-Path $root 'target\load\home-request'
+$homeLooked = [Diagnostics.Stopwatch]::StartNew()
 while ($true) {{
     try {{ $line = $sp.ReadLine().Trim() }}
     catch [System.TimeoutException] {{
@@ -3536,6 +3656,20 @@ while ($true) {{
     if ($line -eq 'RPL LOG' -or $line -like 'RPLOAD1*') {{ "LOADER BACK: $line"; break }}
     $w = $line.Split(' ')
     if ($w[0] -ne 'RPNET') {{ continue }}
+    # R1037 (today-0247, today-0248: "no relay took it" while the pipe and
+    # the pings kept the port busy, the owner pressing Back to loader
+    # himself): a request waiting goes in place of this question's answer
+    # (the device reads it as its answer's first line), looked for every
+    # half second, not only once the port has been quiet
+    if ($homeLooked.ElapsedMilliseconds -ge 500) {{
+        $homeLooked.Restart()
+        if (Test-Path $homeReq) {{
+            Remove-Item $homeReq -ErrorAction SilentlyContinue
+            Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPCMD HOME`n"))
+            'SENT HOME'
+            continue
+        }}
+    }}
     # The device's link check (R406): answered at once and not logged
     # (it comes every 1.5 s while nothing else is asked).
     # It carries the PC's time (R564): UTC seconds and the local offset,
@@ -3566,8 +3700,9 @@ while ($true) {{
                 Answer @()
             }}
             'FIND' {{
-                $q = $line.Substring(11)
-                if ($q -notmatch "^[A-Za-z0-9 ,.'-]{{2,40}}$") {{ Refuse 400 'not a place name'; continue }}
+                # Any country's letters, as ADDR's (R1128).
+                $q = Address-Text $line.Substring(11)
+                if ($null -eq $q) {{ Refuse 400 'not a place name'; continue }}
                 if ($canned) {{ Answer ([IO.File]::ReadAllBytes("$data\open-meteo-find-perryville.json")); continue }}
                 $b = Fetch "https://geocoding-api.open-meteo.com/v1/search?name=$([uri]::EscapeDataString($q))&count=8&language=en&format=json"
                 "FOUND for '$q': $($b.Length) bytes"
@@ -3799,7 +3934,12 @@ while ($true) {{
                 "COVER found: $($pic.Length) bytes"
                 Answer ([byte[]]$pic)
             }}
-            'PIPE' {{
+            {{ $_ -eq 'PIPE' -or $_ -eq 'PIPE2' }} {{
+                # R1051: PIPE2 is the X51v's second connection (covers and
+                # lists beside a playing station), kept apart from the
+                # first in every variable and log line
+                $ln = [int]($w[1] -eq 'PIPE2')
+                if ($null -eq $script:pipes) {{ $script:pipes = @($null, $null); $script:pipeOuts = @(0, 0); $script:pipeIns = @(0, 0) }}
                 # H1 (R894): LegacySync's connection over the dock's cable.
                 # The X51v's near call goes to LegacySync on this PC, then
                 # its stream's bytes both ways; LegacySync's seal proves
@@ -3808,10 +3948,20 @@ while ($true) {{
                 $verb = $w[2]
                 $n = 0
                 if ($w.Length -gt 3 -and $w[3] -match '^[0-9]{{1,5}}$') {{ $n = [int]$w[3] }}
-                $b = New-Object byte[] $n
+                # OPEN's number is LegacySync's port, not a body's length
+                # (R1033: read as a length it waited 5 s for 50,000-odd
+                # bytes that never came, and no pipe ever opened).
+                $len = $n
+                if ($verb -eq 'OPEN') {{ $len = 0 }}
+                # R1046: DIAL's port, then its host's length (the body)
+                if ($verb -eq 'DIAL') {{
+                    $len = 0
+                    if ($w.Length -gt 4 -and $w[4] -match '^[0-9]{{1,3}}$') {{ $len = [int]$w[4] }}
+                }}
+                $b = New-Object byte[] $len
                 $got = 0
                 $sp.ReadTimeout = 5000
-                try {{ while ($got -lt $n) {{ $got += $sp.Read($b, $got, $n - $got) }} }} finally {{ $sp.ReadTimeout = 500 }}
+                try {{ while ($got -lt $len) {{ $got += $sp.Read($b, $got, $len - $got) }} }} finally {{ $sp.ReadTimeout = 500 }}
                 if ($verb -eq 'CALL') {{
                     if ($null -eq $script:pipeUdp) {{
                         $script:pipeUdp = New-Object Net.Sockets.UdpClient 0
@@ -3821,22 +3971,42 @@ while ($true) {{
                         $null = $script:pipeUdp.Send($b, $b.Length, '127.0.0.1', 8443)
                         $ep = New-Object Net.IPEndPoint ([Net.IPAddress]::Any), 0
                         $a = $script:pipeUdp.Receive([ref]$ep)
-                        "PIPE: LegacySync answered the X51v's call over the dock"
+                        "PIPE$(if ($ln) {{ '2' }}): LegacySync answered the X51v's call over the dock"
                         Answer $a
                     }} catch {{ Refuse 504 'LegacySync did not answer on this PC' }}
                 }} elseif ($verb -eq 'OPEN') {{
-                    if ($script:pipe) {{ $script:pipe.Close() }}
-                    $script:pipe = $null
+                    if ($script:pipes[$ln]) {{ $script:pipes[$ln].Close() }}
+                    $script:pipes[$ln] = $null
                     try {{
                         $c = New-Object Net.Sockets.TcpClient
                         $c.NoDelay = $true
                         $c.Connect('127.0.0.1', $n)
-                        $script:pipe = $c
-                        "PIPE: open to LegacySync (port $n) over the dock"
+                        $script:pipes[$ln] = $c
+                        "PIPE$(if ($ln) {{ '2' }}): open to LegacySync (port $n) over the dock"
                         Answer @()
                     }} catch {{ Refuse 502 'LegacySync refused the connection' }}
+                }} elseif ($verb -eq 'DIAL') {{
+                    # R1046 (the owner, 2026-12-24: the radio dead on the dock
+                    # with Wi-Fi off, "I told you to NOT make radio working
+                    # dependent on Legacysync"): the X51v's own connection to
+                    # an internet host (a station, the station list, a cover)
+                    # dialed from this PC; its TLS stays end to end, the relay
+                    # only carries the bytes
+                    if ($script:pipes[$ln]) {{ $script:pipes[$ln].Close() }}
+                    $script:pipes[$ln] = $null
+                    $hostName = [Text.Encoding]::ASCII.GetString($b)
+                    if ($hostName -notmatch '^[A-Za-z0-9.-]{{1,128}}$' -or $n -lt 1) {{ Refuse 400 'not a host'; continue }}
+                    try {{
+                        $c = New-Object Net.Sockets.TcpClient
+                        $c.NoDelay = $true
+                        $c.Connect($hostName, $n)
+                        $script:pipes[$ln] = $c
+                        $script:pipeOuts[$ln] = 0; $script:pipeIns[$ln] = 0
+                        "PIPE$(if ($ln) {{ '2' }}): $hostName port $n dialed for the X51v over the dock"
+                        Answer @()
+                    }} catch {{ Refuse 502 "could not reach $hostName" }}
                 }} elseif ($verb -eq 'DATA') {{
-                    $c = $script:pipe
+                    $c = $script:pipes[$ln]
                     $room = 0
                     if ($w.Length -gt 4 -and $w[4] -match '^[0-9]{{1,5}}$') {{ $room = [int]$w[4] }}
                     if ($null -eq $c -or -not $c.Connected) {{
@@ -3844,24 +4014,27 @@ while ($true) {{
                     }} else {{
                         try {{
                             $s = $c.GetStream()
-                            if ($n -gt 0) {{ $s.Write($b, 0, $n) }}
+                            if ($n -gt 0) {{ $s.Write($b, 0, $n); $script:pipeOuts[$ln] += $n }}
                             $k = [Math]::Min($c.Available, $room)
                             if ($k -eq 0 -and $c.Client.Poll(0, [Net.Sockets.SelectMode]::SelectRead) -and $c.Available -eq 0) {{
                                 # readable with nothing to read: LegacySync closed it
-                                $c.Close(); $script:pipe = $null
+                                $c.Close(); $script:pipes[$ln] = $null
+                                # R1054: how far it got, each way
+                                "PIPE$(if ($ln) {{ '2' }}): the far end closed after $($script:pipeOuts[$ln]) bytes sent and $($script:pipeIns[$ln]) received"
                                 Refuse 410 'LegacySync closed the pipe'
                             }} else {{
                                 $o = New-Object byte[] $k
                                 $r = 0
                                 while ($r -lt $k) {{ $r += $s.Read($o, $r, $k - $r) }}
+                                $script:pipeIns[$ln] += $k
                                 Answer $o
                             }}
-                        }} catch {{ $c.Close(); $script:pipe = $null; Refuse 410 'the pipe was lost' }}
+                        }} catch {{ $c.Close(); $script:pipes[$ln] = $null; Refuse 410 'the pipe was lost' }}
                     }}
                 }} elseif ($verb -eq 'SHUT') {{
-                    if ($script:pipe) {{ $script:pipe.Close() }}
-                    $script:pipe = $null
-                    "PIPE: closed by the X51v"
+                    if ($script:pipes[$ln]) {{ $script:pipes[$ln].Close() }}
+                    $script:pipes[$ln] = $null
+                    "PIPE$(if ($ln) {{ '2' }}): closed by the X51v"
                     Answer @()
                 }} else {{ Refuse 400 'what pipe?' }}
             }}

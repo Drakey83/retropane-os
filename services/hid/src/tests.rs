@@ -185,7 +185,7 @@ mod keymap_tests {
             typed.extend(feed(&mut k, &kb(mods, &[key]), 0));
             typed.extend(feed(&mut k, &kb(0, &[]), 0));
         }
-        let chars: Vec<u8> = typed
+        let chars: std::string::String = typed
             .iter()
             .filter_map(|a| {
                 if let Action::Char(c) = a {
@@ -195,7 +195,7 @@ mod keymap_tests {
                 }
             })
             .collect();
-        assert_eq!(chars, b"Hi!OKx,?");
+        assert_eq!(chars, "Hi!OKx,?");
         assert_eq!(k.leds(), LED_CAPS);
     }
 
@@ -265,10 +265,10 @@ mod keymap_tests {
         let b = feed(&mut k, &kb(0, &[0x04]), 0);
         assert_eq!((a.len(), b.len()), (1, 0));
         // the release lost, then another key alone: a released, b typed
-        assert_eq!(feed(&mut k, &kb(0, &[0x05]), 0), [Action::Char(b'b')]);
+        assert_eq!(feed(&mut k, &kb(0, &[0x05]), 0), [Action::Char('b')]);
         let mut got = Vec::new();
         k.tick(10_000, &mut |x| got.push(x));
-        assert!(got.iter().all(|x| *x == Action::Char(b'b')));
+        assert!(got.iter().all(|x| *x == Action::Char('b')));
     }
 
     #[test]

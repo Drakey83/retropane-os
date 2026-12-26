@@ -580,7 +580,8 @@ pub fn boot_loader_wifinet(root: &Path) -> Result<(), String> {
         }
         args.extend(super::air::air_args());
         let ap = Some(std::thread::spawn(|| {
-            super::air::wpa2_ap(Duration::from_secs(90))
+            // past the longest run (it ends when the emulator closes the air)
+            super::air::wpa2_ap(Duration::from_secs(300))
         }));
         let extra: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = boot(
@@ -804,8 +805,8 @@ fn bt_card_of(root: &Path, script: &[u8], name: &str, bytes: usize) -> Result<Pa
     Ok(sd)
 }
 
-/// `data` written to `path` on the card image `sd` (the quirk list, the
-/// controller list).
+/// `data` written to `path` on the card image `sd` (a song, a sealed
+/// store).
 pub(crate) fn card_put(sd: &Path, path: &str, data: &[u8], name: &str) -> Result<(), String> {
     let mut vol = rp_fat::AnyVolume::mount(
         Disk(std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?),
@@ -816,37 +817,6 @@ pub(crate) fn card_put(sd: &Path, path: &str, data: &[u8], name: &str) -> Result
         .map_err(|e| format!("{name}: {}", e.name()))?;
     std::fs::write(sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))
 }
-
-/// A quirk list in Android's `interop_database.conf` form, packed as
-/// `cargo xtask devdb` packs the whole list, onto the card image `sd`:
-/// so each check proves the lookup by the device's address (the list's
-/// order reversed from HCI's).
-pub(crate) fn quirks_on_card(sd: &Path, conf: &str, name: &str) -> Result<(), String> {
-    let (q, rep) = rp_devdb::pack::quirks(conf);
-    if rep.kept == 0 {
-        return Err(format!(
-            "{name}: the check's quirk list wasn't packed: {}",
-            rep.line()
-        ));
-    }
-    card_put(sd, "RetroPane/bt/quirks.rpdb", &q, name)
-}
-
-/// The emulated headset's entries in Android's list (by its address's
-/// first four bytes): it has no HF indicators and no AVRCP, so the checks
-/// run as before with the lookup proved.
-pub(crate) const HEADSET_QUIRKS: &str = "[INTEROP_DISABLE_ABSOLUTE_VOLUME]
-02:52:50:53 = Address_Based
-[INTEROP_DISABLE_HF_INDICATOR]
-02:52:50:53 = Address_Based
-";
-
-/// The emulated controller's row in SDL_GameControllerDB's form: its
-/// vendor 0x5250 and product 0x4B01 in the GUID (little-endian), button 1
-/// as A, button 2 as B, button 3 as Start (in the PS4's order Circle,
-/// Back: `emu-today-btpad` reaches its end only through this map), its
-/// stick as the left one.
-const PADS_ROW: &str = "0300000050520000014b000000000000,RetroPane Controller,a:b0,b:b1,start:b2,leftx:a0,lefty:a1,platform:Windows,";
 
 /// Bluetooth's keyboard and controller step (`rp-bthid`, ADR-0033 P-S3)
 /// under the loader, on the fork's BRF6150 with its connections
@@ -875,19 +845,8 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let sd = bt_card(root, &ti_script(), "bthid-card.img")?;
-    // the controller list: one row in SDL_GameControllerDB's own form for
-    // the emulated controller's Device ID (5250:4B01), packed as `cargo
-    // xtask devdb` packs the whole list
-    let (pads, rep) = rp_devdb::pack::pads(PADS_ROW);
-    if rep.kept != 1 {
-        return Err(format!(
-            "bthid: the check's controller row wasn't packed: {}",
-            rep.line()
-        ));
-    }
-    card_put(&sd, "RetroPane/bt/pads.rpdb", &pads, "bthid")?;
-    // the headset's quirks only: the keyboard and controller have none
-    quirks_on_card(&sd, HEADSET_QUIRKS, "bthid")?;
+    // the emulated controller's row (5250:4B01) is one of our own in the
+    // image's list (`services/devdb/lists/pads.txt`)
     let runs: [(&str, &str, &[&str]); 2] = [
         (
             "keyboard",
@@ -935,7 +894,7 @@ pub fn boot_loader_bthid(root: &Path) -> Result<(), String> {
                 "  its Device ID: vendor 5250, product 4b01",
                 "  channel 0x0011 open",
                 "  channel 0x0013 open",
-                "  in the controller list: RetroPane Controller",
+                "  in the controller list",
                 // one named line an action (57654ac9), the list's name for
                 // a game beneath each button
                 "  left stick 128 128\n  Square\n    (a game sees: a)\n  left stick 255 128\n  left stick 128 128\n  Cross\n    (a game sees: b)",
@@ -1053,6 +1012,183 @@ pub fn boot_loader_btpower(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The power run nobody watches (`rp-power` with `RP_POWER_DOCKED`) under
+/// the loader: every step reached, every check passed, back by itself. The
+/// battery, the thermistor and the charger are not in the model, so their
+/// numbers mean nothing here (docs/hw/emulator.md).
+pub fn boot_loader_power(root: &Path) -> Result<(), String> {
+    power_run(root, "RP_POWER_DOCKED", "RETROPANE-POWER-DOCKED: ", "5")?;
+    // The standby run (R136, R372): the owner present on the device. The
+    // model stops the core at PWRMODE 2 until an interrupt, but its timer
+    // goes on and any interrupt ends it: the registers put back, the alarm
+    // and the image's way through are what this shows, never the wake.
+    power_run(root, "RP_POWER_STANDBY", "RETROPANE-POWER-STANDBY: ", "4")?;
+    // The watched run (R659), held for a second a state: every part turned
+    // off and back on once here before the owner stands by for it.
+    power_run(root, "RP_POWER_QUICK", "RETROPANE-POWER-WATCHED: ", "6")?;
+    eprintln!(
+        "    power OK: the watched run's parts off one after another and back; the docked run's steps with no clock changed, sleeps ended by the clock's alarm; four standbys ended by it with every power register put back; back at the loader"
+    );
+    Ok(())
+}
+
+/// One `rp-power` variant under the loader: its last line says `steps`
+/// steps, none bad, and the loader has the X51v again.
+fn power_run(root: &Path, env: &str, marker: &'static str, steps: &str) -> Result<(), String> {
+    let image = super::variant_image_envs(root, "rp-power", &[(env, "1")])?;
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let args = super::wm_cpld_table_args();
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &extra,
+            input: Some((&frame, marker)),
+            during: None,
+            then: Some("RPL END"),
+            timeout: BOOT_TIMEOUT + Duration::from_secs(180),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("power: no run log after the image returned")?;
+    if std::env::var_os("RP_EMU_SHOW").is_some() {
+        eprintln!("{log}");
+    }
+    // The model's clock ORs `RTSR`'s enables in and never clears one
+    // (pxa2xx.c, `pxa2xx_rtc_write`): that check alone may fail here, and
+    // must pass on the X51v.
+    let bad = log
+        .lines()
+        .filter(|l| l.starts_with("  BAD ") && !l.contains("the alarm's enable put back"))
+        .count();
+    if super::crashed(log) || bad != 0 || !log.contains(&format!("{marker}{steps} steps, ")) {
+        return Err(format!("power: a check failed or it crashed:{log}"));
+    }
+    Ok(())
+}
+
+/// Both radios alone (`rp-radios`, the night of 2026-12-24) under the
+/// loader: both off at the hand-over, the network in the sealed store as
+/// the Wireless app keeps it (a made device key, a fixed nonce: a test
+/// card), RetroPane-WPA2 over the air and the fork's BRF6150. The image must
+/// open the store, join five times, carry the association on through three
+/// chip restarts, join again after the silent access point, power
+/// Bluetooth up beside it, and leave both radios off. No network's name may
+/// be in its log. What the fork's models don't do is only required to be
+/// said, not to work: the chip's own restart, the radio's loopback, and a
+/// frame nobody acknowledged (its ACX100 finishes every send as
+/// acknowledged, so the silent access point is never given up here; the
+/// session's host tests cover that, and the X51v is to show it).
+pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "radios: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-radios.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-radios"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let (file, radio) = wifi_firmware();
+    let sd = wifi_card(root, &file, &radio, "radios-card.img")?;
+    card_put(
+        &sd,
+        "RetroPane/bt/TIInit_3_3_48.bts",
+        &ti_script(),
+        "radios",
+    )?;
+    let key = [0x5Au8; rp_bt::bonds::KEY];
+    let mut store = rp_wifi_x51v::saved::Store::new();
+    store.put(
+        rp_wifi_x51v::saved::Net::new(b"RetroPane-WPA2", b"retropane-test")
+            .ok_or("radios: the test network refused")?,
+    );
+    let mut sealed = [0u8; rp_wifi_x51v::saved::FILE];
+    store.seal(&key, &[7; 12], &mut sealed);
+    card_put(&sd, rp_bt::bonds::KEY_PATH, &key, "radios")?;
+    card_put(&sd, rp_wifi_x51v::saved::PATH, &sealed, "radios")?;
+    let mut args = super::wm_cpld_table_args_radios(false, false);
+    args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
+    args.extend(super::air::air_args());
+    let ap = std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(400)));
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            timeout: BOOT_TIMEOUT + Duration::from_secs(400),
+        },
+    );
+    let seen = ap.join().unwrap_or_default();
+    let output =
+        output.map_err(|e| format!("radios: {e}\n    the access point: {:?}", seen.lines))?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("radios: no run log after the image returned")?;
+    std::fs::write(dir.join("radios-log.txt"), log).map_err(|e| format!("radios: {e}"))?;
+    for want in [
+        "  found: Wi-Fi off, Bluetooth off",
+        "  saved networks: 1 in the sealed store",
+        "both health tests passed",
+        "  scan 3: ",
+        "the address asked for",
+        "  3: the ring unread 400 ms",
+        "  on channel 1 (Ok(())): ended ",
+        "  every 5th beacon (Ok(())): idle ",
+        "  up and set up in ",
+        "  round 1: up true; device 1: whole Some(",
+        "  whole searches heard ",
+        "  receive faults 0",
+        "  started 90 ms after its reset: up after Some(",
+        "  search 3: asked true, status Some(0)",
+        "  Bluetooth off again, as found",
+        "  Wi-Fi off again, as found",
+        "RETROPANE-RADIOS-OK",
+    ] {
+        if !log.contains(want) {
+            return Err(format!(
+                "radios: no {want:?} in the run log (the access point saw {:?}):{log}",
+                seen.lines
+            ));
+        }
+    }
+    for never in ["RetroPane-WPA2", "retropane-test", "NOT up", "NO END"] {
+        if log.contains(never) {
+            return Err(format!("radios: {never:?} is in the run log:{log}"));
+        }
+    }
+    eprintln!(
+        "    radios OK: the network from the sealed store, five joins, three restarts of the chip carried on, joined again after its channel was left (a silent access point itself can't be shown here), power save three ways, Bluetooth up beside it and searching; both radios left off, no name in the log (radios-log.txt)"
+    );
+    Ok(())
+}
+
 /// The model's bonded keyboard's link key (`BRF_BOND_KEY` in the fork's
 /// `char-x51v-brf6150.c`, rp-v0.48.0).
 const BOND_KEY: [u8; 16] = *b"RetroPaneBondKey";
@@ -1098,9 +1234,9 @@ pub fn boot_loader_today_two_links(root: &Path) -> Result<(), String> {
 
 /// The OS's controller list (R670) under the loader: as
 /// [`boot_loader_today_bt`], the bond a controller's (kind, report
-/// descriptor and its Device ID 5250:4B01, a version 3 store) and the
-/// card holding the controller list with its row (button 3 Start, button 1
-/// A). The fork's bonded controller (chardev id `btpadbond`, rp-v0.52.0)
+/// descriptor and its Device ID 5250:4B01, a version 3 store). Its row is
+/// one of our own in the OS's list (`services/devdb/lists/pads.txt`: button
+/// 3 Start, button 1 A). The fork's bonded controller (chardev id `btpadbond`, rp-v0.52.0)
 /// reconnects and presses button 3, pushes its stick down 24 times and
 /// presses button 1: in the PS4's order those are Back and nothing, so the
 /// OS reaches "Back to loader" only through the list's map.
@@ -1160,7 +1296,9 @@ fn today_bt(root: &Path, who: Bonded) -> Result<(), String> {
             input: Some((&frame, "RPL END")),
             during: None,
             then: None,
-            timeout: BOOT_TIMEOUT + Duration::from_secs(300),
+            // (the whole run: 303 s with five other emulators on the PC,
+            // 2026-12-25; one stopped at 311 s, its menu still moving)
+            timeout: BOOT_TIMEOUT + Duration::from_secs(900),
         },
     )?;
     let log = output
@@ -1182,9 +1320,9 @@ fn today_bt(root: &Path, who: Bonded) -> Result<(), String> {
         } else {
             "Keyboard) at "
         },
-        // the controller's map from the list on the card, by its bond's IDs
+        // the controller's map from the OS's list, by its bond's IDs
         if pad {
-            "bluetooth: controller 5250:4b01 in the list: RetroPane Controller"
+            "bluetooth: controller 5250:4b01 in the list"
         } else {
             "reports read; powered down"
         },
@@ -1223,7 +1361,7 @@ fn today_bt(root: &Path, who: Bonded) -> Result<(), String> {
         );
     } else if pad {
         eprintln!(
-            "    today btpad OK: the OS opened its sealed version 3 bond, the bonded controller reconnected, its map found in the controller list on the card by its Device ID, and its list buttons (Start, A; Back and nothing in the PS4's order) drove the Start menu to Back to loader ({reports} reports); powered down"
+            "    today btpad OK: the OS opened its sealed version 3 bond, the bonded controller reconnected, its map found in the controller list by its Device ID, and its list buttons (Start, A; Back and nothing in the PS4's order) drove the Start menu to Back to loader ({reports} reports); powered down"
         );
     } else {
         eprintln!(
@@ -1284,7 +1422,7 @@ const PAD_DESC: [u8; 46] = [
 
 /// The OS's card (`today_card`) with TI's script and one sealed bond
 /// under a made device key: the model's keyboard, or (`pad`) its
-/// controller with its descriptor and IDs and the controller list.
+/// controller with its descriptor and IDs.
 fn today_bt_card(root: &Path, release: &Path, who: Bonded) -> Result<PathBuf, String> {
     let pad = who != Bonded::Keyboard;
     let base = super::today::today_card(root, release)?.ok_or("today-bt: no OS card")?;
@@ -1312,7 +1450,7 @@ fn today_bt_card(root: &Path, release: &Path, who: Bonded) -> Result<PathBuf, St
     }
     store.add(bond);
     if who == Bonded::Both {
-        // the model's headset (no quirks on this card: it has absolute
+        // the model's headset (no quirks in the OS's list: it has absolute
         // volume, as the A50)
         store.add(rp_bt::bonds::Bond::new(
             [0x02, 0x48, 0x53, 0x50, 0x52, 0x02],
@@ -1322,21 +1460,11 @@ fn today_bt_card(root: &Path, release: &Path, who: Bonded) -> Result<PathBuf, St
     }
     let mut sealed = [0u8; rp_bt::bonds::FILE];
     store.seal(&key, &[7; rp_bt::bonds::NONCE], &mut sealed);
-    let (pads, rep) = rp_devdb::pack::pads(PADS_ROW);
-    if rep.kept != 1 {
-        return Err(format!(
-            "today-btpad: the controller row wasn't packed: {}",
-            rep.line()
-        ));
-    }
-    let mut files = vec![
+    let files = [
         ("RetroPane/bt/TIInit_3_3_48.bts", ti_script()),
         (rp_bt::bonds::KEY_PATH, key.to_vec()),
         (rp_bt::bonds::PATH, sealed.to_vec()),
     ];
-    if pad {
-        files.push(("RetroPane/bt/pads.rpdb", pads));
-    }
     for (path, data) in files {
         vol.put(path, &data, &mut work)
             .map_err(|e| format!("today-bt: {path}: {}", e.name()))?;
@@ -1400,7 +1528,6 @@ fn bta2dp_run(root: &Path, song: bool) -> Result<(), String> {
     } else {
         bt_card(root, &ti_script(), "bta2dp-card.img")?
     };
-    quirks_on_card(&sd, HEADSET_QUIRKS, "bta2dp")?;
     if song {
         // 60 s, as the owner's (the image refuses a longer one)
         card_put(&sd, "RetroPane/bt/song.pcm", &made_song(60), "bta2dp")?;
@@ -1524,7 +1651,6 @@ pub fn boot_loader_bthfp(root: &Path) -> Result<(), String> {
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let sd = bt_card(root, &ti_script(), "bthfp-card.img")?;
-    quirks_on_card(&sd, HEADSET_QUIRKS, "bthfp")?;
     let hf_wants: &[&str] = &[
         "  a headset: 02:52:50:53:48:02 \"RetroPane Headset\" class 200404 -62 dBm",
         "  known quirks (Android's list): no absolute volume; no HF indicators;",
@@ -2940,6 +3066,23 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
                 "crash {switch}: a fault in a guarded call did not come back as one (R694):{log}"
             ));
         }
+        // R847: what a faulted call held is free, a call inside another
+        // comes back by itself, and a panic ends the call, not the image.
+        let holds = "guarded holds (R847): free after a fault true, a call inside another its \
+                     own true, a panic caught true (Panic), free after it true";
+        let Some((caught, crash)) = log
+            .split_once(holds)
+            .filter(|(before, _)| before.contains("PANIC a guarded call's test panic"))
+        else {
+            return Err(format!(
+                "crash {switch}: a guarded call's holds, nesting or panic went wrong (R847):{log}"
+            ));
+        };
+        // The caught panic says its own calls, one line of them; the
+        // image's crash, after it, says its own below.
+        let elf = image.with_extension("elf");
+        let caught_as = format!("{switch}, its caught panic");
+        check_chain(root, &elf, caught, &caught_as, None, (MAIN, false))?;
         // The SPSR names the mode the fault came from (quality audit C44:
         // the abort entries reported 0, on the X51v): an image runs in SVC
         // or SYS mode.
@@ -2964,7 +3107,7 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
             .split(line)
             .nth(1)
             .and_then(|rest| u32::from_str_radix(rest.strip_prefix("0x")?.get(..8)?, 16).ok());
-        check_chain(root, &image.with_extension("elf"), log, switch, at, want)?;
+        check_chain(root, &elf, crash, switch, at, want)?;
         eprintln!(
             "    crash path OK: `{}` came back to the loader as a crash",
             line.trim_end()
@@ -2990,7 +3133,113 @@ pub(crate) const BOARD_KINDS: [&str; 6] = [
 /// loader, recording the board at its first start, must put each kind back
 /// on the return and read it back as recorded.
 pub(crate) fn crash_board(root: &Path, loader: &Path) -> Result<(), String> {
-    let image = variant_image(root, "rp-crash", ("RP_CRASH_BOARD", "1"))?;
+    crash_board_with(root, loader, &[("RP_CRASH_BOARD", "1")], &BOARD_KINDS)?;
+    // The unattended device runs' two images: a panic, and a spin with
+    // interrupts off that only the run limit's FIQ ends.
+    let docked = &BOARD_KINDS[2..];
+    let on = ("RP_CRASH_BOARD_DOCKED", "1");
+    crash_board_with(root, loader, &[on], docked)?;
+    crash_board_with(root, loader, &[on, ("RP_CRASH_RUN_LIMIT", "1")], docked)?;
+    crash_dead_timer(root, loader)?;
+    loader_without_tick(root)
+}
+
+/// C126: a loader the timer's interrupt never reaches still closes a
+/// crashed run's log, says so in it, and its loop still runs seconds later.
+fn loader_without_tick(root: &Path) -> Result<(), String> {
+    let loader = super::variant_image_envs(root, "rp-loader", &[("RP_LOADER_LOSE_TICK", "1")])?;
+    let image = raw_image(root, "rp-crash")?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    // Long past the 50 ms after which its loop would sleep on the tick.
+    let quiet = || {
+        guest_hold(
+            &mut crate::screen::Monitor::connect(monitor_port())?,
+            4000,
+            "loader without its tick",
+        )
+    };
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&frame, "RPL END")),
+            during: Some(&quiet),
+            then: None,
+            timeout: BOOT_TIMEOUT,
+        },
+    )
+    .map_err(|e| format!("loader without its tick: {e}"))?;
+    let (_, log) = output
+        .rsplit_once("RPL LOG")
+        .ok_or_else(|| format!("loader without its tick: no run log:{output}"))?;
+    for want in ["the timer's interrupt does not come", "[the image crashed"] {
+        if !log.contains(want) {
+            return Err(format!("loader without its tick: no `{want}`:{log}"));
+        }
+    }
+    let ready = log
+        .split_once("RPL END")
+        .map_or(0, |(_, after)| after.matches(LOADER_MARKER).count());
+    if ready < 2 {
+        return Err(format!(
+            "loader without its tick: {ready} READY lines in the 4 s after the log: its loop stopped:{log}"
+        ));
+    }
+    eprintln!("    loader without its tick OK: closed the log, said so, {ready} READY lines after");
+    Ok(())
+}
+
+/// C126: a crash gets home with the OS timer standing still in the image
+/// (every timed wait on the crash path must end without it).
+fn crash_dead_timer(root: &Path, loader: &Path) -> Result<(), String> {
+    let image = super::variant_image_envs(root, "rp-crash", &[("RP_CRASH_DEAD_TIMER", "1")])?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let output = boot(
+        root,
+        &Boot {
+            image: loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&frame, "RETROPANE-CRASH-TEST")),
+            during: None,
+            then: Some("RPL END"),
+            timeout: BOOT_TIMEOUT,
+        },
+    )
+    .map_err(|e| format!("crash with a dead timer: {e}"))?;
+    for want in ["the timer stands still: true", "[the image crashed"] {
+        if !output.contains(want) {
+            return Err(format!("crash with a dead timer: no `{want}`:{output}"));
+        }
+    }
+    eprintln!("    crash with a dead timer OK: back at the loader");
+    Ok(())
+}
+
+/// [`crash_board`] on its own (`emu-crash` runs it with the rest).
+pub fn boot_loader_crash_board(root: &Path) -> Result<(), String> {
+    let loader = raw_image(root, "rp-loader")?;
+    crash_board(root, &loader)
+}
+
+/// [`crash_board`] for one build: `kinds` must be put back, no other.
+fn crash_board_with(
+    root: &Path,
+    loader: &Path,
+    envs: &[(&str, &str)],
+    kinds: &[&str],
+) -> Result<(), String> {
+    let image = super::variant_image_envs(root, "rp-crash", envs)?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let output = boot(
@@ -3018,8 +3267,10 @@ pub(crate) fn crash_board(root: &Path, loader: &Path) -> Result<(), String> {
         .find(|l| l.contains("board: put back"))
         .ok_or_else(|| format!("crash board: nothing put back on the return:{output}"))?;
     for kind in BOARD_KINDS {
-        if !line.contains(&format!(" {kind};")) {
-            return Err(format!("crash board: `{kind}` not put back: {line}"));
+        if line.contains(&format!(" {kind};")) != kinds.contains(&kind) {
+            return Err(format!(
+                "crash board: `{kind}` put back, or not, against {kinds:?}: {line}"
+            ));
         }
     }
     if !line.ends_with("read back: as recorded") {
@@ -3196,11 +3447,11 @@ pub fn boot_loader_run_limit(root: &Path) -> Result<(), String> {
     if at == 0 {
         return Err(format!("run limit: the fault line names no address:{log}"));
     }
-    // rp-hang is built may-omit (ADR-0001): no walker, and its report says so.
-    if !log.contains(rp_hal_pxa27x::backtrace::NO_CHAIN) || log.contains("CHAIN ") {
+    // rp-hang is built may-omit (ADR-0001): no chain walked; its report
+    // lists the calls its stack shows instead (os-slim F4: `CALLS`).
+    if !log.contains("CALLS") || log.contains("CHAIN ") {
         return Err(format!(
-            "run limit: a may-omit image's report must say `{}` and walk nothing:{log}",
-            rp_hal_pxa27x::backtrace::NO_CHAIN
+            "run limit: a may-omit image's report must list `CALLS` and walk no chain:{log}"
         ));
     }
     if log.contains("did not return") {
@@ -3369,6 +3620,32 @@ pub fn boot_loader_os(root: &Path) -> Result<(), String> {
     )?;
     if out.contains("OS: the PC sent a command") {
         return Err(format!("os: stray bytes kept the loader:\n{out}"));
+    }
+    // (5) R694: an OS that crashes (a test image that takes a data abort) is
+    // started again from the card with nobody there, three times, then
+    // left at the crash screen, not in a loop.
+    let crash = super::variant_image(root, "rp-crash", ("RP_CRASH_DATA", "1"))?;
+    let os = std::fs::read(&crash).map_err(|e| format!("{}: {e}", crash.display()))?;
+    let manifest = crate::osbuild::manifest(&[(OS_IMAGE.to_string(), os.clone())]);
+    let crashes = scratch(root, "os-card-crash.img")?;
+    files_card(
+        &crashes,
+        &[(OS_IMAGE, &os), (OS_MANIFEST, manifest.as_bytes())],
+    )?;
+    let out = run(
+        &crashes,
+        "OS: starting from the card",
+        None,
+        // (the fourth crash's report is on the serial line before the loader
+        // is back and says READY)
+        Some("OS: it crashed, nothing is started again"),
+    )?;
+    let starts = out.matches("OS: starting from the card").count();
+    let again = out.matches("OS: it crashed, starting it again").count();
+    if starts != 4 || again != 3 {
+        return Err(format!(
+            "os: an OS that crashes was started {starts} times and said to be started again {again} times, not 4 and 3 (R694):\n{out}"
+        ));
     }
     eprintln!(
         "    os OK: the card's OS checked against its manifest ({} bytes) and started with no PC; a copy one byte off refused; a PC load during the countdown kept the loader; stray bytes did not",

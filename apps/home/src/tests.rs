@@ -20,6 +20,7 @@ static FONT: Font = Font {
     glyphs: &[],
     glow: None,
     glows: false,
+    more: None,
 };
 
 static CORNER: Image = Image {
@@ -511,7 +512,7 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     says_nothing(&mut p, b"1");
     // (then the card's other album's cover, K1: none here)
     while let Some(a) = p.card_ask() {
-        assert_eq!(a.what, b"CARDCOVER");
+        assert_eq!(a.what, b"CARDART");
         p.net_answer(false, b"", &cx);
     }
     let f = draw_in(&mut p, &cx);
@@ -595,6 +596,11 @@ fn give_arm(p: &mut super::media::Media, cx: &Ctx) {
 fn feed(p: &mut Pages, cx: &Ctx, what: &[u8], file: &[u8], piece: usize) -> usize {
     let mut pieces = 0;
     while let Some(a) = p.card_ask() {
+        // R1067: none kept finished yet; then this one is
+        if matches!(a.what, b"CARDART" | b"CARDARTPUT") {
+            p.net_answer(true, if a.what == b"CARDART" { &[7; 8] } else { b"" }, cx);
+            continue;
+        }
         assert_eq!(a.what, what);
         let arg = a.arg.get();
         let at: usize = core::str::from_utf8(arg.rsplit(|c| *c == b' ').next().unwrap())
@@ -659,9 +665,8 @@ fn the_playing_song_shows_its_words_and_its_cover() {
     let Thumb::Made(rb) = p.lib.m.art[0] else {
         unreachable!()
     };
-    assert!(has(
-        &|c| matches!(c, Cmd::Cover { pic, color: 0xFF00_0000, .. } if *pic == rb)
-    ));
+    assert!(has(&|c| matches!(c, Cmd::Cover { pic, color, .. }
+            if *pic == rb && *color == rp_app::kit::keep(0xFF00_0000))));
     let (label, turn) = p.lib.m.label.expect("the label turned");
     assert!(has(&|c| matches!(c, Cmd::Pic { pic, .. } if *pic == label)));
     assert!(
@@ -704,6 +709,97 @@ fn the_playing_song_shows_its_words_and_its_cover() {
         p.card_ask().is_none(),
         "a failed cover is not asked for again"
     );
+}
+
+/// R1059 (found on the preview, 2026-12-24: the hero drawn at two moments was
+/// the same picture): stepped as the shell steps a program, only while it
+/// answers Animate or Wait. A station playing as Today's card opens, its deck's
+/// pictures not in yet at the first tick: the record comes out, its bars
+/// follow the sound, and it goes on by itself.
+#[test]
+fn a_station_keeps_its_hero_moving_by_itself() {
+    let pool = pics();
+    let lev = |ms| Ctx {
+        levels: Some(0x5555_5555),
+        ..ctx_full(ms, Some(pool), None)
+    };
+    let mut p = on(super::MUSIC);
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 12 0 00000000 0 0 0\nQ 0 \nR p Groove FM\tThe Artist - The Song\nV 40\n",
+        &lev(900),
+    );
+    p.lib.m.art = [Thumb::No; super::ART.len()];
+    let (mut ms, mut ticks) = (1_000, 0);
+    let mut next = true;
+    for k in 0..60 {
+        if k == 3 {
+            give_art(&mut p.lib, &lev(ms));
+        }
+        ms += 30;
+        if next {
+            ticks += 1;
+            next = matches!(p.event(Event::Tick, &lev(ms)), Reply::Animate | Reply::Wait);
+        }
+    }
+    assert_eq!(ticks, 60, "stepped to the end");
+    assert_eq!(p.lib.m.out, 100, "the record out");
+    assert!(p.lib.m.bars.iter().all(|&b| b > 0), "{:?}", p.lib.m.bars);
+}
+
+/// R1059 (the owner, 2026-12-24, kit 11: "the radio hero is NOT
+/// animating"): Today's music card with a station and no cover: from one
+/// moment to the next its label's pixels change and its eight bars follow
+/// the sound, and the page has room left for the shell's own commands.
+#[test]
+fn a_station_on_todays_card_is_seen_to_move() {
+    let pool = pics();
+    let lev = |ms, levels| Ctx {
+        levels: Some(levels),
+        ..ctx_full(ms, Some(pool), None)
+    };
+    let mut p = on(super::MUSIC);
+    give_art(&mut p.lib, &lev(0, 0));
+    p.lib.asking = Some(Ask::Player(Want::State));
+    p.net_answer(
+        true,
+        b"P 255 12 0 00000000 0 0 0\nQ 0 \nR p Groove FM\tThe Artist - The Song\nV 40\n",
+        &lev(900, 0),
+    );
+    let mut ms = 1_000;
+    let mut seen: std::vec::Vec<(std::vec::Vec<u32>, std::vec::Vec<u16>)> = std::vec::Vec::new();
+    for (k, levels) in [0x1111_1111, 0xCCCC_CCCC, 0x4444_4444]
+        .into_iter()
+        .enumerate()
+    {
+        for _ in 0..(if k == 0 { 60 } else { 9 }) {
+            ms += 50;
+            assert_eq!(p.event(Event::Tick, &lev(ms, levels)), Reply::Animate);
+        }
+        let f = draw_in(&mut *p, &lev(ms, levels));
+        let n = f.cmds().count();
+        assert!(!f.overflowed() && n <= 216, "{n} commands");
+        let label = p.lib.m.label.expect("the label").0;
+        assert!(
+            f.cmds()
+                .any(|c| matches!(c, Cmd::Pic { pic, .. } if *pic == label))
+        );
+        let bars = f
+            .cmds()
+            .filter_map(|c| match c {
+                Cmd::Fill { r, .. } if r.w == 10 && r.x > 300 => Some(r.h),
+                _ => None,
+            })
+            .collect();
+        seen.push((pool.read(label, <[u32]>::to_vec).unwrap(), bars));
+    }
+    for w in seen.windows(2) {
+        let moved = w[0].0.iter().zip(&w[1].0).filter(|(a, b)| a != b).count();
+        assert!(moved > 800, "{moved} of the label's pixels moved");
+        assert_eq!((w[0].1.len(), w[1].1.len()), (8, 8), "eight bars");
+        assert_ne!(w[0].1, w[1].1, "the bars follow the sound");
+    }
 }
 
 /// K1 (R813): the deck and four albums whole on one page: those played
@@ -781,6 +877,8 @@ fn the_cards_covers_come_while_a_song_plays() {
             match a.what {
                 b"CARDPLAY" => p.net_answer(true, b"P 0 30 100 f0804c21\n", &cx),
                 b"CARDSONG" => p.net_answer(true, b"\n\n\n0 - -\n", &cx),
+                b"CARDART" => p.net_answer(true, &[7; 8], &cx),
+                b"CARDARTPUT" => p.net_answer(true, b"", &cx),
                 b"CARDCOVER" => {
                     // a piece of the album's cover at the place asked
                     covers += 1;
@@ -1365,7 +1463,7 @@ fn the_song_s_cover_is_asked_before_the_state_s_refresh() {
     p.net_answer(true, says.as_bytes(), &cx);
     p.event(Event::Tick, &cx);
     let a = p.card_ask().unwrap();
-    assert_eq!(a.what, b"CARDCOVER", "the cover before the refresh");
+    assert_eq!(a.what, b"CARDART", "the cover before the refresh");
 }
 
 /// R763 (the owner, kit os-0028: "the music app is not launching into our
@@ -1434,4 +1532,109 @@ fn system_shows_the_batterys_charge() {
         let _ = rp_app::Program::system(&mut *p, &sys);
         assert!(texts(&draw(&mut p)).contains(&word.to_vec()), "{charge:?}");
     }
+}
+
+/// R1109 (run 4 of 2026-12-25: the Music page at 26.5 fps as it came up): each
+/// thing asked of the card draws the page again, so all it asks before its
+/// covers is read ahead (`rp_today::askcache::AHEAD` and `LIST`; one added
+/// here belongs there too), and its covers come in one go.
+#[test]
+fn the_music_page_asks_only_for_what_is_read_ahead_then_all_its_covers() {
+    let store = pics();
+    let cx = ctx_full(0, Some(store), None);
+    let mut p = on(MUSIC);
+    let lib: std::string::String = (0..12)
+        .map(|k| format!("{k}|Song {k}|Who|Album {}|1|60\n", k / 2))
+        .collect();
+    p.lib.m.lib.add(0, lib.as_bytes());
+    p.lib.m.lib.got = super::Got::Yes;
+    p.lib.icons_got = super::Got::Yes;
+    give_art(&mut p.lib, &cx);
+    let (mut before, mut covers) = (Vec::new(), Vec::new());
+    for frame in 1..12 {
+        let cx = ctx_full(30 * frame, Some(store), None);
+        draw_in(&mut p, &cx);
+        p.event(Event::Tick, &cx);
+        let mut here = 0;
+        while let Some(a) = p.card_ask() {
+            let arg = std::string::String::from_utf8_lossy(a.arg.get()).into_owned();
+            let ask = format!("{} {arg}", std::string::String::from_utf8_lossy(a.what));
+            if a.what == b"CARDART" {
+                here += 1;
+                let side: usize = arg.split(' ').next().unwrap().parse().unwrap();
+                p.net_answer(true, &vec![5; side * side * 2], &cx);
+                continue;
+            }
+            before.push(ask);
+            match a.what {
+                b"CARDPLAY" => p.net_answer(true, b"S\n", &cx),
+                b"CARDFILES" => p.net_answer(true, b"0|a.mp3\n", &cx),
+                _ => p.net_answer(false, b"", &cx),
+            };
+            break;
+        }
+        if here > 0 {
+            covers.push(here);
+        }
+    }
+    let read_ahead = [
+        "CARDFILES mus",
+        "CARDPLAY state",
+        "CARDPACK MUS1B",
+        "CARDPACK MUS1W",
+    ];
+    assert_eq!(before, read_ahead);
+    assert_eq!(covers, [4], "its four covers in one frame");
+}
+
+/// R1143 (the owner, 2026-12-25, kit 19: "backing out of the fulscreen
+/// music app, while the radio is playing", the card said "01 Test
+/// tones.mp3, Ready: tap Play"): a station tuned in the app while the card
+/// waited behind it is on the card once it is back, with no key pressed.
+#[test]
+fn a_station_started_in_the_app_is_on_the_card_when_it_comes_back() {
+    // on the deck, and on the plain card of a card without its pieces
+    for deck in [true, false] {
+        station_from_the_app(deck);
+    }
+}
+
+fn station_from_the_app(deck: bool) {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = music_playing(&cx, 0);
+    p.lib.m.playing = None;
+    if deck {
+        give_art(&mut p.lib, &cx);
+    }
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(t.contains(&b"Ready: tap Play".to_vec()), "{t:?}");
+    // the app over it, a station tuned there; the card on the same page
+    let music = rp_app::INTENT_PAGE + MUSIC;
+    for intent in [0, music] {
+        p.lib.m.asked_player = true;
+        assert!(p.reopen(intent), "{intent}");
+        assert!(!p.lib.m.asked_player, "the player asked again");
+    }
+    for ms in (0..4_000).step_by(16) {
+        let cx = ctx_full(ms, cx.pics, None);
+        p.event(Event::Tick, &cx);
+        draw_in(&mut p, &cx);
+        while let Some(a) = p.card_ask() {
+            if a.what == b"CARDPLAY" {
+                p.net_answer(
+                    true,
+                    b"P 255 12 0 35a7c2e1 0 0 0\nQ 0 \nR p Groove FM\tOne Band - First\nV 40\n",
+                    &cx,
+                );
+            } else {
+                p.net_answer(false, b"", &cx);
+            }
+        }
+    }
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(!t.contains(&b"Ready: tap Play".to_vec()), "{t:?}");
+    assert!(
+        t.iter().any(|t| t.windows(9).any(|w| w == b"Groove FM")),
+        "the station on the card: {t:?}"
+    );
 }

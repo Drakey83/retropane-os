@@ -476,10 +476,10 @@ pub fn save(cx: &Ctx, app: &[u8], vals: &[u8]) -> bool {
         return false;
     };
     // an app that may only read the records (Pages, the Music card's
-    // saves): refused here, not a fault (kit os-0041); kept by Music
-    // itself when it next runs (R844: through the OS after the call)
+    // saves: a fault once, kit os-0041) asks the OS, which writes them
+    // once the call is over (R844)
     if store.read_only() {
-        return false;
+        return asked_to_keep(app, vals);
     }
     save_to(store, app, vals)
 }
@@ -490,10 +490,15 @@ pub fn save_to(store: &mut rp_pim::store::Store, app: &[u8], vals: &[u8]) -> boo
     use rp_pim::store::{Kind, tag};
     let mut name = [0u8; 32];
     let n = settings_name(app, &mut name);
-    let id = store
+    let had = store
         .all(Kind::Data)
-        .find(|r| r.text(tag::NAME) == &name[..n])
-        .map(|r| r.id);
+        .find(|r| r.text(tag::NAME) == &name[..n]);
+    // (kept already: Music and its card both keep the song playing, and a
+    // record written again is a card written again)
+    if had.as_ref().is_some_and(|r| r.text(tag::TEXT) == vals) {
+        return true;
+    }
+    let id = had.map(|r| r.id);
     store
         .put(
             Kind::Data,

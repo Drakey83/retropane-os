@@ -21,16 +21,23 @@ use rp_capture::Sink;
 use rp_fat::{AnyVolume, Error, Staged};
 use rp_hal_api::BlockDevice;
 
-/// The ring: 256 KiB (a minute of a busy screen's frames, or the first
+/// The ring: 224 KiB (a minute of a busy screen's frames, or the first
 /// pictures' definitions, held until the screen is still).
-pub const RING: usize = 256 * 1024;
+pub const RING: usize = 224 * 1024;
+/// What the full ring writes to make room, in one card command.
+const FULL: usize = 32 * 1024;
+
+/// A station's sound on its way into the ring: 32 KiB, over a second of a
+/// 192K station with the loop away (an app opening), out of the ring's 256
+/// so that recording a station takes no more RAM.
+pub const TAP: usize = 32 * 1024;
 
 /// The card's sector.
 const SECTOR: usize = 512;
 
 /// The words of the RAM pool the recorder takes: its working room
 /// (`rp_capture::Room`, ~33 KB) and the ring.
-pub const WORDS: usize = (rp_capture::ROOM_BUF + rp_capture::ROOM_OUT + RING) / 4
+pub const WORDS: usize = (rp_capture::ROOM_BUF + rp_capture::ROOM_OUT + RING + TAP) / 4
     + rp_capture::lz::TABLE / 2
     + rp_capture::PIC_ROOM;
 
@@ -42,24 +49,27 @@ pub const RESERVE: [usize; 4] = [64 << 20, 16 << 20, 4 << 20, 1 << 20];
 /// The folder recordings go in, at the card's root.
 pub const FOLDER: &str = "Recordings";
 
-/// The pool's words split into the recorder's room and the ring.
+/// The pool's words split into the recorder's room, the ring and the
+/// station's [`TAP`].
 #[must_use]
 #[optimize(size)]
-pub fn carve(words: &mut [u32]) -> Option<(rp_capture::Room<'_>, &mut [u8])> {
+pub fn carve(words: &mut [u32]) -> Option<(rp_capture::Room<'_>, &mut [u8], &mut [u8])> {
     let (pics, rest) = words.split_at_mut_checked(rp_capture::PIC_ROOM)?;
     let (table, rest) = rest.split_at_mut_checked(rp_capture::lz::TABLE / 2)?;
     let table = rp_hal_mem::bytes_as_pixels_mut(rp_hal_mem::words_as_bytes_mut(table))?;
     let bytes = rp_hal_mem::words_as_bytes_mut(rest);
     let (buf, rest) = bytes.split_at_mut_checked(rp_capture::ROOM_BUF)?;
     let (out, ring) = rest.split_at_mut_checked(rp_capture::ROOM_OUT)?;
-    (ring.len() >= RING).then_some((
+    let (ring, tap) = ring.split_at_mut_checked(RING)?;
+    (tap.len() >= TAP).then_some((
         rp_capture::Room {
             buf,
             out,
             table,
             pics,
         },
-        &mut ring[..RING],
+        ring,
+        &mut tap[..TAP],
     ))
 }
 
@@ -260,8 +270,15 @@ pub fn claim<D: BlockDevice>(
 /// The card's.
 #[inline(never)]
 #[optimize(size)]
-pub fn finish<D: BlockDevice>(card: D, start: u32, path: &str, len: usize) -> Result<(), Error> {
-    AnyVolume::mount(card, start)?.truncate(path, u32::try_from(len).unwrap_or(u32::MAX))
+pub fn finish<D: BlockDevice>(
+    card: D,
+    start: u32,
+    path: &str,
+    len: usize,
+    scratch: &mut [u8],
+) -> Result<(), Error> {
+    let len = u32::try_from(len).unwrap_or(u32::MAX);
+    AnyVolume::mount(card, start)?.truncate_in(path, len, scratch)
 }
 
 /// A free run reserved for a recording at `path` (its folder made if
@@ -431,7 +448,9 @@ impl<'a> Ring<'a> {
         while !b.is_empty() {
             let free = r - (self.head - self.done);
             if free == 0 {
-                if !self.flush(w, SECTOR) {
+                // (R1075: it was one sector, 7 ms each on the card, 2.9 s
+                // for the fonts of one frame, today-0272)
+                if !self.flush(w, FULL) {
                     return;
                 }
                 continue;
@@ -558,6 +577,34 @@ mod tests {
         assert!(card[end..].iter().all(|&b| b == 0xEE), "nothing past it");
     }
 
+    /// R1075: more than the ring holds, all at once (a frame's fonts, 412
+    /// KB, today-0272: 376 commands of one sector, 2.9 s): a few commands
+    /// of a good size, not one a sector.
+    #[test]
+    fn a_full_ring_writes_big_pieces_never_a_sector_at_a_time() {
+        let mut card = vec![0u8; 512 * 1024];
+        let mut writes = 0;
+        let mut w = |at: u32, d: &[u8]| {
+            let a = at as usize * 512;
+            card[a..a + d.len()].copy_from_slice(d);
+            writes += 1;
+            true
+        };
+        let mut buf = vec![0u8; RING];
+        let mut ring = Ring::new(&mut buf, 512 * 1024);
+        let want: Vec<u8> = (0..412 * 1024u32).map(|i| (i % 251) as u8).collect();
+        for glyph in want.chunks(90) {
+            ToCard {
+                ring: &mut ring,
+                write: &mut w,
+            }
+            .put(glyph);
+        }
+        assert!(ring.finish(&mut w));
+        assert_eq!(&card[..want.len()], &want[..]);
+        assert!(writes <= 412 / 32 + 4, "{writes} commands");
+    }
+
     #[test]
     fn a_recording_s_demo_is_named_by_its_time_in_one_word() {
         let n = name(2026, 12, 7, 1, 5, 9);
@@ -648,8 +695,8 @@ mod tests {
     #[test]
     fn the_pool_carves_into_a_whole_room_and_its_names_sort() {
         let mut words = vec![0u32; WORDS];
-        let (room, ring) = carve(&mut words).expect("carved");
-        assert_eq!(ring.len(), RING);
+        let (room, ring, tap) = carve(&mut words).expect("carved");
+        assert_eq!((ring.len(), tap.len()), (RING, TAP));
         let mut file = Vec::new();
         struct V<'a>(&'a mut Vec<u8>);
         impl Sink for V<'_> {
@@ -751,7 +798,7 @@ mod tests {
         let mut whole = data.clone();
         whole.resize(data.len().div_ceil(512) * 512, 0);
         assert!(piece(&mut c, start, &s, 0, &whole));
-        if let Err(e) = finish(&mut c, start, p, data.len()) {
+        if let Err(e) = finish(&mut c, start, p, data.len(), &mut scratch) {
             panic!("cut: {}", e.name());
         }
         assert_eq!(read(&mut c, start, p), data);

@@ -388,6 +388,30 @@ through these windows, so nothing of a game changes.
   before), both given back whatever ends the wake, the next wake 5 ms on.
   The wall check plants one touch outside each of the three helpers' hosts
   and wants each unit's ended line. Left: the X51v strict.
+  *2026-12-25, what a stopped unit held (R847, R694; emulator only):* the
+  storage worker's planted fault moved inside the player's lock, where a
+  song's read runs, stopped the OS: the worker's unit ended, its lock stayed
+  its own, the loop waited for it and the run limit ended the run (QEMU's
+  exception trace). The wall check passed that run: it looked for its verdict
+  and never for a crash after it; it does now. *Others:* Linux leaves an
+  oopsed task's locks held; Rust's `std` poisons a mutex by unwinding, whose
+  tables would cost the image its size; robust futexes write a list at every
+  lock. Ours marks each hold with the guarded call it was taken in, in the
+  word that already said "held" (`hal/pxa27x/src/held.rs`), and the
+  scheduler gives back the mutexes a stopped unit took (`Scheduler::let_go`):
+  taking and giving back cost what they did. A guarded call inside another
+  is its own, a panic in one ends it as a fault does, and a fault in the
+  scheduler's own code still starts the OS again. Each driver class's turn
+  in the shell's loop is a guarded unit too (`rp_today::units`: Bluetooth,
+  the battery, Wi-Fi, music, the chime, the PC link, the card), run again at
+  once after a first fault, then after 0.1 s, 0.4 s ... to a minute. *The
+  freeze's own report:* the run limit's stack was the abort stack too, so
+  each device its report touched wrote over it, and a strict helper's grants
+  refused it the serial port; rp-today has an abort stack of its own (4 KB),
+  an image that takes aborts without one stops at start, and a report is
+  held to no grants. Known limit: a `RefCell` borrowed by a stopped unit
+  stays borrowed. Left: the X51v strict; a fault in the middle of a card
+  transfer, and the device set up again after it.
 - **P6c, each host's memory its own:** the drivers' state on pages of
   their own, run in user mode as the apps are, their transfers' cache work
   asked of the kernel. Priced first: every DMA transfer then crosses once.

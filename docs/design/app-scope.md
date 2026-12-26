@@ -31,6 +31,7 @@ under "Later". This page is the registry the rules gate reads
 | Wireless | docs/design/wireless.md | apps/wireless/ |
 | Pages | docs/design/pages-rule0.md | apps/home/ |
 | Music | docs/design/music-wm-parity.md | apps/music/ |
+| Videos | docs/design/videos-rule0.md | apps/videos/ |
 | Settings | docs/design/settings-rule0.md | apps/settings/ |
 | Classic | docs/design/classic-rule0.md | apps/classic/ |
 | Weather | docs/design/weather-rule0.md | shell/core/src/weather_app.rs |

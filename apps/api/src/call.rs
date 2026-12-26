@@ -58,6 +58,8 @@ pub enum Op<'a, 'c, 's> {
     MapAnswer(MapAsk, Option<Pic>, &'a Ctx<'c, 's>),
     /// [`Program::card_ask`].
     CardAsk,
+    /// [`Program::player_ask`].
+    PlayerAsk,
     /// [`Program::net_body`].
     NetBody(usize, &'a mut [u8], &'a Ctx<'c, 's>),
     /// [`Home::start_draw`] (this and what follows: a desktop's alone).
@@ -98,10 +100,16 @@ pub struct Face {
     pub quick: bool,
     /// [`Program::shows_radios`].
     pub shows_radios: bool,
+    /// [`Program::paced`].
+    pub paced: crate::Paced,
     /// [`Program::keyboard`].
     pub keyboard: Option<crate::Field>,
     /// [`Program::keyboard_next`].
     pub keyboard_next: bool,
+    /// [`Program::player_waits`].
+    pub player_waits: bool,
+    /// [`Program::whole`].
+    pub whole: bool,
     /// [`Home::sky`].
     pub sky: bool,
     /// [`Home::press_opens`].
@@ -116,8 +124,11 @@ impl Face {
         over_wallpaper: false,
         quick: false,
         shows_radios: false,
+        paced: crate::Paced::NONE,
         keyboard: None,
         keyboard_next: false,
+        player_waits: false,
+        whole: false,
         sky: false,
         press_opens: None,
     };
@@ -133,8 +144,11 @@ impl Face {
                     over_wallpaper: p.over_wallpaper(),
                     quick: p.quick(),
                     shows_radios: p.shows_radios(),
+                    paced: p.paced(),
                     keyboard: p.keyboard(),
                     keyboard_next: p.keyboard_next(),
+                    player_waits: p.player_waits(),
+                    whole: p.whole(),
                     ..Self::NONE
                 }
             }
@@ -185,16 +199,23 @@ impl Answer {
             | u8::from(f.quick) << 1
             | u8::from(f.shows_radios) << 2
             | u8::from(f.keyboard_next) << 3
-            | u8::from(f.sky) << 4;
-        self.face
-            .give(&Faced(told, f.accent, f.keyboard, f.press_opens));
+            | u8::from(f.sky) << 4
+            | u8::from(f.player_waits) << 5
+            | u8::from(f.whole) << 6;
+        self.face.give(&Faced(
+            told,
+            f.accent,
+            f.keyboard,
+            f.press_opens,
+            f.paced.bits(),
+        ));
     }
 
     /// The app's face as the call left it; `None` when it isn't one.
     #[must_use]
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn face(&mut self) -> Option<Face> {
-        let Faced(told, accent, keyboard, press_opens) = self.face.take()?;
+        let Faced(told, accent, keyboard, press_opens, paced) = self.face.take()?;
         let is = |k: u8| told & 1 << k != 0;
         Some(Face {
             words: self.words,
@@ -202,9 +223,12 @@ impl Answer {
             over_wallpaper: is(0),
             quick: is(1),
             shows_radios: is(2),
+            paced: crate::Paced::of(paced),
             keyboard,
             keyboard_next: is(3),
             sky: is(4),
+            player_waits: is(5),
+            whole: is(6),
             press_opens,
         })
     }
@@ -216,6 +240,7 @@ struct Faced(
     Option<rp_draw::Argb>,
     Option<crate::Field>,
     Option<system::Place>,
+    u32,
 );
 
 impl Wire for Faced {
@@ -224,9 +249,11 @@ impl Wire for Faced {
         self.1.put(w);
         self.2.put(w);
         self.3.put(w);
+        self.4.put(w);
     }
     fn take(r: &mut Bytes) -> Option<Self> {
         Some(Self(
+            Wire::take(r)?,
             Wire::take(r)?,
             Wire::take(r)?,
             Wire::take(r)?,
@@ -471,6 +498,52 @@ impl Op<'_, '_, '_> {
 /// The organizer as the shell keeps it.
 type Kept<'a, 'c> = &'a RefCell<Option<Store<'c>>>;
 
+/// The settings an app that may only read the organizer asked to keep in
+/// its call (R844: the Music card's, inside Pages), written once the call
+/// is over and the records are the shell's again. In the shell's own hands
+/// all the while, never in the room the app can write.
+pub struct Later {
+    asks: [Asked; 2],
+}
+
+/// One of them: a name and what is kept under it, each its length first.
+type Asked = ([u8; 1 + 20], [u8; 1 + 64]);
+
+impl Later {
+    const NONE: Self = Self {
+        asks: [([0; 21], [0; 65]); 2],
+    };
+
+    /// `vals` to be kept under `name`, over what was asked for that name
+    /// before; `false`: no room for it.
+    pub fn keep(&mut self, name: &[u8], vals: &[u8]) -> bool {
+        let of = |a: &Asked| a.0[1..][..usize::from(a.0[0])] == *name;
+        let at = self.asks.iter().position(of);
+        let Some(i) = at.or_else(|| self.asks.iter().position(|a| a.0[0] == 0)) else {
+            return false;
+        };
+        let (n, v) = &mut self.asks[i];
+        let (Some(to), Some(vs)) = (n[1..].get_mut(..name.len()), v[1..].get_mut(..vals.len()))
+        else {
+            return false;
+        };
+        if name.is_empty() {
+            return false;
+        }
+        to.copy_from_slice(name);
+        vs.copy_from_slice(vals);
+        (n[0], v[0]) = (name.len() as u8, vals.len() as u8);
+        true
+    }
+
+    fn write(&self, s: &mut Store<'_>) {
+        for (n, v) in self.asks.iter().filter(|a| a.0[0] > 0) {
+            let (n, v) = (&n[1..][..usize::from(n[0])], &v[1..][..usize::from(v[0])]);
+            let _ = crate::menu::save_to(s, n, v);
+        }
+    }
+}
+
 /// What the runner answers the app's requests from.
 #[derive(Clone, Copy)]
 pub struct From<'a, 'c> {
@@ -479,6 +552,9 @@ pub struct From<'a, 'c> {
     /// The organizer, when the app isn't given it: its settings alone are
     /// asked for ([`crate::menu::load`]).
     pub kept: Option<Kept<'a, 'c>>,
+    /// Where an app that may only read the organizer has its settings kept
+    /// ([`Later`]).
+    pub later: Option<&'a RefCell<Later>>,
 }
 
 /// Runs a call behind the app's rights. The bytes are those too long to
@@ -564,6 +640,7 @@ impl Call<'_, '_, '_, '_> {
         let mut held = kept
             .filter(|_| own.records)
             .and_then(|s| s.try_borrow_mut().ok());
+        let reads = held.is_some() && !own.writes;
         let cx = match given {
             Some(cx) => {
                 let shapes = own.shapes.unwrap_or(cx.shapes);
@@ -637,6 +714,7 @@ impl Call<'_, '_, '_, '_> {
             Op::NetAsk => Op::NetAsk,
             Op::MapAsk => Op::MapAsk,
             Op::CardAsk => Op::CardAsk,
+            Op::PlayerAsk => Op::PlayerAsk,
             Op::StartOpened => Op::StartOpened,
             Op::KeptChanged => Op::KeptChanged,
         };
@@ -649,9 +727,11 @@ impl Call<'_, '_, '_, '_> {
             out,
             back: Some(back),
         });
+        let later = RefCell::new(Later::NONE);
         let from = From {
             pics: given.and_then(|cx| cx.pics),
             kept: kept.filter(|_| !own.records),
+            later: reads.then_some(&later),
         };
         let doubt = |held: &mut Option<core::cell::RefMut<'_, Option<Store<'_>>>>| {
             if let Some(s) = held.as_mut().and_then(|s| s.as_mut()) {
@@ -675,6 +755,9 @@ impl Call<'_, '_, '_, '_> {
                 s.doubt();
                 *left = Some(Left::Records);
                 return None;
+            }
+            if let Some(s) = held.as_mut().and_then(|s| s.as_mut()) {
+                later.borrow().write(s);
             }
             let w = With {
                 fonts: cx.fonts,
@@ -735,6 +818,7 @@ pub fn serve(p: &mut dyn Program, op: &mut Op<'_, '_, '_>, out: &mut Answer) {
         Op::MapAsk => out.give(p.map_ask()),
         Op::MapAnswer(a, m, cx) => out.give(p.map_answer(*a, *m, cx)),
         Op::CardAsk => out.give(p.card_ask()),
+        Op::PlayerAsk => out.give(p.player_ask()),
         Op::NetBody(at, b, cx) => out.give(p.net_body(*at, b, cx)),
         // (a desktop's: an app has no answer)
         _ => {}

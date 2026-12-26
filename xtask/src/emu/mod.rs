@@ -65,8 +65,13 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 pub const QEMU_RELEASE: &str = "rp-v0.55.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
-/// How long an image gets to print its success marker.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long an image gets to print its success marker. 60 s since
+/// 2026-12-25 (was 20; as R990): with four other sessions' emulators on the
+/// PC the loader alone took 17-22 s to say it was ready (551 ms by its own
+/// clock, with and without that day's change), and `emu-crash` stopped at
+/// another image each run. A hang still ends here; how fast an image starts
+/// is judged by its budget, not by this.
+const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Must match `rp_hello::MARKER`.
 const HELLO_MARKER: &str = "RETROPANE-HELLO-OK";
@@ -187,10 +192,33 @@ mod today;
 pub(crate) use today::*;
 mod apps;
 pub use apps::apps;
+mod videos;
+pub use videos::videos;
+mod cards_lifted;
+pub use cards_lifted::cards_lifted;
 mod game;
-pub use game::{game, game_cf, game_xash, rec_slice, rec_video};
+pub use game::{game, game_ce, game_cf, game_swap, game_xash, rec_slice, rec_video};
 mod happy;
-pub use happy::{btpair, btsound, happy, wifijoin};
+mod usbin;
+pub use happy::{btpair, btsound, covers, happy, wifijoin};
+pub use usbin::boot_loader_today_usb;
+mod radar_loop;
+pub use radar_loop::radar_loop;
+mod typing;
+pub use typing::typing;
+mod buttons;
+pub use buttons::{buttons, slow as buttons_slow};
+#[cfg(windows)]
+mod lyrics;
+#[cfg(windows)]
+pub use lyrics::lyrics;
+// (LegacySync's own server runs in it, built on Windows alone)
+#[cfg(windows)]
+mod radio;
+#[cfg(windows)]
+pub use radio::radio;
+#[cfg(windows)]
+pub use radio::walk as radio_walk;
 mod rec;
 pub use rec::{rec, replay};
 mod dock;
@@ -204,7 +232,9 @@ pub(crate) use stacks::*;
 mod radar;
 #[allow(unused_imports)]
 pub(crate) use radar::*;
+mod lists;
 mod look;
+pub use lists::lists;
 #[allow(unused_imports)]
 pub(crate) use look::*;
 mod gamemode;
@@ -672,7 +702,7 @@ fn slice_dir(dir: PathBuf) -> PathBuf {
 }
 
 /// The raw-binary folder (`target/emu`), created here.
-fn emu_dir(root: &Path) -> Result<PathBuf, String> {
+pub(crate) fn emu_dir(root: &Path) -> Result<PathBuf, String> {
     let dir = slice_dir(root.join("target").join("emu"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
@@ -3272,8 +3302,14 @@ fn variant_image_envs(root: &Path, image: &str, envs: &[(&str, &str)]) -> Result
 
 /// A variant's name: its variables' names, joined.
 fn variant_name(envs: &[(&str, &str)]) -> String {
+    // (four names or more without their common start: the folders cargo
+    // makes under one pass Windows' 260 characters in a deep worktree)
+    let short = envs.len() > 3;
     envs.iter()
-        .map(|e| e.0)
+        .map(|e| match e.0.strip_prefix("RP_TODAY_") {
+            Some(n) if short => n,
+            _ => e.0,
+        })
         .collect::<Vec<_>>()
         .join("-")
         .to_ascii_lowercase()
@@ -3303,11 +3339,18 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
             std::fs::copy(&pe, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         }
     }
+    // The loader as the main build makes it (ADR-0015): in ARM code it is
+    // 80 KB over its budget. rp-today's variants stay ARM, as they were.
+    let (spec, folder) = if image == "rp-loader" {
+        (crate::THUMB_TARGET_SPEC, "thumbv5te-x51v-none-eabi")
+    } else {
+        (crate::TARGET_SPEC, "armv5te-x51v-none-eabi")
+    };
     run(cmd.args([
         "build",
         "--release",
         "--target",
-        crate::TARGET_SPEC,
+        spec,
         "-Zbuild-std=core,alloc,compiler_builtins",
         "-Zjson-target-spec",
         "-q",
@@ -3316,11 +3359,9 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
         "--target-dir",
         &dir,
     ]))?;
-    let elf = root
-        .join(&dir)
-        .join("armv5te-x51v-none-eabi/release")
-        .join(image);
+    let elf = root.join(&dir).join(folder).join("release").join(image);
     crate::size::check_variant(&elf, image)?;
+    crate::stacks::check_variant(&elf, image)?;
     let out = emu_dir(root)?.join(format!("{image}-{name}.bin"));
     crate::sdkit::raw_binary(&elf, &out)?;
     // The ELF beside it, for its addresses (`check_chain`, `symbols`).
@@ -3570,7 +3611,12 @@ const PROBE_EMULATOR_LIMITS: &[(&str, &str)] = &[
 
 /// Boots the probe image (the real-device report), then checks every page
 /// line's checksum, that the report is complete, and that it's on screen.
+///
+/// `RETROPANE_PROBE=mem` checks the memory lines' variant alone.
 pub fn boot_probe(root: &Path) -> Result<(), String> {
+    if std::env::var("RETROPANE_PROBE").is_ok_and(|v| v == "mem") {
+        return probe_mem(root);
+    }
     let image = crate::arm_release(root).join("rp-probe");
     let shot = scratch(root, "probe-screen.ppm")?;
     let bin: Vec<u8> = (0..1500u32).map(|i| i as u8).collect();
@@ -3624,7 +3670,88 @@ pub fn boot_probe(root: &Path) -> Result<(), String> {
     eprintln!("    probe OK: {lines} report lines, all checksums valid, report on screen");
     probe_pages(root)?;
     probe_mini(root)?;
+    probe_mem(root)?;
     probe_wmhop(root)
+}
+
+/// The probe's `RP_PROBE_MEM` variant (the backlog's memory lines:
+/// `rp_bench_suite::memlines`) through the loader, a card in: every check
+/// right (the copies beside each other, the card's reads beside a copy,
+/// the reorder against the plain one), every row there, nothing cut. The
+/// emulator models no cache, no counters and no DMA priorities: the
+/// numbers are the device's.
+fn probe_mem(root: &Path) -> Result<(), String> {
+    let image = variant_image(root, "rp-probe", ("RP_PROBE_MEM", "1"))?;
+    let loader = emu_dir(root)?.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let sd = scratch(root, "sd-probe-mem.img")?;
+    std::fs::write(
+        &sd,
+        rp_fat::exfat::format::build((SD_IMAGE_BYTES / 512) as u32, 3, &[]),
+    )
+    .map_err(|e| format!("{}: {e}", sd.display()))?;
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &[],
+            input: Some((&rp_loadproto::frame(&payload), "RPL OK sha256")),
+            during: None,
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(600),
+        },
+    )?;
+    let output = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l.to_string())
+        .ok_or("probe mem: never came back to the loader")?;
+    let mut text = Vec::new();
+    for l in output
+        .lines()
+        .filter(|l| l.starts_with('P') && l.contains('|'))
+    {
+        check_report_line(l)?;
+        text.push(l);
+    }
+    let named = |n: &str| {
+        text.iter().any(|t| {
+            t.split_whitespace()
+                .any(|w| w == n || w.ends_with(&format!("|{n}")))
+        })
+    };
+    for n in [
+        "iwalk_4k",
+        "iwalk_64k",
+        "wall_vga_smooth",
+        "wall_vga_noise",
+        "frost_vga_streaks",
+        "frost_vga_plain",
+        "reorder16_table_512k",
+        "dma2_beside_4",
+        "dma4_beside_2",
+        "sd_dma_beside_2",
+        "sd_dma_beside_4",
+        "iwalk_64k_imiss",
+        "blend64_fetchstall",
+        "frostrow_fetchstall",
+    ] {
+        if !named(n) {
+            return Err(format!("probe mem: `{n}` missing:\n{output}"));
+        }
+    }
+    let bad = |l: &&&str| l.contains("FAIL") || l.contains("DROPPED") || l.contains("OVERFLOW");
+    if crashed(&output) || text.iter().any(|l| bad(&l)) {
+        return Err(format!(
+            "probe mem: a check failed or a line was lost:\n{output}"
+        ));
+    }
+    eprintln!("    probe mem OK: every row and count reported, every check right");
+    Ok(())
 }
 
 /// The probe's `RP_PROBE_MINI` variant (the CPU gate's V1 and C5): the
@@ -4336,8 +4463,13 @@ fn boot(root: &Path, cfg: &Boot<'_>) -> Result<String, String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = [0u8; 256];
+        // a run log's `rp_log!` records as their lines (os-slim F10)
+        let mut words = crate::rplog::Stream::new(
+            crate::rplog::Words::default(),
+            Some(crate::workspace_root()),
+        );
         while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+            if n == 0 || tx.send(words.push(&buf[..n])).is_err() {
                 break;
             }
         }
@@ -4519,15 +4651,22 @@ fn send_input(
     };
     let mut link = link;
     let from = serial.output.len();
+    let sent = Instant::now();
     link.write_all(bytes)
         .and_then(|()| link.flush())
         .map_err(|e| format!("writing to the serial port: {e}"))?;
+    // How long it took, either way: a slow PC told from a hang (R990)
     if serial.wait_for(expect, from) {
+        eprintln!(
+            "    emulator: up {} s after it was sent",
+            sent.elapsed().as_secs()
+        );
         Ok(())
     } else {
         Err(format!(
-            "after sending {} bytes: no `{expect}` on serial",
-            bytes.len()
+            "after sending {} bytes: no `{expect}` on serial in {} s",
+            bytes.len(),
+            sent.elapsed().as_secs()
         ))
     }
 }

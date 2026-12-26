@@ -41,6 +41,12 @@ const EACH: i32 = 3;
 /// One album of the row's place, and how far a finger drags one.
 const ONE: i32 = 256;
 const DRAG: i32 = 96;
+/// The finger's last places kept, and the speed (places a second) that is a
+/// flick: two albums a second.
+const PEN: usize = 8;
+const FLICK: i32 = 2 * ONE;
+/// How softly the row settles by itself (ms to a third of the way left).
+const EASE: i32 = 90;
 /// A song's row.
 const SLIM: u16 = 44;
 /// The sleeves' pictures kept: three each side, one coming on each side,
@@ -62,10 +68,17 @@ pub struct Flow {
     /// The place, where it is going, both in 1/256 of an album.
     at: i32,
     to: i32,
-    /// The finger: where it went down, the place then, its last place and
-    /// time, and its speed (places a second).
-    held: Option<(u16, i32, u16, u32, i32)>,
+    /// The finger: where its drag began and the row's place then.
+    held: Option<(u16, i32)>,
+    /// Its last places and times, the newest last ([`Self::speed`]).
+    pen: [(u16, u32); PEN],
+    pen_n: u8,
     moved: bool,
+    /// It came down on a moving row, to stop it: no tap when it lifts.
+    caught: bool,
+    /// The settling's time constant (ms): a flick's goes on at the finger's
+    /// own speed.
+    ease: i32,
     /// Its album chosen: the playing song's as it opened, or turned to by
     /// hand.
     seen: bool,
@@ -79,7 +92,11 @@ impl Flow {
         at: 0,
         to: 0,
         held: None,
+        pen: [(0, 0); PEN],
+        pen_n: 0,
         moved: false,
+        caught: false,
+        ease: EASE,
         seen: false,
         last: None,
         kept: [None; KEPT],
@@ -101,7 +118,18 @@ impl Flow {
         self.last.is_some()
     }
 
+    /// Whether the finger drags it or it moves by itself.
+    pub fn busy(&self) -> bool {
+        self.moving() || (self.held.is_some() && self.moved)
+    }
+
+    /// Whether it flies past albums, more than two still to go.
+    pub fn flying(&self) -> bool {
+        self.moving() && (self.to - self.at).abs() > 2 * ONE
+    }
+
     fn go(&mut self, to: i32, n: u8, ms: u32) {
+        self.ease = EASE;
         self.to = to.clamp(0, (i32::from(n) - 1).max(0)) * ONE;
         if self.to != self.at && self.last.is_none() {
             self.last = Some(ms);
@@ -125,8 +153,8 @@ impl Flow {
             return true;
         }
         let d = self.to - self.at;
-        // 1 - exp(-dt / 90), near enough: dt / (dt + 90) a step
-        let by = d * dt / (dt + 90);
+        // 1 - exp(-dt / ease), near enough: dt / (dt + ease) a step
+        let by = d * dt / (dt + self.ease);
         if d.abs() <= 3 {
             self.at = self.to;
             self.last = None;
@@ -137,9 +165,12 @@ impl Flow {
         true
     }
 
-    /// The finger down on the stage: it stops under it.
+    /// The finger down on the stage: a moving row stops under it, where it
+    /// is (it went on to where it was going when let go, R1095).
     pub fn down(&mut self, x: u16, ms: u32) {
-        self.held = Some((x, self.at, x, ms, 0));
+        self.held = Some((x, self.at));
+        (self.pen[0], self.pen_n) = ((x, ms), 1);
+        self.caught = self.last.is_some();
         self.moved = false;
         self.seen = true;
         self.last = None;
@@ -147,13 +178,23 @@ impl Flow {
 
     /// The finger at `x`: the row follows, slower past its ends.
     pub fn drag(&mut self, x: u16, n: u8, ms: u32) -> bool {
-        let Some((x0, at0, lx, lms, v)) = self.held else {
+        let Some((mut x0, at0)) = self.held else {
             return false;
         };
-        if !self.moved && x.abs_diff(x0) <= rp_app::scroll::DRAG_PX {
-            return false;
+        self.pen_at(x, ms);
+        if !self.moved {
+            if x.abs_diff(x0) <= rp_app::scroll::DRAG_PX {
+                return false;
+            }
+            // (from here, not from where it went down: no jump as it starts)
+            x0 = if x > x0 {
+                x0 + rp_app::scroll::DRAG_PX
+            } else {
+                x0 - rp_app::scroll::DRAG_PX
+            };
+            self.held = Some((x0, at0));
+            self.moved = true;
         }
-        self.moved = true;
         let end = (i32::from(n) - 1).max(0) * ONE;
         let want = at0 + (i32::from(x0) - i32::from(x)) * ONE / DRAG;
         self.at = match want {
@@ -161,31 +202,84 @@ impl Flow {
             w if w > end => end + (w - end) / 3,
             w => w,
         };
-        let dt = ms.wrapping_sub(lms) as i32;
-        let v = if dt > 0 {
-            let now = (i32::from(lx) - i32::from(x)) * ONE / DRAG * 1000 / dt;
-            (v + now) / 2
-        } else {
-            v
-        };
-        self.held = Some((x0, at0, x, if dt > 0 { ms } else { lms }, v));
         true
     }
 
+    /// The finger at `x` at `ms`, kept for its speed: samples of one moment
+    /// (a frame's worth come at once) are one place, the last.
+    fn pen_at(&mut self, x: u16, ms: u32) {
+        let n = usize::from(self.pen_n);
+        if n > 0 && self.pen[n - 1].1 == ms {
+            self.pen[n - 1].0 = x;
+        } else if n < PEN {
+            self.pen[n] = (x, ms);
+            self.pen_n += 1;
+        } else {
+            self.pen.copy_within(1.., 0);
+            self.pen[PEN - 1] = (x, ms);
+        }
+    }
+
+    /// The finger's speed as it lifts at `ms`, in places a second: over its
+    /// last tenth of a second, as phones measure a flick; 0 once it rested.
+    ///
+    /// Iterate: each sample's own speed averaged into the last was the
+    /// textbook's; the X51v hands a frame's samples over together, all of
+    /// one moment, and those were dropped with their distance, so a quick
+    /// swipe read as a slow one (R1095, the owner: "very unresponsive to
+    /// actual swipes").
+    fn speed(&self, ms: u32) -> i32 {
+        let pen = &self.pen[..usize::from(self.pen_n)];
+        let Some(&(x1, t1)) = pen.last() else {
+            return 0;
+        };
+        if ms.wrapping_sub(t1) > 80 {
+            return 0;
+        }
+        let from = pen.iter().find(|p| t1.wrapping_sub(p.1) <= 100);
+        let Some(&(x, t)) = from.filter(|p| p.1 != t1) else {
+            return 0;
+        };
+        let dt = t1.wrapping_sub(t).max(8) as i32;
+        (i32::from(x) - i32::from(x1)) * ONE / DRAG * 1000 / dt
+    }
+
     /// The finger up: the row carried on by its speed to a whole album.
-    /// `true` for a tap (it never moved).
+    /// `true` for a tap (it never moved, nor stopped a moving row).
+    ///
+    /// A slow lift lands on the album nearest; a flick turns one at least,
+    /// and a fast one goes further the faster it was, so a long library is
+    /// a few flicks and one album still a small one (R1095).
     pub fn up(&mut self, n: u8, ms: u32) -> bool {
-        let Some((_, _, _, lms, v)) = self.held.take() else {
+        let Some((_, at0)) = self.held.take() else {
             return false;
         };
-        if !self.moved {
+        if !self.moved && !self.caught {
             self.go((self.to + ONE / 2) / ONE, n, ms);
             return true;
         }
-        // (a finger that rested before it left carries nothing)
-        let v = if ms.wrapping_sub(lms) > 80 { 0 } else { v };
-        let on = self.at + v / 5;
-        self.go((on + ONE / 2).div_euclid(ONE), n, ms);
+        let v = if self.moved { self.speed(ms) } else { 0 };
+        let near = (self.at + ONE / 2).div_euclid(ONE);
+        // (never past three times the way the finger went: a short swipe is
+        // a short one however quick)
+        let most = 3 * (self.at - at0).abs();
+        let carry = v / 5 + v.abs().min(20 * ONE) * v / (40 * ONE);
+        let carry = carry.clamp(-most, most);
+        let mut to = (self.at + carry + ONE / 2).div_euclid(ONE);
+        if v.abs() >= FLICK && to == near {
+            // (the next one the way it went, if it isn't past it already)
+            to = if v > 0 {
+                self.at.div_euclid(ONE) + 1
+            } else {
+                (self.at - 1).div_euclid(ONE)
+            };
+        }
+        self.go(to, n, ms);
+        // (its first step as fast as the finger left it)
+        if v != 0 {
+            let left = (self.to - self.at) * 1000 / v;
+            self.ease = left.clamp(EASE, 2 * EASE);
+        }
         self.last = Some(ms);
         false
     }
@@ -309,8 +403,11 @@ impl<H: Host> View<'_, H> {
         let k = join(&mut b, &words);
         let most = r.w - 40;
         for (font, word, y, ink) in [
-            (cx.fonts.ui, a.name.get(), 210, ink),
-            (cx.fonts.label, &b[..k], 232, kit::keep(DIM)),
+            // R1060 (the owner, 2026-12-24: "Garth brooks text is getting
+            // clipped through with the line"): both lines inside the stage
+            // (its foot at 228 from here), the second 8 px clear of it
+            (cx.fonts.ui, a.name.get(), 195, ink),
+            (cx.fonts.label, &b[..k], 216, kit::keep(DIM)),
         ] {
             let w = font.width(word).min(most);
             kit::fitted(f, W / 2 - w / 2, TOP + y, font, ink, word, most);
@@ -329,6 +426,10 @@ impl<H: Host> View<'_, H> {
         };
         let same =
             |p: &Pose| *p == pose || (turn == 0 && p.turn == 0 && p.al == al && p.from == from);
+        // R1095: one turning is on the screen for a frame: worked out a
+        // pair of columns at a time, half the time. At rest each stands
+        // facing or a side's way, every column its own.
+        let pairs = turn != 0 && turn != 64;
         let made = self.made(al);
         let kept = &mut self.m.flow.kept;
         let found = kept.iter().position(|k| k.is_some_and(|(p, _)| same(&p)));
@@ -352,15 +453,15 @@ impl<H: Host> View<'_, H> {
                             let read = |u: u32, v: u32| {
                                 px[v as usize * half + (u / 2) as usize] >> (16 * (u & 1)) & 0xFFFF
                             };
-                            pics.write(pic, |out| paint(out, w, turn, d < 0, n, read));
+                            pics.write(pic, |out| paint(out, w, turn, d < 0, pairs, n, read));
                         })
                     });
                     // R898: the sleeve's recipe, so a recording sends it
                     // as a few bytes, not its 77 KB
                     let (r, rb) = match pose.from {
-                        Some(c) => (rp_app::sleeve::recipe(w, turn, d < 0, c.h), c.key()),
+                        Some(c) => (rp_app::sleeve::recipe(w, turn, d < 0, pairs, c.h), c.key()),
                         None => (
-                            rp_app::sleeve::recipe(w, turn, d < 0, 0),
+                            rp_app::sleeve::recipe(w, turn, d < 0, pairs, 0),
                             to16(made.0) | to16(made.1) << 16,
                         ),
                     };
@@ -371,7 +472,7 @@ impl<H: Host> View<'_, H> {
                             let c = mix(a, b, u / 4);
                             if v < 64 { mix(c, 0xFFFF, 3) } else { c }
                         };
-                        pics.write(pic, |out| paint(out, w, turn, d < 0, 128, read));
+                        pics.write(pic, |out| paint(out, w, turn, d < 0, pairs, 128, read));
                     }
                     pics.recipe(pic, r, rb, 0);
                     kept[k] = Some((pose, pic));
@@ -505,7 +606,7 @@ mod tests {
         };
         let floor = to16(FLOOR);
         let mut out = std::vec![0u32; usize::from(SIDE / 2) * usize::from(TALL)];
-        paint(&mut out, SIDE, 0, true, 128, white);
+        paint(&mut out, SIDE, 0, true, false, 128, white);
         for x in [0, 87, SIDE - 1] {
             for y in [0, 90, SIDE - 1] {
                 assert_eq!(px(&out, SIDE, x, y), 0xFFFF, "{x} {y}");
@@ -515,7 +616,7 @@ mod tests {
         }
         for left in [true, false] {
             let mut out = std::vec![0u32; usize::from(TURNED / 2) * usize::from(TALL)];
-            paint(&mut out, TURNED, 64, left, 128, white);
+            paint(&mut out, TURNED, 64, left, false, 128, white);
             let (near, far) = if left {
                 (0, TURNED - 1)
             } else {
@@ -527,6 +628,93 @@ mod tests {
             let (a, b) = (px(&out, TURNED, near, 90), px(&out, TURNED, far, 90));
             assert!(a & 31 > b & 31, "darker away: {a:04x} {b:04x}");
         }
+    }
+
+    /// R1095: worked out in pairs, each first column is the whole one's and
+    /// its neighbour the same.
+    #[test]
+    fn a_turning_sleeve_in_pairs_is_every_other_column_doubled() {
+        let read = |u: u32, v: u32| (u * 97 + v * 31) & 0xFFFF;
+        for (w, turn) in [(174, 1), (120, 33), (76, 63)] {
+            for left in [true, false] {
+                let size = usize::from(w / 2) * usize::from(TALL);
+                let (mut a, mut b) = (std::vec![0u32; size], std::vec![0u32; size]);
+                paint(&mut a, w, turn, left, false, 128, read);
+                paint(&mut b, w, turn, left, true, 128, read);
+                for (a, b) in a.iter().zip(&b) {
+                    assert_eq!(*b, (a & 0xFFFF) * 0x1_0001);
+                }
+            }
+        }
+    }
+
+    /// The row with the finger's samples `at` (x, ms), lifted at the last's
+    /// time: the album it comes to.
+    fn swiped(from: usize, at: &[(u16, u32)]) -> usize {
+        let mut f = Flow::NEW;
+        f.show(from);
+        f.down(at[0].0, at[0].1);
+        for &(x, ms) in &at[1..] {
+            f.drag(x, 40, ms);
+        }
+        let mut ms = at.last().unwrap().1;
+        assert!(!f.up(40, ms), "no tap");
+        for _ in 0..200 {
+            ms += 16;
+            f.step(ms);
+        }
+        assert!(!f.moving());
+        f.facing()
+    }
+
+    /// R1095 (the owner, 2026-12-24: "the album scrubbing is very
+    /// unresponsive to actual swipes and doesnt allow for accurate control
+    /// of the swiping"): a small flick turns one album; a fast one several;
+    /// a frame's samples handed over at one moment count whole; a slow drag
+    /// lands where the finger left it.
+    #[test]
+    fn a_swipe_goes_as_far_as_the_finger_meant() {
+        assert_eq!(swiped(10, &[(300, 0), (285, 20), (260, 40)]), 11, "a flick");
+        assert_eq!(swiped(10, &[(200, 0), (215, 20), (240, 40)]), 9, "back");
+        // slow, two albums' way, let go still
+        let slow: std::vec::Vec<_> = (0..=100)
+            .map(|k| (400 - k * 2, u32::from(k) * 20))
+            .collect();
+        assert_eq!(swiped(10, &slow), 12);
+        // fast: 200 px in 80 ms, one sample a ms or four at one moment
+        let fast: std::vec::Vec<_> = (0..=20u16)
+            .map(|k| (400 - k * 10, u32::from(k) * 4))
+            .collect();
+        let far = swiped(10, &fast);
+        assert!((14..=20).contains(&far), "{far}");
+        let batched: std::vec::Vec<_> = fast
+            .iter()
+            .map(|&(x, ms)| (x, ms.div_ceil(16) * 16))
+            .collect();
+        assert!(swiped(10, &batched).abs_diff(far) <= 2);
+        // never past the ends
+        assert_eq!(swiped(38, &fast), 39);
+    }
+
+    /// R1095: the finger down on a moving row stops it there; lifted, it
+    /// lands on the album nearest, opening none.
+    #[test]
+    fn a_touch_stops_a_moving_row_where_it_is() {
+        let mut f = Flow::NEW;
+        f.turn(20, 40, 0);
+        for ms in [16, 32, 48] {
+            f.step(ms);
+        }
+        let at = f.facing();
+        assert!(at < 18);
+        f.down(240, 50);
+        assert!(!f.up(40, 100), "a stop, no tap");
+        for k in 0..60 {
+            f.step(100 + k * 16);
+        }
+        assert_eq!(f.facing(), at);
+        f.down(240, 2_000);
+        assert!(f.up(40, 2_050), "a tap at rest");
     }
 
     /// The textbook's sleeve, as [`paint`] was until 2026-12-16.
@@ -613,7 +801,7 @@ mod tests {
                 for left in [true, false] {
                     let size = w as usize / 2 * usize::from(TALL);
                     let (mut a, mut b) = (std::vec![0u32; size], std::vec![0u32; size]);
-                    paint(&mut a, w as u16, turn, left, n, cover);
+                    paint(&mut a, w as u16, turn, left, false, n, cover);
                     textbook(&mut b, w as u16, turn, left, n, cover);
                     let mut sum = 0u64;
                     for (k, (&a, &b)) in a.iter().zip(&b).enumerate() {
@@ -644,7 +832,7 @@ mod tests {
     fn a_turned_sleeve_is_never_mirrored() {
         for left in [true, false] {
             let mut out = std::vec![0u32; usize::from(TURNED / 2) * usize::from(TALL)];
-            paint(&mut out, TURNED, 64, left, 128, |u, _| u / 4);
+            paint(&mut out, TURNED, 64, left, false, 128, |u, _| u / 4);
             let row = 90 * usize::from(TURNED / 2);
             let at = |x: usize| out[row + x / 2] >> (16 * (x & 1)) & 31;
             assert!(at(4) + 6 < at(68), "{left}: {} {}", at(4), at(68));

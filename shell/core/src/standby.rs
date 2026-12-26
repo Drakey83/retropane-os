@@ -51,6 +51,10 @@ impl Shell {
     /// Idle long enough for standby at `now_ms`: the time since the last
     /// input against the battery's idle time (the dock's when docked).
     pub(crate) fn standby_due(&self, now_ms: u32) -> bool {
+        // (an alarm's card stays up, lit, until it is answered: R1182)
+        if self.alarm_up() {
+            return false;
+        }
         // only with the battery read: the X51v itself (the emulator and
         // the PC's previews have no meter, and their screens are compared)
         let Some(b) = self.battery else {
@@ -86,6 +90,17 @@ impl Shell {
         }
     }
 
+    /// An alarm, timer or reminder come up: out of standby, face or dimmed
+    /// (its card was under the face, its sound's next rings never came:
+    /// R1182), and the idle time begins again, after which standby comes
+    /// back as ever.
+    pub(crate) fn wake_for_alert(&mut self) {
+        self.leave_standby();
+        self.last_input = self.now;
+        // (the ring of pages takes every touch, and would hide the card)
+        self.close_carousel();
+    }
+
     /// The shell's clock (ms), as the last tick or input set it.
     #[must_use]
     pub const fn now(&self) -> u32 {
@@ -108,13 +123,18 @@ impl Shell {
     /// empty, the standby level on standby, else the brightness chosen.
     #[must_use]
     pub fn backlight_level(&self) -> u8 {
-        if self.standby.is_some() && self.battery_empty() {
+        if self.light_off() {
             0
         } else if self.standby.is_some() {
             STANDBY_LIGHT.min(self.system().light_level)
         } else {
             self.system().light_level
         }
+    }
+
+    /// Whether the light is off: standby on an empty battery.
+    pub(crate) fn light_off(&self) -> bool {
+        self.standby.is_some() && self.battery_empty()
     }
 
     /// Standby allowed (the OS sets it off while something wants the screen
@@ -220,6 +240,23 @@ impl Shell {
         // the glyph large, the degrees centred under it, the pair over the
         // time (the owner, 2026-12-11: "the temperaure undeneath the icon")
         let top = 72;
+        // the owner, 2026-12-24: "the low power mode to say the weather
+        // location above there it shows the weather icon": the place's
+        // name centred over the glyph, cut to the face's width
+        let place = self.wx.place.as_bytes();
+        let mut k = place.len();
+        while k > 0 && ui.width(&place[..k]) > W - 32 {
+            k -= 1;
+        }
+        let all = Rect::new(0, 0, W, H);
+        self.centred(
+            f,
+            all,
+            top as u16 - 14,
+            ui,
+            DIM,
+            place[..k].trim_ascii_end(),
+        );
         if let Some(p) = pic {
             f.push(Cmd::Pic {
                 x: (W - side) / 2,

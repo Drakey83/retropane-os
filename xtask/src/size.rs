@@ -265,6 +265,15 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 256,
         device: OnDevice::NeverReturns,
     },
+    // The Windows Mobile personality (ADR-0043), a file on storage read
+    // only when an old program starts, never part of the OS image. A
+    // first budget, set from what it measures.
+    Budget {
+        image: "rp-ce",
+        max_load: 64 * 1024,
+        max_zero: 4096,
+        device: OnDevice::NeverReturns,
+    },
     // Threads test harness (ADR-0010): scheduler tables (~4 KiB, .bss) and
     // the harness itself; one image per subsystem's test keeps each budget
     // honest instead of piling every test into one image.
@@ -587,7 +596,12 @@ pub const BUDGETS: &[Budget] = &[
         // 40 -> 41 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 41,732 B measured.
-        max_load: 41 * 1024,
+        // 41 -> 42 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 41,992 B measured.
+        // 41 -> 42 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 42,104 B measured.
+        max_load: 42 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1863,7 +1877,10 @@ pub const BUDGETS: &[Budget] = &[
         // 240 KiB on 2026-12-19 (test image; Claude's call): the
         // renderer draws a renewed picture's newest version (R906, Notes'
         // ink blinking); 244,880 B measured.
-        max_load: 240 * 1024,
+        // 242 KiB on 2026-12-25 (test image): letters past ASCII in both
+        // renderers (R1128, `Font::more`) met kit 20's code (246,512 B
+        // measured), then kit 21's corners (R1172); 247,472 B measured.
+        max_load: 242 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list
@@ -1894,7 +1911,9 @@ pub const BUDGETS: &[Budget] = &[
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 61.7 KiB measured, +~10%.
         max_load: 68 * 1024,
-        max_zero: 20 * 1024,
+        // 20 -> 21 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 20,500 B measured.
+        max_zero: 21 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (renderer step 1, ADR-0022): the blend-state and display-
@@ -1910,7 +1929,9 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 57 -> 65 KiB on 2026-10-21 (test image): quality
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 58.6 KiB measured, +~10%.
-        max_load: 65 * 1024,
+        // 65 -> 66 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 66,564 B measured.
+        max_load: 66 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1996,7 +2017,9 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-noise",
         max_load: 130 * 1024,
-        max_zero: 20 * 1024,
+        // 20 -> 21 KiB on 2026-12-25 (test image, R847): 12 B more than
+        // it had, the locks' words; 20,492 B measured.
+        max_zero: 21 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (ADR-0026): RetroPane's own 3D renderer through its API,
@@ -2170,7 +2193,10 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 42 -> 50 KiB on 2026-10-25 (test image): the on-screen
         // step label from the first moment (the owner's label-the-screen
         // rule) and the results screen's prompt; 45.8 KiB measured, +~10%.
-        max_load: 50 * 1024,
+        // Ratcheted 50 -> 73 KiB on 2026-12-25 (test image): the S9 build
+        // (the driver itself, the ideal transform, whole-frame feeds and the
+        // display's signature); 66.5 KiB measured, + ~10%.
+        max_load: 73 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2228,7 +2254,10 @@ pub const BUDGETS: &[Budget] = &[
         // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 36,576 B measured.
-        max_load: 36 * 1024,
+        // 36 -> 37 KiB on 2026-12-25 (test image, R847): every lock taken
+        // through one shared path, 10 KB off the OS image and ~200 B on
+        // the smallest ones; 36,872 B measured.
+        max_load: 37 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2284,7 +2313,12 @@ pub const BUDGETS: &[Budget] = &[
         // 30 -> 31 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 31,448 B measured.
-        max_load: 31 * 1024,
+        // 31 -> 32 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 31,856 B measured.
+        // 31 -> 32 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 31,932 B measured.
+        max_load: 32 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2368,12 +2402,19 @@ pub const BUDGETS: &[Budget] = &[
         // 212 KiB on 2026-12-21 (test image; Claude's call): R945's link
         // events, 8 channels a link and the authentication asked again,
         // shared with the OS; 214,188 B measured.
-        max_load: 212 * 1024,
+        // 216 KiB on 2026-12-25 (test image; the owner's ruling: the device
+        // lists inside the OS, never on the card): the controllers' and
+        // Bluetooth quirks' lists, 8,727 B, are part of the image now, the
+        // card's streaming reader gone; 217,848 B measured.
+        max_load: 216 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
-        max_zero: 29 * 1024,
+        // 32 KiB zeroed on 2026-12-25 (test image; Claude's call): the
+        // generator's ring, 2 KiB, filled by the crystal's interrupt
+        // (ADR-0029); 30,896 B measured.
+        max_zero: 32 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's sound step (ADR-0033 P-S4): rp-bthid's host, AVDTP,
@@ -2467,6 +2508,17 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 26 * 1024,
         device: OnDevice::Returns,
     },
+    // Both radios alone, unattended (the night of 2026-12-24, test image;
+    // Claude's call): rp-wifinet's join without its TCP stack, and
+    // rp-btpower's bring-up. Set at its first build, + ~10%. Zeroed 52 KiB
+    // (2026-12-25): its stack 16 -> 20 KiB (41,624 B), and Bluetooth's two
+    // receive buffers (R748, 4,224 B), + ~10%.
+    Budget {
+        image: "rp-radios",
+        max_load: 320 * 1024,
+        max_zero: 52 * 1024,
+        device: OnDevice::Returns,
+    },
     // R627 (2026-12-09, test image): the transmit chains and step 7's
     // padded probe, 81,616 B measured, +~10%. 120 KiB (2026-12-09, test
     // image; Claude's call): steps 8 and 9, the join and WPA2 (SHA-1,
@@ -2502,7 +2554,10 @@ pub const BUDGETS: &[Budget] = &[
         // goes on to hang keeps its report; 46,764 B measured.
         // 47 KiB on 2026-12-15 (Claude's call): the alarm that is always
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
-        max_load: 47 * 1024,
+        // 47 -> 52 KiB on 2026-12-25 (test image, R659): step 5 turns
+        // the parts off one after another, the radios by their own
+        // drivers' power-off; 51,324 B measured.
+        max_load: 52 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2602,7 +2657,19 @@ pub const BUDGETS: &[Budget] = &[
         // 101 -> 104 KiB on 2026-12-16 (test image, R801): the codec brought
         // up in steps; 105,536 B measured.
         max_load: 104 * 1024,
-        max_zero: 20 * 1024,
+        // 20 -> 21 KiB on 2026-12-25 (test image, R847: one shared path
+        // for every lock, as rp-refresh); 20,488 B measured.
+        max_zero: 21 * 1024,
+        device: OnDevice::Returns,
+    },
+    // Test image: films played whole (ADR-0042), this build without any
+    // (`RP_FILM` packs them in). Set at its first build on 2026-12-25:
+    // 81.9 KiB loaded, +~10%; 237.0 KiB zeroed (AAC's decoder and arena,
+    // MP3's and the film's decoder, all made in place), +~8%.
+    Budget {
+        image: "rp-film",
+        max_load: 90 * 1024,
+        max_zero: 256 * 1024,
         device: OnDevice::Returns,
     },
     // Test image: display calibration C1 (docs/design/display-calibration.md),
@@ -2625,7 +2692,10 @@ pub const BUDGETS: &[Budget] = &[
         // 39 -> 40 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 40,696 B measured.
-        max_load: 40 * 1024,
+        // 40 -> 41 KiB on 2026-12-25 (test image, R847 and R1110 joined:
+        // one shared path for every lock, timed waits that end with the
+        // timer dead), as rp-refresh; 41,136 B measured.
+        max_load: 41 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2645,7 +2715,13 @@ pub const BUDGETS: &[Budget] = &[
         // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 36,696 B measured.
-        max_load: 36 * 1024,
+        // 36 -> 37 KiB on 2026-12-25 (test image, R847): every lock taken
+        // through one shared path, 10 KB off the OS image and ~200 B on
+        // the smallest ones; 37,036 B measured.
+        // 36 -> 37 KiB on 2026-12-25 (test image, R1110): timed waits
+        // that end with the timer dead, the crash's last line on the card;
+        // 37,032 B measured.
+        max_load: 37 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2671,6 +2747,40 @@ pub const BUDGETS: &[Budget] = &[
         max_load: 928 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
+    },
+    // OS component, set at its first build on 2026-12-22 (os-slim F5): the
+    // music decoders as their own program, read from the card and laid out
+    // in a room by the shell while music plays (its code out of rp-today's
+    // line, its state out of the RAM pool while none does). Never started
+    // by the loader: a program the shell calls. Its zeroed data is the six
+    // decoders' state, their 128 KB work block and the call area.
+    // OS component, set at its first build on 2026-12-22 (os-slim F6): TLS
+    // as its own program (rustls, the certificates' parser, the keys and
+    // their 104 KB heap in its own `.bss`), laid out in a room by the
+    // shell while a station is on https://. Never started by the loader.
+    // R1056 (2026-12-24, today-0266: half the https stations silent):
+    // Mozilla's roots (about 55 KB) and TLS 1.2's suites to come: 448 KiB.
+    // Laid into its own pages as it is read (R1057): no buffer its size.
+    Budget {
+        image: "rp-tls-program",
+        max_load: 448 * 1024,
+        max_zero: 128 * 1024,
+        device: OnDevice::NeverReturns,
+    },
+    // R1111 (2026-12-25): the film engine as its own program, its ring
+    // (384 KB), the decoder's 60 KB of tables and the mail in its `.bss`.
+    // Never started by the loader.
+    Budget {
+        image: "rp-film-program",
+        max_load: 128 * 1024,
+        max_zero: 480 * 1024,
+        device: OnDevice::NeverReturns,
+    },
+    Budget {
+        image: "rp-decode",
+        max_load: 296 * 1024,
+        max_zero: 264 * 1024,
+        device: OnDevice::NeverReturns,
     },
 ];
 
@@ -2832,6 +2942,17 @@ const SHT_SYMTAB: u32 = 2;
 
 /// Measures an ELF32 little-endian image by its section headers.
 pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
+    measure_as(elf, false)
+}
+
+/// [`measure`] of a program xtask packages (`userimg`): its file leaves
+/// the zeros at a section's end to the loader (os-slim F6), so they are
+/// zeroed RAM, not loaded bytes, as the X51v takes them.
+pub fn measure_packed(elf: &[u8]) -> Result<Sizes, String> {
+    measure_as(elf, true)
+}
+
+fn measure_as(elf: &[u8], packed: bool) -> Result<Sizes, String> {
     let u16_at = |o: usize| elf.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     let u32_at = |o: usize| {
         elf.get(o..o + 4)
@@ -2859,6 +2980,21 @@ pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
         if flags & SHF_ALLOC == 0 {
             continue;
         }
+        // a packaged program's section: its zeros at the end are zeroed
+        // RAM (the packager's own rule, `userimg::package_at`)
+        let zeros = if packed && kind != SHT_NOBITS {
+            let off = u32_at(sh + 16).ok_or("truncated section header")? as usize;
+            let bytes = elf
+                .get(off..off + size as usize)
+                .ok_or("a section outside the file")?;
+            let end = bytes
+                .iter()
+                .rposition(|&b| b != 0)
+                .map_or(0, |i| (i + 4) & !3);
+            size - (end as u64).min(size)
+        } else {
+            0
+        };
         if size > 0 {
             let grow = |span: &mut Option<(u64, u64)>| {
                 let (lo, hi) = span.unwrap_or((addr, addr + size));
@@ -2874,7 +3010,8 @@ pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
         if kind == SHT_NOBITS {
             sizes.zero += size;
         } else {
-            sizes.load += size;
+            sizes.load += size - zeros;
+            sizes.zero += zeros;
         }
     }
     Ok(sizes)
@@ -2981,7 +3118,11 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
     for b in BUDGETS {
         let path = release_dir.join(b.image);
         let elf = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let s = measure(&elf)?;
+        let s = if crate::userimg::IMAGES.contains(&b.image) {
+            measure_packed(&elf)?
+        } else {
+            measure(&elf)?
+        };
         if b.image == "rp-today" {
             crate::builds::keep(&crate::workspace_root(), &path);
         }
@@ -3109,6 +3250,20 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
     // the two had drifted apart, and a check's variant 5.5 KB over the OS
     // failed here while `check` passed it, 2026-12-17)
     let steps = if record != 0 { 8 * 1024 } else { 0 };
+    // The films' builds carry two small ones, and what plays them: the
+    // decoder bench its 60 KB of state; `rp-film` the engine and the three
+    // decoders with their tables, which its build without films leaves
+    // out (341 KB with the films; 2026-12-25).
+    let films = elf_path
+        .components()
+        .find_map(|c| match c.as_os_str().to_str() {
+            // 168 from 160 (2026-12-25): the chip's own transform beside the
+            // ideal one, 242,896 B measured.
+            Some("rp_mved_s10") => Some((64 * 1024, 168 * 1024)),
+            Some("rp_film") => Some((record, 376 * 1024)),
+            _ => None,
+        });
+    let (record, steps) = films.unwrap_or((record, steps));
     if s.load > b.max_load + steps || s.zero > b.max_zero + record {
         return Err(format!(
             "{} ({}) exceeds its size budget (ADR-0005): {} B loaded (budget {} + {steps} for a check's steps), {} B zeroed RAM (budget {} + {record})",
@@ -3192,6 +3347,21 @@ mod tests {
                 zero_span: Some((0, 500)),
             }
         );
+    }
+
+    #[test]
+    fn a_packaged_programs_zeros_at_a_sections_end_are_zeroed_ram() {
+        // one written section of 16 bytes at the file's start: the ELF's
+        // own first bytes, `7F 45 4C 46 01` then zeros, so its last word
+        // with a byte in it ends at 8
+        let d = elf(&[(1, SHF_ALLOC | 0x1, 16)]);
+        let s = measure_packed(&d).unwrap();
+        assert_eq!((s.load, s.zero), (8, 8));
+        // as the bare image's loader takes it: every byte loaded
+        let s = measure(&d).unwrap();
+        assert_eq!((s.load, s.zero), (16, 0));
+        // a section past the file's end is refused, not read
+        assert!(measure_packed(&elf(&[(1, SHF_ALLOC, 1 << 20)])).is_err());
     }
 
     #[test]

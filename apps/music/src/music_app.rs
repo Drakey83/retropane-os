@@ -74,6 +74,10 @@ pub const TABS: [Tab; 6] = [
 pub(crate) const TAB_WORDS: [&[u8]; 6] = [
     b"Playing", b"Albums", b"Songs", b"Artists", b"Genres", b"Lists",
 ];
+/// Now Playing's foot: the six, then Radio (R1024, the owner's pick 1).
+const FOOT_WORDS: [&[u8]; 7] = [
+    b"Playing", b"Albums", b"Songs", b"Artists", b"Genres", b"Lists", b"Radio",
+];
 /// Settings' "Opens on": its choices' order as first kept.
 const OPENS: [Tab; 6] = [
     Tab::Now,
@@ -98,6 +102,8 @@ pub enum Detail {
     Queue,
     /// One of Spotify's lists (K12, [`crate::cloud`]).
     Cloud,
+    /// R1062: the song's synced lyrics, from its `.lrc`.
+    Lyrics,
 }
 
 /// The card's playlists the app lists at most.
@@ -115,6 +121,10 @@ pub struct LibSong {
     pub track: u8,
     pub secs: u16,
     pub genre: u8,
+    /// The day it came onto the card (FAT's date word, 0 unknown) and what
+    /// its plays are kept by (R1103; 0: an older answer without them).
+    pub day: u16,
+    pub key: u32,
 }
 
 /// What a touch or the D-pad can act on in the Music app (R787c: its own
@@ -125,8 +135,15 @@ pub enum Target {
     Player(u8),
     /// Music: the record, which opens the full-screen app (R756).
     Full,
+    /// Music: the song's synced lyrics, on their own page (R1062).
+    Lyrics,
     /// The card's LIBRARY: the app on its albums (R813).
     Library,
+    /// Songs' sort key, and a filter's (its bit) (R1103).
+    SongSort,
+    SongOnly(u8),
+    /// The deck's star `n`, 1 to 5 (R1104).
+    Star(u8),
     /// The app's foot tab `n`.
     Tab(u8),
     /// The deck's seek bar.
@@ -159,12 +176,25 @@ pub enum Target {
     ShuffleAll,
     /// Now Playing's volume slider (R764).
     Volume,
-    /// Open URL's line, typed again (R763).
+    /// The tuner's looking glass: a search by name (R763's Open URL line
+    /// until R1025).
     Url,
+    /// The tuner's URL key: a station's address typed and played (R1025).
+    Address,
     /// Open URL's station `k` of the history.
     Station(u8),
     /// The station card's keys: 0 pause or play, 1 stop.
     Radio(u8),
+    /// R1014's tuner: what the dial holds (`tuner::BANDS`), the dial, the
+    /// station under the needle saved, a station either side of it, a
+    /// search's genre or place.
+    Band(u8),
+    Dial,
+    TuneSave,
+    Near(u8),
+    Jump(u8),
+    /// The deck's STATIONS key: the tuner (R1013).
+    Tuner,
     /// Spotify's (K12): one of its lists, a row of the page shown, the page
     /// after or before it, the card's search on Spotify, a failed page again.
     CloudList(u8),
@@ -177,6 +207,11 @@ pub enum Target {
     CloudKind(u8),
 }
 
+/// The saved stations' two records (R1014: eight a record, see
+/// [`View::read_stations`]); the first is the history's own from R763.
+const RADIO_RECORDS: [&[u8]; 2] = [b"Music radio", b"Music radio 2"];
+const HALF: usize = super::STATIONS / 2;
+
 impl LibSong {
     const EMPTY: Self = Self {
         title: Text::EMPTY,
@@ -185,6 +220,8 @@ impl LibSong {
         track: 0,
         secs: 0,
         genre: 0,
+        day: 0,
+        key: 0,
     };
 }
 
@@ -193,13 +230,34 @@ impl LibSong {
 #[derive(Clone, Copy)]
 pub struct Group {
     pub name: Text<40>,
+    /// The whole name's [`whole`], for one longer than `name` keeps.
+    whole: [u8; 2],
     pub songs: u8,
     pub other: u8,
 }
 
+/// A whole name in two bytes. R1102 (the owner, 2026-12-24: "shouldent
+/// "albums" only scrub through albums and not the individual songs?"): a
+/// name past the 40 bytes a [`Group`] keeps was compared whole with its cut
+/// copy, so every song of a long-named album began an album of its own (14
+/// of them for one). Cut names alone would join two albums that differ only
+/// past the cut ("... Disc 1", "... Disc 2"); with this they stay two.
+fn whole(name: &[u8]) -> [u8; 2] {
+    let h = name.iter().fold(0x811C_9DC5u32, |h, &c| {
+        (h ^ u32::from(c)).wrapping_mul(0x0100_0193)
+    });
+    (((h >> 16) ^ h) as u16).to_le_bytes()
+}
+
 impl Group {
+    /// Whether this is the group named `name`, however long.
+    fn is(&self, name: &[u8]) -> bool {
+        self.whole == whole(name) && name.starts_with(self.name.get())
+    }
+
     const EMPTY: Self = Self {
         name: Text::EMPTY,
+        whole: [0; 2],
         songs: 0,
         other: 0,
     };
@@ -210,6 +268,8 @@ pub struct Library {
     pub got: Got,
     /// The song the next page starts at (0: the list is whole).
     pub next: u8,
+    /// Another at every page read (R1103: Songs' order is made again).
+    pub turn: u8,
     pub n: u8,
     pub songs: [LibSong; FILES],
     pub albums: [Group; FILES],
@@ -232,6 +292,7 @@ impl Library {
         rp_hal_mem::in_place!(m, Library {
             got: Got::No,
             next: 0,
+            turn: 0,
             n: 0,
             songs: @each LibSong::EMPTY,
             albums: @each Group::EMPTY,
@@ -249,6 +310,8 @@ impl Library {
 
     /// A whole library in one answer (tests).
     #[cfg(test)]
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn take(&mut self, body: &[u8]) {
         self.add(0, body);
     }
@@ -264,15 +327,18 @@ impl Library {
     }
 
     /// A page of `CARDLIB`'s lines from song `from`,
-    /// `n|title|artist|album|track|secs|genre`, and `+k` when song `k` is
+    /// `n|title|artist|album|track|secs|genre|day|key`, and `+k` when song `k` is
     /// next (the genre since R763; an older line without it reads as one):
     /// added, then the whole grouped and sorted again (a page at a time,
     /// so the lists fill as the card is read).
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn add(&mut self, from: u8, body: &[u8]) {
         if from == 0 {
             (self.n, self.na, self.nr, self.ng) = (0, 0, 0, 0);
         }
         self.next = 0;
+        self.turn = self.turn.wrapping_add(1);
         for line in body.split(|&c| c == b'\n') {
             if let Some(rest) = line.strip_prefix(b"+") {
                 self.next = core::str::from_utf8(rest)
@@ -295,6 +361,7 @@ impl Library {
             let (track, secs) = (number(f.next()), number(f.next()));
             let mut gname = [0u8; 40];
             let genre = genre_name(f.next().unwrap_or(b""), &mut gname);
+            let (day, key) = (number(f.next()) as u16, number(f.next()));
             if n >= FILES || n != usize::from(self.n) {
                 continue;
             }
@@ -311,14 +378,12 @@ impl Library {
             let Some(a) = Self::find_or_add(&mut self.artists, &mut self.nr, artist) else {
                 continue;
             };
-            let fresh = !self.albums[..usize::from(self.na)]
-                .iter()
-                .any(|g| g.name.get() == album);
+            let had = self.na;
             let Some(al) = Self::find_or_add(&mut self.albums, &mut self.na, album) else {
                 continue;
             };
             let g = &mut self.albums[usize::from(al)];
-            if fresh {
+            if self.na > had {
                 g.other = a;
             } else if g.other != a {
                 g.other = VARIOUS;
@@ -338,6 +403,8 @@ impl Library {
                 track: track.min(255) as u8,
                 secs: secs.min(u32::from(u16::MAX)) as u16,
                 genre: ge,
+                day,
+                key,
             };
             self.n += 1;
         }
@@ -395,16 +462,14 @@ impl Library {
     }
 
     fn find_or_add(groups: &mut [Group; FILES], len: &mut u8, name: &[u8]) -> Option<u8> {
-        if let Some(k) = groups[..usize::from(*len)]
-            .iter()
-            .position(|g| g.name.get() == name)
-        {
+        if let Some(k) = groups[..usize::from(*len)].iter().position(|g| g.is(name)) {
             return Some(k as u8);
         }
         let k = usize::from(*len);
         let g = groups.get_mut(k)?;
         *g = Group {
             name: Text::of(name),
+            whole: whole(name),
             songs: 0,
             other: 0,
         };
@@ -483,13 +548,11 @@ impl Library {
     }
 
     /// The letter a name is filed under: its first letter past "The " or
-    /// "A ", or '#' (a number, a sign, a letter outside A-Z).
+    /// "A ", or '#' (a number, a sign, another script's letter);
+    /// É is filed under E.
     #[must_use]
     pub fn letter(name: &[u8]) -> u8 {
-        match unarticled(name).first() {
-            Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
-            _ => b'#',
-        }
+        rp_app::words::initial(unarticled(name)).unwrap_or(b'#')
     }
 }
 
@@ -504,27 +567,20 @@ fn unarticled(name: &[u8]) -> &[u8] {
 }
 
 /// Whether `a` is filed before `b`: past their articles, letters before
-/// anything else (the '#' group last, as the iPod files them), then case
-/// ignored.
-fn before(a: &[u8], b: &[u8]) -> bool {
+/// anything else (the '#' group last, as the iPod files them), then
+/// accents and capitals the same.
+pub(crate) fn before(a: &[u8], b: &[u8]) -> bool {
     let (a, b) = (unarticled(a), unarticled(b));
-    let rank = |s: &[u8]| u8::from(!s.first().is_some_and(u8::is_ascii_alphabetic));
-    match rank(a).cmp(&rank(b)) {
-        core::cmp::Ordering::Equal => {}
-        o => return o == core::cmp::Ordering::Less,
-    }
-    for (x, y) in a.iter().zip(b) {
-        let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
-        if x != y {
-            return x < y;
-        }
-    }
-    a.len() < b.len()
+    let rank = |s: &[u8]| rp_app::words::initial(s).is_none();
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| rp_app::words::order(a, b))
+        .is_lt()
 }
 
 /// An insertion sort by `less` (a list of at most [`FILES`], sorted once
 /// a library read: no allocation, stable).
-fn sort(v: &mut [u8], less: impl Fn(u8, u8) -> bool) {
+pub(crate) fn sort(v: &mut [u8], less: impl Fn(u8, u8) -> bool) {
     for i in 1..v.len() {
         let x = v[i];
         let mut j = i;
@@ -662,10 +718,7 @@ impl<H: Host> View<'_, H> {
     pub fn show_music_album(&mut self, library: &[u8], player: &[u8], album: &[u8]) {
         self.show_music_app(Tab::Albums, library, player);
         let na = usize::from(self.m.lib.na);
-        if let Some(k) = self.m.lib.albums[..na]
-            .iter()
-            .position(|g| g.name.get() == album)
-        {
+        if let Some(k) = self.m.lib.albums[..na].iter().position(|g| g.is(album)) {
             self.m.detail = Some(Detail::Album(k as u8));
         }
     }
@@ -801,19 +854,40 @@ impl<H: Host> View<'_, H> {
                     ],
                 )
             }
-            // the stations kept, counted as a playlist's songs are (R663:
-            // a live line, not a tagline)
+            // the dial's stations, counted as a playlist's songs are (R663:
+            // a live line, not a tagline); R1060 (the owner's photo: "0
+            // stations" over a dial of 1760): the band's own, the saved
+            // ones only on Saved
             (Some(Detail::Radio), _) => {
-                let n = self.m.stations.iter().filter(|s| !s.is_empty()).count() as u8;
+                let n = crate::tuner_view::total(self.m, self.cloud.as_deref(), self.m.tune.band);
+                // (any count: num's four digits stop at 9999)
+                let mut w = [0u8; 10];
+                let mut at = w.len();
+                let mut v = n;
+                loop {
+                    at -= 1;
+                    w[at] = b'0' + (v % 10) as u8;
+                    v /= 10;
+                    if v == 0 {
+                        break;
+                    }
+                }
                 join(
                     &mut b,
-                    &[
-                        num(usize::from(n), &mut d),
-                        plural(n, b" station", b" stations"),
-                    ],
+                    &[&w[at..], if n == 1 { b" station" } else { b" stations" }],
                 )
             }
             (Some(Detail::Queue), _) => self.ahead(&mut b, false),
+            // R1062: the song the words are of
+            (Some(Detail::Lyrics), _) => {
+                let s = &self.m.song;
+                let (t, a) = (s.title.get(), s.artist.get());
+                if a.is_empty() {
+                    join(&mut b, &[t])
+                } else {
+                    join(&mut b, &[t, b" - ", a])
+                }
+            }
             (Some(Detail::Cloud), _) => self.cloud.as_ref().map_or(0, |c| c.line(&mut b)),
             (Some(Detail::Playlist(_)), _) if self.m.pls_read != Got::Yes => {
                 join(&mut b, &[b"Reading the playlist"])
@@ -868,6 +942,10 @@ impl<H: Host> View<'_, H> {
                         num(usize::from(self.m.qlen.max(1)), &mut e),
                     ],
                 ),
+                // R1030: the last song or station cued, ready to play again
+                None if self.m.cued().is_some() || self.m.cued_station => {
+                    join(&mut b, &[b"Ready where you left off"])
+                }
                 None => join(&mut b, &[b"Nothing playing"]),
             },
             (None, Some(t)) => self.count_of(t, &mut b),
@@ -880,8 +958,20 @@ impl<H: Host> View<'_, H> {
     /// page drew under it is covered), its head (the
     /// tabs, or an opened list's band), the tab's page in the scrolling
     /// window, the dock or Now Playing's foot tabs. Returns the page's height.
+    // (built small: it only lays the page's commands, every page's
+    // inlined here; the pixels are rp-draw's, built for ARM, and the
+    // deck's motion and the album flow are their own functions at full
+    // speed: R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn app_draw(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
         let tab = self.m.app().unwrap_or(Tab::Now);
+        self.songs_keep(cx);
+        let by_letter = self.by_letter();
+        if by_letter {
+            self.songs_ready(cx);
+        } else {
+            self.m.sl.put_away();
+        }
         // black glass (A2, the owner's pick): the wallpaper dimmed
         f.push(Cmd::Fill {
             r: Rect::new(0, kit::BAND_TOP, W, 640 - kit::BAND_TOP),
@@ -893,21 +983,39 @@ impl<H: Host> View<'_, H> {
             Some(_) => OPEN_VIEW,
             None if now => super::NOW_VIEW,
             None if self.flowing() => super::flow::SONGS_VIEW,
+            None if self.by_letter() => super::songs::SONGS_VIEW,
             None => LIST_VIEW,
         };
+        // it ends where the keyboard begins (or the search's bar on it):
+        // nothing is drawn behind the keys, where it filled the frame's
+        // 256 commands and the page lost what came last (R1140)
+        let foot = f.clip_now().bottom();
+        let keys = foot < crate::library::BAR.y;
+        if keys {
+            let on_keys = self.m.detail.is_none() && self.finding();
+            let end = if on_keys {
+                crate::library::bar_at(f).y - 4
+            } else {
+                foot
+            };
+            self.s.view.h = end.min(self.s.view.bottom()).saturating_sub(self.s.view.y);
+        }
         let view = self.s.view;
         self.s.dots.clear();
         // every page's band (the tab's name and the ⋯), Now Playing's too
         // (the owner 2026-12-18: "all full screen apps"); the tabs at the
         // foot over the dock
         self.app_band(f, cx);
-        if !now && self.m.detail.is_none() {
+        if !now && self.m.detail.is_none() && (!keys || self.finding()) {
             self.tab_bar(f, cx);
         }
         self.sleeves_begin();
         self.s.spots.clear();
         if self.flowing() {
             self.stage(f, cx);
+        }
+        if by_letter {
+            self.songs_head(f, cx);
         }
         let outer = self.s.list.window(f, view);
         let top = i32::from(view.y) - self.s.list.offset();
@@ -922,7 +1030,14 @@ impl<H: Host> View<'_, H> {
             (None, Tab::Lists) => self.lists_page(f, cx, top),
         };
         self.s.list.fit(tall, view.h);
+        self.s.list.fades = by_letter;
         self.s.list.close(f, cx, view, outer);
+        if by_letter {
+            self.songs_over(f, cx);
+        }
+        if keys {
+            return tall;
+        }
         if !now {
             self.dock(f, cx);
             return tall;
@@ -934,10 +1049,30 @@ impl<H: Host> View<'_, H> {
             color: 0x9000_0000,
         });
         let on = TABS.iter().position(|&x| x == tab).unwrap_or(0);
-        kit::foot_keys(f, cx, &TAB_WORDS, on);
-        for k in 0..TAB_WORDS.len() {
-            let r = kit::foot_tab(TAB_WORDS.len(), k);
-            self.s.dots.add(r, H::of(Target::Tab(k as u8)));
+        // R1024 (the owner's pick 1, 2026-12-23): Radio the seventh tab,
+        // after Lists. Seven even tabs left "Playing" 2 px from its lit
+        // key's edge; each tab here is its word's width plus an even share
+        // of what's left, so the long words get the room they need.
+        let spare = WIDE - FOOT_WORDS.iter().map(|w| cx.fonts.ui.width(w)).sum::<u16>();
+        let mut x = MARGIN;
+        for (k, word) in FOOT_WORDS.iter().enumerate() {
+            let w = cx.fonts.ui.width(word) + spare / FOOT_WORDS.len() as u16;
+            let r = Rect::new(x, kit::FOOT.y + 2, w, kit::FOOT.h - 2);
+            x += w;
+            let h = if k == FOOT_WORDS.len() - 1 {
+                H::of(Target::Tuner)
+            } else {
+                H::of(Target::Tab(k as u8))
+            };
+            self.s.dots.add(r, h);
+            let st = match self.s.state(h) {
+                KeyState::Rest if k == on => KeyState::On,
+                st => st,
+            };
+            if st != KeyState::Rest {
+                kit::key(f, cx, Rect::new(r.x + 1, r.y, r.w - 2, r.h - 2), st);
+            }
+            kit::centred(f, r, r.y + 24, cx.fonts.ui, TEXT, word);
         }
         tall
     }
@@ -952,8 +1087,9 @@ impl<H: Host> View<'_, H> {
             Some(Detail::Artist(a)) => self.m.lib.artists[usize::from(a)].name.get(),
             Some(Detail::Genre(g)) => self.m.lib.genres[usize::from(g)].name.get(),
             Some(Detail::Playlist(k)) => playlist_title(self.m.pls[usize::from(k)].get()),
-            Some(Detail::Radio) => b"Open URL",
+            Some(Detail::Radio) => b"Radio",
             Some(Detail::Queue) => b"Up Next",
+            Some(Detail::Lyrics) => b"Lyrics",
             Some(Detail::Cloud) => self.cloud.as_ref().map_or(b"Spotify", |c| c.title()),
             None => {
                 let tab = self.m.app().unwrap_or(Tab::Now);
@@ -972,9 +1108,27 @@ impl<H: Host> View<'_, H> {
     fn now_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         // R763: a station in the deck's place while one is up
         if let (None, Some(s)) = (self.m.playing, self.m.station) {
-            return self.station_card(f, cx, top, s);
+            // R1013 (the owner's pick H3): on the deck, as a song is
+            if self.deck_failed() {
+                return self.station_card(f, cx, top, s);
+            }
+            return self.station_deck(f, cx, top, s);
         }
-        let playing = self.m.playing;
+        // R1030: a station the last played: on the deck, ready
+        if self.m.playing.is_none() && self.m.cued_station {
+            let name = crate::tuner::Station::read(self.m.tune.tuned.get()).name;
+            let s = super::Station {
+                phase: b'r',
+                held: true,
+                name: Text::of(name),
+                title: Text::EMPTY,
+                why: 0,
+                status: 0,
+            };
+            return self.station_deck(f, cx, top, s);
+        }
+        // R1030: at rest, the last song played, held where it was
+        let playing = self.m.playing.or_else(|| self.m.cued());
         let said = playing.and_then(|p| Some(self.m.song).filter(|s| s.n == Some(p.n)));
         // the black-glass deck, or the plain card on an old card
         let y = if self.deck_failed() {
@@ -1061,6 +1215,8 @@ impl<H: Host> View<'_, H> {
     /// Now Playing (the owner 2026-12-18, "all full screen apps"): the deck
     /// is whole as he picked it (N1) and the page still fits, the rest a
     /// tap on UP NEXT away.
+    #[optimize(size)]
+    #[inline(never)]
     fn next_card(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
         const ROW2: u16 = 44;
         const ROWS: usize = 1;
@@ -1068,7 +1224,11 @@ impl<H: Host> View<'_, H> {
         self.s.panel(f, cx, g);
         let (after, left) = self.left();
         let head = Rect::new(g.x, g.y, g.w, 24);
-        let far = !self.m.hub_song.is_empty() && self.m.playing.is_some();
+        // R1039 (the owner, 2026-12-24: "in now playing radio stations say
+        // that they are spotify"): a station LegacySync plays is live, no
+        // Spotify queue after it
+        let radio = self.m.hub_song.get().starts_with(b"radio:");
+        let far = !self.m.hub_song.is_empty() && self.m.playing.is_some() && !radio;
         if left > 0 || far {
             let h = H::of(Target::UpNext);
             self.s.spot_at(head, h);
@@ -1095,7 +1255,9 @@ impl<H: Host> View<'_, H> {
                 y + 52,
                 cx.fonts.ui,
                 DIM,
-                if playing && !self.m.hub_song.is_empty() {
+                if playing && radio {
+                    b"Live radio: the station picks what plays"
+                } else if playing && !self.m.hub_song.is_empty() {
                     b"Spotify on your PC picks the next song"
                 } else if playing && self.m.modes.1 != 1 {
                     b"Nothing after this song"
@@ -1142,6 +1304,132 @@ impl<H: Host> View<'_, H> {
             next_row(f, cx, r, title, artist, &time[..tn]);
         }
         g.bottom()
+    }
+
+    /// R1062 (a community ask the owner brought, 2026-12-24: synced
+    /// lyrics from the `.lrc` files beside the songs, as LCG Jukebox shows
+    /// them): the song's lines on one glass panel, the line sung bright near
+    /// the middle, those before and after dim and fading toward the panel's
+    /// ends. The words roll the whole time at the song's own speed, as a
+    /// film's credits do ([`crate::lyrics::Roll`]; the owner's pick,
+    /// 2026-12-25), and a line lights as the last one dims.
+    /// A whole page, as today's players show lyrics: the agreed deck kept
+    /// as it is (it fills Now Playing).
+    fn lyrics_page(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
+        use crate::lyrics::{LIGHT_MS, ROW};
+        let view = self.s.view;
+        let g = Rect::new(MARGIN, 0, WIDE, view.h - 8);
+        self.s.panel(f, cx, g);
+        let top = i32::from(view.y);
+        let playing = self.m.playing.or_else(|| self.m.cued());
+        let has =
+            playing.is_some_and(|p| self.m.lyrics.of == Some(p.n) && self.m.lyrics.count() > 0);
+        let (Some(p), true) = (playing, has) else {
+            crate::shared::text(
+                f,
+                top,
+                g.x + 16,
+                40,
+                cx.fonts.ui,
+                TEXT,
+                b"No lyrics for this song",
+            );
+            for (k, line) in [
+                &b"Synced lyrics come from an .lrc file"[..],
+                b"with the song's own name, beside it",
+                b"on the card (Song.mp3 and Song.lrc)",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 72 + k as u16 * 24;
+                crate::shared::text(f, top, g.x + 16, y, cx.fonts.label, DIM, line);
+            }
+            return g.bottom() + 8;
+        };
+        let ms = self.m.sung_ms(p, cx.ms);
+        let l = &mut self.m.lyrics;
+        let now = l.lit(ms);
+        // (the page just opened: its line lit already)
+        let opened = !l.roll.on;
+        let y = l.roll_to(cx.ms, ms, p.held);
+        if now != l.shown {
+            let lit_at = if opened {
+                cx.ms.wrapping_sub(LIGHT_MS)
+            } else {
+                cx.ms
+            };
+            (l.was, l.shown, l.moved) = (l.shown, now, lit_at);
+            // (each line's time and the song's as it came up, in the log:
+            // the owner asked what it said of The Dance, and it said
+            // nothing of when)
+            if let Some(i) = now {
+                let (mut a, mut b, mut c) = ([0u8; 20], [0u8; 20], [0u8; 20]);
+                let mut t = Text::of(b"lyrics: line ");
+                t.push(super::digits(i as u64 + 1, &mut a));
+                t.push(b", its time ");
+                t.push(super::digits(u64::from(l.time(i)), &mut b));
+                t.push(b" ms, the song at ");
+                t.push(super::digits(u64::from(ms), &mut c));
+                self.m.said = t;
+            }
+        }
+        let light = cx.ms.wrapping_sub(l.moved).min(LIGHT_MS) * 255 / LIGHT_MS;
+        let l = &self.m.lyrics;
+        let (row, mid) = (i32::from(ROW), i32::from(g.h / 2));
+        let (inner_top, inner_bottom) = (i32::from(g.y) + 14, i32::from(g.bottom()) - 10);
+        let first = ((y - mid) / row).max(0) as usize;
+        for i in first..l.count() {
+            let from = i as i32 * row - y;
+            let base = mid + from + 8;
+            // (in and out through the last of the panel's ends, never popping)
+            let edge = (base - 22 - inner_top).min(inner_bottom - base - 6);
+            if edge <= 0 {
+                if from > 0 {
+                    break;
+                }
+                continue;
+            }
+            let edge = edge.min(40) as u32;
+            let words = l.line(i);
+            let words: &[u8] = if words.is_empty() {
+                b"\xE2\x99\xAA"
+            } else {
+                words
+            };
+            let lit = if l.shown == Some(i) {
+                light
+            } else if l.was == Some(i) {
+                255 - light
+            } else {
+                0
+            };
+            // dimmer the further from the middle
+            let dim = 0xCC - (0x24 * from.unsigned_abs() / u32::from(ROW)).min(0x90);
+            // (a long line whole in the small letters before one cut)
+            let room = g.w - 32;
+            let large = if cx.fonts.title.width(words) <= room {
+                cx.fonts.title
+            } else {
+                cx.fonts.ui
+            };
+            let Ok(at) = u16::try_from(base) else {
+                continue;
+            };
+            for (font, ink, a) in [
+                (cx.fonts.ui, DIM, dim * (255 - lit) / 255),
+                (large, TEXT, lit),
+            ] {
+                // (sixteen shades: letters are kept made by their color,
+                // and one of its own at each step made 47 a frame again)
+                let a = (a * edge / 40 + 8) / 17 * 17;
+                if a > 7 {
+                    let ink = ink & 0x00FF_FFFF | a << 24;
+                    crate::shared::fitted(f, top, g.x + 16, at, font, ink, words, room);
+                }
+            }
+        }
+        g.bottom() + 8
     }
 
     /// Everything that plays next (R805), each held for its menu: play it
@@ -1274,11 +1562,7 @@ impl<H: Host> View<'_, H> {
     /// the artist, the album or the genre, case ignored; how many.
     pub fn searched(&self, out: &mut [u8; FILES]) -> usize {
         let q = &self.m.query[..self.m.query_n];
-        let holds = |hay: &[u8]| {
-            !q.is_empty()
-                && hay.len() >= q.len()
-                && hay.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q))
-        };
+        let holds = |hay: &[u8]| rp_app::words::find(hay, q).is_some();
         let mut n = 0;
         for &s in &self.m.lib.by_title[..usize::from(self.m.lib.n)] {
             let x = &self.m.lib.songs[usize::from(s)];
@@ -1370,7 +1654,14 @@ impl<H: Host> View<'_, H> {
         });
         if s.h == r.h {
             let c = Library::letter(name);
-            kit::centred(f, s, s.y + s.h / 2 + 14, cx.fonts.title, 0xE6FF_FFFF, &[c]);
+            kit::centred(
+                f,
+                s,
+                s.y + s.h / 2 + 14,
+                cx.fonts.title,
+                kit::keep(0xE6FF_FFFF),
+                &[c],
+            );
         }
         if st != KeyState::Rest {
             kit::key(
@@ -1478,14 +1769,21 @@ impl<H: Host> View<'_, H> {
     /// An album's or an artist's songs: Play and Shuffle, then the songs
     /// (an album's by track, numbered).
     fn detail_page(&mut self, f: &mut Frame, cx: &Ctx, d: Detail) -> u16 {
+        // the dial's 121 KB let go off the tuner (R1023)
+        if d != Detail::Radio
+            && let (Some(dial), Some(pics)) = (self.m.dial.take(), cx.pics)
+        {
+            dial.0.iter().chain(&dial.1).for_each(|&p| pics.free(p));
+        }
         let mut songs = [0u8; FILES];
         let n = match d {
             Detail::Album(a) => self.m.lib.album_songs(a, &mut songs),
             Detail::Artist(a) => self.m.lib.artist_songs(a, &mut songs),
             Detail::Genre(g) => self.m.lib.genre_songs(g, &mut songs),
             Detail::Playlist(_) => self.playlist_songs(&mut songs),
-            Detail::Radio => return self.radio_page(f, cx),
+            Detail::Radio => return self.tuner_page(f, cx),
             Detail::Queue => return self.queue_page(f, cx),
+            Detail::Lyrics => return self.lyrics_page(f, cx),
             Detail::Cloud => return self.cloud_page(f, cx, LX, LW),
         };
         let y = if let Detail::Album(a) = d {
@@ -1548,6 +1846,8 @@ impl<H: Host> View<'_, H> {
     /// The order a list plays in, from song `s` of it: Songs by title, an
     /// album by track, an artist album by album; each with its artist for
     /// the shuffle's spread. Sent to the OS's queue (`CARDQUEUE`).
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn queue_from(&mut self, s: u8) {
         let mut songs = [0u8; FILES];
         let n = match self.m.detail {
@@ -1555,7 +1855,7 @@ impl<H: Host> View<'_, H> {
             Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
             Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
             Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
-            Some(Detail::Radio | Detail::Queue | Detail::Cloud) => 0,
+            Some(Detail::Radio | Detail::Queue | Detail::Cloud | Detail::Lyrics) => 0,
             None if self.m.query_n > 0 => self.searched(&mut songs),
             None if self.flowing() => {
                 let al = self.facing().unwrap_or(0);
@@ -1601,11 +1901,14 @@ impl<H: Host> View<'_, H> {
             p.part.saturating_sub(delta)
         };
         p.part = part;
-        p.secs = total * u32::from(part) / 1000;
+        p.ms = total * u32::from(part);
+        p.secs = p.ms / 1000;
         self.m.want = Some(Want::Seek(part));
     }
 
     /// The app's own targets acted on (the rest are the page's).
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn app_act(&mut self, h: H) -> Option<super::Reply> {
         use super::Reply;
         if h == H::MENU {
@@ -1623,6 +1926,18 @@ impl<H: Host> View<'_, H> {
         if let Some(r) = self.cloud_act(t) {
             return Some(r);
         }
+        if matches!(
+            t,
+            Target::Band(_)
+                | Target::TuneSave
+                | Target::Near(_)
+                | Target::Jump(_)
+                | Target::Tuner
+                | Target::Dial
+        ) {
+            let now = self.m.tune.now;
+            return Some(self.tuner_act(t, now));
+        }
         Some(match t {
             Target::Tab(k) => {
                 if let Some(&t) = TABS.get(usize::from(k)) {
@@ -1632,6 +1947,28 @@ impl<H: Host> View<'_, H> {
             }
             Target::Song(s) => {
                 self.queue_from(s);
+                Reply::Redraw
+            }
+            Target::SongSort => {
+                self.songs_act(None);
+                Reply::Redraw
+            }
+            Target::SongOnly(bit) => {
+                self.songs_act(Some(bit));
+                Reply::Redraw
+            }
+            Target::Star(k) => {
+                // (kept as the page is drawn: an event has no store)
+                self.m.rate_to = self.m.playing.map(|p| (p.n, k));
+                Reply::Redraw
+            }
+            Target::Lyrics => {
+                self.m.detail = Some(Detail::Lyrics);
+                self.m.lyrics.shown = None;
+                self.m.lyrics.was = None;
+                self.m.lyrics.roll = crate::lyrics::Roll::EMPTY;
+                self.s.list.top();
+                self.s.fsel = None;
                 Reply::Redraw
             }
             Target::UpNext => {
@@ -1668,14 +2005,20 @@ impl<H: Host> View<'_, H> {
             }
             // R763's Open URL: the line typed again, a kept station
             // played, the station card's pause and stop
-            Target::Url => {
-                self.m.typing_url = true;
+            // R1025: the search and the address each their own line
+            Target::Url | Target::Address => {
+                // (each its own line: the address the station's, the
+                // search the last one typed)
+                let address = t == Target::Address;
+                (self.m.typing_url, self.m.address) = (true, address);
                 Reply::Redraw
             }
+            // (a saved station tuned: its sleeve first, its place kept)
             Target::Station(k) => {
-                self.m.url = self.m.stations[usize::from(k) % super::STATIONS];
-                self.play_url();
-                Reply::Redraw
+                let now = self.m.tune.now;
+                self.m.tune.set(crate::tuner::Band::Saved, u32::from(k));
+                self.m.tune.turned = Some(now.wrapping_sub(crate::tuner::SETTLE_MS));
+                Reply::Animate
             }
             Target::Radio(0) => {
                 self.m.want = Some(Want::Pause);
@@ -1707,7 +2050,9 @@ impl<H: Host> View<'_, H> {
                     Some(Detail::Artist(a)) => self.m.lib.artist_songs(a, &mut songs),
                     Some(Detail::Genre(g)) => self.m.lib.genre_songs(g, &mut songs),
                     Some(Detail::Playlist(_)) => self.playlist_songs(&mut songs),
-                    Some(Detail::Radio | Detail::Queue | Detail::Cloud) | None => 0,
+                    Some(Detail::Radio | Detail::Queue | Detail::Cloud | Detail::Lyrics) | None => {
+                        0
+                    }
                 };
                 if n == 0 {
                     return Some(Reply::Nothing);
@@ -1754,6 +2099,8 @@ impl<H: Host> View<'_, H> {
 
     /// Whether the D-pad's left and right step the needle (the seek bar
     /// focused) or a letter (Songs).
+    // per event, not per frame: built small (R1014 made room, ADR-0005)
+    #[optimize(size)]
     pub fn app_side_key(&mut self, right: bool, ms: u32) -> bool {
         // the volume a step at a time (R764): 4 of the codec's 1 dB steps
         if self.s.fsel == Some(H::of(Target::Volume)) {
@@ -1785,22 +2132,12 @@ impl<H: Host> View<'_, H> {
             }
             return true;
         }
-        if self.m.app() == Some(Tab::Songs)
-            && self.m.detail.is_none()
-            && self.m.lib.got == Got::Yes
+        self.by_letter()
             && matches!(
                 self.s.fsel.map(H::music),
                 None | Some(Some(Target::Song(_)))
             )
-        {
-            let h = i32::from(self.s.view.h);
-            if let Some(y) = self.letter_beside(right) {
-                self.s.list.show(i32::from(y), h, h);
-                self.s.fsel = None;
-                return true;
-            }
-        }
-        false
+            && self.letter_turn(right, ms)
     }
 }
 
@@ -1820,7 +2157,7 @@ const ACTIONS: [rp_app::menu::Action<'static>; 7] = [
         b"Save queue as playlist",
         b"kept on the card, for any player",
     ),
-    rp_app::menu::Action::new(b"Open URL", b"an internet radio station"),
+    rp_app::menu::Action::new(b"Radio", b"stations by genre and place, or an address"),
     rp_app::menu::Action::new(b"Find missing covers", b"looked up online"),
 ];
 
@@ -1835,12 +2172,13 @@ const PLAYLIST_ACTIONS: [rp_app::menu::Action<'static>; 5] = [
 
 /// A held song row's menu (R763: Windows Media Player's Queue Up, and
 /// today's players' Play next beside it).
-const SONG_ACTIONS: [rp_app::menu::Action<'static>; 5] = [
+const SONG_ACTIONS: [rp_app::menu::Action<'static>; 6] = [
     rp_app::menu::Action::new(b"Play", b"this song now"),
     rp_app::menu::Action::new(b"Play next", b"after the song playing"),
     rp_app::menu::Action::new(b"Add to queue", b"at the queue's end"),
     rp_app::menu::Action::new(b"Song details", b"its tags, length and cover"),
     rp_app::menu::Action::new(b"Delete from card", b"asked first"),
+    rp_app::menu::Action::new(b"Its album", b"every song on it"),
 ];
 
 /// The delete's confirm panel and its keys (Delete right, Cancel left).
@@ -1889,7 +2227,7 @@ pub fn playlist_title(name: &[u8]) -> &[u8] {
 }
 
 /// The songs a library keeps ratings for (5 bytes each in the store).
-pub const RATED: usize = 128;
+pub const RATED: usize = FILES;
 
 fn x_in(r: Rect, x: u16, y: u16) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
@@ -2101,7 +2439,7 @@ impl<H: Host> View<'_, H> {
         // the ⋯ on every page where nothing of the page lies under it
         // (R864); where something does, the page's own place for it is the
         // owner's pick from R864's sheet
-        let free = self.s.view == OPEN_VIEW
+        let free = self.m.detail.is_some()
             || self
                 .s
                 .dots
@@ -2175,16 +2513,15 @@ impl<H: Host> View<'_, H> {
                 DIM,
                 b"SAVE QUEUE AS PLAYLIST",
             );
-            let mut shown = [0u8; 32];
-            let k = super::join(&mut shown, &[&self.m.pl_name[..self.m.pl_name_n], b"_"]);
-            kit::text(
-                f,
-                r.x + 14,
-                r.y + 58,
-                cx.fonts.ui,
-                kit::painted(cx, super::FOCUS),
-                &shown[..k],
-            );
+            rp_app::typed::Typed {
+                r: Rect::new(r.x + 8, r.y + 30, r.w - 16, 42),
+                words: &self.m.pl_name[..self.m.pl_name_n],
+                hint: b"Its name",
+                on: true,
+                black: false,
+                word: None,
+            }
+            .draw(f, cx.fonts, cx.look.light);
         }
         self.m.menu.key(f, cx);
         let (mut w, mut all) = ([0u8; 40], ACTIONS);
@@ -2238,6 +2575,7 @@ impl<H: Host> View<'_, H> {
             .or_else(|| self.m.ratings.iter().position(|r| r.0 == 0));
         let Some(i) = slot else { return };
         self.m.ratings[i] = if stars == 0 { (0, 0) } else { (k, stars) };
+        self.m.rated = self.m.rated.wrapping_add(1);
         let mut b = [0u8; RATED * 5];
         for (i, r) in self.m.ratings.iter().enumerate() {
             b[i * 5..i * 5 + 4].copy_from_slice(&r.0.to_le_bytes());
@@ -2418,6 +2756,12 @@ impl<H: Host> View<'_, H> {
                     self.m.mtarget = None;
                     return Some(Reply::Redraw);
                 }
+                5 => {
+                    let al = self.m.lib.songs.get(usize::from(s)).map(|x| x.album);
+                    self.m.detail = al.map(Detail::Album);
+                    self.s.list.top();
+                    self.s.fsel = None;
+                }
                 _ => {
                     // its details (the target kept for the page)
                     self.m.mpage = Some(Pick::Action(2));
@@ -2462,7 +2806,18 @@ impl<H: Host> View<'_, H> {
             Answer::Picked(Pick::Action(5)) => {
                 self.read_stations(cx);
                 self.m.detail = Some(Detail::Radio);
-                self.m.typing_url = true;
+                // R1014: the tuner, on what it held last (the saved first
+                // time, if any are)
+                let band = if self.m.tune.turned.is_none()
+                    && self.m.tune.tuned.is_empty()
+                    && self.m.stations.iter().any(|s| !s.is_empty())
+                {
+                    crate::tuner::Band::Saved
+                } else {
+                    self.m.tune.band
+                };
+                let at = self.m.tune.needle;
+                self.show_band(band, at);
                 self.s.list.top();
                 self.s.fsel = None;
                 Some(Reply::Redraw)
@@ -2970,6 +3325,19 @@ impl<H: Host> View<'_, H> {
                 let secs = u32::from_le_bytes([b[2], b[3], b[4], 0]);
                 self.m.resume = Some((b[1], secs, u16::from_le_bytes([b[5], b[6]])));
                 self.m.resume_kept = Some((b[1], secs));
+            } else if b[0] == 2 {
+                // R1030: a station was the last played: tuned again, ready
+                let mut r = [0u8; 320];
+                if rp_app::menu::load(cx, b"Music station", &mut r) {
+                    let n = r.iter().position(|&c| c == 0).unwrap_or(r.len());
+                    let rec = crate::tuner::Rec::of(&r[..n]);
+                    let st = crate::tuner::Station::read(rec.get());
+                    if !st.url.is_empty() && self.m.playing.is_none() && self.m.station.is_none() {
+                        self.m.tune.tuned = rec;
+                        self.m.url = Text::of(st.url);
+                        self.m.cued_station = true;
+                    }
+                }
             }
         }
         let Some(p) = self.m.playing else { return };
@@ -2993,6 +3361,7 @@ impl<H: Host> View<'_, H> {
         if rp_app::menu::save(cx, b"Music resume", &b) {
             self.m.resume_kept = Some((p.n, p.secs));
             self.m.resume = Some((p.n, p.secs, len));
+            self.m.cued_station = false;
         }
     }
 
@@ -3000,15 +3369,7 @@ impl<H: Host> View<'_, H> {
     /// song of that number the same length (so the same song), its place
     /// short of its last 5 s.
     pub fn resume_ok(&self) -> Option<(u8, u16)> {
-        let (n, secs, len) = self.m.resume?;
-        let s = self
-            .m
-            .lib
-            .songs
-            .get(usize::from(n))
-            .filter(|_| n < self.m.lib.n)?;
-        (s.secs == len && len > 0 && secs + 5 < u32::from(len))
-            .then(|| (n, (secs * 1000 / u32::from(len)) as u16))
+        self.m.cued().map(|p| (p.n, p.part))
     }
 
     /// Now Playing's volume (R764: the owner, kit os-0028, "there is no
@@ -3076,16 +3437,23 @@ impl<H: Host> View<'_, H> {
 impl<H: Host> View<'_, H> {
     /// The history read from the store once ("Music radio": a URL a line,
     /// newest first).
+    #[inline(never)]
+    #[optimize(size)]
     pub fn read_stations(&mut self, cx: &Ctx) {
         if self.m.stations_read {
             return;
         }
         self.m.stations_read = true;
-        let mut b = [0u8; super::STATIONS * 201];
-        if rp_app::menu::load(cx, b"Music radio", &mut b) {
-            let lines = b.split(|&c| c == b'\n' || c == 0).filter(|l| !l.is_empty());
-            for (slot, l) in self.m.stations.iter_mut().zip(lines) {
-                *slot = Text::of(l);
+        // (two records of eight, one buffer: a station kept whole is up to
+        // 321 bytes, and sixteen in one frame passed the stack rule's 4 KB)
+        let mut b = [0u8; HALF * 321];
+        for (k, name) in RADIO_RECORDS.iter().enumerate() {
+            b.fill(0);
+            if rp_app::menu::load(cx, name, &mut b) {
+                let lines = b.split(|&c| c == b'\n' || c == 0).filter(|l| !l.is_empty());
+                for (slot, l) in self.m.stations[k * HALF..].iter_mut().take(HALF).zip(lines) {
+                    *slot = Text::of(l);
+                }
             }
         }
     }
@@ -3098,16 +3466,20 @@ impl<H: Host> View<'_, H> {
         if url.get().is_empty() {
             return;
         }
-        let mut kept = [Text::<200>::EMPTY; super::STATIONS];
-        kept[0] = url;
-        let mut k = 1;
-        for s in self.m.stations {
-            if k < kept.len() && !s.get().is_empty() && s.get() != url.get() {
-                kept[k] = s;
-                k += 1;
+        // moved first in place (one already saved keeps its name and
+        // sleeve; a copy of all sixteen passed the stack rule's 4 KB)
+        let at = self
+            .m
+            .stations
+            .iter()
+            .position(|s| crate::tuner::Station::read(s.get()).url == url.get());
+        match at {
+            Some(i) => self.m.stations[..=i].rotate_right(1),
+            None => {
+                self.m.stations.copy_within(..super::STATIONS - 1, 1);
+                self.m.stations[0] = Text::of(url.get());
             }
         }
-        self.m.stations = kept;
         self.m.stations_dirty = true;
         self.m.radio_go = true;
         // Now Playing shows the station as it connects
@@ -3116,105 +3488,24 @@ impl<H: Host> View<'_, H> {
     }
 
     /// The history kept in the store ("Music radio"), if it changed.
+    #[inline(never)]
+    #[optimize(size)]
     pub fn keep_stations(&mut self, cx: &Ctx) {
         if !core::mem::take(&mut self.m.stations_dirty) {
             return;
         }
-        let mut b = [0u8; super::STATIONS * 201];
-        let mut n = 0;
-        for s in self.m.stations.iter().filter(|s| !s.get().is_empty()) {
-            let l = s.get();
-            b[n..n + l.len()].copy_from_slice(l);
-            b[n + l.len()] = b'\n';
-            n += l.len() + 1;
-        }
-        let _ = rp_app::menu::save(cx, b"Music radio", &b[..n]);
-    }
-
-    /// Open URL: the address being typed (tap to type again), then the
-    /// stations played before.
-    fn radio_page(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
-        let top = i32::from(self.s.view.y) - self.s.list.offset();
-        let r = Rect::new(MARGIN, 0, WIDE, 84);
-        self.s.panel(f, cx, r);
-        self.s.spot_at(r, H::of(Target::Url));
-        crate::shared::text(
-            f,
-            top,
-            r.x + 14,
-            24,
-            cx.fonts.label,
-            DIM,
-            b"STATION ADDRESS",
-        );
-        let mut shown = [0u8; 201];
-        let u = self.m.url.get();
-        shown[..u.len()].copy_from_slice(u);
-        let mut k = u.len();
-        if self.m.typing_url {
-            shown[k] = b'_';
-            k += 1;
-        }
-        let line: &[u8] = if k == 0 { b"http://" } else { &shown[..k] };
-        // the address's end shown when it runs past the panel
-        let fits = line.len().saturating_sub(34);
-        crate::shared::fitted(
-            f,
-            top,
-            r.x + 14,
-            60,
-            cx.fonts.ui,
-            TEXT,
-            &line[fits..],
-            r.w - 28,
-        );
-        let kept = self
-            .m
-            .stations
-            .iter()
-            .filter(|s| !s.get().is_empty())
-            .count();
-        if kept == 0 {
-            crate::shared::text(
-                f,
-                top,
-                MARGIN + 4,
-                r.bottom() + 34,
-                cx.fonts.ui,
-                DIM,
-                b"Stations you play are kept here",
-            );
-            return r.bottom() + 52;
-        }
-        let y = r.bottom() + 12;
-        crate::shared::text(f, top, MARGIN + 4, y + 18, cx.fonts.label, DIM, b"STATIONS");
-        let g = Rect::new(MARGIN, y + 28, WIDE, kept as u16 * ROW + 8);
-        self.s.panel(f, cx, g);
-        for i in 0..kept {
-            let row = Rect::new(g.x, g.y + 4 + i as u16 * ROW, g.w, ROW);
-            let h = H::of(Target::Station(i as u8));
-            self.s.spot_at(row, h);
-            if let Some(s) = self.s.screen(row)
-                && self.s.state(h) != KeyState::Rest
-            {
-                kit::key(f, cx, s, self.s.state(h));
+        let mut b = [0u8; HALF * 321];
+        let mut kept = self.m.stations.iter().filter(|s| !s.get().is_empty());
+        for name in RADIO_RECORDS {
+            let mut n = 0;
+            for s in kept.by_ref().take(HALF) {
+                let l = s.get();
+                b[n..n + l.len()].copy_from_slice(l);
+                b[n + l.len()] = b'\n';
+                n += l.len() + 1;
             }
-            let st = self.m.stations[i];
-            let a = st.get();
-            // the address shown without its scheme
-            let a = a.strip_prefix(b"http://").unwrap_or(a);
-            crate::shared::fitted(
-                f,
-                top,
-                row.x + 14,
-                row.y + 30,
-                cx.fonts.ui,
-                TEXT,
-                a,
-                row.w - 28,
-            );
+            let _ = rp_app::menu::save(cx, name, &b[..n]);
         }
-        g.bottom() + 8
     }
 
     /// Now Playing while a station plays: its card in the deck's place
@@ -3288,6 +3579,12 @@ pub struct Music {
     pub asked_player: bool,
     /// When a tick last let the player's state be asked again (ms).
     pub state_at: u32,
+    /// When the player's place now held came in (ms): it runs on from here
+    /// ([`Self::sung_ms`]).
+    pub placed_at: u32,
+    /// R1048: the place last shown (its song, ms), so it never steps back
+    /// for an answer a little behind ([`Self::place`]).
+    pub place_at: (u8, u32),
     /// The deck's motion has been brought to this ms ([`crate::media`]);
     /// `None` at rest.
     pub moved_at: Option<u32>,
@@ -3303,8 +3600,17 @@ pub struct Music {
     pub flow: super::flow::Flow,
     /// The dock's small cover, and the cover it was made from (R813).
     pub dock_pic: Option<(Pic, Pic)>,
+    /// R1060: the station song's cover on Radio's tuned card, and the
+    /// cover it is made from.
+    pub tuned_pic: Option<(Pic, Pic)>,
     /// The search key's looking glass.
     pub sign: Option<Pic>,
+    /// The tuner's dial: its three layers (R1023, [`crate::dial_art`]) and
+    /// its scale's ten ticks (R1068), with room for them.
+    pub dial: Option<([Pic; 3], Option<Pic>)>,
+    /// R1038: the layers found no room (tried again on the next band shown,
+    /// never each frame).
+    pub dial_none: bool,
     /// The meters as drawn (sixteenths of a step: they fall smoothly) and
     /// their peak caps, which hold and then fall slower.
     pub bars: [u8; 8],
@@ -3397,12 +3703,23 @@ pub struct Music {
     pub resume_read: bool,
     pub resume_kept: Option<(u8, u32)>,
     pub resume_seek: Option<(u8, u16)>,
+    /// R1030: the last thing played was a station (`tune.tuned`, kept in
+    /// the store as "Music station"): at rest the deck shows it, ready.
+    pub cued_station: bool,
     /// R763's ratings (Windows Media Player's stars): each rated song's
     /// key (its title and length, so a card's songs renumbered keep
     /// theirs) and its stars, kept in the store ("Music ratings"); read
     /// once; Song details' Rating row as last drawn.
     pub ratings: [(u32, u8); RATED],
     pub ratings_read: bool,
+    /// Another at every rating set.
+    pub rated: u8,
+    /// A star tapped on the deck, kept at the next drawing: song, stars.
+    pub rate_to: Option<(u8, u8)>,
+    /// Songs' order, letters and keys (R1103), and whether a tap changed
+    /// the keys since they were kept.
+    pub sl: super::songs::Songs,
+    pub sl_save: bool,
     pub rating_row: Option<(Rect, u8)>,
     /// R763's search: what is typed, and whether the keyboard is up.
     pub query: [u8; 24],
@@ -3427,8 +3744,32 @@ pub struct Music {
     /// history (newest first, read from the store once) and a play asked.
     pub station: Option<Station>,
     pub url: Text<200>,
+    /// R1025: the search's own line (the owner, 2026-12-24: "Search
+    /// magnifying glass is filled in with a url by default"): never the
+    /// station's address.
+    pub find: Text<200>,
     pub typing_url: bool,
-    pub stations: [Text<200>; STATIONS],
+    /// What the line is typed for (R1025): a station's address (played),
+    /// else a search by name (never played).
+    pub address: bool,
+    pub stations: [crate::tuner::Rec; STATIONS],
+    /// R1014's tuner: the dial and where its tuning stands.
+    pub tune: crate::tuner::Tuner,
+    /// R1013: a station's meters as the decoder gives them, and the cover
+    /// held not its (an address typed, after a song's).
+    pub live_meters: [u8; 8],
+    /// R1060: a station's seconds played, as the player says them (the
+    /// same to Today's card and the app, whichever tuned it).
+    pub live_secs: u32,
+    pub sleeve_off: bool,
+    /// R1013 H3: the deck shows a station (its made sleeve where no cover
+    /// came), only while the station's deck is drawn.
+    pub on_station: bool,
+    /// R1051: the hero's cover is the playing station song's own (found
+    /// by its title), shown whatever the station's sleeve would be.
+    pub song_art: bool,
+    /// R1062: the card song's synced lyrics, from its `.lrc`.
+    pub lyrics: crate::lyrics::Lyrics,
     pub stations_read: bool,
     pub stations_dirty: bool,
     pub radio_go: bool,
@@ -3452,6 +3793,75 @@ pub struct Music {
 }
 
 impl Music {
+    /// The line being typed: the station's address, or the search's.
+    pub fn line(&mut self) -> &mut Text<200> {
+        if self.address {
+            &mut self.url
+        } else {
+            &mut self.find
+        }
+    }
+
+    /// R1030 (the owner, 2026-12-23 photo: Music opened on the card's first
+    /// song, "Ready: tap Play"): with nothing playing, the last song played
+    /// (R763's resume), held at its second, as the deck shows it ready to
+    /// play again: the card's song of that number the same length (so the
+    /// same song), short of its last 5 s.
+    #[must_use]
+    pub fn cued(&self) -> Option<Playing> {
+        // R1060 (the owner's photo, 2026-12-24: Best Of Rock.FM playing,
+        // the bar under it still "The Dance, Garth Brooks" with Play): a
+        // station on or coming on is what plays; the last card song waits
+        // behind it, never shown in its place
+        // (nor between two stations, the dial turned: the owner,
+        // 2026-12-24: the bar's cover "switched to the local garth brooks
+        // album when i was scrubbing through radio stations")
+        if self.station.is_some_and(|s| matches!(s.phase, b'c' | b'p'))
+            || self.tuning() && !self.tune.pick.is_empty()
+        {
+            return None;
+        }
+        let (n, secs, len) = self.resume?;
+        let s = self
+            .lib
+            .songs
+            .get(usize::from(n))
+            .filter(|_| n < self.lib.n)?;
+        (s.secs == len && len > 0 && secs + 5 < u32::from(len)).then(|| Playing {
+            n,
+            held: true,
+            secs,
+            part: (secs * 1000 / u32::from(len)) as u16,
+            ms: secs * 1000,
+            meters: [0; 8],
+        })
+    }
+
+    /// Whether the dial is on its way to a station (turned and not rested,
+    /// a step of the tuning under way, or its play not asked yet).
+    #[must_use]
+    pub fn tuning(&self) -> bool {
+        self.tune.turned.is_some() || self.tune.step != crate::tuner::Step::Idle || self.radio_go
+    }
+
+    /// The station the dial goes to, coming on, where the player has none
+    /// ([`crate::shared::TUNED_NEXT`]); none before one is picked.
+    #[must_use]
+    #[optimize(size)]
+    pub fn next_station(&self) -> Option<crate::shared::Station> {
+        if !self.tuning() || self.tune.pick.is_empty() {
+            return None;
+        }
+        Some(crate::shared::Station {
+            phase: b'c',
+            held: false,
+            name: Text::of(crate::tuner::Station::read(self.tune.pick.get()).name),
+            title: Text::EMPTY,
+            why: crate::shared::TUNED_NEXT,
+            status: 0,
+        })
+    }
+
     /// Nothing open or read, made in place.
     pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(m, Music {
@@ -3462,13 +3872,18 @@ impl Music {
             said: Text::EMPTY,
             asked_player: false,
             state_at: 0,
+            placed_at: 0,
+            place_at: (0, 0),
             moved_at: None,
             song: Song::none(None),
             cover: Thumb::No,
             art: [Thumb::No; ART.len()],
             label: None,
             dock_pic: None,
+            tuned_pic: None,
             sign: None,
+            dial: None,
+            dial_none: false,
             sweep: None,
             lately: [0; LATELY],
             lately_of: None,
@@ -3516,8 +3931,13 @@ impl Music {
             resume_read: false,
             resume_kept: None,
             resume_seek: None,
-            ratings: [(0, 0); RATED],
+            cued_station: false,
+            ratings: @each (0, 0),
             ratings_read: false,
+            rated: 0,
+            rate_to: None,
+            sl: super::songs::Songs::NEW,
+            sl_save: false,
             rating_row: None,
             query: [0; 24],
             query_n: 0,
@@ -3535,8 +3955,17 @@ impl Music {
             pls_save: false,
             station: None,
             url: Text::EMPTY,
+            find: Text::EMPTY,
             typing_url: false,
+            address: false,
             stations: [Text::EMPTY; STATIONS],
+            tune: crate::tuner::Tuner::NEW,
+            live_meters: [0; 8],
+            live_secs: 0,
+            sleeve_off: false,
+            on_station: false,
+            song_art: false,
+            lyrics: @with crate::lyrics::Lyrics::make,
             stations_read: false,
             stations_dirty: false,
             radio_go: false,
@@ -3573,6 +4002,8 @@ impl<H: Host> View<'_, H> {
     ) {
         let card = Rect::new(MARGIN, 0, WIDE, DECK);
         self.s.panel(f, cx, card);
+        // R1013: a station on it (live: no length, no seeking)
+        let live = self.m.playing.is_none() && self.m.station.is_some();
         // the sleeve and the record open the full-screen app (R756), as
         // Today's card opens Weather
         if self.m.app().is_none() {
@@ -3597,6 +4028,7 @@ impl<H: Host> View<'_, H> {
         let sy = |y: u16| i16::try_from(top + i32::from(y)).ok();
         let layer = |f: &mut Frame, k: usize, x: u16, y: u16| {
             if let (Some((pic, color)), Some(y)) = (art(k), sy(y)) {
+                let color = kit::keep(color);
                 f.push(Cmd::Cover { x, y, pic, color });
             }
         };
@@ -3610,7 +4042,9 @@ impl<H: Host> View<'_, H> {
         layer(f, 0, rx, ry);
         layer(f, 1, rx, ry);
         let cover = match self.m.cover {
-            Thumb::Made(p) if said.is_some() && p.h == size => Some(p),
+            Thumb::Made(p) if said.is_some() && p.h == size && !(live && self.m.sleeve_off) => {
+                Some(p)
+            }
             _ => None,
         };
         // The label: the cover cut round and turned, else the made
@@ -3641,9 +4075,23 @@ impl<H: Host> View<'_, H> {
                             // turn and its cover, not 16 KB a frame
                             pics.recipe(pic, turn::recipe(turn, size), c.key(), 0);
                         }
+                        // R1059 (the owner, 2026-12-24, kit 11: "the radio
+                        // hero is NOT animating"): with no cover the label
+                        // was one flat color, so the turning record looked
+                        // still: now it has the bands of the station's tile
+                        // (a song's sleeve color, banded), and they turn
                         _ => {
-                            pics.write(pic, |out| turn::label(turn, 1, |_, _| SLEEVE, out));
-                            pics.recipe(pic, turn::recipe(turn, 0), SLEEVE, 0);
+                            let k = if self.m.on_station {
+                                crate::tuner_view::tile_of(crate::tuner_view::playing_group(self.m))
+                            } else {
+                                crate::tuner_view::PLAIN
+                            };
+                            let (a, b) = crate::tuner_view::tile_colors(k);
+                            let r = turn::recipe(turn, 0);
+                            pics.write(pic, |out| {
+                                let _ = turn::from_recipe(r, (a, b), None, out);
+                            });
+                            pics.recipe(pic, r, a, b);
                         }
                     }
                     (pic, turn)
@@ -3659,6 +4107,12 @@ impl<H: Host> View<'_, H> {
         }
         match (cover, sy(y)) {
             (Some(pic), Some(cy)) => f.push(Cmd::Pic16 { x, y: cy, pic }),
+            // R1013 H3 (the owner, 2026-12-24: "if it doesnt have one why
+            // doesnt it display the default radio icon we made?"): a station
+            // with no cover, its made sleeve as he picked it
+            (None, _) if self.m.on_station => {
+                self.station_sleeve(f, cx, Rect::new(x, y, size, size));
+            }
             (None, _) => {
                 if let Some(r) = self.s.screen(Rect::new(x, y, size, size)) {
                     f.push(Cmd::Fill { r, color: SLEEVE });
@@ -3744,6 +4198,27 @@ impl<H: Host> View<'_, H> {
             Rect::new(card.right() - 128, card.y + 250, 120, 22),
             H::ready(1),
         );
+        // R1104: the song's stars under the meters, in the app
+        let starred = self.m.alone() && !live;
+        let starred = playing.filter(|p| starred && p.n < self.m.lib.n);
+        if let Some(p) = starred {
+            self.deck_stars(f, cx, top, card.right() - 16, p.n);
+        }
+        let starred = starred.is_some();
+        // R1062 (a community ask the owner brought, 2026-12-24: synced
+        // lyrics from the `.lrc` beside a song): a song with them shows a
+        // LYRICS key on the deck's right, between the meters and its place
+        // in the queue (glass there before), opening their page
+        if let Some(p) = playing
+            && !live
+            && self.m.lyrics.of == Some(p.n)
+            && self.m.lyrics.count() > 0
+        {
+            // (the app's stars stand there: beside them)
+            let past = if starred { kit::STARS_BIG.0 + 12 } else { 0 };
+            let k = Rect::new(card.right() - 16 - 96 - past, card.y + 198, 96, 26);
+            self.s.word_key(f, cx, k, b"LYRICS", H::of(Target::Lyrics));
+        }
         let mut d = [0u8; 4];
         let mut of = [0u8; 16];
         if let (Some(p), Ok(ty)) = (playing, u16::try_from(top + 242)) {
@@ -3755,7 +4230,19 @@ impl<H: Host> View<'_, H> {
             } else {
                 (usize::from(p.n), usize::from(files_n))
             };
-            let n = if p.n == super::RADIO_SONG {
+            let n = if live {
+                // (a station: the lamp lit before its word)
+                if let Some(r) = self
+                    .s
+                    .screen(Rect::new(card.right() - 62, card.y + 234, 9, 9))
+                {
+                    f.push(Cmd::Tint {
+                        r,
+                        color: 0xFFF2_3A2E,
+                    });
+                }
+                join(&mut of, &[b"LIVE"])
+            } else if p.n == super::RADIO_SONG {
                 // (no list here holds it: where it comes from instead)
                 join(&mut of, &[b"SPOTIFY"])
             } else {
@@ -3802,32 +4289,72 @@ impl<H: Host> View<'_, H> {
         );
         // The time: played, the groove with its glowing part, the bead.
         let seek = card.y + 280;
-        if let Some(p) = playing {
+        if let Some(p) = playing.filter(|_| live) {
+            // how long it has been on, and its stream
+            let mut t = [0u8; 12];
+            // R1060 (the owner's photos, 2026-12-24: Today's card said
+            // 104:30 for a station the app said 1:23): the player's own
+            // count, run on from its last answer, never the time since
+            // this copy of the app tuned (Today's card never had: its count
+            // ran from the X51v's start)
+            let on = if p.held {
+                self.m.live_secs
+            } else {
+                (self.m.live_secs * 1000 + cx.ms.wrapping_sub(self.m.placed_at).min(1500)) / 1000
+            };
+            let k = clock_of(on, &mut t);
+            crate::shared::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
+            let how = crate::tuner::Station::read(self.m.tune.tuned.get()).how;
+            let mut up = [0u8; 16];
+            let k = how.len().min(16);
+            up[..k].copy_from_slice(&how[..k]);
+            up[..k].make_ascii_uppercase();
+            if let Ok(ty) = u16::try_from(top + i32::from(seek + 14)) {
+                kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, &up[..k]);
+            }
+            // R1014 (the owner's photo: the bar ran through "96K MP3"): the
+            // groove ends a gap before the stream's words, however long
+            let groove = groove_before(card.right() - 16, cx.fonts.label.width(&up[..k]));
+            for (r, color) in [
+                (groove, 0x8C00_0000),
+                (Rect::new(groove.x, groove.y + 3, groove.w, 1), 0x4CFF_FFFF),
+                (Rect::new(groove.x, groove.y - 3, groove.w, 10), 0x264D_BFFF),
+                (Rect::new(groove.x, groove.y, groove.w, 3), 0xFF5A_C8FF),
+            ] {
+                if let Some(r) = self.s.screen(r) {
+                    f.push(Cmd::Tint { r, color });
+                }
+            }
+        } else if let Some(p) = playing {
             let mut t = [0u8; 12];
             // played, or what is left (the Music app's Settings, R763)
             let total = self.song_total(p.n);
+            let (secs, part) = self.m.place(p, total, cx.ms);
             let k = if self.time_left() && total > 0 {
                 let mut left = [0u8; 12];
-                let n = clock_of(total.saturating_sub(p.secs), &mut left).min(11);
+                let n = clock_of(total.saturating_sub(secs), &mut left).min(11);
                 t[0] = b'-';
                 t[1..=n].copy_from_slice(&left[..n]);
                 n + 1
             } else {
-                clock_of(p.secs, &mut t)
+                clock_of(secs, &mut t)
             };
             crate::shared::text(f, top, card.x + 16, seek + 14, cx.fonts.label, DIM, &t[..k]);
+            let mut words = 0;
             if let (true, Ok(ty)) = (total > 0, u16::try_from(top + i32::from(seek + 14))) {
                 let mut t = [0u8; 12];
                 let k = clock_of(total, &mut t);
                 kit::right(f, card.right() - 16, ty, cx.fonts.label, DIM, &t[..k]);
+                words = cx.fonts.label.width(&t[..k]);
             }
-            let groove = seek_groove();
+            // (an hour-long song's length is wider than the groove's room)
+            let groove = groove_before(card.right() - 16, words);
             // a tap, a drag or the D-pad moves the needle (R756)
             self.s.spot_at(
                 Rect::new(groove.x - 12, groove.y - 12, groove.w + 24, 32),
                 H::of(Target::Seek),
             );
-            let lit = (u32::from(groove.w) * u32::from(p.part) / 1000) as u16;
+            let lit = (u32::from(groove.w) * u32::from(part) / 1000) as u16;
             for (r, color) in [
                 (groove, 0x8C00_0000),
                 (Rect::new(groove.x, groove.y + 3, groove.w, 1), 0x4CFF_FFFF),
@@ -3869,7 +4396,28 @@ impl<H: Host> View<'_, H> {
                 }
             }
         }
-        self.mode_keys(f, cx, bar.y + 10, (bar.x + 14, 92, 36));
+        if live {
+            // the tuner, and the station kept (its keys in shuffle's and
+            // repeat's places)
+            let saved = self.saved_at(self.m.url.get()).is_some();
+            let word: &[u8] = if saved { b"SAVED" } else { b"SAVE" };
+            self.s.word_key(
+                f,
+                cx,
+                Rect::new(bar.x + 14, bar.y + 10, 92, 36),
+                b"STATIONS",
+                H::of(Target::Tuner),
+            );
+            self.s.word_key(
+                f,
+                cx,
+                Rect::new(W - bar.x - 14 - 92, bar.y + 10, 92, 36),
+                word,
+                H::of(Target::TuneSave),
+            );
+        } else {
+            self.mode_keys(f, cx, bar.y + 10, (bar.x + 14, 92, 36));
+        }
         let go = if playing.is_some_and(|p| !p.held) {
             7
         } else {
@@ -3918,7 +4466,10 @@ impl<H: Host> View<'_, H> {
     /// at its head with the lamp's line down its left, a peak cap over it
     /// and its reflection in the glass under it. Four fills a bar.
     pub fn meters(&self, f: &mut Frame, card: Rect) {
-        if self.m.playing.is_none() {
+        // R1059 (the owner, 2026-12-24, kit 11: "the radio hero is NOT
+        // animating"): a station plays with no card song's state, so its
+        // bars, fed by its sound all along, were never drawn
+        if self.m.playing.is_none() && self.m.station.is_none() {
             return;
         }
         const PITCH: u16 = 14;
@@ -4017,11 +4568,16 @@ impl<H: Host> View<'_, H> {
         let left = card.x + 16 + THUMB + 16;
         let wide = card.w - (left - card.x) - 16;
         let title = said.filter(|s| !s.title.get().is_empty());
+        // R1143: a station on has no card song: its own name and song,
+        // never the card's first song, "Ready"
+        let on = self.m.station.filter(|_| !video && playing.is_none());
         let name = match (playing, title.as_ref()) {
+            (None, _) if on.is_some() => on.as_ref().map_or(&b""[..], |s| s.name.get()),
             (Some(_), Some(s)) => s.title.get(),
             (Some(p), None) => song.name(usize::from(p.n)),
             // the first song cued for Play (R755), Music only
-            (None, _) if !video && song.n > 0 => song.name(0),
+            (None, _) if video => b"Videos",
+            (None, _) if song.n > 0 => song.name(0),
             (None, _) => b"Nothing playing",
         };
         crate::shared::fitted(f, top, left, 40, cx.fonts.title, TEXT, name, wide);
@@ -4036,7 +4592,7 @@ impl<H: Host> View<'_, H> {
             b", "
         };
         let n = match (video, playing) {
-            (true, _) => join(&mut line, &[b"The video player is coming"]),
+            (true, _) => join(&mut line, &[b"Tap a film, or Play for the last one"]),
             (_, Some(p)) if by.0.is_empty() && by.1.is_empty() => join(
                 &mut line,
                 &[if p.held { &b"Paused"[..] } else { b"Playing" }],
@@ -4049,6 +4605,10 @@ impl<H: Host> View<'_, H> {
                     between,
                     by.1,
                 ],
+            ),
+            (_, None) if on.is_some() => join(
+                &mut line,
+                &[on.as_ref().map_or(&b""[..], |s| s.title.get())],
             ),
             (_, None) if song.n > 0 => join(&mut line, &[b"Ready: tap Play"]),
             (_, None) => join(&mut line, &[b"No songs on the card"]),
@@ -4090,6 +4650,78 @@ pub struct View<'a, H: Host> {
 
 /// The Music app's state read alone (R787c).
 impl Music {
+    /// R1062: the Lyrics page wants a frame at `now`: its words a pixel
+    /// on, or a line lighting (a slow song's words move a few pixels a
+    /// second: only those frames are drawn).
+    #[must_use]
+    pub fn lyrics_due(&self, now: u32) -> bool {
+        if self.detail != Some(Detail::Lyrics) {
+            return false;
+        }
+        let Some(p) = self.playing.filter(|p| self.lyrics.of == Some(p.n)) else {
+            return false;
+        };
+        self.lyrics.moves(now, self.sung_ms(p, now), p.held)
+    }
+
+    /// R1062, R1086: where song `p` is now in ms: the place heard as the
+    /// player last answered, run on by the clock from when that came in
+    /// (the state asked each second), so a line comes on its own time.
+    /// (It took the further of the whole seconds and the file's bytes gone,
+    /// and a big cover's bytes put it 15 s ahead.)
+    #[must_use]
+    pub fn sung_ms(&self, p: Playing, now: u32) -> u32 {
+        if p.held {
+            p.ms
+        } else {
+            p.ms + now.wrapping_sub(self.placed_at).min(1500)
+        }
+    }
+
+    /// R1048 (the owner: Now Playing's bar and time moved every 3 s or
+    /// so): song `p`'s place as the deck shows it, its time (s) and its
+    /// bar's thousandths, at every frame drawn: the player's last answer run
+    /// on by the clock ([`Self::sung_ms`]). An answer can lie a little
+    /// behind the clock (its way through the OS): held there, never stepped back; a seek or another song is
+    /// followed at once.
+    pub fn place(&mut self, p: Playing, total: u32, now: u32) -> (u32, u16) {
+        let mut at = self.sung_ms(p, now);
+        let (n, was) = self.place_at;
+        if n == p.n && at < was && was - at < 1000 {
+            at = was;
+        }
+        self.place_at = (p.n, at);
+        let part = if total > 0 {
+            u64::from(at) / u64::from(total)
+        } else {
+            u64::from(p.part)
+        };
+        (at / 1000, part.min(1000) as u16)
+    }
+
+    /// R1013: a station playing, as the deck plays a song (no card song
+    /// plays, the station's stream does): live, so all of its bar is lit.
+    #[must_use]
+    pub fn live(&self) -> Option<Playing> {
+        let s = self
+            .station
+            .filter(|s| s.phase == b'p' && self.playing.is_none())?;
+        Some(Playing {
+            n: super::RADIO_SONG,
+            held: s.held,
+            secs: 0,
+            part: 1000,
+            ms: 0,
+            meters: self.live_meters,
+        })
+    }
+
+    /// What the deck plays: a song, else a station.
+    #[must_use]
+    pub fn deck_playing(&self) -> Option<Playing> {
+        self.playing.or_else(|| self.live())
+    }
+
     /// After a piece of slot `k`'s cover (album `al`): the read done (or
     /// failed: the album has none, and its made sleeve stays); `started`:
     /// the picture's reading is still under way.
@@ -4150,7 +4782,7 @@ impl Music {
         } else if self.app().is_none() {
             kit::MUSIC_CARD
         } else if self.detail.is_none() && self.app() == Some(Tab::Songs) {
-            kit::MUSIC_BESIDE
+            kit::MUSIC_SONG
         } else {
             kit::MUSIC_ALBUM
         }
@@ -4174,7 +4806,11 @@ impl Music {
         // up (from Now Playing the app goes, kept); the main action right,
         // Play or Pause; the menu is the ⋯ at the top right, as every
         // full-screen app's (R864: "there isnt even a 3 dot setting menu")
-        let playing = self.playing.is_some_and(|p| !p.held);
+        // R1060 (the owner's photo: "Play" while a station played): a
+        // station playing is what Pause pauses
+        let station =
+            self.playing.is_none() && self.station.is_some_and(|s| s.phase == b'p' && !s.held);
+        let playing = self.playing.is_some_and(|p| !p.held) || station;
         ("Back", if playing { "Pause" } else { "Play" })
     }
     /// The Music app's tab up, if it is open (never, in the ring's own
@@ -4191,6 +4827,33 @@ impl Music {
 /// The Music app's calls the previews and Settings' YOUR APPS make
 /// (R787c: the work is the view's).
 impl super::MusicApp {
+    /// The deck's baked pieces handed in as the card gives them
+    /// (`CARDPACK`): `piece` the file of each stem, so a preview draws the
+    /// deck whole as the X51v does (the previews' shell asks no card).
+    pub fn show_deck_art(&mut self, cx: &Ctx, piece: &dyn Fn(&[u8]) -> &'static [u8]) {
+        use crate::shared::Ask;
+        for k in 0..crate::shared::ART.len() {
+            let mut stem = *crate::shared::ART[k].0;
+            if crate::shared::ARM.contains(&k) {
+                stem[3] = crate::shared::ARM_PLACES[usize::from(self.lib.m.arm_at)];
+            }
+            let b = piece(&stem);
+            self.lib.asking = Some(Ask::Art(k as u8));
+            let _ = self.lib.net_answer(!b.is_empty(), b, cx);
+        }
+        // the tonearm's next place, read ahead (both layers)
+        for k in 0..2u8 {
+            let at = self.lib.m.arm_in_at;
+            if at == crate::shared::ARM_NONE {
+                break;
+            }
+            let mut stem = *crate::shared::ART[crate::shared::ARM[usize::from(k)]].0;
+            stem[3] = crate::shared::ARM_PLACES[usize::from(at) % crate::shared::ARM_PLACES.len()];
+            let b = piece(&stem);
+            self.lib.asking = Some(Ask::ArmIn(k, at));
+            let _ = self.lib.net_answer(!b.is_empty(), b, cx);
+        }
+    }
     /// The app shown whole on tab `t` with `library` read (`CARDLIB`'s
     /// lines) and the player's answer `player` (previews, the PC's
     /// compose tests).
@@ -4200,6 +4863,18 @@ impl super::MusicApp {
     /// The app shown on the page of the album named `album` (previews).
     pub fn show_music_album(&mut self, library: &[u8], player: &[u8], album: &[u8]) {
         self.view().show_music_album(library, player, album)
+    }
+    /// Songs rated `stars` (song, stars), its letter `held` under a finger
+    /// or its sorts' list up (previews, R1103).
+    pub fn show_songs(&mut self, stars: &[(u8, u8)], held: Option<u8>, open: bool) {
+        self.lib.m.ratings_read = true;
+        let v = self.view();
+        for (i, &(s, n)) in stars.iter().enumerate() {
+            if let Some(k) = v.rating_key(s) {
+                v.m.ratings[i] = (k, n);
+            }
+        }
+        (v.m.sl.held, v.m.sl.open) = (held, open);
     }
     /// Songs searched for `words` (previews, R813).
     pub fn show_find(&mut self, words: &[u8]) {
@@ -4259,10 +4934,72 @@ impl super::MusicApp {
     pub fn show_music_queue_menu(&mut self, library: &[u8], player: &[u8], k: u8) {
         self.view().show_music_queue_menu(library, player, k)
     }
+    /// R1014's tuner on LegacySync's `lines` (a dial's page), the needle
+    /// at `needle`, `saved` kept (previews).
+    pub fn show_music_tuner(&mut self, lines: &[u8], needle: u32, saved: &[&[u8]]) {
+        self.show_music_app(Tab::Now, b"", b"");
+        self.cloud.dock(true, b"https://pc.example.ts.net/link?k=0");
+        self.cloud.dial(crate::cloud::List::Popular, 0, b"");
+        if self.cloud.page.take(lines) {
+            self.cloud.load = crate::cloud::Load::Ready;
+        }
+        for (k, s) in saved.iter().enumerate() {
+            self.lib.m.stations[k] = Text::of(s);
+        }
+        self.lib.m.detail = Some(Detail::Radio);
+        self.lib.m.tune.set(crate::tuner::Band::Popular, needle);
+    }
+    /// R1013: a station tuned (`tuned`, as it is saved) playing on the
+    /// deck, the player's answer `player` (previews).
+    pub fn show_music_live(&mut self, tuned: &[u8], player: &[u8], saved: &[&[u8]]) {
+        self.show_music_station(player);
+        self.lib.m.tune.tuned = Text::of(tuned);
+        self.lib.m.url = Text::of(crate::tuner::Station::read(tuned).url);
+        for (k, s) in saved.iter().enumerate() {
+            self.lib.m.stations[k] = Text::of(s);
+        }
+        self.lib.m.song.n = Some(crate::shared::RADIO_SONG);
+    }
     /// Now Playing while a station plays: the player's answer `player`
     /// with its `R` line (previews, R772).
     pub fn show_music_station(&mut self, player: &[u8]) {
         self.view().show_music_station(player)
+    }
+    /// R1060 (the owner's photo: a station playing, the bar still the last
+    /// card song): `library` read and its song `n` kept to play again, as
+    /// after it was paused, a station shown over it (previews).
+    pub fn show_music_cued(&mut self, library: &[u8], n: u8) {
+        self.lib.m.lib.add(0, library);
+        let len = self.lib.m.lib.songs[usize::from(n)].secs;
+        self.lib.m.resume = Some((n, 30, len));
+    }
+    /// R1062: the song playing with its `.lrc` read, on its Lyrics page
+    /// when `page` (previews; the song's words `words`, as the card's).
+    pub fn show_music_lyrics(&mut self, words: &[u8], lrc: &[u8], page: bool) {
+        let Some(p) = self.lib.m.playing else { return };
+        self.lib.m.song = crate::shared::Song::of(p.n, words);
+        self.lib.m.lyrics.take(p.n, lrc);
+        self.lib.m.lyrics.moved = 0;
+        if page {
+            self.lib.m.detail = Some(Detail::Lyrics);
+        }
+    }
+    /// R1062: the player's once-a-second answer, the song at `ms` as the
+    /// app's clock is at `now` (the checks that sing a song through).
+    pub fn show_music_sung(&mut self, ms: u32, now: u32) {
+        if let Some(p) = self.lib.m.playing.as_mut() {
+            p.ms = ms;
+            self.lib.m.placed_at = now;
+        }
+    }
+    /// R1060: the page as it is (Radio's tuner, say), `tuned` (as saved)
+    /// playing with the player's answer `player` (previews).
+    pub fn show_music_tuned_playing(&mut self, tuned: &[u8], player: &[u8]) {
+        self.lib.m.playing = None;
+        self.lib.m.station = crate::shared::station_of(player);
+        self.lib.m.tune.tuned = Text::of(tuned);
+        self.lib.m.url = Text::of(crate::tuner::Station::read(tuned).url);
+        self.lib.m.song.n = Some(crate::shared::RADIO_SONG);
     }
     /// Open URL's page with `history` kept (previews, R772).
     pub fn show_music_open_url(&mut self, history: &[&[u8]]) {
@@ -4291,6 +5028,15 @@ pub trait Host: Copy + PartialEq + core::fmt::Debug {
     const MENU: Self;
     /// A Bluetooth row (`n`: 0 the controller, 1 the sound).
     fn ready(n: u8) -> Self;
+}
+
+/// The seek groove, ended 12 px before words `w` wide right-aligned at
+/// `right` (never longer than its own).
+fn groove_before(right: u16, w: u16) -> Rect {
+    let mut g = seek_groove();
+    let end = right.saturating_sub(w + 12);
+    g.w = g.w.min(end.saturating_sub(g.x));
+    g
 }
 
 #[cfg(test)]

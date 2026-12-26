@@ -235,6 +235,14 @@ pub fn run(root: &Path) -> Result<(), String> {
             .and_then(|v| v.parse::<u16>().ok())
             .unwrap_or(0);
         let held = std::env::var_os("RP_PREVIEW_HELD").is_some();
+        // `RP_PREVIEW_MS=<ms>`: the screen run on that long first with a
+        // sound's meters on it, for what moves by itself (R1059: the radio
+        // hero looked right in every still and never moved): two times, two
+        // files, and what differs between them is what moves.
+        let run_on = std::env::var("RP_PREVIEW_MS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
         let mut n = 0;
         for m in crate::app_mockups::mocks()
             .into_iter()
@@ -242,10 +250,12 @@ pub fn run(root: &Path) -> Result<(), String> {
         {
             let all = crate::emu::today_screens(&wall, map.as_deref(), &[], true, None, &|s| {
                 (m.prepare)(s);
+                run_for(s, run_on);
                 scrolled(s, scroll, held);
             });
             let rgb = all.first().ok_or("ui-preview: a mock-up missing")?;
             let file = match (scroll, held) {
+                (0, _) if run_on > 0 => format!("{}-{run_on}ms.png", m.name),
                 (0, _) => format!("{}.png", m.name),
                 (_, true) => format!("{}-held.png", m.name),
                 _ => format!("{}-scrolled.png", m.name),
@@ -258,6 +268,23 @@ pub fn run(root: &Path) -> Result<(), String> {
             }
             for c in crate::emu::THROUGH.lock().unwrap().drain(..) {
                 eprintln!("    through a panel in {}: {c}", m.name);
+            }
+        }
+        if "film-app-full".contains(&only) {
+            let rgb = crate::music_mockups::film::full_app();
+            std::fs::write(out.join("film-app-full.png"), png_rgb(640, 480, &rgb))
+                .map_err(|e| format!("film-app-full: {e}"))?;
+            n += 1;
+        }
+        // R1111: the player's whole screen is turned, 640 x 480, which the
+        // shell's upright screens can't hold.
+        for way in 1..=3 {
+            let name = format!("film-full-{way}");
+            if name.contains(&only) {
+                let rgb = crate::music_mockups::film::full(way);
+                std::fs::write(out.join(format!("{name}.png")), png_rgb(640, 480, &rgb))
+                    .map_err(|e| format!("{name}: {e}"))?;
+                n += 1;
             }
         }
         eprintln!(
@@ -654,6 +681,20 @@ fn adler32(data: &[u8]) -> u32 {
         b = (b + a) % 65_521;
     }
     b << 16 | a
+}
+
+/// `s` run on for `ms`, 16 ms a frame, its meters as a sound's (each bar
+/// its own beat).
+fn run_for(s: &mut rp_shell::Shell, ms: u32) {
+    let mut f = Box::new(rp_draw::Frame::new());
+    for k in 1..=ms / 16 {
+        let t = k * 16;
+        let beat = |b: u32| (t / (90 + 37 * b)) * (7 + 2 * b) % 13 + 2;
+        s.set_levels(Some((0..8).fold(0, |v, b| v << 4 | beat(b))));
+        s.tick(1_000 + t);
+        f.clear();
+        s.frame(&mut f);
+    }
 }
 
 /// The list on screen dragged `px` up, the pen then still (no fling) and,

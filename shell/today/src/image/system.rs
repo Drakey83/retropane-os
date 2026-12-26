@@ -20,6 +20,7 @@ static ASKED: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
 pub(super) fn organiser_pass(
     now_ms: u64,
     still: bool,
+    rest: bool,
     org: &Option<rp_today::organiser::Files>,
     card: &mut Option<(crate::image::Card, u32)>,
     shell: &mut Shell,
@@ -32,6 +33,12 @@ pub(super) fn organiser_pass(
 ) {
     let battery = shell.battery().map(|b| (b.level, b.docked));
     let awake = !shell.on_standby();
+    // R1020: the radio directory's read moved on while nothing moves
+    if still && let Some((c, start)) = card.as_mut() {
+        let t = rt::ticks();
+        crate::osdir::step(c, *start, now_ms);
+        slow_piece("the directory", t);
+    }
     // The organiser's store (docs/design/pim-store.md), while
     // nothing moves: its load a piece a pass (32 KiB), then each
     // change's sectors one a pass, written in place. A save isn't
@@ -47,7 +54,7 @@ pub(super) fn organiser_pass(
             rp_hal_x51v::cardsink::settle_sd();
             let _ = rp_today::organiser::begin(&mut *c, files, s);
             *org_load = (0, 0);
-            let _ = writeln!(RunLog, "organiser: an app failed with it open; read again");
+            let _ = rp_logln!(RunLog, "organiser: an app failed with it open; read again");
             if s.loaded() {
                 shell.pim_loaded();
             }
@@ -59,10 +66,11 @@ pub(super) fn organiser_pass(
             if s.loaded() {
                 let n = s.len();
                 shell.pim_loaded();
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "organiser: loaded, {n} records ({} sectors read in {} us)",
-                    org_load.0, org_load.1
+                    org_load.0,
+                    org_load.1
                 );
             }
         } else if s.dirty() && !s.stalled() {
@@ -73,7 +81,7 @@ pub(super) fn organiser_pass(
             org_saved.1 = org_saved.1.max(rt::ticks().wrapping_sub(t0) / 13 * 4);
             if failed && s.stalled() && !*org_stall_logged {
                 *org_stall_logged = true;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "organiser: the card refused three writes; the changes stay in RAM and are tried again each minute"
                 );
@@ -84,7 +92,7 @@ pub(super) fn organiser_pass(
             awake,
             s,
             *org_card,
-            Some((&mut *c, *start, rec_live)),
+            (&mut *c, *start, rec_live, rest),
         ) {
             // (what it changed goes to the card in the next passes)
             shell.pim_changed();
@@ -155,6 +163,10 @@ pub(super) fn leave_pass(
                 m.stop("stopped: the run ended");
             }
         });
+        // The USB connector back to the PC's side, its controller in reset
+        if USB_HOST {
+            usb_host_stop(&mut ls.usb, shell);
+        }
         // Bluetooth powered down by Dell's sequence (the radio was
         // off when the OS started it), the pointer gone.
         sound::bt(|bt| {
@@ -169,10 +181,11 @@ pub(super) fn leave_pass(
                 if let Some(c) = c {
                     bt_power(b, false, gpio, c);
                 }
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "bluetooth: {} reports read; powered down ({} of what the sound thread read didn't fit its queue)",
-                    b.svc.reports, b.queue_lost
+                    b.svc.reports,
+                    b.queue_lost
                 );
             }
         });
@@ -198,25 +211,35 @@ pub(super) fn leave_pass(
         }
         let (n, median, worst) = ls.latency.summary();
         let (stalls, fifo_full) = (gfx.two_d().stalls, gfx.two_d().fifo_full);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "touch to flush: {n} answered, median {median} us, worst {worst} us \
              (promise: 50 ms); {frames} frames, worst draw {draw_us_worst} us; pen line down without pressure {phantom} times; \
              touches found by the interrupt {found_by_irq}, by the idle check {found_by_poll}; engine stalls {} (hangs, each a reset), \
-             frames dropped on a full FIFO {}; button taps missed between scans {}; the pen's thread: {} samples, {} moves dropped, at most {} held for a busy loop",
+             frames dropped on a full FIFO {}; button taps missed between scans {}; the pen's thread: {} samples, {} moves dropped, at most {} held for a busy loop; the pen's thread at the buttons: {} looks, {} changes seen",
             stalls,
             fifo_full,
-            ls.key_events.missed(),
+            // (and any that gave way in the pen's thread's queue)
+            ls.key_events.missed() + pen::keys_now().2,
             pen::counts()[0],
             pen::counts()[1],
-            pen::counts()[2]
+            pen::counts()[2],
+            pen::busy_looks()[0],
+            pen::busy_looks()[1]
+        );
+        let (spin, late) = (gfx.two_d().line_wait_worst, gfx.two_d().late_flips);
+        let _ = rp_logln!(
+            RunLog,
+            "the planes: the CPU's longest spin for a line to write them on {} us, {} written late",
+            spin,
+            late
         );
         let (made, unsettled, off, checked, (ax, ay)) = pen::spread_counts();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "the pen's readings (R813): ({made}, {unsettled}, {off}, {checked}, ({ax}, {ay})) (spread, not settled, the spread way off, compared, the furthest apart on X and Y)"
         );
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "worst draw: {draw_us_worst} us at {} ms on {:?} page {}{}",
             ls.draw_worst_at.0,
@@ -225,7 +248,7 @@ pub(super) fn leave_pass(
             if ls.draw_worst_at.3 { ", moving" } else { "" }
         );
         let up = gfx.two_d().mem().inner().stats();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "uploads (R465): staged in SRAM {}; {} halves by DMA ({} words), {} words by the CPU, {} sends failed",
             gfx.two_d().mem().inner().staged(),
@@ -234,10 +257,13 @@ pub(super) fn leave_pass(
             up.cpu_words,
             up.failed
         );
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "3d check: {} checks of the 3D-composed lists, {} tiles read, {} unlike the CPU's reference (R471), {} healed by a whole redraw (R840)",
-            ls.checks, ls.check_tiles, ls.check_wrong, ls.check_healed
+            ls.checks,
+            ls.check_tiles,
+            ls.check_wrong,
+            ls.check_healed
         );
         // The list frames that went by the 2D path, by reason
         // (R571).
@@ -259,21 +285,23 @@ pub(super) fn leave_pass(
             );
         }
         let cm = gfx.commits();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "plane path: {} commits (window moves and hand-offs), {} ending outside the plane window (lines 640-642), the last on line {:?}; {commits_busy} tried while the service was busy and tried again",
-            cm.done, cm.late, cm.last_line
+            cm.done,
+            cm.late,
+            cm.last_line
         );
         // R953 (os-slim R1): the frozen store's high-water against the
         // arena it was given, so the reserve can be sized by use
         if let Some(z) = shell.frozen() {
             let (peak, size) = z.high_water();
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "ram: the frozen store's high-water {peak} bytes of its {size} (R953)"
             );
         }
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "gpu frames: worst queueing {queue_worst} us, worst wait {wait_worst} us, worst queue-to-flip {engine_worst} us, background rebuilt {rebuilds}, pictures not drawn {pics_missed}; flips waited for blanking {}, slipped {}; copied behind the scan {}, flipped large {}, no copy window {}; copy times {} us",
             gfx.starts().flips_waited,
@@ -283,8 +311,17 @@ pub(super) fn leave_pass(
             gfx.starts().flips_no_window,
             super::OptPair(gfx.copy_times())
         );
+        let _ = rp_logln!(
+            RunLog,
+            "gpu line (V17): 2D ends on it {}, {} wakes; {} looks found the 2D engine still at it; flips the chip made (R610) {}, refused {}",
+            gfx.two_d().ends_on_line(),
+            super::GPU_WAKES.with(|n| *n),
+            gfx.starts().two_d_looks,
+            gfx.starts().flips_posted,
+            gfx.starts().flips_refused
+        );
         for (line, rects, n, band) in &ls.windowless[..ls.windowless_n] {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "windowless copy: at line {line}, {n} rectangles (top, rows, pixels) {}, the copies' band {} us",
                 super::Triples(&rects[..(*n).min(3)]),
@@ -298,17 +335,18 @@ pub(super) fn leave_pass(
             ("queue to flip (engine, polled every ms)", &mut *ls.to_flip),
         ] {
             let (n, median, worst) = l.summary();
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "  {name}: {n} times, median {median} us, worst {worst} us"
             );
         }
-        let _ = writeln!(
+        super::draw::roll_lines(&ls.roll);
+        let _ = rp_logln!(
             RunLog,
             "movement: {movements_quiet} more at 30 fps or better, or of a frame or two (not logged one by one); {repaints} bursts of repaints as content arrived, nothing moving (not movements)"
         );
         if ls.slow_alike > 0 {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "slow frames: {slow_alike} more while moving, each like the one logged before it (worst {slow_alike_worst} us)"
             );
@@ -320,7 +358,7 @@ pub(super) fn leave_pass(
                 ("shell frame (layout and draw list)", &ls.z_shell),
                 ("compositor (2D queueing)", &ls.z_compositor),
             ] {
-                let _ = writeln!(RunLog, "PROFILE {name}: {}", z.tally.split());
+                let _ = rp_logln!(RunLog, "PROFILE {name}: {}", z.tally.split());
             }
             super::walled::say_spent();
         }
@@ -333,7 +371,7 @@ pub(super) fn leave_pass(
             let (n, _) = rp_today::organiser::save(&mut *c, files, s, 4096);
             ls.org_saved.0 += n as u32;
         }
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "organiser: {} records; the load read {} sectors in {} us; {} sectors saved (slowest {} us){}",
             shell.pim().map_or(0, |s| s.len()),
@@ -356,12 +394,15 @@ pub(super) fn leave_pass(
                 rt::delay_us,
                 set_cs3,
             );
-            let _ = writeln!(RunLog, "clock: Windows Mobile's put back: {a:?}");
+            let _ = rp_logln!(RunLog, "clock: Windows Mobile's put back: {a:?}");
         }
+        // (a flip still posted would land over the loader's screen)
+        gfx.two_d().post_flips(None);
         before.restore(&mut gfx.two_d().parts().0.regs);
         // R969: the loader gets the core at full speed, whatever the
         // standby screen left (a trip home from it left 208 MHz for every
         // image after).
+        idle_slow(false);
         core_full_speed("on the way home");
         rp_image::finish()
     }
@@ -370,8 +411,8 @@ pub(super) fn leave_pass(
 /// How far apart the packs read ahead are (each is ~20 ms of the card).
 const AHEAD_PACE_MS: u64 = 400;
 
-/// One picture pack of [`rp_today::askcache::AHEAD`] read and kept, the
-/// card free and nothing asked.
+/// One thing Music's opening asks the card for, read and kept, the card
+/// free and nothing asked ([`rp_today::askcache::AskCache::ahead`]).
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 fn read_ahead(
@@ -383,26 +424,118 @@ fn read_ahead(
     if card.is_none() {
         return;
     }
-    let Some(name) = ask_cache.ahead() else {
-        return;
+    use rp_today::askcache::{Ahead, digits};
+    let mut d = [0u8; 5];
+    let (what, name): (&[u8], &[u8]) = match ask_cache.ahead() {
+        None => return,
+        Some(Ahead::Songs(n)) => (b"CARDLIB", digits(n, &mut d)),
+        Some(Ahead::Pack(name)) => (b"CARDPACK", name),
+        Some(Ahead::List) => (b"CARDFILES", rp_today::askcache::LIST),
+        Some(Ahead::Covers) => {
+            super::player::covers_found(card);
+            return;
+        }
     };
+    let t0 = rt::ticks();
     let answer = card_asked(
         card,
         ls.song_info,
-        (b"CARDPACK", name, 0),
+        (what, name, 0),
         now_ms as u32,
         ls.net_buf,
         ls.map_scratch,
         &mut |_, _| 0,
     );
     if let Ok(n) = answer {
-        ask_cache.put(b"CARDPACK", name, &ls.net_buf[..n]);
+        ask_cache.put(what, name, &ls.net_buf[..n]);
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
-        "card files: CARDPACK {} read ahead",
-        core::str::from_utf8(name).unwrap_or("?")
+        "card files: {} {} read ahead in {} us",
+        core::str::from_utf8(what).unwrap_or("?"),
+        core::str::from_utf8(name).unwrap_or("?"),
+        rt::ticks().wrapping_sub(t0) / 13 * 4
     );
+}
+
+/// R1049 (the owner: "the pause button still doesnt work right
+/// away"): the open program's
+/// words for the player, answered in the pass they are made, whatever moves
+/// on the screen, reads the card or waits on the network ([`card_asks_pass`]
+/// waits for all three, and Now Playing's record never stands still): `true`
+/// if one was more than a look at its state, so the caller lets the player
+/// act on it at once. The answer lies past any the network is putting in
+/// the buffer, and is read before this returns.
+///
+/// Iterate: Windows Mobile's player posted a message to its own window and
+/// paused after what stood before it; Android's session hands the key to
+/// another process. Ours goes first in the loop that owns the sound chip:
+/// no queue, no second thread, silent in the same pass.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn player_words_pass(
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    now_ms: u64,
+) -> bool {
+    /// A state's most: the queue (256 digits), a station's names and
+    /// LegacySync's line (1 KB).
+    const SAID: usize = 4096;
+    let at = ls.net_buf.len() - SAID;
+    if ls.net.as_ref().is_some_and(|n| n.got > at) || ls.forecast_owed.is_some_and(|f| f.0 > at) {
+        return false;
+    }
+    let mut acted = false;
+    // (a queue sent, its shuffle, the state after: three; never a loop)
+    for _ in 0..4 {
+        let Some((what, arg)) = shell.player_ask() else {
+            break;
+        };
+        let words = arg.get();
+        let look = matches!(what, b"CARDPLAY" | b"CARDFILM") && words == b"state";
+        if !look {
+            acted = true;
+            super::player::pressed(ls.input_ms as u32);
+            let _ = rp_logln!(
+                RunLog,
+                "card files: {} {} asked",
+                core::str::from_utf8(what).unwrap_or("?"),
+                core::str::from_utf8(words).unwrap_or("?")
+            );
+        }
+        if !ls.card_tried {
+            ls.card_tried = true;
+            *card = take_card();
+        }
+        let len = words
+            .split(|&c| c == b' ')
+            .next()
+            .and_then(|w| core::str::from_utf8(w).ok()?.parse().ok())
+            .unwrap_or(0);
+        let answer = card_asked(
+            card,
+            ls.song_info,
+            (what, words, len),
+            now_ms as u32,
+            &mut ls.net_buf[at..],
+            ls.map_scratch,
+            &mut |at, out| shell.program_body(at, out),
+        );
+        match answer {
+            Ok(n) => shell.player_answer(true, &ls.net_buf[at..at + n]),
+            Err(e) => {
+                let _ = rp_logln!(
+                    RunLog,
+                    "card files: {} {} -> {e}",
+                    core::str::from_utf8(what).unwrap_or("?"),
+                    core::str::from_utf8(words).unwrap_or("?")
+                );
+                shell.player_answer(false, e.as_bytes());
+            }
+        }
+    }
+    acted
 }
 
 /// The open program's card questions (rp_today::cardfiles: an import's
@@ -415,6 +548,7 @@ fn read_ahead(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn card_asks_pass(
     card_free: bool,
+    ahead_free: bool,
     serve_now: bool,
     shell: &mut Shell,
     ls: &mut Loop<'static>,
@@ -423,6 +557,11 @@ pub(super) fn card_asks_pass(
     card: &mut Option<(crate::image::Card, u32)>,
     now_ms: u64,
 ) {
+    // 12 ms: under a frame at 60 a second, with what is left drawn in it.
+    // Nothing moving, no frame is waited for: twice that, still far under
+    // the 50 ms a touch may wait (R1109)
+    let art_pass = if card_free { 24 } else { 12 } * (rt::TICK_HZ / 1000);
+    let pass = rt::ticks();
     loop {
         let asked = if card_free || serve_now {
             shell.card_ask()
@@ -439,16 +578,20 @@ pub(super) fn card_asks_pass(
             }
         }
         let Some((what, arg, len)) = asked else {
-            if card_free && now_ms.wrapping_sub(ls.ahead_at) >= AHEAD_PACE_MS {
+            if ahead_free && now_ms.wrapping_sub(ls.ahead_at) >= AHEAD_PACE_MS {
                 ls.ahead_at = now_ms;
+                let t = rt::ticks();
                 read_ahead(ls, ask_cache, card, now_ms);
+                slow_piece("a read ahead", t);
             }
             break;
         };
         if rp_today::askcache::AskCache::keeps(what)
             && let Some(kept) = ask_cache.get(what, arg.get())
         {
+            let t = rt::ticks();
             shell.card_answer(true, kept);
+            slow_piece("an answer kept, taken by the app", t);
             *serve -= 1;
             if *serve == 0 {
                 break;
@@ -467,7 +610,8 @@ pub(super) fn card_asks_pass(
             // it ends), so a hang inside one names it.
             // (a cover's later pieces not: twenty-five of them filled the
             // log, its first names the song)
-            let piece = what == b"CARDCOVER" && !words.ends_with(b" 0");
+            // (nor the full screen's bar: a piece a finger's step)
+            let piece = what == b"CARDCOVER" && !words.ends_with(b" 0") || what == b"CARDFILMBAR";
             // the same ask again (Music's polls of LegacySync, every few
             // ms: today-0177's 1,950 of 3,915 lines, the loader's copy cut
             // by them) counted, not said; said again once it changes, with
@@ -481,7 +625,7 @@ pub(super) fn card_asks_pass(
                     true
                 } else {
                     if *n > 0 {
-                        let _ = writeln!(RunLog, "card files: the ask before {} more times", *n);
+                        let _ = rp_logln!(RunLog, "card files: the ask before {} more times", *n);
                     }
                     (*k, *n) = (key, 0);
                     false
@@ -489,7 +633,7 @@ pub(super) fn card_asks_pass(
             });
             let piece = piece || again;
             if !piece {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "card files: {} {} asked",
                     core::str::from_utf8(what).unwrap_or("?"),
@@ -522,7 +666,7 @@ pub(super) fn card_asks_pass(
                 ASKED.with(|(k, _)| *k = 0);
             }
             if answer.is_err() || !(piece || what == b"CARDPLAY") || read_us > 20_000 {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "card files: {} {} -> {} in {read_us} us",
                     core::str::from_utf8(what).unwrap_or("?"),
@@ -538,7 +682,10 @@ pub(super) fn card_asks_pass(
                 (Ok(n), _) if rp_today::askcache::AskCache::keeps(what) => {
                     ask_cache.put(what, words, &ls.net_buf[..n]);
                 }
-                (Ok(_), b"CARDPUT" | b"CARDKEEP" | b"CARDPICK") => ask_cache.clear(),
+                // (a cover kept is in no list: R1067)
+                (Ok(_), b"CARDPUT" | b"CARDDEL" | b"CARDPLSSAVE" | b"CARDPLSDROP") => {
+                    ask_cache.written(what == b"CARDDEL");
+                }
                 _ => {}
             }
             // A refusal's reason as its body (an app may say it).
@@ -549,10 +696,43 @@ pub(super) fn card_asks_pass(
             // (the app's own part said when a frame could feel it)
             let app_us = rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us;
             if app_us > 10_000 {
-                let _ = writeln!(RunLog, "card files: its answer took the app {app_us} us");
+                let _ = rp_logln!(RunLog, "card files: its answer took the app {app_us} us");
+            }
+            // R1067: a finished cover is one short read and a copy, so
+            // the next is asked in the same pass while the pass is short: a
+            // page's covers come together, not one a frame. The player's
+            // state reads nothing at all: what is asked after it goes on
+            // (never as a program opens: its first picture is captured then,
+            // and what the answers after it set moving ended the opening at
+            // its second capture frame, radiorun19-fifth)
+            let quick =
+                what == b"CARDART" || (card_free && (what, arg.get()) == (b"CARDPLAY", b"state"));
+            if quick && *serve > 1 && rt::ticks().wrapping_sub(pass) < art_pass {
+                *serve -= 1;
+                continue;
             }
         }
         break;
+    }
+}
+
+/// Replay builds only: a piece of the loop's work since `t0` (ticks) that
+/// a frame could feel, named in the log (R1120: the loop's marks said only
+/// "the organizer or a card ask", and the first name given was wrong). The
+/// first 80 of a run.
+pub(crate) fn slow_piece(name: &str, t0: u32) {
+    if !REPLAY_REALTIME {
+        return;
+    }
+    let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+    static SAID: rt::Global<u8> = rt::Global::new(0);
+    if us > 8_000
+        && SAID.with(|n| {
+            *n = n.saturating_add(1);
+            *n <= 80
+        })
+    {
+        let _ = rp_logln!(RunLog, "loop piece: {name}: {us} us");
     }
 }
 
@@ -648,7 +828,7 @@ fn system_wall(
         gfx.two_d().wallpaper_is(ls.wall_id);
         shell.wallpaper_changed();
         let (k, n) = wall_tag(s.wallpaper);
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wallpaper: {k}{n}{}{} in {} us",
             if dim { ", dimmed for the night" } else { "" },
@@ -709,7 +889,7 @@ fn system_own_wall(
             }
             None => Err("no card"),
         };
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "wallpaper: the card's picture {n} made the wallpaper: {} in {} us",
             match made {
@@ -771,7 +951,7 @@ fn system_desk(
                     Some(d) => {
                         shell.set_desktop(Some(d));
                         shell.restore_desk(ls.sys.desk.get());
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "desktop: {name} loaded in {} us ({} bytes)",
                             rt::ticks().wrapping_sub(t0) / 13 * 4,
@@ -779,7 +959,7 @@ fn system_desk(
                         );
                     }
                     None => {
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "desktop: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
                             super::Seq(&opening.layout),
@@ -790,11 +970,11 @@ fn system_desk(
                 }
             }
             Some(Err(why)) => {
-                let _ = writeln!(RunLog, "desktop: {name} not loaded: {why:?}");
+                let _ = rp_logln!(RunLog, "desktop: {name} not loaded: {why:?}");
                 shell.desktop_failed("Classic's file is damaged");
             }
             None => {
-                let _ = writeln!(RunLog, "desktop: {name}: no file on the card");
+                let _ = rp_logln!(RunLog, "desktop: {name}: no file on the card");
                 shell.desktop_failed("Classic isn't on the card");
             }
         }
@@ -827,13 +1007,15 @@ fn system_save(
     ls.sys.save |= shell.system_owed();
     // (R884, the Wi-Fi switch's class: a card write inside a movement held
     // its frame; written at the first pass nothing moves)
-    if ls.sys.save && super::draw::at_rest(shell) {
+    // (with the card out of its slot, or locked, it waits: tried at once it
+    // was dropped, and the setting gone at the next start, R740)
+    if ls.sys.save && !ls.switches.no_writes() && super::draw::at_rest(shell) {
         ls.sys.save = false;
         if let (Some(k), Some((c, _))) = (ls.sys.kept.as_mut(), card.as_mut()) {
             rp_hal_x51v::cardsink::settle_sd();
             let s = shell.system();
             if let Err(e) = rp_today::syscard::save(&mut *c, k, &s, &ls.sys.desk) {
-                let _ = writeln!(RunLog, "system: not kept: {e}");
+                let _ = rp_logln!(RunLog, "system: not kept: {e}");
             }
         }
     }
@@ -859,7 +1041,7 @@ fn system_clock(ls: &mut Loop<'static>, card: &mut Option<(crate::image::Card, u
                     rp_today::cardread::with(|scratch| vol.put("RPCLKA.PAK", &a, scratch).is_ok())
                 })
         });
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "clock: the dock's time kept with the real-time clock ({})",
             if kept { "on the card" } else { "not written" }

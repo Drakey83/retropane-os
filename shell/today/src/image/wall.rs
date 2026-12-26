@@ -17,11 +17,11 @@ pub(super) fn test() {
     let verdict = match tries() {
         Ok(()) => "PASS",
         Err(e) => {
-            let _ = writeln!(RunLog, "APPWALL what failed: {e}");
+            let _ = rp_logln!(RunLog, "APPWALL what failed: {e}");
             "FAIL"
         }
     };
-    let _ = writeln!(RunLog, "APPWALL {verdict}");
+    let _ = rp_logln!(RunLog, "APPWALL {verdict}");
 }
 
 /// In a room of its own: the first page the test app's own memory, the
@@ -53,13 +53,13 @@ fn tries() -> Result<(), &'static str> {
     };
     let device = rp_hal_pxa27x::devmap::va(0x40E0_0018) as u32;
     let ok = call_app(store, sp, [own, 0x600D_F00D, 0, 0]);
-    let _ = writeln!(RunLog, "APPWALL own memory: {ok}, {:#010x}", word(0));
+    let _ = rp_logln!(RunLog, "APPWALL own memory: {ok}, {:#010x}", word(0));
     if !ok || word(0) != 0x600D_F00D {
         return Err("its own memory");
     }
     // the OS's constants may be read: its fonts are there
     let ok = call_app(load, sp, [own, store, 0, 0]);
-    let _ = writeln!(RunLog, "APPWALL the OS's code read: {ok}");
+    let _ = rp_logln!(RunLog, "APPWALL the OS's code read: {ok}");
     if !ok || word(0) == 0x600D_F00D {
         return Err("the OS's constants");
     }
@@ -98,7 +98,7 @@ fn tries() -> Result<(), &'static str> {
     ] {
         let ok = call_app(entry, sp, args);
         let (_, pc) = rt::guarded_fault();
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "APPWALL {what}: {}, at {pc:#010x}, touched {:#010x}",
             if ok { "NOT STOPPED" } else { "stopped" },
@@ -135,7 +135,7 @@ fn tries() -> Result<(), &'static str> {
         return Err("its memory given back");
     }
     // ticks of 3.25 MHz: 4/13 us each
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "APPWALL {CALLS} calls in {} us; the wall up in {} us",
         took * 4 / 13,
@@ -165,7 +165,7 @@ fn hosts() -> Result<(), &'static str> {
     let _ = hosts::touch(STAT);
     let (f3, _) = hosts::faults();
     hosts::close();
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "APPWALL hosts: the card's controller touched closed: {} opening(s), {} (it read {raw:#x}); again in the unit: {}; closed and touched: {}",
         f1.wrapping_sub(f0),

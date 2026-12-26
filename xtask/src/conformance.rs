@@ -64,13 +64,25 @@ fn ctx(light: bool) -> Ctx<'static, 'static> {
 
 /// The right softkey's words (design-language.md, R867): one main action
 /// a screen, or none. A new word joins the page's list first, then here.
-const RIGHT_WORDS: [&str; 13] = [
-    "", "New", "Edit", "Save", "Send", "Play", "Pause", "Done", "Copy", "Find", "Scan", "Delete",
+const RIGHT_WORDS: [&str; 14] = [
+    "",
+    "New",
+    "Edit",
+    "Save",
+    "Send",
+    "Play",
+    "Pause",
+    "Done",
+    "Copy",
+    "Find",
+    "Scan",
+    "Delete",
     "Refresh",
+    "Full screen",
 ];
 
 /// The full-screen apps by their names in `rp_app::system::APPS`.
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 9] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -79,6 +91,7 @@ const NAMES: [&str; 8] = [
     "Settings",
     "Wireless",
     "Music",
+    "Videos",
 ];
 
 /// Settings' own screens: Settings and Wireless are where settings are
@@ -109,6 +122,7 @@ fn open(name: &str) -> &'static mut dyn Program {
             false,
             false,
         )),
+        "Videos" => rp_app_videos::make_in(slot(), System::DEFAULT),
         "Music" => rp_app_music::MusicApp::make_in(slot(), System::DEFAULT),
         _ => unreachable!("{name}"),
     }
@@ -235,15 +249,17 @@ fn tap(p: &mut dyn Program, cx: &Ctx, r: rp_draw::Rect) {
     p.event(Event::PenUp { x, y }, cx);
 }
 
-/// Music taken from a page with no band to one with it, by its menu: Open
-/// URL.
+/// Music taken from a page with no band to one with it, by its menu: Radio
+/// (Open URL until R1014; an address is typed in its search).
 fn music_band(p: &mut dyn Program, cx: &Ctx) {
     frame(p, cx);
     // (the ⋯: R867 made the right softkey Play or Pause)
     tap(p, cx, rp_app::menu::MORE);
     let (texts, _) = frame(p, cx);
-    let row = texts.iter().find(|t| t.0 == "Open URL");
-    let (_, x, y) = row.expect("Music's menu has Open URL");
+    // the menu's row: drawn last, over the page (R1024's Radio foot tab,
+    // under the menu, reads the same and sits where About's row is)
+    let row = texts.iter().rfind(|t| t.0 == "Radio");
+    let (_, x, y) = row.expect("Music's menu has Radio");
     tap(p, cx, rp_draw::Rect::new(*x, *y - 4, 4, 4));
     frame(p, cx);
 }

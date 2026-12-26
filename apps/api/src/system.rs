@@ -53,6 +53,12 @@ pub enum Place {
     Ring(u8),
     /// The Music app on its library (the Music card's LIBRARY, R813).
     MusicLibrary,
+    /// The Music app on Radio's dial (the Music card's STATIONS while a
+    /// station plays, R1060).
+    MusicRadio,
+    /// Videos on the film in row `n` of the cards' list (the ring's Videos
+    /// page shows the same one), played at once (R1111).
+    Film(u8),
     /// Settings on its Sounds & notifications page (the title bar's volume
     /// sheet's SETTINGS, R781).
     Sounds,
@@ -135,7 +141,7 @@ impl Name {
 
 /// The Start menu's entries, in order (docs/design/ui.md): each one can be
 /// left out in Settings' Buttons & input but Settings itself.
-pub const START_MENU: [&str; 13] = [
+pub const START_MENU: [&str; 14] = [
     "Today",
     "Calendar",
     "Contacts",
@@ -145,6 +151,8 @@ pub const START_MENU: [&str; 13] = [
     // owner, kit os-0031: "start menu has no music app, like the rest of
     // the other apps have").
     "Music",
+    // R1111: beside Music, as the ring has it.
+    "Videos",
     "Calculator",
     "Documents",
     "File Explorer",
@@ -156,11 +164,31 @@ pub const START_MENU: [&str; 13] = [
 /// The entries that can be left out: all but Settings (the way back to
 /// this choice is never hidden).
 pub const START_HIDEABLE: u16 = (1 << (START_MENU.len() - 1)) - 1;
+/// Videos' entry, and its bit on the card: the first one free when it
+/// came, so what was left out before it came stays left out.
+pub const START_VIDEOS: u32 = 6;
+const START_VIDEOS_KEPT: u32 = 12;
+
+/// [`System::start_hidden`] as the card keeps it.
+#[must_use]
+pub const fn start_kept(hidden: u16) -> u16 {
+    let low = (1 << START_VIDEOS) - 1;
+    let rest = (hidden & START_HIDEABLE) >> (START_VIDEOS + 1) << START_VIDEOS;
+    (hidden & low) | rest | (hidden >> START_VIDEOS & 1) << START_VIDEOS_KEPT
+}
+
+/// [`start_kept`] read back.
+#[must_use]
+pub const fn start_from_kept(kept: u16) -> u16 {
+    let low = (1 << START_VIDEOS) - 1;
+    let rest = kept & ((1 << START_VIDEOS_KEPT) - 1) & !low;
+    ((kept & low) | rest << 1 | (kept >> START_VIDEOS_KEPT & 1) << START_VIDEOS) & START_HIDEABLE
+}
 
 /// The app programs a [`Place::App`] names, in the Start menu's order:
 /// the shell's table of card files keeps this order
 /// (`rp_today::program::PROGRAMS`, checked by a test there).
-pub const APPS: [&str; 9] = [
+pub const APPS: [&str; 10] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -176,6 +204,8 @@ pub const APPS: [&str; 9] = [
     // The full-screen Music app (R763): opened from the Music page's
     // record, never a Start menu row of its own.
     "Music",
+    // The films on the cards (R1111).
+    "Videos",
 ];
 
 /// [`APPS`]' index of the ring's pages program.
@@ -184,6 +214,8 @@ pub const PAGES: u8 = 6;
 pub const WIRELESS: u8 = 7;
 /// [`APPS`]' index of the full-screen Music app.
 pub const MUSIC: u8 = 8;
+/// [`APPS`]' index of Videos.
+pub const VIDEOS: u8 = 9;
 
 /// The ring's pages after Today, in its order (the pages program's titles;
 /// `Place::Page(n)` opens `RING_PAGES[n]`, the carousel's card `n + 1`).
@@ -196,6 +228,15 @@ pub const RING_PAGES: [&str; 7] = [
     "Agenda",
     "System",
 ];
+
+/// [`RING_PAGES`]' index of the Music page (`Place::Page(PAGE_MUSIC)`; a
+/// named page, never a bare number: R1008's Classic music line asked for
+/// `Place::Ring(2)`, which R701 had made the carousel).
+pub const PAGE_MUSIC: u8 = 2;
+const _: () = assert!(matches!(
+    RING_PAGES[PAGE_MUSIC as usize].as_bytes(),
+    b"Music"
+));
 
 /// [`APPS`]' index of `name`, if it is an app program.
 #[must_use]
@@ -344,6 +385,50 @@ pub struct System {
     /// The Start menu's entries left out (bit `i` for
     /// [`START_MENU`]`[i]`; Settings never: [`START_HIDEABLE`]).
     pub start_hidden: u16,
+    /// The on-screen keyboard's size (Settings > Buttons & input, R1128).
+    pub keys: KeySize,
+}
+
+/// The on-screen keyboard's size (R1128; the owner, 2026-12-25: "some
+/// people might need bigger keyboards and some need smaller"). Windows
+/// Mobile had two, "large keys" or not, behind its keyboard's own options;
+/// ours is three layouts, each filling the same panel, so the bigger the
+/// key the fewer the rows, and no page has less room for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
+pub enum KeySize {
+    /// 30 px keys, six rows: digits, and a strip of words or signs.
+    #[default]
+    Small,
+    /// 35 px keys, five rows: digits; words come up over the keyboard.
+    Medium,
+    /// 45 px keys, a phone's four rows: digits on a held top row.
+    Large,
+}
+
+impl KeySize {
+    /// Every size, smallest first.
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// Its name in Settings.
+    #[must_use]
+    pub const fn name(self) -> &'static [u8] {
+        match self {
+            Self::Small => b"Small",
+            Self::Medium => b"Medium",
+            Self::Large => b"Large",
+        }
+    }
+
+    /// The size kept as `b` (one that isn't: Small).
+    #[must_use]
+    pub const fn of(b: u8) -> Self {
+        match b {
+            1 => Self::Medium,
+            2 => Self::Large,
+            _ => Self::Small,
+        }
+    }
 }
 
 /// The program each of the Axim's three program buttons opens (Settings >
@@ -914,6 +999,7 @@ impl System {
         buttons: Buttons::DEFAULT,
         slide_lists: false,
         start_hidden: 0,
+        keys: KeySize::Small,
     };
 
     /// The glass's shade in the look shown now ([`Self::lit`]).
@@ -981,6 +1067,7 @@ impl System {
             Change::Buttons(b) => s.buttons = b,
             Change::SlideLists(v) => s.slide_lists = v,
             Change::StartHidden(v) => s.start_hidden = v & START_HIDEABLE,
+            Change::Keys(v) => s.keys = v,
             // An act, not a setting: nothing kept here (the image sets
             // its clock).
             Change::ClockSet(_) => {}
@@ -1059,6 +1146,7 @@ impl System {
             power: Power::DEFAULT,
             charge: None,
             buttons: Buttons::DEFAULT,
+            keys: KeySize::Small,
             slide_lists: false,
             start_hidden: 0,
         })
@@ -1126,6 +1214,8 @@ pub enum Change {
     /// The Start menu's entries left out ([`System::start_hidden`];
     /// Windows Mobile's Settings > Menus).
     StartHidden(u16),
+    /// The on-screen keyboard's size (R1128).
+    Keys(KeySize),
     /// The clock set by hand (Settings > Clock & alarms): the local
     /// minute since 1970 it is now. The image takes it as it takes the
     /// PC's time over the dock (anchored to the real-time clock and the

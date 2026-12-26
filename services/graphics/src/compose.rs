@@ -958,22 +958,6 @@ impl Piece {
     }
 }
 
-/// A corner's cut for a panel of corner radius `k`: the rows (and the
-/// pixels of the first of them) a 45-degree line takes off a lit piece's
-/// corner. The 2D path lights each corner row from its first pixel that
-/// isn't clear (`Mbx2dRenderer::frost_corner`); three quads a panel can
-/// only cut the corner straight (the curve followed pixel by pixel would
-/// be a quad a row). Fitted to the panel art, not taken from the circle
-/// (0.586 k, the tangent, left 4 pixels a corner wrong on `emu-apps`'
-/// Calendar screen, 2026-12-05): against every Aero art's corner
-/// (`shell/core/src/panel_art.rs`, radius 12: its rows start 6, 4, 3, 2,
-/// 1, 1, 0 pixels in) half the radius is 2 pixels a corner off, the best
-/// of any cut; radius 8's (3, 2, 1, 0) it follows exactly.
-#[must_use]
-pub const fn cut(k: u16) -> i32 {
-    k as i32 / 2
-}
-
 /// The lit backdrop's pieces for `frame`'s list in `area` (R536): for
 /// each Aero panel of the list (`PanelArt::frost`) the panel's shape as
 /// three quads (its top rows cut at the corners, its body, its bottom
@@ -1050,7 +1034,8 @@ pub fn lit_pieces_why(
                 if left > 0 || r.x < area.x || r.right() > area.right() {
                     return Err(GlassWhy::Side(r));
                 }
-                let a = cut(art.radius);
+                // (the 2D engine's line too: `rp_draw::corner_line`)
+                let a = i32::from(rp_draw::corner_line(art.radius));
                 let (x0, x1) = (i32::from(r.x), i32::from(r.right()));
                 // A panel cut by the screen's top (R540): its pieces where
                 // the whole panel's would be, the area cutting the rest.
@@ -1452,6 +1437,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         frame: &mut Frame,
         clock: &mut C,
     ) -> Result<crate::Step, crate::Error> {
+        // The planes first (a fade or an opening this frame ends), before
+        // any of the list's work is done for a frame then refused.
+        if self.job == crate::Job::None && !self.make_way(frame, clock) {
+            return Err(crate::Error::Busy);
+        }
         // R524: the list slid on the layer, when the owner's switch says so
         // and it can be; a slide that can't go on handed back.
         if let Some(r) = self.slide_frame(frame, clock) {

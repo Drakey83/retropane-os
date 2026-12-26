@@ -85,6 +85,34 @@ pub fn away(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join(serve::FOR_X51V)).is_ok_and(|s| s.starts_with("https://"))
 }
 
+/// The link's sound's rate (R1022). Spotify's own sound and every station's
+/// are 44.1 kHz, as the X51v's speaker and its player are: Windows asked
+/// for 48 kHz made Spotify's 48 here and the X51v made it 44.1 again, two
+/// conversions where none is needed. At 44.1 kHz the X51v's player plays
+/// the link's sound as it comes, and a station played here (decoded by the
+/// X51v's own player, at its rate) is the same stream's rate (the X51v
+/// keeps a stream's first).
+pub const RATE: u32 = 44_100;
+const _: () = assert!(RATE == crate::radio::play::RATE);
+
+/// The link's sound (R1022): Spotify's from its player's process, or a
+/// station read and decoded here.
+pub enum Sound {
+    /// Soloist's process's sound.
+    Spotify(Loopback),
+    /// A station's.
+    Station(crate::radio::play::Stream),
+}
+
+impl serve::Source for Sound {
+    fn read(&mut self, out: &mut Vec<i16>, wait_ms: u32) -> Result<usize, String> {
+        match self {
+            Self::Spotify(l) => serve::Source::read(l, out, wait_ms),
+            Self::Station(s) => serve::Source::read(s, out, wait_ms),
+        }
+    }
+}
+
 /// Serves `hub` at `port` with `program`'s sound, until the listening fails.
 ///
 /// # Errors
@@ -104,13 +132,17 @@ pub fn run(hub: &Service, key: &str, port: u16, program: &str) -> Result<(), Str
     let kbps = hub.kbps().unwrap_or(160);
     std::thread::scope(|all| {
         all.spawn(|| hub.run(|| true));
-        serve::serve(&listener, key, (48_000, 2, kbps), hub, || {
+        serve::serve(&listener, key, (RATE, 2, kbps), hub, || {
+            // R1022: a station asked for plays here, whatever Spotify does
+            if let Some(s) = hub.station_sound() {
+                return Ok(Sound::Station(s));
+            }
             // R861: "This PC" alone chosen in LegacySync
             if hub.plays() == crate::desk::Plays::Pc as u8 {
                 return Err("Spotify plays on the PC: LegacySync's Plays on".into());
             }
             let pid = process::find(program).ok_or(format!("{program} isn't running"))?;
-            Loopback::start(pid, 48_000, 2)
+            Loopback::start(pid, RATE, 2).map(Sound::Spotify)
         })
     })
 }

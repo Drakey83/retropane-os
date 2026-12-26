@@ -57,7 +57,25 @@ pub enum Down {
     /// The address set by hand is another host's (RFC 5227's probe
     /// answered): not taken.
     Clash,
+    /// The access point fell silent, or stopped acknowledging us (out of
+    /// range, switched off, or it moved channel).
+    Lost,
 }
+
+/// Joined and nothing at all heard from the access point for this long
+/// (not even a beacon, ten a second): it is asked (ms).
+pub const QUIET_MS: u64 = 2_000;
+/// Between asks (a null-data frame, which its radio acknowledges by
+/// itself), ms.
+pub const ASK_MS: u64 = 250;
+/// Asks with no acknowledgment before it counts as gone.
+pub const ASKS: u8 = 6;
+/// Sends to it, each tried eight times by the chip, all unacknowledged for
+/// this long though its beacons still come: gone too (it hears us no
+/// more), ms.
+pub const UNHEARD_MS: u64 = 10_000;
+/// At least this many of them in that time.
+pub const UNHEARD: u8 = 8;
 
 /// A network's address set by hand (Windows Mobile's Network Adapters
 /// page, Android's static IP), kept per network: `addr` instead of DHCP,
@@ -144,6 +162,17 @@ impl Hs<'_> {
             Self::Wpa3(h) => h.message3(f, out),
         }
     }
+
+    fn group1(
+        &mut self,
+        f: &[u8],
+        out: &mut [u8],
+    ) -> Result<(usize, rp_wlan::Renewed), rp_wlan::Drop> {
+        match self {
+            Self::Wpa2(h) => h.group1(f, out),
+            Self::Wpa3(h) => h.group1(f, out),
+        }
+    }
 }
 
 enum Sae {
@@ -170,13 +199,15 @@ enum Phase<'a> {
         link: Link,
         dhcp: Option<Client>,
         /// The handshake, kept to answer a repeated message 3 (our
-        /// message 4 lost) until the address is ours.
+        /// message 4 lost) until the address is ours, and every renewal of
+        /// the group key.
         hs: Option<Hs<'a>>,
     },
     Up {
         link: Link,
         dhcp: Client,
         announce: bool,
+        hs: Option<Hs<'a>>,
     },
     Down(Down),
 }
@@ -206,6 +237,18 @@ pub struct Session<'a> {
     /// Probes sent for the address set by hand and when the last went
     /// (ms, low 32 bits: only gaps of a second are timed).
     probing: (u8, u32),
+    /// When the access point was last heard (any frame of its own, or an
+    /// acknowledgment), ms.
+    heard_at: u64,
+    /// Asks since then unanswered, and when the last went (ms).
+    asked: (u8, u64),
+    /// Sends unacknowledged in a row while its frames still came: how
+    /// many, and since when (ms).
+    unheard: (u8, u64),
+    /// Whether the access point was last told this station dozes.
+    dozing: bool,
+    /// Group keys renewed on this association.
+    renewals: u16,
 }
 
 /// A key no frame is checked by (a unicast deauthentication needs none:
@@ -299,6 +342,11 @@ impl<'a> Session<'a> {
             query_id: (xid >> 16) as u16,
             manual: Manual::default(),
             probing: (0, 0),
+            heard_at: now,
+            asked: (0, 0),
+            unheard: (0, 0),
+            dozing: false,
+            renewals: 0,
         });
         s.joining(d, now)
     }
@@ -364,6 +412,7 @@ impl<'a> Session<'a> {
     /// keyed): what to do.
     #[inline(never)]
     pub fn on_frame(&mut self, f: &mut [u8], now: u64, out: &mut [u8]) -> Act {
+        self.heard(f, now);
         // once joined, the access point sending us away ends it (open and
         // WPA2; under WPA3's protected management frames an unprotected
         // one is checked by SA Query first, ADR-0041 S3b)
@@ -410,6 +459,9 @@ impl<'a> Session<'a> {
                 if let Some(n) = r.reply {
                     return Act::Send(n);
                 }
+                if let Some((snap::EAPOL, at)) = r.deliver {
+                    return self.renew_group(r.group, &f[at], out);
+                }
                 // probing for the address set by hand: another's answer
                 // or claim is a clash, and it isn't taken
                 if let (true, None, Some((snap::ARP, at))) =
@@ -438,6 +490,9 @@ impl<'a> Session<'a> {
                 let Some((ethertype, at)) = r.deliver else {
                     return Act::Wait;
                 };
+                if ethertype == snap::EAPOL {
+                    return self.renew_group(r.group, &f[at], out);
+                }
                 if ethertype == snap::IPV4
                     && let Some(m) = dhcp_payload(&f[at.clone()])
                 {
@@ -455,13 +510,116 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Frame `f` counted as a sign of life if it is the access point's own
+    /// (its beacons too: the receive ring holds them).
+    fn heard(&mut self, f: &[u8], now: u64) {
+        if f.get(10..16) == Some(&self.bss.bssid[..]) {
+            self.heard_at = now;
+            self.asked.0 = 0;
+        }
+    }
+
+    /// The access point's group key handshake, opened from the link (a
+    /// frame to a group is nobody's handshake): the new key in place
+    /// beside the old, its answer sealed into `out`.
+    #[inline(never)]
+    fn renew_group(&mut self, group: bool, body: &[u8], out: &mut [u8]) -> Act {
+        let (Phase::Address {
+            link, hs: Some(hs), ..
+        }
+        | Phase::Up {
+            link, hs: Some(hs), ..
+        }) = &mut self.phase
+        else {
+            return Act::Wait;
+        };
+        if group {
+            return Act::Wait;
+        }
+        let mut answer = [0u8; 128];
+        let Ok((n, new)) = hs.group1(body, &mut answer) else {
+            return Act::Wait;
+        };
+        // answered under the pairwise key, which a renewal never changes
+        let sent = link.send(self.bss.bssid, snap::EAPOL, &answer[..n], out);
+        if let Some((id, key)) = new.gtk {
+            link.set_group_key(ccmp::Key::new(&key, id));
+            self.renewals = self.renewals.saturating_add(1);
+        }
+        if let Some(i) = new.igtk {
+            self.bip = Some(pmf::Bip::new(&i));
+        }
+        sent.map_or(Act::Wait, Act::Send)
+    }
+
+    /// Group keys renewed on this association.
+    #[must_use]
+    pub fn renewals(&self) -> u16 {
+        self.renewals
+    }
+
+    /// The access point watched once joined with an address: asked when it
+    /// has been silent for [`QUIET_MS`], gone after [`ASKS`] asks, or when
+    /// nothing we send is acknowledged for [`UNHEARD_MS`]. `None`: all is
+    /// well.
+    ///
+    /// Rule 0 (Windows Mobile, Linux; ours; why it wins): Windows Mobile's
+    /// driver leaves "beacon lost" to the firmware's message, and Linux
+    /// counts missed beacons in the kernel's timer; both can call a stalled
+    /// host a lost network. Ours counts nothing but time since the access
+    /// point's last frame, and only after the frames that waited were
+    /// taken ([`crate::radio::serve`]'s order), so the OS's own pauses are
+    /// never blamed on the network; an ask costs one frame, and silence is
+    /// known in under four seconds instead of at the lease's end.
+    fn watch(&mut self, now: u64, out: &mut [u8]) -> Option<Act> {
+        if !self.up() {
+            return None;
+        }
+        let (n, since) = self.unheard;
+        let deaf = n >= UNHEARD && now.saturating_sub(since) >= UNHEARD_MS;
+        if !deaf && now.saturating_sub(self.heard_at) < QUIET_MS {
+            return None;
+        }
+        let (asks, at) = self.asked;
+        if deaf || asks >= ASKS {
+            if !deaf && now.saturating_sub(at) < ASK_MS {
+                return None;
+            }
+            self.query = None;
+            self.phase = Phase::Down(Down::Lost);
+            return Some(Act::Down(Down::Lost));
+        }
+        if asks > 0 && now.saturating_sub(at) < ASK_MS {
+            return None;
+        }
+        self.asked = (asks + 1, now);
+        self.doze_frame(self.dozing, out).map(Act::Send)
+    }
+
+    /// The chip was started again under this association (its firmware
+    /// restarted itself): nothing of ours was lost with it, and the time
+    /// it was away isn't the access point's silence.
+    pub fn chip_restarted(&mut self, now: u64) {
+        self.heard_at = now;
+        self.asked = (0, 0);
+        self.unheard = (0, 0);
+    }
+
     /// A request of the join's finished (`acked` by the access point or
-    /// not), at `now` ms.
+    /// not), at `now` ms; once joined, a sign of life or of none.
     #[inline(never)]
     pub fn on_sent(&mut self, acked: bool, now: u64, out: &mut [u8]) -> Act {
         if let Phase::Joining { join, .. } = &mut self.phase {
             let d = join.on_sent(acked, now as u32, out);
             return self.joining(d, now);
+        }
+        if acked {
+            self.heard_at = now;
+            self.asked.0 = 0;
+            self.unheard = (0, 0);
+        } else {
+            let (n, since) = self.unheard;
+            self.unheard = (n.saturating_add(1), if n == 0 { now } else { since });
         }
         Act::Wait
     }
@@ -485,6 +643,9 @@ impl<'a> Session<'a> {
                     return Act::Send(n);
                 }
             }
+        }
+        if let Some(a) = self.watch(now, out) {
+            return a;
         }
         match &mut self.phase {
             Phase::Joining { join, .. } => {
@@ -516,6 +677,7 @@ impl<'a> Session<'a> {
                 link,
                 dhcp,
                 announce,
+                ..
             } => {
                 if *announce {
                     *announce = false;
@@ -663,6 +825,7 @@ impl<'a> Session<'a> {
     /// itself, an unprotected one to us answered with an SA Query (we
     /// leave only if no protected answer comes in [`SA_QUERY_MAX_MS`]),
     /// the network's own SA Query answered, ours ended by its answer.
+    #[inline(never)]
     fn protected_mgmt(&mut self, f: &mut [u8], now: u64, out: &mut [u8]) -> Act {
         if f.len() < 24 || f[10..16] != self.bss.bssid || f[16..22] != self.bss.bssid {
             return Act::Wait;
@@ -734,6 +897,7 @@ impl<'a> Session<'a> {
         if !self.up() || out.len() < 24 {
             return None;
         }
+        self.dozing = doze;
         let l = self.link_mut()?;
         let seq = (l.seq() + 1) & 0x0FFF;
         l.set_seq(seq);
@@ -800,44 +964,41 @@ impl<'a> Session<'a> {
     }
 
     /// A frame during the 4-way handshake.
+    #[inline(never)]
     fn keys(&mut self, f: &mut [u8], now: u64, out: &mut [u8]) -> Act {
-        let phase = core::mem::replace(&mut self.phase, Phase::Down(Down::Keys));
-        let Phase::Keys { mut hs, since } = phase else {
-            self.phase = phase;
+        let Phase::Keys { hs, .. } = &mut self.phase else {
             return Act::Wait;
         };
-        let Some((n, keys)) = eapol(&mut hs, (self.sta, self.bss.bssid, self.seq), f, out) else {
-            self.phase = Phase::Keys { hs, since };
+        let Some((n, keys)) = eapol(hs, (self.sta, self.bss.bssid, self.seq), f, out) else {
             return Act::Wait;
         };
         self.seq = (self.seq + 1) & 0x0FFF;
-        self.phase = match keys {
-            // message 4 goes in the clear; everything after is sealed
-            Some(k) => {
-                self.bip = k.igtk.as_ref().map(pmf::Bip::new);
-                let mut link = Link::new(
-                    self.sta,
-                    self.bss.bssid,
-                    Keys::Ccmp {
-                        pairwise: ccmp::Key::new(&k.tk, 0),
-                        group: ccmp::Key::new(&k.gtk, k.gtk_id),
-                    },
-                    // the link's ring clock counts microseconds
-                    now * 1000,
-                );
-                link.set_seq(self.seq);
-                Phase::Address {
-                    link,
-                    dhcp: None,
-                    hs: Some(hs),
-                }
-            }
-            None => Phase::Keys { hs, since },
-        };
+        // message 4 goes in the clear; everything after is sealed
+        if let Some(k) = keys {
+            self.bip = k.igtk.as_ref().map(pmf::Bip::new);
+            // the link's ring clock counts microseconds
+            let link = keyed(self.sta, self.bss.bssid, &k, now * 1000, self.seq);
+            self.enter_address(link);
+        }
         Act::Send(n)
     }
 
+    /// The handshake done: on to an address over `link`, the handshake kept.
+    /// (Apart from [`keyed`]: together their frames passed 4 KiB.)
+    #[inline(never)]
+    fn enter_address(&mut self, link: Link) {
+        if let Phase::Keys { hs, .. } = core::mem::replace(&mut self.phase, Phase::Down(Down::Keys))
+        {
+            self.phase = Phase::Address {
+                link,
+                dhcp: None,
+                hs: Some(hs),
+            };
+        }
+    }
+
     /// DHCP's step `d` (its message in `msg`).
+    #[inline(never)]
     fn dhcp_do(&mut self, d: dhcp::Do, msg: &[u8], _now: u64, out: &mut [u8]) -> Act {
         match d {
             dhcp::Do::Wait => Act::Wait,
@@ -928,13 +1089,14 @@ impl<'a> Session<'a> {
             Phase::Address {
                 mut link,
                 dhcp: Some(dhcp),
-                ..
+                hs,
             } => {
                 link.set_address(Some(lease.addr));
                 Phase::Up {
                     link,
                     dhcp,
                     announce: true,
+                    hs,
                 }
             }
             other => other,
@@ -951,6 +1113,22 @@ fn dhcp_payload(p: &[u8]) -> Option<&[u8]> {
         Ok((SERVER, CLIENT, m)) => Some(m),
         _ => None,
     }
+}
+
+/// The link under the handshake's keys.
+#[inline(never)]
+fn keyed(sta: Mac, bssid: Mac, k: &rp_wlan::Keys, now_us: u64, seq: u16) -> Link {
+    let mut link = Link::new(
+        sta,
+        bssid,
+        Keys::Ccmp {
+            pairwise: ccmp::Key::new(&k.tk, 0),
+            group: ccmp::Key::new(&k.gtk, k.gtk_id),
+        },
+        now_us,
+    );
+    link.set_seq(seq);
+    link
 }
 
 /// An EAPOL-Key frame from the access point (unprotected, to us) taken by

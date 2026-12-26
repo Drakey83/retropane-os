@@ -1,0 +1,7 @@
+# Controllers of our own, in SDL_GameControllerDB's form, added to its list
+# by `cargo xtask devdb` (a row here wins over SDL's).
+#
+# The emulator's controller (vendor 0x5250, product 0x4B01): button 1 as A,
+# 2 as B, 3 as Start. In the PS4's order they are Square, Cross and Circle,
+# so the emulator's checks reach their end only through the list.
+0300000050520000014b000000000000,RetroPane Controller,a:b0,b:b1,start:b2,leftx:a0,lefty:a1,platform:Windows,

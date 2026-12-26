@@ -37,6 +37,15 @@
 //!   the next SACKed edge so nothing the peer holds is sent twice: the
 //!   dock relay's uploads lose one round trip a loss, not one a hole.
 //!
+//! - **A shut window:** CE probes it with a byte of data, which the peer
+//!   must drop and we must send again. Ours asks with an empty ACK one
+//!   sequence back (as Linux): the peer has to answer with its window, no
+//!   byte goes out twice, and only a peer that stops answering is given up.
+//! - **Forged segments:** an ACK older than any window the peer offered is
+//!   refused (RFC 5961 5.2), which CE takes; and an empty segment out of
+//!   place is answered at most once in [`STRAY_ACK_MS`], so two ends that
+//!   disagree can't answer each other without end.
+//!
 //! Not yet: window scaling (the windows here are under 64 KB).
 
 use crate::ip::{self, HEADER, Packet};
@@ -64,6 +73,12 @@ pub const ACK_DELAY: u64 = 40;
 pub const TIME_WAIT: u64 = 60_000;
 /// Retransmits before a connection is given up.
 pub const RETRIES: u8 = 8;
+/// Empty segments out of place are answered at most this often, ms (RFC
+/// 5961 7; Linux's `tcp_invalid_ratelimit`).
+pub const STRAY_ACK_MS: u64 = 500;
+/// The congestion window's ceiling, bytes: far past any window a peer can
+/// offer without scaling, so ACKs without end can't overflow it.
+const CWND_MAX: u32 = 1 << 20;
 /// Runs of out-of-order data remembered (the newest four are reported).
 pub const HELD: usize = 8;
 /// SACK blocks an ACK carries (no timestamps: 4 fit the 40 option bytes).
@@ -259,6 +274,8 @@ pub struct Tcp<const TX: usize, const RX: usize> {
     snd_nxt: u32,
     snd_max: u32,
     snd_wnd: u32,
+    /// The widest window the peer has offered.
+    snd_wnd_max: u32,
     wl: (u32, u32),
     rcv_nxt: u32,
     /// Unacknowledged and unsent data, from `snd_una` (the SYN aside).
@@ -276,6 +293,11 @@ pub struct Tcp<const TX: usize, const RX: usize> {
     rto: u64,
     timing: Option<(u32, u64)>,
     rto_at: Option<u64>,
+    /// The peer's window is shut with data waiting: when to ask again, and
+    /// the wait after that.
+    persist: Option<(u64, u64)>,
+    /// When an empty segment out of place was last answered.
+    stray_at: Option<u64>,
     retries: u8,
     ack_now: bool,
     ack_at: Option<u64>,
@@ -331,6 +353,7 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             snd_nxt: iss,
             snd_max: iss,
             snd_wnd: 0,
+            snd_wnd_max: 0,
             wl: (0, 0),
             rcv_nxt: 0,
             tx: [0; TX],
@@ -347,6 +370,8 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             rto: RTO_INITIAL,
             timing: None,
             rto_at: None,
+            persist: None,
+            stray_at: None,
             retries: 0,
             ack_now: false,
             ack_at: None,
@@ -478,10 +503,10 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         if self.state == State::TimeWait {
             return Some(self.time_wait_end);
         }
-        match (self.rto_at, self.ack_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.rto_at, self.ack_at, self.persist.map(|p| p.0)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn window(&self) -> u16 {
@@ -540,6 +565,7 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                 self.snd_nxt = self.snd_nxt.max(s.ack);
                 self.wl = (s.seq, s.ack);
                 self.snd_wnd = u32::from(s.window);
+                self.snd_wnd_max = self.snd_wnd;
                 self.mss = u32::from(s.mss.unwrap_or(DEFAULT_MSS).clamp(64, MSS));
                 self.sack_ok = s.sack_ok;
                 self.cwnd = INITIAL_WINDOW * self.mss;
@@ -588,7 +614,11 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                     self.heard.cut += 1;
                 }
             }
-            self.ack_now = true;
+            if seg_len == 0 {
+                self.stray(now);
+            } else {
+                self.ack_now = true;
+            }
             return;
         }
         if has(flag::SYN) {
@@ -600,9 +630,15 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         if !has(flag::ACK) {
             return;
         }
-        if lt(self.snd_max, s.ack) {
-            self.ack_now = true;
+        // An ACK of what was never sent, or older than any window the peer
+        // offered: neither is its own (RFC 5961 5.2).
+        if lt(self.snd_max, s.ack) || lt(s.ack, self.snd_una.wrapping_sub(self.snd_wnd_max)) {
+            self.stray(now);
             return;
+        }
+        if self.persist.is_some() {
+            // the peer answers, its window still shut or not
+            self.retries = 0;
         }
         self.take_ack(now, &s);
         if self.state == State::TimeWait || matches!(self.state, State::Closed(_)) {
@@ -614,12 +650,24 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         self.take_data(now, &s);
     }
 
+    /// A segment out of place answered, at most once in [`STRAY_ACK_MS`].
+    fn stray(&mut self, now: u64) {
+        if self
+            .stray_at
+            .is_none_or(|t| now.saturating_sub(t) >= STRAY_ACK_MS)
+        {
+            self.stray_at = Some(now);
+            self.ack_now = true;
+        }
+    }
+
     fn take_ack(&mut self, now: u64, s: &Segment<'_>) {
         if self.sack_ok {
             self.score(s);
         }
         if lt(self.wl.0, s.seq) || (self.wl.0 == s.seq && le(self.wl.1, s.ack)) {
             self.snd_wnd = u32::from(s.window);
+            self.snd_wnd_max = self.snd_wnd_max.max(self.snd_wnd);
             self.wl = (s.seq, s.ack);
         }
         if lt(self.snd_una, s.ack) {
@@ -654,6 +702,7 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                 None if self.cwnd < self.ssthresh => self.cwnd += acked.min(self.mss),
                 None => self.cwnd += (self.mss * self.mss / self.cwnd.max(1)).max(1),
             }
+            self.cwnd = self.cwnd.min(CWND_MAX);
             self.dupacks = 0;
             self.rto_at = (self.in_flight() > 0).then_some(now + self.rto);
             if fin_acked {
@@ -690,7 +739,7 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                     self.timing = None;
                 }
                 (d, Some(_)) if d > 3 => {
-                    self.cwnd += self.mss;
+                    self.cwnd = (self.cwnd + self.mss).min(CWND_MAX);
                     self.sack_send = self.sacked_n > 0;
                 }
                 _ => {}
@@ -699,6 +748,15 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
     }
 
     fn take_data(&mut self, now: u64, s: &Segment<'_>) {
+        if matches!(
+            self.state,
+            State::CloseWait | State::Closing | State::LastAck
+        ) {
+            // past the peer's FIN there is nothing to take (RFC 9293
+            // 3.10.7.4)
+            self.ack_now |= !s.data.is_empty() || s.flags & flag::FIN != 0;
+            return;
+        }
         let mut data = s.data;
         let mut seq = s.seq;
         // The part already received is trimmed.
@@ -739,6 +797,8 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         }
         if s.flags & flag::FIN != 0 && seq.wrapping_add(data.len() as u32) == self.rcv_nxt {
             self.rcv_nxt = self.rcv_nxt.wrapping_add(1);
+            // what was held past the end is nobody's
+            self.held_n = 0;
             self.ack_now = true;
             self.state = match self.state {
                 State::Established => State::CloseWait,
@@ -913,6 +973,7 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
     fn end(&mut self, e: End) {
         self.state = State::Closed(e);
         self.rto_at = None;
+        self.persist = None;
         self.ack_at = None;
     }
 
@@ -1006,8 +1067,32 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                 | State::Closing
         );
         if open && left > 0 && can > 0 {
+            self.persist = None;
             let seq = self.snd_nxt;
             return self.segment(now, out, seq, false, None);
+        }
+        // The window shut with data waiting and nothing on its way: the
+        // word that it opened may have been lost, so it is asked for.
+        if open && left > 0 && sent == 0 && self.snd_wnd == 0 {
+            // (a timeout's own timer would count down the connection)
+            self.rto_at = None;
+            match self.persist {
+                None => self.persist = Some((now + self.rto, self.rto)),
+                Some((t, wait)) if now >= t => {
+                    self.retries += 1;
+                    if self.retries > RETRIES {
+                        self.end(End::TimedOut);
+                        return None;
+                    }
+                    let wait = (wait * 2).min(RTO_MAX);
+                    self.persist = Some((now + wait, wait));
+                    let seq = self.snd_una.wrapping_sub(1);
+                    return self.emit(out, seq, flag::ACK, &[], false);
+                }
+                Some(_) => {}
+            }
+        } else {
+            self.persist = None;
         }
         // Our FIN, once everything before it is out.
         if let Some(f) = self.fin_seq()

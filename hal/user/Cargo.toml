@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 rp-hal-api = { path = "../api" }
+# A program's own heap (`app::AppArena`, the `heap` feature).
+rp-heap = { path = "../heap", optional = true }
 
 [features]
 # The process entry and panic handler (programs only; the kernel uses the
@@ -17,6 +19,8 @@ runtime = []
 # The app-program entry and panic handler (app programs, rp-app): an app
 # is loaded and called by the shell, not started by the kernel.
 app = []
+# A heap in the program's own `.bss` (TLS's program, os-slim F6).
+heap = ["dep:rp-heap"]
 
 [lints]
 workspace = true

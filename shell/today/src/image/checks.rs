@@ -148,7 +148,7 @@ pub(super) fn look_check_pass(
         }
         if *look_last != Some(want) {
             *look_last = Some(want);
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "look check: the {} look chosen at {now_ms} ms",
                 if want { "light" } else { "dark" }
@@ -272,21 +272,23 @@ pub(super) fn word_probe(
         let _ = s0;
     }
     if let Some((bx, by)) = at {
-        let _ = write!(RunLog, "look probe (R914) the line through it at y {by}:");
+        let _ = rp_log!(RunLog, "look probe (R914) the line through it at y {by}:");
         for x in bx.saturating_sub(12)..=bx + 12 {
             if let Some(s) = gfx.shown_parts_at(pc, x, by) {
-                let _ = write!(RunLog, " {}", rp_today::look::luma(s.out));
+                let _ = rp_log!(RunLog, " {}", rp_today::look::luma(s.out));
             }
         }
         let _ = writeln!(RunLog);
     }
     let _ = match best {
-        Some((l, s)) => writeln!(
+        Some((l, s)) => rp_logln!(
             RunLog,
             "look probe (R914) at {now_ms} ms, light glass, Weather's words: {n} points, {dark} dark (under 96); the darkest {l}: graphics {:06x}, video over {:?}, shown {:06x}",
-            s.under, s.over, s.out
+            s.under,
+            s.over,
+            s.out
         ),
-        None => writeln!(RunLog, "look probe (R914): nothing read back"),
+        None => rp_logln!(RunLog, "look probe (R914): nothing read back"),
     };
 }
 
@@ -321,7 +323,7 @@ pub(super) fn foot_probe(
     }
     NEXT.store(now + 4000, Relaxed);
     let _ = LAST.load(Relaxed);
-    let _ = write!(
+    let _ = rp_log!(
         RunLog,
         "foot probe (R922) at {now_ms} ms on {:?}:",
         shell.screen()
@@ -339,7 +341,7 @@ pub(super) fn foot_probe(
             px.iter().max().copied().unwrap_or(0),
         );
         let words = px.iter().filter(|&&l| l.abs_diff(mean) > 24).count();
-        let _ = write!(RunLog, " y {y}: {words} off mean {mean} ({lo}-{hi});");
+        let _ = rp_log!(RunLog, " y {y}: {words} off mean {mean} ({lo}-{hi});");
     }
     let _ = writeln!(RunLog);
 }

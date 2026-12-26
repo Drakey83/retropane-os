@@ -50,11 +50,19 @@ const BAR: usize = 36;
 /// test kernel's G7a check wants.
 const STACK_MARGIN: usize = 128;
 
+/// How long the probe stays open for `--swap`, in seconds.
+const SWAP_HOLD: u8 = 10;
+
 /// The game Half-Life's icon starts in a run.
 enum Which {
     /// `rp-game-probe`: every grant and call a game has, each checked;
     /// `cf` (`--cf`, R788): a CF card in too, the swap file on it.
     Probe { cf: bool },
+    /// The probe with a CF card in, the SD card changed (`--swap`, R1168).
+    Swap,
+    /// `rp-ce` (`--ce`, ADR-0043): the Windows Mobile personality, which
+    /// loads our own Windows CE program and starts it.
+    Ce,
     /// The runner's user build (`cargo xtask xash-os`, os-build.md O4c-8)
     /// with its folder (`folder`: path on the card, bytes) and the owner's
     /// `valve` (`valve`: path on the card, file on this PC; read only).
@@ -80,7 +88,8 @@ impl Which {
     /// cards are).
     fn file_and_card(&self, root: &Path, release: &Path) -> Result<(Vec<u8>, usize), String> {
         let (pe, bytes) = match self {
-            Self::Probe { .. } => (release.join("rp-game-probe.pe"), CARD_BYTES),
+            Self::Probe { .. } | Self::Swap => (release.join("rp-game-probe.pe"), CARD_BYTES),
+            Self::Ce => (release.join("rp-ce.pe"), CARD_BYTES),
             Self::Runner { folder, valve, .. } => {
                 let game: u64 = valve
                     .iter()
@@ -96,7 +105,16 @@ impl Which {
                 (pe, usize::try_from(size).map_err(|e| e.to_string())?)
             }
         };
-        let file = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        let mut file = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        if matches!(self, Self::Swap) {
+            // The probe held open while its card is changed (its `HOLD`).
+            let mark = b"HOLD-S:\0";
+            let mut at = file.windows(8).enumerate().filter(|w| w.1 == mark);
+            match (at.next().map(|w| w.0), at.next()) {
+                (Some(k), None) => file[k + 7] = SWAP_HOLD,
+                _ => return Err("game --swap: the probe's HOLD isn't in it once".into()),
+            }
+        }
         Ok((file, bytes))
     }
 }
@@ -140,7 +158,7 @@ fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
         let mut vol = rp_fat::AnyVolume::mount(&mut disk, start)
             .map_err(|e| format!("game: the card: {}", e.name()))?;
         let own: Vec<(String, std::path::PathBuf)> = match which {
-            Which::Probe { .. } => own_icon_files()
+            Which::Probe { .. } | Which::Swap | Which::Ce => own_icon_files()
                 .into_iter()
                 .map(|(n, p)| (n.to_string(), p))
                 .collect(),
@@ -209,7 +227,13 @@ fn own_icon_files() -> Vec<(&'static str, std::path::PathBuf)> {
 /// holds a line back until its sector fills.
 /// `len` bytes of the guest's RAM at `at` (QEMU's `pmemsave`), through
 /// the scratch file `name`.
-fn guest_ram(root: &Path, wsl: bool, at: usize, len: usize, name: &str) -> Result<Vec<u8>, String> {
+pub(super) fn guest_ram(
+    root: &Path,
+    wsl: bool,
+    at: usize,
+    len: usize,
+    name: &str,
+) -> Result<Vec<u8>, String> {
     let dump = scratch(root, name)?;
     let _ = std::fs::remove_file(&dump);
     // QEMU's monitor reads a quoted path's backslashes as escapes.
@@ -249,8 +273,12 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
     const TAIL_SIZE: usize = 32 * 1024;
     let bytes = guest_ram(root, wsl, LOG_BASE, LOG_SIZE, "game-log.bin")?;
     let used = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    let text = &bytes[16..(16 + used).min(LOG_SIZE)];
-    let mut log = String::from_utf8_lossy(text).replace("\r\n", "\n");
+    // Its `rp_log!` records as their lines (os-slim F10), every part read
+    // as one log: a record's words come from the build line at its start,
+    // and the stream past the 64 KiB, read by itself, had none, so every
+    // line in it was `[rplog ?]` (2026-12-24: emu-happy's "Agenda by Open
+    // never came", its line there at 78 s); a record may lie across the two.
+    let mut log = bytes[16..(16 + used).min(LOG_SIZE)].to_vec();
     // The header's overflow flag (bit 0): past the 64 KiB the image's lines
     // go to the stream past it for the card (2026-12-05: emu-happy's "the
     // map playing never came" was a full log). The ring keeps the newest
@@ -265,31 +293,25 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
         let ring = guest_ram(root, wsl, MORE, MORE_SIZE, "game-log-more.bin")?;
         let from = more.saturating_sub(MORE_SIZE);
         if from > 0 {
-            log.push_str(&format!(
-                "\n[{from} bytes past the run log no longer held]\n"
-            ));
+            log.extend(format!("\n[{from} bytes past the run log no longer held]\n").bytes());
         }
-        let tail: Vec<u8> = (from..more).map(|k| ring[k & (MORE_SIZE - 1)]).collect();
-        log.push_str(&String::from_utf8_lossy(&tail).replace("\r\n", "\n"));
+        log.extend((from..more).map(|k| ring[k & (MORE_SIZE - 1)]));
         if dropped > 0 {
-            log.push_str("\n[run log full: later output dropped]\n");
+            log.extend(b"\n[run log full: later output dropped]\n");
             // R615: the newest of what was dropped, as the loader puts it
             // after the stream at the run's close (a render sees its
             // newest frame lines through it)
             if tail_len > 0 {
                 let ring = guest_ram(root, wsl, TAIL_AT, TAIL_SIZE, "game-log-tail.bin")?;
                 let from = tail_len.saturating_sub(TAIL_SIZE);
-                let tail: Vec<u8> = (from..tail_len)
-                    .map(|k| ring[k & (TAIL_SIZE - 1)])
-                    .collect();
-                log.push_str(
-                    "[the log's newest bytes, kept past the dropped ones (from mid-line):]\n",
+                log.extend(
+                    b"[the log's newest bytes, kept past the dropped ones (from mid-line):]\n",
                 );
-                log.push_str(&String::from_utf8_lossy(&tail).replace("\r\n", "\n"));
+                log.extend((from..tail_len).map(|k| ring[k & (TAIL_SIZE - 1)]));
             }
         }
     }
-    Ok(log)
+    Ok(crate::rplog::text_lossy(&log).replace("\r\n", "\n"))
 }
 
 /// Polls the run log (from the guest's RAM) until `done` says so, for up
@@ -321,11 +343,11 @@ pub(super) fn below_bar_differ(got: &[u8], want: &[u8]) -> usize {
 }
 
 /// Pixels a screen may be off by more than one RGB565 step and still be
-/// the same screen: a glass panel's corners as the 3D core rounds them
-/// (`rp-graphics`' guard `a_list_over_the_wallpaper_itself_is_composed_as_the_2d_paths`
-/// allows 8 a panel; emu-happy's Classic, 2026-12-07: 6, all at the
-/// weather card's four corners). A picture or a glyph put back wrong is
-/// hundreds.
+/// the same screen: a glass panel's corners, where the 3D core and the 2D
+/// engine parted by a few pixels (emu-happy's Classic, 2026-12-07: 6) and
+/// share one line since R1172 (`rp_draw::corner_line`; `rp-graphics`'
+/// `every_real_corner_is_the_same_moving_and_at_rest` allows none). A
+/// picture or a glyph put back wrong is hundreds.
 pub(super) const CORNER_PX: usize = 32;
 
 /// The same screen drawn by another path, below the top bar: (pixels
@@ -368,6 +390,107 @@ pub fn game(root: &Path) -> Result<(), String> {
 /// swap file made on it (CF first) and the store out to it and back.
 pub fn game_cf(root: &Path) -> Result<(), String> {
     probe_games(root, true)
+}
+
+/// `cargo xtask emu-game --ce` (ADR-0043): our own Windows CE program
+/// (`personality/ce/testprog`) loaded and run by the personality, twice,
+/// every check of its own passed.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_ce(root: &Path) -> Result<(), String> {
+    check(root, &Which::Ce, GAMES, 180, 1200)?;
+    eprintln!(
+        "    game --ce OK: a Windows CE program built with an ordinary CE toolchain ran twice in user mode on our own loader and coredll (emulator)"
+    );
+    Ok(())
+}
+
+/// `cargo xtask emu-game --swap` (R1168): the SD card taken out and another
+/// put in, with the desktop up and then during a game (the swap file on a
+/// CF card, so the shell comes back without the SD card). The shell must
+/// let it go, leave the other card alone to the byte, and go on with its
+/// own when that is back, a second game started from it.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_swap(root: &Path) -> Result<(), String> {
+    let other = scratch(root, "game-other.img")?;
+    super::card::cardlog_card(&other, b"another card", 7)?;
+    let before = std::fs::read(&other).map_err(|e| format!("{}: {e}", other.display()))?;
+    let (log, _) = check(root, &Which::Swap, 2, 180, 1200)?;
+    let after = std::fs::read(&other).map_err(|e| format!("{}: {e}", other.display()))?;
+    if before != after {
+        let n = before
+            .chunks(512)
+            .zip(after.chunks(512))
+            .filter(|(a, b)| a != b)
+            .count();
+        return Err(format!(
+            "game --swap: {n} sectors of the other card were written:\n{log}"
+        ));
+    }
+    for l in log.lines().filter(|l| l.contains("SD slot: ")) {
+        eprintln!("    {l}");
+    }
+    eprintln!(
+        "    game --swap OK: the SD card changed for another with the desktop up and during a game: the other left as it was to the byte, the first taken up again each time (emulator)"
+    );
+    Ok(())
+}
+
+/// The card changed for the other one and back ([`game_swap`]), `during` a
+/// game until it is out: each step waited for in the run log.
+///
+/// # Errors
+/// A step that never came, or the game over before the card was changed.
+fn swap_card(
+    root: &Path,
+    hands: &Hands<'_>,
+    turn: usize,
+    other: bool,
+    during: bool,
+) -> Result<String, String> {
+    let sd = |cmd: &str| {
+        crate::screen::Monitor::connect(monitor_port())?
+            .query(cmd)
+            .and_then(|a| {
+                if a.contains("rror") {
+                    Err(format!("monitor: `{cmd}`: {a}"))
+                } else {
+                    Ok(())
+                }
+            })
+    };
+    let file = scratch(
+        root,
+        if other {
+            "game-other.img"
+        } else {
+            "game-card.img"
+        },
+    )?;
+    let arg = super::card::drive_arg(root, "sd", &file)?;
+    let path = arg.split("file=").nth(1).unwrap_or("").replace('\\', "/");
+    sd("eject -f sd0")?;
+    hands.hold(700)?;
+    sd(&format!("change sd0 \"{path}\" raw"))?;
+    if during {
+        let log = ram_log(root, hands.wsl)?;
+        if !log.contains("probe: held open") || log.contains("game: Half-Life ended") {
+            return Err(format!(
+                "game --swap: the card wasn't changed during the game:\n{log}"
+            ));
+        }
+        eprintln!("    the card changed while the game was running");
+    }
+    let want = if other {
+        "SD slot: the card another card"
+    } else {
+        "SD slot: the card is the same, and goes on"
+    };
+    // (during a game the shell looks once it is out)
+    until_log(hands, 180, want, &|l| l.matches(want).count() >= turn)
 }
 
 fn probe_games(root: &Path, cf: bool) -> Result<(), String> {
@@ -445,9 +568,42 @@ pub fn game_xash(
         format!("emu-game --xash {map}: no `the C heap is` line in the run log:{log}")
     })?;
     eprintln!("    {map}: {fit}");
+    // R1043: the map's edict peak against the limit (each 25 said)
+    if let Some(l) = log.lines().rfind(|l| l.contains("rp-edicts: ")) {
+        eprintln!("      {}", &l[l.find("rp-edicts: ").unwrap_or(0)..]);
+    }
+    // R1043: the whole run log kept, for the order of the heap's growth
+    let kept = root.join("target").join(format!("emu-game-{map}.log"));
+    let _ = std::fs::write(&kept, &log);
+    // R1043: the map's largest engine requests, named by the engine
+    let mut big: Vec<(u64, &str)> = log
+        .lines()
+        .filter_map(|l| {
+            let at = l.find("rp-mem: ")?;
+            let rest = &l[at + 8..];
+            Some((rest.split(' ').next()?.parse().ok()?, rest.trim()))
+        })
+        .collect();
+    big.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, l) in big.iter().take(12) {
+        eprintln!("      {l}");
+    }
     if let Some(by) = fit.refused {
+        // R1043: what asked, from the engine's own words around it
+        let why: Vec<&str> = log
+            .lines()
+            .filter(|l| {
+                l.contains("heap:")
+                    || l.contains("Mem_")
+                    || l.contains("out of memory")
+                    || l.contains("Xash Error")
+                    || l.contains("Error:")
+                    || l.contains("Loading")
+            })
+            .collect();
         return Err(format!(
-            "emu-game --xash {map}: the heap refused a request for {by} bytes ({fit})"
+            "emu-game --xash {map}: the heap refused a request for {by} bytes ({fit}); the log's words:\n{}",
+            why.join("\n")
         ));
     }
     for bad in [
@@ -546,25 +702,38 @@ pub struct HeapFit {
     pub peak_mib: u64,
     /// The first request refused, in bytes.
     pub refused: Option<u64>,
+    /// R1043: the peak to the KiB, when the run said it at its end.
+    pub peak_kib: Option<u64>,
 }
 
 impl HeapFit {
     /// The room left at the peak, the least it can be (KiB).
     #[must_use]
     pub fn spare_kib(&self) -> i64 {
-        self.cap_kib as i64 - ((self.peak_mib as i64 + 1) << 10)
+        match self.peak_kib {
+            Some(k) => self.cap_kib as i64 - k as i64,
+            None => self.cap_kib as i64 - ((self.peak_mib as i64 + 1) << 10),
+        }
     }
 }
 
 impl std::fmt::Display for HeapFit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the heap at most {} MiB in use of {} KiB, at least {} KiB spare",
-            self.peak_mib,
-            self.cap_kib,
-            self.spare_kib().max(0)
-        )?;
+        match self.peak_kib {
+            Some(k) => write!(
+                f,
+                "the heap's peak {k} KiB of {} KiB, {} KiB spare",
+                self.cap_kib,
+                self.spare_kib().max(0)
+            )?,
+            None => write!(
+                f,
+                "the heap at most {} MiB in use of {} KiB, at least {} KiB spare",
+                self.peak_mib,
+                self.cap_kib,
+                self.spare_kib().max(0)
+            )?,
+        }
         if let Some(by) = self.refused {
             write!(f, "; a request for {by} bytes refused")?;
         }
@@ -587,7 +756,12 @@ pub fn heap_fit(log: &str) -> Option<HeapFit> {
         .find_map(|l| l.split("the C heap is the ").nth(1).and_then(num))?;
     let mut peak_mib = 0;
     let mut refused = None;
+    let mut peak_kib = None;
     for l in log.lines() {
+        if let Some(r) = l.split("heap: the peak ").nth(1) {
+            peak_kib = num(r);
+            continue;
+        }
         if let Some(r) = l.split("heap: a request for ").nth(1) {
             refused = refused.or_else(|| num(r));
             if let Some(k) = r.split(" refused with ").nth(1).and_then(num) {
@@ -604,6 +778,7 @@ pub fn heap_fit(log: &str) -> Option<HeapFit> {
         cap_kib,
         peak_mib,
         refused,
+        peak_kib,
     })
 }
 
@@ -664,9 +839,6 @@ fn check(
     let sd = scratch(root, "game-card.img")?;
     std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
     let headset = matches!(which, Which::Runner { headset: true, .. });
-    if headset {
-        super::loader::quirks_on_card(&sd, super::loader::HEADSET_QUIRKS, "game")?;
-    }
     let hands = Hands {
         root,
         wsl: matches!(emulator(root)?, Emulator::Wsl),
@@ -755,6 +927,15 @@ fn check(
             before = hands.dump("game-rec-desktop")?;
             shots.borrow_mut().push(("desktop".into(), before.clone()));
         }
+        let swap = matches!(which, Which::Swap);
+        if swap {
+            super::cards_lifted::none_moved(&ram_log(root, hands.wsl)?)?;
+            *seen.borrow_mut() = swap_card(root, &hands, 1, true, false)?;
+            *seen.borrow_mut() = swap_card(root, &hands, 1, false, false)?;
+            // (its notice, "SD card back", off the screen again)
+            hands.hold(4000)?;
+            before = hands.dump("game-up")?;
+        }
         let (x, y) = classic_icon("Half-Life")?;
         // Twice: the second run reads its game and writes the swap through
         // the card as the kernel started it again after the first game, and
@@ -796,6 +977,13 @@ fn check(
                 power(true)?;
                 hands.hold(3500)?;
                 power(false)?;
+            }
+            if swap && round == 1 {
+                until_log(&hands, 120, "the game held open", &|l| {
+                    l.contains("probe: held open")
+                })?;
+                *seen.borrow_mut() = swap_card(root, &hands, 2, true, true)?;
+                *seen.borrow_mut() = swap_card(root, &hands, 2, false, false)?;
             }
             // The game's run: the run log says when Game Mode is out.
             let mut out = false;
@@ -881,7 +1069,7 @@ fn check(
     extra.extend(["-icount", "shift=0"].map(String::from));
     // R788: a CF card beside the SD card (FAT, the loader attaches it for
     // its card log): the swap file goes on it
-    let cf = matches!(which, Which::Probe { cf: true });
+    let cf = matches!(which, Which::Probe { cf: true } | Which::Swap);
     if cf {
         let img = scratch(root, "game-cf.img")?;
         super::card::cardlog_card(&img, b"the CF card", 0)?;
@@ -948,7 +1136,8 @@ game: the run log so far:
     // The game's own lines through `SYS_LOG` (ports/game-probe LOG_LINE;
     // the runner's banner).
     let logged = want(match which {
-        Which::Probe { .. } => "probe: the run log takes a game's line",
+        Which::Probe { .. } | Which::Swap => "probe: the run log takes a game's line",
+        Which::Ce => "hello from a Windows CE program",
         Which::Runner { .. } => XASH_BANNER,
     })?;
     // Game Mode's full tier (O4c-6c): the swap file made at the first game
@@ -956,7 +1145,7 @@ game: the run log so far:
     // back both times, the card started again after each and the second
     // game read through it.
     let made = want("game: Game Mode's swap file made at block")?;
-    let on = if matches!(which, Which::Probe { cf: true }) {
+    let on = if cf {
         "on the CF card"
     } else {
         "on the SD card"
@@ -986,6 +1175,13 @@ game: the run log so far:
     for l in [kernel, read, logged, ended, costs, made] {
         eprintln!("    {}", l.trim());
     }
+    // ADR-0043's costs: the load, the pages, a call
+    for l in log
+        .lines()
+        .filter(|l| l.contains("ce: ") || l.contains("hello: "))
+    {
+        eprintln!("    {}", l.trim());
+    }
     for l in &tiers {
         eprintln!("    {}", l.trim());
     }
@@ -1001,7 +1197,7 @@ game: the run log so far:
     }
     // (on the CF card the SD card isn't the tier's: started again only if
     // the game held it)
-    if restarts != rounds && !matches!(which, Which::Probe { cf: true }) {
+    if restarts != rounds && !cf {
         return Err(format!(
             "game: the card wasn't started again after each game ({restarts} of {rounds})"
         ));
@@ -1029,9 +1225,15 @@ game: the run log so far:
             "game: {reads} of the {rounds} games were read from the card"
         ));
     }
+    // (the personality's program answers 0x600D and its failed checks)
+    let good = if matches!(which, Which::Ce) {
+        "0x600d0000"
+    } else {
+        "0x0"
+    };
     let report_lines = log
         .lines()
-        .filter(|l| l.contains(&format!("{end_line}0x0 ")))
+        .filter(|l| l.contains(&format!("{end_line}{good} ")))
         .count();
     if report_lines != rounds {
         return Err(format!(
@@ -1046,7 +1248,12 @@ game: the run log so far:
         .filter_map(|w| u32::from_str_radix(w.trim().trim_start_matches("0x"), 16).ok())
         .collect();
     match report.first() {
-        Some(0) => {}
+        Some(0) if !matches!(which, Which::Ce) => {}
+        // (its WinMain's answer: 0x600D, and how many checks failed)
+        Some(0x600D_0000) if matches!(which, Which::Ce) => {}
+        Some(code) if matches!(which, Which::Ce) => {
+            return Err(format!("game: the CE program ended with {code:#x}:{log}"));
+        }
         Some(code) if matches!(which, Which::Runner { .. }) => {
             return Err(format!("game: the runner ended with {code:#x}:{log}"));
         }

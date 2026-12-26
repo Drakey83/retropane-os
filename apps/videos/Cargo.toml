@@ -1,0 +1,24 @@
+[package]
+name = "rp-app-videos"
+description = "The Videos app (R1111, ADR-0042): the films on the cards, the one playing edge to edge, and its full screen's glass bar; an app program (rp-app)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-app = { path = "../api" }
+rp-hal-mem = { path = "../../hal/mem" }
+
+# The program's runtime (entry, panic) only in the device build.
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-user = { path = "../../hal/user", features = ["app"] }
+
+[dev-dependencies]
+# Every frame a test draws is checked for translucent fills over what it
+# drew (R755).
+rp-draw = { path = "../../drivers/draw", features = ["audit"] }
+
+[lints]
+workspace = true

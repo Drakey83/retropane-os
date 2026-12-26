@@ -488,6 +488,101 @@ fn the_codec_sleeps_after_the_quiet_time_and_the_link_keeps_running() {
     assert_eq!(w.borrow().ev.len(), n);
 }
 
+/// `ms` of passes 50 ms apart, the owner's loop's longest, all seeing
+/// `look`: when in them the codec went to sleep (ms).
+fn passes(w: &W, a: &mut Audio<FakeBoard, FakeBus, FakeLink>, ms: u32, look: Look) -> Option<u32> {
+    let mut slept = None;
+    for k in 1..=ms / 50 {
+        w.borrow_mut().us += 50_000;
+        if a.look(look) {
+            assert_eq!(slept, None, "once");
+            slept = Some(k * 50);
+        }
+    }
+    slept
+}
+
+const PLAYS: Look = Look {
+    sounds: true,
+    wants: true,
+    film: false,
+    dark: false,
+};
+const HELD: Look = Look {
+    sounds: false,
+    wants: false,
+    ..PLAYS
+};
+
+/// A song held up at 6 s and played on at 8 s: no power-off (it was put to
+/// sleep the moment it was held up, its quiet time counted from its start).
+#[test]
+fn a_song_held_up_two_seconds_keeps_the_codec_up() {
+    let w = world(false);
+    let mut a = audio(&w);
+    a.up().unwrap();
+    assert_eq!(passes(&w, &mut a, 6_000, PLAYS), None);
+    let from = w.borrow().ev.len();
+    assert_eq!(passes(&w, &mut a, 2_000, HELD), None);
+    a.up().unwrap();
+    assert_eq!(passes(&w, &mut a, 10_000, PLAYS), None);
+    assert_eq!(w.borrow().ev.len(), from, "nothing switched");
+    // Held up and left: off 5 s after, whenever it began.
+    let off = passes(&w, &mut a, 20_000, HELD).expect("it sleeps");
+    assert!(
+        (SLEEP_AFTER_MS..=SLEEP_AFTER_MS + 50).contains(&off),
+        "{off}"
+    );
+    assert!(a.is_asleep());
+}
+
+#[test]
+fn the_light_off_rests_the_codec_at_once_unless_something_plays() {
+    let dark = |l: Look| Look { dark: true, ..l };
+    // Nothing plays: at the first pass in the dark.
+    let w = world(false);
+    let mut a = audio(&w);
+    a.up().unwrap();
+    assert_eq!(passes(&w, &mut a, 6_000, PLAYS), None);
+    assert_eq!(passes(&w, &mut a, 1_000, HELD), None);
+    assert_eq!(passes(&w, &mut a, 1_000, dark(HELD)), Some(50));
+    // Woken in the dark (a key's click): its quiet time, not at once.
+    a.up().unwrap();
+    assert_eq!(passes(&w, &mut a, 4_000, dark(HELD)), None);
+    assert!(passes(&w, &mut a, 2_000, dark(HELD)).is_some());
+    // A song plays: up all through, and between two songs.
+    a.up().unwrap();
+    assert_eq!(passes(&w, &mut a, 6_000, PLAYS), None);
+    let between = Look {
+        sounds: false,
+        ..PLAYS
+    };
+    assert_eq!(passes(&w, &mut a, 100, dark(between)), None);
+    assert_eq!(passes(&w, &mut a, 60_000, dark(PLAYS)), None);
+    assert!(a.is_up());
+}
+
+#[test]
+fn a_film_s_seek_keeps_the_codec_up_and_its_end_rests_it() {
+    let film = |l: Look| Look { film: true, ..l };
+    let w = world(false);
+    let mut a = audio(&w);
+    a.up().unwrap();
+    assert_eq!(passes(&w, &mut a, 40_000, film(PLAYS)), None);
+    // (kit 20's seek on the X51v: 1445 ms)
+    assert_eq!(passes(&w, &mut a, 1_450, film(HELD)), None);
+    assert_eq!(passes(&w, &mut a, 5_000, film(PLAYS)), None);
+    assert_eq!(passes(&w, &mut a, 1_000, HELD), Some(50), "shut");
+    // Shut for a song: the song has it.
+    a.up().unwrap();
+    assert_eq!(passes(&w, &mut a, 1_000, film(PLAYS)), None);
+    let song = Look {
+        sounds: false,
+        ..PLAYS
+    };
+    assert_eq!(passes(&w, &mut a, 200, song), None);
+}
+
 #[test]
 fn waking_from_sleep_needs_no_guard_and_no_link_restart() {
     let w = world(true);

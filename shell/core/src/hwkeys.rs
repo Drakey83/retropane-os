@@ -24,8 +24,8 @@ pub enum Typed {
     Arrow(Key),
     /// Enter: Done in a field, else the D-pad's centre.
     Enter,
-    /// A character (ASCII).
-    Char(u8),
+    /// A letter.
+    Char(char),
     /// Backspace.
     Delete,
     /// Tab: the next field, where the program has one.
@@ -52,6 +52,10 @@ const LEAVING: [&str; 5] = ["Done", "Cancel", "Back", "Close", "OK"];
 impl Shell {
     /// A keyboard's action.
     pub fn typed(&mut self, t: Typed) -> Action {
+        // (the on-screen keyboard's choices go as another keyboard types)
+        if !matches!(t, Typed::Arrow(_)) {
+            self.set_hold(None);
+        }
         let own_field = matches!(self.screen, Screen::KeyEntry | Screen::AddPlace);
         let field = self.kb_field().is_some();
         match t {
@@ -65,7 +69,9 @@ impl Shell {
             }
             Typed::Enter if field => self.kb_event(rp_app::Event::Done),
             Typed::Enter => self.input(Input::Key(Key::Enter)),
-            Typed::Char(c) if own_field => self.own_field(&[c], false),
+            Typed::Char(c) if own_field => {
+                self.own_field(c.encode_utf8(&mut [0; 4]).as_bytes(), false)
+            }
             Typed::Char(c) if field => self.kb_event(rp_app::Event::Char(c)),
             Typed::Delete if own_field => self.own_field(&[], true),
             Typed::Delete if field => self.kb_event(rp_app::Event::Delete),
@@ -90,7 +96,7 @@ impl Shell {
                     return self.own_field(text, false);
                 }
                 let mut a = Action::Nothing;
-                for &c in text {
+                for c in text.utf8_chunks().flat_map(|c| c.valid().chars()) {
                     a = self.kb_event(rp_app::Event::Char(c));
                 }
                 a
@@ -184,9 +190,9 @@ impl Shell {
     }
 
     /// Bytes typed into (or one deleted from) the shell's own field.
-    fn own_field(&mut self, bytes: &[u8], delete: bool) -> Action {
+    pub(crate) fn own_field(&mut self, bytes: &[u8], delete: bool) -> Action {
         if delete {
-            self.typed_n = self.typed_n.saturating_sub(1);
+            rp_app::words::rub(&self.typed, &mut self.typed_n);
         } else {
             self.type_bytes(bytes);
         }
@@ -254,20 +260,25 @@ mod tests {
         use rp_app::Event::{Char, Delete, Done, Shortcut};
         let mut s = with(true, "Done");
         for t in [
-            Typed::Char(b'h'),
-            Typed::Char(b'i'),
+            Typed::Char('h'),
+            Typed::Char('i'),
             Typed::Delete,
             Typed::Enter,
         ] {
             s.typed(t);
         }
-        assert_eq!(seen(), [Char(b'h'), Char(b'i'), Delete, Done]);
+        assert_eq!(seen(), [Char('h'), Char('i'), Delete, Done]);
         // Ctrl+V: nothing on the clipboard says so; then its text typed
         s.typed(Typed::Paste);
         assert!(seen().is_empty());
         *s.lent.clip.borrow_mut() = rp_app::Text::of(b"ok");
         s.typed(Typed::Paste);
-        assert_eq!(seen(), [Char(b'o'), Char(b'k')]);
+        assert_eq!(seen(), [Char('o'), Char('k')]);
+        // letters past ASCII go whole, typed or pasted (R1128)
+        *s.lent.clip.borrow_mut() = rp_app::Text::of("né".as_bytes());
+        s.typed(Typed::Paste);
+        s.typed(Typed::Char('ü'));
+        assert_eq!(seen(), [Char('n'), Char('é'), Char('ü')]);
         // Ctrl+C, X, Z: to the program
         for t in [Typed::Copy, Typed::Cut, Typed::Undo] {
             s.typed(t);
@@ -285,7 +296,7 @@ mod tests {
     #[test]
     fn with_no_field_letters_type_nothing_and_enter_is_the_dpads() {
         let mut s = with(false, "Done");
-        assert_eq!(s.typed(Typed::Char(b'x')), Action::Nothing);
+        assert_eq!(s.typed(Typed::Char('x')), Action::Nothing);
         assert_eq!(s.typed(Typed::Tab), Action::Nothing);
         s.typed(Typed::Enter);
         assert_eq!(seen(), [rp_app::Event::Key(rp_app::Key::Enter)]);

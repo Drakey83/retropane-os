@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// The main checkout's root, from a worktree's `.git` file (its text:
 /// `gitdir: <main>/.git/worktrees/<name>`); `None` for anything else.
-fn main_checkout(git_file: &str) -> Option<PathBuf> {
+pub(crate) fn main_checkout(git_file: &str) -> Option<PathBuf> {
     let dir = git_file.lines().next()?.strip_prefix("gitdir:")?.trim();
     let mut up = Path::new(dir).ancestors();
     // <main>/.git/worktrees/<name>: the name, "worktrees", ".git", main.
@@ -55,6 +55,12 @@ fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
         std::os::unix::fs::symlink(target, link)
     }
 }
+
+/// The `local/` folders the PC's tools read while the OS runs, not the
+/// build (not fingerprinted): the relay's map drawer opens its font there
+/// (xtask/src/usb.rs, `radar_layers.py`). Missing in a worktree, every
+/// place the map cache lacked was refused "no map drawn" (R1009).
+pub const RUN_DIRS: &[&str] = &["local/fonts"];
 
 /// In a worktree, links each of `dirs` (paths under the root, as
 /// `local/icons`) that is missing here and present in the main checkout.
@@ -157,6 +163,42 @@ pub fn remove_worktree(path: &Path, dirs: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every `local/` folder the relay reads (xtask/src/usb.rs, which runs
+    /// while the OS does) is linked into a worktree: a folder added there
+    /// and to neither list fails here, not as a refused map on the X51v
+    /// (R1009: `local/fonts`).
+    #[test]
+    fn every_local_folder_the_relay_reads_is_linked_into_a_worktree() {
+        let usb = include_str!("usb.rs");
+        let mut read = Vec::new();
+        let mut rest = usb;
+        while let Some(i) = rest.find("join(\"local\")") {
+            rest = &rest[i + "join(\"local\")".len()..];
+            let next = rest.trim_start().trim_start_matches('.');
+            if let Some(name) = next
+                .strip_prefix("join(\"")
+                .and_then(|n| n.split('"').next())
+                // (a folder: a file such as `weather-settings.bin` is the
+                // relay's own state, kept for each checkout)
+                && !name.contains('.')
+            {
+                read.push(format!("local/{name}"));
+            }
+        }
+        assert!(read.iter().any(|d| d == "local/fonts"), "{read:?}");
+        let linked: Vec<&str> = crate::local_input::DIRS
+            .iter()
+            .chain(RUN_DIRS)
+            .copied()
+            .collect();
+        for d in &read {
+            assert!(
+                linked.contains(&d.as_str()),
+                "{d} is read by the relay but not linked"
+            );
+        }
+    }
 
     #[test]
     fn unlinking_a_worktree_s_art_leaves_the_main_checkout_s_files() {

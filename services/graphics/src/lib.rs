@@ -62,6 +62,7 @@ use rp_vram_map::Pool;
 
 pub mod compose;
 mod fade;
+mod film;
 #[cfg(any(test, feature = "host"))]
 pub mod host;
 mod layer;
@@ -281,8 +282,11 @@ enum Job {
     TwoD,
     /// A 2D frame (no scene) done, its flip waiting for the scan to near
     /// the blanking (R115): queued since `since` (the service's clock).
+    /// `posted`: handed to the chip as a register list then (R610), which
+    /// makes it at line 643 by itself.
     Flip {
         since: u32,
+        posted: Option<u32>,
     },
     /// The 3D area waiting to start on screen 0, on screen, behind the scan
     /// at a scan line in `from..=to`. `prepared`: its lists written already
@@ -318,6 +322,10 @@ enum Job {
         from: u32,
         to: u32,
     },
+    /// The planes going back to one before a frame that needs them (an
+    /// opening in depth or the look's fade ended part-way), waiting for the
+    /// flip lines ([`Graphics::planes_clear`]).
+    Clear,
     /// A commit's 2D frame drawing ([`Graphics::frame_commit`]): once it
     /// lands it is kept aside (`aside`) or flipped with the layer.
     Commit {
@@ -343,7 +351,7 @@ pub struct Starts {
     pub screen1_cured: u32,
     /// Frames of a steady scene that outran the band they were planned
     /// for (seen still rendering past its slow side): each may have torn
-    /// for a refresh, and puts the spike rule back for eight frames.
+    /// for a refresh, and puts the spike rule back for [`rp_mbx3d_render::scan::GUARD`] frames.
     pub outran: u32,
     /// Frames on screen 0 whose carry into screen 1 was put off.
     pub carries_put_off: u32,
@@ -408,6 +416,15 @@ pub struct Starts {
     /// frame composed mid-opening ever lands on the shown screen, under
     /// the planes' picture of the screen before).
     pub shown_mid_depth: u32,
+    /// Looks at a 2D frame that found the engine still at it (V17: about
+    /// one per 200 us of each frame when polled, a missed wake's when its
+    /// end comes on the interrupt line).
+    pub two_d_looks: u32,
+    /// Of `flips_waited`, those the chip made itself (R610).
+    pub flips_posted: u32,
+    /// Posted flips the display never took, written by the CPU two
+    /// refreshes later (the first ends the posting).
+    pub flips_refused: u32,
 }
 
 /// How a scene frame starts (R20).
@@ -449,9 +466,19 @@ pub enum Step {
     Recovered,
 }
 
+/// The scan line a posted flip has surely landed by (taken at 643).
+const POSTED_BY: u32 = 644;
+
+/// The lines a few plane writes may begin on, for [`Graphics::reach_line`]
+/// (past 644: the next refresh's; `rp_drv_mbx_display::flip_start`).
+const FLIP_LINES: (u32, u32) = (rp_drv_mbx_display::FLIP_FROM, scan::X51V_60HZ.total + 1);
+
 /// How long to wait before looking at the 2D engine again (it has no
 /// prediction; a full-screen 2D frame takes milliseconds).
 const TWO_D_POLL_US: u32 = 200;
+/// The same when the engine's end wakes the caller itself (V17,
+/// `Mbx2dRenderer::end_on_line`): only what a missed interrupt could cost.
+const TWO_D_LINE_US: u32 = 2_000;
 /// How long before the blanking a 2D flip waits on the CPU (R115, the
 /// owner's go 2026-10-30 on `docs/research/sheets/r115-flip-without-waiting.md`):
 /// the flip waits for the blanking without the CPU until then, and the
@@ -573,6 +600,10 @@ pub struct Graphics<'a, R, M> {
     /// The page layer (ADR-0034 C4 as changed, L2).
     layer: layer::LayerRec,
     commits: Commits,
+    /// The video plane is a film's ([`Self::lend_plane`]).
+    plane_lent: bool,
+    /// ... or is asked for.
+    plane_wanted: bool,
     /// The look's cross-fade (R442 L4, [`Self::fade_begin`]).
     fade: Option<fade::Fade>,
     /// Tests: the copy (1 = the next) before which the hook runs (it makes
@@ -643,9 +674,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 flips_no_window: 0,
                 last_no_window_line: None,
                 shown_mid_depth: 0,
+                two_d_looks: 0,
+                flips_posted: 0,
+                flips_refused: 0,
             },
             layer: layer::LayerRec::default(),
             commits: Commits::default(),
+            plane_lent: false,
+            plane_wanted: false,
             fade: None,
             epoch: 0,
             #[cfg(test)]
@@ -803,7 +839,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         match self.job {
             Job::None => 0,
             Job::TwoD => 1,
-            Job::Flip { .. } => 2,
+            Job::Flip { .. } | Job::Clear => 2,
             Job::Armed { .. } => 3,
             Job::ThreeD => 4,
             Job::Aside { .. } => 5,
@@ -948,6 +984,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         self.job = Job::Flip {
             since: clock.now_us(),
+            posted: None,
         };
         self.poll_job(clock)
     }
@@ -981,22 +1018,64 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     }
 
     /// The held 2D frame (no scene) flipped once the scan is within
-    /// [`FLIP_LEAD_US`] of the blanking (the renderer's flip waits the
+    /// [`FLIP_LEAD_US`] of the flip lines (the renderer's flip waits the
     /// rest, at most that), else a wait until then: the CPU doesn't wait a
     /// refresh for it (R115). A clock with no measured scan flips at once,
     /// as before.
-    fn flip_2d<C: Clock>(&mut self, since: u32, clock: &mut C) -> Step {
-        if let Some(sc) = self.scan() {
-            let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);
-            let start = *rp_drv_mbx_display::BLANK_LINES.start();
-            let from = start.saturating_sub(lead);
-            let line = self.scan_line();
-            if !(from..=*rp_drv_mbx_display::BLANK_LINES.end()).contains(&line) {
+    ///
+    /// Better where the plane is alone (no layer, no fade, no opening in
+    /// depth) and the renderer has a list's place: the flip posted at once,
+    /// and the CPU asleep until the chip has made it (R610; no wait for the
+    /// blanking to spin through, and a late wake no longer slips a
+    /// refresh). The list lies off the die: no render is in flight here
+    /// (one job at a time), as ADR-0034 asks.
+    fn flip_2d<C: Clock>(&mut self, since: u32, posted: Option<u32>, clock: &mut C) -> Step {
+        let now = clock.now_us();
+        if let Some(at) = posted {
+            if self.two_d.flip_posted() {
+                if now.wrapping_sub(at) <= 2 * REFRESH_US {
+                    return Step::Wait(self.when_line(POSTED_BY, clock));
+                }
+                self.two_d.write_posted();
+                self.starts.flips_refused += 1;
+            } else {
+                self.starts.flips_posted += 1;
+            }
+        } else if self.scan().is_some()
+            && self.fade.is_none()
+            && self.no_layer()
+            && self.two_d.post_flip()
+        {
+            self.job = Job::Flip {
+                since,
+                posted: Some(now),
+            };
+            return Step::Wait(self.when_line(POSTED_BY, clock));
+        } else if let Some(sc) = self.scan() {
+            // An opening's first flip puts the video plane on: set up
+            // unseen as soon as the scan allows, apart from the flip, which
+            // is then like any other (set up just before it, a caller held
+            // up between the two spun a whole refresh on the CPU).
+            if !self.two_d.depth_place() {
+                let from = *rp_mbx_render::PLACE_FROM.start();
                 return Step::Wait(self.when_line(from, clock));
             }
+            if let Some(wait) = self.reach_line(FLIP_LINES.0, FLIP_LINES.1, clock) {
+                return wait;
+            }
+            // (put on again if the flip misses: it is the picture shown)
+            self.fade_rise();
+            if !self.two_d.try_flip() {
+                // Held up since the look at the line: the next refresh's.
+                let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);
+                let from = rp_drv_mbx_display::FLIP_FROM.saturating_sub(lead);
+                return Step::Wait(self.when_line(from, clock));
+            }
+        } else {
+            self.fade_rise();
+            self.two_d.flip();
         }
         self.job = Job::None;
-        self.two_d.flip();
         self.fade_flipped(clock);
         self.starts.flips_waited += 1;
         if clock.now_us().wrapping_sub(since) > REFRESH_US {
@@ -1725,6 +1804,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Err(Error::No3d);
         }
         // A scene's frames copy into the shown screen: no fade under it.
+        if self.job == Job::None && !self.planes_alone() {
+            self.job = Job::Clear;
+            return Err(Error::Busy);
+        }
         self.fade_frame(false);
         if self.job == Job::None {
             self.compose_yield();
@@ -1759,17 +1842,22 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     #[inline(never)]
     fn scene_room(&mut self) -> Result<(), Error> {
         let t = self.three_d.as_deref_mut().ok_or(Error::No3d)?;
-        let r = r3d::Renderer::new_in(
-            &mut self.pool,
-            8,
-            16,
-            rp_vram_map::PARAMS,
-            rp_vram_map::PM_TABLE,
-        )
-        .ok_or(Error::NoMemory)?;
+        // Built straight into its place, one expression: an `ok_or` on the
+        // renderer, or the scene made first and inserted after, each copied
+        // its ~6 KiB through the stack once more (os-slim F12: a 17 KB
+        // frame in the Thumb build, 85% of rp-today's stack).
         let s = t.scene.insert(Scene {
             owner: 0,
-            r,
+            r: match r3d::Renderer::new_in(
+                &mut self.pool,
+                8,
+                16,
+                rp_vram_map::PARAMS,
+                rp_vram_map::PM_TABLE,
+            ) {
+                Some(r) => r,
+                None => return Err(Error::NoMemory),
+            },
             x: 0,
             y: 0,
             w: 8,
@@ -1791,6 +1879,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         area: Rect,
         params: rp_vram_map::Region,
     ) -> Result<(), Error> {
+        self.core_free()?;
         let spill = self.lists_on_die;
         let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
             return Err(Error::No3d);
@@ -1978,7 +2067,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Err(Error::Busy);
         }
         // The look's fade draws its one frame under the old picture; any
-        // later frame ends it first (it would draw into that picture).
+        // later frame ends it first (it would draw into that picture), and
+        // so does any but its own frames an opening in depth: on the flip
+        // lines, slept to, the caller's frame then asked for again.
+        if !self.make_way(frame, clock) {
+            self.seed = seed;
+            return Err(Error::Busy);
+        }
         self.fade_frame(true);
         // A carry put off, and the scene has no frame of its own coming:
         // screen 1 level before 2D draws into it.
@@ -1999,7 +2094,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // An app opening in depth needs the video plane: free unless the
         // page layer, a scene or the look's fade has it (then its frames
         // land at once).
-        let free = self.layer().is_none() && self.open().is_none() && self.fade.is_none();
+        let free = self.no_layer() && self.open().is_none() && self.fade.is_none();
         self.two_d.allow_depth(free);
         let t0 = self.row_ticks()();
         self.two_d.draw(frame);
@@ -2256,11 +2351,20 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 let planned = core::mem::take(&mut self.planned_slow);
                 if planned != 0 && st.running_us > planned {
                     self.starts.outran += 1;
-                    self.spike_guard = 8;
+                    self.spike_guard = scan::GUARD;
                 }
             }
             Poll::Recovered => self.sched.reset(),
             Poll::Wait(_) | Poll::Idle => {}
+        }
+    }
+
+    /// Microseconds until the next look at a 2D frame in flight.
+    pub(crate) fn two_d_wait(&self) -> u32 {
+        if self.two_d.ends_on_line() {
+            TWO_D_LINE_US
+        } else {
+            TWO_D_POLL_US
         }
     }
 
@@ -2272,13 +2376,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     fn poll_job<C: Clock>(&mut self, clock: &mut C) -> Step {
         match self.job {
             Job::None => Step::Idle,
+            Job::Clear => self.clear_poll(clock),
             Job::Compose { at } => self.compose_landed(at, clock),
             Job::Commit { aside } => match self.commit_landed(aside) {
                 Some(true) => Step::Idle,
                 Some(false) => Step::Recovered,
                 None => Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US)),
             },
-            Job::Flip { since } => self.flip_2d(since, clock),
+            Job::Flip { since, posted } => self.flip_2d(since, posted, clock),
             Job::TwoD => {
                 let Some(at) = self.two_d.landed() else {
                     let done = self.two_d.poll();
@@ -2295,7 +2400,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                         self.job = Job::None;
                         Step::Idle
                     } else {
-                        Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US))
+                        self.starts.two_d_looks = self.starts.two_d_looks.wrapping_add(1);
+                        Step::Wait(clock.now_us().wrapping_add(self.two_d_wait()))
                     };
                 };
                 let mut drawn = [Rect::default(); MAX_DIRTY];

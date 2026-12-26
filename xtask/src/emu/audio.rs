@@ -869,6 +869,13 @@ pub fn boot_loader_audio_s2(root: &Path) -> Result<(), String> {
         format!("wav,id=snd,path={wav_path}{WAV_VOICE}"),
         "-machine".into(),
         "audiodev=snd".into(),
+        // Guest time from instructions, as today-sound's: on the host's
+        // clock a busy PC's stalls (up to 1.4 s) read as the mixer's late
+        // wakes, before and after a change alike (2026-12-25). 4 ns an
+        // instruction, slower than the X51v: at 1 ns this image, which
+        // polls and never sleeps, ran 45 times slower than real time.
+        "-icount".into(),
+        "shift=2,sleep=off".into(),
     ]);
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     let check = || -> Result<(), String> {
@@ -881,7 +888,7 @@ pub fn boot_loader_audio_s2(root: &Path) -> Result<(), String> {
         let rates = mon.query("qom-get /machine i2s-rates")?.contains("true");
         let mut qmp = crate::screen::Qmp::connect(port + 1)?;
         s.write_all(&frame).map_err(|e| e.to_string())?;
-        usb_read_line(&mut s, "RPL OK sha256 ", 15)?;
+        usb_read_line(&mut s, "RPL OK sha256 ", 60)?;
         // Test 2 waits up to 30 s for each tap from ~8 s into the run.
         let centre = (0x4000, 0x4000);
         guest_hold(&mut mon, 12000, "audio-s2")?;
@@ -891,7 +898,7 @@ pub fn boot_loader_audio_s2(root: &Path) -> Result<(), String> {
             qmp.touch(None)?;
             guest_hold(&mut mon, 3000, "audio-s2")?;
         }
-        let log = usb_read_until(&mut s, "RPL END", 180)?;
+        let log = usb_read_until(&mut s, "RPL END", 1400)?;
         for want in [
             "RetroPane audio S2: the mixer (44.1 kHz",
             "TEST 1: TWO NOTES",
@@ -1056,7 +1063,7 @@ pub fn boot_loader_audio_s2(root: &Path) -> Result<(), String> {
             input: None,
             during: Some(&check),
             then: None,
-            timeout: Duration::from_secs(240),
+            timeout: Duration::from_secs(1500),
         },
     )?;
     let clicks_played = clicks_seen.into_inner();
@@ -1699,6 +1706,12 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
     let pe = release.join("rp-app-music.pe");
     let music = std::fs::read(&pe).map_err(|e| format!("{name}: {}: {e}", pe.display()))?;
     for (part, data) in super::apps::card_parts("APMUS", &music) {
+        super::loader::card_put(&sd, &part, &data, name)?;
+    }
+    // the decoders' program (os-slim F5): the song plays through it
+    let pe = release.join("rp-decode.pe");
+    let decoders = std::fs::read(&pe).map_err(|e| format!("{name}: {}: {e}", pe.display()))?;
+    for (part, data) in super::apps::card_parts(crate::usb::DECODERS, &decoders) {
         super::loader::card_put(&sd, &part, &data, name)?;
     }
     if hs {

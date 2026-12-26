@@ -270,6 +270,36 @@ impl Ring {
         Some(r)
     }
 
+    /// One face given back, the last thing to go (a film whose frames fit
+    /// nowhere else): how many. They come back from the card, or are drawn
+    /// again behind Today.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(super) fn face_lend(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) -> u32 {
+        if self.open {
+            return 0;
+        }
+        if let Some((_, _, h)) = self.loading.take() {
+            let _ = gfx.free(self.c, h);
+        }
+        (self.load_from, self.saving) = (Some(0), None);
+        // (one the recorder still reads out stays)
+        let owed = self.rec_owed;
+        let Some(k) = (0..rp_ring::PAGES).rfind(|&k| owed & 1 << k == 0 && self.faces[k].is_some())
+        else {
+            return 0;
+        };
+        self.notes.face(k, |m| &mut m.gone);
+        self.faces[k]
+            .take()
+            .map_or(0, |h| u32::from(gfx.free(self.c, h).is_ok()))
+    }
+
+    /// What the ring holds of the 2700G's memory (bytes).
+    pub(super) fn holds(&self, gfx: &Graphics<'static, Mmio, Vram>) -> u32 {
+        gfx.used(self.c)
+    }
+
     /// The glow, the focus glow and the plain cards made (again: what
     /// was there before freed first); the faces dropped, each made
     /// again as its page is next shown.
@@ -352,7 +382,7 @@ impl Ring {
             self.light = light;
             self.apps.look_changed();
             self.make(gfx);
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "carousel: made for the {} look, the faces to be drawn again",
                 if light { "light" } else { "dark" }
@@ -380,10 +410,12 @@ impl Ring {
                 .fold(0u8, |m, k| m | 1 << k);
             if held != 0 {
                 self.stale |= held;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "carousel: the glass changed (shade {} transparency {} streaks {}): the faces to be taken again",
-                    g[0], g[1], g[2]
+                    g[0],
+                    g[1],
+                    g[2]
                 );
             }
         }
@@ -401,7 +433,7 @@ impl Ring {
                 .fold(0u8, |m, k| m | 1 << k);
             if held != 0 {
                 self.stale |= held;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "carousel: the radios changed: the faces to be taken again"
                 );
@@ -414,7 +446,7 @@ impl Ring {
         if self.epoch != gfx.memory_epoch() {
             self.apps.forget();
             self.make(gfx);
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "carousel: the 2700G came back from a game: its glow and cards made again, the faces to be taken again"
             );
@@ -453,11 +485,11 @@ impl Ring {
         };
         self.faces[card] = face;
         let Some(face) = face else {
-            let _ = writeln!(RunLog, "carousel: card {card}'s face: no room");
+            let _ = rp_logln!(RunLog, "carousel: card {card}'s face: no room");
             return false;
         };
         let Some(band) = self.band else {
-            let _ = writeln!(RunLog, "carousel: card {card}'s face: no band");
+            let _ = rp_logln!(RunLog, "carousel: card {card}'s face: no band");
             return false;
         };
         // Two bands of 288 rows (the window's 564 and the 12 under
@@ -488,10 +520,10 @@ impl Ring {
         let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
         match r {
             Ok(()) => {
-                let _ = writeln!(RunLog, "carousel: card {card}'s face taken in {us} us");
+                let _ = rp_logln!(RunLog, "carousel: card {card}'s face taken in {us} us");
             }
             Err(e) => {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "carousel: card {card}'s face refused ({e:?}) in {us} us"
                 );
@@ -546,7 +578,7 @@ impl Ring {
                 match gfx.picture_texture(c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS) {
                     Ok(h) => self.loading = Some((k, 0, h)),
                     Err(e) => {
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "carousel: card {k}'s face from the card: no room ({e:?})"
                         );
@@ -569,7 +601,7 @@ impl Ring {
                     self.stale |= 1 << k;
                     self.drawn = None;
                     self.load_from = Some(k + 1);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "carousel: card {k}'s face from the card ({} look), its last piece in {} us",
                         if light { "light" } else { "dark" },
@@ -579,7 +611,7 @@ impl Ring {
                 Err(e) => {
                     let _ = gfx.free(c, h);
                     self.load_from = Some(k + 1);
-                    let _ = writeln!(RunLog, "carousel: card {k}'s face from the card: {e}");
+                    let _ = rp_logln!(RunLog, "carousel: card {k}'s face from the card: {e}");
                 }
             }
             return true;
@@ -596,7 +628,7 @@ impl Ring {
                 return true;
             }
             if let Err(e) = fc::mark(card, kept, light, k, false) {
-                let _ = writeln!(RunLog, "carousel: card {k}'s face to the card: {e}");
+                let _ = rp_logln!(RunLog, "carousel: card {k}'s face to the card: {e}");
                 return true;
             }
             self.saving = Some((k, 0));
@@ -618,7 +650,7 @@ impl Ring {
             Ok(()) if piece + 1 < fc::PIECES => self.saving = Some((k, piece + 1)),
             Ok(()) => {
                 let r = fc::mark(card, kept, light, k, true);
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "carousel: card {k}'s face to the card ({} look){}, its last piece in {} us",
                     if light { "light" } else { "dark" },
@@ -627,7 +659,7 @@ impl Ring {
                 );
             }
             Err(e) => {
-                let _ = writeln!(RunLog, "carousel: card {k}'s face to the card: {e}");
+                let _ = rp_logln!(RunLog, "carousel: card {k}'s face to the card: {e}");
             }
         }
         true
@@ -665,7 +697,7 @@ impl Ring {
                 // scan, so the log names both).
                 let st = gfx.starts();
                 let (b, s1, h) = self.started;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "carousel: closed ({}), {} frames, {} us apart (mean), longest {} us; behind the scan {}, via screen 1 {}, held {}, outran plan {}; last render {:?} us, band plan {} us, whole copy {} us",
                     if self.light { "light" } else { "dark" },
@@ -683,14 +715,14 @@ impl Ring {
                 // K9: where the renders' time goes, on the die (screen 0
                 // behind the scan) against SDRAM (screen 1), the run so far
                 let [(d, dn), (m, mn)] = st.render_by_target;
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "carousel: renders so far, on the die {} us on average of {dn}, into screen 1 in SDRAM {} us of {mn}",
                     d / dn.max(1),
                     m / mn.max(1)
                 );
                 let k = (self.frames as usize).min(self.renders.len());
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "carousel: each frame's last render (ms) {:?}",
                     &self.renders[..k]
@@ -708,6 +740,10 @@ impl Ring {
             return false;
         }
         if !self.open {
+            // (an opening or the look's fade ended first, slept to)
+            if !gfx.planes_clear(clock) {
+                return self.drawn != Some(v);
+            }
             // Today is on the screen as the swipe starts: its face.
             // Opened from a page's orb, the screen is still that page.
             if !core::mem::take(&mut self.left_page) {
@@ -726,14 +762,14 @@ impl Ring {
                     self.started = (st.behind, st.screen1, st.held);
                     self.outran = st.outran;
                     let faces = self.faces.iter().filter(|f| f.is_some()).count();
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "carousel: opened, {faces} of {} cards with their faces",
                         rp_ring::PAGES
                     );
                 }
                 Err(e) => {
-                    let _ = writeln!(RunLog, "carousel: the scene refused ({e:?})");
+                    let _ = rp_logln!(RunLog, "carousel: the scene refused ({e:?})");
                     self.refused = true;
                     return false;
                 }
@@ -1009,7 +1045,7 @@ pub(super) fn patch_hourly(
             d.1 = pick;
         }
     });
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "page 1: hour {pick} patched in place ({}{px} px) in {} us",
         if cards { "the card too, " } else { "" },
@@ -1099,7 +1135,7 @@ pub(super) fn page_begin(
         Ok(h) => {
             let n = page_refused(tab, |_| 0);
             if n > 1 {
-                let _ = writeln!(RunLog, "page {tab}: a picture again after {n} refusals");
+                let _ = rp_logln!(RunLog, "page {tab}: a picture again after {n} refusals");
             }
             h
         }
@@ -1109,7 +1145,7 @@ pub(super) fn page_begin(
             // count when it ends.
             let n = page_refused(tab, |n| n.saturating_add(1));
             if n == 0 {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "page {tab}: no picture ({e:?}), its repeats counted"
                 );
@@ -1254,7 +1290,7 @@ pub(super) fn page_end(job: &PageJob, shell: &mut Shell) -> Page {
         let pick = shell.hour_picked();
         HOURLY_DRAWN.with(|d| *d = (pick, pick));
     }
-    let _ = writeln!(
+    let _ = rp_logln!(
         RunLog,
         "page {}: its picture (480 x {}, {}) drawn by the CPU in {} us, written in {} us",
         job.tab,
@@ -1407,7 +1443,7 @@ pub(super) fn pack_file_pass(
             ls.def_failed = ls.def_index.is_none();
             ls.def_on_card = !ls.def_failed;
             maker.forget();
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "icons: the default pack {} ({got} bytes from the {} card in {} us, kept in RAM)",
                 if ls.def_failed { "not usable" } else { "read" },
@@ -1472,7 +1508,7 @@ fn unseen_page(
                 true
             }
             Err(e) => {
-                let _ = writeln!(RunLog, "a screen behind Today not composed ({e:?})");
+                let _ = rp_logln!(RunLog, "a screen behind Today not composed ({e:?})");
                 false
             }
         };
@@ -1505,7 +1541,7 @@ pub(super) fn still_pass(
         let t0 = rt::ticks();
         if rp_today::keep_graph(shell, pics, &mut ls.graph_key) {
             ls.pages_check = true;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "graph: Hourly's line painted again in {} us",
                 rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -1616,7 +1652,7 @@ pub(super) fn still_pass(
             // show): one line for it, not one a pass (a line a
             // pass filled the 64 KiB log, emu-today 2026-10-31).
             if batch.made > 0 || batch.missing > 0 {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "icons: {} made, {} missing in {} passes, {} us (slowest {} us: inflate {}, shrink {}; {} inflates; {} of {} slots){}",
                     batch.made,
@@ -1699,7 +1735,7 @@ pub(super) fn plane_pass(
                     ls.trace_end = None;
                     ls.trace_on = true;
                     ls.trace_tail = 30;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "open {opens}: Reveal, the page gliding on its layer, screen 0 inside the window"
                     );
@@ -1715,7 +1751,7 @@ pub(super) fn plane_pass(
                     // os-0033 on the X51v counted 1.4 s waiting on a card
                     // answer after the glide into its "~6 fps")
                     let glide: u32 = ls.reveal_gaps[..ls.reveal_n].iter().sum();
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "open: {now_ms} ms, Reveal done: {n} commits in {ms} ms, the glide's {} at ~{} fps, the app on its own planes",
                         ls.reveal_n + 1,
@@ -1728,7 +1764,7 @@ pub(super) fn plane_pass(
                         ls.reveal_split,
                     );
                     let n = ls.reveal_eng[6].max(1);
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "open: the Reveal's {} frames on the 2D renderer, each on average: engine {} us, waited {} us, {} rectangles, {} px copied, {} blended, {} converted (R777)",
                         ls.reveal_eng[6],
@@ -1794,7 +1830,7 @@ pub(super) fn plane_pass(
                                 },
                             );
                             ls.page_light[i] = Some(shell.light());
-                            let _ = writeln!(
+                            let _ = rp_logln!(
                                 RunLog,
                                 "page {i}: made again in the look shown before it was handed over ({} us)",
                                 rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -1816,7 +1852,7 @@ pub(super) fn plane_pass(
                             }
                             ls.planes_lost = true;
                             shell.use_planes(false);
-                            let _ = writeln!(
+                            let _ = rp_logln!(
                                 RunLog,
                                 "plane path: off, page {i} not held (no room): the pages on screen 0"
                             );
@@ -1863,7 +1899,7 @@ pub(super) fn plane_pass(
                     if let Some((h, _)) = pages[i] {
                         *commit = Some((Some(page_state(h, v)), false, true));
                         ls.retire = old.map(|(h, _)| h);
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "page {i}: made again in the look shown under the layer, one commit with the chrome ({} us)",
                             rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -1983,7 +2019,7 @@ pub(super) fn plane_pass(
                             pages[i] = page_end(&job, shell);
                             ls.page_light[i] = (light == shell.light()).then_some(light);
                             ls.pages_lent &= !(1 << i);
-                            let _ = writeln!(
+                            let _ = rp_logln!(
                                 RunLog,
                                 "page {i}: made again ahead while still, a piece a pass ({} cut to the slice), {} us from its start",
                                 job.pieces,
@@ -2160,14 +2196,14 @@ pub(super) fn plane_pass(
                             l.kept = true;
                         }
                         shell.today_composed(frame);
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "today: composed ahead into its kept picture at {now_ms} ms ({} us of CPU)",
                             rt::ticks().wrapping_sub(t0) / 13 * 4
                         );
                     }
                     Err(e) => {
-                        let _ = writeln!(RunLog, "today: not composed ahead ({e:?})");
+                        let _ = rp_logln!(RunLog, "today: not composed ahead ({e:?})");
                     }
                 }
             }
@@ -2215,7 +2251,7 @@ pub(super) fn plane_pass(
                     let fc = ls.face_card.get_or_insert_with(|| {
                         rp_today::cardread::with(|s| rp_today::facecard::open(c, *start, s))
                             .map_err(|e| {
-                                let _ = writeln!(RunLog, "carousel: no faces on the card ({e})");
+                                let _ = rp_logln!(RunLog, "carousel: no faces on the card ({e})");
                             })
                             .ok()
                     });
@@ -2306,7 +2342,7 @@ pub(super) fn plane_pass(
                         if !done && let Some(r) = ls.ring3d.as_mut() {
                             r.card_failed(n);
                         }
-                        let _ = writeln!(
+                        let _ = rp_logln!(
                             RunLog,
                             "switcher: app {n}'s card {} behind Today in {} us",
                             if done { "drawn" } else { "not drawn" },
@@ -2335,7 +2371,7 @@ pub(super) fn plane_pass(
                         ls.warm.failed |= 1 << k;
                     }
                     ls.warm.card = None;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "carousel: card {k}'s face drawn behind Today {} ms after its page was held{}, in {} us",
                         now_ms.saturating_sub(since),

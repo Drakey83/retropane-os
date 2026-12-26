@@ -44,6 +44,9 @@ pub struct Samples {
     /// a mark ([`SLOW_MARK`]).
     pub keep: u32,
     pub slow_us: u32,
+    /// R1044 (`RPFRAME1` after the samples): each frame's end, as (the
+    /// samples taken when it ended, its microseconds).
+    pub frames: Vec<(u32, u32)>,
 }
 
 const MAGIC: &[u8; 8] = b"RPSAMP1\0";
@@ -53,6 +56,10 @@ const HEAD2: usize = 8 + 4 * 10;
 /// A slow frame's mark (`rt::SAMPLE_SLOW_MARK`): its second word the
 /// frame's samples (low 16 bits) and milliseconds (high 16).
 const SLOW_MARK: u32 = 0xFFFF_FFFF;
+/// R1044: the frames' table after the samples (`gfx::SampleFrames`).
+const FRAMES_MAGIC: &[u8; 8] = b"RPFRAME1";
+/// The owner's floor: a frame over this is under 30 fps (2026-12-22).
+const FLOOR_US: u32 = 33_333;
 
 /// The file's samples, or why it is not one.
 pub fn parse(bytes: &[u8]) -> Result<Samples, String> {
@@ -65,6 +72,31 @@ pub fn parse(bytes: &[u8]) -> Result<Samples, String> {
     let at = [word(3), word(4), word(5), word(6), word(7)];
     let (keep, slow_us) = if two { (word(8), word(9)) } else { (0, 0) };
     let body = &bytes[if two { HEAD2 } else { HEAD }..];
+    let (body, frames) = match body.get(taken * 8..) {
+        Some(tail) if tail.len() >= 16 && &tail[..8] == FRAMES_MAGIC => {
+            let k = u32::from_le_bytes(tail[8..12].try_into().unwrap()) as usize;
+            let table = &tail[16..];
+            if table.len() != k * 8 {
+                return Err(format!(
+                    "the frames' table says {k} frames, the file holds {} bytes of them",
+                    table.len()
+                ));
+            }
+            let frames = table
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| {
+                    (
+                        u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                        u32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+                    )
+                })
+                .collect();
+            (&body[..taken * 8], frames)
+        }
+        _ => (body, Vec::new()),
+    };
     if body.len() != taken * 8 {
         return Err(format!(
             "the header says {taken} samples, the file holds {} bytes of them",
@@ -89,6 +121,7 @@ pub fn parse(bytes: &[u8]) -> Result<Samples, String> {
         pairs,
         keep,
         slow_us,
+        frames,
     })
 }
 
@@ -305,7 +338,119 @@ pub fn report(s: &Samples, code: &Code, top: usize) -> String {
             }
         }
     }
+    if !s.frames.is_empty() {
+        by_frame(&mut out, s, code, at(3), at(4), top);
+    }
     out
+}
+
+/// R1044: the play's frames, each with its own samples (the samples taken
+/// between its start and its end): the frames over the floor against the
+/// rest, each function's milliseconds a frame in both, sorted by what the
+/// slow frames spend more; then the slowest frames one by one.
+fn by_frame(out: &mut String, s: &Samples, code: &Code, from: u32, to: u32, top: usize) {
+    let each_us = 1_000_000 / u64::from(s.hz.max(1));
+    // each frame's samples: [the last frame's end, its end), in the play
+    let mut frames = Vec::new();
+    let mut start = 0u32;
+    for (i, &(end, us)) in s.frames.iter().enumerate() {
+        let end = end.min(s.pairs.len() as u32);
+        // the first frame's time is no frame's (the game's start)
+        if i > 0 && start >= from && end <= to && end > start {
+            frames.push((start as usize, end as usize, us));
+        }
+        start = end;
+    }
+    if frames.is_empty() {
+        return;
+    }
+    let (slow, fast): (Vec<_>, Vec<_>) = frames.iter().partition(|f| f.2 > FLOOR_US);
+    let mean = |fs: &[&(usize, usize, u32)]| {
+        fs.iter().map(|f| u64::from(f.2)).sum::<u64>() / (fs.len() as u64).max(1)
+    };
+    let worst = frames.iter().map(|f| f.2).max().unwrap_or(0);
+    let _ = writeln!(
+        out,
+        "\n== the play by frame (R1044): {} frames, {} over {:.1} ms ({:.0}%), the slowest {:.1} ms; a slow frame {:.1} ms on average, the others {:.1} ms",
+        frames.len(),
+        slow.len(),
+        f64::from(FLOOR_US) / 1000.0,
+        100.0 * slow.len() as f64 / frames.len() as f64,
+        f64::from(worst) / 1000.0,
+        mean(&slow) as f64 / 1000.0,
+        mean(&fast) as f64 / 1000.0
+    );
+    // each function's samples in each group
+    let count = |fs: &[&(usize, usize, u32)]| {
+        let mut m: HashMap<String, u64> = HashMap::new();
+        for f in fs {
+            for &(pc, _) in &s.pairs[f.0..f.1] {
+                *m.entry(code.name(pc)).or_default() += 1;
+            }
+        }
+        m
+    };
+    let (cs, cf) = (count(&slow), count(&fast));
+    // the sampler's real rate, from the frames themselves (Game Mode's
+    // kernel sampler ran ~1,750 a second when asked for 1,000, run
+    // today-0250): each function's share of the frames' own time
+    let sampled: usize = frames.iter().map(|f| f.1 - f.0).sum();
+    let timed: u64 = frames.iter().map(|f| u64::from(f.2)).sum();
+    let each_us = if sampled > 0 {
+        timed as f64 / sampled as f64
+    } else {
+        each_us as f64
+    };
+    let _ = writeln!(
+        out,
+        "the sampler's rate in these frames: {:.0} a second",
+        1e6 / each_us
+    );
+    let per = |k: u64, n: usize| k as f64 * each_us / 1000.0 / (n.max(1) as f64);
+    let mut names: Vec<&String> = cs.keys().chain(cf.keys()).collect();
+    names.sort();
+    names.dedup();
+    let mut rows: Vec<(f64, f64, &String)> = names
+        .into_iter()
+        .map(|n| {
+            (
+                per(cs.get(n).copied().unwrap_or(0), slow.len()),
+                per(cf.get(n).copied().unwrap_or(0), fast.len()),
+                n,
+            )
+        })
+        .collect();
+    rows.sort_by(|a, b| (b.0 - b.1).total_cmp(&(a.0 - a.1)).then(a.2.cmp(b.2)));
+    let (ss, sf): (f64, f64) = (
+        rows.iter().map(|r| r.0).sum(),
+        rows.iter().map(|r| r.1).sum(),
+    );
+    let _ = writeln!(
+        out,
+        "sampled ms a frame: {ss:.1} in a slow frame, {sf:.1} in the others; what the slow frames spend more, ms a frame (slow, others, more):"
+    );
+    for (a, b, n) in rows.iter().take(top) {
+        let _ = writeln!(out, "  {a:6.2} {b:6.2} {:+6.2}  {n}", a - b);
+    }
+    // RETROPANE_PROFILE_FRAMES=N: the N slowest frames, each by itself
+    let each: usize = std::env::var("RETROPANE_PROFILE_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    let mut worst: Vec<&(usize, usize, u32)> = frames.iter().collect();
+    worst.sort_by_key(|f| core::cmp::Reverse(f.2));
+    worst.truncate(each);
+    worst.sort_by_key(|f| f.0);
+    for f in worst {
+        let _ = writeln!(
+            out,
+            "\n== one frame of the play: {:.1} ms, {} samples, from sample {}",
+            f64::from(f.2) / 1000.0,
+            f.1 - f.0,
+            f.0
+        );
+        profile(out, &s.pairs[f.0..f.1], code, top.min(12));
+    }
 }
 
 /// One part's modules, helpers' share and functions most sampled.
@@ -437,6 +582,7 @@ mod tests {
                 pairs: pairs.to_vec(),
                 keep: 0,
                 slow_us: 0,
+                frames: Vec::new(),
             }
         );
         assert!(parse(&b[..b.len() - 1]).is_err(), "a sample cut short");
@@ -445,6 +591,55 @@ mod tests {
         let mut wrong = b.clone();
         wrong[0] = b'X';
         assert!(parse(&wrong).is_err());
+    }
+
+    #[test]
+    fn the_play_is_split_by_frame_and_the_slow_frames_extra_is_named() {
+        let code = Code::of(vec![(
+            "engine",
+            vec![
+                sym(0x1000, 0x100, "SV_Physics"),
+                sym(0x2000, 0x100, "R_Draw"),
+            ],
+        )]);
+        // the play from sample 1: a first frame (no frame's time), then a
+        // fast frame of 2 draws and a slow one of 2 draws and 3 physics
+        let pairs = [
+            (0x2000, 0),
+            (0x2004, 0),
+            (0x2004, 0),
+            (0x2004, 0),
+            (0x2004, 0),
+            (0x1004, 0),
+            (0x1004, 0),
+            (0x1004, 0),
+        ];
+        let mut b = file(1000, 0, [0, 0, 0, 1, 8], &pairs);
+        let frames = [(1u32, 9_000u32), (3, 30_000), (8, 40_000)];
+        b.extend_from_slice(FRAMES_MAGIC);
+        b.extend_from_slice(&(frames.len() as u32).to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        for (t, us) in frames {
+            b.extend_from_slice(&t.to_le_bytes());
+            b.extend_from_slice(&us.to_le_bytes());
+        }
+        let s = parse(&b).unwrap();
+        assert_eq!(s.frames, frames.to_vec());
+        let r = report(&s, &code, 10);
+        assert!(
+            r.contains("2 frames, 1 over 33.3 ms (50%), the slowest 40.0 ms"),
+            "{r}"
+        );
+        // 7 samples in 70 ms of frames: one each 10 ms
+        assert!(
+            r.contains("the sampler's rate in these frames: 100 a second"),
+            "{r}"
+        );
+        assert!(r.contains("30.00   0.00 +30.00  engine: SV_Physics"), "{r}");
+        assert!(r.contains("20.00  20.00  +0.00  engine: R_Draw"), "{r}");
+        let mut short = b.clone();
+        short.pop();
+        assert!(parse(&short).is_err(), "a frames' table cut short");
     }
 
     #[test]

@@ -515,12 +515,12 @@ pub fn remove_pages(store: &mut Store<'_>, id: u32) {
     }
 }
 
-/// Whether any line of note `id` holds `q`, whatever its capitals.
+/// Whether any line of note `id` holds `q`, accents and capitals the same.
 #[must_use]
 pub fn holds(store: &Store<'_>, id: u32, q: &[u8]) -> bool {
     let mut found = false;
     for_lines(store, id, &mut |_, l| {
-        found = l.len() >= q.len() && l.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q));
+        found = rp_app::words::find(l, q).is_some();
         !found
     });
     found

@@ -113,6 +113,32 @@ ports, behind the owner's own security layers (never downloaded from it
 directly). Every file is also signed and checked on the device before
 install, so even the host isn't trusted. Open: how updates are offered.
 
+**Downloads are for everyone, and nobody reaches the NAS (the owner,
+2026-10-16, his words found again 2026-12-25).** The idea began there: "SD
+program/functionality expansion pack idea, DOOM/Heratic/Quake ports )that
+can also be downloaded from the same location". On hosting: "I am not that
+dumb that I would let people directly download from my NAS, that's why i
+just said "host", I figured there would be some layers of security
+obfuscation." And 2026-12-25: "we talked about having a secure way for
+people to even ba able to download it without needing to have a direct
+access to my NAS directory". **The public side is
+GitHub, his pick** (2026-12-25: "use GitHub for the store downloads, record
+that as my pick"): his NAS keeps the master copies, signed copies go out to
+a public page on GitHub that holds only finished packs, and nothing from
+the internet reaches in to the NAS. The Axim's store lists and downloads
+from there and checks his signature before installing, so the host is never
+trusted and can change later. Only what we may share goes there, never game
+files. Open: the account (it shows in public), and whether the X51v can
+download from GitHub itself. Nothing is created or published until he says.
+Only the owner adds to the store (2026-12-25: "Im no allowing other people
+to provide Add-ons. it will just be me adding things to the app store"):
+one publisher, one signing key. Icon packs other people make go through him
+(the same day): "their own icon packs that they would give to me, id sign
+off on and upload to the store front". A user's own icon pack on their own card
+(R156) is outside the store and stays.
+The full-screen store app (R1137) is the front of this same pack, not a
+new idea.
+
 ## 6. Game ports built for RetroPane's GPU driver
 
 Custom ports of the GPL engines, written for the best performance on
@@ -649,12 +675,49 @@ components are open source under BSD, MIT or Apache 2.0 depending on the part, f
 fork or build on; `tsnet`, the library that embeds Tailscale in a program, is Go, so
 it can help the PC or home-server side but cannot run on the Axim.
 
+**Asked for whole (owner, 2026-12-25, R1145):** "I want LegacySync pc app have
+Tailscale intagrated into it so that you can turn on and off your Tailscale from
+it, and then the same for the LegacySync PDA app, Taliscale VPN should be able to
+be turned on and off for the entire PDA so that all of the internet network can be
+tunneled through it"; and "I really want it to be possible to make it so the
+Taliscale app is not needed at all". So way C is wanted now, with these additions:
+
+- **The PC, no Tailscale app:** LegacySync holds its own node. Tailscale offers
+  two libraries for it: `tsnet` (Go, its documents: no root rights, no daemon)
+  and `tailscale-rs` (Rust, its own, called experimental: read its audit warning
+  before choosing it). Such a node carries LegacySync's and the Axim's traffic;
+  the PC's other programs go through Tailscale only with a network driver and
+  administrator rights, or through the official app where it is installed, which
+  LegacySync's switch then turns on and off. Never two nodes' settings mixed.
+- **The Axim, one switch for everything:** in the LegacySync app; while on, every
+  connection (Wi-Fi's or the dock's) goes into the tunnel and out to the internet
+  at the PC's node (an exit node). Off by accident must not leak: a tunnel that
+  drops stops the traffic and says so, unless he chooses otherwise.
+- **His picks (2026-12-25):** the PC's switch covers LegacySync and the Axim, no
+  Tailscale app, "but I also want the AXIM to be able to connect to my vpn
+  through Tailscale app"; and the Axim is a **real Tailscale device** (way C at
+  once, not through LegacySync's sealed link first). So its way out is any exit
+  node of his tailnet: LegacySync's own node, or a PC with the official app.
+  A dropped tunnel stops everything and says so (his pick, the same day).
+  When it is on: a plain switch, and an "Automatic away from home" setting that
+  starts off (his pick, the same day).
+  The PC's switch: a key on LegacySync's first page (his pick, B), its shield lit
+  when on and gray when off; sign-in and the status in Settings.
+- **To prove first:** that an embedded node can be an exit node (search results
+  show forks doing it, no Tailscale document found); the Axim's RAM, speed and
+  battery with every byte encrypted; that it fits in ROM.
+- **Terms (searched 2026-12-25, search summaries, not the full text; not legal
+  advice):** the client code is BSD; the terms define "Integrations", software
+  that embeds Tailscale's functions, so embedding is foreseen; no rule for or
+  against a third-party client was found. Tailscale is asked before release, and
+  its name and logo are not used as ours. Headscale is the fallback.
+
 **Security rules specific to this** ([security.md](../security.md)):
 the device's key lives in the encrypted store; the auth key is tagged so the
 access rules let the device reach **only** the media server and nothing else
 on the tailnet; the node is "ephemeral", so a lost device drops out by itself,
 and can be removed from the Tailscale console at any time; the device is never
-an exit node or a subnet router; every packet the service parses is treated as
+an exit node or a subnet router (it may use one: the PC's); every packet the service parses is treated as
 hostile input and fuzzed.
 
 ## 8. More ideas to modernize

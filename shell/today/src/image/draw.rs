@@ -33,7 +33,8 @@ pub(super) fn plane_guard(
     // one left on with no layer meant (and no commit on its way), is
     // logged once each time it starts, with the registers and the
     // screen, so the run names the cause instead of a guess.
-    if now_ms >= *bar_next && !gfx.commit_pending() && !gfx.busy() {
+    // (R1111: an app with the whole screen has the plane over it all)
+    if now_ms >= *bar_next && !shell.whole() && !gfx.commit_pending() && !gfx.busy() {
         *bar_next = now_ms + 100;
         let chip = rp_drv_mbx_display::layers::video_now(&mut gfx.two_d().parts().0.regs);
         let meant = gfx.layer();
@@ -46,7 +47,7 @@ pub(super) fn plane_guard(
                 Some(("START BAR COVERED", c))
             } else if c.win.1 < u32::from(rp_shell::TITLE_CLOCK.bottom()) {
                 Some(("TOP BAR COVERED", c))
-            } else if meant.is_none() {
+            } else if meant.is_none() && !gfx.plane_lent() {
                 Some(("LAYER STUCK", c))
             } else {
                 None
@@ -59,7 +60,7 @@ pub(super) fn plane_guard(
                 && *bar_logged < 16
             {
                 *bar_logged += 1;
-                let _ = write!(
+                let _ = rp_log!(
                     RunLog,
                     "{what} at {now_ms} ms on {}{}: the chip's video plane at {},{} {}x{} (VSCADR {:#010x} VSADR {:#010x} VSCTRL {:#010x} SSSIZE {:#010x}); the layer meant ",
                     shell.screen().name(),
@@ -74,15 +75,19 @@ pub(super) fn plane_guard(
                     c.regs[3],
                 );
                 let _ = match meant {
-                    Some(l) => writeln!(
+                    Some(l) => rp_logln!(
                         RunLog,
                         "{},{} {}x{} from row {} (R697)",
-                        l.win.x, l.win.y, l.win.w, l.win.h, l.win.row
+                        l.win.x,
+                        l.win.y,
+                        l.win.w,
+                        l.win.h,
+                        l.win.row
                     ),
-                    None => writeln!(RunLog, "none (R697)"),
+                    None => rp_logln!(RunLog, "none (R697)"),
                 };
             } else if bad.is_none() && *bar_logged > 0 {
-                let _ = writeln!(RunLog, "top bar clear again at {now_ms} ms (R697)");
+                let _ = rp_logln!(RunLog, "top bar clear again at {now_ms} ms (R697)");
             }
         }
     }
@@ -153,7 +158,7 @@ pub(super) fn trace_pass(
         *last_line = line;
         if *trace_tail == 0 || *trace_n == TRACE {
             *trace_on = false;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "trace of open {opens}: {trace_n} refreshes (ms, DSIG, GSCADR, VSCADR, VSADR, VSCTRL, SSSIZE; the window meant x,y,w,h,row; @ the last commit's line)"
             );
@@ -179,7 +184,7 @@ pub(super) fn trace_pass(
                     missed += (t.ms - prev.ms).saturating_sub(8) / 17;
                     prev = t;
                 }
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "open {opens} end: the picture changed {changes} times in the {} refreshes sampled after the opening's last ({} ms; the first change at +{first} ms), {missed} refreshes not sampled",
                     *trace_n - e,
@@ -191,7 +196,7 @@ pub(super) fn trace_pass(
             // run, 2026-10-31, lost its end).
             for w in trace[..if opens <= 1 { *trace_n * 10 } else { 0 }].chunks(10) {
                 let t = Refresh::from_words(w);
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "T {} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} | {},{},{},{},{} @{}",
                     t.ms,
@@ -276,7 +281,7 @@ pub(super) fn window_pass(
                 } else {
                     *ahead_refused = Some(b);
                 }
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "backdrop: {}, tint {:08X}, painted {} in {} us over {} passes{}",
                     rp_app::aurora::Style::NAMES[b.style as usize],
@@ -354,7 +359,7 @@ fn list_room(
             }
         }
         ls.pages_check |= ls.pages_lent != 0;
-        let _ = writeln!(
+        let _ = rp_logln!(
             RunLog,
             "list: refused for room at {now_ms} ms (the pool {free} bytes free, its largest block {largest}): the pages lent their pictures: {:#05b} (Hourly 0b010)",
             ls.pages_lent
@@ -410,7 +415,14 @@ pub(super) fn frame_pass(
     // through the render and the copy (os-0037-paging-27). The frame is
     // handed in as built by the next pass that may draw; nothing else
     // draws into it before then.
+    // (Never one that puts a Weather page on its layer, changes it or takes
+    // it down: a frame built ahead goes in with no commit, so leaving
+    // Weather's settings, whose list was still rendering, showed Now's
+    // chrome over the bare wallpaper for a frame and the page the frame
+    // after, emu-today-look 2026-12-24. It waits for the engine and goes in
+    // with its page, one commit.)
     if matches!(gfx.job_kind(), 4..=6)
+        && shell.page_layer().map(|v| v.tab) == ls.shown_tab
         && commit.is_none()
         && !ls.revealing
         && !ring_due
@@ -446,7 +458,12 @@ pub(super) fn frame_pass(
         && (gfx.busy() || !shell.needs_frame())
         && !(frame.floor_picture() && shell.backdrop_key() != ls.window_key)
     {
-        ls.rows_cold = gfx.rows_warm(frame)
+        let seen = gfx.compose_stats();
+        let more = gfx.rows_warm(frame);
+        if let (Some(a), Some(b)) = (seen, gfx.compose_stats()) {
+            filling_line(&mut ls.ring_fill, (&a, &b), more, now_ms as u32);
+        }
+        ls.rows_cold = more
             || shell.screen() == rp_shell::Screen::Program && list_room(gfx, pc, pages, ls, now_ms);
     }
     if ls.frame_prepared
@@ -517,7 +534,7 @@ pub(super) fn frame_pass(
                 *ahead = None;
                 ok &= gfx.floor_picture(pc, Some(h)).is_ok();
                 ls.window_key = shell.backdrop_key();
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "backdrop: {}, tint {:08X}, lightness {}, {} look, painted in {} us in this frame ({} us ahead of it in {} passes){}{}",
                     rp_app::aurora::Style::NAMES[backdrop.style as usize],
@@ -547,7 +564,7 @@ pub(super) fn frame_pass(
                 if let Some(l) = ls.recording.live.as_mut() {
                     (l.keep, l.kept) = (true, true);
                 }
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "today: left at {now_ms} ms, its picture kept by the next draw"
                 );
@@ -574,16 +591,23 @@ pub(super) fn frame_pass(
             // Commands past the frame's room are dropped: never
             // quietly (the tests walk every screen with the device's
             // pictures; this names one they missed).
+            // Each time a run of full frames begins (R1011: once a run
+            // hid which screen and whose commands filled it), with the
+            // program's share; the frame after is drawn whole by the shell.
             if frame.overflowed() && !ls.overflow_logged {
-                ls.overflow_logged = true;
-                let _ = writeln!(
+                let (from, to) = shell.program_span();
+                let _ = rp_logln!(
                     RunLog,
-                    "frame {}: full ({} commands), the rest dropped on {:?}",
+                    "frame {}: full ({} commands), the rest dropped on {:?} \"{}\": the shell's first {}, the program's {} from there",
                     ls.frames + 1,
                     rp_draw::MAX_CMDS,
-                    shell.screen()
+                    shell.screen(),
+                    shell.title(),
+                    from,
+                    to.saturating_sub(from)
                 );
             }
+            ls.overflow_logged = frame.overflowed();
         } else {
             frame.clear();
         }
@@ -645,7 +669,7 @@ pub(super) fn frame_pass(
                     // said by its "Reveal done" line; one each filled
                     // os-0037-paging-9's 64 KiB log and cut its last line)
                 } else {
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "hand-off: {now_ms} ms, {} (the last commit on line {:?}, {} late so far)",
                         match (layer.map(|l| l.src), aside) {
@@ -658,7 +682,7 @@ pub(super) fn frame_pass(
                         cm.late
                     );
                     if let Err(e) = r {
-                        let _ = writeln!(RunLog, "plane path: a commit refused ({e:?})");
+                        let _ = rp_logln!(RunLog, "plane path: a commit refused ({e:?})");
                     }
                 }
                 r
@@ -690,7 +714,7 @@ pub(super) fn frame_pass(
         let why = sl.why.map(|w| w as u8);
         if why != ls.slide_why {
             ls.slide_why = why;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "slid list refused: {why:?} at {now_ms} ms, {} slides so far",
                 sl.begun
@@ -698,7 +722,7 @@ pub(super) fn frame_pass(
         }
         if sl.ended != ls.slides_seen {
             ls.slides_seen = sl.ended;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "slid list: {} frames in {} slides, {} rows, {} px behind; last refused {:?}; took us: plan {}, rows {} (keys {}, drawn {}, written {}), commit {} (behind {}, 2D queued {}, last poll {}); 2D (rects, blits, copied, blended, text, converted, waits): {:?}",
                 sl.frames,
@@ -744,7 +768,7 @@ pub(super) fn frame_pass(
                 .line(st.skipped, st.frames, st.why.map(|w| w as u8))
         {
             let t = super::Seq(&st.tiles);
-            let _ = write!(
+            let _ = rp_log!(
                 RunLog,
                 "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?})",
                 st.frames,
@@ -757,7 +781,7 @@ pub(super) fn frame_pass(
             // before its last drag)
             let r = ls.compose_renders;
             if r.1 > 0 {
-                let _ = write!(
+                let _ = rp_log!(
                     RunLog,
                     "; renders {}, mean {} us, worst {} us, {} past a refresh; the service's share of {} moving frames mean {} us, worst {} us; {} rows drawn ahead; copies {} waited {} times, the last window lines {}-{}; behind the scan {}, with 2D {} ({} px; the last {:?})",
                     r.1,
@@ -792,10 +816,10 @@ pub(super) fn frame_pass(
             if REPLAY_REALTIME && sts.costs_n != ls.costs_said {
                 ls.costs_said = sts.costs_n;
                 let n = (sts.costs_n as usize).min(32);
-                let _ = write!(RunLog, "3d costs:");
+                let _ = rp_log!(RunLog, "3d costs:");
                 for j in 0..n {
                     let (us, t) = sts.costs[(sts.costs_n as usize + 32 - n + j) % 32];
-                    let _ = write!(RunLog, " {us}:{}/{}/{}/{}", t[0], t[1], t[2], t[3]);
+                    let _ = rp_log!(RunLog, " {us}:{}/{}/{}/{}", t[0], t[1], t[2], t[3]);
                 }
                 let _ = writeln!(RunLog);
             }
@@ -875,7 +899,7 @@ pub(super) fn frame_pass(
         let us = t1.wrapping_sub(t0) / 13 * 4;
         if let Some((ok, areas)) = ls.back_from_kept.take() {
             let s = gfx.two_d().last;
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "today: back at {now_ms} ms, CPU {us} us, {} ({areas} areas marked; {} blits, {} px converted)",
                 if ok && s.seeded {
@@ -890,7 +914,7 @@ pub(super) fn frame_pass(
             );
         }
         if core::mem::take(&mut ls.compare_frame) {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "compare: the whole screen redrawn over it: CPU {us} us"
             );
@@ -919,11 +943,13 @@ pub(super) fn frame_pass(
                 // (R877: and the refreshes its fade stepped between)
                 o.1 += steps;
                 o.2 = o.2.max(wait);
+                trace_mark(ls, 10);
+                ls.glide.frame(THREADS.with(|w| *w));
             }
             if !shell.opening_app()
                 && let Some((t0, n, wait)) = ls.app_open.take()
             {
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "{}: {now_ms} ms, the app's window {}: {n} frames (the capture's among them) in {} ms, the worst wait for the engine {wait} us; in depth on the planes: {}; onto the shown screen mid-way, since start: {}",
                     if core::mem::take(&mut ls.closing) {
@@ -949,13 +975,16 @@ pub(super) fn frame_pass(
                 if n > 1 {
                     let mean = (now_ms - t0) * 1000 / u64::from(n);
                     let fps10 = if mean > 0 { 10_000_000 / mean } else { 0 };
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "movement at {t0} ms (opening): {n} frames in {} ms, period median {mean} us (~{}.{} fps; the frames' mean), worst wait for the engine {wait} us; in depth, its fade's refreshes counted (R877)",
                         now_ms - t0,
                         fps10 / 10,
                         fps10 % 10
                     );
+                }
+                if let Some((all, wait)) = ls.glide.over() {
+                    glide_line(t0, &all, &wait);
                 }
             }
         }
@@ -1008,8 +1037,18 @@ pub(super) fn frame_pass(
         // its own, said on its own "sky:" line; stepping under 250
         // ms apart it chained 10 s of Today into the Weather
         // opening that followed and graded both at 18.5 fps).
+        // Nor does a step of the lyrics' slow roll with nothing else moving
+        // (R1064), whose evenness its own line gives: joined, a drag beside
+        // it would read as smoother than it was. (A finger's own frames in
+        // the middle of one are still the finger's.)
+        let paced = shell.paced();
+        let letters = gfx.two_d().last.glyphs;
+        let rolled = ls
+            .roll
+            .drawn(now_ms as u32, shell.app_seen(), paced, us, letters);
+        let apart = sky_only || rolled;
         ls.burst = match ls.burst {
-            b if sky_only => b,
+            b if apart => b,
             Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
                 let asked = ls.want_ticks.unwrap_or(t0);
                 let finger = pen_down || ls.burst_pen;
@@ -1045,7 +1084,7 @@ pub(super) fn frame_pass(
                 ls.burst_idle = 0;
                 ls.burst_cost = cost::now();
                 (ls.burst_bg_px, ls.burst_rows, ls.burst_reused) = (0, 0, 0);
-                ls.burst_parts = [0; 5];
+                ls.burst_parts = [0; 7];
                 // (after this first frame's own rows)
                 ls.burst_spent = gfx.compose_stats().map_or([0; SPENT], |t| t.spent);
                 ls.burst_list = gfx.compose_stats().map_or([0; 2], |t| [t.rows, t.frames]);
@@ -1054,7 +1093,7 @@ pub(super) fn frame_pass(
         };
         ls.want_ticks = None;
         ls.mark_worst = (0, 0);
-        if !sky_only {
+        if !apart {
             ls.burst_ticks = t0;
             ls.burst_pen = pen_down;
             burst_cpu.add(us);
@@ -1067,7 +1106,11 @@ pub(super) fn frame_pass(
                 } else {
                     0
                 }
-                | if shell.animating() { BURST_ANIM } else { 0 }
+                | if shell.animating() || paced.glides {
+                    BURST_ANIM
+                } else {
+                    0
+                }
                 | if shell.sky_live() || shell.notice().is_some() {
                     BURST_LIVE
                 } else {
@@ -1081,6 +1124,9 @@ pub(super) fn frame_pass(
                 *p = p.wrapping_add(e[1].wrapping_sub(e[0]) / 13 * 4);
             }
             ls.burst_parts[4] += 1;
+            // (R1183: the 2D engine's own share, as it counted it)
+            ls.burst_parts[5] = ls.burst_parts[5].wrapping_add(s.queue_us);
+            ls.burst_parts[6] = ls.burst_parts[6].wrapping_add(s.blits);
         }
         let moving = shell.animating() || burst_cpu.summary().0 > 1;
         if us > SLOW_FRAME_US
@@ -1089,8 +1135,9 @@ pub(super) fn frame_pass(
                 || (!REPLAY || LOOK_CHECK) && (!moving || LOOK_CHECK))
             && {
                 let uploads = s.atlases + s.glyphs + s.images;
-                let alike = moving
-                    && uploads == 0
+                // (moving or not: the living sky is no movement, and kit 18
+                // wrote 5,506 of these, 3.7 MB, in three minutes of drizzle)
+                let alike = uploads == 0
                     && ls.slow_last.is_some_and(|(scr, w, t)| {
                         scr == shell.screen() && s.words.abs_diff(w) < 64 && us.abs_diff(t) * 10 < t
                     });
@@ -1103,7 +1150,7 @@ pub(super) fn frame_pass(
                 !alike
             }
         {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "slow frame {} at {} ms{}: {us} us (list {} us, backdrop+fade {} us, service {} us, after {} us; queueing {} us, wait {} us, background {} ({} px), rows written {} reused {}, {} rects, {} px dithered, {} command words, {} drawn; {} atlases begun ({} evicted), {} glyphs, {} pictures uploaded; engine px {} copied, {} blended, {} text, {} converted, {} blits; {} engine waits, {} copied forward, {} cached, {} hidden under a panel)",
                 ls.frames + 1,
@@ -1140,15 +1187,15 @@ pub(super) fn frame_pass(
             // Where the service's time went (R817: 150-205 ms of a pressed
             // icon's frame had no name, today-0135).
             let parts = gfx.compose_stats().map_or([0; SPENT], |t| t.spent);
-            let _ = write!(
+            let _ = rp_log!(
                 RunLog,
                 "slow frame {}'s service, us (keys, rows drawn, classes, into the ring, backdrop, the whole compose, objects placed, the 2D engine, the scene's lists):",
                 ls.frames + 1
             );
             for (a, b) in parts0.iter().zip(parts) {
-                let _ = write!(RunLog, " {}", b.wrapping_sub(*a) / 13 * 4);
+                let _ = rp_log!(RunLog, " {}", b.wrapping_sub(*a) / 13 * 4);
             }
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "; the core set up {} times so far, the list {}",
                 gfx.core_set_ups(),
@@ -1167,7 +1214,7 @@ pub(super) fn frame_pass(
                 ls.missed_said = last;
                 ls.missed_lines += 1;
                 if let Some((pic, why)) = last {
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "pictures not drawn by {by}: {n} in frame {} at {now_ms} ms, the last picture {:#x} ({} x {}): {why:?}; {pics_missed} so far",
                         ls.frames + 1,
@@ -1183,8 +1230,8 @@ pub(super) fn frame_pass(
         ls.rebuilds += u32::from(s.background);
         ls.frames += 1;
         if ls.frames == 1 {
-            let _ = writeln!(RunLog, "{} first frame {us} us", rp_today::MARKER);
-            let _ = writeln!(
+            let _ = rp_logln!(RunLog, "{} first frame {us} us", rp_today::MARKER);
+            let _ = rp_logln!(
                 RunLog,
                 "start: the Today screen shown at {} ms after the image began",
                 rt::ticks().wrapping_sub(ls.t_image) / TICKS_MS
@@ -1197,7 +1244,10 @@ pub(super) fn frame_pass(
                 rp_today::MARKER,
             );
         }
-        if let Some(at) = pending.take() {
+        // (a refused frame answers nothing: the one asked again does)
+        if !matches!(drew, Err(rp_graphics::Error::Busy))
+            && let Some(at) = pending.take()
+        {
             // Answered by this frame: counted when it shows.
             *showing = Some(showing.unwrap_or(at).min(at));
         }
@@ -1223,24 +1273,73 @@ pub(super) fn trace_print(ls: &Loop<'static>) {
     let n = (ls.jobs_seen_n as usize).min(len);
     let start = ls.jobs_seen_n as usize + len - n;
     let t0 = ls.jobs_seen[start % len].0;
-    let _ = write!(RunLog, "trace:");
+    let _ = rp_log!(RunLog, "trace:");
     for j in 0..n {
         let (t, k) = ls.jobs_seen[(start + j) % len];
         let ms10 = t.wrapping_sub(t0) / 100;
-        let _ = write!(RunLog, " {k}@{}.{}", ms10 / 10, ms10 % 10);
+        let _ = rp_log!(RunLog, " {k}@{}.{}", ms10 / 10, ms10 % 10);
     }
     let _ = writeln!(RunLog);
+}
+
+/// Ticks the film's thread (0) and the sound's (1) have worked, wrapping:
+/// each adds its own, from start to end of a turn: the film's has in it what
+/// the sound's, more urgent, took meanwhile.
+static THREADS: rt::Global<[u32; 2]> = rt::Global::new([0; 2]);
+
+/// Thread `k` worked `ticks`.
+pub(super) fn worked(k: usize, ticks: u32) {
+    THREADS.with(|w| w[k] = w[k].wrapping_add(ticks));
+}
+
+/// An opening's or closing's time by the loop's parts, and its longest wait
+/// for a frame by the same.
+#[inline(never)]
+#[optimize(size)]
+fn glide_line(t0: u64, all: &rp_today::logpace::Spent, wait: &rp_today::logpace::Spent) {
+    use rp_today::logpace::ticks_us;
+    let _ = rp_log!(RunLog, "glide at {t0} ms:");
+    for (s, what) in [
+        (all, " in all, us by the loop's part (0 asleep)"),
+        (wait, "; its longest wait for a frame"),
+    ] {
+        let _ = rp_log!(RunLog, "{what} {} =", ticks_us(s.all));
+        for (k, t) in s.longest::<5>() {
+            if t > 0 {
+                let _ = rp_log!(RunLog, " {k}: {}", ticks_us(t));
+            }
+        }
+        let _ = rp_log!(
+            RunLog,
+            ", the film's thread {} and the sound's {} inside them",
+            ticks_us(s.threads[0]),
+            ticks_us(s.threads[1])
+        );
+    }
+    let _ = rp_logln!(RunLog, "");
 }
 
 /// K9: checkpoint `id` of the loop's pass (0 its start): a stretch of over
 /// 3 ms since the last checkpoint goes into the trace as 10 + `id`, timed
 /// at its start (the next entry is its end), so a long stall names the
-/// part of the pass it was in. Replay builds only.
+/// part of the pass it was in. 20 to 31 part the services between 1 and 2:
+/// 20 keys, 21 Bluetooth's input and the battery, 22 Wi-Fi, 23 the decoders
+/// and TLS, 24 the music, 25 the radios to the chime, 26 the organizer and
+/// the card's asks, 27 the system's changes, 28 the pack, 29 the still
+/// screen's work, 30 the relay, 31 the link and the covers; 9 the film's
+/// part, 10 an opening's frame. The trace in replay builds only; every
+/// build adds them up for an opening's line ([`rp_today::logpace::Glide`]).
 pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
+    let t = rt::ticks();
+    ls.glide.spent(id, t.wrapping_sub(ls.mark_ticks));
+    ls.mark_ticks = t;
+    if id == 0 {
+        ls.glide.pass_threads(THREADS.with(|w| *w));
+    }
     if !REPLAY_REALTIME {
         return;
     }
-    let now = rt::ticks() / 13 * 4;
+    let now = t / 13 * 4;
     let spent = now.wrapping_sub(ls.mark_t);
     if id != 0 && spent > ls.mark_worst.0 {
         ls.mark_worst = (spent, id);
@@ -1253,6 +1352,59 @@ pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
     ls.mark_t = now;
 }
 
+/// The lyrics' roll so far (R1064; `cargo xtask motion` grades it): none
+/// said when there was none.
+pub(super) fn roll_lines(r: &rp_today::roll::Roll) {
+    if r.any() {
+        let _ = rp_logln!(RunLog, "{r}");
+    }
+}
+
+/// A list's window drawn into an empty ring, said once as the filling ends
+/// (R1111: what a list costs to bring back after a film took its room; the
+/// kit 20 log had every other picture's price and not this one). `fill` is
+/// what the still passes since the last end drew: the rows, when they began,
+/// and [`rp_graphics::compose::Stats::spent`]'s first five parts in ticks.
+/// A few rows that changed say nothing.
+#[inline(never)]
+fn filling_line(
+    fill: &mut (u32, u32, [u32; 5]),
+    (a, b): (&rp_graphics::compose::Stats, &rp_graphics::compose::Stats),
+    more: bool,
+    now_ms: u32,
+) {
+    /// Under any list's window in either orientation, over any one row.
+    const WINDOW: u32 = 256;
+    let rows = b.rows.wrapping_sub(a.rows);
+    if fill.0 == 0 {
+        (fill.1, fill.2) = (now_ms, [0; 5]);
+    }
+    fill.0 += rows;
+    for (f, (b, a)) in fill.2.iter_mut().zip(b.spent.iter().zip(&a.spent)) {
+        *f = f.wrapping_add(b.wrapping_sub(*a));
+    }
+    if more {
+        return;
+    }
+    if fill.0 >= WINDOW {
+        let us = fill.2.map(|t| t / 13 * 4);
+        let _ = rp_logln!(
+            RunLog,
+            "list ring: a window filled at rest: {} rows, {} us of CPU over {} ms (keys {}, drawing {}, classes {}, into the 2700G {}, backdrop {}), end {}",
+            fill.0,
+            us.iter().sum::<u32>(),
+            now_ms.wrapping_sub(fill.1),
+            us[0],
+            us[1],
+            us[2],
+            us[3],
+            us[4],
+            b.warm_end,
+        );
+    }
+    fill.0 = 0;
+}
+
 pub(super) fn burst_log(
     ls: &mut Loop<'static>,
     gfx: &rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
@@ -1260,6 +1412,10 @@ pub(super) fn burst_log(
     showing: &mut Option<u32>,
     burst_cpu: &mut Latency,
 ) {
+    // How the lyrics rolled, at 64 steps and each doubling.
+    if ls.roll.due() {
+        roll_lines(&ls.roll);
+    }
     // A movement over (no frame for a while): its one summary line.
     if let Some((first, last)) = ls.burst
         && now_ms - last > BURST_GAP_MS
@@ -1292,7 +1448,7 @@ pub(super) fn burst_log(
         // Calendar strokes drew 30 list frames and no movement line
         let long_repaint = REPLAY_REALTIME && kind == "repaint" && n >= 8;
         if long_repaint {
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "movement at {first} ms (repaint): {n} frames in {} ms, {} under the pen, {} pen moves, period median {per_med} us of {periods}; CPU median {cpu_med} us",
                 last - first,
@@ -1301,12 +1457,12 @@ pub(super) fn burst_log(
             );
         }
         if REPLAY_REALTIME && ls.late_n > 0 {
-            let _ = write!(
+            let _ = rp_log!(
                 RunLog,
                 "movement at {first} ms: its late frames (at ms: us; the longest part of a pass before it, us):"
             );
             for (at, us, spent, part) in &ls.late[..usize::from(ls.late_n)] {
-                let _ = write!(RunLog, " {at}: {us}; part {part} {spent}");
+                let _ = rp_log!(RunLog, " {at}: {us}; part {part} {spent}");
             }
             let _ = writeln!(RunLog);
         }
@@ -1339,13 +1495,14 @@ pub(super) fn burst_log(
                 }),
                 idle: ls.burst_idle as u64,
             });
+            hand_in_line(first as u64, ls.burst_parts);
             // R813: where the list rows' CPU time went
             if REPLAY_REALTIME && let Some(t) = gfx.compose_stats() {
                 let mut us = t.spent;
                 for (u, b) in us.iter_mut().zip(ls.burst_spent) {
                     *u = u.wrapping_sub(b) / 13 * 4;
                 }
-                let _ = writeln!(
+                let _ = rp_logln!(
                     RunLog,
                     "movement at {first} ms: list rows: keys {} us, drawing {} us, classes {} us, into the 2700G {} us, backdrop {} us ({} rows), compose {} us (placed {} us); last moving frame's rows missing {:?} (n, of, from, first), warm-up end {}; frames beside a render {:?} (R824), looks by end {:?}",
                     us[0],
@@ -1360,18 +1517,6 @@ pub(super) fn burst_log(
                     t.warm_end,
                     super::Seq(&t.aheads),
                     super::Seq(&t.ahead_whys)
-                );
-                let [a, b, c, d, n] = ls.burst_parts;
-                let n1 = n.max(1);
-                let _ = writeln!(
-                    RunLog,
-                    "movement at {first} ms: handing a frame in took, on average over {n}: its list {} us, its backdrop and fade {} us, the service {} us (the 2D engine's part {} us, the scene's lists {} us), the lines after {} us (R817)",
-                    a / n1,
-                    b / n1,
-                    c / n1,
-                    us[7] / n1,
-                    us[8] / n1,
-                    d / n1
                 );
             }
             if (kind == "finger" || long_repaint) && REPLAY_REALTIME {

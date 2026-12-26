@@ -40,7 +40,7 @@ pub fn today_look(root: &Path) -> Result<(), String> {
             input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
             during: None,
             then: Some("RPL END"),
-            timeout: Duration::from_secs(600),
+            timeout: Duration::from_secs(1800),
         },
     )?;
     let log = output

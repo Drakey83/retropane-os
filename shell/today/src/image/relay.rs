@@ -4,11 +4,19 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-/// H1: a stream's bytes asked for this often with none to send (ms).
+/// H1: a stream's bytes asked for this often with none to send (ms),
+/// while bytes come (R1033, today-0247: polled every 8 ms with nothing
+/// coming, 9,000 asks held the dock's one link from pause, covers and
+/// pages, and the loop from the dial: 15 fps under the finger).
 const PIPE_POLL_MS: u64 = 8;
+/// The gap doubles with each empty answer up to this (ms): a page or a
+/// cover after its ask still comes within a few polls.
+const PIPE_POLL_MAX_MS: u64 = 128;
 
 /// H1: when the pipe's stream was last asked.
 static PIPE_POLLED: rt::Global<u64> = rt::Global::new(0);
+/// H1: the poll's gap now (ms).
+static PIPE_GAP: rt::Global<u64> = rt::Global::new(PIPE_POLL_MS);
 
 /// The dock's dev relay: the port polled each pass; the shell's next
 /// question sent when none is waiting, its answer read into the RAM pool
@@ -23,7 +31,7 @@ pub(super) fn relay_pass(
     now_ms: u64,
     shell: &mut Shell,
     kept: &mut KeptMap,
-    rain_store: &mut rp_today::rain::Store<'_>,
+    radar: &mut Option<RadarMem>,
     def_file: &mut [u8],
     maker: &mut rp_today::Maker<'static>,
     radar_job: &mut Option<crate::image::weather::Job>,
@@ -49,7 +57,7 @@ pub(super) fn relay_pass(
             // without a word (run today-0014: "RPNET PHOTOS 0" at
             // 528 s, then no program question for the rest of the
             // run, R398).
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "net: the port closed under the question at {now_ms} ms: asked again when it opens"
             );
@@ -109,8 +117,12 @@ pub(super) fn relay_pass(
         let up = n.udc.configured() && n.udc.host_open() && n.heard(now_ms);
         crate::osradio::docked(up);
         if up && !n.waiting && ls.forecast_owed.is_none() {
-            let poll = now_ms.wrapping_sub(PIPE_POLLED.with(|p| *p)) >= PIPE_POLL_MS;
+            let poll = now_ms.wrapping_sub(PIPE_POLLED.with(|p| *p)) >= PIPE_GAP.with(|g| *g);
             if let Some(k) = crate::osradio::pipe_ask(&mut n.out, poll) {
+                if !poll {
+                    // (bytes of ours went: its answer polled for at once)
+                    PIPE_GAP.with(|g| *g = PIPE_POLL_MS);
+                }
                 PIPE_POLLED.with(|p| *p = now_ms);
                 n.out_n = k;
                 n.out_at = 0;
@@ -167,7 +179,10 @@ pub(super) fn relay_pass(
                 // port, say, is dropped).
                 // While a ping waits too (with no relay the device
                 // pings nearly all the time): any line answers it.
-                if !n.waiting || n.ping {
+                // R1037: and in place of an answer's first line (a busy
+                // relay sends it there: between answers it never found a
+                // quiet half second)
+                if !n.waiting || n.ping || n.len.is_none() {
                     n.home |= n.cmd.feed(b);
                     if !n.waiting {
                         continue;
@@ -196,7 +211,7 @@ pub(super) fn relay_pass(
                                 (true, Some(l)) if l <= ls.net_buf.len() => n.len = Some(l),
                                 _ => {
                                     ls.relay_failed |= n.pack;
-                                    let _ = writeln!(RunLog, "net: the relay answered \"{h}\"");
+                                    let _ = rp_logln!(RunLog, "net: the relay answered \"{h}\"");
                                     if n.pipe {
                                         crate::osradio::pipe_answered(false, &[]);
                                     } else {
@@ -224,6 +239,17 @@ pub(super) fn relay_pass(
             && n.got == l
         {
             crate::osradio::pipe_answered(true, &ls.net_buf[..l]);
+            // R1098: a station with more waiting is asked again at once
+            let behind = crate::osradio::pipe_behind();
+            PIPE_GAP.with(|g| {
+                *g = if behind {
+                    0
+                } else if l > 0 {
+                    PIPE_POLL_MS
+                } else {
+                    (*g * 2).min(PIPE_POLL_MAX_MS)
+                };
+            });
             n.reset();
         }
         if let Some(l) = n.len
@@ -237,7 +263,7 @@ pub(super) fn relay_pass(
                 if l == 0 {
                     // The check of the card's map (R184 step 3): the
                     // relay's is the same.
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: the card's is the relay's ({} ms to check)",
                         now_ms.wrapping_sub(n.asked_ms)
@@ -252,14 +278,16 @@ pub(super) fn relay_pass(
                     let prog = shell.layers_for_program();
                     let key = shell.layers_key();
                     let t0 = rt::ticks();
-                    let got = match ls.map_file.get_mut(HEAD..HEAD + l) {
-                        Some(f) => {
+                    // (the radar's memory is open while either asks:
+                    // os-slim R3; an answer after it went is refused)
+                    let got = match (ls.map_file.get_mut(HEAD..HEAD + l), radar.as_mut()) {
+                        (Some(f), Some(m)) => {
                             f.copy_from_slice(&ls.net_buf[..l]);
-                            rp_weather::maplayers::unpack(f, ls.map_layers)
+                            rp_weather::maplayers::unpack(f, m.layers())
                         }
-                        None => Err(rp_weather::maplayers::Error::Room),
+                        _ => Err(rp_weather::maplayers::Error::Room),
                     };
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar map: the place's layers, {l} bytes, unpacked {got:?} in {} us",
                         rt::ticks().wrapping_sub(t0) / 13 * 4
@@ -277,8 +305,11 @@ pub(super) fn relay_pass(
                         kept.ram = None;
                         kept.step = MapStep::Idle;
                     }
-                    if prog && got.is_ok() {
-                        shell.prog_map_layers(key, ls.map_layers);
+                    if prog
+                        && got.is_ok()
+                        && let Some(m) = radar.as_mut()
+                    {
+                        shell.prog_map_layers(key, m.layers());
                     }
                     shell.net_answer(got.is_ok(), &[]);
                     if got.is_ok() && !prog {
@@ -290,22 +321,27 @@ pub(super) fn relay_pass(
                 // frame is composed. A frame's first tile starts it
                 // afresh.
                 let f = usize::from(f);
-                if ls.filling != Some(f) {
-                    rain_store.clear(f);
-                    ls.filling = Some(f);
-                }
-                let ok = rain_store.put(f, usize::from(k), &ls.net_buf[..l]);
-                if !ok {
-                    let _ = writeln!(
-                        RunLog,
-                        "radar: frame {f}'s tile {k} ({l} bytes) not kept: the rain's store is full ({} bytes held): asked again once, never shown dry",
-                        rain_store.used()
-                    );
-                }
+                // (an answer after the radar's memory went, os-slim R3:
+                // the frame is forgotten, as the radar was)
+                let ok = radar.as_mut().is_some_and(|m| {
+                    if ls.filling != Some(f) {
+                        m.store.clear(f);
+                        ls.filling = Some(f);
+                    }
+                    let ok = m.store.put(f, usize::from(k), &ls.net_buf[..l]);
+                    if !ok {
+                        let _ = rp_logln!(
+                            RunLog,
+                            "radar: frame {f}'s tile {k} ({l} bytes) not kept: the rain's store is full ({} bytes held): asked again once, never shown dry",
+                            m.store.used()
+                        );
+                        // Audit C97: never composed without its rain.
+                        m.store.clear(f);
+                    }
+                    ok
+                });
                 shell.net_answer(true, &[]);
                 if !ok {
-                    // Audit C97: never composed without its rain.
-                    rain_store.clear(f);
                     shell.radar_forget(f as u8);
                 }
             } else if n.pack {
@@ -327,7 +363,7 @@ pub(super) fn relay_pass(
                     ls.def_on_card = false;
                     ls.relay_got = None;
                     maker.forget();
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "icons: the default pack {} ({got} bytes from the PC through the dock, kept in RAM)",
                         if ls.relay_failed {
@@ -340,7 +376,10 @@ pub(super) fn relay_pass(
             } else {
                 shell.net_answer(true, &ls.net_buf[..l]);
                 // A radar refresh kept frames by their time (P7).
-                if let Some(m) = shell.take_radar_moves() {
+                if let Some(m) = shell.take_radar_moves()
+                    && let Some(mem) = radar.as_mut()
+                {
+                    let rain_store = &mut mem.store;
                     // Only the frame-to-row map moves: the kept PNGs
                     // and composed bands stay in their rows; the rows
                     // whose frame went give their band slots back
@@ -364,7 +403,7 @@ pub(super) fn relay_pass(
                         }
                     }
                     ls.filling = None;
-                    let _ = writeln!(
+                    let _ = rp_logln!(
                         RunLog,
                         "radar: {} frames kept by their time, the rest asked",
                         m.iter().filter(|&&j| j != u8::MAX).count()
@@ -380,7 +419,7 @@ pub(super) fn relay_pass(
             if *after != before {
                 ls.pages_check = true;
             }
-            let _ = writeln!(
+            let _ = rp_logln!(
                 RunLog,
                 "net: {l} bytes answered at {now_ms} ms ({} ms after asking){}",
                 now_ms.wrapping_sub(n.asked_ms),
@@ -401,7 +440,7 @@ pub(super) fn relay_pass(
         }
         // No answer in time: the shell decides what still matters.
         if n.waiting && now_ms.wrapping_sub(n.asked_ms) > NET_TIMEOUT_MS {
-            let _ = writeln!(RunLog, "net: no answer in {NET_TIMEOUT_MS} ms");
+            let _ = rp_logln!(RunLog, "net: no answer in {NET_TIMEOUT_MS} ms");
             if n.pipe {
                 crate::osradio::pipe_answered(false, &[]);
             } else {

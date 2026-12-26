@@ -27,7 +27,10 @@
 /// An ARGB8888 colour, `0xAARRGGBB`, straight alpha (0 clear, 255 solid).
 pub type Argb = u32;
 
+pub mod letters;
 pub mod look;
+
+pub use letters::{Extra, Letter, More, char_at};
 
 /// A rectangle: `x..x + w` by `y..y + h`. Empty when `w` or `h` is 0.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -128,17 +131,40 @@ pub struct Glyph {
     pub top: i8,
     /// How far the pen moves after this glyph.
     pub advance: u8,
-    /// Coverage, `w * h`; with [`Glyph::sub`], `(w - 1) * h`.
+    /// Coverage, `w * h`; with [`Glyph::sub`], `(w - 1) * h`; with
+    /// [`HALF`], two pixels a byte, `(w * h).div_ceil(2)`. Read through
+    /// [`Glyph::row_into`].
     pub cover: &'static [u8],
     /// Quarter pixels (0-3) the cover is moved right by inside its box
     /// (R565: a cloud that moves every frame by less than a pixel). With
     /// one, the box is one column wider than the cover, and each column is
     /// the cover's two neighbours mixed by the quarter
-    /// ([`Glyph::row_into`]). 0 for every ordinary glyph.
+    /// ([`Glyph::row_into`]). 0 for a plain glyph; [`HALF`] for a letter.
     pub sub: u8,
 }
 
+/// [`Glyph::sub`] of a glyph kept in 16 steps, two pixels a byte (the first
+/// in the high half), its rows run on with no padding: the fonts' letters.
+///
+/// Rule 0: FreeType, Windows and our own first tables keep a byte a pixel
+/// and the 2700G's driver throws half of each away at the upload
+/// ([`step16`]). The build does it instead: half the bytes, and an opaque
+/// word is the same picture to the dot (the owner's yes, 2026-12-25).
+pub const HALF: u8 = 0x80;
+
 impl Glyph {
+    /// Whether [`Self::cover`] holds the whole mask.
+    #[must_use]
+    pub const fn whole(&self) -> bool {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let need = match self.sub {
+            0 => w * h,
+            HALF => (w * h).div_ceil(2),
+            _ => w.saturating_sub(1) * h,
+        };
+        self.cover.len() >= need
+    }
+
     /// Row `y` of the glyph's mask, `w` bytes, into `out` (a [`Self::sub`]
     /// glyph's columns mixed from its cover's; any other's copied). The
     /// renderers and the recorder all read a moved glyph through this, so
@@ -154,6 +180,15 @@ impl Glyph {
                 return false;
             };
             out[..w].copy_from_slice(r);
+            return true;
+        }
+        if self.sub == HALF {
+            if !self.whole() {
+                return false;
+            }
+            for (i, o) in (y * w..).zip(&mut out[..w]) {
+                *o = self.half_at(i);
+            }
             return true;
         }
         let cw = w - 1;
@@ -172,65 +207,20 @@ impl Glyph {
         true
     }
 
-    /// Row `y` of this glyph's glow mask ([`glow_ring`]): a box
-    /// [`GLOW_PAD`] pixels larger on every side, each pixel the alpha the
-    /// ring's strokes at [`GLOW_STROKE`] give together (`1 - (1 - a)...`,
-    /// once, not twelve blends, so the CPU and the 2700G draw the same
-    /// picture and the engine blends once), in 16 steps. `false` past its
-    /// last row or with `out` short (the glow's width is
-    /// `w + 2 * GLOW_PAD`).
+    /// Row `y` of this glyph's glow mask ([`Letter::glow_row`]).
     pub fn glow_row(&self, y: usize, out: &mut [u8]) -> bool {
-        let (w, h) = (usize::from(self.w), usize::from(self.h));
-        let pad = usize::from(GLOW_PAD);
-        let gw = w + 2 * pad;
-        if out.len() < gw || y >= h + 2 * pad || w > GLOW_MAX_W {
-            return false;
-        }
-        // the source rows the ring reaches from this one (seven rows of
-        // the widest glowing glyph: 448 B on the caller's stack, which on
-        // the CPU path is the OS's main loop, CI's stack rule)
-        let mut rows = [[0u8; GLOW_MAX_W]; 2 * GLOW_PAD as usize + 1];
-        let mut have = [false; 2 * GLOW_PAD as usize + 1];
-        for (k, r) in rows.iter_mut().enumerate() {
-            // glow row y sits on glyph row y - pad; offsets -pad..=pad
-            if let Some(sy) = (y + k).checked_sub(2 * pad) {
-                have[k] = sy < h && self.row_into(sy, r);
-            }
-        }
-        for (x, o) in out[..gw].iter_mut().enumerate() {
-            // the share of the light left through each stroke, 16-bit
-            let mut t: u32 = 0xFFFF;
-            for &(dx, dy, wt) in &GLOW_RING {
-                // the stroke at (dx, dy) covers glow pixel (x, y) with the
-                // glyph's pixel at (x - pad - dx, y - pad - dy)
-                let k = (pad as i32 - i32::from(dy)) as usize;
-                let Some(sx) = (x as i32 - pad as i32 - i32::from(dx))
-                    .try_into()
-                    .ok()
-                    .filter(|&sx: &usize| sx < w)
-                else {
-                    continue;
-                };
-                if !have[k] {
-                    continue;
-                }
-                let c = u32::from(rows[k][sx]);
-                if c != 0 {
-                    let a = GLOW_STROKE * u32::from(wt) * c / 255;
-                    t = t * (255 * 255 - a) / (255 * 255);
-                }
-            }
-            // in 16 steps: the 2700G keeps a glow as 4 bpp coverage, and
-            // the CPU draws the same steps (the same picture on both)
-            // (to the nearest step: the faint edge of the fade kept)
-            let a = 255 - (t * 255 + 0x7FFF) / 0xFFFF;
-            *o = ((a + 8) / 17).min(15) as u8 * 17;
-        }
-        true
+        Letter::of(*self).glow_row(y, out)
+    }
+
+    /// Pixel `i` of a [`HALF`] cover, widened to a byte.
+    fn half_at(&self, i: usize) -> u8 {
+        let b = self.cover[i / 2];
+        (if i.is_multiple_of(2) { b >> 4 } else { b & 0xF }) * 17
     }
 }
 
-/// A font at one size: printable ASCII from `first`, made on the PC.
+/// A font at one size: printable ASCII from `first`, and the letters past it
+/// ([`More`]), made on the PC.
 #[derive(Debug)]
 pub struct Font {
     /// Line height.
@@ -246,21 +236,21 @@ pub struct Font {
     pub glow: Option<&'static Font>,
     /// This is a glowing twin: each word drawn over its glow ([`glow_ring`]).
     pub glows: bool,
+    /// The letters past ASCII, if it has them.
+    pub more: Option<&'static More>,
 }
 
 impl Font {
+    /// [`Font::first`] of a font of shapes (the title bar's marks), not
+    /// letters: a look's pass colors them as it does the shapes beside them,
+    /// where a word of the same color turns to ink
+    /// ([`Frame::map_colors_from`]).
+    pub const SHAPES: u8 = 1;
+
     /// The glyph for `c`, if the font has it.
     #[must_use]
     pub fn glyph(&self, c: u8) -> Option<&Glyph> {
         self.glyphs.get(usize::from(c.checked_sub(self.first)?))
-    }
-
-    /// The width `text` takes (characters it lacks take nothing).
-    #[must_use]
-    pub fn width(&self, text: &[u8]) -> u16 {
-        text.iter()
-            .filter_map(|&c| self.glyph(c))
-            .fold(0u16, |w, g| w.saturating_add(u16::from(g.advance)))
     }
 
     /// Where `text`'s glyphs' masks fall, from the pen and the baseline:
@@ -271,7 +261,7 @@ impl Font {
     pub fn ink(&self, text: &[u8]) -> Option<(i32, i32, i32, i32)> {
         let mut pen = 0i32;
         let mut ink: Option<(i32, i32, i32, i32)> = None;
-        for g in text.iter().filter_map(|&c| self.glyph(c)) {
+        for (_, g) in self.letters(text) {
             if g.w > 0 && g.h > 0 {
                 let x0 = pen + i32::from(g.left);
                 let y0 = -i32::from(g.top);
@@ -687,6 +677,18 @@ impl DialMap {
 /// A panel's clear (fully see-through): see [`panel_cmds`].
 pub const CLEAR: Argb = 0;
 
+/// The ground of a sheet of glass `r` in `art`: a [`Cmd::Tint`] of it
+/// pushed before the panel says the sheet covers what is up, a card's glass
+/// too, and never shows it through ([`on_drawn`]: a key laid on a card
+/// does). It stops the corners' width from the sheet's sides, all of it
+/// under the panel's own clears, so none of it ever shows: laid under the
+/// whole rectangle it stood out past the round corners as a square.
+#[must_use]
+pub const fn ground(r: Rect, art: &PanelArt) -> Rect {
+    let k = art.radius;
+    Rect::new(r.x + k, r.y, r.w.saturating_sub(2 * k), r.h)
+}
+
 /// Whether `r`, drawn by command `c` of `frame`, lies wholly on the glass
 /// of an Aero panel (`PanelArt::frost`) drawn before it, off the panel's
 /// corner squares. A see-through fill or gradient writes the backdrop
@@ -710,6 +712,12 @@ pub fn on_drawn(frame: &Frame, c: &Cmd, r: Rect, fills: bool) -> bool {
     for (k, clip) in frame.cmds_clipped() {
         if core::ptr::eq(k, c) {
             return on;
+        }
+        // A sheet's own ground ([`ground`]): it lies on no glass.
+        if matches!((k, c), (Cmd::Tint { r: g, .. }, Cmd::Panel { art, .. }) if *g == ground(r, art))
+        {
+            on = false;
+            continue;
         }
         let p = match *k {
             Cmd::Panel {
@@ -776,6 +784,30 @@ pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {
         }
     }
     false
+}
+
+/// Where the blurred backdrop under a glass panel ends at a corner of
+/// radius `k`: a 45-degree line taking this many pixels off the corner's
+/// outermost row, one fewer each row in ([`corner_from`]). One line for
+/// both engines, so a corner is the same moving (the 3D core's three quads
+/// a panel can only cut it straight) and at rest (the 2D engine's copies).
+/// Each had its own until kit 21, and the 2D one's change alone left a
+/// corner's edge 8 to 10 pixels different as a page stopped (R1172).
+/// Fitted to the shell's own corners (`shell/core/src/panel_art.rs`, all of
+/// radius 12): 7 takes in no clear pixel, where the backdrop would show
+/// outside the curve, and leaves out none past 7 of alpha's 255. (A pixel
+/// less, the 3D core's own until then, took in two clear ones a corner.)
+#[must_use]
+pub const fn corner_line(k: u16) -> u16 {
+    (7 * k + 6) / 12
+}
+
+/// The first pixel in from the side that has the blurred backdrop, on row
+/// `row` in from the top or bottom of a corner of radius `k`
+/// ([`corner_line`]).
+#[must_use]
+pub const fn corner_from(k: u16, row: u16) -> u16 {
+    corner_line(k).saturating_sub(row + 1)
 }
 
 /// Panel `r` in `art` as fills and images, each passed to `emit`: first
@@ -1127,13 +1159,19 @@ pub fn glow_ring(font: &Font, color: Argb, text: &[u8]) -> Option<Argb> {
     if bot - top > GLOW_MAX_INK {
         return None;
     }
-    // the word's lightness (Rec. 601's weights in eighths)
-    let lum = (2 * (color >> 16 & 0xFF) + 5 * (color >> 8 & 0xFF) + (color & 0xFF)) / 8;
-    Some(if lum >= 0x80 {
+    Some(if glows_dark(color) {
         0xFF00_0000
     } else {
         0xFFFF_FFFF
     })
+}
+
+/// Whether a word in `color` glows black (a light word) rather than white
+/// ([`glow_ring`]): its lightness, Rec. 601's weights in eighths, half or
+/// over.
+#[must_use]
+pub const fn glows_dark(color: Argb) -> bool {
+    (2 * (color >> 16 & 0xFF) + 5 * (color >> 8 & 0xFF) + (color & 0xFF)) / 8 >= 0x80
 }
 
 /// A coverage to the nearest of 16 steps (`n * 17`): how the 2700G keeps
@@ -1266,6 +1304,8 @@ pub struct Frame {
     /// The contrast dial's setting for the glass panels' art
     /// ([`Self::set_dial`]).
     dial: Option<DialKey>,
+    /// Where what hides the page begins ([`Self::hide_below`]).
+    foot: u16,
 }
 
 impl Default for Frame {
@@ -1292,6 +1332,7 @@ impl Frame {
             streak_look: frost::Streaks::DARK,
             epoch: 0,
             dial: None,
+            foot: u16::MAX,
         }
     }
 
@@ -1314,6 +1355,7 @@ impl Frame {
             streak_look: frost::Streaks::DARK,
             epoch: 0,
             dial: None,
+            foot: u16::MAX,
         })
     }
 
@@ -1350,6 +1392,70 @@ impl Frame {
         self.n == 0
     }
 
+    /// The words and marks from command `start` that lie on a panel `lit`
+    /// picks, their colors passed through `keep` (R1147): such a panel is
+    /// one color in every look, so a word made for it stays as made while
+    /// the look's pass ([`Self::map_colors_from`]) turns the others. A word
+    /// on something laid over the panel since (a sheet, a menu) isn't on
+    /// it. Only the lit panels are followed, a few a screen.
+    pub fn keep_on(
+        &mut self,
+        start: usize,
+        lit: impl Fn(&PanelArt) -> bool,
+        keep: impl Fn(Argb) -> Argb,
+    ) {
+        for p in start..self.n {
+            let Some(Cmd::Panel { r: on, art, .. }) = self.cmds[p] else {
+                continue;
+            };
+            if !lit(art) {
+                continue;
+            }
+            for i in p + 1..self.n {
+                let Some(c) = self.cmds[i] else { continue };
+                if !matches!(
+                    c,
+                    Cmd::Text { .. } | Cmd::Cover { .. } | Cmd::Fill { .. } | Cmd::Tint { .. }
+                ) {
+                    continue;
+                }
+                let b = c.bounds(self);
+                let (x, y) = (b.x + b.w / 2, b.y + b.h / 2);
+                let has = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+                // (a fill as large as the key is a cover, not a mark on it;
+                // a word's font may well be as tall as its key)
+                let cover = !matches!(c, Cmd::Text { .. }) && (b.w > on.w || b.h >= on.h);
+                if !has(on) || cover {
+                    continue;
+                }
+                let covered = self.cmds[p + 1..i].iter().flatten().any(|k| match *k {
+                    Cmd::Panel { r, .. } => has(r),
+                    Cmd::Fill { r, color } | Cmd::Tint { r, color } => {
+                        color >> 24 >= 0x80 && has(r)
+                    }
+                    // (the keyboard's bed)
+                    Cmd::HGradient { r, left, right } => {
+                        (left >> 24).min(right >> 24) >= 0x80 && has(r)
+                    }
+                    _ => false,
+                });
+                if covered {
+                    continue;
+                }
+                if let Some(
+                    Cmd::Text { color, .. }
+                    | Cmd::Cover { color, .. }
+                    | Cmd::Fill { color, .. }
+                    | Cmd::Tint { color, .. },
+                ) = &mut self.cmds[i]
+                {
+                    *color = keep(*color);
+                }
+            }
+        }
+        self.changed();
+    }
+
     /// Every word from command `start` drawn with Aero's glow
     /// ([`glow_ring`]): its font swapped for the font's glowing twin
     /// ([`Font::glow`]), where it has one, unless `skip` says (a sky's
@@ -1380,17 +1486,21 @@ impl Frame {
                 | Cmd::Fade { dim: color, .. } => {
                     *color = f(*color, false);
                 }
-                Cmd::Text { color, .. } => *color = f(*color, true),
+                // (A coverage picture is lettering or a mark: it turns as a
+                // word does. Left alone, Calendar's marks and Songs' letters
+                // stayed white on the light glass; ink on paper, the deck
+                // and the radio dial keep theirs by their colour's own mark,
+                // `rp_app::kit::keep`.)
+                Cmd::Text { color, font, .. } => *color = f(*color, font.first != Font::SHAPES),
+                Cmd::Cover { color, .. } => *color = f(*color, true),
                 Cmd::HGradient { left, right, .. } => {
                     *left = f(*left, false);
                     *right = f(*right, false);
                 }
-                // (Ink keeps its colour in every look, as paper does.)
                 Cmd::Image { .. }
                 | Cmd::Pic { .. }
                 | Cmd::Pic16 { .. }
                 | Cmd::Layers { .. }
-                | Cmd::Cover { .. }
                 | Cmd::Clip { .. }
                 | Cmd::Moving { .. }
                 | Cmd::Panel { .. } => {}
@@ -1408,6 +1518,17 @@ impl Frame {
         self.floor = None;
         self.floor_picture = false;
         self.streak_look = frost::Streaks::DARK;
+        self.foot = u16::MAX;
+    }
+
+    /// Nothing wholly below `y` is taken until this is called again
+    /// (`None`: all of it is); what held before, to put back. A page drawn
+    /// with the keyboard over its foot spent the frame's commands on what
+    /// nobody sees, and lost what it drew last (R1140: Radio, Songs,
+    /// Contacts, Notes and Calendar).
+    pub fn hide_below(&mut self, y: Option<u16>) -> Option<u16> {
+        let was = core::mem::replace(&mut self.foot, y.unwrap_or(u16::MAX));
+        (was != u16::MAX).then_some(was)
     }
 
     /// The glass streaks drawn at the light look's strength or the dark
@@ -1541,6 +1662,21 @@ impl Frame {
     /// Adds a command (ignored once the frame is full: [`Self::overflowed`]).
     #[cfg_attr(feature = "audit", track_caller)]
     pub fn push(&mut self, c: Cmd) {
+        let top = match c {
+            Cmd::Fill { r, .. }
+            | Cmd::HGradient { r, .. }
+            | Cmd::Tint { r, .. }
+            | Cmd::Outline { r, .. }
+            | Cmd::Panel { r, .. } => r.y,
+            Cmd::Image { y, .. } => y,
+            Cmd::Pic { y, .. } | Cmd::Cover { y, .. } | Cmd::Pic16 { y, .. } => {
+                u16::try_from(y).unwrap_or(0)
+            }
+            _ => 0,
+        };
+        if top >= self.foot {
+            return;
+        }
         #[cfg(feature = "audit")]
         if self.n < MAX_CMDS {
             let by = AUDIT_LENT.with(|l| l.borrow_mut().pop_front());
@@ -1559,6 +1695,9 @@ impl Frame {
     /// Stores `text` and adds a run of it (bytes outside printable ASCII
     /// are kept; the font draws only what it has).
     pub fn text(&mut self, x: u16, baseline: u16, font: &'static Font, color: Argb, text: &[u8]) {
+        if text.is_empty() || baseline.saturating_sub(u16::from(font.ascent) + 4) >= self.foot {
+            return;
+        }
         let end = self.tn + text.len();
         let (Some(store), Ok(start), Ok(len)) = (
             self.text.get_mut(self.tn..end),
@@ -2068,6 +2207,7 @@ pub mod pics;
 pub mod shrink;
 pub mod sleeve;
 pub mod turn;
+pub mod wall;
 
 /// Adds `r` to the changed rectangles `list[..*n]` so no pixel is listed
 /// twice where it can be helped, and as few pixels as can be drawn that

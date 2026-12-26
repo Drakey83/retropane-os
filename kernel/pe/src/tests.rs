@@ -367,6 +367,10 @@ fn imports_by_name_and_ordinal() {
     idata[0x80..0x8C].copy_from_slice(b"coredll.dll\0");
     idata[0xA0..0xA2].copy_from_slice(&7u16.to_le_bytes());
     idata[0xA2..0xAE].copy_from_slice(b"CreateFileW\0");
+    // A C++ name, the longest the ROM's own images import.
+    let long = b"?classCNotSupportedException@CNotSupportedException@@2UCRuntimeClass@@B";
+    w32(&mut idata, 0x48, 0x20C0);
+    idata[0xC2..0xC2 + long.len()].copy_from_slice(long);
     let mut b = Builder::new().section(".idata", 0x2000, 0x200, idata, DATA);
     let mut file = b.build();
     // Point the import directory at it.
@@ -389,6 +393,11 @@ fn imports_by_name_and_ordinal() {
         [
             ("coredll.dll".into(), "#1234".into(), 0x2040),
             ("coredll.dll".into(), "CreateFileW@7".into(), 0x2044),
+            (
+                "coredll.dll".into(),
+                format!("{}@0", String::from_utf8_lossy(long)),
+                0x2048
+            ),
         ]
     );
 }
@@ -736,4 +745,62 @@ fn writable_code_is_found() {
     assert!(img.writable_code());
     let (file, _) = sample();
     assert!(!Image::parse(&file).unwrap().writable_code());
+}
+
+/// THPS2's shape: 18 sections. More than the table holds is still refused.
+#[test]
+fn an_image_of_many_sections_parses_up_to_the_table() {
+    let of = |n: u32| {
+        (1..=n).fold(Builder::new(), |b, i| {
+            b.section(".s", i * 0x1000, 0x10, vec![i as u8; 0x10], scn::READ)
+        })
+    };
+    for n in [18, MAX_SECTIONS as u32] {
+        let file = of(n).build();
+        let img = Image::parse(&file).unwrap();
+        assert_eq!(img.sections().count(), n as usize);
+        let mut b = [0u8; 1];
+        img.read_view(n * 0x1000, &mut b, reader(&file)).unwrap();
+        assert_eq!(b[0], n as u8, "the last section's bytes");
+    }
+    let file = of(MAX_SECTIONS as u32 + 1).build();
+    assert_eq!(Image::parse(&file).err(), Some(Error::TooManySections));
+}
+
+/// Headers read into a place that held another image: nothing of it is
+/// left, and an image refused leaves none.
+#[test]
+fn a_place_used_again_holds_only_the_new_image() {
+    let long = (1..=MAX_SECTIONS as u32)
+        .fold(Builder::new(), |b, i| {
+            b.section(".s", i * 0x1000, 0x10, vec![i as u8; 0x10], scn::READ)
+        })
+        .build();
+    let (short, _) = sample();
+    let mut img = Image::EMPTY;
+    img.parse_into(&long).unwrap();
+    assert_eq!(img, Image::parse(&long).unwrap());
+    img.parse_into(&short).unwrap();
+    assert_eq!(img, Image::parse(&short).unwrap());
+    for cut in 0..short.len().min(0x300) {
+        if img.parse_into(&short[..cut]).is_err() {
+            assert_eq!(img.sections().count(), 0, "cut at {cut}");
+        }
+    }
+}
+
+/// A signature's directory is a file offset, past the view here; any other
+/// directory there is refused.
+#[test]
+fn a_signed_image_is_not_refused_for_where_its_signature_lies() {
+    let (file, _) = sample();
+    let end = Image::parse(&file).unwrap().pages() * PAGE;
+    for i in 0..16 {
+        let mut f = file.clone();
+        let at = 0x80 + 24 + 96 + i * 8;
+        f[at..at + 4].copy_from_slice(&end.to_le_bytes());
+        f[at + 4..at + 8].copy_from_slice(&0x1000u32.to_le_bytes());
+        let want = (i != dir::SECURITY).then_some(Error::BadLayout);
+        assert_eq!(Image::parse(&f).err(), want, "directory {i}");
+    }
 }

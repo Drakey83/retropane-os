@@ -25,9 +25,10 @@ use rp_hal_user::{
     BOARD_LARGE_WORD, BOARD_QUIT_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT,
     DMA_RING_START, DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, HANDED_MOST,
     HANDED_READ, HANDED_WORDS, HANDED_WRITE, ICACHE_LOCK_MOST, LOG_MOST, PROFILE_DRAIN,
-    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_DMA_CHAIN,
+    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, PROGRAM_BOTH, PROGRAM_CODE, PROGRAM_CONST,
+    PROGRAM_PAGES, PROGRAM_VA, SLEEP_GPU_LINE, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_DMA_CHAIN,
     SYS_DMA_CTL, SYS_EXIT, SYS_HANDED, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE,
-    SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
+    SYS_PROGRAM, SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
 };
 use rp_hal_x51v::devices;
 use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
@@ -367,6 +368,8 @@ struct Run {
     space: AddressSpace,
     large: AddressSpace,
     large_len: u32,
+    /// The bytes at [`PROGRAM_VA`] the game asked for (`SYS_PROGRAM`).
+    program: u32,
     domains: Domains,
     /// The thread running now, and each thread's slot (0: the kernel's).
     current: Tid,
@@ -419,6 +422,7 @@ static RUN: Global<Run> = Global::new(Run {
     space: AddressSpace::process(0, domains::PARKED),
     large: AddressSpace::large(domains::PARKED),
     large_len: 0,
+    program: 0,
     // (O5 P6: 10-14 are the driver hosts')
     domains: Domains::up_to(rp_hal_pxa27x::hosts::FIRST_DOMAIN - 1),
     current: Tid(0),
@@ -715,10 +719,12 @@ impl rp_mode::Steps for Steps<'_, '_> {
                                 .as_deref_mut()
                                 .and_then(|t| t.get_mut(..shell_pages))
                                 .ok_or(freeze::Error::NoMemory.name())?;
+                            let lent = lent_pages(k);
                             let mut mem = Mem { k };
                             freeze::freeze(
                                 0,
                                 table,
+                                &|p| lent.iter().any(|r| r.contains(&p)),
                                 &mut freeze::Parts {
                                     frames,
                                     mem: &mut StorePages(&mut mem),
@@ -858,10 +864,12 @@ impl rp_mode::Steps for Steps<'_, '_> {
                             else {
                                 unreachable!("the freeze had the table")
                             };
+                            let lent = lent_pages(k);
                             let mut mem = Mem { k };
                             freeze::thaw(
                                 0,
                                 table,
+                                &|p| lent.iter().any(|r| r.contains(&p)),
                                 &mut freeze::Parts {
                                     frames,
                                     mem: &mut StorePages(&mut mem),
@@ -1456,6 +1464,9 @@ fn prepare() -> Result<(), &'static str> {
         Some((shell, idle, done))
     });
     let (shell, idle, done) = threads.ok_or("no threads")?;
+    // (none left: the pump sleeps its beat, as before R960)
+    let gpu = SCHED.with(|s| s.create_event(false, false).ok());
+    GPU_EVENT.with(|e| *e = gpu);
     let idle_stack = pages.next().ok_or("no kernel pages")?;
     thread::prepare(idle.index(), idle_stack, idle_thread, 0);
     RUN.with(|r| {
@@ -1750,6 +1761,7 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
         }
         r.slot = slot;
         r.large_len = large;
+        r.program = 0;
         r.tail = tail;
         if tail > 0 {
             vm.map_phys_sections(
@@ -1873,12 +1885,27 @@ extern "C" fn idle_thread(_: usize) -> ! {
     }
 }
 
+/// The 2700G's interrupt line (GPIO85, claimed by the shell; 1 when quiet).
+const GPU_LINE: u8 = 85;
+
+/// Set at each edge of [`GPU_LINE`] while a game runs (R960).
+static GPU_EVENT: Global<Option<Eid>> = Global::new(None);
+
 /// The preempt hook: a scheduling point while a game runs, or between
 /// the shell's own threads once they are on (R779 M1b-2).
 fn preempt() {
     SHELL_COUNTS.with(|c| c[0] = c[0].wrapping_add(1));
     // the shell napping (R779 M2): any interrupt wakes it
     if let (Some(e), true) = NAP.with(|n| *n) {
+        SCHED.with(|s| {
+            let _ = s.set_event(e);
+        });
+    }
+    // the 2700G's line, for the game's pump asleep on it (R960): the event
+    // set and the edge armed again, nothing of the chip touched here
+    if let (Some(e), true) = (GPU_EVENT.with(|e| *e), IN_GAME.with(|g| *g))
+        && rt::gpio_edge_again(GPU_LINE, rt::Edge::Falling)
+    {
         SCHED.with(|s| {
             let _ = s.set_event(e);
         });
@@ -1995,13 +2022,19 @@ pub fn hosts_start(permissive: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The running thread, when it is the shell's loop and no game runs.
-pub(super) fn shell_running() -> Option<usize> {
+/// The running thread, if it is the shell's loop or one of the threads the
+/// shell spawned (its sound thread, its workers), and no game runs: the
+/// threads that may call an app's code (os-slim F5: the decoders as a
+/// program of their own, called from the sound thread).
+pub(super) fn shell_thread_running() -> Option<usize> {
     if IN_GAME.with(|g| *g) {
         return None;
     }
     let shell = RUN.with(|r| r.shell)?;
-    (SCHED.with(|s| s.running()) == Some(shell)).then(|| shell.index())
+    SCHED.with(|s| {
+        let t = s.running()?;
+        (t == shell || s.slot(t) == HELPERS).then(|| t.index())
+    })
 }
 
 /// Whether [`shell_threads_start`] ran.
@@ -2219,7 +2252,11 @@ impl<T> ShellShared<T> {
     /// its mutex given back either way ([`rt::Lend::with_guarded`]).
     pub fn with_guarded<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<Option<R>> {
         let m = self.enter();
+        let held = holds();
         let r = self.cell.with_guarded(f);
+        if matches!(r, Some(None)) {
+            let_go(held);
+        }
         Self::leave(m);
         r
     }
@@ -2238,13 +2275,18 @@ impl<T> ShellShared<T> {
         let m = self.enter();
         let o = other.lock.with(|l| *l);
         let free = o.is_none_or(ShellMutex::try_lock);
+        let held = holds();
         let r = if free {
-            let r = self.cell.with_guarded_and(&other.cell, f);
-            Self::leave(o);
-            r
+            self.cell.with_guarded_and(&other.cell, f)
         } else {
             self.cell.with_guarded(|v| f(v, None))
         };
+        if matches!(r, Some(None)) {
+            let_go(held);
+        }
+        if free {
+            Self::leave(o);
+        }
         Self::leave(m);
         r
     }
@@ -2256,6 +2298,48 @@ impl<T> ShellShared<T> {
         if let Some(m) = m {
             m.unlock();
         }
+    }
+}
+
+/// The shell's mutexes the running thread holds now, for [`let_go`].
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn holds() -> u64 {
+    SCHED.with(|s| s.holds())
+}
+
+/// `f` as a guarded unit of work of the running thread's (R694, R847:
+/// a driver class's turn in the shell's loop): whether it returned. A fault
+/// or a panic in it ends it alone; every mutex and value it held is free
+/// again (`rt::guarded_fault` says what it was).
+///
+/// # Panics
+/// The fault was in the scheduler's own code.
+#[inline(never)]
+#[optimize(size)]
+pub fn guarded_unit(f: &mut dyn FnMut()) -> bool {
+    let held = holds();
+    let ran = rt::guarded(f);
+    if !ran {
+        let_go(held);
+    }
+    ran
+}
+
+/// The running thread's guarded unit of work ended by a fault (R847): the
+/// mutexes it took since `before` given back, or the next thread to ask
+/// for one waits for ever (storage's worker reads a song with the player's
+/// parts held). What they guard is free by its own mark ([`rt::Lend`]).
+///
+/// # Panics
+/// The fault was in the scheduler's own code: its queues may be half
+/// changed, so the OS starts again instead of running on them.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn let_go(before: u64) {
+    assert!(!SCHED.taken(), "a fault inside the scheduler");
+    if SCHED.with(|s| s.let_go(before)) {
+        reschedule_masked();
     }
 }
 
@@ -2408,7 +2492,7 @@ fn on_syscall(f: &mut Frame) {
         SYS_REPORT if is_game() => end_game([f.r[0], f.r[1], f.r[2], f.r[3]]),
         SYS_CACHE => f.set_result(game_cache(f.arg(0), f.arg(1), f.arg(2))),
         SYS_DMA => f.set_result(game_dma(f.arg(0), f.arg(1), f.arg(2))),
-        SYS_SLEEP => f.set_result(sleep_call(f.arg(0))),
+        SYS_SLEEP => f.set_result(sleep_call(f.arg(0), f.arg(1))),
         SYS_ICACHE => f.set_result(game_icache(f.arg(0), f.arg(1), f.arg(2))),
         SYS_THREAD => {
             f.set_result(game_thread(f.arg(0), f.arg(1)));
@@ -2418,6 +2502,7 @@ fn on_syscall(f: &mut Frame) {
         SYS_LARGE_CACHE => f.set_result(game_large_cache(f.arg(0))),
         SYS_PROFILE => f.set_result(game_profile(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
         SYS_LOG => f.set_result(game_log(f.arg(0), f.arg(1))),
+        SYS_PROGRAM => f.set_result(game_program(f.arg(0), f.arg(1), f.arg(2))),
         SYS_HANDED => f.set_result(game_handed(f.arg(0), f.arg(1), f.arg(2))),
         SYS_DMA_CHAIN => f.set_result(game_dma_chain(f.arg(0), f.arg(1), f.arg(2))),
         SYS_DMA_CTL => f.set_result(game_dma_ctl(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
@@ -2748,6 +2833,62 @@ fn game_log(va: u32, len: u32) -> u32 {
     0
 }
 
+const _: () = assert!(PROGRAM_VA == layout::PROCESS_IMAGE_BASE);
+
+/// `SYS_PROGRAM` (ADR-0043 rule 3): the game's own pages where a Windows
+/// Mobile program sits, then their rights. Its own slot only; a region
+/// there already (its image, a device window) refuses the pages. Pages both
+/// written and run are ADR-0009 rule 4's legacy opt-in, for these alone:
+/// ours keep code unwritable.
+#[inline(never)]
+fn game_program(op: u32, va: u32, len: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    if len == 0 || !len.is_multiple_of(4096) || len > STACKS_TOP - STACKS_LEN - PROGRAM_VA {
+        return ERR_BAD_CALL;
+    }
+    with_vm(|vm, r| {
+        let base = layout::slot_base(r.slot);
+        if op == PROGRAM_PAGES {
+            if r.program != 0 {
+                return ERR_BUSY;
+            }
+            let pages = Region {
+                start: base + PROGRAM_VA,
+                len,
+                prot: Prot::RW,
+                backing: Backing::Zero,
+            };
+            if r.space.map(&mut vm.region_pages(), pages).is_err() {
+                return ERR_BAD_CALL;
+            }
+            r.program = len;
+            return 0;
+        }
+        let prot = match op {
+            PROGRAM_CODE => Prot::RX,
+            PROGRAM_CONST => Prot::R,
+            PROGRAM_BOTH => Prot::RWX,
+            _ => return ERR_BAD_CALL,
+        };
+        let inside = va
+            .checked_sub(PROGRAM_VA)
+            .and_then(|at| at.checked_add(len))
+            .is_some_and(|end| end <= r.program);
+        if !inside || !va.is_multiple_of(4096) {
+            return ERR_NOT_YOURS;
+        }
+        if op == PROGRAM_BOTH {
+            r.space.allow_write_exec();
+        }
+        match vm.protect(&mut r.space, base + va, len, prot) {
+            Ok(()) => 0,
+            Err(_) => ERR_BAD_CALL,
+        }
+    })
+}
+
 /// `SYS_DMA_CHAIN`: a frame's chain in the controller's own form, read
 /// from the game's memory once, checked and split in one pass into the
 /// kernel's block (`gdma::translate_bulk`), then started, paced by the
@@ -2931,9 +3072,15 @@ fn game_dma_ctl(r0: u32, a: u32, b: u32, c3: u32) -> u32 {
 }
 
 #[inline(never)]
-fn sleep_call(ticks: u32) -> u32 {
+fn sleep_call(ticks: u32, until: u32) -> u32 {
     if ticks == 0 || ticks > 3_250_000 {
         return ERR_BAD_CALL;
+    }
+    if until == SLEEP_GPU_LINE
+        && is_game()
+        && let Some(e) = GPU_EVENT.with(|e| *e)
+    {
+        return u32::from(ShellEvent(e).wait(Some(rt::ticks().wrapping_add(ticks))));
     }
     nap(ticks);
     0
@@ -3342,3 +3489,11 @@ pub fn kernel_frames_free() -> usize {
 
 /// The error code a fault gives a call (for the shell's log).
 pub const FAULT_CODE: u32 = ERR_FAULT;
+
+/// The shell's pages lent back to the kernel (os-slim R3: free frames,
+/// not the shell's): the freeze and the thaw pass them over.
+fn lent_pages(k: &super::Kernel) -> [core::ops::Range<usize>; rp_hal_x51v::devices::LOANS] {
+    let loans = k.ram.as_ref().map(rp_hal_x51v::devices::OsRam::loans);
+    let loans = loans.unwrap_or([(0, 0); rp_hal_x51v::devices::LOANS]);
+    loans.map(|(s, e)| s..e)
+}

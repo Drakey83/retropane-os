@@ -34,15 +34,19 @@ pub mod files;
 pub mod guard;
 pub mod kit;
 pub mod menu;
+pub mod paced;
 pub mod page;
 pub mod radio;
 pub mod scroll;
 pub mod sheet;
+pub use paced::{Paced, Step};
 pub mod system;
 pub mod timepad;
+pub mod typed;
 /// (in `rp_draw`, so a recording's replay makes the label too: R926)
 pub use rp_draw::turn;
 pub mod wire;
+pub mod words;
 
 pub use rp_draw::pics::{Pic, Pics};
 pub use rp_draw::sleeve;
@@ -216,10 +220,10 @@ pub enum Event {
     Key(Key),
     /// The minute changed, or motion the app started wants its next step.
     Tick,
-    /// The keyboard typed a character (ASCII; capitals as the field's
-    /// kind decided).
-    Char(u8),
-    /// The keyboard's delete.
+    /// A keyboard typed a letter (capitals as the field's kind decided):
+    /// into a field by [`words::put`], whole.
+    Char(char),
+    /// The keyboard's delete: the last letter, whole ([`words::rub`]).
     Delete,
     /// The keyboard's Done (or Return in a sentence field).
     Done,
@@ -407,17 +411,23 @@ pub struct Text<const N: usize> {
     n: usize,
 }
 
+impl<const N: usize> PartialEq for Text<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl<const N: usize> Eq for Text<N> {}
+
 impl<const N: usize> Text<N> {
     /// No text.
     pub const EMPTY: Self = Self { b: [0; N], n: 0 };
 
-    /// `s`, cut to `N` bytes.
+    /// `s`, cut to `N` bytes (no letter in two).
     #[must_use]
     pub fn of(s: &[u8]) -> Self {
         let mut t = Self::EMPTY;
-        let n = s.len().min(N);
-        t.b[..n].copy_from_slice(&s[..n]);
-        t.n = n;
+        words::add(&mut t.b, &mut t.n, s);
         t
     }
 
@@ -452,11 +462,19 @@ impl<const N: usize> Text<N> {
         self.n == 0
     }
 
-    /// `s` added after what it holds, cut at `N` bytes.
+    /// `s` added after what it holds, cut at `N` bytes (no letter in two).
     pub fn push(&mut self, s: &[u8]) {
-        let k = s.len().min(N - self.n);
-        self.b[self.n..self.n + k].copy_from_slice(&s[..k]);
-        self.n += k;
+        words::add(&mut self.b, &mut self.n, s);
+    }
+
+    /// `c` typed at its end, whole or (no room) not at all.
+    pub fn put(&mut self, c: char) -> bool {
+        words::put(&mut self.b, &mut self.n, c)
+    }
+
+    /// Its last letter deleted.
+    pub fn rub(&mut self) {
+        words::rub(&self.b, &mut self.n);
     }
 }
 
@@ -592,6 +610,9 @@ pub const INTENT_SOUNDS: u8 = 5;
 /// [`Opening::intent`]: Music opened on its library
 /// ([`system::Place::MusicLibrary`]: the Music card's LIBRARY, R813).
 pub const INTENT_LIBRARY: u8 = 6;
+/// [`Opening::intent`]: Music opened on Radio's dial
+/// ([`system::Place::MusicRadio`]: the Music card's STATIONS, R1060).
+pub const INTENT_RADIO: u8 = 7;
 /// [`Opening::intent`]: the ring's pages program opened on page `n`
 /// (`INTENT_PAGE + n`: 0 Games ..= 6 System, docs/design/spb-pages.md
 /// SPB-7f).
@@ -669,6 +690,12 @@ pub trait Program {
     fn quick(&self) -> bool {
         false
     }
+    /// Whether the program has the whole screen now (Videos' full screen,
+    /// R1111): the shell draws nothing and hands it every touch, at the
+    /// panel's own places, and every key, the soft keys too.
+    fn whole(&self) -> bool {
+        false
+    }
     /// Whether the program shows the radios' steps itself (the Wireless
     /// app: "looking" and pairing on its own rows), so the OS's toast
     /// doesn't say them twice over its list (R757: kit os-0026's toast
@@ -677,6 +704,11 @@ pub trait Program {
     /// Bluetooth settings).
     fn shows_radios(&self) -> bool {
         false
+    }
+    /// What the frame last drawn was of a motion the program paces itself
+    /// (the Music app's lyrics, R1064): the image grades it.
+    fn paced(&self) -> Paced {
+        Paced::NONE
     }
     /// The keyboard to show (docked above the softkeys, 208 px), if a
     /// field is being typed, and up to three suggestions for its strip.
@@ -776,6 +808,20 @@ pub trait Program {
     /// `RetroPane\name`). Answered through [`Program::net_answer`], as the
     /// network's are; the card needs no dock.
     fn card_ask(&mut self) -> Option<NetAsk> {
+        None
+    }
+    /// Whether the app has a word for the music player now
+    /// ([`Program::player_ask`]).
+    fn player_waits(&self) -> bool {
+        false
+    }
+    /// A word for the music player, taken (R1049): a key pressed, a queue,
+    /// a station, or its state. A lane of its own: the OS takes it right
+    /// after the event that made it, whatever moves on the screen, reads
+    /// the card or waits on the network, and answers it through
+    /// [`Program::net_answer`] before anything else is said to the app; a
+    /// question of the app's already on its way goes on behind it.
+    fn player_ask(&mut self) -> Option<NetAsk> {
         None
     }
     /// The body of the question in flight that sends one (the network's

@@ -24,7 +24,7 @@ use rp_kernel_pe::{Image, MACHINE_ARM, PAGE, Relocations, dir, scn};
 
 /// The programs, in the Start menu's order: the name and the card file's
 /// stem (`<stem>A.PAK`, ... as `cargo xtask load` puts them).
-pub const PROGRAMS: [(&str, [u8; 5]); 9] = [
+pub const PROGRAMS: [(&str, [u8; 5]); 10] = [
     ("Calendar", *b"APCAL"),
     ("Contacts", *b"APCON"),
     ("Tasks", *b"APTSK"),
@@ -37,7 +37,29 @@ pub const PROGRAMS: [(&str, [u8; 5]); 9] = [
     ("Wireless", *b"APWLS"),
     // The full-screen Music app (R763), the pages' crate's Music app.
     ("Music", *b"APMUS"),
+    // The films on the cards (R1111).
+    ("Videos", *b"APVID"),
 ];
+
+/// Where the program of `stem` stands in [`PROGRAMS`]: an index worked out
+/// by the compiler, so a program added to the list moves nobody's.
+///
+/// # Panics
+///
+/// No program has the name (a build that asks for one stops).
+#[must_use]
+pub const fn at(stem: [u8; 5]) -> usize {
+    let mut i = 0;
+    while i < PROGRAMS.len() {
+        let s = PROGRAMS[i].1;
+        // (the stems share their first two letters)
+        if s[2] == stem[2] && s[3] == stem[3] && s[4] == stem[4] {
+            return i;
+        }
+        i += 1;
+    }
+    panic!("no program has this name")
+}
 
 /// The desktops that are programs (docs/design/classic-desktop.md C1):
 /// Classic's card file. Modern is the shell's own.
@@ -79,10 +101,14 @@ pub const GAMES: [GamePort; 1] = [GamePort {
 /// each of nine had 320 KiB of the RAM pool for good (R779 M5a, R780),
 /// open or not, and a tenth had nowhere to go.
 pub const ROOM: usize = 1 << 20;
-/// The largest program's file: the buffer a file is read into, the press's
-/// read ahead too, before it is laid out in the program's own memory.
-/// (The largest of the nine, 2026-12-16: Music's, 172 KB.)
-pub const FILE: usize = 320 * 1024;
+/// The largest app's file: the buffer an app's or a page's file is read
+/// into, the press's read ahead too, before it is laid out in the app's
+/// own memory (the largest, 2026-12-24: Music's, 343,552 B; `cargo xtask
+/// cross` holds every app's file under it). TLS's program and the music
+/// decoders' need none of it: they are laid into their own pages as they
+/// are read ([`load_as_read`], R1057; TLS's 418 KB with Mozilla's roots
+/// had made it 448 KiB).
+pub const FILE: usize = 352 * 1024;
 /// The buffer Game Mode's start keeps: the zeros written when the swap
 /// file is first made, and a small game's file when the kernel lends no
 /// megabytes for it (the probe game is 5,632 bytes). The apps and the
@@ -147,21 +173,7 @@ pub fn load(
     if !at.is_multiple_of(PAGE) {
         return Err(Refused::Misaligned);
     }
-    let image = Image::parse(file).map_err(|_| Refused::NotProgram)?;
-    if image.machine != MACHINE_ARM {
-        return Err(Refused::NotProgram);
-    }
-    let len = (image.pages() as usize) * PAGE as usize;
-    if len > ROOM {
-        return Err(Refused::TooBig);
-    }
-    if image.writable_code() {
-        return Err(Refused::WritableCode);
-    }
-    if image.entry == 0 || image.entry >= image.image_size {
-        return Err(Refused::NoEntry);
-    }
-    let own = changes_from(&image);
+    let (image, len, own) = looked_at(file, scratch.len())?;
     let read = |off: u32, buf: &mut [u8]| -> Result<(), ()> {
         let off = off as usize;
         let src = off
@@ -171,9 +183,6 @@ pub fn load(
         Ok(())
     };
     let rd = image.dirs[dir::BASERELOC];
-    if rd.size as usize > RELOCS.min(scratch.len()) {
-        return Err(Refused::TooBig);
-    }
     if !room(len, scratch) {
         return Err(Refused::NoMemory);
     }
@@ -192,6 +201,153 @@ pub fn load(
         if !there || !whole {
             return Err(Refused::NotProgram);
         }
+    }
+    Ok(Placed {
+        entry: at + image.entry,
+        own,
+        len,
+    })
+}
+
+/// The image `file` starts with (its headers are enough), the bytes it
+/// takes and where what it may change starts, once it is found good: ARM,
+/// not too big, no code it could write, an entry, and a relocation table
+/// `scratch` bytes hold.
+fn looked_at(file: &[u8], scratch: usize) -> Result<(Image, usize, usize), Refused> {
+    let image = Image::parse(file).map_err(|_| Refused::NotProgram)?;
+    if image.machine != MACHINE_ARM {
+        return Err(Refused::NotProgram);
+    }
+    let len = (image.pages() as usize) * PAGE as usize;
+    if len > ROOM {
+        return Err(Refused::TooBig);
+    }
+    if image.writable_code() {
+        return Err(Refused::WritableCode);
+    }
+    if image.entry == 0 || image.entry >= image.image_size {
+        return Err(Refused::NoEntry);
+    }
+    if image.dirs[dir::BASERELOC].size as usize > RELOCS.min(scratch) {
+        return Err(Refused::TooBig);
+    }
+    let own = changes_from(&image);
+    Ok((image, len, own))
+}
+
+/// The first bytes of a program's file [`load_as_read`] looks at: its
+/// headers.
+pub const HEAD: usize = 1024;
+
+/// [`load`] with the file read as it goes (R1057): `next` fills what it can
+/// of a buffer with the file's next bytes and says how many (0: the end;
+/// `None`: it can't be read), and each piece is laid straight into the
+/// program's own pages, relocated there once all of it has come. No buffer
+/// holds the file, so none has to be as big as the biggest program.
+///
+/// Iterate: Windows CE mapped a file and read a page at each fault; ours
+/// until 2026-12-24 kept the largest program's file in a buffer of the
+/// RAM pool for good (448 KiB for TLS's roots). A PE file's sections lie
+/// in the order of their addresses, so one read from end to end fills the
+/// pages in one pass, 16 KB at a time through the scratch every load has.
+#[allow(clippy::type_complexity)]
+pub fn load_as_read(
+    next: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
+    at: u32,
+    scratch: &mut [u8],
+    room: &mut dyn FnMut(usize, &mut [u8]) -> bool,
+    page: &mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8; PAGE as usize])) -> bool,
+) -> Result<Placed, Refused> {
+    if !at.is_multiple_of(PAGE) {
+        return Err(Refused::Misaligned);
+    }
+    let mut head = [0u8; HEAD];
+    let mut got = 0;
+    while got < HEAD {
+        match next(&mut head[got..]).ok_or(Refused::NotProgram)? {
+            0 => break,
+            n => got += n,
+        }
+    }
+    let (image, len, own) = looked_at(&head[..got], scratch.len())?;
+    if !room(len, scratch) {
+        return Err(Refused::NoMemory);
+    }
+    // the bytes from `rva` in the pages, each page's part handed to `f`
+    let mut over = |rva: usize, n: usize, f: &mut dyn FnMut(usize, &mut [u8])| -> bool {
+        let mut k = 0;
+        while k < n {
+            let (p, off) = ((rva + k) / PAGE as usize, (rva + k) % PAGE as usize);
+            let m = (n - k).min(PAGE as usize - off);
+            if !page(p, &mut |out| f(k, &mut out[off..off + m])) {
+                return false;
+            }
+            k += m;
+        }
+        true
+    };
+    let mut whole = true;
+    let mut put = |file: usize, bytes: &[u8]| {
+        image.lay(file as u32, bytes, |rva, part| {
+            whole &= over(rva as usize, part.len(), &mut |k, out| {
+                out.copy_from_slice(&part[k..k + out.len()]);
+            });
+        });
+    };
+    put(0, &head[..got]);
+    let mut file = got;
+    loop {
+        match next(scratch).ok_or(Refused::NotProgram)? {
+            0 => break,
+            n => {
+                put(file, &scratch[..n]);
+                file += n;
+            }
+        }
+    }
+    // (a file cut short must not run as if it were whole)
+    let ends = |s: &rp_kernel_pe::Section| s.raw_offset as usize + s.raw_size as usize;
+    let end = image
+        .sections()
+        .filter(|s| s.characteristics & scn::UNINIT == 0)
+        .map(ends)
+        .max();
+    if !whole || end.is_none_or(|e| file < e) {
+        return Err(Refused::NotProgram);
+    }
+    // the relocation table out of the pages, then each page's values: the
+    // four bytes before it as they were, those after it not yet touched
+    let rd = image.dirs[dir::BASERELOC];
+    let table = scratch.get_mut(..rd.size as usize).ok_or(Refused::TooBig)?;
+    if !over(rd.rva as usize, table.len(), &mut |k, out| {
+        table[k..k + out.len()].copy_from_slice(out);
+    }) {
+        return Err(Refused::NotProgram);
+    }
+    let relocs = Relocations::new(table).map_err(|_| Refused::NotProgram)?;
+    let delta = at.wrapping_sub(image.image_base);
+    let mut prev = [0u8; 4];
+    for p in 0..image.pages() {
+        let start = (p * PAGE) as usize;
+        let mut after = [0u8; 4];
+        if p + 1 < image.pages()
+            && !over(start + PAGE as usize, 4, &mut |_, out| {
+                after.copy_from_slice(out)
+            })
+        {
+            return Err(Refused::NotProgram);
+        }
+        let mut was = [0u8; 4];
+        let there = over(start, PAGE as usize, &mut |_, out| {
+            if let Ok(out) = <&mut [u8; PAGE as usize]>::try_from(out) {
+                was.copy_from_slice(&out[PAGE as usize - 4..]);
+                relocs.apply(p, out, prev, after, delta);
+            }
+        });
+        if !there {
+            return Err(Refused::NotProgram);
+        }
+        prev = was;
     }
     Ok(Placed {
         entry: at + image.entry,
@@ -238,6 +394,8 @@ pub struct PackRead {
     part: u8,
     off: u64,
     at: usize,
+    /// The bytes read before `at`'s and handed on ([`Self::next`]).
+    gone: usize,
     end: Option<PackEnd>,
     /// The part's first sector and size once its first piece found it in
     /// one run (staged packs are): its later pieces each one read straight
@@ -336,6 +494,7 @@ impl PackRead {
             part: b'A',
             off: 0,
             at: 0,
+            gone: 0,
             end: None,
             run: None,
         }
@@ -362,7 +521,7 @@ impl PackRead {
     /// The bytes read so far.
     #[must_use]
     pub const fn read(&self) -> usize {
-        self.at
+        self.gone + self.at
     }
 
     /// How it ended, once it has.
@@ -491,10 +650,29 @@ impl PackRead {
 
     /// The end once no part is left: read if anything was.
     const fn whole(&self) -> PackEnd {
-        if self.at > 0 {
-            PackEnd::Read(self.at)
+        if self.gone + self.at > 0 {
+            PackEnd::Read(self.gone + self.at)
         } else {
             PackEnd::Missing
+        }
+    }
+
+    /// The file's next bytes, at most `out`'s length, into `out`, for a
+    /// reader that keeps none of them (R1057, [`load_as_read`]): how many
+    /// (0: the end), `None` when it can't be read.
+    pub fn next<D: rp_hal_api::BlockDevice>(
+        &mut self,
+        card: &mut D,
+        start: u32,
+        out: &mut [u8],
+    ) -> Option<usize> {
+        self.gone += core::mem::take(&mut self.at);
+        while self.at == 0 && self.end.is_none() {
+            self.step(card, start, out, out.len());
+        }
+        match self.end {
+            Some(PackEnd::Missing | PackEnd::TooBig(_)) => None,
+            _ => Some(self.at),
         }
     }
 
@@ -548,11 +726,119 @@ fn direct<D: rp_hal_api::BlockDevice>(
     Ok(())
 }
 
+/// Where the file being read a piece at a time lies on the card (R1119),
+/// so only its first piece looks for it; the pieces after are one read
+/// each straight off the card.
+///
+/// Rule 0: the file system's way (Windows Mobile's `ReadFile`, Linux's) is
+/// a handle held open, its place trusted while everyone writes through the
+/// one cache. Here an app, the PC or a pulled card can change the volume
+/// between two pieces: ours holds a number, no handle, and looks the file
+/// up once more before its last piece, so what was deleted or replaced
+/// meanwhile is never read out as whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FilePlace {
+    /// The path (hashed), the card's number.
+    of: (u32, u32),
+    /// Its first sector and its size, when it is one run.
+    run: Option<(u32, u64)>,
+}
+
+impl FilePlace {
+    /// Nothing looked for yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            of: (0, 0),
+            run: None,
+        }
+    }
+
+    /// `path`'s bytes from `at` into `out`, off the card numbered `id`
+    /// whose volume is at `start`: how many (0: its end, or it isn't there
+    /// as it was).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn read<D: rp_hal_api::BlockDevice>(
+        &mut self,
+        card: &mut D,
+        start: u32,
+        id: u32,
+        path: &str,
+        at: u64,
+        out: &mut [u8],
+    ) -> usize {
+        let of = (
+            path.bytes().fold(0x811C_9DC5, |h: u32, c| {
+                (h ^ u32::from(c)).wrapping_mul(0x0100_0193)
+            }),
+            id,
+        );
+        let kept = self.run.filter(|_| self.of == of);
+        if let Some((lba, size)) = kept {
+            let n = size.saturating_sub(at).min(out.len() as u64) as usize;
+            let last = at + n as u64 >= size;
+            if last && Self::find(card, start, path) != kept {
+                *self = Self::new();
+                return 0;
+            }
+            return direct(card, lba, at, &mut out[..n]).map_or(0, |()| n);
+        }
+        *self = Self {
+            of,
+            run: Self::find(card, start, path),
+        };
+        if let Some((lba, size)) = self.run {
+            let n = size.saturating_sub(at).min(out.len() as u64) as usize;
+            return direct(card, lba, at, &mut out[..n]).map_or(0, |()| n);
+        }
+        // in pieces on the card: the file system finds each
+        let mut got = 0;
+        let ok = rp_fat::AnyVolume::mount(&mut *card, start).is_ok_and(|mut v| {
+            crate::cardread::with(|scratch| {
+                v.read_range(path, at, out.len() as u64, scratch, &mut |b| {
+                    let k = b.len().min(out.len() - got);
+                    out[got..got + k].copy_from_slice(&b[..k]);
+                    got += k;
+                })
+                .is_ok()
+            })
+        });
+        if ok { got } else { 0 }
+    }
+
+    /// `path`'s first sector and size, if it is one run.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn find<D: rp_hal_api::BlockDevice>(
+        card: &mut D,
+        start: u32,
+        path: &str,
+    ) -> Option<(u32, u64)> {
+        let mut vol = rp_fat::AnyVolume::mount(&mut *card, start).ok()?;
+        let (size, _) =
+            crate::cardread::with(|scratch| vol.read_range(path, 0, 0, scratch, &mut |_| {}))
+                .ok()?;
+        vol.extent(path)
+            .ok()
+            .filter(|e| size > 0 && u64::from(e.sectors) * 512 >= size)
+            .map(|e| (e.lba, size))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// A card holding `files` (name, bytes) and its volume's first sector.
+    #[test]
+    fn a_program_is_found_by_its_name_wherever_it_stands() {
+        for (i, (name, stem)) in PROGRAMS.iter().enumerate() {
+            assert_eq!(at(*stem), i, "{name}");
+        }
+        assert_eq!(PROGRAMS[at(*b"APMUS")].0, "Music");
+    }
+
     #[test]
     fn the_card_logs_pieces_follow_what_a_sector_took() {
         let ms = 3250;
@@ -692,6 +978,67 @@ mod tests {
         assert_eq!(&out[..want.len()], &want[..]);
     }
 
+    /// R1119 (kit 18: a screen recording's sending held the OS up to 50 ms
+    /// a pass, the file found again for each 1.9 KB): a file read a piece
+    /// at a time is looked for at its first piece and once more before its
+    /// last; between them a piece is at most three reads.
+    #[test]
+    fn a_file_sent_piece_by_piece_is_looked_for_once() {
+        let a: Vec<u8> = (0..70_001u32).map(|i| (i * 7) as u8).collect();
+        let (img, start) = card_of(&[("TESTPA.PAK", &a)]);
+        let mut card = Counting(Card(img), 0);
+        let (mut p, mut got, mut out) = (FilePlace::new(), Vec::new(), [0u8; 1920]);
+        let mut dear = 0;
+        loop {
+            let was = card.1;
+            let n = p.read(
+                &mut card,
+                start,
+                1,
+                "TESTPA.PAK",
+                got.len() as u64,
+                &mut out,
+            );
+            dear += u32::from(card.1 - was > 3);
+            got.extend_from_slice(&out[..n]);
+            if n < out.len() {
+                break;
+            }
+        }
+        assert!(got == a, "the same bytes");
+        assert!(dear <= 2, "looked for {dear} times");
+    }
+
+    /// R1119: deleted while it is being read: never read out to its end.
+    #[test]
+    fn a_file_deleted_part_way_is_never_whole() {
+        let a = vec![5u8; 9000];
+        let (img, start) = card_of(&[("TESTPA.PAK", &a), ("TESTPB.PAK", &a)]);
+        let mut card = Card(img);
+        let (mut p, mut out) = (FilePlace::new(), [0u8; 1920]);
+        let mut at = p.read(&mut card, start, 1, "TESTPA.PAK", 0, &mut out);
+        assert_eq!(at, 1920);
+        rp_fat::AnyVolume::mount(&mut card, start)
+            .unwrap()
+            .remove("TESTPA.PAK")
+            .unwrap();
+        loop {
+            let n = p.read(&mut card, start, 1, "TESTPA.PAK", at as u64, &mut out);
+            if n == 0 {
+                break;
+            }
+            at += n;
+        }
+        assert!(at < a.len(), "{at} bytes said");
+        // another file, or another card: looked for afresh
+        assert_eq!(p.read(&mut card, start, 1, "TESTPB.PAK", 0, &mut out), 1920);
+        assert_eq!(
+            p.read(&mut card, start, 2, "TESTPB.PAK", 8990, &mut out),
+            10
+        );
+        assert_eq!(p.read(&mut card, start, 2, "NONE.PAK", 0, &mut out), 0);
+    }
+
     /// A card counting its read commands.
     struct Counting(Card, u32);
 
@@ -703,6 +1050,36 @@ mod tests {
         fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), rp_hal_api::BlockError> {
             self.0.write_blocks(lba, buf)
         }
+    }
+
+    /// R1057: a file taken a piece at a time and kept nowhere is the same
+    /// bytes, whatever the piece, over the edge of its parts; a file not
+    /// there is never an empty one.
+    #[test]
+    fn a_pack_taken_piece_by_piece_is_the_pack() {
+        let a: Vec<u8> = (0..70_000u32).map(|i| (i * 7) as u8).collect();
+        let b: Vec<u8> = (0..33_333u32).map(|i| (i * 3 + 1) as u8).collect();
+        let (img, start) = card_of(&[("TESTPA.PAK", &a), ("TESTPB.PAK", &b)]);
+        let want = [&a[..], &b[..]].concat();
+        for piece in [512, 4096 + 7, SCRATCH, 1 << 20] {
+            let (mut got, mut out) = (Vec::new(), vec![0u8; piece]);
+            let mut r = PackRead::new(*b"TESTP");
+            loop {
+                match r.next(&mut Card(img.clone()), start, &mut out) {
+                    Some(0) => break,
+                    Some(n) => got.extend_from_slice(&out[..n]),
+                    None => panic!("not read at {piece}"),
+                }
+            }
+            assert!(got == want, "pieces of {piece}");
+            assert_eq!(
+                (r.end(), r.read()),
+                (Some(PackEnd::Read(want.len())), want.len())
+            );
+        }
+        let mut r = PackRead::new(*b"OTHER");
+        assert_eq!(r.next(&mut Card(img), start, &mut [0; 512]), None);
+        assert_eq!(r.end(), Some(PackEnd::Missing));
     }
 
     #[test]
@@ -819,28 +1196,49 @@ mod tests {
     }
 
     /// `file` laid out at `at` in memory made when it is asked for: what
-    /// `load` said, and the memory.
+    /// `load` said, and the memory; and the same of it laid out as it is
+    /// read (R1057), in pieces of several sizes.
     fn laid(file: &[u8], at: u32) -> (Result<Placed, Refused>, Vec<u8>) {
+        let whole = laid_by(file, at, None);
+        for piece in [1, 512, 4096 + 7, 1 << 20] {
+            let read = laid_by(file, at, Some(piece));
+            assert_eq!(read.0, whole.0, "as read, {piece} at a time");
+            if whole.0.is_ok() {
+                assert!(read.1 == whole.1, "as read, {piece} at a time");
+            }
+        }
+        whole
+    }
+
+    fn laid_by(file: &[u8], at: u32, piece: Option<usize>) -> (Result<Placed, Refused>, Vec<u8>) {
         let mut sc = vec![0xA5u8; SCRATCH];
         let mem = core::cell::RefCell::new(Vec::new());
-        let r = load(
-            file,
-            at,
-            &mut sc,
-            &mut |len, _| {
-                assert!(len.is_multiple_of(4096) && mem.borrow().is_empty());
-                mem.borrow_mut().resize(len, 0u8);
-                true
-            },
-            &mut |page, fill| {
-                let mut m = mem.borrow_mut();
-                let Some(p) = m.as_chunks_mut::<4096>().0.get_mut(page) else {
-                    return false;
-                };
-                fill(p);
-                true
-            },
-        );
+        let mut from = 0;
+        let mut next = |out: &mut [u8]| {
+            let n = out.len().min(piece.unwrap_or(0)).min(file.len() - from);
+            out[..n].copy_from_slice(&file[from..from + n]);
+            from += n;
+            Some(n)
+        };
+        let mut room = |len: usize, sc: &mut [u8]| {
+            // (making the room may use the scratch: `rooms::make_way`)
+            sc.fill(0x5A);
+            assert!(len.is_multiple_of(4096) && mem.borrow().is_empty());
+            mem.borrow_mut().resize(len, 0u8);
+            true
+        };
+        let mut page = |page: usize, fill: &mut dyn FnMut(&mut [u8; 4096])| {
+            let mut m = mem.borrow_mut();
+            let Some(p) = m.as_chunks_mut::<4096>().0.get_mut(page) else {
+                return false;
+            };
+            fill(p);
+            true
+        };
+        let r = match piece {
+            None => load(file, at, &mut sc, &mut room, &mut page),
+            Some(_) => load_as_read(&mut next, at, &mut sc, &mut room, &mut page),
+        };
         (r, mem.into_inner())
     }
 

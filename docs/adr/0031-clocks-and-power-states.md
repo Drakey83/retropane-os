@@ -143,6 +143,22 @@ PLL, which stops SD, USB, UART and I2S. Standby saves more and wakes on
 the same events, so deep idle has no niche unless step (c) shows standby's
 wake cost is too high for audio-off screen-off waits.
 
+**Standby built 2026-12-25, not run on the X51v (R136, R372):**
+`rp_hal_pxa27x::standby` (what is known of it: docs/hw/clocks.md section 3).
+One call always arms the real-time clock's alarm, at most an hour ahead, so
+it can't sleep without a way back; only the alarm and, if asked, the power
+button wake it; the power registers, the alarm and the interrupt masks are
+put back. `rp-power` with `RP_POWER_STANDBY` runs it four times, **with the
+owner present**: Dell never uses standby, so nothing has shown this board
+waking from it. Until then the OS sleeps in idle only.
+
+**Idle's turbo (D2 rule 2) built 2026-12-25:** `rt::idle_turbo_off` drops
+turbo around each sleep; in the OS behind `RP_TODAY_IDLE_SLOW` until the
+docked `rp-power` run gives the cost of each wake (R858).
+The count of time asleep (`rt::count_sleeps`) is a build's own choice too,
+`RP_TODAY_SLEEP_LOG` in the OS: with neither, `rt::idle` is the plain idle
+instruction it always was.
+
 ### D4: timestamps: CP14 cycle counter where it fits, OS timer as the time base
 
 - **Wall time and deadlines stay on the OS timer** (OSCR0, 3.25 MHz, from
@@ -306,4 +322,15 @@ decision.** Options: run it again with the owner watching the stripes (one
 per step, painted before each change) and counting them; or keep the
 breadcrumbs somewhere a reset can't clear them (the PXA's internal SRAM or
 the card) before running again.
+
+**Why it hung, likely (2026-12-25, `np-docked`'s card log):** `rp-power`'s
+docked run also never came back, and its log shows it stopped before any
+clock change: in its first timed sleep, right after reading the power
+manager's registers with `clocks::power_snapshot`. Every X51v run known to
+have made those reads hung (version 3 above, its three C2b runs, this one);
+run F skips them and returned. So the 104 MHz step is no longer the
+suspect it was. The eleven registers the loader never reads are out of the
+snapshot (quality audit C126). 104 MHz itself has one trip on the X51v
+behind it (`power-0002`), so `rp-power` goes there only with
+`RP_POWER_104`, the owner present.
 

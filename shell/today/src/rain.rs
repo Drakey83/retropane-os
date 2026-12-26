@@ -77,6 +77,13 @@ impl<'a> Store<'a> {
         s
     }
 
+    /// Its bytes back, what it kept gone (the radar's memory lent back to
+    /// the kernel, os-slim R3).
+    #[must_use]
+    pub fn into_bytes(self) -> &'a mut [u8] {
+        self.bytes
+    }
+
     fn live(&self) -> bool {
         self.bytes.len() > DATA
     }
@@ -455,9 +462,122 @@ pub fn changed(
     (out, n)
 }
 
+/// The frame whose rain is on the map: `want` once it is composed; while it
+/// is still `coming`, the one `up` now stays. The loop begins at its oldest
+/// frame, which heavy rain leaves no room to have ready, and the map was
+/// bare until it was (emu-radar-loop, 2026-12-26: "frame None shown").
+/// None wanted, lost, or with no room to come: no rain, as the page says.
+#[must_use]
+pub fn on_map(
+    want: Option<usize>,
+    up: Option<usize>,
+    composed: impl Fn(usize) -> bool,
+    coming: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let w = want?;
+    if composed(w) {
+        want
+    } else {
+        up.filter(|&u| coming(w) && composed(u))
+    }
+}
+
+/// Which frame of the loop is composed next, and whether there is no room
+/// for all of them ([`next_frame`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Next {
+    /// The frame to begin; `None`: nothing to do, or nothing can be done.
+    pub frame: Option<usize>,
+    /// With no room for all, the frame the loop shows after this one.
+    pub ahead: Option<usize>,
+    /// No room for every frame: the loop plays, composing as it comes round.
+    pub full: bool,
+}
+
+/// The next frame to compose, of those in (`have`) and not yet composed
+/// (`done`), a bit each: the one to show first; with no room for all
+/// (`full`, R1009) the loop's next; else the newest. `free` of `total` band
+/// slots are free.
+///
+/// R1180: the last slot taken with frames still to compose is no room, as a
+/// slot refused is. It was learned only from a refusal, and with no slot
+/// left nothing asked: a rain that filled the 48 slots to the last one left
+/// the loop waiting for good (emu-radar-loop, 2026-12-26, Radar opened again).
+#[must_use]
+pub fn next_frame(
+    want: Option<usize>,
+    have: u16,
+    done: u16,
+    full: bool,
+    free: usize,
+    total: usize,
+) -> Next {
+    let needed = |f: usize| have & !done & 1 << f != 0;
+    let full = full || (total > 0 && free == 0 && have & !done != 0);
+    let frames_in = 16 - have.leading_zeros() as usize;
+    let ahead = want.filter(|_| full).and_then(|w| {
+        (1..frames_in.max(1))
+            .map(|k| (w + k) % frames_in.max(1))
+            .find(|&f| have & 1 << f != 0)
+    });
+    let frame = want
+        .filter(|&w| needed(w))
+        .or_else(|| ahead.filter(|&f| needed(f)))
+        .or_else(|| (0..PAST).rev().find(|&f| needed(f) && !full && free > 0));
+    Next { frame, ahead, full }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// However many bands of rain the frames have, the loop comes to play:
+    /// every frame composed, or no room said. A rain that fills the slots to
+    /// the last one says so too (R1180: it waited for good).
+    #[test]
+    fn the_loop_never_waits_on_slots_that_are_all_taken() {
+        let have = (1u16 << PAST) - 1;
+        for total in [36usize, 48, 143] {
+            for shown in 0..PAST {
+                let mut exact = 0;
+                for each in 1..=BANDS {
+                    for odd in 0..PAST {
+                        // `odd` frames have one band fewer
+                        let bands = |f: usize| each - usize::from(f < odd && each > 1);
+                        let (mut done, mut free, mut full) = (0u16, total, false);
+                        // (each frame begun once at most before it is settled)
+                        for _ in 0..=PAST {
+                            let n = next_frame(Some(shown), have, done, full, free, total);
+                            full = n.full;
+                            let Some(f) = n.frame.filter(|_| !full) else {
+                                break;
+                            };
+                            if bands(f) > free {
+                                full = true;
+                            } else {
+                                free -= bands(f);
+                                done |= 1 << f;
+                            }
+                        }
+                        exact += u32::from(free == 0 && done != have);
+                        assert!(full || done == have, "{total} {shown} {each} {odd}");
+                        if full && done & 1 << shown != 0 {
+                            let n = next_frame(Some(shown), have, done, true, free, total);
+                            assert_eq!(n.ahead, Some((shown + 1) % PAST));
+                        }
+                    }
+                }
+                assert!(
+                    total == 143 || exact > 0,
+                    "a rain that fills {total} exactly"
+                );
+            }
+        }
+        // no slots yet (the pages not asked for their room): nothing begun
+        // behind the one shown, and no room is not said
+        let n = next_frame(None, have, 0, false, 0, 0);
+        assert_eq!((n.frame, n.full), (None, false));
+    }
 
     #[test]
     fn the_store_keeps_moves_and_compacts_without_losing_a_tile() {
@@ -594,6 +714,22 @@ mod tests {
         assert!(!p.add(2, 1), "three pictures at most");
         assert_eq!(p.take_pics(), [Some(7), Some(9), Some(1)]);
         assert_eq!((p.total(), p.take()), (0, None));
+    }
+
+    #[test]
+    fn the_rain_stays_until_the_next_frame_is_ready() {
+        // the loop's first step: 12 up, 0 not composed yet, 5 to 12 ready
+        let ready = |f: usize| f >= 5;
+        let all = |_: usize| true;
+        assert_eq!(on_map(Some(0), Some(12), ready, all), Some(12));
+        assert_eq!(on_map(Some(0), Some(12), |f| f != 1, all), Some(0));
+        // none up yet, or its bands gone: nothing to keep
+        assert_eq!(on_map(Some(0), None, ready, all), None);
+        assert_eq!(on_map(Some(0), Some(1), ready, all), None);
+        // the wanted one lost or without room, or none wanted: no rain
+        // passed off as another hour's
+        assert_eq!(on_map(Some(0), Some(12), ready, |_| false), None);
+        assert_eq!(on_map(None, Some(12), ready, all), None);
     }
 
     /// A composed row is what the renderer's wallpaper would hold for the

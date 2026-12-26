@@ -54,6 +54,8 @@ continent (owner, 2026-10-30).
 | [p4-ta-speed.md](p4-ta-speed.md) | **Decided 2026-10-24 (Q1 A, Q2 A, Q3 synthetic quads); built after the divide-1 work:** the gate's P4 run: the tile accelerator against CPU-built lists at 100 / 1,000 / 5,000 quads (`rp-tabench`), where the TA code lives, C53 first or not |
 | [workload-brief.md](workload-brief.md) | **A draft hypothesis for the owner to correct (2026-10-22):** the frames the shell will draw (W1-W8: the home screen scrolled, a list under glass, an app opening, the keyboard, the task switcher, the living sky, a rotation, video), which the gate's compositor harness (T1, T3, T4) measures once corrected |
 | [clock-selftest.md](clock-selftest.md) | **Voted by the owner (2026-10-22: all four as recommended; ADR-0035 proposed):** the per-device 2700G clock self-test: the ladder of settings, the test each runs, a hang counted as a failure, the choice, the guard while running, re-tests, four questions |
+| [accents.md](accents.md) | **Plan (2026-12-25):** letters with accents typed, stored and shown in every app; all of Europe's Latin alphabets (the owner) |
+| [usb-in-a-game.md](usb-in-a-game.md) | **Design (2026-12-25), no code:** a USB keyboard, mouse or controller in a game (ADR-0033), read by the OS while the game plays; one unplugged can come back (the owner's B) |
 | [peripherals.md](peripherals.md) | Keyboards, mice and headsets over USB and Bluetooth: the owner's requirement and the hardware questions; the design is [ADR-0033](../adr/0033-keyboards-mice-headsets.md) |
 | [mockups/](mockups/README.md) | Images of the Today screen with the default weather icons (VClouds'), an icon sheet, the five optional packs, and their credits and licences |
 
@@ -77,7 +79,7 @@ this repository.
 | GLES for games: our own 3D renderer, the binary GLES layer for closed games, native ports for open engines | [ADR-0026](../adr/0026-own-mbx-3d-renderer.md), [research/gles-games.md](../research/gles-games.md), the whole 2700G 3D library: [research/3d-games-catalogue.md](../research/3d-games-catalogue.md), Quake 3 measured and projected: [research/quake3-on-the-x51v.md](../research/quake3-on-the-x51v.md), the clocks' and drivers' gains for the shell and games: [research/performance-outlook.md](../research/performance-outlook.md) |
 | Sound: the audio service (mixing, volumes per output and kind, headphones unplugged, tone controls, the microphone's permission); **decided 2026-10-18** | [ADR-0032](../adr/0032-audio-service.md) |
 | Keyboards, mice and headsets over USB and Bluetooth; **decided 2026-10-18** (P1-P5 all A) | [ADR-0033](../adr/0033-keyboards-mice-headsets.md), [peripherals.md](peripherals.md) |
-| Legacy apps: unmodified WM5/WM6 programs, CAB installs | [DESIGN.md](../DESIGN.md) §6 CE Personality, [ROADMAP](../ROADMAP.md) Phase 4 |
+| Legacy apps: unmodified WM5/WM6 programs, CAB installs | **[legacy-layer.md](legacy-layer.md)** (the architecture, picked by the owner 2026-12-25), [ADR-0043](../adr/0043-running-windows-mobile-programs.md), [DESIGN.md](../DESIGN.md) §6, [ROADMAP](../ROADMAP.md) Phase 4 |
 | LegacySync: the Windows 11 companion doing ActiveSync's jobs | [ADR-0028](../adr/0028-legacysync.md), [legacysync/](../legacysync/) |
 | A faster Quake 3 port | [ROADMAP](../ROADMAP.md) "At the end: a faster Quake 3 port" |
 | Security every design respects (internet-connected device, signed packs, legacy never locked out) | [security.md](../security.md) |

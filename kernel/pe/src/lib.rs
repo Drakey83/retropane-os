@@ -34,8 +34,11 @@ pub const MACHINE_ARM: u16 = 0x01C0;
 /// `IMAGE_FILE_MACHINE_THUMB` (ARM with Thumb interworking: WM's ARMV4I).
 pub const MACHINE_THUMB: u16 = 0x01C2;
 
-/// Most sections an image may have (bounded, ADR-0005 rule 9).
-pub const MAX_SECTIONS: usize = 16;
+/// Most sections an image may have (bounded, ADR-0005 rule 9). Measured, not
+/// the PE format's 96: of about 1,600 Windows Mobile images the most is 18
+/// (`THPS2.exe`, whose maths routines each have one of their own); a slot
+/// costs 28 bytes wherever a parsed image is held.
+pub const MAX_SECTIONS: usize = 24;
 
 /// Why an image was refused.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,6 +145,8 @@ pub mod dir {
     pub const EXPORT: usize = 0;
     /// Imports.
     pub const IMPORT: usize = 1;
+    /// The signature. Its "RVA" is an offset in the file: it is never loaded.
+    pub const SECURITY: usize = 4;
     /// Base relocations.
     pub const BASERELOC: usize = 5;
 }
@@ -176,6 +181,44 @@ impl Image {
     /// Parses the headers. `headers` must hold at least the DOS header, PE
     /// headers and section table (the first `SizeOfHeaders` bytes always do).
     pub fn parse(headers: &[u8]) -> Result<Self, Error> {
+        let mut img = Self::EMPTY;
+        img.parse_into(headers)?;
+        Ok(img)
+    }
+
+    /// No image: what [`parse_into`](Self::parse_into) fills.
+    pub const EMPTY: Self = Self {
+        machine: 0,
+        characteristics: 0,
+        entry: 0,
+        image_base: 0,
+        image_size: 0,
+        header_size: 0,
+        section_alignment: 0,
+        subsystem: 0,
+        dirs: [Dir { rva: 0, size: 0 }; 16],
+        sections: [Section {
+            name: [0; 8],
+            virtual_size: 0,
+            rva: 0,
+            raw_size: 0,
+            raw_offset: 0,
+            characteristics: 0,
+        }; MAX_SECTIONS],
+        count: 0,
+    };
+
+    /// [`parse`](Self::parse) into a place the caller has, for a thread
+    /// with little stack: the headers are written once, where they stay. By
+    /// value they are copied on the way out, four copies deep in a page
+    /// fault, and each section slot costs every one of them (24 slots for 16
+    /// took 896 bytes of a 4 KB kernel stack, 2026-12-26). After an error
+    /// what is here is no image.
+    ///
+    /// # Errors
+    /// As [`parse`](Self::parse).
+    pub fn parse_into(&mut self, headers: &[u8]) -> Result<(), Error> {
+        self.count = 0;
         if headers.get(0..2) != Some(b"MZ") {
             return Err(Error::NotPe);
         }
@@ -197,32 +240,30 @@ impl Image {
         if count > MAX_SECTIONS {
             return Err(Error::TooManySections);
         }
-        let mut dirs = [Dir::default(); 16];
         let ndirs = (u32_at(headers, opt + 92)? as usize).min(16);
         if opt_size < 96 + ndirs * 8 {
             return Err(Error::BadLayout);
         }
-        for (i, d) in dirs.iter_mut().enumerate().take(ndirs) {
-            *d = Dir {
-                rva: u32_at(headers, opt + 96 + i * 8)?,
-                size: u32_at(headers, opt + 100 + i * 8)?,
+        for (i, d) in self.dirs.iter_mut().enumerate() {
+            *d = if i < ndirs {
+                Dir {
+                    rva: u32_at(headers, opt + 96 + i * 8)?,
+                    size: u32_at(headers, opt + 100 + i * 8)?,
+                }
+            } else {
+                Dir::default()
             };
         }
-        let mut img = Image {
-            machine,
-            characteristics,
-            entry: u32_at(headers, opt + 16)?,
-            image_base: u32_at(headers, opt + 28)?,
-            section_alignment: u32_at(headers, opt + 32)?,
-            image_size: u32_at(headers, opt + 56)?,
-            header_size: u32_at(headers, opt + 60)?,
-            subsystem: u16_at(headers, opt + 68)?,
-            dirs,
-            sections: [Section::default(); MAX_SECTIONS],
-            count,
-        };
+        self.machine = machine;
+        self.characteristics = characteristics;
+        self.entry = u32_at(headers, opt + 16)?;
+        self.image_base = u32_at(headers, opt + 28)?;
+        self.section_alignment = u32_at(headers, opt + 32)?;
+        self.image_size = u32_at(headers, opt + 56)?;
+        self.header_size = u32_at(headers, opt + 60)?;
+        self.subsystem = u16_at(headers, opt + 68)?;
         let table = opt + opt_size;
-        for (i, slot) in img.sections[..count].iter_mut().enumerate() {
+        for (i, slot) in self.sections[..count].iter_mut().enumerate() {
             let at = table + i * 40;
             let raw = headers.get(at..at + 40).ok_or(Error::Truncated)?;
             let mut name = [0u8; 8];
@@ -236,8 +277,14 @@ impl Image {
                 characteristics: u32_at(raw, 36)?,
             };
         }
-        img.validate()?;
-        Ok(img)
+        // (the slots past them as `EMPTY` has them, whatever was here)
+        self.sections[count..].fill(Section::default());
+        self.count = count;
+        let valid = self.validate();
+        if valid.is_err() {
+            self.count = 0;
+        }
+        valid
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -258,8 +305,10 @@ impl Image {
                 .ok_or(Error::BadLayout)?;
             prev_end = end;
         }
-        for d in &self.dirs {
-            if d.size != 0 {
+        for (i, d) in self.dirs.iter().enumerate() {
+            // (a signature lies past the sections in the file, so past the
+            // view of an image with little zeroed RAM: `rsaenh.dll`)
+            if d.size != 0 && i != dir::SECURITY {
                 let end = d.rva.checked_add(d.size).ok_or(Error::BadLayout)?;
                 if end > view_end {
                     return Err(Error::BadLayout);
@@ -334,6 +383,28 @@ impl Image {
             }
         }
         Ok(())
+    }
+
+    /// Where the file's bytes `bytes`, from file offset `at`, lie in the
+    /// image view: `put` gets each part's RVA and its bytes
+    /// ([`read_view`](Self::read_view) the other way round, for a file that
+    /// comes in order and is kept nowhere but in the view).
+    pub fn lay(&self, at: u32, bytes: &[u8], mut put: impl FnMut(u32, &[u8])) {
+        let (lo, hi) = (u64::from(at), u64::from(at) + bytes.len() as u64);
+        let pieces = core::iter::once((0, self.header_size, 0)).chain(
+            self.sections()
+                .filter(|s| s.characteristics & scn::UNINIT == 0)
+                .map(|s| (s.rva, s.raw_size.min(s.mem_size()), s.raw_offset)),
+        );
+        for (rva, len, file) in pieces {
+            let file = u64::from(file);
+            let (a, b) = (file.max(lo), (file + u64::from(len)).min(hi));
+            if a < b
+                && let Some(to) = rva.checked_add((a - file) as u32)
+            {
+                put(to, &bytes[(a - lo) as usize..(b - lo) as usize]);
+            }
+        }
     }
 
     /// Fills view page `page` and applies its base relocations: the page as
@@ -601,8 +672,10 @@ pub enum Import<'a> {
     },
 }
 
-/// Longest DLL or function name the loader accepts.
-pub const MAX_NAME: usize = 64;
+/// Longest DLL or function name the loader accepts, its NUL included: C++
+/// names carry their types (MFC's reach 71 characters in the ROM's
+/// `olece300.dll`).
+pub const MAX_NAME: usize = 128;
 
 /// Calls `f(dll, import, iat_rva)` for every imported function, where
 /// `iat_rva` is the import address table slot the loader fills with the

@@ -279,10 +279,11 @@ cases!(Reply { 0 Nothing, 1 Redraw, 2 Animate, 3 Close, 4 Open(p), 5 Stop(n), 6 
 cases!(Place {
     0 Home, 1 Weather, 2 App(n), 3 Wallpaper, 4 AppSettings(n), 5 WeatherSettings, 6 Tool(n),
     7 Game(n), 8 Page(n), 9 Ring(n), 10 Sounds, 11 Bluetooth, 12 PageBack(n), 13 NotYet(n),
-    14 Lock(n), 15 MusicLibrary,
+    14 Lock(n), 15 MusicLibrary, 16 MusicRadio, 17 Film(n),
 });
 cases!(system::Desktop { 0 Modern, 1 Classic });
 cases!(system::Motion { 0 Full, 1 Calm, 2 None });
+cases!(system::KeySize { 0 Small, 1 Medium, 2 Large });
 cases!(system::Light { 0 Auto, 1 Light, 2 Dark });
 cases!(system::Wallpaper { 0 BuiltIn, 1 Pack(n), 2 Own });
 cases!(system::Color { 0 Wallpaper, 1 Graphite, 2 Hue(h) });
@@ -296,6 +297,7 @@ cases!(system::Change {
     10 BackdropLightness(v), 11 LightLevel(v), 12 Tint(v), 13 Streaks(v), 14 Contrast(v),
     15 Original(v), 16 Today(v), 17 Volume(v), 18 Mute(v), 19 Sounds(v), 20 Power(v),
     21 Buttons(v), 22 SlideLists(v), 23 StartHidden(v), 24 ClockSet(v),
+    25 Keys(v),
 });
 cases!(radio::Ask {
     0 Power(v), 1 Search, 2 Pair { id, pin, len }, 3 Stop, 4 Connect(v), 5 Disconnect(v),
@@ -310,7 +312,7 @@ cases!(radio::Doze { 0 Auto, 1 On, 2 Off });
 /// Every question an app can put to the card or the network
 /// ([`NetAsk::what`]): one that isn't here is never asked. A new one is
 /// added here, or no app gets an answer to it.
-pub const QUESTIONS: [&[u8]; 30] = [
+pub const QUESTIONS: [&[u8]; 37] = [
     b"ADDR",
     b"RATES",
     b"ICAL",
@@ -341,6 +343,18 @@ pub const QUESTIONS: [&[u8]; 30] = [
     b"HUB",
     b"CARDPORTS",
     b"CARDPORTDEL",
+    // R1062: a song's synced lyrics (its `.lrc` beside it)
+    b"CARDLYRICS",
+    // R1067: a cover's finished picture from the card's kept ones (else
+    // its key, or two), and one kept there by it
+    b"CARDART",
+    b"CARDARTPUT",
+    // R1111: the film's keys and its state; the films on the cards, one's
+    // small picture; the full screen's bar
+    b"CARDFILM",
+    b"CARDFILMS",
+    b"CARDFILMPIC",
+    b"CARDFILMBAR",
 ];
 
 impl Wire for NetAsk {
@@ -428,6 +442,7 @@ mod tests {
             Change::Buttons(system::Buttons::DEFAULT),
             Change::SlideLists(true),
             Change::StartHidden(0x0105),
+            Change::Keys(system::KeySize::Large),
             Change::ClockSet(29_000_000),
         ] {
             same(Some(c));

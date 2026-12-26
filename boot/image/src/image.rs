@@ -9,9 +9,10 @@ use rp_drv_pxa_uart::PxaUart;
 // one (the serial driver is small and never called there).
 #[cfg(feature = "user")]
 use rp_drv_pxa_uart as _;
-use rp_hal_pxa27x::rt::{self, Global};
+use rp_hal_pxa27x::backtrace;
 #[cfg(rp_frame_pointers)]
-use rp_hal_pxa27x::{backtrace, mmu};
+use rp_hal_pxa27x::mmu;
+use rp_hal_pxa27x::rt::{self, Global};
 use rp_hal_x51v::devices;
 
 /// Where a crash's backtrace starts: the caller's frame record (a
@@ -40,6 +41,13 @@ static NOTE: Global<Option<fn(&mut dyn Write) -> core::fmt::Result>> = Global::n
 /// the display links the box's console and font (the kernel and others
 /// with no screen of their own don't carry them).
 static SCREEN: Global<Option<fn(&dyn Fn(&mut dyn Write)) -> bool>> = Global::new(None);
+
+/// From here on a panic inside a guarded call ends that call alone, as a
+/// fault there does. For an image that runs guarded calls.
+#[cfg(not(feature = "user"))]
+pub fn catch_panics() {
+    rt::set_unit_panicked(unit_panicked);
+}
 
 /// Installs the crash path as the fault handler. [`entry!`](crate::entry)
 /// calls it before the image's `main`.
@@ -129,7 +137,12 @@ pub fn need<T>(v: Option<T>, what: &str) -> T {
     match v {
         Some(v) => v,
         None => {
+            // (no place in a build without panic places, os-slim F4: the
+            // crash's `CALLS` line names it on the PC)
             let at = core::panic::Location::caller();
+            if at.line() == 0 {
+                crash(format_args!("{what} refused"))
+            }
             crash(format_args!(
                 "{what} refused at {}:{}",
                 at.file(),
@@ -146,8 +159,34 @@ pub fn fail(what: &str) -> ! {
     report(Line::Failed(what), here!())
 }
 
+/// A panic inside a guarded call ends that call, not the image, as a fault
+/// there does (R847: a driver's failed check is likelier than its wild
+/// pointer): its line and calls go in the run log first, and the caller
+/// says what ended. A panic while saying it (the log itself held) leaves
+/// the line out. Returns only when the call can't be ended (an interrupt
+/// handler's panic), which is then the image's.
+#[cfg(not(feature = "user"))]
+#[cold]
+#[inline(never)]
+fn unit_panicked(info: &core::panic::PanicInfo) {
+    if !rt::in_guarded() {
+        return;
+    }
+    static SAYING: Global<bool> = Global::new(false);
+    if !SAYING.with(|s| core::mem::replace(s, true)) {
+        // Ignored on purpose, as in `report`: nowhere left to say it.
+        let _ = Line::Panic(info).write(&mut devices::RunLog);
+        let _ = devices::RunLog.write_char('\n');
+        let _ = trace_line(&mut devices::RunLog, &trace(here!(), true));
+    }
+    SAYING.with(|s| *s = false);
+    rt::abandon_guarded(rt::Fault::Panic, 0);
+}
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    #[cfg(not(feature = "user"))]
+    rt::unit_panicked(info);
     report(Line::Panic(info), here!())
 }
 
@@ -181,7 +220,9 @@ impl Line<'_> {
             Self::Panic(info) => {
                 w.write_str("PANIC ")?;
                 write!(w, "{}", info.message())?;
-                if let Some(l) = info.location() {
+                // (none in a build without panic places, os-slim F4: the
+                // `CALLS` line names them on the PC)
+                if let Some(l) = info.location().filter(|l| l.line() != 0) {
                     w.write_str(" at ")?;
                     w.write_str(l.file())?;
                     write!(w, ":{}", l.line())?;
@@ -199,7 +240,7 @@ impl Line<'_> {
 #[cfg(rp_frame_pointers)]
 type Trace = Option<backtrace::Chain>;
 #[cfg(not(rp_frame_pointers))]
-type Trace = ();
+type Trace = Option<u32>;
 
 /// The backtrace from frame pointer `fp`, walked if `walk` (the first crash
 /// of a run). The walk reads only word-aligned SDRAM, by `try_read`, which
@@ -208,8 +249,13 @@ type Trace = ();
 fn trace(fp: u32, walk: bool) -> Trace {
     walk.then(|| backtrace::walk(fp, mmu::SDRAM, &mut |a| rt::try_read(a as usize)))
 }
+/// In a may-omit build, where the stack is at the crash: its `CALLS` line
+/// is scanned from there (os-slim F4, named on the PC by `cargo xtask
+/// symbols`), if `walk`.
 #[cfg(not(rp_frame_pointers))]
-fn trace(_fp: u32, _walk: bool) -> Trace {}
+fn trace(_fp: u32, walk: bool) -> Trace {
+    walk.then(rt::stack_pointer)
+}
 
 /// The backtrace's line: `CHAIN ...`, or what a build without frame
 /// pointers says instead.
@@ -222,8 +268,15 @@ fn trace_line(w: &mut dyn Write, t: &Trace) -> core::fmt::Result {
     w.write_char('\n')
 }
 #[cfg(not(rp_frame_pointers))]
-fn trace_line(w: &mut dyn Write, _t: &Trace) -> core::fmt::Result {
-    w.write_str(rp_hal_pxa27x::backtrace::NO_CHAIN)?;
+fn trace_line(w: &mut dyn Write, t: &Trace) -> core::fmt::Result {
+    match t {
+        Some(sp) => {
+            let code = rt::code_and_constants();
+            let code = code.start as u32..code.end as u32;
+            backtrace::calls_line(w, *sp, 2048, code, &mut |a| rt::try_read(a as usize))?;
+        }
+        None => w.write_str(rp_hal_pxa27x::backtrace::NO_CHAIN)?,
+    }
     w.write_char('\n')
 }
 
@@ -232,6 +285,12 @@ fn trace_line(w: &mut dyn Write, _t: &Trace) -> core::fmt::Result {
 /// the run log (so the loader's crash screen and `crashlog.txt`), not the
 /// crash box: its two lines hold the crash's own line.
 fn report(what: Line, fp: u32) -> ! {
+    // Whatever thread the crash cut, the report may reach every device: a
+    // helper's grants (O5 P6b, strict) refused it the serial port, and a
+    // freeze the run limit caught was reported as an undefined instruction
+    // in the abort handler (R847, `emu-today-wall`).
+    #[cfg(not(feature = "user"))]
+    rp_hal_pxa27x::hosts::lift();
     let depth = DEPTH.with(|d| {
         let was = *d;
         *d = d.saturating_add(1);

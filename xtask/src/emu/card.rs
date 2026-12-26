@@ -294,7 +294,7 @@ pub(crate) fn joined_card_log(
     }
     // R951: past a missing piece, as the X51v's logs are read
     let bytes = crate::usb::join_whole(sd_part.as_deref(), cf_part.as_deref());
-    Ok(String::from_utf8_lossy(&bytes)
+    Ok(crate::rplog::text_lossy(&bytes)
         .replace("\r\n", "\n")
         .trim_end_matches('\n')
         .to_string())
@@ -772,7 +772,7 @@ pub(crate) fn gpubench_card_log(
         ));
     }
     let card: Vec<u8> = rp_hal_x51v::cardlog::join(Some(&raw), None).collect();
-    let card = String::from_utf8_lossy(&card)
+    let card = crate::rplog::text_lossy(&card)
         .replace("\r\n", "\n")
         .trim_end_matches('\n')
         .to_string();

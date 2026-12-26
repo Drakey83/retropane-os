@@ -168,6 +168,25 @@ impl<'a, K: KeyMgmt> Authenticator<'a, K> {
             return Err(Drop::NoRoom);
         }
         kd[..r].copy_from_slice(self.ap_rsn);
+        let n = self.group_kdes(&mut kd, r);
+        let len = self.wrapped(
+            out,
+            K::VERSION
+                | info::PAIRWISE
+                | info::INSTALL
+                | info::ACK
+                | info::MIC
+                | info::SECURE
+                | info::ENCRYPTED,
+            &mut kd,
+            n,
+        )?;
+        self.step = Step::Sent3;
+        Ok(len)
+    }
+
+    /// The group keys' KDEs written into `kd` from `r`: where they end.
+    fn group_kdes(&self, kd: &mut [u8; 128], r: usize) -> usize {
         kd[r..r + 8].copy_from_slice(&[0xDD, 22, 0x00, 0x0F, 0xAC, 0x01, self.gtk_id, 0]);
         kd[r + 8..r + 24].copy_from_slice(&self.gtk);
         let mut n = r + 24;
@@ -178,6 +197,17 @@ impl<'a, K: KeyMgmt> Authenticator<'a, K> {
             kd[n + 14..n + 30].copy_from_slice(&i.key);
             n += 30;
         }
+        n
+    }
+
+    /// Key data `kd[..n]` padded, wrapped and sent as a frame of `info`.
+    fn wrapped(
+        &self,
+        out: &mut [u8],
+        info: u16,
+        kd: &mut [u8; 128],
+        mut n: usize,
+    ) -> Result<usize, Drop> {
         if !n.is_multiple_of(8) {
             kd[n] = 0xDD;
             n = n.next_multiple_of(8);
@@ -187,20 +217,47 @@ impl<'a, K: KeyMgmt> Authenticator<'a, K> {
         if !aes::wrap(&kek, &kd[..n], &mut wrapped[..n + 8]) {
             return Err(Drop::BadKeyData);
         }
-        let len = self.frame(
+        self.frame(out, info, &wrapped[..n + 8], true)
+    }
+
+    /// A new group key for a station already keyed (the group key
+    /// handshake's message 1, §12.7.7.2) into `out`; `group` as at
+    /// [`Self::with`], `igtk` beside it under WPA3.
+    pub fn renew(
+        &mut self,
+        group: (u8, [u8; 16]),
+        igtk: Option<Igtk>,
+        out: &mut [u8],
+    ) -> Result<usize, Drop> {
+        if self.step != Step::Done {
+            return Err(Drop::Unexpected);
+        }
+        (self.gtk_id, self.gtk, self.igtk) = (group.0 & 3, group.1, igtk);
+        self.replay += 1;
+        let mut kd = [0u8; 128];
+        let n = self.group_kdes(&mut kd, 0);
+        self.wrapped(
             out,
-            K::VERSION
-                | info::PAIRWISE
-                | info::INSTALL
-                | info::ACK
-                | info::MIC
-                | info::SECURE
-                | info::ENCRYPTED,
-            &wrapped[..n + 8],
-            true,
-        )?;
-        self.step = Step::Sent3;
-        Ok(len)
+            K::VERSION | info::ACK | info::MIC | info::SECURE | info::ENCRYPTED,
+            &mut kd,
+            n,
+        )
+    }
+
+    /// The station's answer to [`Self::renew`], checked.
+    pub fn renewed(&self, frame: &[u8]) -> Result<(), Drop> {
+        let f = Frame::parse(frame)?;
+        if self.step != Step::Done || f.info != K::VERSION | info::MIC | info::SECURE {
+            return Err(Drop::Unexpected);
+        }
+        if f.replay != self.replay {
+            return Err(Drop::Replayed);
+        }
+        let kck: [u8; 16] = self.ptk[..16].try_into().unwrap_or([0; 16]);
+        if !mic_ok::<K>(&kck, frame) {
+            return Err(Drop::BadMic);
+        }
+        Ok(())
     }
 
     /// Message 4 taken: the handshake is done.
@@ -277,6 +334,62 @@ mod tests {
         let keys = keys.unwrap();
         assert_eq!(ap.tk(), Some(keys.tk));
         assert_eq!((keys.gtk_id, keys.gtk), (1, [0x77; 16]));
+    }
+
+    /// The pair with the 4-way handshake run to its end.
+    fn keyed() -> (Authenticator<'static>, Handshake<'static>) {
+        let (mut ap, mut sta) = pair();
+        let (mut a, mut b) = ([0u8; 256], [0u8; 256]);
+        let n = ap.message1(&mut a).unwrap();
+        let m = sta.message1(&a[..n], &mut b).unwrap();
+        let n = ap.message2(&b[..m], &mut a).unwrap();
+        let (m, _) = sta.message3(&a[..n], &mut b).unwrap();
+        ap.message4(&b[..m]).unwrap();
+        (ap, sta)
+    }
+
+    #[test]
+    fn a_renewed_group_key_is_taken_and_answered() {
+        let (mut ap, mut sta) = keyed();
+        let (mut a, mut b) = ([0u8; 256], [0u8; 256]);
+        let n = ap.renew((2, [0x88; 16]), None, &mut a).unwrap();
+        let (m, r) = sta.group1(&a[..n], &mut b).unwrap();
+        ap.renewed(&b[..m]).unwrap();
+        assert_eq!(r.gtk, Some((2, [0x88; 16])));
+        assert_eq!(r.igtk, None);
+        // the answer lost: sent again with the next counter, answered
+        // again, the key named no second time (its counters stay)
+        let n = ap.renew((2, [0x88; 16]), None, &mut a).unwrap();
+        let (m, r) = sta.group1(&a[..n], &mut b).unwrap();
+        ap.renewed(&b[..m]).unwrap();
+        assert_eq!(r.gtk, None);
+        // the very same frame again: a replay
+        assert_eq!(sta.group1(&a[..n], &mut b), Err(Drop::Replayed));
+        // the pairwise handshake's own key sent again isn't new either
+        let (mut ap, mut sta) = keyed();
+        let n = ap.renew((1, [0x77; 16]), None, &mut a).unwrap();
+        assert_eq!(sta.group1(&a[..n], &mut b).unwrap().1.gtk, None);
+    }
+
+    #[test]
+    fn a_forged_or_early_group_key_is_never_taken() {
+        let (mut ap, mut sta) = keyed();
+        let (mut a, mut b) = ([0u8; 256], [0u8; 256]);
+        let n = ap.renew((2, [0x88; 16]), None, &mut a).unwrap();
+        for at in [at::MIC, at::DATA + 3, at::REPLAY + 7] {
+            let mut forged = a[..n].to_vec();
+            forged[at] ^= 0x10;
+            assert_eq!(sta.group1(&forged, &mut b), Err(Drop::BadMic), "{at}");
+        }
+        // a forged frame moved nothing: the real one is still taken
+        assert!(sta.group1(&a[..n], &mut b).unwrap().1.gtk.is_some());
+        // before the 4-way handshake is done
+        let (_, mut fresh) = pair();
+        assert_eq!(fresh.group1(&a[..n], &mut b), Err(Drop::Unexpected));
+        // message 3's own shape isn't a renewal, nor a renewal message 3
+        let n = ap.renew((1, [0x99; 16]), None, &mut a).unwrap();
+        assert_eq!(sta.message3(&a[..n], &mut b), Err(Drop::Unexpected));
+        assert_eq!(ap.renewed(&a[..n]), Err(Drop::Unexpected));
     }
 
     #[test]
@@ -380,6 +493,21 @@ mod tests {
         let keys = keys.unwrap();
         assert_eq!(ap.tk(), Some(keys.tk));
         assert_eq!((keys.gtk_id, keys.igtk), (2, Some(IGTK)));
+        // both group keys renewed; the management key sent again with the
+        // packet number it has reached is the same key
+        let new = Igtk {
+            id: 5,
+            ipn: 0,
+            key: [0xAB; 16],
+        };
+        let n = ap.renew((1, [0x88; 16]), Some(new), &mut a).unwrap();
+        let (m, r) = sta.group1(&a[..n], &mut b).unwrap();
+        ap.renewed(&b[..m]).unwrap();
+        assert_eq!((r.gtk, r.igtk), (Some((1, [0x88; 16])), Some(new)));
+        let later = Igtk { ipn: 900, ..new };
+        let n = ap.renew((2, [0x89; 16]), Some(later), &mut a).unwrap();
+        let (_, r) = sta.group1(&a[..n], &mut b).unwrap();
+        assert_eq!((r.gtk, r.igtk), (Some((2, [0x89; 16])), None));
     }
 
     #[test]

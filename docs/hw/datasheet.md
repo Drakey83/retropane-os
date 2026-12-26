@@ -79,10 +79,10 @@ alternate function. Directions are as the board uses them.
 | 30 | 1 | out | **I2S data out** (to the codec) | confirmed | [audio.md](audio.md) |
 | 31 | 1 | out | **I2S frame sync** | confirmed | [audio.md](audio.md) |
 | 32 | MMCLK | out | SD clock (seen toggling every ~16 µs) | likely | [2700g.md](2700g.md), [sd.md](sd.md) |
-| 36 | — | — | **not** the CF reset (AxDroid's guess); a charger/cradle line, perhaps | unknown | [cf.md](cf.md) |
+| 36 | 0 | out | **charge current select** (R741, `battdrvr` `0x23e2fb8` and the OAL: high for battery type 3 only, cleared above 45 °C; Windows Mobile leaves it at 0 on this X51v). Not the CF reset (AxDroid's guess) | likely (code) | [battery.md](battery.md), [cf.md](cf.md) |
 | 42, 44 | 1 | in | **BTUART** receive (42) and CTS (44), the Bluetooth radio | confirmed (code) | [bluetooth.md](bluetooth.md) |
 | 43, 45 | 2 | out | **BTUART** transmit (43) and RTS (45) | confirmed (code) | [bluetooth.md](bluetooth.md) |
-| 68 | 0 | out | **charge current select** (R741, `battdrvr`: set for battery type 3 only, cleared above 45 °C) | likely (code) | [battery.md](battery.md) |
+| 68 | — | — | unknown (called the charge current select until 2026-12-25: that is GPIO36) | unknown | [battery.md](battery.md) |
 | 82 | 0 | out | **codec I2C gate**: high during each codec transfer, low after (never left high: shared) | confirmed | [audio.md](audio.md) |
 | 83 | 0 | in | **headphone jack**, high = plugged in, valid only while the codec is powered and set up | confirmed | [audio.md](audio.md) |
 | 84 | 0 | in | **CF slot powered / ready**, high | confirmed | [cf.md](cf.md) |
@@ -170,6 +170,8 @@ watching.
 - **The decoder's prediction, every position (run mved-0002 of 2026-12-08):** without set-up bits 9-8, MPEG's half pixel (mean of 2 or 4, rounded up; bit 6 rounds down in every direction); with them, VC-1's bicubic exactly as SMPTE 421M 8.3.6.5.2 writes it (quarter, half and three-quarter taps, down then across, bit 6 = RND). 48 of 48 pixels in each of 16 cases; `rp_drv_mved::model::predict`.
 - **The decoder's other macroblocks (runs mved-0003, -0004 of 2026-12-08; 2700g.md "The decoder's other macroblocks: S5"):** a coded inter macroblock is prediction + residual, clamped, a header only for a coded block; the coefficient word's bits 15-1 are **the coefficient's place in scan order** (not a run of zeros); the 8 x 8 transform is the ideal inverse DCT rounded to nearest (64 of 64 pixels, two blocks); CPU residuals are 16-bit pairs, low half first, in rows, + 128 in an intra block; a set-up with bit 10 and a second vector word (bit 31 set, bit 30 clear) gives the mean of two predictions rounded up, both from reference 1; four vectors a macroblock work as Dell sends them. Register `0x18` (a second reference) changes nothing in these forms.
 - **The decoder's second reference (runs mved-0005 to -0007 of 2026-12-08; 2700g.md "The decoder's second reference, smaller blocks and field predictions: S6"):** **vector word bit 28 reads reference 2** (register `0x18`), found by a sweep of every free command bit (Dell's decoder never uses it); two vectors, one on each reference, give their mean rounded up (a B frame's block), luma and chroma, at whole, half and quarter positions (256 of 256). The block header's size codes 2, 1, 3 are 8 x 4, 4 x 8 and 4 x 4 blocks of CPU residuals. Select-word bits 0, 1, 2 are a field source, a field destination and its odd lines (interlaced video); **select bit 5 stalls the command window: never send it**.
+- **The decoder at whole frames (run night-video-mved-s9-0001 of 2026-12-25; 2700g.md "The decoder at a whole frame's work: S9"):** a vector past the frame reads the edge pixel repeated; a 320 x 240 frame takes 3.1 to 6.5 ms and a 640 x 480 one 12.1 to 27.2 ms (the chip's transform); **the video plane shows the decoder's side-by-side chroma as it is with `VUBASE` bit 31 clear**.
+- **The decoder on whole films (runs night-mved-s10-0001 and night-film-0001 of 2026-12-25; 2700g.md "Whole films"):** its transform is Wang's integer one, both passes alike (constants `2048 sqrt(2) cos`, `>> 8` then `>> 17`, halves added); 640 x 480 MPEG-4 decodes at 47 to 58 pictures a second at 624 MHz, and plays with sound at 24 and 30 a second for 54 to 61 % of the CPU, 320 x 240 for 18 %.
 - The graphics plane's blend codes on the X51v (`GSCADR` bits 28-27; run blend-0010, the owner's photos): **0 opaque, 1 a part-clear pixel shows what is under it inverted, 2 the plane's alpha (`GBBASE` bits 31-24), 3 the pixel's alpha**; a plane left in another plane's slot, even switched off, breaks that plane (the cursor in the graphics plane's slot: garbled in run blend-0009, gone in blend-0010).
 - Read and fitted after those runs (2700g.md "After the runs", 2026-12-07): **the video decoder's prediction** = half-pixel mean rounded up, set-up bit 6 rounds down, four-pixel mean + 2 for half across and down, and with set-up bits 9-8 WMV9's bicubic quarter taps (-4, 53, 18, -3) / 64 (fitted to run mved-0001, every logged pixel; `rp_drv_mved::model`); **3D `0x610`** = an eight-bit field at bits 14-7 (0 for a plain surface) with bit 1 store depth and bit 0 load it, and `0x00030001` without a depth buffer (likely, code: `0x02261580`, `0x0225E8F8`); **Dell's `ddi_2700g` never writes the display's look-up table** (`0x2150`).
 - 3D core's TA (2700g.md "Dell's drivers read for unused features", 2026-11-18): **strip header bit 21 shown on the X51v** (kit 101, run 144): corners of six words without the z word (depth from 1/w) draw the identical picture; bit 17 with 16.16 vertex words drew nothing (run 143): open; read again 2026-12-07 (likely, code): both of Dell's drivers pair bit 17 with the state block's bit 6 word `0x80000010` (0 with their float draws, and 0 in run 143), corners x, y, z, 1/w, u, v all 16.16; one run built to settle it (`-rpnochain -rpta17x`, R598, 2700g.md "Bit 17 read again"). From Dell's drivers, unproven: no geometry hardware in their use, points (type 0xE), partial state blocks, PVRTC 2/4 bpp.
@@ -627,7 +629,8 @@ watching.
   cause is open (R193). Page: [udc.md](udc.md) "The X50v".
 - **Host**: the OHCI controller; its port 2 shares that connector (the
   loader uses it for the unplug). Windows Mobile has **no USB host
-  drivers** on the X51v; power to a device (VBUS): unknown, to check
+  drivers** on the X51v; power to a device (VBUS): unknown, to check.
+  Ours is built, emulator-proven, off in normal images: [uhc.md](uhc.md)
   ([bluetooth.md](bluetooth.md),
   [../design/peripherals.md](../design/peripherals.md)).
 
@@ -654,8 +657,8 @@ watching.
   a firmware restart recovers in 0.4 s with no handshake; power save is
   the association ID (setting `0x000A`), the power block (`0x0002`) and
   option bits 0-2 together; protected management frames open under the
-  pairwise key. The battery current on battery, Wi-Fi idle: 359 mA, 342
-  mA with power save (CPLD `0x1E` setting 1 through the TSC2046's AUX,
+  pairwise key. The battery current on battery, Wi-Fi idle: 765 mA, 729
+  mA with power save (359 and 342 by the scale before 2026-12-25; CPLD `0x1E` setting 1 through the TSC2046's AUX,
   measured; 0 on the dock's power).
   From Windows Mobile's driver (2026-12-01, Likely/Claim until the X51v
   run): chip memory through `0x14` (address), the word at `0x18` (data)
