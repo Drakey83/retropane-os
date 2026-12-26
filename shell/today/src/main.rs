@@ -4264,6 +4264,7 @@ mod image {
             frame_prepared: false,
             rows_ahead: 0,
             rows_cold: false,
+            ring_fill: (0, 0, [0; 5]),
             list_at: (None, 0),
             list_moved: false,
             slides_seen: 0,

@@ -458,7 +458,12 @@ pub(super) fn frame_pass(
         && (gfx.busy() || !shell.needs_frame())
         && !(frame.floor_picture() && shell.backdrop_key() != ls.window_key)
     {
-        ls.rows_cold = gfx.rows_warm(frame)
+        let seen = gfx.compose_stats();
+        let more = gfx.rows_warm(frame);
+        if let (Some(a), Some(b)) = (seen, gfx.compose_stats()) {
+            filling_line(&mut ls.ring_fill, (&a, &b), more, now_ms as u32);
+        }
+        ls.rows_cold = more
             || shell.screen() == rp_shell::Screen::Program && list_room(gfx, pc, pages, ls, now_ms);
     }
     if ls.frame_prepared
@@ -1353,6 +1358,51 @@ pub(super) fn roll_lines(r: &rp_today::roll::Roll) {
     if r.any() {
         let _ = rp_logln!(RunLog, "{r}");
     }
+}
+
+/// A list's window drawn into an empty ring, said once as the filling ends
+/// (R1111: what a list costs to bring back after a film took its room; the
+/// kit 20 log had every other picture's price and not this one). `fill` is
+/// what the still passes since the last end drew: the rows, when they began,
+/// and [`rp_graphics::compose::Stats::spent`]'s first five parts in ticks.
+/// A few rows that changed say nothing.
+#[inline(never)]
+fn filling_line(
+    fill: &mut (u32, u32, [u32; 5]),
+    (a, b): (&rp_graphics::compose::Stats, &rp_graphics::compose::Stats),
+    more: bool,
+    now_ms: u32,
+) {
+    /// Under any list's window in either orientation, over any one row.
+    const WINDOW: u32 = 256;
+    let rows = b.rows.wrapping_sub(a.rows);
+    if fill.0 == 0 {
+        (fill.1, fill.2) = (now_ms, [0; 5]);
+    }
+    fill.0 += rows;
+    for (f, (b, a)) in fill.2.iter_mut().zip(b.spent.iter().zip(&a.spent)) {
+        *f = f.wrapping_add(b.wrapping_sub(*a));
+    }
+    if more {
+        return;
+    }
+    if fill.0 >= WINDOW {
+        let us = fill.2.map(|t| t / 13 * 4);
+        let _ = rp_logln!(
+            RunLog,
+            "list ring: a window filled at rest: {} rows, {} us of CPU over {} ms (keys {}, drawing {}, classes {}, into the 2700G {}, backdrop {}), end {}",
+            fill.0,
+            us.iter().sum::<u32>(),
+            now_ms.wrapping_sub(fill.1),
+            us[0],
+            us[1],
+            us[2],
+            us[3],
+            us[4],
+            b.warm_end,
+        );
+    }
+    fill.0 = 0;
 }
 
 pub(super) fn burst_log(

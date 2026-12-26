@@ -584,12 +584,11 @@ struct Side {
     films: &'static mut Films,
     file: &'static mut FilmFile,
     client: Option<rp_graphics::ClientId>,
-    /// The frames lent, the lists' block, the bar's.
+    /// The frames lent, the bar's.
     blocks: [u32; FRAMES],
     n: usize,
     /// Bytes of each.
     each: usize,
-    lists: u32,
     bar: Option<u32>,
     /// The full screen asked for and answered; since when it waits for
     /// the 2700G (the wall's time).
@@ -669,7 +668,6 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
         blocks: [0; FRAMES],
         n: 0,
         each: 0,
-        lists: 0,
         bar: None,
         wide: false,
         waits: None,

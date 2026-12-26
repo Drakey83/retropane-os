@@ -61,6 +61,8 @@ pub(super) struct Loop<'a> {
     /// R813: the last frame's list may have rows the 2700G doesn't hold
     /// yet: drawn in the passes nothing else wants.
     pub(super) rows_cold: bool,
+    /// The list's window being filled at rest (`draw::filling_line`).
+    pub(super) ring_fill: (u32, u32, [u32; 5]),
     /// R813: the last frame's list (its window and offset), when it was
     /// handed in, and whether it had moved since the frame before.
     pub(super) list_at: (Option<(rp_draw::Rect, i32)>, u64),
