@@ -116,7 +116,7 @@ pub struct Songs {
     big: Option<(Pic, u8)>,
     /// The letters painted (coverage, [`kit::LETTERS`]), and when these
     /// pictures were last seen to be there still.
-    letters: Option<Pic>,
+    pub(crate) letters: Option<Pic>,
     seen: u32,
 }
 
@@ -340,8 +340,14 @@ impl<H: Host> View<'_, H> {
                 let mut x = i32::from(RAIL.w.saturating_sub(font.width(m.word())) / 2);
                 let foot = i32::from(sl.mark_y(i) + 14 - RAIL.y);
                 for g in m.word().iter().filter_map(|&c| font.glyph(c)) {
-                    let wide = usize::from(g.w).max(1);
-                    for (k, &c) in g.cover.iter().enumerate() {
+                    // (a letter of the strip is under 32 across)
+                    let mut row = [0u8; 32];
+                    let wide = usize::from(g.w).clamp(1, row.len());
+                    for k in 0..wide * usize::from(g.h) {
+                        if k % wide == 0 && !g.row_into(k / wide, &mut row) {
+                            break;
+                        }
+                        let c = row[k % wide];
                         let gx = x + i32::from(g.left) + (k % wide) as i32;
                         let gy = foot - i32::from(g.top) + (k / wide) as i32;
                         if gx < 0 || gx >= i32::from(w) * 8 || gy < 0 || gy >= i32::from(h) {

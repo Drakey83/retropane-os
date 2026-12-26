@@ -11715,3 +11715,45 @@ fn a_slow_rolls_frame_is_apart_only_by_itself() {
     drawn(&mut s);
     assert!(!s.paced().alone, "a notice over it");
 }
+
+/// The bars' marks are one shade in either look: the X, Bluetooth, the
+/// keyboard and the battery. The first three are drawn as letters
+/// and the light look took them for words: black
+/// beside the others' grey (kit 21's comparison with kit 20).
+#[test]
+fn the_bars_marks_are_one_shade_in_either_look() {
+    use rp_weather::settings::Appearance;
+    let mut s = contacts_shell();
+    ada_to_her_number(&mut s);
+    s.battery = Some(Battery {
+        mv: 3_900,
+        docked: false,
+        level: 80,
+    });
+    let mut dev = [0u8; 32];
+    dev[..3].copy_from_slice(b"A50");
+    s.set_radios(rp_app::radio::Now {
+        wifi: rp_app::radio::WifiNow::Off,
+        bt: rp_app::radio::BtNow::Connected { name: dev, len: 3 },
+    });
+    for look in [Appearance::Dark, Appearance::Light] {
+        s.wset.appearance = look;
+        s.redraw_all();
+        let f = drawn(&mut s);
+        let mark = |m: u8| {
+            f.cmds().find_map(|k| match *k {
+                Cmd::Text { text, color, .. } if f.text_of(text) == [m] => Some(color),
+                _ => None,
+            })
+        };
+        // (the battery's outline is the bar's only one this size)
+        let battery = f.cmds().find_map(|k| match *k {
+            Cmd::Outline { r, color } if (r.y, r.w, r.h) == (12, 28, 13) => Some(color),
+            _ => None,
+        });
+        assert!(battery.is_some(), "{look:?}: the battery");
+        for m in [marks::CLOSE, marks::RUNE_LINKED, marks::KEYS_UP] {
+            assert_eq!(mark(m), battery, "{look:?}: mark {m}");
+        }
+    }
+}

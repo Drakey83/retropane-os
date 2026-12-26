@@ -598,6 +598,68 @@ fn a_finger_on_the_letters_moves_the_list_and_grows_them() {
     );
 }
 
+/// The strip painted as one picture is the same letters drawn as words, dot
+/// for dot, by the renderer: they were read a byte a dot from fonts that
+/// keep two in one, and stood twice at half width with every test passing.
+#[test]
+fn the_strip_s_letters_are_the_font_s() {
+    use rp_draw::Renderer;
+    use rp_gfx::layer::{Layer, PlaneFormat};
+    use rp_gfx::render::CpuRenderer;
+    // no two dots of a letter alike beside each other, an odd width: a dot
+    // out of its place shows
+    static UNEVEN: [rp_draw::Glyph; 95] = [rp_draw::Glyph {
+        w: 7,
+        h: 3,
+        left: 1,
+        top: 9,
+        advance: 9,
+        cover: &[
+            0x1F, 0x28, 0xC4, 0x9E, 0x63, 0xB5, 0x7D, 0x2F, 0x81, 0xA6, 0xE0,
+        ],
+        sub: rp_draw::HALF,
+    }; 95];
+    static LETTERS: Font = Font {
+        glyphs: &UNEVEN,
+        ..FONT
+    };
+    static ALL: Fonts = Fonts {
+        ui: &LETTERS,
+        label: &LETTERS,
+        ..FONTS
+    };
+    let store = pics();
+    let mut cx = ctx_full(0, Some(store), None);
+    cx.fonts = &ALL;
+    let mut p = ten(&cx);
+    let shown = |p: &mut MusicApp| {
+        let mut f = Box::new(Frame::new());
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 640),
+            color: 0xFF00_0000,
+        });
+        p.view().songs_over(&mut f, &cx);
+        f.damage(Rect::new(0, 0, 480, 640));
+        let (mut px, mut plane) = (vec![0u32; 480 * 640], vec![0u8; 480 * 640 * 4]);
+        let layer = Layer::new(&mut px, 480, 640, 480).unwrap();
+        let mut cpu = CpuRenderer::new(layer, &mut plane, 480 * 4, PlaneFormat::Argb8888);
+        cpu.set_pics(store);
+        let _ = cpu.draw(&f);
+        let words = f.cmds().filter(|c| matches!(c, Cmd::Text { .. })).count();
+        (px, words)
+    };
+    assert!(p.lib.m.sl.letters.is_some() && p.lib.m.sl.marks().len() > 1);
+    let (picture, words) = shown(&mut p);
+    assert_eq!(words, 0, "one picture");
+    p.lib.m.sl.letters = None;
+    let (drawn, words) = shown(&mut p);
+    assert!(words > 1);
+    let lit = drawn.iter().filter(|&&p| p == TEXT).count();
+    assert!(lit > 0, "the renderer drew them");
+    let off = picture.iter().zip(&drawn).filter(|(a, b)| a != b).count();
+    assert_eq!(off, 0, "dots unlike the words'");
+}
+
 /// R1103: the sorts' list picks how Songs is sorted, by the pen and by the
 /// D-pad; the filters work together over any sort; all of it kept.
 #[test]

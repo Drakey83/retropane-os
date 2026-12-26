@@ -241,6 +241,12 @@ pub struct Font {
 }
 
 impl Font {
+    /// [`Font::first`] of a font of shapes (the title bar's marks), not
+    /// letters: a look's pass colors them as it does the shapes beside them,
+    /// where a word of the same color turns to ink
+    /// ([`Frame::map_colors_from`]).
+    pub const SHAPES: u8 = 1;
+
     /// The glyph for `c`, if the font has it.
     #[must_use]
     pub fn glyph(&self, c: u8) -> Option<&Glyph> {
@@ -1461,7 +1467,8 @@ impl Frame {
                 // stayed white on the light glass; ink on paper, the deck
                 // and the radio dial keep theirs by their colour's own mark,
                 // `rp_app::kit::keep`.)
-                Cmd::Text { color, .. } | Cmd::Cover { color, .. } => *color = f(*color, true),
+                Cmd::Text { color, font, .. } => *color = f(*color, font.first != Font::SHAPES),
+                Cmd::Cover { color, .. } => *color = f(*color, true),
                 Cmd::HGradient { left, right, .. } => {
                     *left = f(*left, false);
                     *right = f(*right, false);

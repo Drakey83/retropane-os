@@ -193,6 +193,7 @@ version = "0.0.0"
 dependencies = [
  "rp-app",
  "rp-draw",
+ "rp-gfx",
  "rp-hal-mem",
  "rp-hal-user",
  "rp-hublink",

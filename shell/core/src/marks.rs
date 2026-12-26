@@ -11,15 +11,15 @@
 use rp_draw::{Argb, Font, Frame, Glyph, HALF};
 
 /// The keyboard with its chevron down (it is up: a tap puts it away).
-pub(crate) const KEYS_UP: u8 = b'A';
+pub(crate) const KEYS_UP: u8 = Font::SHAPES;
 /// The keyboard with its chevron up (it is away).
-pub(crate) const KEYS_AWAY: u8 = b'B';
+pub(crate) const KEYS_AWAY: u8 = KEYS_UP + 1;
 /// The title bar's X.
-pub(crate) const CLOSE: u8 = b'C';
+pub(crate) const CLOSE: u8 = KEYS_UP + 2;
 /// Bluetooth on.
-pub(crate) const RUNE: u8 = b'D';
+pub(crate) const RUNE: u8 = CLOSE + 1;
 /// Bluetooth with a device: a dot each side.
-pub(crate) const RUNE_LINKED: u8 = b'E';
+pub(crate) const RUNE_LINKED: u8 = CLOSE + 2;
 
 /// A mark as it is drawn: `B` bytes of two pixels, `w` across.
 struct Ink<const B: usize> {
@@ -131,10 +131,12 @@ static GLYPHS: [Glyph; 5] = [
     glyph(RUNE_W as u8, 20, &const { rune(true) }),
 ];
 
+/// The shade of the bars' other shapes (minimize, the speaker, the battery)
+/// in either look, as in every kit since they were picked: [`Font::SHAPES`].
 static MARKS: Font = Font {
     line: 28,
     ascent: 27,
-    first: KEYS_UP,
+    first: Font::SHAPES,
     glyphs: &GLYPHS,
     glow: None,
     glows: false,
@@ -143,7 +145,7 @@ static MARKS: Font = Font {
 
 /// `mark` with its top left at `x`, `y`.
 pub(crate) fn mark(f: &mut Frame, x: u16, y: u16, color: Argb, mark: u8) {
-    let h = GLYPHS[usize::from(mark - KEYS_UP)].h;
+    let h = MARKS.glyph(mark).map_or(0, |g| g.h);
     f.text(x, y + u16::from(h), &MARKS, color, &[mark]);
 }
 
@@ -152,7 +154,7 @@ mod tests {
     use super::*;
 
     fn picture(m: u8) -> std::string::String {
-        let g = &GLYPHS[usize::from(m - KEYS_UP)];
+        let g = MARKS.glyph(m).unwrap();
         assert!(g.whole());
         let w = usize::from(g.w);
         let mut out = std::string::String::new();

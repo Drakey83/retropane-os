@@ -21,6 +21,8 @@ rp-hal-user = { path = "../../hal/user", features = ["app"] }
 # Every frame a test draws is checked for translucent fills over what it
 # drew (R755).
 rp-draw = { path = "../../drivers/draw", features = ["audit"] }
+# What a painted picture shows, against the same drawn as words.
+rp-gfx = { path = "../../drivers/gfx" }
 
 [lints]
 workspace = true
