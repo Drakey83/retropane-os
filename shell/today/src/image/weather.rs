@@ -1771,30 +1771,33 @@ pub(super) fn radar_pass(
         // while the one shown plays, a frame the loop comes to last giving
         // way (the frames in loop order from the one shown: optimal for a
         // fixed cycle, Belady's rule).
-        let frames_in = 16 - have.leading_zeros() as usize;
-        let after = |w: usize| {
-            (1..frames_in.max(1))
-                .map(|k| (w + k) % frames_in.max(1))
-                .find(|&f| have & 1 << f != 0)
-        };
-        let ahead = want.and_then(after).filter(|_| ls.no_band_room);
         if let Some(w) = want.filter(|&w| needed(w))
             && radar_job.is_some_and(|j| j.f != w)
             && let Some(j) = radar_job.take()
         {
             j.give_back(&mut ls.band_pool);
         }
+        let done = (0..rp_weather::radar::PAST)
+            .filter(|&f| rain_store.composed(f).is_some())
+            .fold(0u16, |m, f| m | 1 << f);
+        // (a job in hand may hold the last slots and still finish: no room
+        // is looked at between two)
+        let next = rp_today::rain::next_frame(
+            want,
+            have,
+            done,
+            ls.no_band_room,
+            usize::from(ls.band_pool.free()),
+            if radar_job.is_none() {
+                usize::from(ls.band_pool.total())
+            } else {
+                0
+            },
+        );
+        ls.no_band_room = next.full;
+        let ahead = next.ahead;
         if radar_job.is_none() {
-            *radar_job = want
-                .filter(|&w| needed(w))
-                .or_else(|| ahead.filter(|&f| needed(f)))
-                .map(Job::new)
-                .or_else(|| {
-                    (0..rp_weather::radar::PAST)
-                        .rev()
-                        .find(|&f| needed(f) && !ls.no_band_room && ls.band_pool.free() > 0)
-                        .map(Job::new)
-                });
+            *radar_job = next.frame.map(Job::new);
         }
         let mut room = ls.band_pool.total() > 0;
         if let (Some(mut job), Some(l)) = (*radar_job, look) {
