@@ -3,7 +3,64 @@
 A new, open-source operating system for the **Dell Axim X51v**: a modern take
 on Windows Mobile. The first release is **RetroPane 26**.
 
-**The look we are going for** (design mock-ups, not screenshots):
+<img src="docs/img/look/hero.webp" width="100%" alt="Four screens in smoked glass: the Today screen with a large forecast over a sunset, the standby clock, an alarm card with a big Stop button over the lock page, and the Headphones page with its sound curve">
+
+<img src="docs/img/look/new.webp" width="100%" alt="Four more: Contacts with softly colored initials, Videos playing a film over its list, Music as a turntable with a glass sleeve and level meters, and Wireless with a signal gauge">
+
+**Real glass, real weather, and a turntable for your music, on a 2005 pocket
+PC.** The alarm card over the lock page, the Headphones page and the softer
+colors in Contacts are brand new designs, coming in the next build.
+
+### Weather you can watch
+
+<img src="docs/img/look/today-weather.webp" width="100%" alt="Moving picture of the Today screen: rain falling behind light glass by day, and a thunderstorm with lightning behind dark glass at night, over a sunset wallpaper">
+
+The forecast is the desktop. Rain falls behind the glass, snow drifts, lightning
+strikes, and clouds pass, in a light look and a dark one.
+
+### The standby clock
+
+<img src="docs/img/look/standby-clock.webp" width="100%" alt="The standby clock under four skies: partly cloudy at 72 degrees, a clear night at 48, rain at 55 and snow at 28. Each is a thin white weather symbol over the time and the date, on black">
+
+Put the X51v down, and it turns into a clock. After a minute without a touch on
+battery, or five in the cradle, the screen goes black except for the time, the
+date, the battery, and the weather outside, drawn in a few thin white lines.
+The backlight drops to 5%. Touch it anywhere, and you're back where you were.
+
+Windows Mobile dimmed the last program and then switched off. We wanted
+something worth leaving on your desk, and quiet enough for a nightstand. You
+choose how long it waits, or turn it off.
+
+<img src="docs/img/look/standby-empty.webp" width="26%" align="right" alt="The same clock with one line at the bottom: Battery empty: dock to charge">
+
+Coming next is the same clock when the battery runs out. It adds one calm line,
+**"Battery empty: dock to charge"**, stays dimly lit for a few seconds, and then
+goes dark to protect your files with the power that's left.
+
+<br clear="both">
+
+### One glass, light and dark
+
+<img src="docs/img/look/apps-dark.webp" width="100%" alt="Calendar, Tasks, Notes and Contacts in the dark look: smoked glass panels with fine bright edges, each app over its own color">
+
+<img src="docs/img/look/apps-light.webp" width="100%" alt="The same four apps in the light look: frosted glass with dark text">
+
+Calendar, Tasks, Notes and Contacts are cut from the same glass, and each has a
+color of its own. They follow the light or dark look, and work with the stylus
+or the D-pad.
+
+<img src="docs/img/look/more-dark.webp" width="100%" alt="The Today screen with the day's appointments, the lock page with the owner's details and a PIN pad, Music's lyrics with the current line lit, and the calculator">
+
+Today, the lock page, lyrics that follow the song, and a calculator with a paper
+trail.
+
+<sub>These screens are drawn on a PC by RetroPane's own drawing code, at the
+X51v's 480 x 640, with sample people and weather. They aren't photographs of the
+device. What runs on a real X51v is under [Status](#status).</sub>
+
+### Six wallpapers, one design
+
+The design mock-ups it all started from:
 
 <img src="docs/design/mockups/themes-montage.jpg" width="100%" alt="Six mock-ups of the RetroPane Today screen: smoked-glass panels with a large weather forecast, a five-day row, today's calendar and quick buttons, over six different wallpapers, with VClouds' weather icons">
 
@@ -11,7 +68,9 @@ The weather icons are by **VClouds**, used with his permission
 ([credits](#credits)); the wallpapers are public-domain photographs. Wallpapers
 and icon packs are swappable from the SD or CF card.
 
-**Startup and shutdown** (a design, not in the OS yet):
+### Startup and shutdown
+
+A design, not in the OS yet:
 
 <p>
 <img src="docs/design/mockups/r860/retropane-startup.webp" width="48%" alt="Startup: the RetroPane globe on a dark polished floor, then gliding up into the empty Start button as the Today screen appears">
