@@ -11387,3 +11387,59 @@ fn waiting_pen_samples_stop_only_at_something_to_do() {
     assert_eq!(Redraw.and(OpenProgram(2)), OpenProgram(2));
     assert_eq!(OpenProgram(2).and(Redraw), OpenProgram(2));
 }
+
+/// R1291: an alarm due while the standby clock is up is seen, and goes on
+/// ringing, louder each time, as it does anywhere else. (Found failing on
+/// 2026-12-26: one ring at 20%, none after, the face over its card.)
+#[test]
+#[ignore = "R1291: fails until a due alarm leaves the standby clock"]
+fn an_alarm_under_the_standby_clock_is_seen_and_rings_on() {
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = organiser_at(14, 49);
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let start = (date::start_of(day) + 15 * 60).to_le_bytes();
+    s.pim()
+        .unwrap()
+        .put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Dentist"),
+                (tag::START, &start),
+                (tag::REMIND, &10u32.to_le_bytes()),
+                (tag::RING, &[1]),
+                (tag::TONE, &[1]),
+            ],
+        )
+        .unwrap();
+    s.set_battery(Battery {
+        mv: 3_800,
+        level: 50,
+        docked: false,
+    });
+    s.tick(1_000);
+    s.tick(90_000);
+    assert!(s.on_standby(), "the clock is up");
+    s.set_time(Time {
+        hour: 14,
+        minute: 50,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    s.tick(90_100);
+    let first = s.take_chime().expect("it rings");
+    s.tick(93_000);
+    let second = s.take_chime().expect("and again");
+    assert!(second.level > first.level, "louder");
+    let shown = texts(&drawn(&mut s));
+    assert!(
+        shown.iter().any(|t| t.starts_with(b"Dentist")),
+        "its card on the screen: {shown:?}"
+    );
+}
