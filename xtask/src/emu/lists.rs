@@ -4,9 +4,9 @@
 //!
 //! Its screens' walk never drags (each stop is compared with the PC's
 //! model, which a list in flight can't be), so its rule "the 3D core
-//! composed a list frame" had only openings to look at, whose frames go by
-//! 2D on purpose. Here a made card has more people, songs and films than a
-//! page holds, and the image is the motion replay's
+//! composed a list frame" sees openings, whose frames go by 2D on purpose,
+//! and the few frames a tap makes. Here a made card has more people, songs
+//! and films than a page holds, and the image is the motion replay's
 //! (`RP_TODAY_REPLAY_REALTIME`): the stylus' samples at its own pace, every
 //! movement logged with its rate and its worst frame.
 //!
@@ -100,6 +100,33 @@ fn tally(log: &str) -> Vec<Tally> {
         }
     }
     all
+}
+
+/// The list frames that went by 2D for another reason than those of a walk
+/// that drags nothing: covered (a window's or a menu's edge over it), still,
+/// an opening, its rows drawn while still first. `None`: none did.
+pub(super) fn by_2d_unasked(log: &str) -> Option<String> {
+    const FINE: [usize; 4] = [
+        Why::Covered as usize,
+        Why::Still as usize,
+        Why::Depth as usize,
+        Why::Cold as usize,
+    ];
+    let odd: Vec<String> = tally(log)
+        .iter()
+        .flat_map(|t| {
+            (0..Why::COUNT)
+                .filter(|w| !FINE.contains(w) && t.by_2d[*w] > 0)
+                .map(|w| format!("{} frames in {:?}: {}", t.by_2d[w], t.app, Why::NAMES[w]))
+        })
+        .collect();
+    (!odd.is_empty()).then(|| odd.join("; "))
+}
+
+/// Whether `t`'s dragged list never reached the 3D core. Videos' two rows
+/// under its film are drawn by the app: no list the core is asked for.
+fn never_3d(t: &Tally) -> bool {
+    t.by_3d == 0 && (t.app != "Videos" || t.by_2d.iter().any(|n| *n > 0))
 }
 
 /// The card: the apps' (their programs, the clock, the icons) with the
@@ -275,9 +302,7 @@ pub fn lists(root: &Path) -> Result<(), String> {
         if up.is_some_and(|m| ms_of(m).is_none_or(|ms| ms < GLIDES_MS)) {
             wrong.push(format!("{app}'s list didn't glide when flicked"));
         }
-        // (rows an app draws itself, Videos' two under its film, are no
-        // list the 3D core is asked for)
-        if t.by_3d == 0 && t.by_2d.iter().any(|n| *n > 0) {
+        if never_3d(t) {
             wrong.push(format!(
                 "no frame of {app}'s list was composed by the 3D core"
             ));
@@ -341,5 +366,28 @@ mod tests {
         assert_eq!(ms_of(&t[0].moves[0]), Some(640));
         assert_eq!((t[1].app.as_str(), t[1].by_3d), ("Music", 9));
         assert_eq!(by(&t[1]), [(5, 4)]);
+        assert_eq!(by_2d_unasked(log), None);
+        // one frame for want of a scene, its line not the last: said
+        let odd = log.replacen("6 by 2D (last Some(20))", "6 by 2D (last Some(12))", 1);
+        assert!(by_2d_unasked(&odd).is_some_and(|w| w.contains("\"Contacts\": no room (scene)")));
+    }
+
+    #[test]
+    fn a_dragged_list_with_no_3d_frame_fails() {
+        let t = |app: &str, by_3d, covered| {
+            let mut t = Tally {
+                app: app.into(),
+                by_3d,
+                ..Tally::default()
+            };
+            t.by_2d[Why::Covered as usize] = covered;
+            t
+        };
+        assert!(never_3d(&t("Contacts", 0, 9)));
+        // no list frame of either kind: nothing was looked at
+        assert!(never_3d(&t("Contacts", 0, 0)));
+        assert!(!never_3d(&t("Contacts", 1, 9)));
+        assert!(!never_3d(&t("Videos", 0, 0)));
+        assert!(never_3d(&t("Videos", 0, 1)));
     }
 }
