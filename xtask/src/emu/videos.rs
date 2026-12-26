@@ -47,6 +47,11 @@ fn colors(a: &[u8], r: Rect) -> usize {
     seen.len()
 }
 
+/// Where a tap opens the shade: beside Start, on the bar. (The bar's middle
+/// is the speaker's while the clock is wide: 12:02 PM opened the volume,
+/// 2026-12-26.)
+const SHADE: Rect = Rect::new(rp_shell::shade::BAR.x + 4, 8, 4, 4);
+
 /// How many of the 24 s film's six color bars stand where they do in `like`
 /// (the film on the page, right): the color most of a bar has there is on a
 /// fifth of it here too. What moves over them leaves that much. In kit 20's
@@ -407,7 +412,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         // the volume come and go, the film right after each; then the open apps from
         // the shade, the 3D core's scene straight from the film, and back.
         for (name, key) in [
-            ("shade", rp_shell::shade::BAR),
+            ("shade", SHADE),
             ("start", rp_shell::START),
             // (the title bar's speaker: the volume)
             ("volume", Rect::new(258, 6, 24, 24)),
@@ -418,20 +423,22 @@ pub fn videos(root: &Path) -> Result<(), String> {
             if differ(&playing, &over, Rect::new(0, 40, 480, 72)) < 5_000 {
                 return Err(format!("videos: {name} never came over the film"));
             }
-            hands.press_key(qmp, "f4")?;
+            // (the same tap again: Home closes it too, and goes on to Today)
+            hands.play(qmp, &tap(key))?;
             hands.hold(1_500)?;
             if bars(&playing, &shot(&format!("film-after-{name}"))?) < 4 {
                 return Err(format!("videos: after {name} the film is garbled"));
             }
         }
         let shown = log()?.matches("films: the picture at").count();
-        hands.play(qmp, &tap(rp_shell::shade::BAR))?;
+        hands.play(qmp, &tap(SHADE))?;
         hands.hold(1_000)?;
         hands.play(qmp, &tap(rp_shell::shade::apps_key(false)))?;
         logged("switcher: opened, ", 1)?;
         hands.hold(1_500)?;
         shot("film-switcher")?;
-        hands.press_key(qmp, "f4")?;
+        // (the film's card is in front: Home would leave for Today)
+        hands.press_key(qmp, "ret")?;
         logged("films: the picture at", shown + 1)?;
         hands.hold(2_000)?;
         if bars(&playing, &shot("film-after-switcher")?) < 4 {
@@ -447,7 +454,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         // scene over what the film left in its memory.
         hands.hold(20_000)?;
         shot("today")?;
-        hands.play(qmp, &tap(rp_shell::shade::BAR))?;
+        hands.play(qmp, &tap(SHADE))?;
         hands.hold(1_000)?;
         hands.play(qmp, &tap(rp_shell::shade::apps_key(false)))?;
         logged("switcher: opened, 7 pictures held", 1)?;
