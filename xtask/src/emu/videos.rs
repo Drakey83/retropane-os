@@ -157,6 +157,37 @@ pub fn videos(root: &Path) -> Result<(), String> {
             hands.press_key(qmp, "f4")?;
             hands.hold(1500)?;
         }
+        // Settings' list under a finger, as it is before any film: from its
+        // top, the same way each time.
+        let list = |qmp: &mut crate::screen::Qmp, name: &str| -> Result<Vec<u8>, String> {
+            let drag = |a: i32, b: i32| {
+                let mut steps = vec![Input::PenDown {
+                    x: 200,
+                    y: a as u16,
+                }];
+                steps.extend((1..=8).map(|k| Input::PenMove {
+                    x: 200,
+                    y: (a + (b - a) * k / 8) as u16,
+                }));
+                steps
+            };
+            hands.play(qmp, &tap(rp_shell::START))?;
+            hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Settings"))))?;
+            hands.hold(3_000)?;
+            let mut up = drag(200, 520);
+            up.push(Input::PenUp { x: 200, y: 520 });
+            hands.play(qmp, &up)?;
+            hands.hold(2_000)?;
+            hands.play(qmp, &drag(500, 260))?;
+            hands.hold(1_000)?;
+            let s = shot(name)?;
+            hands.play(qmp, &[Input::PenUp { x: 200, y: 260 }])?;
+            hands.hold(1_500)?;
+            hands.press_key(qmp, "f4")?;
+            hands.hold(1_500)?;
+            Ok(s)
+        };
+        let list_before = list(qmp, "list-before")?;
         // Start, Videos: it opens on a film, held up, the rest learned.
         hands.play(qmp, &tap(rp_shell::START))?;
         hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
@@ -165,7 +196,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         let page = shot("page")?;
         let lent = log()?;
         if lent.contains("films: no room") || !lent.contains("films: 6 frames of 184320 bytes") {
-            return Err("videos: with six apps open a small film has no six frames".into());
+            return Err("videos: with seven apps open a small film has no six frames".into());
         }
         // Both rows on the page have their film's picture.
         let pictures = (0..VIEW.h / ROW)
@@ -241,32 +272,19 @@ pub fn videos(root: &Path) -> Result<(), String> {
         shot("sought")?;
         let whole = bar::PAGE.rect(BarKey::Whole);
         let whole = Rect::new(BAR.x + whole.x, BAR.y + whole.y, whole.w, whole.h);
-        // The full screen asked for as it plays, its memory refused (this
-        // build's first time): the film goes on, right, on the page. Kit 20
-        // turned it all the same, and the page's plane read it garbled.
-        let n = log()?.matches("films: the picture at").count();
-        let x = sx + sw / 8;
-        hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
-        logged("films: the picture at", n + 1)?;
-        hands.hold(1500)?;
-        let before = shot("refused-before")?;
-        hands.play(qmp, &tap(whole))?;
-        hands.hold(3000)?;
-        shot("refused-note")?;
-        // (the words gone, the film has all its rows again)
-        hands.hold(6000)?;
-        let after = shot("refused")?;
-        let (was, is) = (bars(&playing, &before), bars(&playing, &after));
-        eprintln!("    refused: {was} of the film's 6 color bars in place before, {is} after");
-        if was < 4 || is < 4 {
-            return Err(format!(
-                "videos: refused its full screen, the film is garbled ({is} of its 6 bars in place, {was} before)"
-            ));
+        // Its frames came with the pool filled to the last 64 KB (this
+        // build's first time): the open apps' pictures gave way, and the
+        // full screen's bar asks the pool for nothing.
+        logged("films: the check fills the pool", 1)?;
+        let text = log()?;
+        let line = text
+            .lines()
+            .find(|l| l.contains("films: 6 frames of 184320 bytes lent; given way:"))
+            .ok_or("videos: no six frames with the pool filled")?;
+        eprintln!("    {line}");
+        if line.contains(" 0 pages, 0 open apps' pictures") {
+            return Err("videos: the pool was full, yet nothing gave way".into());
         }
-        if differ(&before, &after, FILM) < 500 {
-            return Err("videos: refused its full screen, the film stopped".into());
-        }
-        logged("its 737280 bytes REFUSED", 1)?;
         // Back near its start (room to play on), held up, then full:
         // turned, over the whole panel.
         let n = log()?.matches("films: the picture at").count();
@@ -275,7 +293,8 @@ pub fn videos(root: &Path) -> Result<(), String> {
         logged("films: the picture at", n + 1)?;
         let go = bar::PAGE.rect(BarKey::Go);
         hands.play(qmp, &tap(Rect::new(BAR.x + go.x, BAR.y + go.y, go.w, go.h)))?;
-        hands.hold(1500)?;
+        // (past the sound chip's 5 s, in the window)
+        hands.hold(6500)?;
         let held = shot("held")?;
         hands.play(qmp, &tap(whole))?;
         let foot = Rect::new(60, 590, 300, 40);
@@ -306,10 +325,22 @@ pub fn videos(root: &Path) -> Result<(), String> {
             logged("films: full screen up", k)?;
             hands.hold(2500)?;
             shot(&format!("full-{k}"))?;
+            if k == 2 {
+                // The volume over it, from the film's own bar, and away.
+                let sound = turned(bar::FULL.rect(BarKey::Sound));
+                hands.play(qmp, &tap(Rect::new(180, 300, 40, 40)))?;
+                let bare = until("full-sound-bar", &|s| colors(s, bar_at) > 16)?;
+                hands.play(qmp, &tap(sound))?;
+                hands.hold(500)?;
+                if differ(&bare, &shot("full-sound")?, bar_at) < 200 {
+                    return Err("videos: no volume over the full screen".into());
+                }
+                hands.play(qmp, &tap(sound))?;
+                hands.hold(500)?;
+            }
             hands.press_key(qmp, "f4")?;
             until("back-again", &|s| differ(s, &held, page_part) == 0)?;
         }
-        logged("bytes there already", 2)?;
         if bars(&playing, &hands.dump("after-full")?) < 4 {
             return Err("videos: back from the full screen, the film is garbled".into());
         }
@@ -369,11 +400,73 @@ pub fn videos(root: &Path) -> Result<(), String> {
         logged("films: heard alone for", 2)?;
         logged("films: the picture at", n + 2)?;
         until("returned-again", &|s| colors(s, FILM) > 16)?;
+        // What the shell draws over a film that plays: the shade, Start and
+        // the volume come and go, the film right after each; then the open apps from
+        // the shade, the 3D core's scene straight from the film, and back.
+        for (name, key) in [
+            ("shade", rp_shell::shade::BAR),
+            ("start", rp_shell::START),
+            // (the title bar's speaker: the volume)
+            ("volume", Rect::new(258, 6, 24, 24)),
+        ] {
+            hands.play(qmp, &tap(key))?;
+            hands.hold(1_500)?;
+            let over = shot(&format!("film-{name}"))?;
+            if differ(&playing, &over, Rect::new(0, 40, 480, 72)) < 5_000 {
+                return Err(format!("videos: {name} never came over the film"));
+            }
+            hands.press_key(qmp, "f4")?;
+            hands.hold(1_500)?;
+            if bars(&playing, &shot(&format!("film-after-{name}"))?) < 4 {
+                return Err(format!("videos: after {name} the film is garbled"));
+            }
+        }
+        let shown = log()?.matches("films: the picture at").count();
+        hands.play(qmp, &tap(rp_shell::shade::BAR))?;
+        hands.hold(1_000)?;
+        hands.play(qmp, &tap(rp_shell::shade::apps_key(false)))?;
+        logged("switcher: opened, ", 1)?;
+        hands.hold(1_500)?;
+        shot("film-switcher")?;
+        hands.press_key(qmp, "f4")?;
+        logged("films: the picture at", shown + 1)?;
+        hands.hold(2_000)?;
+        if bars(&playing, &shot("film-after-switcher")?) < 4 {
+            return Err("videos: after the switcher the film is garbled".into());
+        }
         // Its X: the film ends, and all is given back.
         hands.play(qmp, &tap(rp_shell::CAPTION_X))?;
         logged("films: shut at", 1)?;
         hands.hold(1500)?;
         shot("closed")?;
+        // Home: what gave way is drawn again before anyone looks, then the
+        // switcher has them all; and a list dragged, the 3D core's first
+        // scene over what the film left in its memory.
+        hands.hold(20_000)?;
+        shot("today")?;
+        hands.play(qmp, &tap(rp_shell::shade::BAR))?;
+        hands.hold(1_000)?;
+        hands.play(qmp, &tap(rp_shell::shade::apps_key(false)))?;
+        logged("switcher: opened, 7 pictures held", 1)?;
+        hands.hold(1_500)?;
+        shot("switcher")?;
+        hands.press_key(qmp, "f4")?;
+        hands.hold(1_500)?;
+        let n = log()?.matches("3d list: ").count();
+        let after = list(qmp, "list-after")?;
+        let text = log()?;
+        for l in text.lines().filter(|l| l.contains("3d list: ")).skip(n) {
+            eprintln!("    {}", l.trim());
+        }
+        // (under the title bar, whose clock has gone on)
+        let under = Rect::new(0, 36, 480, 604);
+        let off = differ(&list_before, &after, under);
+        eprintln!("    a dragged list before any film and after: {off} pixels differ");
+        if off > 0 {
+            return Err(format!(
+                "videos: the same list dragged after the films differs in {off} pixels"
+            ));
+        }
         Ok(())
     };
     let run = || -> Result<(), String> {

@@ -3429,6 +3429,38 @@ mod moving {
         );
     }
 
+    /// R1111 (ADR-0042 decision 17): with the plane a film's, whose places
+    /// are in the 3D core's parameter memory, no way in opens a scene, and
+    /// none calls it a want of room (nothing is dropped for it).
+    #[test]
+    fn no_scene_opens_while_a_film_has_the_plane() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let c = r.g.client(2 << 20).unwrap();
+        let full = r.g.picture_texture(c, 6, 1, 576).unwrap();
+        let half = r.g.picture_texture(c, 5, 1, 288).unwrap();
+        assert!(r.g.lend_plane(true));
+        // A moving list, its rows ahead, a client's scene, a halving.
+        assert_eq!(r.frame_moving(&mut list(0, None)), Step::Shown);
+        let st = r.g.compose_stats().unwrap();
+        assert_eq!((st.frames, st.why), (0, Some(compose::Why::Layer)));
+        assert!(!compose::Why::Layer.room());
+        assert!(!r.g.rows_warm(&list(0, None)));
+        assert_eq!(r.g.open_scene(c, 0, 36, 480, 560), Err(Error::LayerAnd3d));
+        assert_eq!(
+            r.g.halve_into(c, full, half, (480, 576), 0, &mut r.clock),
+            Err(Error::LayerAnd3d)
+        );
+        assert_eq!(r.g.core_free(), Err(Error::LayerAnd3d));
+        assert!(r.g.open().is_none());
+        // Given back, the 3D core is the list's again, once its rows are
+        // drawn ahead (asked for above).
+        assert!(r.g.lend_plane(false));
+        assert!((0..1000).any(|_| !r.g.rows_warm(&list(13, None))));
+        assert_eq!(r.frame_moving(&mut list(13, None)), Step::Shown);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
+    }
+
     /// The compose is a speed-up: with its scene open (an app's list just
     /// composed), a client's own scene (the carousel's, SPB-3e) and a
     /// face's halving take the 3D core from it, its area drawn by 2D next.

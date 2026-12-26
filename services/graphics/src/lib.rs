@@ -1879,6 +1879,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         area: Rect,
         params: rp_vram_map::Region,
     ) -> Result<(), Error> {
+        self.core_free()?;
         let spill = self.lists_on_die;
         let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
             return Err(Error::No3d);

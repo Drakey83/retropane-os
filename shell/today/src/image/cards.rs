@@ -153,6 +153,7 @@ impl Ring {
             && !gfx.busy()
             && !gfx.commit_pending()
             && gfx.layer().is_none()
+            && !gfx.plane_lent()
         {
             self.cards_halve(gfx, clock);
         }
@@ -208,6 +209,38 @@ impl Ring {
         let _ = self.card_taken(gfx, was, From::Screen(rp_graphics::Shot::Shown), clock);
     }
 
+    /// One open app's picture given back for a film's frames: how many
+    /// (0: none left to give). The app in front's first (it is taken anew
+    /// as it is left), then the one left longest ago. Each is drawn again
+    /// behind Today, before anyone looks ([`Self::card_due`]); an app put
+    /// away couldn't draw its own, so that one stays.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(super) fn card_lend(
+        &mut self,
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        shell: &Shell,
+    ) -> u32 {
+        if self.apps.open {
+            return 0;
+        }
+        let open = shell.open_apps();
+        let (front, others) = open.apps().split_at(open.apps().len().min(1));
+        for &n in front.iter().chain(others.iter().rev()) {
+            let k = usize::from(n);
+            // (one a recording still reads out stays)
+            if k >= WARM || self.apps.owed & 1 << k != 0 || rp_kernel_os::room_len(k) == 0 {
+                continue;
+            }
+            let left = self.apps.left.take_if(|(app, ..)| *app == n).map(|l| l.1);
+            if let Some(h) = left.or_else(|| self.apps.pics[k].take()) {
+                self.apps.notes.changed(k, |m| &mut m.gone);
+                return u32::from(gfx.free(self.c, h).is_ok());
+            }
+        }
+        0
+    }
+
     /// The next open app with no picture, or one in the look before.
     pub(super) fn card_due(&self, shell: &Shell) -> Option<u8> {
         let a = &self.apps;
@@ -218,6 +251,8 @@ impl Ring {
                 && !pending
                 && a.failed & bit == 0
                 && (a.pics[k].is_none() || a.stale & bit != 0)
+                // (one put away has no memory to draw from)
+                && rp_kernel_os::room_len(k) > 0
         })
     }
 

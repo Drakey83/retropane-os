@@ -96,6 +96,17 @@ check; a frame whose lists outgrow it moves them to `PARAMS` once
 (`Renderer::set_spill`, counted); a program showing the video band with a
 scene open keeps them in `PARAMS` (`Graphics::lists_on_die(false)`).
 
+### A film's places in the 3D parameter memory (2026-12-25, R1111)
+While a film has the video plane no 3D scene is open and none can open, so
+`PARAMS` is idle. `rp_vram_map::FILM` puts there the full screen's bar
+(720 KiB at `0x100000`), one small frame (180 KiB at `0x1B4000`) and the
+film's register lists (4 KiB at `0x1E1000`). They are time-shared, as the
+on-die lists are, so they stay out of the overlap check and have their own.
+The display reads them outside the safe region, which ADR-0034 amendment P
+allows only while the 3D core is idle: the same rule that lends the plane.
+A scene opened after the film writes its lists anew. Why: ADR-0042
+decision 17.
+
 ### The frost (2026-12-04, SPB-7b)
 `FROST` (`0x79C000` since 2026-12-15, `0x79A000` before; 600 KiB, RGB565 laid out as the screen): the
 wallpaper blurred, read under Aero glass in place of the wallpaper

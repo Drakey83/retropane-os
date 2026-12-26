@@ -200,6 +200,12 @@ T1, T3, T4, ticked):
   region smaller than the screen is reported and the 3D core's renders
   kept off while the display reads (G16's way) until resolved, never run
   blind.
+- **A film and the 3D core never at once (2026-12-25, R1111).** A film's
+  plane and its full screen's bar are read outside the safe region all the
+  time it is up, so no scene opens while it has the video plane: every way
+  in answers `LayerAnd3d`, a moving list `Why::Layer`, and `reopen` checks
+  once more. That is also what lets the film's bar, one frame and register
+  lists lie in `PARAMS` (ADR-0027).
 - **The smallest proven end raised to `0xB0000` (owner, 2026-10-30: "Yes,
   raise it").** R23E (gpubench-0226, -0227, -0233; sheet
   [r23-safe-region-edge.md](../research/sheets/r23-safe-region-edge.md))

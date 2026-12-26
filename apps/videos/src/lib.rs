@@ -998,9 +998,6 @@ impl Videos {
         };
         let why = self.state.why.get();
         let (a, b): (&[u8], &[u8]) = match self.state.phase {
-            _ if self.noted.is_some() && why.starts_with(b"Not enough") => {
-                (why, b"Close an app and try again")
-            }
             _ if self.noted.is_some() => (why, b""),
             Phase::Failed => (b"This film can't be played", self.state.why.get()),
             Phase::None if self.films.read && !self.films.looking && self.films.n == 0 => {
