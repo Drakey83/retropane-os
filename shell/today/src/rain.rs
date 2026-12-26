@@ -462,6 +462,26 @@ pub fn changed(
     (out, n)
 }
 
+/// The frame whose rain is on the map: `want` once it is composed; while it
+/// is still `coming`, the one `up` now stays. The loop begins at its oldest
+/// frame, which heavy rain leaves no room to have ready, and the map was
+/// bare until it was (emu-radar-loop, 2026-12-26: "frame None shown").
+/// None wanted, lost, or with no room to come: no rain, as the page says.
+#[must_use]
+pub fn on_map(
+    want: Option<usize>,
+    up: Option<usize>,
+    composed: impl Fn(usize) -> bool,
+    coming: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let w = want?;
+    if composed(w) {
+        want
+    } else {
+        up.filter(|&u| coming(w) && composed(u))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,6 +626,22 @@ mod tests {
     /// A composed row is what the renderer's wallpaper would hold for the
     /// same map and rain: today's blend on Night, the look's factor on the
     /// light maps, truncated to RGB565.
+    #[test]
+    fn the_rain_stays_until_the_next_frame_is_ready() {
+        // the loop's first step: 12 up, 0 not composed yet, 5 to 12 ready
+        let ready = |f: usize| f >= 5;
+        let all = |_: usize| true;
+        assert_eq!(on_map(Some(0), Some(12), ready, all), Some(12));
+        assert_eq!(on_map(Some(0), Some(12), |f| f != 1, all), Some(0));
+        // none up yet, or its bands gone: nothing to keep
+        assert_eq!(on_map(Some(0), None, ready, all), None);
+        assert_eq!(on_map(Some(0), Some(1), ready, all), None);
+        // the wanted one lost or without room, or none wanted: no rain
+        // passed off as another hour's
+        assert_eq!(on_map(Some(0), Some(12), ready, |_| false), None);
+        assert_eq!(on_map(None, Some(12), ready, all), None);
+    }
+
     #[test]
     fn a_composed_row_is_the_rain_over_the_map_at_16_bits() {
         let map = [0xFF22_282Eu32; VIEW_W];
