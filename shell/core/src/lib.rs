@@ -7534,7 +7534,9 @@ impl Shell {
             } else {
                 TEXT
             };
-            f.push(Cmd::Fill {
+            // (ink over the bar's glass: a fill of TEXT is light glass in the
+            // light look, the wallpaper showing through the level, R755)
+            f.push(Cmd::Tint {
                 r: Rect::new(bx + 2, 14, fw, 9),
                 color,
             });
