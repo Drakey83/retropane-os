@@ -453,6 +453,8 @@ commands:
             card of songs with covers, none read or decoded the second time
   emu-radio   a station played on the emulator over the dock's relay (R1061):
             a card song, a station from the dial, Pause, each screen kept
+            --lists: a card without the station lists: read from the
+            directory and saved by the image, the card checked after (R1162)
   worktree-remove <path>  a git worktree removed with its local/ art
             links unlinked first, so the main checkout's art survives (R591)
   rec-replay <file.rpcap>  a kept recording replayed on the PC, every
@@ -1476,7 +1478,10 @@ fn run_step(step: &str) -> Result {
         }
         "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
         "emu-covers" => cross().and_then(|()| emu::covers(&workspace_root())),
-        "emu-radio" => cross().and_then(|()| emu::radio(&workspace_root())),
+        "emu-radio" => cross().and_then(|()| {
+            let lists = args().nth(2).as_deref() == Some("--lists");
+            emu::radio(&workspace_root(), lists)
+        }),
         "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
         "xash-eval" => xash::eval(&workspace_root()),

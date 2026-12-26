@@ -262,6 +262,10 @@ impl Lane {
                 .bytes(),
             );
             self.live = Some((k, Instant::now(), 0));
+        } else if self.host.ends_with("radio-browser.info") {
+            self.out
+                .extend(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n");
+            self.out.extend(directory(&path).bytes());
         } else if self.host == "api.deezer.com" {
             let n = usize::from(!path.to_ascii_lowercase().contains("lucid"));
             self.out.extend(
@@ -372,7 +376,9 @@ fn relay(
                     "DIAL" => {
                         let host = String::from_utf8_lossy(&body).into_owned();
                         let ours = ["station.test", "api.deezer.com", "covers.test"];
-                        if ours.contains(&host.as_str()) {
+                        if ours.contains(&host.as_str())
+                            || rp_player::radiodir::MIRRORS.contains(&host.as_str())
+                        {
                             *lane = Some(Lane {
                                 host,
                                 asked: Vec::new(),
@@ -453,6 +459,85 @@ fn relay(
             return Ok(());
         }
     }
+}
+
+/// The station directory's answer to `path`: [`STATIONS`], then [`MORE`]
+/// (one country, Finland).
+fn directory(path: &str) -> String {
+    if path.starts_with("/json/countries") {
+        return r#"[{"name":"Finland","iso_3166_1":"FI","stationcount":246}]"#.into();
+    }
+    let most = path
+        .rsplit_once("limit=")
+        .and_then(|(_, n)| n.parse().ok())
+        .unwrap_or(0);
+    let row = |key: &str, name: &str, votes: usize| {
+        format!(
+            r#"{{"stationuuid":"{key}","name":"{name}","url":"http://station.test/{key}","url_resolved":"","tags":"jazz","country":"Finland","codec":"MP3","bitrate":128,"hls":0,"votes":{votes}}}"#
+        )
+    };
+    let first = STATIONS.iter().enumerate();
+    let first = first.map(|(k, (key, name, _))| row(key, name, 900 - k));
+    let more = (0..MORE).map(|k| row(&format!("more{k}"), &format!("Far Station {k}"), 800 - k));
+    let rows: Vec<String> = first.chain(more).take(most).collect();
+    format!("[{}]", rows.join(","))
+}
+
+/// The list `l` read whole from the directory and put on the card, by the
+/// run log.
+fn list_kept(log: &str, l: rp_player::radiodir::List) -> bool {
+    log.lines().any(|t| {
+        t.contains(l.path()) && t.contains("read from the directory") && !t.contains("first page")
+    })
+}
+
+/// R1162: the card after a run that saved its three station lists itself:
+/// each whole under its name, no writer's own file left, and every file
+/// that was there before it as it was.
+fn lists_saved(sd: &Path, before: &[(&'static str, Vec<u8>)]) -> Result<(), String> {
+    use rp_player::radiodir::{HEAD, Head, List};
+    let img = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let start = img
+        .get(454..458)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u32::from_le_bytes);
+    let mut v = rp_fat::AnyVolume::mount(Disk(img), start).map_err(|e| e.name().to_string())?;
+    let mut read = |path: &str| -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        v.read_range(path, 0, u64::MAX, &mut [0u8; 32 * 1024], &mut |p| {
+            out.extend_from_slice(p);
+        })
+        .map_err(|e| format!("radio: {path} on the card: {}", e.name()))?;
+        Ok(out)
+    };
+    for (path, data) in before {
+        if &read(path)? != data {
+            return Err(format!("radio: {path} was written over"));
+        }
+    }
+    for l in [List::Popular, List::Genres, List::Places] {
+        let file = read(l.path())?;
+        let head = file
+            .get(..HEAD)
+            .and_then(Head::read)
+            .ok_or_else(|| format!("radio: {} has no index", l.path()))?;
+        let text = &file[HEAD..];
+        let lines = text.iter().filter(|&&b| b == b'\n').count();
+        if head.total == 0 || lines != head.total as usize || text.contains(&0) {
+            return Err(format!(
+                "radio: {}: its index says {} stations, {lines} are there",
+                l.path(),
+                head.total
+            ));
+        }
+        eprintln!("    radio: {} saved whole: {lines} stations", l.path());
+    }
+    for left in ["RPSYS/RADIO.TMP", "RPSYS/PICTURES.TMP", "RPSYS/MAP.TMP"] {
+        if read(left).is_ok() {
+            return Err(format!("radio: {left} left on the card"));
+        }
+    }
+    Ok(())
 }
 
 /// The station lists as the X51v keeps them on its card, each naming
@@ -699,7 +784,7 @@ fn scrubbed(hands: &Hands, qmp: &mut crate::screen::Qmp, g: rp_app::Rect) -> Res
 /// it, Now Playing with its song's cover, Pause, Play; then a song of
 /// Spotify's over the station, Now Playing, Pause. Each step's screen is
 /// kept (`target/emulator/apps-radio-*.ppm`), the run log and the sound too.
-pub fn radio(root: &Path) -> Result<(), String> {
+pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
     if !has_usb_model(root) {
         return Err("radio: this emulator has no USB controller model".into());
     }
@@ -712,7 +797,9 @@ pub fn radio(root: &Path) -> Result<(), String> {
         ("Music/A1.mp3", song_long("Blue Hour", 1, COVERS[0], 40)),
         ("Music/B1.mp3", song_long("Harbor", 1, COVERS[1], 40)),
     ];
-    files.extend(lists()?);
+    if !lists_own {
+        files.extend(lists()?);
+    }
     card(root, &sd, &files)?;
     let hands = Hands {
         root,
@@ -752,6 +839,21 @@ pub fn radio(root: &Path) -> Result<(), String> {
         hands.play(&mut qmp, &tap(place(Target::Tuner, false)?))?;
         hands.hold(4000)?;
         shot("3-dial")?;
+        if lists_own {
+            // R1162: the three lists asked of the directory and saved while
+            // the card song plays
+            use rp_player::radiodir::List;
+            let all = [List::Popular, List::Genres, List::Places];
+            for _ in 0..300 {
+                let text = ram_log(root, hands.wsl)?;
+                if all.iter().all(|&l| list_kept(&text, l)) {
+                    hands.hold(3000)?;
+                    return shot("4-lists");
+                }
+                hands.hold(1000)?;
+            }
+            return Err("radio: the three lists were never saved (300 s)".into());
+        }
         let g = place(Target::Dial, true)?;
         let x = g.x + g.w / 2 + 2 * rp_app_music::tuner::TICK + 1;
         hands.play(&mut qmp, &tap_at((x, g.y + 70)))?;
@@ -837,6 +939,14 @@ pub fn radio(root: &Path) -> Result<(), String> {
     ran?;
     if crashed(&log) {
         return Err(format!("radio: the image crashed:{log}"));
+    }
+    if lists_own {
+        lists_saved(&sd, &files)?;
+        eprintln!(
+            "    radio --lists OK: three station lists read from the directory and saved whole on the card, its songs as they were ({})",
+            kept.display()
+        );
+        return Ok(());
     }
     if !seen.iter().any(|s| s == "station.test/three") {
         return Err(format!("radio: the station tapped never played: {seen:?}"));
