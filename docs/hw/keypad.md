@@ -39,12 +39,15 @@ Consequences for software:
   couldn't see (`Keys::missed`); rp-today's report, rp-hello's serial log
   and rp-probe's footer show the count. That keeps a lost tap visible; it
   doesn't bring it back.
-- Only a read **while the key is down** can name the button. In the OS,
-  that is the keypad driver's thread, woken by the interrupt at high
-  priority while the shell (user mode) is preempted: ADR-0007 rules 2-3
-  and ADR-0010. The bare-metal test images have one loop that both draws
-  and reads input, so a tap shorter than a redraw (rp-today: up to ~71 ms
-  measured on the device) can still be lost there.
+- Only a read **while the key is down** can name the button. In the OS the
+  pen's thread, which outranks the shell's loop, takes that read every 5 ms
+  while the loop is busy, or the pen is down, and keeps each change with its time
+  (`shell/today/src/keytrack.rs`, R1151); the loop reads as each pass
+  starts. Until then a tap that began and ended inside one long pass (an app
+  opening, ~450 ms) was lost: 14 of 120 kept X51v logs show one to four.
+  The run log's "the buttons in busy passes" says how many changes the
+  thread saw there. The bare-metal test images have one loop that both draws
+  and reads input, so a tap shorter than a redraw can still be lost there.
 
 ## X51v button matrix (C)
 

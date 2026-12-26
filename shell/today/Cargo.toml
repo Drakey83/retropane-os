@@ -50,6 +50,8 @@ rp-kernel-pe = { path = "../../kernel/pe" }
 # the PC too).
 rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
 rp-drv-battmeter = { path = "../../drivers/battmeter" }
+# The buttons' scans kept for the loop (`keytrack`), tested on the PC too.
+rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
 # The music player's decoder (R708): the engine is tested on the PC too,
 # so every target has it.
 rp-mp3 = { path = "../../lib/mp3" }
@@ -66,6 +68,7 @@ rp-draw = { path = "../../drivers/draw" }
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 
 [dev-dependencies]
+rp-hal-mock = { path = "../../hal/mock" }
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 rp-fat = { path = "../../kernel/fat", features = ["std"] }
 # Bluetooth's shared folder on a card image (`btshare`, R1162).
@@ -90,7 +93,6 @@ rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }
 # The kernel under the shell (O4a): its map, its frames, Game Mode.
 rp-kernel-os = { path = "../../kernel/os" }
-rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }
 rp-drv-pxa-udc = { path = "../../drivers/pxa-udc" }

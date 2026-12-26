@@ -3645,6 +3645,7 @@ mod image {
         };
         let mut keypad = Keypad::new(kp);
         keypad.enable();
+        pen::keypad_in(keypad);
         let gpio = RefCell::new(Gpio::new(gpio));
         // The reminder's sound (R224): the audio service the audio images
         // proved on the X51v (ADR-0032: the codec's supply and the
@@ -4303,7 +4304,6 @@ mod image {
             no_room,
             pages_check,
             input_ms,
-            keypad,
             audio_found,
             spare_cpld,
             song_info,
@@ -4626,12 +4626,12 @@ mod image {
             };
 
             // Buttons, as Windows Mobile programs see them.
-            // The scan acknowledges the controller and takes its activity
-            // latch with the held set, so a tap between two looks is
-            // counted (key_events.missed), not lost.
+            // The pen's thread looked at them through the last pass and
+            // its sleep, this looks now; each change comes with its own
+            // time, so a tap inside a long pass is late, never lost
+            // (rp_today::keytrack).
             let key_event = ls.keys_irq.take();
-            let scan = ls.keypad.scan();
-            let pressed = scan.held;
+            pen::look_at_keys(false);
             let mut back = false;
             // What a button asked for (an app to open), acted on with the
             // pen's below.
@@ -4649,17 +4649,48 @@ mod image {
             // own app otherwise. Read from the store as it is pressed.
             let mut media: Option<&'static [u8]> = None;
             let music_on = sound::with(|p| p.music.as_ref().is_some_and(|m| m.song.is_some()));
-            keys_pass(
-                &mut ls,
-                now_ms,
-                &scan,
-                &mut *shell,
-                music_on,
-                &mut media,
-                &mut back,
-                &mut key_act,
-                &mut key_redraw,
-            );
+            let pressed = loop {
+                // a change that asked for something is acted on before the
+                // next is read
+                let acting = back || media.is_some() || key_act != Action::Nothing;
+                let (held, waiting, _) = pen::keys_now();
+                if acting && waiting > 0 {
+                    break held;
+                }
+                let (scan, at_ms, last) = match pen::next_key() {
+                    Some(c) => {
+                        let age = rt::ticks().wrapping_sub(c.at);
+                        (
+                            c.scan,
+                            now_ms.saturating_sub(u64::from(age / TICKS_MS)),
+                            false,
+                        )
+                    }
+                    // none left: what is held now, for repeats and holds
+                    None => (
+                        rp_drv_pxa_keypad::Scan {
+                            held,
+                            activity: false,
+                        },
+                        now_ms,
+                        true,
+                    ),
+                };
+                keys_pass(
+                    &mut ls,
+                    at_ms,
+                    &scan,
+                    &mut *shell,
+                    music_on,
+                    &mut media,
+                    &mut back,
+                    &mut key_act,
+                    &mut key_redraw,
+                );
+                if last {
+                    break held;
+                }
+            };
             trace_mark(&mut ls, 20);
             if key_event {
                 ls.keys_irq.done();
@@ -6209,6 +6240,9 @@ mod image {
                     .map_or(1, |u| u.saturating_sub(now_ms).clamp(1, 50) as u32)
             } else if filter.down() || pen::line_down() || replay_touching {
                 PEN_DOWN_SLEEP_MS
+            } else if pen::keys_now().1 > 0 {
+                // a button's change still to be read
+                1
             } else if pressed != rp_drv_pxa_keypad::Pressed::NONE {
                 20
             } else if shell

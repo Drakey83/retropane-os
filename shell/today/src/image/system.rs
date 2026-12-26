@@ -216,13 +216,16 @@ pub(super) fn leave_pass(
             "touch to flush: {n} answered, median {median} us, worst {worst} us \
              (promise: 50 ms); {frames} frames, worst draw {draw_us_worst} us; pen line down without pressure {phantom} times; \
              touches found by the interrupt {found_by_irq}, by the idle check {found_by_poll}; engine stalls {} (hangs, each a reset), \
-             frames dropped on a full FIFO {}; button taps missed between scans {}; the pen's thread: {} samples, {} moves dropped, at most {} held for a busy loop",
+             frames dropped on a full FIFO {}; button taps missed between scans {}; the pen's thread: {} samples, {} moves dropped, at most {} held for a busy loop; the buttons in busy passes: {} looks, {} changes seen",
             stalls,
             fifo_full,
-            ls.key_events.missed(),
+            // (and any that gave way in the pen's thread's queue)
+            ls.key_events.missed() + pen::keys_now().2,
             pen::counts()[0],
             pen::counts()[1],
-            pen::counts()[2]
+            pen::counts()[2],
+            pen::busy_looks()[0],
+            pen::busy_looks()[1]
         );
         let (spin, late) = (gfx.two_d().line_wait_worst, gfx.two_d().late_flips);
         let _ = rp_logln!(

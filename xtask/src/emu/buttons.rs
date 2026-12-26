@@ -1,0 +1,154 @@
+//! `cargo xtask emu-buttons` (R1151): buttons tapped while apps open, on the
+//! OS's own image. A tap that begins and ends inside one long pass of the
+//! OS's loop was lost until then; every one must arrive, and at least one
+//! must have fallen in such a pass, or the run says nothing.
+//!
+//! Iterate: the usual check presses, waits for the screen to settle and
+//! presses again, so it never meets the bug; ours taps on through each
+//! opening and reads the OS's own counts, so the same check on the OS as it
+//! was fails.
+
+use super::apps::{Hands, card, tap};
+use super::happy::at_rest;
+#[allow(clippy::wildcard_imports)]
+use super::*;
+use rp_shell::Shell;
+
+/// The program buttons (docs/hw/keypad.md's emulator keys), each opening
+/// its app.
+const APPS: [&str; 3] = ["f1", "f2", "f5"];
+/// Taps through one opening.
+const TAPS: usize = 12;
+
+/// The number before or after `mark` in the log's line.
+fn after(log: &str, mark: &str) -> Option<u32> {
+    let rest = log.rsplit_once(mark)?.1;
+    let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    n.parse().ok()
+}
+
+/// The walk.
+pub fn buttons(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    let bin = dir.join("rp-today.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
+    let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let (disk, _) = card(&release, 64 << 20)?;
+    let sd = scratch(root, "buttons-card.img")?;
+    std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let run = || -> Result<(), String> {
+        let rest = at_rest(&hands, "buttons-today")?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        // A key moved, then `ms` of the image's own time.
+        let mut key = |code: &str, down: bool, ms: u64| -> Result<(), String> {
+            qmp.key(code, down)?;
+            let mut mon = crate::screen::Monitor::connect(monitor_port())?;
+            let mut clock = super::audio::GuestClock::start(&mut mon, "buttons")?;
+            while clock.ms()? < ms {}
+            Ok(())
+        };
+        for app in APPS {
+            key(app, true, 15)?;
+            key(app, false, 1)?;
+            for _ in 0..TAPS {
+                key("down", true, 12)?;
+                key("down", false, 12)?;
+            }
+            hands.hold(3000)?;
+            key("f4", true, 60)?;
+            key("f4", false, 60)?;
+            hands.hold(3000)?;
+        }
+        // The middle button on an app in Start, once and twice: a second
+        // press while it opens reaches the app now. Said, not judged: how
+        // that should feel is the owner's.
+        for (name, row) in [
+            ("Contacts", Shell::menu_row("Contacts")),
+            ("Calculator", Shell::menu_row("Calculator")),
+        ] {
+            let mut ends = Vec::new();
+            for presses in [1, 1, 2] {
+                // Start's key, its menu, the row
+                for _ in 0..2 {
+                    key("ret", true, 60)?;
+                    key("ret", false, 600)?;
+                }
+                for _ in 0..row {
+                    key("down", true, 60)?;
+                    key("down", false, 60)?;
+                }
+                hands.hold(500)?;
+                for _ in 0..presses {
+                    key("ret", true, 60)?;
+                    key("ret", false, 60)?;
+                }
+                hands.hold(4000)?;
+                let n = ends.len();
+                ends.push(hands.dump(&format!("buttons-{name}-{n}-{presses}"))?);
+                key("f4", true, 60)?;
+                key("f4", false, 60)?;
+                at_rest(&hands, "buttons-between")?;
+            }
+            let differ = |a: usize| super::game::below_bar_differ(&ends[a], &ends[2]);
+            let opened = super::game::below_bar_differ(&ends[0], &rest);
+            eprintln!(
+                "    buttons: {name}: opened from Start ({opened} pixels off Today); pressed twice against once: {} pixels, once against once: {}",
+                differ(1),
+                super::game::below_bar_differ(&ends[0], &ends[1])
+            );
+            if opened < 10_000 {
+                return Err(format!("buttons: {name} never opened from Start's row"));
+            }
+        }
+        at_rest(&hands, "buttons-end")?;
+        let entries = Shell::menu_entries(true, false);
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        hands.hold(1000)?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(entries - 1)))?;
+        hands.hold(3000)
+    };
+    let out = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &["-icount", "shift=0"],
+            input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
+            during: Some(&run),
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(1800),
+        },
+    )?;
+    let log = out.rsplit_once("RPL LOG").map_or(&out[..], |(_, l)| l);
+    let kept = dir.join("buttons-runlog.txt");
+    std::fs::write(&kept, log).map_err(|e| format!("{}: {e}", kept.display()))?;
+    if crashed(log) {
+        return Err(format!("buttons: the image crashed:{log}"));
+    }
+    let lost = after(log, "button taps missed between scans ")
+        .ok_or_else(|| format!("buttons: no count in the log ({})", kept.display()))?;
+    let looks = after(log, "the buttons in busy passes: ");
+    let seen = after(log, " looks, ");
+    eprintln!(
+        "    buttons: {} taps while {} apps opened: {lost} lost; the pen's thread's looks {looks:?}, changes seen in a busy pass {seen:?}",
+        TAPS * APPS.len(),
+        APPS.len()
+    );
+    if lost > 0 {
+        return Err(format!("buttons: {lost} taps lost while an app opened"));
+    }
+    if seen.unwrap_or(0) == 0 {
+        return Err("buttons: no tap fell in a busy pass, so nothing was checked".into());
+    }
+    Ok(())
+}
