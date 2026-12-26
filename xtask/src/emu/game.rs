@@ -896,6 +896,7 @@ fn check(
         }
         let swap = matches!(which, Which::Swap);
         if swap {
+            super::cards_lifted::none_moved(&ram_log(root, hands.wsl)?)?;
             *seen.borrow_mut() = swap_card(root, &hands, 1, true)?;
             *seen.borrow_mut() = swap_card(root, &hands, 1, false)?;
             before = hands.dump("game-up")?;

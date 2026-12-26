@@ -56,14 +56,46 @@ fn serial_at(sd: &Path) -> Result<usize, String> {
         })
 }
 
-/// One byte of the card in the emulator's slot set.
-fn poke(at: usize, byte: u8) -> Result<(), String> {
+/// One byte of the card in the emulator's slot, its image `sd`, set, and
+/// read back from the image: `qemu-io` answers on the emulator's own output,
+/// never on the monitor (2026-12-25).
+fn poke(sd: &Path, at: usize, byte: u8) -> Result<(), String> {
     let said = crate::screen::Monitor::connect(monitor_port())?
         .query(&format!("qemu-io sd0 \"write -P {byte} {at} 1\""))?;
-    if said.contains("wrote 1/1") {
+    let img = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    if img.get(at) == Some(&byte) {
         Ok(())
     } else {
-        Err(format!("cards: the card's byte at {at}: {said:?}"))
+        Err(format!(
+            "cards: the card's byte at {at} isn't {byte:#04x} in its image: {said:?}"
+        ))
+    }
+}
+
+/// A start with no card touched says no card moved: `log` up to here.
+///
+/// # Errors
+/// The lines that say one did, or that a slot isn't watched.
+pub(super) fn none_moved(log: &str) -> Result<(), String> {
+    let wrong: Vec<&str> = log
+        .lines()
+        .filter(|l| {
+            ["SD slot: the card", "CF slot: the card", "card slots: "]
+                .iter()
+                .any(|w| l.contains(w))
+        })
+        .collect();
+    if !log.contains("RETROPANE-TODAY-UP") {
+        return Err("cards: the start's log holds no start: it would prove nothing".into());
+    }
+    if wrong.is_empty() {
+        eprintln!("    a start with no card touched: no card reported moved");
+        Ok(())
+    } else {
+        Err(format!(
+            "cards: no card was touched, yet the log says:\n{}",
+            wrong.join("\n")
+        ))
     }
 }
 
@@ -105,11 +137,8 @@ fn lifted(hands: &Hands, sd: &Path) -> Result<(), String> {
     hands.hold(1000)?;
     let at = serial_at(sd)?;
     let ours = read()?[at];
-    poke(at, ours ^ 0x55)?;
+    poke(sd, at, ours ^ 0x55)?;
     let before = read()?;
-    if before[at] != ours ^ 0x55 {
-        return Err("cards: the changed card isn't seen in its image".into());
-    }
     switch("sdout", false)?;
     seen_times(hands, "SD slot: the card another card", 1)?;
     // lines for the log, which wants the card
@@ -125,7 +154,7 @@ fn lifted(hands: &Hands, sd: &Path) -> Result<(), String> {
 
     switch("sdout", true)?;
     seen_times(hands, "SD slot: the card out", 3)?;
-    poke(at, ours)?;
+    poke(sd, at, ours)?;
     let before = read()?;
     switch("sdout", false)?;
     seen_times(hands, on, 2)?;
@@ -178,6 +207,7 @@ pub fn cards_lifted(root: &Path) -> Result<(), String> {
     let left_out = std::cell::Cell::new(false);
     let run = || -> Result<(), String> {
         at_rest(&hands, "lifted-today")?;
+        none_moved(&super::game::ram_log(root, hands.wsl)?)?;
         let has = device_has_runtime(
             &mut crate::screen::Monitor::connect(monitor_port())?,
             "/machine/peripheral/sdout",
