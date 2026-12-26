@@ -457,6 +457,11 @@ commands:
   emu-dock-clock  the dock link from the PC's side (R572): rp-today over the
             emulated cable, every RPNET PING answered with the PC's time
             as relay-start does; the image must take it (its clock line)
+  emu-radar-loop  R1260: Radar with a dock's 13 rain frames and kit 20's 48 band
+            slots: it plays untouched and in step, its key pauses and plays
+            it, and it plays again when opened again
+  emu-typing  R1140: the typing field on the OS's own keyboard, in Songs'
+            search, a contact's name and a note's title, both looks
   emu-today-look  R185's look check unattended: the image taps its way
             through Appearance three times round, every page judged light or
             dark from the pixels the display shows (also part of emu-today)
@@ -770,6 +775,8 @@ fn run_command() -> ExitCode {
         | "emu-dock-clock"
         | "emu-heap-ratio"
         | "emu-today-radar-card"
+        | "emu-radar-loop"
+        | "emu-typing"
         | "look-replay"
         | "capture-check"
         | "look-judge"
@@ -1524,6 +1531,8 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| emu::today_radar_card(&workspace_root()))
             .and_then(|()| emu::today_look(&workspace_root())),
         "emu-today-radar-card" => cross().and_then(|()| emu::today_radar_card(&workspace_root())),
+        "emu-radar-loop" => cross().and_then(|()| emu::radar_loop(&workspace_root())),
+        "emu-typing" => cross().and_then(|()| emu::typing(&workspace_root())),
         "look-replay" => lookcheck::make(&workspace_root()),
         "radio-replay" => {
             let out = "target/radio-taps.txt";

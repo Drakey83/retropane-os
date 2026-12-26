@@ -70,7 +70,12 @@ pub(super) fn take_band_pics(
     pool: &mut Bands,
 ) {
     use rp_today::rain::{BAND_H, PICS, SLOTS, SLOTS_PER_PIC};
-    let mut want = SLOTS;
+    // (`emu-radar-loop`: only what the X51v had free on kit 20)
+    const ROOM: u16 = match option_env!("RP_TODAY_BAND_SLOTS") {
+        Some(_) => 48,
+        None => SLOTS,
+    };
+    let mut want = ROOM;
     for _ in 0..PICS {
         let mut n = want.min(SLOTS_PER_PIC);
         while n >= 6 {
