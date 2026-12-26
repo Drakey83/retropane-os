@@ -37,6 +37,8 @@ pub mod chart;
 pub mod desktop;
 pub mod glass;
 pub mod hwkeys;
+#[cfg(not(target_os = "none"))]
+pub mod key_map;
 mod keyboard;
 mod keys;
 mod lock;
@@ -3528,21 +3530,33 @@ impl Shell {
         self.now = now_ms;
         self.rec_tick(now_ms);
         self.volume_keep();
-        if self.lock_due(now_ms) {
+        // A ringing alarm is seen, lit and heard until it is answered: no
+        // clock face, dimmed light, lock or ring of pages in its way, and
+        // its next ring before anything below can return (R1291).
+        if self.alarm_up() && self.standby.is_some() {
+            self.wake_for_alert();
+            return Action::Redraw;
+        }
+        self.alarm_tick();
+        if !self.alarm_up() && self.lock_due(now_ms) {
             self.lock_up(lock::Mode::Unlock);
         }
         let entered = self.standby_due(now_ms);
         if entered {
             self.enter_standby();
         }
-        // The face up: only its minute and a notice's end (under the face,
-        // unseen); dimmed over an app, everything ticks as ever (its
+        // The face up: only its minute; a notice said under it (the battery
+        // low) waits for the wake and has its time then (R1291: it ended
+        // unseen, and is said once a drain). Dimmed over an app, everything ticks as ever (its
         // timers, its sound's progress).
         if self.standby.is_some_and(|s| s.face) {
-            if let Some((_, until)) = self.notice
-                && now_ms.wrapping_sub(until) < 1 << 31
-            {
-                self.notice = None;
+            match self.notice.as_mut() {
+                // (one shown before the face, its time over)
+                Some((_, until)) if entered && now_ms.wrapping_sub(*until) < 1 << 31 => {
+                    self.notice = None;
+                }
+                Some((_, until)) => *until = now_ms.wrapping_add(NOTICE_MS),
+                None => {}
             }
             return if self.standby_tick() || entered {
                 Action::Redraw
@@ -3561,8 +3575,6 @@ impl Shell {
             return a;
         }
         self.net_tick();
-        // An alarm rings again, louder, until answered (R411).
-        self.alarm_tick();
         // An app's window opening: its next step, then the whole screen
         // once it is open.
         // (Opening, the app's screen; closing, Today's: anywhere else it
@@ -3836,9 +3848,14 @@ impl Shell {
         }
         if b.docked || b.level > BATTERY_LOW + 5 {
             self.battery_warned = false;
+            // (docked since: no longer to be said)
+            if self.notice.is_some_and(|(n, _)| n == LOW_WORDS) {
+                self.notice = None;
+                self.dirty(self.notice_area());
+            }
         } else if b.level <= BATTERY_LOW && !self.battery_warned {
             self.battery_warned = true;
-            self.show_notice("Battery low: dock it");
+            self.show_notice(LOW_WORDS);
         }
     }
 
@@ -7269,7 +7286,9 @@ impl Shell {
             } else {
                 TEXT
             };
-            f.push(Cmd::Fill {
+            // (ink over the bar's glass: a fill of TEXT is light glass in the
+            // light look, the wallpaper showing through the level, R755)
+            f.push(Cmd::Tint {
                 r: Rect::new(bx + 2, 14, fw, 9),
                 color,
             });
@@ -7659,6 +7678,7 @@ pub struct Battery {
 
 /// At or under this level off the dock's power, the low notice (R707).
 pub const BATTERY_LOW: u8 = 10;
+const LOW_WORDS: &str = "Battery low: dock it";
 
 /// Every notice the shell shows: each must fit the notice's area between
 /// the softkeys in the real font (rp-today's test; 2026-10-30: two

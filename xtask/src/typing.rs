@@ -272,6 +272,81 @@ mod tests {
     use super::*;
     use rp_app::typed;
 
+    /// Every page typed on can be typed on with the D-pad alone, in every
+    /// size: the centre on the field comes to the keyboard, the arrows to a
+    /// letter, the centre types it.
+    #[test]
+    fn every_typing_page_types_by_the_d_pad() {
+        use rp_shell::key_map::Way;
+        let icons = crate::emu::today_icons();
+        let ends = |s: &mut Shell, c: u8| {
+            s.redraw_all();
+            let mut f = Box::new(Frame::new());
+            s.frame(&mut f);
+            f.cmds()
+                .filter(|q| match **q {
+                    Cmd::Text { text, .. } => f
+                        .text_of(text)
+                        .last()
+                        .is_some_and(|l| l.eq_ignore_ascii_case(&c)),
+                    _ => false,
+                })
+                .count()
+        };
+        let mut bad = Vec::new();
+        for m in mocks() {
+            if ["-dark", "-long", "-accents", "-held"]
+                .iter()
+                .any(|t| m.name.contains(t))
+            {
+                continue;
+            }
+            let mut s = Box::new(Shell::new(rp_today::shell_fonts(), icons, true));
+            crate::emu::preview_pics().clear();
+            (m.prepare)(&mut s);
+            settle(&mut s);
+            // (a letter no word on these pages ends with; a pad has digits)
+            let key = |s: &Shell| {
+                *b"j7"
+                    .into_iter()
+                    .find_map(|c| s.way_to_key(c).map(|w| (c, w)))
+            };
+            // The centre on the field, or Down past the page's own.
+            s.input(Input::Key(rp_shell::Key::Enter));
+            settle(&mut s);
+            let mut downs = 0;
+            while key(&s).is_none() && downs < 40 {
+                s.input(Input::Key(rp_shell::Key::Down));
+                settle(&mut s);
+                downs += 1;
+            }
+            let Some((c, _)) = key(&s) else {
+                bad.push(format!("{}: Down never comes to the keyboard", m.name));
+                continue;
+            };
+            let before = ends(&mut s, c);
+            for _ in 0..40 {
+                match s.way_to_key(c) {
+                    Some(Way::Go(k)) => {
+                        s.input(Input::Key(k));
+                    }
+                    _ => break,
+                }
+            }
+            if s.way_to_key(c) != Some(Way::There) {
+                bad.push(format!("{}: the arrows never come to its key", m.name));
+                continue;
+            }
+            s.input(Input::Key(rp_shell::Key::Enter));
+            settle(&mut s);
+            // (Calendar says what it read of the line, too)
+            if ends(&mut s, c) <= before {
+                bad.push(format!("{}: Enter typed nothing ({downs} Downs)", m.name));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     /// Every page typed on shows its words in the one field: the large
     /// letters, the solid cursor after them, all of it over the keyboard and
     /// inside its field, and the page whole in its frame.

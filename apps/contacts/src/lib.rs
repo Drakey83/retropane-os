@@ -3722,7 +3722,8 @@ impl Contacts {
                 self.view = View::Edit(EditField::Extra(self.n_extras as u8));
                 self.n_extras += 1;
             }
-            _ => {}
+            // (a field: the keyboard's)
+            _ => return Reply::Nothing,
         }
         Reply::Redraw
     }

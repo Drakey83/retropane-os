@@ -233,16 +233,19 @@ impl Shell {
             return Some(Action::Redraw);
         }
         let Some(Target::Cap(i)) = self.focus else {
-            // In a program its own fields first: Down, where it has nothing
-            // lower to go to, comes to the keyboard, as it does to the orb.
-            if key != Key::Down
-                || self.prog_field.is_none()
-                || self.desk_start
-                || self.focus.is_some()
-            {
+            // In a program its own first: Down, where it has nothing lower
+            // to go to, comes to the keyboard, as it does to the orb; and
+            // the centre, where it has nothing to press, so the field a form
+            // stands on is typed in from there (its Down is the next field).
+            let own = match key {
+                Key::Down => rp_app::Key::Down,
+                Key::Enter => rp_app::Key::Enter,
+                _ => return None,
+            };
+            if self.prog_field.is_none() || self.focus.is_some() {
                 return None;
             }
-            let a = self.program_event(rp_app::Event::Key(rp_app::Key::Down));
+            let a = self.kb_event(rp_app::Event::Key(own));
             if a == Action::Nothing && self.prog_field.is_some() {
                 self.set_focus(Some(Target::Cap(self.kb.home())));
                 return Some(Action::Redraw);

@@ -11390,3 +11390,276 @@ fn waiting_pen_samples_stop_only_at_something_to_do() {
     assert_eq!(Redraw.and(OpenProgram(2)), OpenProgram(2));
     assert_eq!(OpenProgram(2).and(Redraw), OpenProgram(2));
 }
+
+/// R1291: an alarm due while the standby clock is up is seen, and goes on
+/// ringing, louder each time, as it does anywhere else. (Found failing on
+/// 2026-12-26: one ring at 20%, none after, the face over its card.)
+#[test]
+fn an_alarm_under_the_standby_clock_is_seen_and_rings_on() {
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = organiser_at(14, 49);
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let start = (date::start_of(day) + 15 * 60).to_le_bytes();
+    s.pim()
+        .unwrap()
+        .put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Dentist"),
+                (tag::START, &start),
+                (tag::REMIND, &10u32.to_le_bytes()),
+                (tag::RING, &[1]),
+                (tag::TONE, &[1]),
+            ],
+        )
+        .unwrap();
+    s.set_battery(Battery {
+        mv: 3_800,
+        level: 50,
+        docked: false,
+    });
+    s.tick(1_000);
+    s.tick(90_000);
+    assert!(s.on_standby(), "the clock is up");
+    s.set_time(Time {
+        hour: 14,
+        minute: 50,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    s.tick(90_100);
+    let first = s.take_chime().expect("it rings");
+    s.tick(93_000);
+    let second = s.take_chime().expect("and again");
+    assert!(second.level > first.level, "louder");
+    let shown = texts(&drawn(&mut s));
+    assert!(
+        shown.iter().any(|t| t.starts_with(b"Dentist")),
+        "its card on the screen: {shown:?}"
+    );
+}
+
+/// An organiser at 6:59 on the battery, one appointment a minute off (its
+/// ring `ring`: 1 an alarm), idle until standby is up; `app` an app open
+/// (dimmed, no face).
+fn asleep_before(ring: u8, app: bool, level: u8) -> Shell {
+    use rp_pim::date::{self, Date};
+    let mut s = organiser_at(6, 59);
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    put_ring(&mut s, b"Wake up", date::start_of(day) + 7 * 60, ring);
+    s.tick(1_000);
+    s.set_battery(Battery {
+        mv: 3_800,
+        docked: false,
+        level: 64,
+    });
+    if app {
+        s.screen = Screen::Program;
+    }
+    s.tick(1_000 + IDLE_BATTERY_MS);
+    if level != 64 {
+        s.set_battery(Battery {
+            mv: 3_500,
+            docked: false,
+            level,
+        });
+    }
+    assert!(s.on_standby());
+    assert_eq!(s.standby.unwrap().face, !app || level == 0 && !app);
+    let _ = s.take_chime();
+    s
+}
+
+fn put_ring(s: &mut Shell, title: &[u8], at: u32, ring: u8) {
+    use rp_pim::store::{Kind, tag};
+    let fields: [(u8, &[u8]); 4] = [
+        (tag::TITLE, title),
+        (tag::START, &at.to_le_bytes()),
+        (tag::REMIND, &0u32.to_le_bytes()),
+        (tag::RING, &[ring]),
+    ];
+    s.pim()
+        .unwrap()
+        .put(Kind::Appointment, None, &fields)
+        .unwrap();
+}
+
+/// R1291: an alarm due on standby is seen, lit and heard until STOP: with
+/// the clock face up, the light dimmed over an app, and the battery empty
+/// with the light off. Then standby comes back as ever.
+#[test]
+fn an_alarm_wakes_standby_and_rings_on_until_stopped() {
+    for (app, level) in [(false, 64), (true, 64), (false, 0)] {
+        let mut s = asleep_before(1, app, level);
+        let t = s.now;
+        s.set_time(clock(7, 0));
+        assert!(!s.on_standby(), "awake (app {app}, battery {level})");
+        assert_eq!(s.backlight_level(), s.system().light_level, "lit");
+        assert_eq!(s.take_chime().map(|c| c.level), Some(20));
+        if !app {
+            let shown = texts(&drawn(&mut s));
+            assert!(shown.iter().any(|w| w == b"Wake up"), "{shown:?}");
+        }
+        // every 2.5 s, well past the idle time, never back to standby
+        let mut last = 20;
+        for k in 1..100u32 {
+            s.tick(t + k * 2_600);
+            let c = s.take_chime().expect("it rings on");
+            assert!(c.level >= last && !s.on_standby(), "ring {k}: {c:?}");
+            last = c.level;
+        }
+        assert_eq!(last, 100);
+        let (_, keys) = s.banner_layout();
+        tap(&mut s, keys[0]);
+        assert!(!s.reminder_shown());
+        let t = s.now;
+        s.tick(t + IDLE_BATTERY_MS - 1_000);
+        assert!(!s.on_standby());
+        s.tick(t + IDLE_BATTERY_MS + 10);
+        assert!(s.on_standby(), "standby again after the idle time");
+    }
+}
+
+/// R1291: the face forced up while an alarm rings (the battery too hot, or
+/// just empty) goes at the next pass, the alarm ringing on; unanswered it
+/// is missed after five minutes and standby returns.
+#[test]
+fn a_face_forced_over_a_ringing_alarm_goes_and_a_missed_one_rests() {
+    let mut s = asleep_before(1, false, 64);
+    let t = s.now;
+    s.set_time(clock(7, 0));
+    let _ = s.take_chime();
+    s.set_battery_hot(true);
+    assert!(s.on_standby());
+    s.tick(t + 10);
+    assert!(!s.on_standby());
+    s.tick(t + 2_600);
+    assert!(s.take_chime().is_some());
+    s.tick(t + 5 * 60_000 + 10);
+    s.tick(t + 7 * 60_000);
+    assert!(s.on_standby(), "missed: at rest again");
+    assert!(s.take_chime().is_none());
+    s.leave_standby();
+    let shown = texts(&drawn(&mut s));
+    assert!(shown.iter().any(|w| w.starts_with(b"MISSED ALARM")));
+}
+
+/// R1291: a plain reminder wakes standby too, chimes once, and is still on
+/// its banner after standby has come back.
+#[test]
+fn a_reminder_wakes_standby_and_waits_for_him() {
+    let mut s = asleep_before(0, false, 64);
+    let t = s.now;
+    s.set_time(clock(7, 0));
+    assert!(!s.on_standby());
+    assert!(s.take_chime().is_some());
+    s.tick(t + IDLE_BATTERY_MS + 10);
+    assert!(s.on_standby() && s.take_chime().is_none());
+    s.leave_standby();
+    assert!(texts(&drawn(&mut s)).iter().any(|w| w == b"Wake up"));
+}
+
+/// R1291: with the ring of pages open, an alarm closes it, shows its card
+/// and rings on (the ring's own clock returned before the alarm's).
+#[test]
+fn an_alarm_rings_over_the_open_ring_of_pages() {
+    use rp_pim::date::{self, Date};
+    let mut s = organiser_at(6, 59);
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    put_ring(&mut s, b"Wake up", date::start_of(day) + 7 * 60, 1);
+    s.tick(1_000);
+    s.lift_ring(0, None);
+    assert!(s.carousel.is_some());
+    s.set_time(clock(7, 0));
+    let _ = s.take_chime();
+    assert!(s.carousel.is_none());
+    s.tick(3_600);
+    assert!(s.take_chime().is_some());
+    let (_, keys) = s.banner_layout();
+    tap(&mut s, keys[0]);
+    assert!(!s.reminder_shown());
+}
+
+/// R1291: a snoozed alarm rings when it comes back; an alarm comes before
+/// the reminders left unanswered, a full banner of them too, and one that
+/// joins behind it doesn't start it again.
+#[test]
+fn an_alarm_is_never_behind_an_unanswered_reminder() {
+    use rp_pim::date::{self, Date};
+    for waiting in [1u32, 4] {
+        let mut s = organiser_at(6, 50);
+        let day = date::start_of(date::days_from(Date {
+            year: 2024,
+            month: 1,
+            day: 1,
+        }));
+        for k in 0..waiting {
+            put_ring(&mut s, b"Old", day + 6 * 60 + 51 + k, 0);
+        }
+        put_ring(&mut s, b"Wake up", day + 7 * 60, 1);
+        put_ring(&mut s, b"Later", day + 7 * 60 + 1, 0);
+        s.tick(1_000);
+        for m in 51..60 {
+            s.set_time(clock(6, m));
+        }
+        let _ = s.take_chime();
+        s.set_time(clock(7, 0));
+        assert!(s.banner_layout().0.h > 300, "{waiting} waiting: the alarm");
+        assert_eq!(s.take_chime().map(|c| c.level), Some(20));
+        s.tick(41_000);
+        assert_eq!(s.take_chime().map(|c| c.level), Some(100));
+        s.set_time(clock(7, 1));
+        s.tick(44_000);
+        assert_eq!(s.take_chime().map(|c| c.level), Some(100), "it rings on");
+        // 5 MIN: back, ringing, with nothing else due
+        let (_, keys) = s.banner_layout();
+        tap(&mut s, keys[1]);
+        let _ = s.take_chime();
+        for m in 2..6 {
+            s.set_time(clock(7, m));
+        }
+        let _ = s.take_chime();
+        s.set_time(clock(7, 6));
+        assert!(s.banner_layout().0.h > 300, "back from its snooze");
+        assert_eq!(s.take_chime().map(|c| c.level), Some(20));
+    }
+}
+
+/// R1291: the battery low, said under the clock face: seen at the wake for
+/// its whole time, and not at all once docked.
+#[test]
+fn a_notice_under_the_face_waits_for_the_wake() {
+    let low = |docked| Battery {
+        mv: 3_600,
+        docked,
+        level: 9,
+    };
+    let mut s = asleep_before(0, false, 64);
+    let t = s.now;
+    s.set_battery(low(false));
+    s.tick(t + 30_000);
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.notice(), Some("Battery low: dock it"));
+    s.tick(t + 30_000 + NOTICE_MS + 10);
+    assert_eq!(s.notice(), None);
+    let mut s = asleep_before(0, false, 64);
+    s.set_battery(low(false));
+    s.set_battery(low(true));
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.notice(), None);
+}

@@ -71,13 +71,17 @@ impl<H: Host> View<'_, H> {
             });
         }
         if self.m.typing_url {
+            // (Down and the centre are the keyboard's)
+            if matches!(e, Event::Key(Key::Down | Key::Enter)) {
+                return Some(Reply::Nothing);
+            }
             // anything else on the page touched, or an arrow: the keyboard
             // goes, the address stays, and the page has the event (the
             // three dots and the kept stations did nothing while it was up)
             if matches!(
                 e,
                 Event::PenDown { .. }
-                    | Event::Key(Key::Up | Key::Down | Key::Left | Key::Right | Key::SoftRight)
+                    | Event::Key(Key::Up | Key::Left | Key::Right | Key::SoftRight)
             ) {
                 self.m.typing_url = false;
                 return None;
@@ -171,6 +175,12 @@ impl<H: Host> View<'_, H> {
                 self.m.searching = false;
                 Some(Reply::Redraw)
             }
+            // past the last song the keyboard, not the foot it covers
+            Event::Key(Key::Down) => Some(if self.s.step_focus(Key::Down) {
+                Reply::Redraw
+            } else {
+                Reply::Nothing
+            }),
             _ => None,
         }
     }

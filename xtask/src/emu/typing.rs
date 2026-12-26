@@ -1,5 +1,6 @@
 //! `cargo xtask emu-typing` (R1140): the one typing field as the OS draws
-//! it, typed into on its own on-screen keyboard: Songs' search, a contact's
+//! it, typed into on its own on-screen keyboard in its three sizes, by the
+//! stylus, a held letter and the D-pad: Songs' search, a contact's
 //! first name and a note's title, in both looks. Each step's screen is kept
 //! (`target/emulator/apps-typing-*.ppm`).
 //!
@@ -14,8 +15,9 @@ use super::game::ram_log;
 use super::happy::{at_rest, card, music_opened, song_long};
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use rp_app::system::KeySize;
 use rp_draw::Rect;
-use rp_shell::{Input, Key};
+use rp_shell::{Input, Key, key_map};
 
 const COVER: &[u8] = include_bytes!("../../../shell/pim/src/jpeg_fixtures/base420.jpg");
 /// The bars' marks: the three dots' key at the top, the keyboard's mark in
@@ -25,20 +27,28 @@ const FOOT: Rect = Rect::new(200, 604, 80, 34);
 /// Where a note's title is typed.
 const TITLE: Rect = Rect::new(60, 60, 60, 16);
 
-/// Where the on-screen keyboard has the letter `c` (`rp_shell::keyboard`:
-/// three rows of ten, nine and seven, the space under them).
-fn key_at(c: u8) -> Rect {
-    let mid = |x: usize, y: u16| Rect::new(x as u16 - 3, y, 6, 8);
-    for (row, x0, step, y) in [
-        (&b"qwertyuiop"[..], 6 + 21, 47, 469),
-        (b"asdfghjkl", 28 + 21, 47, 503),
-        (b"zxcvbnm", 70 + 22, 49, 537),
-    ] {
-        if let Some(k) = row.iter().position(|&k| k == c) {
-            return mid(x0 + k * step, y);
-        }
-    }
-    mid(220, 571)
+/// The middle of the key that types `c` (its own layout says where, so the
+/// check moves with the keys).
+fn key_at(size: KeySize, c: u8) -> Result<Rect, String> {
+    let r = key_map::key_at(size, c).ok_or(format!("typing: no key types {:?}", c as char))?;
+    Ok(Rect::new(r.x + r.w / 2 - 3, r.y + r.h / 2 - 4, 6, 8))
+}
+
+/// The keyboard's size put in the card's settings.
+fn sized(sd: &Path, size: KeySize) -> Result<(), String> {
+    let bytes = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut disk = Disk(bytes);
+    let mut work = vec![0u8; 64 * 1024];
+    let start = rp_fat::format::PARTITION_START;
+    let (mut kept, _) = rp_today::syscard::open(&mut disk, start, &mut work, 0)
+        .map_err(|e| format!("typing: the card's settings file: {e}"))?;
+    let sys = rp_app::system::System {
+        keys: size,
+        ..rp_app::system::System::DEFAULT
+    };
+    rp_today::syscard::save(&mut disk, &mut kept, &sys, &rp_today::syscard::Desk::NONE)
+        .map_err(|e| format!("typing: the card's settings: {e}"))?;
+    std::fs::write(sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))
 }
 
 /// The pixels of `r` two screens differ in.
@@ -67,9 +77,102 @@ fn marked(rgb: &[u8], r: Rect) -> bool {
     all.iter().filter(|&&v| (v - mid).abs() > 180).count() > 20
 }
 
-/// The walk.
+/// How much of the page over the keyboard two screens differ in.
+fn typed_in(a: &[u8], b: &[u8]) -> usize {
+    differ_in(a, b, Rect::new(0, 40, 480, 310))
+}
+
+/// E held until its choices come up, then lifted: the lit one is typed.
+fn held(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    size: KeySize,
+    name: &str,
+) -> Result<(), String> {
+    let before = hands.dump(&format!("{name}-hold-before"))?;
+    let e = key_at(size, b'e')?;
+    let (x, y) = (e.x + 3, e.y + 4);
+    hands.play(qmp, &[Input::PenDown { x, y }])?;
+    hands.hold(1500)?;
+    let up = hands.dump(&format!("{name}-hold"))?;
+    // wider than one key and its large letter
+    let shown = differ_in(&up, &before, Rect::new(200, 358, 270, 90));
+    hands.play(qmp, &[Input::PenUp { x, y }])?;
+    hands.hold(1500)?;
+    let after = hands.dump(&format!("{name}-hold-typed"))?;
+    let typed = typed_in(&after, &before);
+    eprintln!("    typing: {name}: E held, {shown} pixels of choices, {typed} typed");
+    if shown < 2000 || typed < 30 {
+        return Err(format!(
+            "typing: {name}: a held E gave no choices or no letter"
+        ));
+    }
+    Ok(())
+}
+
+/// Three letters by the D-pad alone: the centre on the field, or Down
+/// past the page's own, until its light is on the keyboard's first key, the arrows to each letter, Enter.
+fn by_d_pad(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    size: KeySize,
+    name: &str,
+) -> Result<(), String> {
+    let home = key_map::home(size);
+    let mut last = hands.dump(&format!("{name}-pad-before"))?;
+    let mut there = false;
+    for i in 0..12 {
+        let k = if i == 0 { Key::Enter } else { Key::Down };
+        hands.play(qmp, &[Input::Key(k)])?;
+        hands.hold(800)?;
+        let now = hands.dump(&format!("{name}-pad-down"))?;
+        there = differ_in(&now, &last, home) > 60;
+        last = now;
+        if there {
+            break;
+        }
+    }
+    if !there {
+        return Err(format!("typing: {name}: Down never came to the keyboard"));
+    }
+    let mut from = None;
+    for c in *b"sea" {
+        let mut keys = Vec::new();
+        if !key_map::walk(size, from, c, &mut |k| keys.push(Input::Key(k))) {
+            return Err(format!("typing: {name}: no way to {:?}", c as char));
+        }
+        keys.push(Input::Key(Key::Enter));
+        hands.play(qmp, &keys)?;
+        from = Some(c);
+    }
+    hands.hold(800)?;
+    let after = hands.dump(&format!("{name}-pad"))?;
+    let typed = typed_in(&after, &last);
+    eprintln!("    typing: {name}: by the D-pad, {typed} pixels of the page changed");
+    if typed < 100 {
+        return Err(format!("typing: {name}: the D-pad typed nothing"));
+    }
+    Ok(())
+}
+
+/// The walk, once in each of the keyboard's sizes (`RP_TYPING_SIZE=<n>`:
+/// that one alone, 0 Small, 1 Medium, 2 Large).
 pub fn typing(root: &Path) -> Result<(), String> {
     crate::osbuild::build(root)?;
+    let one = std::env::var("RP_TYPING_SIZE")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok());
+    for (i, size) in KeySize::ALL.into_iter().enumerate() {
+        if one.is_none_or(|n| n == i) {
+            walk_in(root, size)?;
+        }
+    }
+    Ok(())
+}
+
+/// The walk with the keyboard in `size`.
+fn walk_in(root: &Path, size: KeySize) -> Result<(), String> {
+    let named = String::from_utf8_lossy(size.name()).to_lowercase();
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
     crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
@@ -82,43 +185,50 @@ pub fn typing(root: &Path) -> Result<(), String> {
             ("Music/B1.mp3", song_long("Harbor", 1, COVER, 4)),
         ],
     )?;
+    sized(&sd, size)?;
     let hands = Hands {
         root,
         wsl: matches!(emulator(root)?, Emulator::Wsl),
     };
     let log = std::cell::RefCell::new(String::new());
     let walk = || -> Result<(), String> {
-        at_rest(&hands, "typing-today")?;
+        at_rest(&hands, &format!("typing-{named}-today"))?;
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
         for look in ["light", "dark"] {
             // The look, by the shade's own switch.
-            hands.play(&mut qmp, &tap(Rect::new(340, 8, 40, 20)))?;
+            // (the clock opens it, at its bar's end; the speaker beside the
+            // battery moves with the clock's digits)
+            let bar = rp_shell::shade::BAR;
+            hands.play(
+                &mut qmp,
+                &tap(Rect::new(bar.right() - 50, bar.y + 8, 20, 20)),
+            )?;
             hands.hold(1500)?;
-            let x = if look == "light" { 110 } else { 350 };
-            hands.play(&mut qmp, &tap(Rect::new(x - 10, 176, 20, 20)))?;
+            let key = rp_shell::shade::segment(u8::from(look == "dark"));
+            hands.play(&mut qmp, &tap(key))?;
             hands.hold(2500)?;
-            hands.dump(&format!("typing-{look}-shade"))?;
+            hands.dump(&format!("typing-{named}-{look}-shade"))?;
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             hands.hold(2500)?;
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             hands.hold(2500)?;
-            at_rest(&hands, &format!("typing-{look}-today"))?;
+            at_rest(&hands, &format!("typing-{named}-{look}-today"))?;
             let types =
                 |qmp: &mut crate::screen::Qmp, page: &str, words: &[u8]| -> Result<(), String> {
-                    let before = hands.dump(&format!("typing-{look}-{page}-empty"))?;
+                    let before = hands.dump(&format!("typing-{named}-{look}-{page}-empty"))?;
                     for &c in words {
-                        hands.play(qmp, &tap(key_at(c)))?;
+                        hands.play(qmp, &tap(key_at(size, c)?))?;
                     }
                     hands.hold(800)?;
-                    let typed = hands.dump(&format!("typing-{look}-{page}"))?;
+                    let typed = hands.dump(&format!("typing-{named}-{look}-{page}"))?;
                     let n = differ_in(&typed, &before, Rect::new(0, 40, 480, 350));
-                    eprintln!("    typing: {look} {page}: {n} pixels of the page changed");
+                    eprintln!("    typing: {named} {look} {page}: {n} pixels of the page changed");
                     if n < 200 {
-                        return Err(format!("typing: {look} {page}: no letters came"));
+                        return Err(format!("typing: {named} {look} {page}: no letters came"));
                     }
                     if !marked(&typed, FOOT) {
                         return Err(format!(
-                            "typing: {look} {page}: the keyboard's mark is gone"
+                            "typing: {named} {look} {page}: the keyboard's mark is gone"
                         ));
                     }
                     Ok(())
@@ -127,15 +237,17 @@ pub fn typing(root: &Path) -> Result<(), String> {
             music_opened(&hands, &mut qmp)?;
             hands.play(&mut qmp, &tap(rp_app_music::library::tab_rect(1)))?;
             hands.hold(3000)?;
-            hands.dump(&format!("typing-{look}-songs-list"))?;
+            hands.dump(&format!("typing-{named}-{look}-songs-list"))?;
             hands.play(&mut qmp, &tap(rp_app_music::library::FIND))?;
             hands.hold(2000)?;
             types(&mut qmp, "songs", b"harbor")?;
-            types(
-                &mut qmp,
-                "songs-long",
-                b" lights by the northern shore road",
-            )?;
+            by_d_pad(&hands, &mut qmp, size, &format!("typing-{named}-{look}"))?;
+            // The keyboard away, and the search let go by its X, where the
+            // next look's visit finds its key.
+            hands.play(&mut qmp, &tap(key_at(size, b'\n')?))?;
+            hands.hold(2000)?;
+            hands.play(&mut qmp, &tap(rp_app_music::library::FIND))?;
+            hands.hold(1500)?;
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             hands.hold(2500)?;
             // A new contact's first name.
@@ -144,23 +256,35 @@ pub fn typing(root: &Path) -> Result<(), String> {
             hands.play(&mut qmp, &tap(Rect::new(360, 606, 80, 28)))?;
             hands.hold(2500)?;
             types(&mut qmp, "contact", b"ada")?;
+            held(&hands, &mut qmp, size, &format!("typing-{named}-{look}"))?;
+            // Past the field's room (a name keeps 128 letters, the search
+            // 24, which fit): its first letters fade.
+            types(
+                &mut qmp,
+                "contact-long",
+                b" lights by the northern shore road",
+            )?;
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             hands.hold(2500)?;
+            // (Large and Medium lay the same pages under the same keys)
+            if size != KeySize::Small {
+                continue;
+            }
             // A note's title.
             hands.play(&mut qmp, &[Input::Key(Key::Record)])?;
             hands.hold(4000)?;
-            let page = hands.dump(&format!("typing-{look}-note-page"))?;
+            let page = hands.dump(&format!("typing-{named}-{look}-note-page"))?;
             hands.play(&mut qmp, &tap(TITLE))?;
             hands.hold(2000)?;
             types(&mut qmp, "note", b"boat jobs")?;
             // The keyboard away (its Done): the foot whole again.
-            hands.play(&mut qmp, &tap(Rect::new(400, 567, 40, 10)))?;
+            hands.play(&mut qmp, &tap(key_at(size, b'\n')?))?;
             hands.hold(2000)?;
-            let after = hands.dump(&format!("typing-{look}-note-done"))?;
+            let after = hands.dump(&format!("typing-{named}-{look}-note-done"))?;
             let left = differ_in(&page, &after, Rect::new(0, 400, 480, 190));
             if left > 200 {
                 return Err(format!(
-                    "typing: {look}: the keyboard put away, {left} pixels of the note's foot not as before"
+                    "typing: {named} {look}: the keyboard put away, {left} pixels of the note's foot not as before"
                 ));
             }
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
@@ -191,14 +315,14 @@ pub fn typing(root: &Path) -> Result<(), String> {
         },
     );
     let log = log.into_inner();
-    let kept = scratch(root, "typing-runlog.txt")?;
+    let kept = scratch(root, &format!("typing-{named}-runlog.txt"))?;
     std::fs::write(&kept, &log).map_err(|e| format!("{}: {e}", kept.display()))?;
     ran?;
     if crashed(&log) {
         return Err(format!("typing: the image crashed:{log}"));
     }
     eprintln!(
-        "    typing OK: letters, marks and foot on three pages in both looks (target/emulator/apps-typing-*.ppm)"
+        "    typing OK, {named}: by the stylus, a held letter and the D-pad in both looks (target/emulator/apps-typing-{named}-*.ppm)"
     );
     Ok(())
 }

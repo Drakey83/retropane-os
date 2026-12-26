@@ -5655,7 +5655,7 @@ impl Notes {
             Event::Char(c) if c != '\n' && c != '\r' => {
                 rp_app::words::put(&mut self.name, &mut self.name_n, c);
             }
-            Event::Char(_) | Event::Done | Event::Key(Key::SoftLeft | Key::Enter) => {
+            Event::Char(_) | Event::Done | Event::Key(Key::SoftLeft) => {
                 self.keep_name(cx);
             }
             Event::Delete => {

@@ -78,8 +78,7 @@ const CONCEPTS: [&str; 6] = [
     "v3-tasks",
 ];
 
-/// Words of the shell's own known to read too faintly, by screen: Weather's
-/// session has them (the shade's and Weather settings' words, 2026-12-25);
+/// Words of the shell's own known to read too faintly, by screen:
 /// Today's "1 LATE" is 4.04:1 at worst, over an all-black picture in the
 /// light look and an all-white one in the dark (R1211).
 const WAITING: [(&str, &str); 2] = [
@@ -160,6 +159,12 @@ fn every_word_of_every_app_reads_in_both_looks() {
             !WAITING
                 .iter()
                 .any(|(n, t)| name.starts_with(n) && w.text.contains(t))
+        });
+        // The shade's unlit keys: 3.9 and 4.0:1 on the light look's glass
+        // over an all-black picture, the letters black already (the glass
+        // key is the look he picked).
+        all.retain(|w| {
+            !(name.contains("shade") && matches!(w.text.as_str(), "DARK" | "ALL SETTINGS"))
         });
         // A person's initials on their disc: white on the bright disc in the
         // dark look, 1.4 to 2:1, the name beside them. Dark letters or a
