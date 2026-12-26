@@ -61,6 +61,9 @@ const FRAME_MS: u32 = 17;
 /// A step this late was not late but not drawn at all: its page was off the
 /// screen, or the page stood still.
 const GONE_MS: u32 = 1000;
+/// What a page's coming back takes, the window's own opening: all a step may
+/// be late past the time its page was measured off the screen.
+const BACK_MS: u32 = 450;
 
 /// The slow roll of the app that paces one ([`rp_app::paced`]): how evenly
 /// its steps came and what they cost, since the OS started.
@@ -156,7 +159,8 @@ impl Roll {
         }
         if let Some(s) = p.step {
             self.app = up.or(self.app);
-            let excused = s.late > GONE_MS && s.late <= self.gone.saturating_add(GONE_MS);
+            let excused =
+                s.late > LATE_MS && self.gone > 0 && s.late <= self.gone.saturating_add(BACK_MS);
             if excused {
                 self.away += 1;
             } else {
@@ -267,8 +271,9 @@ mod tests {
         r
     }
 
-    /// The coordinator's rule: a wait of over a second is excused only by a
-    /// screen that showed something else, or nothing, for as long.
+    /// The coordinator's rule: a late step is excused only by a screen that
+    /// showed something else, or nothing, for as long, and a window's
+    /// opening past that.
     #[test]
     fn a_standstill_is_never_taken_for_another_screen() {
         let away = left(4_700, |t| {
@@ -285,6 +290,16 @@ mod tests {
         // (another screen for one second of the five excuses none of it)
         let both = left(4_700, |t| if t < 2_200 { None } else { Some("Music") });
         assert_eq!((both.away, both.stood), (0, 1));
+        // (nor does a page that stands still as it comes back: gone 4,500 ms
+        // and what an opening takes is all it is let off)
+        let gone = |t| (t <= 1_200 || t >= 5_900).then_some("Music");
+        for (late, away) in [(4_950, 1), (4_951, 0), (5_500, 0)] {
+            let r = left(late, gone);
+            assert_eq!((r.away, r.stood), (away, 1 - away), "{late}");
+        }
+        // (a short look at another screen is let off the same way)
+        let short = left(600, |t| (!(2_000..2_400).contains(&t)).then_some("Music"));
+        assert_eq!((short.away, short.stutters), (1, 0));
         // (a loop that stood still is no other screen, whatever came after)
         let mut r = Roll::EMPTY;
         r.drawn(1_000, Some("Music"), step(8), 900, 1);
