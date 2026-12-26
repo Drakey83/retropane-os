@@ -79,8 +79,9 @@ const PANEL: (u16, u16) = (480, 640);
 const REFRESH: u32 = 54_000;
 const TICK_MS: u32 = 3_250;
 
+/// (`WIDTHS`: under the bar's plane, as the player's full screen has it.)
 const LAYER: Layer = Layer {
-    slot: Slot::Middle,
+    slot: if WIDTHS { Slot::Bottom } else { Slot::Middle },
     blend: Blend::Opaque,
 };
 
@@ -1268,6 +1269,10 @@ fn main() -> ! {
     for (k, film) in FILMS.iter().enumerate() {
         log!("FILM {}: {} bytes", film.name, film.bytes.len());
         right += u32::from(every(film, &mut parts, &mut unit));
+        let staged = WIDTHS.then(|| widths::stage(unit.port()));
+        if WIDTHS && k == 0 {
+            widths::case(unit.port());
+        }
         // Full screen, lying down; the small film doubled by the display.
         let mut runs = [Some((SUMMED, true, Plan::Straight)), None, None, None, None];
         if k == 0 && !WIDTHS {
@@ -1280,6 +1285,12 @@ fn main() -> ! {
         for how in runs.into_iter().flatten() {
             plays += 1;
             went += u32::from(play(film, &mut parts, &mut unit, how));
+        }
+        if let Some(found) = staged {
+            let regs = &mut *unit.port().regs;
+            between(regs);
+            disp::video_hide(regs);
+            found.restore(regs);
         }
     }
     // Over what the last film left in the first frame: any still picture.

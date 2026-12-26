@@ -15,7 +15,9 @@
 use core::{array::from_fn, fmt::Write};
 
 use rp_drv_mbx_display::{
-    self as disp, PixelFormat, Plane, event,
+    self as disp, PixelFormat, Plane,
+    console::Console,
+    event,
     layers::{Blend, Layer, Slot, Snapshot, VideoFormat, VideoPlane, reg as vreg},
 };
 use rp_drv_mved::Frame420;
@@ -30,7 +32,9 @@ const STRIDE: usize = 256;
 const ROWS: u16 = 320;
 /// The cover's rows are the panel's, and it lies past the frames and lists.
 const COVER: usize = 0x00A0_0000;
-const COVER_STRIDE: usize = 480 * 2;
+/// As the player's bar's plane: 96 columns it slides in by, then the panel's.
+const COVER_STRIDE: usize = (96 + 480) * 2;
+const COVER_AT: usize = COVER + 96 * 2;
 /// Output pixels at an edge the scaler makes from what lies past it.
 const EDGE: u16 = 10;
 
@@ -69,7 +73,7 @@ fn cover(vram: &mut [u8], clear: core::ops::Range<u16>) {
     for y in 0..640 {
         for x in (0..480u16).step_by(2) {
             let of = |x: u16| if clear.contains(&x) { 0 } else { 0xF000u32 };
-            let at = COVER + y * COVER_STRIDE + usize::from(x) * 2;
+            let at = COVER_AT + y * COVER_STRIDE + usize::from(x) * 2;
             let _ = store32_volatile(vram, at, of(x) | of(x + 1) << 16);
         }
     }
@@ -112,6 +116,91 @@ fn read(regs: &mut Mmio) -> (u32, u32, u32) {
     (sum, others, flags)
 }
 
+/// The player's full screen without its film: the page off, black at the
+/// back, the bar's plane over it, clear. What was there before.
+pub fn stage(gpu: &mut Gpu<'_>) -> Snapshot {
+    let found = Snapshot::take(gpu.regs);
+    let bar = Plane {
+        format: PixelFormat::Argb4444,
+        width: 480,
+        height: 640,
+        offset: COVER_AT,
+        stride: COVER_STRIDE,
+    };
+    let over = Layer {
+        slot: Slot::Middle,
+        blend: Blend::PixelAlpha,
+    };
+    cover(gpu.vram(), 0..480);
+    between(gpu.regs);
+    disp::video_hide(gpu.regs);
+    gpu.regs.write32(vreg::BGCOLOR, 0);
+    disp::graphics_set(gpu.regs, &bar, over, false);
+    found
+}
+
+/// The owner's own case: a picture the 2700G drew of a film 320 x 132,
+/// turned, twice as large, under the bar half see-through; judged by its
+/// signature against the same picture out of a plane 144 wide, then both
+/// held up, named on the screen, for a photograph of each.
+#[inline(never)]
+pub fn case(gpu: &mut Gpu<'_>) {
+    const X: u16 = 108;
+    let own = Way {
+        from: 0,
+        w: 132,
+        x: X,
+    };
+    let wide = Way { w: 144, ..own };
+    let mut sums = [(0, 0, 0); 2];
+    for (n, way) in [own, wide].into_iter().enumerate() {
+        // The film's edge covered while it is judged: there the scaler
+        // takes in what lies past it.
+        cover(gpu.vram(), X..X + 264 - EDGE);
+        bar(gpu.vram(), X);
+        show(gpu.regs, BASES[0], way, (2, 1), Slot::Bottom);
+        sums[n] = read(gpu.regs);
+        cover(gpu.vram(), X..X + 264);
+        bar(gpu.vram(), X);
+        let end = COVER_AT + 640 * COVER_STRIDE - 96 * 2;
+        let mut con = Console::new(
+            &mut gpu.vram()[COVER_AT..end],
+            COVER_STRIDE,
+            (0, 200),
+            (100, 240),
+            2,
+            (0xFFFF, 0xF000),
+        );
+        let _ = write!(con, "PHOTO\n{} OF 2\n\nPLANE\n{}\nWIDE", n + 1, way.w);
+        cpu::drain_write_buffer();
+        for _ in 0..100 {
+            rt::check_in();
+            rt::delay_us(100_000);
+        }
+    }
+    log!(
+        "CASE: a film's picture 320 x 132 in full screen under the bar: {}; signatures {:08x?} 132 wide, {:08x?} 144 wide (each with refreshes unlike it, and flags)",
+        if sums[0].0 == sums[1].0 {
+            "the same out of both planes"
+        } else {
+            "NOT THE SAME out of a plane 132 wide"
+        },
+        sums[0],
+        sums[1]
+    );
+}
+
+/// A bar down the film's left, as the player's: dark, half see-through.
+fn bar(vram: &mut [u8], x: u16) {
+    for y in 12..628 {
+        for x in (x + 8..x + 88).step_by(2) {
+            let at = COVER_AT + y * COVER_STRIDE + usize::from(x) * 2;
+            let _ = store32_volatile(vram, at, 0x8222_8222);
+        }
+    }
+    cpu::drain_write_buffer();
+}
+
 /// Every width at every size: how many of the controls were as they must
 /// be, of how many. The widths themselves are the finding, for the log.
 #[inline(never)]
@@ -119,30 +208,14 @@ pub fn widths(gpu: &mut Gpu<'_>) -> (u32, u32) {
     const WIDTHS: [u16; 15] = [
         128, 130, 132, 134, 136, 138, 140, 144, 148, 150, 152, 156, 160, 168, 176,
     ];
-    let found = Snapshot::take(gpu.regs);
+    let found = stage(gpu);
     let (mut right, mut controls) = (0, 0);
-    let bar = Plane {
-        format: PixelFormat::Argb4444,
-        width: 480,
-        height: 640,
-        offset: COVER,
-        stride: COVER_STRIDE,
-    };
-    let over = Layer {
-        slot: Slot::Middle,
-        blend: Blend::PixelAlpha,
-    };
     pattern(gpu.vram(), BASES[0], (true, true));
     pattern(gpu.vram(), BASES[1], (true, false));
     pattern(gpu.vram(), BASES[2], (false, true));
     // One pixel of the first's middle changed.
     pattern(gpu.vram(), BASES[3], (true, true));
     let _ = store32_volatile(gpu.vram(), BASES[3] + 160 * STRIDE + 64, 0x2828_2828);
-    cover(gpu.vram(), 0..0);
-    between(gpu.regs);
-    disp::video_hide(gpu.regs);
-    gpu.regs.write32(vreg::BGCOLOR, 0);
-    disp::graphics_set(gpu.regs, &bar, over, false);
     for size in [(1, 1), (3, 2), (2, 1)] {
         for w in WIDTHS {
             rt::check_in();
