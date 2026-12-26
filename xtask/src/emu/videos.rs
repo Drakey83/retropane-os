@@ -325,6 +325,19 @@ pub fn videos(root: &Path) -> Result<(), String> {
             logged("films: full screen up", k)?;
             hands.hold(2500)?;
             shot(&format!("full-{k}"))?;
+            if k == 2 {
+                // The volume over it, from the film's own bar, and away.
+                let sound = turned(bar::FULL.rect(BarKey::Sound));
+                hands.play(qmp, &tap(Rect::new(180, 300, 40, 40)))?;
+                let bare = until("full-sound-bar", &|s| colors(s, bar_at) > 16)?;
+                hands.play(qmp, &tap(sound))?;
+                hands.hold(500)?;
+                if differ(&bare, &shot("full-sound")?, bar_at) < 200 {
+                    return Err("videos: no volume over the full screen".into());
+                }
+                hands.play(qmp, &tap(sound))?;
+                hands.hold(500)?;
+            }
             hands.press_key(qmp, "f4")?;
             until("back-again", &|s| differ(s, &held, page_part) == 0)?;
         }
@@ -387,13 +400,21 @@ pub fn videos(root: &Path) -> Result<(), String> {
         logged("films: heard alone for", 2)?;
         logged("films: the picture at", n + 2)?;
         until("returned-again", &|s| colors(s, FILM) > 16)?;
-        // What the shell draws over a film that plays: the shade and Start
-        // come and go, the film right after each; then the open apps from
+        // What the shell draws over a film that plays: the shade, Start and
+        // the volume come and go, the film right after each; then the open apps from
         // the shade, the 3D core's scene straight from the film, and back.
-        for (name, key) in [("shade", rp_shell::shade::BAR), ("start", rp_shell::START)] {
+        for (name, key) in [
+            ("shade", rp_shell::shade::BAR),
+            ("start", rp_shell::START),
+            // (the title bar's speaker: the volume)
+            ("volume", Rect::new(258, 6, 24, 24)),
+        ] {
             hands.play(qmp, &tap(key))?;
             hands.hold(1_500)?;
-            shot(&format!("film-{name}"))?;
+            let over = shot(&format!("film-{name}"))?;
+            if differ(&playing, &over, Rect::new(0, 40, 480, 72)) < 5_000 {
+                return Err(format!("videos: {name} never came over the film"));
+            }
             hands.press_key(qmp, "f4")?;
             hands.hold(1_500)?;
             if bars(&playing, &shot(&format!("film-after-{name}"))?) < 4 {
