@@ -1279,6 +1279,9 @@ impl Media {
 
     /// `a` on its way: what it asks, in the OS's words.
     #[inline(never)]
+    // (a question at a time, about one a second as a song plays: 78 of a
+    // pass's 13,000 instructions more, for the room, ADR-0005)
+    #[optimize(size)]
     fn put(&mut self, a: Ask) -> NetAsk {
         self.asking = Some(a);
         match a {
