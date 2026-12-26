@@ -270,6 +270,36 @@ impl Ring {
         Some(r)
     }
 
+    /// One face given back, the last thing to go (a film whose frames fit
+    /// nowhere else): how many. They come back from the card, or are drawn
+    /// again behind Today.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(super) fn face_lend(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) -> u32 {
+        if self.open {
+            return 0;
+        }
+        if let Some((_, _, h)) = self.loading.take() {
+            let _ = gfx.free(self.c, h);
+        }
+        (self.load_from, self.saving) = (Some(0), None);
+        // (one the recorder still reads out stays)
+        let owed = self.rec_owed;
+        let Some(k) = (0..rp_ring::PAGES).rfind(|&k| owed & 1 << k == 0 && self.faces[k].is_some())
+        else {
+            return 0;
+        };
+        self.notes.face(k, |m| &mut m.gone);
+        self.faces[k]
+            .take()
+            .map_or(0, |h| u32::from(gfx.free(self.c, h).is_ok()))
+    }
+
+    /// What the ring holds of the 2700G's memory (bytes).
+    pub(super) fn holds(&self, gfx: &Graphics<'static, Mmio, Vram>) -> u32 {
+        gfx.used(self.c)
+    }
+
     /// The glow, the focus glow and the plain cards made (again: what
     /// was there before freed first); the faces dropped, each made
     /// again as its page is next shown.

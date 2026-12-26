@@ -114,22 +114,33 @@ The look is the owner's (R1111: page B, full screen 1). The build is in
     shown), so its small picture is learned beside one held up when only
     five were lent. Kit 20 wanted six: the owner's first visit had room for
     five, stood there an hour and learned none.
-17. **Full screen: its memory first, then the turn** (2026-12-25, kit 20:
-    a garbled picture, the sound going on). The bar's plane is 737,280
-    bytes. Kit 20 turned the film at the tap, and where that plane was
-    refused the page's went on reading an upright film out of frames drawn
-    on their side, with no line in the log. Now the plane comes first (the
-    pages not shown lend their pictures if need be), the film is turned
-    only once it is there, and the page's plane is off before a turned
-    picture is up. Refused, the film stays on the page as it was, and each
-    asking logs what was free and what was given. That kit
-    20's plane was refused is worked out from its log (no line of the bar's
-    slide), not seen. Decision 15 alone may not have been enough: by the
-    log's figures 2.5 minutes later, about 678 KB would have been left.
-    The page says a refusal for 6 seconds over the film's top rows, the film
-    playing on below. With nothing left to lend, a film's sixth frame gives
-    way to the bar: on the PC five play with no late picture, and after a
-    hold-up of the player catch up a picture (40 ms) later than six.
+17. **A film's video memory can't run out** (2026-12-25; the owner: "lets
+    make sure that we cant run out of memory like this again"). On kit 20
+    the full screen garbled the film and later films were refused. The bar
+    asked the shared pool for 737,280 bytes in one piece, and the film was
+    turned whether or not it got them (worked out from the log; the same
+    failure forced in the emulator gave a picture the owner says his looked
+    like). The pool ran low because every app opened leaves a 147,456 byte
+    picture for the switcher.
+    - The bar, one small frame and the register lists have a place of their
+      own (`rp_vram_map::FILM`) in the 3D core's parameter memory, which
+      nothing uses while a film is up. They never ask, so are never refused.
+    - The 3D core can't start while a film has the video plane: its callers
+      refused already, and now so does the one place every scene opens.
+    - The other frames come from the pool. What can be made again gives way,
+      the least missed first: Today's pages not shown, the open apps'
+      pictures (the app in front's, then the one left longest ago, one at a
+      time), then the ring's faces (only for a film that couldn't play
+      without). They are drawn again behind Today once the film is over. An
+      app put away compressed couldn't draw its own, so it keeps it.
+    - A film in large frames (past 320 x 240) needs 2,764,800 bytes of the
+      pool; without them it is refused as it opens, never later.
+    - Shown on the PC: 40,000 films after random histories of apps, pages
+      and faces all got their frames, large ones too. Each log says what
+      gave way and who holds the rest.
+    - The film is turned only once the bar is clear, and the page's plane is
+      off before a turned picture is up. A busy 2700G, or a film with no
+      layout, leaves the film on the page, which says why for 6 seconds.
 
 ## Security
 

@@ -50,6 +50,17 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         true
     }
 
+    /// The 3D core may start, asked where every scene opens (its callers
+    /// ask too): not while a film has the plane, which reads the pool all
+    /// through a render (ADR-0034 amendment P), nor over the
+    /// film's own places in the core's memory ([`rp_vram_map::FILM`]).
+    pub(crate) const fn core_free(&self) -> Result<(), Error> {
+        if self.plane_lent {
+            return Err(Error::LayerAnd3d);
+        }
+        Ok(())
+    }
+
     /// Whether the plane is lent.
     #[must_use]
     pub const fn plane_lent(&self) -> bool {

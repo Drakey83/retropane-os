@@ -37,8 +37,7 @@ const NO_PICTURE_MS: u32 = 8_000;
 /// What the owner reads when a film's frames find no room.
 pub const NO_ROOM: &str = "Not enough video memory is free";
 /// Why the full screen can't be had (48 bytes at most, a line of the page).
-pub const NOT_FULL: [&str; 3] = [
-    "Not enough video memory free for full screen",
+pub const NOT_FULL: [&str; 2] = [
     "This film can't be shown in full screen",
     "The screen was busy. Try full screen again",
 ];

@@ -105,6 +105,23 @@ pub const PM_TABLE: Region = r("3D memory manager block", 0x000F_C000, 0x4000, 0
 /// manager's pages misbehaved above 8 MiB, `rp-mbx3d` version 14).
 /// **Proposed.**
 pub const PARAMS: Region = r("3D parameter memory", 0x0010_0000, 0x0010_0000, 0x1000);
+/// A film's own places (R1111, ADR-0042 decision 17), in [`PARAMS`]: the
+/// 3D core's lists go there only while a scene is open, and a film has the
+/// video plane only while none is and none may open (`rp_graphics::film`).
+/// So its full screen's bar, one small frame and its register lists are
+/// always there, whatever the pool holds. Time-shared, so not in [`MAP`].
+pub const FILM: [Region; 3] = [
+    r("film: full screen's bar", PARAMS.at, 0xB_4000, 0x1000),
+    r(
+        "film: a small frame",
+        PARAMS.at + 0xB_4000,
+        0x2_D000,
+        0x1000,
+    ),
+    r("film: register lists", PARAMS.at + 0xE_1000, 0x1000, 0x1000),
+];
+const _: () = assert!(check(&FILM).is_ok() && FILM[2].end() <= PARAMS.end());
+
 /// A screen kept for a return (RGB565, the owner's ruling of 2026-11-12 on
 /// R191: Today's last picture, so coming back to it is one copy, not a
 /// redraw of its 706 blits): screen 0's old place, unused since screen 0
