@@ -68,6 +68,8 @@ rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 [dev-dependencies]
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 rp-fat = { path = "../../kernel/fat", features = ["std"] }
+# Bluetooth's shared folder on a card image (`btshare`, R1162).
+rp-bt = { path = "../../services/bt" }
 rp-mbx-render = { path = "../../drivers/mbx-render", features = ["model"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
