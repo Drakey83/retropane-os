@@ -1065,7 +1065,12 @@ pub(super) fn pass(
         let needs = (open || s.reel.hidden()) && s.reel.needs(s.films);
         ENGINE.serve(shell, ls, card, needs, now);
         let mut ready = false;
-        if open && needs && (calm || s.reel.wants.opens() || s.n > 0 || s.reel.hidden()) {
+        // Coming back, a film is heard on until its window has landed: seen
+        // again it catches up first, over the loop, and the glide with its
+        // picture fell to 12 fps (kit 20's log, lines 3145 to 3190).
+        let glides = s.reel.hidden() && shell.opening_app();
+        if open && needs && !glides && (calm || s.reel.wants.opens() || s.n > 0 || s.reel.hidden())
+        {
             if ENGINE.ready() {
                 ready = s.take(gfx, pc, pages, ls);
                 if ready && s.reel.hidden() {
@@ -1082,6 +1087,10 @@ pub(super) fn pass(
         }
         if s.reel.hidden() {
             s.unseen(ls, gfx, card, now);
+            if glides {
+                // (the landing may be the last thing that moves)
+                s.soon = s.soon.min(4);
+            }
             return;
         }
         // (with no film the cards are walked once the start is over)
