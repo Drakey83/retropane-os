@@ -216,7 +216,7 @@ pub(super) fn leave_pass(
             "touch to flush: {n} answered, median {median} us, worst {worst} us \
              (promise: 50 ms); {frames} frames, worst draw {draw_us_worst} us; pen line down without pressure {phantom} times; \
              touches found by the interrupt {found_by_irq}, by the idle check {found_by_poll}; engine stalls {} (hangs, each a reset), \
-             frames dropped on a full FIFO {}; button taps missed between scans {}; the pen's thread: {} samples, {} moves dropped, at most {} held for a busy loop; the buttons in busy passes: {} looks, {} changes seen",
+             frames dropped on a full FIFO {}; button taps missed between scans {}; the pen's thread: {} samples, {} moves dropped, at most {} held for a busy loop; the pen's thread at the buttons: {} looks, {} changes seen",
             stalls,
             fifo_full,
             // (and any that gave way in the pen's thread's queue)

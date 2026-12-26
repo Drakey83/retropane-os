@@ -137,7 +137,7 @@ pub fn buttons(root: &Path) -> Result<(), String> {
     }
     let lost = after(log, "button taps missed between scans ")
         .ok_or_else(|| format!("buttons: no count in the log ({})", kept.display()))?;
-    let looks = after(log, "the buttons in busy passes: ");
+    let looks = after(log, "the pen's thread at the buttons: ");
     let seen = after(log, " looks, ");
     eprintln!(
         "    buttons: {} taps while {} apps opened: {lost} lost; the pen's thread's looks {looks:?}, changes seen in a busy pass {seen:?}",

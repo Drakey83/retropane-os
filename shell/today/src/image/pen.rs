@@ -187,10 +187,9 @@ pub(super) fn look_at_keys(moved: bool) {
     }
 }
 
-/// The thread's looks at the buttons (in passes past 5 ms, and through a
-/// touch, whose samples keep the same 5 ms), and the changes
-/// it saw there (each a press or a release the loop alone could have
-/// lost), for the run log.
+/// Every look of the thread's at the buttons (one each time its 5 ms ran
+/// out: the loop busy, a touch, or the loop's sleep begun since), and the
+/// changes it saw before the loop did, for the run log.
 static BUSY: rt::Global<[u32; 2]> = rt::Global::new([0; 2]);
 
 /// [`BUSY`]'s counts.
@@ -479,9 +478,10 @@ extern "C" fn thread(_: usize) -> ! {
             continue;
         }
         let at = rt::ticks();
-        // the buttons too, 5 ms of the loop's work on, or of a touch: a tap
-        // inside a long pass (the loop looks as each pass starts, so a short
-        // one, and an idle device's wakes, cost nothing here)
+        // the buttons too, each time the 5 ms ran out: a tap inside a long
+        // pass of the loop's. No wake is added for it, but one register is
+        // read at each that was there (emu-buttons, 2026-12-25: 20,604 in
+        // ~100 s, so the 5 ms ran out through its quiet stretches too).
         if core::mem::take(&mut overran) {
             look_at_keys(true);
         }

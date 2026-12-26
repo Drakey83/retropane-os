@@ -45,7 +45,7 @@ Consequences for software:
   (`shell/today/src/keytrack.rs`, R1151); the loop reads as each pass
   starts. Until then a tap that began and ended inside one long pass (an app
   opening, ~450 ms) was lost: 14 of 120 kept X51v logs show one to four.
-  The run log's "the buttons in busy passes" says how many changes the
+  The run log's "the pen's thread at the buttons" says how many changes the
   thread saw there. The bare-metal test images have one loop that both draws
   and reads input, so a tap shorter than a redraw can still be lost there.
 
