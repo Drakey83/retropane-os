@@ -2972,9 +2972,10 @@ pub(super) fn music_speaker(
     ring: &mut [u8],
     card: &mut Option<(Card, u32)>,
     card_tried: &mut bool,
+    opening: bool,
 ) {
     cost::timed(cost::MUSIC, || {
-        music_speaker_in(m, a, dma, ring, card, card_tried)
+        music_speaker_in(m, a, dma, ring, card, card_tried, opening)
     });
 }
 
@@ -2987,6 +2988,7 @@ pub(super) fn music_speaker_in(
     ring: &mut [u8],
     card: &mut Option<(Card, u32)>,
     card_tried: &mut bool,
+    opening: bool,
 ) {
     if m.song.is_none() || m.paused {
         if m.spk.is_some() {
@@ -3138,7 +3140,7 @@ pub(super) fn music_speaker_in(
             // the parts the engine has left, refilled in order, a few a pass
             let cur = (pos / part_len).min(SPK_PARTS - 1);
             let mut next = next;
-            let mut share = speaker::share(speaker::ahead(next, cur));
+            let mut share = speaker::share(speaker::ahead(next, cur), opening);
             while next != cur && share > 0 {
                 share -= 1;
                 let part = &mut ring[next * part_len..(next + 1) * part_len];
@@ -3628,7 +3630,8 @@ pub(super) fn music_loop_pass(
                     }
                     (_, Some(_)) if ringing => {}
                     (_, Some((a, dma))) => {
-                        music_speaker(m, a, dma, ring, card, card_tried);
+                        let opening = shell.opening_app();
+                        music_speaker(m, a, dma, ring, card, card_tried, opening);
                         if m.spk.is_some() {
                             // R850: over the song, into the parts still to
                             // play (the next ones' as they are made)
