@@ -63,11 +63,14 @@ impl Shell {
 
     /// Its list has moved on and it was not told: a tick of its clock, on
     /// which it asks how things stand. It may be at rest, asking nothing.
-    pub fn film_news(&mut self) {
-        // (as often as it asks at most: `rp_app_videos`' LOOK_MS)
-        if self.film_front() && self.prog_anim.is_none() {
+    /// Whether one was set.
+    pub fn film_news(&mut self) -> bool {
+        let at_rest = self.film_front() && self.prog_anim.is_none();
+        if at_rest {
+            // (as often as it asks at most: `rp_app_videos`' LOOK_MS)
             self.prog_anim = Some(self.now.wrapping_add(200));
         }
+        at_rest
     }
 
     /// Someone is watching: standby's wait begins again.
@@ -201,14 +204,14 @@ mod tests {
         crate::tests::drawn(&mut s);
         let _ = s.tick(10_000);
         assert_eq!(s.prog_anim, None, "at rest");
-        s.film_news();
+        assert!(s.film_news());
         let _ = s.tick(10_100);
-        s.film_news();
+        assert!(!s.film_news());
         assert_eq!(s.prog_anim, Some(10_200), "one, not put off");
         let _ = s.tick(10_200);
         assert_eq!(s.prog_anim, None, "had, and at rest again");
         s.input(Input::Key(Key::Home));
-        s.film_news();
+        assert!(!s.film_news());
         assert_eq!(s.prog_anim, None, "minimized");
     }
 
