@@ -327,7 +327,10 @@ pub fn videos(root: &Path) -> Result<(), String> {
             shot(&format!("full-{k}"))?;
             if k == 2 {
                 // The volume over it, from the film's own bar, and away.
+                // (a tap while the bar is up puts it away: it stays 3 s,
+                // and the hold above is shorter on some runs)
                 let sound = turned(bar::FULL.rect(BarKey::Sound));
+                until("full-sound-bare", &|s| colors(s, bar_at) < 4)?;
                 hands.play(qmp, &tap(Rect::new(180, 300, 40, 40)))?;
                 let bare = until("full-sound-bar", &|s| colors(s, bar_at) > 16)?;
                 hands.play(qmp, &tap(sound))?;
