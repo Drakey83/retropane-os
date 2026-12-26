@@ -80,7 +80,20 @@ fn cover(vram: &mut [u8], clear: core::ops::Range<u16>) {
     cpu::drain_write_buffer();
 }
 
-fn show(regs: &mut Mmio, at: usize, way: Way, (up, by): (u16, u16), slot: Slot) {
+fn show(regs: &mut Mmio, at: usize, way: Way, size: (u16, u16), slot: Slot) {
+    show_cut(regs, at, way, size, slot, None);
+}
+
+/// As [`show`], the scaler told to stop after `cut` pixels of a row: its
+/// step is the whole plane's, its output size alone is less.
+fn show_cut(
+    regs: &mut Mmio,
+    at: usize,
+    way: Way,
+    (up, by): (u16, u16),
+    slot: Slot,
+    cut: Option<u16>,
+) {
     let Some(f) = Frame420::new(STRIDE as u32, ROWS.into()) else {
         return;
     };
@@ -101,6 +114,10 @@ fn show(regs: &mut Mmio, at: usize, way: Way, (up, by): (u16, u16), slot: Slot) 
     };
     between(regs);
     set_up(regs, &plane, scale, false, layer);
+    if let Some(w) = cut {
+        let rows = regs.read32(vreg::SSSIZE) & 0xFFFF;
+        regs.write32(vreg::SSSIZE, u32::from(w - 1) << 16 | rows);
+    }
     rt::delay_us(1_000);
     between(regs);
     let on = regs.read32(vreg::VSCADR) | 1 << 31;
@@ -279,4 +296,58 @@ pub fn widths(gpu: &mut Gpu<'_>) -> (u32, u32) {
     disp::video_hide(gpu.regs);
     found.restore(gpu.regs);
     (right, controls)
+}
+
+/// The fix that would need no cover, asked last of all: a plane 144 wide,
+/// the scaler stopped after a 132 wide film's pixels. Intel's datasheet
+/// (4.14.6, `SSSIZE`): pixels past the output's width "will be discarded",
+/// if the line leaves time for it. The picture must be the covered one's
+/// and nothing may show past it. The control: not stopped, something does.
+#[inline(never)]
+pub fn cut(gpu: &mut Gpu<'_>) {
+    const X: u16 = 108;
+    const SIZE: (u16, u16) = (2, 1);
+    let wide = Way {
+        from: 0,
+        w: 144,
+        x: X,
+    };
+    let found = stage(gpu);
+    pattern(gpu.vram(), BASES[0], (true, true));
+    let mut at = |clear: core::ops::Range<u16>, cut| {
+        rt::check_in();
+        cover(gpu.vram(), clear);
+        show_cut(gpu.regs, BASES[0], wide, SIZE, Slot::Bottom, cut);
+        read(gpu.regs)
+    };
+    let inside = [None, Some(264)].map(|c| at(X..X + 264 - EDGE, c));
+    let past = [None, Some(264)].map(|c| [at(X..X + 264, c), at(0..480, c)]);
+    let size = gpu.regs.read32(vreg::SSSIZE);
+    between(gpu.regs);
+    disp::video_hide(gpu.regs);
+    found.restore(gpu.regs);
+    let back = Snapshot::take(gpu.regs) == found;
+    log!(
+        "CUT: 144 wide, stopped at 264 of 288 (SSSIZE 0x{size:08x}): the picture {}, past it {}; control {}; signatures (each with refreshes unlike it, and flags) covered and stopped {inside:08x?}, past it not stopped and stopped {past:08x?}; the display's registers {}",
+        if inside[0].0 == inside[1].0 {
+            "the same"
+        } else {
+            "NOT THE SAME"
+        },
+        if past[1][0].0 == past[1][1].0 {
+            "nothing"
+        } else {
+            "SOMETHING"
+        },
+        if past[0][0].0 == past[0][1].0 {
+            "BAD: it can't tell"
+        } else {
+            "good"
+        },
+        if back {
+            "put back as found"
+        } else {
+            "NOT AS FOUND"
+        },
+    );
 }

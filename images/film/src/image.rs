@@ -1297,6 +1297,9 @@ fn main() -> ! {
     if WIDTHS {
         let (right, of) = widths::widths(unit.port());
         log!("WIDTHS: {right} of {of} controls as they must be");
+        // Last, and all before it on the card: never run on the X51v.
+        rp_hal_x51v::cardsink::flush();
+        widths::cut(unit.port());
     } else if !FILMS.is_empty() {
         switches(unit.port());
     }
