@@ -44,6 +44,7 @@ pub(super) fn battery_pass(
         if let Some(r) = got {
             let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
             batt_log(r, fuel, now_ms);
+            wakes_said(now_ms);
             if SLEEP_LOG {
                 sleep_log(now_ms);
             }
@@ -92,4 +93,38 @@ fn sleep_log(now_ms: u64) {
             now_ms / 1000
         );
     }
+}
+
+/// How often each asked for the loop's next wake.
+static ASKED: rt::Global<[u32; naps::N]> = rt::Global::new([0; naps::N]);
+
+/// This pass's sleep was asked for by `who`.
+#[inline(always)]
+pub(super) fn asked(who: Who) {
+    ASKED.with(|a| a[who as usize] = a[who as usize].wrapping_add(1));
+}
+
+/// Since the last battery reading: the loop's wakes a second and the three
+/// that asked for most of them (the X51v's own count: the emulator's isn't).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn wakes_said(now_ms: u64) {
+    static LAST: rt::Global<([u32; naps::N], u64)> = rt::Global::new(([0; naps::N], 0));
+    let now = ASKED.with(|a| *a);
+    let (was, at) = LAST.with(|l| core::mem::replace(l, (now, now_ms)));
+    let ms = now_ms.saturating_sub(at).max(1);
+    let all: u32 = now.iter().zip(&was).map(|(a, b)| a.wrapping_sub(*b)).sum();
+    let [a, b, c] = naps::most(&now, &was);
+    let _ = rp_logln!(
+        RunLog,
+        "power: {} loop wakes a second in {} s, asked by {} {}, {} {}, {} {}",
+        u64::from(all) * 1000 / ms,
+        ms / 1000,
+        naps::NAMES[a.0],
+        a.1,
+        naps::NAMES[b.0],
+        b.1,
+        naps::NAMES[c.0],
+        c.1
+    );
 }

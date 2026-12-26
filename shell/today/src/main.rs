@@ -1569,6 +1569,7 @@ mod image {
     mod switches;
     #[allow(clippy::wildcard_imports)]
     use power::*;
+    use rp_today::naps::{self, Who};
     mod checks;
     #[allow(clippy::wildcard_imports)]
     use checks::*;
@@ -6232,12 +6233,12 @@ mod image {
                 && !fading
                 && !gfx.busy()
                 && !gfx.commit_pending();
-            let wait_ms: u32 = if reading {
-                PRESS_READ_WAKE_MS
+            let nap: (u32, Who) = if reading {
+                (PRESS_READ_WAKE_MS, Who::Finger)
             } else if pen::pending() > 0 {
                 // (M4a) samples the thread took while the loop was busy:
                 // the next at once
-                1
+                (1, Who::Finger)
             } else if showing.is_some() || fading || net_busy || radar_job.is_some() {
                 // A frame is with the engine or waiting for the blanking:
                 // flip it as soon as it's due (V17: the engine's end wakes
@@ -6246,9 +6247,16 @@ mod image {
                     && flip_due.is_some()
                     && !(fading || net_busy || radar_job.is_some())
                 {
-                    2
+                    (2, Who::Frame)
                 } else {
-                    1
+                    let who = if showing.is_some() || fading {
+                        Who::Frame
+                    } else if net_busy {
+                        Who::Net
+                    } else {
+                        Who::Radar
+                    };
+                    (1, who)
                 }
             } else if gfx.busy() || gfx.commit_pending() {
                 // The engine's job told its own time (a line to copy
@@ -6258,15 +6266,15 @@ mod image {
                 // waiting for its line held every pass of a 9 s read at a
                 // 1 ms wait (aside 1,641 passes, copy 340, 2D 106), so
                 // storage's worker never had 2 ms for a program's piece.
-                if flip_due.is_some() { 16 } else { 1 }
+                (if flip_due.is_some() { 16 } else { 1 }, Who::Frame)
             } else if shell.animating() {
                 // A fling, a rebound or an entrance: the next frame as soon
                 // as the last is on the screen.
-                1
+                (1, Who::Frame)
             } else if ls.rows_cold && (ls.list_moved || now_ms.wrapping_sub(ls.list_at.1) > 120) {
                 // (R813) a still list's rows on their way into the 2700G,
                 // a few a pass: ready before a finger comes
-                1
+                (1, Who::Ahead)
             } else if music_on {
                 // M4 (os-0037-sound-2 on the X51v: a program's file asked
                 // during play read 0 bytes, all 1,393 lends that saw it
@@ -6279,20 +6287,23 @@ mod image {
                         .as_ref()
                         .is_some_and(|(_, r)| r.end().is_none())
                 {
-                    MUSIC_READ_WAKE_MS
+                    (MUSIC_READ_WAKE_MS, Who::Sound)
                 } else {
-                    MUSIC_WAKE_MS
+                    (MUSIC_WAKE_MS, Who::Sound)
                 }
             } else if REPLAY && !replay_touching {
                 // The pause before the next touch.
-                ls.replay_until
-                    .map_or(1, |u| u.saturating_sub(now_ms).clamp(1, 50) as u32)
+                (
+                    ls.replay_until
+                        .map_or(1, |u| u.saturating_sub(now_ms).clamp(1, 50) as u32),
+                    Who::Other,
+                )
             } else if filter.down() || pen::line_down() || replay_touching {
-                PEN_DOWN_SLEEP_MS
+                (PEN_DOWN_SLEEP_MS, Who::Finger)
             } else if ls.switches.soon() {
-                10
+                (10, Who::Other)
             } else if pressed != rp_drv_pxa_keypad::Pressed::NONE {
-                20
+                (20, Who::Button)
             } else if shell
                 .backdrop_ahead()
                 .is_some_and(|w| Some(w) != ls.window_key && Some(w) != ahead_refused)
@@ -6304,18 +6315,19 @@ mod image {
                 // step, where a frame is always wanted, and the slices
                 // never ran: the motion replay's Weather opening painted
                 // 130 ms of it in its first frame)
-                1
+                (1, Who::Ahead)
             } else if let Some(due) = shell.sky_due_in(now_ms as u32) {
                 // The living sky's next step, when it is due.
-                due
+                (due, Who::Sky)
             } else if shell.notice().is_some() {
-                100
+                (100, Who::Other)
             } else {
                 // The next minute, but look at the pen line every 50 ms
                 // too: a touch must never depend on one interrupt alone
                 // (on the device touch went dead after a hold, as if one
                 // were missed; the counts in the run log will say).
-                (60_000 - (now_ms % 60_000) as u32).clamp(1, 50)
+                let left = (60_000 - (now_ms % 60_000) as u32).clamp(1, naps::MOST_MS);
+                (left, Who::Look)
             };
             if !filter.down() {
                 // Re-arm pen-down, then re-check the level: an edge while it
@@ -6324,19 +6336,23 @@ mod image {
             }
             // Never past the next check-in: sleeping through the loader's
             // run limit returns us to it (or worse, the watchdog resets).
-            let wait_ms = wait_ms.min(rt::check_in_every_ms()).max(1);
+            let nap = naps::sooner(nap, rt::check_in_every_ms(), Who::Other);
             // (R1111) a film's next work
-            let wait_ms = wait_ms.min(film::soon());
+            let nap = naps::sooner((nap.0.max(1), nap.1), film::soon(), Who::Film);
             // (R805) the radio's set-up is between two commands: its next
             // answer is a few milliseconds away
-            let wait_ms = if BT_RISING.with(|r| *r) { 1 } else { wait_ms };
-            // (a USB device being set up, or a key held: ADR-0033 R4)
-            let wait_ms = if USB_HOST {
-                wait_ms.min(usb_host_wait(ls.usb.as_deref()))
+            let nap = if BT_RISING.with(|r| *r) {
+                (1, Who::Bluetooth)
             } else {
-                wait_ms
+                nap
             };
-            if REPLAY && wait_ms <= 1 {
+            // (a USB device being set up, or a key held: ADR-0033 R4)
+            let nap = if USB_HOST {
+                naps::sooner(nap, usb_host_wait(ls.usb.as_deref()), Who::Usb)
+            } else {
+                nap
+            };
+            if REPLAY && nap.0 <= 1 {
                 let k = [
                     pen::pending() > 0,
                     showing.is_some() || fading,
@@ -6357,7 +6373,12 @@ mod image {
                 NAPS.with(|n| n[k] = n[k].wrapping_add(1));
             }
             // (a chime's codec coming up, then its notes: a look every few)
-            let wait_ms = if ringing { wait_ms.min(20) } else { wait_ms };
+            let (wait_ms, who) = if ringing {
+                naps::sooner(nap, 20, Who::Sound)
+            } else {
+                nap
+            };
+            power::asked(who);
             if ls
                 .pack_ahead
                 .as_ref()
