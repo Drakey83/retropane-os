@@ -116,14 +116,24 @@ fn shown(log: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Halfway between the least the two bars show and the most the key shows
+/// without them (the sum of three colors).
+const HALFWAY: i32 = 90;
+
 /// Whether the key's mark is the two bars (playing), by the screen: its
-/// left bar and the gap beside it differ; the triangle covers both.
+/// left bar and the gap beside it differ, the triangle covers both. Told
+/// apart halfway between the two marks as drawn (the test below).
 fn bars(rgb: &[u8]) -> bool {
+    contrast(rgb, MARK.1 + 14) > HALFWAY
+}
+
+/// How far the left bar's place is from the gap beside it, in row `y`.
+fn contrast(rgb: &[u8], y: usize) -> i32 {
     let at = |x: usize| {
-        let i = ((MARK.1 + 14) * rp_today::W + MARK.0 + x) * 3;
+        let i = (y * rp_today::W + MARK.0 + x) * 3;
         rgb[i..i + 3].iter().map(|&b| i32::from(b)).sum::<i32>()
     };
-    (at(3) - at(9)).abs() > 150
+    (at(3) - at(9)).abs()
 }
 
 /// The check.
@@ -308,4 +318,36 @@ pub fn radar_loop(root: &Path) -> Result<(), String> {
     )?;
     eprintln!("    radar loop OK: it plays untouched and in step, and its key says what it does");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rp_shell::Input;
+
+    /// The radar's key as the X51v draws it, playing, paused, and its bare
+    /// glass above the mark: the check says bars for the first alone, and
+    /// its line lies halfway.
+    #[test]
+    fn the_two_bars_are_told_from_a_key_without_them() {
+        let wall = vec![0x80; rp_today::W * rp_today::H * 3 / 2];
+        let tap = |x, y| [Input::PenDown { x, y }, Input::PenUp { x, y }];
+        let steps = [tap(240, 150), tap(420, 580), tap(47, 509)].concat();
+        let all = crate::emu::today_screens(
+            &wall,
+            None,
+            &steps,
+            true,
+            None,
+            &crate::emu::empty_organiser,
+        );
+        let (playing, paused) = (&all[all.len() - 3], &all[all.len() - 1]);
+        let (with, without) = (
+            contrast(playing, MARK.1 + 14),
+            contrast(paused, MARK.1 + 14).max(contrast(playing, MARK.1 - 8)),
+        );
+        std::println!("the bars {with}, no bars {without}");
+        assert!(bars(playing) && !bars(paused));
+        assert!((HALFWAY - (with + without) / 2).abs() <= 15);
+    }
 }

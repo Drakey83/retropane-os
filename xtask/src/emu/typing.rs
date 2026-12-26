@@ -92,10 +92,16 @@ pub fn typing(root: &Path) -> Result<(), String> {
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
         for look in ["light", "dark"] {
             // The look, by the shade's own switch.
-            hands.play(&mut qmp, &tap(Rect::new(340, 8, 40, 20)))?;
+            // (the clock opens it, at its bar's end; the speaker beside the
+            // battery moves with the clock's digits)
+            let bar = rp_shell::shade::BAR;
+            hands.play(
+                &mut qmp,
+                &tap(Rect::new(bar.right() - 50, bar.y + 8, 20, 20)),
+            )?;
             hands.hold(1500)?;
-            let x = if look == "light" { 110 } else { 350 };
-            hands.play(&mut qmp, &tap(Rect::new(x - 10, 176, 20, 20)))?;
+            let key = rp_shell::shade::segment(u8::from(look == "dark"));
+            hands.play(&mut qmp, &tap(key))?;
             hands.hold(2500)?;
             hands.dump(&format!("typing-{look}-shade"))?;
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
@@ -131,11 +137,12 @@ pub fn typing(root: &Path) -> Result<(), String> {
             hands.play(&mut qmp, &tap(rp_app_music::library::FIND))?;
             hands.hold(2000)?;
             types(&mut qmp, "songs", b"harbor")?;
-            types(
-                &mut qmp,
-                "songs-long",
-                b" lights by the northern shore road",
-            )?;
+            // The keyboard away, and the search let go by its X, where the
+            // next look's visit finds its key.
+            hands.play(&mut qmp, &tap(Rect::new(400, 567, 40, 10)))?;
+            hands.hold(2000)?;
+            hands.play(&mut qmp, &tap(rp_app_music::library::FIND))?;
+            hands.hold(1500)?;
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             hands.hold(2500)?;
             // A new contact's first name.
@@ -144,6 +151,13 @@ pub fn typing(root: &Path) -> Result<(), String> {
             hands.play(&mut qmp, &tap(Rect::new(360, 606, 80, 28)))?;
             hands.hold(2500)?;
             types(&mut qmp, "contact", b"ada")?;
+            // Past the field's room (a name keeps 128 letters, the search
+            // 24, which fit): its first letters fade.
+            types(
+                &mut qmp,
+                "contact-long",
+                b" lights by the northern shore road",
+            )?;
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             hands.hold(2500)?;
             // A note's title.
