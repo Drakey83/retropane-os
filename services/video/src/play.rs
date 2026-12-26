@@ -31,6 +31,9 @@ pub const MOST_FRAMES: usize = 8;
 /// The fewest it can play with: two anchors, one drawn, one shown and one
 /// the display may still be reading.
 pub const FEWEST_FRAMES: usize = 5;
+/// ... and to show one picture and be closed: two anchors, one drawn and the
+/// one shown.
+pub const LOOK_FRAMES: usize = 4;
 /// The smallest ring of packets a player takes (512 KB plays anything
 /// the decoder can keep up with).
 pub const LEAST_RING: usize = 16 * 1024;
@@ -246,7 +249,8 @@ fn is_key(data: &[u8]) -> bool {
 
 impl<'a> Player<'a> {
     /// `clip` from its start, read ahead in `ring`, drawn in the frames
-    /// at `bases` in 2700G memory ([`FEWEST_FRAMES`] to [`MOST_FRAMES`],
+    /// at `bases` in 2700G memory ([`FEWEST_FRAMES`] to [`MOST_FRAMES`], or
+    /// [`LOOK_FRAMES`] for a look at one picture,
     /// `each` bytes each), `turn`ed.
     pub fn new(
         clip: Clip<'a>,
@@ -270,7 +274,7 @@ impl<'a> Player<'a> {
         each: usize,
         turn: Turn,
     ) -> Result<Self, (Stop, Clip<'a>, &'a mut [u8])> {
-        if bases.len() < FEWEST_FRAMES || bases.len() > MOST_FRAMES || ring.len() < LEAST_RING {
+        if bases.len() < LOOK_FRAMES || bases.len() > MOST_FRAMES || ring.len() < LEAST_RING {
             return Err((Stop::Size, clip, ring));
         }
         if let Err(e) = decoder.find(clip.video_setup(), &mut 0) {

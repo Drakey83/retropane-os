@@ -27,10 +27,15 @@ use crate::{
 
 /// Frames a film is given at least.
 pub const FEWEST: usize = 5;
+/// ... and one only looked at, for its small picture.
+const LOOKED: usize = rp_video::play::LOOK_FRAMES;
 /// ... and at most, here.
 pub const MOST: usize = 8;
 /// A film that shows nothing of itself this long (ms) has no small picture.
 const NO_PICTURE_MS: u32 = 8_000;
+
+/// What the owner reads when a film's frames find no room.
+pub const NO_ROOM: &str = "Not enough video memory is free";
 
 /// The decoder's machine, whose frames can be read back.
 pub trait Sees: Port {
@@ -54,6 +59,15 @@ struct Still {
     show: Show,
 }
 
+/// Whether a picture of `size` fits a frame of `each` bytes, upright and
+/// turned.
+fn fits((w, h): (u16, u16), each: usize) -> bool {
+    let whole = |v: u16| u32::from(v).next_multiple_of(16);
+    let (w, h) = (whole(w), whole(h));
+    let holds = |w, h| Frame420::new(w, h).is_some_and(|f| f.bytes() <= each);
+    holds(w, h) && holds(h, w)
+}
+
 /// What the loop keeps.
 pub struct Reel {
     /// What the owner wants.
@@ -68,6 +82,16 @@ pub struct Reel {
     bases: [usize; MOST],
     frames: usize,
     each: usize,
+    /// ... and as the film open was given them.
+    given: usize,
+    /// The sizes frames come in, small to large; the one asked for, and the
+    /// largest there is memory for.
+    steps: &'static [usize],
+    step: usize,
+    most: usize,
+    /// Where the owner's film stands, and whether it plays: for opening it
+    /// again in larger frames.
+    stood: (i64, bool),
     /// Both cards were set to be walked.
     walked: bool,
     /// The film up has shown a picture.
@@ -206,16 +230,11 @@ impl<P: Sees, E: Engine<P>, C: BlockDevice> Parts<'_, P, E, C> {
     }
 }
 
-impl Default for Reel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Reel {
-    /// Nothing wanted.
+    /// Nothing wanted; frames come in the sizes `steps` (bytes, small to
+    /// large).
     #[must_use]
-    pub const fn new() -> Self {
+    pub const fn new(steps: &'static [usize]) -> Self {
         Self {
             wants: Wants::NONE,
             up: None,
@@ -225,6 +244,11 @@ impl Reel {
             bases: [0; MOST],
             frames: 0,
             each: 0,
+            given: 0,
+            steps,
+            step: 0,
+            most: steps.len() - 1,
+            stood: (0, false),
             walked: false,
             seen: false,
             hidden: false,
@@ -236,6 +260,40 @@ impl Reel {
         self.frames = bases.len().min(MOST);
         self.bases[..self.frames].copy_from_slice(&bases[..self.frames]);
         self.each = each;
+    }
+
+    /// Bytes a frame is to have: the smallest size, until a film needs a
+    /// larger one; then that one until the app is left.
+    #[must_use]
+    pub const fn each(&self) -> usize {
+        self.steps[self.step]
+    }
+
+    /// There is no room for frames that large now: the next smaller ones.
+    /// False: there are none.
+    pub const fn no_larger(&mut self) -> bool {
+        if self.step == 0 {
+            return false;
+        }
+        self.step -= 1;
+        self.most = self.step;
+        true
+    }
+
+    /// Whether what a film needed was refused for want of memory alone.
+    const fn short(&self) -> bool {
+        self.most + 1 < self.steps.len()
+    }
+
+    /// Whether a film refused for `why` is to be tried in larger frames.
+    fn grows(&mut self, why: Why) -> bool {
+        let grows = why == Why::Size && self.step < self.most;
+        if grows {
+            self.step += 1;
+            // (none to open it in before the larger ones are lent)
+            self.frames = 0;
+        }
+        grows
     }
 
     /// Whether the engine and its frames are needed now.
@@ -290,6 +348,8 @@ impl Reel {
     /// Film `n` picked elsewhere (the ring) to be opened.
     pub fn pick(&mut self, n: u8) {
         self.at = None;
+        // (memory short before may be free by now)
+        self.most = self.steps.len() - 1;
         self.wants.open(n, true);
     }
 
@@ -375,14 +435,36 @@ impl Reel {
         parts: &mut Parts<'_, P, E, C>,
         why: Why,
     ) {
+        if self.grows(why) {
+            if self.looks.take().is_some() {
+                // Learned later. The film held up gives its frame back, and
+                // stands again in a larger one first.
+                self.back(None, false);
+            } else if let Some(n) = self.up.take() {
+                self.at = Some(self.stood.0);
+                self.wants.open(n, self.stood.1);
+            }
+            self.still = None;
+            return;
+        }
+        // (short of memory now: not what the card is to keep)
+        let now = why == Why::Size && self.short();
         if let Some((n, _)) = self.looks.take() {
-            parts.no_look(n, why);
+            if now {
+                parts.films.know_not(n.into(), why);
+            } else {
+                parts.no_look(n, why);
+            }
         } else if let Some(n) = self.up.take() {
             // (one that has played is no film that can't be)
-            if !self.seen {
+            if !self.seen && !now {
                 parts.bad(n, why);
             }
-            self.wants.failed(why);
+            if now {
+                self.wants.refused(NO_ROOM);
+            } else {
+                self.wants.failed(why);
+            }
         }
     }
 
@@ -402,6 +484,7 @@ impl Reel {
         }
         (self.still, self.at, self.frames) = (None, None, 0);
         self.hidden = false;
+        (self.step, self.most) = (0, self.steps.len() - 1);
         p.film.seen();
         self.wants.leave();
     }
@@ -447,6 +530,7 @@ impl Reel {
         time: &mut dyn FnMut() -> bool,
     ) -> Option<bool> {
         let n = self.up?;
+        self.stood = (p.film.time(), p.film.playing());
         self.seen |= p.film.time() > 0;
         if p.film.over() {
             match self.wants.after {
@@ -497,9 +581,13 @@ impl Reel {
             return;
         }
         let playing = p.film.playing();
-        if !p
-            .film
-            .unhide(&self.bases[..self.frames], self.turn(), p.wall)
+        // (frames of another size than its own: opened again in them)
+        let n = if self.given == self.each {
+            self.frames
+        } else {
+            0
+        };
+        if !p.film.unhide(&self.bases[..n], self.turn(), p.wall)
             && !self.wants.opens()
             && let Some(n) = self.up
         {
@@ -508,8 +596,8 @@ impl Reel {
         }
     }
 
-    /// A film given the frames, all but the one on the panel.
-    fn give<P: Port>(&self, film: &mut Film<P>) -> bool {
+    /// A film given the frames, all but the one on the panel: how many.
+    fn give<P: Port>(&mut self, film: &mut Film<P>) -> usize {
         let mut free = [0; MOST];
         let mut n = 0;
         for &b in &self.bases[..self.frames] {
@@ -519,7 +607,8 @@ impl Reel {
             }
         }
         film.frames(&free[..n], self.each);
-        n >= FEWEST
+        self.given = self.each;
+        n
     }
 
     /// The loop's pass, with the engine there and its frames lent. Whether
@@ -564,7 +653,7 @@ impl Reel {
             return true;
         }
         if ready && look && self.frames >= FEWEST {
-            if !self.wants.full && self.frames > FEWEST && self.look(p) {
+            if !self.wants.full && self.look(p) {
                 return true;
             }
             if self.still.is_some() && self.up.is_none() {
@@ -623,15 +712,29 @@ impl Reel {
             self.still = None;
         }
         self.seen = false;
-        if !self.hidden {
-            self.give(p.film);
-        }
         let place = place.unwrap_or(match p.films.known(n.into()) {
             Known::Plays(a) => i64::from(a.place) * 1000,
             _ => 0,
         });
+        if !self.hidden {
+            if let Known::Plays(a) = p.films.known(n.into())
+                && !fits(a.size, self.each)
+                && let Some(k) = (self.step + 1..=self.most).find(|&k| fits(a.size, self.steps[k]))
+            {
+                // Its frames first, then it: not opened to be refused.
+                (self.step, self.frames) = (k, 0);
+                (self.still, self.at) = (None, Some(place));
+                self.wants.open(n, playing);
+                return;
+            }
+            if self.give(p.film) < FEWEST {
+                // (its own picture's frame too: it needs them all)
+                self.still = None;
+                self.give(p.film);
+            }
+        }
         match p.open(n, (self.turn(), place, playing)) {
-            Ok(()) => self.up = Some(n),
+            Ok(()) => (self.up, self.stood) = (Some(n), (place, playing)),
             Err(why) => {
                 p.bad(n, why);
                 self.still = None;
@@ -658,6 +761,7 @@ impl Reel {
         } else if p.film.shown().is_some() {
             self.seen = true;
             self.still = None;
+            self.stood = (p.film.time(), p.film.playing());
         }
     }
 
@@ -687,7 +791,7 @@ impl Reel {
                 return true;
             }
         }
-        if !self.give(p.film) {
+        if self.give(p.film) < LOOKED {
             return false;
         }
         match p.open(n, (Turn::Upright, 0, false)) {

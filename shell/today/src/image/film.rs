@@ -70,9 +70,14 @@ static ENGINE: Held = Held::new(
     (call::opening(), mail::LEN),
 );
 
-/// A frame's bytes: the largest film's (720 x 480 either way up, or
-/// 640 x 480), on whole pages.
-const EACH: usize = 0x8_7000;
+/// A frame's bytes, on whole pages: 320 x 240 either way up, and for the
+/// film that needs it ([`Reel::each`]) 720 x 480 either way up. Six of the
+/// first are 1.1 MB, of the second 3.2 MB: kit 20 took those for every film,
+/// and with a few apps open there was room for none.
+const STEPS: [usize; 2] = [0x2_D000, 0x8_7000];
+/// The largest.
+const EACH: usize = STEPS[STEPS.len() - 1];
+const _: () = assert!(STEPS[0] >= 512 * 240 * 3 / 2 && EACH >= 768 * 480 * 3 / 2);
 /// Frames asked for; fewer where the memory is short.
 const FRAMES: usize = 6;
 /// The full screen's bar as a plane of its own: the panel, and at its left
@@ -251,10 +256,10 @@ const fn side_by_side(off: usize, v: u32) -> u32 {
 
 impl Chip {
     /// The picture at `at` as the display knows it (the twin's copied over).
-    fn on_panel(&mut self, at: usize, blocks: &[usize; reel::MOST]) -> usize {
+    fn on_panel(&mut self, at: usize, blocks: &[usize; reel::MOST], each: usize) -> usize {
         if TWIN && let Some(t) = &self.twin {
-            let to = blocks[(at / EACH).min(reel::MOST - 1)];
-            for (k, w) in t.memory[at..at + EACH].chunks_exact(4).enumerate() {
+            let to = blocks[(at / each).min(reel::MOST - 1)];
+            for (k, w) in t.memory[at..at + each].chunks_exact(4).enumerate() {
                 self.vram
                     .write(to + 4 * k, u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
             }
@@ -392,6 +397,8 @@ struct Shared {
     film: Film<Chip>,
     screen: Screen,
     blocks: [usize; reel::MOST],
+    /// Bytes of each.
+    each: usize,
     /// The film open is one being learned: none of it shown.
     aside: bool,
     /// What the thread met.
@@ -473,7 +480,7 @@ impl Shared {
     }
 
     fn next(&mut self, s: Show) {
-        let at = self.film.port().on_panel(s.at, &self.blocks);
+        let at = self.film.port().on_panel(s.at, &self.blocks, self.each);
         self.screen.show(self.film.port(), at);
     }
 }
@@ -567,6 +574,8 @@ struct Side {
     /// The frames lent, the lists' block, the bar's.
     blocks: [u32; FRAMES],
     n: usize,
+    /// Bytes of each.
+    each: usize,
     lists: u32,
     bar: Option<u32>,
     /// `M24CLK` as it was before the decoder's clock went on.
@@ -633,12 +642,13 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
         twin = Some(at.write(Twin::new(bytes)));
     }
     let side = at.write(Side {
-        reel: Reel::new(),
+        reel: Reel::new(&STEPS),
         films: Films::make(films),
         file: FilmFile::make(file),
         client: None,
         blocks: [0; FRAMES],
         n: 0,
+        each: 0,
         lists: 0,
         bar: None,
         clock: None,
@@ -677,9 +687,20 @@ impl Side {
         pages: &mut Pages,
         ls: &mut Loop<'static>,
     ) -> bool {
-        if self.n > 0 {
+        let each = self.reel.each();
+        if self.n > 0 && self.each >= each {
             return true;
         }
+        if self.n > 0 {
+            // The film that doesn't fit is shut: its frames for larger ones.
+            while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+            let _ = live(|f| {
+                self.full_off(f);
+                f.screen.hide(&mut f.film.port().regs);
+            });
+            self.give_back(gfx);
+        }
+        self.each = each;
         if !gfx.lend_plane(true) {
             return false;
         }
@@ -689,9 +710,10 @@ impl Side {
         let Some(c) = self.client else {
             return false;
         };
+        let mut lent = 0;
         for round in 0..2 {
             while self.n < FRAMES
-                && let Ok(at) = gfx.block(c, EACH as u32)
+                && let Ok(at) = gfx.block(c, each as u32)
             {
                 self.blocks[self.n] = at;
                 self.n += 1;
@@ -709,6 +731,7 @@ impl Side {
                         if gfx.free_picture(pc, h).is_ok() {
                             ls.pages_lent |= 1 << i;
                             ls.pages_check = true;
+                            lent += 1;
                         } else {
                             *p = Some((h, k));
                         }
@@ -720,6 +743,15 @@ impl Side {
         if self.n < reel::FEWEST || self.lists == 0 {
             self.give_back(gfx);
             let (free, largest) = gfx.pool_room();
+            if self.reel.no_larger() {
+                // (the smaller again on the next pass)
+                let _ = rp_logln!(
+                    RunLog,
+                    "films: no room for frames of {each} bytes (the pool {free} bytes free, its largest block {largest})"
+                );
+                self.soon = 1;
+                return false;
+            }
             if !core::mem::replace(&mut self.short, true) {
                 let _ = rp_logln!(
                     RunLog,
@@ -737,7 +769,7 @@ impl Side {
         let mut bases = blocks;
         if TWIN {
             for (k, b) in bases.iter_mut().enumerate() {
-                *b = k * EACH;
+                *b = k * each;
             }
         }
         let regs = &mut gfx.two_d().parts().0.regs;
@@ -767,16 +799,23 @@ impl Side {
                         slowest: 0,
                     },
                     blocks,
+                    each,
                     aside: false,
                     lost: None,
                     spent: 0,
                 });
             }
             if let Some(f) = &mut s.live {
-                (f.screen.lists, f.blocks) = (lists, blocks);
+                (f.screen.lists, f.blocks, f.each) = (lists, blocks, each);
             }
         });
-        self.reel.lent(&bases[..self.n], EACH);
+        self.reel.lent(&bases[..self.n], each);
+        let _ = rp_logln!(
+            RunLog,
+            "films: {} frames of {each} bytes lent; the pages lent {lent} pictures; the pool {} bytes free",
+            self.n,
+            gfx.pool_room().0
+        );
         true
     }
 
@@ -786,7 +825,7 @@ impl Side {
     fn give_back(&mut self, gfx: &mut Gfx) {
         if let Some(c) = self.client {
             for &b in &self.blocks[..self.n] {
-                gfx.block_back(c, b, EACH as u32);
+                gfx.block_back(c, b, self.each as u32);
             }
             if self.lists != 0 {
                 gfx.block_back(c, self.lists, LISTS as u32);
@@ -888,7 +927,7 @@ impl Side {
                     disp::graphics_set(regs, &plane, layer, false);
                 }
                 if self.full.is_some() && s.screen.on != Some(laid) {
-                    let at = s.film.port().on_panel(show.at, &s.blocks);
+                    let at = s.film.port().on_panel(show.at, &s.blocks, s.each);
                     s.screen.put(&mut s.film.port().regs, laid, at);
                 }
             }
@@ -913,7 +952,7 @@ impl Side {
             });
         match on {
             Some((show, laid)) if s.screen.on != Some(laid) => {
-                let at = s.film.port().on_panel(show.at, &s.blocks);
+                let at = s.film.port().on_panel(show.at, &s.blocks, s.each);
                 s.screen.put(&mut s.film.port().regs, laid, at);
             }
             None => s.screen.hide(&mut s.film.port().regs),
@@ -1033,7 +1072,7 @@ pub(super) fn pass(
                     s.unhide(ls, card, now);
                 }
                 if s.short && s.reel.wants.opens() {
-                    s.reel.wants.refused("Not enough video memory is free");
+                    s.reel.wants.refused(reel::NO_ROOM);
                 }
             } else if ENGINE.failed() && s.reel.wants.opens() {
                 s.reel.wants.refused("The film player isn't on the card");

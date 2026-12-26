@@ -101,6 +101,20 @@ The look is the owner's (R1111: page B, full screen 1). The build is in
     neither kept nor decoded; the plane, the frames and the decoder's clock
     go back until the app does, which is a seek to the moment heard.
 
+15. **Frames are as large as the film needs** (2026-12-25, kit 20: "Not
+    enough video memory is free" with a few apps open). Kit 20 gave every
+    film frames for 720 x 480: 3.2 MB for a 320 x 132 film that needs 0.7.
+    Now a film gets six frames of 184,320 bytes (320 x 240 either way up,
+    1.1 MB); one known to be larger gets 552,960 each before it is opened,
+    one that turns out larger is opened again in them where it stood, and
+    they stay until the app is left. With no room for five the film says the
+    memory is short; that is not kept on the card, and the next tap asks
+    again. No shared graphics code changed.
+16. **A film is looked at in four frames** (two anchors, one drawn, one
+    shown), so its small picture is learned beside one held up when only
+    five were lent. Kit 20 wanted six: the owner's first visit had room for
+    five, stood there an hour and learned none.
+
 ## Security
 
 A film is untrusted. Every offset is checked against the file and its box;
