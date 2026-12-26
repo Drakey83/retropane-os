@@ -53,6 +53,9 @@ XVID = ["-c:v", "mpeg4", "-bf", "2", "-flags", "+mv4"]
 FILM = [
     ("film-qvga.avi", CARD, "320x240", 24, 192, [*XVID, "-g", "48", "-b:v", "500k"]),
     ("film-vga.mp4", FRACTAL, "640x480", 24, 192, [*XVID, "-g", "48", "-b:v", "1200k"]),
+    # (the owner's own film's size, 2026-12-25, and the next multiple of 16)
+    ("film-wide.avi", CARD, "320x132", 24, 192, [*XVID, "-g", "48", "-b:v", "400k"]),
+    ("film-wide144.avi", CARD, "320x144", 24, 192, [*XVID, "-g", "48", "-b:v", "400k"]),
     ("film-vga30.avi", CARD, "640x480", 30, 150, [*XVID, "-g", "60", "-b:v", "1500k"]),
 ]
 

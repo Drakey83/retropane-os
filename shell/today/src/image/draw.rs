@@ -938,6 +938,8 @@ pub(super) fn frame_pass(
                 // (R877: and the refreshes its fade stepped between)
                 o.1 += steps;
                 o.2 = o.2.max(wait);
+                trace_mark(ls, 10);
+                ls.glide.frame(THREADS.with(|w| *w));
             }
             if !shell.opening_app()
                 && let Some((t0, n, wait)) = ls.app_open.take()
@@ -975,6 +977,9 @@ pub(super) fn frame_pass(
                         fps10 / 10,
                         fps10 % 10
                     );
+                }
+                if let Some((all, wait)) = ls.glide.over() {
+                    glide_line(t0, &all, &wait);
                 }
             }
         }
@@ -1255,6 +1260,43 @@ pub(super) fn trace_print(ls: &Loop<'static>) {
     let _ = writeln!(RunLog);
 }
 
+/// Ticks the film's thread (0) and the sound's (1) have worked, wrapping:
+/// each adds its own, from start to end of a turn: the film's has in it what
+/// the sound's, more urgent, took meanwhile.
+static THREADS: rt::Global<[u32; 2]> = rt::Global::new([0; 2]);
+
+/// Thread `k` worked `ticks`.
+pub(super) fn worked(k: usize, ticks: u32) {
+    THREADS.with(|w| w[k] = w[k].wrapping_add(ticks));
+}
+
+/// An opening's or closing's time by the loop's parts, and its longest wait
+/// for a frame by the same.
+#[inline(never)]
+#[optimize(size)]
+fn glide_line(t0: u64, all: &rp_today::logpace::Spent, wait: &rp_today::logpace::Spent) {
+    use rp_today::logpace::ticks_us;
+    let _ = rp_log!(RunLog, "glide at {t0} ms:");
+    for (s, what) in [
+        (all, " in all, us by the loop's part (0 asleep)"),
+        (wait, "; its longest wait for a frame"),
+    ] {
+        let _ = rp_log!(RunLog, "{what} {} =", ticks_us(s.all));
+        for (k, t) in s.longest::<5>() {
+            if t > 0 {
+                let _ = rp_log!(RunLog, " {k}: {}", ticks_us(t));
+            }
+        }
+        let _ = rp_log!(
+            RunLog,
+            ", the film's thread {} and the sound's {} inside them",
+            ticks_us(s.threads[0]),
+            ticks_us(s.threads[1])
+        );
+    }
+    let _ = rp_logln!(RunLog, "");
+}
+
 /// K9: checkpoint `id` of the loop's pass (0 its start): a stretch of over
 /// 3 ms since the last checkpoint goes into the trace as 10 + `id`, timed
 /// at its start (the next entry is its end), so a long stall names the
@@ -1262,13 +1304,20 @@ pub(super) fn trace_print(ls: &Loop<'static>) {
 /// 20 keys, 21 Bluetooth's input and the battery, 22 Wi-Fi, 23 the decoders
 /// and TLS, 24 the music, 25 the radios to the chime, 26 the organizer and
 /// the card's asks, 27 the system's changes, 28 the pack, 29 the still
-/// screen's work, 30 the relay, 31 the link and the covers. Replay builds
-/// only.
+/// screen's work, 30 the relay, 31 the link and the covers; 9 the film's
+/// part, 10 an opening's frame. The trace in replay builds only; every
+/// build adds them up for an opening's line ([`rp_today::logpace::Glide`]).
 pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
+    let t = rt::ticks();
+    ls.glide.spent(id, t.wrapping_sub(ls.mark_ticks));
+    ls.mark_ticks = t;
+    if id == 0 {
+        ls.glide.pass_threads(THREADS.with(|w| *w));
+    }
     if !REPLAY_REALTIME {
         return;
     }
-    let now = rt::ticks() / 13 * 4;
+    let now = t / 13 * 4;
     let spent = now.wrapping_sub(ls.mark_t);
     if id != 0 && spent > ls.mark_worst.0 {
         ls.mark_worst = (spent, id);

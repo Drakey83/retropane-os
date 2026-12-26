@@ -77,6 +77,10 @@ const SETTINGS: [Setting; 3] = [
 /// The full screen's bar hides this long after the last touch or key (the
 /// third setting's values).
 const HIDE_MS: [u32; 3] = [3_000, 5_000, 10_000];
+/// The page says why there is no full screen this long, over so many of the
+/// film's rows.
+const NOTE_MS: u32 = 6000;
+const NOTE: u16 = 60;
 /// The sound's level on the seek bar goes this long after its last change.
 const SOUND_MS: u32 = 3_000;
 /// The film asked how it stands: while it plays or changes, and else.
@@ -191,6 +195,8 @@ pub struct Videos {
     drag: Option<u16>,
     /// The seek bar shows the sound's level, since then.
     sound: Option<u32>,
+    /// Since when the page says why there is no full screen.
+    noted: Option<u32>,
     volume: u8,
     change: Option<Change>,
     /// The full screen: its bar is up, and the last touch or key.
@@ -237,6 +243,7 @@ pub fn make_in(slot: &mut core::mem::MaybeUninit<Videos>, system: System) -> &mu
         list: List::new(),
         drag: None,
         sound: None,
+        noted: None,
         volume: if system.muted { 0 } else { system.volume },
         change: None,
         full: false,
@@ -423,6 +430,7 @@ impl Videos {
 
     fn begin_full(&mut self) {
         self.full = true;
+        self.noted = None;
         self.wants.full = Some(true);
         (self.drag, self.down, self.sound) = (None, None, None);
         (self.bar_up, self.touched) = (true, self.ms);
@@ -767,6 +775,13 @@ impl Videos {
             self.sound = None;
             return true;
         }
+        if self
+            .noted
+            .is_some_and(|t| self.ms.wrapping_sub(t) > NOTE_MS)
+        {
+            self.noted = None;
+            return true;
+        }
         if self.full
             && self.bar_up
             && self.state.phase == Phase::Playing
@@ -975,14 +990,24 @@ impl Videos {
             r: FILM,
             color: keep(0xFF00_0000),
         });
+        // Over the film's first rows, which it lends while the words stand.
+        let mid = if self.noted.is_some() {
+            FILM.y + 24
+        } else {
+            FILM.y + FILM.h / 2
+        };
+        let why = self.state.why.get();
         let (a, b): (&[u8], &[u8]) = match self.state.phase {
+            _ if self.noted.is_some() && why.starts_with(b"Not enough") => {
+                (why, b"Close an app and try again")
+            }
+            _ if self.noted.is_some() => (why, b""),
             Phase::Failed => (b"This film can't be played", self.state.why.get()),
             Phase::None if self.films.read && !self.films.looking && self.films.n == 0 => {
                 (b"No films on the cards", b"")
             }
             _ => return,
         };
-        let mid = FILM.y + FILM.h / 2;
         let pale = keep(0xFFF0_F2F4);
         kit::centred(f, FILM, mid, cx.fonts.ui, pale, a);
         kit::centred(f, FILM, mid + 26, cx.fonts.label, keep(0xFFB4_BCC8), b);
@@ -1049,6 +1074,8 @@ impl Videos {
             0
         } else if self.menu.is_open() {
             FILM.bottom() - Menu::sheet(0).bottom()
+        } else if self.noted.is_some() {
+            FILM.h - NOTE
         } else {
             FILM.h
         }
@@ -1074,6 +1101,7 @@ impl Videos {
     fn waits(&self) -> bool {
         self.full
             || self.sound.is_some()
+            || self.noted.is_some()
             || self.films.looking
             || !self.known
             || self.asked
@@ -1362,8 +1390,11 @@ impl Program for Videos {
                 }
             }
             if self.full && !s.full && self.wants.full.is_none() {
-                // The shell took the screen back (an alert, a game).
+                // The shell took the screen back (an alert, a game), or
+                // has none to give: then it says why, and the film plays on.
                 self.full = false;
+                self.noted =
+                    (s.phase != Phase::Failed && !s.why.get().is_empty()).then_some(self.ms);
                 return self.reply(false, true);
             }
             if self.full {

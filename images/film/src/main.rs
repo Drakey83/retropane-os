@@ -12,6 +12,9 @@
 //! - on the first film: **held up** (everything for 150 ms, then the
 //!   pictures alone for 900 ms), **sought** in, and **upright and scaled**.
 //!
+//! `RP_FILM=widths` instead asks the display which widths it fetches right
+//! (`widths.rs`).
+//!
 //! `RP_FILM=full` packs the films in; `RP_FILM=small` is the emulator's,
 //! where the decoder's software twin draws (QEMU has no decoder).
 

@@ -14,6 +14,9 @@ use crate::films::ROOM;
 const AVI: &[u8] = include_bytes!("../../../services/video/testdata/small.avi");
 const MP4: &[u8] = include_bytes!("../../../services/video/testdata/small.mp4");
 const EACH: usize = 256 * 96 * 3 / 2;
+/// 160 x 120 (whole blocks: 128 rows), and more than [`EACH`] either way up.
+const BIG: &[u8] = include_bytes!("../../../services/video/testdata/long.avi");
+const LARGE: usize = 256 * 160 * 3 / 2;
 
 type Chip = Twin<Vec<u8>>;
 
@@ -79,6 +82,9 @@ struct Rig {
     /// film came.
     on: Vec<(usize, i64)>,
     look: bool,
+    /// Whether there is memory for larger frames; how often they came.
+    room_for_large: bool,
+    grown: usize,
 }
 
 macro_rules! parts {
@@ -105,15 +111,15 @@ impl Rig {
     }
 
     fn on(sd: (Card, u32), cf: Option<(Card, u32)>) -> Self {
-        let mut reel = Reel::new();
+        let mut reel = Reel::new(&[EACH, LARGE]);
         let bases: Vec<usize> = (0..6).map(|k| k * EACH).collect();
         reel.lent(&bases, EACH);
         Self {
             film: Film::new(
-                Unit::new(Twin::new(vec![0; 6 * EACH])),
+                Unit::new(Twin::new(vec![0; 6 * LARGE])),
                 &[],
                 0,
-                6 * EACH,
+                6 * LARGE,
                 vec![0; WINDOW].leak(),
             ),
             engine: InPlace::new(24 * 1024),
@@ -127,12 +133,22 @@ impl Rig {
             sleep: 0,
             on: vec![],
             look: true,
+            room_for_large: true,
+            grown: 0,
         }
     }
 
     /// Both threads for `ms`.
     fn run(&mut self, ms: u32) {
         for _ in 0..ms {
+            // (as the image's loop lends them)
+            if self.reel.frames == 0 {
+                assert!(self.reel.picture(&self.film).is_none());
+                if self.reel.each() == LARGE && !self.room_for_large {
+                    assert!(self.reel.no_larger());
+                }
+                self.lend(6);
+            }
             if self.sleep <= 0 {
                 match self.film.turn(&mut self.engine, self.us) {
                     Ok(next) => self.sleep = next.sleep.into(),
@@ -144,7 +160,9 @@ impl Rig {
             }
             let mut k = 0;
             let mut p = parts!(self);
-            self.reel.pass(&mut p, true, self.look, &mut || {
+            // (the image's loop has the engine only while it is needed)
+            let ready = self.reel.needs(p.films);
+            self.reel.pass(&mut p, ready, self.look, &mut || {
                 k += 1;
                 k < 4
             });
@@ -182,10 +200,16 @@ impl Rig {
         true
     }
 
+    fn lend(&mut self, frames: usize) {
+        let each = self.reel.each();
+        self.grown += usize::from(each == LARGE);
+        let bases: Vec<usize> = (0..frames).map(|k| k * each).collect();
+        self.reel.lent(&bases, each);
+    }
+
     /// ... and back.
     fn back(&mut self, frames: usize) {
-        let bases: Vec<usize> = (0..frames).map(|k| k * EACH).collect();
-        self.reel.lent(&bases, EACH);
+        self.lend(frames);
         let mut p = parts!(self);
         self.reel.unhide(&mut p);
         self.sleep = 0;
@@ -237,6 +261,26 @@ fn every_film_is_learned_once_and_the_last_one_stands_held_up() {
     again.run(100);
     assert!(again.films.unknown().is_none() && !again.film.is_open());
     assert_eq!(again.sd.unwrap().0.writes, writes);
+}
+
+/// Something moves as the last film is learned (a touch, an answer to the
+/// app): nothing was needed any more, and the film left for the owner
+/// stayed shut under its still picture (emu-videos, 2026-12-25).
+#[test]
+fn the_owners_film_stands_ready_again_whatever_moves_at_the_last_look() {
+    let mut r = Rig::new(&[("a.avi", AVI), ("b.mp4", MP4), ("c.avi", AVI)], None);
+    r.word(Word::Last);
+    while r.films.unknown().is_some() || !r.reel.walked() || !r.films.has_picture(0) {
+        r.look = !r.reel.looking();
+        r.run(1);
+        assert!(r.us < 10_000_000, "never learned");
+    }
+    r.look = false;
+    r.run(50);
+    r.look = true;
+    r.run(500);
+    assert!((0..3).all(|n| r.films.has_picture(n)));
+    assert!(r.film.is_open() && r.reel.still.is_none(), "{}", r.says());
 }
 
 #[test]
@@ -304,6 +348,7 @@ fn a_film_is_left_where_it_was_and_goes_on_there() {
     // Sought while it stands, shown full: the same place, turned.
     r.word(Word::Seek(400));
     r.word(Word::Full(true));
+    r.reel.widen(true, &mut r.film);
     r.run(200);
     let (s, _) = r.reel.picture(&r.film).unwrap();
     assert_eq!((s.time, s.turn), (400_000, Turn::Left));
@@ -431,4 +476,195 @@ fn without_the_installs_card_the_other_ones_films_play() {
     assert!(r.films.is_empty() && r.says().starts_with("- "));
     let mut p = parts!(r);
     assert!(!r.reel.pass(&mut p, true, true, &mut || false), "at rest");
+}
+
+#[test]
+fn a_larger_film_gets_larger_frames_and_the_rest_stay_as_they_were() {
+    let mut r = Rig::new(&[("a.avi", AVI), ("b.avi", BIG)], None);
+    r.look = false;
+    r.run(20);
+    let (small, big) = (r.films.row(0).unwrap(), r.films.row(1).unwrap());
+    r.word(Word::Open(small as u8));
+    r.run(1700);
+    assert!(r.grown == 0 && r.says().starts_with("p "), "{}", r.says());
+    r.word(Word::Seek(5000));
+    r.word(Word::Open(big as u8));
+    r.word(Word::Seek(5000));
+    r.run(1800);
+    assert_eq!(r.grown, 1);
+    assert!(r.says().starts_with("p "), "{}", r.says());
+    let (s, size) = r.reel.picture(&r.film).unwrap();
+    assert!(s.time >= 5_000_000 && size.0 == (160, 120), "{}", s.time);
+    // Turned, and another film after it: the same frames.
+    r.word(Word::Full(true));
+    r.reel.widen(true, &mut r.film);
+    r.run(1700);
+    assert_eq!(r.reel.picture(&r.film).unwrap().0.turn, Turn::Left);
+    r.word(Word::Open(small as u8));
+    r.run(1700);
+    assert!(r.grown == 1 && r.says().starts_with("p "), "{}", r.says());
+    // Left: the usual ones for the next.
+    let mut p = parts!(r);
+    r.reel.leave(&mut p);
+    assert_eq!(r.reel.each(), EACH);
+}
+
+#[test]
+fn with_no_room_for_larger_frames_a_film_says_so_and_the_card_does_not_keep_it() {
+    let mut r = Rig::new(&[("a.avi", AVI), ("b.avi", BIG)], None);
+    r.room_for_large = false;
+    r.look = false;
+    r.run(20);
+    let (small, big) = (r.films.row(0).unwrap(), r.films.row(1).unwrap());
+    r.word(Word::Open(big as u8));
+    r.run(400);
+    assert!(r.says().contains("video memory"), "{}", r.says());
+    assert_eq!(r.films.known(big), Known::NotYet);
+    r.word(Word::Open(small as u8));
+    r.run(1700);
+    assert!(r.says().starts_with("p "), "{}", r.says());
+    // Learned beside the others: refused until the cards are walked again.
+    r.word(Word::Go(false));
+    r.look = true;
+    r.run(1500);
+    assert_eq!(r.films.known(big), Known::No(Why::Size));
+    let mut again = Rig::on(r.sd.take().unwrap(), None);
+    again.look = false;
+    again.run(100);
+    assert_eq!(again.films.known(big), Known::NotYet);
+}
+
+#[test]
+fn a_larger_film_is_learned_while_another_stands_held_up() {
+    let mut r = Rig::new(&[("a.avi", AVI), ("b.avi", BIG)], None);
+    r.look = false;
+    r.run(20);
+    r.word(Word::Open(r.films.row(0).unwrap() as u8));
+    r.run(2100);
+    r.word(Word::Go(false));
+    r.run(30);
+    let (said, on) = (r.says(), r.on.last().unwrap().1);
+    r.look = true;
+    r.run(3000);
+    assert!(r.films.unknown().is_none() && r.grown == 1);
+    let n = r.films.row(1).unwrap();
+    assert!(matches!(r.films.known(n), Known::Plays(a) if a.size == (160, 120)));
+    // The one held up stands where it stood.
+    assert_eq!(r.says(), said);
+    assert_eq!(r.on.last().unwrap().1, on);
+}
+
+#[test]
+fn a_larger_film_heard_alone_is_seen_again_whatever_frames_come_back() {
+    for room in [true, false] {
+        let mut r = Rig::new(&[("b.avi", BIG)], None);
+        r.look = false;
+        r.run(20);
+        r.word(Word::Open(0));
+        r.run(1700);
+        assert!(r.hidden(1000));
+        if !room {
+            r.reel.no_larger();
+        }
+        r.back(6);
+        r.run(1800);
+        if room {
+            assert!(r.says().starts_with("p "), "{}", r.says());
+            // On from where it was heard, not from its start: 0.2 s seen, 1 s
+            // heard, and nobody hears it here for the 1.5 s after a start.
+            let time = r.reel.picture(&r.film).unwrap().0.time;
+            assert!((1_100_000..1_800_000).contains(&time), "{time}");
+        } else {
+            assert!(r.says().contains("video memory"), "{}", r.says());
+        }
+    }
+}
+
+#[test]
+fn with_the_fewest_frames_every_film_is_still_learned() {
+    // (kit 20 on the X51v: room for five; it stood an hour and learned none)
+    let mut r = Rig::new(&[("a.avi", AVI), ("b.mp4", MP4), ("c.avi", AVI)], None);
+    r.reel
+        .lent(&(0..FEWEST).map(|k| k * EACH).collect::<Vec<_>>(), EACH);
+    r.look = false;
+    r.run(20);
+    r.word(Word::Open(r.films.row(0).unwrap() as u8));
+    r.run(2100);
+    r.word(Word::Go(false));
+    r.run(30);
+    let (said, on) = (r.says(), r.on.last().unwrap().1);
+    r.look = true;
+    r.run(1500);
+    assert!(r.films.unknown().is_none(), "a film was never looked at");
+    assert!((0..3).all(|n| r.films.has_picture(n)));
+    // The owner's film stands where it stood, and goes on from there.
+    assert_eq!((r.says(), r.on.last().unwrap().1), (said, on));
+    r.word(Word::Go(true));
+    r.run(2000);
+    assert!(r.says().starts_with("p ") && r.on.last().unwrap().1 > on);
+}
+
+#[test]
+fn a_film_known_to_be_larger_gets_its_frames_before_it_is_opened() {
+    let mut r = Rig::new(&[("b.avi", BIG)], None);
+    r.run(3000);
+    assert!(matches!(r.films.known(0), Known::Plays(a) if a.size == (160, 120)));
+    let mut p = parts!(r);
+    r.reel.leave(&mut p);
+    let grown = r.grown;
+    r.lend(6);
+    r.word(Word::Open(0));
+    let mut p = parts!(r);
+    r.reel.pass(&mut p, true, false, &mut || false);
+    assert!(!r.film.is_open() && r.reel.each() == LARGE);
+    r.run(1700);
+    assert!(
+        r.grown == grown + 1 && r.says().starts_with("p "),
+        "{}",
+        r.says()
+    );
+}
+
+#[test]
+fn memory_free_again_is_asked_for_at_the_next_tap() {
+    let mut r = Rig::new(&[("b.avi", BIG)], None);
+    (r.look, r.room_for_large) = (false, false);
+    r.run(20);
+    r.word(Word::Open(0));
+    r.run(400);
+    assert!(r.says().contains("video memory"), "{}", r.says());
+    r.room_for_large = true;
+    r.word(Word::Open(0));
+    r.run(1700);
+    assert!(r.says().starts_with("p "), "{}", r.says());
+}
+
+#[test]
+fn a_film_is_turned_only_once_the_full_screen_has_its_memory() {
+    let mut r = Rig::new(&[("a.avi", AVI)], None);
+    r.word(Word::Last);
+    r.run(1500);
+    r.word(Word::Open(0));
+    r.run(300);
+    let turn = |r: &Rig| r.reel.picture(&r.film).unwrap().0.turn;
+    // Asked for, nothing there yet: it plays on, upright. (That its
+    // picture moves is `emu-videos`' to see: nothing here plays its sound,
+    // which the pictures go by.)
+    r.word(Word::Full(true));
+    r.run(300);
+    assert!(r.says().starts_with("p "), "{}", r.says());
+    assert_eq!(turn(&r), Turn::Upright);
+    // Refused: the app is told, the film as it was.
+    r.reel.narrow(NOT_FULL[0], &mut r.film, r.us);
+    r.run(100);
+    assert!(turn(&r) == Turn::Upright && r.says().ends_with(NOT_FULL[0]));
+    // Given: turned; and the page again.
+    r.word(Word::Full(true));
+    assert!(!r.says().contains(NOT_FULL[0]), "asked again");
+    r.reel.widen(true, &mut r.film);
+    r.run(300);
+    assert_eq!(turn(&r), Turn::Left);
+    r.word(Word::Full(false));
+    r.run(300);
+    assert_eq!(turn(&r), Turn::Upright);
 }

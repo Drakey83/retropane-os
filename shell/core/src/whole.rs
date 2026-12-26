@@ -61,6 +61,18 @@ impl Shell {
         self.film_front() && !self.opening_app() && (self.whole() || !self.overlay_up())
     }
 
+    /// Its list has moved on and it was not told: a tick of its clock, on
+    /// which it asks how things stand. It may be at rest, asking nothing.
+    /// Whether one was set.
+    pub fn film_news(&mut self) -> bool {
+        let at_rest = self.film_front() && self.prog_anim.is_none();
+        if at_rest {
+            // (as often as it asks at most: `rp_app_videos`' LOOK_MS)
+            self.prog_anim = Some(self.now.wrapping_add(200));
+        }
+        at_rest
+    }
+
     /// Someone is watching: standby's wait begins again.
     pub fn watched(&mut self) {
         self.last_input = self.now;
@@ -166,6 +178,41 @@ mod tests {
         s.input(Input::PenDown { x: 20, y: 10 });
         s.input(Input::PenUp { x: 20, y: 10 });
         assert!(s.menu_open());
+    }
+
+    /// Videos at rest hears that its list moved on, once a call, and only
+    /// in front (its list's pictures stayed black: emu-videos, 2026-12-25).
+    #[test]
+    fn a_film_app_at_rest_is_told_of_news() {
+        struct Rests;
+        impl rp_app::Program for Rests {
+            fn title(&self) -> &'static str {
+                "Videos"
+            }
+            fn softkeys(&self) -> (&'static str, &'static str) {
+                ("Back", "")
+            }
+            fn draw(&mut self, _: &mut Frame, _: &Ctx) {}
+            fn event(&mut self, _: Event, _: &Ctx) -> Reply {
+                Reply::Nothing
+            }
+        }
+        let mut s = crate::tests::shell(true);
+        s.use_programs(true);
+        s.open_program_n(rp_app::system::VIDEOS, Box::leak(Box::new(Rests)));
+        s.end_opening();
+        crate::tests::drawn(&mut s);
+        let _ = s.tick(10_000);
+        assert_eq!(s.prog_anim, None, "at rest");
+        assert!(s.film_news());
+        let _ = s.tick(10_100);
+        assert!(!s.film_news());
+        assert_eq!(s.prog_anim, Some(10_200), "one, not put off");
+        let _ = s.tick(10_200);
+        assert_eq!(s.prog_anim, None, "had, and at rest again");
+        s.input(Input::Key(Key::Home));
+        assert!(!s.film_news());
+        assert_eq!(s.prog_anim, None, "minimized");
     }
 
     /// R1111 (the owner 2026-12-25: "minimized it should keep playing

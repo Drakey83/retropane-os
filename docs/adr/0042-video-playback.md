@@ -101,6 +101,36 @@ The look is the owner's (R1111: page B, full screen 1). The build is in
     neither kept nor decoded; the plane, the frames and the decoder's clock
     go back until the app does, which is a seek to the moment heard.
 
+15. **Frames are as large as the film needs** (2026-12-25, kit 20: "Not
+    enough video memory is free" with a few apps open). Kit 20 gave every
+    film frames for 720 x 480: 3.2 MB for a 320 x 132 film that needs 0.7.
+    Now a film gets six frames of 184,320 bytes (320 x 240 either way up,
+    1.1 MB); one known to be larger gets 552,960 each before it is opened,
+    one that turns out larger is opened again in them where it stood, and
+    they stay until the app is left. With no room for five the film says the
+    memory is short; that is not kept on the card, and the next tap asks
+    again. No shared graphics code changed.
+16. **A film is looked at in four frames** (two anchors, one drawn, one
+    shown), so its small picture is learned beside one held up when only
+    five were lent. Kit 20 wanted six: the owner's first visit had room for
+    five, stood there an hour and learned none.
+17. **Full screen: its memory first, then the turn** (2026-12-25, kit 20:
+    a garbled picture, the sound going on). The bar's plane is 737,280
+    bytes. Kit 20 turned the film at the tap, and where that plane was
+    refused the page's went on reading an upright film out of frames drawn
+    on their side, with no line in the log. Now the plane comes first (the
+    pages not shown lend their pictures if need be), the film is turned
+    only once it is there, and the page's plane is off before a turned
+    picture is up. Refused, the film stays on the page as it was, and each
+    asking logs what was free and what was given. That kit
+    20's plane was refused is worked out from its log (no line of the bar's
+    slide), not seen. Decision 15 alone may not have been enough: by the
+    log's figures 2.5 minutes later, about 678 KB would have been left.
+    The page says a refusal for 6 seconds over the film's top rows, the film
+    playing on below. With nothing left to lend, a film's sixth frame gives
+    way to the bar: on the PC five play with no late picture, and after a
+    hold-up of the player catch up a picture (40 ms) later than six.
+
 ## Security
 
 A film is untrusted. Every offset is checked against the file and its box;

@@ -6,7 +6,9 @@
 //! `RP_FILM=small`: the engine's two test films, for the emulator, drawn
 //! by the decoder's twin; `chip`: the same two sent to the chip itself (in
 //! the emulator, which has none: that it gives up cleanly). Unset: no films (what CI builds, no ffmpeg
-//! needed).
+//! needed). `widths`: `target/clips/film-wide*` turned the other way, as the
+//! player's full screen has it, then the display's widths (`widths.rs`).
+//! `widths-small`: one of the engine's test films instead, for the emulator.
 
 use std::{env, fmt::Write, fs, path::Path};
 
@@ -19,20 +21,22 @@ use rp_video::{
 };
 
 const SMALL: [&str; 2] = ["small.avi", "small.mp4"];
+/// Of the owner's film's size, and of the next multiple of 16.
+const WIDTHS: [&str; 2] = ["film-wide.avi", "film-wide144.avi"];
 const FULL: [&str; 3] = ["film-qvga.avi", "film-vga.mp4", "film-vga30.avi"];
 /// As the image's.
 const EACH: usize = 0x0009_0000;
 const FRAMES: usize = 6;
 
 /// Every picture's number, the film turned.
-fn pictures(film: &[u8]) -> Vec<u32> {
+fn pictures(film: &[u8], turn: Turn) -> Vec<u32> {
     let mut file = film;
     let mut room = vec![0; ROOM];
     let clip = Clip::open(&mut file, &mut room).expect("a film");
     let mut decoder = Box::new(Decoder::new());
     let mut ring = vec![0; 512 * 1024];
     let bases: Vec<usize> = (0..FRAMES).map(|k| k * EACH).collect();
-    let mut player = Player::new(clip, &mut decoder, &mut ring, &bases, EACH, Turn::Right)
+    let mut player = Player::new(clip, &mut decoder, &mut ring, &bases, EACH, turn)
         .expect("a film the decoder takes");
     let mut unit = Unit::new(Twin::new(vec![0; FRAMES * EACH]));
     let mut sums = Vec::new();
@@ -64,11 +68,16 @@ fn main() {
     let (from, names) = match which.as_str() {
         "" => ("", &[][..]),
         "small" | "chip" => ("../../services/video/testdata", &SMALL[..]),
+        // (one: the widths have a pattern of their own)
+        "widths-small" => ("../../services/video/testdata", &SMALL[..1]),
+        "widths" => ("../../target/clips", &WIDTHS[..]),
         _ => ("../../target/clips", &FULL[..]),
     };
+    let widths = which.starts_with("widths");
+    let turn = if widths { Turn::Left } else { Turn::Right };
     let mut list = format!(
-        "/// The emulator's build: the twin draws, straight into the 2700G's memory.\nconst TWIN: bool = {};\nstatic FILMS: &[Film] = &[",
-        which == "small"
+        "/// The emulator's build: the twin draws, straight into the 2700G's memory.\nconst TWIN: bool = {};\n/// The display's widths are asked about, in place of the switch-on.\nconst WIDTHS: bool = {widths};\n/// How the films' pictures were turned for their sums.\nconst SUMMED: Turn = Turn::{turn:?};\nstatic FILMS: &[Film] = &[",
+        which.ends_with("small")
     );
     for name in names {
         let path = Path::new(&dir).join(from).join(name);
@@ -76,7 +85,7 @@ fn main() {
         let path = fs::canonicalize(&path).unwrap_or_else(|e| {
             panic!("{}: {e} (python tools/video/clips.py film)", path.display())
         });
-        let sums = pictures(&fs::read(&path).expect("read above"));
+        let sums = pictures(&fs::read(&path).expect("read above"), turn);
         let _ = write!(
             list,
             "Film {{ name: {name:?}, bytes: include_bytes!({path:?}), sums: &{sums:?} }},"

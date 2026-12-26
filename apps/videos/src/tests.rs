@@ -638,3 +638,21 @@ fn a_garbled_answer_changes_nothing() {
 }
 
 const MOST_FILMS: usize = films::MOST;
+
+#[test]
+fn a_full_screen_that_cant_be_had_says_so_while_the_film_plays_on() {
+    let mut r = Rig::opened();
+    r.full();
+    let why = "Not enough video memory free for full screen";
+    r.state = std::format!("p 2 292000 760000 0 7\n{why}");
+    r.wait(600);
+    assert!(!r.app.whole());
+    let w = r.words();
+    assert!(w.contains(&why.into()), "{w:?}");
+    assert!(w.contains(&"Close an app and try again".into()));
+    assert!(r.said.contains(&std::format!("room {}", FILM.h - NOTE)));
+    // Gone by itself, though the shell's answer still has it.
+    r.wait(NOTE_MS + 600);
+    assert!(!r.words().contains(&why.into()));
+    assert_eq!(r.said.last().unwrap(), &std::format!("room {}", FILM.h));
+}

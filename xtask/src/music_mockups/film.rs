@@ -791,23 +791,39 @@ pub(crate) fn full(way: u8) -> Vec<u8> {
 /// films, for the compare with the pages picked.
 struct App {
     app: &'static mut rp_app_videos::Videos,
+    /// The full screen asked for on the first draw, and refused.
+    refuse: bool,
+    /// Why there is no full screen, as the shell answers it.
+    why: &'static str,
+    /// The rows of the film's place the app leaves the film, its last ones.
+    room: u16,
 }
 
 impl App {
     fn new() -> Self {
         let slot = Box::leak(Box::new_uninit());
         let app = rp_app_videos::make_in(slot, rp_app::system::System::DEFAULT);
-        Self { app }
+        Self {
+            app,
+            refuse: false,
+            why: "",
+            room: rp_app_videos::FILM.h,
+        }
     }
 
     fn answer(&mut self, full: bool, cx: &Ctx) {
         use rp_app::Program as _;
         for _ in 0..40 {
             let (asked, body) = if self.app.player_waits() {
-                let _ = self.app.player_ask();
+                if let Some(a) = self.app.player_ask()
+                    && let Some(n) = String::from_utf8_lossy(a.arg.get()).strip_prefix("room ")
+                {
+                    self.room = n.parse().unwrap();
+                }
+                let why = self.why;
                 (
                     true,
-                    format!("p 0 292000 760000 {} 1", u8::from(full)).into_bytes(),
+                    format!("p 0 292000 760000 {} 1{why}", u8::from(full)).into_bytes(),
                 )
             } else if let Some(a) = self.app.card_ask() {
                 let body = match a.what {
@@ -862,9 +878,26 @@ impl rp_app::Program for App {
     }
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.answer(false, cx);
+        if std::mem::take(&mut self.refuse) {
+            self.app
+                .event(rp_app::Event::Key(rp_app::Key::SoftRight), cx);
+            self.why = "\nNot enough video memory free for full screen";
+            self.answer(false, cx);
+        }
         self.app.draw(f, cx);
-        // where the display's own plane lays it
-        film(f, 0, T, rp_app_videos::FILM);
+        // (what the drawing says to the player: the rows it leaves the film)
+        self.answer(false, cx);
+        // where the display's own plane lays it, cut from its top
+        let r = rp_app_videos::FILM;
+        let cut = r.h - self.room;
+        for (from, to) in [(cut, r.h / 2), (r.h / 2, r.h)] {
+            image(
+                f,
+                r.x,
+                r.y + from,
+                film_part(0, T, r.w, r.h, from, to - from),
+            );
+        }
     }
     fn event(&mut self, _: rp_app::Event, _: &Ctx) -> rp_app::Reply {
         rp_app::Reply::Nothing
@@ -1006,6 +1039,17 @@ pub(super) fn mocks() -> Vec<Mock> {
                 super::still();
                 s.set_appearance(look);
                 crate::app_mockups::open(s, App::new());
+            }),
+        });
+        all.push(Mock {
+            name: Box::leak(format!("film-refused{suffix}").into_boxed_str()),
+            what: "R1111: the Videos app, the full screen asked for and refused its memory",
+            prepare: Box::new(move |s| {
+                super::still();
+                s.set_appearance(look);
+                let mut app = App::new();
+                app.refuse = true;
+                crate::app_mockups::open(s, app);
             }),
         });
         for (name, what, draw) in looks {

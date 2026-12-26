@@ -39,9 +39,17 @@ pub const TOP_UP: usize = 4;
 
 /// The parts the loop refills in a pass with `ahead` of them left: two while
 /// a song just begun catches up, then [`TOP_UP`] at a time.
+///
+/// `opening`, an app's window on its way: none while [`SAFE`] are left, then
+/// one. A full ring lasts 743 ms and an opening some 350, so the sound needs
+/// nothing in it; its four parts together were a frame and a half of every
+/// sixth one, and a film's sound begun again as Videos closed took two a
+/// pass (R1155: 5.7 fps on the X51v, kit 20).
 #[must_use]
-pub const fn share(ahead: usize) -> usize {
-    if ahead > PARTS - TOP_UP {
+pub const fn share(ahead: usize, opening: bool) -> usize {
+    if opening && ahead > LOW {
+        (ahead <= SAFE) as usize
+    } else if ahead > PARTS - TOP_UP {
         0
     } else if ahead > PARTS - 2 * TOP_UP || ahead <= LOW {
         TOP_UP
@@ -57,6 +65,30 @@ mod tests {
     /// A part's length in microseconds (1,024 frames at 44.1 kHz).
     const PART_US: u64 = 23_220;
 
+    /// An opening of 400 ms leaves a full ring alone from its first frame to
+    /// its last, and takes two parts of one about to be topped up; a song
+    /// just begun still never falls to where the sound thread has to step in.
+    #[test]
+    fn an_opening_decodes_nothing_a_full_ring_can_do_without() {
+        for (from, most) in [(PARTS, 0), (PARTS - TOP_UP, 2), (PRE, 24)] {
+            let (mut next, mut made) = (from % PARTS, 0);
+            for k in 1..=50u64 {
+                // passes 8 ms apart, 400 ms of them
+                let cur = (k * 8_000 / PART_US) as usize % PARTS;
+                let had = ahead(next, cur);
+                assert!(had > LOW, "{from}: {had} left");
+                let n = share(had, true);
+                assert!(n <= 1);
+                (next, made) = ((next + n) % PARTS, made + n);
+            }
+            assert!(made <= most, "{from}: {made} made");
+            // the first pass after it goes on as before
+            let had = ahead(next, (400_000 / PART_US) as usize);
+            assert!(share(had, false) > 0);
+        }
+        assert_eq!(share(LOW, true), TOP_UP);
+    }
+
     /// The loop's passes `pass` us apart from the first note on: the fewest
     /// parts ever ahead, and how many passes until the ring was full.
     fn played(pass: u64) -> (usize, Option<usize>) {
@@ -65,7 +97,7 @@ mod tests {
             let cur = (k * pass / PART_US) as usize % PARTS;
             let had = ahead(next, cur);
             least = least.min(had);
-            let mut n = share(had);
+            let mut n = share(had, false);
             while next != cur && n > 0 {
                 next = (next + 1) % PARTS;
                 n -= 1;
