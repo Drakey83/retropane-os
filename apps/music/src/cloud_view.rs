@@ -101,15 +101,16 @@ impl<H: Host> View<'_, H> {
     /// The search's field and the kinds it looks for; where its rows begin.
     fn cloud_search(&mut self, f: &mut Frame, cx: &Ctx, c: &Cloud, x: u16, w: u16) -> u16 {
         let field = Rect::new(x, 0, w, 44);
-        if let Some(r) = self.cloud_key(f, cx, field, Target::CloudType, c.typing) {
-            let mut b = [0u8; 48];
-            let n = join(&mut b, &[c.find.get(), if c.typing { b"_" } else { b"" }]);
-            let (word, ink) = if c.find.get().is_empty() && !c.typing {
-                (&b"Tap to search"[..], DIM)
-            } else {
-                (&b[..n], kit::TEXT)
-            };
-            kit::fitted(f, r.x + 14, r.y + 28, cx.fonts.ui, ink, word, r.w - 28);
+        if let Some(r) = self.cloud_key(f, cx, field, Target::CloudType, false) {
+            rp_app::typed::Typed {
+                r: Rect::new(r.x + 8, r.y + 2, r.w - 16, r.h - 4),
+                words: c.find.get(),
+                hint: b"Tap to search",
+                on: c.typing,
+                black: false,
+                word: None,
+            }
+            .draw(f, cx.fonts, cx.look.light);
         }
         let n = FINDS.len() as u16;
         let kw = (w - 6 * (n - 1)) / n;

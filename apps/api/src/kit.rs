@@ -72,11 +72,13 @@ pub fn row_key(f: &mut Frame, cx: &Ctx, r: Rect, st: KeyState) {
 /// The arrow that says there is more: 18 px wide about `x`, its top at
 /// `y`; down for what opens, up for what closes.
 pub fn arrow(f: &mut Frame, x: u16, y: u16, down: bool, color: Argb) {
-    for k in 0..9u16 {
-        let dy = if down { k / 2 } else { 4 - k / 2 };
-        for x in [x - 9 + k, x + 8 - k] {
+    // (a step's two columns are one tint: the frame holds 256 commands)
+    for k in 0..5u16 {
+        let dy = if down { k } else { 4 - k };
+        let w = if k < 4 { 3 } else { 2 };
+        for x in [x - 9 + 2 * k, x + 10 - w - 2 * k] {
             f.push(Cmd::Tint {
-                r: Rect::new(x, y + dy, 2, 3),
+                r: Rect::new(x, y + dy, w, 3),
                 color,
             });
         }
@@ -625,6 +627,34 @@ pub fn fitted(f: &mut Frame, x: u16, y: u16, font: &'static Font, c: Argb, s: &[
     buf[..n].copy_from_slice(&s[..n]);
     buf[n..n + 2].copy_from_slice(b"..");
     f.text(x, y, font, c, &buf[..n + 2]);
+}
+
+/// Words typed into `r` on the page's glass ([`crate::typed`], the one
+/// typing field): `hint` while there are none, `on` while typed in.
+pub fn typed(f: &mut Frame, cx: &Ctx, r: Rect, words: &[u8], hint: &[u8], on: bool) {
+    typed_words(f, cx, r, words, hint, on, &|_| None);
+}
+
+/// [`typed`], a word its own color where `word` (told where it starts)
+/// gives one: what a line's reader understood.
+pub fn typed_words(
+    f: &mut Frame,
+    cx: &Ctx,
+    r: Rect,
+    words: &[u8],
+    hint: &[u8],
+    on: bool,
+    word: &dyn Fn(usize) -> Option<Argb>,
+) {
+    crate::typed::Typed {
+        r: Rect::new(r.x + 8, r.y, r.w.saturating_sub(16), r.h),
+        words,
+        hint,
+        on,
+        black: false,
+        word: Some(word),
+    }
+    .draw(f, cx.fonts, cx.look.light);
 }
 
 /// How far (px) a tap that touches no target may be from one and still

@@ -237,47 +237,27 @@ impl<H: Host> View<'_, H> {
                 Target::Url
             });
             self.s.spot_at(field, h);
-            if let Some(s) = self.s.screen(field) {
-                let st = match self.s.state(h) {
-                    KeyState::Rest if self.m.typing_url => KeyState::On,
-                    st => st,
+            if let Ok(y) = u16::try_from(top + i32::from(field.y)) {
+                let s = Rect::new(field.x, y - 2, field.w, field.h + 4);
+                if self.s.state(h) != KeyState::Rest {
+                    kit::key(f, cx, s, self.s.state(h));
+                }
+                self.sign_at(f, cx, Rect::new(s.x, s.y, 32, s.h));
+                let (words, hint) = if self.m.address {
+                    (self.m.url.get(), &b"A station's address: http://..."[..])
+                } else {
+                    (self.m.find.get(), &b"A station, a genre or a place"[..])
                 };
-                kit::key(f, cx, s, st);
+                rp_app::typed::Typed {
+                    r: Rect::new(s.x + 32, s.y, s.w - 32, s.h),
+                    words,
+                    hint,
+                    on: self.m.typing_url,
+                    black: true,
+                    word: None,
+                }
+                .draw(f, cx.fonts, cx.look.light);
             }
-            let mut shown = [0u8; 201];
-            let u = if self.m.address {
-                self.m.url.get()
-            } else {
-                self.m.find.get()
-            };
-            shown[..u.len()].copy_from_slice(u);
-            let mut k = u.len();
-            if self.m.typing_url {
-                shown[k] = b'_';
-                k += 1;
-            }
-            let (line, ink) = if k == 0 {
-                (
-                    if self.m.address {
-                        &b"A station's address: http://..."[..]
-                    } else {
-                        &b"A station, a genre or a place"[..]
-                    },
-                    kit::keep(0xFFCC_D3DA),
-                )
-            } else {
-                (&shown[k.saturating_sub(30)..k], ink)
-            };
-            crate::shared::fitted(
-                f,
-                top,
-                field.x + 10,
-                26,
-                cx.fonts.ui,
-                ink,
-                line,
-                field.w - 20,
-            );
             // the search let go
             let h = H::of(Target::Band(255));
             self.s.spot_at(find, h);

@@ -96,6 +96,14 @@ pub const fn tab_rect(k: usize) -> Rect {
     Rect::new(BAR.x + 2 + k as u16 * TAB_W, BAR.y, TAB_W, BAR.h)
 }
 
+/// Where the search's bar stands: the tabs' place, or on the keyboard while
+/// that is up (it covered the bar whole: R1140). The shell clips the page
+/// to what the keyboard leaves of it.
+pub(crate) fn bar_at(f: &Frame) -> Rect {
+    let foot = f.clip_now().bottom().min(BAR.bottom() + 4);
+    Rect::new(BAR.x, foot - 4 - BAR.h, BAR.w, BAR.h)
+}
+
 /// The lit part of a key that fills the bar.
 pub(crate) const fn lit_in(r: Rect) -> Rect {
     Rect::new(r.x + 2, r.y + 4, r.w - 4, r.h - 8)
@@ -117,11 +125,12 @@ impl<H: Host> View<'_, H> {
 
     /// The tabs and the search key, or the field while a search is on.
     pub fn tab_bar(&mut self, f: &mut Frame, cx: &Ctx) {
-        black_glass(f, cx, BAR);
         if self.finding() {
+            black_glass(f, cx, bar_at(f));
             self.find_bar(f, cx);
             return;
         }
+        black_glass(f, cx, BAR);
         for (k, word) in WORDS.iter().enumerate() {
             let r = tab_rect(k);
             let t = TABS.get(k + 1).copied();
@@ -141,6 +150,11 @@ impl<H: Host> View<'_, H> {
         if self.s.state(h) != KeyState::Rest {
             kit::key(f, cx, lit_in(FIND), self.s.state(h));
         }
+        self.sign_at(f, cx, FIND);
+    }
+
+    /// The looking glass in the middle of `r`, painted as it first shows.
+    pub(crate) fn sign_at(&mut self, f: &mut Frame, cx: &Ctx, r: Rect) {
         let n = SIGN as u16;
         if self.m.sign.is_none()
             && let Some(pics) = cx.pics
@@ -151,8 +165,8 @@ impl<H: Host> View<'_, H> {
         }
         if let Some(pic) = self.m.sign {
             f.push(Cmd::Pic {
-                x: FIND.x + (FIND.w - n) / 2,
-                y: (FIND.y + (FIND.h - n) / 2) as i16,
+                x: r.x + (r.w - n) / 2,
+                y: (r.y + (r.h - n) / 2) as i16,
                 pic,
             });
         }
@@ -160,45 +174,30 @@ impl<H: Host> View<'_, H> {
 
     /// What is searched for, and the cross that lets it go.
     fn find_bar(&mut self, f: &mut Frame, cx: &Ctx) {
-        let field = Rect::new(BAR.x + 4, BAR.y + 4, BAR.w - 56, BAR.h - 8);
+        let bar = bar_at(f);
+        let find = Rect::new(FIND.x, bar.y, FIND.w, FIND.h);
+        let field = Rect::new(bar.x + 4, bar.y + 2, bar.w - 56, bar.h - 4);
         let h = H::of(Target::Search);
         self.s.dots.add(field, h);
-        let st = match self.s.state(h) {
-            KeyState::Rest if self.m.searching => KeyState::On,
-            st => st,
-        };
-        kit::key(f, cx, field, st);
-        let mut b = [0u8; 64];
-        let q = &self.m.query[..self.m.query_n];
-        let n = join(&mut b, &[q, if self.m.searching { b"_" } else { b"" }]);
-        // The bar is black glass in both looks and the chosen field blue;
-        // at rest the field is the look's own key, white in the light look,
-        // where the bar's pale ink read 1.6:1 (R1211).
-        let (strong, faint) = match st {
-            KeyState::On => (INK, FAINT),
-            _ => (kit::TEXT, kit::DIM),
-        };
-        let (word, ink) = if self.m.query_n == 0 {
-            (&b"Songs, artists, albums"[..], faint)
-        } else {
-            (&b[..n], strong)
-        };
-        let w = field.w - 24;
-        kit::fitted(f, field.x + 12, field.y + 23, cx.fonts.ui, ink, word, w);
-        let h = H::of(Target::FindEnd);
-        self.s.dots.add(FIND, h);
         if self.s.state(h) != KeyState::Rest {
-            kit::key(f, cx, lit_in(FIND), self.s.state(h));
+            kit::key(f, cx, field, self.s.state(h));
         }
-        let (x, y) = (FIND.x + FIND.w / 2, FIND.y + FIND.h / 2 - 7);
-        for k in 0..15u16 {
-            for x in [x - 7 + k, x + 7 - k] {
-                f.push(Cmd::Tint {
-                    r: Rect::new(x - 1, y + k, 3, 1),
-                    color: INK,
-                });
-            }
+        self.sign_at(f, cx, Rect::new(field.x, field.y, 32, field.h));
+        rp_app::typed::Typed {
+            r: Rect::new(field.x + 32, field.y, field.w - 32, field.h),
+            words: &self.m.query[..self.m.query_n],
+            hint: b"Songs, artists, albums",
+            on: self.m.searching,
+            black: true,
+            word: None,
         }
+        .draw(f, cx.fonts, cx.look.light);
+        let h = H::of(Target::FindEnd);
+        self.s.dots.add(find, h);
+        if self.s.state(h) != KeyState::Rest {
+            kit::key(f, cx, lit_in(find), self.s.state(h));
+        }
+        kit::centred(f, find, find.y + 27, cx.fonts.ui, INK, b"X");
     }
 
     /// The player that never leaves: the song's cover with its record

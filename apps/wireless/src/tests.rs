@@ -1147,7 +1147,7 @@ fn a_paired_device_is_renamed_through_the_os() {
     for &c in b"Pad" {
         let _ = w.event(Event::Char(c), &ctx());
     }
-    assert!(shows(&mut w, b"PS4Pad_"), "typed in its row");
+    assert!(shows(&mut w, b"PS4Pad"), "typed in its row");
     let _ = w.event(Event::Done, &ctx());
     let mut want = [0u8; 32];
     want[..6].copy_from_slice(b"PS4Pad");

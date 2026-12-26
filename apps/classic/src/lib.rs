@@ -2866,22 +2866,10 @@ impl Home for Classic {
         let iw = p.w - 16;
         // The find line (the beat WM5 and XP lacked).
         let fr = Rect::new(x, p.y + 8, iw, 40);
-        kit::key(
-            f,
-            cx,
-            fr,
-            if self.typing {
-                KeyState::On
-            } else {
-                KeyState::Rest
-            },
-        );
+        kit::key(f, cx, fr, KeyState::Rest);
         self.icon(f, cx, I_SEARCH, 24, fr.x + 8, i32::from(fr.y + 8));
-        if self.find.is_empty() {
-            kit::text(f, fr.x + 40, fr.y + 27, cx.fonts.ui, DIM, b"Type to find");
-        } else {
-            kit::text(f, fr.x + 40, fr.y + 27, cx.fonts.ui, TEXT, self.find.get());
-        }
+        let at = Rect::new(fr.x + 26, fr.y, fr.w - 26, fr.h);
+        kit::typed(f, cx, at, self.find.get(), b"Type to find", self.typing);
         self.shits.add(fr, StartHit::Find);
         let mut y = p.y + 56;
         if !self.find.is_empty() {

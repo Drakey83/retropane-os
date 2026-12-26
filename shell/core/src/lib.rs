@@ -1037,6 +1037,50 @@ fn title_fitted(f: &mut Frame, x: u16, ui: &'static rp_draw::Font, t: &[u8], roo
     f.text(x, 25, ui, TEXT, &b[..n + 3]);
 }
 
+/// [`Target::Keys`]'s picture: a keyboard (its outline, two rows of keys and
+/// the space bar) over a chevron, down or up.
+const KEYS_MARK_W: u8 = 30;
+const KEYS_MARK_H: u8 = 27;
+const fn keys_mark(up: bool) -> [u8; 810] {
+    let mut m = [0u8; 810];
+    let mut i = 0;
+    while i < m.len() {
+        let (x, y) = (i % 30, i / 30);
+        let edge = y < 18 && (x == 0 || x == 29 || y == 0 || y == 17);
+        let row = y == 3 || y == 4 || y == 7 || y == 8;
+        let key = row && x >= 3 && (x - 3) % 5 < 3;
+        let space = (y == 12 || y == 13) && x >= 8 && x < 22;
+        let step = if up { 26 - y as isize } else { y as isize - 22 };
+        let off = x as isize - 15;
+        let tip = y >= 22 && (off == step - 4 || off == 4 - step);
+        if edge || key || space || tip {
+            m[i] = 255;
+        }
+        i += 1;
+    }
+    m
+}
+const fn keys_glyph(cover: &'static [u8]) -> rp_draw::Glyph {
+    rp_draw::Glyph {
+        w: KEYS_MARK_W,
+        h: KEYS_MARK_H,
+        left: 0,
+        top: KEYS_MARK_H as i8,
+        advance: KEYS_MARK_W,
+        cover,
+        sub: 0,
+    }
+}
+static KEYS_MARKS: [[u8; 810]; 2] = [keys_mark(false), keys_mark(true)];
+static KEYS_MARK: Font = Font {
+    line: KEYS_MARK_H,
+    ascent: KEYS_MARK_H,
+    first: 1,
+    glyphs: &[keys_glyph(&KEYS_MARKS[0]), keys_glyph(&KEYS_MARKS[1])],
+    glow: None,
+    glows: false,
+};
+
 /// The Bluetooth rune at `x` (its room's left) in the title bar, 19 px
 /// tall: the upright and its two crossed arrowheads, stepped in 2 px ink
 /// (tints, as the speaker and the battery: a fill would show the wallpaper
@@ -1063,17 +1107,33 @@ fn bt_rune(f: &mut Frame, at: u16, color: Argb, linked: bool) -> u16 {
         ((5, 18), (9, 14)),
         ((9, 14), (1, 5)),
     ];
-    for ((x0, y0), (x1, y1)) in lines {
-        let n = (x1 - x0).abs().max((y1 - y0).abs());
-        for k in 0..=n {
-            let px = x0 + (x1 - x0) * k / n;
-            let py = y0 + (y1 - y0) * k / n;
+    // (dots in one column are one tint: the frame holds 256 commands)
+    let mut run: Option<(i16, i16, i16)> = None;
+    let put = |f: &mut Frame, run: Option<(i16, i16, i16)>| {
+        if let Some((px, top, end)) = run {
             f.push(Cmd::Tint {
-                r: Rect::new(x + px.min(8) as u16, y + py as u16, 2, 2),
+                r: Rect::new(x + px as u16, y + top as u16, 2, (end - top) as u16 + 2),
                 color,
             });
         }
+    };
+    for ((x0, y0), (x1, y1)) in lines {
+        let n = (x1 - x0).abs().max((y1 - y0).abs());
+        for k in 0..=n {
+            let px = (x0 + (x1 - x0) * k / n).min(8);
+            let py = y0 + (y1 - y0) * k / n;
+            run = match run {
+                Some((at, top, end)) if at == px && (py - end).abs() <= 1 => {
+                    Some((at, top.min(py), end.max(py)))
+                }
+                old => {
+                    put(f, old);
+                    Some((px, py, py))
+                }
+            };
+        }
     }
+    put(f, run);
     at
 }
 
@@ -4217,31 +4277,10 @@ impl Shell {
     /// down while it is up, up while it is away.
     fn keys_glyph(&self, f: &mut Frame) {
         let (x, y) = (KEYS.x + (KEYS.w - 30) / 2, KEYS.y + 7);
-        // tinted over the bar, not filled: the theme's text can be
-        // translucent, and a fill would set the wallpaper through it (R755)
-        let mut fill = |x: u16, y: u16, w: u16, h: u16| {
-            f.push(Cmd::Tint {
-                r: Rect::new(x, y, w, h),
-                color: TEXT,
-            });
-        };
-        fill(x, y, 30, 1);
-        fill(x, y + 17, 30, 1);
-        fill(x, y, 1, 18);
-        fill(x + 29, y, 1, 18);
-        for row in 0..2 {
-            for k in 0..6 {
-                fill(x + 3 + 4 * k + k, y + 3 + 4 * row, 3, 2);
-            }
-        }
-        fill(x + 8, y + 12, 14, 2);
-        // the chevron, 9 wide, under the keyboard
-        let (cx, cy) = (x + 15, y + 22);
-        for i in 0..5u16 {
-            let dy = if self.kb_away { 4 - i } else { i };
-            fill(cx - 4 + i, cy + dy, 1, 1);
-            fill(cx + 4 - i, cy + dy, 1, 1);
-        }
+        // (one command: it was 24 of the 256 a frame holds, on the pages the
+        // keyboard already takes 100 of)
+        let mark: &[u8] = if self.kb_away { &[2] } else { &[1] };
+        f.text(x, y + u16::from(KEYS_MARK_H), &KEYS_MARK, TEXT, mark);
     }
 
     /// The softkey bar with labels `(l, r)`.
@@ -5133,7 +5172,8 @@ impl Shell {
         let mut p = self.program.borrow_mut();
         let Some(p) = p.as_mut() else { return };
         // Under the keyboard when one is up (up: not put away, R868).
-        let area = if p.keyboard().is_some() && self.prog_field.is_some() {
+        let keys = p.keyboard().is_some() && self.prog_field.is_some();
+        let area = if keys {
             Rect::new(
                 0,
                 rp_app::CONTENT.y,
@@ -5162,7 +5202,9 @@ impl Shell {
         // ([`Self::floor`]).
         let start = f.len();
         f.clip(Some(area));
+        f.hide_below(keys.then_some(area.bottom()));
         self.owning(|| p.draw(f, &cx));
+        f.hide_below(None);
         self.prog_span
             .set((start as u16, f.len().min(usize::from(u16::MAX)) as u16));
         f.clip(None);

@@ -995,13 +995,27 @@ impl<H: Host> View<'_, H> {
             None if self.by_letter() => super::songs::SONGS_VIEW,
             None => LIST_VIEW,
         };
+        // it ends where the keyboard begins (or the search's bar on it):
+        // nothing is drawn behind the keys, where it filled the frame's
+        // 256 commands and the page lost what came last (R1140)
+        let foot = f.clip_now().bottom();
+        let keys = foot < crate::library::BAR.y;
+        if keys {
+            let on_keys = self.m.detail.is_none() && self.finding();
+            let end = if on_keys {
+                crate::library::bar_at(f).y - 4
+            } else {
+                foot
+            };
+            self.s.view.h = end.min(self.s.view.bottom()).saturating_sub(self.s.view.y);
+        }
         let view = self.s.view;
         self.s.dots.clear();
         // every page's band (the tab's name and the ⋯), Now Playing's too
         // (the owner 2026-12-18: "all full screen apps"); the tabs at the
         // foot over the dock
         self.app_band(f, cx);
-        if !now && self.m.detail.is_none() {
+        if !now && self.m.detail.is_none() && (!keys || self.finding()) {
             self.tab_bar(f, cx);
         }
         self.sleeves_begin();
@@ -1029,6 +1043,9 @@ impl<H: Host> View<'_, H> {
         self.s.list.close(f, cx, view, outer);
         if by_letter {
             self.songs_over(f, cx);
+        }
+        if keys {
+            return tall;
         }
         if !now {
             self.dock(f, cx);
@@ -2405,7 +2422,7 @@ impl<H: Host> View<'_, H> {
         // the ⋯ on every page where nothing of the page lies under it
         // (R864); where something does, the page's own place for it is the
         // owner's pick from R864's sheet
-        let free = self.s.view == OPEN_VIEW
+        let free = self.m.detail.is_some()
             || self
                 .s
                 .dots
@@ -2479,16 +2496,15 @@ impl<H: Host> View<'_, H> {
                 DIM,
                 b"SAVE QUEUE AS PLAYLIST",
             );
-            let mut shown = [0u8; 32];
-            let k = super::join(&mut shown, &[&self.m.pl_name[..self.m.pl_name_n], b"_"]);
-            kit::text(
-                f,
-                r.x + 14,
-                r.y + 58,
-                cx.fonts.ui,
-                kit::painted(cx, super::FOCUS),
-                &shown[..k],
-            );
+            rp_app::typed::Typed {
+                r: Rect::new(r.x + 8, r.y + 30, r.w - 16, 42),
+                words: &self.m.pl_name[..self.m.pl_name_n],
+                hint: b"Its name",
+                on: true,
+                black: false,
+                word: None,
+            }
+            .draw(f, cx.fonts, cx.look.light);
         }
         self.m.menu.key(f, cx);
         let (mut w, mut all) = ([0u8; 40], ACTIONS);

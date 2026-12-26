@@ -1140,12 +1140,7 @@ impl Shell {
 
     /// The field: its text (masked on the key screen) and the caret.
     fn field(&self, f: &mut Frame, masked: bool) {
-        let ui = self.fonts.ui;
         self.glass(f, FIELD, GLASS_LEFT, GLASS_RIGHT);
-        f.push(Cmd::Outline {
-            r: FIELD,
-            color: FOCUS,
-        });
         let typed = &self.typed[..self.typed_n];
         let shown = if masked {
             // Dots, then the last four as typed (to check it).
@@ -1158,18 +1153,15 @@ impl Shell {
         } else {
             Line::new().push(typed)
         };
-        let text = shown.as_bytes();
-        let mut start = 0;
-        while ui.width(&text[start..]) > FIELD.w - 30 {
-            start += 1;
+        rp_app::typed::Typed {
+            r: Rect::new(FIELD.x + 8, FIELD.y, FIELD.w - 16, FIELD.h),
+            words: shown.as_bytes(),
+            hint: b"",
+            on: true,
+            black: false,
+            word: None,
         }
-        let base = FIELD.y + (FIELD.h + u16::from(ui.ascent) * 7 / 10) / 2;
-        f.text(FIELD.x + 12, base, ui, TEXT, &text[start..]);
-        let caret = FIELD.x + 13 + ui.width(&text[start..]);
-        f.push(Cmd::Fill {
-            r: Rect::new(caret, FIELD.y + 8, 2, FIELD.h - 16),
-            color: FOCUS,
-        });
+        .draw(f, &self.program_fonts(), self.light());
     }
 
     /// The keyboard, its pressed key and focus.

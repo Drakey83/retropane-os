@@ -1923,23 +1923,13 @@ impl Contacts {
         let field = SEARCH;
         kit::panel(f, cx, field);
         self.tools_key(f, cx);
-        if self.searching {
-            f.push(rp_app::Cmd::Outline {
-                r: field,
-                color: kit::FOCUS,
-            });
+        let mut hint = [0u8; 32];
+        let mut hn = 0;
+        for &c in b"Search ".iter().chain(&s[..k]) {
+            hint[hn] = c;
+            hn += 1;
         }
-        if q.is_empty() {
-            let mut hint = [0u8; 32];
-            let mut hn = 0;
-            for &c in b"Search ".iter().chain(&s[..k]) {
-                hint[hn] = c;
-                hn += 1;
-            }
-            kit::text(f, field.x + 16, field.y + 27, cx.fonts.ui, DIM, &hint[..hn]);
-        } else {
-            kit::text(f, field.x + 16, field.y + 27, cx.fonts.ui, TEXT, q);
-        }
+        kit::typed(f, cx, field, q, &hint[..hn], self.searching);
         // One continuous list under the search (R414: it turned pages),
         // moved by the stylus and flung: everything below drawn at the
         // list's offset, clipped to its window, the rows outside it
@@ -2577,17 +2567,13 @@ impl Contacts {
             let r = Rect::new(MARGIN, y, WIDE, 44);
             let on = fld == row;
             kit::panel(f, cx, r);
-            if on {
+            let typing = on && self.keyboard().is_some();
+            if on && !typing {
                 kit::focus_ring(f, r);
             }
             let x = r.x + 110;
-            let caret = |f: &mut Frame, x: u16, value: &[u8], room: u16| {
-                let cw = cx.fonts.ui.width(value).min(room);
-                f.push(rp_app::Cmd::Fill {
-                    r: Rect::new(x + cw + 1, r.y + 10, 2, 24),
-                    color: kit::FOCUS,
-                });
-            };
+            // where its words are typed: right of its label
+            let field = Rect::new(r.x + 90, r.y, r.w - 92, r.h);
             match fld {
                 EditField::Favourite => {
                     kit::text(f, r.x + 12, r.y + 28, cx.fonts.label, DIM, b"FAVORITE");
@@ -2661,42 +2647,38 @@ impl Contacts {
                     }
                     let label = &label[..shown_label.len().min(24)];
                     if typing_label {
-                        kit::fitted(
-                            f,
-                            r.x + 12,
-                            r.y + 28,
-                            cx.fonts.label,
-                            TEXT,
-                            &e.label[..e.label_n],
-                            92,
-                        );
-                        caret(f, r.x + 12, &e.label[..e.label_n], 92);
-                    } else {
-                        kit::fitted(
-                            f,
-                            r.x + 12,
-                            r.y + 28,
-                            cx.fonts.label,
-                            tint::CONTACTS,
-                            label,
-                            92,
-                        );
+                        // (the row whole: 92 px hold five large letters)
+                        let hint = b"Its label";
+                        kit::typed(f, cx, r, &e.label[..e.label_n], hint, true);
+                        if self.n_form < self.form_at.len() {
+                            self.form_at[self.n_form] = (r, fld);
+                            self.n_form += 1;
+                        }
+                        continue;
                     }
+                    kit::fitted(
+                        f,
+                        r.x + 12,
+                        r.y + 28,
+                        cx.fonts.label,
+                        tint::CONTACTS,
+                        label,
+                        92,
+                    );
                     let value = &e.value[..e.value_n];
                     let number = phone::format(value, home);
                     let value = if e.phone { number.get() } else { value };
-                    if value.is_empty() {
-                        let hint: &[u8] = if e.phone {
-                            b"Number"
-                        } else {
-                            b"name@example.com"
-                        };
+                    let hint: &[u8] = if e.phone {
+                        b"Number"
+                    } else {
+                        b"name@example.com"
+                    };
+                    if typing {
+                        kit::typed(f, cx, field, value, hint, true);
+                    } else if value.is_empty() {
                         kit::text(f, x, r.y + 29, cx.fonts.ui, kit::alpha(DIM, 0x90), hint);
                     } else {
                         kit::fitted(f, x, r.y + 29, cx.fonts.ui, TEXT, value, r.w - 124);
-                    }
-                    if on && !typing_label {
-                        caret(f, x, value, r.w - 124);
                     }
                 }
                 _ => {
@@ -2718,7 +2700,18 @@ impl Contacts {
                             typed
                         };
                     kit::fitted(f, r.x + 12, r.y + 28, cx.fonts.label, DIM, label, 96);
-                    if value.is_empty() && self.need_name && fld == EditField::First {
+                    let need = value.is_empty() && self.need_name && fld == EditField::First;
+                    if typing {
+                        let mut at = field;
+                        if self.bad_day == Some(fld) {
+                            at.w -= cx.fonts.label.width(b"NOT A DAY") + 14;
+                        }
+                        kit::typed(f, cx, at, value, if need { b"" } else { hint }, true);
+                        if need {
+                            let x = at.x + 22;
+                            kit::text(f, x, r.y + 29, cx.fonts.ui, kit::LATE, b"A name first");
+                        }
+                    } else if need {
                         kit::text(f, x, r.y + 29, cx.fonts.ui, kit::LATE, b"A name first");
                     } else if value.is_empty() {
                         kit::text(f, x, r.y + 29, cx.fonts.ui, kit::alpha(DIM, 0x90), hint);
@@ -2734,9 +2727,6 @@ impl Contacts {
                             kit::LATE,
                             b"NOT A DAY",
                         );
-                    }
-                    if on {
-                        caret(f, x, value, r.w - 124);
                     }
                 }
             }

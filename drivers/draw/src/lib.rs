@@ -1290,6 +1290,8 @@ pub struct Frame {
     /// The contrast dial's setting for the glass panels' art
     /// ([`Self::set_dial`]).
     dial: Option<DialKey>,
+    /// Where what hides the page begins ([`Self::hide_below`]).
+    foot: u16,
 }
 
 impl Default for Frame {
@@ -1316,6 +1318,7 @@ impl Frame {
             streak_look: frost::Streaks::DARK,
             epoch: 0,
             dial: None,
+            foot: u16::MAX,
         }
     }
 
@@ -1338,6 +1341,7 @@ impl Frame {
             streak_look: frost::Streaks::DARK,
             epoch: 0,
             dial: None,
+            foot: u16::MAX,
         })
     }
 
@@ -1499,6 +1503,17 @@ impl Frame {
         self.floor = None;
         self.floor_picture = false;
         self.streak_look = frost::Streaks::DARK;
+        self.foot = u16::MAX;
+    }
+
+    /// Nothing wholly below `y` is taken until this is called again
+    /// (`None`: all of it is); what held before, to put back. A page drawn
+    /// with the keyboard over its foot spent the frame's commands on what
+    /// nobody sees, and lost what it drew last (R1140: Radio, Songs,
+    /// Contacts, Notes and Calendar).
+    pub fn hide_below(&mut self, y: Option<u16>) -> Option<u16> {
+        let was = core::mem::replace(&mut self.foot, y.unwrap_or(u16::MAX));
+        (was != u16::MAX).then_some(was)
     }
 
     /// The glass streaks drawn at the light look's strength or the dark
@@ -1632,6 +1647,21 @@ impl Frame {
     /// Adds a command (ignored once the frame is full: [`Self::overflowed`]).
     #[cfg_attr(feature = "audit", track_caller)]
     pub fn push(&mut self, c: Cmd) {
+        let top = match c {
+            Cmd::Fill { r, .. }
+            | Cmd::HGradient { r, .. }
+            | Cmd::Tint { r, .. }
+            | Cmd::Outline { r, .. }
+            | Cmd::Panel { r, .. } => r.y,
+            Cmd::Image { y, .. } => y,
+            Cmd::Pic { y, .. } | Cmd::Cover { y, .. } | Cmd::Pic16 { y, .. } => {
+                u16::try_from(y).unwrap_or(0)
+            }
+            _ => 0,
+        };
+        if top >= self.foot {
+            return;
+        }
         #[cfg(feature = "audit")]
         if self.n < MAX_CMDS {
             let by = AUDIT_LENT.with(|l| l.borrow_mut().pop_front());
@@ -1650,6 +1680,9 @@ impl Frame {
     /// Stores `text` and adds a run of it (bytes outside printable ASCII
     /// are kept; the font draws only what it has).
     pub fn text(&mut self, x: u16, baseline: u16, font: &'static Font, color: Argb, text: &[u8]) {
+        if text.is_empty() || baseline.saturating_sub(u16::from(font.ascent) + 4) >= self.foot {
+            return;
+        }
         let end = self.tn + text.len();
         let (Some(store), Ok(start), Ok(len)) = (
             self.text.get_mut(self.tn..end),

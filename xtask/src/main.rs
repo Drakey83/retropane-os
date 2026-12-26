@@ -72,6 +72,7 @@ mod taframe;
 #[cfg(test)]
 mod taglines;
 mod trace;
+mod typing;
 mod ui_preview;
 mod usb;
 mod usbbench;
