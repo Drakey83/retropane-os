@@ -1,12 +1,16 @@
 //! `cargo xtask emu-buttons` (R1151): buttons tapped while apps open, on the
 //! OS's own image. A tap that begins and ends inside one long pass of the
-//! OS's loop was lost until then; every one must arrive, and at least one
-//! must have fallen in such a pass, or the run says nothing.
+//! OS's loop was lost until then; every one must arrive.
+//!
+//! That walk alone proves no cure: on the OS from before the fix it lost
+//! none of its 36 taps either (2026-12-26), this emulator's passes being too
+//! short to hold a whole tap. `cargo xtask emu-buttons-slow` ([`slow`])
+//! makes them long and is the before and after.
 //!
 //! Iterate: the usual check presses, waits for the screen to settle and
 //! presses again, so it never meets the bug; ours taps on through each
-//! opening and reads the OS's own counts, so the same check on the OS as it
-//! was fails.
+//! opening, and the slow one reads how many taps arrived off the screen, so
+//! neither OS's own count is taken at its word.
 
 use super::apps::{Hands, card, tap};
 use super::happy::at_rest;
@@ -233,6 +237,151 @@ pub fn buttons(root: &Path) -> Result<(), String> {
     }
     if seen.unwrap_or(0) == 0 {
         return Err("buttons: no tap fell in a busy pass, so nothing was checked".into());
+    }
+    Ok(())
+}
+
+/// The guest's nanoseconds an instruction in [`slow`], as a power of two:
+/// 16 times the other checks' passes, so a tap fits inside one whole.
+const SLOW: &str = "shift=4";
+/// Taps down Start's menu in one round: under the 8 the queue holds.
+const DOWN: usize = 6;
+/// Rounds of them.
+const ROUNDS: usize = 5;
+
+/// `cargo xtask emu-buttons-slow`: quick taps down Start's menu on a slowed
+/// processor, each menu redraw one long pass. How many arrived is read off
+/// the screen: the row lit after a round is matched against the same menu
+/// after 0 to [`DOWN`] slow taps, a second apart. An OS that loses a tap
+/// inside a pass stops short.
+pub fn slow(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    let bin = dir.join("rp-today.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
+    let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let (disk, _) = card(&release, 64 << 20)?;
+    let sd = scratch(root, "buttons-slow-card.img")?;
+    std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let short = std::cell::Cell::new(0usize);
+    let run = || -> Result<(), String> {
+        at_rest(&hands, "buttons-slow-today")?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        // A key moved, then `ms` of the image's own time.
+        let key =
+            |qmp: &mut crate::screen::Qmp, code: &str, down: bool, ms: u64| -> Result<(), String> {
+                let mut mon = crate::screen::Monitor::connect(monitor_port())?;
+                let mut clock = super::audio::GuestClock::start(&mut mon, "buttons slow")?;
+                qmp.key(code, down)?;
+                while clock.ms()? < ms {}
+                Ok(())
+            };
+        // Start's menu opened from Today, and closed again.
+        let mut rows = Vec::new();
+        for taps in 0..=DOWN {
+            for _ in 0..2 {
+                key(&mut qmp, "ret", true, 100)?;
+                key(&mut qmp, "ret", false, 1500)?;
+            }
+            for _ in 0..taps {
+                key(&mut qmp, "down", true, 100)?;
+                key(&mut qmp, "down", false, 900)?;
+            }
+            hands.hold(1500)?;
+            rows.push(hands.dump(&format!("buttons-slow-row{taps}"))?);
+            key(&mut qmp, "f4", true, 100)?;
+            key(&mut qmp, "f4", false, 100)?;
+            at_rest(&hands, "buttons-slow-between")?;
+        }
+        for (i, pair) in rows.windows(2).enumerate() {
+            if super::game::below_bar_differ(&pair[0], &pair[1]) == 0 {
+                return Err(format!("buttons slow: slow tap {} moved no row", i + 1));
+            }
+        }
+        for round in 0..ROUNDS {
+            for _ in 0..2 {
+                key(&mut qmp, "ret", true, 100)?;
+                key(&mut qmp, "ret", false, 1500)?;
+            }
+            // One clock for the round: a new connection a key would hold
+            // each tap longer. When each went down and up, for the log.
+            let mut held = Vec::new();
+            let mut mon = crate::screen::Monitor::connect(monitor_port())?;
+            let mut clock = super::audio::GuestClock::start(&mut mon, "buttons slow")?;
+            for _ in 0..DOWN {
+                for down in [true, false] {
+                    qmp.key("down", down)?;
+                    let at = clock.ms()?;
+                    held.push(at);
+                    while clock.ms()? < at + 12 {}
+                }
+            }
+            drop(mon); // one at a time: the hold opens its own
+            hands.hold(3000)?;
+            let end = hands.dump(&format!("buttons-slow-round{round}"))?;
+            let off: Vec<usize> = rows
+                .iter()
+                .map(|r| super::game::below_bar_differ(r, &end))
+                .collect();
+            let kept = (0..=DOWN).min_by_key(|&k| off[k]).unwrap_or(0);
+            eprintln!(
+                "    buttons slow: round {round}: {DOWN} taps, {kept} kept, {} lost (pixels off the menu after 0 to {DOWN} slow taps: {off:?}; down and up at {held:?} ms)",
+                DOWN - kept
+            );
+            // no row it stands clearly on: the reading says nothing
+            if off.iter().filter(|&&o| o <= off[kept]).count() != 1 {
+                return Err(format!("buttons slow: round {round}'s row can't be told"));
+            }
+            short.set(short.get() + DOWN - kept);
+            key(&mut qmp, "f4", true, 100)?;
+            key(&mut qmp, "f4", false, 100)?;
+            at_rest(&hands, "buttons-slow-between")?;
+        }
+        let entries = Shell::menu_entries(true, false);
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        hands.hold(2000)?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(entries - 1)))?;
+        hands.hold(3000)
+    };
+    let out = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &["-icount", SLOW],
+            input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
+            during: Some(&run),
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(1800),
+        },
+    )?;
+    let (all, lost) = (DOWN * ROUNDS, short.get());
+    eprintln!(
+        "    buttons slow: {all} quick taps: {} kept, {lost} lost",
+        all - lost
+    );
+    let log = out.rsplit_once("RPL LOG").map_or(&out[..], |(_, l)| l);
+    let kept = dir.join("buttons-slow-runlog.txt");
+    std::fs::write(&kept, log).map_err(|e| format!("{}: {e}", kept.display()))?;
+    if crashed(log) {
+        return Err(format!("buttons slow: the image crashed:{log}"));
+    }
+    eprintln!(
+        "    buttons slow: the OS's own count, one a scan at most before the fix: {:?}; the pen's thread saw {:?} changes",
+        after(log, "button taps missed between scans "),
+        after(log, " looks, ")
+    );
+    if lost > 0 {
+        return Err(format!("buttons slow: {lost} of {all} taps lost"));
     }
     Ok(())
 }
