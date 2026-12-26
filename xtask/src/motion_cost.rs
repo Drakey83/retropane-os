@@ -1153,7 +1153,7 @@ mod stale {
 
     /// `app` open, `steps` played (an input, or a tick alone, and whether
     /// something of the shell's own is marked): every frame alike.
-    fn walk(name: &str, app: rp_app_music::MusicApp, steps: &[(Option<Input>, bool)]) {
+    fn walk(name: &str, app: impl rp_app::Program + 'static, steps: &[(Option<Input>, bool)]) {
         let wall = vec![0u8; 480 * 640 * 2];
         let (mut a, mut b) = (Rig::new(&wall), Rig::new(&wall));
         let mut shell =
@@ -1223,6 +1223,46 @@ mod stale {
         rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT)
     }
 
+    /// The Music app with its player answering each second, up to 60 ms
+    /// late, as the X51v's does: without it the song stands still 1.5 s in.
+    struct Sung {
+        app: rp_app_music::MusicApp,
+        next: u32,
+    }
+
+    impl rp_app::Program for Sung {
+        fn title(&self) -> &'static str {
+            self.app.title()
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            self.app.softkeys()
+        }
+        fn accent(&self) -> Option<rp_app::Argb> {
+            self.app.accent()
+        }
+        fn over_wallpaper(&self) -> bool {
+            self.app.over_wallpaper()
+        }
+        fn shows_radios(&self) -> bool {
+            self.app.shows_radios()
+        }
+        fn quick(&self) -> bool {
+            self.app.quick()
+        }
+        fn draw(&mut self, f: &mut Frame, cx: &rp_app::Ctx) {
+            self.app.draw(f, cx);
+        }
+        fn event(&mut self, e: rp_app::Event, cx: &rp_app::Ctx) -> rp_app::Reply {
+            if cx.ms >= self.next {
+                let late = self.next / 1000 * 23 % 60;
+                self.app
+                    .show_music_sung(cx.ms.saturating_sub(1000 + late), cx.ms);
+                self.next += 1000;
+            }
+            self.app.event(e, cx)
+        }
+    }
+
     #[test]
     fn the_dial_turned_leaves_nothing_old() {
         let page = b"T\t1900\t0\t50\t\nZ\thttp://a\tA\tLo-fi\t128K\t1\tradio:a\n\
@@ -1266,6 +1306,70 @@ mod stale {
             true,
         );
         let steps: Vec<_> = (0..300).map(|k| (None, k % 7 == 0)).collect();
-        walk("lyrics", p, &steps);
+        walk("lyrics", Sung { app: p, next: 1000 }, &steps);
+    }
+
+    /// R1062: what one step of the lyrics' roll asks of the engine, and the
+    /// letters it has to make: the lines' fading must draw with letters
+    /// already made, or every step makes the page's again.
+    #[test]
+    fn a_step_of_the_lyrics_makes_few_letters() {
+        const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n";
+        const PLAYER: &[u8] = b"P 0 0 214\nQ 0 \n";
+        let mut lrc = String::new();
+        for i in 0..40 {
+            let words = ["Blue hour, hold the light", "a bell across the bay"][i % 2];
+            lrc += &format!("[{:02}:{:02}.00]{words}\n", i * 4 / 60, i * 4 % 60);
+        }
+        let mut p = music();
+        p.show_music_app(rp_app_music::Tab::Now, LIB, PLAYER);
+        let words = b"Blue Hour\nNorthwind\nHarbor Lights\n0 - -\n";
+        p.show_music_lyrics(words, lrc.as_bytes(), true);
+        let wall = vec![0u8; 480 * 640 * 2];
+        let mut a = Rig::new(&wall);
+        let mut shell =
+            rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+        shell.use_backdrops(true);
+        shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+        shell.give_pics(crate::emu::preview_pics());
+        shell.open_program(Box::leak(Box::new(Sung { app: p, next: 1000 })));
+        let mut f = Frame::new();
+        let (mut n, mut worst, mut all) = (0u32, 0, [0u64; 5]);
+        let film = std::env::var_os("RP_LYRICS_FILM").map(std::path::PathBuf::from);
+        for k in 0..900u32 {
+            let _ = shell.tick(1000 + k * 16);
+            if !shell.needs_frame() {
+                continue;
+            }
+            shell.frame(&mut f);
+            let got = a.draw(&shell, &wall, &f);
+            if k < 200 {
+                continue;
+            }
+            let s = a.gpu.last;
+            n += 1;
+            worst = worst.max(s.glyphs);
+            for (t, v) in all.iter_mut().zip([
+                s.glyphs,
+                s.atlases,
+                price(&s),
+                s.blits,
+                s.px_text + s.px_blend + s.px_copy,
+            ]) {
+                *t += u64::from(v);
+            }
+            if let Some(d) = &film {
+                let rgb: Vec<u8> = got.iter().flat_map(|p| crate::emu::shown_565(*p)).collect();
+                let png = crate::ui_preview::png_rgb(480, 640, &rgb);
+                std::fs::write(d.join(format!("{k:04}.png")), png).unwrap();
+            }
+        }
+        let [glyphs, atlases, us, blits, px] = all.map(|t| t / u64::from(n.max(1)));
+        assert!(n > 60, "the page rolled in {n} frames");
+        assert!(glyphs < 12, "{glyphs} letters made a frame");
+        println!(
+            "lyrics: {n} frames in 11.2 s; a frame: {glyphs} letters made (worst {worst}), \
+             {atlases} colors, {blits} blits, {px} px, priced {us} us"
+        );
     }
 }

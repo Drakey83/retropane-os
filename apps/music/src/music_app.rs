@@ -1431,7 +1431,9 @@ impl<H: Host> View<'_, H> {
                 (cx.fonts.ui, DIM, dim * (255 - lit) / 255),
                 (large, TEXT, lit),
             ] {
-                let a = a * edge / 40;
+                // (sixteen shades: letters are kept made by their color,
+                // and one of its own at each step made 47 a frame again)
+                let a = (a * edge / 40 + 8) / 17 * 17;
                 if a > 7 {
                     let ink = ink & 0x00FF_FFFF | a << 24;
                     crate::shared::fitted(f, top, g.x + 16, at, font, ink, words, room);
@@ -4995,6 +4997,14 @@ impl super::MusicApp {
         self.lib.m.lyrics.moved = 0;
         if page {
             self.lib.m.detail = Some(Detail::Lyrics);
+        }
+    }
+    /// R1062: the player's once-a-second answer, the song at `ms` as the
+    /// app's clock is at `now` (the checks that sing a song through).
+    pub fn show_music_sung(&mut self, ms: u32, now: u32) {
+        if let Some(p) = self.lib.m.playing.as_mut() {
+            p.ms = ms;
+            self.lib.m.placed_at = now;
         }
     }
     /// R1060: the page as it is (Radio's tuner, say), `tuned` (as saved)
