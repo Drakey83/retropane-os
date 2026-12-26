@@ -228,6 +228,20 @@ fn carried(c: &mut TcpStream, body: &[u8], room: usize) -> Option<Vec<u8>> {
     }
 }
 
+/// The asks that had no room for an answer's bytes.
+static NO_ROOM: AtomicU64 = AtomicU64::new(0);
+
+/// A connection's bytes for one `DATA`, by the PC relay's own rule
+/// (`usb.rs`: what has come, `room` at most; over only when the far end
+/// `closed` and nothing of it is left): `None`, over.
+fn given(out: &mut VecDeque<u8>, room: usize, closed: bool) -> Option<Vec<u8>> {
+    let k = out.len().min(room);
+    if k == 0 && closed && out.is_empty() {
+        return None;
+    }
+    Some(out.drain(..k).collect())
+}
+
 /// One of the X51v's connections as the relay holds it.
 struct Lane {
     host: String,
@@ -237,6 +251,8 @@ struct Lane {
     live: Option<(usize, Instant, usize)>,
     /// LegacySync's own connection, its bytes carried as they are.
     pipe: Option<TcpStream>,
+    /// Asked with no room, bytes still to come (said once).
+    full: bool,
 }
 
 impl Lane {
@@ -385,6 +401,7 @@ fn relay(
                                 out: VecDeque::new(),
                                 live: None,
                                 pipe: None,
+                                full: false,
                             });
                             ok(b"")
                         } else {
@@ -403,6 +420,7 @@ fn relay(
                             out: VecDeque::new(),
                             live: None,
                             pipe: Some(c),
+                            full: false,
                         });
                         if lane.is_some() { ok(b"") } else { refuse(502) }
                     }
@@ -425,19 +443,29 @@ fn relay(
                             l.asked.extend(&body);
                             l.answer(&mut *seen.lock().map_err(|e| e.to_string())?);
                             l.play_on();
-                            let k = l.out.len().min(num(4));
-                            let b: Vec<u8> = l.out.drain(..k).collect();
-                            if b.is_empty() && l.live.is_none() && l.host != "station.test" {
-                                // answered whole: the far end closes, as
-                                // HTTP/1.0's does
-                                if l.asked.is_empty() && body.is_empty() {
+                            if num(4) == 0 {
+                                NO_ROOM.fetch_add(1, Ordering::SeqCst);
+                                let left = l.out.len();
+                                if left > 0 && l.live.is_none() && !l.full {
+                                    l.full = true;
+                                    eprintln!(
+                                        "    radio: {} asked with no room, {left} bytes still to come",
+                                        l.host
+                                    );
+                                }
+                            }
+                            // answered whole: the far end closes, as
+                            // HTTP/1.0's does
+                            let closed = l.live.is_none()
+                                && l.host != "station.test"
+                                && l.asked.is_empty()
+                                && body.is_empty();
+                            match given(&mut l.out, num(4), closed) {
+                                Some(b) => ok(&b),
+                                None => {
                                     *lane = None;
                                     refuse(410)
-                                } else {
-                                    ok(b"")
                                 }
-                            } else {
-                                ok(&b)
                             }
                         }
                         None => refuse(410),
@@ -483,18 +511,73 @@ fn directory(path: &str) -> String {
     format!("[{}]", rows.join(","))
 }
 
-/// The list `l` read whole from the directory and put on the card, by the
-/// run log.
-fn list_kept(log: &str, l: rp_player::radiodir::List) -> bool {
-    log.lines().any(|t| {
-        t.contains(l.path()) && t.contains("read from the directory") && !t.contains("first page")
+/// The stations in the list `l` once read whole from the directory and put
+/// on the card, by the run log (its first page alone is not it).
+fn list_kept(log: &str, l: rp_player::radiodir::List) -> Option<usize> {
+    log.lines().rev().find_map(|t| {
+        let (_, t) = t.split_once(l.path())?;
+        let (n, rest) = t
+            .strip_prefix(" read from the directory, ")?
+            .split_once(' ')?;
+        (!rest.contains("first page")).then(|| n.parse().ok())?
     })
 }
 
+/// The stations of the list `l` as its file holds them, made here from
+/// [`directory`]'s answers to the image's own questions.
+fn served(l: rp_player::radiodir::List) -> Result<Vec<u8>, String> {
+    use rp_player::radiodir::{GENRES, HEAD, Kind, LINE_MAX, List, Reader, Writer, address, line};
+    let mut file = Vec::new();
+    let mut put = |sector: u32, b: &[u8]| {
+        let at = sector as usize * 512;
+        if file.len() < at + b.len() {
+            file.resize(at + b.len(), 0);
+        }
+        file[at..at + b.len()].copy_from_slice(b);
+        true
+    };
+    let mut w = Writer::new(l != List::Popular);
+    let parts = match l {
+        List::Popular => 0..1,
+        List::Genres => 0..GENRES.len(),
+        // (the countries first: the one)
+        List::Places => 1..2,
+    };
+    for part in parts {
+        let mut url = [0u8; 512];
+        let n = address(l, part as u8, 0, b"FI", false, &mut url);
+        let url = String::from_utf8_lossy(&url[..n]).into_owned();
+        let path = url.trim_start_matches("http://").split_once('/');
+        let path = path.ok_or("radio: no question")?.1;
+        let (mut kept, mut lost) = (0, false);
+        Reader::new().feed(directory(&format!("/{path}")).as_bytes(), &mut |r| {
+            let kind = match l {
+                List::Popular => Kind::Popular,
+                List::Genres => Kind::Genre(GENRES[part].0),
+                List::Places => Kind::Place(b"Finland"),
+            };
+            let mut b = [0u8; LINE_MAX];
+            if kept < l.per_part()
+                && let Some((n, (g0, g1))) = line(r, kind, &mut b)
+            {
+                lost |= !w.add(&b[..n], &b[g0..g1], &mut put);
+                kept += 1;
+            }
+        });
+        if lost {
+            return Err(format!("radio: {}: too long to make here", l.path()));
+        }
+    }
+    let n = w.finish(1, &mut put).ok_or("radio: no list")?;
+    file.truncate(n);
+    Ok(file.split_off(HEAD))
+}
+
 /// R1162: the card after a run that saved its three station lists itself:
-/// each whole under its name, no writer's own file left, and every file
-/// that was there before it as it was.
-fn lists_saved(sd: &Path, before: &[(&'static str, Vec<u8>)]) -> Result<(), String> {
+/// each whole under its name (as many stations as the image said it read,
+/// every line one the directory gave), no writer's own file left, and every
+/// file that was there before it as it was.
+fn lists_saved(sd: &Path, before: &[(&'static str, Vec<u8>)], log: &str) -> Result<(), String> {
     use rp_player::radiodir::{HEAD, Head, List};
     let img = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
     let start = img
@@ -523,18 +606,40 @@ fn lists_saved(sd: &Path, before: &[(&'static str, Vec<u8>)]) -> Result<(), Stri
             .ok_or_else(|| format!("radio: {} has no index", l.path()))?;
         let text = &file[HEAD..];
         let lines = text.iter().filter(|&&b| b == b'\n').count();
-        if head.total == 0 || lines != head.total as usize || text.contains(&0) {
+        let said = list_kept(log, l).unwrap_or(0);
+        if said == 0 || lines != said || head.total as usize != said || !text.ends_with(b"\n") {
             return Err(format!(
-                "radio: {}: its index says {} stations, {lines} are there",
+                "radio: {}: {said} stations read, its index says {}, {lines} are there",
                 l.path(),
                 head.total
             ));
         }
-        eprintln!("    radio: {} saved whole: {lines} stations", l.path());
+        let want = served(l)?;
+        if text != want {
+            let at = text.iter().zip(&want).take_while(|(a, b)| a == b).count();
+            return Err(format!(
+                "radio: {}: {} bytes on the card, {} served, the first other one at {at}",
+                l.path(),
+                text.len(),
+                want.len()
+            ));
+        }
+        eprintln!(
+            "    radio: {} saved whole: {lines} stations, {} bytes, each as served",
+            l.path(),
+            text.len()
+        );
     }
-    for left in ["RPSYS/RADIO.TMP", "RPSYS/PICTURES.TMP", "RPSYS/MAP.TMP"] {
-        if read(left).is_ok() {
-            return Err(format!("radio: {left} left on the card"));
+    for left in [
+        "RPSYS/RADIO.TMP",
+        "RPSYS/PICTURES.TMP",
+        "RPSYS/MAP.TMP",
+        "RPSYS/SHARE.TMP",
+    ] {
+        match v.read_range(left, 0, 1, &mut [0u8; 32 * 1024], &mut |_| {}) {
+            Err(rp_fat::Error::NotFound) => {}
+            Err(e) => return Err(format!("radio: {left} on the card: {}", e.name())),
+            Ok(_) => return Err(format!("radio: {left} left on the card")),
         }
     }
     Ok(())
@@ -846,7 +951,7 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
             let all = [List::Popular, List::Genres, List::Places];
             for _ in 0..300 {
                 let text = ram_log(root, hands.wsl)?;
-                if all.iter().all(|&l| list_kept(&text, l)) {
+                if all.iter().all(|&l| list_kept(&text, l).is_some()) {
                     hands.hold(3000)?;
                     return shot("4-lists");
                 }
@@ -941,9 +1046,10 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
         return Err(format!("radio: the image crashed:{log}"));
     }
     if lists_own {
-        lists_saved(&sd, &files)?;
+        lists_saved(&sd, &files, &log)?;
         eprintln!(
-            "    radio --lists OK: three station lists read from the directory and saved whole on the card, its songs as they were ({})",
+            "    radio --lists OK: three station lists read from the directory and saved whole on the card, its songs as they were; {} asks with no room ({})",
+            NO_ROOM.load(Ordering::SeqCst),
             kept.display()
         );
         return Ok(());
@@ -983,6 +1089,82 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The X51v's buffer full, it asks for no bytes: the far end isn't over
+    /// while some are left, with the real lists' whole answers (the most a
+    /// part asks for, too) and a reader slower than the dock; and the PC's
+    /// relay still goes by the same rule.
+    #[test]
+    fn an_ask_with_no_room_is_not_the_end() {
+        let mut one = VecDeque::from(vec![7u8; 3]);
+        assert_eq!(given(&mut one, 0, true), Some(Vec::new()), "3 are left");
+        assert_eq!(given(&mut one, 9, true), Some(vec![7; 3]));
+        assert_eq!(given(&mut one, 0, false), Some(Vec::new()), "still open");
+        assert_eq!(given(&mut one, 0, true), None, "over");
+        let usb = include_str!("../usb.rs");
+        assert!(usb.contains("$k = [Math]::Min($c.Available, $room)"));
+        assert!(usb.contains(
+            "if ($k -eq 0 -and $c.Client.Poll(0, [Net.Sockets.SelectMode]::SelectRead) -and $c.Available -eq 0)"
+        ));
+
+        for most in [30, 60, 150, 600] {
+            let whole = directory(&format!("/json/stations/search?limit={most}"));
+            let mut out: VecDeque<u8> = whole.bytes().collect();
+            let mut net = rp_player::dock::Net::<1024>::new([0; 6]);
+            net.dock = true;
+            let s = net.connect(([127, 0, 0, 1], 9), 1, 2).expect("a stream");
+            let mut q = [0u8; 8192];
+            net.pipe.ask(&mut q, true).expect("the open");
+            net.pipe.answered(true, b"");
+            let (mut got, mut full) = (Vec::new(), 0);
+            for turn in 0..100_000 {
+                if let Some(n) = net.pipe.ask(&mut q, true) {
+                    let line = String::from_utf8_lossy(&q[..n]).into_owned();
+                    let room = line
+                        .trim_end()
+                        .rsplit(' ')
+                        .next()
+                        .and_then(|t| t.parse().ok());
+                    let room: usize = room.expect("its room");
+                    full += usize::from(room == 0 && !out.is_empty());
+                    match given(&mut out, room, true) {
+                        Some(b) => net.pipe.answered(true, &b),
+                        None => net.pipe.answered(false, b""),
+                    }
+                }
+                let mut t = net.tcp(s).expect("the stream");
+                if turn % 4 == 3 {
+                    let mut b = [0u8; 1024];
+                    let n = t.read(&mut b);
+                    got.extend_from_slice(&b[..n]);
+                }
+                if t.gone() {
+                    break;
+                }
+            }
+            assert_eq!(got.len(), whole.len(), "limit {most}");
+            assert_eq!(got, whole.as_bytes());
+            assert!(full > 0 || whole.len() < 8192, "limit {most}: never full");
+            std::eprintln!(
+                "limit {most}: {} bytes, {full} asks with no room",
+                got.len()
+            );
+        }
+    }
+
+    /// The lists the card is compared with: every one the directory gives.
+    #[test]
+    fn the_lists_served_are_whole() {
+        use rp_player::radiodir::{GENRES, List};
+        let lines = |l| {
+            let t = served(l).expect("made");
+            assert_eq!(t.last(), Some(&b'\n'));
+            t.iter().filter(|&&b| b == b'\n').count()
+        };
+        assert_eq!(lines(List::Popular), STATIONS.len() + MORE);
+        assert_eq!(lines(List::Genres), GENRES.len() * List::Genres.per_part());
+        assert_eq!(lines(List::Places), List::Places.per_part());
+    }
 
     /// Every key the walk taps is on its page.
     #[test]
