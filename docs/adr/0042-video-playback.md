@@ -122,8 +122,10 @@ The look is the owner's (R1111: page B, full screen 1). The build is in
     pages not shown lend their pictures if need be), the film is turned
     only once it is there, and the page's plane is off before a turned
     picture is up. Refused, the film stays on the page as it was, and each
-    asking logs what was free and what was given. Why kit 20's was refused
-    is worked out from its log, not seen: about 678 KB would have been free.
+    asking logs what was free and what was given. That kit
+    20's plane was refused is worked out from its log (no line of the bar's
+    slide), not seen. Decision 15 alone may not have been enough: by the
+    log's figures 2.5 minutes later, about 678 KB would have been left.
 
 ## Security
 
