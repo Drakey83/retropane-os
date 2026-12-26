@@ -85,6 +85,54 @@ pub use rp_drv_wm8750::level_gain_q15;
 /// 2026-10-19). A tunable, to be measured (battery against how often the
 /// codec cycles).
 pub const SLEEP_AFTER_MS: u32 = 5_000;
+
+/// What the speaker has to do now, as its owner sees it ([`Audio::look`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// A ring plays, or a chime is on its way or sounding.
+    pub sounds: bool,
+    /// A song or a film plays, its ring running or not yet.
+    pub wants: bool,
+    /// A film with a sound is open: held up, sought or turned too, while
+    /// its stream is gone.
+    pub film: bool,
+    /// The light is off.
+    pub dark: bool,
+}
+
+/// When the codec may sleep: the rule alone, no hardware ([`Audio::look`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Quiet {
+    /// The last sound's end or wake (ms).
+    since: u32,
+    /// A film open and the light off, at the last look.
+    were: (bool, bool),
+}
+
+impl Quiet {
+    /// Something sounds, or is about to, at `ms`: the quiet time from here.
+    pub const fn over(&mut self, ms: u32) {
+        self.since = ms;
+    }
+
+    /// Whether [`SLEEP_AFTER_MS`] went by without a sound.
+    #[must_use]
+    pub const fn long(&self, ms: u32) -> bool {
+        ms.wrapping_sub(self.since) >= SLEEP_AFTER_MS
+    }
+
+    /// The owner's look at `ms`: whether the codec is to sleep now. The
+    /// quiet time starts over while something sounds; a film shut, or the
+    /// light gone off, with nothing to sound, waits none of it out.
+    pub const fn look(&mut self, now: Look, ms: u32) -> bool {
+        let (film, dark) = core::mem::replace(&mut self.were, (now.film, now.dark));
+        if now.sounds {
+            self.over(ms);
+            return false;
+        }
+        !now.wants && (film && !now.film || now.dark && !dark) || self.long(ms)
+    }
+}
 /// A jack edge must hold this long before the route follows it.
 pub const JACK_DEBOUNCE_MS: u32 = 50;
 
@@ -233,8 +281,8 @@ pub struct Audio<B, I, L> {
     amp_since: Option<u32>,
     /// I2S is running (up, or asleep: the codec off, the link on).
     link_on: bool,
-    /// The last sound's end or wake (`now_ms`), for the idle sleep.
-    last_active: u32,
+    /// The quiet time (`now_ms`), for the idle sleep.
+    quiet: Quiet,
     /// The microphone listened to (ADR-0032 S5): the codec never sleeps
     /// while it is.
     listening: Option<Mic>,
@@ -259,7 +307,7 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             amp: false,
             amp_since: None,
             link_on: false,
-            last_active: 0,
+            quiet: Quiet::default(),
             listening: None,
         }
     }
@@ -282,7 +330,7 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             }
             self.link.record(false);
             self.listening = None;
-            self.last_active = self.board.now_ms();
+            self.quiet.over(self.board.now_ms());
             return Ok(None);
         }
         let up = self.up()?;
@@ -409,7 +457,7 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     /// 23 fps with one step of 240 ms.
     pub fn up_step(&mut self) -> Result<Option<Powered>, AudioError> {
         let now = self.board.now_ms();
-        self.last_active = now;
+        self.quiet.over(now);
         match core::mem::replace(&mut self.codec, Codec::Moving) {
             Codec::Up(c) => {
                 let p = Powered {
@@ -529,11 +577,11 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             let _ = self.down();
             return Err(AudioError::Codec(e));
         }
-        self.last_active = self.board.now_ms();
+        self.quiet.over(self.board.now_ms());
         // moved since it was read (the amplifier coming on): looked at again
         // as any edge while up
         if core::mem::take(&mut self.jack_dirty) {
-            self.jack_pending = Some(self.last_active);
+            self.jack_pending = Some(self.board.now_ms());
         }
         Ok(Powered {
             waited_ms: 0,
@@ -584,15 +632,24 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
         r
     }
 
+    /// Once a pass of its owner's loop: the codec put to sleep when
+    /// [`Quiet::look`] says so. Returns whether it just went to sleep.
+    pub fn look(&mut self, now: Look) -> bool {
+        self.quiet.look(now, self.board.now_ms()) && self.rest()
+    }
+
     /// The idle rule: after [`SLEEP_AFTER_MS`] with no sound and no wake,
     /// the codec sleeps. Returns whether it just went to sleep. Call it on
     /// a timer.
     pub fn idle(&mut self) -> bool {
+        self.quiet.long(self.board.now_ms()) && self.rest()
+    }
+
+    /// Nothing more is to sound (its app closed, the light off): the codec
+    /// sleeps now, no quiet time waited out. Returns whether it did: not
+    /// while it listens, comes up or sleeps already.
+    pub fn rest(&mut self) -> bool {
         if !self.is_up() || self.listening.is_some() {
-            return false;
-        }
-        let quiet = self.board.now_ms().wrapping_sub(self.last_active);
-        if quiet < SLEEP_AFTER_MS {
             return false;
         }
         let _ = self.sleep();
@@ -700,7 +757,7 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     ) -> Result<Streamed, PlayError> {
         self.up().map_err(PlayError::Up)?;
         let r = stream(dma, ring, source, frames, now, stall, idle).map_err(PlayError::Stream);
-        self.last_active = self.board.now_ms();
+        self.quiet.over(self.board.now_ms());
         r
     }
 

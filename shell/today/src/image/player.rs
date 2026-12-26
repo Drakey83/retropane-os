@@ -3007,6 +3007,7 @@ pub(super) fn music_speaker_in(
             m.film_kept = Some(m.spk_pre);
         }
         m.spk_pre = 0;
+        WANTED.with(|w| *w = None);
         return;
     }
     let n = m.song.as_ref().map_or(0, |s| s.1);
@@ -3019,6 +3020,9 @@ pub(super) fn music_speaker_in(
     }
     match m.spk {
         None => {
+            WANTED.with(|w| {
+                w.get_or_insert_with(music_ms);
+            });
             let _ = a.set_level(out_level(m.volume));
             // (R801) a step a pass: the loop draws the record out of its
             // sleeve meanwhile
@@ -3070,7 +3074,12 @@ pub(super) fn music_speaker_in(
             // (what it ran dry before this song isn't this song's)
             let _ = a.ran_dry();
             m.spk_dry = 0;
-            let _ = rp_logln!(RunLog, "music: song {n} to the speaker");
+            let asked = WANTED.with(Option::take).unwrap_or_else(music_ms);
+            let _ = rp_logln!(
+                RunLog,
+                "music: song {n} to the speaker, {} ms after it was wanted",
+                music_ms().wrapping_sub(asked)
+            );
         }
         Some(next) => {
             let speaker = a.output() == Some(rp_audio::Output::Speaker);
@@ -3771,6 +3780,13 @@ pub(super) fn ring_drop(p: &mut sound::Parts) {
     }
 }
 
+/// Whether a film with a sound is open, as [`film::sound_pass`] found it.
+/// Not the player's own stream of it: that ends at every seek and turn, and
+/// the codec went to sleep in each (emu-videos, 2026-12-25).
+pub(super) static FILM_OPEN: rt::Global<bool> = rt::Global::new(false);
+/// When the speaker was last found wanted and still (ms).
+static WANTED: rt::Global<Option<u32>> = rt::Global::new(None);
+
 /// A reminder's chime on the speaker (or the headset's stream, M6b), and
 /// the codec put to sleep once quiet its idle time (never while a song
 /// plays on the speaker, R755). Whether a chime is on its way or sounding.
@@ -3783,6 +3799,7 @@ pub(super) fn chime_pass(
     audio: &mut Option<rp_audio_x51v::Service<'_>>,
     recording: &mut Recording,
     card: &mut Option<(crate::image::Card, u32)>,
+    dark: bool,
     now_ms: u64,
 ) -> bool {
     music_event(recording, card, now_ms);
@@ -3840,14 +3857,27 @@ pub(super) fn chime_pass(
     }
     let ringing = sound::with(|p| p.bell.is_some() && ring_pass(p, a, now));
     // (The codec sleeps once it has been quiet its idle time.)
-    // (Not while a song plays on the speaker, R755.)
+    // (Not while a song plays on the speaker, R755; and its quiet time from
+    // when that ends: counted from its first part, every pause and every
+    // seek in a film past 5 s put the codec to sleep at once, and the sound
+    // waited for its supply, its jack and its amplifier again.)
     // (Nor in the sound test: the emulator starts its recording over when
     // the codec powers up again, R819.)
-    if !ringing
-        && !super::SOUND_TEST
-        && !sound::with(|p| p.music.as_ref().is_some_and(|m| m.spk.is_some()))
-    {
-        a.idle();
+    // (A film just shut, or the light just off, with nothing to sound: now.)
+    let mut look = sound::with(|p| {
+        p.music
+            .as_ref()
+            .map_or_else(Default::default, |m| rp_audio::Look {
+                sounds: m.spk.is_some(),
+                wants: m.song.is_some() && !m.paused,
+                ..Default::default()
+            })
+    });
+    look.sounds |= ringing;
+    look.film = FILM_OPEN.with(|o| *o);
+    look.dark = dark;
+    if look.sounds || !super::SOUND_TEST {
+        a.look(look);
     }
     ringing
 }

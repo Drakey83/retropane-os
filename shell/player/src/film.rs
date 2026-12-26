@@ -588,6 +588,14 @@ impl<P: Port> Film<P> {
             .map(|f| f.sound.number)
     }
 
+    /// Whether a film with a sound is open, heard now or not: held up,
+    /// sought or turned for the full screen it has no [`Self::stream`] for a
+    /// while, and soon has one again.
+    #[must_use]
+    pub fn has_sound(&self) -> bool {
+        self.on.as_ref().is_some_and(|f| f.sounds)
+    }
+
     /// The stream's next bytes into `out` ([`OUT`] at least); None when
     /// there are no more.
     pub fn sound(&mut self, engine: &mut impl Engine<P>, out: &mut [u8]) -> Option<usize> {

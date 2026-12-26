@@ -265,6 +265,106 @@ fn turned_for_full_screen_the_picture_is_the_same_one() {
     assert!(!r.film.seeking());
 }
 
+/// How the codec's owner knows a film is open.
+type Open = fn(&Film<Chip>) -> bool;
+
+/// What is done to a film that plays.
+#[derive(Clone, Copy)]
+enum Then {
+    /// Moved to another place.
+    Sought,
+    /// Into the full screen (its picture turned).
+    Full,
+    /// Held up this long (us), then on.
+    Held(i64),
+}
+
+/// A film played 0.3 s, then `then` done, then played on, looked at each millisecond as the loop does:
+/// when the codec was put to sleep (ms from the start). `told`: whether it
+/// is told what sounds, as it wasn't until kit 21.
+fn slept(file: &'static [u8], then: Then, open: Open, told: bool) -> Vec<i64> {
+    let mut r = Rig::open(file, 0, true);
+    let (mut quiet, mut at, from) = (rp_audio::Quiet::default(), vec![], r.wall);
+    let mut run = |r: &mut Rig, us: i64| {
+        let end = r.wall + us;
+        while r.wall < end {
+            r.run(1_000);
+            let wants = r.film.playing() && r.film.stream().is_some();
+            let sounds = wants && r.heard.is_some_and(|h| r.wall >= h.1);
+            let look = rp_audio::Look {
+                sounds: sounds && told,
+                wants,
+                film: open(&r.film),
+                dark: false,
+            };
+            if quiet.look(look, ((r.wall - from) / 1000) as u32) {
+                at.push((r.wall - from) / 1000);
+                // (a new sound wakes it: its time starts over)
+                quiet.over(((r.wall - from) / 1000) as u32);
+            }
+        }
+    };
+    run(&mut r, 300_000);
+    match then {
+        Then::Sought => r.film.seek(20 * STEP),
+        Then::Full => r.film.turned(Turn::Left),
+        Then::Held(us) => {
+            r.film.play(false, r.wall);
+            run(&mut r, us);
+            r.film.play(true, r.wall);
+        }
+    }
+    run(&mut r, 400_000);
+    at
+}
+
+/// The codec sleeps in no seek and no short pause. Each fault it was
+/// shipped or nearly shipped with is run beside it, and must show.
+#[test]
+fn a_seek_and_the_full_screen_leave_the_codec_up() {
+    for file in [AVI, MP4] {
+        for then in [Then::Sought, Then::Full] {
+            assert_eq!(slept(file, then, Film::has_sound, true), []);
+            // The player's stream taken for the film (b24faf4e9): it is
+            // gone while the film seeks.
+            let was = slept(file, then, |f| f.stream().is_some(), true);
+            assert!(!was.is_empty(), "the old way slept in it");
+        }
+    }
+}
+
+#[test]
+fn a_pause_of_two_seconds_leaves_the_codec_up_and_a_long_one_does_not() {
+    for file in [AVI, MP4] {
+        assert_eq!(
+            slept(file, Then::Held(2_000_000), Film::has_sound, true),
+            []
+        );
+        let long = slept(file, Then::Held(6_000_000), Film::has_sound, true);
+        assert_eq!(long.len(), 1);
+        assert!((5_290..=5_310).contains(&long[0]), "5 s after: {long:?}");
+        // Counted from the sound's start (kit 20): 4.9 s into the pause's
+        // quiet it had 5.2 behind it already.
+        let was = slept(file, Then::Held(4_900_000), Film::has_sound, false);
+        assert!(!was.is_empty(), "the old way slept in the pause");
+        assert_eq!(
+            slept(file, Then::Held(4_900_000), Film::has_sound, true),
+            []
+        );
+    }
+}
+
+#[test]
+fn a_film_shut_has_no_sound_and_one_held_up_has() {
+    let mut r = Rig::open(AVI, 0, true);
+    r.run(300_000);
+    r.film.play(false, r.wall);
+    r.run(50_000);
+    assert!(r.film.has_sound());
+    r.film.close(&mut r.engine);
+    assert!(!r.film.has_sound());
+}
+
 #[test]
 fn what_is_no_film_says_so() {
     let mut r = Rig::open(AVI, 0, true);
