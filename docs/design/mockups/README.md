@@ -16,6 +16,7 @@ still in design.
 | `film/film-page.jpg`, `film/film-full.jpg` | R1111 (2026-12-25, for the owner's pick): the video player's page four ways in both looks (A Theater, B Edge to edge, C Shelf, D Film strip) and its full screen, held turned, three ways, drawn by the device's own kit and Music's own keys (`RP_PREVIEW_ONLY=film- cargo xtask ui-preview`, `xtask/src/music_mockups/film.rs` says the rule-0 survey; the sheets by `tools/mockups/film_sheet.py`). The films are made up and drawn in code |
 | `themes-montage.jpg` | Six screens over six wallpapers (the picture on the front page) |
 | `today-clear.jpg` | Clear sky |
+| `r860/retropane-startup.webp`, `r860/retropane-shutdown.webp` | Startup and shutdown (R860, the owner's picks, 2026-12-25), moving; on the front page. Drawn on the PC, not in the OS yet |
 | `today-heavy-rain.jpg` | Heavy rain, a black-and-white wallpaper |
 | `today-night-clear.jpg` | Clear night |
 | `today-thunderstorm.jpg` | Thunderstorm |
