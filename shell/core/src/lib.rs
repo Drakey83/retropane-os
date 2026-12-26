@@ -435,7 +435,10 @@ pub fn look_color(c: Argb, text: bool, style: LightStyle) -> Argb {
         // grey on light blue, 1.4:1, the light look's contrast test), and
         // a program's kept colours (paper and its ink).
         c
-    } else if let Some(t) = if matches!(style, LightStyle::Window) {
+    } else if let Some(t) = if matches!(style, LightStyle::Window) && !text {
+        // (the marks only: the window's glass is far darker than the white
+        // its words' twins were computed for, and they read 1.7 to 3:1 on
+        // it; every word in an accent has Today's deep twin)
         rp_app::kit::window_twin(c, text)
     } else {
         rp_app::kit::light_twin(c, text)
@@ -448,6 +451,21 @@ pub fn look_color(c: Argb, text: bool, style: LightStyle) -> Argb {
     } else {
         light_glass(c, style)
     }
+}
+
+/// Whether text in `font` and `color` is a word to read, not the living
+/// sky's glyphs or a word's own shadow (`rp_gfx::readable`'s checks).
+#[cfg(not(target_os = "none"))]
+#[must_use]
+pub fn is_word(font: &Font, color: Argb) -> bool {
+    !(core::ptr::eq(font, &sky::SKY)
+        || core::ptr::eq(font, &sky::CLOUDS)
+        // (a see-through word, 0x80 and under: a key with nothing to do)
+        || color >> 24 <= 0x80
+        || color == weather_app::SHADOW_LIGHT
+        || color == weather_app::SHADOW_DARK
+        // (`kit::gel`'s shadow under a lit key's word)
+        || color & 0x00FF_FFFF == 0x00_1030)
 }
 
 /// The light look's turn of every color from command `start` on
@@ -4081,8 +4099,8 @@ impl Shell {
             Target::TimePick(i) => self.time_pick_tapped(i),
             Target::Cap(i) => self.cap_tapped(i),
             Target::Play => {
+                // (its first step at once: `radar_step`)
                 self.radar_play = !self.radar_play;
-                self.radar_at = self.now;
                 self.dirty(weather_app::PAGE);
             }
             Target::Timeline => {
@@ -4286,12 +4304,27 @@ impl Shell {
             && weather_app::PAGE.contains_point(x, y)
     }
 
+    /// Whether a press that landed on `t` is still on it with the pen at
+    /// `(x, y)`: inside it, or outside by no more than a still press
+    /// wanders ([`SLOP`], measured from the owner's own taps: median 4 px,
+    /// 98 in 100 within 22). R1260: his press on the radar's key landed
+    /// inside and lifted one pixel above it, and nothing happened. Farther
+    /// off it has slid away and is no tap.
+    fn on_pressed(&self, t: Target, x: u16, y: u16) -> bool {
+        let r = self.rect_of(t);
+        let off = |v: u16, at: u16, len: u16| {
+            let (v, at) = (i32::from(v), i32::from(at));
+            (at - v).max(v - at - i32::from(len) + 1)
+        };
+        off(x, r.x, r.w) <= SLOP && off(y, r.y, r.h) <= SLOP
+    }
+
     /// The pen moved: a press slid off its target loses its press state;
     /// on the Weather page, past the slop a stroke becomes a scroll (up or
     /// down) or a swipe (across), and stops being a tap.
     fn pen_move(&mut self, x: u16, y: u16) {
         if let Some(p) = self.pressed
-            && !self.rect_of(p).contains_point(x, y)
+            && !self.on_pressed(p, x, y)
         {
             self.set_pressed(None);
         }
@@ -5011,7 +5044,8 @@ impl Shell {
         let mut p = self.program.borrow_mut();
         let Some(p) = p.as_mut() else { return };
         // Under the keyboard when one is up (up: not put away, R868).
-        let area = if p.keyboard().is_some() && self.prog_field.is_some() {
+        let keys = p.keyboard().is_some() && self.prog_field.is_some();
+        let area = if keys {
             Rect::new(
                 0,
                 rp_app::CONTENT.y,
@@ -5040,12 +5074,21 @@ impl Shell {
         // ([`Self::floor`]).
         let start = f.len();
         f.clip(Some(area));
+        f.hide_below(keys.then_some(area.bottom()));
         self.owning(|| p.draw(f, &cx));
+        f.hide_below(None);
         self.prog_span
             .set((start as u16, f.len().min(usize::from(u16::MAX)) as u16));
         f.clip(None);
         if light {
             light_pass(f, start, style);
+        } else {
+            f.map_colors_from(
+                start,
+                |c, text| {
+                    if text { rp_app::kit::dark_word(c) } else { c }
+                },
+            );
         }
     }
 
@@ -5962,11 +6005,11 @@ impl Shell {
                 self.orb_down = None;
                 let t = self.pressed;
                 self.set_pressed(None);
-                if t == Some(Target::Timeline) && weather_app::TIMELINE.contains_point(x, y) {
+                if t == Some(Target::Timeline) && self.on_pressed(Target::Timeline, x, y) {
                     self.radar_frame = weather_app::frame_at(x, self.radar_frames());
                 }
                 match t {
-                    Some(t) if self.rect_of(t).contains_point(x, y) => self.activate(t),
+                    Some(t) if self.on_pressed(t, x, y) => self.activate(t),
                     _ => Action::Nothing,
                 }
             }
@@ -6564,7 +6607,22 @@ impl Shell {
     fn look(&self, f: &mut Frame) {
         if self.light() {
             let style = self.style_now();
-            light_pass(f, 0, style);
+            if matches!(style, LightStyle::Window) {
+                // R1261: Weather's own words take the wallpaper glass's
+                // deep accents in its window too. The window's paler ones
+                // (kept for fills) read 1.6 to 3:1 on the panes at the
+                // owner's settings, only the white ring lifting them.
+                f.keep_on(
+                    0,
+                    |art| core::ptr::eq(art.rows, panel_art::ON.rows),
+                    rp_app::kit::keep,
+                );
+                f.map_colors_from(0, |c, text| {
+                    look_color(c, text, if text { self.light_style } else { style })
+                });
+            } else {
+                light_pass(f, 0, style);
+            }
         }
         // the words on the glass over the wallpaper glow (an app's own
         // window over its backdrop reads without). R900 (the owner
@@ -6626,12 +6684,13 @@ impl Shell {
         // strokes is what the eye mixed to gray. Today's glass holds its
         // words at 4.5:1 alone at every glass and shade (the shell's
         // contrast test, the sliders' ends and the owner's), so its dark
-        // words draw crisp, as iOS's light look does; the windowed screens
-        // (whose glass darkens over their backdrop as it turns opaque) keep
-        // it
+        // words draw crisp, as iOS's light look does. The shell's other
+        // screens too since kit 20 (R1261: "looks fixed on the today screen
+        // but i still see it on the weather app"), held by the same test; a
+        // program with no window under it keeps the ring.
         // (R1028: Classic's bar words kept white on its blue bars, its home
         // too).
-        let halo = !self.light() || self.screen != Screen::Today;
+        let halo = !self.light() || self.screen == Screen::Program;
         f.glow_words(start, |font, c| {
             core::ptr::eq(font, &sky::SKY)
                 || core::ptr::eq(font, self.clouds)

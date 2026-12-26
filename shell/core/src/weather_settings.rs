@@ -195,26 +195,18 @@ impl Shell {
 
     /// A switch's segment as the apps' Aero keys (the owner, 2026-11-14:
     /// one cohesive system, Aero not Metro): the chosen one the blue glow,
-    /// the others the graphite key (dark) or the frosted glass a shade down
-    /// (light: the graphite key read as a hole in the white).
+    /// the others the look's own key, graphite or frosted.
     pub(crate) fn segment(&self, f: &mut Frame, r: Rect, lit: bool) {
-        if lit {
-            f.push(Cmd::Panel {
-                r,
-                art: super::panel::on(self.glass, self.light()),
-                cut: 0,
-                left: 0,
-            });
-        } else if self.light() {
-            super::panel::draw_pressed(f, r, self.glass, true);
-        } else {
-            f.push(Cmd::Panel {
-                r,
-                art: super::panel::key(self.glass, false),
-                cut: 0,
-                left: 0,
-            });
-        }
+        f.push(Cmd::Panel {
+            r,
+            art: if lit {
+                super::panel::on(self.glass, self.light())
+            } else {
+                super::panel::key(self.glass, self.light())
+            },
+            cut: 0,
+            left: 0,
+        });
     }
 
     /// The section label a row sits under (drawn above its first row).
@@ -623,7 +615,9 @@ impl Shell {
                 let s = sec.unwrap_or(b"");
                 let w = label.width(s) + 12;
                 let lr = Rect::new(r.x - 2, r.y - LABEL_H - 2, w, LABEL_H);
-                self.glass(f, lr, GLASS_LEFT, GLASS_RIGHT);
+                // (the key's glass: a card's this small is mostly its shaded
+                // edge, too dark under the light look's words: R1261)
+                self.segment(f, lr, false);
                 // In Weather's tint, as the apps' section labels.
                 centre_in(f, lr, label, rp_app::kit::tint::WEATHER, s);
             }
@@ -1153,12 +1147,7 @@ impl Shell {
 
     /// The field: its text (masked on the key screen) and the caret.
     fn field(&self, f: &mut Frame, masked: bool) {
-        let ui = self.fonts.ui;
         self.glass(f, FIELD, GLASS_LEFT, GLASS_RIGHT);
-        f.push(Cmd::Outline {
-            r: FIELD,
-            color: FOCUS,
-        });
         let typed = &self.typed[..self.typed_n];
         let shown = if masked {
             // Dots, then the last four as typed (to check it).
@@ -1171,18 +1160,15 @@ impl Shell {
         } else {
             Line::new().push(typed)
         };
-        let text = shown.as_bytes();
-        let mut start = 0;
-        while ui.width(&text[start..]) > FIELD.w - 30 {
-            start += rp_draw::char_at(&text[start..]).1.max(1);
+        rp_app::typed::Typed {
+            r: Rect::new(FIELD.x + 8, FIELD.y, FIELD.w - 16, FIELD.h),
+            words: shown.as_bytes(),
+            hint: b"",
+            on: true,
+            black: false,
+            word: None,
         }
-        let base = FIELD.y + (FIELD.h + u16::from(ui.ascent) * 7 / 10) / 2;
-        f.text(FIELD.x + 12, base, ui, TEXT, &text[start..]);
-        let caret = FIELD.x + 13 + ui.width(&text[start..]);
-        f.push(Cmd::Fill {
-            r: Rect::new(caret, FIELD.y + 8, 2, FIELD.h - 16),
-            color: FOCUS,
-        });
+        .draw(f, &self.program_fonts(), self.light());
     }
 
     /// The keyboard, its pressed key and focus.

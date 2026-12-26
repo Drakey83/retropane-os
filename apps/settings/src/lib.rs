@@ -871,22 +871,9 @@ impl Settings {
         // The find line.
         let find = Rect::new(MARGIN, 0, WIDE, 40);
         if let Some(r) = at(find, y, view) {
-            kit::key(
-                f,
-                cx,
-                r,
-                if self.typing {
-                    KeyState::On
-                } else {
-                    KeyState::Rest
-                },
-            );
-            let (words, c): (&[u8], Argb) = if self.find.is_empty() && !self.typing {
-                (b"Type to find a setting", DIM)
-            } else {
-                (self.find.get(), TEXT)
-            };
-            kit::text(f, r.x + 14, r.y + 27, cx.fonts.ui, c, words);
+            kit::key(f, cx, r, KeyState::Rest);
+            let hint = b"Type to find a setting";
+            kit::typed(f, cx, r, self.find.get(), hint, self.typing);
         }
         self.target(Hit::Find, find, y);
         y += 52;
@@ -2226,25 +2213,20 @@ impl Settings {
             for (k, (label, _)) in OWNER_FIELDS.iter().enumerate() {
                 let Some(r) = c.row(k as u16) else { continue };
                 let on = self.owner_at == Some(k as u8);
-                if on {
-                    kit::focus_ring(f, r);
-                }
                 kit::text(f, r.x + 12, r.y + 28, cx.fonts.label, DIM, label);
                 let v = self.owner[k].get();
-                let (words, col): (&[u8], Argb) = if v.is_empty() && !on {
+                if on {
+                    let at = Rect::new(r.x + 96, r.y + 2, r.w - 100, r.h - 4);
+                    kit::typed(f, cx, at, v, b"", true);
+                    continue;
+                }
+                let (words, col): (&[u8], Argb) = if v.is_empty() {
                     (b"Tap to add", DIM)
                 } else {
                     (v, TEXT)
                 };
                 let x = r.x + 110;
-                kit::text(f, x, r.y + 29, cx.fonts.ui, col, words);
-                if on {
-                    let w = cx.fonts.ui.width(v).min(r.w - 124);
-                    f.push(Cmd::Fill {
-                        r: Rect::new(x + w + 1, r.y + 10, 2, 24),
-                        color: kit::FOCUS,
-                    });
-                }
+                kit::fitted(f, x, r.y + 29, cx.fonts.ui, col, words, r.w - 124);
             }
         }
         for k in 0..n {

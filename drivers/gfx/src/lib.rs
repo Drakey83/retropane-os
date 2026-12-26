@@ -26,6 +26,8 @@
 
 pub mod dirty;
 pub mod layer;
+#[cfg(not(target_os = "none"))]
+pub mod readable;
 pub mod render;
 
 /// A 16-bit RGB565 pixel.

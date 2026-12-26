@@ -26,7 +26,8 @@ mod ossong;
 #[cfg(target_os = "none")]
 mod ostls;
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
 mod btshare;
 
 #[cfg(any(target_os = "none", test))]

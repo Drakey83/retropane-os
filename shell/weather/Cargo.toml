@@ -13,5 +13,9 @@ rp-inflate = { path = "../../lib/inflate" }
 [dev-dependencies]
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 
+[features]
+# On the PC only: a rain frame made, for the emulator's stand-in dock.
+pc = []
+
 [lints]
 workspace = true

@@ -818,7 +818,7 @@ enum FolderHit {
 /// Ink on paper: the same in both looks.
 const INK: Argb = kit::keep(0xFF20_2A38);
 const INK_DIM: Argb = kit::keep(0xFF4E_5664);
-const INK_DONE: Argb = kit::keep(0xFF8A_8F98);
+const INK_DONE: Argb = kit::keep(0xFF5C_616A);
 
 /// A note's paper: a pastel of its colour, the same in both looks (paper
 /// is paper; version 2's cards were grey glass with a colour bar).
@@ -2602,14 +2602,8 @@ impl Notes {
         kit::large_title(f, cx, kit::BAND_TOP, name, &live[..ln], tint::NOTES);
         let field = SEARCH;
         kit::panel(f, cx, field);
-        if self.searching {
-            f.push(rp_app::Cmd::Outline {
-                r: field,
-                color: kit::FOCUS,
-            });
-        }
         let q = &self.query[..self.query_n];
-        if q.is_empty() {
+        {
             let mut s = [0u8; 24];
             let mut k = 0;
             for &c in b"Search " {
@@ -2627,9 +2621,7 @@ impl Notes {
                 s[k] = c;
                 k += 1;
             }
-            kit::text(f, field.x + 14, field.y + 25, cx.fonts.ui, DIM, &s[..k]);
-        } else {
-            kit::text(f, field.x + 14, field.y + 25, cx.fonts.ui, TEXT, q);
+            kit::typed(f, cx, field, q, &s[..k], self.searching);
         }
         let bottom = kit::CONTENT.y + kit::CONTENT.h;
         // One continuous list of sheets (R414: it turned pages), drawn at
@@ -2682,7 +2674,7 @@ impl Notes {
                 r.x + 24,
                 r.y + 22,
                 cx.fonts.label,
-                kit::keep(kit::mix(note.colour, 0xFF00_0000, 0x60)),
+                kit::keep(kit::mix(note.colour, 0xFF00_0000, 0xB0)),
                 b"PINNED",
             );
             let title: &[u8] = if note.title.is_empty() {
@@ -2806,7 +2798,7 @@ impl Notes {
                     r.right() - 10,
                     r.y + 22,
                     cx.fonts.label,
-                    kit::keep(kit::mix(note.colour, 0xFF00_0000, 0x60)),
+                    kit::keep(kit::mix(note.colour, 0xFF00_0000, 0xB0)),
                     b"PIN",
                 );
             }
@@ -2945,60 +2937,78 @@ impl Notes {
             (note.title.get(), ink)
         };
         let tw = TITLE_LINE.w - 12;
-        kit::fitted(
-            f,
-            paper.x + 24,
-            paper.y + 44,
-            cx.fonts.title,
-            tcol,
-            title,
-            tw,
-        );
-        if naming == Some(Naming::Title) {
-            let x = paper.x + 24 + cx.fonts.title.width(title).min(tw);
-            f.push(rp_app::Cmd::Fill {
-                r: Rect::new(x + 1, paper.y + 20, 2, 30),
-                color: kit::FOCUS,
-            });
+        // the title or the folder's name is typed over the whole row: beside
+        // the keys there is room for eight large letters
+        let folder = naming == Some(Naming::Folder);
+        let titling = naming == Some(Naming::Title);
+        if titling {
+            rp_app::typed::Typed {
+                r: Rect::new(
+                    paper.x + 18,
+                    paper.y + 12,
+                    FOLDER_KEY.right() - paper.x - 18,
+                    46,
+                ),
+                words: title,
+                hint: b"Its title",
+                on: true,
+                black: false,
+                word: None,
+            }
+            .draw(f, cx.fonts, true); // (paper, white in both looks)
+        } else if !folder {
+            kit::fitted(
+                f,
+                paper.x + 24,
+                paper.y + 44,
+                cx.fonts.title,
+                tcol,
+                title,
+                tw,
+            );
         }
         // ZOOM: lit at 200%.
-        kit::key(
-            f,
-            cx,
-            ZOOM_KEY,
-            if self.zoom {
-                kit::KeyState::On
-            } else {
-                kit::KeyState::Rest
-            },
-        );
-        kit::centred(f, ZOOM_KEY, ZOOM_KEY.y + 23, cx.fonts.label, TEXT, b"ZOOM");
+        if !folder && !titling {
+            kit::key(
+                f,
+                cx,
+                ZOOM_KEY,
+                if self.zoom {
+                    kit::KeyState::On
+                } else {
+                    kit::KeyState::Rest
+                },
+            );
+            kit::centred(f, ZOOM_KEY, ZOOM_KEY.y + 23, cx.fonts.label, TEXT, b"ZOOM");
+        }
         // Its folder: a key over the paper (a tap names it, or moves the
         // note to another).
-        kit::key(f, cx, FOLDER_KEY, kit::KeyState::Rest);
-        let (fw, fcol): (&[u8], Argb) = if naming == Some(Naming::Folder) {
-            (&self.name[..self.name_n], TEXT)
-        } else if note.folder.is_empty() {
+        let (fw, fcol): (&[u8], Argb) = if note.folder.is_empty() {
             (b"No folder", DIM)
         } else {
             (note.folder.get(), TEXT)
         };
-        kit::fitted(
-            f,
-            FOLDER_KEY.x + 12,
-            FOLDER_KEY.y + 23,
-            cx.fonts.label,
-            fcol,
-            fw,
-            FOLDER_KEY.w - 24,
-        );
-        if naming == Some(Naming::Folder) {
-            kit::focus_ring(f, FOLDER_KEY);
-            let x = FOLDER_KEY.x + 12 + cx.fonts.label.width(fw).min(FOLDER_KEY.w - 24);
-            f.push(rp_app::Cmd::Fill {
-                r: Rect::new(x + 1, FOLDER_KEY.y + 8, 2, 18),
-                color: kit::FOCUS,
-            });
+        if folder {
+            let r = Rect::new(
+                TITLE_LINE.x,
+                FOLDER_KEY.y - 3,
+                FOLDER_KEY.right() - TITLE_LINE.x,
+                40,
+            );
+            kit::key(f, cx, r, kit::KeyState::Rest);
+            let words = &self.name[..self.name_n];
+            kit::typed(f, cx, r, words, b"A folder's name", true);
+        } else if !titling {
+            kit::key(f, cx, FOLDER_KEY, kit::KeyState::Rest);
+            kit::fitted(
+                f,
+                FOLDER_KEY.x + 12,
+                FOLDER_KEY.y + 23,
+                cx.fonts.label,
+                fcol,
+                fw,
+                FOLDER_KEY.w - 24,
+            );
         }
         self.body(f, cx, note.id, note.colour);
         // The ink over the lines: the markers' layers first, the pens'
@@ -3196,11 +3206,9 @@ impl Notes {
                 && y >= i32::from(TOP)
                 && y + i32::from(rh) <= i32::from(bottom)
             {
-                f.push(rp_app::Cmd::Fill {
-                    // as tall as the words: 22 px, or 34 zoomed
-                    r: Rect::new(x + 1, y as u16 + rh - caret_h, 2, caret_h),
-                    color: tint::NOTES,
-                });
+                // as tall as the words: 22 px, or 34 zoomed (on paper, white
+                // in both looks)
+                rp_app::typed::cursor(f, x + 1, y as u16 + rh - caret_h, caret_h, true);
             }
         }
         // Where the view is in a note longer than the screen.
@@ -5796,21 +5804,8 @@ impl Notes {
             let delete = Rect::new(r.right() - 98, r.y + 5, 90, 33);
             if self.naming == Some(Naming::Rename(k)) {
                 let typed = &self.name[..self.name_n];
-                kit::fitted(
-                    f,
-                    r.x + 14,
-                    r.y + 29,
-                    cx.fonts.ui,
-                    TEXT,
-                    typed,
-                    rename.x - r.x - 24,
-                );
-                let x = r.x + 14 + cx.fonts.ui.width(typed).min(rename.x - r.x - 24);
-                f.push(rp_app::Cmd::Fill {
-                    r: Rect::new(x + 1, r.y + 12, 2, 24),
-                    color: kit::FOCUS,
-                });
-                kit::focus_ring(f, r);
+                let at = Rect::new(r.x, r.y + 1, rename.x - r.x - 6, r.h - 2);
+                kit::typed(f, cx, at, typed, b"Its name", true);
             } else {
                 kit::fitted(
                     f,

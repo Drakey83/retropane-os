@@ -281,14 +281,7 @@ impl Shell {
         let rec = self.rec_shown();
         let apps = self.apps_row();
         let s = Rect::new(SHEET.x, SHEET.y, SHEET.w, SHEET.h + extra(rec, apps));
-        // The banner's colour under the glass (it reads over any screen),
-        // tinted over the screen rather than filled: a translucent fill
-        // would set the wallpaper behind it (R755's fill audit).
-        f.push(Cmd::Tint {
-            r: s,
-            color: super::APP_TITLE_LEFT,
-        });
-        panel::draw(f, s, self.glass, light);
+        panel::draw_sheet(f, s, self.glass, light);
         // The time large, the date under it.
         let t = self.time;
         let now = self.region.time(t.hour, t.minute, true);

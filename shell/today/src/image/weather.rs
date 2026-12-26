@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use rp_today::claimed::{self, Claim};
 
 /// Refreshes kept per opening (~1.6 s at 60 Hz).
 pub(super) const TRACE: usize = 96;
@@ -69,7 +70,12 @@ pub(super) fn take_band_pics(
     pool: &mut Bands,
 ) {
     use rp_today::rain::{BAND_H, PICS, SLOTS, SLOTS_PER_PIC};
-    let mut want = SLOTS;
+    // (`emu-radar-loop`: only what the X51v had free on kit 20)
+    const ROOM: u16 = match option_env!("RP_TODAY_BAND_SLOTS") {
+        Some(_) => 48,
+        None => SLOTS,
+    };
+    let mut want = ROOM;
     for _ in 0..PICS {
         let mut n = want.min(SLOTS_PER_PIC);
         while n >= 6 {
@@ -830,7 +836,7 @@ pub(super) fn kept_map_pass(
                         RunLog,
                         "radar map: writing it to the card ({} bytes, {} sectors): its run found in {took} us",
                         HEAD + len,
-                        st.sectors
+                        st.sectors()
                     );
                 }
                 Err(why) => {
@@ -844,7 +850,7 @@ pub(super) fn kept_map_pass(
                 let _ = rp_logln!(RunLog, "radar map: its write stopped (a new map)");
                 return;
             }
-            let n = (st.sectors - at).min(rp_today::kept::PIECE as u32 / 512);
+            let n = (st.sectors() - at).min(rp_today::kept::PIECE as u32 / 512);
             let from = at as usize * 512;
             let t0 = rt::ticks();
             let got = match card.as_mut() {
@@ -861,7 +867,7 @@ pub(super) fn kept_map_pass(
                 kept.write.2 + 1,
             );
             match got {
-                Ok(()) if at + n < st.sectors => {
+                Ok(()) if at + n < st.sectors() => {
                     kept.step = MapStep::Pieces {
                         key,
                         st,
@@ -973,8 +979,8 @@ pub(super) enum SnapStep {
     Idle,
     Build,
     Stage(usize, rp_today::snap::Key),
-    Pieces(rp_fat::Staged, u32, usize, rp_today::snap::Key),
-    Commit(rp_fat::Staged, usize, rp_today::snap::Key),
+    Pieces(Claim, u32, usize, rp_today::snap::Key),
+    Commit(Claim, usize, rp_today::snap::Key),
 }
 
 /// The key Today's pictures are made under now: the pack's tag, its
@@ -1103,11 +1109,11 @@ pub(super) fn snap_write(
             }
         },
         SnapStep::Pieces(st, at, len, key) => {
-            let n = (st.sectors - at).min(rp_today::kept::PIECE as u32 / 512);
+            let n = (st.sectors() - at).min(rp_today::kept::PIECE as u32 / 512);
             let from = at as usize * 512;
             let piece = &buf[from..from + n as usize * 512];
             match snap_card(c, *start, SnapCard::Piece(&st, at, piece)) {
-                Ok(_) if at + n < st.sectors => *step = SnapStep::Pieces(st, at + n, len, key),
+                Ok(_) if at + n < st.sectors() => *step = SnapStep::Pieces(st, at + n, len, key),
                 Ok(_) => *step = SnapStep::Commit(st, len, key),
                 Err(e) => {
                     let _ = rp_logln!(RunLog, "icons: R706 not kept (a piece: {})", e.name());
@@ -1138,9 +1144,9 @@ pub(super) enum SnapCard<'a> {
     /// The file's room made (its bytes).
     Stage(usize),
     /// A piece written at a sector of the room.
-    Piece(&'a rp_fat::Staged, u32, &'a [u8]),
+    Piece(&'a Claim, u32, &'a [u8]),
     /// The room linked as the file.
-    Commit(rp_fat::Staged),
+    Commit(Claim),
 }
 
 /// A card step of [`snap_write`]'s, the volume mounted in this frame
@@ -1153,16 +1159,23 @@ pub(super) fn snap_card(
     c: &mut Card,
     start: u32,
     what: SnapCard<'_>,
-) -> Result<Option<rp_fat::Staged>, rp_fat::Error> {
+) -> Result<Option<Claim>, rp_fat::Error> {
     rp_hal_x51v::cardsink::settle_sd();
     let mut vol = AnyVolume::mount(&mut *c, start)?;
     match what {
         SnapCard::Stage(len) => rp_today::cardread::with(|scratch| {
-            vol.stage(rp_today::snap::FILE, len, scratch).map(Some)
+            claimed::claim(
+                &mut vol,
+                claimed::Of::Pictures,
+                rp_today::snap::FILE,
+                len,
+                scratch,
+            )
+            .map(Some)
         }),
-        SnapCard::Piece(st, at, data) => vol.stage_write(st, at, data).map(|()| None),
+        SnapCard::Piece(st, at, data) => claimed::piece(&mut vol, st, at, data).map(|()| None),
         SnapCard::Commit(st) => rp_today::cardread::with(|scratch| {
-            vol.commit(rp_today::snap::FILE, st, scratch).map(|_| None)
+            claimed::link(&mut vol, st, rp_today::snap::FILE, scratch).map(|()| None)
         }),
     }
 }
@@ -1408,7 +1421,7 @@ pub(super) fn map_stage(
     key: rp_weather::mapcard::Key,
     bytes: usize,
     scratch: &mut [u8],
-) -> Result<rp_fat::Staged, rp_fat::Error> {
+) -> Result<Claim, rp_fat::Error> {
     rp_hal_x51v::cardsink::settle_sd();
     rp_today::kept::stage(&mut *card, start, key, bytes, scratch)
 }
@@ -1418,7 +1431,7 @@ pub(super) fn map_stage(
 pub(super) fn map_piece(
     card: &mut Card,
     start: u32,
-    st: &rp_fat::Staged,
+    st: &Claim,
     at: u32,
     data: &[u8],
 ) -> Result<(), rp_fat::Error> {
@@ -1433,7 +1446,7 @@ pub(super) fn map_commit(
     card: &mut Card,
     start: u32,
     key: rp_weather::mapcard::Key,
-    st: rp_fat::Staged,
+    st: Claim,
     keep: &dyn Fn(rp_weather::mapcard::Key) -> bool,
     scratch: &mut [u8],
 ) -> Result<Option<rp_weather::mapcard::Key>, rp_fat::Error> {
@@ -1482,13 +1495,13 @@ pub(super) enum MapStep {
     /// Written a piece a pass (32 KB) into its run, from sector `at`.
     Pieces {
         key: rp_weather::mapcard::Key,
-        st: rp_fat::Staged,
+        st: Claim,
         at: u32,
     },
     /// Linked as the place's kept map (the old one whole until then).
     Commit {
         key: rp_weather::mapcard::Key,
-        st: rp_fat::Staged,
+        st: Claim,
     },
 }
 

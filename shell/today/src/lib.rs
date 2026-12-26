@@ -118,6 +118,7 @@ const _: () = assert!({
 pub mod askcache;
 // The music player, its own crate (R787a): its modules by their old names.
 pub use rp_player::{cardfiles, cardread, coverart, live, music, queue, songcache, stream};
+pub mod claimed;
 pub mod clock;
 pub mod fonts;
 
@@ -703,10 +704,9 @@ pub fn show_window<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     window: Option<rp_app::aurora::Backdrop>,
 ) {
     if let Some(b) = window {
-        rp_app::aurora::rows(b, |y, row| {
-            if y < usize::from(MAP_TOP) || y >= usize::from(MAP_TOP) + MAP_H {
-                r.wallpaper_row565(y as u16, row);
-            }
+        let map = usize::from(MAP_TOP);
+        rp_app::aurora::rows_round(b, map..map + MAP_H, |y, row| {
+            r.wallpaper_row565(y as u16, row);
         });
         r.wallpaper_changed();
     }
@@ -2028,6 +2028,51 @@ mod tests {
                         (0..usize::from(l.h)).all(|y| l.row_into(y, &mut row)),
                         "{t}"
                     );
+                }
+            }
+        }
+    }
+
+    /// The typing field (R1140) with accents in it (R1128): the words large,
+    /// their end kept in the room there is, and no letter cut in two where
+    /// the first of them fade, at every width.
+    #[test]
+    fn the_typing_field_never_cuts_a_letter_in_two() {
+        use rp_app::{Cmd, Frame, Rect, typed};
+        let fonts = rp_app::Fonts {
+            ui: &fonts::UI,
+            label: &fonts::LABEL,
+            big: &fonts::BIG,
+            num: &fonts::NUM,
+            title: &fonts::TITLE,
+        };
+        let words = "\u{17d}lu\u{165}ou\u{10d}k\u{fd} k\u{16f}\u{148} \u{e9}\u{e8}\u{ea} Stra\u{df}e \u{141}\u{f3}d\u{17a}";
+        for light in [false, true] {
+            for w in 40..460 {
+                let mut f = std::boxed::Box::new(Frame::new());
+                let field = typed::Typed {
+                    r: Rect::new(10, 60, w, 44),
+                    words: words.as_bytes(),
+                    hint: b"",
+                    on: true,
+                    black: false,
+                    word: None,
+                };
+                field.draw(&mut f, &fonts, light);
+                let mut shown = std::vec::Vec::new();
+                for c in f.cmds() {
+                    if let Cmd::Text { text, font, .. } = *c {
+                        let t = f.text_of(text);
+                        assert!(core::str::from_utf8(t).is_ok(), "{w}: {t:?}");
+                        assert!(core::ptr::eq(font, &raw const fonts::TITLE), "{w}: small");
+                        shown.extend_from_slice(t);
+                    }
+                }
+                assert!(words.as_bytes().ends_with(&shown), "{w}: its end");
+                let room = w - 12 - typed::CURSOR_W - 2;
+                assert!(fonts::TITLE.width(&shown) <= room, "{w}: too wide");
+                if w == 459 {
+                    assert_eq!(shown, words.as_bytes(), "all of it where it fits");
                 }
             }
         }

@@ -65,6 +65,29 @@ fn a_full_frame_drops_and_says_so() {
 }
 
 #[test]
+fn what_lies_behind_the_keyboard_takes_no_command() {
+    let mut f = Frame::new();
+    let fill = |y| Cmd::Fill {
+        r: Rect::new(0, y, 9, 9),
+        color: 0,
+    };
+    f.hide_below(Some(392));
+    f.push(fill(392));
+    f.text(0, 420, &FONT, 0, b"AA");
+    assert_eq!(f.cmds().count(), 0);
+    // partly over it: kept (the clip cuts it)
+    f.push(fill(391));
+    f.text(0, 396, &FONT, 0, b"AA");
+    assert_eq!(f.cmds().count(), 2);
+    f.hide_below(None);
+    f.push(fill(392));
+    f.hide_below(Some(1));
+    f.clear();
+    f.push(fill(392));
+    assert_eq!(f.cmds().count(), 1, "a new frame takes all");
+}
+
+#[test]
 fn text_is_stored_and_bounded() {
     let mut f = Frame::new();
     f.text(100, 50, &FONT, 0xFFFF_FFFF, b"AA");

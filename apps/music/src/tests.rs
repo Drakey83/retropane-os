@@ -1925,7 +1925,7 @@ fn songs_search_finds_by_any_word() {
         "{t:?}"
     );
     assert!(!t.contains(&b"Blue Monday".to_vec()), "{t:?}");
-    assert!(t.contains(&b"depe_".to_vec()), "{t:?}");
+    assert!(t.contains(&b"depe".to_vec()), "{t:?}");
     assert!(p.spot(key_of(Tab::Albums)).is_none(), "in the tabs' place");
     p.event(Event::Done, &cx);
     assert!(p.keyboard().is_none());
@@ -3494,7 +3494,7 @@ fn spotify_is_searched_by_kind_and_its_rows_have_their_covers() {
         p.event(Event::Char(char::from(*c)), &full(ms));
     }
     let t = texts(&draw_in(&mut p, &full(ms)));
-    assert!(t.contains(&b"road_".to_vec()), "{t:?}");
+    assert!(t.contains(&b"road".to_vec()), "{t:?}");
     for w in ["Songs", "Albums", "Playlists", "Artists"] {
         assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
     }

@@ -12,6 +12,17 @@ use rp_app_contacts::{Contacts, EditField};
 use rp_app_notes::{Block, Note, Notes};
 use rp_app_tasks::{List, Tasks};
 
+/// A dial's answer from the PC: the stations round the needle.
+pub(crate) const DIAL: &[u8] = b"T\t1760\t1700\t1750\t\n\
+            Z\thttp://a.example/1\tLow Tide Lo-fi\tLo-fi, United Kingdom\t96K AAC\t40\tradio:a\n\
+            Z\thttp://a.example/2\tStudy Beats\tLo-fi, Finland\t192K MP3\t30\tradio:b\n\
+            Z\thttp://a.example/3\tRainy Room\tLo-fi, United States\t128K AAC\t20\tradio:c\n\
+            Z\thttps://radio.plaza.one/ogg\tNightwave Plaza\tVaporwave, Russia\t96K OGG\t2\tradio:n\n\
+            Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y\n\
+            Z\thttp://b.example/6\tChillwave Caprice\tVaporwave, Russia\t320K AAC+\t0\tradio:z\n\
+            Z\thttp://b.example/7\tXRaydio\tVaporwave, Bulgaria\t160K AAC\t0\tradio:x\n\
+            G\t1662\tLatin\nG\t1684\tLo-fi\nG\t1703\tVaporwave\nG\t1727\tJazz\n";
+
 /// One mock-up: a file name, what it shows, and how the shell is set up.
 pub struct Mock {
     /// The PNG's name.
@@ -133,7 +144,7 @@ fn clock24() -> rp_weather::Region {
 /// The agenda's first row, where a tap opens it in the editor.
 const EDIT_TAP_Y: u16 = 278;
 
-fn calendar(view: View, line: &[u8]) -> Calendar {
+pub(crate) fn calendar(view: View, line: &[u8]) -> Calendar {
     let mut c = Calendar::new(&CALS, TODAY);
     c.show(view);
     c.set_line(line);
@@ -142,7 +153,7 @@ fn calendar(view: View, line: &[u8]) -> Calendar {
 
 /// The forecast the shell lends: five days of the previews' weather with
 /// the Weather app's own row icons.
-fn forecast(shell: &mut rp_shell::Shell) {
+pub(crate) fn forecast(shell: &mut rp_shell::Shell) {
     let icons = [3u8, 1, 9, 4, 2];
     let hi_lo = [(54, 41), (58, 43), (49, 40), (51, 38), (56, 42)];
     let days: Vec<DayWeather> = (0..5)
@@ -158,7 +169,7 @@ fn forecast(shell: &mut rp_shell::Shell) {
 
 /// The look is the mock's ([`mocks`] sets it, both looks drawn).
 /// The kit's three-dot key tapped through the shell (R412).
-fn tap_more(s: &mut rp_shell::Shell) {
+pub(crate) fn tap_more(s: &mut rp_shell::Shell) {
     tap_at(s, rp_app::menu::MORE);
 }
 
@@ -402,15 +413,6 @@ fn backdrop_mocks() -> Vec<Mock> {
         });
         // R1013, R1014 (the owner's picks H3 + F3): the build, beside the
         // mock-ups' sheets (docs/design/mockups/music/radio-*.jpg)
-        const DIAL: &[u8] = b"T\t1760\t1700\t1750\t\n\
-            Z\thttp://a.example/1\tLow Tide Lo-fi\tLo-fi, United Kingdom\t96K AAC\t40\tradio:a\n\
-            Z\thttp://a.example/2\tStudy Beats\tLo-fi, Finland\t192K MP3\t30\tradio:b\n\
-            Z\thttp://a.example/3\tRainy Room\tLo-fi, United States\t128K AAC\t20\tradio:c\n\
-            Z\thttps://radio.plaza.one/ogg\tNightwave Plaza\tVaporwave, Russia\t96K OGG\t2\tradio:n\n\
-            Z\thttps://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\t1\tradio:y\n\
-            Z\thttp://b.example/6\tChillwave Caprice\tVaporwave, Russia\t320K AAC+\t0\tradio:z\n\
-            Z\thttp://b.example/7\tXRaydio\tVaporwave, Bulgaria\t160K AAC\t0\tradio:x\n\
-            G\t1662\tLatin\nG\t1684\tLo-fi\nG\t1703\tVaporwave\nG\t1727\tJazz\n";
         const YUMI: &[u8] =
             b"https://yumicoradio.net/stream\tYumi Co. Radio\tVaporwave, France\t256K MP3\tradio:y";
         const NIGHT: &[u8] =
@@ -1132,7 +1134,7 @@ fn today_panel(s: &mut rp_shell::Shell) {
     });
 }
 
-fn contacts(view: rp_app_contacts::View) -> Contacts {
+pub(crate) fn contacts(view: rp_app_contacts::View) -> Contacts {
     let mut c = Contacts::new();
     c.show(view);
     c
@@ -1234,7 +1236,7 @@ pub fn sample_tasks(s: &mut rp_shell::Shell) {
     s.pim_loaded();
 }
 
-fn tasks(view: rp_app_tasks::View, line: &[u8]) -> Tasks {
+pub(crate) fn tasks(view: rp_app_tasks::View, line: &[u8]) -> Tasks {
     let mut t = Tasks::new(&LISTS);
     t.show(view);
     t.set_line(line);
@@ -1286,7 +1288,7 @@ fn ink() -> &'static [&'static [(i16, i16)]] {
 
 /// The sample notes put in the shell's store as Notes keeps them: the
 /// title, colour, pin, the text's lines and the packed ink.
-fn notes(s: &mut rp_shell::Shell, view: rp_app_notes::View) -> Notes {
+pub(crate) fn notes(s: &mut rp_shell::Shell, view: rp_app_notes::View) -> Notes {
     notes_times(s, view, 1)
 }
 
@@ -1650,6 +1652,8 @@ pub fn mocks() -> Vec<Mock> {
     all.extend(crate::ring_pages_mockups::mocks());
     // R664 and R665: the plain switcher and Today's plug-ins.
     all.extend(crate::switcher_mockups::mocks());
+    // R1140: every page words are typed on, typed in.
+    all.extend(crate::typing::mocks());
     all
 }
 

@@ -660,7 +660,11 @@ impl Keyboard {
             ),
         };
         if matches!(cap, Cap::Suggest(_)) {
-            suggestion(f, r, font, text);
+            // (a word half under the choices is no word: it waits for them)
+            let under = face.hold.map_or(0, |h| h.r.intersect(&r).h);
+            if under == 0 {
+                suggestion(f, r, font, text);
+            }
         } else if on && !down {
             lit(f, r, font, text);
         } else if let Some(d) = self.digit(i) {
@@ -670,7 +674,8 @@ impl Keyboard {
                 r.right() - 11,
                 r.y + 14,
                 face.label,
-                kit::alpha(TEXT, 0xA0),
+                // (0xA0 read 3.2:1 on the dark key)
+                kit::alpha(TEXT, 0xE0),
                 &[d],
             );
         } else {

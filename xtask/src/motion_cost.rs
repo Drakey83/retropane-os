@@ -22,7 +22,7 @@ use rp_mbx_render::{Layout, Mbx2dRenderer};
 use rp_shell::Input;
 
 /// A frame's price, microseconds, from the engine's work.
-fn price(s: &rp_mbx_render::FrameStats) -> u32 {
+pub(crate) fn price(s: &rp_mbx_render::FrameStats) -> u32 {
     let px = |n: u32, mpx: u32| n / mpx;
     s.blits * 6
         + px(s.px_copy, 32)
