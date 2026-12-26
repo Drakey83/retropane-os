@@ -110,6 +110,51 @@ fn held(
     Ok(())
 }
 
+/// The centre held on E's key (the D-pad's light on `from`'s): its accents
+/// come up, Right goes to the next, the centre types it over the plain E.
+/// The one step here where a button's own time matters.
+fn enter_held(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    size: KeySize,
+    name: &str,
+    from: u8,
+) -> Result<(), String> {
+    let mut way = Vec::new();
+    if !key_map::walk(size, Some(from), b'e', &mut |k| way.push(Input::Key(k))) {
+        return Err(format!("typing: {name}: no way to E"));
+    }
+    hands.play(qmp, &way)?;
+    let before = hands.dump(&format!("{name}-enter-held-before"))?;
+    qmp.key("ret", true)?;
+    hands.hold(1500)?;
+    let up = hands.dump(&format!("{name}-enter-held"))?;
+    qmp.key("ret", false)?;
+    hands.hold(500)?;
+    let shown = differ_in(&up, &before, Rect::new(200, 358, 270, 90));
+    if shown < 2000 {
+        return Err(format!(
+            "typing: {name}: the centre held on E, {shown} pixels of choices"
+        ));
+    }
+    hands.play(qmp, &[Input::Key(Key::Right), Input::Key(Key::Enter)])?;
+    hands.hold(800)?;
+    let after = hands.dump(&format!("{name}-enter-held-typed"))?;
+    let (typed, left) = (
+        typed_in(&after, &before),
+        differ_in(&after, &before, Rect::new(200, 358, 270, 90)),
+    );
+    eprintln!(
+        "    typing: {name}: enter_held: {shown} pixels of choices, {typed} typed, {left} left over"
+    );
+    if typed < 30 || left > 500 {
+        return Err(format!(
+            "typing: {name}: the held centre's choice not typed, or its choices left up"
+        ));
+    }
+    Ok(())
+}
+
 /// Three letters by the D-pad alone: the centre on the field, or Down
 /// past the page's own, until its light is on the keyboard's first key, the arrows to each letter, Enter.
 fn by_d_pad(
@@ -152,7 +197,7 @@ fn by_d_pad(
     if typed < 100 {
         return Err(format!("typing: {name}: the D-pad typed nothing"));
     }
-    Ok(())
+    enter_held(hands, qmp, size, name, b'a')
 }
 
 /// The walk, once in each of the keyboard's sizes (`RP_TYPING_SIZE=<n>`:

@@ -7398,6 +7398,11 @@ fn an_alarm_rings_rising_until_stopped_and_rings_out_as_missed() {
     assert_eq!((first.tone, first.level), (1, 20), "soft at first");
     let (card, keys) = s.banner_layout();
     assert!(card.h > 300, "the ringing card");
+    // the time large, its minutes too (it was the hour alone on a 12-hour
+    // clock: "7" at 7:30)
+    let words = texts(&drawn(&mut s));
+    let clocks = words.iter().filter(|w| *w == b"2:50 PM").count();
+    assert_eq!(clocks, 2, "the title bar's and the card's");
     // Rings again every 2.5 s, louder, full by 30 s.
     s.tick(3_600);
     let second = s.take_chime().expect("again");

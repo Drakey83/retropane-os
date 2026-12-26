@@ -1028,7 +1028,7 @@ impl Shell {
         f.text(x, card.y + 60, ui, DIM, fit(ui, when.as_bytes(), right - x));
         // The time now, large.
         let t = self.time;
-        let clock = self.region.time(t.hour, t.minute, false);
+        let clock = self.region.time(t.hour, t.minute, true);
         let big = self.fonts.big;
         let w = big.width(clock.as_bytes());
         f.text(

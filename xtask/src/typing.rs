@@ -307,7 +307,7 @@ mod tests {
             settle(&mut s);
             // (a letter no word on these pages ends with; a pad has digits)
             let key = |s: &Shell| {
-                *b"j7"
+                (*b"j7")
                     .into_iter()
                     .find_map(|c| s.way_to_key(c).map(|w| (c, w)))
             };
