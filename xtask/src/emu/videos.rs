@@ -116,7 +116,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         hands.hold(3000)?;
         // The owner's case on kit 20: four apps open already, each with its
         // picture for the switcher in the 2700G's memory.
-        for app in ["Music", "Contacts", "Calculator", "Weather"] {
+        for app in ["Music", "Contacts", "Calculator", "Notes"] {
             hands.play(qmp, &tap(rp_shell::START))?;
             hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row(app))))?;
             hands.hold(2500)?;
