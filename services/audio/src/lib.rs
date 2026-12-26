@@ -85,19 +85,6 @@ pub use rp_drv_wm8750::level_gain_q15;
 /// 2026-10-19). A tunable, to be measured (battery against how often the
 /// codec cycles).
 pub const SLEEP_AFTER_MS: u32 = 5_000;
-
-/// What the speaker has to do now, as its owner sees it ([`Audio::look`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Look {
-    /// A ring plays, or a chime is on its way or sounding.
-    pub sounds: bool,
-    /// A song or a film plays, its ring running or not yet.
-    pub wants: bool,
-    /// A film is open, held up or not.
-    pub film: bool,
-    /// The light is off.
-    pub dark: bool,
-}
 /// A jack edge must hold this long before the route follows it.
 pub const JACK_DEBOUNCE_MS: u32 = 50;
 
@@ -248,8 +235,6 @@ pub struct Audio<B, I, L> {
     link_on: bool,
     /// The last sound's end or wake (`now_ms`), for the idle sleep.
     last_active: u32,
-    /// A film open and the light off, at the last [`Self::look`].
-    were: (bool, bool),
     /// The microphone listened to (ADR-0032 S5): the codec never sleeps
     /// while it is.
     listening: Option<Mic>,
@@ -275,7 +260,6 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             amp_since: None,
             link_on: false,
             last_active: 0,
-            were: (false, false),
             listening: None,
         }
     }
@@ -600,34 +584,15 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
         r
     }
 
-    /// Once a pass of its owner's loop: the quiet time ([`Self::idle`])
-    /// starts over while something sounds; a film shut, or the light gone
-    /// off, with nothing to sound, and the codec sleeps now. Returns
-    /// whether it just went to sleep.
-    pub fn look(&mut self, now: Look) -> bool {
-        let (film, dark) = core::mem::replace(&mut self.were, (now.film, now.dark));
-        if now.sounds {
-            self.last_active = self.board.now_ms();
-            false
-        } else if !now.wants && (film && !now.film || now.dark && !dark) {
-            self.rest()
-        } else {
-            self.idle()
-        }
-    }
-
     /// The idle rule: after [`SLEEP_AFTER_MS`] with no sound and no wake,
     /// the codec sleeps. Returns whether it just went to sleep. Call it on
     /// a timer.
     pub fn idle(&mut self) -> bool {
-        self.board.now_ms().wrapping_sub(self.last_active) >= SLEEP_AFTER_MS && self.rest()
-    }
-
-    /// Nothing more is to sound (its app closed, the light off): the codec
-    /// sleeps now, no quiet time waited out. Returns whether it did: not
-    /// while it listens, comes up or sleeps already.
-    pub fn rest(&mut self) -> bool {
         if !self.is_up() || self.listening.is_some() {
+            return false;
+        }
+        let quiet = self.board.now_ms().wrapping_sub(self.last_active);
+        if quiet < SLEEP_AFTER_MS {
             return false;
         }
         let _ = self.sleep();
