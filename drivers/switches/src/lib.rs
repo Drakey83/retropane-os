@@ -244,15 +244,16 @@ impl Slot {
     pub const SETTLE_MS: u32 = 200;
 
     /// GPIO12's level at `now`: `Some` when a card came (`true`) or went.
-    /// `edge`: the line moved since the last look (the GPIO controller's
-    /// latch), so a card swapped between two looks, or in a game, is seen
+    /// `edge`: the line moved since the last look, or since it was first
+    /// watched, so a card swapped between two looks, or in a game, is seen
     /// though the level is the same.
     pub fn update(&mut self, now: u32, level: bool, edge: bool) -> Option<bool> {
         if !self.began {
             self.began = true;
             self.card.level = !level;
-            return None;
         }
+        // (at the first look too: the line is watched from before the card
+        // was first read, and it may have been changed since)
         if edge {
             self.moved = Some(now);
             self.left = true;
@@ -637,6 +638,15 @@ mod tests {
         assert_eq!(s.update(at(900), true, true), None);
         assert_eq!(s.update(at(1100), true, false), Some(false));
         assert_eq!(s.update(at(2000), true, false), None, "said once");
+    }
+
+    #[test]
+    fn a_card_swapped_while_the_system_starts_is_seen_at_the_first_look() {
+        let mut s = Slot::default();
+        assert_eq!(s.update(at(0), false, true), None);
+        assert!(s.no_writes() && s.busy(), "at once");
+        assert_eq!(s.update(at(200), false, false), Some(true));
+        assert!(s.no_writes(), "until it is known");
     }
 
     #[test]
