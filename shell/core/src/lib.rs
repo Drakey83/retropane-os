@@ -3540,7 +3540,7 @@ impl Shell {
         self.volume_keep();
         // A ringing alarm is seen, lit and heard until it is answered: no
         // clock face, dimmed light, lock or ring of pages in its way, and
-        // its next ring before anything below can return (R1291).
+        // its next ring before anything below can return (R1182).
         if self.alarm_up() && self.standby.is_some() {
             self.wake_for_alert();
             return Action::Redraw;
@@ -3554,7 +3554,7 @@ impl Shell {
             self.enter_standby();
         }
         // The face up: only its minute; a notice said under it (the battery
-        // low) waits for the wake and has its time then (R1291: it ended
+        // low) waits for the wake and has its time then (R1182: it ended
         // unseen, and is said once a drain). Dimmed over an app, everything ticks as ever (its
         // timers, its sound's progress).
         if self.standby.is_some_and(|s| s.face) {
@@ -4332,7 +4332,7 @@ impl Shell {
     /// Whether a press that landed on `t` is still on it with the pen at
     /// `(x, y)`: inside it, or outside by no more than a still press
     /// wanders ([`SLOP`], measured from the owner's own taps: median 4 px,
-    /// 98 in 100 within 22). R1260: his press on the radar's key landed
+    /// 98 in 100 within 22). R1180: his press on the radar's key landed
     /// inside and lifted one pixel above it, and nothing happened. Farther
     /// off it has slid away and is no tap.
     fn on_pressed(&self, t: Target, x: u16, y: u16) -> bool {
@@ -6634,7 +6634,7 @@ impl Shell {
         if self.light() {
             let style = self.style_now();
             if matches!(style, LightStyle::Window) {
-                // R1261: Weather's own words take the wallpaper glass's
+                // R1181: Weather's own words take the wallpaper glass's
                 // deep accents in its window too. The window's paler ones
                 // (kept for fills) read 1.6 to 3:1 on the panes at the
                 // owner's settings, only the white ring lifting them.
@@ -6711,7 +6711,7 @@ impl Shell {
         // words at 4.5:1 alone at every glass and shade (the shell's
         // contrast test, the sliders' ends and the owner's), so its dark
         // words draw crisp, as iOS's light look does. The shell's other
-        // screens too since kit 20 (R1261: "looks fixed on the today screen
+        // screens too since kit 20 (R1181: "looks fixed on the today screen
         // but i still see it on the weather app"), held by the same test; a
         // program with no window under it keeps the ring.
         // (R1028: Classic's bar words kept white on its blue bars, its home

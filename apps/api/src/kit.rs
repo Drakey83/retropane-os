@@ -186,7 +186,7 @@ pub fn window_twin(c: Argb, text: bool) -> Option<Argb> {
 /// gamma taken as 2; a green needs less than a coral). The accents were
 /// muted against glass of (64, 52, 56); with the streaks, the owner's
 /// shade and a card's lit rows it is up to twice as bright, and the small
-/// capitals read 3.4 to 4.4:1 on it (every app's page measured, R1211).
+/// capitals read 3.4 to 4.4:1 on it (every app's page measured, R1173).
 /// The marks (bars, dots, rings) keep the accent.
 #[must_use]
 pub fn dark_word(c: Argb) -> Argb {

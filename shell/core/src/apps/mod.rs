@@ -343,7 +343,7 @@ impl Shell {
 
     /// `d` onto the banner ([`Apps::show`]); an alarm before the reminders
     /// waiting there: behind one left unanswered it only chimed, and with
-    /// the banner full it was lost (R1291). Whether it is new.
+    /// the banner full it was lost (R1182). Whether it is new.
     fn join(&mut self, d: Due) -> bool {
         let alarm = {
             let store = self.lent.store.borrow();
@@ -418,7 +418,7 @@ impl Shell {
         if !changed && self.apps.next_due.is_none_or(|n| n > now) {
             self.apps.checked = Some(now.max(after));
             // (a snoozed one back: it waited here, silent, for the next
-            // reminder of any kind, R1291)
+            // reminder of any kind, R1182)
             if core::mem::take(&mut self.apps.sound_due) {
                 self.alert_sounds();
             }

@@ -968,7 +968,7 @@ impl Shell {
         }
         if let Some((r, a)) = self.alert_chip() {
             let r = Rect::new(r.x, r.y - lift, r.w, r.h);
-            // Amber on its dark plate in both looks, as made (R1261: the
+            // Amber on its dark plate in both looks, as made (R1181: the
             // light look turned its words dark on a plate it left dark).
             let (amber, back) = (kit::keep(ALERT), kit::keep(ALERT_BACK));
             f.push(Cmd::Fill { r, color: back });
@@ -1994,7 +1994,7 @@ impl Shell {
         // owner, run today-0055).
         let held = self.radar_real().is_none() || self.radar_waiting();
         if self.screen != super::Screen::Weather || self.tab != RADAR {
-            // R1260: left, the radar plays again when it is opened again. A
+            // R1180: left, the radar plays again when it is opened again. A
             // pause was kept for good, through every later visit (kit 20).
             self.radar_play = true;
             self.radar_at = now;
@@ -2129,7 +2129,7 @@ impl Shell {
         // it plays, a smooth triangle (one picture made at build time)
         // while it is paused. It showed the state until kit 20, so the
         // owner pressed "play" on a radar already playing, and that
-        // stopped it (R1260).
+        // stopped it (R1180).
         self.press_under(f, Target::Play);
         let (px, py) = (PLAY.x + 20, PLAY.y + 20);
         if !self.radar_play {

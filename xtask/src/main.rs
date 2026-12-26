@@ -463,7 +463,7 @@ commands:
   emu-dock-clock  the dock link from the PC's side (R572): rp-today over the
             emulated cable, every RPNET PING answered with the PC's time
             as relay-start does; the image must take it (its clock line)
-  emu-radar-loop  R1260: Radar with a dock's 13 rain frames and kit 20's 48 band
+  emu-radar-loop  R1180: Radar with a dock's 13 rain frames and kit 20's 48 band
             slots: it plays untouched and in step, its key pauses and plays
             it, and it plays again when opened again
   emu-typing  R1140: the typing field on the OS's own keyboard, in Songs'

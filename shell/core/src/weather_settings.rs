@@ -207,7 +207,7 @@ impl Shell {
         }
     }
 
-    /// Weather's own switches (R1261): the unlit ones the look's own key,
+    /// Weather's own switches (R1181): the unlit ones the look's own key,
     /// where its words read in its window.
     fn own_segment(&self, f: &mut Frame, r: Rect, lit: bool) {
         f.push(Cmd::Panel {
@@ -629,7 +629,7 @@ impl Shell {
                 let w = label.width(s) + 12;
                 let lr = Rect::new(r.x - 2, r.y - LABEL_H - 2, w, LABEL_H);
                 // (the key's glass: a card's this small is mostly its shaded
-                // edge, too dark under the light look's words: R1261)
+                // edge, too dark under the light look's words: R1181)
                 self.own_segment(f, lr, false);
                 // In Weather's tint, as the apps' section labels.
                 centre_in(f, lr, label, rp_app::kit::tint::WEATHER, s);

@@ -623,9 +623,6 @@ mod tests {
         assert_eq!((p.total(), p.take()), (0, None));
     }
 
-    /// A composed row is what the renderer's wallpaper would hold for the
-    /// same map and rain: today's blend on Night, the look's factor on the
-    /// light maps, truncated to RGB565.
     #[test]
     fn the_rain_stays_until_the_next_frame_is_ready() {
         // the loop's first step: 12 up, 0 not composed yet, 5 to 12 ready
@@ -642,6 +639,9 @@ mod tests {
         assert_eq!(on_map(None, Some(12), ready, all), None);
     }
 
+    /// A composed row is what the renderer's wallpaper would hold for the
+    /// same map and rain: today's blend on Night, the look's factor on the
+    /// light maps, truncated to RGB565.
     #[test]
     fn a_composed_row_is_the_rain_over_the_map_at_16_bits() {
         let map = [0xFF22_282Eu32; VIEW_W];

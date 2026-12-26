@@ -80,7 +80,7 @@ const CONCEPTS: [&str; 6] = [
 
 /// Words of the shell's own known to read too faintly, by screen:
 /// Today's "1 LATE" is 4.04:1 at worst, over an all-black picture in the
-/// light look and an all-white one in the dark (R1211).
+/// light look and an all-white one in the dark (R1173).
 const WAITING: [(&str, &str); 2] = [
     ("today-tasks", "LATE"),
     // 4.16:1 where a streak crosses it; its green is as pale as it goes
@@ -168,7 +168,7 @@ fn every_word_of_every_app_reads_in_both_looks() {
         });
         // A person's initials on their disc: white on the bright disc in the
         // dark look, 1.4 to 2:1, the name beside them. Dark letters or a
-        // deeper disc is his to pick (R1212).
+        // deeper disc is his to pick (R1174).
         all.retain(|w| {
             // (the keyboard's pictures are of a new person's form)
             let person =

@@ -1,4 +1,4 @@
-//! `cargo xtask emu-radar-loop` (R1260): Radar opened with a dock that has
+//! `cargo xtask emu-radar-loop` (R1180): Radar opened with a dock that has
 //! rain for it and only the band slots kit 20 had (48 of 143, the rest of
 //! the 2700G's memory taken), left alone, paused and played: its key says
 //! what it does and its loop keeps its pace.

@@ -1119,7 +1119,7 @@ pub(super) fn frame_pass(
                 *p = p.wrapping_add(e[1].wrapping_sub(e[0]) / 13 * 4);
             }
             ls.burst_parts[4] += 1;
-            // (R1300: the 2D engine's own share, as it counted it)
+            // (R1183: the 2D engine's own share, as it counted it)
             ls.burst_parts[5] = ls.burst_parts[5].wrapping_add(s.queue_us);
             ls.burst_parts[6] = ls.burst_parts[6].wrapping_add(s.blits);
         }

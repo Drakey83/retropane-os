@@ -51,7 +51,7 @@ impl Shell {
     /// Idle long enough for standby at `now_ms`: the time since the last
     /// input against the battery's idle time (the dock's when docked).
     pub(crate) fn standby_due(&self, now_ms: u32) -> bool {
-        // (an alarm's card stays up, lit, until it is answered: R1291)
+        // (an alarm's card stays up, lit, until it is answered: R1182)
         if self.alarm_up() {
             return false;
         }
@@ -92,7 +92,7 @@ impl Shell {
 
     /// An alarm, timer or reminder come up: out of standby, face or dimmed
     /// (its card was under the face, its sound's next rings never came:
-    /// R1291), and the idle time begins again, after which standby comes
+    /// R1182), and the idle time begins again, after which standby comes
     /// back as ever.
     pub(crate) fn wake_for_alert(&mut self) {
         self.leave_standby();

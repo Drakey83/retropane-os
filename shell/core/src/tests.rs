@@ -4186,7 +4186,7 @@ pub(crate) fn unreadable_words(
     for look in [Appearance::Dark, Appearance::Light] {
         s.wset.appearance = look;
         // In its own window, as the X51v draws it: the backdrop the host
-        // paints is what lies under the glass, not a wallpaper (R1261: the
+        // paints is what lies under the glass, not a wallpaper (R1181: the
         // check drew the wallpaper's glass over one flat color there).
         let window = s.backdrops.then(|| s.backdrop_key()).flatten().map(|b| {
             let mut px = vec![0u16; W as usize * H as usize];
@@ -4318,7 +4318,7 @@ fn every_word_reads_in_both_looks() {
     );
 }
 
-/// R1261 (the owner, 2026-12-25, kit 20: "the light grey text on the light
+/// R1181 (the owner, 2026-12-25, kit 20: "the light grey text on the light
 /// glass pane looks fixed on the today screen but i still see it on the
 /// weather app"): every screen of Weather as the X51v draws it, in its
 /// window over the painted backdrop, with his own settings from that run's
@@ -4428,7 +4428,7 @@ fn the_words_on_a_lit_key_read_in_both_looks() {
         kit::text(f, 40, 322, cx.fonts.ui, kit::TEXT, b"A chosen row");
         kit::text(f, 40, 342, cx.fonts.label, kit::DIM, b"and its note");
         // a key no taller than its word's font (Calendar's OPEN: skipped as
-        // "a cover", its word read 2.4:1, R1211)
+        // "a cover", its word read 2.4:1, R1173)
         kit::gel(f, cx, Rect::new(24, 380, 84, 26), b"OPEN", true);
         kit::foot_keys(f, cx, &[b"Sync", b"VPN"], 1);
     }
@@ -11054,7 +11054,7 @@ fn radar_in(full: bool) -> Shell {
     s
 }
 
-/// R1260, the owner's own touches on kit 20 (2026-12-25, 48 of 143 band
+/// R1180, the owner's own touches on kit 20 (2026-12-25, 48 of 143 band
 /// slots): "the radar animation isnt playing". Every frame was in at
 /// 8,885.0 s and the loop playing; its key showed a play triangle, he
 /// pressed it at (47, 509), and that paused it; his next press landed at
@@ -11398,7 +11398,7 @@ fn waiting_pen_samples_stop_only_at_something_to_do() {
     assert_eq!(OpenProgram(2).and(Redraw), OpenProgram(2));
 }
 
-/// R1291: an alarm due while the standby clock is up is seen, and goes on
+/// R1182: an alarm due while the standby clock is up is seen, and goes on
 /// ringing, louder each time, as it does anywhere else. (Found failing on
 /// 2026-12-26: one ring at 20%, none after, the face over its card.)
 #[test]
@@ -11502,7 +11502,7 @@ fn put_ring(s: &mut Shell, title: &[u8], at: u32, ring: u8) {
         .unwrap();
 }
 
-/// R1291: an alarm due on standby is seen, lit and heard until STOP: with
+/// R1182: an alarm due on standby is seen, lit and heard until STOP: with
 /// the clock face up, the light dimmed over an app, and the battery empty
 /// with the light off. Then standby comes back as ever.
 #[test]
@@ -11538,7 +11538,7 @@ fn an_alarm_wakes_standby_and_rings_on_until_stopped() {
     }
 }
 
-/// R1291: the face forced up while an alarm rings (the battery too hot, or
+/// R1182: the face forced up while an alarm rings (the battery too hot, or
 /// just empty) goes at the next pass, the alarm ringing on; unanswered it
 /// is missed after five minutes and standby returns.
 #[test]
@@ -11562,7 +11562,7 @@ fn a_face_forced_over_a_ringing_alarm_goes_and_a_missed_one_rests() {
     assert!(shown.iter().any(|w| w.starts_with(b"MISSED ALARM")));
 }
 
-/// R1291: a plain reminder wakes standby too, chimes once, and is still on
+/// R1182: a plain reminder wakes standby too, chimes once, and is still on
 /// its banner after standby has come back.
 #[test]
 fn a_reminder_wakes_standby_and_waits_for_him() {
@@ -11577,7 +11577,7 @@ fn a_reminder_wakes_standby_and_waits_for_him() {
     assert!(texts(&drawn(&mut s)).iter().any(|w| w == b"Wake up"));
 }
 
-/// R1291: with the ring of pages open, an alarm closes it, shows its card
+/// R1182: with the ring of pages open, an alarm closes it, shows its card
 /// and rings on (the ring's own clock returned before the alarm's).
 #[test]
 fn an_alarm_rings_over_the_open_ring_of_pages() {
@@ -11602,7 +11602,7 @@ fn an_alarm_rings_over_the_open_ring_of_pages() {
     assert!(!s.reminder_shown());
 }
 
-/// R1291: a snoozed alarm rings when it comes back; an alarm comes before
+/// R1182: a snoozed alarm rings when it comes back; an alarm comes before
 /// the reminders left unanswered, a full banner of them too, and one that
 /// joins behind it doesn't start it again.
 #[test]
@@ -11647,7 +11647,7 @@ fn an_alarm_is_never_behind_an_unanswered_reminder() {
     }
 }
 
-/// R1291: the battery low, said under the clock face: seen at the wake for
+/// R1182: the battery low, said under the clock face: seen at the wake for
 /// its whole time, and not at all once docked.
 #[test]
 fn a_notice_under_the_face_waits_for_the_wake() {

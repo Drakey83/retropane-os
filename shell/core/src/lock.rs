@@ -775,7 +775,7 @@ impl crate::Shell {
     /// The lock page's three pictures, painted once a time it comes up and
     /// again only for the other look. They were painted at every draw and
     /// never given back, in the slots of Weather's icons: a few keys in,
-    /// the dots were gone until a restart (found drawing R1291's sheet).
+    /// the dots were gone until a restart (found drawing R1182's sheet).
     fn lock_pictures(&self, cx: &rp_app::Ctx) -> Pics {
         let light = cx.look.light;
         if let Some((l, p)) = self.lock_pics.get()

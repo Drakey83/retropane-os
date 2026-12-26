@@ -462,7 +462,7 @@ mod image {
     }
 
     /// Where a slow movement's frames' CPU went, on average (R817; in the
-    /// kits too since R1300: Music's page spent 10 ms a frame in no line).
+    /// kits too since R1183: Music's page spent 10 ms a frame in no line).
     #[inline(never)]
     fn hand_in_line(first: u64, [a, b, c, d, n, queued, blits]: [u32; 7]) {
         let n1 = n.max(1);
