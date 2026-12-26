@@ -157,6 +157,37 @@ pub fn videos(root: &Path) -> Result<(), String> {
             hands.press_key(qmp, "f4")?;
             hands.hold(1500)?;
         }
+        // Settings' list under a finger, as it is before any film: from its
+        // top, the same way each time.
+        let list = |qmp: &mut crate::screen::Qmp, name: &str| -> Result<Vec<u8>, String> {
+            let drag = |a: i32, b: i32| {
+                let mut steps = vec![Input::PenDown {
+                    x: 200,
+                    y: a as u16,
+                }];
+                steps.extend((1..=8).map(|k| Input::PenMove {
+                    x: 200,
+                    y: (a + (b - a) * k / 8) as u16,
+                }));
+                steps
+            };
+            hands.play(qmp, &tap(rp_shell::START))?;
+            hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Settings"))))?;
+            hands.hold(3_000)?;
+            let mut up = drag(200, 520);
+            up.push(Input::PenUp { x: 200, y: 520 });
+            hands.play(qmp, &up)?;
+            hands.hold(2_000)?;
+            hands.play(qmp, &drag(500, 260))?;
+            hands.hold(1_000)?;
+            let s = shot(name)?;
+            hands.play(qmp, &[Input::PenUp { x: 200, y: 260 }])?;
+            hands.hold(1_500)?;
+            hands.press_key(qmp, "f4")?;
+            hands.hold(1_500)?;
+            Ok(s)
+        };
+        let list_before = list(qmp, "list-before")?;
         // Start, Videos: it opens on a film, held up, the rest learned.
         hands.play(qmp, &tap(rp_shell::START))?;
         hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
@@ -165,7 +196,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         let page = shot("page")?;
         let lent = log()?;
         if lent.contains("films: no room") || !lent.contains("films: 6 frames of 184320 bytes") {
-            return Err("videos: with six apps open a small film has no six frames".into());
+            return Err("videos: with seven apps open a small film has no six frames".into());
         }
         // Both rows on the page have their film's picture.
         let pictures = (0..VIEW.h / ROW)
@@ -395,32 +426,25 @@ pub fn videos(root: &Path) -> Result<(), String> {
         hands.play(qmp, &tap(rp_shell::shade::BAR))?;
         hands.hold(1_000)?;
         hands.play(qmp, &tap(rp_shell::shade::apps_key(false)))?;
-        logged("switcher: opened, 6 pictures held", 1)?;
+        logged("switcher: opened, 7 pictures held", 1)?;
         hands.hold(1_500)?;
         shot("switcher")?;
         hands.press_key(qmp, "f4")?;
         hands.hold(1_500)?;
-        hands.play(qmp, &tap(rp_shell::START))?;
-        hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Settings"))))?;
-        hands.hold(3_000)?;
-        shot("list")?;
-        let drag = |a: u16, b: u16| {
-            let mut steps = vec![Input::PenDown { x: 200, y: a }];
-            for k in 1..=8 {
-                let y = (i32::from(a) + (i32::from(b) - i32::from(a)) * k / 8) as u16;
-                steps.push(Input::PenMove { x: 200, y });
-            }
-            steps
-        };
         let n = log()?.matches("3d list: ").count();
-        hands.play(qmp, &drag(500, 260))?;
-        shot("list-dragged")?;
-        hands.play(qmp, &[Input::PenUp { x: 200, y: 260 }])?;
-        hands.hold(2_000)?;
-        shot("list-rests")?;
+        let after = list(qmp, "list-after")?;
         let text = log()?;
         for l in text.lines().filter(|l| l.contains("3d list: ")).skip(n) {
             eprintln!("    {}", l.trim());
+        }
+        // (under the title bar, whose clock has gone on)
+        let under = Rect::new(0, 36, 480, 604);
+        let off = differ(&list_before, &after, under);
+        eprintln!("    a dragged list before any film and after: {off} pixels differ");
+        if off > 0 {
+            return Err(format!(
+                "videos: the same list dragged after the films differs in {off} pixels"
+            ));
         }
         Ok(())
     };
