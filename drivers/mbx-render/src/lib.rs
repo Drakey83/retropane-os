@@ -3258,9 +3258,10 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// over it. (The whole square had the frost and then the bare backdrop
     /// back outside the curve: a dark wedge at every corner of a key on a
     /// card and of a card on a page's wash, the owner's photo of kit 20,
-    /// 2026-12-25.) Few copies: the frost may end anywhere between a
-    /// quarter and five eighths of the glass's alpha, where the edge hides
-    /// it, so rows of the curve share one.
+    /// 2026-12-25.) Few copies: the frost may end anywhere between one and
+    /// three eighths of the glass's alpha, where the edge hides it, so rows
+    /// of the curve share one; farther in, it left the 3D core's cut of the
+    /// same corner (`rp_graphics::compose::cut`) by more than 2 pixels.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn frost_corner(&mut self, dst: usize, x: u16, y: u16, img: &rp_draw::Image, clip: Rect) {
@@ -3272,10 +3273,10 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         let rows = img.px.chunks_exact(w).map(|row| {
             let at = |eighths: u32| move |&p: &u32| 8 * (p >> 24) >= eighths * most;
             Some((
-                [row.iter().position(at(2))?, row.iter().position(at(5))?],
+                [row.iter().position(at(1))?, row.iter().position(at(3))?],
                 [
-                    row.iter().rposition(at(5))? + 1,
-                    row.iter().rposition(at(2))? + 1,
+                    row.iter().rposition(at(3))? + 1,
+                    row.iter().rposition(at(1))? + 1,
                 ],
             ))
         });
