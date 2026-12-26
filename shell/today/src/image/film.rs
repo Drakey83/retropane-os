@@ -450,7 +450,11 @@ impl Shared {
         }
         let began = rt::ticks();
         let us = self.turn();
-        self.spent = self.spent.wrapping_add(rt::ticks().wrapping_sub(began));
+        let ran = rt::ticks().wrapping_sub(began);
+        self.spent = self.spent.wrapping_add(ran);
+        // (a count of its own, no lock to wait for: this film's own ends
+        // with it, inside the closing that count is for)
+        draw::worked(0, ran);
         us
     }
 

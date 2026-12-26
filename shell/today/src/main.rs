@@ -4211,6 +4211,8 @@ mod image {
             jobs_seen: [(0, 0); 96],
             jobs_seen_n: 0,
             mark_t: 0,
+            mark_ticks: rt::ticks(),
+            glide: rp_today::logpace::Glide::default(),
             mark_worst: (0, 0),
             late: [(0, 0, 0, 0); 5],
             late_n: 0,
@@ -5351,6 +5353,7 @@ mod image {
             film::pass(
                 shell, &mut ls, &mut *gfx, pc, &mut pages, &mut *card, card_free, now_ms,
             );
+            trace_mark(&mut ls, 9);
             let _ = turn::turn(Unit::Card, now_ms, || {
                 card_asks_pass(
                     card_free,

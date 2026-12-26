@@ -2151,6 +2151,7 @@ pub(super) mod sound {
             let wake_work = SHARED.with_guarded_and(&BT, |p, b| {
                 let w = rt::ticks().wrapping_sub(asked);
                 WORST.with(|x| x[1] = x[1].max(w));
+                let began = rt::ticks();
                 if super::super::WALL_TEST && !WALL_STRAY.with(|s| core::mem::replace(s, true)) {
                     rp_hal_pxa27x::hosts::touch(0x4400_0000);
                 }
@@ -2159,6 +2160,7 @@ pub(super) mod sound {
                 if hs.is_none() {
                     count(6);
                 }
+                super::super::draw::worked(1, rt::ticks().wrapping_sub(began));
                 spk.min(hs.unwrap_or(spk))
             });
             let next = match wake_work {

@@ -84,6 +84,10 @@ pub(super) struct Loop<'a> {
     pub(super) jobs_seen_n: u32,
     /// K9: the last checkpoint's time in the loop's pass (us).
     pub(super) mark_t: u32,
+    /// The checkpoint before in ticks, and where an app's window opening or
+    /// closing spends its time by them.
+    pub(super) mark_ticks: u32,
+    pub(super) glide: rp_today::logpace::Glide,
     /// The longest stretch of a pass since the last frame handed in (us,
     /// its checkpoint: [`trace_mark`]'s), and the movement's late frames
     /// (over 50 ms): when (ms), how late (us) and that stretch.
