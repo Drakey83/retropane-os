@@ -4674,6 +4674,11 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     );
     assert!(t.contains(&b"the lights were low".to_vec()), "{t:?}");
     assert!(!f.overflowed());
+    let lit = f.cmds().any(|c| {
+        matches!(*c, Cmd::Text { text, color, .. }
+            if color >> 24 == 0xFF && f.text_of(text) == b"Didn't know what time it was")
+    });
+    assert!(lit, "opened with its line lit");
     assert_eq!(p.lib.m.lyrics.shown, Some(0));
     // playing on: the next line due at 5 s asks for its frame then
     at.held = false;
@@ -4681,7 +4686,11 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     p.lib.m.placed_at = 0;
     p.lib.m.lyrics.moved = 0;
     let quiet = ctx_full(1_000, Some(pics()), None);
-    assert!(!p.lib.m.lyrics_due(quiet.ms), "between lines: no frames");
+    draw_in(&mut p, &quiet);
+    p.lib.m.lyrics.moved = 0;
+    assert!(p.quick(), "it rolls by the clock");
+    assert!(!p.lib.m.lyrics_due(1_016), "not a pixel on yet: no frame");
+    assert!(p.lib.m.lyrics_due(1_190), "rolling between lines");
     (at.secs, at.ms) = (4, 4_000);
     p.lib.m.playing = Some(at);
     assert!(

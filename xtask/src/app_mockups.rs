@@ -493,7 +493,7 @@ fn backdrop_mocks() -> Vec<Mock> {
             ),
             (
                 "music-lyrics-page",
-                "R1062: the Lyrics page, the line sung bright in the middle",
+                "R1062: the Lyrics page, the line sung bright near the middle",
                 true,
             ),
         ] {
@@ -508,6 +508,20 @@ fn backdrop_mocks() -> Vec<Mock> {
                 }),
             });
         }
+        // its hard cases: lines close together, a long wait, long lines
+        const HARD: &[u8] = b"[00:20]one\n[00:59.8]quick\n[01:00.3]and quick again\n\
+            [01:00.8]a line so long that the large letters could never hold it\n\
+            [01:03]two\n[01:20]after a long wait\n[01:24]three\n";
+        all.push(Mock {
+            name: "music-lyrics-hard",
+            what: "R1062: the Lyrics page, close and long lines, a wait",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                p.show_music_app(rp_app_music::Tab::Now, LIB, PLAYER);
+                p.show_music_lyrics(b"Blue Hour\nNorthwind\nHarbor Lights\n0 - -\n", HARD, true);
+                open_music(s, p);
+            }),
+        });
         all.push(Mock {
             name: "music-open-url",
             what: "R772: Open URL: the typed address over the STATIONS kept",

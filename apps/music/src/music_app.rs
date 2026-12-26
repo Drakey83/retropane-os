@@ -1317,14 +1317,15 @@ impl<H: Host> View<'_, H> {
 
     /// R1062 (a community ask the owner brought, 2026-12-24: synced
     /// lyrics from the `.lrc` files beside the songs, as LCG Jukebox shows
-    /// them): the song's lines on one glass panel, the line sung bright in
-    /// the middle, those before and after dim and fading toward the
-    /// panel's ends; a new line slides up into the middle (eased, 240 ms).
+    /// them): the song's lines on one glass panel, the line sung bright near
+    /// the middle, those before and after dim and fading toward the panel's
+    /// ends. The words roll the whole time at the song's own speed, as a
+    /// film's credits do ([`crate::lyrics::Roll`]; the owner's pick,
+    /// 2026-12-25), and a line lights as the last one dims.
     /// A whole page, as today's players show lyrics: the agreed deck kept
     /// as it is (it fills Now Playing).
     fn lyrics_page(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
-        const ROW: u16 = 40;
-        const SLIDE_MS: u32 = 240;
+        use crate::lyrics::{LIGHT_MS, ROW};
         let view = self.s.view;
         let g = Rect::new(MARGIN, 0, WIDE, view.h - 8);
         self.s.panel(f, cx, g);
@@ -1357,9 +1358,19 @@ impl<H: Host> View<'_, H> {
         };
         let ms = self.m.sung_ms(p, cx.ms);
         let l = &mut self.m.lyrics;
-        let now = l.at(ms);
+        let now = l.lit(ms);
+        // (the page just opened: its line lit already)
+        let opened = !l.roll.on;
+        l.roll = l.roll.step(l, cx.ms, ms, p.held);
+        let y = l.roll.px(l, cx.ms);
+        l.roll.drawn = y;
         if now != l.shown {
-            (l.shown, l.moved) = (now, cx.ms);
+            let lit_at = if opened {
+                cx.ms.wrapping_sub(LIGHT_MS)
+            } else {
+                cx.ms
+            };
+            (l.was, l.shown, l.moved) = (l.shown, now, lit_at);
             // (each line's time and the song's as it came up, in the log:
             // the owner asked what it said of The Dance, and it said
             // nothing of when)
@@ -1374,41 +1385,58 @@ impl<H: Host> View<'_, H> {
                 self.m.said = t;
             }
         }
-        let t = cx.ms.wrapping_sub(l.moved).min(SLIDE_MS);
-        let u = u64::from(SLIDE_MS - t);
-        let lift = (u64::from(ROW) * u * u * u / u64::from(SLIDE_MS).pow(3)) as i32;
+        let light = cx.ms.wrapping_sub(l.moved).min(LIGHT_MS) * 255 / LIGHT_MS;
         let l = &self.m.lyrics;
-        // the sung line's middle; before the first, the first just below it
-        let mid = i32::from(g.h / 2);
-        let cur = now.map_or(-1, |c| c as i32);
+        let (row, mid) = (i32::from(ROW), i32::from(g.h / 2));
         let (inner_top, inner_bottom) = (i32::from(g.y) + 14, i32::from(g.bottom()) - 10);
-        let span = (g.h / 2 / ROW) as i32 + 2;
-        for d in -span..=span {
-            let i = cur + d;
-            let Ok(iu) = usize::try_from(i) else { continue };
-            if iu >= l.count() {
+        let first = ((y - mid) / row).max(0) as usize;
+        for i in first..l.count() {
+            let from = i as i32 * row - y;
+            let base = mid + from + 8;
+            // (in and out through the last of the panel's ends, never popping)
+            let edge = (base - 22 - inner_top).min(inner_bottom - base - 6);
+            if edge <= 0 {
+                if from > 0 {
+                    break;
+                }
                 continue;
             }
-            let base = mid + d * i32::from(ROW) + lift + 8;
-            if base - 22 < inner_top || base + 6 > inner_bottom {
-                continue;
-            }
-            let words = l.line(iu);
+            let edge = edge.min(40) as u32;
+            let words = l.line(i);
             let words: &[u8] = if words.is_empty() {
                 b"\xE2\x99\xAA"
             } else {
                 words
             };
-            let (font, ink) = if d == 0 {
-                (cx.fonts.title, TEXT)
+            let lit = if l.shown == Some(i) {
+                light
+            } else if l.was == Some(i) {
+                255 - light
             } else {
-                // dimmer the further from the line sung
-                let far = d.unsigned_abs().min(4);
-                let a = 0xCC - 0x24 * far;
-                (cx.fonts.ui, (DIM & 0x00FF_FFFF) | (a << 24))
+                0
             };
-            let Ok(y) = u16::try_from(base) else { continue };
-            crate::shared::fitted(f, top, g.x + 16, y, font, ink, words, g.w - 32);
+            // dimmer the further from the middle
+            let dim = 0xCC - (0x24 * from.unsigned_abs() / u32::from(ROW)).min(0x90);
+            // (a long line whole in the small letters before one cut)
+            let room = g.w - 32;
+            let large = if cx.fonts.title.width(words) <= room {
+                cx.fonts.title
+            } else {
+                cx.fonts.ui
+            };
+            let Ok(at) = u16::try_from(base) else {
+                continue;
+            };
+            for (font, ink, a) in [
+                (cx.fonts.ui, DIM, dim * (255 - lit) / 255),
+                (large, TEXT, lit),
+            ] {
+                let a = a * edge / 40;
+                if a > 7 {
+                    let ink = ink & 0x00FF_FFFF | a << 24;
+                    crate::shared::fitted(f, top, g.x + 16, at, font, ink, words, room);
+                }
+            }
         }
         g.bottom() + 8
     }
@@ -1950,6 +1978,8 @@ impl<H: Host> View<'_, H> {
             Target::Lyrics => {
                 self.m.detail = Some(Detail::Lyrics);
                 self.m.lyrics.shown = None;
+                self.m.lyrics.was = None;
+                self.m.lyrics.roll = crate::lyrics::Roll::EMPTY;
                 self.s.list.top();
                 self.s.fsel = None;
                 Reply::Redraw
@@ -4633,9 +4663,9 @@ pub struct View<'a, H: Host> {
 
 /// The Music app's state read alone (R787c).
 impl Music {
-    /// R1062: the Lyrics page wants a frame at `now`: its line sliding in,
-    /// or the next line's time come (between lines, nothing drawn: the
-    /// song's own second's tick still asked).
+    /// R1062: the Lyrics page wants a frame at `now`: its words a pixel
+    /// on, or a line lighting (a slow song's words move a few pixels a
+    /// second: only those frames are drawn).
     #[must_use]
     pub fn lyrics_due(&self, now: u32) -> bool {
         if self.detail != Some(Detail::Lyrics) {
@@ -4644,8 +4674,7 @@ impl Music {
         let Some(p) = self.playing.filter(|p| self.lyrics.of == Some(p.n)) else {
             return false;
         };
-        let l = &self.lyrics;
-        now.wrapping_sub(l.moved) < 300 || l.at(self.sung_ms(p, now)) != l.shown
+        self.lyrics.moves(now, self.sung_ms(p, now), p.held)
     }
 
     /// R1062, R1086: where song `p` is now in ms: the place heard as the
