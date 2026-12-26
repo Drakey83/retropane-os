@@ -51,6 +51,10 @@ impl Shell {
     /// Idle long enough for standby at `now_ms`: the time since the last
     /// input against the battery's idle time (the dock's when docked).
     pub(crate) fn standby_due(&self, now_ms: u32) -> bool {
+        // (an alarm's card stays up, lit, until it is answered: R1291)
+        if self.alarm_up() {
+            return false;
+        }
         // only with the battery read: the X51v itself (the emulator and
         // the PC's previews have no meter, and their screens are compared)
         let Some(b) = self.battery else {
@@ -84,6 +88,17 @@ impl Shell {
         {
             self.dirty(Rect::new(0, 0, W, H));
         }
+    }
+
+    /// An alarm, timer or reminder come up: out of standby, face or dimmed
+    /// (its card was under the face, its sound's next rings never came:
+    /// R1291), and the idle time begins again, after which standby comes
+    /// back as ever.
+    pub(crate) fn wake_for_alert(&mut self) {
+        self.leave_standby();
+        self.last_input = self.now;
+        // (the ring of pages takes every touch, and would hide the card)
+        self.close_carousel();
     }
 
     /// The shell's clock (ms), as the last tick or input set it.

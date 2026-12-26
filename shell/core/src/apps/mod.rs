@@ -341,6 +341,36 @@ impl Shell {
         self.apps.next_due = Some(next);
     }
 
+    /// `d` onto the banner ([`Apps::show`]); an alarm before the reminders
+    /// waiting there: behind one left unanswered it only chimed, and with
+    /// the banner full it was lost (R1291). Whether it is new.
+    fn join(&mut self, d: Due) -> bool {
+        let alarm = {
+            let store = self.lent.store.borrow();
+            let s = store.as_ref();
+            s.and_then(|s| s.get(d.id).map(|r| ring_of(s, &r).0)) == Some(true)
+        };
+        let n = usize::from(self.apps.n_due);
+        if alarm && n == DUE_MAX && self.apps.due.iter().all(|x| x.id != d.id) {
+            // the last one waiting makes room, back in five minutes
+            let k = usize::from(self.apps.n_snoozed);
+            if k < DUE_MAX {
+                let back = self.minute_now() + SNOOZE_MIN[0];
+                self.apps.snoozed[k] = (self.apps.due[n - 1], back);
+                self.apps.n_snoozed += 1;
+            }
+            self.apps.n_due -= 1;
+        }
+        let new = self.apps.show(d);
+        if new && alarm && !self.alarm_up() {
+            let n = usize::from(self.apps.n_due);
+            if let Some(k) = self.apps.due[..n].iter().position(|x| x.id == d.id) {
+                self.apps.due[..=k].rotate_right(1);
+            }
+        }
+        new
+    }
+
     /// The clock's minute changed: alerts now due join the banner.
     pub(crate) fn reminders_tick(&mut self) {
         let now = self.minute_now();
@@ -352,7 +382,7 @@ impl Shell {
                 let last = usize::from(self.apps.n_snoozed) - 1;
                 self.apps.snoozed[k] = self.apps.snoozed[last];
                 self.apps.n_snoozed -= 1;
-                if self.apps.show(d) {
+                if self.join(d) {
                     self.apps.sound_due = true;
                     self.dirty(Rect::new(0, 0, W, H));
                 }
@@ -387,6 +417,11 @@ impl Shell {
         let after = self.apps.checked.unwrap_or(now.saturating_sub(DAY_MIN));
         if !changed && self.apps.next_due.is_none_or(|n| n > now) {
             self.apps.checked = Some(now.max(after));
+            // (a snoozed one back: it waited here, silent, for the next
+            // reminder of any kind, R1291)
+            if core::mem::take(&mut self.apps.sound_due) {
+                self.alert_sounds();
+            }
             return;
         }
         let from = if changed {
@@ -430,7 +465,7 @@ impl Shell {
         }
         let mut new = false;
         for d in &fresh[..n] {
-            new |= self.apps.show(*d);
+            new |= self.join(*d);
         }
         self.apps.checked = Some(now);
         self.reminders_plan();
@@ -564,6 +599,17 @@ impl Shell {
             return;
         }
         let d = self.apps.due[0];
+        self.wake_for_alert();
+        // one already ringing rings on, as loud as it has got: a reminder
+        // that joins behind it doesn't begin it again
+        if self.alarm_up()
+            && self
+                .apps
+                .ringing
+                .is_some_and(|r| (r.id, r.at) == (d.id, d.at))
+        {
+            return;
+        }
         let (alarm, tone) = {
             let store = self.lent.store.borrow();
             match store
@@ -631,7 +677,7 @@ impl Shell {
 
     /// Whether the banner's first alert is an alarm ringing now (the card
     /// with STOP; rung out, it is the plain banner saying it was missed).
-    fn alarm_up(&self) -> bool {
+    pub(crate) fn alarm_up(&self) -> bool {
         self.apps.ringing.is_some_and(|r| !r.missed) && self.apps.n_due > 0
     }
 
