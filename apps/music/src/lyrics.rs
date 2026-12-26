@@ -217,21 +217,23 @@ impl Lyrics {
         y
     }
 
-    /// None read.
-    pub const EMPTY: Self = Self {
-        of: None,
-        n: 0,
-        at: [0; LINES],
-        start: [0; LINES],
-        len: [0; LINES],
-        used: 0,
-        text: [0; TEXT],
-        shown: None,
-        moved: 0,
-        was: None,
-        roll: Roll::EMPTY,
-        judge: Judge::EMPTY,
-    };
+    /// None read, made in its place (5 KB: never on the stack).
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(m, Lyrics {
+            of: None,
+            n: 0,
+            at: @each 0,
+            start: @each 0,
+            len: @each 0,
+            used: 0,
+            text: @each 0,
+            shown: None,
+            moved: 0,
+            was: None,
+            roll: Roll::EMPTY,
+            judge: Judge::EMPTY,
+        })
+    }
 
     /// Song `of`'s `.lrc` (empty: it has none) read into lines.
     pub fn take(&mut self, of: u8, body: &[u8]) {
@@ -471,8 +473,8 @@ mod tests {
     use super::*;
     use std::boxed::Box;
 
-    fn read(body: &[u8]) -> Box<Lyrics> {
-        let mut l = Box::new(Lyrics::EMPTY);
+    fn read(body: &[u8]) -> &'static mut Lyrics {
+        let l = Lyrics::make(Box::leak(Box::new(core::mem::MaybeUninit::uninit())));
         l.take(3, body);
         l
     }
@@ -532,7 +534,6 @@ mod tests {
         }
         let l = read(&big);
         assert!(l.count() > 0 && l.count() <= LINES, "{}", l.count());
-        let mut l = l;
         l.clear();
         assert_eq!((l.of, l.count()), (None, 0));
     }
@@ -563,13 +564,13 @@ mod tests {
         all
     }
 
-    fn slow_song() -> Box<Lyrics> {
+    fn slow_song() -> &'static mut Lyrics {
         read(b"[00:02.00]a\n[00:05.00]b\n[00:08.00]c\n[00:11.00]d\n[00:14.00]e\n[00:17.00]f\n")
     }
 
     #[test]
     fn an_even_rolls_steps_come_within_a_frame_of_their_time() {
-        let all = steps(&mut slow_song(), false);
+        let all = steps(slow_song(), false);
         assert!(all.len() > 90, "{} steps", all.len());
         for s in all {
             assert!(s.late <= 16 && !s.jump && !s.held, "{s:?}");
@@ -580,19 +581,19 @@ mod tests {
     /// by just that. Missed for longer: its pixels come together.
     #[test]
     fn a_step_late_and_a_step_of_two_pixels_are_told() {
-        let mut l = slow_song();
+        let l = slow_song();
         l.roll_to(7_984, 7_984, false);
         let y = l.roll.drawn;
-        let due = (7_984..).find(|&t| l.roll.step(&l, t, t, false).px(&l, t) != y);
+        let due = (7_984..).find(|&t| l.roll.step(l, t, t, false).px(l, t) != y);
         let due = due.unwrap();
         l.roll_to(due + 40, due + 40, false);
         assert_eq!(l.roll.drawn, y + 1, "one pixel");
         let s = l.judge.step.unwrap();
         assert_eq!((s.late, s.jump), (40, false));
-        let mut l = slow_song();
+        let l = slow_song();
         l.roll_to(4_000, 4_000, false);
         let y = l.roll.drawn;
-        let two = (4_000..).find(|&t| l.roll.step(&l, t, t, false).px(&l, t) == y + 2);
+        let two = (4_000..).find(|&t| l.roll.step(l, t, t, false).px(l, t) == y + 2);
         let two = two.unwrap();
         assert_eq!(l.roll_to(two, two, false), y + 2);
         assert!(l.judge.step.unwrap().jump, "two pixels at once");
@@ -601,8 +602,8 @@ mod tests {
     /// Paused, nothing moves; a page that moved all the same says so.
     #[test]
     fn a_step_while_paused_is_told() {
-        let mut l = slow_song();
-        assert_eq!(steps(&mut l, true), []);
+        let l = slow_song();
+        assert_eq!(steps(l, true), []);
         l.roll.drawn -= 1;
         l.roll_to(12_016, 6_000, true);
         assert!(l.judge.step.unwrap().held);
@@ -612,7 +613,7 @@ mod tests {
     /// other, never the roll's.
     #[test]
     fn a_seek_and_a_drag_are_not_the_rolls() {
-        let mut l = slow_song();
+        let l = slow_song();
         l.roll_to(4_000, 4_000, false);
         for t in (4_016..4_400).step_by(16) {
             l.roll_to(t, t + 9_000, false);
@@ -622,7 +623,7 @@ mod tests {
         l.judge.ask(Judge::ROLL);
         l.judge.drew(false, true);
         assert!(l.judge.paced.glides && !l.judge.paced.alone);
-        let mut l = slow_song();
+        let l = slow_song();
         l.judge.pen = true;
         for t in (4_000..6_000).step_by(16) {
             l.roll_to(t, t, false);
@@ -661,7 +662,7 @@ mod tests {
             let l = read(file.as_bytes());
             for late in [0, 120] {
                 let end = times[times.len() - 1] + 9_000;
-                let path = rolled(&l, 0, end, 16, late);
+                let path = rolled(l, 0, end, 16, late);
                 let mut fastest = 0;
                 for w in path.windows(2) {
                     let by = w[1].1 - w[0].1;
@@ -712,15 +713,15 @@ mod tests {
         for i in 0..60 {
             file += &std::format!("[{:02}:{:02}]la\n", i * 3 / 60, i * 3 % 60);
         }
-        let mut l = read(file.as_bytes());
+        let l = read(file.as_bytes());
         for (from, to) in [(10_000u32, 150_000u32), (150_000, 9_000), (30_000, 33_500)] {
-            let mut r = Roll::EMPTY.step(&l, 1_000, from, false);
-            let mut last = r.px(&l, 1_000);
+            let mut r = Roll::EMPTY.step(l, 1_000, from, false);
+            let mut last = r.px(l, 1_000);
             let aim = (l.place(to as i32) + 8) >> 4;
             for t in (0..=640u32).step_by(16) {
                 let now = 1_016 + t;
-                r = r.step(&l, now, to + t, false);
-                let y = r.px(&l, now);
+                r = r.step(l, now, to + t, false);
+                let y = r.px(l, now);
                 if t == 0 {
                     let far = (y - aim).abs();
                     assert!(
@@ -740,8 +741,8 @@ mod tests {
                 "{from} to {to}: {last}, not {aim}"
             );
         }
-        l.roll = Roll::EMPTY.step(&l, 1_000, 30_000, true);
-        l.roll.drawn = l.roll.px(&l, 1_000);
+        l.roll = Roll::EMPTY.step(l, 1_000, 30_000, true);
+        l.roll.drawn = l.roll.px(l, 1_000);
         l.shown = l.at(30_000);
         l.moved = 0;
         assert!(!l.moves(9_000, 30_000, true), "paused: no frames");
@@ -751,7 +752,7 @@ mod tests {
     /// An answer a little behind the clock never lights the line before.
     #[test]
     fn the_line_lit_never_flickers_back() {
-        let mut l = read(b"[00:01]a\n[00:05]b\n[00:09]c\n");
+        let l = read(b"[00:01]a\n[00:05]b\n[00:09]c\n");
         l.shown = Some(1);
         assert_eq!(l.lit(4_900), Some(1));
         assert_eq!(l.lit(4_000), Some(0), "sought back");
