@@ -309,20 +309,12 @@ pub fn slow(root: &Path) -> Result<(), String> {
                 key(&mut qmp, "ret", true, 100)?;
                 key(&mut qmp, "ret", false, 1500)?;
             }
-            // One clock for the round: a new connection a key would hold
-            // each tap longer. When each went down and up, for the log.
-            let mut held = Vec::new();
-            let mut mon = crate::screen::Monitor::connect(monitor_port())?;
-            let mut clock = super::audio::GuestClock::start(&mut mon, "buttons slow")?;
+            // The emulator's own timed presses, on the guest's clock: a
+            // press and a release sent from here were each about 240 ms of
+            // it apart (2026-12-26), longer than a pass.
             for _ in 0..DOWN {
-                for down in [true, false] {
-                    qmp.key("down", down)?;
-                    let at = clock.ms()?;
-                    held.push(at);
-                    while clock.ms()? < at + 12 {}
-                }
+                qmp.tap_key("down", 12)?;
             }
-            drop(mon); // one at a time: the hold opens its own
             hands.hold(3000)?;
             let end = hands.dump(&format!("buttons-slow-round{round}"))?;
             let off: Vec<usize> = rows
@@ -331,7 +323,7 @@ pub fn slow(root: &Path) -> Result<(), String> {
                 .collect();
             let kept = (0..=DOWN).min_by_key(|&k| off[k]).unwrap_or(0);
             eprintln!(
-                "    buttons slow: round {round}: {DOWN} taps, {kept} kept, {} lost (pixels off the menu after 0 to {DOWN} slow taps: {off:?}; down and up at {held:?} ms)",
+                "    buttons slow: round {round}: {DOWN} taps, {kept} kept, {} lost (pixels off the menu after 0 to {DOWN} slow taps: {off:?})",
                 DOWN - kept
             );
             // no row it stands clearly on: the reading says nothing
