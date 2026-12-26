@@ -277,13 +277,7 @@ impl Shell {
             return;
         }
         let (ui, label) = (self.fonts.ui, self.fonts.label);
-        // laid over what is up (a fill would show the wallpaper through the
-        // screen under it, R755)
-        f.push(Cmd::Tint {
-            r: CARD,
-            color: super::APP_TITLE_LEFT,
-        });
-        super::panel::draw(f, CARD, self.glass, self.light());
+        super::panel::draw_sheet(f, CARD, self.glass, self.light());
         let on = self.radios_on();
         let x = CARD.x + 16;
         f.text(x, CARD.y + 30, label, FOCUS, b"WIRELESS BUTTON");

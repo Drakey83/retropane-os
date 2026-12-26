@@ -394,13 +394,7 @@ impl Shell {
         };
         let (ui, label) = (self.fonts.ui, self.fonts.label);
         let card = CARD;
-        // the theme's title color, translucent under glass: laid over
-        // what is drawn, never set in its place (R755)
-        f.push(Cmd::Tint {
-            r: card,
-            color: super::APP_TITLE_LEFT,
-        });
-        super::panel::draw(f, card, self.glass, self.light());
+        super::panel::draw_sheet(f, card, self.glass, self.light());
         f.push(Cmd::Fill {
             r: Rect::new(card.x + 12, card.y + 10, 5, 66),
             color: RED,

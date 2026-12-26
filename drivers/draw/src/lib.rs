@@ -687,6 +687,18 @@ impl DialMap {
 /// A panel's clear (fully see-through): see [`panel_cmds`].
 pub const CLEAR: Argb = 0;
 
+/// The ground of a sheet of glass `r` in `art`: a [`Cmd::Tint`] of it
+/// pushed before the panel says the sheet covers what is up, a card's glass
+/// too, and never shows it through ([`on_drawn`]: a key laid on a card
+/// does). It stops the corners' width from the sheet's sides, all of it
+/// under the panel's own clears, so none of it ever shows: laid under the
+/// whole rectangle it stood out past the round corners as a square.
+#[must_use]
+pub const fn ground(r: Rect, art: &PanelArt) -> Rect {
+    let k = art.radius;
+    Rect::new(r.x + k, r.y, r.w.saturating_sub(2 * k), r.h)
+}
+
 /// Whether `r`, drawn by command `c` of `frame`, lies wholly on the glass
 /// of an Aero panel (`PanelArt::frost`) drawn before it, off the panel's
 /// corner squares. A see-through fill or gradient writes the backdrop
@@ -710,6 +722,12 @@ pub fn on_drawn(frame: &Frame, c: &Cmd, r: Rect, fills: bool) -> bool {
     for (k, clip) in frame.cmds_clipped() {
         if core::ptr::eq(k, c) {
             return on;
+        }
+        // A sheet's own ground ([`ground`]): it lies on no glass.
+        if matches!((k, c), (Cmd::Tint { r: g, .. }, Cmd::Panel { art, .. }) if *g == ground(r, art))
+        {
+            on = false;
+            continue;
         }
         let p = match *k {
             Cmd::Panel {

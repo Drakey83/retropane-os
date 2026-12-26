@@ -2550,6 +2550,60 @@ fn an_aero_corner_has_the_frost_inside_its_curve_and_the_wallpaper_outside() {
     assert!(near(v[101 * 480 + 110], green));
 }
 
+/// The owner's photo of kit 20 (2026-12-25, "the rounded edges on these
+/// buttons show their true right angles very easily"): what a page drew
+/// round a pane stays outside each corner's curve. The backdrop was put
+/// back there, a dark wedge at each corner over anything but the bare
+/// backdrop: a page's wash, a card under a key.
+#[test]
+fn a_corner_leaves_what_is_drawn_outside_its_curve() {
+    let (mut r, mem) = gpu();
+    let frost = [0x07E0u16; W as usize];
+    for y in 0..H {
+        r.frost_row(y, &frost);
+    }
+    let wash = 0xFFC0_C0C8u32;
+    let panel = |r: Rect| Cmd::Panel {
+        r,
+        art: &FROSTED_CURVE,
+        cut: 0,
+        left: 0,
+    };
+    let (card, key) = (Rect::new(40, 60, 400, 300), Rect::new(42, 160, 180, 40));
+    for floor in [false, true] {
+        let mut f = Frame::new();
+        if floor {
+            f.set_floor(Some((Rect::new(0, 0, W, H), 0xFF20_4060, 0xFF20_4060)));
+        }
+        f.push(Cmd::Tint {
+            r: Rect::new(0, 0, W, H),
+            color: wash,
+        });
+        f.push(panel(card));
+        // (a mark over the card, to tell it from the frost: 2 px from its
+        // side, where a volume key lies 8 px from its sheet's)
+        f.push(Cmd::Tint {
+            r: Rect::new(41, 100, 398, 200),
+            color: 0xFF80_2010,
+        });
+        f.push(panel(key));
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        let v = shown(&mut r, &mem);
+        for (q, under) in [(card, wash), (key, 0xFF80_2010)] {
+            // (this art's corners are clear at their first pixel only; the
+            // real art's four are held by xtask's every-screen check)
+            let got = v[usize::from(q.y) * 480 + usize::from(q.x)];
+            assert_eq!(
+                got,
+                model::widen(to565(under)) & 0xFF_FFFF,
+                "the corner of {q:?}, a window's floor {floor}: {got:06X}"
+            );
+        }
+    }
+}
+
 /// R201 under the frost (the kit of 2026-12-05 showed the wallpaper through
 /// every app): an Aero panel inside an app's window reads the window's
 /// floor, never the frost; outside the window, the frost.

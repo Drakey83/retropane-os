@@ -801,20 +801,7 @@ impl Shell {
         }
         let lay = LAYOUT;
         let card = lay.card;
-        // Solid under the glass: it must read over any screen (opaque: a
-        // translucent fill would show the wallpaper, not the screen, R755).
-        // Each look's own color, made solid and kept as it is (the light
-        // look would map it to translucent glass).
-        let solid = if self.light() {
-            super::look_color(super::APP_TITLE_LEFT, false, self.light_style)
-        } else {
-            super::APP_TITLE_LEFT
-        };
-        f.push(Cmd::Fill {
-            r: card,
-            color: rp_app::kit::keep(solid | 0xFF00_0000),
-        });
-        panel::draw(f, card, self.glass, self.light());
+        panel::draw_sheet(f, card, self.glass, self.light());
         // The record's colour as a bar down its words (colour never alone:
         // the app's name says it too).
         f.push(Cmd::Fill {
@@ -950,12 +937,7 @@ impl Shell {
     fn alarm_scene(&self, f: &mut Frame, s: &Store<'_>, r: &Rec<'_>, d: Due) {
         let (ui, label) = (self.fonts.ui, self.fonts.label);
         let card = ALARM.card;
-        // translucent under glass: laid over what is drawn (R755)
-        f.push(Cmd::Tint {
-            r: card,
-            color: super::APP_TITLE_LEFT,
-        });
-        panel::draw(f, card, self.glass, self.light());
+        panel::draw_sheet(f, card, self.glass, self.light());
         f.push(Cmd::Fill {
             r: Rect::new(card.x + 18, card.y + 18, 5, 44),
             color: colour_of(s, r),

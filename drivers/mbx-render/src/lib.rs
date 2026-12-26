@@ -3252,32 +3252,55 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     }
 
     /// Under an Aero panel's corner (the owner, 2026-12-05: "weird right
-    /// angles on all 4 corners ... these need to be blended in"): the body
-    /// sits on the frost, but a corner's square sat on the sharp wallpaper,
-    /// so each showed as a square of another tone. Now the frost goes under
-    /// the whole square and the sharp wallpaper back only where the corner
-    /// is wholly clear (outside its curve): the glass inside the curve
-    /// matches the body, the wallpaper outside it the screen: a copy a row
-    /// where the corner is clear (a 12 px corner: seven).
+    /// angles on all 4 corners ... these need to be blended in"): the frost
+    /// inside its curve, as under the body beside it, and nothing outside:
+    /// what the frame drew there stays, and the curve's own edge blends
+    /// over it. (The whole square had the frost and then the bare backdrop
+    /// back outside the curve: a dark wedge at every corner of a key on a
+    /// card and of a card on a page's wash, the owner's photo of kit 20,
+    /// 2026-12-25.) Few copies: the frost may end anywhere between a
+    /// quarter and five eighths of the glass's alpha, where the edge hides
+    /// it, so rows of the curve share one.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn frost_corner(&mut self, dst: usize, x: u16, y: u16, img: &rp_draw::Image, clip: Rect) {
-        let sq = rp_draw::across(x, y, img.w, img.h).intersect(&clip);
-        if sq.is_empty() {
-            return;
-        }
-        self.frost_under(dst, sq);
-        let w = usize::from(img.w);
-        for (ry, row) in img.px.chunks_exact(w.max(1)).enumerate() {
-            let lead = row.iter().position(|&p| p >> 24 != 0).unwrap_or(w);
-            let last = row.iter().rposition(|&p| p >> 24 != 0).map_or(w, |k| k + 1);
-            for (x0, n) in [(0, lead), (last, w - last)] {
-                let t = rp_draw::across(x.wrapping_add(x0 as u16), y + ry as u16, n as u16, 1)
-                    .intersect(&clip);
-                if n > 0 && !t.is_empty() {
-                    self.wallpaper(dst, t);
+        let most = img.px.iter().map(|&p| p >> 24).max().unwrap_or(0).max(1);
+        // The run so far: its rows, and where its left side and its right
+        // may lie (each at least, at most).
+        let mut run: Option<([usize; 2], [usize; 2], [usize; 2])> = None;
+        let w = usize::from(img.w).max(1);
+        let rows = img.px.chunks_exact(w).map(|row| {
+            let at = |eighths: u32| move |&p: &u32| 8 * (p >> 24) >= eighths * most;
+            Some((
+                [row.iter().position(at(2))?, row.iter().position(at(5))?],
+                [
+                    row.iter().rposition(at(5))? + 1,
+                    row.iter().rposition(at(2))? + 1,
+                ],
+            ))
+        });
+        for (ry, now) in rows.chain([None]).enumerate() {
+            if let (Some((r, a, b)), Some((l, m))) = (&mut run, &now) {
+                let both = |p: &[usize; 2], q: &[usize; 2]| [p[0].max(q[0]), p[1].min(q[1])];
+                let (na, nb) = (both(a, l), both(b, m));
+                if na[0] <= na[1] && nb[0] <= nb[1] {
+                    (r[1], *a, *b) = (ry + 1, na, nb);
+                    continue;
                 }
             }
+            if let Some((r, a, b)) = run.take() {
+                let t = rp_draw::across(
+                    x.wrapping_add(a[0] as u16),
+                    y + r[0] as u16,
+                    (b[1] - a[0]) as u16,
+                    (r[1] - r[0]) as u16,
+                )
+                .intersect(&clip);
+                if !t.is_empty() {
+                    self.frost_under(dst, t);
+                }
+            }
+            run = now.map(|(l, m)| ([ry, ry + 1], l, m));
         }
     }
 
