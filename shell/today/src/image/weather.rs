@@ -1796,6 +1796,7 @@ pub(super) fn radar_pass(
                         .map(Job::new)
                 });
         }
+        let mut room = ls.band_pool.total() > 0;
         if let (Some(mut job), Some(l)) = (*radar_job, look) {
             while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
             let mut got = job_step(
@@ -1918,7 +1919,8 @@ pub(super) fn radar_pass(
                         && rain_store.composed(w).is_none()
                         && radar_job.is_none_or(|j| j.f == w)
                 });
-            shell.set_radar_rain_room(!shown_waits && ls.band_pool.total() > 0);
+            room = !shown_waits && ls.band_pool.total() > 0;
+            shell.set_radar_rain_room(room);
         }
         let ready = (0..rp_weather::radar::PAST)
             .filter(|&f| rain_store.composed(f).is_some())
@@ -1946,7 +1948,12 @@ pub(super) fn radar_pass(
             );
         }
         // A loop step: the bands switched to the frame shown.
-        let target = want.filter(|&f| rain_store.composed(f).is_some());
+        let target = rp_today::rain::on_map(
+            want,
+            ls.banded,
+            |f| rain_store.composed(f).is_some(),
+            |f| room && have & 1 << f != 0,
+        );
         if target != ls.banded {
             let t0 = rt::ticks();
             let c = target.and_then(|f| rain_store.composed(f));

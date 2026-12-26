@@ -6716,6 +6716,8 @@ impl Shell {
                 || core::ptr::eq(font, self.clouds)
                 || c == weather_app::SHADOW_LIGHT
                 || c == weather_app::SHADOW_DARK
+                // (a lit key's word stands on its own shadow)
+                || c == keyboard::LIT_SHADOW
                 || (!halo && !rp_draw::glows_dark(c))
         });
     }

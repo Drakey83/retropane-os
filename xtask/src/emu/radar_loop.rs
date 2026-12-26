@@ -226,10 +226,13 @@ pub fn radar_loop(root: &Path) -> Result<(), String> {
             l.unwrap_or("").to_string()
         };
         let s = state(&text);
-        if !s.contains("complete true, playing true, on the tab true")
-            || s.contains("no band room true")
-        {
-            return Err(format!("radar loop: playing, its state: {s}"));
+        // (Room for every frame isn't asked: this rain wants 143 band slots
+        // of 48, and the loop composes as it comes round, at the pace above.)
+        // Each fault from here on is kept and the walk goes on, so a run
+        // says them all.
+        let mut faults = Vec::new();
+        if !s.contains("complete true, playing true, on the tab true") {
+            faults.push(format!("radar loop: playing, its state: {s}"));
         }
         // The key pauses it and says play; again, it plays at once.
         press(PRESSES[0])?;
@@ -237,28 +240,28 @@ pub fn radar_loop(root: &Path) -> Result<(), String> {
         let at = shown(&log()?).len();
         hands.hold(3000)?;
         if shown(&log()?).len() != at {
-            return Err("radar loop: paused, it went on".into());
+            faults.push("radar loop: paused, it went on".to_string());
         }
         if !state(&log()?).contains("playing false") {
-            return Err(format!("radar loop: paused, its state: {}", state(&log()?)));
+            faults.push(format!("radar loop: paused, its state: {}", state(&log()?)));
         }
         if bars(&hands.dump("radar-paused")?) {
-            return Err("radar loop: paused, its key still shows two bars".into());
+            faults.push("radar loop: paused, its key still shows two bars".to_string());
         }
         press(PRESSES[1])?;
         hands.hold(1600)?;
         if shown(&log()?).len() == at {
-            return Err("radar loop: played again, it stood still".into());
+            faults.push("radar loop: played again, it stood still".to_string());
         }
         if !bars(&hands.dump("radar-again")?) {
-            return Err("radar loop: playing again, its key doesn't show two bars".into());
+            faults.push("radar loop: playing again, its key doesn't show two bars".to_string());
         }
         // Paused, left for another page of Weather and opened again: it
         // plays (kit 20 stayed paused on every later visit).
         press(PRESSES[0])?;
         hands.hold(800)?;
         if !state(&log()?).contains("playing false") {
-            return Err("radar loop: the third press didn't pause it".into());
+            faults.push("radar loop: the third press didn't pause it".to_string());
         }
         press([(60, 580); 2])?;
         hands.hold(4000)?;
@@ -268,7 +271,7 @@ pub fn radar_loop(root: &Path) -> Result<(), String> {
         hands.hold(9000)?;
         let text = log()?;
         if !state(&text).contains("playing true, on the tab true") {
-            return Err(format!(
+            faults.push(format!(
                 "radar loop: opened again, its state: {}",
                 state(&text)
             ));
@@ -276,15 +279,19 @@ pub fn radar_loop(root: &Path) -> Result<(), String> {
         let again = shown(&text)[at..].to_vec();
         eprintln!("    radar loop: opened again, frames {again:?} in 9 s");
         if again.len() < 10 {
-            return Err(format!(
+            faults.push(format!(
                 "radar loop: opened again, {} steps in 9 s",
                 again.len()
             ));
         }
         if !bars(&hands.dump("radar-second-visit")?) {
-            return Err("radar loop: opened again, its key doesn't show two bars".into());
+            faults.push("radar loop: opened again, its key doesn't show two bars".to_string());
         }
-        Ok(())
+        if faults.is_empty() {
+            Ok(())
+        } else {
+            Err(faults.join("; "))
+        }
     };
     let kept = scratch(root, "radar-loop-log.txt")?;
     let run = || -> Result<(), String> {
