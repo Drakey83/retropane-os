@@ -3065,7 +3065,9 @@ impl Shell {
     /// Whether anything waits to be drawn.
     #[must_use]
     pub fn needs_frame(&self) -> bool {
-        self.damaged > 0 || self.restated
+        // (the light off, the battery empty: nobody sees one, so what
+        // changed waits for the light)
+        (self.damaged > 0 || self.restated) && !self.light_off()
     }
 
     /// Data changed that may show on any screen, or none: the next frame

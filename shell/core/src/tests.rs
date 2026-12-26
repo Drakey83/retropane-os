@@ -9391,6 +9391,7 @@ fn an_empty_battery_brings_the_face_with_the_light_off() {
     });
     assert!(s.on_standby(), "at once");
     assert_eq!(s.backlight_level(), 0);
+    assert!(!s.needs_frame(), "the light off: nothing drawn");
     let f = drawn(&mut s);
     let said = f.cmds().any(|c| {
         matches!(c, Cmd::Text { text, .. } if f.text_of(*text) == b"Battery empty: dock to charge")
@@ -9404,6 +9405,7 @@ fn an_empty_battery_brings_the_face_with_the_light_off() {
     s.input(Input::Key(Key::Down));
     assert!(!s.on_standby());
     assert_eq!(s.backlight_level(), s.system().light_level);
+    assert!(s.needs_frame(), "the light back: drawn");
 }
 
 #[test]

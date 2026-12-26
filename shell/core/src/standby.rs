@@ -108,13 +108,18 @@ impl Shell {
     /// empty, the standby level on standby, else the brightness chosen.
     #[must_use]
     pub fn backlight_level(&self) -> u8 {
-        if self.standby.is_some() && self.battery_empty() {
+        if self.light_off() {
             0
         } else if self.standby.is_some() {
             STANDBY_LIGHT.min(self.system().light_level)
         } else {
             self.system().light_level
         }
+    }
+
+    /// Whether the light is off: standby on an empty battery.
+    pub(crate) fn light_off(&self) -> bool {
+        self.standby.is_some() && self.battery_empty()
     }
 
     /// Standby allowed (the OS sets it off while something wants the screen
