@@ -9,7 +9,8 @@
 //! image settles its card log's controller first and logs only after.
 //! FAT and exFAT cards alike (`rp_fat::AnyVolume`, audit C98).
 
-use rp_fat::{AnyVolume, Error, Reserved, Staged};
+use crate::claimed::{self, Claim, Of};
+use rp_fat::{AnyVolume, Error, Reserved};
 use rp_hal_api::BlockDevice;
 use rp_weather::mapcard::{self, CAP, DIR, HEAD, Head, Key};
 
@@ -91,7 +92,7 @@ pub fn sectors<D: BlockDevice>(
     Some(n)
 }
 
-/// Finds the free run for `key`'s new kept map of `bytes` (the header and
+/// Claims the space for `key`'s new kept map of `bytes` (the header and
 /// the map), its folder made if missing: the first step of a write a
 /// piece a pass ([`stage_piece`], then [`commit`]).
 ///
@@ -105,11 +106,11 @@ pub fn stage<D: BlockDevice>(
     key: Key,
     bytes: usize,
     scratch: &mut [u8],
-) -> Result<Staged, Error> {
+) -> Result<Claim, Error> {
     let mut vol = AnyVolume::mount(card, start)?;
     let path = key.path();
     let path = core::str::from_utf8(&path).map_err(|_| Error::BadName)?;
-    vol.stage(path, bytes, scratch)
+    claimed::claim(&mut vol, Of::Map, path, bytes, scratch)
 }
 
 /// Writes sectors `at..` of a staged map from `data` (whole sectors).
@@ -121,11 +122,11 @@ pub fn stage<D: BlockDevice>(
 pub fn stage_piece<D: BlockDevice>(
     card: D,
     start: u32,
-    s: &Staged,
+    s: &Claim,
     at: u32,
     data: &[u8],
 ) -> Result<(), Error> {
-    AnyVolume::mount(card, start)?.stage_write(s, at, data)
+    claimed::piece(&mut AnyVolume::mount(card, start)?, s, at, data)
 }
 
 /// Links a staged map as `key`'s kept map (the old one whole until then),
@@ -133,21 +134,21 @@ pub fn stage_piece<D: BlockDevice>(
 /// if any.
 ///
 /// # Errors
-/// The card's or the volume's ([`Error::Fragmented`]: the run was taken).
+/// The card's or the volume's ([`Error::NotFound`]: its claim is gone).
 #[inline(never)]
 #[optimize(size)]
 pub fn commit<D: BlockDevice>(
     card: D,
     start: u32,
     key: Key,
-    s: Staged,
+    s: Claim,
     keep: &dyn Fn(Key) -> bool,
     scratch: &mut [u8],
 ) -> Result<Option<Key>, Error> {
     let mut vol = AnyVolume::mount(card, start)?;
     let path = key.path();
     let path = core::str::from_utf8(&path).map_err(|_| Error::BadName)?;
-    vol.commit(path, s, scratch)?;
+    claimed::link(&mut vol, s, path, scratch)?;
     cap(&mut vol, key, keep, scratch)
 }
 
@@ -456,6 +457,7 @@ pub(crate) mod tests {
     }
 
     fn staged_write_reads_back(mut c: Card, start: u32) {
+        let _t = crate::claimed::tests::turn();
         let mut scratch = vec![0u8; 32 * 1024];
         let old: Vec<u8> = (0..90_000u32).map(|i| (i * 3) as u8).collect();
         let f = kept_file(LH, &old, 1);

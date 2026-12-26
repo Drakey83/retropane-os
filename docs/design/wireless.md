@@ -97,7 +97,7 @@ D-pad's left and right stay on the two keys while it shows.
 | Where it asks | a modal box over any program | a notification, easy to miss | the Bluetooth page, brought forward |
 | Before the answer | the name only | name and size | name, size and the sender's bond name |
 | "Accept all" | a switch that keeps every file unasked | none | none: every file asked |
-| A broken transfer | the part left on the card | the part deleted | nothing written until whole (one staged run) |
+| A broken transfer | the part left on the card | the part deleted | nothing in the folder until whole (its space claimed under a name of its own from the first packet, freed at once if it breaks, R1162) |
 
 Two layouts for the owner's pick: A, a row like a device's with the keys
 under it (`r677-offer-a-card`); B, one glass panel with the name large

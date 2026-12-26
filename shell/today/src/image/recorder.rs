@@ -545,7 +545,9 @@ pub(super) fn claims_kept(c: &mut Card, start: u32) -> Option<(Option<u32>, Opti
     rp_hal_x51v::cardsink::settle_sd();
     let mut vol = AnyVolume::mount(&mut *c, start).ok()?;
     let kept = rp_today::cardread::with(|scratch| vol.node_keep_claims(scratch)).ok();
-    Some((kept, vol.node_recover().ok()))
+    // R1162: the files being written over many passes, cut short the same
+    let held = rp_today::claimed::sweep(&mut vol);
+    Some((kept, vol.node_recover().ok().map(|n| n + held)))
 }
 
 /// The recording on after the game (R570, [`rec_into_game`]): the
@@ -556,6 +558,8 @@ pub(super) fn claims_kept(c: &mut Card, start: u32) -> Option<(Option<u32>, Opti
 #[inline(never)]
 #[optimize(size)]
 pub(super) fn rec_after_game(r: &mut Recording, now_ms: u64) {
+    // (a run found before the game: found again, the card may be another)
+    r.ahead = rp_today::rec::Ahead::new();
     let Some(l) = r.live.as_mut() else {
         return;
     };
