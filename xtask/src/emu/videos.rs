@@ -23,8 +23,6 @@ const LONG: &[u8] = include_bytes!("../../../services/video/testdata/long.avi");
 const AVI: &[u8] = include_bytes!("../../../services/video/testdata/small.avi");
 const MP4: &[u8] = include_bytes!("../../../services/video/testdata/small.mp4");
 const W: usize = rp_today::W;
-/// The film's pixels that may differ over 4 s of it playing on the page.
-const REFUSED: usize = 9_000;
 
 /// Pixels of `r` that differ between two screens.
 fn differ(a: &[u8], b: &[u8], r: Rect) -> usize {
@@ -47,6 +45,32 @@ fn colors(a: &[u8], r: Rect) -> usize {
         }
     }
     seen.len()
+}
+
+/// How many of the 24 s film's six color bars stand where they do in `like`
+/// (the film on the page, right): the color most of a bar has there is on a
+/// fifth of it here too. What moves over them leaves that much. In kit 20's
+/// garbled picture made here one bar did; in ten right ones five or six.
+fn bars(like: &[u8], a: &[u8]) -> usize {
+    let bar = |s: &[u8], k: usize| {
+        let mut seen = std::collections::HashMap::new();
+        let x0 = 60 + (2 * k + 1) * 160 / 12 - 5;
+        for y in 152..232 {
+            for x in x0..x0 + 10 {
+                let i = 3 * (y * W + x);
+                *seen
+                    .entry([s[i] >> 5, s[i + 1] >> 5, s[i + 2] >> 5])
+                    .or_insert(0usize) += 1;
+            }
+        }
+        seen
+    };
+    (0..6)
+        .filter(|&k| {
+            let most = bar(like, k).into_iter().max_by_key(|c| (c.1, c.0));
+            most.is_some_and(|(c, _)| bar(a, k).get(&c).is_some_and(|&n| n >= 160))
+        })
+        .count()
 }
 
 /// The check.
@@ -232,15 +256,15 @@ pub fn videos(root: &Path) -> Result<(), String> {
         // (the words gone, the film has all its rows again)
         hands.hold(6000)?;
         let after = shot("refused")?;
-        let (was, is) = (
-            differ(&playing, &before, FILM),
-            differ(&before, &after, FILM),
-        );
-        eprintln!("    refused: {was} of the film's pixels moved before, {is} over it");
-        if is > REFUSED {
+        let (was, is) = (bars(&playing, &before), bars(&playing, &after));
+        eprintln!("    refused: {was} of the film's 6 color bars in place before, {is} after");
+        if was < 4 || is < 4 {
             return Err(format!(
-                "videos: refused its full screen, the film is garbled ({is} pixels, {was} before)"
+                "videos: refused its full screen, the film is garbled ({is} of its 6 bars in place, {was} before)"
             ));
+        }
+        if differ(&before, &after, FILM) < 500 {
+            return Err("videos: refused its full screen, the film stopped".into());
         }
         logged("its 737280 bytes REFUSED", 1)?;
         // Back near its start (room to play on), held up, then full:
@@ -286,6 +310,9 @@ pub fn videos(root: &Path) -> Result<(), String> {
             until("back-again", &|s| differ(s, &held, page_part) == 0)?;
         }
         logged("bytes there already", 2)?;
+        if bars(&playing, &hands.dump("after-full")?) < 4 {
+            return Err("videos: back from the full screen, the film is garbled".into());
+        }
         // Near its start again, playing; then Home: minimized, it is heard
         // on (the owner 2026-12-25) with none of the 2700G.
         let n = log()?.matches("films: the picture at").count();
