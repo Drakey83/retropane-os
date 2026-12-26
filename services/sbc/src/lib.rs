@@ -337,18 +337,44 @@ fn needs(
     need
 }
 
-/// One subband sample through the quantiser and back as the decoder
-/// rebuilds it: the error (Q4).
-fn quant_error(v: i32, sf: u8, nb: i32) -> i64 {
-    if nb == 0 {
-        return i64::from(v);
+/// `floor(2^(31 + nb) / (2^nb - 1))` for `nb` bits, 1 to 16 (index 0
+/// unused; 1 bit's is 2^32, held one short): [`noise`]'s reciprocals.
+const RECIP: [u32; 17] = {
+    let mut t = [u32::MAX; 17];
+    let mut nb = 2;
+    while nb <= 16 {
+        t[nb] = ((1u64 << (31 + nb)) / ((1 << nb) - 1)) as u32;
+        nb += 1;
     }
-    let levels = (1i64 << nb) - 1;
+    t
+};
+
+/// The squared error of a subband's samples `v` (Q4) through the quantiser
+/// at scale factor `sf` and `nb` bits, and back as the decoder rebuilds
+/// them: `q = floor((v + 2^s) x levels / 2^(s+1))`, then
+/// `round((2q + 1) x 2^s / levels) - 2^s`. The rounded division is a
+/// multiply by [`RECIP`], at most one short, and its remainder's check.
+fn noise(v: impl Iterator<Item = i32>, sf: u8, nb: u32) -> i64 {
+    if nb == 0 {
+        return v.map(|v| i64::from(v) * i64::from(v)).sum();
+    }
+    let levels = (1u32 << nb) - 1;
     let shift = u32::from(sf) + 1 + FRAC;
-    let q = (((i64::from(v) + (1 << shift)) * levels) >> (shift + 1)).clamp(0, levels - 1);
-    // the decoder: ((2q + 1) / levels - 1) × 2^(sf+1)
-    let rec = (((2 * q + 1) << shift) + levels / 2) / levels - (1 << shift);
-    i64::from(v) - rec
+    let (recip, down) = (u64::from(RECIP[nb as usize]), 31 + nb - shift);
+    v.map(|v| {
+        let up = i64::from(v) + (1 << shift);
+        let q = ((up * i64::from(levels)) >> (shift + 1)).clamp(0, i64::from(levels) - 1);
+        let odd = 2 * q as u32 + 1;
+        let mut rec = ((u64::from(odd) * recip) >> down) as u32;
+        // (the low 32 bits hold the remainder, under 2 x levels)
+        let left = (odd << shift)
+            .wrapping_add(levels / 2)
+            .wrapping_sub(rec.wrapping_mul(levels));
+        rec += u32::from(left >= levels);
+        let e = i64::from(v) + (1 << shift) - i64::from(rec);
+        e * e
+    })
+    .sum()
 }
 
 /// The joint-stereo mask with the least error the decoder will rebuild,
@@ -362,6 +388,11 @@ fn quant_error(v: i32, sf: u8, nb: i32) -> i64 {
 /// allocation that follows, and measured to gain little over plain stereo
 /// (Hoene et al., Tübingen WSI-2009-3). Ours encodes each choice and
 /// measures it: the same frame, the same decoder, less noise.
+///
+/// A try moves few subbands' bits, so a subband's noise is worked out once
+/// for the bits it has and kept (its last two): the same choice as working
+/// all of it out for all eight tries with a 64-bit division a sample, up to
+/// 2,048 of them a frame on a CPU with no divide.
 fn best_join(
     sb: &[[[i32; SUBBANDS]; 2]],
     lr: &[[u8; SUBBANDS]; 2],
@@ -369,7 +400,9 @@ fn best_join(
     start: u8,
     cfg: &Config,
 ) -> u8 {
-    let err = |mask: u8| -> i64 {
+    // by subband, joint or not, and channel: (the bits, the noise)
+    let mut kept = [[[[(u8::MAX, 0i64); 2]; 2]; 2]; SUBBANDS];
+    let mut err = |mask: u8| -> i64 {
         let mut scale = *lr;
         for k in 0..SUBBANDS - 1 {
             if mask & (0x80 >> k) != 0 {
@@ -386,20 +419,25 @@ fn best_join(
             &mut bits,
         );
         let mut e = 0i64;
-        for b in sb {
-            for k in 0..SUBBANDS {
-                let (l, r) = (b[0][k], b[1][k]);
-                if mask & (0x80 >> k) != 0 {
-                    // left = mid + side, right = mid - side: twice the
-                    // squared errors of mid and side
-                    let em = quant_error((l + r) >> 1, scale[0][k], bits[0][k]);
-                    let es = quant_error((l - r) >> 1, scale[1][k], bits[1][k]);
-                    e += 2 * (em * em + es * es);
-                } else {
-                    let el = quant_error(l, scale[0][k], bits[0][k]);
-                    let er = quant_error(r, scale[1][k], bits[1][k]);
-                    e += el * el + er * er;
+        for (k, kept) in kept.iter_mut().enumerate() {
+            let joint = mask & (0x80 >> k) != 0;
+            for (c, two) in kept[usize::from(joint)].iter_mut().enumerate() {
+                let nb = bits[c][k] as u8;
+                if two[0].0 != nb {
+                    two.swap(0, 1);
                 }
+                if two[0].0 != nb {
+                    let (sf, nb32) = (scale[c][k], u32::from(nb));
+                    let of = match (joint, c) {
+                        (false, _) => noise(sb.iter().map(|b| b[c][k]), sf, nb32),
+                        (true, 0) => noise(sb.iter().map(|b| (b[0][k] + b[1][k]) >> 1), sf, nb32),
+                        (true, _) => noise(sb.iter().map(|b| (b[0][k] - b[1][k]) >> 1), sf, nb32),
+                    };
+                    two[0] = (nb, of);
+                }
+                // left = mid + side, right = mid - side: twice the squared
+                // errors of mid and side
+                e += two[0].1 << u32::from(joint);
             }
         }
         e
