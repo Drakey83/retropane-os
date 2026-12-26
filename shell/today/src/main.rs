@@ -4346,6 +4346,7 @@ mod image {
             opens,
             movements_quiet,
             repaints,
+            roll: rp_today::roll::Roll::EMPTY,
             slow_alike,
             slow_alike_worst,
             slow_last,
@@ -4561,6 +4562,12 @@ mod image {
                     ls.windowless_n += 1;
                 }
             }
+            // A step of the lyrics' roll, landed: no input asked for it, so
+            // it is timed here and not with the answers below (R1064).
+            if flip_due.is_none() {
+                let us = gfx.two_d().last.engine_us;
+                ls.roll.landed(ls.last_frame_us.saturating_add(us));
+            }
             if flip_due.is_none()
                 && let Some(at) = showing.take()
             {
@@ -4683,7 +4690,10 @@ mod image {
             // What a program or desktop asked on its clock's step (a change
             // for the card, a place to open) is acted on with the buttons'
             // below, never dropped.
-            let tick_act = match shell.tick(now_ms as u32) {
+            let tick_t = rt::ticks();
+            let stepped = shell.tick(now_ms as u32);
+            ls.roll.ticked(rt::ticks().wrapping_sub(tick_t));
+            let tick_act = match stepped {
                 a @ (Action::OpenProgram(_)
                 | Action::Changed(_)
                 | Action::Game(_)
@@ -6174,6 +6184,7 @@ mod image {
             }
 
             trace_mark(&mut ls, 7);
+            ls.roll.pass(now_ms as u32, || shell.app_seen());
             burst_log(&mut ls, &*gfx, now_ms, &mut showing, &mut *burst_cpu);
 
             // The look's fade: its next alpha, in the blanking (woken each

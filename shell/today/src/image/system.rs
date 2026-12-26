@@ -337,6 +337,7 @@ pub(super) fn leave_pass(
                 "  {name}: {n} times, median {median} us, worst {worst} us"
             );
         }
+        super::draw::roll_lines(&ls.roll);
         let _ = rp_logln!(
             RunLog,
             "movement: {movements_quiet} more at 30 fps or better, or of a frame or two (not logged one by one); {repaints} bursts of repaints as content arrived, nothing moving (not movements)"

@@ -156,6 +156,7 @@ pub mod program;
 pub mod rain;
 pub mod rec;
 pub mod replay;
+pub mod roll;
 pub mod sectors;
 pub mod snap;
 pub mod swapfile;

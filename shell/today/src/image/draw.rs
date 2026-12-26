@@ -1032,8 +1032,18 @@ pub(super) fn frame_pass(
         // its own, said on its own "sky:" line; stepping under 250
         // ms apart it chained 10 s of Today into the Weather
         // opening that followed and graded both at 18.5 fps).
+        // Nor does a step of the lyrics' slow roll with nothing else moving
+        // (R1064), whose evenness its own line gives: joined, a drag beside
+        // it would read as smoother than it was. (A finger's own frames in
+        // the middle of one are still the finger's.)
+        let paced = shell.paced();
+        let letters = gfx.two_d().last.glyphs;
+        let rolled = ls
+            .roll
+            .drawn(now_ms as u32, shell.app_seen(), paced, us, letters);
+        let apart = sky_only || rolled;
         ls.burst = match ls.burst {
-            b if sky_only => b,
+            b if apart => b,
             Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
                 let asked = ls.want_ticks.unwrap_or(t0);
                 let finger = pen_down || ls.burst_pen;
@@ -1078,7 +1088,7 @@ pub(super) fn frame_pass(
         };
         ls.want_ticks = None;
         ls.mark_worst = (0, 0);
-        if !sky_only {
+        if !apart {
             ls.burst_ticks = t0;
             ls.burst_pen = pen_down;
             burst_cpu.add(us);
@@ -1091,7 +1101,11 @@ pub(super) fn frame_pass(
                 } else {
                     0
                 }
-                | if shell.animating() { BURST_ANIM } else { 0 }
+                | if shell.animating() || paced.glides {
+                    BURST_ANIM
+                } else {
+                    0
+                }
                 | if shell.sky_live() || shell.notice().is_some() {
                     BURST_LIVE
                 } else {
@@ -1333,6 +1347,14 @@ pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
     ls.mark_t = now;
 }
 
+/// The lyrics' roll so far (R1064; `cargo xtask motion` grades it): none
+/// said when there was none.
+pub(super) fn roll_lines(r: &rp_today::roll::Roll) {
+    if r.any() {
+        let _ = rp_logln!(RunLog, "{r}");
+    }
+}
+
 pub(super) fn burst_log(
     ls: &mut Loop<'static>,
     gfx: &rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
@@ -1340,6 +1362,10 @@ pub(super) fn burst_log(
     showing: &mut Option<u32>,
     burst_cpu: &mut Latency,
 ) {
+    // How the lyrics rolled, at 64 steps and each doubling.
+    if ls.roll.due() {
+        roll_lines(&ls.roll);
+    }
     // A movement over (no frame for a while): its one summary line.
     if let Some((first, last)) = ls.burst
         && now_ms - last > BURST_GAP_MS

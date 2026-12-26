@@ -9398,6 +9398,7 @@ fn an_empty_battery_brings_the_face_with_the_light_off() {
     });
     assert!(s.on_standby(), "at once");
     assert_eq!(s.backlight_level(), 0);
+    assert!(!s.needs_frame(), "the light off: nothing drawn");
     let f = drawn(&mut s);
     let said = f.cmds().any(|c| {
         matches!(c, Cmd::Text { text, .. } if f.text_of(*text) == b"Battery empty: dock to charge")
@@ -9411,6 +9412,7 @@ fn an_empty_battery_brings_the_face_with_the_light_off() {
     s.input(Input::Key(Key::Down));
     assert!(!s.on_standby());
     assert_eq!(s.backlight_level(), s.system().light_level);
+    assert!(s.needs_frame(), "the light back: drawn");
 }
 
 #[test]
@@ -11667,4 +11669,49 @@ fn a_notice_under_the_face_waits_for_the_wake() {
     s.set_battery(low(true));
     s.input(Input::Key(Key::Down));
     assert_eq!(s.notice(), None);
+}
+
+/// A program whose every frame is its slow roll's (the lyrics).
+struct Lyrical;
+
+impl rp_app::Program for Lyrical {
+    fn title(&self) -> &'static str {
+        "Lyrical"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Animate
+    }
+    fn paced(&self) -> rp_app::Paced {
+        rp_app::Paced {
+            alone: true,
+            ..rp_app::Paced::NONE
+        }
+    }
+}
+
+/// R1064: a slow roll's frame joins no movement, but only by itself: with
+/// the app opening, a notice over it or another screen up, it is theirs.
+#[test]
+fn a_slow_rolls_frame_is_apart_only_by_itself() {
+    let mut s = shell(false);
+    assert!(!s.paced().alone, "Today");
+    assert_eq!(s.app_seen(), None, "Today");
+    s.open_program(std::boxed::Box::leak(std::boxed::Box::new(Lyrical)));
+    if s.opening_app() {
+        s.redraw_all();
+        s.frame(&mut Frame::new());
+        assert!(!s.paced().alone, "opening");
+    }
+    s.settle();
+    drawn(&mut s);
+    assert!(s.paced().alone, "by itself");
+    assert!(!s.paced().alone, "told once a drawing");
+    assert_eq!(s.app_seen(), Some(Lyrical.title()));
+    s.show_notice("Battery low: dock it");
+    drawn(&mut s);
+    assert!(!s.paced().alone, "a notice over it");
 }

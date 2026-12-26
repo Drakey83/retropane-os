@@ -170,6 +170,8 @@ pub(super) struct Loop<'a> {
     pub(super) opens: u32,
     pub(super) movements_quiet: u32,
     pub(super) repaints: u32,
+    /// The lyrics' slow roll, graded (R1064).
+    pub(super) roll: rp_today::roll::Roll,
     pub(super) slow_alike: u32,
     pub(super) slow_alike_worst: u32,
     pub(super) slow_last: Option<(rp_shell::Screen, u32, u32)>,

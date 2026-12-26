@@ -34,10 +34,12 @@ pub mod files;
 pub mod guard;
 pub mod kit;
 pub mod menu;
+pub mod paced;
 pub mod page;
 pub mod radio;
 pub mod scroll;
 pub mod sheet;
+pub use paced::{Paced, Step};
 pub mod system;
 pub mod timepad;
 pub mod typed;
@@ -702,6 +704,11 @@ pub trait Program {
     /// Bluetooth settings).
     fn shows_radios(&self) -> bool {
         false
+    }
+    /// What the frame last drawn was of a motion the program paces itself
+    /// (the Music app's lyrics, R1064): the image grades it.
+    fn paced(&self) -> Paced {
+        Paced::NONE
     }
     /// The keyboard to show (docked above the softkeys, 208 px), if a
     /// field is being typed, and up to three suggestions for its strip.

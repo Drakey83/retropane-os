@@ -2308,7 +2308,10 @@ impl Media {
     /// Whether what moves here moves by the clock (a flicked list, the
     /// deck): stepped as often as the screen shows ([`rp_app::Program::quick`]).
     pub fn quick(&self) -> bool {
-        self.m.mscroll.moving() || self.deck_wants()
+        // (the lyrics roll by the clock too, R1062)
+        let rolls = self.m.detail == Some(crate::music_app::Detail::Lyrics)
+            && self.m.playing.is_some_and(|p| !p.held);
+        self.m.mscroll.moving() || self.deck_wants() || rolls
     }
 
     /// The deck's motion brought to `ms`: the record eased out of its

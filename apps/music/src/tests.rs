@@ -4676,6 +4676,11 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     );
     assert!(t.contains(&b"the lights were low".to_vec()), "{t:?}");
     assert!(!f.overflowed());
+    let lit = f.cmds().any(|c| {
+        matches!(*c, Cmd::Text { text, color, .. }
+            if color >> 24 == 0xFF && f.text_of(text) == b"Didn't know what time it was")
+    });
+    assert!(lit, "opened with its line lit");
     assert_eq!(p.lib.m.lyrics.shown, Some(0));
     // playing on: the next line due at 5 s asks for its frame then
     at.held = false;
@@ -4683,7 +4688,11 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     p.lib.m.placed_at = 0;
     p.lib.m.lyrics.moved = 0;
     let quiet = ctx_full(1_000, Some(pics()), None);
-    assert!(!p.lib.m.lyrics_due(quiet.ms), "between lines: no frames");
+    draw_in(&mut p, &quiet);
+    p.lib.m.lyrics.moved = 0;
+    assert!(p.quick(), "it rolls by the clock");
+    assert!(!p.lib.m.lyrics_due(1_016), "not a pixel on yet: no frame");
+    assert!(p.lib.m.lyrics_due(1_190), "rolling between lines");
     (at.secs, at.ms) = (4, 4_000);
     p.lib.m.playing = Some(at);
     assert!(
@@ -4692,6 +4701,33 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     );
     draw_in(&mut p, &ctx_full(1_200, Some(pics()), None));
     assert_eq!(p.lib.m.lyrics.shown, Some(1));
+    // a tick that only rolls gives a frame of the roll's own; the stylus
+    // down, or an answer that draws, and the frame is theirs (R1064)
+    assert!(!p.paced().alone, "drawn, not asked for by the roll");
+    // (the song sought a second on just above: its glide over first)
+    (at.secs, at.ms) = (5, 5_700);
+    p.lib.m.playing = Some(at);
+    p.lib.m.placed_at = 1_700;
+    let mut t = 1_700;
+    draw_in(&mut p, &ctx_full(t, Some(pics()), None));
+    let mut roll = |p: &mut MusicApp| {
+        // (the line's own lighting over; its next pixel due)
+        p.lib.m.lyrics.moved = 0;
+        while !p.lib.m.lyrics_due(t) {
+            t += 16;
+            assert!(t < 3_200, "no pixel came due");
+        }
+        let cx = ctx_full(t, Some(pics()), None);
+        p.event(Event::Tick, &cx);
+        cx
+    };
+    let cx = roll(&mut p);
+    draw_in(&mut p, &cx);
+    assert!(p.paced().alone, "the roll's alone");
+    let cx = roll(&mut p);
+    p.system(&rp_app::system::System::DEFAULT);
+    draw_in(&mut p, &cx);
+    assert!(!p.paced().alone, "something else's too");
 }
 
 /// R1049 (the owner, 2026-12-24: "the pause button still doesnt work right
