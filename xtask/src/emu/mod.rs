@@ -208,10 +208,16 @@ mod typing;
 pub use typing::typing;
 mod buttons;
 pub use buttons::{buttons, slow as buttons_slow};
+#[cfg(windows)]
 mod lyrics;
+#[cfg(windows)]
 pub use lyrics::lyrics;
+// (LegacySync's own server runs in it, built on Windows alone)
+#[cfg(windows)]
 mod radio;
+#[cfg(windows)]
 pub use radio::radio;
+#[cfg(windows)]
 pub use radio::walk as radio_walk;
 mod rec;
 pub use rec::{rec, replay};

@@ -202,6 +202,8 @@ fn roll(log: &str) -> (String, usize, bool) {
 
 /// Whether the lyrics rolled evenly by the log, judged whole; what was
 /// wrong else.
+// (its one caller, the lyrics' run, is built on Windows alone)
+#[cfg(windows)]
 pub fn rolled_even(log: &str) -> Result<(), String> {
     match roll(log) {
         (said, 0, false) if !said.is_empty() => Ok(()),

@@ -1481,10 +1481,12 @@ fn run_step(step: &str) -> Result {
         }
         "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
         "emu-covers" => cross().and_then(|()| emu::covers(&workspace_root())),
+        #[cfg(windows)]
         "emu-radio" => cross().and_then(|()| {
             let lists = args().nth(2).as_deref() == Some("--lists");
             emu::radio(&workspace_root(), lists)
         }),
+        #[cfg(windows)]
         "emu-lyrics" => cross().and_then(|()| emu::lyrics(&workspace_root())),
         "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
@@ -1566,6 +1568,7 @@ fn run_step(step: &str) -> Result {
         "emu-buttons-slow" => cross().and_then(|()| emu::buttons_slow(&workspace_root())),
         "emu-typing" => cross().and_then(|()| emu::typing(&workspace_root())),
         "look-replay" => lookcheck::make(&workspace_root()),
+        #[cfg(windows)]
         "radio-replay" => {
             let out = "target/radio-taps.txt";
             lookcheck::radio_recording(&workspace_root(), &args().nth(2).unwrap_or_default(), out).map(|said| {

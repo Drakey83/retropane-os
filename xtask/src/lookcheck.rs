@@ -343,6 +343,7 @@ pub fn fix_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<S
 /// it (0: the first), played that long; the dial again, so its own turning
 /// is in the log; Start, Back to loader. Every sound is held at the owner's
 /// test level by the build ([`rp_today`]'s unattended runs).
+#[cfg(windows)]
 pub fn radio_recording(root: &Path, plan: &str, out: &str) -> Result<Vec<String>, String> {
     let plan: Vec<(u32, u32)> = plan
         .split(',')
