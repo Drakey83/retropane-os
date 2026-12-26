@@ -4624,7 +4624,10 @@ mod image {
             // What a program or desktop asked on its clock's step (a change
             // for the card, a place to open) is acted on with the buttons'
             // below, never dropped.
-            let tick_act = match shell.tick(now_ms as u32) {
+            let tick_t = rt::ticks();
+            let stepped = shell.tick(now_ms as u32);
+            ls.roll.ticked(rt::ticks().wrapping_sub(tick_t));
+            let tick_act = match stepped {
                 a @ (Action::OpenProgram(_)
                 | Action::Changed(_)
                 | Action::Game(_)

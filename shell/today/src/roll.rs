@@ -91,6 +91,11 @@ pub struct Roll {
     last: Option<u32>,
     letters: u32,
     cpu_us: u32,
+    /// The clock's steps in it, a frame drawn for one or not: how many, and
+    /// their time in the CPU timer's ticks (most are under its 4 us); then
+    /// those since its last frame.
+    ticks: (u32, u32),
+    fresh: (u32, u32),
     /// How many steps there are when it is next said.
     next: u32,
 }
@@ -113,6 +118,8 @@ impl Roll {
         last: None,
         letters: 0,
         cpu_us: 0,
+        ticks: (0, 0),
+        fresh: (0, 0),
         next: 64,
     };
 
@@ -131,6 +138,14 @@ impl Roll {
         (self.seen, self.off) = (now, off);
     }
 
+    /// The shell's step by the clock took `t` of the CPU timer's ticks: what
+    /// the roll asks of the CPU between its frames.
+    pub fn ticked(&mut self, t: u32) {
+        if self.last.is_some() {
+            self.fresh = (self.fresh.0 + 1, self.fresh.1.saturating_add(t));
+        }
+    }
+
     /// A frame handed in at `now` by the app `up`, `p` what it was of the
     /// roll, with `cpu_us` of the CPU's time and `letters` made for it;
     /// whether it is the roll's alone.
@@ -143,6 +158,7 @@ impl Roll {
         letters: u32,
     ) -> bool {
         self.frame = p.alone;
+        let (n, ticks) = core::mem::take(&mut self.fresh);
         if p.alone {
             if let Some(t) = self
                 .last
@@ -150,6 +166,7 @@ impl Roll {
                 .filter(|&t| t < GONE_MS)
             {
                 self.ms = self.ms.saturating_add(t);
+                self.ticks = (self.ticks.0 + n, self.ticks.1.saturating_add(ticks));
                 self.letters = self.letters.saturating_add(letters);
                 self.cpu_us = self.cpu_us.saturating_add(cpu_us);
             }
@@ -208,7 +225,7 @@ impl core::fmt::Display for Roll {
             f,
             "lyrics roll: {} steps, median {} ms late, worst {} ms, {} stutters, {} paused, {} away, {} stood still\n\
              lyrics roll frames: {}, median {} us, worst {} us\n\
-             lyrics roll cost: {} ms of rolling; a second: {} letters made, {} redraws, {} us of the CPU",
+             lyrics roll cost: {} ms of rolling; a second: {} letters made, {} redraws, {} us of the CPU, {} steps of the clock in {} us more",
             self.late.n,
             self.late.median(),
             self.late.worst,
@@ -223,6 +240,8 @@ impl core::fmt::Display for Roll {
             a_second(self.letters),
             a_second(self.frames.n),
             a_second(self.cpu_us),
+            a_second(self.ticks.0),
+            a_second(self.ticks.1) * 4 / 13,
         )
     }
 }
@@ -326,6 +345,10 @@ mod tests {
         let mut r = Roll::EMPTY;
         let mut said = std::vec::Vec::new();
         for k in 1..=300 {
+            // (four steps of 100 us a frame, only one of them drawn for)
+            for _ in 0..4 {
+                r.ticked(325);
+            }
             r.drawn(k * 80, Some("Music"), step(9), 2_000, k % 2);
             r.landed(16_000);
             if r.due() {
@@ -337,7 +360,7 @@ mod tests {
             std::format!("{r}"),
             "lyrics roll: 300 steps, median 9 ms late, worst 9 ms, 0 stutters, 0 paused, 0 away, 0 stood still\n\
              lyrics roll frames: 300, median 16000 us, worst 16000 us\n\
-             lyrics roll cost: 23920 ms of rolling; a second: 6 letters made, 12 redraws, 25000 us of the CPU"
+             lyrics roll cost: 23920 ms of rolling; a second: 6 letters made, 12 redraws, 25000 us of the CPU, 50 steps of the clock in 5000 us more"
         );
     }
 }
