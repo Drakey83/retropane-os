@@ -1597,6 +1597,8 @@ pub struct Shell {
     /// press and touch's time and place stirred into SHA-256 (a salt needs
     /// to be unique, not secret).
     lock: Option<lock::Lock>,
+    /// The lock page's pictures while it is up, and the look they are for.
+    lock_pics: core::cell::Cell<Option<(bool, lock::Pics)>>,
     lock_rec: core::cell::Cell<Option<Option<lock::Record>>>,
     pool: [u8; 32],
     /// When the lock's due was last checked (ms), and a change of PIN
@@ -2091,6 +2093,7 @@ macro_rules! shell_start {
             standby_sky: core::cell::Cell::new(None),
             last_input: 0,
             lock: None,
+            lock_pics: core::cell::Cell::new(None),
             lock_rec: core::cell::Cell::new(None),
             pool: [0; 32],
             lock_checked: 0,

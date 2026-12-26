@@ -182,6 +182,18 @@ pub struct Lock {
     pub wait_until: Option<u32>,
 }
 
+/// Whose the lock's pictures are in the store.
+const LOCK_PICS: u8 = 3;
+
+/// The lock page's pictures: the initials' disc, a dot to type and one
+/// typed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pics {
+    disc: Option<rp_draw::pics::Pic>,
+    empty: Option<rp_draw::pics::Pic>,
+    full: Option<rp_draw::pics::Pic>,
+}
+
 /// The sheet, the pad's left edge, top, width and key height (the mock-up's).
 pub const SHEET: Rect = Rect::new(32, 70, 416, 500);
 const PAD_X: u16 = 56;
@@ -378,16 +390,19 @@ impl Lock {
     /// The sheet drawn: the initials and `name` (none: the sheet starts at
     /// the prompt), the line, the dots and the pad; `kept` the PIN's length,
     /// `now` for a wait's seconds.
-    pub fn draw(&self, f: &mut Frame, cx: &rp_app::Ctx, name: &[u8], kept: u8, now: u32) {
+    pub fn draw(
+        &self,
+        f: &mut Frame,
+        cx: &rp_app::Ctx,
+        pics: Pics,
+        name: &[u8],
+        kept: u8,
+        now: u32,
+    ) {
         kit::panel(f, cx, SHEET);
         if !name.is_empty() {
             let (ini, n) = kit::initials(name);
-            if let Some(d) = cx
-                .pics
-                .and_then(|p| kit::gloss_disc(p, 64, kit::colour_of(b"blue")))
-            {
-                kit::dot(f, Some(d), 240 - 32, 92);
-            }
+            kit::dot(f, pics.disc, 240 - 32, 92);
             kit::centred(
                 f,
                 Rect::new(208, 92, 64, 64),
@@ -421,12 +436,11 @@ impl Lock {
         let places = self.places(kept);
         let x0 = 240 - (places as u16 * 28 - 12) / 2;
         for k in 0..places {
-            let fill = if k < usize::from(self.n) {
-                kit::FOCUS
+            let pic = if k < usize::from(self.n) {
+                pics.full
             } else {
-                kit::track(cx)
+                pics.empty
             };
-            let pic = cx.pics.and_then(|p| kit::disc(p, 16, fill, None));
             kit::dot(f, pic, x0 + k as u16 * 28, 230);
         }
         let words: [&[u8]; 12] = [
@@ -686,7 +700,7 @@ impl crate::Shell {
     /// The digits typed checked against the kept PIN (Unlock or Off).
     fn lock_check(&mut self) {
         let (Some(mut l), Some(mut r)) = (self.lock, self.lock_record()) else {
-            self.lock = None;
+            self.lock_gone();
             return;
         };
         if r.matches(l.typed()) {
@@ -721,7 +735,7 @@ impl crate::Shell {
 
     /// The lock gone, `notice` said (none if empty).
     fn lock_done(&mut self, notice: &'static str) {
-        self.lock = None;
+        self.lock_gone();
         self.dirty(Rect::new(0, 0, crate::W, crate::H));
         if !notice.is_empty() {
             self.show_notice(notice);
@@ -748,7 +762,47 @@ impl crate::Shell {
             }
         };
         let kept = self.lock_record().map_or(0, |r| r.len);
-        l.draw(f, &cx, &b[..name_len], kept, self.now);
+        l.draw(
+            f,
+            &cx,
+            self.lock_pictures(&cx),
+            &b[..name_len],
+            kept,
+            self.now,
+        );
+    }
+
+    /// The lock page's three pictures, painted once a time it comes up and
+    /// again only for the other look. They were painted at every draw and
+    /// never given back, in the slots of Weather's icons: a few keys in,
+    /// the dots were gone until a restart (found drawing R1291's sheet).
+    fn lock_pictures(&self, cx: &rp_app::Ctx) -> Pics {
+        let light = cx.look.light;
+        if let Some((l, p)) = self.lock_pics.get()
+            && l == light
+        {
+            return p;
+        }
+        let Some(store) = cx.pics else {
+            return Pics::default();
+        };
+        store.free_owned(LOCK_PICS);
+        let p = self.owning_as(LOCK_PICS, || Pics {
+            disc: kit::gloss_disc(store, 64, kit::colour_of(b"blue")),
+            empty: kit::disc(store, 16, kit::track(cx), None),
+            full: kit::disc(store, 16, kit::FOCUS, None),
+        });
+        self.lock_pics.set(Some((light, p)));
+        p
+    }
+
+    /// The lock page gone, its pictures given back.
+    fn lock_gone(&mut self) {
+        self.lock = None;
+        self.lock_pics.set(None);
+        if let Some(p) = self.app_pics {
+            p.free_owned(LOCK_PICS);
+        }
     }
 }
 
@@ -946,6 +1000,43 @@ mod shell_tests {
             0,
             "a right PIN clears the count"
         );
+    }
+
+    #[test]
+    fn the_lock_paints_its_pictures_once_and_gives_them_back() {
+        let mut s = with_store();
+        let classes = [(40, 40, 6), (24, 24, 20), (64, 64, 4)];
+        let block = std::vec![0; rp_draw::pics::Pics::words(&classes)].leak();
+        let store: &'static rp_draw::pics::Pics = std::boxed::Box::leak(std::boxed::Box::new(
+            rp_draw::pics::Pics::new(block, &classes),
+        ));
+        // Weather's six icons' slots, then the programs'
+        store.wall(&classes[..1]);
+        s.give_pics(store);
+        s.lock_keep(Some(Record::new(b"2580", [7; 16])));
+        let dots = |s: &mut Shell| {
+            let f = crate::tests::drawn(s);
+            f.cmds()
+                .filter(|c| matches!(c, rp_draw::Cmd::Pic { y: 230, .. }))
+                .count()
+        };
+        let before = store.used();
+        for _ in 0..3 {
+            s.lock_up(Mode::Unlock);
+            for _ in 0..30 {
+                assert_eq!(dots(&mut s), 4, "every dot at every draw");
+                tap(&mut s, 0);
+                tap(&mut s, DEL);
+            }
+            assert_eq!(store.used(), before + 3);
+            for _ in 0..6 {
+                let icon = store.alloc(40, 40).expect("Weather's icons have theirs");
+                store.free(icon);
+            }
+            pin(&mut s, b"2580");
+            assert!(!s.lock_shown());
+            assert_eq!(store.used(), before, "given back");
+        }
     }
 
     #[test]
