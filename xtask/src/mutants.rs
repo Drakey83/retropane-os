@@ -1879,8 +1879,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "audio: the codec sleeps before the quiet time is up",
         file: "services/audio/src/lib.rs",
-        from: "        if quiet < SLEEP_AFTER_MS {",
-        to: "        if quiet < SLEEP_AFTER_MS / 2 {",
+        from: "        ms.wrapping_sub(self.since) >= SLEEP_AFTER_MS",
+        to: "        ms.wrapping_sub(self.since) >= SLEEP_AFTER_MS / 2",
         check: Check::Host(&[
             "-p",
             "rp-audio",
@@ -1915,7 +1915,7 @@ pub const MUTANTS: &[Mutant] = &[
         name: "audio: a touch's wake doesn't restart the quiet time",
         file: "services/audio/src/lib.rs",
         from: "        let now = self.board.now_ms();
-        self.last_active = now;
+        self.quiet.over(now);
 ",
         to: "        let now = self.board.now_ms();
 ",
