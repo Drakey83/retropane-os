@@ -68,6 +68,8 @@ pub fn left_out(font: &Font, words: &[u8], room: u16) -> usize {
 
 impl Typed<'_> {
     /// Draws it, in a look light or not.
+    // (a dozen commands, built small: the pixels are rp-draw's)
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub fn draw(&self, f: &mut Frame, fonts: &Fonts, light: bool) {
         let (r, light) = (self.r, light && !self.black);
@@ -147,6 +149,7 @@ impl Typed<'_> {
     }
 
     /// The thin blue line, its ends fading out.
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn line(f: &mut Frame, r: Rect, light: bool) {
         let c = blue(light) & 0x00FF_FFFF;
         let y = r.bottom() - 4;
