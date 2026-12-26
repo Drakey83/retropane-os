@@ -1031,8 +1031,12 @@ pub(super) fn frame_pass(
         // (R1064), whose evenness its own line gives: joined, a drag beside
         // it would read as smoother than it was. (A finger's own frames in
         // the middle of one are still the finger's.)
-        ls.roll_frame = shell.only_rolled();
-        let apart = sky_only || ls.roll_frame;
+        let paced = shell.paced();
+        let letters = gfx.two_d().last.glyphs;
+        let rolled = ls
+            .roll
+            .drawn(now_ms as u32, shell.app_seen(), paced, us, letters);
+        let apart = sky_only || rolled;
         ls.burst = match ls.burst {
             b if apart => b,
             Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
@@ -1092,7 +1096,11 @@ pub(super) fn frame_pass(
                 } else {
                     0
                 }
-                | if shell.animating() { BURST_ANIM } else { 0 }
+                | if shell.animating() || paced.glides {
+                    BURST_ANIM
+                } else {
+                    0
+                }
                 | if shell.sky_live() || shell.notice().is_some() {
                     BURST_LIVE
                 } else {
@@ -1287,17 +1295,11 @@ pub(super) fn trace_mark(ls: &mut Loop<'static>, id: u8) {
     ls.mark_t = now;
 }
 
-/// The lyrics' roll's frames so far (R1064; `cargo xtask motion` grades
-/// them): none said when there were none.
-pub(super) fn roll_line(t: &rp_app::steady::Steady<4000>) {
-    if t.n > 0 {
-        let _ = rp_logln!(
-            RunLog,
-            "lyrics roll frames: {}, median {} us, worst {} us",
-            t.n,
-            t.median(),
-            t.worst
-        );
+/// The lyrics' roll so far (R1064; `cargo xtask motion` grades it): none
+/// said when there was none.
+pub(super) fn roll_lines(r: &rp_today::roll::Roll) {
+    if r.any() {
+        let _ = rp_logln!(RunLog, "{r}");
     }
 }
 
@@ -1308,12 +1310,9 @@ pub(super) fn burst_log(
     showing: &mut Option<u32>,
     burst_cpu: &mut Latency,
 ) {
-    // How long the lyrics' roll's frames took, at 64 and each doubling.
-    if ls.roll_time.n >= ls.roll_next {
-        roll_line(&ls.roll_time);
-        while ls.roll_next <= ls.roll_time.n {
-            ls.roll_next = ls.roll_next.saturating_mul(2);
-        }
+    // How the lyrics rolled, at 64 steps and each doubling.
+    if ls.roll.due() {
+        roll_lines(&ls.roll);
     }
     // A movement over (no frame for a while): its one summary line.
     if let Some((first, last)) = ls.burst

@@ -4281,9 +4281,7 @@ mod image {
             opens,
             movements_quiet,
             repaints,
-            roll_frame: false,
-            roll_time: rp_app::steady::Steady::EMPTY,
-            roll_next: 64,
+            roll: rp_today::roll::Roll::EMPTY,
             slow_alike,
             slow_alike_worst,
             slow_last,
@@ -4500,9 +4498,9 @@ mod image {
             }
             // A step of the lyrics' roll, landed: no input asked for it, so
             // it is timed here and not with the answers below (R1064).
-            if flip_due.is_none() && core::mem::take(&mut ls.roll_frame) {
+            if flip_due.is_none() {
                 let us = gfx.two_d().last.engine_us;
-                ls.roll_time.add(ls.last_frame_us.saturating_add(us));
+                ls.roll.landed(ls.last_frame_us.saturating_add(us));
             }
             if flip_due.is_none()
                 && let Some(at) = showing.take()
@@ -6102,6 +6100,7 @@ mod image {
             }
 
             trace_mark(&mut ls, 7);
+            ls.roll.pass(now_ms as u32, || shell.app_seen());
             burst_log(&mut ls, &*gfx, now_ms, &mut showing, &mut *burst_cpu);
 
             // The look's fade: its next alpha, in the blanking (woken each

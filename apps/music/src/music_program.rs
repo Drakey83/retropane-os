@@ -360,8 +360,8 @@ impl MusicApp {
         let m = &mut self.lib.m;
         let page = m.detail == Some(crate::music_app::Detail::Lyrics) && m.mpage.is_none();
         let l = &mut m.lyrics;
-        let steady = page && l.roll.on && !l.roll.seeks();
-        l.judge.drew(steady);
+        let (on, seeks) = (page && l.roll.on, l.roll.seeks());
+        l.judge.drew(on && !seeks, on && seeks);
     }
 
     /// What `r` asks a frame for, told to the lyrics' judge: a tick on
@@ -486,9 +486,7 @@ impl Program for MusicApp {
             t if t.is_empty() => {
                 let c = core::mem::replace(&mut self.cloud.said, Text::EMPTY);
                 if c.is_empty() {
-                    // (and how the lyrics rolled, when neither has a word)
-                    let open = self.lib.m.detail == Some(crate::music_app::Detail::Lyrics);
-                    return self.lib.m.lyrics.judge.say(open, out);
+                    return 0;
                 }
                 Text::of(c.get())
             }
@@ -567,8 +565,8 @@ impl Program for MusicApp {
         self.lib.quick()
     }
 
-    fn rolls(&self) -> bool {
-        self.lib.m.lyrics.judge.rolled
+    fn paced(&self) -> rp_app::Paced {
+        self.lib.m.lyrics.judge.paced
     }
 
     // per event, not per frame: built small (R1014 made room, ADR-0005)

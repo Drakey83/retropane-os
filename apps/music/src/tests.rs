@@ -4701,7 +4701,7 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     assert_eq!(p.lib.m.lyrics.shown, Some(1));
     // a tick that only rolls gives a frame of the roll's own; the stylus
     // down, or an answer that draws, and the frame is theirs (R1064)
-    assert!(!p.rolls(), "drawn, not asked for by the roll");
+    assert!(!p.paced().alone, "drawn, not asked for by the roll");
     // (the song sought a second on just above: its glide over first)
     (at.secs, at.ms) = (5, 5_700);
     p.lib.m.playing = Some(at);
@@ -4721,11 +4721,11 @@ fn a_songs_lrc_is_asked_once_and_its_line_follows_the_song() {
     };
     let cx = roll(&mut p);
     draw_in(&mut p, &cx);
-    assert!(p.rolls(), "the roll's alone");
+    assert!(p.paced().alone, "the roll's alone");
     let cx = roll(&mut p);
     p.system(&rp_app::system::System::DEFAULT);
     draw_in(&mut p, &cx);
-    assert!(!p.rolls(), "something else's too");
+    assert!(!p.paced().alone, "something else's too");
 }
 
 /// R1049 (the owner, 2026-12-24: "the pause button still doesnt work right

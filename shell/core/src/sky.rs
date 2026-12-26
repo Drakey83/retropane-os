@@ -15,6 +15,7 @@
 //! dozen text runs, ~10 a second, only while the forecast is a real one
 //! (never the sample's: nothing pretends).
 
+use rp_app::Program;
 use rp_draw::{Argb, Font, Frame, Glyph, Rect};
 
 use super::{Screen, Shell};
@@ -540,19 +541,33 @@ impl Shell {
                 .all(|d| AREA.intersect(d) == *d)
     }
 
-    /// Whether the frame just drawn was only a step of the open app's slow
-    /// roll ([`rp_app::Program::rolls`]): no finger on it, nothing opening
-    /// or moving, no notice over it. Such a frame joins no movement.
+    /// What the frame just drawn was of a motion the open app paces itself
+    /// ([`rp_app::Program::paced`]), told once a drawing of its page. The
+    /// app's alone, and so in no movement, only with nothing opening or
+    /// moving and no notice over it.
     #[must_use]
-    pub fn only_rolled(&self) -> bool {
-        self.screen == Screen::Program
-            && !self.animating()
-            && self.notice.is_none()
-            && self
-                .program
-                .borrow()
-                .as_ref()
-                .is_some_and(rp_app::Program::rolls)
+    pub fn paced(&self) -> rp_app::Paced {
+        if self.screen != Screen::Program || !self.prog_drew.take() {
+            return rp_app::Paced::NONE;
+        }
+        let p = self.program.borrow();
+        let mut p = p.as_ref().map_or(rp_app::Paced::NONE, Program::paced);
+        p.alone &= !self.animating() && self.notice.is_none();
+        p
+    }
+
+    /// The app whose page is what the screen shows, by name: none with
+    /// another screen up, something over the whole of it, or the light off.
+    #[must_use]
+    pub fn app_seen(&self) -> Option<&'static str> {
+        let covered = self.standby.is_some()
+            || self.lock.is_some()
+            || self.switch.is_some()
+            || self.carousel.is_some();
+        if self.screen != Screen::Program || covered {
+            return None;
+        }
+        self.program.borrow().as_ref().map(Program::title)
     }
 
     /// The sky's next step if due at `now`: what it changes marked to

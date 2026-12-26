@@ -252,8 +252,8 @@ impl Program for Guarded {
     fn shows_radios(&self) -> bool {
         self.face().shows_radios
     }
-    fn rolls(&self) -> bool {
-        self.face().rolls
+    fn paced(&self) -> crate::Paced {
+        self.face().paced
     }
     fn quick(&self) -> bool {
         self.face().quick

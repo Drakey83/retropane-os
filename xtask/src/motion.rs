@@ -110,10 +110,11 @@ fn number(l: &str, before: &str) -> Option<u32> {
 /// words, how many of these missed, and whether it couldn't be judged: the
 /// lyrics were open and the log lacks either of its lines.
 fn roll(log: &str) -> (String, usize, bool) {
-    // (each line counts from the app's start: the last holds them all, but
+    // (each line counts from the OS's start: the last holds them all, but
     // for an app closed and begun again, whose count starts over)
-    let (mut steps, mut worst, mut stutters, mut paused, mut away) = (0, 0, 0, 0, 0);
-    let mut last = [0u32; 4];
+    let (mut steps, mut worst) = (0, 0);
+    let mut all = [0u32; 4];
+    let mut last = [0u32; 5];
     let mut said = false;
     for l in log.lines().filter_map(|l| l.split_once("lyrics roll: ")) {
         let l = l.1;
@@ -121,26 +122,29 @@ fn roll(log: &str) -> (String, usize, bool) {
             let head = l.split_once(word)?.0;
             head.rsplit(' ').next()?.parse::<u32>().ok()
         };
-        let (Some(n), Some(w), Some(s), Some(p), Some(a)) = (
+        let (Some(n), Some(w), Some(s), Some(p), Some(a), Some(still)) = (
             end(" steps"),
             number(l, "worst "),
             end(" stutters"),
             end(" paused"),
             end(" away"),
+            end(" stood still"),
         ) else {
             continue;
         };
-        if n < last[0] {
-            last = [0; 4];
+        let now = [s, p, a, still, n];
+        if n < last[4] {
+            last = [0; 5];
         }
         said = true;
-        steps += n - last[0];
-        stutters += s.saturating_sub(last[1]);
-        paused += p.saturating_sub(last[2]);
-        away += a.saturating_sub(last[3]);
+        steps += n - last[4];
+        for (all, (now, was)) in all.iter_mut().zip(now.into_iter().zip(last)) {
+            *all += now.saturating_sub(was);
+        }
         worst = worst.max(w);
-        last = [n, s, p, a];
+        last = now;
     }
+    let [stutters, paused, away, stood] = all;
     let frames = log
         .lines()
         .filter(|l| l.contains("lyrics roll frames: "))
@@ -157,21 +161,28 @@ fn roll(log: &str) -> (String, usize, bool) {
         return (out, 0, open);
     }
     let slow = frames.is_some_and(|(_, w)| w > 33_333);
+    // the OS says it again as it is left: without its closing lines the
+    // steps since the last doubling were never told
+    let whole = log
+        .lines()
+        .any(|l| l.starts_with("movement: ") && l.contains("more at"));
     let fails =
         usize::from(worst > 33 || stutters > 0) + usize::from(paused > 0) + usize::from(slow);
+    let some = |n: u32, words: &str| match n {
+        0 => String::new(),
+        n => format!(", {n} {words}"),
+    };
     let _ = writeln!(
         out,
-        "  {} lyrics roll: {steps} steps, worst {worst} ms late, {stutters} stutters{}{}",
+        "  {} lyrics roll: {steps} steps, worst {worst} ms late, {stutters} stutters{}{}{}{}",
         if fails > 0 { "FAIL" } else { "ok  " },
-        if paused > 0 {
-            format!(", {paused} frames while paused")
+        some(paused, "frames while paused"),
+        some(stood, "times the page stood still for over a second"),
+        some(away, "times another screen was up, or the light off"),
+        if whole {
+            ""
         } else {
-            String::new()
-        },
-        if away > 0 {
-            format!(", {away} times off the screen a second or more (or the OS stood still)")
-        } else {
-            String::new()
+            "; the log ends before the last steps were told: could not judge them"
         },
     );
     let _ = match frames {
@@ -186,7 +197,7 @@ fn roll(log: &str) -> (String, usize, bool) {
             "       a step's frame: could not judge (the log has no line of their times)"
         ),
     };
-    (out, fails, frames.is_none())
+    (out, fails, frames.is_none() || !whole)
 }
 
 pub fn verdict(log: &str) -> (String, usize) {
@@ -319,8 +330,9 @@ mod tests {
     fn rolled(worst: u32, stutters: u32, paused: u32, frame: u32) -> String {
         format!(
             "program: Music: lyrics: line 3, its time 9000 ms, the song at 9004\n\
-             program: Music: lyrics roll: 640 steps, median 12 ms late, worst {worst} ms, {stutters} stutters, {paused} paused, 0 away\n\
-             lyrics roll frames: 700, median 16000 us, worst {frame} us\n"
+             lyrics roll: 640 steps, median 12 ms late, worst {worst} ms, {stutters} stutters, {paused} paused, 0 away, 0 stood still\n\
+             lyrics roll frames: 700, median 16000 us, worst {frame} us\n\
+             movement: 3 more at 30 fps or better\n"
         )
     }
 
@@ -374,6 +386,24 @@ mod tests {
         assert!(!verdict(OK).0.contains("lyrics"));
     }
 
+    /// A page that stood still, and steps the log ended before telling, are
+    /// never a pass.
+    #[test]
+    fn a_standstill_and_steps_never_told_are_no_pass() {
+        let still = rolled(4_700, 1, 0, 24_000).replace("0 stood", "1 stood");
+        let (said, fails) = verdict(&still);
+        assert_eq!(fails, 1, "{said}");
+        assert!(said.contains("stood still for over a second"), "{said}");
+        let cut = rolled(16, 0, 0, 24_000).replace("movement: 3 more", "x");
+        let (said, fails) = verdict(&cut);
+        assert_eq!(fails, 1, "{said}");
+        assert!(said.contains("COULD NOT JUDGE"), "{said}");
+        let away = rolled(16, 0, 0, 24_000).replace("0 away", "2 away");
+        let (said, fails) = verdict(&away);
+        assert_eq!(fails, 0, "{said}");
+        assert!(said.contains("2 times another screen was up"), "{said}");
+    }
+
     /// An even roll excuses nothing beside it: a drag at 20 fps in the
     /// middle of it still fails, as the finger's.
     #[test]
@@ -385,10 +415,10 @@ mod tests {
         assert!(said.contains("ok   lyrics roll"), "{said}");
     }
 
-    /// The app closed and begun again counts from nothing: both held.
+    /// The OS begun again counts from nothing: both held.
     #[test]
     fn a_roll_begun_again_is_added_to_the_one_before() {
-        let one = "program: Music: lyrics roll: 64 steps, median 8 ms late, worst 16 ms, 0 stutters, 0 paused, 0 away\n";
+        let one = "lyrics roll: 64 steps, median 8 ms late, worst 16 ms, 0 stutters, 0 paused, 0 away, 0 stood still\n";
         let two = one.replace("64 steps", "128 steps");
         let (said, _) = verdict(&format!("{one}{two}{one}"));
         assert!(said.contains("lyrics roll: 192 steps"), "{said}");

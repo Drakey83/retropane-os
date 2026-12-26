@@ -34,11 +34,12 @@ pub mod files;
 pub mod guard;
 pub mod kit;
 pub mod menu;
+pub mod paced;
 pub mod page;
 pub mod radio;
 pub mod scroll;
 pub mod sheet;
-pub mod steady;
+pub use paced::{Paced, Step};
 pub mod system;
 pub mod timepad;
 pub mod typed;
@@ -697,13 +698,10 @@ pub trait Program {
     fn shows_radios(&self) -> bool {
         false
     }
-    /// Whether the frame last drawn was a slow roll's step and nothing
-    /// else (the Music app's lyrics, R1064): it moves a pixel when a pixel
-    /// is due, 10 to 20 times a second, so its frames join no movement
-    /// graded in frames a second; the program judges their evenness itself
-    /// and says it in its log line.
-    fn rolls(&self) -> bool {
-        false
+    /// What the frame last drawn was of a motion the program paces itself
+    /// (the Music app's lyrics, R1064): the image grades it.
+    fn paced(&self) -> Paced {
+        Paced::NONE
     }
     /// The keyboard to show (docked above the softkeys, 208 px), if a
     /// field is being typed, and up to three suggestions for its strip.

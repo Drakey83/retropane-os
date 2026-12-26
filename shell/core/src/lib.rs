@@ -1419,6 +1419,8 @@ pub struct Shell {
     /// left and kept as they were (by number, with their day).
     open_n: Option<(u8, i32)>,
     prog_owner: u8,
+    /// Its page drawn since [`Self::paced`] was last told.
+    prog_drew: core::cell::Cell<bool>,
     warm: [Option<(rp_app::guard::Guarded, i32)>; warm::WARM],
     /// What every call into an app's code goes through (R694: a fault in
     /// it closes the app, not the OS): the device's guarded call, set by
@@ -1994,6 +1996,7 @@ macro_rules! shell_start {
             behind: None,
             open_n: None,
             prog_owner: PROGRAM_PICS,
+            prog_drew: core::cell::Cell::new(false),
             warm: [const { None }; warm::WARM],
             guard: rp_app::guard::unguarded,
             behind_asking: false,
@@ -5204,6 +5207,7 @@ impl Shell {
         f.clip(Some(area));
         f.hide_below(keys.then_some(area.bottom()));
         self.owning(|| p.draw(f, &cx));
+        self.prog_drew.set(true);
         f.hide_below(None);
         self.prog_span
             .set((start as u16, f.len().min(usize::from(u16::MAX)) as u16));

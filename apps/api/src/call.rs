@@ -100,8 +100,8 @@ pub struct Face {
     pub quick: bool,
     /// [`Program::shows_radios`].
     pub shows_radios: bool,
-    /// [`Program::rolls`].
-    pub rolls: bool,
+    /// [`Program::paced`].
+    pub paced: crate::Paced,
     /// [`Program::keyboard`].
     pub keyboard: Option<crate::Field>,
     /// [`Program::keyboard_next`].
@@ -124,7 +124,7 @@ impl Face {
         over_wallpaper: false,
         quick: false,
         shows_radios: false,
-        rolls: false,
+        paced: crate::Paced::NONE,
         keyboard: None,
         keyboard_next: false,
         player_waits: false,
@@ -144,7 +144,7 @@ impl Face {
                     over_wallpaper: p.over_wallpaper(),
                     quick: p.quick(),
                     shows_radios: p.shows_radios(),
-                    rolls: p.rolls(),
+                    paced: p.paced(),
                     keyboard: p.keyboard(),
                     keyboard_next: p.keyboard_next(),
                     player_waits: p.player_waits(),
@@ -201,17 +201,21 @@ impl Answer {
             | u8::from(f.keyboard_next) << 3
             | u8::from(f.sky) << 4
             | u8::from(f.player_waits) << 5
-            | u8::from(f.whole) << 6
-            | u8::from(f.rolls) << 7;
-        self.face
-            .give(&Faced(told, f.accent, f.keyboard, f.press_opens));
+            | u8::from(f.whole) << 6;
+        self.face.give(&Faced(
+            told,
+            f.accent,
+            f.keyboard,
+            f.press_opens,
+            f.paced.bits(),
+        ));
     }
 
     /// The app's face as the call left it; `None` when it isn't one.
     #[must_use]
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn face(&mut self) -> Option<Face> {
-        let Faced(told, accent, keyboard, press_opens) = self.face.take()?;
+        let Faced(told, accent, keyboard, press_opens, paced) = self.face.take()?;
         let is = |k: u8| told & 1 << k != 0;
         Some(Face {
             words: self.words,
@@ -219,7 +223,7 @@ impl Answer {
             over_wallpaper: is(0),
             quick: is(1),
             shows_radios: is(2),
-            rolls: is(7),
+            paced: crate::Paced::of(paced),
             keyboard,
             keyboard_next: is(3),
             sky: is(4),
@@ -236,6 +240,7 @@ struct Faced(
     Option<rp_draw::Argb>,
     Option<crate::Field>,
     Option<system::Place>,
+    u32,
 );
 
 impl Wire for Faced {
@@ -244,9 +249,11 @@ impl Wire for Faced {
         self.1.put(w);
         self.2.put(w);
         self.3.put(w);
+        self.4.put(w);
     }
     fn take(r: &mut Bytes) -> Option<Self> {
         Some(Self(
+            Wire::take(r)?,
             Wire::take(r)?,
             Wire::take(r)?,
             Wire::take(r)?,

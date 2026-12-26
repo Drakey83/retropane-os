@@ -11402,8 +11402,11 @@ impl rp_app::Program for Lyrical {
     fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
         rp_app::Reply::Animate
     }
-    fn rolls(&self) -> bool {
-        true
+    fn paced(&self) -> rp_app::Paced {
+        rp_app::Paced {
+            alone: true,
+            ..rp_app::Paced::NONE
+        }
     }
 }
 
@@ -11412,14 +11415,20 @@ impl rp_app::Program for Lyrical {
 #[test]
 fn a_slow_rolls_frame_is_apart_only_by_itself() {
     let mut s = shell(false);
-    assert!(!s.only_rolled(), "Today");
+    assert!(!s.paced().alone, "Today");
+    assert_eq!(s.app_seen(), None, "Today");
     s.open_program(std::boxed::Box::leak(std::boxed::Box::new(Lyrical)));
     if s.opening_app() {
-        assert!(!s.only_rolled(), "opening");
+        s.redraw_all();
+        s.frame(&mut Frame::new());
+        assert!(!s.paced().alone, "opening");
     }
     s.settle();
     drawn(&mut s);
-    assert!(s.only_rolled(), "by itself");
+    assert!(s.paced().alone, "by itself");
+    assert!(!s.paced().alone, "told once a drawing");
+    assert_eq!(s.app_seen(), Some(Lyrical.title()));
     s.show_notice("Battery low: dock it");
-    assert!(!s.only_rolled(), "a notice over it");
+    drawn(&mut s);
+    assert!(!s.paced().alone, "a notice over it");
 }
