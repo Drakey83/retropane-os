@@ -27,7 +27,7 @@
 use rp_draw::{Cmd, Frame, Rect};
 use rp_weather::Line;
 
-use super::{Action, DIM, FOCUS, Input, Key, ON_TEXT, Shell, TEXT, W};
+use super::{Action, DIM, FOCUS, Input, Key, Shell, TEXT, W};
 
 /// The recorder's red: one strong colour for its mark in both looks (the
 /// mark is never the only sign: the words say it too).
@@ -327,7 +327,9 @@ impl Shell {
         });
         let on = self.rec_on();
         if on {
-            // Stop: a red square.
+            // Stop: a red square. (The key is a key at rest, not the blue
+            // one: its words are the look's own, not the blue key's white,
+            // which read 4.2:1 on the light look's grey.)
             f.push(Cmd::Fill {
                 r: Rect::new(k.x + 20, k.y + 19, 14, 14),
                 color: RED,
@@ -355,7 +357,7 @@ impl Shell {
             k.x + k.w - 18 - w,
             k.y + 32,
             label,
-            if on { ON_TEXT } else { DIM },
+            if on { TEXT } else { DIM },
             note,
         );
     }

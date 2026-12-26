@@ -830,7 +830,7 @@ enum FolderHit {
 /// Ink on paper: the same in both looks.
 const INK: Argb = kit::keep(0xFF20_2A38);
 const INK_DIM: Argb = kit::keep(0xFF4E_5664);
-const INK_DONE: Argb = kit::keep(0xFF8A_8F98);
+const INK_DONE: Argb = kit::keep(0xFF5C_616A);
 
 /// A note's paper: a pastel of its colour, the same in both looks (paper
 /// is paper; version 2's cards were grey glass with a colour bar).
@@ -2695,7 +2695,7 @@ impl Notes {
                 r.x + 24,
                 r.y + 22,
                 cx.fonts.label,
-                kit::keep(kit::mix(note.colour, 0xFF00_0000, 0x60)),
+                kit::keep(kit::mix(note.colour, 0xFF00_0000, 0xB0)),
                 b"PINNED",
             );
             let title: &[u8] = if note.title.is_empty() {
@@ -2819,7 +2819,7 @@ impl Notes {
                     r.right() - 10,
                     r.y + 22,
                     cx.fonts.label,
-                    kit::keep(kit::mix(note.colour, 0xFF00_0000, 0x60)),
+                    kit::keep(kit::mix(note.colour, 0xFF00_0000, 0xB0)),
                     b"PIN",
                 );
             }

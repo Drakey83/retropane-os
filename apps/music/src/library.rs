@@ -171,10 +171,17 @@ impl<H: Host> View<'_, H> {
         let mut b = [0u8; 64];
         let q = &self.m.query[..self.m.query_n];
         let n = join(&mut b, &[q, if self.m.searching { b"_" } else { b"" }]);
+        // The bar is black glass in both looks and the chosen field blue;
+        // at rest the field is the look's own key, white in the light look,
+        // where the bar's pale ink read 1.6:1 (R1211).
+        let (strong, faint) = match st {
+            KeyState::On => (INK, FAINT),
+            _ => (kit::TEXT, kit::DIM),
+        };
         let (word, ink) = if self.m.query_n == 0 {
-            (&b"Songs, artists, albums"[..], FAINT)
+            (&b"Songs, artists, albums"[..], faint)
         } else {
-            (&b[..n], INK)
+            (&b[..n], strong)
         };
         let w = field.w - 24;
         kit::fitted(f, field.x + 12, field.y + 23, cx.fonts.ui, ink, word, w);

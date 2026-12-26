@@ -51,6 +51,8 @@ mod policy;
 mod profile;
 mod quick_mockups;
 mod radioseed;
+#[cfg(test)]
+mod readcheck;
 mod reminders;
 mod ring_pages_mockups;
 mod rplog;

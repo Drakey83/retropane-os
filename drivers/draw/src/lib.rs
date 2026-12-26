@@ -1404,14 +1404,20 @@ impl Frame {
                 let b = c.bounds(self);
                 let (x, y) = (b.x + b.w / 2, b.y + b.h / 2);
                 let has = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-                // (a fill as large as the key is a cover, not a mark on it)
-                if !has(on) || b.w > on.w || b.h >= on.h {
+                // (a fill as large as the key is a cover, not a mark on it;
+                // a word's font may well be as tall as its key)
+                let cover = !matches!(c, Cmd::Text { .. }) && (b.w > on.w || b.h >= on.h);
+                if !has(on) || cover {
                     continue;
                 }
                 let covered = self.cmds[p + 1..i].iter().flatten().any(|k| match *k {
                     Cmd::Panel { r, .. } => has(r),
                     Cmd::Fill { r, color } | Cmd::Tint { r, color } => {
                         color >> 24 >= 0x80 && has(r)
+                    }
+                    // (the keyboard's bed)
+                    Cmd::HGradient { r, left, right } => {
+                        (left >> 24).min(right >> 24) >= 0x80 && has(r)
                     }
                     _ => false,
                 });

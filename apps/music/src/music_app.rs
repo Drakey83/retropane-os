@@ -1622,7 +1622,14 @@ impl<H: Host> View<'_, H> {
         });
         if s.h == r.h {
             let c = Library::letter(name);
-            kit::centred(f, s, s.y + s.h / 2 + 14, cx.fonts.title, 0xE6FF_FFFF, &[c]);
+            kit::centred(
+                f,
+                s,
+                s.y + s.h / 2 + 14,
+                cx.fonts.title,
+                kit::keep(0xE6FF_FFFF),
+                &[c],
+            );
         }
         if st != KeyState::Rest {
             kit::key(

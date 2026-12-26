@@ -2128,7 +2128,7 @@ impl Contacts {
             let col = if self.jump == Some(c) {
                 kit::FOCUS
             } else {
-                DIM
+                TEXT
             };
             kit::centred(
                 f,

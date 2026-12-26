@@ -4180,16 +4180,7 @@ pub(crate) fn unreadable_words(
     bad: &mut Vec<String>,
     words: &mut usize,
 ) {
-    use rp_draw::Renderer;
-    use rp_gfx::layer::{Layer, PlaneFormat};
-    use rp_gfx::render::CpuRenderer;
     use rp_weather::settings::Appearance;
-
-    let (w, h) = (u32::from(W), u32::from(H));
-    let contrast = |a: Argb, b: Argb| {
-        let (la, lb) = (luminance(a), luminance(b));
-        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-    };
     for look in [Appearance::Dark, Appearance::Light] {
         s.wset.appearance = look;
         // In its own window, as the X51v draws it: the backdrop the host
@@ -4214,230 +4205,28 @@ pub(crate) fn unreadable_words(
         if s.preview_home.is_some() {
             s.home_over(&mut g);
         }
-        // The same frame without its words: what lies behind each (a
-        // glowing word's glow blended on after, as the renderers blend
-        // it with the word: as commands, nine a word, they overran the
-        // frame's room).
-        let mut bare = Frame::new();
-        bare.set_floor(s.floor());
-        let mut glows: Vec<(Rect, Argb, Rect)> = Vec::new();
-        // the clips kept (R697: without them a band cut at the top
-        // bar's edge was drawn whole over the bar's words)
-        let mut bare_clip = rp_draw::NO_CLIP;
-        for (c, clip) in g.cmds_clipped() {
-            if clip != bare_clip && !matches!(*c, Cmd::Text { .. }) {
-                bare.push(Cmd::Clip { r: clip });
-                bare_clip = clip;
+        let walls = |x: u16, y: u16| match (&window, map) {
+            (Some(px), _) => {
+                let c = u32::from(px[usize::from(y) * W as usize + usize::from(x)]);
+                let (r, g, b) = (c >> 11, c >> 5 & 63, c & 31);
+                [0xFF00_0000 | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+                    2]
             }
-            match *c {
-                Cmd::Text {
-                    x,
-                    baseline,
-                    font,
-                    color,
-                    text,
-                } => {
-                    // the glow: each glyph's glow mask (R722), pixel
-                    // by pixel, as the renderers draw it
-                    let t = g.text_of(text);
-                    if let Some(gc) = rp_draw::glow_ring(font, color, t) {
-                        let pad = i32::from(rp_draw::GLOW_PAD);
-                        let mut pen = i32::from(x);
-                        for &ch in t {
-                            let Some(gl) = font.glyph(ch) else { continue };
-                            let gx = pen + i32::from(gl.left) - pad;
-                            let gy = i32::from(baseline) - i32::from(gl.top) - pad;
-                            pen += i32::from(gl.advance);
-                            let gw = usize::from(gl.w) + 2 * pad as usize;
-                            let mut row = [0u8; 256];
-                            let mut yy = 0;
-                            while gl.glow_row(yy, &mut row) {
-                                for (xx, &cv) in row[..gw].iter().enumerate() {
-                                    let (px, py) = (gx + xx as i32, gy + yy as i32);
-                                    if cv == 0 || px < 0 || py < 0 {
-                                        continue;
-                                    }
-                                    let a = (gc >> 24) * u32::from(cv) / 255;
-                                    glows.push((
-                                        Rect::new(px as u16, py as u16, 1, 1),
-                                        a << 24 | (gc & 0x00FF_FFFF),
-                                        clip,
-                                    ));
-                                }
-                                yy += 1;
-                            }
-                        }
-                    }
-                }
-                c => bare.push(c),
-            }
-        }
-        assert!(!bare.overflowed());
-        bare.damage(Rect::new(0, 0, W, H));
-        let mut px = vec![0; (w * h) as usize];
-        let mut plane = vec![0u8; (w * h * 4) as usize];
-        let mut r = CpuRenderer::new(
-            Layer::new(&mut px, w, h, w as usize).unwrap(),
-            &mut plane,
-            w as usize * 4,
-            PlaneFormat::Argb8888,
-        );
-        r.set_pics(store());
-        r.draw(&bare);
-        let mut plane = r.plane().to_vec();
-        for (gr, gc, clip) in glows {
-            let t = gr.intersect(&clip).intersect(&Rect::new(0, 0, W, H));
-            for yy in t.y..t.y + t.h {
-                for xx in t.x..t.x + t.w {
-                    let i = (usize::from(yy) * usize::from(W) + usize::from(xx)) * 4;
-                    let p =
-                        u32::from_le_bytes([plane[i], plane[i + 1], plane[i + 2], plane[i + 3]]);
-                    plane[i..i + 4].copy_from_slice(&rp_gfx::layer::over(gc, p).to_le_bytes());
-                }
-            }
-        }
-        let plane = &plane[..];
-        let all: Vec<(Cmd, Rect)> = g.cmds_clipped().map(|(c, cl)| (*c, cl)).collect();
-        let graph = s.graph();
-        for (i, &(ref c, clip)) in all.iter().enumerate() {
-            let Cmd::Text {
-                x,
-                baseline,
-                font,
-                color,
-                text,
-            } = *c
-            else {
-                continue;
-            };
-            // The sky's glyphs and the words' shadows aren't words.
-            if core::ptr::eq(font, &sky::SKY)
-                || core::ptr::eq(font, &sky::CLOUDS)
-                || color >> 24 < 0x80
-                || color == weather_app::SHADOW_LIGHT
-                || color == weather_app::SHADOW_DARK
-                // (`kit::gel`'s shadow under a lit key's word)
-                || color & 0x00FF_FFFF == 0x00_1030
-            {
-                continue;
-            }
-            let t = g.text_of(text);
-            let Some((l, rt, top, bot)) = font.ink(t) else {
-                continue;
-            };
-            let (x0, y0) = (i32::from(x) + l, i32::from(baseline) + top);
-            let (x1, y1) = (i32::from(x) + rt, i32::from(baseline) + bot);
-            let x0 = x0.max(i32::from(clip.x)).max(0);
-            let y0 = y0.max(i32::from(clip.y)).max(0);
-            let x1 = x1.min(i32::from(clip.x + clip.w)).min(i32::from(W));
-            let y1 = y1.min(i32::from(clip.y + clip.h)).min(i32::from(H));
-            if x1 <= x0 || y1 <= y0 {
-                continue;
-            }
-            let bx = Rect::new(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16);
-            // A word a later panel or fill lies over (the Start menu
-            // over Today's quick row) isn't what the screen shows; a
-            // label Hourly's graph puts on its own line is the graph's
-            // design (the owner's), not a word on a background.
-            let hidden = all[i + 1..].iter().any(|(d, dc)| match *d {
-                Cmd::Panel { r, .. } => !r.intersect(dc).intersect(&bx).is_empty(),
-                Cmd::Fill { r, color } | Cmd::HGradient { r, left: color, .. } => {
-                    color >> 24 >= 0x80 && r.intersect(dc).intersect(&bx) == bx
-                }
-                _ => false,
-            });
-            let on_graph = all[..i].iter().any(|(d, _)| {
-                matches!(*d, Cmd::Pic { pic, .. } if Some(pic) == graph)
-                    && !d.bounds(&g).intersect(&bx).is_empty()
-            });
-            if hidden || on_graph {
-                continue;
-            }
-            let need = if font.line >= 24 { 3.0 } else { 4.5 };
-            // The background a reader sees the word against: the
-            // pixels touching its strokes (within 1 px, diagonals too;
-            // not ink), the edge WCAG's contrast is about, where the
-            // shadow is darkest (it fades over 3 px, R722); the word's whole box held
-            // its glow to a box (R722, kit os-0021).
-            let mut inked = vec![false; W as usize * H as usize];
-            let mut pen = i32::from(x);
-            for &ch in t {
-                let Some(gl) = font.glyph(ch) else { continue };
-                let gx = pen + i32::from(gl.left);
-                let gy = i32::from(baseline) - i32::from(gl.top);
-                pen += i32::from(gl.advance);
-                let mut row = [0u8; 256];
-                for yy in 0..usize::from(gl.h) {
-                    if !glyph_row(gl, yy, &mut row) {
-                        break;
-                    }
-                    for (xx, &cv) in row[..usize::from(gl.w)].iter().enumerate() {
-                        let (px, py) = (gx + xx as i32, gy + yy as i32);
-                        if cv >= 0x80
-                            && px >= 0
-                            && py >= 0
-                            && px < i32::from(W)
-                            && py < i32::from(H)
-                        {
-                            inked[py as usize * W as usize + px as usize] = true;
-                        }
-                    }
-                }
-            }
-            let ink_at = |xx: i32, yy: i32| {
-                xx >= 0
-                    && yy >= 0
-                    && xx < i32::from(W)
-                    && yy < i32::from(H)
-                    && inked[yy as usize * W as usize + xx as usize]
-            };
-            let mut ks: Vec<(f64, Argb, Argb)> = Vec::new();
-            for yy in (y0 - 2).max(0)..(y1 + 2).min(i32::from(H)) {
-                for xx in (x0 - 2).max(0)..(x1 + 2).min(i32::from(W)) {
-                    if xx < i32::from(clip.x)
-                        || yy < i32::from(clip.y)
-                        || xx >= i32::from(clip.x + clip.w)
-                        || yy >= i32::from(clip.y + clip.h)
-                        || ink_at(xx, yy)
-                        || !rp_draw::GLOW_RING
-                            .iter()
-                            .filter(|&&(dx, dy, _)| dx * dx + dy * dy <= 2)
-                            .any(|&(dx, dy, _)| ink_at(xx - i32::from(dx), yy - i32::from(dy)))
-                    {
-                        continue;
-                    }
-                    let i = (yy as usize * W as usize + xx as usize) * 4;
-                    let p =
-                        u32::from_le_bytes([plane[i], plane[i + 1], plane[i + 2], plane[i + 3]]);
-                    let walls = match (&window, map) {
-                        (Some(px), _) => {
-                            let c = u32::from(px[yy as usize * W as usize + xx as usize]);
-                            let (r, g, b) = (c >> 11, c >> 5 & 63, c & 31);
-                            [0xFF00_0000
-                                | (r << 3 | r >> 2) << 16
-                                | (g << 2 | g >> 4) << 8
-                                | (b << 3 | b >> 2); 2]
-                        }
-                        (None, Some(m)) => m,
-                        (None, None) => [0xFF00_0000, 0xFFFF_FFFF],
-                    };
-                    for wall in walls {
-                        let under = over_rgb(p, wall);
-                        ks.push((contrast(over_rgb(color, under), under), under, wall));
-                    }
-                }
-            }
-            if ks.is_empty() {
-                continue;
-            }
-            ks.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let (k, kb, kw) = ks[ks.len() / 10];
+            (None, Some(m)) => m,
+            (None, None) => rp_gfx::readable::ANY_WALL,
+        };
+        for w in rp_gfx::readable::words(
+            &g,
+            Some(store()),
+            None,
+            &walls,
+            s.graph(),
+            &crate::is_word,
+            true,
+        ) {
             *words += 1;
-            if k < need {
-                bad.push(format!(
-                        "{what} ({look:?}): {:?} {color:08X} at ({x}, {baseline}): {k:.2}:1, {need}:1 wanted (on {kb:08X}, wall {kw:08X})",
-                        String::from_utf8_lossy(t)
-                    ));
+            if w.faint() {
+                bad.push(format!("{what} ({look:?}): {}", w.said()));
             }
         }
     }
@@ -4636,6 +4425,9 @@ fn the_words_on_a_lit_key_read_in_both_looks() {
         kit::key(f, cx, r(300), kit::KeyState::On);
         kit::text(f, 40, 322, cx.fonts.ui, kit::TEXT, b"A chosen row");
         kit::text(f, 40, 342, cx.fonts.label, kit::DIM, b"and its note");
+        // a key no taller than its word's font (Calendar's OPEN: skipped as
+        // "a cover", its word read 2.4:1, R1211)
+        kit::gel(f, cx, Rect::new(24, 380, 84, 26), b"OPEN", true);
         kit::foot_keys(f, cx, &[b"Sync", b"VPN"], 1);
     }
     let (mut bad, mut words) = (Vec::new(), 0);
@@ -4644,26 +4436,6 @@ fn the_words_on_a_lit_key_read_in_both_looks() {
     unreadable_words(&mut s, "a page of lit keys", &mut bad, &mut words);
     assert!(words >= 18, "only {words} words checked");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
-/// WCAG's relative luminance of an RGB colour.
-fn luminance(c: Argb) -> f64 {
-    let lin = |v: u32| {
-        let s = f64::from(v) / 255.0;
-        if s <= 0.039_28 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * lin((c >> 16) & 0xFF) + 0.7152 * lin((c >> 8) & 0xFF) + 0.0722 * lin(c & 0xFF)
-}
-
-/// `top` (its alpha) over the opaque `under`.
-fn over_rgb(top: Argb, under: Argb) -> Argb {
-    let a = top >> 24;
-    let ch = |s: u32| ((((top >> s) & 0xFF) * a + ((under >> s) & 0xFF) * (255 - a)) / 255) << s;
-    ch(16) | ch(8) | ch(0)
 }
 
 #[test]
@@ -10196,20 +9968,6 @@ fn hourlys_patches_cover_every_pixel_a_new_hour_changes() {
             );
         }
     }
-}
-
-/// Row `y` of glyph `g`'s coverage into `row`, as the renderers read it: a
-/// plain glyph's own mask, a quarter-pixel one's mixed row.
-fn glyph_row(g: &rp_draw::Glyph, y: usize, row: &mut [u8; 256]) -> bool {
-    if g.sub == 0 {
-        let w = usize::from(g.w);
-        let Some(src) = g.cover.get(y * w..y * w + w) else {
-            return false;
-        };
-        row[..w].copy_from_slice(src);
-        return true;
-    }
-    g.row_into(y, row)
 }
 
 /// R724 (the owner, kit os-0021: "there is still no pop menu that tells you

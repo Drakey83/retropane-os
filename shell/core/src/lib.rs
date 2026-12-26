@@ -428,7 +428,10 @@ pub fn look_color(c: Argb, text: bool, style: LightStyle) -> Argb {
         // grey on light blue, 1.4:1, the light look's contrast test), and
         // a program's kept colours (paper and its ink).
         c
-    } else if let Some(t) = if matches!(style, LightStyle::Window) {
+    } else if let Some(t) = if matches!(style, LightStyle::Window) && !text {
+        // (the marks only: the window's glass is far darker than the white
+        // its words' twins were computed for, and they read 1.7 to 3:1 on
+        // it; every word in an accent has Today's deep twin)
         rp_app::kit::window_twin(c, text)
     } else {
         rp_app::kit::light_twin(c, text)
@@ -441,6 +444,21 @@ pub fn look_color(c: Argb, text: bool, style: LightStyle) -> Argb {
     } else {
         light_glass(c, style)
     }
+}
+
+/// Whether text in `font` and `color` is a word to read, not the living
+/// sky's glyphs or a word's own shadow (`rp_gfx::readable`'s checks).
+#[cfg(not(target_os = "none"))]
+#[must_use]
+pub fn is_word(font: &Font, color: Argb) -> bool {
+    !(core::ptr::eq(font, &sky::SKY)
+        || core::ptr::eq(font, &sky::CLOUDS)
+        // (a see-through word, 0x80 and under: a key with nothing to do)
+        || color >> 24 <= 0x80
+        || color == weather_app::SHADOW_LIGHT
+        || color == weather_app::SHADOW_DARK
+        // (`kit::gel`'s shadow under a lit key's word)
+        || color & 0x00FF_FFFF == 0x00_1030)
 }
 
 /// The light look's turn of every color from command `start` on
@@ -5150,6 +5168,13 @@ impl Shell {
         f.clip(None);
         if light {
             light_pass(f, start, style);
+        } else {
+            f.map_colors_from(
+                start,
+                |c, text| {
+                    if text { rp_app::kit::dark_word(c) } else { c }
+                },
+            );
         }
     }
 

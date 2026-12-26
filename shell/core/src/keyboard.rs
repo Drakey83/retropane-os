@@ -308,7 +308,13 @@ impl Keyboard {
                 // program gives them); an empty one is a quiet key.
                 Cap::Suggest(_) => (label, b""),
             };
-            let color = if cap == Cap::Done { DONE_TEXT } else { TEXT };
+            let color = match cap {
+                Cap::Done => DONE_TEXT,
+                // A lit key is the same slate in both looks: its word stays
+                // light (dark it read 3.9:1).
+                _ if fill == KEY_DOWN => rp_app::kit::keep(TEXT),
+                _ => TEXT,
+            };
             centre_in(f, r, font, color, text);
             if focus == Some(i) {
                 f.push(Cmd::Outline { r, color: accent });

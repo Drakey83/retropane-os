@@ -179,6 +179,27 @@ pub fn window_twin(c: Argb, text: bool) -> Option<Argb> {
         .map(|t| (c & 0xFF00_0000) | (if text { t.2 } else { t.1 } & 0x00FF_FFFF))
 }
 
+/// A word in an accent on the dark look's glass: the accent taken toward
+/// white, each as far as it needs to read there (0.7 of white's light,
+/// gamma taken as 2; a green needs less than a coral). The accents were
+/// muted against glass of (64, 52, 56); with the streaks, the owner's
+/// shade and a card's lit rows it is up to twice as bright, and the small
+/// capitals read 3.4 to 4.4:1 on it (every app's page measured, R1211).
+/// The marks (bars, dots, rings) keep the accent.
+#[must_use]
+pub fn dark_word(c: Argb) -> Argb {
+    if light_twin(c, true).is_none() || kept(c) {
+        return c;
+    }
+    let (mut r, mut g, mut b) = (c >> 16 & 0xFF, c >> 8 & 0xFF, c & 0xFF);
+    while (2126 * r * r + 7152 * g * g + 722 * b * b) / (255 * 255) < 7200 {
+        r += (0xFF - r).div_ceil(16);
+        g += (0xFF - g).div_ceil(16);
+        b += (0xFF - b).div_ceil(16);
+    }
+    (c & 0xFF00_0000) | r << 16 | g << 8 | b
+}
+
 /// An accent's light-look twin (`text` for lettering), its alpha kept;
 /// `None` for a colour that isn't one of the accents.
 #[must_use]
