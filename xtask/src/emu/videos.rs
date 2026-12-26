@@ -167,11 +167,11 @@ pub fn videos(root: &Path) -> Result<(), String> {
         let list = |qmp: &mut crate::screen::Qmp, name: &str| -> Result<Vec<u8>, String> {
             let drag = |a: i32, b: i32| {
                 let mut steps = vec![Input::PenDown {
-                    x: 200,
+                    x: 100,
                     y: a as u16,
                 }];
                 steps.extend((1..=8).map(|k| Input::PenMove {
-                    x: 200,
+                    x: 100,
                     y: (a + (b - a) * k / 8) as u16,
                 }));
                 steps
@@ -179,14 +179,18 @@ pub fn videos(root: &Path) -> Result<(), String> {
             hands.play(qmp, &tap(rp_shell::START))?;
             hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Settings"))))?;
             hands.hold(3_000)?;
-            let mut up = drag(200, 520);
-            up.push(Input::PenUp { x: 200, y: 520 });
-            hands.play(qmp, &up)?;
-            hands.hold(2_000)?;
+            // (at the labels: from the sliders' own column it moved Shade.
+            // Twice: the page is kept where it was left the last time)
+            for _ in 0..2 {
+                let mut up = drag(200, 520);
+                up.push(Input::PenUp { x: 100, y: 520 });
+                hands.play(qmp, &up)?;
+                hands.hold(2_000)?;
+            }
             hands.play(qmp, &drag(500, 260))?;
             hands.hold(1_000)?;
             let s = shot(name)?;
-            hands.play(qmp, &[Input::PenUp { x: 200, y: 260 }])?;
+            hands.play(qmp, &[Input::PenUp { x: 100, y: 260 }])?;
             hands.hold(1_500)?;
             hands.press_key(qmp, "f4")?;
             hands.hold(1_500)?;
@@ -411,6 +415,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         // What the shell draws over a film that plays: the shade, Start and
         // the volume come and go, the film right after each; then the open apps from
         // the shade, the 3D core's scene straight from the film, and back.
+        let mut torn = 0;
         for (name, key) in [
             ("shade", SHADE),
             ("start", rp_shell::START),
@@ -423,17 +428,36 @@ pub fn videos(root: &Path) -> Result<(), String> {
             if differ(&playing, &over, Rect::new(0, 40, 480, 72)) < 5_000 {
                 return Err(format!("videos: {name} never came over the film"));
             }
+            // Nothing under the volume changes but the film and its bar: the
+            // list below stands still at any moment it is looked at.
+            let mut under = Vec::new();
+            for _ in 0..if name == "volume" { 12 } else { 0 } {
+                hands.hold(130)?;
+                under.push(hands.dump(&format!("under-{}", under.len()))?);
+            }
             // (the same tap again: Home closes it too, and goes on to Today)
             hands.play(qmp, &tap(key))?;
             hands.hold(1_500)?;
-            if bars(&playing, &shot(&format!("film-after-{name}"))?) < 4 {
+            let after = shot(&format!("film-after-{name}"))?;
+            if bars(&playing, &after) < 4 {
                 return Err(format!("videos: after {name} the film is garbled"));
             }
+            let list = Rect::new(8, 470, 464, 126);
+            for (k, u) in under.iter().enumerate() {
+                let n = differ(&after, u, list);
+                println!("    videos: under the volume, look {k}: {n} pixels of the list differ");
+                torn += u32::from(n > 0);
+            }
         }
+        // (near its start again: it would end under the switcher)
+        let shown = log()?.matches("films: the picture at").count();
+        hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
+        logged("films: the picture at", shown + 1)?;
+        hands.hold(1_000)?;
         let shown = log()?.matches("films: the picture at").count();
         hands.play(qmp, &tap(SHADE))?;
         hands.hold(1_000)?;
-        hands.play(qmp, &tap(rp_shell::shade::apps_key(false)))?;
+        hands.play(qmp, &tap(rp_shell::shade::apps_key(true)))?;
         logged("switcher: opened, ", 1)?;
         hands.hold(1_500)?;
         shot("film-switcher")?;
@@ -456,7 +480,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         shot("today")?;
         hands.play(qmp, &tap(SHADE))?;
         hands.hold(1_000)?;
-        hands.play(qmp, &tap(rp_shell::shade::apps_key(false)))?;
+        hands.play(qmp, &tap(rp_shell::shade::apps_key(true)))?;
         logged("switcher: opened, 7 pictures held", 1)?;
         hands.hold(1_500)?;
         shot("switcher")?;
@@ -475,6 +499,11 @@ pub fn videos(root: &Path) -> Result<(), String> {
         if off > 0 {
             return Err(format!(
                 "videos: the same list dragged after the films differs in {off} pixels"
+            ));
+        }
+        if torn > 0 {
+            return Err(format!(
+                "videos: the list under the open volume was wrong at {torn} of 12 looks"
             ));
         }
         Ok(())
