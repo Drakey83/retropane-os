@@ -2337,3 +2337,24 @@ fn renames_and_moves_keep_every_file_whole() {
         }
     }
 }
+
+/// A card out of its slot may come back with a PC's files where a stage
+/// meant to write: the stage is dead, and what is there now untouched.
+#[test]
+fn a_stage_from_before_the_card_left_writes_nothing() {
+    let img = tiny_image(&[Entry {
+        name: "a.bin",
+        data: b"keep",
+    }]);
+    let mut v = Volume::mount(MemDisk::new(img), PARTITION_START).unwrap();
+    let mut scratch = vec![0u8; 4096];
+    let mut s = v.stage("b.bin", 1024, &mut scratch).unwrap();
+    v.stage_write(&s, 0, &[1; 512]).unwrap();
+    // as `card_left` would leave it (not called: the tests share the count)
+    s.left = s.left.wrapping_sub(1);
+    v.put("pc.bin", &pattern(1024, 9), &mut scratch).unwrap();
+    assert_eq!(v.stage_write(&s, 1, &[2; 512]), Err(Error::Fragmented));
+    assert_eq!(v.commit("b.bin", s, &mut scratch), Err(Error::Fragmented));
+    assert_eq!(read_all(&mut v, "pc.bin", 512), pattern(1024, 9));
+    assert_eq!(v.find("b.bin"), Err(Error::NotFound));
+}

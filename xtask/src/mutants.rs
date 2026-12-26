@@ -2586,7 +2586,7 @@ pub const MUTANTS: &[Mutant] = &[
         name: "sdcard: a single-block write past the end taken",
         file: "drivers/sdcard/src/lib.rs",
         from: "    pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {
-        self.on_card(lba, 1)?;",
+        self.may_write(lba, 1)?;",
         to: "    pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {",
         check: Check::Host(&[
             "-p",
@@ -2595,10 +2595,24 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
+        name: "sdcard: a locked card written",
+        file: "drivers/sdcard/src/lib.rs",
+        from: "        if self.read_only {
+            return Err(Error::ReadOnly);
+        }
+        self.on_card(lba, count)",
+        to: "        self.on_card(lba, count)",
+        check: Check::Host(&[
+            "-p",
+            "rp-drv-sdcard",
+            "a_read_only_card_is_read_and_never_written",
+        ]),
+    },
+    Mutant {
         name: "sdcard: a multi-block write past the end taken",
         file: "drivers/sdcard/src/lib.rs",
         from: "        assert_eq!(buf.len() % BLOCK, 0, \"not a whole number of blocks\");
-        self.on_card(lba, buf.len() / BLOCK)?;
+        self.may_write(lba, buf.len() / BLOCK)?;
         if buf.len() > BLOCK && self.host.can_write_multiple() {",
         to: "        assert_eq!(buf.len() % BLOCK, 0, \"not a whole number of blocks\");
         if buf.len() > BLOCK && self.host.can_write_multiple() {",

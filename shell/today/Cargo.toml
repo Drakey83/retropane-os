@@ -91,6 +91,7 @@ rp-hal-x51v = { path = "../../hal/x51v" }
 # The kernel under the shell (O4a): its map, its frames, Game Mode.
 rp-kernel-os = { path = "../../kernel/os" }
 rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
+rp-drv-switches = { path = "../../drivers/switches" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }
 rp-drv-pxa-udc = { path = "../../drivers/pxa-udc" }

@@ -118,6 +118,7 @@ const _: () = assert!({
 pub mod askcache;
 // The music player, its own crate (R787a): its modules by their old names.
 pub use rp_player::{cardfiles, cardread, coverart, live, music, queue, songcache, stream};
+pub mod cardback;
 pub mod claimed;
 pub mod clock;
 pub mod fonts;
@@ -2466,10 +2467,12 @@ mod tests {
     #[test]
     fn every_notice_fits_between_the_softkeys() {
         let ui = shell_fonts().ui;
-        for n in rp_shell::NOTICES {
-            let w = ui.width(n.as_bytes());
-            assert!(w <= rp_shell::NOTICE_W, "{n}: {w} px");
-        }
+        let wide: Vec<_> = rp_shell::NOTICES
+            .iter()
+            .map(|n| (n, ui.width(n.as_bytes())))
+            .filter(|(_, w)| *w > rp_shell::NOTICE_W)
+            .collect();
+        assert!(wide.is_empty(), "over {}: {wide:?}", rp_shell::NOTICE_W);
     }
 
     /// The packed clouds unpack to `sky-cloud.alpha` byte for byte, and the

@@ -243,6 +243,13 @@ impl<B: RegisterBus16, S: Shadow> Cpld<B, S> {
         self.bus.read16(reg::STATUS04) & CF_PRESENT_N == 0
     }
 
+    /// [`cf_present`](Self::cf_present), told from a bus that isn't
+    /// answering (`None`).
+    pub fn cf_seen(&mut self) -> Option<bool> {
+        let s = self.bus.read16(reg::STATUS04);
+        (s != 0xFFFF).then_some(s & CF_PRESENT_N == 0)
+    }
+
     /// Whether the CompactFlash slot's power is on, both stages, as far as
     /// the shadow knows (Windows Mobile hands over with it on: its table).
     #[must_use]

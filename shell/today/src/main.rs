@@ -1024,6 +1024,10 @@ mod image {
 
     impl rp_hal_api::BlockDevice for Card {
         fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), rp_hal_api::BlockError> {
+            // a card that has just left its slot is no card (R1168)
+            if switches::moved(self) {
+                return Err(rp_hal_api::BlockError::Device);
+            }
             self.settle_sent();
             let Some(kept) = KEPT_SECTORS.with(Option::take) else {
                 return match self {
@@ -1039,6 +1043,9 @@ mod image {
             r
         }
         fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), rp_hal_api::BlockError> {
+            if switches::moved(self) {
+                return Err(rp_hal_api::BlockError::Device);
+            }
             self.settle_sent();
             self.wrote(lba, buf.len());
             match self {
@@ -1087,6 +1094,9 @@ mod image {
         /// waited for ([`log_ready`](Self::log_ready) before the next); the
         /// CF card's written as before.
         pub(crate) fn send_log(&mut self, lba: u32, sector: &[u8; BLOCK]) -> bool {
+            if switches::moved(self) {
+                return false;
+            }
             self.settle_sent();
             self.wrote(lba, BLOCK);
             match self {
@@ -1120,6 +1130,10 @@ mod image {
     /// partition's start.
     #[inline(never)]
     fn take_cf_card() -> Option<(Card, u32)> {
+        switches::watch();
+        if CF_OUT.with(|o| *o) || rt::gpio_moved(rp_hal_x51v::board::CF_DETECT) {
+            return None;
+        }
         let sectors = rp_hal_x51v::cardsink::current()
             .map(|s| s.cf_sectors)
             .filter(|&n| n > 0)?;
@@ -1143,8 +1157,11 @@ mod image {
         let start = mbr_partitions(&block)
             .and_then(|p| p[0])
             .map_or(0, |p| p.start);
+        let mut cf = Card::Cf(cf);
         forget_sectors();
-        Some((Card::Cf(cf), start))
+        let was = rp_today::cardback::seen(&mut cf, start, sectors);
+        CF_WAS.with(|w| *w = was);
+        Some((cf, start))
     }
 
     /// R788: Game Mode's swap file found or made, on the CF card when one
@@ -1438,6 +1455,7 @@ mod image {
     /// else started fresh; and its first partition's start.
     #[optimize(size)]
     fn take_card() -> Option<(Card, u32)> {
+        switches::watch();
         let id = rp_hal_x51v::cardsink::current().map(|s| Identity {
             rca: s.sd.rca as u16,
             high_capacity: s.sd.flags & 1 != 0,
@@ -1486,8 +1504,34 @@ mod image {
         let start = mbr_partitions(&block)
             .and_then(|p| p[0])
             .map_or(0, |p| p.start);
+        let blocks = card.blocks();
+        let mut card = Card::Sd(card);
         forget_sectors();
-        Some((Card::Sd(card), start))
+        let was = rp_today::cardback::seen(&mut card, start, blocks);
+        SD_WAS.with(|w| *w = was);
+        Some((card, start))
+    }
+
+    /// The SD card the system started with, to know it again (R740).
+    static SD_WAS: rt::Global<Option<rp_today::cardback::Was>> = rt::Global::new(None);
+
+    /// The CompactFlash card as it was taken, the same way.
+    static CF_WAS: rt::Global<Option<rp_today::cardback::Was>> = rt::Global::new(None);
+
+    /// The CompactFlash card left its slot: what is in there now is left
+    /// alone until a restart (`switches::cf_watch`).
+    static CF_OUT: rt::Global<bool> = rt::Global::new(false);
+
+    /// Where the first volume on `card` starts (`None`: it doesn't read).
+    #[inline(never)]
+    fn first_volume<D: rp_hal_api::BlockDevice>(card: &mut D) -> Option<u32> {
+        let mut block = [0u8; BLOCK];
+        card.read_blocks(0, &mut block).ok()?;
+        Some(
+            mbr_partitions(&block)
+                .and_then(|p| p[0])
+                .map_or(0, |p| p.start),
+        )
     }
 
     mod recorder;
@@ -1505,6 +1549,7 @@ mod image {
     #[allow(clippy::wildcard_imports)]
     use state::*;
     mod power;
+    mod switches;
     #[allow(clippy::wildcard_imports)]
     use power::*;
     mod checks;
@@ -4306,6 +4351,7 @@ mod image {
             pages_check,
             input_ms,
             keypad,
+            switches: switches::Switches::default(),
             audio_found,
             spare_cpld,
             song_info,
@@ -4651,6 +4697,21 @@ mod image {
             // own app otherwise. Read from the store as it is pressed.
             let mut media: Option<&'static [u8]> = None;
             let music_on = sound::with(|p| p.music.as_ref().is_some_and(|m| m.song.is_some()));
+            key_redraw |= switches::slots_pass(&mut ls.switches, now_ms, &gpio, &mut *shell);
+            if let Some(said) = switches::cf_watch(&mut ls, now_ms, &mut audio, &*shell, false) {
+                shell.tell(said);
+                key_redraw = true;
+            }
+            if ls.switches.sd_came() {
+                // a kept map half written: its place was free space
+                kept.step = MapStep::Idle;
+                let said = switches::sd_back(&mut ls, card, &mut *shell, now_ms);
+                shell.tell(said);
+                key_redraw = true;
+            }
+            if let Some((Card::Sd(c), _)) = card.as_mut() {
+                c.set_read_only(ls.switches.no_writes());
+            }
             keys_pass(
                 &mut ls,
                 now_ms,
@@ -6212,6 +6273,8 @@ mod image {
                     .map_or(1, |u| u.saturating_sub(now_ms).clamp(1, 50) as u32)
             } else if filter.down() || pen::line_down() || replay_touching {
                 PEN_DOWN_SLEEP_MS
+            } else if ls.switches.soon() {
+                10
             } else if pressed != rp_drv_pxa_keypad::Pressed::NONE {
                 20
             } else if shell

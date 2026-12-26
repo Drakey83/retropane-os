@@ -2841,6 +2841,37 @@ pub fn take_gpio_irq(pin: u8, edge: Edge) -> Option<IrqLine> {
     })
 }
 
+/// GPIO `pin` watched from now on for either edge ([`gpio_moved`]): kept
+/// by the interrupt layer whoever runs, a game included, and nobody woken
+/// for it (R1168). False if the pin is claimed.
+#[inline(never)]
+pub fn watch_gpio(pin: u8) -> bool {
+    ensure_intc();
+    let ok = with_dispatch(|d| {
+        let ok = d.watch_gpio(pin);
+        if ok {
+            let mut i = intc();
+            for n in [
+                crate::soc::irq::GPIO0,
+                crate::soc::irq::GPIO1,
+                crate::soc::irq::GPIO_X,
+            ] {
+                i.enable(n);
+            }
+            gpio_edges().arm(pin, Edge::Both);
+        }
+        ok
+    });
+    irq_enable();
+    ok
+}
+
+/// Whether watched GPIO `pin` moved since [`watch_gpio`].
+#[must_use]
+pub fn gpio_moved(pin: u8) -> bool {
+    with_dispatch(|d| d.gpio_moved(pin))
+}
+
 /// Whether claimed GPIO `pin`'s edge came since the last look, taking it
 /// and arming `edge` again: for the kernel in its preempt hook, while the
 /// line's owner is frozen under a game (R960).

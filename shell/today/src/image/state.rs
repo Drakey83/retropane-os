@@ -193,6 +193,7 @@ pub(super) struct Loop<'a> {
     pub(super) pages_check: bool,
     pub(super) input_ms: u64,
     pub(super) keypad: Keypad<rp_hal_pxa27x::Mmio>,
+    pub(super) switches: switches::Switches,
     pub(super) audio_found: Option<(u16, u16)>,
     pub(super) spare_cpld: Option<rp_audio_x51v::BoardCpld>,
     pub(super) song_info: &'a mut Option<(u8, rp_today::cardfiles::Song)>,

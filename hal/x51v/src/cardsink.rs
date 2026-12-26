@@ -420,6 +420,27 @@ pub fn sd_restarted(rca: u16, high_capacity: bool, wide: bool, blocks: u32) {
     }
 }
 
+/// The SD card was out of its slot and the same one is in again (the OS has
+/// checked its file's place): the log goes on in it, what it refused while
+/// it was out forgotten.
+pub fn sd_back(rca: u16, high_capacity: bool, wide: bool, blocks: u32) {
+    sd_restarted(rca, high_capacity, wide, blocks);
+    if let Some(s) = current() {
+        s.off &= !(0x101 << SD);
+        s.noted &= !(0x100 << SD);
+    }
+}
+
+/// The CompactFlash card has left its slot: nothing more of the log goes to
+/// that unit this run. A card put in there answers at once, unlike an SD
+/// card, and would take the log's sectors over its own files.
+pub fn cf_gone() {
+    if let Some(s) = current() {
+        s.off |= 0x100 << CF;
+        s.noted &= !(0x100 << CF);
+    }
+}
+
 /// The loader's sync: `io`'s stream is the same, its cards its own.
 pub fn sync_with(io: &mut dyn LoaderCards) {
     let Some(s) = current() else { return };

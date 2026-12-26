@@ -7828,7 +7828,7 @@ pub const BATTERY_LOW: u8 = 10;
 /// Every notice the shell shows: each must fit the notice's area between
 /// the softkeys in the real font (rp-today's test; 2026-10-30: two
 /// settings notices ran past it and were left on screen).
-pub const NOTICES: [&str; 38] = [
+pub const NOTICES: [&str; 44] = [
     "40 at most",
     "64 at most",
     "Again: wireless off",
@@ -7837,6 +7837,12 @@ pub const NOTICES: [&str; 38] = [
     "Asking your PC",
     "Battery hot: resting",
     "Battery low: dock it",
+    "SD card out",
+    "SD card back",
+    "SD card locked",
+    "SD card didn't start",
+    "Restart to use card",
+    "CF card out",
     "Clipboard empty",
     "Keeps one place",
     "Key forgotten",

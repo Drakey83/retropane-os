@@ -423,6 +423,9 @@ commands:
             RAM frozen and thawed; the probe's checks and the screen after.
             --cf: a CF card in too (R788): the swap file made on it, the
             store out to it and back for both games
+            --swap: the SD card changed for another with the desktop up and
+            during a game (R1168): the other left to the byte, the first
+            taken up again
             --ce: a Windows CE program of our own on the Windows Mobile
             personality (ADR-0043)
             --xash: the real game (O4c-8), built by xash-os, on a card with
@@ -520,6 +523,8 @@ commands:
   emu-today-wifi  the OS's own Wi-Fi: Settings' Wi-Fi row, Wireless's switch
                 powers the chip, the OS scans and joins the test network by
                 WPA2 and gets its address; off again (R681; ~5 min)
+  emu-today-cards  the SD and CF cards lifted while the OS runs, the same
+                one back and another put in (R740, R1168)
   emu-today-btpair  pairing inside the OS: the OS card, Settings' Bluetooth
                 row, Wireless finds the keyboard and pairs it with the PIN
                 the app drew, the bond sealed on the card (R667; ~5 min)
@@ -810,6 +815,7 @@ fn run_command() -> ExitCode {
         | "emu-today-usb"
         | "emu-today-two-links"
         | "emu-today-btpair"
+        | "emu-today-cards"
         | "emu-today-btsound"
         | "emu-today-wifi"
         | "emu-kernel-loader"
@@ -1422,6 +1428,9 @@ fn run_step(step: &str) -> Result {
         "emu-game" if args().nth(2).as_deref() == Some("--cf") => {
             cross().and_then(|()| emu::game_cf(&workspace_root()))
         }
+        "emu-game" if args().nth(2).as_deref() == Some("--swap") => {
+            cross().and_then(|()| emu::game_swap(&workspace_root()))
+        }
         "emu-game" if args().nth(2).as_deref() == Some("--ce") => {
             cross().and_then(|()| emu::game_ce(&workspace_root()))
         }
@@ -1610,6 +1619,7 @@ fn run_step(step: &str) -> Result {
         "emu-today-two-links" => {
             cross().and_then(|()| emu::boot_loader_today_two_links(&workspace_root()))
         }
+        "emu-today-cards" => cross().and_then(|()| emu::cards_lifted(&workspace_root())),
         "emu-today-btpair" => cross().and_then(|()| emu::btpair(&workspace_root())),
         "emu-today-btsound" => cross().and_then(|()| emu::btsound(&workspace_root())),
         "emu-today-wifi" => cross().and_then(|()| emu::wifijoin(&workspace_root())),

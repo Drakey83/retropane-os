@@ -808,6 +808,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-drv-switches"
+version = "0.0.0"
+
+[[package]]
 name = "rp-drv-tsc2046"
 version = "0.0.0"
 dependencies = [
@@ -1830,6 +1834,7 @@ dependencies = [
  "rp-drv-pxa-udc",
  "rp-drv-pxa-uhc",
  "rp-drv-sdcard",
+ "rp-drv-switches",
  "rp-drv-tsc2046",
  "rp-fat",
  "rp-flac",

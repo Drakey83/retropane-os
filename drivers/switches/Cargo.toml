@@ -1,0 +1,11 @@
+[package]
+name = "rp-drv-switches"
+description = "Dell Axim X51v buttons and switches off the keypad controller: power, hold, the battery latch, the headset's button"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
