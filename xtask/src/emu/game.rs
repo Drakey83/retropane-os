@@ -50,6 +50,9 @@ const BAR: usize = 36;
 /// test kernel's G7a check wants.
 const STACK_MARGIN: usize = 128;
 
+/// How long the probe stays open for `--swap`, in seconds.
+const SWAP_HOLD: u8 = 10;
+
 /// The game Half-Life's icon starts in a run.
 enum Which {
     /// `rp-game-probe`: every grant and call a game has, each checked;
@@ -102,7 +105,16 @@ impl Which {
                 (pe, usize::try_from(size).map_err(|e| e.to_string())?)
             }
         };
-        let file = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        let mut file = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        if matches!(self, Self::Swap) {
+            // The probe held open while its card is changed (its `HOLD`).
+            let mark = b"HOLD-S:\0";
+            let mut at = file.windows(8).enumerate().filter(|w| w.1 == mark);
+            match (at.next().map(|w| w.0), at.next()) {
+                (Some(k), None) => file[k + 7] = SWAP_HOLD,
+                _ => return Err("game --swap: the probe's HOLD isn't in it once".into()),
+            }
+        }
         Ok((file, bytes))
     }
 }
@@ -423,7 +435,16 @@ pub fn game_swap(root: &Path) -> Result<(), String> {
 
 /// The card changed for the other one and back ([`game_swap`]), `during` a
 /// game until it is out: each step waited for in the run log.
-fn swap_card(root: &Path, hands: &Hands<'_>, turn: usize, other: bool) -> Result<String, String> {
+///
+/// # Errors
+/// A step that never came, or the game over before the card was changed.
+fn swap_card(
+    root: &Path,
+    hands: &Hands<'_>,
+    turn: usize,
+    other: bool,
+    during: bool,
+) -> Result<String, String> {
     let sd = |cmd: &str| {
         crate::screen::Monitor::connect(monitor_port())?
             .query(cmd)
@@ -448,6 +469,15 @@ fn swap_card(root: &Path, hands: &Hands<'_>, turn: usize, other: bool) -> Result
     sd("eject -f sd0")?;
     hands.hold(700)?;
     sd(&format!("change sd0 \"{path}\" raw"))?;
+    if during {
+        let log = ram_log(root, hands.wsl)?;
+        if !log.contains("probe: held open") || log.contains("game: Half-Life ended") {
+            return Err(format!(
+                "game --swap: the card wasn't changed during the game:\n{log}"
+            ));
+        }
+        eprintln!("    the card changed while the game was running");
+    }
     let want = if other {
         "SD slot: the card another card"
     } else {
@@ -897,8 +927,10 @@ fn check(
         let swap = matches!(which, Which::Swap);
         if swap {
             super::cards_lifted::none_moved(&ram_log(root, hands.wsl)?)?;
-            *seen.borrow_mut() = swap_card(root, &hands, 1, true)?;
-            *seen.borrow_mut() = swap_card(root, &hands, 1, false)?;
+            *seen.borrow_mut() = swap_card(root, &hands, 1, true, false)?;
+            *seen.borrow_mut() = swap_card(root, &hands, 1, false, false)?;
+            // (its notice, "SD card back", off the screen again)
+            hands.hold(4000)?;
             before = hands.dump("game-up")?;
         }
         let (x, y) = classic_icon("Half-Life")?;
@@ -944,12 +976,11 @@ fn check(
                 power(false)?;
             }
             if swap && round == 1 {
-                until_log(&hands, 120, "the game read in", &|l| {
-                    l.contains("game: Half-Life read in")
+                until_log(&hands, 120, "the game held open", &|l| {
+                    l.contains("probe: held open")
                 })?;
-                hands.hold(1500)?;
-                *seen.borrow_mut() = swap_card(root, &hands, 2, true)?;
-                *seen.borrow_mut() = swap_card(root, &hands, 2, false)?;
+                *seen.borrow_mut() = swap_card(root, &hands, 2, true, true)?;
+                *seen.borrow_mut() = swap_card(root, &hands, 2, false, false)?;
             }
             // The game's run: the run log says when Game Mode is out.
             let mut out = false;
