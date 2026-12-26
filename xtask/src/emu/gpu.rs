@@ -2303,8 +2303,11 @@ pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
         // V again with the status word read before each case (R618).
         ("rp-glesfeat", "RP_GLESFEAT_V", "1", "", 1, ""),
     ] {
-        // `RETROPANE_MVED_ONLY=RP_MVED_S9` checks one of them.
-        if std::env::var("RETROPANE_MVED_ONLY").is_ok_and(|only| only != flag) {
+        // `RETROPANE_MVED_ONLY=RP_MVED_S9` checks one of them,
+        // `RP_FILM=widths-small` one of a flag's values.
+        if std::env::var("RETROPANE_MVED_ONLY")
+            .is_ok_and(|only| only != flag && only != format!("{flag}={value}"))
+        {
             continue;
         }
         let bin = variant_image_with(root, image, (flag, value), None)?;

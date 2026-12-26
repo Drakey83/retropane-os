@@ -8,7 +8,7 @@
 //! the emulator, which has none: that it gives up cleanly). Unset: no films (what CI builds, no ffmpeg
 //! needed). `widths`: `target/clips/film-wide*` turned the other way, as the
 //! player's full screen has it, then the display's widths (`widths.rs`).
-//! `widths-small`: the engine's test films instead, for the emulator.
+//! `widths-small`: one of the engine's test films instead, for the emulator.
 
 use std::{env, fmt::Write, fs, path::Path};
 
@@ -67,7 +67,9 @@ fn main() {
     let which = env::var("RP_FILM").unwrap_or_default();
     let (from, names) = match which.as_str() {
         "" => ("", &[][..]),
-        "small" | "chip" | "widths-small" => ("../../services/video/testdata", &SMALL[..]),
+        "small" | "chip" => ("../../services/video/testdata", &SMALL[..]),
+        // (one: the widths have a pattern of their own)
+        "widths-small" => ("../../services/video/testdata", &SMALL[..1]),
         "widths" => ("../../target/clips", &WIDTHS[..]),
         _ => ("../../target/clips", &FULL[..]),
     };
