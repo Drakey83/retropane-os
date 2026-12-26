@@ -262,7 +262,8 @@ pub fn videos(root: &Path) -> Result<(), String> {
         logged("films: the picture at", n + 1)?;
         let go = bar::PAGE.rect(BarKey::Go);
         hands.play(qmp, &tap(Rect::new(BAR.x + go.x, BAR.y + go.y, go.w, go.h)))?;
-        hands.hold(1500)?;
+        // (past the sound chip's 5 s, in the window)
+        hands.hold(6500)?;
         let held = shot("held")?;
         hands.play(qmp, &tap(whole))?;
         let foot = Rect::new(60, 590, 300, 40);
@@ -355,6 +356,32 @@ pub fn videos(root: &Path) -> Result<(), String> {
         logged("films: heard alone for", 2)?;
         logged("films: the picture at", n + 2)?;
         until("returned-again", &|s| colors(s, FILM) > 16)?;
+        // What the shell draws over a film that plays: the shade and Start
+        // come and go, the film right after each; then the open apps from
+        // the shade, the 3D core's scene straight from the film, and back.
+        for (name, key) in [("shade", rp_shell::shade::BAR), ("start", rp_shell::START)] {
+            hands.play(qmp, &tap(key))?;
+            hands.hold(1_500)?;
+            shot(&format!("film-{name}"))?;
+            hands.press_key(qmp, "f4")?;
+            hands.hold(1_500)?;
+            if bars(&playing, &shot(&format!("film-after-{name}"))?) < 4 {
+                return Err(format!("videos: after {name} the film is garbled"));
+            }
+        }
+        let shown = log()?.matches("films: the picture at").count();
+        hands.play(qmp, &tap(rp_shell::shade::BAR))?;
+        hands.hold(1_000)?;
+        hands.play(qmp, &tap(rp_shell::shade::apps_key(false)))?;
+        logged("switcher: opened, ", 1)?;
+        hands.hold(1_500)?;
+        shot("film-switcher")?;
+        hands.press_key(qmp, "f4")?;
+        logged("films: the picture at", shown + 1)?;
+        hands.hold(2_000)?;
+        if bars(&playing, &shot("film-after-switcher")?) < 4 {
+            return Err("videos: after the switcher the film is garbled".into());
+        }
         // Its X: the film ends, and all is given back.
         hands.play(qmp, &tap(rp_shell::CAPTION_X))?;
         logged("films: shut at", 1)?;
