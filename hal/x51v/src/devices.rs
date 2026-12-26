@@ -429,6 +429,19 @@ fn cf_timing_reg() -> Option<*mut u32> {
     Some(unsafe { mc.byte_add(MCMEM1) })
 }
 
+/// Asks whether the CF card has left its slot ([`ask_cf_left`]).
+static mut CF_LEFT: Option<fn() -> bool> = None;
+
+/// From now on the card log asks `left` before it touches the CF card: one
+/// taken out is never written by its place again, since the next one in the
+/// slot answers to the same (R1168). For the OS, which runs long enough for
+/// a swap; an image that never calls this carries none of it (the interrupt
+/// layer's record of an edge, read in shared code, cost each 240 bytes).
+pub fn ask_cf_left(left: fn() -> bool) {
+    // SAFETY: one word, single core; read whole by the card log.
+    unsafe { core::ptr::addr_of_mut!(CF_LEFT).write(Some(left)) };
+}
+
 /// The CompactFlash socket's common memory (the task file) for the card log
 /// (`crate::cardlog`), only while this program hasn't taken them
 /// ([`take_cf`]), with the socket enabled as the loader left it and its
@@ -438,6 +451,10 @@ fn cf_timing_reg() -> Option<*mut u32> {
 pub(crate) fn cf_if_untaken() -> Option<Mmio> {
     // SAFETY: a plain read of the flag; single core.
     if unsafe { core::ptr::addr_of!(CF_TAKEN).read() } {
+        return None;
+    }
+    // SAFETY: as in `ask_cf_left`.
+    if unsafe { core::ptr::addr_of!(CF_LEFT).read() }.is_some_and(|left| left()) {
         return None;
     }
     // The card log writes at Windows Mobile's timing, the one CF writes

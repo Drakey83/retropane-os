@@ -26,6 +26,7 @@ pub(super) fn watch() {
             let _ = rp_logln!(RunLog, "card slots: GPIO{pin} can't be watched");
         }
     }
+    rp_hal_x51v::devices::ask_cf_left(|| rt::gpio_moved(CF_DETECT));
 }
 
 /// Whether `card`'s slot moved and hasn't been looked at since: asked
