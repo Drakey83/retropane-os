@@ -17,7 +17,15 @@
 //! behind Today runs every page, so the pages' answers are kept before the
 //! user first swipes to them. A write to the card forgets its lists and
 //! files, never the system's packs.
-//! Host-tested; no allocation.
+//!
+//! A file's pieces have a room of their own (R1155). One picture of an
+//! album is asked for in some 275 pieces, and with one ring for all, 48
+//! answers long, each album seen pushed out every pack and every page of
+//! the library: on the X51v (kit 20) the icon pack `DKI48` was read 7
+//! times, 174-308 ms each with the loop held, one of them amid an app's
+//! opening (22.6 fps), and the library's first page 4 times at up to 131.
+//! A photo's own pieces could never be served again from it either, there
+//! being more of them than answers. Host-tested; no allocation.
 
 /// The picture packs read ahead while the OS stands still, so the first
 /// opening of Music after a start or a game has its pictures at once: kit
@@ -71,8 +79,15 @@ const LIB_START: Lib = Lib::Page {
     asked: false,
 };
 
-/// Questions kept at once.
-const ENTRIES: usize = 48;
+/// The question for a file's piece: what goes in the pieces' own part.
+const PIECE: &[u8] = b"CARDFILE";
+/// Questions kept at once: the library's pages, [`AHEAD`]'s packs, the
+/// desktop's, Settings' tiles and the lists come to 50.
+const ENTRIES: usize = 64;
+/// Files' pieces kept at once, and their part of the room: an eighth (of
+/// 1 MB: 128 KB, eighteen pieces of the largest).
+const PIECES: usize = 16;
+const PIECES_PART: usize = 8;
 /// A question's bytes kept to compare (`what`, a space, the words).
 const KEY: usize = 48;
 
@@ -91,20 +106,85 @@ const NONE: Entry = Entry {
     len: 0,
 };
 
+/// Answers kept one after another in a part of the room, the oldest
+/// giving way.
+struct Ring<const N: usize> {
+    entries: [Entry; N],
+    /// Entries in use, oldest first.
+    n: usize,
+    /// Where the next answer goes, and the part's start and end.
+    next: usize,
+    part: (usize, usize),
+}
+
+impl<const N: usize> Ring<N> {
+    const fn new(part: (usize, usize)) -> Self {
+        Self {
+            entries: [NONE; N],
+            n: 0,
+            next: part.0,
+            part,
+        }
+    }
+
+    fn get(&self, k: &[u8]) -> Option<(usize, usize)> {
+        let e = self.entries[..self.n]
+            .iter()
+            .rev()
+            .find(|e| e.key[..usize::from(e.key_len)] == *k)?;
+        Some((e.at as usize, (e.at + e.len) as usize))
+    }
+
+    /// Room for `len` bytes under the question `(key, key_len)`: where.
+    fn put(&mut self, key: [u8; KEY], key_len: u8, len: usize) -> Option<(usize, usize)> {
+        if len > self.part.1 - self.part.0 {
+            return None;
+        }
+        self.forget(|e| e.key_len == key_len && e.key == key);
+        if self.next + len > self.part.1 {
+            self.next = self.part.0;
+        }
+        let (from, to) = (self.next, self.next + len);
+        self.forget(|e| (e.at as usize) < to && from < (e.at + e.len) as usize);
+        if self.n == N {
+            self.entries.copy_within(1.., 0);
+            self.n -= 1;
+        }
+        self.entries[self.n] = Entry {
+            key,
+            key_len,
+            at: from as u32,
+            len: len as u32,
+        };
+        self.n += 1;
+        self.next = to;
+        Some((from, to))
+    }
+
+    fn forget(&mut self, gone: impl Fn(&Entry) -> bool) {
+        let mut w = 0;
+        for r in 0..self.n {
+            if !gone(&self.entries[r]) {
+                self.entries[w] = self.entries[r];
+                w += 1;
+            }
+        }
+        self.n = w;
+    }
+}
+
 /// The kept answers.
 pub struct AskCache<'a> {
     buf: &'a mut [u8],
-    entries: [Entry; ENTRIES],
-    /// Entries in use, oldest first.
-    n: usize,
+    /// Files' pieces, and everything else.
+    pieces: Ring<PIECES>,
+    rest: Ring<ENTRIES>,
     /// [`AHEAD`]'s packs tried, a bit each.
     tried: u32,
     /// [`LIST`] tried since the card's lists were last forgotten.
     listed: bool,
     /// The library's reading ahead (R1109).
     lib: Lib,
-    /// Where the next answer goes in `buf`.
-    next: usize,
 }
 
 /// The question's key: `what`, a space, `words`; `None` if too long to
@@ -149,11 +229,11 @@ fn next_page(page: &[u8]) -> Option<u16> {
 impl<'a> AskCache<'a> {
     /// A cache in `buf`.
     pub fn new(buf: &'a mut [u8]) -> Self {
+        let (all, pieces) = (buf.len(), buf.len() / PIECES_PART);
         Self {
             buf,
-            entries: [NONE; ENTRIES],
-            n: 0,
-            next: 0,
+            pieces: Ring::new((0, pieces)),
+            rest: Ring::new((pieces, all)),
             tried: 0,
             listed: false,
             lib: LIB_START,
@@ -221,43 +301,30 @@ impl<'a> AskCache<'a> {
     #[must_use]
     pub fn get(&self, what: &[u8], words: &[u8]) -> Option<&[u8]> {
         let (k, kn) = key_of(what, words)?;
-        let e = self.entries[..self.n]
-            .iter()
-            .rev()
-            .find(|e| e.key_len == kn && e.key[..usize::from(kn)] == k[..usize::from(kn)])?;
-        self.buf.get(e.at as usize..(e.at + e.len) as usize)
+        let k = &k[..usize::from(kn)];
+        let (from, to) = if what == PIECE {
+            self.pieces.get(k)
+        } else {
+            self.rest.get(k)
+        }?;
+        self.buf.get(from..to)
     }
 
     /// Keeps `answer` for the question (the oldest answers it overlaps,
     /// and the same question's older answer, forgotten). An answer larger
-    /// than the cache, or a question too long, is not kept.
+    /// than its part of the room, or a question too long, is not kept.
     pub fn put(&mut self, what: &[u8], words: &[u8], answer: &[u8]) {
         let Some((k, kn)) = key_of(what, words) else {
             return;
         };
-        let len = answer.len();
-        if len > self.buf.len() {
-            return;
-        }
-        let same = |e: &Entry| e.key_len == kn && e.key[..usize::from(kn)] == k[..usize::from(kn)];
-        self.forget(|e| same(e));
-        if self.next + len > self.buf.len() {
-            self.next = 0;
-        }
-        let (from, to) = (self.next, self.next + len);
-        self.forget(|e| (e.at as usize) < to && from < (e.at + e.len) as usize);
-        if self.n == ENTRIES {
-            self.forget_first();
-        }
-        self.buf[from..to].copy_from_slice(answer);
-        self.entries[self.n] = Entry {
-            key: k,
-            key_len: kn,
-            at: from as u32,
-            len: len as u32,
+        let room = if what == PIECE {
+            self.pieces.put(k, kn, answer.len())
+        } else {
+            self.rest.put(k, kn, answer.len())
         };
-        self.n += 1;
-        self.next = to;
+        if let Some((from, to)) = room {
+            self.buf[from..to].copy_from_slice(answer);
+        }
     }
 
     /// A file written or taken away: the lists and files kept are read
@@ -267,7 +334,8 @@ impl<'a> AskCache<'a> {
     /// Nor the library's pages, unless a song itself went (`songs`): an
     /// app's file or a playlist is in none of them (R1109).
     pub fn written(&mut self, songs: bool) {
-        self.forget(|e| {
+        self.pieces.n = 0;
+        self.rest.forget(|e| {
             let k = &e.key[..usize::from(e.key_len)];
             !k.starts_with(b"CARDPACK ") && (songs || !k.starts_with(b"CARDLIB "))
         });
@@ -279,36 +347,20 @@ impl<'a> AskCache<'a> {
 
     /// Forgets every answer.
     pub fn clear(&mut self) {
-        (self.n, self.next, self.tried, self.listed) = (0, 0, 0, false);
+        (self.pieces.n, self.rest.n, self.tried, self.listed) = (0, 0, 0, false);
         self.lib = LIB_START;
     }
 
     /// Answers kept.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.n
+        self.pieces.n + self.rest.n
     }
 
     /// Whether none is.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.n == 0
-    }
-
-    fn forget(&mut self, gone: impl Fn(&Entry) -> bool) {
-        let mut w = 0;
-        for r in 0..self.n {
-            if !gone(&self.entries[r]) {
-                self.entries[w] = self.entries[r];
-                w += 1;
-            }
-        }
-        self.n = w;
-    }
-
-    fn forget_first(&mut self) {
-        self.entries.copy_within(1..self.n, 0);
-        self.n -= 1;
+        self.len() == 0
     }
 }
 
@@ -442,37 +494,63 @@ mod tests {
 
     #[test]
     fn the_oldest_answers_give_way_and_none_is_ever_half_overwritten() {
-        let mut buf = vec![0u8; 100];
+        let mut buf = vec![0u8; 114];
         let mut c = AskCache::new(&mut buf);
         let a = [1u8; 40];
         let b = [2u8; 40];
         let d = [3u8; 40];
-        c.put(b"CARDFILE", b"1", &a);
-        c.put(b"CARDFILE", b"2", &b);
+        c.put(b"CARDFILES", b"1", &a);
+        c.put(b"CARDFILES", b"2", &b);
+        // (an eighth of the room is the pieces', 100 bytes the rest's)
         // No room left at the end: wraps over the first, which is gone.
-        c.put(b"CARDFILE", b"3", &d);
-        assert!(c.get(b"CARDFILE", b"1").is_none());
-        assert_eq!(c.get(b"CARDFILE", b"2"), Some(&b[..]));
-        assert_eq!(c.get(b"CARDFILE", b"3"), Some(&d[..]));
+        c.put(b"CARDFILES", b"3", &d);
+        assert!(c.get(b"CARDFILES", b"1").is_none());
+        assert_eq!(c.get(b"CARDFILES", b"2"), Some(&b[..]));
+        assert_eq!(c.get(b"CARDFILES", b"3"), Some(&d[..]));
         // Every kept answer is what was put, at every step of many.
         for k in 0..500u32 {
             let len = (k * 7 % 37 + 1) as usize;
             let v = vec![k as u8; len];
             let w = std::format!("{k}");
-            c.put(b"CARDFILE", w.as_bytes(), &v);
+            c.put(b"CARDFILES", w.as_bytes(), &v);
             for j in k.saturating_sub(60)..=k {
                 let len = (j * 7 % 37 + 1) as usize;
-                if let Some(got) = c.get(b"CARDFILE", std::format!("{j}").as_bytes()) {
+                if let Some(got) = c.get(b"CARDFILES", std::format!("{j}").as_bytes()) {
                     assert_eq!(got, &vec![j as u8; len][..], "answer {j} after {k}");
                 }
             }
-            assert!(c.get(b"CARDFILE", w.as_bytes()).is_some());
+            assert!(c.get(b"CARDFILES", w.as_bytes()).is_some());
         }
         // Too big, or too long a question: not kept, nothing lost.
         c.put(b"CARDPACK", b"BIG00", &[9u8; 101]);
         assert!(c.get(b"CARDPACK", b"BIG00").is_none());
-        c.put(b"CARDFILE", &[b'x'; 60], b"x");
-        assert!(c.get(b"CARDFILE", &[b'x'; 60]).is_none());
+        c.put(b"CARDFILES", &[b'x'; 60], b"x");
+        assert!(c.get(b"CARDFILES", &[b'x'; 60]).is_none());
+    }
+
+    /// R1155: a photo read in hundreds of pieces leaves the packs and the
+    /// library kept, and its own last pieces are found again.
+    #[test]
+    fn a_photo_in_pieces_never_pushes_a_pack_out() {
+        let mut buf = vec![0u8; 8 * 4096];
+        let mut c = AskCache::new(&mut buf);
+        c.put(b"CARDPACK", b"DKI48", &[7; 9000]);
+        c.put(b"CARDLIB", b"0", b"0|One|\n");
+        for k in 0..275 {
+            c.put(
+                b"CARDFILE",
+                std::format!("3 pic {k}").as_bytes(),
+                &[k as u8; 700],
+            );
+        }
+        assert_eq!(c.get(b"CARDPACK", b"DKI48"), Some(&[7; 9000][..]));
+        assert_eq!(c.get(b"CARDLIB", b"0"), Some(&b"0|One|\n"[..]));
+        assert_eq!(c.get(b"CARDFILE", b"3 pic 274"), Some(&[18; 700][..]));
+        assert!(c.get(b"CARDFILE", b"3 pic 0").is_none());
+        // a file written: the pieces read anew
+        c.written(false);
+        assert!(c.get(b"CARDFILE", b"3 pic 274").is_none());
+        assert_eq!(c.len(), 2);
     }
 
     #[test]
