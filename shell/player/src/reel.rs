@@ -296,11 +296,12 @@ impl Reel {
         grows
     }
 
-    /// Whether the engine and its frames are needed now.
+    /// Whether the engine and its frames are needed now. A still picture is
+    /// a film shut for the others: it is to be opened again.
     #[must_use]
     pub fn needs(&self, films: &Films) -> bool {
         self.wants.opens() || self.up.is_some() || self.looks.is_some() || {
-            !self.wants.full && films.unknown().is_some()
+            self.still.is_some() || !self.wants.full && films.unknown().is_some()
         }
     }
 

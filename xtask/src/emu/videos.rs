@@ -280,6 +280,30 @@ pub fn videos(root: &Path) -> Result<(), String> {
             ));
         }
         until("returned", &|s| colors(s, FILM) > 16)?;
+        // Sought, and Home the moment its picture is there: its sound is
+        // still on its way (kit 20's closing at 5.7 fps on the X51v). The
+        // glide's line says what the closing waited for.
+        hands.hold(1500)?;
+        let n = log()?.matches("films: the picture at").count();
+        let glides = log()?.matches("glide at").count();
+        let x = sx + sw / 4;
+        hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
+        for _ in 0..200 {
+            if log()?.matches("films: the picture at").count() > n {
+                break;
+            }
+            hands.hold(50)?;
+        }
+        hands.press_key(qmp, "f4")?;
+        logged("films: the picture at", n + 1)?;
+        logged("films: seen for", 2)?;
+        logged("glide at", glides + 1)?;
+        hands.hold(2000)?;
+        hands.play(qmp, &tap(rp_shell::START))?;
+        hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
+        logged("films: heard alone for", 2)?;
+        logged("films: the picture at", n + 2)?;
+        until("returned-again", &|s| colors(s, FILM) > 16)?;
         // Its X: the film ends, and all is given back.
         hands.play(qmp, &tap(rp_shell::CAPTION_X))?;
         logged("films: shut at", 1)?;

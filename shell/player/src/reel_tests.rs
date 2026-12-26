@@ -160,7 +160,9 @@ impl Rig {
             }
             let mut k = 0;
             let mut p = parts!(self);
-            self.reel.pass(&mut p, true, self.look, &mut || {
+            // (the image's loop has the engine only while it is needed)
+            let ready = self.reel.needs(p.films);
+            self.reel.pass(&mut p, ready, self.look, &mut || {
                 k += 1;
                 k < 4
             });
@@ -259,6 +261,26 @@ fn every_film_is_learned_once_and_the_last_one_stands_held_up() {
     again.run(100);
     assert!(again.films.unknown().is_none() && !again.film.is_open());
     assert_eq!(again.sd.unwrap().0.writes, writes);
+}
+
+/// Something moves as the last film is learned (a touch, an answer to the
+/// app): nothing was needed any more, and the film left for the owner
+/// stayed shut under its still picture (emu-videos, 2026-12-25).
+#[test]
+fn the_owners_film_stands_ready_again_whatever_moves_at_the_last_look() {
+    let mut r = Rig::new(&[("a.avi", AVI), ("b.mp4", MP4), ("c.avi", AVI)], None);
+    r.word(Word::Last);
+    while r.films.unknown().is_some() || !r.reel.walked() || !r.films.has_picture(0) {
+        r.look = !r.reel.looking();
+        r.run(1);
+        assert!(r.us < 10_000_000, "never learned");
+    }
+    r.look = false;
+    r.run(50);
+    r.look = true;
+    r.run(500);
+    assert!((0..3).all(|n| r.films.has_picture(n)));
+    assert!(r.film.is_open() && r.reel.still.is_none(), "{}", r.says());
 }
 
 #[test]

@@ -601,6 +601,8 @@ struct Side {
     short: bool,
     /// How soon the loop is wanted back (ms).
     soon: u32,
+    /// The list's version the app last heard.
+    told: u32,
     /// What the film cost since it was opened, hidden or seen again: since
     /// when (ms), the loop's part (ticks) and its passes.
     cost: (u32, u32, u32),
@@ -666,6 +668,7 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
         asked: 0,
         short: false,
         soon: u32::MAX,
+        told: 0,
         cost: (0, 0, 0),
     });
     SIDE.with(|s| *s = Some(side));
@@ -1066,6 +1069,9 @@ pub(super) fn pass(
         } else if !open && !s.reel.hidden() {
             s.reel.wants.leave();
         }
+        if s.told != s.films.version {
+            shell.film_news();
+        }
         let needs = (open || s.reel.hidden()) && s.reel.needs(s.films);
         ENGINE.serve(shell, ls, card, needs, now);
         let mut ready = false;
@@ -1392,6 +1398,7 @@ pub(super) fn asked(
         b"CARDFILM" => {
             let w = Word::read(words).ok_or("not a word of the player's")?;
             let version = s.films.version;
+            s.told = version;
             if let Some(n) = live(|f| {
                 s.reel.word(w, &mut f.film, wall());
                 s.reel.say(&f.film, version, out)
