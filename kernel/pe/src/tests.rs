@@ -767,6 +767,28 @@ fn an_image_of_many_sections_parses_up_to_the_table() {
     assert_eq!(Image::parse(&file).err(), Some(Error::TooManySections));
 }
 
+/// Headers read into a place that held another image: nothing of it is
+/// left, and an image refused leaves none.
+#[test]
+fn a_place_used_again_holds_only_the_new_image() {
+    let long = (1..=MAX_SECTIONS as u32)
+        .fold(Builder::new(), |b, i| {
+            b.section(".s", i * 0x1000, 0x10, vec![i as u8; 0x10], scn::READ)
+        })
+        .build();
+    let (short, _) = sample();
+    let mut img = Image::EMPTY;
+    img.parse_into(&long).unwrap();
+    assert_eq!(img, Image::parse(&long).unwrap());
+    img.parse_into(&short).unwrap();
+    assert_eq!(img, Image::parse(&short).unwrap());
+    for cut in 0..short.len().min(0x300) {
+        if img.parse_into(&short[..cut]).is_err() {
+            assert_eq!(img.sections().count(), 0, "cut at {cut}");
+        }
+    }
+}
+
 /// A signature's directory is a file offset, past the view here; any other
 /// directory there is refused.
 #[test]

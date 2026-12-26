@@ -2476,7 +2476,9 @@ mod image {
             buf.copy_from_slice(file.get(off as usize..end).ok_or(())?);
             Ok(())
         };
-        let image = Image::parse(file).ok()?;
+        // (in place: this runs in a page fault, on a client's 4 KB stack)
+        let mut image = Image::EMPTY;
+        image.parse_into(file).ok()?;
         let d = image.dirs[dir::BASERELOC];
         let rel = if d.size == 0 {
             &[][..]

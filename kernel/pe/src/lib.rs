@@ -181,6 +181,44 @@ impl Image {
     /// Parses the headers. `headers` must hold at least the DOS header, PE
     /// headers and section table (the first `SizeOfHeaders` bytes always do).
     pub fn parse(headers: &[u8]) -> Result<Self, Error> {
+        let mut img = Self::EMPTY;
+        img.parse_into(headers)?;
+        Ok(img)
+    }
+
+    /// No image: what [`parse_into`](Self::parse_into) fills.
+    pub const EMPTY: Self = Self {
+        machine: 0,
+        characteristics: 0,
+        entry: 0,
+        image_base: 0,
+        image_size: 0,
+        header_size: 0,
+        section_alignment: 0,
+        subsystem: 0,
+        dirs: [Dir { rva: 0, size: 0 }; 16],
+        sections: [Section {
+            name: [0; 8],
+            virtual_size: 0,
+            rva: 0,
+            raw_size: 0,
+            raw_offset: 0,
+            characteristics: 0,
+        }; MAX_SECTIONS],
+        count: 0,
+    };
+
+    /// [`parse`](Self::parse) into a place the caller has, for a thread
+    /// with little stack: the headers are written once, where they stay. By
+    /// value they are copied on the way out, four copies deep in a page
+    /// fault, and each section slot costs every one of them (24 slots for 16
+    /// took 896 bytes of a 4 KB kernel stack, 2026-12-26). After an error
+    /// what is here is no image.
+    ///
+    /// # Errors
+    /// As [`parse`](Self::parse).
+    pub fn parse_into(&mut self, headers: &[u8]) -> Result<(), Error> {
+        self.count = 0;
         if headers.get(0..2) != Some(b"MZ") {
             return Err(Error::NotPe);
         }
@@ -202,32 +240,30 @@ impl Image {
         if count > MAX_SECTIONS {
             return Err(Error::TooManySections);
         }
-        let mut dirs = [Dir::default(); 16];
         let ndirs = (u32_at(headers, opt + 92)? as usize).min(16);
         if opt_size < 96 + ndirs * 8 {
             return Err(Error::BadLayout);
         }
-        for (i, d) in dirs.iter_mut().enumerate().take(ndirs) {
-            *d = Dir {
-                rva: u32_at(headers, opt + 96 + i * 8)?,
-                size: u32_at(headers, opt + 100 + i * 8)?,
+        for (i, d) in self.dirs.iter_mut().enumerate() {
+            *d = if i < ndirs {
+                Dir {
+                    rva: u32_at(headers, opt + 96 + i * 8)?,
+                    size: u32_at(headers, opt + 100 + i * 8)?,
+                }
+            } else {
+                Dir::default()
             };
         }
-        let mut img = Image {
-            machine,
-            characteristics,
-            entry: u32_at(headers, opt + 16)?,
-            image_base: u32_at(headers, opt + 28)?,
-            section_alignment: u32_at(headers, opt + 32)?,
-            image_size: u32_at(headers, opt + 56)?,
-            header_size: u32_at(headers, opt + 60)?,
-            subsystem: u16_at(headers, opt + 68)?,
-            dirs,
-            sections: [Section::default(); MAX_SECTIONS],
-            count,
-        };
+        self.machine = machine;
+        self.characteristics = characteristics;
+        self.entry = u32_at(headers, opt + 16)?;
+        self.image_base = u32_at(headers, opt + 28)?;
+        self.section_alignment = u32_at(headers, opt + 32)?;
+        self.image_size = u32_at(headers, opt + 56)?;
+        self.header_size = u32_at(headers, opt + 60)?;
+        self.subsystem = u16_at(headers, opt + 68)?;
         let table = opt + opt_size;
-        for (i, slot) in img.sections[..count].iter_mut().enumerate() {
+        for (i, slot) in self.sections[..count].iter_mut().enumerate() {
             let at = table + i * 40;
             let raw = headers.get(at..at + 40).ok_or(Error::Truncated)?;
             let mut name = [0u8; 8];
@@ -241,8 +277,14 @@ impl Image {
                 characteristics: u32_at(raw, 36)?,
             };
         }
-        img.validate()?;
-        Ok(img)
+        // (the slots past them as `EMPTY` has them, whatever was here)
+        self.sections[count..].fill(Section::default());
+        self.count = count;
+        let valid = self.validate();
+        if valid.is_err() {
+            self.count = 0;
+        }
+        valid
     }
 
     fn validate(&self) -> Result<(), Error> {
