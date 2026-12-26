@@ -156,6 +156,28 @@ In order (the gate's own steps; the backlog runs alongside, top first):
 
 ---
 
+## Now: kit 21, then `main` (2026-12-26)
+
+Where the work stands; the detail is in
+[reports/kit-21-2026-12-26.md](reports/kit-21-2026-12-26.md).
+
+1. **Kit 21 (1f97d9ae) to the owner.** `cargo xtask ci` passed and it ran
+   9 minutes unattended on the X51v. Before he gets it: `emu-apps` passes.
+2. **Kit 21 into `main`**, after he has tried it and says yes. Until then its
+   code is on GitHub as its own branch only.
+3. **Kit 22**, its pieces built on their own branches and joined one at a
+   time: battery first (the hidden sky behind the standby clock; the
+   lower standby voltage; the 2700G's memory asleep), then the ring's pages
+   drawn in strips, Music's Artists, Genres and Spotify pages, lyrics on time
+   with the speaker, and the memory rule (R1185).
+4. **The 18 drivers not yet proven better than Dell's:** the speed tests at
+   the loader first (2D, 3D, SD, CF, USB to the PC).
+5. **A start from the built-in flash:** the start-up table, planned only.
+
+The section below is the state of 2026-12-17, kept for its work order.
+
+---
+
 ## Now: kit os-0041, then one session at a time (the owner, 2026-12-17)
 
 The owner, 2026-12-17: "get to a stopping point with everything, and push
