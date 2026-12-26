@@ -99,6 +99,8 @@ pub struct Reel {
     /// The app is minimized: the film up is heard and not seen, with none
     /// of the 2700G.
     hidden: bool,
+    /// What the full screen needs is there ([`Self::widen`]).
+    wide: bool,
 }
 
 /// The parts a pass works with.
@@ -252,11 +254,14 @@ impl Reel {
             walked: false,
             seen: false,
             hidden: false,
+            wide: false,
         }
     }
 
     /// The frames lent: `each` bytes at each of `bases`.
     pub fn lent(&mut self, bases: &[usize], each: usize) {
+        // (what the full screen had goes back with the frames)
+        self.wide &= !bases.is_empty();
         self.frames = bases.len().min(MOST);
         self.bases[..self.frames].copy_from_slice(&bases[..self.frames]);
         self.each = each;
@@ -325,10 +330,21 @@ impl Reel {
     }
 
     fn turn(&self) -> Turn {
-        if self.wants.full {
+        if self.wants.full && self.wide {
             Turn::Left
         } else {
             Turn::Upright
+        }
+    }
+
+    /// What the full screen needs is there, or not: till then the film
+    /// stays upright, in its place on the page. (Kit 20 turned it at the
+    /// word: the full screen's memory refused, the page's plane went on
+    /// reading an upright film out of frames drawn on their side.)
+    pub fn widen<P: Port>(&mut self, on: bool, film: &mut Film<P>) {
+        self.wide = on;
+        if self.up.is_some() {
+            film.turned(self.turn());
         }
     }
 

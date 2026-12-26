@@ -464,6 +464,11 @@ impl Shared {
         }
         match self.film.turn(&mut Behind, wall()) {
             Ok(next) => {
+                if TWIN && let Some(s) = next.show {
+                    // (as the chip, which draws in the panel's own frames
+                    // whether or not they are read as they lie)
+                    let _ = self.film.port().on_panel(s.at, &self.blocks, self.each);
+                }
                 if let Some(s) = next.show
                     && !self.aside
                     && self.screen.on.is_some_and(|l| l.turn == s.turn)
@@ -582,6 +587,10 @@ struct Side {
     each: usize,
     lists: u32,
     bar: Option<u32>,
+    /// The full screen asked for and answered; since when it waits for
+    /// the 2700G (the wall's time).
+    wide: bool,
+    waits: Option<i64>,
     /// `M24CLK` as it was before the decoder's clock went on.
     clock: Option<u32>,
     /// The full screen up: the display's registers before it.
@@ -658,6 +667,8 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
         each: 0,
         lists: 0,
         bar: None,
+        wide: false,
+        waits: None,
         clock: None,
         full: None,
         out: 0,
@@ -682,6 +693,36 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
 
 type Gfx = rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>;
 type Pages = [Option<(rp_graphics::Handle, u32)>; 3];
+
+/// Today's pages lend their pictures (all but the one shown), as to an
+/// app's lists: how many.
+#[inline(never)]
+#[optimize(size)]
+fn lend(
+    gfx: &mut Gfx,
+    pc: Option<rp_graphics::ClientId>,
+    pages: &mut Pages,
+    ls: &mut Loop<'static>,
+) -> u32 {
+    let mut lent = 0;
+    if let Some(pc) = pc {
+        while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+        for (i, p) in pages.iter_mut().enumerate() {
+            if ls.shown_tab != Some(i as u8)
+                && let Some((h, k)) = p.take()
+            {
+                if gfx.free_picture(pc, h).is_ok() {
+                    ls.pages_lent |= 1 << i;
+                    ls.pages_check = true;
+                    lent += 1;
+                } else {
+                    *p = Some((h, k));
+                }
+            }
+        }
+    }
+    lent
+}
 
 impl Side {
     /// The plane, the frames and the decoder's clock taken; false until all
@@ -729,22 +770,14 @@ impl Side {
             if self.n > reel::FEWEST || round == 1 {
                 break;
             }
-            // Today's pages lend their pictures, as to an app's lists.
-            if let Some(pc) = pc {
-                while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
-                for (i, p) in pages.iter_mut().enumerate() {
-                    if ls.shown_tab != Some(i as u8)
-                        && let Some((h, k)) = p.take()
-                    {
-                        if gfx.free_picture(pc, h).is_ok() {
-                            ls.pages_lent |= 1 << i;
-                            ls.pages_check = true;
-                            lent += 1;
-                        } else {
-                            *p = Some((h, k));
-                        }
-                    }
-                }
+            lent = lend(gfx, pc, pages, ls);
+        }
+        // With nothing left to lend, the full screen's bar comes before a
+        // frame more than a film must have.
+        if pages.iter().filter(|p| p.is_some()).count() <= usize::from(ls.shown_tab.is_some()) {
+            while self.n > reel::FEWEST && gfx.pool_room().1 < (BAR_BYTES + LISTS) as u32 {
+                self.n -= 1;
+                gfx.block_back(c, self.blocks[self.n], each as u32);
             }
         }
         self.lists = gfx.block(c, LISTS as u32).unwrap_or(0);
@@ -843,6 +876,8 @@ impl Side {
             }
         }
         (self.n, self.lists) = (0, 0);
+        // (its bar went back too: asked for anew)
+        self.wide = false;
         self.reel.lent(&[], 0);
         if let Some(v) = self.clock.take() {
             gfx.two_d().parts().0.regs.write32(M24CLK, v);
@@ -852,19 +887,70 @@ impl Side {
         let _ = gfx.lend_plane(false);
     }
 
-    /// The bar's plane: made clear the first time the full screen is asked
-    /// for.
-    fn bar(&mut self, gfx: &mut Gfx, s: &mut Shared) {
-        if self.bar.is_none()
-            && let Some(c) = self.client
-            && let Ok(at) = gfx.block(c, BAR_BYTES as u32)
-        {
-            let vram = &mut s.film.port().vram;
-            for k in 0..BAR_BYTES / 4 {
-                vram.write(at as usize + 4 * k, 0);
-            }
-            self.bar = Some(at);
+    /// The full screen asked for: the bar's plane first (kept until the
+    /// frames go back), room made for it if need be, and only then the film
+    /// turned. None to be had: the page again, the film on it as it was.
+    #[inline(never)]
+    #[optimize(size)]
+    fn widen(
+        &mut self,
+        gfx: &mut Gfx,
+        pc: Option<rp_graphics::ClientId>,
+        pages: &mut Pages,
+        ls: &mut Loop<'static>,
+    ) {
+        if !self.reel.wants.full {
+            self.wide = false;
+            return;
         }
+        if core::mem::replace(&mut self.wide, true) {
+            return;
+        }
+        let (free, largest) = gfx.pool_room();
+        let held = self.bar.is_some();
+        let mut lent = 0;
+        if let Some(c) = self.client
+            && !held
+            && !self.refuses()
+        {
+            for round in 0..2 {
+                self.bar = gfx.block(c, BAR_BYTES as u32).ok();
+                if self.bar.is_some() || round == 1 {
+                    break;
+                }
+                lent = lend(gfx, pc, pages, ls);
+            }
+        }
+        let bar = self.bar;
+        let _ = rp_logln!(
+            RunLog,
+            "films: full screen asked for: its {BAR_BYTES} bytes {}; the pool {free} bytes free, its largest block {largest}, the pages lent {lent} pictures",
+            match (held, bar) {
+                (true, _) => "there already",
+                (_, Some(_)) => "given",
+                _ => "REFUSED, the film stays on the page",
+            }
+        );
+        let _ = live(|f| {
+            if let Some(at) = bar {
+                if !held {
+                    let vram = &mut f.film.port().vram;
+                    for k in 0..BAR_BYTES / 4 {
+                        vram.write(at as usize + 4 * k, 0);
+                    }
+                }
+                self.reel.widen(true, &mut f.film);
+            } else {
+                self.reel.word(Word::Full(false), &mut f.film, wall());
+            }
+        });
+        wake();
+    }
+
+    /// The emulator's check: the first full screen has no memory.
+    fn refuses(&mut self) -> bool {
+        static ONCE: rt::Global<bool> = rt::Global::new(false);
+        TWIN && !ONCE.with(|o| core::mem::replace(o, true))
     }
 
     /// The bar's plane as it stands, `out` px of it out.
@@ -903,17 +989,37 @@ impl Side {
             self.reel.word(Word::Full(false), &mut s.film, wall());
         }
         if !self.reel.wants.full {
+            self.waits = None;
             self.full_off(s);
         }
         let picture = self.reel.picture(&s.film);
         if self.reel.wants.full {
-            self.bar(gfx, s);
             if let Some((show, size)) = picture
                 && show.turn == Turn::Left
-                && !gfx.busy()
-                && !gfx.commit_pending()
-                && let Some(lay) = lay(size.0, size.1, Turn::Left, (0, 0, 480, 640))
             {
+                if s.screen.on.is_some_and(|l| l.turn != Turn::Left) {
+                    // (its frames are drawn on their side from here on)
+                    s.screen.hide(&mut s.film.port().regs);
+                }
+                let lay = lay(size.0, size.1, Turn::Left, (0, 0, 480, 640));
+                let busy = self.full.is_none() && (gfx.busy() || gfx.commit_pending());
+                let since = *self.waits.get_or_insert_with(wall);
+                let Some(lay) = lay.filter(|_| !busy) else {
+                    let none = lay.is_none();
+                    if none || wall() - since > 2_000_000 {
+                        let _ = rp_logln!(
+                            RunLog,
+                            "films: full screen given up: {}",
+                            if none {
+                                "no layout for this film"
+                            } else {
+                                "the 2700G busy for 2 s"
+                            }
+                        );
+                        self.reel.word(Word::Full(false), &mut s.film, wall());
+                    }
+                    return;
+                };
                 let laid = Laid {
                     size,
                     lay,
@@ -933,6 +1039,11 @@ impl Side {
                     self.full = Some(disp::layers::Snapshot::take(regs));
                     regs.write32(vreg::BGCOLOR, 0);
                     disp::graphics_set(regs, &plane, layer, false);
+                    let _ = rp_logln!(
+                        RunLog,
+                        "films: full screen up, {} us after its first turned picture",
+                        wall() - since
+                    );
                 }
                 if self.full.is_some() && s.screen.on != Some(laid) {
                     let at = s.film.port().on_panel(show.at, &s.blocks, s.each);
@@ -1117,6 +1228,9 @@ pub(super) fn pass(
             if ls.cf.is_none() {
                 *ls.cf = take_cf_card();
             }
+        }
+        if ready || !s.reel.wants.full {
+            s.widen(gfx, pc, pages, ls);
         }
         if s.n == 0 {
             // No film yet: the finding alone.

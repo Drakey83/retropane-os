@@ -114,6 +114,16 @@ The look is the owner's (R1111: page B, full screen 1). The build is in
     shown), so its small picture is learned beside one held up when only
     five were lent. Kit 20 wanted six: the owner's first visit had room for
     five, stood there an hour and learned none.
+17. **Full screen: its memory first, then the turn** (2026-12-25, kit 20:
+    a garbled picture, the sound going on). The bar's plane is 737,280
+    bytes. Kit 20 turned the film at the tap, and where that plane was
+    refused the page's went on reading an upright film out of frames drawn
+    on their side, with no line in the log. Now the plane comes first (the
+    pages not shown lend their pictures if need be), the film is turned
+    only once it is there, and the page's plane is off before a turned
+    picture is up. Refused, the film stays on the page as it was, and each
+    asking logs what was free and what was given. Why kit 20's was refused
+    is worked out from its log, not seen: about 678 KB would have been free.
 
 ## Security
 

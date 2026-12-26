@@ -348,6 +348,7 @@ fn a_film_is_left_where_it_was_and_goes_on_there() {
     // Sought while it stands, shown full: the same place, turned.
     r.word(Word::Seek(400));
     r.word(Word::Full(true));
+    r.reel.widen(true, &mut r.film);
     r.run(200);
     let (s, _) = r.reel.picture(&r.film).unwrap();
     assert_eq!((s.time, s.turn), (400_000, Turn::Left));
@@ -496,6 +497,7 @@ fn a_larger_film_gets_larger_frames_and_the_rest_stay_as_they_were() {
     assert!(s.time >= 5_000_000 && size.0 == (160, 120), "{}", s.time);
     // Turned, and another film after it: the same frames.
     r.word(Word::Full(true));
+    r.reel.widen(true, &mut r.film);
     r.run(1700);
     assert_eq!(r.reel.picture(&r.film).unwrap().0.turn, Turn::Left);
     r.word(Word::Open(small as u8));
@@ -635,4 +637,33 @@ fn memory_free_again_is_asked_for_at_the_next_tap() {
     r.word(Word::Open(0));
     r.run(1700);
     assert!(r.says().starts_with("p "), "{}", r.says());
+}
+
+#[test]
+fn a_film_is_turned_only_once_the_full_screen_has_its_memory() {
+    let mut r = Rig::new(&[("a.avi", AVI)], None);
+    r.word(Word::Last);
+    r.run(1500);
+    r.word(Word::Open(0));
+    r.run(300);
+    let turn = |r: &Rig| r.reel.picture(&r.film).unwrap().0.turn;
+    // Asked for, nothing there yet: it plays on, upright. (That its
+    // picture moves is `emu-videos`' to see: nothing here plays its sound,
+    // which the pictures go by.)
+    r.word(Word::Full(true));
+    r.run(300);
+    assert!(r.says().starts_with("p "), "{}", r.says());
+    assert_eq!(turn(&r), Turn::Upright);
+    // Refused: the app is told, the film as it was.
+    r.word(Word::Full(false));
+    r.run(100);
+    assert!(turn(&r) == Turn::Upright && r.says().contains(" 0 "));
+    // Given: turned; and the page again.
+    r.word(Word::Full(true));
+    r.reel.widen(true, &mut r.film);
+    r.run(300);
+    assert_eq!(turn(&r), Turn::Left);
+    r.word(Word::Full(false));
+    r.run(300);
+    assert_eq!(turn(&r), Turn::Upright);
 }

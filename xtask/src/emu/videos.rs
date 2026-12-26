@@ -23,6 +23,8 @@ const LONG: &[u8] = include_bytes!("../../../services/video/testdata/long.avi");
 const AVI: &[u8] = include_bytes!("../../../services/video/testdata/small.avi");
 const MP4: &[u8] = include_bytes!("../../../services/video/testdata/small.mp4");
 const W: usize = rp_today::W;
+/// The film's pixels that may differ over 4 s of it playing on the page.
+const REFUSED: usize = 9_000;
 
 /// Pixels of `r` that differ between two screens.
 fn differ(a: &[u8], b: &[u8], r: Rect) -> usize {
@@ -114,9 +116,16 @@ pub fn videos(root: &Path) -> Result<(), String> {
             Err(format!("videos: {name} never came"))
         };
         hands.hold(3000)?;
-        // The owner's case on kit 20: four apps open already, each with its
+        // The owner's case on kit 20: apps open already, each with its
         // picture for the switcher in the 2700G's memory.
-        for app in ["Music", "Contacts", "Calculator", "Notes"] {
+        for app in [
+            "Music",
+            "Contacts",
+            "Calculator",
+            "Notes",
+            "Calendar",
+            "Tasks",
+        ] {
             hands.play(qmp, &tap(rp_shell::START))?;
             hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row(app))))?;
             hands.hold(2500)?;
@@ -132,7 +141,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         let page = shot("page")?;
         let lent = log()?;
         if lent.contains("films: no room") || !lent.contains("films: 6 frames of 184320 bytes") {
-            return Err("videos: with four apps open a small film has no six frames".into());
+            return Err("videos: with six apps open a small film has no six frames".into());
         }
         // Both rows on the page have their film's picture.
         let pictures = (0..VIEW.h / ROW)
@@ -206,6 +215,31 @@ pub fn videos(root: &Path) -> Result<(), String> {
             ));
         }
         shot("sought")?;
+        let whole = bar::PAGE.rect(BarKey::Whole);
+        let whole = Rect::new(BAR.x + whole.x, BAR.y + whole.y, whole.w, whole.h);
+        // The full screen asked for as it plays, its memory refused (this
+        // build's first time): the film goes on, right, on the page. Kit 20
+        // turned it all the same, and the page's plane read it garbled.
+        let n = log()?.matches("films: the picture at").count();
+        let x = sx + sw / 8;
+        hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
+        logged("films: the picture at", n + 1)?;
+        hands.hold(1500)?;
+        let before = shot("refused-before")?;
+        hands.play(qmp, &tap(whole))?;
+        hands.hold(4000)?;
+        let after = shot("refused")?;
+        let (was, is) = (
+            differ(&playing, &before, FILM),
+            differ(&before, &after, FILM),
+        );
+        eprintln!("    refused: {was} of the film's pixels moved before, {is} over it");
+        if is > REFUSED {
+            return Err(format!(
+                "videos: refused its full screen, the film is garbled ({is} pixels, {was} before)"
+            ));
+        }
+        logged("its 737280 bytes REFUSED", 1)?;
         // Back near its start (room to play on), held up, then full:
         // turned, over the whole panel.
         let n = log()?.matches("films: the picture at").count();
@@ -216,16 +250,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         hands.play(qmp, &tap(Rect::new(BAR.x + go.x, BAR.y + go.y, go.w, go.h)))?;
         hands.hold(1500)?;
         let held = shot("held")?;
-        let whole = bar::PAGE.rect(BarKey::Whole);
-        hands.play(
-            qmp,
-            &tap(Rect::new(
-                BAR.x + whole.x,
-                BAR.y + whole.y,
-                whole.w,
-                whole.h,
-            )),
-        )?;
+        hands.play(qmp, &tap(whole))?;
         let foot = Rect::new(60, 590, 300, 40);
         until("full", &|s| {
             differ(s, &held, foot) > usize::from(foot.w) * 20
@@ -248,6 +273,16 @@ pub fn videos(root: &Path) -> Result<(), String> {
         hands.press_key(qmp, "f4")?;
         let page_part = Rect::new(VIEW.x + 110, VIEW.y + 4, 200, 120);
         until("back", &|s| differ(s, &held, page_part) == 0)?;
+        // Again, and again: up every time, on the memory it has.
+        for k in 2..=3 {
+            hands.play(qmp, &tap(whole))?;
+            logged("films: full screen up", k)?;
+            hands.hold(2500)?;
+            shot(&format!("full-{k}"))?;
+            hands.press_key(qmp, "f4")?;
+            until("back-again", &|s| differ(s, &held, page_part) == 0)?;
+        }
+        logged("bytes there already", 2)?;
         // Near its start again, playing; then Home: minimized, it is heard
         // on (the owner 2026-12-25) with none of the 2700G.
         let n = log()?.matches("films: the picture at").count();
