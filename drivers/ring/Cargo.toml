@@ -1,0 +1,14 @@
+[package]
+name = "rp-ring"
+description = "The carousel's ring of pages (R491, SPB-3e): its cameras, the swoop between them and its 17 projective quads for the 3D core, shared by the bench that timed it on the X51v and the shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-mbx3d-render = { path = "../../drivers/mbx3d-render" }
+
+[lints]
+workspace = true

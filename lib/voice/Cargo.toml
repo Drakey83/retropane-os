@@ -1,0 +1,11 @@
+[package]
+name = "rp-voice"
+description = "Voice recording (ADR-0032 S5): the microphone's 44.1 kHz frames halved to 22.05 kHz by a minimax halfband (tools/numerics/voice_halfband.py), IMA ADPCM in WAV (format 0x0011) by a beam-search encoder, a streaming decoder for blocks of any size, mono or stereo, the level meter; integer only, no allocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

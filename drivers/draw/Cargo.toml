@@ -1,0 +1,24 @@
+[package]
+name = "rp-draw"
+description = "The drawing contract between the shell and whatever draws (ADR-0021): a frame's dirty rectangles and command list, fonts and images as static data, and the Renderer trait the CPU and (later) MBX renderers implement"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# PC only: frames report translucent fills over what they drew (R755).
+audit = []
+
+[dependencies]
+rp-hal-mem = { path = "../../hal/mem" }
+# Frozen pictures (R779 M5c) kept compressed.
+rp-lz4 = { path = "../../lib/lz4" }
+
+[dev-dependencies]
+# The shrink test's pictures are PNGs (drivers/draw/tests/data).
+rp-weather = { path = "../../shell/weather" }

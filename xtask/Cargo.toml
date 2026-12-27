@@ -1,0 +1,67 @@
+[package]
+name = "xtask"
+description = "RetroPane build orchestration: `cargo xtask <command>`"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-app = { path = "../apps/api", features = ["pc"] }
+rp-capture = { path = "../services/capture", features = ["alloc"] }
+rp-devdb = { path = "../services/devdb", features = ["pack"] }
+rp-legacysync = { path = "../pc/legacysync" }
+rp-app-calendar = { path = "../apps/calendar" }
+rp-app-contacts = { path = "../apps/contacts" }
+rp-app-tasks = { path = "../apps/tasks" }
+rp-app-notes = { path = "../apps/notes" }
+rp-app-calculator = { path = "../apps/calculator" }
+rp-app-classic = { path = "../apps/classic" }
+rp-app-settings = { path = "../apps/settings" }
+rp-app-wireless = { path = "../apps/wireless" }
+rp-app-home = { path = "../apps/home" }
+rp-app-music = { path = "../apps/music" }
+rp-app-videos = { path = "../apps/videos" }
+rp-weather = { path = "../shell/weather", features = ["pc"] }
+serde_json = "1"
+rp-drv-mbx-display = { path = "../drivers/mbx-display" }
+rp-drv-mbx3d = { path = "../drivers/mbx3d" }
+rp-draw = { path = "../drivers/draw" }
+rp-gfx = { path = "../drivers/gfx" }
+rp-graphics = { path = "../services/graphics" }
+rp-shell = { path = "../shell/core" }
+rp-pim = { path = "../shell/pim" }
+rp-today = { path = "../shell/today" }
+rp-player = { path = "../shell/player" }
+rp-hublink = { path = "../lib/hublink" }
+rp-display-cal = { path = "../boot/display-cal" }
+rp-looks = { path = "../boot/looks" }
+rp-screen-measure = { path = "../boot/screen-measure" }
+rp-mbx-render = { path = "../drivers/mbx-render", features = ["model"] }
+rp-vram-map = { path = "../drivers/vram-map" }
+rp-loadproto = { path = "../boot/loadproto", features = ["std"] }
+rp-usb-mtp = { path = "../drivers/usb-mtp" }
+rp-fat = { path = "../kernel/fat", features = ["std"] }
+rp-hal-x51v = { path = "../hal/x51v" }
+rp-hal-api = { path = "../hal/api" }
+rp-crypto = { path = "../lib/crypto" }
+# the bonded keyboard's sealed bond on the OS's card (emu-today-bt, R667)
+rp-bt = { path = "../services/bt" }
+rp-wifi-x51v = { path = "../services/wifi-x51v" }
+rp-wlan = { path = "../services/wlan", features = ["authenticator"] }
+rp-net = { path = "../services/net" }
+rp-kernel-pe = { path = "../kernel/pe" }
+rp-kernel-trace = { path = "../kernel/trace" }
+rp-hal-pxa27x = { path = "../hal/pxa27x" }
+rp-port = { path = "../ports/sys" }
+rp-lz4 = { path = "../lib/lz4" }
+rp-inflate = { path = "../lib/inflate", features = ["pack"] }
+rp-kernel-mm = { path = "../kernel/mm" }
+
+[dev-dependencies]
+# the sound check's FLAC read back by the player's own decoder
+rp-flac = { path = "../lib/flac" }
+
+[lints]
+workspace = true

@@ -1,0 +1,31 @@
+[package]
+name = "rp-bt-x51v"
+description = "The X51v's Bluetooth wiring for the Bluetooth images (ADR-0033 P-S2, P-S3): the BRF6150's power bits and reset line, the BTUART as the driver's port with TI's sleep protocol answered, the radio reset and found at any speed, TI's script from the card checked whole and run; moved out of rp-btstart (where each was proven on the X51v) so every Bluetooth image uses the one copy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-bt = { path = "../bt" }
+rp-devdb = { path = "../devdb" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
+rp-drv-sdcard = { path = "../../drivers/sdcard" }
+rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
+rp-drv-brf6150 = { path = "../../drivers/brf6150" }
+rp-fat = { path = "../../kernel/fat" }
+# the OS service's reports into the OS's actions (R667)
+rp-hid = { path = "../hid" }
+# the service made straight into the OS's slot (in_place!, the stack rule)
+rp-hal-mem = { path = "../../hal/mem" }
+
+[lints]
+workspace = true

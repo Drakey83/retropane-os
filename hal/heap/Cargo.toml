@@ -1,0 +1,11 @@
+[package]
+name = "rp-heap"
+description = "A small heap over one fixed piece of RAM, its blocks walked by index (TLS's, K12b)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

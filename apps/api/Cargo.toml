@@ -1,0 +1,26 @@
+[package]
+name = "rp-app"
+description = "The interface between the shell and an app program (docs/design/app-scope.md, design-language.md version 2): the shell draws the bars and hands the app its content area, fonts, look, clock and picture store; the app draws and answers events. With it, the shared app kit: large titles, tinted cards, colour bars, chips, avatars and the round tick"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# PC only: R663's plain look switched per thread (the mock-ups' "before"
+# drawn on one test thread never changes another's frames).
+pc = []
+
+[dependencies]
+rp-draw = { path = "../../drivers/draw" }
+rp-pim = { path = "../../shell/pim" }
+# The file list made in place (`in_place!`, the stack rule).
+rp-hal-mem = { path = "../../hal/mem" }
+
+# An app's requests to the OS (O5 P3).
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-user = { path = "../../hal/user" }
+
+[lints]
+workspace = true

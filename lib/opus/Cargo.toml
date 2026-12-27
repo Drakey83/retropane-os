@@ -1,0 +1,14 @@
+[package]
+name = "rp-opus"
+description = "Opus for the music player (R758): Ogg Opus headers, packets' frames (RFC 6716), CELT in fixed point (the standard's integer range decoder, allocation, band splits and CWRS; Q24 vectors, Q16 energies, rp-mdct's mixed-radix IMDCT, the pitch post-filter, de-emphasis); integer only, no allocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-mdct = { path = "../mdct" }
+
+[lints]
+workspace = true

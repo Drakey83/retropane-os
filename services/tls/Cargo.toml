@@ -1,0 +1,22 @@
+[package]
+name = "rp-tls-program"
+description = "TLS as its own program (os-slim F6): rustls, the certificates and the keys in a PE user image the shell loads when a station first asks for https://, called once a pass from TLS's worker thread, its memory in an ARM domain only that thread opens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The program (rustls, its runtime: entry, panic, its heap) only in the
+# device build: on the PC it is empty (lib/tls's tests run the worker as
+# the program in place).
+[target.'cfg(target_os = "none")'.dependencies]
+rp-tls = { path = "../../lib/tls" }
+rp-crypto = { path = "../../lib/crypto" }
+rp-hal-user = { path = "../../hal/user", features = ["app", "heap"] }
+# The ARM ABI's unaligned helpers rustls's size-built code calls
+# (`__aeabi_uread4` and kin, hal/mem's unaligned_arm).
+rp-hal-mem = { path = "../../hal/mem" }
+
+[lints]
+workspace = true

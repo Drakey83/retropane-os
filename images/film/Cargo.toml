@@ -1,0 +1,35 @@
+[package]
+name = "rp-film"
+description = "Films played whole on the real X51v (ADR-0042), unattended: the 2700G's decoder, its frames on the video plane by the register load list, the mixer's sound as the clock, seeking, falling behind and catching up, each judged by numbers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+rp-drv-mved = { path = "../../drivers/mved" }
+rp-mpeg4 = { path = "../../lib/mpeg4" }
+rp-video = { path = "../../services/video" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-simd = { path = "../../hal/simd" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-mved = { path = "../../drivers/mved" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+rp-drv-wm8750 = { path = "../../drivers/wm8750" }
+rp-mpeg4 = { path = "../../lib/mpeg4" }
+rp-mp3 = { path = "../../lib/mp3" }
+rp-aac = { path = "../../lib/aac" }
+rp-audio = { path = "../../services/audio" }
+rp-audio-x51v = { path = "../../services/audio-x51v" }
+rp-video = { path = "../../services/video" }
+
+[lints]
+workspace = true

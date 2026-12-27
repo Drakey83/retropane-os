@@ -1,0 +1,19 @@
+[package]
+name = "rp-wlan"
+description = "Wi-Fi above the chip (Phase 6, R569): WPA2-Personal's 4-way handshake first"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-crypto = { path = "../../lib/crypto" }
+
+[features]
+# The access point's side of the handshake: the emulator's WPA2 access
+# point (xtask) only, never an OS image.
+authenticator = []
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "rp-wifi"
+description = "The Wi-Fi service's link layer (ADR-0041 step S1): data frames to and from the access point, opened and sealed, ARP answered in every state, the receive ring's longest gap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-wlan = { path = "../wlan" }
+rp-net = { path = "../net" }
+rp-drv-acx100 = { path = "../../drivers/acx100" }
+rp-hal-api = { path = "../../hal/api" }
+
+[dev-dependencies]
+rp-crypto = { path = "../../lib/crypto" }
+rp-wlan = { path = "../wlan", features = ["authenticator"] }
+
+[lints]
+workspace = true

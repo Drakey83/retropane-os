@@ -1,0 +1,18 @@
+[package]
+name = "rp-film-program"
+description = "The film engine as its own program (R1111, ADR-0042 rule 10): a PE user image the shell loads when a film is opened and lets go when Videos is left, its files parsed in its own memory, the decoder reached only by words the shell has checked"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The program (the engine, its runtime: entry, panic) only in the device
+# build: on the PC it is empty (the tests run the engine in place).
+[target.'cfg(target_os = "none")'.dependencies]
+rp-video = { path = "../video" }
+rp-mpeg4 = { path = "../../lib/mpeg4" }
+rp-hal-user = { path = "../../hal/user", features = ["app"] }
+
+[lints]
+workspace = true

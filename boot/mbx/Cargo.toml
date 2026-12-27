@@ -1,0 +1,22 @@
+[package]
+name = "rp-mbx"
+description = "Test image (item 69): the first GPU-drawn rectangle, through the MBX 2D engine's command window at 0x0FFF5000, fenced, edges read back, timed against the CPU"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-blit2d = { path = "../../drivers/blit2d" }
+rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
+rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
+
+[lints]
+workspace = true

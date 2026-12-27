@@ -1,0 +1,51 @@
+// What each country's keyboards type (ADR-0033 R4), packed by
+// `cargo xtask devdb` into services/devdb/data/keys.bin, inside the OS.
+//
+// [name] country=<HID country code>, then the four rows of keys as they
+// sit, left to right: plain, with Shift, with AltGr. A middle dot is a key
+// that types nothing there. The US layout is built in.
+//
+// ˆ ´ ˋ ˜ ¨ are the keys that wait for the next letter (^ then e gives ê,
+// then a space gives ^ alone); a plain ^ ` ~ types itself at once.
+
+[UK] country=32
+`1234567890-=
+qwertyuiop[]
+asdfghjkl;'#
+\zxcvbnm,./
+¬!"£$%^&*()_+
+QWERTYUIOP{}
+ASDFGHJKL:@~
+|ZXCVBNM<>?
+¦···€········
+··é···úíó···
+á···········
+···········
+
+[German] country=9
+ˆ1234567890ß´
+qwertzuiopü+
+asdfghjklöä#
+<yxcvbnm,.-
+°!"§$%&/()=?ˋ
+QWERTZUIOPÜ*
+ASDFGHJKLÖÄ'
+>YXCVBNM;:_
+··²³···{[]}\·
+@·€········~
+············
+|······µ···
+
+[French] country=8
+²&é"'(-è_çà)=
+azertyuiopˆ$
+qsdfghjklmù*
+<wxcvbn,;:!
+·1234567890°+
+AZERTYUIOP¨£
+QSDFGHJKLM%µ
+>WXCVBN?./§
+··˜#{[|ˋ\^@]}
+··€········¤
+············
+···········

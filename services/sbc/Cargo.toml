@@ -1,0 +1,13 @@
+[package]
+name = "rp-sbc"
+description = "SBC, A2DP's codec: a fixed-point encoder (44.1 kHz, 8 subbands) whose prototype filter was measured against an independent decoder and checked against Windows Mobile's table; the bitpool chosen per frame; no allocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

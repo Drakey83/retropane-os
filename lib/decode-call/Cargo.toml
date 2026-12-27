@@ -1,0 +1,22 @@
+[package]
+name = "rp-decode-call"
+description = "The music decoders as a program of their own (os-slim F5): one call type (what to decode, where the bytes are, where the samples go) and the server that owns every decoder and its work block; the player calls it, in its own process on the X51v, in place on the PC"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-flac = { path = "../flac" }
+rp-aac = { path = "../aac" }
+rp-alac = { path = "../alac" }
+rp-vorbis = { path = "../vorbis" }
+rp-opus = { path = "../opus" }
+rp-mp3 = { path = "../mp3" }
+# The in-place maker (`Decoders::make`): the work block made in its slot,
+# never on the stack.
+rp-hal-mem = { path = "../../hal/mem" }
+
+[lints]
+workspace = true

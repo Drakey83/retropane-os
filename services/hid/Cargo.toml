@@ -1,0 +1,13 @@
+[package]
+name = "rp-hid"
+description = "HID report descriptors and reports for USB and Bluetooth alike (ADR-0033 R1): a fixed table of the input fields the OS uses, keys, buttons and motion read with every bit bounds-checked; no allocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,72 @@
+[package]
+name = "rp-legacysync"
+description = "LegacySync, the Windows companion doing ActiveSync's jobs for RetroPane: first, the CeAppMgr.exe stand-in for old Pocket PC installers (ADR-0028)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+# Lower case, as WMDC ships it; Windows finds it as CeAppMgr.exe too.
+name = "ceappmgr"
+path = "src/bin/ceappmgr.rs"
+
+[[bin]]
+# LegacySync's own commands: its jobs run by hand (`legacysync capture`).
+name = "legacysync"
+path = "src/bin/legacysync.rs"
+
+[[bin]]
+# LegacySync's window and its ball by the clock (R786).
+name = "legacysync-window"
+path = "src/bin/legacysync-window.rs"
+
+[dependencies]
+rp-cab = { path = "../../personality/ce/cab" }
+rp-ce-setup = { path = "../../personality/ce/setup" }
+# The screen recorder's job (R554): the recording read, replayed through
+# the X51v's own renderers (the 2D engine's model, the image's set-up
+# code), made a video.
+rp-capture = { path = "../../services/capture", features = ["alloc"] }
+rp-player = { path = "../../shell/player" }
+rp-draw = { path = "../../drivers/draw" }
+rp-app = { path = "../../apps/api" }
+rp-today = { path = "../../shell/today" }
+rp-mbx-render = { path = "../../drivers/mbx-render", features = ["model"] }
+rp-graphics = { path = "../../services/graphics", features = ["host"] }
+rp-hal-api = { path = "../../hal/api" }
+rp-mbx3d-render = { path = "../../drivers/mbx3d-render", features = ["model"] }
+rp-ring = { path = "../../drivers/ring" }
+rp-vram-map = { path = "../../drivers/vram-map" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-gfx = { path = "../../drivers/gfx" }
+rp-shell = { path = "../../shell/core" }
+rp-weather = { path = "../../shell/weather" }
+# A recording's game played on the PC (R620): the X51v's own frame
+# checks and runs (rp-port), the 2700G driver's set-up and feed, into the
+# emulator's 2700G model built as a DLL.
+rp-port = { path = "../../ports/sys" }
+rp-hal-cabi = { path = "../../hal/cabi" }
+rp-drv-mbx3d = { path = "../../drivers/mbx3d" }
+rp-drv-blit2d = { path = "../../drivers/blit2d" }
+# A played frame kept small until the video takes it (pack_frame).
+rp-lz4 = { path = "../../lib/lz4" }
+rp-audio = { path = "../../services/audio" }
+# Spotify's sign-in (PKCE's SHA-256, K12c).
+rp-crypto = { path = "../../lib/crypto" }
+# The organizer kept the same on both (R786): the X51v's own store and
+# its notes.
+rp-pim = { path = "../../shell/pim" }
+rp-app-notes = { path = "../../apps/notes" }
+# The one connection to the X51v (K12).
+rp-hublink = { path = "../../lib/hublink" }
+
+[dev-dependencies]
+# the hub's AAC stream checked by the decoder the X51v plays it with
+rp-aac = { path = "../../lib/aac" }
+# The wallpaper packed as the build packs it (R573's replay test).
+rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,438 @@
+cargo-features = ["trim-paths", "profile-rustflags"]
+
+[workspace]
+resolver = "3"
+members = [
+    "hal/api",
+    "hal/heap",
+    "hal/mock",
+    "hal/pxa27x",
+    "hal/x51v",
+    "hal/cabi",
+    "hal/ce",
+    "hal/mem",
+    "hal/simd",
+    "hal/user",
+    "drivers/pxa-uart",
+    "drivers/mbx-display",
+    "drivers/blit2d",
+    "drivers/mbx-render",
+    "drivers/mbx3d",
+    "drivers/mbx3d-render",
+    "drivers/vram-map",
+    "drivers/mved",
+    "drivers/cpld",
+    "drivers/gfx",
+    "drivers/draw",
+    "drivers/pxa-keypad",
+    "drivers/pxa-gpio",
+    "drivers/pxa-ssp",
+    "drivers/tsc2046",
+    "drivers/battmeter",
+    "drivers/touch-cal",
+    "drivers/sdcard",
+    "drivers/switches",
+    "drivers/pxa-mmc",
+    "drivers/pxa-udc",
+    "drivers/pxa-uhc",
+    "drivers/usb-msc",
+    "drivers/usb-mtp",
+    "drivers/pxa-pwm",
+    "drivers/cf",
+    "drivers/pxa-i2c",
+    "drivers/pxa-i2s",
+    "drivers/wm8750",
+    "drivers/acx100",
+    "drivers/brf6150",
+    "kernel/mm",
+    "kernel/pe",
+    "lib/lz4",
+    "lib/mpeg4",
+    "lib/hublink",
+    "lib/devlink",
+    "lib/decode-call",
+    "lib/log-macro",
+    "lib/inflate",
+    "kernel/sched",
+    "kernel/gamemode",
+    "kernel/os",
+    "kernel/fat",
+    "lib/crypto",
+    "lib/tls",
+    "lib/tls-relay",
+    "services/net",
+    "services/bt",
+    "services/hid",
+    "services/devdb",
+    "services/sbc",
+    "services/video",
+    "services/film",
+    "services/decode",
+    "services/tls",
+    "lib/mp3",
+    "lib/alac",
+    "lib/flac",
+    "lib/aac",
+    "lib/mdct",
+    "lib/vorbis",
+    "lib/voice",
+    "lib/opus",
+    "kernel/ipc",
+    "kernel/trace",
+    "kernel/power",
+    "boot/hello",
+    "boot/light",
+    "boot/handover",
+    "boot/nightlight",
+    "boot/display-cal",
+    "boot/looks",
+    "boot/screen-measure",
+    "boot/refresh",
+    "boot/cfdetect",
+    "boot/wifiprobe",
+    "boot/tone",
+    "boot/crash",
+    "boot/hang",
+    "boot/mbx",
+    "boot/mbx-blend",
+    "boot/mbx3d",
+    "boot/glesfeat",
+    "boot/noise",
+    "boot/mbx3d-api",
+    "boot/tabench",
+    "boot/gpubench",
+    "boot/cftime",
+    "boot/sdtime",
+    "boot/storfast",
+    "boot/clocks",
+    "boot/picture",
+    "boot/blend",
+    "boot/cs3bus",
+    "boot/cpldbus",
+    "boot/usb",
+    "boot/reconnect",
+    "boot/unplug",
+    "boot/loadproto",
+    "boot/loader",
+    "boot/bench",
+    "boot/suite",
+    "boot/image",
+    "boot/probe",
+    "boot/kernel",
+    "boot/threads",
+    "boot/quantum",
+    "images/display-host",
+    "ports/game-probe",
+    "kernel/mode",
+    "services/graphics",
+    "services/capture",
+    "services/wlan",
+    "services/wifi",
+    "services/wifi-x51v",
+    "images/wifistart",
+    "images/wifinet",
+    "images/power",
+    "images/btstart",
+    "services/bt-x51v",
+    "services/usbhost",
+    "images/bthid",
+    "images/bta2dp",
+    "images/bthfp",
+    "images/btpower",
+    "images/radios",
+    "services/audio",
+    "images/audio-s1",
+    "images/audio-s2",
+    "images/film",
+    "images/mved",
+    "services/audio-x51v",
+    "shell/core",
+    "shell/today",
+    "shell/player",
+    "shell/weather",
+    "shell/pim",
+    "apps/api",
+    "ports/sys",
+    "ports/hello",
+    "ports/runner",
+    "apps/calendar",
+    "apps/contacts",
+    "apps/tasks",
+    "apps/notes",
+    "apps/calculator",
+    "apps/settings",
+    "apps/classic",
+    "apps/home",
+    "apps/wireless",
+    "apps/music",
+    "apps/videos",
+    "shell/scene",
+    "drivers/ring",
+    "personality/ce/api",
+    "personality/ce/cab",
+    "personality/ce/setup",
+    "personality/ce/host",
+    "tools/romdump",
+    "tools/apiscan",
+    "pc/legacysync",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/Drakey83/retropane-os"
+publish = false
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+# Frame-pointer images (xtask's list, ADR-0001) are built with
+# `--cfg rp_frame_pointers`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(rp_frame_pointers)", "cfg(rp_g7)"] }
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = true
+# The build machine's own folders out of the image (ADR-0005): a panic's
+# place names its file, and the language library's and the registry's files
+# were named by their full path on the PC that built it (C:\Users\..., 140
+# bytes a name), which the X51v carried for nothing and which told anyone
+# reading the image the builder's user name. Trimmed, a library file is named
+# from its crate's root and the image is the same from every checkout.
+trim-paths = "object"
+
+# os-slim F12 (ADR-0015 option 3): rp-today is built as Thumb, its hot
+# crates as ARM. The renderers, the blitters, memory copies and fills, the
+# SIMD helpers, the ciphers, the unpackers and the sound decoders and mixer
+# run per pixel or per sample: ARM (16 registers, conditional execution,
+# the DSP multiplies). Whole crates, not marked functions: a hot function
+# can't be missed, and LLVM never inlines across the two, so each side's
+# callees stay with it. A no-op in the ARM images. (The toolchain warns that
+# `thumb-mode` is unstable: R967, checked at every toolchain bump.)
+[profile.release.package.rp-draw]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-gfx]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-mbx-render]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-mbx3d-render]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-drv-blit2d]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-hal-mem]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-hal-simd]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-crypto]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-inflate]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-lz4]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-mp3]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-flac]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-alac]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-sbc]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-voice]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-ring]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-player]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-audio]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+# R1044 (the Half-Life bisect, runs today-0255 to 0259): Game Mode's game
+# runs ARM, but every system call, interrupt, DMA start and cache clean it
+# makes runs in rp-today's kernel and HAL, Thumb since F12 (c61c6bf8): the
+# 2700G's TA measured ~8% slower beside a render (524 -> 568 us a 1,024
+# words) and t0a0 ~1.3 fps slower. rp-today's kernel crates are Game
+# Mode's hot path: ARM (run today-0260: the TA 540 us beside, 483 alone,
+# t0a0 32.1 fps after 50 s; +26 KB loaded). The HAL stays Thumb: ARM, its
+# card reads' panic paths took rp-today's deepest stack past the rule.
+[profile.release.package.rp-kernel-mm]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-kernel-os]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-kernel-gamemode]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-kernel-sched]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+
+[profile.dev]
+panic = "abort"
+
+# Not "z" (tried 2026-12-11 on rp-pim, rp-hid, rp-drv-cpld): at "z" LLVM
+# calls ARM's unaligned-access helpers (__aeabi_uread4/8, __aeabi_uwrite4),
+# which compiler_builtins doesn't give this target, and the link fails.
+# ADR-0005 rule 8: cold code is built for size. The bring-up image runs once;
+# hot paths (hal/mem, display fills) keep opt-level 3 in their own crates.
+[profile.release.package.rp-hello]
+opt-level = "z"
+# AAC (R758): built for size, "s" (2026-12-13): at level 3 its pipeline
+# was 57 KB of code, inlined and unrolled; one frame's work (two 2,048-point
+# IMDCTs, the Huffman reads) is a small part of a frame's 23 ms either way.
+[profile.release.package.rp-aac]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+opt-level = "s"
+# Vorbis and its IMDCT (R758): for size as AAC is; a packet's work is a
+# small part of its time.
+[profile.release.package.rp-vorbis]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+opt-level = "s"
+[profile.release.package.rp-mdct]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+opt-level = "s"
+# Opus (R758): for size as the other codecs are.
+[profile.release.package.rp-opus]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+opt-level = "s"
+# TLS (R642): the handshake, the certificates and the records' bookkeeping
+# run once a connection or once a 16 KB record; the ciphers, which run over
+# every byte of a song, are rp-crypto's and keep opt-level 3. At 3 the whole
+# was 632 KB of the OS's resident code (2026-12-16).
+[profile.release.package.rustls]
+opt-level = "z"
+[profile.release.package.rustls-webpki]
+opt-level = "z"
+[profile.release.package.rustls-pki-types]
+opt-level = "z"
+[profile.release.package.rp-tls]
+opt-level = "z"
+# The shell describes frames (layout, text, a few hundred commands a frame);
+# the renderers draw them at opt-level 3. Built for size: rp-shell's scene
+# was 33 KB at 3 (2026-10-30, the Weather app), the lean rule.
+[profile.release.package.rp-shell]
+opt-level = "z"
+[profile.release.package.rp-weather]
+opt-level = "z"
+# LegacySync's link: short lines and piece headers, some tens a second with
+# the sound on it, a few an hour without.
+[profile.release.package.rp-hublink]
+opt-level = "z"
+# The organiser's store, parser and calculator are cold code (a key, a
+# record changed): built for size, the lean rule.
+[profile.release.package.rp-pim]
+opt-level = "z"
+# Calendar and Contacts describe frames (layout, text, a few hundred
+# commands a frame), as rp-shell does, and their file readers and writers
+# (vCard, iCalendar, time zones, pictures) are cold code: built for size,
+# the lean rule. Calendar was 208 KB at opt-level 3 once it read and wrote
+# .ics files, past the 192 KB a program file may be (2026-11-23). The
+# apps' kit (rp-app: layout, keys, text, menus) describes frames as
+# rp-shell does, a few hundred commands a frame; the pixels are the
+# renderers'. Built for size (R690, 2026-12-12): rp-today was 8 KB over
+# its budget with R706's kept pictures and R698's hour scrub, and the
+# ruling is to shrink, not raise it.
+[profile.release.package.rp-app]
+opt-level = "z"
+[profile.release.package.rp-app-calendar]
+opt-level = "z"
+[profile.release.package.rp-app-contacts]
+opt-level = "z"
+[profile.release.package.rp-drv-sdcard]
+opt-level = "z"
+[profile.release.package.rp-drv-pxa-mmc]
+opt-level = "z"
+[profile.release.package.rp-fat]
+opt-level = "z"
+[profile.release.package.rp-usb-msc]
+opt-level = "z"
+# "s", not "z" (R690, 2026-12-11): at "z" the loader's deepest stack path
+# grew past the stack rule's 75% (the loader's main 7,088 -> 9,808 B a
+# frame, the MTP copy's frames ~550 B more): 24,208 B, 73%, at "s".
+[profile.release.package.rp-usb-mtp]
+opt-level = "s"
+[profile.release.package.rp-drv-cpld]
+opt-level = "z"
+# Bluetooth's control path (ADR-0033, R667): HCI, L2CAP, SDP, pairing,
+# the bond store and HID's report reading run a few times a second at most
+# (a key, a mouse report), cold beside a frame: built for size in the OS.
+# SBC's encoder, the one hot part, is its own crate (rp-sbc) at level 3.
+[profile.release.package.rp-bt]
+opt-level = "z"
+[profile.release.package.rp-bt-x51v]
+opt-level = "s"
+[profile.release.package.rp-drv-brf6150]
+opt-level = "z"
+[profile.release.package.rp-hid]
+opt-level = "z"
+# Wi-Fi's control path (ADR-0041, R681): the join, the keys, DHCP, the
+# session's frames and the chip's commands run at an 11 Mbit/s radio's
+# pace, a few hundred frames a second at most; the ciphers and hashes
+# they call stay in rp-crypto at opt-level 3. Built for size: the OS
+# carrying Wi-Fi grew 143 KB at opt-level 3 (2026-12-10).
+[profile.release.package.rp-wifi]
+opt-level = "z"
+[profile.release.package.rp-wlan]
+opt-level = "s"
+[profile.release.package.rp-net]
+opt-level = "s"
+[profile.release.package.rp-wifi-x51v]
+opt-level = "z"
+[profile.release.package.rp-drv-acx100]
+opt-level = "s"
+[profile.release.package.rp-probe]
+opt-level = "z"
+# The hand-over report runs once and prints a few lines (cold): built for
+# size, 26,712 -> 25,196 B loaded (2026-11-19, R332: 88 B over its budget
+# after the runtime's tick hook and sampler check).
+[profile.release.package.rp-handover]
+opt-level = "z"
+# The graphics service plans and books frames (which engine, which screen,
+# when, the 3D compose's rows and tiles): control code, the pixels are the
+# engines' and the renderers'. Built for size (ADR-0005 rule 8), so
+# rp-today holds the 3D core's moving lists (R414) inside its image area.
+[profile.release.package.rp-graphics]
+opt-level = "z"
+# The screen recorder (R554): a frame's list put as bytes and squeezed
+# (a few KB, ~3 KB/s while recording; nothing while not): control code,
+# built for size (ADR-0005 rule 8).
+[profile.release.package.rp-capture]
+opt-level = "z"
+# The touch calibration's fit runs when the screen is calibrated (cold); a
+# pen sample's mapping is a few multiplies at any level (ADR-0005 rule 8).
+[profile.release.package.rp-touch-cal]
+opt-level = "s"
+# Driver hosts are cold code: calls and button presses (ADR-0005 rule 8).
+[profile.release.package.rp-display-host]
+opt-level = "z"
+# Game Mode's test game (G7a): a check program, cold, embedded in the test
+# kernel, whose PE cache holds 8 pages.
+[profile.release.package.rp-game-probe]
+opt-level = "z"
+# The loader is cold code too (it waits on the PC); the generic drivers and
+# file systems it links are compiled here, in its crate, so this is what
+# builds them for size. Its hot paths (memcpy, the FIFOs' DMA) don't depend
+# on it.
+# "s", not "z" (R690, 2026-12-11): at "z" the loader's deepest stack path
+# grew past the stack rule's 75% (the loader's main 7,088 -> 9,808 B a
+# frame, the MTP copy's frames ~550 B more): 24,208 B, 73%, at "s".
+[profile.release.package.rp-loader]
+opt-level = "s"
+# The kernel image's own crate is bring-up and test-harness code (cold); the
+# kernel libraries it links (kernel/mm, lib/lz4) keep opt-level 3.
+[profile.release.package.rp-kernel]
+opt-level = "z"
+[profile.release.package.rp-threads]
+opt-level = "z"
+[profile.release.package.rp-quantum]
+opt-level = "z"
+# IPC bookkeeping: table scans unrolled at opt-level 3 cost ~2 KB for no
+# measurable gain (the call path is a few loads and compares).
+[profile.release.package.rp-kernel-ipc]
+opt-level = "z"
+# Image loading runs once per page per image (cold, ADR-0005 rule 8).
+[profile.release.package.rp-kernel-pe]
+opt-level = "z"

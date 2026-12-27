@@ -1,0 +1,11 @@
+[package]
+name = "rp-tls-relay"
+description = "TLS's relay and its program's requests (os-slim F6): the bytes between the station and TLS's worker, and the requests TLS's program makes of the shell, with no TLS of its own (no rustls, no heap): what the OS's image links"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

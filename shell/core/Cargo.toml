@@ -1,0 +1,42 @@
+[package]
+name = "rp-shell"
+description = "The shell (ADR-0021): Today screen, title bar, Start menu and softkeys; layout, focus, touch and D-pad handling, emitted as rp-draw frames, so it never assumes what draws them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-hal-mem = { path = "../../hal/mem" }
+rp-draw = { path = "../../drivers/draw" }
+rp-touch-cal = { path = "../../drivers/touch-cal" }
+rp-weather = { path = "../weather" }
+rp-pim = { path = "../pim" }
+rp-app = { path = "../../apps/api" }
+# The lock's PIN: PBKDF2-HMAC-SHA256 (R784).
+rp-crypto = { path = "../../lib/crypto" }
+rp-ring = { path = "../../drivers/ring" }
+
+[dev-dependencies]
+# Every frame a test draws is checked for translucent fills over what it
+# drew (R755).
+rp-draw = { path = "../../drivers/draw", features = ["audit"] }
+# Test-only: incremental redraws checked against full ones with the real
+# CPU renderer. The shell itself never draws.
+rp-gfx = { path = "../../drivers/gfx" }
+# Test-only: the real Contacts behind the shell's keyboard (R416: the
+# app's own tests sent DONE straight to it, past the keyboard's touch).
+rp-app-contacts = { path = "../../apps/contacts" }
+# Test-only: the real Classic desktop behind the shell (O3: the
+# desktop host walked by the D-pad and the stylus with its program).
+rp-app-classic = { path = "../../apps/classic" }
+# Test-only: the real Music behind the shell's keyboard button (R868:
+# the user's, over and over).
+rp-app-music = { path = "../../apps/music" }
+# Test-only: the real Calendar behind the shell (R1011: its Agenda filled
+# the shell's frame on the device and its foot tabs were dropped).
+rp-app-calendar = { path = "../../apps/calendar" }
+
+[lints]
+workspace = true

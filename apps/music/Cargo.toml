@@ -1,0 +1,28 @@
+[package]
+name = "rp-app-music"
+description = "The full-screen Music app (R763, R787c): its own program and type, and the card pipeline the ring's Music page shares; an app program (rp-app)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-app = { path = "../api" }
+rp-pim = { path = "../../shell/pim" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-hublink = { path = "../../lib/hublink" }
+
+# The program's runtime (entry, panic) only in the device build.
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-user = { path = "../../hal/user", features = ["app"] }
+
+[dev-dependencies]
+# Every frame a test draws is checked for translucent fills over what it
+# drew (R755).
+rp-draw = { path = "../../drivers/draw", features = ["audit"] }
+# What a painted picture shows, against the same drawn as words.
+rp-gfx = { path = "../../drivers/gfx" }
+
+[lints]
+workspace = true

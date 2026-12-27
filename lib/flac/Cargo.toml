@@ -1,0 +1,16 @@
+[package]
+name = "rp-flac"
+description = "FLAC for the music player (R758, docs/design/music-rule0.md): the stream's info and blocks stepped over by length, frames found by sync and CRC-8, fixed and LPC subframes, Rice residuals, stereo decorrelation, each frame checked by its CRC-16; 24-bit taken to 16 with TPDF dither; integer only, no allocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The in-place maker (`Decoder::make`): 128 KB of block made in its slot,
+# never on the stack.
+rp-hal-mem = { path = "../../hal/mem" }
+
+[lints]
+workspace = true

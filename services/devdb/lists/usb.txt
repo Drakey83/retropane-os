@@ -1,0 +1,14 @@
+# USB devices that need another way in (ADR-0033 R4), packed by
+# `cargo xtask devdb` into the card's RetroPane/usb/usb.rpdb.
+#
+#   vvvv:pppp flag... [country=n] # what was seen to go wrong, and where
+#
+# vvvv, pppp  the vendor and product in hex; * for every product
+# boot        its report descriptor is wrong: use the boot protocol
+# ignore      leave it alone
+# slow        long pauses while it is set up
+# country=n   the HID country code its keys are printed for
+#
+# A row needs its reason: the packer refuses one without. Rows are never
+# copied from another system's list: nearly all of those undo things that
+# system does to a device and this one doesn't.

@@ -1,0 +1,19 @@
+[package]
+name = "rp-hal-mem"
+description = "memcpy/memmove/memset/memcmp for RetroPane, with ARMv5 ldm/stm bulk loops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The float routines exported in place of compiler_builtins' (R282): the
+# game modules' build only (xtask/src/main.rs, `arithmetic`).
+float = []
+# The same sin and cos exported for the PC's Half-Life build (K13): the PC's
+# replay of a tape then rounds as the X51v's does (ports/xash/pc/trig.rs).
+pc-trig = []
+
+[lints]
+workspace = true

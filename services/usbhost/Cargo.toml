@@ -1,0 +1,22 @@
+[package]
+name = "rp-usbhost"
+description = "USB keyboards, mice, controllers and hubs on the PXA27x's host controller (ADR-0033 R4): enumeration, hubs and the HID class as one state machine that never waits, ending in rp-hid's actions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-devdb = { path = "../devdb" }
+rp-drv-pxa-uhc = { path = "../../drivers/pxa-uhc" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-hid = { path = "../hid" }
+
+[dev-dependencies]
+rp-devdb = { path = "../devdb", features = ["pack"] }
+rp-drv-pxa-uhc = { path = "../../drivers/pxa-uhc", features = ["model"] }
+
+[lints]
+workspace = true
