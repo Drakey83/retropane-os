@@ -4384,7 +4384,7 @@ mod title_lines {
     /// mode chosen, a date, a place, nothing due. Each reviewed (Claude's
     /// call); a line not here and with no digit is taken for a tagline
     /// and fails.
-    const LIVE: [&str; 27] = [
+    const LIVE: &[&str] = &[
         "Basic",
         "Scientific",
         "Units",
