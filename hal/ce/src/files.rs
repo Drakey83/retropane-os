@@ -19,6 +19,7 @@ use rp_hal_user::{
 
 use crate::calls::{free, malloc, set_last_error};
 use crate::lines::{self, How, Mode};
+use crate::maps::{self, Maps, View};
 use crate::strings::{Char, len};
 use crate::threads::Shared;
 
@@ -638,6 +639,10 @@ fn file<R>(h: u32, f: impl FnOnce(&mut Open) -> R) -> Option<R> {
 /// Closes `h` if it is one of these; `None`: it is none of this module's.
 #[optimize(size)]
 pub fn close(h: u32) -> Option<bool> {
+    if Maps::mine(h) {
+        let r = MAPS.with(|t| t.close(h));
+        return Some(told(Some(r.map(ended))) != 0);
+    }
     if h & 0xFF00_0000 != HANDLES {
         return None;
     }
@@ -675,6 +680,9 @@ fn every(mut f: impl FnMut(u32)) {
 /// The program's end: its files closed, as Windows does for it, then `code`.
 #[optimize(size)]
 pub fn exit(code: u32) -> ! {
+    for n in 0..maps::MOST {
+        let _ = unmap_view(MAPS.with(|t| t.nth(n)));
+    }
     every(|h| {
         let _ = close(h);
     });
@@ -1015,6 +1023,201 @@ pub unsafe extern "C" fn file_size(h: u32, high: *mut u32) -> u32 {
         }
     }
     size.unwrap_or(NONE)
+}
+
+/// The files opened as memory.
+static MAPS: Shared<Maps> = Shared::new(Maps::new());
+
+/// A mapping nothing uses any more: its file closed, or its memory given
+/// back.
+#[optimize(size)]
+fn ended(m: Option<maps::Map>) {
+    if let Some(m) = m {
+        if m.file == maps::NO_FILE {
+            free(m.base as *mut c_void);
+        } else {
+            let _ = close(m.file);
+        }
+    }
+}
+
+/// `CreateFileMapping`: of the file `h`, which is the mapping's from now on
+/// (closed too if there is none), or of memory alone. No name is looked for:
+/// one program runs at a time, so none has it.
+#[optimize(size)]
+pub extern "C" fn create_mapping(
+    h: u32,
+    _security: u32,
+    rights: u32,
+    high: u32,
+    low: u32,
+    _name: u32,
+) -> u32 {
+    /// `PAGE_READWRITE`.
+    const WRITE: u32 = 4;
+    let write = rights & 0xFF == WRITE;
+    let made = || {
+        if high != 0 {
+            return Err(maps::NO_ROOM);
+        }
+        if h == NONE {
+            if low == 0 {
+                return Err(BAD_PARAMETER);
+            }
+            let base = malloc(low as usize);
+            if base.is_null() {
+                return Err(maps::NO_ROOM);
+            }
+            // SAFETY: the block just taken, so long.
+            unsafe { base.write_bytes(0, low as usize) };
+            let r = MAPS.with(|t| t.add(maps::NO_FILE, base as usize, low, true));
+            if r.is_err() {
+                free(base);
+            }
+            return r;
+        }
+        let size = file(h, |o| {
+            if low > o.size {
+                if !write {
+                    return Err(maps::NO_ROOM);
+                }
+                // The file is made as long as its memory, as Windows does.
+                let was = core::mem::replace(&mut o.at, low);
+                let r = o.end_here();
+                o.at = was;
+                r?;
+            }
+            Ok(if low == 0 { o.size } else { low })
+        })
+        .unwrap_or(Err(BAD_HANDLE))?;
+        if size == 0 {
+            /// `ERROR_FILE_INVALID`.
+            const EMPTY: u32 = 1006;
+            return Err(EMPTY);
+        }
+        MAPS.with(|t| t.add(h, 0, size, write))
+    };
+    match made() {
+        Ok(m) => {
+            set_last_error(0);
+            m
+        }
+        Err(e) => {
+            if h != NONE {
+                let _ = close(h);
+            }
+            set_last_error(e);
+            0
+        }
+    }
+}
+
+/// `v` read from its file, or written back to it, the file's own place left
+/// where it was.
+#[optimize(size)]
+fn carry(v: View, back: bool) -> Result<(), u32> {
+    file(v.file, |o| {
+        let was = (o.at, o.end);
+        o.at = v.from;
+        // SAFETY: a view's memory is `len` long, and the program's.
+        let r = unsafe {
+            if back {
+                o.write(v.at as *const u8, v.len)
+            } else {
+                let got = o.read(v.at as *mut u8, v.len);
+                got.and_then(|n| if n == v.len { Ok(()) } else { Err(READ_FAULT) })
+            }
+        };
+        (o.at, o.end) = was;
+        r
+    })
+    .unwrap_or(Err(BAD_HANDLE))
+}
+
+/// `MapViewOfFile`.
+#[optimize(size)]
+pub extern "C" fn map_view(h: u32, access: u32, high: u32, low: u32, len: usize) -> usize {
+    /// `FILE_MAP_WRITE`.
+    const WRITE: u32 = 2;
+    let made = || {
+        if high != 0 {
+            return Err(BAD_PARAMETER);
+        }
+        let (m, v) = MAPS.with(|t| t.look(h, access & WRITE != 0, low, len as u32))?;
+        let whole = m.file == maps::NO_FILE;
+        let at = if whole {
+            m.base + low as usize
+        } else {
+            malloc(v.len as usize) as usize
+        };
+        let r = if at == 0 {
+            Err(maps::NO_ROOM)
+        } else if !whole {
+            let mut to = v;
+            to.at = at;
+            carry(to, false)
+        } else {
+            Ok(())
+        };
+        let r = r.and_then(|()| {
+            let kept = MAPS.with(|t| t.seen(v, at));
+            kept.then_some(at).ok_or(maps::NO_ROOM)
+        });
+        if r.is_err() {
+            if !whole {
+                free(at as *mut c_void);
+            }
+            ended(MAPS.with(|t| t.let_go(v)));
+        }
+        r
+    };
+    made().unwrap_or_else(|e| {
+        set_last_error(e);
+        0
+    })
+}
+
+/// What the program wrote in the view at `at` goes to its file.
+#[optimize(size)]
+fn view_back(at: usize) -> Result<View, u32> {
+    let v = MAPS.with(|t| t.at(at)).ok_or(maps::BAD_ADDRESS)?;
+    if v.write && v.file != maps::NO_FILE {
+        carry(v, true)?;
+    }
+    Ok(v)
+}
+
+/// `FlushViewOfFile`: the whole view, whatever part is named.
+#[optimize(size)]
+pub extern "C" fn flush_view(at: usize, _len: usize) -> c_int {
+    let done = view_back(at).and_then(|v| {
+        if v.write && v.file != maps::NO_FILE {
+            file(v.file, Open::keep).unwrap_or(Err(BAD_HANDLE))
+        } else {
+            Ok(())
+        }
+    });
+    told(Some(done))
+}
+
+/// `UnmapViewOfFile`. It ends even if what was written can't be kept, and
+/// says so.
+#[optimize(size)]
+pub extern "C" fn unmap_view(at: usize) -> c_int {
+    let Some(v) = MAPS.with(|t| t.at(at)) else {
+        set_last_error(maps::BAD_ADDRESS);
+        return 0;
+    };
+    let kept = view_back(at);
+    let m = MAPS.with(|t| {
+        t.drop_view(at);
+        t.let_go(v)
+    });
+    if v.file != maps::NO_FILE {
+        free(at as *mut c_void);
+    }
+    ended(m);
+    told(Some(kept.map(|_| ())))
 }
 
 #[optimize(size)]

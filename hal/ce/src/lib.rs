@@ -21,6 +21,7 @@
 
 pub mod format;
 pub mod lines;
+pub mod maps;
 pub mod math;
 pub mod numbers;
 pub mod regions;
@@ -75,7 +76,7 @@ pub use ways::{Program, WAYS, way};
 /// [`program!`]'s end and the kernel, and the shell has the screen again.)
 #[cfg(target_os = "none")]
 #[must_use]
-pub fn screen() -> Option<(rp_hal_pxa27x::mmio::Mmio, &'static mut [u8])> {
+pub fn screen() -> Option<(rp_hal_pxa27x::Mmio, &'static mut [u8])> {
     rp_hal_x51v::devices::take_mbx()
 }
 

@@ -452,7 +452,7 @@ impl At {
 /// `coredll`'s functions here, by name. A constant, for the table above
 /// this crate to be made from while building (`personality/ce/host`): the
 /// names never reach the device.
-pub const COREDLL: [(&str, At); 151] = [
+pub const COREDLL: [(&str, At); 156] = [
     ("CreateFileW", At(arm!(files::create_file))),
     ("ReadFile", At(arm!(files::read_file))),
     ("WriteFile", At(arm!(files::write_file))),
@@ -604,4 +604,9 @@ pub const COREDLL: [(&str, At); 151] = [
     ("FlushInstructionCache", At(arm!(flush_code))),
     ("setjmp", At(crate::ways::rp_ce_setjmp as *const ())),
     ("longjmp", At(crate::ways::rp_ce_longjmp as *const ())),
+    ("CreateFileForMappingW", At(arm!(files::create_file))),
+    ("CreateFileMappingW", At(arm!(files::create_mapping))),
+    ("MapViewOfFile", At(arm!(files::map_view))),
+    ("FlushViewOfFile", At(arm!(files::flush_view))),
+    ("UnmapViewOfFile", At(arm!(files::unmap_view))),
 ];
