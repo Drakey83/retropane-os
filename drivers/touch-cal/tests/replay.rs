@@ -503,8 +503,8 @@ fn resampled(fast: u32, drop: Option<u32>, phase: u32) -> (u32, u32, u32, u32, E
     let mut landed = 0;
     let (mut downs, mut lifts, mut n, mut drag_ms, mut taken) = (0, 0, 0, 0, 0);
     for file in [
-        include_str!("data/owner-2026-10-30-drags.txt"),
-        include_str!("data/owner-2026-10-31-weather.txt"),
+        include_str!("data/session-2026-10-30-drags.txt"),
+        include_str!("data/session-2026-10-31-weather.txt"),
     ] {
         let mut all: Vec<(u32, Option<Sample>)> = Vec::new();
         for line in file.lines() {

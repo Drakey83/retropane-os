@@ -2023,16 +2023,16 @@ pub(crate) mod tests {
             };
         }
         let tapping = data!(
-            "owner-2026-10-13",
-            "owner-2026-10-13-free",
-            "owner-2026-10-13-session3",
-            "owner-2026-10-14-gpu2",
-            "owner-2026-10-14-gpu3",
-            "owner-2026-10-14-gpu4",
-            "owner-2026-10-14-merge",
-            "owner-2026-10-17-12k"
+            "session-2026-10-13",
+            "session-2026-10-13-free",
+            "session-2026-10-13-session3",
+            "session-2026-10-14-gpu2",
+            "session-2026-10-14-gpu3",
+            "session-2026-10-14-gpu4",
+            "session-2026-10-14-merge",
+            "session-2026-10-17-12k"
         );
-        let swiping = data!("owner-2026-10-30-drags", "owner-2026-10-31-weather");
+        let swiping = data!("session-2026-10-30-drags", "session-2026-10-31-weather");
         assert_eq!(judged(&tapping, &swiping), [282, 3, 11, 0, 149, 1]);
     }
 
