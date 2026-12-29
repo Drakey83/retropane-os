@@ -11,8 +11,10 @@ publish.workspace = true
 rp-hal-api = { path = "../api" }
 rp-hal-mem = { path = "../mem" }
 rp-hal-user = { path = "../user" }
-rp-hal-pxa27x = { path = "../pxa27x", features = ["user"] }
-rp-hal-x51v = { path = "../x51v", features = ["user"] }
+# (which build of them, a game's or the OS's, is the program's to say: a feature
+# named here would reach the kernel, built in one go with this crate)
+rp-hal-pxa27x = { path = "../pxa27x" }
+rp-hal-x51v = { path = "../x51v" }
 rp-heap = { path = "../heap" }
 
 [lints]
